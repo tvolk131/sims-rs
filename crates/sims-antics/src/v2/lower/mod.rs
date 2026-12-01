@@ -1018,8 +1018,18 @@ struct TreeLowerer<'a> {
     /// `SimOnObject` and `context = inherit` trees; cleared when `stack_obj` is unconditionally
     /// overwritten with a non-self value, and OR-merged across branches).
     stack_obj_may_be_self: bool,
-    /// `.air` names of locals / `ForeignObject` bindings that may alias `self`.
+    /// `true` once `stack_obj` may have moved away from the entry `self` object along a path
+    /// reaching the current statement (initially `false`; set by `stack_obj = <non-self>`,
+    /// `set_to_next`, cursor-moving primitives, and cursor-clobbering `raw` blocks; cleared by
+    /// restoring `stack_obj = self` or a handle saved before the cursor moved; OR-merged across
+    /// branches).
+    cursor_moved_here: bool,
+    /// `.air` names of locals / `ForeignObject` bindings / `temp[N]` / `local[N]` slots that may
+    /// alias `self`.
     self_alias_locals: BTreeSet<String>,
+    /// `.air` names of locals initialized directly to `self` (or `stack_obj` before the cursor
+    /// moved) that restore `cursor_moved_here = false` when assigned back to `stack_obj`.
+    saved_self_locals: BTreeSet<String>,
     /// Set during `context = inherit` lowering when the tree mutates frame `me` or `stack_obj`.
     inherit_mutates_me: bool,
     inherit_mutates_stack_obj: bool,

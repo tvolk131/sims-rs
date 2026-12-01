@@ -547,6 +547,9 @@ impl<'a> TreeLowerer<'a> {
                 return Err(Error::at(span, format!("{fname}() takes no arguments")));
             }
             self.check_prim_self_effect(fname, prim_self_effect(fname), span)?;
+            if fname == "find_best_interaction" {
+                self.cursor_moved_here = true;
+            }
             // The VM ignores Notify Stack Object out of Idle's operand; the original fills it
             // with 0xFF, and a faulting primitive's operand bytes are observable.
             if opcode == 0x0031 {
@@ -765,6 +768,9 @@ impl<'a> TreeLowerer<'a> {
             "make_new_character" => &["skin", "age", "sex"],
             _ => &[],
         };
+        if fname == "make_new_character" {
+            self.cursor_moved_here = true;
+        }
         if let Some(missing) = required.iter().find(|k| !named.contains_key(**k)) {
             return Err(Error::at(span, format!("{fname}() requires '{missing}:'")));
         }

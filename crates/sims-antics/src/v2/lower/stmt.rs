@@ -135,16 +135,26 @@ impl<'a> TreeLowerer<'a> {
                 self.reject_read_only_sim_slot(target)?;
                 self.check_place_mutable(target, *span, "mutate 'self'")?;
                 let value_aliases_self = *op == V2AssignOp::Set && self.expr_may_alias_self(value);
+                let value_restores_self =
+                    *op == V2AssignOp::Set && self.expr_restores_self_cursor(value);
                 let lval = self.resolve_lvalue(target)?;
                 if *op == V2AssignOp::Set {
                     if self.is_stack_obj_receiver_expr(target) {
                         self.stack_obj_may_be_self = value_aliases_self;
-                    } else if value_aliases_self
-                        && let LValue::Direct { ref air, .. } = lval
-                        && let V2Expr::Ident(_, name) = target
-                        && matches!(self.lookup_var(name), Some(Binding::Local { .. }))
-                    {
-                        self.self_alias_locals.insert(air.clone());
+                        self.cursor_moved_here = !value_restores_self;
+                    } else if let LValue::Direct { ref air, .. } = lval {
+                        let is_local_var = matches!(target, V2Expr::Ident(_, name) if matches!(self.lookup_var(name), Some(Binding::Local { .. })));
+                        let is_frame_word = air.starts_with("temp[") || air.starts_with("local[");
+                        if is_local_var || is_frame_word {
+                            if value_aliases_self {
+                                self.record_self_alias(air);
+                            }
+                            if value_restores_self {
+                                self.saved_self_locals.insert(air.clone());
+                            } else {
+                                self.saved_self_locals.remove(air);
+                            }
+                        }
                     }
                 }
                 let target_ty = lval.value_type().clone();
@@ -411,6 +421,17 @@ impl<'a> TreeLowerer<'a> {
                 };
                 let after_loop = self.next_ignores_last_result;
                 let before_loop_stack_self = self.stack_obj_may_be_self;
+                let before_loop_cursor_moved = self.cursor_moved_here;
+                if self.explicit_stack_obj
+                    && ExplicitStackOps::for_tree().in_stmts(
+                        body,
+                        self.env,
+                        &self.owner_module,
+                        self.in_object_scope,
+                    )
+                {
+                    self.cursor_moved_here = true;
+                }
                 if let Some(simple_cond) = header {
                     let continue_ignores = if simple_cond == "true" {
                         self.stmts_ignore_last_result(body, false)
@@ -428,7 +449,7 @@ impl<'a> TreeLowerer<'a> {
                         cancel_flag: cancel_flag.clone(),
                         restore_stack_on_break: false,
                         continue_step: None,
-                        jump,
+                        jump: jump.clone(),
                         break_ignores_last_result: after_loop,
                         continue_ignores_last_result: continue_ignores,
                         ..ScopeFrame::block()
@@ -460,7 +481,7 @@ impl<'a> TreeLowerer<'a> {
                         cancel_flag: cancel_flag.clone(),
                         restore_stack_on_break: false,
                         continue_step: None,
-                        jump,
+                        jump: jump.clone(),
                         break_ignores_last_result: after_loop,
                         continue_ignores_last_result: false,
                         ..ScopeFrame::block()
@@ -509,6 +530,41 @@ impl<'a> TreeLowerer<'a> {
                     body_res.and(pop_res)?;
                 }
                 self.stack_obj_may_be_self |= before_loop_stack_self;
+                self.cursor_moved_here |= before_loop_cursor_moved;
+                // Fixpoint pass for loops: if the body (or condition) restored `stack_obj` to a
+                // self alias or moved the cursor, re-check the loop condition & body under the
+                // widened post-iteration state so second-iteration `&self` / cursor violations
+                // are caught even when the loop entered with `stack_obj` moved off `self`.
+                if self.checking_discarded == 0
+                    && ((!before_loop_stack_self && self.stack_obj_may_be_self)
+                        || (!before_loop_cursor_moved && self.cursor_moved_here))
+                {
+                    self.check_discarded(|this| {
+                        this.push_scope(ScopeFrame {
+                            is_loop_body: true,
+                            is_air_while: true,
+                            owner_defer_id: this.current_defer_id,
+                            jump: jump.clone(),
+                            ..ScopeFrame::block()
+                        });
+                        let r_cond = if folded.is_none() {
+                            this.try_lower_simple_air_cond(cond).and_then(|opt| {
+                                if opt.is_none() {
+                                    let tmp = this.fresh("wcond_recheck");
+                                    this.line(format!("let {tmp} = 0;"));
+                                    this.emit_bool_into_local(cond, &tmp)
+                                } else {
+                                    Ok(())
+                                }
+                            })
+                        } else {
+                            Ok(())
+                        };
+                        let r_body = r_cond.and_then(|()| this.lower_stmts(body));
+                        let r_pop = this.pop_scope_and_run_cleanups();
+                        r_body.and(r_pop)
+                    })?;
+                }
                 if let Some(inner_flag) = &cancel_flag
                     && let Some((_, outer_flag)) = self.enclosing_cancel_flag()
                 {
@@ -638,10 +694,19 @@ impl<'a> TreeLowerer<'a> {
                     format!("let {iter_var} = 0;")
                 };
                 let mut parts_root_opt = None;
+                let mut iter_may_alias_self = false;
+                let own_lead_guid = self
+                    .env
+                    .object_schemas
+                    .get(&self.env.self_object_key)
+                    .map(|s| s.lead_guid);
                 let (step, binding_ty) = match iter {
                     ForEachIter::Range { .. } => unreachable!("handled above"),
                     ForEachIter::ObjectsByGuid(guid_expr) => {
                         let guid = self.resolve_guid_expr(guid_expr)?;
+                        if own_lead_guid == Some(guid) {
+                            iter_may_alias_self = true;
+                        }
                         self.line(init_line);
                         (format!("guid, {guid:#010x}"), ValueType::ObjectId)
                     }
@@ -672,6 +737,9 @@ impl<'a> TreeLowerer<'a> {
                             })?;
                         let guid = schema.lead_guid;
                         let key = schema.canonical_key.clone();
+                        if key == self.env.self_object_key {
+                            iter_may_alias_self = true;
+                        }
                         self.line(format!("let {iter_var} = 0;"));
                         (format!("guid, {guid:#010x}"), ValueType::ObjectRef(key))
                     }
@@ -728,7 +796,7 @@ impl<'a> TreeLowerer<'a> {
                     cancel_flag: None,
                     restore_stack_on_break: restore_on_break,
                     continue_step: None,
-                    jump,
+                    jump: jump.clone(),
                     // Every exit of a loop without `else` restores; with one, a `break` does
                     // exactly when the loop may move the stack object (`restore_on_exhaustion`
                     // before the body is seen).
@@ -748,6 +816,9 @@ impl<'a> TreeLowerer<'a> {
                         self.em.indent();
                     }
                 }
+                if iter_may_alias_self {
+                    self.record_self_alias(&iter_var);
+                }
                 self.bind_var(
                     binding.clone(),
                     Binding::Local {
@@ -755,12 +826,61 @@ impl<'a> TreeLowerer<'a> {
                         ty: binding_ty,
                     },
                 );
+                let before_foreach_stack_self = self.stack_obj_may_be_self;
+                let before_foreach_cursor_moved = self.cursor_moved_here;
                 let body_start = self.em.mark();
                 self.next_ignores_last_result = continue_ignores;
                 let res = self.lower_stmts(body);
                 self.next_ignores_last_result = after_loop;
                 let pop_res = self.pop_scope_and_run_cleanups();
                 res.and(pop_res)?;
+                self.stack_obj_may_be_self |= before_foreach_stack_self;
+                self.cursor_moved_here |= before_foreach_cursor_moved;
+                if self.checking_discarded == 0
+                    && ((!before_foreach_stack_self && self.stack_obj_may_be_self)
+                        || (!before_foreach_cursor_moved && self.cursor_moved_here))
+                {
+                    self.check_discarded(|this| {
+                        this.push_scope(ScopeFrame {
+                            is_loop_body: true,
+                            is_air_while: true,
+                            owner_defer_id: this.current_defer_id,
+                            jump: jump.clone(),
+                            ..ScopeFrame::block()
+                        });
+                        let recheck_var = this.fresh("fe_recheck");
+                        if iter_may_alias_self {
+                            this.record_self_alias(&recheck_var);
+                        }
+                        this.bind_var(
+                            binding.clone(),
+                            Binding::Local {
+                                air_name: recheck_var,
+                                ty: match iter {
+                                    ForEachIter::ObjectsOf { object_type, .. } => {
+                                        let key = this
+                                            .env
+                                            .lookup_object_schema(
+                                                &this.owner_module,
+                                                object_type,
+                                                this.in_object_scope,
+                                            )
+                                            .map(|s| s.canonical_key.clone())
+                                            .unwrap_or_default();
+                                        ValueType::ObjectRef(key)
+                                    }
+                                    ForEachIter::SelfParts => {
+                                        ValueType::ObjectRef(this.env.self_object_key.clone())
+                                    }
+                                    _ => ValueType::ObjectId,
+                                },
+                            },
+                        );
+                        let r = this.lower_stmts(body);
+                        let p = this.pop_scope_and_run_cleanups();
+                        r.and(p)
+                    })?;
+                }
                 // The exhaustion block sees the iterator's false result, which a restore store
                 // would replace: restore only if an iteration may leave the stack object moved
                 // (a field read through `item` moves it back itself).
@@ -850,6 +970,7 @@ impl<'a> TreeLowerer<'a> {
                         ..
                     } = self.prepare_run_functional(receiver, args, rspan)?;
                     let before_stack_self = self.stack_obj_may_be_self;
+                    let before_cursor_moved = self.cursor_moved_here;
                     let bang = if negated { "!" } else { "" };
                     self.line(format!("if {bang}{prim} {{"));
                     self.em.indent();
@@ -858,6 +979,7 @@ impl<'a> TreeLowerer<'a> {
                     let r1 = self.lower_stmts(then_body);
                     let p1 = self.pop_scope_and_run_cleanups();
                     let after_then_stack_self = self.stack_obj_may_be_self;
+                    let after_then_cursor_moved = self.cursor_moved_here;
                     self.em.dedent();
                     let mark = self.em.mark();
                     self.line("} else {".to_owned());
@@ -866,16 +988,19 @@ impl<'a> TreeLowerer<'a> {
                     self.emit_stack_restore(&saved_stack_obj);
                     let restored = self.em.mark() != restore_at;
                     self.stack_obj_may_be_self = before_stack_self;
+                    self.cursor_moved_here = before_cursor_moved;
                     self.push_scope(ScopeFrame::block());
                     let r2 = self.lower_stmts(else_body);
                     let p2 = self.pop_scope_and_run_cleanups();
                     let after_else_stack_self = self.stack_obj_may_be_self;
+                    let after_else_cursor_moved = self.cursor_moved_here;
                     self.em.dedent();
                     if else_body.is_empty() && !restored {
                         self.em.truncate(mark);
                     }
                     self.line("}".to_owned());
                     self.stack_obj_may_be_self = after_then_stack_self || after_else_stack_self;
+                    self.cursor_moved_here = after_then_cursor_moved || after_else_cursor_moved;
                     return r1.and(p1).and(r2).and(p2);
                 }
 
@@ -902,28 +1027,34 @@ impl<'a> TreeLowerer<'a> {
                 };
 
                 let before_stack_self = self.stack_obj_may_be_self;
+                let before_cursor_moved = self.cursor_moved_here;
                 self.line(format!("if {cond_text} {{"));
                 self.em.indent();
                 self.push_scope(ScopeFrame::block());
                 let r1 = self.lower_stmts(then_body);
                 let p1 = self.pop_scope_and_run_cleanups();
                 let after_then_stack_self = self.stack_obj_may_be_self;
+                let after_then_cursor_moved = self.cursor_moved_here;
                 self.em.dedent();
                 if else_body.is_empty() {
                     self.stack_obj_may_be_self = before_stack_self || after_then_stack_self;
+                    self.cursor_moved_here = before_cursor_moved || after_then_cursor_moved;
                     self.line("}".to_owned());
                     r1.and(p1)
                 } else {
                     self.stack_obj_may_be_self = before_stack_self;
+                    self.cursor_moved_here = before_cursor_moved;
                     self.line("} else {".to_owned());
                     self.em.indent();
                     self.push_scope(ScopeFrame::block());
                     let r2 = self.lower_stmts(else_body);
                     let p2 = self.pop_scope_and_run_cleanups();
                     let after_else_stack_self = self.stack_obj_may_be_self;
+                    let after_else_cursor_moved = self.cursor_moved_here;
                     self.em.dedent();
                     self.line("}".to_owned());
                     self.stack_obj_may_be_self = after_then_stack_self || after_else_stack_self;
+                    self.cursor_moved_here = after_then_cursor_moved || after_else_cursor_moved;
                     r1.and(p1).and(r2).and(p2)
                 }
             }
@@ -1182,6 +1313,11 @@ impl<'a> TreeLowerer<'a> {
                 }
                 self.raw_blocks += 1;
                 let layout_free = raw_block_is_layout_free(code);
+                let raw_moves = raw_air_may_clobber_stack_obj(code);
+                if raw_moves {
+                    self.cursor_moved_here = true;
+                    self.stack_obj_may_be_self = true;
+                }
                 // Discarded code emits nothing, so only emitted raw blocks count.
                 if self.checking_discarded == 0 {
                     self.raw_span.get_or_insert(*span);
@@ -1193,7 +1329,7 @@ impl<'a> TreeLowerer<'a> {
                             self.narrow_callees.insert(id);
                         }
                     }
-                    let moves_cursor = raw_air_may_clobber_stack_obj(code);
+                    let moves_cursor = raw_moves;
                     self.raw_moves_cursor |= moves_cursor;
                     if !layout_free {
                         self.keep_layout = true;
@@ -1512,6 +1648,18 @@ impl<'a> TreeLowerer<'a> {
         self.line(format!("{lp}while {counter} < {limit_air} {{"));
         self.em.indent();
         let after_loop = self.next_ignores_last_result;
+        let before_loop_stack_self = self.stack_obj_may_be_self;
+        let before_loop_cursor_moved = self.cursor_moved_here;
+        if self.explicit_stack_obj
+            && ExplicitStackOps::for_tree().in_stmts(
+                body,
+                self.env,
+                &self.owner_module,
+                self.in_object_scope,
+            )
+        {
+            self.cursor_moved_here = true;
+        }
         self.push_scope(ScopeFrame {
             cleanups: Vec::new(),
             is_loop_body: true,
@@ -1521,7 +1669,7 @@ impl<'a> TreeLowerer<'a> {
             cancel_flag: cancel_flag.clone(),
             restore_stack_on_break: false,
             continue_step: Some(ContinueStep::Counter(counter.clone())),
-            jump,
+            jump: jump.clone(),
             break_ignores_last_result: after_loop,
             continue_ignores_last_result: true,
             ..ScopeFrame::block()
@@ -1542,6 +1690,25 @@ impl<'a> TreeLowerer<'a> {
         self.em.dedent();
         self.line("}".to_owned());
         res.and(pop_res)?;
+        self.stack_obj_may_be_self |= before_loop_stack_self;
+        self.cursor_moved_here |= before_loop_cursor_moved;
+        if self.checking_discarded == 0
+            && ((!before_loop_stack_self && self.stack_obj_may_be_self)
+                || (!before_loop_cursor_moved && self.cursor_moved_here))
+        {
+            self.check_discarded(|this| {
+                this.push_scope(ScopeFrame {
+                    is_loop_body: true,
+                    is_air_while: true,
+                    owner_defer_id: this.current_defer_id,
+                    jump: jump.clone(),
+                    ..ScopeFrame::block()
+                });
+                let r = this.lower_stmts(body);
+                let p = this.pop_scope_and_run_cleanups();
+                r.and(p)
+            })?;
+        }
         if let Some(inner_flag) = &cancel_flag
             && let Some((_, outer_flag)) = self.enclosing_cancel_flag()
         {
@@ -1714,7 +1881,7 @@ impl<'a> TreeLowerer<'a> {
             cancel_flag: cancel_flag.clone(),
             restore_stack_on_break: false,
             continue_step: edge_step.clone(),
-            jump,
+            jump: jump.clone(),
             break_ignores_last_result: after_loop,
             continue_ignores_last_result: true,
             ..ScopeFrame::block()
@@ -1744,6 +1911,18 @@ impl<'a> TreeLowerer<'a> {
             self.bind_var(binding.to_owned(), counter);
         }
         let (body_mark, raw_before) = (self.em.mark(), self.raw_blocks);
+        let before_loop_stack_self = self.stack_obj_may_be_self;
+        let before_loop_cursor_moved = self.cursor_moved_here;
+        if self.explicit_stack_obj
+            && ExplicitStackOps::for_tree().in_stmts(
+                body,
+                self.env,
+                &self.owner_module,
+                self.in_object_scope,
+            )
+        {
+            self.cursor_moved_here = true;
+        }
         let in_temp_loop = usize::from(temp.is_some());
         self.temp_loops += in_temp_loop;
         self.next_ignores_last_result = true;
@@ -1761,6 +1940,35 @@ impl<'a> TreeLowerer<'a> {
             self.line("}".to_owned());
         }
         res.and(pop_res)?;
+        self.stack_obj_may_be_self |= before_loop_stack_self;
+        self.cursor_moved_here |= before_loop_cursor_moved;
+        if self.checking_discarded == 0
+            && ((!before_loop_stack_self && self.stack_obj_may_be_self)
+                || (!before_loop_cursor_moved && self.cursor_moved_here))
+        {
+            self.check_discarded(|this| {
+                this.push_scope(ScopeFrame {
+                    is_loop_body: true,
+                    is_air_while: true,
+                    owner_defer_id: this.current_defer_id,
+                    jump: jump.clone(),
+                    ..ScopeFrame::block()
+                });
+                if binding != "_" {
+                    let recheck_var = this.fresh("rng_recheck");
+                    this.bind_var(
+                        binding.to_owned(),
+                        Binding::Local {
+                            air_name: recheck_var,
+                            ty: ValueType::I16,
+                        },
+                    );
+                }
+                let r = this.lower_stmts(body);
+                let p = this.pop_scope_and_run_cleanups();
+                r.and(p)
+            })?;
+        }
         if temp.is_some() {
             self.check_temp_counter_untouched(start.span(), &iter_var, body_mark, raw_before)?;
         }
@@ -1792,6 +2000,8 @@ impl<'a> TreeLowerer<'a> {
         init: &V2Expr,
         slot: Option<u8>,
     ) -> Result<()> {
+        let init_aliases_self = self.expr_may_alias_self(init);
+        let init_restores_self = self.expr_restores_self_cursor(init);
         let air_name = self.local_air_name(name, slot, span)?;
         let inferred_ty = if let V2Expr::Match {
             span: mspan,
@@ -1851,8 +2061,13 @@ impl<'a> TreeLowerer<'a> {
         };
         // `let _ = ..` keeps its hidden local unbound.
         if name != "_" {
-            if self.expr_may_alias_self(init) {
-                self.self_alias_locals.insert(air_name.clone());
+            if init_aliases_self {
+                self.record_self_alias(&air_name);
+            }
+            if init_restores_self {
+                self.saved_self_locals.insert(air_name.clone());
+            } else {
+                self.saved_self_locals.remove(&air_name);
             }
             self.bind_var(
                 name.to_owned(),
@@ -1902,7 +2117,8 @@ impl<'a> TreeLowerer<'a> {
                 span: mc_span,
                 receiver,
                 method,
-                ..
+                type_args,
+                args,
             } if !is_self_builtin_method(method)
                 && (self.is_self_receiver_expr(receiver)
                     || self.is_stack_obj_receiver_expr(receiver)) =>
@@ -1919,6 +2135,28 @@ impl<'a> TreeLowerer<'a> {
                     } else {
                         self.lower_stmt(&as_stmt)
                     };
+                }
+                // A cursor-wrapped `self.<sim_method>(sim, ...)` discard lowers directly with
+                // `if call {}` + restore (zero extra `__call_N` local).
+                if type_args.is_empty()
+                    && let Some((sig, true)) =
+                        self.resolve_method_callable(receiver, method, *mc_span)?
+                    && matches!(
+                        sig.ret,
+                        ResolvedReturnAbi::Void
+                            | ResolvedReturnAbi::Bool
+                            | ResolvedReturnAbi::Result
+                            | ResolvedReturnAbi::OptionValue { .. }
+                    )
+                {
+                    let call = self.prepare_callable_call(&sig, args, *mc_span)?;
+                    let saved = self.begin_self_cursor_call(&sig, true, *mc_span)?;
+                    self.line(format!("if {call} {{"));
+                    self.line("}".to_owned());
+                    if let Some(s) = saved {
+                        self.stack_op(mir::StackObjOp::Set(&s));
+                    }
+                    return Ok(());
                 }
                 (*mc_span, None)
             }
@@ -2202,25 +2440,31 @@ impl<'a> TreeLowerer<'a> {
             },
         );
         let before_stack_self = self.stack_obj_may_be_self;
+        let before_cursor_moved = self.cursor_moved_here;
         let r1 = self.lower_stmts(then_body);
         let p1 = self.pop_scope_and_run_cleanups();
         let after_then_stack_self = self.stack_obj_may_be_self;
+        let after_then_cursor_moved = self.cursor_moved_here;
         self.em.dedent();
         if else_body.is_empty() {
             self.stack_obj_may_be_self = before_stack_self || after_then_stack_self;
+            self.cursor_moved_here = before_cursor_moved || after_then_cursor_moved;
             self.line("}".to_owned());
             return r1.and(p1);
         }
         self.stack_obj_may_be_self = before_stack_self;
+        self.cursor_moved_here = before_cursor_moved;
         self.line("} else {".to_owned());
         self.em.indent();
         self.push_scope(ScopeFrame::block());
         let r2 = self.lower_stmts(else_body);
         let p2 = self.pop_scope_and_run_cleanups();
         let after_else_stack_self = self.stack_obj_may_be_self;
+        let after_else_cursor_moved = self.cursor_moved_here;
         self.em.dedent();
         self.line("}".to_owned());
         self.stack_obj_may_be_self = after_then_stack_self || after_else_stack_self;
+        self.cursor_moved_here = after_then_cursor_moved || after_else_cursor_moved;
         r1.and(p1).and(r2).and(p2)
     }
 
@@ -2529,6 +2773,9 @@ impl<'a> TreeLowerer<'a> {
             r.and(p)?;
 
             self.emit_restore_stack_obj(saved_stack_obj.as_deref());
+            if schema.canonical_key == self.env.self_object_key {
+                self.record_self_alias(&found_var);
+            }
             self.bind_var(
                 name.to_owned(),
                 Binding::Local {
@@ -2664,6 +2911,7 @@ impl<'a> TreeLowerer<'a> {
                 {
                     let (prim, _) = self.format_create_object(type_args, args, *span)?;
                     if has_create_dest(args) {
+                        self.cursor_moved_here = true;
                         self.line(format!("{prim};"));
                         return Ok(());
                     }

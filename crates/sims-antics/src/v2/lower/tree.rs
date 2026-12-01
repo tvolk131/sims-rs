@@ -24,7 +24,9 @@ impl<'a> TreeLowerer<'a> {
             readonly_self_context: false,
             current_fn_label: String::new(),
             stack_obj_may_be_self,
+            cursor_moved_here: false,
             self_alias_locals: BTreeSet::new(),
+            saved_self_locals: BTreeSet::new(),
             inherit_mutates_me: false,
             inherit_mutates_stack_obj: false,
             has_self_obj_local,
@@ -579,9 +581,65 @@ impl<'a> TreeLowerer<'a> {
         Ok(())
     }
 
+    /// Records an `.air` local / `ForeignObject` / `temp[N]` / `local[N]` / `#[slot(N)]` name as
+    /// potentially aliasing `self` (also bridging `__slotN_<name>` <-> `local[N]` aliases).
+    pub(super) fn record_self_alias(&mut self, air_name: &str) {
+        self.self_alias_locals.insert(air_name.to_owned());
+        if let Some(rest) = air_name.strip_prefix("__slot")
+            && let Some(n) = rest.split('_').next()
+            && !n.is_empty()
+            && n.bytes().all(|b| b.is_ascii_digit())
+        {
+            self.self_alias_locals.insert(format!("local[{n}]"));
+        }
+    }
+
+    fn local_air_name_is_self_alias(&self, air_name: &str) -> bool {
+        if self.self_alias_locals.contains(air_name) {
+            return true;
+        }
+        if let Some(rest) = air_name.strip_prefix("__slot")
+            && let Some(n) = rest.split('_').next()
+            && !n.is_empty()
+            && n.bytes().all(|b| b.is_ascii_digit())
+        {
+            return self.self_alias_locals.contains(&format!("local[{n}]"));
+        }
+        false
+    }
+
+    /// Whether `expr` is known to hold the exact entry `self` object (so assigning
+    /// `stack_obj = expr;` restores `cursor_moved_here = false`).
+    pub(super) fn expr_restores_self_cursor(&self, expr: &V2Expr) -> bool {
+        match expr {
+            V2Expr::Ident(_, name) => {
+                if name == "self" && self.lookup_var("self").is_none() {
+                    return true;
+                }
+                match self.lookup_var(name) {
+                    Some(Binding::SelfHandle) => true,
+                    Some(Binding::Local { air_name, .. } | Binding::ForeignObject { air_name }) => {
+                        self.saved_self_locals.contains(air_name)
+                    }
+                    _ => {
+                        !self.cursor_moved_here
+                            && matches!(self.tree_ctx, TreeContext::SimOnObject { .. })
+                            && name == "stack_obj"
+                            && self.lookup_var("stack_obj").is_none()
+                    }
+                }
+            }
+            V2Expr::Field { base, field, .. } if field == "id" => {
+                self.expr_restores_self_cursor(base)
+            }
+            _ => false,
+        }
+    }
+
     /// Whether `expr` directly evaluates to `self` or a handle that may alias `self`
-    /// (`self`, `self.id`, `obj: Object` bound to `self`, `let id = self`, `me` in ObjectSelf,
-    /// or `stack_obj` in SimOnObject before it is overwritten with a non-self handle).
+    /// (`self`, `self.id`, `obj: Object` / `ObjectId` bound to `self`, `let id = self`,
+    /// `temp[N]` / `local[N]` holding `self`, `me` in ObjectSelf, or `stack_obj` in SimOnObject
+    /// while it may still hold `self`).
     pub(super) fn expr_may_alias_self(&self, expr: &V2Expr) -> bool {
         match expr {
             V2Expr::Ident(_, name) => {
@@ -591,7 +649,7 @@ impl<'a> TreeLowerer<'a> {
                 match self.lookup_var(name) {
                     Some(Binding::SelfHandle) => return true,
                     Some(Binding::Local { air_name, .. } | Binding::ForeignObject { air_name })
-                        if self.self_alias_locals.contains(air_name) =>
+                        if self.local_air_name_is_self_alias(air_name) =>
                     {
                         return true;
                     }
@@ -614,6 +672,20 @@ impl<'a> TreeLowerer<'a> {
                 false
             }
             V2Expr::Field { base, field, .. } if field == "id" => self.expr_may_alias_self(base),
+            V2Expr::Index { base, index, .. } if matches!(base.as_ref(), V2Expr::Ident(_, b) if (b == "temp" || b == "local") && self.lookup_var(b).is_none()) =>
+            {
+                let V2Expr::Ident(_, b) = base.as_ref() else {
+                    unreachable!()
+                };
+                if let Ok(k) = self.eval_const_i16(index) {
+                    self.self_alias_locals.contains(&format!("{b}[{k}]"))
+                } else {
+                    let prefix = format!("{b}[");
+                    self.self_alias_locals
+                        .iter()
+                        .any(|s| s.starts_with(&prefix))
+                }
+            }
             _ => false,
         }
     }

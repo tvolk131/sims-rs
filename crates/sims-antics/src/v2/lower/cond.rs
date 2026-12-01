@@ -584,7 +584,9 @@ impl<'a> TreeLowerer<'a> {
                     && has_create_dest(args)
                     && !self.user_callable_named(callee, *span)?
                 {
-                    return Ok(Some(self.format_create_object(type_args, args, *span)?.0));
+                    let prim = self.format_create_object(type_args, args, *span)?.0;
+                    self.cursor_moved_here = true;
+                    return Ok(Some(prim));
                 }
                 if !type_args.is_empty() {
                     return Ok(None);
@@ -640,9 +642,10 @@ impl<'a> TreeLowerer<'a> {
                                 .lookup_fn(&self.owner_module, fname, self.in_object_scope)
                                 .is_none() =>
                         {
-                            return Ok(Some(
-                                self.parse_find_best_object(&[], args, *span)?.prim_air,
-                            ));
+                            let prim = self.parse_find_best_object(&[], args, *span)?.prim_air;
+                            self.cursor_moved_here = true;
+                            self.stack_obj_may_be_self = true;
+                            return Ok(Some(prim));
                         }
                         _ => {}
                     }
@@ -1100,6 +1103,7 @@ impl<'a> TreeLowerer<'a> {
                     // `let Some(x) = create_object(...)`).
                     let (prim, _) = self.format_create_object(type_args, args, *span)?;
                     let saved = if has_create_dest(args) {
+                        self.cursor_moved_here = true;
                         None
                     } else {
                         let pre = self.fresh("pre_stack_obj");
@@ -1472,8 +1476,10 @@ impl<'a> TreeLowerer<'a> {
             (then_body, else_body)
         };
         let before_stack_self = self.stack_obj_may_be_self;
+        let before_cursor_moved = self.cursor_moved_here;
         self.lower_branch(inner, result.as_deref_mut())?;
         let after_inner_stack_self = self.stack_obj_may_be_self;
+        let after_inner_cursor_moved = self.cursor_moved_here;
         if looped {
             self.line("break;".to_owned());
         }
@@ -1483,14 +1489,18 @@ impl<'a> TreeLowerer<'a> {
         }
         if looped {
             self.stack_obj_may_be_self = before_stack_self;
+            self.cursor_moved_here = before_cursor_moved;
             self.lower_branch(outer, result)?;
             let after_outer_stack_self = self.stack_obj_may_be_self;
+            let after_outer_cursor_moved = self.cursor_moved_here;
             self.stack_obj_may_be_self = after_inner_stack_self || after_outer_stack_self;
+            self.cursor_moved_here = after_inner_cursor_moved || after_outer_cursor_moved;
             self.line("break;".to_owned());
             self.em.dedent();
             self.line("}".to_owned());
         } else {
             self.stack_obj_may_be_self = before_stack_self || after_inner_stack_self;
+            self.cursor_moved_here = before_cursor_moved || after_inner_cursor_moved;
         }
         Ok(true)
     }

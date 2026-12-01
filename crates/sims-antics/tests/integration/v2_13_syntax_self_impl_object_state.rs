@@ -739,12 +739,10 @@ fn numbered_state_attr_n_lifting_preserves_objd_num_attributes_and_lints_clean()
 
 #[test]
 fn stack_obj_cursor_dispatch_and_clobber_lint() {
-    // After moving `stack_obj = other;`, calling `self.helper(sim)`:
-    // 1. Saves/restores `stack_obj` around `__self_obj` so `helper` runs on `self` (not `other`),
-    //    restoring `stack_obj` on BOTH true and false exits.
-    // 2. Warns `stack_obj_clobber_after_self` (since `stack_obj.helper(sim)` is the direct cursor form).
-    // Calling `stack_obj.helper(sim)` runs directly on `other` with no cursor swap and 0 lint warnings.
-    let self_call = r#"object "Cursor Self" {
+    // 1. In a Sim tree WITHOUT an explicit cursor (`explicit_stack_obj == false`), `self.<field>`
+    //    follows `stack_obj`. Calling `self.bump(sim)` after moving `stack_obj = other;` is a
+    //    compile error rather than silently splitting `self` between `other` and `__self_obj`.
+    let moved_self_call = r#"object "Cursor Self" {
     guid: 0x7F95_0008;
     state count: i16 = 0;
 
@@ -758,30 +756,129 @@ fn stack_obj_cursor_dispatch_and_clobber_lint() {
         if self.bump(sim) {
             stack_obj.attr[0] = 1;
         }
-        self.bump(sim)?;
     }
 }
 "#;
-    let expanded = expand_v2_source_to_objects("cursor_self.antics", self_call, &cfg())
-        .expect("expand cursor_self")
-        .remove(0)
-        .air_source;
+    expect_err(
+        "cursor_self_after_move",
+        moved_self_call,
+        "cannot call 'self.bump(...)' after 'stack_obj' moved",
+    );
+
+    // Restoring `stack_obj = self;` or `stack_obj = saved;` lets `self.bump(sim)` compile directly
+    // with zero cursor-swap instructions.
+    let restored_self_call = r#"object "Cursor Restored" {
+    guid: 0x7F95_000C;
+    state count: i16 = 0;
+
+    #[bhav(id = 4300)] fn bump(&mut self, sim: Sim) -> bool {
+        self.count += 1;
+        self.count > 0
+    }
+
+    #[bhav(id = 4301)] fn caller(&mut self, sim: Sim, other: ObjectId) {
+        let saved = stack_obj;
+        stack_obj = other;
+        stack_obj = saved;
+        self.bump(sim)?;
+        stack_obj = other;
+        stack_obj = self;
+        let _ = self.bump(sim);
+    }
+}
+"#;
+    let expanded =
+        expand_v2_source_to_objects("cursor_restored.antics", restored_self_call, &cfg())
+            .expect("expand cursor_restored")
+            .remove(0)
+            .air_source;
     let caller_at = expanded.find("tree 4301").expect("tree 4301");
     let caller_air = &expanded[caller_at..];
     assert!(
-        caller_air.contains("stack_obj := __self_obj;"),
-        "self.bump(sim) must select __self_obj:\n{caller_air}"
+        !caller_air.contains("stack_obj := stack_obj;")
+            && !caller_air.contains("__pre_stack_obj_")
+            && !caller_air.contains("__call_"),
+        "restored self.bump(sim) must not emit no-op swap or temp local:\n{caller_air}"
+    );
+
+    // 2. In a Sim tree WITH an explicit cursor (`set_to_next`), `self.<field>` already routes
+    //    through `__self_obj`, so `self.bump(sim)` wraps consistently through `__self_obj` and
+    //    restores `stack_obj` on both exits, AND `let _ = self.bump(sim);` uses zero `__call_` locals.
+    let explicit_cursor_call = r#"object "Explicit Cursor Self" {
+    guid: 0x7F95_000D;
+    state count: i16 = 0;
+
+    #[bhav(id = 4300)] fn bump(&mut self, sim: Sim) -> bool {
+        self.count += 1;
+        self.count > 0
+    }
+
+    #[bhav(id = 4301)] fn caller(&mut self, sim: Sim) {
+        let _ = set_to_next(0);
+        if self.bump(sim) {
+            self.count += 1;
+        }
+        stack_obj.attr[0] = 1;
+    }
+
+    #[bhav(id = 4302)] fn caller_discard(&mut self, sim: Sim) {
+        let _ = set_to_next(0);
+        let _ = self.bump(sim);
+        stack_obj.attr[0] = 1;
+    }
+}
+"#;
+    let expanded =
+        expand_v2_source_to_objects("explicit_cursor.antics", explicit_cursor_call, &cfg())
+            .expect("expand explicit_cursor")
+            .remove(0)
+            .air_source;
+    let caller_at = expanded.find("tree 4301").expect("tree 4301");
+    let discard_at = expanded.find("tree 4302").expect("tree 4302");
+    let caller_air = &expanded[caller_at..discard_at];
+    let discard_air = &expanded[discard_at..];
+    assert!(
+        caller_air.contains("stack_obj := __self_obj;")
+            && caller_air.contains("stack_obj := __pre_stack_obj_"),
+        "explicit-cursor if self.bump(sim) must select __self_obj and restore stack_obj:\n{caller_air}"
     );
     assert!(
-        caller_air.contains("stack_obj := __pre_stack_obj_"),
-        "self.bump(sim) must restore stack_obj after call:\n{caller_air}"
+        discard_air.contains("stack_obj := __self_obj;")
+            && discard_air.contains("stack_obj := __pre_stack_obj_")
+            && !discard_air.contains("__call_"),
+        "discarded explicit-cursor self.bump(sim) must restore stack_obj without __call_ local:\n{discard_air}"
     );
-    let diags = lint_v2_source(self_call, "cursor_self.antics").expect("lint cursor_self");
+
+    // 3. Before the first cursor move, `self.bump(sim)` emits NO no-op `stack_obj := stack_obj;`
+    //    and NO `__pre_stack_obj_` save/restore (even if `stack_obj` moves later in the tree).
+    let before_move_call = r#"object "Cursor Before Move" {
+    guid: 0x7F95_000E;
+    state count: i16 = 0;
+
+    #[bhav(id = 4300)] fn bump(&mut self, sim: Sim) -> bool {
+        self.count += 1;
+        self.count > 0
+    }
+
+    #[bhav(id = 4301)] fn caller(&mut self, sim: Sim, other: ObjectId) {
+        let _ = self.bump(sim);
+        stack_obj = other;
+        stack_obj.attr[0] = 1;
+    }
+}
+"#;
+    let expanded =
+        expand_v2_source_to_objects("cursor_before_move.antics", before_move_call, &cfg())
+            .expect("expand cursor_before_move")
+            .remove(0)
+            .air_source;
+    let caller_at = expanded.find("tree 4301").expect("tree 4301");
+    let caller_air = &expanded[caller_at..];
     assert!(
-        diags
-            .iter()
-            .any(|d| d.rule == "stack_obj_clobber_after_self"),
-        "self.bump(sim) after stack_obj move must warn: {diags:#?}"
+        !caller_air.contains("stack_obj := stack_obj;")
+            && !caller_air.contains("__pre_stack_obj_")
+            && !caller_air.contains("__call_"),
+        "pre-move self.bump(sim) must not emit redundant swap or temp local:\n{caller_air}"
     );
 
     let stack_call = r#"object "Cursor StackObj" {
@@ -1301,4 +1398,216 @@ object "Derived Pos" from Base {
 "#,
         "in an object lifecycle hook ('impl Object')",
     );
+}
+
+#[test]
+fn round2_review_regressions_exhaustive() {
+    // H1: Inline helper receiving `ObjectId` or typed `Self` handle cannot mutate `self` under `&self`
+    // (direct, chained through another inline helper, or copied into a local).
+    let h1_cases = [
+        (
+            "inline_object_id_direct",
+            "fn write_id(o: ObjectId) { o.attr[0] = 9; }",
+            "write_id(self.id);",
+        ),
+        (
+            "inline_object_id_chain",
+            "fn write_id(o: ObjectId) { o.attr[0] = 9; }\nfn relay(o: ObjectId) { write_id(o); }",
+            "relay(self.id);",
+        ),
+        (
+            "inline_object_id_local_copy",
+            "fn write_id(o: ObjectId) { let q = o; q.attr[0] = 9; }",
+            "write_id(self.id);",
+        ),
+        (
+            "inline_named_self_handle",
+            "fn write_self(o: Self) { o.count = 9; }",
+            "for p in objects_of::<Self>() { write_self(p); }",
+        ),
+    ];
+    for (name, helpers, body) in h1_cases {
+        let make = |recv: &str| {
+            format!(
+                "object \"H1 Probe\" {{\n\
+                     guid: 0x7F95_0031;\n\
+                     state count: i16 = 0;\n\
+                     {helpers}\n\
+                     #[bhav] fn check({recv}) {{ {body} }}\n\
+                 }}\n"
+            )
+        };
+        expect_err(
+            &format!("ro_{name}"),
+            &make("&self"),
+            "cannot mutate 'self'",
+        );
+        compile_ok(&format!("mut_{name}"), &make("&mut self"));
+    }
+
+    // M1: Loop back-edge restoration of `stack_obj` to `self` is caught across `loop`, `while`,
+    // `for _ in 0..2`, `for i in 0..2`, and labeled `'outer: loop`.
+    let m1_cases = [
+        (
+            "loop_backedge",
+            "stack_obj = other; loop { stack_obj.attr[0] = 9; stack_obj = self.id; }",
+        ),
+        (
+            "labeled_loop_backedge",
+            "stack_obj = other; 'outer: loop { stack_obj.attr[0] = 9; stack_obj = self.id; if temp[0] == 1 { break 'outer; } }",
+        ),
+        (
+            "while_backedge",
+            "stack_obj = other; while temp[0] == 1 { stack_obj.attr[0] = 9; stack_obj = self.id; }",
+        ),
+        (
+            "counted_for_backedge",
+            "stack_obj = other; for _ in 0..2 { stack_obj.attr[0] = 9; stack_obj = self.id; }",
+        ),
+        (
+            "range_for_backedge",
+            "stack_obj = other; for i in 0..2 { temp[0] = i; stack_obj.attr[0] = 9; stack_obj = self.id; }",
+        ),
+    ];
+    for (name, body) in m1_cases {
+        let make = |recv: &str| {
+            format!(
+                "object \"M1 Probe\" {{\n\
+                     guid: 0x7F95_0032;\n\
+                     #[bhav] fn check({recv}, sim: Sim, other: ObjectId) {{ {body} }}\n\
+                 }}\n"
+            )
+        };
+        expect_err(
+            &format!("ro_{name}"),
+            &make("&self"),
+            "cannot mutate 'self'",
+        );
+        compile_ok(&format!("mut_{name}"), &make("&mut self"));
+    }
+
+    // M2: `set_to_next(...)` and `find_best_object(...)` do NOT prove `stack_obj != self`.
+    let m2_cases = [
+        (
+            "set_to_next_attr",
+            "let _ = set_to_next(0); stack_obj.attr[0] = 1;",
+            "cannot mutate 'self'",
+        ),
+        (
+            "set_to_next_mut_sim",
+            "if set_to_next(0) { stack_obj.bump(sim); }",
+            "cannot call '&mut self' method 'bump'",
+        ),
+        (
+            "move_then_set_to_next_attr",
+            "stack_obj = other; if set_to_next(0) { stack_obj.attr[0] = 1; }",
+            "cannot mutate 'self'",
+        ),
+        (
+            "find_best_object_attr",
+            "stack_obj = other; if find_best_object(prep) { stack_obj.attr[0] = 1; }",
+            "cannot mutate 'self'",
+        ),
+    ];
+    for (name, body, needle) in m2_cases {
+        let make = |recv: &str| {
+            format!(
+                "object \"M2 Probe\" {{\n\
+                     guid: 0x7F95_0033;\n\
+                     state count: i16 = 0;\n\
+                     #[bhav] fn bump(&mut self, sim: Sim) {{ self.count += 1; }}\n\
+                     #[bhav] fn check({recv}, sim: Sim, other: ObjectId) {{ {body} }}\n\
+                 }}\n"
+            )
+        };
+        expect_err(&format!("ro_{name}"), &make("&self"), needle);
+        compile_ok(&format!("mut_{name}"), &make("&mut self"));
+    }
+
+    // M3: `temp[N]` and `local[N]` (including `#[slot(N)]` bridged to `local[N]`) track `self`
+    // aliases so `stack_obj = temp[0];` / `stack_obj = local[0];` cannot bypass `&self`.
+    let m3_cases = [
+        (
+            "temp_slot_alias",
+            "temp[0] = self.id; stack_obj = other; stack_obj = temp[0]; stack_obj.attr[0] = 9;",
+        ),
+        (
+            "local_slot_alias",
+            "local[0] = self.id; stack_obj = other; stack_obj = local[0]; stack_obj.attr[0] = 9;",
+        ),
+        (
+            "pinned_slot_to_raw_local_alias",
+            "#[slot(0)] let saved = self.id; stack_obj = other; stack_obj = local[0]; stack_obj.attr[0] = 9;",
+        ),
+    ];
+    for (name, body) in m3_cases {
+        let make = |recv: &str| {
+            format!(
+                "object \"M3 Probe\" {{\n\
+                     guid: 0x7F95_0034;\n\
+                     #[bhav] fn check({recv}, sim: Sim, other: ObjectId) {{ {body} }}\n\
+                 }}\n"
+            )
+        };
+        expect_err(
+            &format!("ro_{name}"),
+            &make("&self"),
+            "cannot mutate 'self'",
+        );
+        compile_ok(&format!("mut_{name}"), &make("&mut self"));
+    }
+
+    // M4: `objects_of::<Self>()`, `objects_by_guid(own_guid)`, and `find_best_object::<Self>(...)`
+    // may yield `self`, so mutating through their bound item is rejected under `&self`.
+    let m4_cases = [
+        (
+            "objects_of_self_direct",
+            "for p in objects_of::<Self>() { p.count = 2; }",
+        ),
+        (
+            "objects_of_self_via_stack_obj",
+            "for p in objects_of::<Self>() { stack_obj = p; stack_obj.attr[0] = 1; }",
+        ),
+        (
+            "objects_by_own_guid",
+            "for p in objects_by_guid(0x7F95_0035) { p.attr[0] = 1; }",
+        ),
+        (
+            "find_best_object_self",
+            "let Some(p) = find_best_object::<Self>(prep) else { return; }; p.count = 2;",
+        ),
+    ];
+    for (name, body) in m4_cases {
+        let make = |recv: &str| {
+            format!(
+                "object \"M4 Probe\" {{\n\
+                     guid: 0x7F95_0035;\n\
+                     state count: i16 = 0;\n\
+                     functional prep {{ score: 50; run(&mut self, sim) {{ temp[0] = sim.age; }} }}\n\
+                     #[bhav] fn check({recv}, sim: Sim) {{ {body} }}\n\
+                 }}\n"
+            )
+        };
+        expect_err(
+            &format!("ro_{name}"),
+            &make("&self"),
+            "cannot mutate 'self'",
+        );
+        compile_ok(&format!("mut_{name}"), &make("&mut self"));
+    }
+
+    // L3: Missing `self.load()`, `self.reset()`, and `self.cleanup()` all report `"declares none"`
+    // consistently with `self.init()` and `self.run()`.
+    for hook in ["init", "run", "load", "reset", "cleanup"] {
+        expect_err(
+            &format!("missing_hook_{hook}"),
+            &format!(
+                "object \"No Hook\" {{\n\
+                     guid: 0x7F95_0036;\n\
+                     #[bhav] fn probe(&mut self) {{ self.{hook}(); }}\n\
+                 }}\n"
+            ),
+            "declares none",
+        );
+    }
 }

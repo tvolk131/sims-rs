@@ -1009,7 +1009,10 @@ impl<'a> TreeLowerer<'a> {
             None => true,
         };
         if writes_stack_obj {
-            self.stack_obj_may_be_self = false;
+            // `set_to_next` leaves `stack_obj` unchanged on its false exit and searches can land on
+            // `self`, so it moves the cursor and may leave `stack_obj` aliasing `self`.
+            self.cursor_moved_here = true;
+            self.stack_obj_may_be_self = true;
         }
         match (mode, bound.get("local")) {
             (9, Some(arg)) => {

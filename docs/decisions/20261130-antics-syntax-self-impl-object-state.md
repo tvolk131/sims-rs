@@ -91,10 +91,21 @@ object "Demo Lamp" {
 - **Method-call qualification & Sim cursor semantics:**
   - Calling a `&self`/`&mut self` object/template method, non-inherit `#[bhav] fn`, or lifecycle
     hook requires `self.method(...)`; bare calls are rejected with migration errors.
-  - In a Sim-on-object tree that moves `stack_obj`, `self.<sim_method>(sim, ...)` saves/restores
-    `stack_obj` around `__self_obj` (on both true and false exits) so the callee runs on `self`,
-    while `stack_obj.<sim_method>(sim, ...)` calls the Sim-on-object tree directly on the current
-    `stack_obj` cursor with zero extra instructions.
+  - In a Sim-on-object tree:
+    - Before `stack_obj` moves, `self.<sim_method>(sim, ...)` calls directly with zero extra
+      cursor instructions (and `let _ = self.<sim_method>(sim, ...)` allocates zero locals).
+    - After `stack_obj` moves in an explicit-cursor tree (`set_to_next`, `find_best_object`, or
+      `create_object(..., dest: stack_obj)` — where `self.<field>` already routes through
+      `__self_obj`), `self.<sim_method>(sim, ...)` wraps consistently around `__self_obj` and
+      restores `stack_obj` on both true and false exits (with zero `__call_` locals on
+      `let _ = ...`).
+    - After `stack_obj` moves in a tree without an explicit cursor (where `self.<field>` follows
+      `stack_obj`), `self.<sim_method>(sim, ...)` is rejected with a diagnostic directing the
+      author to `stack_obj.<sim_method>(sim, ...)` or `stack_obj = self;` so `self` never splits
+      between two targets.
+    - `stack_obj.<sim_method>(sim, ...)` calls the Sim-on-object tree directly on the current
+      `stack_obj` cursor with zero extra instructions and zero `stack_obj_clobber_after_self`
+      warnings.
   - Calling a receiverless helper or free function with `self.f(...)` is rejected.
   - `let _ = self.method(...)` lowers through the zero-local discard path for `-> bool` / `-> Result`
     helpers and `#[bhav]` trees.
@@ -108,11 +119,17 @@ object "Demo Lamp" {
     (`inc_lt`/`dec_gt`/helper args), implicit-target primitives (`snap`, `grab`, `drop`, `drop_onto`,
     `burn`, `find_location`, `change_suit`, `manage_inventory`, `gosub_found_action`,
     `run_tree_by_name`, `set_headline`, `notify_out_of_idle`), calling `&mut self` methods,
-    mutating through aliases (`obj: Object`, `let id = self`, `let id = self.id`, `me` in ObjectSelf,
-    `stack_obj` in SimOnObject while it may still hold `self`), indirect mutations or `raw { ... }`
-    inside receiverless associated/free helpers or `defer { ... }` blocks, and calling a
-    `context = inherit` tree that mutates `me` (from ObjectSelf `&self`) or `stack_obj` / `&mut self`
-    Sim callees (from SimOnObject `&self`).
+    mutating through static aliases (`obj: Object`, `ObjectId` / `Self` inline helper parameters,
+    `let`, `temp[N]`, `local[N]`, `#[slot(N)]` bridged with `local[N]`, `me` in ObjectSelf,
+    `stack_obj` in SimOnObject across branches, loop back-edges, `set_to_next`, and
+    `find_best_object`, plus `objects_of::<Self>()`, `objects_by_guid(own_guid)`, and
+    `find_best_object::<Self>(...)`), indirect mutations or `raw { ... }` inside receiverless
+    associated/free helpers or `defer { ... }` blocks, and calling a `context = inherit` tree that
+    mutates `me` (from ObjectSelf `&self`) or `stack_obj` / `&mut self` Sim callees (from
+    SimOnObject `&self`).
+  - *Static-alias scope boundary:* opaque cross-frame `ObjectId` parameters (passed from callers)
+    and untyped `lot.objects()` handles cannot be statically proved disjoint from `self` and are
+    outside compile-time alias tracking.
 
 ### 2.3 Numbered `#[slot(N)] state attr_N: i16;` lifting & `OBJD.num_attributes` preservation
 
@@ -147,4 +164,63 @@ object "Demo Lamp" {
 
 ## 4. Verification
 
-*(Pending final pre-PR verification and two independent review rounds.)*
+- **Unit, CLI, & integration tests:**
+  - `cargo test --release -p sims-antics`: 218 unit + 2 bin + 1,516 integration = 1,736/1,736
+    passing (including new `v2_13_syntax_self_impl_object_state` covering `impl Object` hooks,
+    template inheritance, explicit `&self`/`&mut self` enforcement across aliases and implicit-target
+    primitives, `context = inherit` effect propagation, Sim `stack_obj` cursor dispatch and
+    `stack_obj_clobber_after_self`, numbered `#[slot(N)] state attr_N: i16;` lifting preserving
+    `OBJD.num_attributes`, crisp migration diagnostics for every removed form, plus Round 1 &
+    Round 2 review regressions).
+  - `cargo test --workspace --exclude sims-antics`: 0 failures across all other workspace crates.
+  - `cargo fmt --all -- --check`, `cargo check -p sims-antics --no-default-features`,
+    `cargo clippy --workspace --all-targets -- -D warnings`: all pass with 0 warnings.
+- **`open-pack/` parity:**
+  - 100% byte-identical FAR/IFF/WAV output vs `dcd0356eb` (#593) (65/65 files SHA-256 identical).
+  - `sims-antics fmt --check open-pack`: exit 0.
+  - `sims-antics lint --deny-warnings open-pack`: 0 warnings.
+  - `sims-antics test open-pack`: 156/156 passing.
+  - Exercises 4 `impl Object` blocks, 34 `&self` receivers, and 67 `&mut self` receivers across
+    all 25 `.antics` files in `open-pack/`.
+- **Independent review rounds:**
+  - **Round 1 (`gpt-6.2-sol`, `reasoningEffort: "high"` — 5 High, 4 Medium, 2 Low; fixed in
+    `8117d3757`):** eliminated compiler panic when a free helper calls an object method in
+    condition/value position; closed `&self` escape paths through `obj: Object` params,
+    `let id = self|self.id`, `me`, `stack_obj` in Sim trees before unconditional move,
+    `refresh(target: 0|1|me|stack_obj)`, implicit-target primitives, receiverless associated
+    helpers, `defer { ... }`, and `context = inherit` `me`/`stack_obj` effects; added
+    `stack_obj.<method>(sim, ...)` direct cursor dispatch; lifted all 5 `impl Object` hooks
+    (`init`/`run`/`load`/`reset`/`cleanup`) and supported `self.load()`/`self.reset()`/`self.cleanup()`;
+    added declaration-time checks for collisions with built-in `self.*` / `impl Object` hooks and
+    unused receiverless helpers referencing `self`; fixed inherited `state` slot crediting in
+    `unused_decl` and composed template+object `pin_sites`; updated stale `"init/main"` wording.
+  - **Round 2 (`claude-opus-5-5`, high effort — 2 High, 4 Medium, 4 Low; fixed in final commit):**
+    propagated `self` aliasing into `ObjectId` and typed `Self` inline helper parameters;
+    unified Sim cursor semantics (`self.<sim_method>(sim, ...)` emits zero extra nodes before the
+    first cursor move, wraps uniformly via `__self_obj` in explicit-cursor trees, and errors in
+    non-explicit-cursor trees once `stack_obj` moves); added loop back-edge fixpoint checking in
+    both compiler and lifter; stopped `set_to_next` / `find_best_object` from clearing
+    `stack_obj_may_be_self`; extended self-alias tracking to `temp[N]`, `local[N]`,
+    `#[slot(N)] <-> local[N]`, `objects_of::<Self>()`, `objects_by_guid(own_guid)`, and
+    `find_best_object::<Self>(...)`; extended zero-local `let _ = self.<sim_method>(...)` discard
+    to wrapped explicit-cursor calls; unified `"declares none"` diagnostics across all 5 lifecycle
+    hooks; filled in this ADR verification section and documented the static-alias scope boundary.
+- **Full 1,191-object relift (behavioral + strict, 26,206 trees each, vs `dcd0356eb` baseline):**
+
+| Metric | Behavioral (baseline -> new) | Strict (baseline -> new) |
+| --- | --- | --- |
+| Objects lifted / errors | 1,191 / 0 | 1,191 / 0 |
+| `Identical` / `Equivalent` / `Inconclusive` / `Omitted` / `Different` | 1,153 / 6,393 / 18,659 / 1 / **0** (0 diffs) | 4,808 / 2,738 / 18,659 / 1 / **0** -> 4,807 / 2,739 / 18,659 / 1 / **0** (1 `Identical -> Equivalent`, 0 `Different`) |
+| `raw { }` blocks / lines | 2,716 -> **2,705** (-11) / 49,416 -> **49,294** (-122) | 13,243 -> **13,190** (-53) / 230,140 -> **229,266** (-874) |
+| Legacy syntax outside `raw { }` | **0** | **0** |
+| `sims-antics fmt --check` | 1,191 / 1,191 canonical (exit 0) | 1,191 / 1,191 canonical (exit 0) |
+| Standalone `sims-antics check` | 1,191 / 1,191 ok (0 failures) | 1,191 / 1,191 ok (0 failures) |
+| `sims-antics lint --json` delta | 1,087 -> 1,087 (**0** per-file diffs) | 1,077 -> **1,071** (-6 `manual_raw_has_builtin`, 0 regressions) |
+
+  Across the 1,191 behavioral lifted objects, the new syntax exercises 725 `impl Object` blocks
+  (278 `fn init`, 310 `fn run`, 552 `fn load`, 43 `fn reset`, 26 `fn cleanup`), 7,341 `&self` and
+  13,339 `&mut self` receivers, 11,652 `stack_obj.<method>(...)` cursor calls, 3,915
+  `#[slot(N)] state attr_N: i16;` declarations, and 21,459 `self.attr_N` accesses.
+- **Repository hygiene & temp cleanliness:**
+  - `python3 scripts/check_repository.py --history HEAD`: 0 violations.
+  - `$TMPDIR`: 0 leaked `sims-antics` temporary files.

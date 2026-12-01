@@ -65,7 +65,7 @@ impl<'a> TreeLowerer<'a> {
                 Err(refusal) => Err(Error::at(span, refusal.clone())),
             };
         }
-        if matches!(method, "init" | "run")
+        if matches!(method, "init" | "run" | "load" | "reset" | "cleanup")
             && self
                 .env
                 .lookup_fn(&self.owner_module, method, self.in_object_scope)
@@ -83,9 +83,15 @@ impl<'a> TreeLowerer<'a> {
 
     /// Resolves `receiver.<method>(...)` against object `#[bhav] fn`s and lifecycle hooks.
     /// Returns `(sig, wrap_self_cursor)`:
-    /// - `self.<method>(...)`: resolves private trees & lifecycle hooks; sets `wrap_self_cursor`
-    ///   when calling a `SimOnObject` tree from a `SimOnObject` caller whose cursor may have moved
-    ///   off `self`.
+    /// - `self.<method>(...)`: resolves private trees & lifecycle hooks. In a `SimOnObject` caller:
+    ///   - Before `stack_obj` moves (`!cursor_moved_here`), calls directly with `wrap = false` (no
+    ///     extra cursor nodes).
+    ///   - After `stack_obj` moves in an explicit-cursor tree (`explicit_stack_obj == true`, where
+    ///     `self.<field>` also routes through `__self_obj`), sets `wrap = true` so `self` is
+    ///     preserved uniformly.
+    ///   - After `stack_obj` moves in a tree without an explicit cursor (`!explicit_stack_obj`,
+    ///     where `self.<field>` follows `stack_obj`), refuses `self.<method>(...)` with a diagnostic
+    ///     pointing to `stack_obj.<method>(...)` or `stack_obj = self;`.
     /// - `stack_obj.<method>(sim, ...)`: in a `SimOnObject` tree, calls a `SimOnObject` `#[bhav] fn`
     ///   directly on the current `stack_obj` cursor (`wrap_self_cursor = false`), enforcing `&self`
     ///   mutability if `stack_obj` may still alias `self`.
@@ -99,9 +105,23 @@ impl<'a> TreeLowerer<'a> {
             let Some(sig) = self.resolve_self_callable(method, span)? else {
                 return Ok(None);
             };
-            let wrap = sig.context == CallContext::SimOnObject
+            let wrap = if sig.context == CallContext::SimOnObject
                 && matches!(self.tree_ctx, TreeContext::SimOnObject { .. })
-                && (self.self_stack_target() != "stack_obj" || self.cursor_may_be_moved());
+                && self.cursor_moved_here
+            {
+                if self.explicit_stack_obj {
+                    true
+                } else {
+                    return Err(Error::at(
+                        span,
+                        format!(
+                            "cannot call 'self.{method}(...)' after 'stack_obj' moved: in a Sim tree without an explicit cursor, 'self' follows 'stack_obj' — write 'stack_obj.{method}(...)' to call on the moved object, or restore 'stack_obj = self;' first"
+                        ),
+                    ));
+                }
+            } else {
+                false
+            };
             return Ok(Some((sig, wrap)));
         }
         if self.is_stack_obj_receiver_expr(receiver)

@@ -12159,12 +12159,14 @@ fn analyze_emitted_tree(
     let mut inherit_sim_calls = Vec::new();
     // Tracks whether `stack_obj` has been overwritten with a non-self value along the linear
     // body (conservatively true at entry in Sim/inherit trees, cleared only on direct
-    // `stack_obj = <non-self>` or `set_to_next(...)` at depth 0, restored if `stack_obj` is
-    // assigned from `self` or a local/slot previously holding `self`/`stack_obj`).
+    // `stack_obj = <non-self>` at depth 0, restored if `stack_obj` is assigned from `self` or a
+    // local/slot/temp previously holding `self`/`stack_obj`). `set_to_next` does not clear it
+    // (the false branch leaves `stack_obj` unchanged and searches may land on `self`).
     let mut stack_obj_may_be_self = sim || inherits;
     let mut self_alias_vars: BTreeSet<String> = BTreeSet::new();
     let mut self_alias_raw_locals: BTreeSet<i64> = BTreeSet::new();
-    let mut brace_depth = 0usize;
+    let mut self_alias_raw_temps: BTreeSet<i64> = BTreeSet::new();
+    let mut restored_stack_in_nested = false;
     let kind = |idx: usize| tokens.get(idx).map(|t| &t.kind);
     let is_ident = |idx: usize, s: &str| matches!(kind(idx), Some(K::Ident(n)) if n == s);
     let is_assign_op = |k: &K| {
@@ -12195,427 +12197,456 @@ fn analyze_emitted_tree(
         j.saturating_sub(1)
     };
 
-    for i in 0..tokens.len() {
-        let is_self_root = |idx: usize,
-                            stack_may_self: bool,
-                            aliases: &BTreeSet<String>,
-                            raw_locals: &BTreeSet<i64>| {
-            is_ident(idx, "self")
-                || (!sim && !inherits && is_ident(idx, "me"))
-                || (sim && stack_may_self && is_ident(idx, "stack_obj"))
-                || matches!(kind(idx), Some(K::Ident(n)) if aliases.contains(n.as_str()))
-                || (is_ident(idx, "local")
-                    && matches!(kind(idx + 1), Some(K::LBracket))
-                    && matches!(kind(idx + 2), Some(K::Int(n)) if raw_locals.contains(n))
-                    && matches!(kind(idx + 3), Some(K::RBracket)))
-        };
-        let prev_is_dot = matches!(i.checked_sub(1).and_then(kind), Some(K::Dot));
-        let prev_is_colon2 = matches!(i.checked_sub(1).and_then(kind), Some(K::ColonColon));
-        match &tokens[i].kind {
-            K::LBrace => brace_depth += 1,
-            K::RBrace => brace_depth = brace_depth.saturating_sub(1),
-            K::RawBlock(_) => {
-                mutates_self = true;
-                mutates_me = true;
-                mutates_stack_obj = true;
+    for pass in 0..2 {
+        if pass == 1 {
+            if !restored_stack_in_nested {
+                break;
             }
-            K::Amp if is_ident(i + 1, "mut") => {
-                if is_self_root(
-                    i + 2,
-                    stack_obj_may_be_self,
-                    &self_alias_vars,
-                    &self_alias_raw_locals,
-                ) {
-                    mutates_self = true;
-                }
-                if is_ident(i + 2, "me") {
-                    mutates_me = true;
-                }
-                if stack_obj_may_be_self && is_ident(i + 2, "stack_obj") {
-                    mutates_stack_obj = true;
-                }
-            }
-            K::Ident(w) => {
-                // Track local/slot bindings that capture `self`, `me`, or `stack_obj`.
-                if !prev_is_dot && !prev_is_colon2 {
-                    if w == "local"
-                        && matches!(kind(i + 1), Some(K::LBracket))
-                        && let Some(K::Int(slot)) = kind(i + 2)
-                        && matches!(kind(i + 3), Some(K::RBracket))
-                        && matches!(kind(i + 4), Some(K::Assign))
-                        && is_self_root(
-                            i + 5,
-                            stack_obj_may_be_self,
-                            &self_alias_vars,
-                            &self_alias_raw_locals,
-                        )
-                    {
-                        self_alias_raw_locals.insert(*slot);
-                    } else if w != "stack_obj" && w != "temp" && w != "param" && w != "local" {
-                        let rhs_idx = if matches!(kind(i + 1), Some(K::Assign)) {
-                            Some(i + 2)
-                        } else if matches!(kind(i + 1), Some(K::Colon)) {
-                            let mut k = i + 2;
-                            while k < tokens.len()
-                                && !matches!(tokens[k].kind, K::Assign | K::Semicolon | K::LBrace)
-                            {
-                                k += 1;
-                            }
-                            matches!(kind(k), Some(K::Assign)).then_some(k + 1)
-                        } else {
-                            None
-                        };
-                        if let Some(rhs) = rhs_idx
-                            && is_self_root(
-                                rhs,
-                                stack_obj_may_be_self,
-                                &self_alias_vars,
-                                &self_alias_raw_locals,
-                            )
-                        {
-                            self_alias_vars.insert(w.clone());
-                        }
+            stack_obj_may_be_self = sim || inherits;
+        }
+        let mut brace_depth = 0usize;
+        for i in 0..tokens.len() {
+            let is_self_root = |idx: usize,
+                                stack_may_self: bool,
+                                aliases: &BTreeSet<String>,
+                                raw_locals: &BTreeSet<i64>,
+                                raw_temps: &BTreeSet<i64>| {
+                is_ident(idx, "self")
+                    || (!sim && !inherits && is_ident(idx, "me"))
+                    || (sim && stack_may_self && is_ident(idx, "stack_obj"))
+                    || matches!(kind(idx), Some(K::Ident(n)) if aliases.contains(n.as_str()))
+                    || (is_ident(idx, "local")
+                        && matches!(kind(idx + 1), Some(K::LBracket))
+                        && matches!(kind(idx + 2), Some(K::Int(n)) if raw_locals.contains(n))
+                        && matches!(kind(idx + 3), Some(K::RBracket)))
+                    || (is_ident(idx, "temp")
+                        && matches!(kind(idx + 1), Some(K::LBracket))
+                        && matches!(kind(idx + 2), Some(K::Int(n)) if raw_temps.contains(n))
+                        && matches!(kind(idx + 3), Some(K::RBracket)))
+            };
+            let prev_is_dot = matches!(i.checked_sub(1).and_then(kind), Some(K::Dot));
+            let prev_is_colon2 = matches!(i.checked_sub(1).and_then(kind), Some(K::ColonColon));
+            match &tokens[i].kind {
+                K::LBrace => {
+                    brace_depth += 1;
+                    if pass == 1 && restored_stack_in_nested {
+                        stack_obj_may_be_self = true;
                     }
                 }
-                // Linear `stack_obj = <rhs>` tracking at top-level block depth.
-                if w == "stack_obj"
-                    && !prev_is_dot
-                    && !prev_is_colon2
-                    && matches!(kind(i + 1), Some(K::Assign))
-                {
-                    let rhs_is_self = is_self_root(
+                K::RBrace => brace_depth = brace_depth.saturating_sub(1),
+                K::RawBlock(_) => {
+                    mutates_self = true;
+                    mutates_me = true;
+                    mutates_stack_obj = true;
+                }
+                K::Amp if is_ident(i + 1, "mut") => {
+                    if is_self_root(
                         i + 2,
                         stack_obj_may_be_self,
                         &self_alias_vars,
                         &self_alias_raw_locals,
-                    ) || is_ident(i + 2, "stack_obj");
-                    if rhs_is_self {
-                        stack_obj_may_be_self = true;
-                    } else if brace_depth == 0 {
-                        stack_obj_may_be_self = false;
+                        &self_alias_raw_temps,
+                    ) {
+                        mutates_self = true;
+                    }
+                    if is_ident(i + 2, "me") {
+                        mutates_me = true;
+                    }
+                    if stack_obj_may_be_self && is_ident(i + 2, "stack_obj") {
+                        mutates_stack_obj = true;
                     }
                 }
-                if w == "set_to_next"
-                    && !prev_is_dot
-                    && !prev_is_colon2
-                    && matches!(kind(i + 1), Some(K::LParen))
-                    && brace_depth == 0
-                {
-                    let rparen = find_matching_rparen(i + 1);
-                    let mut has_non_stack_dest = false;
-                    for k in (i + 2)..rparen {
-                        if is_ident(k, "dest")
-                            && matches!(kind(k + 1), Some(K::Colon))
-                            && !is_ident(k + 2, "stack_obj")
+                K::Ident(w) => {
+                    // Track local/slot/temp bindings that capture `self`, `me`, or `stack_obj`.
+                    if !prev_is_dot && !prev_is_colon2 {
+                        if (w == "local" || w == "temp")
+                            && matches!(kind(i + 1), Some(K::LBracket))
+                            && let Some(K::Int(slot)) = kind(i + 2)
+                            && matches!(kind(i + 3), Some(K::RBracket))
+                            && matches!(kind(i + 4), Some(K::Assign))
+                            && is_self_root(
+                                i + 5,
+                                stack_obj_may_be_self,
+                                &self_alias_vars,
+                                &self_alias_raw_locals,
+                                &self_alias_raw_temps,
+                            )
                         {
-                            has_non_stack_dest = true;
-                        }
-                    }
-                    if !has_non_stack_dest {
-                        stack_obj_may_be_self = false;
-                    }
-                }
-                // Implicit-target primitive builtins (`snap`, `grab`, `drop`, `drop_onto`, `burn`, ...).
-                if !prev_is_dot && !prev_is_colon2 && matches!(kind(i + 1), Some(K::LParen)) {
-                    match prim_self_effect(w.as_str()) {
-                        PrimSelfEffect::None => {}
-                        PrimSelfEffect::MutatesMe => {
-                            mutates_me = true;
-                            if !sim {
-                                mutates_self = true;
+                            if w == "local" {
+                                self_alias_raw_locals.insert(*slot);
+                            } else {
+                                self_alias_raw_temps.insert(*slot);
                             }
-                        }
-                        PrimSelfEffect::MutatesStackObj => {
-                            if stack_obj_may_be_self {
-                                mutates_stack_obj = true;
-                                if sim {
-                                    mutates_self = true;
+                        } else if w != "stack_obj" && w != "temp" && w != "param" && w != "local" {
+                            let rhs_idx = if matches!(kind(i + 1), Some(K::Assign)) {
+                                Some(i + 2)
+                            } else if matches!(kind(i + 1), Some(K::Colon)) {
+                                let mut k = i + 2;
+                                while k < tokens.len()
+                                    && !matches!(
+                                        tokens[k].kind,
+                                        K::Assign | K::Semicolon | K::LBrace
+                                    )
+                                {
+                                    k += 1;
                                 }
-                            }
-                        }
-                        PrimSelfEffect::MutatesBoth => {
-                            mutates_me = true;
-                            if stack_obj_may_be_self {
-                                mutates_stack_obj = true;
-                            }
-                            if !sim || stack_obj_may_be_self {
-                                mutates_self = true;
+                                matches!(kind(k), Some(K::Assign)).then_some(k + 1)
+                            } else {
+                                None
+                            };
+                            if let Some(rhs) = rhs_idx
+                                && is_self_root(
+                                    rhs,
+                                    stack_obj_may_be_self,
+                                    &self_alias_vars,
+                                    &self_alias_raw_locals,
+                                    &self_alias_raw_temps,
+                                )
+                            {
+                                self_alias_vars.insert(w.clone());
                             }
                         }
                     }
-                    if w == "refresh" {
-                        let rparen = find_matching_rparen(i + 1);
-                        let mut target_tok = None;
-                        for k in (i + 2)..rparen {
-                            if is_ident(k, "target") && matches!(kind(k + 1), Some(K::Colon)) {
-                                target_tok = Some(k + 2);
-                                break;
+                    // Linear `stack_obj = <rhs>` tracking at top-level block depth.
+                    if w == "stack_obj"
+                        && !prev_is_dot
+                        && !prev_is_colon2
+                        && matches!(kind(i + 1), Some(K::Assign))
+                    {
+                        let rhs_is_self = is_self_root(
+                            i + 2,
+                            stack_obj_may_be_self,
+                            &self_alias_vars,
+                            &self_alias_raw_locals,
+                            &self_alias_raw_temps,
+                        ) || is_ident(i + 2, "stack_obj");
+                        if rhs_is_self {
+                            stack_obj_may_be_self = true;
+                            if brace_depth > 0 {
+                                restored_stack_in_nested = true;
+                            }
+                        } else if brace_depth == 0 {
+                            stack_obj_may_be_self = false;
+                        }
+                    }
+                    // Implicit-target primitive builtins (`snap`, `grab`, `drop`, `drop_onto`, `burn`, ...).
+                    if !prev_is_dot && !prev_is_colon2 && matches!(kind(i + 1), Some(K::LParen)) {
+                        if matches!(w.as_str(), "set_to_next" | "find_best_object") {
+                            stack_obj_may_be_self = true;
+                            if brace_depth > 0 {
+                                restored_stack_in_nested = true;
                             }
                         }
-                        match target_tok {
-                            None => {
+                        match prim_self_effect(w.as_str()) {
+                            PrimSelfEffect::None => {}
+                            PrimSelfEffect::MutatesMe => {
                                 mutates_me = true;
                                 if !sim {
                                     mutates_self = true;
                                 }
                             }
-                            Some(t) => {
-                                if is_self_root(
-                                    t,
-                                    stack_obj_may_be_self,
-                                    &self_alias_vars,
-                                    &self_alias_raw_locals,
-                                ) || (!sim && matches!(kind(t), Some(K::Int(0))))
-                                    || (sim
-                                        && stack_obj_may_be_self
-                                        && matches!(kind(t), Some(K::Int(1))))
-                                {
-                                    mutates_self = true;
+                            PrimSelfEffect::MutatesStackObj => {
+                                if stack_obj_may_be_self {
+                                    mutates_stack_obj = true;
+                                    if sim {
+                                        mutates_self = true;
+                                    }
                                 }
-                                if is_ident(t, "me") || matches!(kind(t), Some(K::Int(0))) {
-                                    mutates_me = true;
-                                }
-                                if stack_obj_may_be_self
-                                    && (is_ident(t, "stack_obj")
-                                        || matches!(kind(t), Some(K::Int(1))))
-                                {
+                            }
+                            PrimSelfEffect::MutatesBoth => {
+                                mutates_me = true;
+                                if stack_obj_may_be_self {
                                     mutates_stack_obj = true;
                                 }
-                            }
-                        }
-                    }
-                    if w == "set_headline" {
-                        let rparen = find_matching_rparen(i + 1);
-                        let mut targets_stack = false;
-                        for k in (i + 2)..rparen {
-                            if is_ident(k, "stack_obj")
-                                && matches!(kind(k + 1), Some(K::Colon))
-                                && is_ident(k + 2, "true")
-                            {
-                                targets_stack = true;
-                                break;
-                            }
-                        }
-                        if targets_stack {
-                            if stack_obj_may_be_self {
-                                mutates_stack_obj = true;
-                                if sim {
+                                if !sim || stack_obj_may_be_self {
                                     mutates_self = true;
                                 }
                             }
-                        } else {
+                        }
+                        if w == "refresh" {
+                            let rparen = find_matching_rparen(i + 1);
+                            let mut target_tok = None;
+                            for k in (i + 2)..rparen {
+                                if is_ident(k, "target") && matches!(kind(k + 1), Some(K::Colon)) {
+                                    target_tok = Some(k + 2);
+                                    break;
+                                }
+                            }
+                            match target_tok {
+                                None => {
+                                    mutates_me = true;
+                                    if !sim {
+                                        mutates_self = true;
+                                    }
+                                }
+                                Some(t) => {
+                                    if is_self_root(
+                                        t,
+                                        stack_obj_may_be_self,
+                                        &self_alias_vars,
+                                        &self_alias_raw_locals,
+                                        &self_alias_raw_temps,
+                                    ) || (!sim && matches!(kind(t), Some(K::Int(0))))
+                                        || (sim
+                                            && stack_obj_may_be_self
+                                            && matches!(kind(t), Some(K::Int(1))))
+                                    {
+                                        mutates_self = true;
+                                    }
+                                    if is_ident(t, "me") || matches!(kind(t), Some(K::Int(0))) {
+                                        mutates_me = true;
+                                    }
+                                    if stack_obj_may_be_self
+                                        && (is_ident(t, "stack_obj")
+                                            || matches!(kind(t), Some(K::Int(1))))
+                                    {
+                                        mutates_stack_obj = true;
+                                    }
+                                }
+                            }
+                        }
+                        if w == "set_headline" {
+                            let rparen = find_matching_rparen(i + 1);
+                            let mut targets_stack = false;
+                            for k in (i + 2)..rparen {
+                                if is_ident(k, "stack_obj")
+                                    && matches!(kind(k + 1), Some(K::Colon))
+                                    && is_ident(k + 2, "true")
+                                {
+                                    targets_stack = true;
+                                    break;
+                                }
+                            }
+                            if targets_stack {
+                                if stack_obj_may_be_self {
+                                    mutates_stack_obj = true;
+                                    if sim {
+                                        mutates_self = true;
+                                    }
+                                }
+                            } else {
+                                mutates_me = true;
+                                if !sim {
+                                    mutates_self = true;
+                                }
+                            }
+                        }
+                        // Bare calls to `context = inherit` trees or (inside inherit) Sim trees.
+                        if let Some(&callee_id) = inherit_callees.get(w.as_str()) {
+                            if !sim || stack_obj_may_be_self || inherits {
+                                inherit_calls.push(callee_id);
+                            }
+                        } else if inherits
+                            && let Some(&callee_id) = sim_callees.get(w.as_str())
+                            && stack_obj_may_be_self
+                        {
+                            inherit_sim_calls.push(callee_id);
+                        }
+                    }
+                    // `Self::callee(...)` calls to `context = inherit` or Sim trees.
+                    if w == "Self"
+                        && matches!(kind(i + 1), Some(K::ColonColon))
+                        && let Some(K::Ident(callee_name)) = kind(i + 2)
+                        && matches!(kind(i + 3), Some(K::LParen))
+                    {
+                        if let Some(&callee_id) = inherit_callees.get(callee_name.as_str()) {
+                            if !sim || stack_obj_may_be_self || inherits {
+                                inherit_calls.push(callee_id);
+                            }
+                        } else if inherits
+                            && let Some(&callee_id) = sim_callees.get(callee_name.as_str())
+                            && stack_obj_may_be_self
+                        {
+                            inherit_sim_calls.push(callee_id);
+                        }
+                    }
+                    if matches!(
+                        w.as_str(),
+                        "destroy_self" | "set_graphic" | "set_dynamic_sprite"
+                    ) && !prev_is_dot
+                        && !prev_is_colon2
+                        && matches!(kind(i + 1), Some(K::LParen))
+                    {
+                        mutates_self = true;
+                        mutates_me = true;
+                    }
+                    if w == "remove_object"
+                        && !prev_is_dot
+                        && !prev_is_colon2
+                        && matches!(kind(i + 1), Some(K::LParen))
+                    {
+                        if is_self_root(
+                            i + 2,
+                            stack_obj_may_be_self,
+                            &self_alias_vars,
+                            &self_alias_raw_locals,
+                            &self_alias_raw_temps,
+                        ) {
+                            mutates_self = true;
+                        }
+                        if is_ident(i + 2, "me") {
                             mutates_me = true;
-                            if !sim {
+                        }
+                        if stack_obj_may_be_self && is_ident(i + 2, "stack_obj") {
+                            mutates_stack_obj = true;
+                        }
+                    }
+                    if matches!(w.as_str(), "random_into" | "lock")
+                        && !prev_is_dot
+                        && !prev_is_colon2
+                        && matches!(kind(i + 1), Some(K::LParen))
+                    {
+                        if is_self_root(
+                            i + 2,
+                            stack_obj_may_be_self,
+                            &self_alias_vars,
+                            &self_alias_raw_locals,
+                            &self_alias_raw_temps,
+                        ) {
+                            mutates_self = true;
+                        }
+                        if is_ident(i + 2, "me") {
+                            mutates_me = true;
+                        }
+                        if stack_obj_may_be_self && is_ident(i + 2, "stack_obj") {
+                            mutates_stack_obj = true;
+                        }
+                    }
+                    if w == "value" && matches!(kind(i + 1), Some(K::Colon)) {
+                        if is_self_root(
+                            i + 2,
+                            stack_obj_may_be_self,
+                            &self_alias_vars,
+                            &self_alias_raw_locals,
+                            &self_alias_raw_temps,
+                        ) {
+                            mutates_self = true;
+                        }
+                        if is_ident(i + 2, "me") {
+                            mutates_me = true;
+                        }
+                        if stack_obj_may_be_self && is_ident(i + 2, "stack_obj") {
+                            mutates_stack_obj = true;
+                        }
+                    }
+                    if w == "self"
+                        && !prev_is_dot
+                        && matches!(kind(i + 1), Some(K::Dot))
+                        && let Some(K::Ident(field)) = kind(i + 2)
+                    {
+                        if let Some(rest) = field.strip_prefix("attr_")
+                            && let Ok(n) = rest.parse::<i16>()
+                        {
+                            states.insert(n);
+                        }
+                        if matches!(kind(i + 3), Some(K::LParen)) {
+                            if let Some(&callee_id) = self_callees.get(field.as_str()) {
+                                self_calls.push(callee_id);
+                            }
+                            if matches!(field.as_str(), "remove" | "refresh" | "run_functional") {
                                 mutates_self = true;
                             }
                         }
                     }
-                    // Bare calls to `context = inherit` trees or (inside inherit) Sim trees.
-                    if let Some(&callee_id) = inherit_callees.get(w.as_str()) {
-                        if !sim || stack_obj_may_be_self || inherits {
-                            inherit_calls.push(callee_id);
-                        }
-                    } else if inherits
-                        && let Some(&callee_id) = sim_callees.get(w.as_str())
+                    if w == "stack_obj"
+                        && !prev_is_dot
                         && stack_obj_may_be_self
+                        && matches!(kind(i + 1), Some(K::Dot))
+                        && let Some(K::Ident(field)) = kind(i + 2)
+                        && matches!(kind(i + 3), Some(K::LParen))
                     {
-                        inherit_sim_calls.push(callee_id);
-                    }
-                }
-                // `Self::callee(...)` calls to `context = inherit` or Sim trees.
-                if w == "Self"
-                    && matches!(kind(i + 1), Some(K::ColonColon))
-                    && let Some(K::Ident(callee_name)) = kind(i + 2)
-                    && matches!(kind(i + 3), Some(K::LParen))
-                {
-                    if let Some(&callee_id) = inherit_callees.get(callee_name.as_str()) {
-                        if !sim || stack_obj_may_be_self || inherits {
-                            inherit_calls.push(callee_id);
-                        }
-                    } else if inherits
-                        && let Some(&callee_id) = sim_callees.get(callee_name.as_str())
-                        && stack_obj_may_be_self
-                    {
-                        inherit_sim_calls.push(callee_id);
-                    }
-                }
-                if matches!(
-                    w.as_str(),
-                    "destroy_self" | "set_graphic" | "set_dynamic_sprite"
-                ) && !prev_is_dot
-                    && !prev_is_colon2
-                    && matches!(kind(i + 1), Some(K::LParen))
-                {
-                    mutates_self = true;
-                    mutates_me = true;
-                }
-                if w == "remove_object"
-                    && !prev_is_dot
-                    && !prev_is_colon2
-                    && matches!(kind(i + 1), Some(K::LParen))
-                {
-                    if is_self_root(
-                        i + 2,
-                        stack_obj_may_be_self,
-                        &self_alias_vars,
-                        &self_alias_raw_locals,
-                    ) {
-                        mutates_self = true;
-                    }
-                    if is_ident(i + 2, "me") {
-                        mutates_me = true;
-                    }
-                    if stack_obj_may_be_self && is_ident(i + 2, "stack_obj") {
-                        mutates_stack_obj = true;
-                    }
-                }
-                if matches!(w.as_str(), "random_into" | "lock")
-                    && !prev_is_dot
-                    && !prev_is_colon2
-                    && matches!(kind(i + 1), Some(K::LParen))
-                {
-                    if is_self_root(
-                        i + 2,
-                        stack_obj_may_be_self,
-                        &self_alias_vars,
-                        &self_alias_raw_locals,
-                    ) {
-                        mutates_self = true;
-                    }
-                    if is_ident(i + 2, "me") {
-                        mutates_me = true;
-                    }
-                    if stack_obj_may_be_self && is_ident(i + 2, "stack_obj") {
-                        mutates_stack_obj = true;
-                    }
-                }
-                if w == "value" && matches!(kind(i + 1), Some(K::Colon)) {
-                    if is_self_root(
-                        i + 2,
-                        stack_obj_may_be_self,
-                        &self_alias_vars,
-                        &self_alias_raw_locals,
-                    ) {
-                        mutates_self = true;
-                    }
-                    if is_ident(i + 2, "me") {
-                        mutates_me = true;
-                    }
-                    if stack_obj_may_be_self && is_ident(i + 2, "stack_obj") {
-                        mutates_stack_obj = true;
-                    }
-                }
-                if w == "self"
-                    && !prev_is_dot
-                    && matches!(kind(i + 1), Some(K::Dot))
-                    && let Some(K::Ident(field)) = kind(i + 2)
-                {
-                    if let Some(rest) = field.strip_prefix("attr_")
-                        && let Ok(n) = rest.parse::<i16>()
-                    {
-                        states.insert(n);
-                    }
-                    if matches!(kind(i + 3), Some(K::LParen)) {
-                        if let Some(&callee_id) = self_callees.get(field.as_str()) {
-                            self_calls.push(callee_id);
+                        if let Some(&callee_id) = sim_callees.get(field.as_str()) {
+                            if sim {
+                                self_calls.push(callee_id);
+                            } else if inherits {
+                                inherit_sim_calls.push(callee_id);
+                            }
                         }
                         if matches!(field.as_str(), "remove" | "refresh" | "run_functional") {
+                            mutates_stack_obj = true;
+                            if sim {
+                                mutates_self = true;
+                            }
+                        }
+                    }
+                    if w == "me"
+                        && !prev_is_dot
+                        && matches!(kind(i + 1), Some(K::Dot))
+                        && let Some(K::Ident(field)) = kind(i + 2)
+                        && matches!(kind(i + 3), Some(K::LParen))
+                        && matches!(field.as_str(), "remove" | "refresh" | "run_functional")
+                    {
+                        mutates_me = true;
+                        if !sim && !inherits {
                             mutates_self = true;
                         }
                     }
-                }
-                if w == "stack_obj"
-                    && !prev_is_dot
-                    && stack_obj_may_be_self
-                    && matches!(kind(i + 1), Some(K::Dot))
-                    && let Some(K::Ident(field)) = kind(i + 2)
-                    && matches!(kind(i + 3), Some(K::LParen))
-                {
-                    if let Some(&callee_id) = sim_callees.get(field.as_str()) {
-                        if sim {
-                            self_calls.push(callee_id);
-                        } else if inherits {
-                            inherit_sim_calls.push(callee_id);
-                        }
-                    }
-                    if matches!(field.as_str(), "remove" | "refresh" | "run_functional") {
-                        mutates_stack_obj = true;
-                        if sim {
-                            mutates_self = true;
-                        }
-                    }
-                }
-                if w == "me"
-                    && !prev_is_dot
-                    && matches!(kind(i + 1), Some(K::Dot))
-                    && let Some(K::Ident(field)) = kind(i + 2)
-                    && matches!(kind(i + 3), Some(K::LParen))
-                    && matches!(field.as_str(), "remove" | "refresh" | "run_functional")
-                {
-                    mutates_me = true;
-                    if !sim && !inherits {
-                        mutates_self = true;
-                    }
-                }
-                // Detect assignments or mutating bit/flag methods on `self.*`, `me.*`,
-                // `stack_obj.*`, or tracked self-alias variables.
-                let tracks_place = is_ident(i, "self")
-                    || is_ident(i, "me")
-                    || (stack_obj_may_be_self && is_ident(i, "stack_obj"))
-                    || self_alias_vars.contains(w.as_str());
-                if tracks_place && !prev_is_dot && !prev_is_colon2 {
-                    let mut j = i + 1;
-                    let mut mutated = false;
-                    loop {
-                        if matches!(kind(j), Some(K::Dot))
-                            && let Some(K::Ident(seg)) = kind(j + 1)
-                        {
-                            if matches!(
-                                seg.as_str(),
-                                "set" | "clear" | "set_all" | "clear_all" | "set_bit" | "clear_bit"
-                            ) && matches!(kind(j + 2), Some(K::LParen))
+                    // Detect assignments or mutating bit/flag methods on `self.*`, `me.*`,
+                    // `stack_obj.*`, or tracked self-alias variables.
+                    let tracks_place = is_ident(i, "self")
+                        || is_ident(i, "me")
+                        || (stack_obj_may_be_self && is_ident(i, "stack_obj"))
+                        || self_alias_vars.contains(w.as_str());
+                    if tracks_place && !prev_is_dot && !prev_is_colon2 {
+                        let mut j = i + 1;
+                        let mut mutated = false;
+                        loop {
+                            if matches!(kind(j), Some(K::Dot))
+                                && let Some(K::Ident(seg)) = kind(j + 1)
                             {
-                                mutated = true;
+                                if matches!(
+                                    seg.as_str(),
+                                    "set"
+                                        | "clear"
+                                        | "set_all"
+                                        | "clear_all"
+                                        | "set_bit"
+                                        | "clear_bit"
+                                ) && matches!(kind(j + 2), Some(K::LParen))
+                                {
+                                    mutated = true;
+                                    break;
+                                }
+                                j += 2;
+                            } else if matches!(kind(j), Some(K::LBracket)) {
+                                let mut depth = 1usize;
+                                j += 1;
+                                while j < tokens.len() && depth > 0 {
+                                    match tokens[j].kind {
+                                        K::LBracket => depth += 1,
+                                        K::RBracket => depth -= 1,
+                                        _ => {}
+                                    }
+                                    j += 1;
+                                }
+                            } else {
                                 break;
                             }
-                            j += 2;
-                        } else if matches!(kind(j), Some(K::LBracket)) {
-                            let mut depth = 1usize;
-                            j += 1;
-                            while j < tokens.len() && depth > 0 {
-                                match tokens[j].kind {
-                                    K::LBracket => depth += 1,
-                                    K::RBracket => depth -= 1,
-                                    _ => {}
-                                }
-                                j += 1;
+                        }
+                        if j > i + 1 && kind(j).is_some_and(is_assign_op) {
+                            mutated = true;
+                        }
+                        if mutated {
+                            if is_self_root(
+                                i,
+                                stack_obj_may_be_self,
+                                &self_alias_vars,
+                                &self_alias_raw_locals,
+                                &self_alias_raw_temps,
+                            ) {
+                                mutates_self = true;
                             }
-                        } else {
-                            break;
-                        }
-                    }
-                    if j > i + 1 && kind(j).is_some_and(is_assign_op) {
-                        mutated = true;
-                    }
-                    if mutated {
-                        if is_self_root(
-                            i,
-                            stack_obj_may_be_self,
-                            &self_alias_vars,
-                            &self_alias_raw_locals,
-                        ) {
-                            mutates_self = true;
-                        }
-                        if is_ident(i, "me") {
-                            mutates_me = true;
-                        }
-                        if stack_obj_may_be_self && is_ident(i, "stack_obj") {
-                            mutates_stack_obj = true;
+                            if is_ident(i, "me") {
+                                mutates_me = true;
+                            }
+                            if stack_obj_may_be_self && is_ident(i, "stack_obj") {
+                                mutates_stack_obj = true;
+                            }
                         }
                     }
                 }
+                _ => {}
             }
-            _ => {}
         }
     }
     EmittedTreeEffects {

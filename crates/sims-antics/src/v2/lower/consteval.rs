@@ -534,7 +534,9 @@ impl<'a> TreeLowerer<'a> {
         let used_saved = self.used_saved_stack_obj;
         let sets_stack_obj = self.sets_stack_obj;
         let stack_obj_may_be_self = self.stack_obj_may_be_self;
+        let cursor_moved_here = self.cursor_moved_here;
         let self_alias_locals = self.self_alias_locals.clone();
+        let saved_self_locals = self.saved_self_locals.clone();
         let (event_local, sleep_span) = (self.event_local, self.sleep_span);
         let expansions = self.inline_expansions;
         let next_id = self.next_id;
@@ -548,7 +550,9 @@ impl<'a> TreeLowerer<'a> {
         self.used_saved_stack_obj = used_saved;
         self.sets_stack_obj = sets_stack_obj;
         self.stack_obj_may_be_self = stack_obj_may_be_self;
+        self.cursor_moved_here = cursor_moved_here;
         self.self_alias_locals = self_alias_locals;
+        self.saved_self_locals = saved_self_locals;
         (self.event_local, self.sleep_span) = (event_local, sleep_span);
         self.inline_expansions = expansions;
         self.next_id = next_id;

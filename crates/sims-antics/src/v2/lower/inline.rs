@@ -481,6 +481,8 @@ impl<'a> TreeLowerer<'a> {
                 }
             }
             V2Type::ObjectId => {
+                let aliases_self = self.expr_may_alias_self(arg_expr);
+                let restores_self = self.expr_restores_self_cursor(arg_expr);
                 let (air, ty) = self.lower_value_expr(arg_expr)?;
                 let is_null_zero = matches!(arg_expr, V2Expr::Int(_, 0));
                 if !ty.is_object_handle() && !is_null_zero {
@@ -494,6 +496,12 @@ impl<'a> TreeLowerer<'a> {
                     ));
                 }
                 let loc = arg_local(self, air);
+                if aliases_self {
+                    self.record_self_alias(&loc);
+                }
+                if restores_self {
+                    self.saved_self_locals.insert(loc.clone());
+                }
                 Binding::Local {
                     air_name: loc,
                     ty: ValueType::ObjectId,
@@ -523,6 +531,10 @@ impl<'a> TreeLowerer<'a> {
                         });
                     }
                 }
+                let aliases_self =
+                    expected.is_object_handle() && self.expr_may_alias_self(arg_expr);
+                let restores_self =
+                    expected.is_object_handle() && self.expr_restores_self_cursor(arg_expr);
                 let (air, ty) = self.lower_value_expr(arg_expr)?;
                 if !types_compatible_for_assign(&expected, &ty) {
                     return Err(Error::at(
@@ -536,6 +548,12 @@ impl<'a> TreeLowerer<'a> {
                     ));
                 }
                 let loc = arg_local(self, air);
+                if aliases_self {
+                    self.record_self_alias(&loc);
+                }
+                if restores_self {
+                    self.saved_self_locals.insert(loc.clone());
+                }
                 Binding::Local {
                     air_name: loc,
                     ty: expected,
@@ -888,12 +906,17 @@ impl<'a> TreeLowerer<'a> {
         let strings = self.env.dialog_strings.borrow().clone();
         let mut declarations = Vec::new();
         let before_stack_self = trial.stack_obj_may_be_self;
+        let before_cursor_moved = trial.cursor_moved_here;
         let then_air = trial.capture_inline_arm(then_body, &mut declarations)?;
         let after_then_stack_self = trial.stack_obj_may_be_self;
+        let after_then_cursor_moved = trial.cursor_moved_here;
         trial.stack_obj_may_be_self = before_stack_self;
+        trial.cursor_moved_here = before_cursor_moved;
         let else_air = trial.capture_inline_arm(else_body, &mut declarations)?;
         let after_else_stack_self = trial.stack_obj_may_be_self;
+        let after_else_cursor_moved = trial.cursor_moved_here;
         trial.stack_obj_may_be_self = after_then_stack_self || after_else_stack_self;
+        trial.cursor_moved_here = after_then_cursor_moved || after_else_cursor_moved;
         // Raw code keeps the single-copy lowering: copying it to each return site could push a
         // tree past the node limit its author counted with one copy.
         if trial.raw_blocks != self.raw_blocks {
