@@ -441,7 +441,12 @@ impl Game {
                     .coop_authoritative_hud_mode()
                     .or_else(|| self.mode_enabled(Mode::Live).then_some(Mode::Live));
                 if let Some(exit_mode) = exit_mode {
-                    self.set_coop_resynced_hud_mode(exit_mode);
+                    let prev_mode = self.hud.controls.mode;
+                    if self.set_coop_resynced_hud_mode(exit_mode)
+                        && (prev_mode == Mode::Live) != (exit_mode == Mode::Live)
+                    {
+                        self.mark_audio_pause_boundary();
+                    }
                 }
             }
             return;

@@ -7662,10 +7662,16 @@ fn coop_focus_pause_edge_cases_quota_ownership_drop_and_mode_boundary() {
     assert!(host.paused());
     host_feed.update(&mut host, |_| {});
 
-    // Host returns to Live while explicitly paused (sets `pending_audio_pause`).
+    // Host returns to Live while explicitly paused; under authoritative co-op
+    // mode syncing the HUD switches once `SetMode(Live)` commits and marks the
+    // audio pause boundary (`pending_audio_pause`).
     host.set_mode(Mode::Live);
+    assert_eq!(host.mode(), Mode::Buy);
+    pump_ticks(&mut host, &mut peer, 8);
     assert_eq!(host.mode(), Mode::Live);
-    // Peer unpauses and both changes commit before `host_feed.update()`.
+    assert!(host.paused());
+    assert!(host_feed.has_pending_pause(&host));
+    // Peer unpauses and commits before `host_feed.update()`.
     peer.coop
         .submit_command(Command::SetPaused { paused: false })
         .expect("peer unpause before host feed update");
@@ -10720,10 +10726,10 @@ fn coop_focus_pause_r15_outside_live_refocus_and_uncommitted_mode_disconnect() {
         assert_eq!(peer.mode(), sims_ui::command::Mode::Live);
         assert_eq!(peer.lot.mode(), sims_vm::PanelMode::Live);
 
-        // Peer clicks Buy -> local HUD immediately becomes Mode::Buy while VM
-        // has not committed `SetMode(Buy)` yet.
+        // Peer clicks Buy -> under authoritative co-op mode syncing the local
+        // HUD stays on `Mode::Live` until `SetMode(Buy)` commits.
         peer.set_mode(sims_ui::command::Mode::Buy);
-        assert_eq!(peer.mode(), sims_ui::command::Mode::Buy);
+        assert_eq!(peer.mode(), sims_ui::command::Mode::Live);
         assert_eq!(peer.lot.mode(), sims_vm::PanelMode::Live);
 
         // Host closes session before `SetMode(Buy)` commits.
@@ -10740,7 +10746,7 @@ fn coop_focus_pause_r15_outside_live_refocus_and_uncommitted_mode_disconnect() {
         assert_eq!(
             peer.mode(),
             sims_ui::command::Mode::Live,
-            "disconnect before uncommitted Buy switch must realign offline HUD back to Live"
+            "disconnect before uncommitted Buy switch must keep offline HUD aligned to Live"
         );
         assert!(!peer.paused());
         host.leave_coop();
@@ -13446,30 +13452,34 @@ fn coop_r31_buy_catalog_preserved_on_disconnect_replay_and_failed_startup_blur()
             },
         })
         .expect("answer");
-        // Peer commits Buy mode while the answered dialog holds the VM frozen
-        // in Live, and selects a catalog category/page.
+        // Commit the pause + dialog answer so `has_answered_dialog()` holds the
+        // VM frozen in Live, then confirm `SetMode(Buy)` is ignored while a
+        // dialog is pending/answered (keeping the authoritative HUD on Live).
         peer.set_mode(Mode::Buy);
-        peer.hud.buy_state.category = Some(2);
-        peer.hud.buy_state.page = 2;
         for _ in 0..20 {
             let _ = mesh.step_n(6);
             let _ = host.coop_pump(true, true).expect("host");
             let _ = mesh.step_n(6);
             let _ = peer.coop_pump(false, true).expect("peer");
-            if peer.lot.has_answered_dialog()
-                && peer
-                    .coop
-                    .session()
-                    .and_then(|s| s.players.get(&peer.coop_local_player_id()?))
-                    .is_some_and(|p| p.mode == sims_net::PlayerMode::Buy)
-            {
+            if peer.lot.has_answered_dialog() {
                 break;
             }
         }
         assert!(peer.lot.has_answered_dialog());
         assert_eq!(peer.lot.mode(), sims_vm::PanelMode::Live);
-        // Set category & page after the co-op pump loop so any earlier
-        // `layout_buy` clamping cannot alter the pre-disconnect baseline.
+        assert_eq!(
+            peer.mode(),
+            Mode::Live,
+            "Buy mode switch must remain ignored while an answered dialog is frozen"
+        );
+        // Simulate a peer already in authoritative Buy mode when the answered
+        // dialog holds the VM frozen in Live (e.g. restored session state),
+        // with an active catalog category/page, and verify disconnect + replay
+        // preserves the catalog state via `effective_offline_mode()`.
+        peer.coop
+            .set_local_player_mode_for_test(sims_net::PlayerMode::Buy);
+        assert!(peer.sync_coop_hud_mode());
+        assert_eq!(peer.mode(), Mode::Buy);
         peer.hud.buy_state.category = Some(2);
         peer.hud.buy_state.page = 2;
 

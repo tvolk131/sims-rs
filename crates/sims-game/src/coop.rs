@@ -1360,6 +1360,22 @@ impl CoopController {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_local_player_mode_for_test(&mut self, mode: PlayerMode) {
+        if let CoopPhase::Active(active) = &mut self.phase {
+            if let Some(pid) = active.node.local_player_id()
+                && let Some(player) = active.node.session_mut().players.get_mut(&pid)
+            {
+                player.mode = mode;
+            }
+            active.last_local_mode = Some(match mode {
+                PlayerMode::Live => sims_vm::PanelMode::Live,
+                PlayerMode::Buy => sims_vm::PanelMode::Buy,
+                PlayerMode::Build => sims_vm::PanelMode::Build,
+            });
+        }
+    }
+
     /// Total number of drift events detected in the active session.
     pub fn drift_count(&self) -> u64 {
         match &self.phase {

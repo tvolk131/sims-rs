@@ -466,7 +466,12 @@ impl Game {
         if out.snapshot_restored {
             self.sync_after_coop_snapshot_restore(audio_paused_before);
         } else if self.coop.is_active() {
-            self.sync_coop_hud_mode();
+            let prev_mode = self.hud.controls.mode;
+            if self.sync_coop_hud_mode()
+                && (prev_mode == Mode::Live) != (self.hud.controls.mode == Mode::Live)
+            {
+                self.mark_audio_pause_boundary();
+            }
         }
         if out.detached_lot {
             self.sync_hud_mode_after_coop_disconnect_with_replay(allow_disconnect_replay);
@@ -992,11 +997,18 @@ impl Game {
             // whole 40 s, as after a press (`0x523825`).
             self.hud.clear_vm_dialog();
         }
+        // Compute the post-batch audio pause state using the authoritative
+        // post-batch HUD mode so a `Buy/Build -> Live` commit that unpauses the
+        // session records `Unpause` BEFORE this batch's running-tick sounds,
+        // and a `Live -> Buy/Build` commit records `Pause` AFTER them.
+        let audio_paused_after = self.paused()
+            || self.coop_target_hud_mode() != Mode::Live
+            || self.coop.session().is_some_and(|s| s.is_paused());
         // If this batch resumed from a paused state, emit the `Unpause`
         // transition BEFORE keeping this batch's running-tick sounds so a later
         // pause in the same catch-up pass delivers `Unpause -> sounds -> Pause`
         // rather than sending running sounds to a still-paused mixer.
-        if audio_paused_before && !self.audio_paused() {
+        if audio_paused_before && !audio_paused_after {
             self.record_coop_audio_pause_transition(false);
         }
         // Each deletion a command or a mode change made (a sale) is a
@@ -1025,7 +1037,7 @@ impl Game {
         // the ordered `Pause(true)` edge after any sounds already queued so a
         // subsequent resume in the same catch-up pass preserves both `Pause`
         // (clearing ducking and stopping day/night loops) and `Unpause`.
-        if self.audio_paused() && !audio_paused_before {
+        if audio_paused_after && !audio_paused_before {
             self.record_coop_audio_pause_transition(true);
         }
         if (answered_non_modal || (answered_modal && report.stepped)) && self.lot.asking().is_none()
@@ -1089,7 +1101,14 @@ impl Game {
                 self.lot_shape = shape.with_floor_rotation(self.lot.floor_rotation());
             }
         }
+        let prev_mode = self.hud.controls.mode;
         let mode_changed = self.sync_coop_hud_mode();
+        if mode_changed
+            && (prev_mode == Mode::Live) != (self.hud.controls.mode == Mode::Live)
+            && audio_paused_before == audio_paused_after
+        {
+            self.mark_audio_pause_boundary();
+        }
         if visual_changed && !mode_changed {
             if self.hud.controls.mode == Mode::Buy {
                 self.layout_buy();
@@ -1160,13 +1179,6 @@ impl Game {
         if let Ok(shape) = sims_render::Lot::from_world(self.lot.world()) {
             self.lot_shape = shape.with_floor_rotation(self.lot.floor_rotation());
         }
-        if audio_paused_before && !self.audio_paused() {
-            self.record_coop_audio_pause_transition(false);
-        } else if !audio_paused_before && self.audio_paused() {
-            self.record_coop_audio_pause_transition(true);
-        } else if self.audio_paused() && !self.sounds.is_empty() {
-            self.mark_audio_pause_boundary();
-        }
         self.clear_lot_cache();
         if !self.sync_coop_hud_mode() {
             if self.hud.controls.mode == Mode::Buy {
@@ -1175,6 +1187,13 @@ impl Game {
                 self.sync_build_roof_ui();
                 self.layout_build();
             }
+        }
+        if audio_paused_before && !self.audio_paused() {
+            self.record_coop_audio_pause_transition(false);
+        } else if !audio_paused_before && self.audio_paused() {
+            self.record_coop_audio_pause_transition(true);
+        } else if self.audio_paused() && !self.sounds.is_empty() {
+            self.mark_audio_pause_boundary();
         }
         self.restore_generation = self.restore_generation.wrapping_add(1);
         self.blink_dirty = true;
@@ -1228,6 +1247,20 @@ impl Game {
         }
     }
 
+    fn coop_target_hud_mode(&self) -> Mode {
+        if !self.coop.is_active() {
+            return self.hud.controls.mode;
+        }
+        if self.hud.controls.mode != Mode::Options {
+            self.coop_authoritative_hud_mode()
+                .unwrap_or(self.hud.controls.mode)
+        } else if !self.mode_enabled(self.hud.controls.mode) && self.mode_enabled(Mode::Live) {
+            Mode::Live
+        } else {
+            Mode::Options
+        }
+    }
+
     /// Reconciles the local HUD mode with the authoritative co-op session mode
     /// whenever the local player is not viewing the local-only Options strip
     /// (`Mode::Options`).
@@ -1235,14 +1268,8 @@ impl Game {
         if !self.coop.is_active() {
             return false;
         }
-        let target_mode = if self.hud.controls.mode != Mode::Options {
-            self.coop_authoritative_hud_mode()
-        } else if !self.mode_enabled(self.hud.controls.mode) && self.mode_enabled(Mode::Live) {
-            Some(Mode::Live)
-        } else {
-            None
-        };
-        target_mode.is_some_and(|next_mode| self.set_coop_resynced_hud_mode(next_mode))
+        let next_mode = self.coop_target_hud_mode();
+        self.set_coop_resynced_hud_mode(next_mode)
     }
 
     /// Switches the local HUD mode to match the authoritative co-op session
