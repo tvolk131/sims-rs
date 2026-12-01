@@ -373,6 +373,33 @@ fn for_counted_mutated_bound_and_cancel_on_abort_execute_accurately_in_vm() {
         return true;
     }
 
+    #[bhav(id = 4100, label = "MutSlotLocal")]
+    fn mut_slot_local() {
+        #[slot(0)]
+        let n: i16 = 3;
+        for _ in 0..n {
+            self.hits += 1;
+            local[0] -= 1;
+        }
+        return true;
+    }
+
+    fn dec_local_raw() {
+        raw {
+            local[0] -= 1;
+        }
+    }
+
+    #[bhav(id = 4101, label = "MutHelperRaw")]
+    fn mut_helper_raw() {
+        let n: i16 = 3;
+        for _ in 0..n {
+            self.hits += 1;
+            dec_local_raw();
+        }
+        return true;
+    }
+
     interaction "Counted" {
         autonomy: 10,
         run(sim) {
@@ -402,6 +429,16 @@ expect = { result = true, attrs = { hits = 3 } }
 name = "mutated field bound runs exact initial count"
 tree = "MutField"
 expect = { result = true, attrs = { hits = 3, limit = 6 } }
+
+[[test]]
+name = "mutated #[slot(0)] bound via local[0] runs exact initial count"
+tree = "MutSlotLocal"
+expect = { result = true, attrs = { hits = 3 } }
+
+[[test]]
+name = "mutated bound via helper raw local[0] runs exact initial count"
+tree = "MutHelperRaw"
+expect = { result = true, attrs = { hits = 3 } }
 
 [[test]]
 name = "range for cancel_on_abort sums 1..=4 when uninterrupted"
@@ -745,4 +782,146 @@ fn unsupported_for_iterators_and_combinators_produce_crisp_diagnostics() {
     for (name, src, needle) in cases {
         expect_err(name, src, needle);
     }
+}
+
+#[test]
+fn review_round1_regressions() {
+    // Medium 1: `cancel_on_abort` remains a valid identifier as a range upper bound, including
+    // when followed by a second `cancel_on_abort` modifier.
+    let bound_named_cancel = r#"object "CancelIdent" {
+    guid: 0x7F90_0040;
+    state total: i16 = 0;
+
+    interaction "Go" {
+        autonomy: 10,
+        run(sim) {
+            let cancel_on_abort: i16 = 3;
+            for i in 0..cancel_on_abort {
+                self.total += i;
+            }
+            for i in 0..cancel_on_abort cancel_on_abort {
+                sleep(1);
+                self.total += i;
+            }
+        }
+    }
+}
+"#;
+    compile_ok("cancel_ident.antics", bound_named_cancel);
+
+    // Medium 2: cross-kind `const` collisions (same object and inherited template) are rejected.
+    expect_err(
+        "cross_kind_sound_i16.antics",
+        r#"object "Clash" {
+    guid: 0x7F90_0041;
+    const x: Sound = Sound::fwav(7);
+    const x: i16 = 3;
+}"#,
+        "duplicate const 'x'",
+    );
+    expect_err(
+        "cross_kind_sound_slot.antics",
+        r#"object "Clash" {
+    guid: 0x7F90_0042;
+    const x: Sound = Sound::fwav(7);
+    const x: Slot = Slot::routing([0.0, 0.0, 0.0]);
+}"#,
+        "duplicate const 'x'",
+    );
+    expect_err(
+        "cross_kind_inherited_param_sound.antics",
+        r#"template Base {
+    const x: i16 = 3;
+}
+object "Clash" from Base {
+    guid: 0x7F90_0043;
+    const x: Sound = Sound::fwav(7);
+}"#,
+        "duplicate const 'x'",
+    );
+    expect_err(
+        "cross_kind_inherited_sound_param.antics",
+        r#"template Base {
+    const x: Sound = Sound::fwav(7);
+}
+object "Clash" from Base {
+    guid: 0x7F90_0044;
+    const x: i16 = 3;
+}"#,
+        "duplicate const 'x'",
+    );
+    expect_err(
+        "cross_kind_inherited_slot_const.antics",
+        r#"template Base {
+    const x: Slot = Slot::routing([0.0, 0.0, 0.0]);
+}
+object "Clash" from Base {
+    guid: 0x7F90_0045;
+    const x = 1;
+}"#,
+        "duplicate const 'x'",
+    );
+
+    // Low 1: `repeat` is usable as a local variable or function name in statements, while
+    // `repeat (expr) { ... }` still produces the removed-keyword migration error.
+    let repeat_as_ident = r#"object "RepeatIdent" {
+    guid: 0x7F90_0046;
+    state total: i16 = 0;
+
+    fn repeat(x: i16) {
+        self.total += x;
+    }
+
+    init {
+        let mut repeat: i16 = 3;
+        repeat += 1;
+        repeat = repeat + 2;
+        self.total = repeat;
+    }
+
+    #[bhav(id = 4098, label = "CallRepeat")]
+    fn call_repeat() {
+        repeat(4);
+        return true;
+    }
+}
+"#;
+    compile_ok("repeat_ident.antics", repeat_as_ident);
+    expect_err(
+        "removed_repeat_paren.antics",
+        r#"object "Bad" {
+    guid: 0x7F90_0047;
+    init {
+        repeat (1 + 2) {
+            sleep(1);
+        }
+    }
+}"#,
+        "the 'repeat' keyword was removed",
+    );
+
+    // Low 2: `shadowed_const` catches block `const` bindings shadowing inherited template consts,
+    // while legitimate child overrides of template consts do not warn.
+    let inherited_shadow = r#"template Base {
+    const X: i16 = 3;
+}
+
+object "Child" from Base {
+    guid: 0x7F90_0048;
+    state n: i16 = 0;
+
+    init {
+        const X = if true { 2 } else { 3 };
+        self.n = X;
+    }
+}
+"#;
+    compile_ok("inherited_shadow.antics", inherited_shadow);
+    let diags = lint_v2_source(inherited_shadow, "inherited_shadow.antics").expect("lint");
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.rule == "shadowed_const" && d.message.contains("`X`")),
+        "expected shadowed_const for block const shadowing inherited template const: {diags:#?}"
+    );
 }

@@ -3458,7 +3458,9 @@ impl Parser {
                     let body = self.parse_block()?;
                     return Ok(V2Stmt::Defer { span, body });
                 }
-                "repeat" => return Err(Error::at(span, REMOVED_REPEAT)),
+                "repeat" if self.at_removed_repeat_stmt() => {
+                    return Err(Error::at(span, REMOVED_REPEAT));
+                }
                 "while" => return self.parse_while_stmt(span),
                 "loop" if self.peek_at(1).kind == TokenKind::LBrace => {
                     return self.parse_loop_stmt(span);
@@ -3950,6 +3952,51 @@ impl Parser {
         Ok(stmt)
     }
 
+    /// Distinguishes a removed `repeat <count> [cancel_on_abort] { ... }` loop statement from an
+    /// ordinary assignment/call/expression statement starting with a variable or function named
+    /// `repeat` (e.g. `repeat += 1;`, `repeat = 2;`, `repeat(3);`).
+    fn at_removed_repeat_stmt(&self) -> bool {
+        match &self.peek_at(1).kind {
+            TokenKind::Assign
+            | TokenKind::PlusEq
+            | TokenKind::MinusEq
+            | TokenKind::StarEq
+            | TokenKind::SlashEq
+            | TokenKind::PercentEq
+            | TokenKind::AmpEq
+            | TokenKind::PipeEq
+            | TokenKind::CaretEq
+            | TokenKind::Dot
+            | TokenKind::ColonColon
+            | TokenKind::Semicolon
+            | TokenKind::RBrace
+            | TokenKind::LBracket
+            | TokenKind::Question => false,
+            TokenKind::LParen => {
+                // `repeat (n + 1) { ... }` is the removed loop; `repeat(n);` is a call.
+                let mut depth = 0usize;
+                let mut off = 1usize;
+                loop {
+                    match &self.peek_at(off).kind {
+                        TokenKind::LParen => depth += 1,
+                        TokenKind::RParen => {
+                            depth -= 1;
+                            if depth == 0 {
+                                let next = &self.peek_at(off + 1).kind;
+                                return matches!(next, TokenKind::LBrace)
+                                    || matches!(next, TokenKind::Ident(s) if s == "cancel_on_abort");
+                            }
+                        }
+                        TokenKind::Eof => return false,
+                        _ => {}
+                    }
+                    off += 1;
+                }
+            }
+            _ => true,
+        }
+    }
+
     fn parse_while_stmt(&mut self, span: Span) -> Result<V2Stmt> {
         self.bump(); // 'while'
         let cond = self.parse_expr()?;
@@ -4287,7 +4334,7 @@ impl Parser {
                 ),
             });
         };
-        if self.peek().kind == TokenKind::LBrace || self.is_ident("cancel_on_abort") {
+        if self.peek().kind == TokenKind::LBrace {
             return Err(Error::at(
                 self.span(),
                 "open-ended range 'a..' is not supported in 'for' loops: specify an explicit end bound ('for i in a..b { ... }') or use 'loop { ... }' / 'while ... { ... }'",

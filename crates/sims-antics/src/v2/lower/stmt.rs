@@ -1304,6 +1304,96 @@ impl<'a> TreeLowerer<'a> {
     /// - `(a..b).rev()` → `i := b; while i dec_gt a - 1 { ... }` (literal bounds above -32768);
     /// - `(a..=b).rev()` → the same with `b + 1` (literal `b < 32767` too).
     ///
+    /// Whether `expr` (or any inline helper it calls) mentions `local[...]` or calls a helper
+    /// containing `raw { ... }` or `local[...]`.
+    fn expr_may_alias_local(
+        &self,
+        expr: &V2Expr,
+        owner_mod: &str,
+        allow_local: bool,
+        depth: usize,
+    ) -> bool {
+        let mut aliased = false;
+        super::specialize::visit_expr(expr, &mut |e| {
+            if aliased {
+                return;
+            }
+            match e {
+                V2Expr::Ident(_, n) if n == "local" => {
+                    aliased = true;
+                }
+                V2Expr::Call { callee, .. } => match callee.as_ref() {
+                    V2Expr::Ident(_, fname) => {
+                        if let Some((fn_mod, fn_decl, is_local)) =
+                            self.env.lookup_fn(owner_mod, fname, allow_local)
+                            && (self.stmts_may_alias_local(
+                                &fn_decl.body,
+                                &fn_mod,
+                                is_local,
+                                depth + 1,
+                            ) || fn_decl
+                                .params
+                                .iter()
+                                .filter_map(|p| p.default.as_ref())
+                                .any(|def| {
+                                    self.expr_may_alias_local(def, &fn_mod, is_local, depth + 1)
+                                }))
+                        {
+                            aliased = true;
+                        }
+                    }
+                    V2Expr::Path(_, segs) => {
+                        // An `extern mod` call runs in its own BHAV frame; any other
+                        // path call may inline a helper into this frame.
+                        let is_extern = segs.len() == 2
+                            && self
+                                .env
+                                .lookup_extern_mod(owner_mod, &segs[0], allow_local)
+                                .is_some();
+                        if !is_extern {
+                            aliased = true;
+                        }
+                    }
+                    _ => {
+                        aliased = true;
+                    }
+                },
+                _ => {}
+            }
+        });
+        aliased
+    }
+
+    /// Whether `stmts` (or any inline helper they call) contains a `raw { ... }` block or an
+    /// explicit `local[...]` reference that could alias a local variable in the caller's frame.
+    fn stmts_may_alias_local(
+        &self,
+        stmts: &[V2Stmt],
+        owner_mod: &str,
+        allow_local: bool,
+        depth: usize,
+    ) -> bool {
+        if depth > MAX_INLINE_DEPTH {
+            return true;
+        }
+        for stmt in stmts {
+            if matches!(stmt, V2Stmt::RawAir { .. }) {
+                return true;
+            }
+            for expr in super::specialize::stmt_exprs(stmt) {
+                if self.expr_may_alias_local(expr, owner_mod, allow_local, depth) {
+                    return true;
+                }
+            }
+            for sub in super::specialize::stmt_bodies(stmt) {
+                if self.stmts_may_alias_local(sub, owner_mod, allow_local, depth) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// Counted loop fast path for `for _ in 0..N [cancel_on_abort] { ... }`.
     /// Lowers directly to `let __rep = 0; while __rep < limit { ...; __rep += 1; }`, preserving
     /// compact BHAV codegen (byte-identical to the removed `repeat N` form) while snapshotting
@@ -1326,15 +1416,21 @@ impl<'a> TreeLowerer<'a> {
                 ),
             ));
         }
-        let has_raw = super::specialize::stmts_any(body, &|s| matches!(s, V2Stmt::RawAir { .. }));
         let stable = self.try_const_i16_air_operand(end)?.is_some()
             || matches!(
                 end,
                 V2Expr::Ident(_, name)
                     if match self.lookup_var(name) {
-                        Some(Binding::ConstI16 { .. } | Binding::Operand { .. }) => true,
-                        Some(Binding::Local { .. }) => {
-                            !has_raw && !self.stmts_write_ident(body, name)?
+                        Some(Binding::ConstI16 { .. }) => true,
+                        Some(Binding::Local { air_name, .. }) => {
+                            !air_name.starts_with("__slot")
+                                && !self.stmts_write_ident(body, name)?
+                                && !self.stmts_may_alias_local(
+                                    body,
+                                    &self.owner_module,
+                                    self.in_object_scope,
+                                    0,
+                                )
                         }
                         _ => false,
                     }

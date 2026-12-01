@@ -3664,27 +3664,67 @@ impl FileLinter<'_> {
                 .collect()
         };
         let mut top: BTreeMap<String, Span> = BTreeMap::new();
-        // Each object, template and helper by where it starts, with its member constants.
-        let mut scopes: Vec<(Span, Vec<(String, Span)>)> = Vec::new();
+        let mut template_consts: BTreeMap<String, Vec<(String, Span)>> = BTreeMap::new();
+        for item in &file.items {
+            if let V2Item::Template(t) = item {
+                template_consts.insert(t.name.clone(), member_consts(&t.members));
+            }
+        }
+        struct ConstScope {
+            at: Span,
+            own: Vec<(String, Span)>,
+            visible: Vec<(String, Span)>,
+        }
+        // Each object, template and helper by where it starts, with its own and visible
+        // (including same-file inherited template) member constants.
+        let mut scopes: Vec<ConstScope> = Vec::new();
         for item in &file.items {
             match item {
                 V2Item::Const(c) => {
                     top.insert(c.name.clone(), c.span);
                 }
-                V2Item::Object(o) => scopes.push((o.span, member_consts(&o.members))),
-                V2Item::Template(t) => scopes.push((t.span, member_consts(&t.members))),
-                V2Item::Fn(f) => scopes.push((f.span, Vec::new())),
+                V2Item::Object(o) => {
+                    let own = member_consts(&o.members);
+                    let mut visible = own.clone();
+                    if let Some((tpl_name, _)) = &o.from_template
+                        && let Some(tconsts) = template_consts.get(tpl_name)
+                    {
+                        for (name, at) in tconsts {
+                            if !visible.iter().any(|(n, _)| n == name) {
+                                visible.push((name.clone(), *at));
+                            }
+                        }
+                    }
+                    scopes.push(ConstScope {
+                        at: o.span,
+                        own,
+                        visible,
+                    });
+                }
+                V2Item::Template(t) => {
+                    let own = member_consts(&t.members);
+                    scopes.push(ConstScope {
+                        at: t.span,
+                        visible: own.clone(),
+                        own,
+                    });
+                }
+                V2Item::Fn(f) => scopes.push(ConstScope {
+                    at: f.span,
+                    own: Vec::new(),
+                    visible: Vec::new(),
+                }),
                 _ => {}
             }
         }
-        scopes.sort_by_key(|(at, _)| (at.line, at.column));
+        scopes.sort_by_key(|s| (s.at.line, s.at.column));
         let declared: BTreeSet<(usize, usize)> = top
             .values()
-            .chain(scopes.iter().flat_map(|(_, m)| m.iter().map(|(_, at)| at)))
+            .chain(scopes.iter().flat_map(|s| s.own.iter().map(|(_, at)| at)))
             .map(|at| (at.line, at.column))
             .collect();
-        for (_, members) in &scopes {
-            for (name, at) in members {
+        for scope in &scopes {
+            for (name, at) in &scope.own {
                 if let Some(outer) = top.get(name) {
                     self.shadowed(*at, name, "object constant", *outer);
                 }
@@ -3697,14 +3737,14 @@ impl FileLinter<'_> {
             let scope = scopes
                 .iter()
                 .rev()
-                .find(|(at, _)| (at.line, at.column) <= (b.at.line, b.at.column));
+                .find(|s| (s.at.line, s.at.column) <= (b.at.line, b.at.column));
             for (i, name) in &b.names {
                 if name == "_" {
                     continue;
                 }
                 let at = tokens[*i].span;
                 let outer = scope
-                    .and_then(|(_, m)| m.iter().find(|(n, _)| n == name).map(|(_, at)| *at))
+                    .and_then(|s| s.visible.iter().find(|(n, _)| n == name).map(|(_, at)| *at))
                     .or_else(|| top.get(name).copied());
                 if let Some(outer) = outer {
                     let what = if b.param {

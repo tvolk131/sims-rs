@@ -194,8 +194,6 @@ fn lower_object_with(
                              is_override: bool|
      -> Result<()> {
         member_modules.insert(owner_mod.to_owned());
-        let mut seen_sounds_here = BTreeSet::new();
-        let mut seen_slots_here = BTreeSet::new();
         let mut seen_functionals_here = BTreeSet::new();
         let mut seen_interactions_here = BTreeSet::new();
         let mut seen_fns_here = BTreeSet::new();
@@ -209,6 +207,8 @@ fn lower_object_with(
                 ObjectMember::Const(c) => {
                     if !seen_consts_here.insert(c.name.clone())
                         || string_const_tables.contains_key(&c.name)
+                        || raw_sounds.contains_key(&c.name)
+                        || raw_slots.contains_key(&c.name)
                     {
                         return Err(Error::at(c.span, format!("duplicate const '{}'", c.name)));
                     }
@@ -270,6 +270,8 @@ fn lower_object_with(
                     };
                     if !seen_consts_here.insert(p.name.clone())
                         || string_const_tables.contains_key(&p.name)
+                        || raw_sounds.contains_key(&p.name)
+                        || raw_slots.contains_key(&p.name)
                     {
                         return Err(Error::at(p.span, format!("duplicate const '{}'", p.name)));
                     }
@@ -324,6 +326,8 @@ fn lower_object_with(
                 ObjectMember::ParamAssign(pa) => {
                     if !seen_consts_here.insert(pa.name.clone())
                         || string_const_tables.contains_key(&pa.name)
+                        || raw_sounds.contains_key(&pa.name)
+                        || raw_slots.contains_key(&pa.name)
                     {
                         return Err(Error::at(pa.span, format!("duplicate const '{}'", pa.name)));
                     }
@@ -377,18 +381,17 @@ fn lower_object_with(
                     raw_states.insert(s.name.clone(), s.clone());
                 }
                 ObjectMember::Sound(s) => {
-                    if !seen_sounds_here.insert(s.name.clone()) {
-                        return Err(Error::at(
-                            s.span,
-                            format!("duplicate sound declaration '{}'", s.name),
-                        ));
+                    if !seen_consts_here.insert(s.name.clone())
+                        || declared_params.contains_key(&s.name)
+                        || local_consts.contains_key(&s.name)
+                        || string_const_tables.contains_key(&s.name)
+                        || raw_slots.contains_key(&s.name)
+                    {
+                        return Err(Error::at(s.span, format!("duplicate const '{}'", s.name)));
                     }
                     if let Some(existing) = raw_sounds.get_mut(&s.name) {
                         if !is_override {
-                            return Err(Error::at(
-                                s.span,
-                                format!("duplicate sound declaration '{}'", s.name),
-                            ));
+                            return Err(Error::at(s.span, format!("duplicate const '{}'", s.name)));
                         }
                         *existing = s.clone();
                     } else {
@@ -397,18 +400,17 @@ fn lower_object_with(
                     }
                 }
                 ObjectMember::Slot(s) => {
-                    if !seen_slots_here.insert(s.name.clone()) {
-                        return Err(Error::at(
-                            s.span,
-                            format!("duplicate slot declaration '{}'", s.name),
-                        ));
+                    if !seen_consts_here.insert(s.name.clone())
+                        || declared_params.contains_key(&s.name)
+                        || local_consts.contains_key(&s.name)
+                        || string_const_tables.contains_key(&s.name)
+                        || raw_sounds.contains_key(&s.name)
+                    {
+                        return Err(Error::at(s.span, format!("duplicate const '{}'", s.name)));
                     }
                     if let Some(existing) = raw_slots.get_mut(&s.name) {
                         if !is_override {
-                            return Err(Error::at(
-                                s.span,
-                                format!("duplicate slot declaration '{}'", s.name),
-                            ));
+                            return Err(Error::at(s.span, format!("duplicate const '{}'", s.name)));
                         }
                         *existing = s.clone();
                     } else {
@@ -443,6 +445,8 @@ fn lower_object_with(
                         || string_const_tables.contains_key(&st.name)
                         || local_consts.contains_key(&st.name)
                         || declared_params.contains_key(&st.name)
+                        || raw_sounds.contains_key(&st.name)
+                        || raw_slots.contains_key(&st.name)
                     {
                         return Err(Error::at(st.span, format!("duplicate const '{}'", st.name)));
                     }
