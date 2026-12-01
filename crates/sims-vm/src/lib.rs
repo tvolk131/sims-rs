@@ -123,7 +123,7 @@ pub use primitives::dialog::{
     SpecialPanelResponse, SpecialPanels,
 };
 pub use primitives::primitive_name;
-pub use primitives::ui_effect::UiEffectEvent;
+pub use primitives::ui_effect::{HeadlineIcon, UiEffectEvent};
 pub use program::{
     Callback, Career, DEFINITION_WORDS, ICON_FILE, LABEL_FILE, Library, Program, Tree, icon_frames,
     labels_hold_no_token, load_library, loaded_order, sprite_frames, unported_strings,

@@ -47,6 +47,10 @@ pub struct Part {
     /// The sprite's left edge and bottom, relative to the object's anchor.
     pub offset: [i32; 2],
     pub flip: bool,
+    /// DGRP sprite flag bit 2 (`0x04`): drawn at full light (`0x4b44d7(1)` in
+    /// `0x4c1b30` / `0x4c72c9` -> `0x4b4499` returns `1.0f`), bypassing room
+    /// shading and the night cap unless overridden by pointer/blocked palettes.
+    pub luminous: bool,
     /// The sprite's place in the world relative to the object: x and y
     /// in sixteenths of a tile in the object's own frame (before its
     /// facing turns it), and z up in height units (2 << zoom pixels). z
@@ -112,12 +116,14 @@ impl Definition {
     }
 }
 
-/// Install-level static lot art (`floors.iff`, `walls.iff`, `lightMap.dat`)
-/// that depends only on [`Install`] and can be loaded in parallel with
-/// [`Index`]/[`Catalog`] construction before assembling [`Assets`].
+/// Install-level static lot art (`floors.iff`, `walls.iff`, `Sprites.iff`,
+/// `lightMap.dat`) that depends only on [`Install`] and can be loaded in
+/// parallel with [`Index`]/[`Catalog`] construction before assembling
+/// [`Assets`].
 pub struct BaseAssets {
     floors: Iff,
     walls: Iff,
+    sprites: Option<Iff>,
     pools: Option<Pools>,
 }
 
@@ -129,9 +135,15 @@ impl BaseAssets {
                 std::fs::read(&path).map_err(|e| Error::new(format!("{}: {e}", path.display())))?;
             Ok(Iff::parse(bytes)?)
         };
+        let sprites = install
+            .file("GameData/Sprites.iff")
+            .ok()
+            .and_then(|path| std::fs::read(&path).ok())
+            .and_then(|bytes| Iff::parse(bytes).ok());
         Ok(Self {
             floors: read("GameData/floors.iff")?,
             walls: read("GameData/walls.iff")?,
+            sprites,
             pools: read_pools(install),
         })
     }
@@ -195,12 +207,15 @@ pub struct Assets {
     pool: Arc<ArchivePool>,
     floors: Iff,
     walls: Iff,
+    sprites: Option<Iff>,
     floor_plugins: BTreeMap<u16, SurfacePlugin>,
     wall_plugins: BTreeMap<u16, SurfacePlugin>,
     files: BTreeMap<usize, CachedFile>,
     file_use_clock: u64,
     floor_palettes: BTreeMap<u16, Option<Arc<Palette>>>,
     wall_palettes: BTreeMap<u16, Option<Arc<Palette>>>,
+    sprite_palettes: BTreeMap<u16, Option<Arc<Palette>>>,
+    headline_sprites: BTreeMap<(u16, usize), Option<Image>>,
     gray_palette: Palette,
     definitions: BTreeMap<u32, Option<Definition>>,
     floor_images: BTreeMap<(u16, usize), Option<CachedImage>>,
@@ -268,6 +283,7 @@ impl Assets {
             id: NEXT_ASSETS_ID.fetch_add(1, Ordering::Relaxed),
             floors: base.floors,
             walls: base.walls,
+            sprites: base.sprites,
             floor_plugins,
             wall_plugins,
             index,
@@ -277,6 +293,8 @@ impl Assets {
             file_use_clock: 0,
             floor_palettes: BTreeMap::new(),
             wall_palettes: BTreeMap::new(),
+            sprite_palettes: BTreeMap::new(),
+            headline_sprites: BTreeMap::new(),
             gray_palette: Palette(vec![[255, 255, 255]; 256]),
             definitions: BTreeMap::new(),
             floor_images: BTreeMap::new(),
@@ -324,6 +342,113 @@ impl Assets {
     /// Plug-in wall patterns (`.wll`) indexed by catalog key.
     pub fn wall_plugins(&self) -> &BTreeMap<u16, SurfacePlugin> {
         &self.wall_plugins
+    }
+
+    /// Replaces the loaded headline sprite archive (`GameData/Sprites.iff`)
+    /// and clears decoded headline sprites, for synthetic tests.
+    #[doc(hidden)]
+    pub fn set_headline_sprites(&mut self, iff: Iff) {
+        self.sprites = Some(iff);
+        self.sprite_palettes.clear();
+        self.headline_sprites.clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn synthetic_for_tests() -> Self {
+        let mut empty = vec![0u8; 64];
+        empty[..13].copy_from_slice(b"IFF FILE 2.5:");
+        let floors = Iff::parse(empty.clone()).expect("empty iff");
+        let walls = Iff::parse(empty).expect("empty iff");
+        let index = Index {
+            root: std::path::PathBuf::new(),
+            mounts: Vec::new(),
+            resources: Vec::new(),
+            diagnostics: Vec::new(),
+        };
+        let catalog = Catalog {
+            global: 0,
+            objects: Vec::new(),
+            by_guid: BTreeMap::new(),
+            semi_globals: BTreeMap::new(),
+            diagnostics: Vec::new(),
+        };
+        let base = BaseAssets {
+            floors,
+            walls,
+            sprites: None,
+            pools: None,
+        };
+        Self::from_base(
+            base,
+            BTreeMap::new(),
+            BTreeMap::new(),
+            Arc::new(index),
+            Arc::new(catalog),
+            Arc::new(ArchivePool::new()),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_test_object(
+        &mut self,
+        guid: u32,
+        group: u16,
+        direction: u32,
+        zoom: Zoom,
+        parts: Vec<Part>,
+    ) {
+        let resource = self.definitions.len() + 1;
+        self.definitions.insert(
+            guid,
+            Some(Definition {
+                resource,
+                graphic: group,
+                graphics: 1,
+                kind: 4,
+                dynamic_base: 0,
+                wall_style: 0,
+                wall_shape: 0,
+                slots: Vec::new(),
+                shadow: None,
+                shadow_strength: 0,
+                master_word_69: 0,
+                animated: false,
+            }),
+        );
+        let spans = parts
+            .iter()
+            .map(|p| RowSpans::for_sprite(&p.image))
+            .collect();
+        self.groups.insert(
+            (resource, group, direction, zoom.index()),
+            CachedGroup { parts, spans },
+        );
+    }
+
+    /// One frame of a headline sprite from `GameData/Sprites.iff` (`[0x6f0c08]`,
+    /// `0x4c8e0d`: `SPR#` first, then `SPR2`), decoded on first use and cached.
+    pub fn headline_sprite(&mut self, id: u16, frame: usize) -> Option<&Image> {
+        let key = (id, frame);
+        if !self.headline_sprites.contains_key(&key) {
+            let decoded = self.sprites.as_ref().and_then(|iff| {
+                let frame = if let Some(chunk) = iff.get(b"SPR#", id) {
+                    let data = iff.data(chunk);
+                    let set = LegacySpriteSet::parse(data).ok()?;
+                    let palt_id = set.palette_id()?;
+                    let palette = cached_iff_palette(iff, palt_id, &mut self.sprite_palettes)?;
+                    set.decode_with_palette(data, frame, &palette).ok()?
+                } else {
+                    let chunk = iff.get(b"SPR2", id)?;
+                    decode_spr2_with_cache(iff.data(chunk), frame, iff, &mut self.sprite_palettes)?
+                };
+                if frame.width == 0 || frame.height == 0 {
+                    return None;
+                }
+                Some(Image::from(frame))
+            });
+            self.headline_sprites.insert(key, decoded);
+        }
+        self.headline_sprites.get(&key).and_then(Option::as_ref)
     }
 
     /// Built-in floor pattern IDs present in `GameData/floors.iff` (`1..=29`).
@@ -1251,6 +1376,7 @@ fn load_group_cached(
         parts.push(Part {
             offset: [s.x, s.y],
             flip: s.flags & 1 != 0,
+            luminous: s.flags & 4 != 0,
             object: s.object,
             sprite: id,
             image,
@@ -1260,7 +1386,7 @@ fn load_group_cached(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// An IFF holding an OBJD per word list, each set at the given words.
@@ -1316,5 +1442,149 @@ mod tests {
         assert_eq!(master_word(&iff, &word(alone), LIT_AT_BRIGHTEST), 7);
         // A tile whose group has no master reads 0.
         assert_eq!(master_word(&iff, &word(orphan), LIT_AT_BRIGHTEST), 0);
+    }
+
+    fn iff_header() -> Vec<u8> {
+        let mut bytes = vec![0u8; 64];
+        bytes[..13].copy_from_slice(b"IFF FILE 2.5:");
+        bytes
+    }
+
+    fn add_iff_chunk(bytes: &mut Vec<u8>, tag: &[u8; 4], id: u16, data: &[u8]) {
+        bytes.extend(tag);
+        bytes.extend(((76 + data.len()) as u32).to_be_bytes());
+        bytes.extend(id.to_be_bytes());
+        bytes.extend(0u16.to_be_bytes());
+        bytes.extend([0; 64]);
+        bytes.extend(data);
+    }
+
+    fn synthetic_palt(colors: &[[u8; 3]]) -> Vec<u8> {
+        let mut data = vec![0u8; 4];
+        data.extend((colors.len() as u32).to_le_bytes());
+        data.extend([0u8; 8]);
+        for rgb in colors {
+            data.extend(rgb);
+        }
+        data
+    }
+
+    fn synthetic_spr2_1x1(color_index: u8) -> Vec<u8> {
+        let mut frame = Vec::new();
+        frame.extend(1u16.to_le_bytes());
+        frame.extend(1u16.to_le_bytes());
+        frame.extend(7u32.to_le_bytes());
+        frame.extend([0u8; 8]);
+        frame.extend(6u16.to_le_bytes());
+        frame.extend(0x2001u16.to_le_bytes());
+        frame.extend([0u8, color_index]);
+        frame.extend(0xA000u16.to_le_bytes());
+
+        let mut spr2 = Vec::new();
+        for v in [1000u32, 1, 1, 16] {
+            spr2.extend(v.to_le_bytes());
+        }
+        spr2.extend(frame);
+        spr2
+    }
+
+    /// Encodes a big-endian SPR# v502 chunk with one solid 2x2 frame per palette index.
+    pub(crate) fn synthetic_spr_legacy(palette_id: u32, frame_colors: &[u8]) -> Vec<u8> {
+        let mut frames = Vec::with_capacity(frame_colors.len());
+        for &color in frame_colors {
+            let mut f = Vec::new();
+            // top=0, left=0, bottom=2, right=2, pad=0
+            for v in [0u16, 0, 2, 2, 0] {
+                f.extend(v.to_be_bytes());
+            }
+            for _ in 0..2 {
+                // row op 4, length 6 bytes; fill op 2, count 2, color index, pad 0
+                f.extend([4, 6, 2, 2, color, 0]);
+            }
+            f.extend([5, 0]);
+            frames.push(f);
+        }
+        let header_len = 12 + frames.len() * 4;
+        let mut out = Vec::new();
+        out.extend(502u32.to_be_bytes());
+        out.extend((frames.len() as u32).to_be_bytes());
+        out.extend(palette_id.to_be_bytes());
+        let mut offset = header_len as u32;
+        for f in &frames {
+            out.extend(offset.to_be_bytes());
+            offset += f.len() as u32;
+        }
+        for f in frames {
+            out.extend(f);
+        }
+        out
+    }
+
+    pub(crate) fn synthetic_sprites_iff(palette: &[[u8; 3]], sprites: &[(u16, &[u8])]) -> Iff {
+        let mut bytes = iff_header();
+        add_iff_chunk(&mut bytes, b"PALT", 1, &synthetic_palt(palette));
+        for &(id, colors) in sprites {
+            add_iff_chunk(&mut bytes, b"SPR#", id, &synthetic_spr_legacy(1, colors));
+        }
+        Iff::parse(bytes).expect("synthetic Sprites.iff")
+    }
+
+    #[test]
+    fn dgrp_luminous_flag_sets_part_luminous_independently_of_flip() {
+        let mut bytes = iff_header();
+        add_iff_chunk(
+            &mut bytes,
+            b"PALT",
+            1,
+            &synthetic_palt(&[[0, 0, 0], [200, 100, 50]]),
+        );
+        add_iff_chunk(&mut bytes, b"SPR2", 10, &synthetic_spr2_1x1(1));
+
+        // DGRP v20003: 1 view (dir=1, zoom=3) with 3 sprites: flags 0, 4, 5.
+        let mut dgrp = Vec::new();
+        dgrp.extend(20003u16.to_le_bytes());
+        dgrp.extend(1u32.to_le_bytes());
+        dgrp.extend(1u32.to_le_bytes()); // direction
+        dgrp.extend(3u32.to_le_bytes()); // zoom
+        dgrp.extend(3u32.to_le_bytes()); // sprite count
+        for flags in [0u32, 4, 5] {
+            dgrp.extend(10u32.to_le_bytes()); // sprite id
+            dgrp.extend(0u32.to_le_bytes()); // frame
+            dgrp.extend(0i32.to_le_bytes()); // x
+            dgrp.extend(0i32.to_le_bytes()); // y
+            dgrp.extend(0.0f32.to_le_bytes()); // z
+            dgrp.extend(flags.to_le_bytes());
+        }
+        add_iff_chunk(&mut bytes, b"DGRP", 100, &dgrp);
+
+        let iff = Iff::parse(bytes).expect("synthetic object iff");
+        let mut palettes = BTreeMap::new();
+        let parts = load_group_cached(&iff, 100, 1, 3, &mut palettes);
+        assert_eq!(parts.len(), 3);
+        assert!(!parts[0].flip && !parts[0].luminous);
+        assert!(!parts[1].flip && parts[1].luminous);
+        assert!(parts[2].flip && parts[2].luminous);
+    }
+
+    #[test]
+    fn headline_sprite_decodes_legacy_spr_v502_and_handles_missing_entries() {
+        let mut assets = Assets::synthetic_for_tests();
+        assert!(assets.headline_sprite(805, 0).is_none());
+
+        let iff = synthetic_sprites_iff(
+            &[[0, 0, 0], [250, 10, 20], [10, 240, 30], [20, 30, 250]],
+            &[(805, &[1, 2, 3])],
+        );
+        assets.set_headline_sprites(iff);
+
+        let near = assets.headline_sprite(805, 0).expect("zoom 3 sub-frame");
+        assert_eq!((near.width, near.height), (2, 2));
+        assert_eq!(&near.rgba[0..4], &[250, 10, 20, 255]);
+
+        let mid = assets.headline_sprite(805, 1).expect("zoom 2 sub-frame");
+        assert_eq!(&mid.rgba[0..4], &[10, 240, 30, 255]);
+
+        assert!(assets.headline_sprite(805, 3).is_none());
+        assert!(assets.headline_sprite(999, 0).is_none());
     }
 }

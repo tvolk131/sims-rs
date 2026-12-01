@@ -621,6 +621,153 @@ pub fn draw_held_by_highlighted(
     held
 }
 
+/// Depth bias applied to a person's headlines (`0x45a0b7`, `[0x6c439c] = -65`).
+const PERSON_HEADLINE_DEPTH_BIAS: i32 = -65;
+
+/// Vertical slot offset (`+0x08`, `f32 = 2.0`) initialized on a person's first
+/// headline record (`0x459713`).
+const PERSON_HEADLINE_Z_OFFSET: f32 = 2.0;
+
+/// What to draw for an object's active headline (`0x4380f3`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeadlineDraw {
+    /// Backdrop sprite ID in `GameData/Sprites.iff` (`0x416bc5`: 100..=102, or 0 for none).
+    pub backdrop: u16,
+    /// Icon sprite ID in `GameData/Sprites.iff`, if sprite-backed (`None` for kind 7 pictures).
+    pub icon_sprite: Option<u16>,
+    /// Current animation frame index (`record +0x20`).
+    pub icon_frame: usize,
+    /// Overlay sprite ID in `GameData/Sprites.iff` (`103` for the red cross, or 0 for none).
+    pub overlay: u16,
+}
+
+/// Draws `person`'s active headline (skill-progress bar or thought/speech
+/// balloon) at their `HEAD` `"Top"` attach point (`0x45a07b..0x45a100` ->
+/// `0x4380f3..0x4384ab`), depth-tested row by row (`0x4c2daa` -> `0x49a5d3`)
+/// in full light (`0x43817f`), clipped to `viewport`.
+///
+/// Returns the tight screen-space bounding rectangle of pixels written, so
+/// callers can include it in dynamic damage and Tier-2 full-restore rects.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_person_headline(
+    world: &World,
+    lot: &Lot,
+    assets: &mut Assets,
+    camera: &Camera,
+    viewport: (u32, u32),
+    person: u16,
+    attach: PersonAttach,
+    headline: &HeadlineDraw,
+    canvas: &mut Canvas,
+) -> Option<crate::canvas::Rect> {
+    // 0x43811d..0x438125: headlines are skipped at far zoom (`zoom == 1`).
+    let zoom = camera.zoom.level();
+    if zoom <= 1 {
+        return None;
+    }
+    let obj = world.objects.get(&person)?;
+    let [x, y, level] = obj.position;
+    let hidden = obj.data.get(HIDDEN).is_some_and(|&w| w != 0);
+    if hidden || x < 0 || y < 0 || level > camera.level {
+        return None;
+    }
+    // 0x45a0a1..0x45a0b5: attach point 2 (`HEAD` `"Top"`).
+    let pose = attach.head_top?;
+    let pixels = canvas.width.checked_mul(canvas.height)?;
+    if canvas.color.len() != pixels || canvas.depth.len() != pixels {
+        return None;
+    }
+    let depth = Depth::new(camera);
+    let fine = [
+        (pose[0] + 0.5).trunc() as i32,
+        (pose[1] + 0.5).trunc() as i32,
+    ];
+    let (screen, mut anchor) = place_moved(&depth, camera, lot, fine, level, pose[2]);
+    anchor.depth = anchor.depth.saturating_add(PERSON_HEADLINE_DEPTH_BIAS);
+    // 0x438136..0x43816d: horizontal centering and z_offset rise.
+    let sx = screen[0]
+        .saturating_sub(4 << zoom)
+        .saturating_add(OBJECT_COLUMN);
+    let sy = screen[1]
+        .saturating_add(4 << zoom)
+        .saturating_sub(((1i32 << (zoom + 1)) as f32 * PERSON_HEADLINE_Z_OFFSET).trunc() as i32);
+    let zoom_idx = (3u32.saturating_sub(zoom)) as usize;
+    let right = (viewport.0 as usize).min(canvas.width) as i32;
+    let bottom = (viewport.1 as usize).min(canvas.height) as i32;
+    let mut layers: [(u16, usize); 3] = [(0, 0); 3];
+    let mut layer_count = 0usize;
+    if headline.backdrop != 0 {
+        layers[layer_count] = (headline.backdrop, zoom_idx);
+        layer_count += 1;
+    }
+    if let Some(icon_id) = headline.icon_sprite
+        && icon_id != 0
+    {
+        layers[layer_count] = (
+            icon_id,
+            headline
+                .icon_frame
+                .saturating_mul(3)
+                .saturating_add(zoom_idx),
+        );
+        layer_count += 1;
+    }
+    if headline.overlay != 0 {
+        layers[layer_count] = (headline.overlay, zoom_idx);
+        layer_count += 1;
+    }
+    let mut drawn: Option<crate::canvas::Rect> = None;
+    for &(sprite_id, sub_frame) in &layers[..layer_count] {
+        let Some(img) = assets.headline_sprite(sprite_id, sub_frame) else {
+            continue;
+        };
+        let Ok(w) = i32::try_from(img.width) else {
+            continue;
+        };
+        let Ok(h) = i32::try_from(img.height) else {
+            continue;
+        };
+        let at_y = sy.saturating_sub(h);
+        let y_start = (-at_y).max(0).min(h);
+        let y_end = (bottom - at_y).max(0).min(h);
+        let x_start = (-sx).max(0).min(w);
+        let x_end = (right - sx).max(0).min(w);
+        if y_start >= y_end || x_start >= x_end {
+            continue;
+        }
+        for py in y_start..y_end {
+            let cy = at_y + py;
+            let row_depth = depth.stand(anchor, cy).clamp(0, crate::depth::EMPTY) as u16;
+            let dst_row = cy as usize * canvas.width;
+            let src_row = py as usize * img.width;
+            for px in x_start..x_end {
+                let off = (src_row + px as usize) * 4;
+                if img.rgba[off + 3] == 0 {
+                    continue;
+                }
+                let cx = sx + px;
+                let idx = dst_row + cx as usize;
+                if row_depth <= canvas.depth[idx] {
+                    canvas.color[idx] = crate::canvas::pack_rgb([
+                        img.rgba[off],
+                        img.rgba[off + 1],
+                        img.rgba[off + 2],
+                    ]);
+                    canvas.depth[idx] = row_depth;
+                    let r = drawn.get_or_insert([cx, cy, cx + 1, cy + 1]);
+                    *r = [
+                        r[0].min(cx),
+                        r[1].min(cy),
+                        r[2].max(cx + 1),
+                        r[3].max(cy + 1),
+                    ];
+                }
+            }
+        }
+    }
+    drawn
+}
+
 /// The held pass over the objects `held`.
 #[allow(clippy::too_many_arguments)]
 fn draw_set(
@@ -4283,6 +4430,13 @@ impl<'a> Painter<'a> {
                 } else {
                     PixelDepthMode::Sprite(anchor)
                 };
+                // DGRP sprite flag bit 2 (`0x04`, `0x4c1b30` / `0x4c72c9`):
+                // forces full light (`1.0f`, `0x4b4499`) unless overridden by
+                // the blocked (`+0x38`) or pointed (`+0x35`) palette (`0x4c1b4e`).
+                let part_shading = match shading {
+                    SpriteShading::Flat(_) if part.luminous => SpriteShading::Flat(Light::FULL),
+                    other => other,
+                };
                 self.commands.push(DrawCmd {
                     y0,
                     y1,
@@ -4293,7 +4447,7 @@ impl<'a> Painter<'a> {
                         slack: 0,
                         columns: None,
                         pen: Some(id),
-                        shading,
+                        shading: part_shading,
                         depth: depth_mode,
                     },
                 });
@@ -7621,5 +7775,326 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn luminous_dgrp_part_draws_full_light_at_night_unless_pointed_or_blocked() {
+        let mut lot = flat_lot(0);
+        // Night time of day (`brightest = 0.8`) with zero room lighting.
+        lot.time_of_day = 2;
+        lot.levels[0].rooms = Some(vec![1; lot::FULL * lot::FULL]);
+        lot.room_lights.insert(1, 0);
+        let camera = Camera {
+            zoom: Zoom::Near,
+            rotation: 0,
+            level: 1,
+            origin: [0, 0],
+            walls: Walls::Up,
+            focus: crate::Focus::default(),
+        };
+        let pos = [10 * 16 + 8, 10 * 16 + 8, 1];
+        let screen = object_screen(&camera, &lot, pos);
+        let camera = Camera {
+            origin: [40 - screen[0], 40 - screen[1]],
+            ..camera
+        };
+        let screen = object_screen(&camera, &lot, pos);
+
+        let mut world = World::empty();
+        world
+            .objects
+            .insert(27, object(27, 0x1234_5678, [pos[0], pos[1], 1], &[]));
+
+        let solid_part = |offset: [i32; 2], rgb: [u8; 3], luminous: bool| crate::assets::Part {
+            image: crate::canvas::Image {
+                width: 2,
+                height: 2,
+                rgba: [rgb[0], rgb[1], rgb[2], 255].repeat(4),
+                depth: Some(vec![0u8; 4]),
+            },
+            sprite: 10,
+            offset,
+            flip: false,
+            luminous,
+            object: [0.0; 3],
+        };
+
+        let mut assets = Assets::synthetic_for_tests();
+        let direction = view_direction(0, &camera);
+        // Normal white part at offset (-6, 0); luminous white at (0, 0) and luminous black at (4, 0).
+        assets.insert_test_object(
+            0x1234_5678,
+            100,
+            direction,
+            Zoom::Near,
+            vec![
+                solid_part([-6, 0], [200, 200, 200], false),
+                solid_part([0, 0], [200, 200, 200], true),
+                solid_part([4, 0], [0, 0, 0], true),
+            ],
+        );
+
+        let px = |canvas: &Canvas, dx: i32| {
+            let x = (screen[0] + dx) as usize;
+            let y = (screen[1] - 1) as usize;
+            crate::canvas::unpack_rgb(canvas.color[y * canvas.width + x])
+        };
+
+        let mut canvas = Canvas::new(96, 96, [12, 13, 14]);
+        draw_lot_with_preview_and_highlights(
+            &world,
+            &lot,
+            &mut assets,
+            &camera,
+            (96, 96),
+            None,
+            RenderOptions::default(),
+            &Highlights::default(),
+            &mut canvas,
+        );
+        // Normal sprite is dimmed by night room lighting, while luminous sprites
+        // render at Light::FULL (un-dimmed white and pure black with no night shift).
+        let normal_rgb = px(&canvas, -6);
+        assert!(
+            normal_rgb[0] < 140 && normal_rgb[1] < 140,
+            "normal sprite should dim in dark night room, got {normal_rgb:?}"
+        );
+        assert_eq!(px(&canvas, 0), [200, 200, 200]);
+        assert_eq!(px(&canvas, 4), [0, 0, 0]);
+
+        // Pointed highlight overrides luminous (0x4c1b4e..0x4c1bc9).
+        let mut pointed = Highlights::default();
+        pointed.pointed.insert(27);
+        let mut canvas_pointed = Canvas::new(96, 96, [12, 13, 14]);
+        draw_lot_with_preview_and_highlights(
+            &world,
+            &lot,
+            &mut assets,
+            &camera,
+            (96, 96),
+            None,
+            RenderOptions::default(),
+            &pointed,
+            &mut canvas_pointed,
+        );
+        assert_eq!(
+            px(&canvas_pointed, 0),
+            px(&canvas_pointed, -6),
+            "pointed palette must override luminous"
+        );
+        assert_ne!(px(&canvas_pointed, 0), [200, 200, 200]);
+
+        // Blocked preview highlight also overrides luminous: held object off-lot, cursor on-lot.
+        world.objects.get_mut(&27).unwrap().position = [-1, -1, 1];
+        world
+            .objects
+            .insert(28, object(28, 0x9999_0000, [pos[0], pos[1], 1], &[]));
+        let mut canvas_blocked = Canvas::new(96, 96, [12, 13, 14]);
+        draw_lot_with_preview_and_highlights(
+            &world,
+            &lot,
+            &mut assets,
+            &camera,
+            (96, 96),
+            Some((28, 27)),
+            RenderOptions::default(),
+            &Highlights::default(),
+            &mut canvas_blocked,
+        );
+        assert_eq!(
+            px(&canvas_blocked, 0),
+            px(&canvas_blocked, -6),
+            "blocked palette must override luminous"
+        );
+        assert_ne!(px(&canvas_blocked, 0), [200, 200, 200]);
+    }
+
+    #[test]
+    fn draw_person_headline_skips_far_zoom_clips_depth_tests_and_stacks_layers() {
+        let mut lot = flat_lot(0);
+        lot.time_of_day = 2; // Night: headlines still draw at full light.
+        let mut world = World::empty();
+        world
+            .objects
+            .insert(10, person_object(10, [10 * 16 + 8, 10 * 16 + 8, 1]));
+
+        let attach = PersonAttach {
+            head_top: Some([10.5 * 16.0, 10.5 * 16.0, 5.0]),
+            ..PersonAttach::default()
+        };
+
+        let mut assets = Assets::synthetic_for_tests();
+        assets.set_headline_sprites(crate::assets::tests::synthetic_sprites_iff(
+            &[
+                [0, 0, 0],
+                [255, 20, 20], // 1: zoom 3 icon (red)
+                [20, 255, 20], // 2: zoom 2 icon (green)
+                [20, 20, 255], // 3: backdrop (blue)
+                [250, 250, 0], // 4: overlay (yellow)
+            ],
+            &[(805, &[1, 2, 1]), (101, &[3, 3, 3]), (103, &[4, 4, 4])],
+        ));
+
+        let headline = HeadlineDraw {
+            backdrop: 0,
+            icon_sprite: Some(805),
+            icon_frame: 0,
+            overlay: 0,
+        };
+
+        // Zoom::Far (`zoom == 1`) skips drawing completely (0x43811d).
+        let cam_far = Camera {
+            zoom: Zoom::Far,
+            rotation: 0,
+            level: 1,
+            origin: [0, 0],
+            walls: Walls::Up,
+            focus: crate::Focus::default(),
+        };
+        let mut canvas_far = Canvas::new(128, 128, [5, 5, 5]);
+        assert_eq!(
+            draw_person_headline(
+                &world,
+                &lot,
+                &mut assets,
+                &cam_far,
+                (128, 128),
+                10,
+                attach,
+                &headline,
+                &mut canvas_far,
+            ),
+            None
+        );
+
+        // Unbound head_top draws nothing.
+        let cam_near_base = Camera {
+            zoom: Zoom::Near,
+            rotation: 0,
+            level: 1,
+            origin: [0, 0],
+            walls: Walls::Up,
+            focus: crate::Focus::default(),
+        };
+        let head = attach.head_top.unwrap();
+        let fine = [
+            (head[0] + 0.5).trunc() as i32,
+            (head[1] + 0.5).trunc() as i32,
+        ];
+        let depth_model = Depth::new(&cam_near_base);
+        let (raw_screen, _) = place_moved(&depth_model, &cam_near_base, &lot, fine, 1, head[2]);
+        let cam_near = Camera {
+            origin: [64 - raw_screen[0], 96 - raw_screen[1]],
+            ..cam_near_base
+        };
+
+        let mut canvas_unbound = Canvas::new(128, 128, [5, 5, 5]);
+        assert_eq!(
+            draw_person_headline(
+                &world,
+                &lot,
+                &mut assets,
+                &cam_near,
+                (128, 128),
+                10,
+                PersonAttach::default(),
+                &headline,
+                &mut canvas_unbound,
+            ),
+            None
+        );
+
+        // Zoom::Near draws at exact expected coordinates with depth test & depth write.
+        let mut canvas = Canvas::new(128, 128, [5, 5, 5]);
+        let rect = draw_person_headline(
+            &world,
+            &lot,
+            &mut assets,
+            &cam_near,
+            (128, 128),
+            10,
+            attach,
+            &headline,
+            &mut canvas,
+        )
+        .expect("headline drawn at Zoom::Near");
+        assert_eq!(rect[2] - rect[0], 2);
+        assert_eq!(rect[3] - rect[1], 2);
+        let idx0 = rect[1] as usize * canvas.width + rect[0] as usize;
+        assert_eq!(crate::canvas::unpack_rgb(canvas.color[idx0]), [255, 20, 20]);
+        assert!(canvas.depth[idx0] < crate::depth::EMPTY as u16);
+
+        // Pre-occlude the left column (`rect[0]`) with depth 0: only the right column draws!
+        let mut canvas_occ = Canvas::new(128, 128, [5, 5, 5]);
+        for y in rect[1]..rect[3] {
+            canvas_occ.depth[y as usize * canvas_occ.width + rect[0] as usize] = 0;
+        }
+        let occ_rect = draw_person_headline(
+            &world,
+            &lot,
+            &mut assets,
+            &cam_near,
+            (128, 128),
+            10,
+            attach,
+            &headline,
+            &mut canvas_occ,
+        )
+        .expect("unoccluded column still draws");
+        assert_eq!(occ_rect, [rect[0] + 1, rect[1], rect[2], rect[3]]);
+        assert_eq!(
+            crate::canvas::unpack_rgb(canvas_occ.color[idx0]),
+            [5, 5, 5],
+            "occluded pixel must not be overwritten"
+        );
+        assert_eq!(
+            crate::canvas::unpack_rgb(canvas_occ.color[idx0 + 1]),
+            [255, 20, 20]
+        );
+
+        // Multi-layer (backdrop 101 -> icon 805 -> overlay 103) stacks via `<=` depth test.
+        let mut canvas_layers = Canvas::new(128, 128, [5, 5, 5]);
+        let layered = HeadlineDraw {
+            backdrop: 101,
+            icon_sprite: Some(805),
+            icon_frame: 0,
+            overlay: 103,
+        };
+        let layer_rect = draw_person_headline(
+            &world,
+            &lot,
+            &mut assets,
+            &cam_near,
+            (128, 128),
+            10,
+            attach,
+            &layered,
+            &mut canvas_layers,
+        )
+        .expect("layered headline draws");
+        assert_eq!(layer_rect, rect);
+        assert_eq!(
+            crate::canvas::unpack_rgb(canvas_layers.color[idx0]),
+            [250, 250, 0],
+            "overlay must draw over icon and backdrop at equal row_depth"
+        );
+
+        // Hidden person (`data[34] != 0`) draws nothing.
+        world.objects.get_mut(&10).unwrap().data[34] = 1;
+        let mut canvas_hidden = Canvas::new(128, 128, [5, 5, 5]);
+        assert_eq!(
+            draw_person_headline(
+                &world,
+                &lot,
+                &mut assets,
+                &cam_near,
+                (128, 128),
+                10,
+                attach,
+                &headline,
+                &mut canvas_hidden,
+            ),
+            None
+        );
     }
 }

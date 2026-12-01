@@ -411,6 +411,9 @@ pub struct Hud {
     pressed_relation_sign: Option<(u32, i16)>,
     /// The boxes shown over people, by person ([`Hud::show_overhead`]).
     overheads: std::collections::BTreeMap<u16, Shown>,
+    /// Active object/person headlines (skill-progress bars, thought/speech
+    /// balloons) keyed by object ID ([`Hud::show_headline`]).
+    headlines: std::collections::BTreeMap<u16, ShownHeadline>,
     /// Native `[control_panel + 0x1ec]` idle-blink flag: set on `0x109(1)`
     /// (`0x46d7b5 -> 0x4f688e`), cleared on `0x109(0)` (`0x46d803`) or a
     /// Live-mode manual speed press (`0x53a5e3..0x53a6e1`), and preserved
@@ -903,6 +906,7 @@ impl Hud {
             modal_held_relation: None,
             pressed_relation_sign: None,
             overheads: std::collections::BTreeMap::new(),
+            headlines: std::collections::BTreeMap::new(),
             idle_speed: false,
             buy_catalog: None,
             rating_labels: static_part.rating_labels,
@@ -982,6 +986,7 @@ impl Hud {
         self.controls.funds = None;
         self.sign_hook = SignHook::default();
         self.overheads.clear();
+        self.headlines.clear();
         self.idle_speed = false;
         self.controls.pause_lit = false;
         self.controls.ultra_lit = false;
@@ -1408,6 +1413,84 @@ impl Hud {
     /// elsewhere (a co-op snapshot); [`Hud::forget`] does it for a restore.
     pub fn clear_overheads(&mut self) {
         self.overheads.clear();
+        self.headlines.clear();
+    }
+
+    /// Records the presentation fields of an object's active headline set by
+    /// Set Balloon/Headline (opcode 41, `0x44b724`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn show_headline(
+        &mut self,
+        world: &World,
+        target: u16,
+        backdrop: u16,
+        icon: sims_vm::HeadlineIcon,
+        overlay: u16,
+        always_visible: bool,
+        frames: u16,
+        frame: u16,
+        step: i8,
+    ) {
+        let Some(guid) = world.objects.get(&target).map(|o| o.guid) else {
+            return;
+        };
+        if !world.headlines.contains_key(&target) {
+            return;
+        }
+        let frames = frames.max(1);
+        self.headlines.insert(
+            target,
+            ShownHeadline {
+                guid,
+                backdrop,
+                icon,
+                overlay,
+                always_visible,
+                frames,
+                frame: frame % frames,
+                step,
+                ticks: 0,
+            },
+        );
+    }
+
+    /// Advances an active headline's 12-tick animation counter (`0x46e004`).
+    pub fn step_headline(&mut self, world: &World, target: u16) {
+        let Some(guid) = world.objects.get(&target).map(|o| o.guid) else {
+            self.headlines.remove(&target);
+            return;
+        };
+        if !world.headlines.contains_key(&target) {
+            self.headlines.remove(&target);
+            return;
+        }
+        let Some(shown) = self.headlines.get_mut(&target) else {
+            return;
+        };
+        if shown.guid != guid {
+            self.headlines.remove(&target);
+            return;
+        }
+        shown.step();
+    }
+
+    /// Drops headlines no longer present in `world.headlines` or whose object
+    /// ID was reused for another GUID.
+    pub fn prune_headlines(&mut self, world: &World) {
+        self.headlines.retain(|id, shown| {
+            world.headlines.contains_key(id)
+                && world.objects.get(id).is_some_and(|o| o.guid == shown.guid)
+        });
+    }
+
+    /// Returns what to draw for `person`'s active headline (`0x45a07b..0x45a09f`),
+    /// honoring `always_visible` (`+0x38`) vs selected-Sim visibility (`+0x114 & 2`).
+    pub fn person_headline_for_draw(
+        &self,
+        person: u16,
+        selected: Option<u16>,
+    ) -> Option<sims_render::HeadlineDraw> {
+        self.headlines.get(&person)?.for_draw(person, selected)
     }
 
     /// Forgets the live panel's motive trend histories, bars, drawn arrows,
@@ -5188,6 +5271,54 @@ struct Shown {
     guid: u32,
 }
 
+/// Presentation state of an object's active first headline (`object +0x148`,
+/// `0x44b724` / `0x46e004`), paired with `world.headlines`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ShownHeadline {
+    guid: u32,
+    backdrop: u16,
+    icon: sims_vm::HeadlineIcon,
+    overlay: u16,
+    always_visible: bool,
+    frames: u16,
+    frame: u16,
+    step: i8,
+    ticks: u8,
+}
+
+impl ShownHeadline {
+    /// Advances the 12-tick animation counter (`0x46e004`).
+    fn step(&mut self) {
+        self.ticks = self.ticks.saturating_add(1);
+        if self.ticks >= 12 {
+            self.ticks = 0;
+            let frames = i32::from(self.frames.max(1));
+            let next = (i32::from(self.frame) + i32::from(self.step)).rem_euclid(frames);
+            self.frame = next as u16;
+        }
+    }
+
+    /// Converts to [`sims_render::HeadlineDraw`] if visible for `person`.
+    fn for_draw(&self, person: u16, selected: Option<u16>) -> Option<sims_render::HeadlineDraw> {
+        if !self.always_visible && selected != Some(person) {
+            return None;
+        }
+        let icon_sprite = match self.icon {
+            sims_vm::HeadlineIcon::Sprite(id) if id != 0 => Some(id),
+            _ => None,
+        };
+        if self.backdrop == 0 && icon_sprite.is_none() && self.overlay == 0 {
+            return None;
+        }
+        Some(sims_render::HeadlineDraw {
+            backdrop: self.backdrop,
+            icon_sprite,
+            icon_frame: usize::from(self.frame),
+            overlay: self.overlay,
+        })
+    }
+}
+
 /// What the live panel's selection hook (`0x51c5a6`) last saw: whether
 /// the game was in live mode, and the person selected.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -6172,5 +6303,66 @@ mod tests {
         queue.icons.clear();
         pressed.keep(&queue);
         assert!(pressed.press(7));
+    }
+
+    #[test]
+    fn shown_headline_steps_every_twelve_ticks_and_gates_unselected_visibility() {
+        let mut forward = ShownHeadline {
+            guid: 1,
+            backdrop: 0,
+            icon: sims_vm::HeadlineIcon::Sprite(805),
+            overlay: 0,
+            always_visible: true,
+            frames: 3,
+            frame: 0,
+            step: 1,
+            ticks: 0,
+        };
+        // Always-visible skill bar draws for both selected and unselected people.
+        assert_eq!(
+            forward.for_draw(10, Some(99)),
+            Some(sims_render::HeadlineDraw {
+                backdrop: 0,
+                icon_sprite: Some(805),
+                icon_frame: 0,
+                overlay: 0,
+            })
+        );
+        for _ in 0..11 {
+            forward.step();
+            assert_eq!(forward.frame, 0);
+        }
+        forward.step();
+        assert_eq!(forward.frame, 1);
+        for _ in 0..24 {
+            forward.step();
+        }
+        assert_eq!(forward.frame, 0);
+
+        // Reverse animation wraps from 0 back to frames - 1, and gates on selection
+        // when always_visible is false.
+        let mut reverse = ShownHeadline {
+            always_visible: false,
+            frame: 0,
+            step: -1,
+            ticks: 0,
+            ..forward
+        };
+        assert_eq!(reverse.for_draw(10, Some(99)), None);
+        assert!(reverse.for_draw(10, Some(10)).is_some());
+        for _ in 0..12 {
+            reverse.step();
+        }
+        assert_eq!(reverse.frame, 2);
+
+        // Picture-only headline with no backdrop/overlay draws nothing yet.
+        let picture_only = ShownHeadline {
+            backdrop: 0,
+            icon: sims_vm::HeadlineIcon::Picture(0x1234),
+            overlay: 0,
+            always_visible: true,
+            ..forward
+        };
+        assert_eq!(picture_only.for_draw(10, Some(10)), None);
     }
 }

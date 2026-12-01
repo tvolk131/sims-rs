@@ -828,9 +828,38 @@ impl Game {
                 UiEffectEvent::Overhead { person, value } => {
                     self.hud.show_overhead(self.lot.world(), person, value);
                 }
+                UiEffectEvent::Headline {
+                    target,
+                    backdrop,
+                    icon,
+                    overlay,
+                    always_visible,
+                    frames,
+                    frame,
+                    step,
+                } => {
+                    self.hud.show_headline(
+                        self.lot.world(),
+                        target,
+                        backdrop,
+                        icon,
+                        overlay,
+                        always_visible,
+                        frames,
+                        frame,
+                        step,
+                    );
+                }
+                UiEffectEvent::HeadlineStep { target } => {
+                    self.hud.step_headline(self.lot.world(), target);
+                }
             }
         }
-        keep(&mut self.ui_effects, effects, SOUNDS_KEPT);
+        let retained: Vec<_> = effects
+            .into_iter()
+            .filter(|e| !matches!(e, UiEffectEvent::HeadlineStep { .. }))
+            .collect();
+        keep(&mut self.ui_effects, retained, SOUNDS_KEPT);
     }
 
     pub(super) fn stop(&mut self, error: &StepError) {

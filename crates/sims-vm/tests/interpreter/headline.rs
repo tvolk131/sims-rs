@@ -434,3 +434,125 @@ fn showing_an_icon_wakes_the_object() {
     assert_eq!(run(&mut fx, SIM, LAMP as i16, headline(true, 0)), Ok(true));
     assert_eq!(fx.lamp().countdown(), Some(2));
 }
+
+#[test]
+fn set_headline_emits_presentation_events_for_active_headlines_only() {
+    use sims_vm::{HeadlineIcon, UiEffectEvent};
+
+    // Skill-progress bar (kind 9, index 5 -> sprite 805, 3 sub-frames = 1 frame),
+    // backdrop 3 (none), always_visible (bit 8 = 0x100).
+    let mut fx = with_sprites(&[(805, 3), (508, 9), (308, 6), (509, 2)]);
+    let run_events = |fx: &mut Fixture, operands: [u8; 8]| -> Vec<UiEffectEvent> {
+        fx.add(
+            SIM_FILE,
+            4096,
+            tree(vec![ins(HEADLINE, RETURN_TRUE, RETURN_FALSE, operands)]),
+        );
+        let effects = std::cell::RefCell::new(Vec::new());
+        let mut interpreter = sims_vm::Interpreter::new(&fx.program, &fx.catalog, fx.stream);
+        interpreter.ui_effects = Some(&effects);
+        let result = interpreter
+            .run_tree(&mut fx.world, SIM, 4096, LAMP as i16, &[], 100)
+            .unwrap();
+        assert!(result);
+        effects.into_inner()
+    };
+
+    assert_eq!(
+        run_events(&mut fx, icon(false, 9, 5, 10, 0x0103)),
+        vec![UiEffectEvent::Headline {
+            target: SIM,
+            backdrop: 0,
+            icon: HeadlineIcon::Sprite(805),
+            overlay: 0,
+            always_visible: true,
+            frames: 1,
+            frame: 0,
+            step: 1,
+        }]
+    );
+
+    // Speech backdrop (code 1 -> 101), cross overlay (bit 9 = 0x200),
+    // reverse animation (bit 10 = 0x400) on a 3-frame sprite (508: 9 / 3).
+    assert_eq!(
+        run_events(&mut fx, icon(false, 5, 8, 20, 0x0601)),
+        vec![UiEffectEvent::Headline {
+            target: SIM,
+            backdrop: 101,
+            icon: HeadlineIcon::Sprite(508),
+            overlay: 103,
+            always_visible: false,
+            frames: 3,
+            frame: 2,
+            step: -1,
+        }]
+    );
+
+    // Kind 7 catalog picture emits HeadlineIcon::Picture with the stack object's GUID.
+    assert_eq!(
+        run_events(&mut fx, icon(false, 7, 0, 15, 0x0002)),
+        vec![UiEffectEvent::Headline {
+            target: SIM,
+            backdrop: 102,
+            icon: HeadlineIcon::Picture(LAMP_GUID),
+            overlay: 0,
+            always_visible: false,
+            frames: 1,
+            frame: 0,
+            step: 1,
+        }]
+    );
+
+    // Priority 2 (kind 4) rejects a lower-priority replacement without emitting.
+    assert_eq!(
+        run_events(&mut fx, icon(false, 4, 8, 50, 0x0000)),
+        vec![UiEffectEvent::Headline {
+            target: SIM,
+            backdrop: 100,
+            icon: HeadlineIcon::Sprite(308),
+            overlay: 0,
+            always_visible: false,
+            frames: 2,
+            frame: 0,
+            step: 1,
+        }]
+    );
+    assert!(run_events(&mut fx, icon(false, 5, 8, 10, 0x0000)).is_empty());
+
+    // Early exit (too few frames) or clear (duration == 0) emits nothing.
+    assert!(run_events(&mut fx, icon(false, 4, 8, 0, 0x0000)).is_empty());
+    assert!(run_events(&mut fx, icon(false, 5, 9, 10, 0x0000)).is_empty());
+}
+
+#[test]
+fn tick_object_emits_headline_step_while_duration_remains_nonzero() {
+    use sims_vm::UiEffectEvent;
+
+    let mut fx = fixture();
+    fx.add(SIM_FILE, 4097, sleeper());
+    fx.thread(SIM, 4097, &[100]);
+    let tick_events = |fx: &mut Fixture| -> Vec<UiEffectEvent> {
+        let effects = std::cell::RefCell::new(Vec::new());
+        let mut interpreter = sims_vm::Interpreter::new(&fx.program, &fx.catalog, fx.stream);
+        interpreter.ui_effects = Some(&effects);
+        interpreter.tick_object(&mut fx.world, SIM).unwrap();
+        effects.into_inner()
+    };
+
+    // Duration 2 -> 1 emits HeadlineStep; 1 -> 0 removes the headline without stepping.
+    fx.world.headlines.insert(SIM, shown(1, 2));
+    assert_eq!(
+        tick_events(&mut fx),
+        vec![UiEffectEvent::HeadlineStep { target: SIM }]
+    );
+    assert!(tick_events(&mut fx).is_empty());
+    assert!(fx.world.headlines.is_empty());
+
+    // Indefinite duration (-1) continues stepping every tick.
+    fx.world.headlines.insert(SIM, shown(1, -1));
+    assert_eq!(
+        tick_events(&mut fx),
+        vec![UiEffectEvent::HeadlineStep { target: SIM }]
+    );
+    assert_eq!(fx.world.headlines[&SIM], shown(1, -1));
+}

@@ -348,6 +348,13 @@ impl Game {
         // holding only the lot's depth.
         let censoring = any_censored_person(world);
         let mut censor_canvas: Option<sims_render::Canvas> = None;
+        let mut headline_rects = Vec::new();
+        self.hud.prune_headlines(world);
+        let headline_selected = if self.coop.is_active() {
+            self.local_selected_sim()
+        } else {
+            world.selected()
+        };
         if self.open_pack_mode {
             crate::open_pack::draw_open_pack_sims(
                 world,
@@ -359,11 +366,13 @@ impl Game {
             );
         } else {
             // What each Sim holds is drawn just before the Sim, at their
-            // attach points (a carried plate in the right palm), as the
-            // person's own draw does (0x459e45..0x45a027, then the Sim at
+            // attach points (a carried plate in the right palm), followed by
+            // their active headline at HEAD "Top" (`0x45a07b..0x45a100`), as
+            // the person's own draw does (0x459e45..0x45a027, then the Sim at
             // 0x45a131); depth-tested both ways.
             let camera = self.view.camera;
             let assets = &mut self.assets;
+            let hud = &self.hud;
             self.people.draw_in_viewport_tracked_holding(
                 world,
                 &camera,
@@ -406,6 +415,27 @@ impl Game {
                         canvas,
                     );
                     held_by_people.extend(drawn);
+                    if let Some(headline) = hud.person_headline_for_draw(person, headline_selected)
+                    {
+                        if censoring && lot_depth.len() == pixels {
+                            let scratch = censor_canvas.get_or_insert_with(|| {
+                                let mut c =
+                                    sims_render::Canvas::new(canvas.width, canvas.height, [0; 3]);
+                                c.depth.copy_from_slice(lot_depth);
+                                c
+                            });
+                            sims_render::draw_person_headline(
+                                world, draw_shape, assets, &camera, viewport, person, attach,
+                                &headline, scratch,
+                            );
+                        }
+                        if let Some(rect) = sims_render::draw_person_headline(
+                            world, draw_shape, assets, &camera, viewport, person, attach,
+                            &headline, canvas,
+                        ) {
+                            headline_rects.push(rect);
+                        }
+                    }
                 },
             );
         }
@@ -466,6 +496,7 @@ impl Game {
             &mut self.canvas,
         );
         let mut cur_dynamic_rects = self.people_rects.clone();
+        cur_dynamic_rects.extend_from_slice(&headline_rects);
         cur_dynamic_rects.extend_from_slice(&censor_rects);
         cur_dynamic_rects.extend_from_slice(&overhead_rects);
         for id in sims_render::holds_person(world) {
