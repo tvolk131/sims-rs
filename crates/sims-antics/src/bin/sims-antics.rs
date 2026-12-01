@@ -645,12 +645,13 @@ fn resolve_far_entry_exact<'a>(
 }
 
 /// Reads a FAR archive's directory: the manifest offset and its entries.
-fn read_far_directory(
+/// Reads the raw FAR directory bytes and validated manifest offset from `file`.
+fn read_far_directory_raw(
     file: &mut std::fs::File,
     file_len: u64,
     header: &[u8],
     path: &Path,
-) -> Result<(u32, Vec<far::Entry>), CliError> {
+) -> Result<(u32, Vec<u8>), CliError> {
     let safe_path = sanitize_path_display(path);
     if header.len() < 16 {
         return Err(
@@ -666,6 +667,17 @@ fn read_far_directory(
     let mut dir_buf = vec![0u8; dir_len];
     file.read_exact(&mut dir_buf)
         .map_err(|e| format!("failed to read FAR directory in {safe_path}: {e}"))?;
+    Ok((manifest_off, dir_buf))
+}
+
+fn read_far_directory(
+    file: &mut std::fs::File,
+    file_len: u64,
+    header: &[u8],
+    path: &Path,
+) -> Result<(u32, Vec<far::Entry>), CliError> {
+    let safe_path = sanitize_path_display(path);
+    let (manifest_off, dir_buf) = read_far_directory_raw(file, file_len, header, path)?;
     let entries = far::directory(&dir_buf, file_len)
         .map_err(|e| format!("failed to parse FAR directory in {safe_path}: {e}"))?;
     Ok((manifest_off, entries))
@@ -1676,6 +1688,19 @@ fn ensure_real_dir(path: &Path, expected_parent_canon: Option<&Path>) -> Result<
 /// followed by atomic rename, refusing to create or overwrite any symlink or non-regular file and
 /// verifying parent directory identity `(dev, ino)` before commit.
 fn write_contained_file(parent_canon: &Path, filename: &str, bytes: &[u8]) -> Result<(), String> {
+    write_contained_file_verified(parent_canon, None, None, filename, bytes)
+}
+
+/// Like [`write_contained_file`], also re-verifying every ancestor directory component against
+/// `expected_root` and confirming both `expected_root` and `parent_canon` still match their
+/// preflight [`FileIdentity`] immediately before creating the temp file and before atomic rename.
+fn write_contained_file_verified(
+    parent_canon: &Path,
+    expected_root: Option<(&Path, &FileIdentity)>,
+    expected_parent_id: Option<&FileIdentity>,
+    filename: &str,
+    bytes: &[u8],
+) -> Result<(), String> {
     let mut comps = Path::new(filename).components();
     match (comps.next(), comps.next()) {
         (Some(Component::Normal(_)), None) => {}
@@ -1683,6 +1708,40 @@ fn write_contained_file(parent_canon: &Path, filename: &str, bytes: &[u8]) -> Re
             return Err(format!("invalid output filename '{filename}'"));
         }
     }
+
+    let verify_ancestors_and_identity = || -> Result<(), String> {
+        if let Some((root_canon, root_id)) = expected_root {
+            let re_root = ensure_real_dir(root_canon, None)?;
+            if re_root != root_canon {
+                return Err(format!(
+                    "output root {} moved during batch execution",
+                    root_canon.display()
+                ));
+            }
+            let cur_root_id = FileIdentity::of_path(root_canon).map_err(|e| {
+                format!(
+                    "failed to re-inspect output root {}: {e}",
+                    root_canon.display()
+                )
+            })?;
+            if &cur_root_id != root_id {
+                return Err(format!(
+                    "output root {} was replaced during batch execution",
+                    root_canon.display()
+                ));
+            }
+        }
+        let re_parent = ensure_real_dir(parent_canon, expected_root.map(|(r, _)| r))?;
+        if re_parent != parent_canon {
+            return Err(format!(
+                "output directory {} moved or was replaced by a symlink",
+                parent_canon.display()
+            ));
+        }
+        Ok(())
+    };
+
+    verify_ancestors_and_identity()?;
 
     let parent_pin = std::fs::File::open(parent_canon).map_err(|e| {
         format!(
@@ -1702,8 +1761,23 @@ fn write_contained_file(parent_canon: &Path, filename: &str, bytes: &[u8]) -> Re
             parent_canon.display()
         ));
     }
+    if let Some(expected_id) = expected_parent_id {
+        let opened_id = FileIdentity::of_open(&parent_pin, parent_canon).map_err(|e| {
+            format!(
+                "failed to identify output directory {}: {e}",
+                parent_canon.display()
+            )
+        })?;
+        if &opened_id != expected_id {
+            return Err(format!(
+                "output directory {} was replaced after preflight",
+                parent_canon.display()
+            ));
+        }
+    }
 
     let verify_parent_unchanged = || -> Result<(), String> {
+        verify_ancestors_and_identity()?;
         let cur_meta = std::fs::symlink_metadata(parent_canon).map_err(|e| {
             format!(
                 "failed to re-inspect output directory {}: {e}",
@@ -1720,6 +1794,20 @@ fn write_contained_file(parent_canon: &Path, filename: &str, bytes: &[u8]) -> Re
         {
             use std::os::unix::fs::MetadataExt;
             if cur_meta.dev() != parent_meta.dev() || cur_meta.ino() != parent_meta.ino() {
+                return Err(format!(
+                    "output directory {} changed during write",
+                    parent_canon.display()
+                ));
+            }
+        }
+        if let Some(expected_id) = expected_parent_id {
+            let cur_id = FileIdentity::from_metadata(&cur_meta, parent_canon).map_err(|e| {
+                format!(
+                    "failed to re-identify output directory {}: {e}",
+                    parent_canon.display()
+                )
+            })?;
+            if &cur_id != expected_id {
                 return Err(format!(
                     "output directory {} changed during write",
                     parent_canon.display()
@@ -2618,13 +2706,17 @@ struct PreparedBatchItem {
     src: PathBuf,
     entry: Option<String>,
     parent_canon: PathBuf,
+    parent_id: FileIdentity,
     file_name: String,
     est_bytes: u64,
 }
 
 struct CachedFarDir {
     identity: Result<FileIdentity, String>,
+    file_len: u64,
+    header: [u8; 16],
     manifest_off: u32,
+    dir_bytes: Vec<u8>,
     entries: Vec<far::Entry>,
 }
 
@@ -2658,6 +2750,7 @@ type CachedInstallCatalog =
 struct BatchLiftRuntime<'a> {
     arity_opts: &'a ArityOptions,
     behavioral: bool,
+    out_root: Option<(PathBuf, FileIdentity)>,
     globals_override: Option<PreloadedOverride>,
     semi_override: Option<PreloadedOverride>,
     #[cfg(feature = "install-catalog")]
@@ -2669,7 +2762,11 @@ struct BatchLiftRuntime<'a> {
 }
 
 impl<'a> BatchLiftRuntime<'a> {
-    fn new(arity_opts: &'a ArityOptions, behavioral: bool) -> Result<Self, CliError> {
+    fn new(
+        arity_opts: &'a ArityOptions,
+        behavioral: bool,
+        out_root: Option<(PathBuf, FileIdentity)>,
+    ) -> Result<Self, CliError> {
         let globals_override = if let Some(spec) = &arity_opts.globals {
             let (iff, label) = read_override_iff(spec, Some("Global.iff"), "--globals")?;
             let arities = bhav_arities_in_range(&iff, GLOBAL_TREES);
@@ -2706,6 +2803,7 @@ impl<'a> BatchLiftRuntime<'a> {
         Ok(Self {
             arity_opts,
             behavioral,
+            out_root,
             globals_override,
             semi_override,
             #[cfg(feature = "install-catalog")]
@@ -2725,18 +2823,31 @@ impl<'a> BatchLiftRuntime<'a> {
         header: &[u8],
         identity: &Result<FileIdentity, String>,
     ) -> Result<Arc<CachedFarDir>, CliError> {
+        let (manifest_off, dir_buf) = read_far_directory_raw(file, file_len, header, path)?;
+        let header_16: [u8; 16] = header[..16]
+            .try_into()
+            .expect("read_far_directory_raw checked header.len() >= 16");
         if let Ok(id) = identity {
             let guard = self.far_dirs.lock().expect("far_dirs mutex poisoned");
             if let Some(cached) = guard.get(path)
                 && cached.identity.as_ref().ok() == Some(id)
+                && cached.file_len == file_len
+                && cached.header == header_16
+                && cached.manifest_off == manifest_off
+                && cached.dir_bytes == dir_buf
             {
                 return Ok(Arc::clone(cached));
             }
         }
-        let (manifest_off, entries) = read_far_directory(file, file_len, header, path)?;
+        let safe_path = sanitize_path_display(path);
+        let entries = far::directory(&dir_buf, file_len)
+            .map_err(|e| format!("failed to parse FAR directory in {safe_path}: {e}"))?;
         let cached = Arc::new(CachedFarDir {
             identity: identity.clone(),
+            file_len,
+            header: header_16,
             manifest_off,
+            dir_bytes: dir_buf,
             entries,
         });
         let mut guard = self.far_dirs.lock().expect("far_dirs mutex poisoned");
@@ -3017,8 +3128,14 @@ impl<'a> BatchLiftRuntime<'a> {
                 );
             }
         };
-        if let Err(e) = write_contained_file(
+        let expected_root = self
+            .out_root
+            .as_ref()
+            .map(|(canon, id)| (canon.as_path(), id));
+        if let Err(e) = write_contained_file_verified(
             &item.parent_canon,
+            expected_root,
+            Some(&item.parent_id),
             &item.file_name,
             report.source.as_bytes(),
         ) {
@@ -3156,6 +3273,47 @@ fn resolve_batch_output_target(
     }
 }
 
+fn override_spec_path(spec: &str) -> &Path {
+    if Path::new(spec).is_file() {
+        Path::new(spec)
+    } else {
+        let lower = spec.to_ascii_lowercase();
+        lower
+            .match_indices(".far!")
+            .map(|(at, _)| at)
+            .find(|&at| Path::new(&spec[..at + 4]).is_file())
+            .map_or(Path::new(spec), |at| Path::new(&spec[..at + 4]))
+    }
+}
+
+/// Records an input file path's `(parent_dir_id, lowercase_filename)` key and its existing
+/// [`FileIdentity`] so preflight can refuse any batch output that would overwrite an input.
+fn record_protected_input(
+    path: &Path,
+    keys: &mut BTreeSet<(FileIdentity, String)>,
+    identities: &mut BTreeSet<FileIdentity>,
+) {
+    if let Ok(id) = FileIdentity::of_path(path) {
+        identities.insert(id);
+    }
+    let resolved = std::fs::canonicalize(path).ok().or_else(|| {
+        let abs = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            std::env::current_dir().ok()?.join(path)
+        };
+        let parent = abs.parent()?;
+        let name = abs.file_name()?;
+        Some(std::fs::canonicalize(parent).ok()?.join(name))
+    });
+    if let Some(full) = resolved
+        && let (Some(parent), Some(name)) = (full.parent(), full.file_name())
+        && let Ok(parent_id) = FileIdentity::of_path(parent)
+    {
+        keys.insert((parent_id, name.to_string_lossy().to_lowercase()));
+    }
+}
+
 fn cmd_lift_v2_batch(
     manifest_path: &Path,
     out_dir: Option<&Path>,
@@ -3182,23 +3340,75 @@ fn cmd_lift_v2_batch(
     };
     let specs = parse_batch_manifest(&manifest_text)?;
     // Validate overrides and load shared install catalog before creating any output directories.
-    let runtime = BatchLiftRuntime::new(arity_opts, behavioral)?;
-    let out_root_canon = match out_dir {
-        Some(dir) => Some(ensure_real_dir(dir, None)?),
+    let mut runtime = BatchLiftRuntime::new(arity_opts, behavioral, None)?;
+    let out_root = match out_dir {
+        Some(dir) => {
+            let canon = ensure_real_dir(dir, None)?;
+            let id = FileIdentity::of_path(&canon)
+                .map_err(|e| format!("failed to identify output root {}: {e}", canon.display()))?;
+            Some((canon, id))
+        }
         None => None,
     };
+    let out_root_canon = out_root.as_ref().map(|(c, _)| c.as_path());
+    runtime.out_root = out_root.clone();
 
-    // Prepare output directories and reject duplicate targets before spawning workers.
+    // Collect all input paths (manifest rows, override files, and manifest file itself) so no
+    // batch row can overwrite another row's input before it is read.
+    let mut input_keys: BTreeSet<(FileIdentity, String)> = BTreeSet::new();
+    let mut input_identities: BTreeSet<FileIdentity> = BTreeSet::new();
+    if manifest_path != Path::new("-") {
+        record_protected_input(manifest_path, &mut input_keys, &mut input_identities);
+    }
+    if let Some(spec) = &arity_opts.globals {
+        record_protected_input(
+            override_spec_path(spec),
+            &mut input_keys,
+            &mut input_identities,
+        );
+    }
+    if let Some(spec) = &arity_opts.semi_global {
+        record_protected_input(
+            override_spec_path(spec),
+            &mut input_keys,
+            &mut input_identities,
+        );
+    }
+    for spec in &specs {
+        record_protected_input(&spec.src, &mut input_keys, &mut input_identities);
+    }
+
+    // Prepare output directories and reject duplicate targets (including case aliases) and
+    // output-over-input collisions before spawning workers.
     let mut dir_cache: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
-    let mut seen_targets: BTreeSet<(PathBuf, String)> = BTreeSet::new();
+    let mut seen_targets: BTreeSet<(FileIdentity, String)> = BTreeSet::new();
     let mut items = Vec::with_capacity(specs.len());
     for spec in specs {
         let (parent_canon, file_name) =
-            resolve_batch_output_target(&spec.out_raw, out_root_canon.as_deref(), &mut dir_cache)?;
-        if !seen_targets.insert((parent_canon.clone(), file_name.clone())) {
+            resolve_batch_output_target(&spec.out_raw, out_root_canon, &mut dir_cache)?;
+        let parent_id = FileIdentity::of_path(&parent_canon).map_err(|e| {
+            format!(
+                "failed to identify output directory {}: {e}",
+                parent_canon.display()
+            )
+        })?;
+        let target_key = (parent_id.clone(), file_name.to_lowercase());
+        if !seen_targets.insert(target_key.clone()) {
             return Err(format!(
-                "duplicate batch output path '{}'",
+                "duplicate batch output path '{}' (including case-insensitive aliases)",
                 sanitize_path_display(&parent_canon.join(&file_name))
+            )
+            .into());
+        }
+        let dest = parent_canon.join(&file_name);
+        let collides_input = input_keys.contains(&target_key)
+            || FileIdentity::of_path(&dest)
+                .ok()
+                .is_some_and(|id| input_identities.contains(&id));
+        if collides_input {
+            return Err(format!(
+                "batch output path '{}' collides with a batch input file",
+                sanitize_path_display(&dest)
             )
             .into());
         }
@@ -3206,6 +3416,7 @@ fn cmd_lift_v2_batch(
             src: spec.src,
             entry: spec.entry,
             parent_canon,
+            parent_id,
             file_name,
             est_bytes: 0,
         });
@@ -4337,5 +4548,212 @@ mod tests {
             ])
             .is_err()
         );
+    }
+
+    struct TestTempDir(PathBuf);
+    impl TestTempDir {
+        fn new(label: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "sims-antics-{label}-{}-{}",
+                std::process::id(),
+                TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&dir).expect("create temp dir");
+            Self(dir)
+        }
+        fn join(&self, rel: &str) -> PathBuf {
+            self.0.join(rel)
+        }
+    }
+    impl Drop for TestTempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn test_compile_v2(name: &str, src: &str) -> sims_antics::CompiledObject {
+        let mut objs = sims_antics::v2::expand_v2_source_to_objects(
+            name,
+            src,
+            &sims_antics::v2::PackResolverConfig::default(),
+        )
+        .expect("expand");
+        sims_antics::v2::compile_expanded_v2_object(objs.remove(0)).expect("compile")
+    }
+
+    #[test]
+    fn lift_v2_batch_rejects_output_overwriting_input_and_case_alias_duplicates() {
+        let dir = TestTempDir::new("lift-v2-batch-collisions");
+        let obj_a = test_compile_v2(
+            "a.antics",
+            r#"object "BatchCollideA" {
+    guid: 0x0012_4001;
+    #[bhav(id = 4096, args = 0, locals = 0, format = 0x8002, revision = 0)]
+    fn act(&mut self) { return; }
+}
+"#,
+        );
+        let obj_b = test_compile_v2(
+            "b.antics",
+            r#"object "BatchCollideB" {
+    guid: 0x0012_4002;
+    #[bhav(id = 4096, args = 0, locals = 0, format = 0x8002, revision = 0)]
+    fn act(&mut self) { return; }
+}
+"#,
+        );
+
+        let a_path = dir.join("a.iff");
+        let b_path = dir.join("b.iff");
+        std::fs::write(&a_path, &obj_a.iff_bytes).expect("write a.iff");
+        std::fs::write(&b_path, &obj_b.iff_bytes).expect("write b.iff");
+
+        // 1. Output overwriting another row's input (`a.iff -> b.iff`, `b.iff -> result.antics`)
+        //    must be rejected in preflight without modifying `b.iff`.
+        let overwrite_manifest = dir.join("overwrite.tsv");
+        let result_path = dir.join("result.antics");
+        std::fs::write(
+            &overwrite_manifest,
+            format!(
+                "{}\t{}\n{}\t{}\n",
+                a_path.display(),
+                b_path.display(),
+                b_path.display(),
+                result_path.display()
+            ),
+        )
+        .expect("write overwrite.tsv");
+        let err = cmd_lift(&[
+            "lift".into(),
+            "--v2".into(),
+            "--no-catalog".into(),
+            "--batch".into(),
+            overwrite_manifest.into_os_string(),
+            "--jobs".into(),
+            "1".into(),
+        ])
+        .expect_err("must reject output overwriting input");
+        assert!(matches!(err, CliError::Message(_)));
+        assert_eq!(
+            std::fs::read(&b_path).expect("read b.iff"),
+            obj_b.iff_bytes,
+            "b.iff must remain intact when preflight rejects collision"
+        );
+
+        // 2. Case-alias duplicate outputs (`Result.antics` and `result.antics`) must be rejected
+        //    in preflight even across distinct inputs.
+        let alias_manifest = dir.join("alias.tsv");
+        std::fs::write(
+            &alias_manifest,
+            format!(
+                "{}\tResult.antics\n{}\tresult.antics\n",
+                a_path.display(),
+                b_path.display()
+            ),
+        )
+        .expect("write alias.tsv");
+        let alias_out = dir.join("alias-out");
+        assert!(
+            cmd_lift(&[
+                "lift".into(),
+                "--v2".into(),
+                "--no-catalog".into(),
+                "--batch".into(),
+                alias_manifest.into_os_string(),
+                "--out-dir".into(),
+                alias_out.into_os_string(),
+                "--jobs".into(),
+                "2".into(),
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn far_directory_cache_invalidates_on_in_place_rewrite() {
+        let dir = TestTempDir::new("far-cache-inplace");
+        let far_path = dir.join("archive.far");
+
+        let far_v1 = sims_antics::package_far(&[
+            ("first.iff", b"AAAA1111".as_slice()),
+            ("second.iff", b"BBBB2222".as_slice()),
+        ])
+        .expect("encode far v1");
+        std::fs::write(&far_path, &far_v1).expect("write far v1");
+
+        let opts = ArityOptions {
+            no_catalog: true,
+            install: None,
+            globals: None,
+            semi_global: None,
+        };
+        let runtime = BatchLiftRuntime::new(&opts, false, None).expect("runtime");
+
+        // Warm cache on v1.
+        let (mut f1, len1, hdr1) = read_regular_file_prefix(&far_path).expect("open v1");
+        let id1 = FileIdentity::of_open(&f1, &far_path).map_err(|e| e.to_string());
+        let cached1 = runtime
+            .far_directory(&far_path, &mut f1, len1, &hdr1, &id1)
+            .expect("dir v1");
+        assert_eq!(cached1.entries[0].name, "first.iff");
+        drop(f1);
+
+        // Rewrite in place (same inode, same length) with swapped member payloads.
+        let far_v2 = sims_antics::package_far(&[
+            ("second.iff", b"CCCC3333".as_slice()),
+            ("first.iff", b"DDDD4444".as_slice()),
+        ])
+        .expect("encode far v2");
+        assert_eq!(far_v1.len(), far_v2.len());
+        {
+            let mut rw = std::fs::OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(&far_path)
+                .expect("open in-place");
+            rw.write_all(&far_v2).expect("write far v2");
+        }
+
+        let (mut f2, len2, hdr2) = read_regular_file_prefix(&far_path).expect("open v2");
+        let id2 = FileIdentity::of_open(&f2, &far_path).map_err(|e| e.to_string());
+        assert_eq!(id1, id2, "in-place rewrite must preserve FileIdentity");
+        let cached2 = runtime
+            .far_directory(&far_path, &mut f2, len2, &hdr2, &id2)
+            .expect("dir v2");
+        let entry = resolve_far_entry(&cached2.entries, "first.iff", &far_path).expect("first");
+        let payload =
+            read_far_member(&mut f2, entry, cached2.manifest_off, &far_path).expect("read");
+        assert_eq!(payload, b"DDDD4444");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_contained_file_verified_rejects_replaced_parent_symlink() {
+        let dir = TestTempDir::new("contained-parent-swap");
+        let root = dir.join("out-root");
+        let outside = dir.join("outside");
+        let sub = root.join("sub");
+        std::fs::create_dir_all(&sub).expect("mkdir sub");
+        std::fs::create_dir_all(&outside).expect("mkdir outside");
+
+        let root_canon = ensure_real_dir(&root, None).expect("root canon");
+        let root_id = FileIdentity::of_path(&root_canon).expect("root id");
+        let sub_canon = ensure_real_dir(&sub, Some(&root_canon)).expect("sub canon");
+        let sub_id = FileIdentity::of_path(&sub_canon).expect("sub id");
+
+        // Replace `sub` with a symlink pointing outside `out-root`.
+        std::fs::remove_dir(&sub_canon).expect("remove empty sub");
+        std::os::unix::fs::symlink(&outside, &sub_canon).expect("symlink sub -> outside");
+
+        let err = write_contained_file_verified(
+            &sub_canon,
+            Some((&root_canon, &root_id)),
+            Some(&sub_id),
+            "escaped.antics",
+            b"should-not-write",
+        )
+        .expect_err("must reject symlinked ancestor");
+        assert!(!err.is_empty());
+        assert!(!outside.join("escaped.antics").exists());
     }
 }

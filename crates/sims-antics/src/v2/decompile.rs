@@ -442,19 +442,25 @@ fn finish_finalize_lift(
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
-    // Final full-file compile + full-file verify check: ensures every incremental trial decision
-    // is backed by an end-to-end full-file build and verification before emitting the source.
-    let (recompiled, mut checks) = if recompiled.from_incremental {
-        match model.compile_full_unchecked(&text) {
-            Ok(full) => {
-                let (full_checks, _) = model.check_all(&full, cache);
-                (full, full_checks)
-            }
-            Err(_) => (recompiled, checks),
-        }
-    } else {
-        (recompiled, checks)
-    };
+    // Final full-file compile + full-file verify check: unconditionally verify the exact emitted
+    // source via an end-to-end full build (even when only byte-checked polish/lint passes edited
+    // `text` after a prior full compile) and fail loudly instead of emitting uncompilable output.
+    drop(checks);
+    drop(recompiled);
+    let recompiled = model
+        .compile_full_unchecked(&text)
+        .map_err(|err| match err {
+            Failure::Budget => Error::new("trial build budget exhausted"),
+            Failure::V2 { line, message } => Error::new(format!(
+                "final full-file compile check failed{}: {message}",
+                line.map(|l| format!(" at line {l}")).unwrap_or_default()
+            )),
+            Failure::Air { tree, message } => Error::new(format!(
+                "final full-file .air compile check failed{}: {message}",
+                tree.map(|t| format!(" in tree {t}")).unwrap_or_default()
+            )),
+        })?;
+    let (mut checks, _) = model.check_all(&recompiled, cache);
     let source = format_v2_source(&text)?;
     let mut trees: Vec<DecompiledTree> = model
         .trees
@@ -7101,7 +7107,6 @@ impl Model {
                         lookup: st.lookup.clone(),
                         callbacks: st.callbacks.clone(),
                         beh_meta: std::cell::OnceCell::new(),
-                        from_incremental: true,
                     });
                 }
                 crate::v2::lower::IncrementalOutcome::Recompiled {
@@ -7125,7 +7130,6 @@ impl Model {
                         lookup: st.lookup.clone(),
                         callbacks: st.callbacks.clone(),
                         beh_meta: std::cell::OnceCell::new(),
-                        from_incremental: true,
                     });
                 }
                 crate::v2::lower::IncrementalOutcome::V2Err { line, message } => {
@@ -7252,7 +7256,6 @@ impl Model {
             callbacks,
             attributes,
             beh_meta: std::cell::OnceCell::new(),
-            from_incremental: false,
         })
     }
 
@@ -9686,8 +9689,6 @@ struct RecompiledFile {
     lookup: NameLookup,
     callbacks: Option<Callbacks>,
     beh_meta: std::cell::OnceCell<RecompiledBehMeta>,
-    /// Whether this `RecompiledFile` was produced by an incremental trial rather than a full build.
-    from_incremental: bool,
 }
 
 /// A string table as the VM reads it: its US English texts in order when the VM's
@@ -19302,5 +19303,47 @@ object "Fable Lamp" {
                 "tree 4096 must miss TreeCheckCache when its direct callee 4097 changes (behavioral={behavioral})"
             );
         }
+    }
+
+    #[test]
+    fn finish_finalize_lift_rejects_uncompilable_final_source() {
+        let src = r#"object "FinalCheckObj" {
+    guid: 0x0013_0001;
+    #[slot(0)] state val: i16;
+
+    #[bhav(id = 4096, args = 0, locals = 0, format = 0x8002, revision = 0)]
+    fn act(&mut self) {
+        self.val = 1;
+        return;
+    }
+}
+"#;
+        let compiled = compile_source(src);
+        let iff = Iff::parse(compiled.bytes).expect("iff");
+        let model = Model::build(&iff, &DecompileV2Options::default()).expect("model");
+        let plan = Plan::initial(&model);
+        let generated = model.generate(&plan);
+        let recompiled = model
+            .compile_full_unchecked(&generated.text)
+            .ok()
+            .expect("full compile");
+        let mut cache = TreeCheckCache::default();
+        let (checks, _) = model.check_all(&recompiled, &mut cache);
+        // Simulate a stale `RecompiledFile` paired with broken `text`: finalization must run a
+        // full compile unconditionally and return `Err` instead of emitting `compiled: true`.
+        let core = FinalizedCore {
+            final_plan: plan,
+            generated,
+            text: src.replace("self.val = 1;", "self.missing_state = 1;"),
+            recompiled,
+            checks,
+        };
+        let err = finish_finalize_lift(&model, core, &mut cache)
+            .expect_err("finish_finalize_lift must fail when final full compile fails");
+        assert!(
+            err.message.contains("final full-file compile check failed"),
+            "unexpected error: {}",
+            err.message
+        );
     }
 }

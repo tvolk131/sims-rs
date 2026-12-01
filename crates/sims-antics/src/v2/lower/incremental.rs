@@ -32,6 +32,7 @@ pub(super) struct TreeEmitFacts {
     pub(super) saw_in_place: bool,
     pub(super) saw_keep_layout: bool,
     pub(super) saw_text_tree: bool,
+    pub(super) dialog_len_before: usize,
     pub(super) added_dialog_strings: bool,
     pub(super) inherit_calls: InheritCallFacts,
 }
@@ -185,6 +186,8 @@ pub(crate) struct IncrementalV2Base {
     trees: Vec<CachedTree>,
     /// `member_idx -> index in self.trees`.
     member_to_tree: BTreeMap<usize, usize>,
+    /// `member_idx -> base extern mod name` for every object-scoped `extern mod` member.
+    member_extern_mod_names: BTreeMap<usize, String>,
     /// Memoized preamble resolutions keyed by `split.preamble` (`None` = must fall back).
     preamble_cache: RefCell<BTreeMap<String, Option<std::rc::Rc<CachedPreamble>>>>,
 }
@@ -355,6 +358,19 @@ impl IncrementalV2Base {
                 facts: facts.clone(),
             });
         }
+        let mut member_extern_mod_names = BTreeMap::new();
+        for (member_idx, m) in split.members.iter().enumerate() {
+            if matches!(m.kind, SplitMemberKind::ExternMod) {
+                let parsed = parse_v2_object_members_at(m.slice, m.start_line, m.start_col).ok()?;
+                if parsed.len() != 1 {
+                    return None;
+                }
+                let ObjectMember::ExternMod(ext) = parsed.into_iter().next()? else {
+                    return None;
+                };
+                member_extern_mod_names.insert(member_idx, ext.name);
+            }
+        }
         let members = split
             .members
             .into_iter()
@@ -380,6 +396,7 @@ impl IncrementalV2Base {
             base_iff_bytes: compiled.iff_bytes.clone(),
             trees,
             member_to_tree,
+            member_extern_mod_names,
             preamble_cache: RefCell::new(BTreeMap::new()),
         })
     }
@@ -419,6 +436,19 @@ impl IncrementalV2Base {
         let root_id = &self.resolved.module_id;
         let old_scope = self.resolved.module_scopes.get(root_id)?;
         let new_scope = new_pre_mod.module_scopes.get(root_id)?;
+        // Reject any preamble binding whose name collides with the object's derived type name
+        // (omitted from preamble-only resolution) so full compilation validates duplicate names.
+        let collides_with_object = |name: &String| old_scope.objects.contains_key(name);
+        if new_scope.extern_mods.keys().any(collides_with_object)
+            || new_scope.extern_bcons.keys().any(collides_with_object)
+            || new_scope.enums.keys().any(collides_with_object)
+            || new_scope.bitflags.keys().any(collides_with_object)
+            || new_scope.functions.keys().any(collides_with_object)
+            || new_scope.templates.keys().any(collides_with_object)
+            || new_scope.consts.keys().any(collides_with_object)
+        {
+            return None;
+        }
         fn same_scope_owners<T>(
             a: &BTreeMap<String, (String, T)>,
             b: &BTreeMap<String, (String, T)>,
@@ -665,6 +695,13 @@ impl IncrementalV2Base {
                     let ObjectMember::ExternMod(ext) = parsed else {
                         return IncrementalOutcome::Fallback;
                     };
+                    if self
+                        .member_extern_mod_names
+                        .get(&member_idx)
+                        .is_none_or(|base_name| base_name != &ext.name)
+                    {
+                        return IncrementalOutcome::Fallback;
+                    }
                     let Some((_, old_ext)) = self.captured.local_extern_mods.get(&ext.name) else {
                         return IncrementalOutcome::Fallback;
                     };
@@ -840,7 +877,6 @@ impl IncrementalV2Base {
         }
 
         // 4. Parse, lower, and `.air`-compile ONLY `dirty_trees`.
-        let base_dialog_len = self.captured.dialog_strings_final.entries.len();
         let mut dirty_compiled: BTreeMap<usize, (BhavChunk, Vec<u8>, TreeEmitFacts)> =
             BTreeMap::new();
         let mut dirty_sibling_calls: Vec<SiblingCall> = Vec::new();
@@ -879,13 +915,19 @@ impl IncrementalV2Base {
                 owner_module: base_t.owner_module.clone(),
                 decl,
             };
-            // Reset per-tree side-effect collectors.
+            // Reset per-tree side-effect collectors and restore the exact dialog-string prefix
+            // present immediately before `base_t` during the base lowering pass so an earlier
+            // tree cannot silently hit a string interned by a later tree.
             env.saw_global_34.set(false);
             env.saw_layout_staging.set(false);
             env.saw_in_place.set(false);
             env.saw_keep_layout.set(false);
             env.saw_text_tree.set(false);
             *env.inherit_calls.borrow_mut() = InheritCallFacts::default();
+            *env.dialog_strings.borrow_mut() = self
+                .captured
+                .dialog_strings_final
+                .prefix(base_t.facts.dialog_len_before);
             let mut tree_air = String::new();
             if let Err(e) = emit_standalone_tree(&mut tree_air, &env, &owned) {
                 return IncrementalOutcome::V2Err {
@@ -893,7 +935,7 @@ impl IncrementalV2Base {
                     message: e.message,
                 };
             }
-            if env.dialog_strings.borrow().entries.len() != base_dialog_len {
+            if env.dialog_strings.borrow().entries.len() != base_t.facts.dialog_len_before {
                 return IncrementalOutcome::Fallback;
             }
             let facts = TreeEmitFacts {
@@ -902,6 +944,7 @@ impl IncrementalV2Base {
                 saw_in_place: env.saw_in_place.get(),
                 saw_keep_layout: env.saw_keep_layout.get(),
                 saw_text_tree: env.saw_text_tree.get(),
+                dialog_len_before: base_t.facts.dialog_len_before,
                 added_dialog_strings: false,
                 inherit_calls: std::mem::take(&mut *env.inherit_calls.borrow_mut()),
             };
@@ -1026,7 +1069,9 @@ impl IncrementalV2Base {
                 let affected_base_calls: Vec<SiblingCall> = self
                     .base_sibling_calls
                     .iter()
-                    .filter(|c| dirty_id_set.contains(&c.callee))
+                    .filter(|c| {
+                        !dirty_id_set.contains(&c.caller) && dirty_id_set.contains(&c.callee)
+                    })
                     .cloned()
                     .collect();
                 if let Err(e) = check_sibling_frames(&affected_base_calls, &merged_behaviors) {
@@ -1237,7 +1282,7 @@ impl<'a> Scanner<'a> {
     fn skip_ws_and_comments(&mut self) -> bool {
         loop {
             while let Some(b) = self.peek() {
-                if b.is_ascii_whitespace() {
+                if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
                     self.bump();
                 } else {
                     break;
@@ -1946,6 +1991,152 @@ object "TestLamp" {
         assert!(matches!(
             base.try_compile(&flip, false),
             IncrementalOutcome::Fallback
+        ));
+    }
+
+    #[test]
+    fn incremental_dialog_intern_order_falls_back_when_early_tree_interns_later_string() {
+        // Early tree uses slot 2 by index; later tree interns "alpha" (1) then "beta" (2).
+        // Editing the early tree to intern "beta" must fall back instead of falsely hitting
+        // slot 2 from the final dialog table.
+        let src = r#"object "DialogOrderObj" {
+    guid: 0x0011_2255;
+
+    #[bhav(id = 4096, args = 0, locals = 0, format = 0x8002, revision = 0)]
+    fn early(&mut self) {
+        dialog(kind: ok, message: 2);
+        return;
+    }
+
+    #[bhav(id = 4097, args = 0, locals = 0, format = 0x8002, revision = 0)]
+    fn late(&mut self) {
+        dialog(kind: ok, message: "alpha");
+        dialog(kind: ok, message: "beta");
+        return;
+    }
+}
+"#;
+        let built =
+            IncrementalV2Base::build_with_compile("test.antics", src).expect("base compiles");
+        let base = built.base.expect("incremental base built");
+
+        let edited = src.replace("message: 2", "message: \"beta\"");
+        let full = compile_v2_object_source("test.antics", &edited, None).expect("full compiles");
+        assert_ne!(
+            full.iff_bytes, built.compiled.iff_bytes,
+            "full compile changes string order and BHAV bytes"
+        );
+        assert!(matches!(
+            base.try_compile(&edited, true),
+            IncrementalOutcome::Fallback
+        ));
+        assert!(matches!(
+            base.try_compile(&edited, false),
+            IncrementalOutcome::Fallback
+        ));
+    }
+
+    #[test]
+    fn incremental_extern_mod_rename_and_object_name_collision_fall_back() {
+        // 1. Renaming the second empty object-scoped extern mod to the first's name must fall back
+        //    so full compilation catches the duplicate binding.
+        let src = r#"object "ExtCollisionObj" {
+    guid: 0x0011_2266;
+    extern mod first_ext {}
+    extern mod second_ext {}
+
+    #[bhav(id = 4096, args = 0, locals = 0, format = 0x8002, revision = 0)]
+    fn noop(&mut self) {
+        return;
+    }
+}
+"#;
+        let built =
+            IncrementalV2Base::build_with_compile("test.antics", src).expect("base compiles");
+        let base = built.base.expect("incremental base built");
+
+        let dup_local = src.replace("extern mod second_ext {}", "extern mod first_ext {}");
+        assert!(compile_v2_object_source("test.antics", &dup_local, None).is_err());
+        assert!(matches!(
+            base.try_compile(&dup_local, true),
+            IncrementalOutcome::Fallback
+        ));
+
+        // 2. Adding a top-level extern mod named after the object's derived type must fall back
+        //    so full compilation catches the duplicate top-level item.
+        let top_collision = format!("extern mod ExtCollisionObj {{}}\n{src}");
+        assert!(compile_v2_object_source("test.antics", &top_collision, None).is_err());
+        assert!(matches!(
+            base.try_compile(&top_collision, true),
+            IncrementalOutcome::Fallback
+        ));
+    }
+
+    #[test]
+    fn incremental_sibling_frame_check_drops_calls_from_dirty_caller() {
+        // Start with a `share_tails` caller passing 4 inline args to a 4-arg callee.
+        // In one trial, widen the callee to 5 args and switch the caller to pass temps.
+        // Both versions compile cleanly; incremental must not reject using the stale cached call.
+        let src = r#"object "SiblingFrameObj" {
+    guid: 0x0011_2277;
+    #[slot(0)] state level: i16;
+
+    #[bhav(id = 4096, args = 4, locals = 0, format = 0x8002, revision = 0)]
+    fn callee(&mut self, a: i16, b: i16, c: i16, d: i16) {
+        self.level = a;
+        return;
+    }
+
+    #[bhav(id = 4097, args = 0, locals = 0, format = 0x8002, revision = 0, share_tails)]
+    fn caller(&mut self) {
+        raw {
+            call 4096(1, 2, 3, 4);
+        }
+        return;
+    }
+}
+"#;
+        let built =
+            IncrementalV2Base::build_with_compile("test.antics", src).expect("base compiles");
+        let base = built.base.expect("incremental base built");
+
+        let edited = src
+            .replace(
+                "#[bhav(id = 4096, args = 4, locals = 0, format = 0x8002, revision = 0)]\n    fn callee(&mut self, a: i16, b: i16, c: i16, d: i16)",
+                "#[bhav(id = 4096, args = 5, locals = 0, format = 0x8002, revision = 0)]\n    fn callee(&mut self, a: i16, b: i16, c: i16, d: i16, e: i16)",
+            )
+            .replace("call 4096(1, 2, 3, 4);", "call 4096(temps);");
+        let full = compile_v2_object_source("test.antics", &edited, None).expect("full compiles");
+        match base.try_compile(&edited, false) {
+            IncrementalOutcome::Recompiled { iff_bytes, .. } => {
+                assert_eq!(iff_bytes, full.iff_bytes);
+            }
+            other => panic!(
+                "expected Recompiled, got unexpected outcome ({})",
+                match other {
+                    IncrementalOutcome::SameAsBase => "SameAsBase".to_owned(),
+                    IncrementalOutcome::DifferentBytes => "DifferentBytes".to_owned(),
+                    IncrementalOutcome::Fallback => "Fallback".to_owned(),
+                    IncrementalOutcome::V2Err { message, .. } => message,
+                    IncrementalOutcome::AirErr { message, .. } => message,
+                    IncrementalOutcome::Recompiled { .. } => unreachable!(),
+                }
+            ),
+        }
+    }
+
+    #[test]
+    fn incremental_rejects_form_feed_trailing_whitespace() {
+        let base_src = base_source();
+        let built =
+            IncrementalV2Base::build_with_compile("test.antics", &base_src).expect("base compiles");
+        let base = built.base.expect("incremental base built");
+
+        let with_ff = format!("{base_src}\x0c");
+        assert!(compile_v2_object_source("test.antics", &with_ff, None).is_err());
+        assert!(!matches!(
+            base.try_compile(&with_ff, true),
+            IncrementalOutcome::SameAsBase | IncrementalOutcome::Recompiled { .. }
         ));
     }
 }

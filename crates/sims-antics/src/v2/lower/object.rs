@@ -1933,6 +1933,7 @@ fn lower_object_with(
                 saw_in_place: env.saw_in_place.get(),
                 saw_keep_layout: env.saw_keep_layout.get(),
                 saw_text_tree: env.saw_text_tree.get(),
+                dialog_len_before: dlg_before,
                 added_dialog_strings: dlg_after != dlg_before,
                 inherit_calls: tree_inherit.clone(),
             };

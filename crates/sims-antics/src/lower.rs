@@ -2265,6 +2265,7 @@ pub(crate) fn check_sibling_frames(
 /// every tree is lowered ([`check_sibling_frames`]).
 #[derive(Debug, Clone)]
 pub(crate) struct SiblingCall {
+    pub(crate) caller: u16,
     pub(crate) tree: String,
     pub(crate) node: usize,
     pub(crate) callee: u16,
@@ -2289,6 +2290,7 @@ fn check_inline_calls(
         }
         if module_trees.contains(&node.opcode) && same_library(tree.id, node.opcode) {
             sibling_calls.push(SiblingCall {
+                caller: tree.id,
                 tree: tree.label.clone(),
                 node: i,
                 callee: node.opcode,

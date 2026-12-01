@@ -468,7 +468,7 @@ pub enum ResourceMatch {
 /// atomic save) is a different file, and so is a path that reaches another file through
 /// symlinks and `..`. Elsewhere it is the canonical path, which cannot see a replacement
 /// or an NTFS hard link.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct FileIdentity(#[cfg(unix)] (u64, u64), #[cfg(not(unix))] PathBuf);
 
 impl FileIdentity {
