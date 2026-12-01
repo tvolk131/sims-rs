@@ -3941,10 +3941,10 @@ mod tests {
         let mut libraries = BTreeMap::new();
         libraries.insert(
             0,
-            crate::Library {
+            crate::Library::from(crate::LibraryData {
                 behaviors,
-                ..crate::Library::default()
-            },
+                ..crate::LibraryData::default()
+            }),
         );
         let program = Program {
             global: 0,

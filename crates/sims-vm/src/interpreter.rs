@@ -237,6 +237,11 @@ pub struct Interpreter<'a> {
     /// them from [`Interpreter::architecture_prices`], which a booted lot
     /// gives.
     pub floor_categories: Option<&'a std::collections::BTreeMap<u16, u8>>,
+    /// The objects an interactive tick goes back to if a dialog stops it
+    /// ([`crate::boot::Rollback`]): the scheduler's countdown changes the
+    /// objects they share in place and notes the old registry word there.
+    /// None outside an interactive [`crate::boot::Lot`] step.
+    pub(crate) rollback: Option<&'a RefCell<crate::boot::Rollback>>,
     /// Specific `(object_id, tree_id, node)` comparisons where the caller has
     /// established from a recording that the overlapped `code_owner`
     /// (`cObjectModule*`) pointer's low 16-bit half is nonzero (unlike other
@@ -302,6 +307,7 @@ impl<'a> Interpreter<'a> {
             architecture_prices: None,
             draining_removals: false,
             floor_categories: None,
+            rollback: None,
             nonzero_low_pointer_checks: None,
         }
     }
@@ -711,6 +717,8 @@ impl<'a> Machine<'a, '_> {
             floor_categories: self.floor_categories,
             global_lib: self.global_lib,
             fast: self.fast,
+            // Only the scheduler's own pass counts objects down.
+            rollback: None,
         }
     }
 

@@ -23,6 +23,7 @@ mod fuzz;
 mod generic_routines;
 mod interaction_sweep;
 mod neighborhood_lifecycle;
+mod perf_asks;
 mod phone_go_downtown;
 mod program;
 mod resize;

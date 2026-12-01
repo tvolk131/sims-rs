@@ -9,5 +9,6 @@ mod edge_on_strip;
 mod goth_house;
 mod lot_cache_parity;
 mod neighborhood_map;
+mod png_encode;
 mod pool_water;
 mod wall_pools;

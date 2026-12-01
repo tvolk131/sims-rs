@@ -968,10 +968,10 @@ fn coop_camera_rotation_affects_look_towards_and_gsc_12_per_player() {
     let mut libraries = BTreeMap::new();
     libraries.insert(
         0,
-        sims_vm::Library {
+        sims_vm::Library::from(sims_vm::LibraryData {
             behaviors,
-            ..sims_vm::Library::default()
-        },
+            ..sims_vm::LibraryData::default()
+        }),
     );
     let program = Program {
         global: 0,

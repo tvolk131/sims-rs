@@ -10,7 +10,7 @@ use sims_formats::behavior::{Behavior, Instruction};
 use sims_formats::execution::ObjectFunction;
 use sims_formats::saved_objects::{Frame, Interaction, Person, Slot};
 use sims_sim::{Object, World};
-use sims_vm::{DEFINITION_WORDS, Fault, Interpreter, Library, Program, Stream};
+use sims_vm::{DEFINITION_WORDS, Fault, Interpreter, Library, LibraryData, Program, Stream};
 use std::collections::BTreeMap;
 
 pub const GLOBAL: usize = 0;
@@ -264,20 +264,22 @@ pub fn definition(guid: u32, kind: i16) -> [i16; DEFINITION_WORDS] {
 }
 
 fn program() -> Program {
-    let library = |constants: Vec<(u16, Vec<i16>)>, callbacks: Vec<u16>| Library {
-        behaviors: BTreeMap::new(),
-        constants: constants.into_iter().collect(),
-        callbacks: BTreeMap::from([(
-            128,
-            callbacks
-                .into_iter()
-                .map(|action| ObjectFunction {
-                    condition: 0,
-                    action,
-                })
-                .collect(),
-        )]),
-        ..Library::default()
+    let library = |constants: Vec<(u16, Vec<i16>)>, callbacks: Vec<u16>| {
+        Library::from(LibraryData {
+            behaviors: BTreeMap::new(),
+            constants: constants.into_iter().collect(),
+            callbacks: BTreeMap::from([(
+                128,
+                callbacks
+                    .into_iter()
+                    .map(|action| ObjectFunction {
+                        condition: 0,
+                        action,
+                    })
+                    .collect(),
+            )]),
+            ..LibraryData::default()
+        })
     };
     let mut program = Program {
         global: GLOBAL,
@@ -362,13 +364,13 @@ impl Fixture {
             condition: 0,
             action,
         });
-        let library = Library {
+        let library = Library::from(LibraryData {
             callbacks: BTreeMap::from([(128, callbacks.to_vec())]),
             definitions: BTreeMap::from([(128, words)]),
             definition_order: vec![128],
             writable: kind == 2,
-            ..Library::default()
-        };
+            ..LibraryData::default()
+        });
         self.program.libraries.insert(resource, library);
         self.program.semi_globals.insert(resource, None);
         self.catalog

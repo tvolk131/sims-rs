@@ -679,6 +679,19 @@ impl Interpreter<'_> {
         self.pass(world, tuning, update, None, None)
     }
 
+    /// The scheduler's countdown for an object it skips this pass: its
+    /// countdown goes down by one. Under an interactive tick's
+    /// [`crate::boot::Rollback`], an object the snapshot still shares is changed in
+    /// place and the snapshot notes its old registry word, rather than the
+    /// whole object being copied for a countdown.
+    fn count_down(&self, world: &mut World, id: u16, countdown: i16) {
+        if let Some(rollback) = self.rollback {
+            rollback.borrow_mut().count_down(world, id, countdown);
+        } else if let Some(object) = world.objects.get_mut(&id) {
+            object.set_countdown(countdown - 1);
+        }
+    }
+
     /// The scheduler's pass, in play mode when `play` is given: a fault in
     /// an object's tick is dealt with as the original deals with a
     /// SimAntics error ([`crate::play`]), and the pass stops partial with
@@ -772,9 +785,7 @@ impl Interpreter<'_> {
                 continue;
             }
             if countdown > 0 {
-                if let Some(object) = world.objects.get_mut(&id) {
-                    object.set_countdown(countdown - 1);
-                }
+                self.count_down(world, id, countdown);
                 update.counted.push(id);
                 if id == u16::MAX {
                     break;
