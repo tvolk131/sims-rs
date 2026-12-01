@@ -40,8 +40,8 @@ use std::fmt;
 /// fingerprint; 8 for `Saved` format 15 (live outfit attachment order and
 /// winning catalog identity) and its fingerprint; 9 for `Saved` format 16
 /// (stored animator placement offsets `+0x8c..+0x94`) and its fingerprint; 10
-/// for [`WireMessage::CommandDropped`], [`Command::ReleaseFocusPause`], and
-/// `TimeControlState::explicit_pause_gen`.
+/// for [`WireMessage::CommandDropped`], [`Command::AcquireFocusPause`],
+/// [`Command::ReleaseFocusPause`], and `TimeControlState` focus-pause identity.
 pub const PROTOCOL_VERSION: u32 = 10;
 
 /// ALPN identifier for `iroh` QUIC co-op sessions. Not tied to
@@ -645,11 +645,18 @@ pub enum Command {
         operands: [u8; 8],
         answer: DialogAnswer,
     },
-    /// Releases an explicit pause only if it is still active and still carries
-    /// the exact `(issuer, expected_gen)` identity recorded when that player's
-    /// focus-loss pause committed. Any intervening pause/unpause (even earlier
-    /// in the same tick batch) bumps `explicit_pause_gen`, causing this release
-    /// to be ignored so a peer's or local manual pause is never cleared.
+    /// Acquires a focus-loss auto-pause only if the lot is currently unpaused
+    /// (`!session.is_paused()`). If any pause reason already holds at execution
+    /// time (including a peer's manual pause earlier in the same tick batch),
+    /// this command is ignored ([`CommandIgnoreReason::StaleFocusPause`]) so it
+    /// never steals ownership from a manual or Buy/Build pause.
+    AcquireFocusPause,
+    /// Releases a focus-loss auto-pause only if `explicit_pause` is active,
+    /// focus-owned (`explicit_pause_is_focus`), and still carries the exact
+    /// `(issuer, expected_gen)` identity recorded when [`Self::AcquireFocusPause`]
+    /// committed. Any intervening pause/unpause (even earlier in the same tick
+    /// batch) bumps `explicit_pause_gen`, causing this release to be ignored so
+    /// a peer's or local manual pause is never cleared.
     ReleaseFocusPause { expected_gen: u64 },
 }
 

@@ -648,7 +648,7 @@ impl Drop for PendingIrohStart {
 enum LocalPauseKind {
     ManualPause,
     ManualUnpause,
-    FocusPause,
+    FocusAcquire,
     FocusRelease(u64),
 }
 
@@ -656,6 +656,18 @@ enum LocalPauseKind {
 struct PendingLocalPause {
     seq: Option<CommandSeq>,
     kind: LocalPauseKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum FocusPauseGoal {
+    /// No staged focus-driven pause/release action pending.
+    #[default]
+    Idle,
+    /// Blur occurred while unpaused: acquire a focus pause once.
+    WantAcquire,
+    /// Refocus occurred while a focus pause was owned or acquiring: keep
+    /// releasing our committed focus pause generation until it clears.
+    WantRelease,
 }
 
 struct ActiveCoop {
@@ -683,15 +695,13 @@ struct ActiveCoop {
     /// Locally submitted pause/release requests awaiting their lockstep commit
     /// or host ingress drop (`NodeEvent::CommandDropped`), in FIFO order.
     pending_local_pauses: VecDeque<PendingLocalPause>,
-    /// Authoritative `session.time.explicit_pause_gen` of the currently
-    /// committed focus-loss pause owned by this client, if any. Preserved
-    /// across host promotion and snapshot restore whenever the committed
-    /// session still carries that exact `(local_player_id, gen)` pause.
-    owned_blur_pause_gen: Option<u64>,
-    /// Coalesced focus-driven pause change (`Some(true)` = blur wants pause,
-    /// `Some(false)` = refocus wants to release blur pause), kept cancellable
-    /// on hosts until a due batch can actually stamp it.
-    staged_focus_pause: Option<bool>,
+    /// Coalesced focus-driven pause goal, kept cancellable on hosts until the
+    /// batch builder actually stamps it into a [`TickBatch`].
+    focus_goal: FocusPauseGoal,
+    /// After a peer's `ReleaseFocusPause` is dropped at full host ingress, wait
+    /// for the next applied tick batch (draining at least one ingress slot)
+    /// before retrying `WantRelease`.
+    wait_batch_before_focus_retry: bool,
 }
 
 impl ActiveCoop {
@@ -711,21 +721,52 @@ impl ActiveCoop {
         }
     }
 
-    fn reconcile_focus_pause_after_session_reset(&mut self) {
-        // Reconcile unsequenced submissions separately from committed focus-pause
-        // identity: drop in-flight entries from the old epoch/snapshot, while
-        // preserving `owned_blur_pause_gen` if the authoritative session still
-        // holds that exact `(local_player_id, gen)` pause.
-        self.pending_local_pauses.clear();
-        let keep_owned = self.owned_blur_pause_gen.is_some_and(|expected_gen| {
-            let t = &self.node.session().time;
-            t.explicit_pause
-                && t.explicit_pause_by == self.node.local_player_id()
-                && t.explicit_pause_gen == expected_gen
-        });
-        if !keep_owned {
-            self.owned_blur_pause_gen = None;
+    /// Authoritative focus-pause generation currently owned by THIS client
+    /// directly from `session.time`. Survives snapshot restore, host failover,
+    /// and same-batch ordering with zero client-side shadow ownership.
+    fn committed_owned_focus_gen(&self) -> Option<u64> {
+        let local_id = self.node.local_player_id()?;
+        let t = &self.node.session().time;
+        (t.explicit_pause && t.explicit_pause_is_focus && t.explicit_pause_by == Some(local_id))
+            .then_some(t.explicit_pause_gen)
+    }
+
+    fn reconcile_focus_pause_after_epoch_change(&mut self) {
+        // Old-epoch unsequenced submissions were discarded by the departed host.
+        // If we had an in-flight focus release whose generation is still held in
+        // the authoritative session, preserve the refocus intent by restaging
+        // `WantRelease` for the new epoch.
+        let owned_gen = self.committed_owned_focus_gen();
+        if self.focus_goal == FocusPauseGoal::Idle
+            && let Some(cur_gen) = owned_gen
+            && let Some(last_focus) = self.pending_local_pauses.iter().rev().find(|p| {
+                matches!(
+                    p.kind,
+                    LocalPauseKind::FocusAcquire | LocalPauseKind::FocusRelease(_)
+                )
+            })
+            && last_focus.kind == LocalPauseKind::FocusRelease(cur_gen)
+        {
+            self.focus_goal = FocusPauseGoal::WantRelease;
         }
+        self.pending_local_pauses.clear();
+        self.wait_batch_before_focus_retry = false;
+    }
+
+    fn reconcile_focus_pause_after_snapshot_restore(&mut self) {
+        // Same-epoch snapshot restore reflects everything stamped at `<= at_tick`,
+        // while commands already accepted at host ingress may still commit in a
+        // newer batch (`> at_tick`). Retain unlanded `FocusAcquire` / matching
+        // `FocusRelease` entries and prune entries already superseded by the
+        // restored session; `session.time.explicit_pause_is_focus` independently
+        // guarantees ownership recognition when any newer batch commits.
+        let owned_gen = self.committed_owned_focus_gen();
+        self.pending_local_pauses.retain(|entry| match entry.kind {
+            LocalPauseKind::FocusAcquire => owned_gen.is_none(),
+            LocalPauseKind::FocusRelease(expected_gen) => owned_gen == Some(expected_gen),
+            LocalPauseKind::ManualPause | LocalPauseKind::ManualUnpause => false,
+        });
+        self.wait_batch_before_focus_retry = false;
     }
 }
 
@@ -845,24 +886,25 @@ impl CoopController {
         }
     }
 
-    /// Expected `explicit_pause` once any staged focus pause and all locally
+    /// Expected `explicit_pause` once any staged focus goal and all locally
     /// submitted in-flight pause/release commands commit.
     pub fn expected_explicit_pause(&self) -> bool {
         let CoopPhase::Active(active) = &self.phase else {
             return false;
         };
-        if let Some(staged) = active.staged_focus_pause {
-            return staged;
+        match active.focus_goal {
+            FocusPauseGoal::WantAcquire => true,
+            FocusPauseGoal::WantRelease => false,
+            FocusPauseGoal::Idle => Self::in_flight_explicit_pause(active),
         }
-        Self::in_flight_explicit_pause(active)
     }
 
     fn in_flight_explicit_pause(active: &ActiveCoop) -> bool {
         let mut paused = active.node.session().time.explicit_pause;
-        let mut owned_gen = active.owned_blur_pause_gen;
+        let mut owned_gen = active.committed_owned_focus_gen();
         for entry in &active.pending_local_pauses {
             match entry.kind {
-                LocalPauseKind::ManualPause | LocalPauseKind::FocusPause => {
+                LocalPauseKind::ManualPause | LocalPauseKind::FocusAcquire => {
                     paused = true;
                     owned_gen = None;
                 }
@@ -881,26 +923,26 @@ impl CoopController {
         paused
     }
 
-    /// Returns `(committed_owned_gen, has_in_flight_focus_pause)` after folding
-    /// all locally submitted in-flight pause/release commands.
+    /// Returns `(committed_owned_gen, has_in_flight_focus_acquire)` after
+    /// folding all locally submitted in-flight pause/release commands.
     fn in_flight_blur_pause_state(active: &ActiveCoop) -> (Option<u64>, bool) {
-        let mut owned_gen = active.owned_blur_pause_gen;
-        let mut pending_focus_pause = false;
+        let mut owned_gen = active.committed_owned_focus_gen();
+        let mut pending_focus_acquire = false;
         for entry in &active.pending_local_pauses {
             match entry.kind {
-                LocalPauseKind::FocusPause => {
+                LocalPauseKind::FocusAcquire => {
                     owned_gen = None;
-                    pending_focus_pause = true;
+                    pending_focus_acquire = true;
                 }
                 LocalPauseKind::ManualPause
                 | LocalPauseKind::ManualUnpause
                 | LocalPauseKind::FocusRelease(_) => {
                     owned_gen = None;
-                    pending_focus_pause = false;
+                    pending_focus_acquire = false;
                 }
             }
         }
-        (owned_gen, pending_focus_pause)
+        (owned_gen, pending_focus_acquire)
     }
 
     /// Whether any non-explicit co-op pause reason (a player in Buy/Build or
@@ -909,6 +951,10 @@ impl CoopController {
         let CoopPhase::Active(active) = &self.phase else {
             return false;
         };
+        Self::active_has_non_explicit_pause(active)
+    }
+
+    fn active_has_non_explicit_pause(active: &ActiveCoop) -> bool {
         let reasons = active.node.session().pause_reasons();
         !reasons.players_in_buy_or_build.is_empty() || !reasons.unanswered_dialogs.is_empty()
     }
@@ -930,93 +976,101 @@ impl CoopController {
         let CoopPhase::Active(active) = &mut self.phase else {
             return;
         };
+        active.wait_batch_before_focus_retry = false;
         if paused {
-            if active.staged_focus_pause == Some(false) {
+            if active.focus_goal == FocusPauseGoal::WantRelease {
                 // Cancel an unstamped refocus release before it ever hits the wire.
-                active.staged_focus_pause = None;
-                let (owned_gen, pending_focus_pause) = Self::in_flight_blur_pause_state(active);
-                if owned_gen.is_some() || pending_focus_pause {
+                active.focus_goal = FocusPauseGoal::Idle;
+                let (owned_gen, pending_focus_acquire) = Self::in_flight_blur_pause_state(active);
+                if owned_gen.is_some() || pending_focus_acquire {
                     return;
                 }
             }
-            let reasons = active.node.session().pause_reasons();
-            let other_pause = !reasons.players_in_buy_or_build.is_empty()
-                || !reasons.unanswered_dialogs.is_empty();
-            let expected_explicit = active
-                .staged_focus_pause
-                .unwrap_or_else(|| Self::in_flight_explicit_pause(active));
-            if !expected_explicit && !other_pause {
-                active.staged_focus_pause = Some(true);
+            let expected_explicit = match active.focus_goal {
+                FocusPauseGoal::WantAcquire => true,
+                FocusPauseGoal::WantRelease => false,
+                FocusPauseGoal::Idle => Self::in_flight_explicit_pause(active),
+            };
+            if !expected_explicit && !Self::active_has_non_explicit_pause(active) {
+                active.focus_goal = FocusPauseGoal::WantAcquire;
             }
         } else {
-            if active.staged_focus_pause == Some(true) {
+            if active.focus_goal == FocusPauseGoal::WantAcquire {
                 // Cancel an unstamped blur pause before it ever hits the wire.
-                active.staged_focus_pause = None;
+                active.focus_goal = FocusPauseGoal::Idle;
                 return;
             }
-            let (owned_gen, pending_focus_pause) = Self::in_flight_blur_pause_state(active);
-            if owned_gen.is_some() || pending_focus_pause {
-                active.staged_focus_pause = Some(false);
+            let (owned_gen, pending_focus_acquire) = Self::in_flight_blur_pause_state(active);
+            if owned_gen.is_some() || pending_focus_acquire {
+                active.focus_goal = FocusPauseGoal::WantRelease;
             }
         }
     }
 
-    /// Revalidates and submits any staged focus-driven pause change against
-    /// the latest applied session state. On a host, only submits when a batch
-    /// can stamp the command right now so staged toggles remain cancellable
-    /// across wakeups before the pacing deadline.
+    /// Computes the next conditional focus command (`AcquireFocusPause` or
+    /// `ReleaseFocusPause { expected_gen }`) to stamp or transmit, clearing
+    /// `focus_goal` if it is already satisfied/obsolete. Does NOT consume
+    /// `focus_goal` when returning `Some(...)` so hosts can keep it cancellable
+    /// until `advance_host_tick_with_local_command` actually stamps it.
+    fn next_focus_command(active: &mut ActiveCoop) -> Option<(Command, LocalPauseKind)> {
+        if active.wait_batch_before_focus_retry {
+            return None;
+        }
+        match active.focus_goal {
+            FocusPauseGoal::Idle => None,
+            FocusPauseGoal::WantAcquire => {
+                if Self::in_flight_explicit_pause(active)
+                    || Self::active_has_non_explicit_pause(active)
+                {
+                    active.focus_goal = FocusPauseGoal::Idle;
+                    None
+                } else {
+                    Some((Command::AcquireFocusPause, LocalPauseKind::FocusAcquire))
+                }
+            }
+            FocusPauseGoal::WantRelease => {
+                let (owned_gen, pending_focus_acquire) = Self::in_flight_blur_pause_state(active);
+                if let Some(expected_gen) = owned_gen {
+                    Some((
+                        Command::ReleaseFocusPause { expected_gen },
+                        LocalPauseKind::FocusRelease(expected_gen),
+                    ))
+                } else if pending_focus_acquire {
+                    // Keep `WantRelease` staged until the in-flight
+                    // `AcquireFocusPause` commits (yielding its `expected_gen`)
+                    // or is dropped.
+                    None
+                } else {
+                    active.focus_goal = FocusPauseGoal::Idle;
+                    None
+                }
+            }
+        }
+    }
+
+    /// Peer-only: revalidates and transmits any staged focus-driven pause or
+    /// release command to the host. Hosts instead stamp directly inside
+    /// `advance_host_tick` / `schedule_one_host_tick_if_due` so staged focus
+    /// goals stay cancellable until a batch actually includes them.
     pub fn flush_staged_focus_pause(&mut self) -> Result<(), String> {
         let CoopPhase::Active(active) = &mut self.phase else {
             return Ok(());
         };
-        if active.node.role() == PlayerRole::Host && !active.node.host_can_stamp_local_command() {
+        if active.node.role() == PlayerRole::Host {
             return Ok(());
         }
-        Self::flush_staged_focus_pause_active(active)
-    }
-
-    fn flush_staged_focus_pause_active(active: &mut ActiveCoop) -> Result<(), String> {
-        let Some(paused) = active.staged_focus_pause.take() else {
+        let Some((cmd, kind)) = Self::next_focus_command(active) else {
             return Ok(());
         };
-        if paused {
-            let expected_explicit = Self::in_flight_explicit_pause(active);
-            let reasons = active.node.session().pause_reasons();
-            let other_pause = !reasons.players_in_buy_or_build.is_empty()
-                || !reasons.unanswered_dialogs.is_empty();
-            if expected_explicit || other_pause {
-                return Ok(());
-            }
-            let seq = active
-                .node
-                .submit_command_tracked(&mut active.transport, Command::SetPaused { paused: true })
-                .map_err(|e| format!("could not submit co-op command: {e}"))?;
-            active.pending_local_pauses.push_back(PendingLocalPause {
-                seq,
-                kind: LocalPauseKind::FocusPause,
-            });
-            Ok(())
-        } else {
-            let (owned_gen, pending_focus_pause) = Self::in_flight_blur_pause_state(active);
-            if let Some(expected_gen) = owned_gen {
-                let seq = active
-                    .node
-                    .submit_command_tracked(
-                        &mut active.transport,
-                        Command::ReleaseFocusPause { expected_gen },
-                    )
-                    .map_err(|e| format!("could not submit co-op command: {e}"))?;
-                active.pending_local_pauses.push_back(PendingLocalPause {
-                    seq,
-                    kind: LocalPauseKind::FocusRelease(expected_gen),
-                });
-            } else if pending_focus_pause {
-                // Keep release staged until the in-flight focus pause commits
-                // (yielding its authoritative `explicit_pause_gen`) or drops.
-                active.staged_focus_pause = Some(false);
-            }
-            Ok(())
-        }
+        let seq = active
+            .node
+            .submit_command_tracked(&mut active.transport, cmd)
+            .map_err(|e| format!("could not submit co-op command: {e}"))?;
+        active.focus_goal = FocusPauseGoal::Idle;
+        active
+            .pending_local_pauses
+            .push_back(PendingLocalPause { seq, kind });
+        Ok(())
     }
 
     /// Returns the active [`LockstepNode`] for read-only inspection (e.g. tests).
@@ -1229,8 +1283,8 @@ impl CoopController {
             pending_restage: None,
             prime_report: None,
             pending_local_pauses: VecDeque::new(),
-            owned_blur_pause_gen: None,
-            staged_focus_pause: None,
+            focus_goal: FocusPauseGoal::Idle,
+            wait_batch_before_focus_retry: false,
         };
         active.refresh_known_names();
         if options.prime_tick_on_start && active.node.session().current_tick == Tick::ZERO {
@@ -1288,8 +1342,8 @@ impl CoopController {
             pending_restage: None,
             prime_report: None,
             pending_local_pauses: VecDeque::new(),
-            owned_blur_pause_gen: None,
-            staged_focus_pause: None,
+            focus_goal: FocusPauseGoal::Idle,
+            wait_batch_before_focus_retry: false,
         };
         active.refresh_known_names();
         self.phase = CoopPhase::Active(Box::new(active));
@@ -1304,6 +1358,7 @@ impl CoopController {
         let pause_kind = match command {
             Command::SetPaused { paused: true } => Some(LocalPauseKind::ManualPause),
             Command::SetPaused { paused: false } => Some(LocalPauseKind::ManualUnpause),
+            Command::AcquireFocusPause => Some(LocalPauseKind::FocusAcquire),
             Command::ReleaseFocusPause { expected_gen } => {
                 Some(LocalPauseKind::FocusRelease(expected_gen))
             }
@@ -1314,12 +1369,13 @@ impl CoopController {
             .submit_command_tracked(&mut active.transport, command)
             .map_err(|e| format!("could not submit co-op command: {e}"))?;
         if let Some(kind) = pause_kind {
-            // A manual pause/unpause supersedes any unstamped focus pause change.
+            // A manual pause/unpause supersedes any unstamped focus pause goal.
             if matches!(
                 kind,
                 LocalPauseKind::ManualPause | LocalPauseKind::ManualUnpause
             ) {
-                active.staged_focus_pause = None;
+                active.focus_goal = FocusPauseGoal::Idle;
+                active.wait_batch_before_focus_retry = false;
             }
             active
                 .pending_local_pauses
@@ -1600,7 +1656,7 @@ impl CoopController {
                                     break;
                                 }
                                 active.pending_restage = None;
-                                active.reconcile_focus_pause_after_session_reset();
+                                active.reconcile_focus_pause_after_snapshot_restore();
                                 active.resync_reason = None;
                                 active.resync_progress_ticks = 0;
                                 active.snapshot_restore_count =
@@ -1684,7 +1740,7 @@ impl CoopController {
                             invite_ticket: ticket
                                 .unwrap_or_else(|| "local-memory-session".to_owned()),
                         };
-                        active.reconcile_focus_pause_after_session_reset();
+                        active.reconcile_focus_pause_after_epoch_change();
                         active.refresh_known_names();
                         out.note = Some(format!(
                             "Previous host left; you ({new_host}) are now Host ({new_epoch})."
@@ -1694,7 +1750,7 @@ impl CoopController {
                         new_host,
                         new_epoch,
                     } => {
-                        active.reconcile_focus_pause_after_session_reset();
+                        active.reconcile_focus_pause_after_epoch_change();
                         active.refresh_known_names();
                         if Some(new_host) != active.node.local_player_id() {
                             active.invite_ticket = None;
@@ -1724,8 +1780,16 @@ impl CoopController {
                             .pending_local_pauses
                             .iter()
                             .position(|pending| pending.seq == Some(seq))
+                            && let Some(dropped) = active.pending_local_pauses.remove(pos)
+                            && let LocalPauseKind::FocusRelease(expected_gen) = dropped.kind
+                            && active.focus_goal == FocusPauseGoal::Idle
+                            && active.committed_owned_focus_gen() == Some(expected_gen)
                         {
-                            active.pending_local_pauses.remove(pos);
+                            // Preserve refocus resume intent when host ingress
+                            // dropped our release: retry once the next applied
+                            // batch drains at least one ingress slot.
+                            active.focus_goal = FocusPauseGoal::WantRelease;
+                            active.wait_batch_before_focus_retry = true;
                         }
                     }
                     NodeEvent::PeerDisconnected {
@@ -1761,7 +1825,8 @@ impl CoopController {
     }
 
     /// Host-only: schedules one lockstep [`TickBatch`](sims_net::TickBatch) if
-    /// adaptive pacing allows it.
+    /// adaptive pacing allows it, stamping any staged focus goal directly into
+    /// the batch only if pacing, quota, FIFO order, and byte budget permit it.
     pub fn advance_host_tick(&mut self) -> Result<Option<HostStepResult>, String> {
         let CoopPhase::Active(active) = &mut self.phase else {
             return Ok(None);
@@ -1769,13 +1834,21 @@ impl CoopController {
         if active.node.role() != PlayerRole::Host {
             return Ok(None);
         }
-        if active.node.host_can_stamp_local_command() {
-            Self::flush_staged_focus_pause_active(active)?;
-        }
-        let res = active
+        let candidate = Self::next_focus_command(active);
+        let (candidate_cmd, candidate_kind) = match candidate {
+            Some((cmd, kind)) => (Some(cmd), Some(kind)),
+            None => (None, None),
+        };
+        let (res, stamped) = active
             .node
-            .advance_host_tick(&mut active.transport)
+            .advance_host_tick_with_local_command(&mut active.transport, candidate_cmd)
             .map_err(|e| format!("host tick scheduling failed: {e}"))?;
+        if stamped && let Some(kind) = candidate_kind {
+            active.focus_goal = FocusPauseGoal::Idle;
+            active
+                .pending_local_pauses
+                .push_back(PendingLocalPause { seq: None, kind });
+        }
         Ok(Some(res))
     }
 
@@ -1841,7 +1914,7 @@ impl CoopController {
                     self.phase = CoopPhase::Failed(ConnectionState::Error(msg.clone()));
                     return Err(RestageAttemptError::Fatal(msg));
                 }
-                active.reconcile_focus_pause_after_session_reset();
+                active.reconcile_focus_pause_after_snapshot_restore();
                 active.resync_reason = None;
                 active.resync_progress_ticks = 0;
                 active.snapshot_restore_count = active.snapshot_restore_count.saturating_add(1);
@@ -1925,16 +1998,25 @@ impl CoopController {
         if active.host_accum_us < period_us {
             return Ok(false);
         }
-        // Only flush a staged focus pause/release once a host batch is actually
-        // due and has pacing/quota room to stamp it right now.
-        if active.node.host_can_stamp_local_command() {
-            Self::flush_staged_focus_pause_active(active)?;
-        }
-        match active
+        // Only consume a staged focus goal if the batch builder actually
+        // stamps it into this due batch (respecting pacing, quota, FIFO order,
+        // and the encoded wire-frame byte budget).
+        let candidate = Self::next_focus_command(active);
+        let (candidate_cmd, candidate_kind) = match candidate {
+            Some((cmd, kind)) => (Some(cmd), Some(kind)),
+            None => (None, None),
+        };
+        let (res, stamped) = active
             .node
-            .advance_host_tick(&mut active.transport)
-            .map_err(|e| format!("host tick scheduling failed: {e}"))?
-        {
+            .advance_host_tick_with_local_command(&mut active.transport, candidate_cmd)
+            .map_err(|e| format!("host tick scheduling failed: {e}"))?;
+        if stamped && let Some(kind) = candidate_kind {
+            active.focus_goal = FocusPauseGoal::Idle;
+            active
+                .pending_local_pauses
+                .push_back(PendingLocalPause { seq: None, kind });
+        }
+        match res {
             HostStepResult::Scheduled(_) => {
                 active.host_accum_us = active.host_accum_us.saturating_sub(period_us);
                 Ok(true)
@@ -2013,28 +2095,28 @@ impl CoopController {
         let step_us = started.elapsed().as_micros().min(u128::from(u32::MAX)) as u32;
 
         active.refresh_known_names();
+        // A batch just applied, draining at least one host ingress slot; any
+        // deferred focus-release retry after `CommandDropped` may now proceed.
+        active.wait_batch_before_focus_retry = false;
         // Reconcile locally submitted pause/release requests (applied, ignored,
-        // or rejected), update authoritative focus-pause ownership in exact
-        // batch order, and record transient speed/pause attribution toasts for
+        // or rejected) and record transient speed/pause attribution toasts for
         // accepted commands.
         let local_id = active.node.local_player_id();
-        let mut owns_explicit_pause = active.owned_blur_pause_gen.is_some();
         for (stamped, status) in &report.command_results {
-            let mut matched_kind = None;
             if Some(stamped.issuer) == local_id {
                 let pos = match stamped.command {
-                    Command::SetPaused { paused: true } => {
-                        active.pending_local_pauses.iter().position(|pending| {
-                            matches!(
-                                pending.kind,
-                                LocalPauseKind::ManualPause | LocalPauseKind::FocusPause
-                            )
-                        })
-                    }
+                    Command::SetPaused { paused: true } => active
+                        .pending_local_pauses
+                        .iter()
+                        .position(|pending| matches!(pending.kind, LocalPauseKind::ManualPause)),
                     Command::SetPaused { paused: false } => active
                         .pending_local_pauses
                         .iter()
                         .position(|pending| matches!(pending.kind, LocalPauseKind::ManualUnpause)),
+                    Command::AcquireFocusPause => active
+                        .pending_local_pauses
+                        .iter()
+                        .position(|pending| matches!(pending.kind, LocalPauseKind::FocusAcquire)),
                     Command::ReleaseFocusPause { expected_gen } => {
                         active.pending_local_pauses.iter().position(|pending| {
                             pending.kind == LocalPauseKind::FocusRelease(expected_gen)
@@ -2043,7 +2125,6 @@ impl CoopController {
                     _ => None,
                 };
                 if let Some(pos) = pos {
-                    matched_kind = Some(active.pending_local_pauses[pos].kind);
                     // Peer commands execute in strict FIFO order on the host, so
                     // any earlier unmatched local pause entry cannot still be pending.
                     active.pending_local_pauses.drain(..=pos);
@@ -2052,19 +2133,11 @@ impl CoopController {
             if *status != CoopCommandStatus::Applied {
                 continue;
             }
-            match stamped.command {
-                Command::SetPaused { paused: true } => {
-                    owns_explicit_pause = Some(stamped.issuer) == local_id
-                        && matched_kind == Some(LocalPauseKind::FocusPause);
-                }
-                Command::SetPaused { paused: false } | Command::ReleaseFocusPause { .. } => {
-                    owns_explicit_pause = false;
-                }
-                _ => {}
-            }
             let player_name = active.player_name(stamped.issuer);
             let action = match stamped.command {
-                Command::SetPaused { paused: true } => Some(TimeAction::Paused),
+                Command::SetPaused { paused: true } | Command::AcquireFocusPause => {
+                    Some(TimeAction::Paused)
+                }
                 Command::SetPaused { paused: false } | Command::ReleaseFocusPause { .. } => {
                     Some(TimeAction::Resumed)
                 }
@@ -2088,13 +2161,6 @@ impl CoopController {
                 });
             }
         }
-        let time = &active.node.session().time;
-        active.owned_blur_pause_gen =
-            if owns_explicit_pause && time.explicit_pause && time.explicit_pause_by == local_id {
-                Some(time.explicit_pause_gen)
-            } else {
-                None
-            };
 
         active
             .node

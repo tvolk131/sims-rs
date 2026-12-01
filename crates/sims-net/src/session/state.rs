@@ -54,6 +54,11 @@ pub struct TimeControlState {
     /// snapshot restore so [`Command::ReleaseFocusPause`] only clears the
     /// exact focus pause that created it.
     pub explicit_pause_gen: u64,
+    /// Whether the active `explicit_pause` was acquired by
+    /// [`Command::AcquireFocusPause`] rather than a manual [`Command::SetPaused`].
+    /// Carried in [`SessionState`] so focus-pause ownership survives snapshot
+    /// restore, host failover, and same-batch ordering authoritatively.
+    pub explicit_pause_is_focus: bool,
     /// Who last changed speed (for UI attribution).
     pub last_speed_change_by: Option<PlayerId>,
     /// Optional host lock preventing peers from changing speed or pause.
@@ -68,6 +73,7 @@ impl TimeControlState {
             explicit_pause: false,
             explicit_pause_by: None,
             explicit_pause_gen: 0,
+            explicit_pause_is_focus: false,
             last_speed_change_by: None,
             host_speed_lock: config.host_speed_lock,
         }
@@ -562,7 +568,25 @@ impl SessionState {
                 self.time.explicit_pause = *paused;
                 self.time.explicit_pause_by = Some(issuer);
                 self.time.explicit_pause_gen = self.time.explicit_pause_gen.wrapping_add(1);
+                self.time.explicit_pause_is_focus = false;
                 CommandOutcome::Applied
+            }
+            Command::AcquireFocusPause => {
+                if !self.players.contains_key(&issuer) {
+                    return CommandOutcome::Rejected(CommandRejectReason::UnknownIssuer);
+                }
+                if self.time.host_speed_lock && issuer != self.host_id {
+                    return CommandOutcome::Rejected(CommandRejectReason::SpeedLockedByHost);
+                }
+                if !self.is_paused() {
+                    self.time.explicit_pause = true;
+                    self.time.explicit_pause_by = Some(issuer);
+                    self.time.explicit_pause_gen = self.time.explicit_pause_gen.wrapping_add(1);
+                    self.time.explicit_pause_is_focus = true;
+                    CommandOutcome::Applied
+                } else {
+                    CommandOutcome::Ignored(CommandIgnoreReason::StaleFocusPause)
+                }
             }
             Command::ReleaseFocusPause { expected_gen } => {
                 if !self.players.contains_key(&issuer) {
@@ -572,12 +596,14 @@ impl SessionState {
                     return CommandOutcome::Rejected(CommandRejectReason::SpeedLockedByHost);
                 }
                 if self.time.explicit_pause
+                    && self.time.explicit_pause_is_focus
                     && self.time.explicit_pause_by == Some(issuer)
                     && self.time.explicit_pause_gen == *expected_gen
                 {
                     self.time.explicit_pause = false;
                     self.time.explicit_pause_by = Some(issuer);
                     self.time.explicit_pause_gen = self.time.explicit_pause_gen.wrapping_add(1);
+                    self.time.explicit_pause_is_focus = false;
                     CommandOutcome::Applied
                 } else {
                     CommandOutcome::Ignored(CommandIgnoreReason::StaleFocusPause)

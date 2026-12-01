@@ -644,44 +644,6 @@ impl LockstepNode {
         }
     }
 
-    /// Host-only: whether an immediate [`Self::advance_host_tick`] can
-    /// schedule a batch right now (not waiting on a slow peer) and has per-tick
-    /// quota room to stamp a newly submitted local command into that batch.
-    pub fn host_can_stamp_local_command(&self) -> bool {
-        if self.role != PlayerRole::Host {
-            return false;
-        }
-        let Some(local_id) = self.local_player_id else {
-            return false;
-        };
-        let mut slowest: Option<Tick> = None;
-        for track in self.host_peers_by_addr.values() {
-            if !matches!(track.status, PeerStatus::Ready) {
-                continue;
-            }
-            slowest = Some(match slowest {
-                None => track.last_acked_tick,
-                Some(cur) => cur.min(track.last_acked_tick),
-            });
-        }
-        if let Some(slowest_tick) = slowest {
-            let lead = self
-                .next_schedule_tick
-                .checked_sub(slowest_tick)
-                .unwrap_or(0);
-            if lead > self.session.config.max_ticks_ahead_of_slowest {
-                return false;
-            }
-        }
-        let queued = self
-            .host_peer_queued_counts
-            .get(&local_id)
-            .copied()
-            .unwrap_or(0);
-        let per_peer_cap = self.session.config.max_commands_per_peer_per_tick.max(1);
-        queued < per_peer_cap
-    }
-
     /// Host-only: sequences queued commands into the next [`TickBatch`]
     /// (preserving host receipt order and encoded-frame size limits), queues it
     /// on every connected peer's ordered outbound pipeline, and buffers it
@@ -694,6 +656,21 @@ impl LockstepNode {
         &mut self,
         transport: &mut T,
     ) -> Result<HostStepResult, SessionError> {
+        self.advance_host_tick_with_local_command(transport, None)
+            .map(|(res, _)| res)
+    }
+
+    /// Like [`Self::advance_host_tick`], optionally trying to stamp one staged
+    /// local host command (`local_command`) directly into the scheduled batch
+    /// only if pacing, per-peer quota, FIFO ordering, and the encoded batch
+    /// byte budget all allow stamping it right now. Returns `(result, stamped)`:
+    /// when `stamped` is `false`, `local_command` was NOT queued into
+    /// `host_pending_commands` and stays cancellable by the caller.
+    pub fn advance_host_tick_with_local_command<T: Transport>(
+        &mut self,
+        transport: &mut T,
+        local_command: Option<Command>,
+    ) -> Result<(HostStepResult, bool), SessionError> {
         if self.role != PlayerRole::Host {
             return Err(SessionError::NotHost);
         }
@@ -722,10 +699,13 @@ impl LockstepNode {
                 .checked_sub(slowest_tick)
                 .unwrap_or(0);
             if lead > self.session.config.max_ticks_ahead_of_slowest {
-                return Ok(HostStepResult::WaitingForSlowestPeer {
-                    slowest_peer,
-                    slowest_tick,
-                });
+                return Ok((
+                    HostStepResult::WaitingForSlowestPeer {
+                        slowest_peer,
+                        slowest_tick,
+                    },
+                    false,
+                ));
             }
         }
 
@@ -749,6 +729,7 @@ impl LockstepNode {
         //    the wire frame limit even under simultaneous tick-0 joins.
         let host_id = self.session.host_id;
         let mut stamped_joins: Vec<PlayerId> = Vec::new();
+        let mut byte_deferred = false;
         while let Some(cmd) = self.host_system_commands.pop_front() {
             let join_pid = match &cmd {
                 Command::PlayerJoined { player_id, .. } => Some(*player_id),
@@ -765,6 +746,7 @@ impl LockstepNode {
             if !encoded_ok && batch.commands.len() > 1 {
                 let popped = batch.commands.pop().expect("just pushed");
                 self.host_system_commands.push_front(popped.command);
+                byte_deferred = true;
                 break;
             }
             if let Some(pid) = join_pid {
@@ -801,6 +783,7 @@ impl LockstepNode {
                 while let Some(rest) = self.host_pending_commands.pop_front() {
                     deferred.push_back(rest);
                 }
+                byte_deferred = true;
                 break;
             }
             seq = seq.saturating_add(1);
@@ -813,6 +796,38 @@ impl LockstepNode {
             }
         }
         self.host_pending_commands = deferred;
+
+        // 3. Optional staged local host command: stamp directly only when no
+        //    earlier commands were byte-deferred, the host has no earlier
+        //    deferred commands and still has per-tick quota room, and the
+        //    encoded batch stays within `max_batch_bytes`.
+        let mut local_cmd_stamped = false;
+        if let Some(cmd) = local_command
+            && !cmd.is_system_membership()
+            && !byte_deferred
+            && let Some(local_id) = self.local_player_id
+            && !self
+                .host_pending_commands
+                .iter()
+                .any(|(pid, _)| *pid == local_id)
+        {
+            let taken = taken_per_peer.get(&local_id).copied().unwrap_or(0);
+            if taken < per_peer_cap {
+                batch.commands.push(StampedCommand {
+                    tick,
+                    sequence: seq,
+                    issuer: local_id,
+                    command: cmd,
+                });
+                let encoded_ok = encode_payload(&WireMessage::TickBatch(batch.clone()))
+                    .is_ok_and(|bytes| bytes.len() <= max_batch_bytes);
+                if encoded_ok {
+                    local_cmd_stamped = true;
+                } else {
+                    let _ = batch.commands.pop();
+                }
+            }
+        }
 
         // Mark stamped joins so a subsequent disconnect always emits PlayerLeft.
         for pid in stamped_joins {
@@ -836,7 +851,7 @@ impl LockstepNode {
             self.enqueue_peer_message(transport, &addr, WireMessage::TickBatch(batch.clone()));
         }
 
-        Ok(HostStepResult::Scheduled(batch))
+        Ok((HostStepResult::Scheduled(batch), local_cmd_stamped))
     }
 
     /// Returns whether the next tick (`session.current_tick + 1`) is ready to

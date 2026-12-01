@@ -2034,13 +2034,14 @@ fn command_dropped_survives_transport_backpressure_and_release_focus_pause_is_ge
         mesh.step();
     }
 
-    host.submit_command(&mut host_t, Command::SetPaused { paused: true })
+    host.submit_command(&mut host_t, Command::AcquireFocusPause)
         .unwrap();
     host.advance_host_tick(&mut host_t).unwrap();
     let applied = host.step_next_tick(true).unwrap().expect("pause batch");
     host.report_local_tick(&mut host_t, applied.tick, 0, None)
         .unwrap();
     assert!(host.session().time.explicit_pause);
+    assert!(host.session().time.explicit_pause_is_focus);
     assert_eq!(host.session().time.explicit_pause_by, Some(host_id));
     let focus_gen = host.session().time.explicit_pause_gen;
 
@@ -2052,14 +2053,15 @@ fn command_dropped_survives_transport_backpressure_and_release_focus_pause_is_ge
         .unwrap();
     mesh.step();
     host.poll(&mut host_t);
-    host.submit_command(
-        &mut host_t,
-        Command::ReleaseFocusPause {
-            expected_gen: focus_gen,
-        },
-    )
-    .unwrap();
-    host.advance_host_tick(&mut host_t).unwrap();
+    let (_, stamped) = host
+        .advance_host_tick_with_local_command(
+            &mut host_t,
+            Some(Command::ReleaseFocusPause {
+                expected_gen: focus_gen,
+            }),
+        )
+        .unwrap();
+    assert!(stamped);
     let same_batch = host
         .step_next_tick(true)
         .unwrap()
@@ -2076,5 +2078,83 @@ fn command_dropped_survives_transport_backpressure_and_release_focus_pause_is_ge
         same_batch.commands
     );
     assert!(host.session().time.explicit_pause);
+    assert!(!host.session().time.explicit_pause_is_focus);
     assert_eq!(host.session().time.explicit_pause_by, Some(peer_id));
+
+    // 3. `AcquireFocusPause` is ignored when a peer's manual pause lands
+    //    earlier in the SAME batch (does not steal focus ownership).
+    peer.submit_command(&mut peer_t, Command::SetPaused { paused: false })
+        .unwrap();
+    mesh.step();
+    host.poll(&mut host_t);
+    host.advance_host_tick(&mut host_t).unwrap();
+    let unpaused = host.step_next_tick(true).unwrap().expect("unpause");
+    host.report_local_tick(&mut host_t, unpaused.tick, 0, None)
+        .unwrap();
+    assert!(!host.session().time.explicit_pause);
+
+    peer.submit_command(&mut peer_t, Command::SetPaused { paused: true })
+        .unwrap();
+    mesh.step();
+    host.poll(&mut host_t);
+    let (_, acq_stamped) = host
+        .advance_host_tick_with_local_command(&mut host_t, Some(Command::AcquireFocusPause))
+        .unwrap();
+    assert!(acq_stamped);
+    let acq_batch = host.step_next_tick(true).unwrap().expect("acq batch");
+    assert!(
+        acq_batch.commands.iter().any(|c| matches!(
+            (&c.stamped.command, &c.outcome),
+            (
+                Command::AcquireFocusPause,
+                CommandOutcome::Ignored(sims_net::CommandIgnoreReason::StaleFocusPause)
+            )
+        )),
+        "AcquireFocusPause after peer manual pause in same batch must be ignored: {:?}",
+        acq_batch.commands
+    );
+    assert!(host.session().time.explicit_pause);
+    assert!(!host.session().time.explicit_pause_is_focus);
+    assert_eq!(host.session().time.explicit_pause_by, Some(peer_id));
+
+    // 4. Encoded batch byte budget: when two individually valid commands exceed
+    //    `max_batch_bytes` together, `advance_host_tick_with_local_command`
+    //    returns `stamped = false` without enqueuing the staged local command.
+    let big_text = "x".repeat(sims_net::MAX_WIRE_FRAME_BYTES / 2);
+    let make_big = |prompt| Command::AnswerNonModalPrompt {
+        prompt,
+        caller: 1,
+        operands: [0; 8],
+        answer: DialogAnswer {
+            status: 1,
+            bitmap_id: None,
+            text: Some(big_text.clone()),
+        },
+    };
+    host.submit_command(&mut host_t, make_big(1)).unwrap();
+    host.submit_command(&mut host_t, make_big(2)).unwrap();
+    let (_, budget_stamped) = host
+        .advance_host_tick_with_local_command(
+            &mut host_t,
+            Some(Command::ReleaseFocusPause { expected_gen: 99 }),
+        )
+        .unwrap();
+    assert!(
+        !budget_stamped,
+        "staged local command must not be stamped or enqueued when batch hits byte budget"
+    );
+    let b1 = host.step_next_tick(true).unwrap().expect("big batch 1");
+    host.report_local_tick(&mut host_t, b1.tick, 0, None)
+        .unwrap();
+    // Next batch with `None` must stamp only the deferred second big command
+    // (no lingering uncancelled `ReleaseFocusPause`).
+    host.advance_host_tick(&mut host_t).unwrap();
+    let b2 = host.step_next_tick(true).unwrap().expect("big batch 2");
+    assert!(
+        !b2.commands
+            .iter()
+            .any(|c| matches!(c.stamped.command, Command::ReleaseFocusPause { .. })),
+        "uncancelled staged local command must never leak into the next batch: {:?}",
+        b2.commands
+    );
 }

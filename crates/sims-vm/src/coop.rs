@@ -1107,7 +1107,31 @@ fn apply_session_command(
             session.time.explicit_pause = *paused;
             session.time.explicit_pause_by = Some(issuer);
             session.time.explicit_pause_gen = session.time.explicit_pause_gen.wrapping_add(1);
+            session.time.explicit_pause_is_focus = false;
             Ok(())
+        }
+        Command::AcquireFocusPause => {
+            if !session.players.contains_key(&issuer) {
+                return Err(CoopCommandStatus::RejectedBySession(
+                    CommandRejectReason::UnknownIssuer,
+                ));
+            }
+            if session.time.host_speed_lock && issuer != session.host_id {
+                return Err(CoopCommandStatus::RejectedBySession(
+                    CommandRejectReason::SpeedLockedByHost,
+                ));
+            }
+            if !session.is_paused() {
+                session.time.explicit_pause = true;
+                session.time.explicit_pause_by = Some(issuer);
+                session.time.explicit_pause_gen = session.time.explicit_pause_gen.wrapping_add(1);
+                session.time.explicit_pause_is_focus = true;
+                Ok(())
+            } else {
+                Err(CoopCommandStatus::IgnoredBySession(
+                    CommandIgnoreReason::StaleFocusPause,
+                ))
+            }
         }
         Command::ReleaseFocusPause { expected_gen } => {
             if !session.players.contains_key(&issuer) {
@@ -1121,12 +1145,14 @@ fn apply_session_command(
                 ));
             }
             if session.time.explicit_pause
+                && session.time.explicit_pause_is_focus
                 && session.time.explicit_pause_by == Some(issuer)
                 && session.time.explicit_pause_gen == *expected_gen
             {
                 session.time.explicit_pause = false;
                 session.time.explicit_pause_by = Some(issuer);
                 session.time.explicit_pause_gen = session.time.explicit_pause_gen.wrapping_add(1);
+                session.time.explicit_pause_is_focus = false;
                 Ok(())
             } else {
                 Err(CoopCommandStatus::IgnoredBySession(
@@ -1993,7 +2019,9 @@ impl Lot {
                 }
                 CoopCommandStatus::Applied
             }
-            Command::SetPaused { .. } | Command::ReleaseFocusPause { .. } => {
+            Command::SetPaused { .. }
+            | Command::AcquireFocusPause
+            | Command::ReleaseFocusPause { .. } => {
                 if let Err(status) = apply_session_command(session, stamped) {
                     return status;
                 }
