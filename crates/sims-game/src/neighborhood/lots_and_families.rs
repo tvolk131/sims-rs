@@ -702,6 +702,8 @@ impl NeighborhoodShell {
             LotKind::MagicCommunity
         } else if map_lot.zoning == LotZoning::Community {
             LotKind::Community
+        } else if meta.is_some_and(|m| m.tutorial) {
+            LotKind::Tutorial
         } else {
             LotKind::Residential
         };

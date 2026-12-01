@@ -49,9 +49,14 @@ impl NeighborhoodShell {
         None
     }
 
+    /// Rezone mode's lot press (`0x558b1c`): a radio dialog (`cWinRadioDialogBox`
+    /// through `cSimsApp` slot `0x3c`, `0x558bbb`) titled `STR# 250[0]`, saying
+    /// `STR# 250[1]` with the lot's current zoning name (`STR# 251[0]` or `[1]`,
+    /// `0x558b56..0x558b74`), over one row per zoning (`STR# 251`), the first
+    /// checked, and OK / Cancel. [`Self::rezone_lot_to`] takes the answer.
     pub(super) fn prompt_rezone_lot(&mut self, lot_id: u16) -> ShellOutcome {
-        let title = DialogStrings::get(&self.dialogs.rezone, 0, "Rezone").to_owned();
         if !self.is_lot_rezonable(lot_id) {
+            let title = DialogStrings::get(&self.dialogs.rezone, 0, "Rezone").to_owned();
             self.open_dialog(
                 ShellDialogKind::Notice,
                 Message::notice(
@@ -64,55 +69,112 @@ impl NeighborhoodShell {
             return ShellOutcome::redraw();
         }
         let _ = self.refresh_from_store();
+        let current_zone = self.current_zone(lot_id);
+        let title = DialogStrings::get(&self.dialogs.rezone, 0, "Rezone").to_owned();
+        let template = DialogStrings::get(&self.dialogs.rezone, 1, "%s");
+        let text = format_template(template, &[self.zoning_label(current_zone)]);
+        let choices = vec![
+            self.zoning_label(1).to_owned(),
+            self.zoning_label(2).to_owned(),
+        ];
+        let (ok, cancel) = self.dialogs.radio_buttons();
+        self.open_dialog(
+            ShellDialogKind::ChooseZone { lot_id },
+            Message::radio(title, text, choices, ok, cancel),
+        );
+        ShellOutcome::redraw()
+    }
+
+    fn current_zone(&self, lot_id: u16) -> i32 {
+        self.stored
+            .zoning
+            .get(&(lot_id as i16))
+            .copied()
+            .unwrap_or(1)
+    }
+
+    /// What `0x558b1c` does once a zoning is picked (`0x558bdb..0x558f51`):
+    /// nothing for the lot's own zoning; a notice (`STR# 131[16]`, titled
+    /// `[17]`) while its family is away; otherwise it asks to evict the family
+    /// (`STR# 131[7]` with its name and net worth, titled `[6]`) and then, or
+    /// for a vacant house, to bulldoze (`[9]`, titled `[8]`), and rezones. A
+    /// lot with neither family nor house is rezoned at once.
+    pub(super) fn rezone_lot_to(&mut self, lot_id: u16, target_zone: i32) -> ShellOutcome {
+        if !self.is_lot_rezonable(lot_id) || !(1..=2).contains(&target_zone) {
+            return ShellOutcome::redraw();
+        }
+        let _ = self.refresh_from_store();
+        if self.current_zone(lot_id) == target_zone {
+            return ShellOutcome::redraw();
+        }
         let house = u32::from(lot_id);
         let saved_lot = self
             .store
             .load_saved_lot(&self.neighborhood_id, house)
             .ok()
             .flatten();
-        if let Some(reason) =
-            self.active_trip_blocking_rezone(&self.stored, house, saved_lot.as_deref())
+        if self
+            .active_trip_blocking_rezone(&self.stored, house, saved_lot.as_deref())
+            .is_some()
         {
+            let title = DialogStrings::get(&self.dialogs.bulldoze, 17, "Away").to_owned();
+            let body = DialogStrings::get(&self.dialogs.bulldoze, 16, "Away").to_owned();
             self.open_dialog(
                 ShellDialogKind::Notice,
-                Message::notice(title, reason, self.dialogs.ok()).with_frame(FrameStyle::Generic),
+                Message::notice(title, body, self.dialogs.ok()).with_frame(FrameStyle::Generic),
             );
             return ShellOutcome::redraw();
         }
-        let current_zone = self
-            .stored
-            .zoning
-            .get(&(lot_id as i16))
-            .copied()
-            .unwrap_or(1);
-        let target_zone = if current_zone == 2 { 1 } else { 2 };
-        let current_label = self.zoning_label(current_zone).to_owned();
-        let target_label = self.zoning_label(target_zone).to_owned();
-        let base_tmpl = DialogStrings::get(&self.dialogs.rezone, 1, "Rezone %s to %s?");
-        let mut body = format_template(base_tmpl, &[&current_label, &target_label]);
-        let expected_occupant = self
-            .stored
-            .families
-            .iter()
-            .find(|(_, f)| f.house == i32::from(lot_id))
-            .map(|(&id, _)| id);
-        if let Some(fam_id) = expected_occupant {
-            let fam_name = self
-                .family_names
-                .get(&fam_id)
-                .cloned()
-                .unwrap_or_else(|| format!("Family {fam_id}"));
-            body.push_str(&format!(
-                "\n\n{fam_name} will be moved back to the Family Bin before rezoning."
-            ));
+        let occupant = self.stored.family_in(house).map(|(id, f)| (id, f.clone()));
+        let has_house = self.lot_meta.get(&lot_id).is_some_and(|m| m.has_house);
+        let fence = RezoneFence {
+            instance_id: self.stored.instance_id,
+            revision: self.stored.revision,
+            occupant: occupant.as_ref().map(|(id, _)| *id),
+        };
+        match occupant {
+            Some((fam_id, fam)) => {
+                let name = self
+                    .family_names
+                    .get(&fam_id)
+                    .cloned()
+                    .unwrap_or_else(|| format!("Family {fam_id}"));
+                let worth = format_simoleons(family_net_worth(&fam));
+                let title = DialogStrings::get(&self.dialogs.bulldoze, 6, "Evict").to_owned();
+                let template = DialogStrings::get(&self.dialogs.bulldoze, 7, "%s (%s)");
+                let body = format_template(template, &[&name, &worth]);
+                self.open_dialog(
+                    ShellDialogKind::ConfirmRezoneEvict {
+                        lot_id,
+                        target_zone,
+                        has_house,
+                        fence,
+                    },
+                    Message::confirm(title, body, vec![self.dialogs.yes(), self.dialogs.no()])
+                        .with_frame(FrameStyle::Generic),
+                );
+                ShellOutcome::redraw()
+            }
+            None if has_house => self.confirm_rezone_bulldoze(lot_id, target_zone, fence),
+            None => self.finish_rezone(lot_id, target_zone, fence, false),
         }
+    }
+
+    /// The bulldoze question before rezoning a lot with a house
+    /// (`0x558c8e..0x558caa`, `0x558dc6..0x558de2`).
+    pub(super) fn confirm_rezone_bulldoze(
+        &mut self,
+        lot_id: u16,
+        target_zone: i32,
+        fence: RezoneFence,
+    ) -> ShellOutcome {
+        let title = DialogStrings::get(&self.dialogs.bulldoze, 8, "Bulldoze").to_owned();
+        let body = DialogStrings::get(&self.dialogs.bulldoze, 9, "Bulldoze?").to_owned();
         self.open_dialog(
-            ShellDialogKind::ConfirmRezone {
+            ShellDialogKind::ConfirmRezoneBulldoze {
                 lot_id,
                 target_zone,
-                expected_instance_id: self.stored.instance_id,
-                expected_revision: self.stored.revision,
-                expected_occupant,
+                fence,
             },
             Message::confirm(title, body, vec![self.dialogs.yes(), self.dialogs.no()])
                 .with_frame(FrameStyle::Generic),
@@ -120,19 +182,44 @@ impl NeighborhoodShell {
         ShellOutcome::redraw()
     }
 
-    /// Toggles `lot_id` zoning in REDB (`1` = Residential, `2` = Community),
-    /// atomically staging any household eviction and zoning update together
-    /// under strict `(instance_id, revision)` fencing, and refreshes map
-    /// metadata and hover overlays immediately.
+    /// Evicts (and, with `bulldoze`, bulldozes) and rezones under `fence`
+    /// (`0x4e2991` then `0x42ba13`), or shows the original's failure notice
+    /// (`STR# 131[11]`, titled `[10]`, `0x558d06`, `0x558e57`).
+    pub(super) fn finish_rezone(
+        &mut self,
+        lot_id: u16,
+        target_zone: i32,
+        fence: RezoneFence,
+        bulldoze: bool,
+    ) -> ShellOutcome {
+        if let Err(e) = self.execute_rezone_checked(lot_id, target_zone, Some(fence), bulldoze) {
+            let _ = self.refresh_from_store();
+            self.note = Some(format!("Could not rezone lot {lot_id}: {e}"));
+            let title = DialogStrings::get(&self.dialogs.bulldoze, 10, "Error").to_owned();
+            let body = DialogStrings::get(&self.dialogs.bulldoze, 11, "Error").to_owned();
+            self.open_dialog(
+                ShellDialogKind::Notice,
+                Message::notice(title, body, self.dialogs.ok()).with_frame(FrameStyle::Generic),
+            );
+        }
+        ShellOutcome::redraw()
+    }
+
+    /// Rezones `lot_id` to `target_zone` in REDB (`1` = Residential, `2` =
+    /// Community) as the confirmed Rezone flow does: the household goes back
+    /// to the Family Bin and a house is bulldozed (`0x4e2991(lot, 1)`), all
+    /// committed with the new zoning in one fenced transaction.
     pub fn execute_rezone(&mut self, lot_id: u16, target_zone: i32) -> Result<i32, String> {
-        self.execute_rezone_checked(lot_id, target_zone, None)
+        let has_house = self.lot_meta.get(&lot_id).is_some_and(|m| m.has_house);
+        self.execute_rezone_checked(lot_id, target_zone, None, has_house)
     }
 
     pub(super) fn execute_rezone_checked(
         &mut self,
         lot_id: u16,
         target_zone: i32,
-        expected: Option<(u128, u64, Option<u16>)>,
+        expected: Option<RezoneFence>,
+        bulldoze: bool,
     ) -> Result<i32, String> {
         if !self.is_lot_rezonable(lot_id) {
             return Err(format!("lot {lot_id} is not eligible for rezoning"));
@@ -162,29 +249,30 @@ impl NeighborhoodShell {
             .find(|(_, f)| f.house == i32::from(lot_id))
             .map(|(&id, _)| id);
 
-        let (fence_instance_id, fence_revision) =
-            if let Some((exp_inst, exp_rev, exp_occ)) = expected {
-                if snapshot.neighborhood.instance_id != exp_inst
-                    || snapshot.neighborhood.revision != exp_rev
-                    || live_occupant != exp_occ
-                {
-                    return Err(
+        let (fence_instance_id, fence_revision) = if let Some(fence) = expected {
+            if snapshot.neighborhood.instance_id != fence.instance_id
+                || snapshot.neighborhood.revision != fence.revision
+                || live_occupant != fence.occupant
+            {
+                return Err(
                     "neighborhood state or lot occupancy changed since confirmation; please retry"
                         .into(),
                 );
-                }
-                (exp_inst, exp_rev)
-            } else {
-                (
-                    snapshot.neighborhood.instance_id,
-                    snapshot.neighborhood.revision,
-                )
-            };
+            }
+            (fence.instance_id, fence.revision)
+        } else {
+            (
+                snapshot.neighborhood.instance_id,
+                snapshot.neighborhood.revision,
+            )
+        };
+        let bulldoze = bulldoze && (snapshot.saved_lot.is_some() || snapshot.base_house.is_some());
 
-        if live_occupant.is_some() {
-            // Stage the eviction in an ephemeral NeighborhoodStore so the
-            // evicted lot blob and updated zoning commit together in one
-            // fenced REDB transaction (never leaving a partial eviction behind).
+        if live_occupant.is_some() || bulldoze {
+            // Stage the eviction or bulldoze in an ephemeral NeighborhoodStore
+            // so the cleared lot blob, removed character files and updated
+            // zoning commit together in one fenced REDB transaction (never
+            // leaving a partial eviction behind).
             let staging_dir = TempStagingDir::new("rezone-evict")?;
             let staging_store = NeighborhoodStore::open(&staging_dir.path().join("stage.redb"))
                 .map_err(|e| e.to_string())?;
@@ -212,33 +300,65 @@ impl NeighborhoodShell {
                     .save_neighborhood(&self.neighborhood_id, &snapshot.neighborhood)
                     .map_err(|e| e.to_string())?;
             }
-            lifecycle::evict(
-                &self.install_root,
-                &staging_store,
-                &self.neighborhood_id,
-                house,
-            )
+            if bulldoze {
+                lifecycle::bulldoze(
+                    &self.install_root,
+                    &staging_store,
+                    &self.neighborhood_id,
+                    house,
+                )
+                .map(|_| ())
+            } else {
+                lifecycle::evict(
+                    &self.install_root,
+                    &staging_store,
+                    &self.neighborhood_id,
+                    house,
+                )
+                .map(|_| ())
+            }
             .map_err(|e| e.to_string())?;
-            let evicted_lot_bytes = staging_store
+            let cleared_lot_bytes = staging_store
                 .load_saved_lot(&self.neighborhood_id, house)
                 .map_err(|e| e.to_string())?
-                .ok_or_else(|| "staged eviction lot missing after evict".to_owned())?;
-            let mut evicted_nh = staging_store
+                .ok_or_else(|| "staged lot missing after evict".to_owned())?;
+            let mut cleared_nh = staging_store
                 .load_neighborhood(&self.neighborhood_id)
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| "staged neighborhood missing after evict".to_owned())?;
-            evicted_nh.zoning.insert(lot_id as i16, target_zone);
+            let staged_characters = staging_store
+                .load_character_files(&self.neighborhood_id)
+                .map_err(|e| e.to_string())?;
+            let removed_characters: Vec<String> = snapshot
+                .character_files
+                .keys()
+                .filter(|name| !staged_characters.contains_key(*name))
+                .cloned()
+                .collect();
+            cleared_nh.zoning.insert(lot_id as i16, target_zone);
             self.store
                 .save_lot_and_neighborhood_checked(
                     &self.neighborhood_id,
                     house,
                     Some((fence_instance_id, fence_revision)),
-                    &evicted_lot_bytes,
-                    &evicted_nh,
-                    &[],
+                    &cleared_lot_bytes,
+                    &cleared_nh,
+                    &removed_characters,
                 )
                 .map_err(|e| e.to_string())?
                 .map_err(|conflict| format!("neighborhood modified concurrently ({conflict:?})"))?;
+            if bulldoze {
+                // As Bulldoze does: the custom map thumbnail goes too.
+                if let Err(err) = self.store.delete_lot_thumbnail_checked(
+                    &self.neighborhood_id,
+                    cleared_nh.instance_id,
+                    house,
+                ) {
+                    self.note = Some(format!("Lot rezoned; thumbnail cleanup warning: {err}"));
+                }
+                self.custom_thumbs
+                    .remove(&(self.neighborhood_id.clone(), lot_id));
+            }
         } else {
             let mut updated = snapshot.neighborhood;
             updated.zoning.insert(lot_id as i16, target_zone);
@@ -255,10 +375,6 @@ impl NeighborhoodShell {
         }
 
         self.refresh_from_store()?;
-        self.note = Some(format!(
-            "Rezoned lot {lot_id} to {}.",
-            self.zoning_label(target_zone)
-        ));
         Ok(target_zone)
     }
 

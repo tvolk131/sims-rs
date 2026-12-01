@@ -174,14 +174,23 @@ pub enum NeighborhoodMode {
     Visit,
 }
 
-/// Lot zoning / category used to pick the 1.91 popup description (`0x550d85`).
+/// Lot zoning / category used to pick the 1.91 popup description
+/// (`0x550d85`, `0x550efe`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum LotKind {
+    /// Zoning 1 (`0x42b9e3`).
     #[default]
     Residential,
+    /// Zoning 2.
     Community,
+    /// A residential lot whose house sets the tutorial flag (SIMI global
+    /// 26, read into the lot record's `+0x14` by `0x427ec9`).
     Tutorial,
+    /// The magic residential lots 90–92, whose card the magic map's
+    /// selector (`0x550efe`) picks.
     MagicResidential,
+    /// The magic map's community lots, all destination lots
+    /// ([`is_destination_lot`]).
     MagicCommunity,
 }
 
@@ -203,8 +212,9 @@ pub struct LotOccupant {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LotInfo {
     pub lot_number: u16,
-    /// Explicit address override; when `None`, formatted from `lot_number`
-    /// using the 1.91 street-name rules in `STR# 134`.
+    /// The street-name file's address (`STR#` 2001/2000, `0x471411`). The
+    /// expansion ranges never use it, and `None` falls back to `STR# 134`
+    /// entry 7 ([`format_lot_address`]).
     pub address: Option<String>,
     pub house_name: String,
     pub house_description: String,
@@ -1501,22 +1511,37 @@ pub fn format_simoleons(amount: i32) -> String {
     crate::currency::simoleons(i64::from(amount))
 }
 
-/// Formats the lot's street address from `lot_number` using the 1.91 `STR# 134`
-/// ranges (`0x54faaa..0x54ffe4`).
-pub fn format_lot_address(lot: &LotInfo, strings: &NeighborhoodStrings) -> String {
-    if let Some(addr) = &lot.address {
-        return addr.clone();
+/// The `STR# 134` address template a lot in one of the expansion ranges
+/// takes, whatever the street-name file says (`0x54faaa..0x54ffe4`): the
+/// builder reads the street-name file (`STR#` 2001/2000) only for the other
+/// lots. Lots 21–31 and 40–49 first try an expansion address file that the
+/// shipped install does not have, then fall back to these entries.
+fn special_address_template(lot_number: u16) -> Option<usize> {
+    match lot_number {
+        21..=23 => Some(13),
+        24..=31 => Some(14),
+        40..=42 => Some(15),
+        43..=49 => Some(16),
+        81..=83 => Some(24),
+        84..=89 => Some(25),
+        93..=99 => Some(27),
+        _ => None,
     }
+}
+
+/// Formats the lot's street address (`0x54faaa..0x54ffe4`): the expansion
+/// ranges' `STR# 134` templates, else [`LotInfo::address`] from the
+/// street-name file, else `STR# 134` entry 7.
+pub fn format_lot_address(lot: &LotInfo, strings: &NeighborhoodStrings) -> String {
     let num = lot.lot_number.to_string();
-    let template_idx = match lot.lot_number {
-        21..=23 => 13, // Wright Way
-        24..=31 => 14, // Main Street
-        40..=42 => 15, // Old Volcano Way
-        43..=49 => 16, // Lagoon Moon Road
-        81..=83 => 24, // Sunrise Boulevard
-        84..=89 => 25, // Studio Town Drive
-        93..=99 => 27, // Calamity Forest
-        _ => 7,        // Sim Lane (1..=10, 50..=80, 90..=92)
+    let template_idx = match special_address_template(lot.lot_number) {
+        Some(idx) => idx,
+        None => {
+            if let Some(addr) = &lot.address {
+                return addr.clone();
+            }
+            7
+        }
     };
     if let Some(tmpl) = strings.popup_str(template_idx) {
         format_template(tmpl, &[&num])
@@ -1525,231 +1550,182 @@ pub fn format_lot_address(lot: &LotInfo, strings: &NeighborhoodStrings) -> Strin
     }
 }
 
-/// Formats the full popup body for `lot` under `state` using `STR# 134`
-/// (`0x550422..0x550723`, `0x550d85..0x551060`). Also returns whether the
-/// hovered lot is unaffordable in Move-In mode.
+/// Whether the card of `lot_number` shows only the lot's name and
+/// description, in every mode (`0x5502e8..0x550330`): the expansion
+/// destination lots 21–30, 40–48, 81–89 and 93–99.
+pub fn is_destination_lot(lot_number: u16) -> bool {
+    matches!(lot_number, 21..=30 | 40..=48 | 81..=89 | 93..=99)
+}
+
+/// The `STR# 134` entry a lot card's body is formatted from: the original's
+/// two selectors, `0x550d85` for every lot and `0x550efe` for the magic
+/// residential lots 90–92 on their own map (`0x5500e8..0x55013c`).
+fn lot_popup_selector(lot: &LotInfo, mode: &NeighborhoodMode) -> usize {
+    let community = matches!(lot.kind, LotKind::Community | LotKind::MagicCommunity);
+    let occupied = lot.occupant.is_some();
+    if lot.kind == LotKind::MagicResidential {
+        // `0x550efe`.
+        return match mode {
+            NeighborhoodMode::Visit if occupied => 34,
+            NeighborhoodMode::Visit => 28,
+            NeighborhoodMode::MoveIn {
+                family_funds,
+                family_magic_coins,
+                ..
+            } if !occupied => {
+                // `0x556362`: each check is `cost <= what the family has`.
+                let money = lot.house_cost <= *family_funds;
+                let magic = lot.magic_cost <= *family_magic_coins;
+                match (money, magic) {
+                    (true, true) => 31,
+                    (false, true) => 38,
+                    (true, false) => 36,
+                    (false, false) => 37,
+                }
+            }
+            NeighborhoodMode::Bulldoze if !occupied => {
+                if lot.has_house {
+                    10
+                } else {
+                    11
+                }
+            }
+            _ if !occupied => 29,
+            NeighborhoodMode::Bulldoze => 35,
+            _ => 34,
+        };
+    }
+    // `0x550d85`: Visit first, then the tutorial flag, then the family.
+    match mode {
+        NeighborhoodMode::Visit if community => 21,
+        NeighborhoodMode::Visit if !occupied => 20,
+        NeighborhoodMode::Visit => 0,
+        NeighborhoodMode::MoveIn { .. } if lot.kind == LotKind::Tutorial => 8,
+        NeighborhoodMode::Bulldoze if lot.kind == LotKind::Tutorial => 9,
+        _ if lot.kind == LotKind::Tutorial => 6,
+        NeighborhoodMode::MoveIn { .. } if !occupied && community => 18,
+        NeighborhoodMode::MoveIn { family_funds, .. } if !occupied => {
+            // The neighborhood window's check (`0x55c846`): affordable when
+            // `cost <= funds`.
+            match (lot.has_house, lot.house_cost <= *family_funds) {
+                (true, true) => 3,
+                (true, false) => 2,
+                (false, true) => 5,
+                (false, false) => 4,
+            }
+        }
+        NeighborhoodMode::Bulldoze if !occupied => {
+            if lot.has_house {
+                10
+            } else {
+                11
+            }
+        }
+        NeighborhoodMode::Rezone if !occupied => 19,
+        NeighborhoodMode::Normal if !occupied => {
+            if community {
+                17
+            } else {
+                1
+            }
+        }
+        NeighborhoodMode::Bulldoze | NeighborhoodMode::Rezone => 9,
+        _ => 0,
+    }
+}
+
+/// Formats the full popup text for `lot` under `state` from `STR# 134`
+/// (`0x54fa2a..0x550723`): the address, a blank line, then the body. Also
+/// returns whether the card says the Move-In family cannot move in.
+///
+/// - The description always has `"\n "` after it (`0x5502db`), so the
+///   templates show a blank line under it.
+/// - Destination lots ([`is_destination_lot`]) show `name\ndescription`.
+/// - Community lots format their entry with the name and description.
+/// - Residential lots format theirs with the arguments its jump-table case
+///   pushes (`0x550433..0x550723`). In Visit mode, an occupied lot's family
+///   text is then wrapped in entry 20 (28 for the magic lots), so the card
+///   reads as the family followed by the cannot-visit line.
 pub fn format_lot_popup_text(
     lot: &LotInfo,
     state: &NeighborhoodState,
     strings: &NeighborhoodStrings,
 ) -> (String, bool) {
     let address = format_lot_address(lot, strings);
-    let mut cannot_afford = false;
-
-    let body = match (&lot.kind, &lot.occupant, &state.mode) {
-        // Tutorial lot (`0x550deb..0x550e10`).
-        (LotKind::Tutorial, _, NeighborhoodMode::MoveIn { .. }) => {
-            strings.popup_str(8).unwrap_or("Tutorial").to_owned()
-        }
-        (LotKind::Tutorial, _, NeighborhoodMode::Bulldoze) => {
-            strings.popup_str(12).unwrap_or("Tutorial").to_owned()
-        }
-        (LotKind::Tutorial, _, _) => strings.popup_str(6).unwrap_or("Tutorial").to_owned(),
-
-        // Community lots (`0x550344`, `0x550dc2`, `0x550e34`, `0x550e6e`).
-        (LotKind::Community | LotKind::MagicCommunity, _, NeighborhoodMode::Visit) => {
-            format_or_fallback(
-                strings.popup_str(21),
-                &[&lot.house_name, &lot.house_description],
-            )
-        }
-        (LotKind::Community | LotKind::MagicCommunity, _, NeighborhoodMode::MoveIn { .. }) => {
-            cannot_afford = true;
-            format_or_fallback(
-                strings.popup_str(18),
-                &[&lot.house_name, &lot.house_description],
-            )
-        }
-        (LotKind::Community | LotKind::MagicCommunity, _, NeighborhoodMode::Rezone) => {
-            format_or_fallback(
-                strings.popup_str(19),
-                &[&lot.house_name, &lot.house_description],
-            )
-        }
-        (LotKind::Community | LotKind::MagicCommunity, _, NeighborhoodMode::Bulldoze) => {
-            let idx = if lot.has_house { 10 } else { 11 };
-            strings.popup_str(idx).unwrap_or("").to_owned()
-        }
-        (LotKind::Community | LotKind::MagicCommunity, _, NeighborhoodMode::Normal) => {
-            format_or_fallback(
-                strings.popup_str(17),
-                &[&lot.house_name, &lot.house_description],
-            )
-        }
-
-        // Occupied Magic residential lots (`0x550efe..0x551053`).
-        (LotKind::MagicResidential, Some(occ), mode) => {
-            let net = format_simoleons(occ.net_worth);
-            let mc = occ.magic_coins.to_string();
-            let fr = occ.friends.to_string();
-            let idx = if matches!(mode, NeighborhoodMode::Bulldoze | NeighborhoodMode::Rezone) {
-                35
-            } else {
-                34
-            };
-            format_or_fallback(strings.popup_str(idx), &[&occ.family_name, &net, &mc, &fr])
-        }
-
-        // Occupied standard residential lots (`0x550433`, `0x550edd..0x550eec`).
-        (LotKind::Residential, Some(occ), mode) => {
-            let net = format_simoleons(occ.net_worth);
-            let fr = occ.friends.to_string();
-            let idx = if matches!(mode, NeighborhoodMode::Bulldoze | NeighborhoodMode::Rezone) {
-                9
-            } else {
-                0
-            };
-            format_or_fallback(strings.popup_str(idx), &[&occ.family_name, &net, &fr])
-        }
-
-        // Vacant residential lots in Visit mode (`0x550dde`, `0x550f46`).
-        (LotKind::MagicResidential, None, NeighborhoodMode::Visit) => format_or_fallback(
-            strings.popup_str(28),
-            &[&lot.house_name, &lot.house_description],
-        ),
-        (LotKind::Residential, None, NeighborhoodMode::Visit) => format_or_fallback(
-            strings.popup_str(20),
-            &[&lot.house_name, &lot.house_description],
-        ),
-
-        // Vacant residential lots in Bulldoze / Rezone (`0x550e47..0x550e58`).
-        (_, None, NeighborhoodMode::Rezone) => format_or_fallback(
-            strings.popup_str(19),
-            &[&lot.house_name, &lot.house_description],
-        ),
-        (_, None, NeighborhoodMode::Bulldoze) => {
-            let idx = if lot.has_house { 10 } else { 11 };
-            strings.popup_str(idx).unwrap_or("").to_owned()
-        }
-
-        // Vacant Magic residential lots in Move-In mode (`0x550ff5..0x551026`).
-        (
-            LotKind::MagicResidential,
-            None,
+    let name = lot.house_name.as_str();
+    let desc = format!("{}\n ", lot.house_description);
+    if is_destination_lot(lot.lot_number) {
+        return (format!("{address}\n\n{name}\n{desc}"), false);
+    }
+    let selector = lot_popup_selector(lot, &state.mode);
+    let cannot_afford = matches!(selector, 2 | 4 | 18 | 36 | 37 | 38);
+    let community = matches!(lot.kind, LotKind::Community | LotKind::MagicCommunity);
+    let template = strings.popup_str(selector);
+    let body = if community {
+        format_or_fallback(template, &[name, &desc])
+    } else {
+        let cost = format_simoleons(lot.house_cost);
+        let mcost = lot.magic_cost.to_string();
+        let (family, net, coins, friends) = lot.occupant.as_ref().map_or_else(
+            || {
+                (
+                    String::new(),
+                    format_simoleons(0),
+                    "0".to_owned(),
+                    "0".to_owned(),
+                )
+            },
+            |occ| {
+                (
+                    occ.family_name.clone(),
+                    format_simoleons(occ.net_worth),
+                    occ.magic_coins.to_string(),
+                    occ.friends.to_string(),
+                )
+            },
+        );
+        let (mover, funds, mover_coins) = match &state.mode {
             NeighborhoodMode::MoveIn {
                 family_name,
                 family_funds,
                 family_magic_coins,
-            },
-        ) => {
-            let cost = format_simoleons(lot.house_cost);
-            let mcost = lot.magic_cost.to_string();
-            let has_money = *family_funds >= lot.house_cost;
-            let has_magic = *family_magic_coins >= lot.magic_cost;
-            match (has_money, has_magic) {
-                (true, true) => format_or_fallback(
-                    strings.popup_str(31),
-                    &[&lot.house_name, &lot.house_description, &cost, &mcost],
-                ),
-                (true, false) => {
-                    cannot_afford = true;
-                    let fmc = family_magic_coins.to_string();
-                    format_or_fallback(
-                        strings.popup_str(36),
-                        &[
-                            &lot.house_name,
-                            &lot.house_description,
-                            &cost,
-                            &mcost,
-                            family_name,
-                            &fmc,
-                        ],
-                    )
-                }
-                (false, false) => {
-                    cannot_afford = true;
-                    let fmc = family_magic_coins.to_string();
-                    format_or_fallback(
-                        strings.popup_str(37),
-                        &[
-                            &lot.house_name,
-                            &lot.house_description,
-                            &cost,
-                            &mcost,
-                            family_name,
-                            &fmc,
-                        ],
-                    )
-                }
-                (false, true) => {
-                    cannot_afford = true;
-                    let ff = format_simoleons(*family_funds);
-                    format_or_fallback(
-                        strings.popup_str(38),
-                        &[
-                            &lot.house_name,
-                            &lot.house_description,
-                            &cost,
-                            &mcost,
-                            family_name,
-                            &ff,
-                        ],
-                    )
-                }
+            } => (
+                family_name.as_str(),
+                *family_funds,
+                family_magic_coins.to_string(),
+            ),
+            _ => ("", 0, "0".to_owned()),
+        };
+        let remaining = format_simoleons(funds.saturating_sub(lot.house_cost));
+        let funds = format_simoleons(funds);
+        let args: &[&str] = match selector {
+            0 | 9 => &[&family, &net, &friends],
+            1 => &[name, &desc, &cost],
+            2 | 4 => &[name, &desc, &cost, mover, &funds],
+            3 | 5 => &[name, &desc, &cost, &remaining],
+            6 | 8 | 10 | 11 | 12 => &[],
+            19..=21 | 28 => &[name, &desc],
+            29 | 31 => &[name, &desc, &cost, &mcost],
+            34 | 35 => &[&family, &net, &coins, &friends],
+            36 | 37 => &[name, &desc, &cost, &mcost, mover, &mover_coins],
+            38 => &[name, &desc, &cost, &mcost, mover, &funds],
+            _ => return (address, cannot_afford),
+        };
+        let body = format_or_fallback(template, args);
+        // `0x550458..0x5504a7`, `0x55067b..0x5506bd`.
+        let wrap = match selector {
+            0 | 9 => Some(20),
+            34 | 35 => Some(28),
+            _ => None,
+        };
+        match wrap {
+            Some(outer) if state.mode == NeighborhoodMode::Visit => {
+                format_or_fallback(strings.popup_str(outer), &[&body, ""])
             }
-        }
-
-        // Vacant standard residential lots in Move-In mode (`0x550eb5..0x550edb`).
-        (
-            LotKind::Residential,
-            None,
-            NeighborhoodMode::MoveIn {
-                family_name,
-                family_funds,
-                ..
-            },
-        ) => {
-            let cost = format_simoleons(lot.house_cost);
-            if *family_funds >= lot.house_cost {
-                let remaining = format_simoleons(family_funds.saturating_sub(lot.house_cost));
-                let idx = if lot.has_house { 3 } else { 5 };
-                format_or_fallback(
-                    strings.popup_str(idx),
-                    &[&lot.house_name, &lot.house_description, &cost, &remaining],
-                )
-            } else {
-                cannot_afford = true;
-                let funds = format_simoleons(*family_funds);
-                let idx = if lot.has_house { 2 } else { 4 };
-                format_or_fallback(
-                    strings.popup_str(idx),
-                    &[
-                        &lot.house_name,
-                        &lot.house_description,
-                        &cost,
-                        family_name,
-                        &funds,
-                    ],
-                )
-            }
-        }
-
-        // Vacant Magic residential lots in Normal mode (`0x550faa`).
-        (LotKind::MagicResidential, None, NeighborhoodMode::Normal) => {
-            let cost = format_simoleons(lot.house_cost);
-            let mcost = lot.magic_cost.to_string();
-            format_or_fallback(
-                strings.popup_str(29),
-                &[&lot.house_name, &lot.house_description, &cost, &mcost],
-            )
-        }
-
-        // Vacant standard residential lots in Normal mode (`0x5504af`).
-        (LotKind::Residential, None, NeighborhoodMode::Normal) => {
-            let cost = format_simoleons(lot.house_cost);
-            format_or_fallback(
-                strings.popup_str(1),
-                &[&lot.house_name, &lot.house_description, &cost],
-            )
+            _ => body,
         }
     };
-
-    let full = if body.is_empty() {
-        address
-    } else {
-        format!("{address}\n\n{body}")
-    };
-    (full, cannot_afford)
+    (format!("{address}\n\n{body}"), cannot_afford)
 }
 
 fn format_or_fallback(template: Option<&str>, args: &[&str]) -> String {

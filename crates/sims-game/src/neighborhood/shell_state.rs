@@ -494,6 +494,11 @@ impl NeighborhoodShell {
         }
     }
 
+    /// The shell's own dialog (not a lot's), if one is open.
+    pub fn shell_dialog_message(&self) -> Option<&Message> {
+        self.dialog.as_ref().map(|d| &d.message)
+    }
+
     /// Whether the Neighborhood Family Import picker modal is currently open.
     pub fn import_picker_open(&self) -> bool {
         self.import_picker.is_open()

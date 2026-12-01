@@ -7,8 +7,8 @@ use sims_ui::neighborhood::{
     BAR_HEIGHT, BarButton, BarLayout, ExpansionFlags, LotInfo, LotKind, LotOccupant,
     LotPopupLayout, MAX_NEIGHBORHOOD, MIN_NEIGHBORHOOD, NeighborhoodChrome, NeighborhoodCommand,
     NeighborhoodMode, NeighborhoodState, NeighborhoodStrings, TooltipOwner, art_id,
-    format_lot_address, format_lot_popup_text, format_simoleons, load_art, popup_alpha_shift,
-    tooltip_origin,
+    format_lot_address, format_lot_popup_text, format_simoleons, is_destination_lot, load_art,
+    popup_alpha_shift, tooltip_origin,
 };
 
 fn rects_overlap(a: Rect, b: Rect) -> bool {
@@ -371,6 +371,202 @@ fn lot_popup_formats_occupied_vacant_movein_cant_afford_and_clamps_below_bar() {
     };
     let (text_empty_doze, _) = format_lot_popup_text(&empty_lot, &state, &strings);
     assert!(text_empty_doze.contains("Nothing"));
+}
+
+/// The card text follows the original's selectors (`0x550d85`, `0x550efe`)
+/// and builder (`0x54fa2a`): the description's trailing `"\n "`, the
+/// destination lots' name-and-description card, the Visit-mode wraps, the
+/// tutorial flag's entries, and the expansion ranges' street templates.
+#[test]
+fn lot_popup_text_follows_the_native_selectors() {
+    let strings = synthetic_strings();
+    let text = |lot: &LotInfo, mode: NeighborhoodMode| {
+        let state = NeighborhoodState {
+            mode,
+            ..Default::default()
+        };
+        format_lot_popup_text(lot, &state, &strings)
+    };
+    let family = LotOccupant {
+        family_name: "Fam1".into(),
+        net_worth: 1_200,
+        friends: 2,
+        magic_coins: 40,
+        ..Default::default()
+    };
+    let move_in = |funds: i32, coins: i32| NeighborhoodMode::MoveIn {
+        family_name: "Mover".into(),
+        family_funds: funds,
+        family_magic_coins: coins,
+    };
+
+    // A vacant lot with an empty name and description keeps both empty and
+    // shows the blank line the description's "\n " makes before the cost.
+    let vacant = LotInfo {
+        lot_number: 4,
+        kind: LotKind::Residential,
+        has_house: true,
+        house_cost: 5_500,
+        ..Default::default()
+    };
+    assert_eq!(
+        text(&vacant, NeighborhoodMode::Normal),
+        ("4 StreetA\n\n\n\n \nCost $5,500\nVacant".to_owned(), false)
+    );
+    // Affordable when the cost equals the funds (`0x55c899`).
+    assert_eq!(
+        text(&vacant, move_in(5_500, 0)),
+        (
+            "4 StreetA\n\n\n\n \nCost $5,500\nOkHouse $0".to_owned(),
+            false
+        )
+    );
+    assert!(text(&vacant, move_in(5_499, 0)).1);
+    assert_eq!(
+        text(&vacant, NeighborhoodMode::Visit).0,
+        "4 StreetA\n\n\n\n \nNoVisitRes"
+    );
+
+    // Occupied: Visit wraps the family text in entry 20.
+    let occupied = LotInfo {
+        occupant: Some(family.clone()),
+        ..vacant.clone()
+    };
+    assert_eq!(
+        text(&occupied, NeighborhoodMode::Visit).0,
+        "4 StreetA\n\nFam Fam1\nNW $1,200\nFr 2\n\nNoVisitRes"
+    );
+    assert_eq!(
+        text(&occupied, NeighborhoodMode::Rezone).0,
+        "4 StreetA\n\nFam Fam1\nNW $1,200\nFr 2\nEvict"
+    );
+
+    // The tutorial flag: entry 8 in Move-In, 9 (the family's evict text) in
+    // Bulldoze, 6 otherwise; Visit is checked before it.
+    let tutorial = LotInfo {
+        kind: LotKind::Tutorial,
+        ..occupied.clone()
+    };
+    assert_eq!(text(&tutorial, move_in(0, 0)).0, "4 StreetA\n\nTutNoMove");
+    assert_eq!(
+        text(&tutorial, NeighborhoodMode::Bulldoze).0,
+        "4 StreetA\n\nFam Fam1\nNW $1,200\nFr 2\nEvict"
+    );
+    assert_eq!(
+        text(&tutorial, NeighborhoodMode::Rezone).0,
+        "4 StreetA\n\nTut"
+    );
+    assert!(
+        text(&tutorial, NeighborhoodMode::Visit)
+            .0
+            .ends_with("\n\nNoVisitRes")
+    );
+
+    // Community lots format every entry with the name and description.
+    let community = LotInfo {
+        lot_number: 60,
+        house_name: "Square".into(),
+        house_description: "Shops".into(),
+        kind: LotKind::Community,
+        ..Default::default()
+    };
+    assert_eq!(
+        text(&community, NeighborhoodMode::Normal).0,
+        "60 StreetA\n\nSquare\nShops\n \nComm"
+    );
+    assert_eq!(
+        text(&community, move_in(9_999, 0)),
+        (
+            "60 StreetA\n\nSquare\nShops\n \nNoCommMove".to_owned(),
+            true
+        )
+    );
+
+    // Destination lots show only the name and description, in every mode,
+    // under their range's street template even with a street-name address.
+    for lot_number in [21, 30, 40, 48, 81, 89, 93, 99] {
+        assert!(is_destination_lot(lot_number));
+    }
+    for lot_number in [20, 31, 49, 80, 90, 92] {
+        assert!(!is_destination_lot(lot_number));
+    }
+    let destination = LotInfo {
+        lot_number: 24,
+        address: Some("24 Elsewhere".into()),
+        ..community.clone()
+    };
+    for mode in [
+        NeighborhoodMode::Normal,
+        NeighborhoodMode::Visit,
+        NeighborhoodMode::Bulldoze,
+        move_in(0, 0),
+    ] {
+        assert_eq!(
+            text(&destination, mode),
+            ("24 StreetC\n\nSquare\nShops\n ".to_owned(), false)
+        );
+    }
+    let magic_destination = LotInfo {
+        lot_number: 95,
+        kind: LotKind::MagicCommunity,
+        ..destination.clone()
+    };
+    assert_eq!(
+        text(&magic_destination, NeighborhoodMode::Visit).0,
+        "95 StreetH\n\nSquare\nShops\n "
+    );
+    // Outside the ranges, the street-name address wins over entry 7.
+    let addressed = LotInfo {
+        lot_number: 5,
+        address: Some("5 Elsewhere".into()),
+        ..Default::default()
+    };
+    assert_eq!(format_lot_address(&addressed, &strings), "5 Elsewhere");
+
+    // The magic residential lots: Visit wraps the family in entry 28;
+    // Rezone keeps entry 34 for a family and 29 for a vacant lot.
+    let magic = LotInfo {
+        lot_number: 91,
+        house_name: "Tower".into(),
+        house_description: "Old".into(),
+        kind: LotKind::MagicResidential,
+        has_house: true,
+        house_cost: 10_000,
+        magic_cost: 1_500,
+        ..Default::default()
+    };
+    let magic_family = LotInfo {
+        occupant: Some(family),
+        ..magic.clone()
+    };
+    assert_eq!(
+        text(&magic_family, NeighborhoodMode::Visit).0,
+        "91 StreetA\n\nFam Fam1\nNW $1,200 MC 40\nFr 2\n\nNoVisitMag"
+    );
+    assert_eq!(
+        text(&magic_family, NeighborhoodMode::Rezone).0,
+        "91 StreetA\n\nFam Fam1\nNW $1,200 MC 40\nFr 2"
+    );
+    assert_eq!(
+        text(&magic, NeighborhoodMode::Rezone).0,
+        "91 StreetA\n\nTower\nOld\n \nCost $10,000 MC 1500\nMagVac"
+    );
+    assert_eq!(
+        text(&magic, NeighborhoodMode::Visit).0,
+        "91 StreetA\n\nTower\nOld\n \nNoVisitMag"
+    );
+    // `0x556362`: both checks are `cost <= held`.
+    assert!(!text(&magic, move_in(10_000, 1_500)).1);
+    assert!(
+        text(&magic, move_in(9_999, 1_500))
+            .0
+            .ends_with("NoCash Mover $9,999")
+    );
+    assert!(
+        text(&magic, move_in(9_999, 1_499))
+            .0
+            .ends_with("NoBoth Mover 1499")
+    );
 }
 
 #[test]

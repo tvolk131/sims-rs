@@ -416,34 +416,29 @@ impl NeighborhoodShell {
                 }
                 ShellOutcome::redraw()
             }
-            ShellDialogKind::ConfirmRezone {
+            ShellDialogKind::ChooseZone { lot_id } => {
+                // OK answers with the checked row (`0x5278b0..0x5278dc`):
+                // row 0 is Residential (1), row 1 Community (2).
+                let zone = if dlg.state.choice == 1 { 2 } else { 1 };
+                self.rezone_lot_to(lot_id, zone)
+            }
+            ShellDialogKind::ConfirmRezoneEvict {
                 lot_id,
                 target_zone,
-                expected_instance_id,
-                expected_revision,
-                expected_occupant,
+                has_house,
+                fence,
             } => {
-                match self.execute_rezone_checked(
-                    lot_id,
-                    target_zone,
-                    Some((expected_instance_id, expected_revision, expected_occupant)),
-                ) {
-                    Ok(_) => {}
-                    Err(e) => {
-                        let _ = self.refresh_from_store();
-                        self.open_dialog(
-                            ShellDialogKind::Notice,
-                            Message::notice(
-                                DialogStrings::get(&self.dialogs.rezone, 0, "Rezone"),
-                                format!("Could not rezone lot {lot_id}: {e}"),
-                                self.dialogs.ok(),
-                            )
-                            .with_frame(FrameStyle::Generic),
-                        );
-                    }
+                if has_house {
+                    self.confirm_rezone_bulldoze(lot_id, target_zone, fence)
+                } else {
+                    self.finish_rezone(lot_id, target_zone, fence, false)
                 }
-                ShellOutcome::redraw()
             }
+            ShellDialogKind::ConfirmRezoneBulldoze {
+                lot_id,
+                target_zone,
+                fence,
+            } => self.finish_rezone(lot_id, target_zone, fence, true),
             ShellDialogKind::ConfirmResumeOrAbortTrip { .. } => unreachable!(),
             ShellDialogKind::Notice => ShellOutcome::redraw(),
         }

@@ -141,6 +141,7 @@ impl Editor {
             secondary_entry: None,
             frame: FrameStyle::default(),
             save_card: false,
+            choices: Vec::new(),
             presentation: Default::default(),
         };
         let inset = art.image(INSET).map_or(DEFAULT_INSET, |image| {
@@ -174,6 +175,7 @@ impl Editor {
             buttons: layout.buttons.to_vec(),
             entry: Some(layout.field),
             secondary_entry: None,
+            choices: Vec::new(),
         }
     }
 

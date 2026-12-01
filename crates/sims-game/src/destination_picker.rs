@@ -738,16 +738,13 @@ impl DestinationMapPicker {
             let [left, top, right, bottom] = map.lot_screen_rect(lot, viewport);
             [(left + right) / 2, (top + bottom) / 2]
         };
+        // The catalog's name and description are the card's as the original
+        // reads them (`0x550144..0x5502db`, with its defaults); only a lot
+        // missing from the catalog falls back to its number.
         let entry = self.entries.get(&lot_id);
-        let house_name = entry
-            .map(|e| e.name.trim())
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("Lot {lot_id}"));
+        let house_name = entry.map_or_else(|| format!("Lot {lot_id}"), |e| e.name.clone());
         let address = entry.and_then(|e| e.address.clone());
-        let house_description = entry
-            .map(|e| e.description.trim().to_owned())
-            .unwrap_or_default();
+        let house_description = entry.map(|e| e.description.clone()).unwrap_or_default();
         let kind = if self.kind == NeighborhoodKind::MagicTown {
             LotKind::MagicCommunity
         } else {

@@ -768,8 +768,10 @@ fn near_565(ours: &Rgb, oracle: &Rgb, [x, y, w, h]: Region) -> f64 {
 /// through its tiler's alpha less 70 (`0x54f939`, `0x4ba004`), and shows
 /// each member's framed thumbnail (`BMP_` 2004, `0x550b02`). Checked
 /// against `02-nb-hover-goth.png` (Lot 5, three members, card below the
-/// lot) and `05-nb-hover-newbie.png` (Lot 7, two members, card above it and
-/// over the top bar).
+/// lot), `05-nb-hover-newbie.png` (Lot 7, two members, card above it and
+/// over the top bar) and `04-nb-hover-empty.png` (Lot 4, vacant: the
+/// description's trailing `"\n "` puts a blank line above the cost,
+/// `0x5502db`).
 #[test]
 fn neighborhood_lot_cards_match_the_oracle() {
     let Some(install) = env_dir("SIMS_INSTALL") else {
@@ -794,19 +796,20 @@ fn neighborhood_lot_cards_match_the_oracle() {
     .expect("open Neighborhood 1");
     shell.resize([800, 600]);
     // (lot, capture, card, portrait row)
-    let cases: [(u16, &str, Region, Region); 2] = [
+    let cases: [(u16, &str, Region, Option<Region>); 3] = [
         (
             5,
             "02-nb-hover-goth.png",
             [524, 252, 275, 180],
-            [549, 382, 75, 25],
+            Some([549, 382, 75, 25]),
         ),
         (
             7,
             "05-nb-hover-newbie.png",
             [524, 27, 275, 180],
-            [549, 157, 50, 25],
+            Some([549, 157, 50, 25]),
         ),
+        (4, "04-nb-hover-empty.png", [440, 222, 359, 160], None),
     ];
     for (lot, shot, card, portraits) in cases {
         let oracle = read_png(&shots.join(shot));
@@ -833,17 +836,20 @@ fn neighborhood_lot_cards_match_the_oracle() {
                 .collect(),
         };
         let whole = near_565(&ours, &oracle, card);
-        let faces = near_565(&ours, &oracle, portraits);
-        eprintln!("lot {lot}: card {whole:.4}, portraits {faces:.4}");
+        eprintln!("lot {lot}: card {whole:.4}");
         // The misses are the map's water frames at the card's edges.
         assert!(
             whole >= 0.97,
             "lot {lot} card {whole:.4} < 0.97 against {shot}"
         );
-        assert!(
-            faces >= 0.94,
-            "lot {lot} portraits {faces:.4} < 0.94 against {shot}"
-        );
+        if let Some(portraits) = portraits {
+            let faces = near_565(&ours, &oracle, portraits);
+            eprintln!("lot {lot}: portraits {faces:.4}");
+            assert!(
+                faces >= 0.94,
+                "lot {lot} portraits {faces:.4} < 0.94 against {shot}"
+            );
+        }
         shell.hover([400, 590]);
         for _ in 0..40 {
             shell.tick_shell(16_000);
