@@ -1715,8 +1715,8 @@ impl App {
                 game.hotkey_mode(mode);
                 self.changed(true, true);
             }
-            LotHotkey::ToggleCameraStrip => {
-                if game.toggle_camera_strip() {
+            LotHotkey::OpenCameraStrip => {
+                if game.open_camera_strip() {
                     self.changed(true, true);
                 }
             }
@@ -2843,8 +2843,13 @@ impl ApplicationHandler for App {
             let suppress_autosave = matches!(event, WindowEvent::MouseInput { .. })
                 || matches!(
                     &event,
-                    WindowEvent::KeyboardInput { event: key_ev, .. }
+                    WindowEvent::KeyboardInput {
+                        event: key_ev,
+                        is_synthetic,
+                        ..
+                    }
                         if key_ev.state == ElementState::Pressed
+                            && !is_synthetic
                             && !key_ev.repeat
                             && matches!(
                                 classify_lot_hotkey(
@@ -2898,7 +2903,11 @@ impl ApplicationHandler for App {
                     game.set_ctrl(state.control_key());
                 }
             }
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } if event.state == ElementState::Pressed && !is_synthetic => {
                 let is_cheat_toggle = !event.repeat
                     && !self.alt_held
                     && self.ctrl_or_cmd_held
@@ -3125,6 +3134,30 @@ impl ApplicationHandler for App {
                         _ => ShellOutcome::default(),
                     };
                     self.handle_shell_outcome(event_loop, out);
+                    return;
+                }
+                // A visible shell dialog (confirmation/notice) takes keyboard
+                // priority over Album, Lot dialogs/text fields, Create Family,
+                // and Neighborhood, matching drawing and pointer routing.
+                if let Session::Shell(shell) = &mut self.session
+                    && shell.has_shell_dialog()
+                {
+                    if !event.repeat {
+                        let dialog_key = match &event.logical_key {
+                            Key::Named(NamedKey::Enter) => Some(DialogKey::Enter),
+                            Key::Named(NamedKey::Escape) => Some(DialogKey::Escape),
+                            Key::Character(s) => s.chars().next().map(DialogKey::Char),
+                            _ => event
+                                .text
+                                .as_ref()
+                                .and_then(|t| t.chars().next())
+                                .map(DialogKey::Char),
+                        };
+                        if let Some(key) = dialog_key {
+                            let out = shell.key_dialog(key);
+                            self.handle_shell_outcome(event_loop, out);
+                        }
+                    }
                     return;
                 }
                 if album_open && let Session::Shell(shell) = &mut self.session {
@@ -3581,53 +3614,16 @@ impl ApplicationHandler for App {
                             match &mut self.session {
                                 Session::Starting(_) => {}
                                 Session::Standalone { game, .. } => {
-                                    // 0x4d14b2: Escape on the lot view also hides
-                                    // the tutorial marker.
-                                    let hid = game.hide_tutorial_marker();
-                                    let closed = game.close_menu()
-                                        || game.close_camera_strip()
-                                        || game.dismiss_help();
-                                    let cancelled =
-                                        !closed && (game.cancel_buy() || game.cancel_build_tool());
-                                    let escaped_options =
-                                        !closed && !cancelled && game.escape_options();
-                                    if !escaped_options
-                                        && !hid
-                                        && escape_exits(
-                                            closed,
-                                            cancelled,
-                                            game.buy_cursor().is_some(),
-                                        )
-                                    {
-                                        self.shutdown_session();
-                                        event_loop.exit();
-                                    } else {
-                                        self.changed(true, true);
-                                    }
+                                    // `0x4d14a5..0x4d14cd`: Lot Escape dismisses
+                                    // transient UI and tools, never exiting the
+                                    // window or discarding unsaved work.
+                                    let changed = game.escape_lot();
+                                    self.changed(changed, true);
                                 }
                                 Session::Shell(shell) => {
                                     if let Some(game) = shell.game_mut() {
-                                        let hid = game.hide_tutorial_marker();
-                                        let closed = game.close_menu()
-                                            || game.close_camera_strip()
-                                            || game.dismiss_help();
-                                        let cancelled = !closed
-                                            && (game.cancel_buy() || game.cancel_build_tool());
-                                        let escaped_options =
-                                            !closed && !cancelled && game.escape_options();
-                                        if !escaped_options
-                                            && !hid
-                                            && escape_exits(
-                                                closed,
-                                                cancelled,
-                                                game.buy_cursor().is_some(),
-                                            )
-                                        {
-                                            self.shutdown_session();
-                                            event_loop.exit();
-                                        } else {
-                                            self.changed(true, true);
-                                        }
+                                        let changed = game.escape_lot();
+                                        self.changed(changed, true);
                                     } else {
                                         let out = shell.escape();
                                         self.handle_shell_outcome(event_loop, out);
@@ -4128,13 +4124,6 @@ fn slot(house: &std::path::Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// Whether a non-repeat Escape press should exit the desktop window.
-/// Closing a pie menu, cancelling Buy Mode, or keeping an active Buy cursor
-/// after a refused snapback all consume Escape instead of quitting.
-fn escape_exits(closed_menu: bool, cancelled_buy: bool, has_buy_cursor: bool) -> bool {
-    !closed_menu && !cancelled_buy && !has_buy_cursor
-}
-
 /// Active modal / text-input focus snapshot captured at the top of
 /// `WindowEvent::KeyboardInput` and shared across early global toggles
 /// (`F6`/`Ctrl+M`, `Ctrl+Shift+C`) and Lot-mode hotkey dispatch.
@@ -4206,7 +4195,7 @@ enum LotHotkey {
     TogglePause,
     SetSpeed(Speed),
     Mode(Mode),
-    ToggleCameraStrip,
+    OpenCameraStrip,
     TogglePanel,
     NextSim,
     CentreSelectedSim,
@@ -4294,7 +4283,7 @@ fn classify_lot_hotkey(
         Key::Named(NamedKey::F1) => (!repeat).then_some(LotHotkey::Mode(Mode::Live)),
         Key::Named(NamedKey::F2) => (!repeat).then_some(LotHotkey::Mode(Mode::Buy)),
         Key::Named(NamedKey::F3) => (!repeat).then_some(LotHotkey::Mode(Mode::Build)),
-        Key::Named(NamedKey::F4) => (!repeat).then_some(LotHotkey::ToggleCameraStrip),
+        Key::Named(NamedKey::F4) => (!repeat).then_some(LotHotkey::OpenCameraStrip),
         Key::Named(NamedKey::F5) => (!repeat).then_some(LotHotkey::Mode(Mode::Options)),
         Key::Named(NamedKey::F7) => (!repeat).then_some(LotHotkey::OpenTravelDialog),
         Key::Named(NamedKey::F8) => (!repeat).then_some(LotHotkey::OpenShop),
@@ -4566,11 +4555,30 @@ mod tests {
     }
 
     #[test]
-    fn escape_does_not_exit_when_buy_snapback_is_refused() {
-        assert!(!escape_exits(true, false, false));
-        assert!(!escape_exits(false, true, false));
-        assert!(!escape_exits(false, false, true));
-        assert!(escape_exits(false, false, false));
+    fn lot_escape_never_exits_dirty_lot_in_standalone_or_shell() {
+        let (mut app, _) = open_pack_standalone_app();
+        {
+            let game = app.session.game_mut().expect("standalone game");
+            game.set_mode(Mode::Build);
+            game.select_build_tool(sims_ui::command::BuildTool::Wall);
+            assert!(game.escape_lot(), "first Escape cancels active Build tool");
+            assert_eq!(game.mode(), Mode::Build);
+            assert!(
+                !game.escape_lot(),
+                "second Escape with nothing active is a no-op and never exits"
+            );
+            game.set_mode(Mode::Live);
+            assert!(
+                !game.escape_lot(),
+                "plain Escape in Live Mode is a no-op and never exits a dirty lot"
+            );
+        }
+        assert!(app.session.game().is_some());
+
+        // On Neighborhood shell screens, Escape opens the Quit confirmation dialog
+        // rather than exiting immediately; while on a Lot, Escape is handled by
+        // `Game::escape_lot()` instead of `shell.escape()`.
+        assert_eq!(app.session.screen_kind(), ScreenKind::Lot);
     }
 
     #[test]
@@ -5179,7 +5187,7 @@ mod tests {
         );
         assert_eq!(
             classify_lot_hotkey(&Key::Named(NamedKey::F4), unid, false, false, false, false),
-            Some(LotHotkey::ToggleCameraStrip)
+            Some(LotHotkey::OpenCameraStrip)
         );
         assert_eq!(
             classify_lot_hotkey(&Key::Named(NamedKey::F5), unid, false, false, false, false),

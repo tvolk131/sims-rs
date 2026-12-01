@@ -799,7 +799,17 @@ impl Game {
         true
     }
 
-    /// Toggles the Camera / Photo Mode strip (`F4`, `0x4d1712` / `0x53a543`).
+    /// Opens the Camera / Photo Mode strip (`F4`, `0x4d1712..0x4d174e`).
+    /// Leaving Camera Mode uses `F1`/`F2`/`F3`/`F5` or `Escape`; pressing `F4`
+    /// while already in Camera Mode keeps it open (`0x4d174b` `SetMode(4, 0)`).
+    pub fn open_camera_strip(&mut self) -> bool {
+        if self.hud.camera_strip_open() {
+            return false;
+        }
+        self.toggle_camera_strip()
+    }
+
+    /// Toggles the Camera / Photo Mode strip (panel Camera button `0x53a543`).
     /// Disabled when Live/Camera mode is locked (`0x4cea2f` / `0x53b25a`,
     /// e.g. uninhabited edit mode) and defers while a Buy or Build pointer
     /// drag is in progress.
@@ -895,7 +905,10 @@ impl Game {
     /// household selection. Closes any open pie menu and plays `UI_click`. If
     /// only one Sim is in the household, centres the camera on that Sim.
     pub fn select_next_sim(&mut self) -> bool {
-        if self.travel_splash.is_some() || self.hud.controls.mode != Mode::Live {
+        if self.travel_splash.is_some()
+            || self.hud.controls.mode != Mode::Live
+            || self.hud.camera_strip_open()
+        {
             return false;
         }
         let residents = self.hud.resident_object_ids(self.lot.world());
@@ -932,7 +945,10 @@ impl Game {
     /// Sim's first person in registry order (`0x4e986d -> 0x4e9608`), as
     /// [`Game::toggle_follow`] does.
     pub fn toggle_follow_selected(&mut self) -> bool {
-        if self.travel_splash.is_some() || self.hud.controls.mode != Mode::Live {
+        if self.travel_splash.is_some()
+            || self.hud.controls.mode != Mode::Live
+            || self.hud.camera_strip_open()
+        {
             return false;
         }
         let Some(sim) = self.local_selected_sim() else {

@@ -288,26 +288,32 @@ impl Game {
     /// top says why.
     pub fn set_speed(&mut self, speed: Speed) {
         let level = pace::level(speed);
-        let in_live = self.hud.controls.mode == sims_ui::command::Mode::Live;
+        // `0x53a620`, `0x53a6a3`, `0x53a723`: speed buttons and `1`/`2`/`3`
+        // unpause only while in Live Mode (`mode == 2`, not Camera Mode `4` or
+        // Buy/Build/Options). Outside Live Mode they update speed without
+        // clearing the pause flag.
+        let in_live =
+            self.hud.controls.mode == sims_ui::command::Mode::Live && !self.hud.camera_strip_open();
         if self.coop.is_active() {
-            // `0x53a620`, `0x53a6a3`, `0x53a723`: speed buttons and `1`/`2`/`3`
-            // unpause only while in Live Mode; in Buy/Build/Options they update
-            // the selected speed without clearing the pause flag.
-            if in_live
-                && self.coop.session().is_some_and(|s| s.time.explicit_pause)
-                && let Err(e) = self
-                    .coop
-                    .submit_command(NetCommand::SetPaused { paused: false })
-            {
-                self.note = Some(format!("The pause was not changed: {e}"));
-                return;
-            }
+            // Submit `SetSpeed` before any unpause so a nearly full command
+            // queue can never consume the last slot with `SetPaused(false)` and
+            // resume play at the old speed, and inspect `expected_explicit_pause`
+            // so a same-tick queued local pause is also released.
             if let Err(e) = self.coop.submit_command(NetCommand::SetSpeed {
                 speed: NetSimSpeed::new(level),
             }) {
                 self.note = Some(format!("The speed was not changed: {e}"));
-            } else if in_live {
+                return;
+            }
+            if in_live {
                 self.hud.set_idle_speed(false);
+                if self.coop.expected_explicit_pause()
+                    && let Err(e) = self
+                        .coop
+                        .submit_command(NetCommand::SetPaused { paused: false })
+                {
+                    self.note = Some(format!("The pause was not changed: {e}"));
+                }
             }
             return;
         }

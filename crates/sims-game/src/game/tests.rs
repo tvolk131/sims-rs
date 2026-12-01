@@ -15834,58 +15834,55 @@ fn page_up_down_play_ui_error_at_boundaries() {
 }
 
 #[test]
-fn escape_cancels_build_tool_help_balloon_and_delete_clears_build_selection() {
+fn escape_cancels_build_drag_and_tool_help_balloon_and_delete_clears_build_selection() {
     let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
     let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
     game.resize([800, 600]);
     let _ = game.render();
+    let ((target_id, _), _) = find_two_pickable_objects(&mut game);
 
-    // Selecting Wall tool in Build Mode: Escape (`cancel_build_tool`) closes
-    // the wall cursor and reverts to Hand tool, and a second call returns false.
+    // Active Build drag with Wall tool: `escape_lot` must cancel BOTH the drag
+    // and the underlying Wall tool (`wall_cursor`, selection, and tool reset to Hand).
     game.set_mode(Mode::Build);
     game.select_build_tool(BuildTool::Wall);
+    game.build_drag = Some(BuildDrag::Wall {
+        start_corner: [10, 10],
+        end_corner: [12, 10],
+        style: WallStyle::Standard,
+        mode: WallDragMode::Build,
+        plan: None,
+    });
     assert_eq!(game.hud.build_state.tool, Some(BuildTool::Wall));
-    assert!(game.cancel_build_tool());
+    assert!(game.escape_lot());
+    assert!(game.build_drag.is_none());
     assert_eq!(game.hud.build_state.tool, Some(BuildTool::Hand));
     assert!(game.wall_cursor.is_none());
-    assert!(!game.cancel_build_tool());
+    assert!(!game.escape_lot());
 
-    // Selecting a Build catalog object item: `sell_held` clears `build_state.selected` too.
-    let catalog = game.hud.ensure_build_catalog(&game.assets).clone();
-    if let Some((tool, item)) = [
-        BuildTool::Doors,
-        BuildTool::Windows,
-        BuildTool::Plants,
-        BuildTool::Stairs,
-        BuildTool::Fireplace,
-    ]
-    .into_iter()
-    .find_map(|tool| {
-        catalog
-            .items_for(tool)
-            .first()
-            .map(|entry| (tool, entry.id))
-    }) {
-        game.select_build_tool(tool);
-        game.select_build_item(item);
-        assert_eq!(game.hud.build_state.selected, Some(item));
-        game.hover([400, 220]);
-        if game.buy_cursor().is_some() {
-            assert!(game.sell_held());
-            assert_eq!(
-                game.hud.build_state.selected, None,
-                "Delete/Backspace on Build object preview must clear Build catalog selection"
-            );
-        }
-    }
+    // Build Mode object preview: `sell_held` must clear `hud.build_state.selected` too.
+    game.lot.set_move_objects(true);
+    let build_item = BuildItemId::Object(game.lot.world().objects[&target_id].guid);
+    game.hud.build_state.selected = Some(build_item);
+    let cursor = game
+        .lot
+        .buy_pick_up(target_id)
+        .expect("buy_pick_up")
+        .expect("picked up Build object");
+    game.buy_cursor = Some(cursor);
+    assert!(game.sell_held());
+    assert!(game.buy_cursor().is_none());
+    assert_eq!(
+        game.hud.build_state.selected, None,
+        "Delete/Backspace on Build object must clear Build catalog selection"
+    );
 
-    // Dismissing an open help balloon via `dismiss_help` consumes Escape and flushes UI_whoosh.
+    // Dismissing an open help balloon via `escape_lot` consumes Escape and flushes UI_whoosh.
     game.set_mode(Mode::Live);
     game.hud.controls.help = Some(sims_ui::balloon::Help::Sign(1));
     let _ = game.take_sounds();
-    assert!(game.dismiss_help());
+    assert!(game.escape_lot());
     assert!(game.hud.controls.help.is_none());
-    assert!(!game.dismiss_help());
+    assert!(!game.escape_lot());
 }
 
 #[test]
@@ -15919,6 +15916,109 @@ fn rotate_held_preserves_buy_facing_for_repeat_placement() {
         Some(after_facing),
         "keyboard rotation (`0x486cb8 -> 0x486df7`) must update stored Buy tool facing"
     );
+
+    // Ensure the rotated facing differs from `default_buy_direction` before
+    // cancelling, so the preservation vs reset checks below are non-vacuous.
+    let default_dir = sims_vm::default_buy_direction(game.view.camera.rotation);
+    if after_facing == default_dir {
+        assert!(game.rotate_held(true));
+    }
+    let preserved_facing = game.buy_facing.expect("rotated buy_facing");
+    assert_ne!(preserved_facing, default_dir);
+
+    // Arm a second purchase of the same catalog GUID and hover into the house
+    // view: `hover_buy` (`0x487d3d -> 0x486f5a`) must keep the rotated
+    // `buy_facing` (not reset it to `default_buy_direction`), while switching
+    // to a different catalog GUID resets `buy_facing` to `default_buy_direction`.
+    assert!(game.cancel_buy());
+    let funds = sims_vm::available_funds(game.lot.world());
+    let catalog_guids: Vec<u32> = game
+        .hud
+        .ensure_buy_catalog(&game.assets)
+        .items_for_zone(sims_ui::buy::BuyZone::Residential)
+        .into_iter()
+        .filter(|item| item.price <= funds)
+        .map(|item| item.guid)
+        .collect();
+    assert!(
+        catalog_guids.len() >= 2,
+        "at least two affordable Buy items"
+    );
+
+    let first_guid = catalog_guids[0];
+    let other_guid = catalog_guids[1];
+    game.buy_last_guid = Some(first_guid);
+    game.buy_selected = Some(first_guid);
+    game.buy_in_house = false;
+    game.hover([400, 220]);
+    assert!(
+        game.buy_cursor().is_some(),
+        "second catalog preview spawned on house entry"
+    );
+    assert_eq!(
+        game.buy_facing,
+        Some(preserved_facing),
+        "re-entering house view with the same GUID must preserve rotated Buy facing"
+    );
+
+    assert!(game.cancel_buy());
+    game.buy_selected = Some(other_guid);
+    game.buy_in_house = false;
+    game.hover([400, 220]);
+    assert!(game.buy_cursor().is_some());
+    assert_eq!(
+        game.buy_facing,
+        Some(default_dir),
+        "switching to a different catalog GUID must reset Buy facing to default_buy_direction"
+    );
+}
+
+#[test]
+fn camera_mode_f4_stays_open_and_isolates_live_and_buy_build_hotkeys() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    let _ = game.run(1);
+    let _ = game.render();
+
+    // Pause in Live Mode, then press F4 (`open_camera_strip`): a second F4 keeps
+    // Camera Mode open (`0x4d174b`), and Live/Buy/Build hotkeys are isolated.
+    game.set_paused(true);
+    assert!(game.open_camera_strip());
+    assert!(game.camera_strip_open());
+    assert!(
+        !game.open_camera_strip(),
+        "second F4 press while already in Camera Mode must leave it open"
+    );
+    assert!(game.camera_strip_open());
+
+    assert!(
+        !game.toggle_follow_selected(),
+        "Enter follow must be ignored in Camera Mode"
+    );
+    assert_eq!(game.followed(), None);
+    assert!(
+        !game.select_next_sim(),
+        "Space next-Sim must be ignored in Camera Mode"
+    );
+    assert!(
+        !game.page_catalog(1),
+        "Z/X catalog paging must be ignored in Camera Mode"
+    );
+    assert!(
+        !game.rotate_held(true),
+        "comma/period must fall through to camera rotation in Camera Mode"
+    );
+    game.set_speed(Speed::Fast);
+    assert!(
+        game.paused(),
+        "1/2/3 speed hotkey must not unpause while Camera Mode is open"
+    );
+    assert_eq!(game.lot.world().speed(), pace::level(Speed::Fast));
+
+    // Escape closes Camera Mode cleanly without exiting.
+    assert!(game.escape_lot());
+    assert!(!game.camera_strip_open());
 }
 
 #[test]
@@ -15954,6 +16054,7 @@ fn edit_mode_blocks_camera_strip_and_fire_blocks_buy_build_hotkeys() {
     }
     game.restore(saved.with_world(world)).expect("restore");
     game.set_mode(Mode::Buy);
+    assert!(!game.open_camera_strip());
     assert!(!game.toggle_camera_strip());
     assert!(!game.camera_strip_open());
     game.hotkey_mode(Mode::Live);
@@ -15961,7 +16062,7 @@ fn edit_mode_blocks_camera_strip_and_fire_blocks_buy_build_hotkeys() {
 }
 
 #[test]
-fn coop_blocks_local_shop_and_preserves_pause_on_buy_mode_speed_hotkey() {
+fn coop_blocks_local_shop_and_preserves_pause_and_speed_queue_order() {
     use sims_net::Transport;
 
     let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
@@ -16003,15 +16104,73 @@ fn coop_blocks_local_shop_and_preserves_pause_on_buy_mode_speed_hotkey() {
     }
     assert!(host.coop_active() && peer.coop_active());
 
-    // F8 (`open_shop`) must be refused in co-op so local world funds can never be mutated.
+    // Direct `Game::open_shop` API guard: refused in co-op so local world funds
+    // can never be mutated directly (regardless of lot zoning).
     let funds_before = sims_vm::available_funds(host.lot.world());
     assert!(!host.open_shop(sims_ui::shop::ShopKind::VacationKiosk));
     assert!(!host.shop_open());
     assert_eq!(sims_vm::available_funds(host.lot.world()), funds_before);
 
-    // Pause explicitly, switch host to Buy Mode, then call `set_speed(Speed::Fast)`:
-    // explicit pause must remain active while speed updates authoritatively.
+    // 1. Same-tick pending local pause in Live Mode: calling `set_paused(true)`
+    //    followed immediately by `set_speed(Speed::Fast)` before pumping must
+    //    see `expected_explicit_pause()` and release the pause at the new speed.
     host.set_paused(true);
+    assert!(host.coop.expected_explicit_pause());
+    host.set_speed(Speed::Fast);
+    assert!(!host.coop.expected_explicit_pause());
+    for _ in 0..10 {
+        let _ = mesh.step_n(4);
+        host.coop_pump(true, true).expect("host pump");
+        let _ = mesh.step_n(4);
+        peer.coop_pump(false, true).expect("peer pump");
+    }
+    assert!(
+        !host.coop.session().is_some_and(|s| s.time.explicit_pause),
+        "Live Mode speed hotkey must clear a same-tick queued local pause"
+    );
+    assert_eq!(host.lot.world().speed(), pace::level(Speed::Fast));
+    assert_eq!(peer.lot.world().speed(), pace::level(Speed::Fast));
+
+    // 2. Host queue with only 1 slot left while paused in Live Mode: `SetSpeed`
+    //    must take the last slot first so `set_speed` never unpauses at the old speed.
+    host.set_paused(true);
+    for _ in 0..10 {
+        let _ = mesh.step_n(4);
+        host.coop_pump(true, true).expect("host pump");
+        let _ = mesh.step_n(4);
+        peer.coop_pump(false, true).expect("peer pump");
+    }
+    assert!(host.coop.session().is_some_and(|s| s.time.explicit_pause));
+    let max_queued = host
+        .coop
+        .session()
+        .expect("session")
+        .config
+        .max_commands_per_peer_per_tick
+        .saturating_mul(4)
+        .max(32);
+    for i in 0..max_queued - 1 {
+        host.coop
+            .submit_command(NetCommand::SetCameraRotation {
+                rotation: CameraRotation::new((i as u8) % 4),
+            })
+            .expect("fill host queue up to 1 slot remaining");
+    }
+    host.set_speed(Speed::Ultra);
+    for _ in 0..16 {
+        let _ = mesh.step_n(4);
+        host.coop_pump(true, true).expect("host pump");
+        let _ = mesh.step_n(4);
+        peer.coop_pump(false, true).expect("peer pump");
+    }
+    assert!(
+        host.coop.session().is_some_and(|s| s.time.explicit_pause),
+        "1-slot-left queue must keep the session paused rather than unpausing at old speed"
+    );
+    assert_eq!(host.lot.world().speed(), pace::level(Speed::Ultra));
+    assert_eq!(peer.lot.world().speed(), pace::level(Speed::Ultra));
+
+    // 3. Buy Mode speed hotkey preserves explicit pause while updating speed.
     host.set_mode(Mode::Buy);
     for _ in 0..10 {
         let _ = mesh.step_n(4);
@@ -16020,9 +16179,7 @@ fn coop_blocks_local_shop_and_preserves_pause_on_buy_mode_speed_hotkey() {
         peer.coop_pump(false, true).expect("peer pump");
     }
     assert_eq!(host.mode(), Mode::Buy);
-    assert!(host.coop.session().is_some_and(|s| s.time.explicit_pause));
-
-    host.set_speed(Speed::Fast);
+    host.set_speed(Speed::Normal);
     for _ in 0..10 {
         let _ = mesh.step_n(4);
         host.coop_pump(true, true).expect("host pump");
@@ -16033,6 +16190,6 @@ fn coop_blocks_local_shop_and_preserves_pause_on_buy_mode_speed_hotkey() {
         host.coop.session().is_some_and(|s| s.time.explicit_pause),
         "co-op speed hotkey in Buy Mode must not clear explicit pause"
     );
-    assert_eq!(host.lot.world().speed(), pace::level(Speed::Fast));
-    assert_eq!(peer.lot.world().speed(), pace::level(Speed::Fast));
+    assert_eq!(host.lot.world().speed(), pace::level(Speed::Normal));
+    assert_eq!(peer.lot.world().speed(), pace::level(Speed::Normal));
 }
