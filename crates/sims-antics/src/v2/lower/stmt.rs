@@ -180,8 +180,10 @@ impl<'a> TreeLowerer<'a> {
                 }
                 // In-place `temp[k] = if ... { ... } else { ... };` and `temp[k] = match ...`
                 // lowering: `temp[k]` has no dynamic index or stack_obj address, so writing each
-                // branch directly into `temp[k]` is sound with zero scratch locals.
+                // branch directly into `temp[k]` is sound with zero scratch locals when layout is
+                // not observable (`!copy_staging()`).
                 if *op == V2AssignOp::Set
+                    && !self.copy_staging()
                     && let LValue::Direct { ref air, .. } = lval
                     && air.starts_with("temp[")
                 {
@@ -205,6 +207,7 @@ impl<'a> TreeLowerer<'a> {
                                 ),
                             ));
                         }
+                        self.staged_in_place = true;
                         return Ok(());
                     }
                     if let V2Expr::Match {
@@ -226,6 +229,7 @@ impl<'a> TreeLowerer<'a> {
                                 ),
                             ));
                         }
+                        self.staged_in_place = true;
                         return Ok(());
                     }
                 }
@@ -3103,6 +3107,12 @@ impl<'a> TreeLowerer<'a> {
                                     self.line(format!("{prim};"));
                                 }
                                 return Ok(());
+                            }
+                            if fname == "random" {
+                                return Err(Error::at(
+                                    *span,
+                                    "random(n) returns a value; assign it (e.g. 'let x = random(n);') or use 'random_into(dst, n);'",
+                                ));
                             }
                             return Err(Error::at(*span, format!("unknown function '{fname}'")));
                         }

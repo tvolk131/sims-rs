@@ -359,7 +359,10 @@ impl<'a> TreeLowerer<'a> {
                         TreeContext::ObjectSelf => {
                             facts
                                 .ro_object_calls
-                                .push((label, sig.display.clone(), span));
+                                .push((label.clone(), sig.display.clone(), span));
+                            if self.stack_obj_may_be_self {
+                                facts.ro_sim_calls.push((label, sig.display.clone(), span));
+                            }
                         }
                         TreeContext::SimOnObject { .. } if self.stack_obj_may_be_self => {
                             facts.ro_sim_calls.push((label, sig.display.clone(), span));
@@ -454,8 +457,9 @@ impl<'a> TreeLowerer<'a> {
 
         // Single-argument non-constant arithmetic chain, `if`, or `match` expression staged
         // directly into its destination `temp[dst]` with zero scratch locals (byte-identical to
-        // `temp[dst] := ...; call ID(temps)`).
-        if n == 1 {
+        // `temp[dst] := ...; call ID(temps)`). Disabled under `copy_staging()` so observable node
+        // layout / frame words keep the copying form.
+        if n == 1 && !self.copy_staging() {
             let expr = values[0];
             let dst = match sig.params[0].slot {
                 AbiParamSlot::Temp(t) => usize::from(t),
@@ -515,6 +519,7 @@ impl<'a> TreeLowerer<'a> {
                         ),
                     ));
                 }
+                self.staged_in_place = true;
                 return Ok(format!("call {}(temps)", sig.id));
             }
         }
@@ -770,6 +775,9 @@ impl<'a> TreeLowerer<'a> {
     /// other store is observable once the next one runs. The destinations are distinct (the
     /// signature check refuses a `#[temp(N)]` inside the positional window).
     pub(super) fn emit_temp_moves(&mut self, mut moves: Vec<(usize, String)>, in_place: bool) {
+        if moves.is_empty() {
+            return;
+        }
         if !in_place {
             for (dst, src) in moves {
                 self.line(format!("temp[{dst}] := {src};"));
@@ -1201,12 +1209,13 @@ impl<'a> TreeLowerer<'a> {
                 self.line("return true;".to_owned());
                 return Ok(());
             }
-            if let V2Expr::If {
-                span: ispan,
-                cond,
-                then_value,
-                else_value,
-            } = inner_expr
+            if !self.copy_staging()
+                && let V2Expr::If {
+                    span: ispan,
+                    cond,
+                    then_value,
+                    else_value,
+                } = inner_expr
             {
                 let val_ty = self
                     .lower_if_expr(*ispan, cond, then_value, else_value, Some(&dest), false)?
@@ -1214,14 +1223,16 @@ impl<'a> TreeLowerer<'a> {
                 if !types_compatible_for_assign(&expected_ty, &val_ty) {
                     return Err(type_err(self, &val_ty));
                 }
+                self.staged_in_place = true;
                 self.line("return true;".to_owned());
                 return Ok(());
             }
-            if let V2Expr::Match {
-                span: mspan,
-                scrutinee,
-                arms,
-            } = inner_expr
+            if !self.copy_staging()
+                && let V2Expr::Match {
+                    span: mspan,
+                    scrutinee,
+                    arms,
+                } = inner_expr
             {
                 let val_ty = self
                     .lower_match_expr(*mspan, scrutinee, arms, Some(&dest), false)?
@@ -1229,6 +1240,7 @@ impl<'a> TreeLowerer<'a> {
                 if !types_compatible_for_assign(&expected_ty, &val_ty) {
                     return Err(type_err(self, &val_ty));
                 }
+                self.staged_in_place = true;
                 self.line("return true;".to_owned());
                 return Ok(());
             }
@@ -1242,7 +1254,13 @@ impl<'a> TreeLowerer<'a> {
             self.emit_let(&ret_snap, &val_air);
             self.emit_all_cleanups()?;
             self.emit_store(&dest, ":=", &ret_snap);
-        } else if val_air != dest {
+        } else if val_air == dest
+            && abi.in_place
+            && !self.copy_staging()
+            && !self.env.reads_global_34
+        {
+            self.staged_in_place = true;
+        } else {
             self.emit_store(&dest, ":=", &val_air);
         }
         self.line("return true;".to_owned());

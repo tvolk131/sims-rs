@@ -1020,22 +1020,6 @@ impl<'a> TreeLowerer<'a> {
                     return self.lower_callable_value(&sig, args, *span, false, false);
                 }
                 if let V2Expr::Ident(_, fname) = callee.as_ref() {
-                    if fname == "random" {
-                        if args.len() != 1 || args[0].name.is_some() {
-                            return Err(Error::at(*span, "random(range) expects 1 argument"));
-                        }
-                        let (mut range_air, _) = self.lower_value_expr(&args[0].value)?;
-                        // See `random_into`: a global range would receive the draw.
-                        if range_air.starts_with("global[") {
-                            let copy = self.fresh("rnd_range");
-                            self.emit_let(&copy, &range_air);
-                            range_air = copy;
-                        }
-                        let tmp = self.fresh("rnd");
-                        self.line(format!("let {tmp} = 0;"));
-                        self.line(format!("random({tmp}, {range_air});"));
-                        return Ok((tmp, ValueType::I16));
-                    }
                     // `job_field(F)`: field F of the job `temp[0]` (career) and `temp[1]` (level)
                     // name as they are where it is read (`sims-vm` `memory.rs` scope 33), as a
                     // plain operand a compare or store reads in place.

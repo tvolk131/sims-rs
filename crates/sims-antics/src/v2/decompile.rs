@@ -7743,6 +7743,9 @@ impl Model {
         // `distance_to` condition folding, and `if/else` temp-assign expression folding.
         // Running this before call folding lets `temp[0] = a; temp[0] -= 1; f()?;` fold directly
         // into `f(a - 1)?;`.
+        if crate::v2::trial_exhausted() {
+            return text;
+        }
         let rws: Vec<Rewrite> = distance_and_if_expr_rewrites(&text)
             .into_iter()
             .map(to_rw)
@@ -7750,6 +7753,9 @@ impl Model {
         text = apply_rewrites_fast(text, rws);
 
         // 1A: Builtin temp-arg folding (`run_tree_by_name`, `generic_call`, `manage_inventory`).
+        if crate::v2::trial_exhausted() {
+            return text;
+        }
         let rws: Vec<Rewrite> = builtin_temp_arg_rewrites(&text)
             .into_iter()
             .map(to_rw)
@@ -7757,6 +7763,9 @@ impl Model {
         text = apply_rewrites_fast(text, rws);
 
         // 1B-i: Call-site folding for already-parameterized `std::globals` / `extern` / private calls.
+        if crate::v2::trial_exhausted() {
+            return text;
+        }
         let rws: Vec<Rewrite> = existing_param_call_arg_rewrites(&text, &std_globals)
             .into_iter()
             .map(to_rw)
@@ -7764,6 +7773,9 @@ impl Model {
         text = apply_rewrites_fast(text, rws);
 
         // 1B-ii: `extern` 0-param fns -> `#[temp(k)]` params + call-site folding.
+        if crate::v2::trial_exhausted() {
+            return text;
+        }
         let groups: Vec<Vec<Rewrite>> = extern_temp_param_groups(&text)
             .into_iter()
             .map(|g| g.into_iter().map(to_rw).collect())
@@ -7771,6 +7783,9 @@ impl Model {
         text = apply_groups_fast(text, groups);
 
         // 1C: Private standalone `#[bhav]` `args = 1..=8` & read-only/leading `#[temp(k)]` params.
+        if crate::v2::trial_exhausted() {
+            return text;
+        }
         let groups: Vec<Vec<Rewrite>> = private_param_groups(&text)
             .into_iter()
             .map(|g| g.into_iter().map(to_rw).collect())
@@ -7778,6 +7793,9 @@ impl Model {
         text = apply_groups_fast(text, groups);
 
         // 1D: Value-returning `#[ret(temp = 0)] -> Option<i16>` / `-> i16` on private & extern fns.
+        if crate::v2::trial_exhausted() {
+            return text;
+        }
         let groups: Vec<Vec<Rewrite>> = value_return_groups(&text)
             .into_iter()
             .map(|g| g.into_iter().map(to_rw).collect())
@@ -7785,6 +7803,9 @@ impl Model {
         text = apply_groups_fast(text, groups);
 
         // 1B-i (second pass): fold any `temp[k] = ...;` newly exposed by 1C/1D into outer calls.
+        if crate::v2::trial_exhausted() {
+            return text;
+        }
         let rws: Vec<Rewrite> = existing_param_call_arg_rewrites(&text, &std_globals)
             .into_iter()
             .map(to_rw)

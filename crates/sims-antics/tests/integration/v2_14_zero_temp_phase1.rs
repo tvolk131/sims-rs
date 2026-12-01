@@ -503,7 +503,7 @@ fn random_value_expression_compiles_runs_in_vm_and_rejects_bad_arity() {
     state r: i16 = 0;
     impl Object { fn init(&mut self) { self.r = random(); } }
 }"#,
-        "random",
+        "expects exactly 1 positional argument",
     );
     expect_err(
         "random_two_args.antics",
@@ -512,7 +512,46 @@ fn random_value_expression_compiles_runs_in_vm_and_rejects_bad_arity() {
     state r: i16 = 0;
     impl Object { fn init(&mut self) { self.r = random(1, 2); } }
 }"#,
-        "random",
+        "expects exactly 1 positional argument",
+    );
+    expect_err(
+        "random_bool_arg.antics",
+        r#"object "Bad" {
+    guid: 0x7FA0_0023;
+    state r: i16 = 0;
+    impl Object { fn init(&mut self) { self.r = random(true); } }
+}"#,
+        "'n' must be an i16",
+    );
+    expect_err(
+        "random_stmt.antics",
+        r#"object "Bad" {
+    guid: 0x7FA0_0024;
+    impl Object { fn init(&mut self) { random(4); } }
+}"#,
+        "returns a value",
+    );
+
+    // A user `fn random(...)` must shadow the builtin `random(n)`.
+    let shadow_src = r#"object "Shadow Random" {
+    guid: 0x7FA0_0025;
+    state out: i16 = 0;
+    fn random(x: i16) -> i16 {
+        return x + 10;
+    }
+    impl Object {
+        #[id(4096)]
+        fn init(&mut self) {
+            self.out = random(4);
+        }
+    }
+}"#;
+    let c_shadow = compile_ok("shadow_random.antics", shadow_src);
+    let (ok_s, attrs_s, _) = run_tree_in_vm(&c_shadow, 4096, [0; 8]);
+    assert!(ok_s);
+    assert_eq!(
+        attrs_s[0], 14,
+        "user fn random(4) must shadow builtin random(n)"
     );
 }
 
@@ -625,7 +664,7 @@ fn single_arg_in_place_arith_staging_is_zero_local_and_alias_sound() {
         self.out1 = x;
     }
 
-    #[bhav(id = 4301, label = "CallClean", locals = 0, keep_layout)]
+    #[bhav(id = 4301, label = "CallClean", locals = 0)]
     fn call_clean(&mut self) {
         self.val = 10;
         self.store(self.val - 3)?;
@@ -642,7 +681,7 @@ fn single_arg_in_place_arith_staging_is_zero_local_and_alias_sound() {
     let air = air_of("arith_stage.antics", src);
     assert_eq!(
         compiled.behaviors[&4301].locals, 0,
-        "single-arg in-place arith staging must use 0 locals even under keep_layout:\n{air}"
+        "single-arg in-place arith staging must use 0 locals when layout is not observable:\n{air}"
     );
     let (s1, a1, _) = run_tree_in_vm(&compiled, 4301, [0; 8]);
     assert!(s1);
@@ -953,4 +992,205 @@ fn in_place_temp_if_and_match_preserve_self_referencing_arms_in_vm() {
     let (ok_b2, _, temps_b2) = run_tree_in_vm(&compiled, 4301, [4, 0, 0, 0, 0, 0, 0, 0]);
     assert!(ok_b2);
     assert_eq!(temps_b2[0], 0);
+}
+
+#[test]
+fn round1_review_regressions() {
+    // H1: Observable layout / frame words (`raw` numbered branch targets, `$Local:0` dialog,
+    // `kind = 4` indexed trees, `keep_layout`) must fall back to the copying form instead of
+    // staging single-arg arith/if/match or `temp[k] = if/match` in place.
+    let copy_raw = r#"object "Copy Raw" {
+    guid: 0x7FA0_0080;
+    state n: i16 = 0;
+
+    impl Object {
+        #[id(4096)]
+        fn init(&self) {}
+    }
+
+    #[bhav(id = 4300, label = "Sink")]
+    fn sink(&mut self, #[temp(0)] x: i16) {
+        self.n = x;
+    }
+
+    #[bhav(id = 4301, label = "RawTarget")]
+    fn raw_target(&mut self) {
+        raw { random(temp[2], 1) -> true: 3, false: 3; }
+        self.sink(self.n + 1)?;
+    }
+
+    #[bhav(id = 4302, label = "Indexed", kind = 4)]
+    fn indexed(&mut self) {
+        self.sink(if self.n > 0 { 1 } else { 2 })?;
+    }
+}
+"#;
+    let air_raw = air_of("copy_raw.antics", copy_raw);
+    assert!(
+        air_raw.contains("let __arith_"),
+        "raw numbered targets must trigger copy_staging for single-arg arith:\n{air_raw}"
+    );
+    assert!(
+        air_raw.contains("let __ifv_"),
+        "indexed kind=4 tree must trigger copy_staging for single-arg if:\n{air_raw}"
+    );
+
+    let copy_dialog = r#"object "Copy Dialog" {
+    guid: 0x7FA0_0081;
+    state n: i16 = 0;
+
+    impl Object {
+        #[id(4096)]
+        fn init(&self) {}
+    }
+
+    #[bhav(id = 4300, label = "Sink")]
+    fn sink(&mut self, #[temp(0)] x: i16) {
+        self.n = x;
+    }
+
+    #[bhav(id = 4301, label = "Show")]
+    fn show(&mut self) {
+        self.sink(self.n + 1)?;
+        let shown = 7;
+        let _ = dialog(title: "T", message: "Value: $Local:0");
+        self.n = shown;
+    }
+}
+"#;
+    let air_dlg = air_of("copy_dialog.antics", copy_dialog);
+    assert!(
+        air_dlg.contains("let __arith_"),
+        "$Local:0 dialog must trigger copy_staging so local indices stay unchanged:\n{air_dlg}"
+    );
+
+    // L1: `return temp[0];` elides redundant self-store in normal trees, but keeps it when
+    // `global[34]` is read (or in `copy_staging` objects / functionals).
+    let ret_normal = r#"object "Ret Normal" {
+    guid: 0x7FA0_0082;
+    state x: i16 = 0;
+    impl Object {
+        #[id(4096)]
+        fn init(&mut self) {
+            self.x = self.pass();
+        }
+    }
+    #[bhav(id = 4300, label = "Pass", locals = 0)]
+    #[ret(temp = 0)]
+    fn pass(&self) -> i16 {
+        return temp[0];
+    }
+}"#;
+    let air_ret_normal = air_of("ret_normal.antics", ret_normal);
+    assert!(
+        !air_ret_normal.contains("temp[0] := temp[0];"),
+        "normal #[ret(temp = 0)] should elide redundant temp[0] := temp[0]:\n{air_ret_normal}"
+    );
+
+    let ret_g34 = r#"object "Ret G34" {
+    guid: 0x7FA0_0083;
+    state x: i16 = 0;
+    impl Object {
+        #[id(4096)]
+        fn init(&mut self) {
+            self.x = global[34];
+            self.x = self.pass();
+        }
+    }
+    #[bhav(id = 4300, label = "Pass", locals = 0)]
+    #[ret(temp = 0)]
+    fn pass(&self) -> i16 {
+        return temp[0];
+    }
+}"#;
+    let air_ret_g34 = air_of("ret_g34.antics", ret_g34);
+    assert!(
+        air_ret_g34.contains("temp[0] := temp[0];"),
+        "global[34]-reading object must preserve final temp[0] := temp[0] store:\n{air_ret_g34}"
+    );
+
+    // L2: `manage_inventory` unknown-arg diagnostic lists owner/count/index/neighbor.
+    expect_err(
+        "inv_unknown_arg.antics",
+        r#"object "Bad Inv" {
+    guid: 0x7FA0_0084;
+    impl Object {
+        fn init(&mut self) {
+            let _ = manage_inventory(op: 0, flags: 0, guid: 0, args: [1]);
+        }
+    }
+}"#,
+        "owner, count, index, neighbor",
+    );
+
+    // Conditional / match / cast handles aliasing `self` must NOT bypass `&self` enforcement.
+    expect_err(
+        "if_self_alias.antics",
+        r#"object "Alias If" {
+    guid: 0x7FA0_0085;
+    state n: i16 = 0;
+    impl Object {
+        fn init(&self) {
+            temp[0] = if self.n > 0 { self.id } else { stack_obj };
+            stack_obj = temp[0];
+            stack_obj.attr[0] = 1;
+        }
+    }
+}"#,
+        "&self",
+    );
+    expect_err(
+        "match_self_alias.antics",
+        r#"object "Alias Match" {
+    guid: 0x7FA0_0086;
+    state n: i16 = 0;
+    impl Object {
+        fn init(&self) {
+            let h = match self.n { 0 => self.id, _ => stack_obj };
+            stack_obj = h;
+            stack_obj.attr[0] = 1;
+        }
+    }
+}"#,
+        "&self",
+    );
+
+    // Boolean return arm with a potentially-faulting read must NOT zero `temp[0]` before reading.
+    let bool_fault = r#"object "Bool Fault" {
+    guid: 0x7FA0_0087;
+    state n: i16 = 0;
+    impl Object { #[id(4096)] fn init(&self) {} }
+    #[bhav(id = 4300, label = "Check")]
+    #[ret(temp = 0)]
+    fn check(&self) -> bool {
+        return if self.n > 0 { stack_obj.attr[0] == 1 } else { false };
+    }
+}"#;
+    let air_bf = air_of("bool_fault.antics", bool_fault);
+    assert!(
+        !air_bf.contains("temp[0] := 0;\n        if stack.attr[0] == 1"),
+        "faulting bool arm must not zero temp[0] before reading stack.attr[0]:\n{air_bf}"
+    );
+
+    // Builtin temp staging must evaluate a faulting earlier operand before snapshotting a later one.
+    let order_src = r#"object "Stage Order" {
+    guid: 0x7FA0_0088;
+    impl Object {
+        #[id(4096)]
+        fn init(&mut self) {
+            let _ = generic_call(7, args: [stack_obj.attr[0], temp[0]]);
+        }
+    }
+}"#;
+    let air_order = air_of("stage_order.antics", order_src);
+    let pos_stack = air_order
+        .find("stack.attr[0]")
+        .expect("expected stack.attr[0] read");
+    let pos_temp = air_order
+        .find("= temp[0]")
+        .expect("expected temp[0] snapshot");
+    assert!(
+        pos_stack < pos_temp,
+        "stack_obj.attr[0] must be evaluated before temp[0] snapshot:\n{air_order}"
+    );
 }

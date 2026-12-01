@@ -662,7 +662,6 @@ impl<'a> TreeLowerer<'a> {
                     return true;
                 }
                 if !self.inherit_tree
-                    && matches!(self.tree_ctx, TreeContext::SimOnObject { .. })
                     && name == "stack_obj"
                     && self.lookup_var("stack_obj").is_none()
                     && self.stack_obj_may_be_self
@@ -686,6 +685,17 @@ impl<'a> TreeLowerer<'a> {
                         .any(|s| s.starts_with(&prefix))
                 }
             }
+            V2Expr::Unary {
+                op: V2UnaryOp::AsI16,
+                inner,
+                ..
+            } => self.expr_may_alias_self(inner),
+            V2Expr::If {
+                then_value,
+                else_value,
+                ..
+            } => self.expr_may_alias_self(then_value) || self.expr_may_alias_self(else_value),
+            V2Expr::Match { arms, .. } => arms.iter().any(|a| self.expr_may_alias_self(&a.value)),
             _ => false,
         }
     }

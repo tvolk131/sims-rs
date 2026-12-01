@@ -177,7 +177,11 @@ impl<'a> TreeLowerer<'a> {
                 let is_temp_dest = dest.starts_with("temp[");
                 let reads_dest = (slot_word(&dest).is_some() || is_temp_dest)
                     && self.expr_may_read_or_clobber_air(expr, &canonical_air_cell(&dest));
-                let ty = if is_bool_shape && !reads_dest {
+                let ty = if is_bool_shape
+                    && !reads_dest
+                    && (!is_temp_dest
+                        || (!self.expr_may_fault_read(expr) && !self.expr_may_trap_arith(expr)))
+                {
                     self.emit_bool_into_local(expr, &dest)?;
                     ValueType::Bool
                 } else if is_compound_arith_or_neg(expr)

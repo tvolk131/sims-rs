@@ -804,7 +804,12 @@ impl<'a> TreeLowerer<'a> {
         } else {
             (args, "")
         };
-        let allowed: Vec<&str> = spec.keys.iter().map(|(k, _, _)| *k).collect();
+        let mut allowed: Vec<&str> = spec.keys.iter().map(|(k, _, _)| *k).collect();
+        if fname == "run_tree_by_name" {
+            allowed.push("args");
+        } else if fname == "manage_inventory" {
+            allowed.extend(["owner", "count", "index", "neighbor"]);
+        }
         let named = self.builtin_named_args(fname, args, &allowed)?;
         let required: &[&str] = match fname {
             "relationship" => &["value"],
@@ -1186,8 +1191,10 @@ impl<'a> TreeLowerer<'a> {
         pairs: &[(usize, &V2Expr, Span)],
     ) -> Result<()> {
         // Single-temp builtin arg: stage arithmetic chains, `if`, and `match` directly into
-        // `temp[dst]` with zero scratch locals.
-        if let &[(dst, expr, espan)] = pairs {
+        // `temp[dst]` with zero scratch locals when layout is not observable (`!copy_staging()`).
+        if !self.copy_staging()
+            && let &[(dst, expr, espan)] = pairs
+        {
             let dst_air = format!("temp[{dst}]");
             let staged_ty = if self.can_stage_arith_in_place(expr)
                 && self
@@ -1238,12 +1245,30 @@ impl<'a> TreeLowerer<'a> {
                         ),
                     ));
                 }
+                self.staged_in_place = true;
                 return Ok(());
             }
         }
         let in_place =
             !self.copy_staging() && pairs.iter().all(|(_, e, _)| self.stages_in_place(e));
         let mut moves: Vec<(usize, String)> = Vec::with_capacity(pairs.len());
+        let expr_mentions_temp = |e: &V2Expr| -> bool {
+            fn walk(e: &V2Expr) -> bool {
+                match e {
+                    V2Expr::Ident(_, n) => n == "temp",
+                    V2Expr::Field { base, .. } => walk(base),
+                    V2Expr::Index { base, index, .. } => walk(base) || walk(index),
+                    V2Expr::Unary { inner, .. }
+                    | V2Expr::Deref { inner, .. }
+                    | V2Expr::MutRef { inner, .. }
+                    | V2Expr::Try { inner, .. } => walk(inner),
+                    V2Expr::Binary { lhs, rhs, .. } => walk(lhs) || walk(rhs),
+                    V2Expr::Tuple(_, xs) | V2Expr::Array(_, xs) => xs.iter().any(walk),
+                    _ => false,
+                }
+            }
+            walk(e)
+        };
         for (k, &(dst, expr, espan)) in pairs.iter().enumerate() {
             let (air, ty) = self.lower_value_expr(expr)?;
             if !i16_like(&ty) && !ty.is_object_handle() {
@@ -1261,7 +1286,12 @@ impl<'a> TreeLowerer<'a> {
             let later_impure = pairs[k + 1..]
                 .iter()
                 .any(|(_, next, _)| !self.is_pure_single_operand(next));
-            let may_fault = air.starts_with("bcon[") && !is_local_bcon;
+            let later_may_emit = later_impure
+                || pairs[k + 1..].iter().any(|(_, next, _)| {
+                    (!in_place && expr_mentions_temp(next)) || self.expr_may_fault_read(next)
+                });
+            let may_fault = (air.starts_with("bcon[") && !is_local_bcon)
+                || (self.expr_may_fault_read(expr) && later_may_emit);
             let read_at_store = in_place && bare_temp(&air).is_some();
             let staged = if !is_const
                 && ((reads_temps(&air) && !read_at_store) || later_impure || may_fault)

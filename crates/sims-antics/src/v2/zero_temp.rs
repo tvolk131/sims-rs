@@ -51,6 +51,7 @@ struct SourceIndex<'a> {
     tokens: Vec<Token>,
     line_starts: Vec<usize>,
     pairs: BTreeMap<usize, usize>,
+    rev_pairs: BTreeMap<usize, usize>,
     words: BTreeSet<String>,
 }
 
@@ -64,6 +65,7 @@ impl<'a> SourceIndex<'a> {
             }
         }
         let mut pairs = BTreeMap::new();
+        let mut rev_pairs = BTreeMap::new();
         let mut stack: Vec<(usize, u8)> = Vec::new();
         for (i, t) in tokens.iter().enumerate() {
             match t.kind {
@@ -75,18 +77,21 @@ impl<'a> SourceIndex<'a> {
                         return None;
                     };
                     pairs.insert(open, i);
+                    rev_pairs.insert(i, open);
                 }
                 K::RParen => {
                     let (open, b'(') = stack.pop()? else {
                         return None;
                     };
                     pairs.insert(open, i);
+                    rev_pairs.insert(i, open);
                 }
                 K::RBracket => {
                     let (open, b'[') = stack.pop()? else {
                         return None;
                     };
                     pairs.insert(open, i);
+                    rev_pairs.insert(i, open);
                 }
                 _ => {}
             }
@@ -112,6 +117,7 @@ impl<'a> SourceIndex<'a> {
             tokens,
             line_starts,
             pairs,
+            rev_pairs,
             words,
         })
     }
@@ -206,6 +212,14 @@ impl<'a> SourceIndex<'a> {
                         }
                         continue;
                     }
+                    if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                        i += 2;
+                        while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                            i += 1;
+                        }
+                        i = (i + 2).min(bytes.len());
+                        continue;
+                    }
                     if b == b'"' {
                         in_str = true;
                         i += 1;
@@ -280,22 +294,23 @@ impl<'a> SourceIndex<'a> {
     /// Finds the exact `(start, end)` byte range of a `;`-terminated or `{}`-terminated statement.
     fn stmt_range(&self, stmt: &V2Stmt) -> Option<Range<usize>> {
         let mut start_idx = self.tok_at(stmt_span(stmt))?;
-        // Include leading outer attributes like `#[slot(0)]` or `#[pad4(0x..)]` or `'label:`.
-        if start_idx > 0 && matches!(self.tokens[start_idx - 1].kind, K::RBracket) {
-            // Walk back over any `#[...]` immediately preceding the statement.
-            let mut k = start_idx;
-            while k > 0 && matches!(self.tokens[k - 1].kind, K::RBracket) {
-                let open = self
-                    .pairs
-                    .iter()
-                    .find_map(|(&o, &c)| (c == k - 1).then_some(o))?;
+        // Include leading `'label:` and outer attributes like `#[slot(0)]` or `#[pad4(0x..)]`.
+        loop {
+            if start_idx >= 2
+                && matches!(self.tokens[start_idx - 1].kind, K::Colon)
+                && matches!(self.tokens[start_idx - 2].kind, K::Label(_))
+            {
+                start_idx -= 2;
+                continue;
+            }
+            if start_idx > 0 && matches!(self.tokens[start_idx - 1].kind, K::RBracket) {
+                let open = *self.rev_pairs.get(&(start_idx - 1))?;
                 if matches!(self.tokens[open].kind, K::HashBracket) {
-                    k = open;
-                } else {
-                    break;
+                    start_idx = open;
+                    continue;
                 }
             }
-            start_idx = k;
+            break;
         }
         let start = self.tok_start(start_idx)?;
         match stmt {
@@ -691,7 +706,9 @@ fn bare_param_index(e: &V2Expr) -> Option<u8> {
 }
 
 /// Builtins whose VM primitive does NOT implicitly read `temp[0..8]` (only reads whatever
-/// explicitly appears in their AST arguments).
+/// explicitly appears in their AST arguments). Builtins that may read caller temps in some modes
+/// (`create_object`, `set_headline`, `find_best_object`, `reach`, `dialog`) are intentionally
+/// excluded so liveness stays conservative without relying solely on verifier rejection.
 fn is_temp_independent_builtin(name: &str) -> bool {
     matches!(
         name,
@@ -715,14 +732,10 @@ fn is_temp_independent_builtin(name: &str) -> bool {
             | "destroy_self"
             | "find_location"
             | "set_to_next"
-            | "create_object"
-            | "dialog"
-            | "set_headline"
             | "look_towards"
             | "grab"
             | "drop"
             | "burn"
-            | "reach"
             | "breakpoint"
             | "notify_out_of_idle"
             | "lock"
@@ -733,7 +746,6 @@ fn is_temp_independent_builtin(name: &str) -> bool {
             | "random"
             | "random_into"
             | "test_sim_interacting_with"
-            | "find_best_object"
             | "verify_object_id"
             | "is_type"
             | "has_bit"
@@ -4037,14 +4049,18 @@ pub(super) fn behavioral_temp_edits(
             &mut edits,
         );
         if !edits.is_empty() {
-            // Keep non-overlapping edits for this tree.
+            // Keep valid, non-overlapping edits for this tree (including empty-range collisions).
+            edits.retain(|e| e.range.start <= e.range.end && e.range.end <= text.len());
             edits.sort_by_key(|e| (e.range.start, e.range.end));
             let mut dedup: Vec<BehavioralTempEdit> = Vec::with_capacity(edits.len());
             for e in edits {
-                if let Some(prev) = dedup.last()
-                    && e.range.start < prev.range.end
-                {
-                    continue;
+                if let Some(prev) = dedup.last() {
+                    let overlaps = e.range.start < prev.range.end
+                        || ((prev.range.is_empty() || e.range.is_empty())
+                            && e.range.start == prev.range.start);
+                    if overlaps {
+                        continue;
+                    }
                 }
                 dedup.push(e);
             }
