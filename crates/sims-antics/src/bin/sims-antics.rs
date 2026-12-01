@@ -3378,10 +3378,21 @@ fn cmd_lift_v2_batch(
         record_protected_input(&spec.src, &mut input_keys, &mut input_identities);
     }
 
-    // Prepare output directories and reject duplicate targets (including case aliases) and
-    // output-over-input collisions before spawning workers.
+    // Prepare output directories and reject duplicate targets (including case aliases and
+    // destination-filesystem normalization aliases such as NFC vs NFD) and output-over-input
+    // collisions before spawning workers.
+    struct PreflightPlaceholders(Vec<PathBuf>);
+    impl Drop for PreflightPlaceholders {
+        fn drop(&mut self) {
+            for path in self.0.drain(..) {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
     let mut dir_cache: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
     let mut seen_targets: BTreeSet<(FileIdentity, String)> = BTreeSet::new();
+    let mut seen_file_ids: BTreeSet<FileIdentity> = BTreeSet::new();
+    let mut placeholders = PreflightPlaceholders(Vec::new());
     let mut items = Vec::with_capacity(specs.len());
     for spec in specs {
         let (parent_canon, file_name) =
@@ -3393,21 +3404,80 @@ fn cmd_lift_v2_batch(
             )
         })?;
         let target_key = (parent_id.clone(), file_name.to_lowercase());
+        let dest = parent_canon.join(&file_name);
         if !seen_targets.insert(target_key.clone()) {
             return Err(format!(
                 "duplicate batch output path '{}' (including case-insensitive aliases)",
-                sanitize_path_display(&parent_canon.join(&file_name))
+                sanitize_path_display(&dest)
             )
             .into());
         }
-        let dest = parent_canon.join(&file_name);
-        let collides_input = input_keys.contains(&target_key)
-            || FileIdentity::of_path(&dest)
-                .ok()
-                .is_some_and(|id| input_identities.contains(&id));
-        if collides_input {
+        if let Ok(meta) = std::fs::symlink_metadata(&dest)
+            && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+        {
+            return Err(format!(
+                "refusing to overwrite symlink or non-regular file {}",
+                sanitize_path_display(&dest)
+            )
+            .into());
+        }
+        // Probe the destination directory with `O_CREAT | O_EXCL` so the destination filesystem
+        // itself detects any filename alias under its exact case-folding and Unicode normalization
+        // rules (e.g., APFS NFC vs NFD). Newly created placeholders are removed when `placeholders`
+        // drops at the end of preflight; pre-existing files are never deleted.
+        let dest_id = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&dest)
+        {
+            Ok(file) => {
+                placeholders.0.push(dest.clone());
+                FileIdentity::of_open(&file, &dest).map_err(|e| {
+                    format!(
+                        "failed to identify batch output target {}: {e}",
+                        sanitize_path_display(&dest)
+                    )
+                })?
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let meta = std::fs::symlink_metadata(&dest).map_err(|err| {
+                    format!(
+                        "failed to inspect batch output target {}: {err}",
+                        sanitize_path_display(&dest)
+                    )
+                })?;
+                if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                    return Err(format!(
+                        "refusing to overwrite symlink or non-regular file {}",
+                        sanitize_path_display(&dest)
+                    )
+                    .into());
+                }
+                FileIdentity::of_path(&dest).map_err(|err| {
+                    format!(
+                        "failed to identify batch output target {}: {err}",
+                        sanitize_path_display(&dest)
+                    )
+                })?
+            }
+            Err(e) => {
+                return Err(format!(
+                    "failed to prepare batch output target {}: {e}",
+                    sanitize_path_display(&dest)
+                )
+                .into());
+            }
+        };
+        if input_keys.contains(&target_key) || input_identities.contains(&dest_id) {
             return Err(format!(
                 "batch output path '{}' collides with a batch input file",
+                sanitize_path_display(&dest)
+            )
+            .into());
+        }
+        if !seen_file_ids.insert(dest_id) {
+            return Err(format!(
+                "duplicate batch output path '{}' (filesystem alias)",
                 sanitize_path_display(&dest)
             )
             .into());
@@ -3421,6 +3491,9 @@ fn cmd_lift_v2_batch(
             est_bytes: 0,
         });
     }
+    // Remove all temporary preflight placeholders before workers run so failed rows never leave
+    // empty output files behind.
+    drop(placeholders);
 
     // Warm FAR directory cache once per unique archive and estimate payload sizes for LPT
     // (largest-first) scheduling.
@@ -4667,6 +4740,54 @@ mod tests {
             ])
             .is_err()
         );
+
+        // 3. Unicode normalization aliases (NFC `Caf\u{00e9}.antics` vs NFD `Cafe\u{0301}.antics`)
+        //    must be rejected whenever the destination filesystem treats them as one entry (e.g.
+        //    macOS APFS/HFS+), and must never leave placeholder files behind on rejection.
+        let nfc_name = "Caf\u{00e9}.antics";
+        let nfd_name = "Cafe\u{0301}.antics";
+        let norm_out = dir.join("norm-out");
+        let norm_probe = dir.join("norm-probe");
+        std::fs::create_dir_all(&norm_probe).expect("mkdir norm-probe");
+        let fs_normalizes = {
+            std::fs::write(norm_probe.join(nfc_name), b"x").expect("write probe");
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(norm_probe.join(nfd_name))
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::AlreadyExists)
+        };
+        if fs_normalizes {
+            let norm_manifest = dir.join("norm.tsv");
+            std::fs::write(
+                &norm_manifest,
+                format!(
+                    "{}\t{nfc_name}\n{}\t{nfd_name}\n",
+                    a_path.display(),
+                    b_path.display()
+                ),
+            )
+            .expect("write norm.tsv");
+            assert!(
+                cmd_lift(&[
+                    "lift".into(),
+                    "--v2".into(),
+                    "--no-catalog".into(),
+                    "--batch".into(),
+                    norm_manifest.into_os_string(),
+                    "--out-dir".into(),
+                    norm_out.clone().into_os_string(),
+                    "--jobs".into(),
+                    "2".into(),
+                ])
+                .is_err(),
+                "must reject NFC/NFD filesystem alias in preflight"
+            );
+            assert!(
+                !norm_out.join(nfc_name).exists() && !norm_out.join(nfd_name).exists(),
+                "failed preflight must remove all temporary placeholders"
+            );
+        }
     }
 
     #[test]
