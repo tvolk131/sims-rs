@@ -49,6 +49,10 @@ pub(super) struct Effects {
     drawn: Option<(Rect, u64)>,
     /// How many times a window was shown: each showing's number.
     shown: u64,
+    /// The system's millisecond count, in microseconds, as a replay of a
+    /// capture last gave it ([`Game::interface_draw`]); 0 in play, whose
+    /// clock is the game's.
+    system_us: u64,
     /// The centred snapshot asked for and not yet taken (0x4b15d6 sets
     /// `[view+0x4dc]`; the lot view's next draw takes it).
     centre_snapshot: Option<CentreSnapshot>,
@@ -109,6 +113,25 @@ fn zoom_of(style: u8) -> Zoom {
 }
 
 impl Game {
+    /// The clock the window's timer runs on (0x5daf06 counts the system's
+    /// milliseconds): the game's, or the one a replay of a capture gives
+    /// its interface ([`Game::interface_draw`]), whichever is further on.
+    fn system_clock_us(&self) -> u64 {
+        self.clock_us.max(self.effects.system_us)
+    }
+
+    /// Sets the system's millisecond count, for a replay of a capture
+    /// whose clock is not the game's ([`Game::interface_draw`] sets it
+    /// too). The picture-in-picture window's timer runs on it.
+    pub fn set_system_clock_ms(&mut self, clock_ms: u64) {
+        self.effects.system_us = clock_ms.saturating_mul(1000);
+    }
+
+    /// The system's millisecond count a replay last set.
+    pub fn system_clock_ms(&self) -> u64 {
+        self.effects.system_us / 1000
+    }
+
     /// Presents a Special Effect the lot noted (0x4d3816).
     pub(super) fn special_effect(&mut self, effect: &SpecialEffect) {
         let play = self.hud.controls.options.play;
@@ -322,7 +345,7 @@ impl Game {
         // but never.
         let timer = (effect.duration_ms != 0).then(|| {
             let ms = u64::from(effect.duration_ms as u32);
-            (self.clock_us, ms * 1000)
+            (self.system_clock_us(), ms * 1000)
         });
         self.effects.shown += 1;
         self.effects.pip = Some(Pip {
@@ -368,7 +391,7 @@ impl Game {
             !self.lot.world().objects.contains_key(&pip.target)
                 || pip
                     .timer
-                    .is_some_and(|(set, us)| self.clock_us.saturating_sub(set) >= us)
+                    .is_some_and(|(set, us)| self.system_clock_us().saturating_sub(set) >= us)
         })
     }
 
@@ -389,7 +412,10 @@ impl Game {
     pub(super) fn pip_remaining_us(&self) -> Option<u64> {
         self.effects.drawn?;
         let (set, us) = self.effects.pip.as_ref()?.timer?;
-        Some(set.saturating_add(us).saturating_sub(self.clock_us))
+        Some(
+            set.saturating_add(us)
+                .saturating_sub(self.system_clock_us()),
+        )
     }
 
     /// Draws the window over the lot view, under the panel and the

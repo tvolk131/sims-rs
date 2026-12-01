@@ -84,6 +84,7 @@ impl Game {
     /// Second half of one main-loop pass (`0x5d5e51` clock tick + `0x5d5eb5`
     /// need-bar draw), run after the pass's lot updates ([`Hud::interface_draw`]).
     pub fn interface_draw(&mut self, clock_ms: u64) {
+        self.set_system_clock_ms(clock_ms);
         let selected_override = self.panel_selected_override();
         let world = self.lot.world();
         let residential = self.lot.residential();
@@ -108,6 +109,7 @@ impl Game {
     /// is taken as 1 (the interface's clock wraps on its own, as the
     /// original's does).
     pub fn interface_frame(&mut self, clock_ms: u64, do_modal: bool) {
+        self.set_system_clock_ms(clock_ms);
         self.sync_do_modal();
         let selected_override = self.panel_selected_override();
         let world = self.lot.world();
