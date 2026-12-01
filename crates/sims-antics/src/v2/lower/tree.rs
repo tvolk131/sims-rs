@@ -19,6 +19,8 @@ impl<'a> TreeLowerer<'a> {
             tree_ctx,
             owner_module: owner_module.to_owned(),
             in_object_scope: true,
+            self_receiver: SelfReceiver::MutRef,
+            current_fn_label: String::new(),
             has_self_obj_local,
             explicit_stack_obj: false,
             reassigns_stack_obj: false,
@@ -466,6 +468,162 @@ impl<'a> TreeLowerer<'a> {
             return true;
         }
         name == "self"
+    }
+
+    /// Checks whether reading through the implicit `self` keyword is permitted in the active
+    /// receiver context (an explicit `obj: Object` parameter bound to `Binding::SelfHandle` is
+    /// already passed explicitly and bypasses this check).
+    pub(super) fn check_self_readable(&self, name: &str, span: Span) -> Result<()> {
+        if name != "self" || matches!(self.lookup_var(name), Some(Binding::SelfHandle)) {
+            return Ok(());
+        }
+        if !self.in_object_scope {
+            return Err(Error::at(
+                span,
+                "'self' is not available in a free function (pass an explicit parameter or define a method on the object/template)",
+            ));
+        }
+        if self.self_receiver != SelfReceiver::None {
+            return Ok(());
+        }
+        if self.inherit_tree {
+            // `context = inherit` trees already report their dedicated error in callers.
+            return Ok(());
+        }
+        let label = if self.current_fn_label.is_empty() {
+            "this method".to_owned()
+        } else {
+            self.current_fn_label.clone()
+        };
+        Err(Error::at(
+            span,
+            format!(
+                "{label} accesses 'self' without a receiver: add '&self' or '&mut self' as the first parameter"
+            ),
+        ))
+    }
+
+    /// Checks whether mutating `self` is permitted in the active receiver context.
+    pub(super) fn check_self_mutable(&self, span: Span, what: &str) -> Result<()> {
+        match self.self_receiver {
+            SelfReceiver::MutRef => Ok(()),
+            SelfReceiver::Ref => {
+                let label = if self.current_fn_label.is_empty() {
+                    "an '&self' method".to_owned()
+                } else {
+                    format!("'&self' {}", self.current_fn_label)
+                };
+                Err(Error::at(
+                    span,
+                    format!("cannot {what} in {label}: change the receiver to '&mut self'"),
+                ))
+            }
+            SelfReceiver::None => {
+                if self.inherit_tree {
+                    return Ok(());
+                }
+                if !self.in_object_scope {
+                    return Err(Error::at(
+                        span,
+                        format!("cannot {what} in a free function (no '&mut self' receiver)"),
+                    ));
+                }
+                let label = if self.current_fn_label.is_empty() {
+                    "this method".to_owned()
+                } else {
+                    self.current_fn_label.clone()
+                };
+                Err(Error::at(
+                    span,
+                    format!(
+                        "{label} mutates 'self' without a receiver: add '&mut self' as the first parameter"
+                    ),
+                ))
+            }
+        }
+    }
+
+    /// Whether an assignment/borrow target expression mutates the running object's own cells
+    /// (`self.*`, `self.attr[i]`, `self.data[i]`, or in object-self context `me.attr[i]` / `me.data[i]`).
+    pub(super) fn expr_targets_self(&self, expr: &V2Expr) -> bool {
+        fn root_ident(e: &V2Expr) -> Option<&str> {
+            match e {
+                V2Expr::Ident(_, n) => Some(n.as_str()),
+                V2Expr::Field { base, .. } | V2Expr::Index { base, .. } => root_ident(base),
+                _ => None,
+            }
+        }
+        let Some(root) = root_ident(expr) else {
+            return false;
+        };
+        if root == "self" && self.lookup_var("self").is_none() {
+            return true;
+        }
+        if !self.inherit_tree
+            && matches!(self.tree_ctx, TreeContext::ObjectSelf)
+            && self.is_frame_me(root)
+        {
+            return true;
+        }
+        false
+    }
+
+    /// Whether `expr` is the unshadowed `self` receiver (`self.<method>(...)`).
+    pub(super) fn is_self_receiver_expr(&self, expr: &V2Expr) -> bool {
+        matches!(expr, V2Expr::Ident(_, name) if name == "self" && self.lookup_var("self").is_none())
+    }
+
+    /// Validates calling a method/tree/lifecycle hook `callee_name` with receiver `callee_recv`.
+    pub(super) fn check_receiver_call(
+        &self,
+        callee_name: &str,
+        callee_recv: SelfReceiver,
+        via_self: bool,
+        span: Span,
+    ) -> Result<()> {
+        if via_self && self.inherit_tree {
+            return Err(Error::at(
+                span,
+                format!(
+                    "'self' is not available in a 'context = inherit' tree: call '{callee_name}(...)' or 'Self::{callee_name}(...)'"
+                ),
+            ));
+        }
+        match callee_recv {
+            SelfReceiver::None => {
+                if via_self {
+                    return Err(Error::at(
+                        span,
+                        format!(
+                            "'{callee_name}' does not take '&self' or '&mut self': call it as '{callee_name}(...)'"
+                        ),
+                    ));
+                }
+                Ok(())
+            }
+            SelfReceiver::Ref | SelfReceiver::MutRef => {
+                if !via_self {
+                    if self.inherit_tree {
+                        return Ok(());
+                    }
+                    return Err(Error::at(
+                        span,
+                        format!(
+                            "method '{callee_name}' takes '{}': call it as 'self.{callee_name}(...)'",
+                            callee_recv.as_str()
+                        ),
+                    ));
+                }
+                self.check_self_readable("self", span)?;
+                if callee_recv == SelfReceiver::MutRef {
+                    self.check_self_mutable(
+                        span,
+                        &format!("call '&mut self' method '{callee_name}'"),
+                    )?;
+                }
+                Ok(())
+            }
+        }
     }
 
     /// The `.air` operand holding an object-handle binding (`ObjectId`/typed locals, params, and

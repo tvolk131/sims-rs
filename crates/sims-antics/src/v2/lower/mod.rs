@@ -15,11 +15,11 @@ use crate::parser::{motive_by_name, person_field_by_name, skill_by_name};
 use crate::v2::ast::{
     AbiParam, AbiParamSlot, BconTableDecl, BitflagsDecl, CallArg, ConstIntExpr, EnumDecl,
     ExternBconDecl, ExternModDecl, FLAG_LIST_METHODS, FnDecl, ForEachIter, FunctionalDecl,
-    GuardBody, GuardDecl, GuidValue, InteractionDecl, MatchArm, MatchExprArm, MatchPattern,
-    MetaField, MetaFieldKind, ObjectDecl, ObjectMember, ParamType, ParamValue, ReturnAbi, SlotDecl,
-    SoundDecl, SpriteDecl, StateDecl, StateInitValue, StateType, StringsDecl, TemplateDecl,
-    TileDecl, TreeFrame, TreeMemberDecl, V2AssignOp, V2BinOp, V2Expr, V2Item, V2Stmt, V2Type,
-    V2UnaryOp, VariantDecl, object_type_ident,
+    GuardBody, GuardDecl, GuidValue, InteractionDecl, LifecycleKind, MatchArm, MatchExprArm,
+    MatchPattern, MetaField, MetaFieldKind, ObjectDecl, ObjectMember, ParamType, ParamValue,
+    ReturnAbi, SelfReceiver, SlotDecl, SoundDecl, SpriteDecl, StateDecl, StateInitValue, StateType,
+    StringsDecl, TemplateDecl, TileDecl, TreeFrame, TreeMemberDecl, V2AssignOp, V2BinOp, V2Expr,
+    V2Item, V2Stmt, V2Type, V2UnaryOp, VariantDecl, object_type_ident,
 };
 use crate::v2::loader::{ModuleScope, ResolvedModule};
 use crate::v2::parser::snake_case_ident;
@@ -128,6 +128,7 @@ fn lower_resolved_module_on_stack(resolved: &ResolvedModule) -> Result<Vec<Expan
 #[derive(Debug, Clone)]
 struct OwnedStmtBlock {
     owner_module: String,
+    receiver: SelfReceiver,
     stmts: Vec<V2Stmt>,
 }
 
@@ -315,6 +316,8 @@ struct CallableSig {
     display: String,
     id: u16,
     context: CallContext,
+    /// Required receiver on private trees / lifecycle hooks (`None` for `extern` or `context = inherit`).
+    receiver: SelfReceiver,
     params: Vec<ResolvedAbiParam>,
     ret: ResolvedReturnAbi,
     /// Argument words the callee's frame reads: `#[frame(args = )]` for a standalone tree or an
@@ -736,6 +739,8 @@ enum CleanupAction {
     Defer {
         owner_module: String,
         in_object_scope: bool,
+        self_receiver: SelfReceiver,
+        current_fn_label: String,
         body: Vec<V2Stmt>,
         saved_bindings: Vec<BTreeMap<String, Binding>>,
     },
@@ -875,7 +880,33 @@ struct InlineBranchArms {
     terminal: bool,
 }
 
-type InlineHelperCall<'a> = (String, FnDecl, bool, &'a [CallArg], Span);
+type InlineHelperCall<'a> = (String, FnDecl, bool, &'a [CallArg], Span, bool);
+
+/// Builtin method names dispatched on `self.<method>(...)` before inline helper lookup.
+pub(super) fn is_self_builtin_method(method: &str) -> bool {
+    matches!(
+        method,
+        "run_functional"
+            | "play_sound"
+            | "stop_all_sounds"
+            | "refresh"
+            | "debit_funds"
+            | "credit_funds"
+            | "push_interaction"
+            | "remove"
+            | "is_type"
+            | "set"
+            | "clear"
+            | "set_all"
+            | "clear_all"
+            | "contains"
+            | "contains_all"
+            | "contains_any"
+            | "has_bit"
+            | "set_bit"
+            | "clear_bit"
+    )
+}
 
 enum InlineCallMode<'a> {
     Materialize,
@@ -909,6 +940,10 @@ struct TreeLowerer<'a> {
     /// `true` when lowering code inside the object/template (can see `local_fns` / local types),
     /// `false` inside an imported/module-level helper function.
     in_object_scope: bool,
+    /// Active receiver on the enclosing hook / handler / method / `#[bhav] fn`.
+    self_receiver: SelfReceiver,
+    /// Human-readable name of the active method / hook / handler for receiver diagnostics.
+    current_fn_label: String,
     has_self_obj_local: bool,
     /// This tree explicitly uses the frame's stack object as a persistent cursor. Temporary
     /// moves must restore its pre-operation value, which may differ from the entry object.

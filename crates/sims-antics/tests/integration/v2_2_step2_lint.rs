@@ -18,7 +18,7 @@ fn obj(uses: &str, members: &str) -> String {
 fn tree(uses: &str, params: &str, body: &str) -> String {
     obj(
         uses,
-        &format!("    #[bhav(label = \"Probe\")] fn probe({params}) {{\n{body}\n    }}"),
+        &format!("    #[bhav(label = \"Probe\")] fn probe(&mut self, {params}) {{\n{body}\n    }}"),
     )
 }
 
@@ -299,7 +299,7 @@ fn a_shadowing_type_or_an_unknown_scope_has_no_flag_method() {
     // The object's own `Expansions` hides `std`'s.
     let source = obj(
         FLAGS,
-        "    bitflags Expansions {\n        Mine = 6,\n    }\n    #[bhav(label = \"Probe\")] fn probe() {\n        world.expansions.set_bit(Expansions::Mine);\n    }",
+        "    bitflags Expansions {\n        Mine = 6,\n    }\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        world.expansions.set_bit(Expansions::Mine);\n    }",
     );
     none(&source, "prefer_method_syntax");
     // A file type `WallPlacement` hides it everywhere.
@@ -311,7 +311,7 @@ fn a_shadowing_type_or_an_unknown_scope_has_no_flag_method() {
     none(&source, "prefer_method_syntax");
     // A template's body: its objects may be in other files.
     let source = format!(
-        "{FLAGS}template Base {{\n    #[bhav(label = \"Probe\")] fn probe() {{\n        world.expansions.set_bit(Expansions::Pets);\n        self.wall_placement.set_bit(WallPlacement::NoCorner);\n    }}\n}}\n"
+        "{FLAGS}template Base {{\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {{\n        world.expansions.set_bit(Expansions::Pets);\n        self.wall_placement.set_bit(WallPlacement::NoCorner);\n    }}\n}}\n"
     );
     none(&source, "prefer_method_syntax");
     // `world . expansions` is other text than the rewrite's receiver.
@@ -332,7 +332,7 @@ fn if_let_tree(params: &str, body: &str) -> String {
     obj(
         FLAGS,
         &format!(
-            "    #[bhav] #[ret(temp = 2)] fn halve(x: i16) -> Option<i16> {{\n        if x < 2 {{ return None; }}\n        Some(x / 2)\n    }}\n    #[bhav] #[ret(temp = 2)] fn pick() -> Option<ObjectId> {{\n        if self.level < 2 {{ return None; }}\n        Some(stack_obj)\n    }}\n    #[bhav] #[ret(temp = 2)] fn pick_for(s: Sim) -> Option<ObjectId> {{\n        if self.level < 2 {{ return None; }}\n        Some(stack_obj)\n    }}\n    #[bhav(label = \"Probe\")] fn probe({params}) {{\n{body}\n    }}"
+            "    #[bhav] #[ret(temp = 2)] fn halve(&mut self, x: i16) -> Option<i16> {{\n        if x < 2 {{ return None; }}\n        Some(x / 2)\n    }}\n    #[bhav] #[ret(temp = 2)] fn pick(&mut self) -> Option<ObjectId> {{\n        if self.level < 2 {{ return None; }}\n        Some(stack_obj)\n    }}\n    #[bhav] #[ret(temp = 2)] fn pick_for(&mut self, s: Sim) -> Option<ObjectId> {{\n        if self.level < 2 {{ return None; }}\n        Some(stack_obj)\n    }}\n    #[bhav(label = \"Probe\")] fn probe(&mut self, {params}) {{\n{body}\n    }}"
         ),
     )
 }
@@ -341,7 +341,7 @@ fn if_let_tree(params: &str, body: &str) -> String {
 fn an_if_let_binding_nothing_reads_is_unused() {
     let source = if_let_tree(
         "",
-        "        if let Some(k) = halve(self.level) { self.level = 1; }",
+        "        if let Some(k) = self.halve(self.level) { self.level = 1; }",
     );
     iff(&source);
     let d = one(&source, "unused_decl");
@@ -355,8 +355,8 @@ fn an_if_let_binding_nothing_reads_is_unused() {
     );
     // Read in its `then` block, or named `_`: nothing to report.
     for body in [
-        "        if let Some(k) = halve(self.level) { self.level = k; }",
-        "        if let Some(_k) = halve(self.level) { self.level = 1; }",
+        "        if let Some(k) = self.halve(self.level) { self.level = k; }",
+        "        if let Some(_k) = self.halve(self.level) { self.level = 1; }",
     ] {
         let source = if_let_tree("", body);
         iff(&source);
@@ -365,7 +365,7 @@ fn an_if_let_binding_nothing_reads_is_unused() {
     // The help never names a word the block already uses: `_k` there would read the outer one.
     let source = if_let_tree(
         "",
-        "        let _k = 7;\n        if let Some(k) = halve(self.level) { self.level = _k; }",
+        "        let _k = 7;\n        if let Some(k) = self.halve(self.level) { self.level = _k; }",
     );
     iff(&source);
     let d = one(&source, "unused_decl");
@@ -376,14 +376,14 @@ fn an_if_let_binding_nothing_reads_is_unused() {
     // A raw block reading the binding's frame word reads it.
     let source = if_let_tree(
         "",
-        "        if let Some(k) = halve(self.level) {\n            raw {\n                my.attr[2] := __v_k_0;\n            }\n        }",
+        "        if let Some(k) = self.halve(self.level) {\n            raw {\n                my.attr[2] := __v_k_0;\n            }\n        }",
     );
     iff(&source);
     none(&source, "unused_decl");
     // An `else if let` binding is judged by its own `then` block.
     let source = if_let_tree(
         "",
-        "        if let Some(k) = halve(self.level) { self.level = k; } else if let Some(j) = halve(3) { self.level = 2; }",
+        "        if let Some(k) = self.halve(self.level) { self.level = k; } else if let Some(j) = self.halve(3) { self.level = 2; }",
     );
     iff(&source);
     assert_eq!(
@@ -398,7 +398,7 @@ fn an_if_let_binding_is_scoped_to_its_then_block() {
     // read after the `if let` is the outer one's.
     let source = if_let_tree(
         "",
-        "        let k: i16;\n        if let Some(k) = halve(self.level) { self.level = k; }\n        self.level = k;",
+        "        let k: i16;\n        if let Some(k) = self.halve(self.level) { self.level = k; }\n        self.level = k;",
     );
     iff(&source);
     let d = one(&source, "uninitialized_local_read");
@@ -407,11 +407,11 @@ fn an_if_let_binding_is_scoped_to_its_then_block() {
     // Its test and its `else` block read the outer one.
     for (body, needle) in [
         (
-            "        let k: i16;\n        if let Some(k) = halve(k) { self.level = k; }\n        k = 1;\n        self.level = k;",
-            "halve(k)",
+            "        let k: i16;\n        if let Some(k) = self.halve(k) { self.level = k; }\n        k = 1;\n        self.level = k;",
+            "self.halve(k)",
         ),
         (
-            "        let k: i16;\n        if let Some(k) = halve(self.level) { self.level = k; } else { self.level = k + 1; }\n        k = 1;\n        self.level = k;",
+            "        let k: i16;\n        if let Some(k) = self.halve(self.level) { self.level = k; } else { self.level = k + 1; }\n        k = 1;\n        self.level = k;",
             "k + 1",
         ),
     ] {
@@ -425,7 +425,7 @@ fn an_if_let_binding_is_scoped_to_its_then_block() {
     // Assigned after the `if let`, before the read: nothing to report.
     let source = if_let_tree(
         "",
-        "        let k: i16;\n        if let Some(k) = halve(self.level) { self.level = k; }\n        k = 2;\n        self.level = k;",
+        "        let k: i16;\n        if let Some(k) = self.halve(self.level) { self.level = k; }\n        k = 2;\n        self.level = k;",
     );
     iff(&source);
     none(&source, "uninitialized_local_read");
@@ -435,7 +435,7 @@ fn an_if_let_binding_is_scoped_to_its_then_block() {
 fn code_after_an_if_let_whose_branches_all_leave_is_unreachable() {
     let source = if_let_tree(
         "",
-        "        loop {\n            if let Some(k) = halve(self.level) { self.level = k; break; } else { break; }\n            self.level = 1;\n        }",
+        "        loop {\n            if let Some(k) = self.halve(self.level) { self.level = k; break; } else { break; }\n            self.level = 1;\n        }",
     );
     let d = one(&source, "unreachable_code");
     assert_eq!(
@@ -456,8 +456,8 @@ fn code_after_an_if_let_whose_branches_all_leave_is_unreachable() {
     assert_eq!(iff(&source), iff(&dropped));
     // Without an `else`, or with one that goes on, control reaches it.
     for body in [
-        "        loop {\n            if let Some(k) = halve(self.level) { self.level = k; break; }\n            self.level = 1;\n        }",
-        "        loop {\n            if let Some(k) = halve(self.level) { self.level = k; break; } else { self.level = 2; }\n            self.level = 1;\n            sleep(1);\n        }",
+        "        loop {\n            if let Some(k) = self.halve(self.level) { self.level = k; break; }\n            self.level = 1;\n        }",
+        "        loop {\n            if let Some(k) = self.halve(self.level) { self.level = k; break; } else { self.level = 2; }\n            self.level = 1;\n            sleep(1);\n        }",
     ] {
         let source = if_let_tree("", body);
         iff(&source);
@@ -470,7 +470,7 @@ fn an_if_let_test_is_a_call_that_may_yield() {
     // The test runs a tree, which may yield: no `unbounded_loop_without_yield`.
     let source = if_let_tree(
         "",
-        "        loop {\n            if let Some(k) = halve(self.level) { self.level = k; }\n        }",
+        "        loop {\n            if let Some(k) = self.halve(self.level) { self.level = k; }\n        }",
     );
     iff(&source);
     none(&source, "unbounded_loop_without_yield");
@@ -480,16 +480,16 @@ fn an_if_let_test_is_a_call_that_may_yield() {
 fn an_else_holding_only_an_if_let_collapses() {
     for (body, collapsed) in [
         (
-            "        if self.level > 1 {\n            self.level = 1;\n        } else {\n            if let Some(k) = halve(self.level) {\n                self.level = k;\n            }\n        }",
-            "        if self.level > 1 {\n            self.level = 1;\n        } else if let Some(k) = halve(self.level) {\n            self.level = k;\n        }",
+            "        if self.level > 1 {\n            self.level = 1;\n        } else {\n            if let Some(k) = self.halve(self.level) {\n                self.level = k;\n            }\n        }",
+            "        if self.level > 1 {\n            self.level = 1;\n        } else if let Some(k) = self.halve(self.level) {\n            self.level = k;\n        }",
         ),
         (
-            "        if let Some(k) = halve(self.level) {\n            self.level = k;\n        } else {\n            if self.level > 0 {\n                self.level = 0;\n            }\n        }",
-            "        if let Some(k) = halve(self.level) {\n            self.level = k;\n        } else if self.level > 0 {\n            self.level = 0;\n        }",
+            "        if let Some(k) = self.halve(self.level) {\n            self.level = k;\n        } else {\n            if self.level > 0 {\n                self.level = 0;\n            }\n        }",
+            "        if let Some(k) = self.halve(self.level) {\n            self.level = k;\n        } else if self.level > 0 {\n            self.level = 0;\n        }",
         ),
         (
-            "        if let Some(k) = halve(self.level) {\n            self.level = k;\n        } else {\n            if let Some(j) = halve(4) {\n                self.level = j;\n            } else {\n                self.level = 0;\n            }\n        }",
-            "        if let Some(k) = halve(self.level) {\n            self.level = k;\n        } else if let Some(j) = halve(4) {\n            self.level = j;\n        } else {\n            self.level = 0;\n        }",
+            "        if let Some(k) = self.halve(self.level) {\n            self.level = k;\n        } else {\n            if let Some(j) = self.halve(4) {\n                self.level = j;\n            } else {\n                self.level = 0;\n            }\n        }",
+            "        if let Some(k) = self.halve(self.level) {\n            self.level = k;\n        } else if let Some(j) = self.halve(4) {\n            self.level = j;\n        } else {\n            self.level = 0;\n        }",
         ),
     ] {
         let source = if_let_tree("", body);
@@ -507,7 +507,7 @@ fn an_if_let_binding_hides_a_saved_self_handle() {
     // the swap: assigning it to `stack_obj` restores nothing.
     let source = if_let_tree(
         "sim: Sim",
-        "        let saved = stack_obj;\n        stack_obj = sim;\n        if let Some(saved) = pick_for(sim) {\n            stack_obj = saved;\n            self.level = 1;\n        }",
+        "        let saved = stack_obj;\n        stack_obj = sim;\n        if let Some(saved) = self.pick_for(sim) {\n            stack_obj = saved;\n            self.level = 1;\n        }",
     );
     iff(&source);
     let d = one(&source, "stack_obj_clobber_after_self");
@@ -519,7 +519,7 @@ fn an_if_let_binding_hides_a_saved_self_handle() {
     // Under another name the saved handle still restores it.
     let source = if_let_tree(
         "sim: Sim",
-        "        let saved = stack_obj;\n        stack_obj = sim;\n        if let Some(other) = pick_for(sim) {\n            stack_obj = saved;\n            self.level = 1;\n            stack_obj = other;\n        }",
+        "        let saved = stack_obj;\n        stack_obj = sim;\n        if let Some(other) = self.pick_for(sim) {\n            stack_obj = saved;\n            self.level = 1;\n            stack_obj = other;\n        }",
     );
     iff(&source);
     none(&source, "stack_obj_clobber_after_self");
@@ -585,7 +585,7 @@ fn other_handles_take_no_flag_method() {
         // A local of the handle's name hides it.
         "        for o in lot.objects() {\n            let o: ObjectId = stack_obj;\n            o.wall_placement.set_bit(WallPlacement::NoCorner);\n        }",
         // So does an `if let` binding.
-        "        for o in lot.objects() {\n            if let Some(o) = pick() {\n                o.wall_placement.set_bit(WallPlacement::NoCorner);\n            }\n        }",
+        "        for o in lot.objects() {\n            if let Some(o) = self.pick() {\n                o.wall_placement.set_bit(WallPlacement::NoCorner);\n            }\n        }",
         // A plain object handle, which may be a typed object's.
         "        let o: ObjectId = stack_obj;\n        o.wall_placement.set_bit(WallPlacement::NoCorner);",
     ] {
@@ -723,7 +723,7 @@ fn a_tree_label_in_quotes_reads_no_bcon() {
         tree(
             "",
             "",
-            "        raw {\n            my.attr[2] := bcon[132:0];\n            call \"bcon[132:1]\"();\n        }\n    }\n    #[bhav(label = \"bcon[132:1]\")] fn named() {"
+            "        raw {\n            my.attr[2] := bcon[132:0];\n            call \"bcon[132:1]\"();\n        }\n    }\n    #[bhav(label = \"bcon[132:1]\")] fn named(&mut self) {"
         )
     );
     iff(&source);
@@ -890,16 +890,16 @@ fn an_option_value_read_by_its_temp_takes_if_let() {
     // The `then` block reads the value `pick` leaves in `temp[2]`.
     let source = if_let_tree(
         "",
-        "        if pick() {\n            stack_obj = temp[2];\n            self.level = 1;\n        }",
+        "        if self.pick() {\n            stack_obj = temp[2];\n            self.level = 1;\n        }",
     );
     let fixed = if_let_tree(
         "",
-        "        if let Some(value) = pick() {\n            stack_obj = value;\n            self.level = 1;\n        }",
+        "        if let Some(value) = self.pick() {\n            stack_obj = value;\n            self.level = 1;\n        }",
     );
     if_let_rewrite(
         &source,
-        "if pick()",
-        "if let Some(value) = pick() {",
+        "if self.pick()",
+        "if let Some(value) = self.pick() {",
         &fixed,
     );
     let d = one(&source, "prefer_if_let");
@@ -910,16 +910,16 @@ fn an_option_value_read_by_its_temp_takes_if_let() {
     // An `if !f() { return ..; }` reads it in the rest of the block: `let .. else`.
     let source = if_let_tree(
         "",
-        "        if !pick() {\n            return;\n        }\n        stack_obj = temp[2];\n        self.level = 1;",
+        "        if !self.pick() {\n            return;\n        }\n        stack_obj = temp[2];\n        self.level = 1;",
     );
     let fixed = if_let_tree(
         "",
-        "        let Some(value) = pick() else {\n            return;\n        };\n        stack_obj = value;\n        self.level = 1;",
+        "        let Some(value) = self.pick() else {\n            return;\n        };\n        stack_obj = value;\n        self.level = 1;",
     );
     if_let_rewrite(
         &source,
-        "if !pick()",
-        "let Some(value) = pick() else { .. };",
+        "if !self.pick()",
+        "let Some(value) = self.pick() else { .. };",
         &fixed,
     );
 }
@@ -960,17 +960,17 @@ fn a_std_globals_option_names_its_value_after_the_callee() {
 fn prefer_if_let_needs_a_read_the_binding_builds_the_same() {
     for body in [
         // Nothing reads the value.
-        "        if pick() {\n            self.level = 1;\n        }",
+        "        if self.pick() {\n            self.level = 1;\n        }",
         // Another temp.
-        "        if pick() {\n            stack_obj = temp[1];\n        }",
+        "        if self.pick() {\n            stack_obj = temp[1];\n        }",
         // A call may change the temp before the read.
-        "        if pick() {\n            self.level = 1;\n            halve(3);\n            stack_obj = temp[2];\n        }",
+        "        if self.pick() {\n            self.level = 1;\n            self.halve(3);\n            stack_obj = temp[2];\n        }",
         // The `if !` block does not always leave.
-        "        if !pick() {\n            self.level = 1;\n        }\n        stack_obj = temp[2];",
+        "        if !self.pick() {\n            self.level = 1;\n        }\n        stack_obj = temp[2];",
         // `if !` with an `else`.
-        "        if !pick() {\n            return;\n        } else {\n            self.level = 1;\n        }\n        stack_obj = temp[2];",
+        "        if !self.pick() {\n            return;\n        } else {\n            self.level = 1;\n        }\n        stack_obj = temp[2];",
         // The binding takes a frame word the temp read did not: other bytes.
-        "        if halve(self.level) {\n            self.level += temp[2];\n            self.level += temp[2];\n        }",
+        "        if self.halve(self.level) {\n            self.level += temp[2];\n            self.level += temp[2];\n        }",
     ] {
         let source = if_let_tree("", body);
         iff(&source);
@@ -979,7 +979,7 @@ fn prefer_if_let_needs_a_read_the_binding_builds_the_same() {
     // A `-> bool` tree leaves no value.
     let source = obj(
         "",
-        "    #[bhav] fn test_it() -> bool {\n        self.level > 2\n    }\n    #[bhav(label = \"Probe\")] fn probe() {\n        if test_it() {\n            stack_obj = temp[2];\n        }\n    }",
+        "    #[bhav] fn test_it(&mut self) -> bool {\n        self.level > 2\n    }\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        if self.test_it() {\n            stack_obj = temp[2];\n        }\n    }",
     );
     iff(&source);
     none(&source, "prefer_if_let");
@@ -990,7 +990,7 @@ fn prefer_if_let_names_the_reads_it_renames() {
     // A write to the temp ends the renamed reads: the help says which read takes the name.
     let source = if_let_tree(
         "",
-        "        if !pick() {\n            return;\n        }\n        self.level = temp[2];\n        temp[2] = 3;\n        self.level = temp[2];",
+        "        if !self.pick() {\n            return;\n        }\n        self.level = temp[2];\n        temp[2] = 3;\n        self.level = temp[2];",
     );
     let d = one(&source, "prefer_if_let");
     // The first read, on the first `self.level = temp[2];` line.
@@ -1000,7 +1000,7 @@ fn prefer_if_let_names_the_reads_it_renames() {
         d.help.as_deref(),
         Some(
             format!(
-                "write `let Some(value) = pick() else {{ .. }};`; `value` is the value for the rest of the block; rename `temp[2]` to `value` at {line}:{column} only (a later `temp[2]` may hold another value)"
+                "write `let Some(value) = self.pick() else {{ .. }};`; `value` is the value for the rest of the block; rename `temp[2]` to `value` at {line}:{column} only (a later `temp[2]` may hold another value)"
             )
             .as_str()
         ),
@@ -1008,7 +1008,7 @@ fn prefer_if_let_names_the_reads_it_renames() {
     );
     let fixed = if_let_tree(
         "",
-        "        let Some(value) = pick() else {\n            return;\n        };\n        self.level = value;\n        temp[2] = 3;\n        self.level = temp[2];",
+        "        let Some(value) = self.pick() else {\n            return;\n        };\n        self.level = value;\n        temp[2] = 3;\n        self.level = temp[2];",
     );
     assert_eq!(iff(&source), iff(&fixed));
     none(&fixed, "prefer_if_let");
@@ -1019,45 +1019,45 @@ fn prefer_if_let_skips_names_the_region_declares_and_keeps_comments() {
     // An inner `let value` would hide the binding: the next free name is taken.
     let source = if_let_tree(
         "",
-        "        if pick() {\n            stack_obj = temp[2];\n            let value = 3;\n            self.level = value;\n        }",
+        "        if self.pick() {\n            stack_obj = temp[2];\n            let value = 3;\n            self.level = value;\n        }",
     );
     let fixed = if_let_tree(
         "",
-        "        if let Some(value_2) = pick() {\n            stack_obj = value_2;\n            let value = 3;\n            self.level = value;\n        }",
+        "        if let Some(value_2) = self.pick() {\n            stack_obj = value_2;\n            let value = 3;\n            self.level = value;\n        }",
     );
     if_let_rewrite(
         &source,
-        "if pick()",
-        "if let Some(value_2) = pick() {",
+        "if self.pick()",
+        "if let Some(value_2) = self.pick() {",
         &fixed,
     );
     // A comment in the leaving block stays where it is, a nested one holding a brace too.
     let source = if_let_tree(
         "",
-        "        if !pick() {\n            /* outer /* inner */ { */\n            return;\n        }\n        stack_obj = temp[2];",
+        "        if !self.pick() {\n            /* outer /* inner */ { */\n            return;\n        }\n        stack_obj = temp[2];",
     );
     let fixed = if_let_tree(
         "",
-        "        let Some(value) = pick() else {\n            /* outer /* inner */ { */\n            return;\n        };\n        stack_obj = value;",
+        "        let Some(value) = self.pick() else {\n            /* outer /* inner */ { */\n            return;\n        };\n        stack_obj = value;",
     );
     if_let_rewrite(
         &source,
-        "if !pick()",
-        "let Some(value) = pick() else { .. };",
+        "if !self.pick()",
+        "let Some(value) = self.pick() else { .. };",
         &fixed,
     );
     let source = if_let_tree(
         "",
-        "        if !pick() {\n            // nothing to pick\n            return;\n        }\n        stack_obj = temp[2];",
+        "        if !self.pick() {\n            // nothing to pick\n            return;\n        }\n        stack_obj = temp[2];",
     );
     let fixed = if_let_tree(
         "",
-        "        let Some(value) = pick() else {\n            // nothing to pick\n            return;\n        };\n        stack_obj = value;",
+        "        let Some(value) = self.pick() else {\n            // nothing to pick\n            return;\n        };\n        stack_obj = value;",
     );
     if_let_rewrite(
         &source,
-        "if !pick()",
-        "let Some(value) = pick() else { .. };",
+        "if !self.pick()",
+        "let Some(value) = self.pick() else { .. };",
         &fixed,
     );
 }

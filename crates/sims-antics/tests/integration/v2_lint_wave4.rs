@@ -23,7 +23,7 @@ fn obj(uses: &str, members: &str) -> String {
 fn tree(body: &str) -> String {
     obj(
         "",
-        &format!("    #[bhav(label = \"Probe\")] fn probe(a: i16) {{\n{body}\n    }}"),
+        &format!("    #[bhav(label = \"Probe\")] fn probe(&mut self, a: i16) {{\n{body}\n    }}"),
     )
 }
 
@@ -31,7 +31,9 @@ fn tree(body: &str) -> String {
 fn sim_tree(body: &str) -> String {
     obj(
         "",
-        &format!("    #[bhav(label = \"Probe\")] fn probe(sim: Sim, a: i16) {{\n{body}\n    }}"),
+        &format!(
+            "    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim, a: i16) {{\n{body}\n    }}"
+        ),
     )
 }
 
@@ -102,7 +104,7 @@ fn std_glob_helpers_are_the_files_functions() {
     // the file's functions and reports nothing about them.
     let source = obj(
         "use std::math::*;\nuse std::motives::*;\nuse std::budget::*;\nuse std::engine::BudgetCategory;\n",
-        "    #[bhav(label = \"Probe\")] fn probe(sim: Sim) {\n        temp[0] = clamp(max(min(temp[1], 4), 0), 0, abs(temp[2]));\n        if chance_percent(50) && try_charge(sim, 5, BudgetCategory::Buy) {\n            temp[3] = 1;\n        }\n    }",
+        "    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {\n        temp[0] = clamp(max(min(temp[1], 4), 0), 0, abs(temp[2]));\n        if chance_percent(50) && try_charge(sim, 5, BudgetCategory::Buy) {\n            temp[3] = 1;\n        }\n    }",
     );
     iff(&source);
     let found = lint(&source);
@@ -245,7 +247,7 @@ fn reach_without_a_v2_spelling_stays_raw() {
         |b| {
             obj(
                 "",
-                &format!("    #[bhav(label = \"Probe\")] fn probe() {{\n{b}\n    }}"),
+                &format!("    #[bhav(label = \"Probe\")] fn probe(&mut self) {{\n{b}\n    }}"),
             )
         },
         "reach(mode: 1, moves: true);",
@@ -372,12 +374,12 @@ fn rebound_names_keep_the_raw_block() {
     // A user function named like the builtin.
     let source = obj(
         "",
-        "    fn reach() { }\n    #[bhav(label = \"Probe\")] fn probe(sim: Sim) {\n        reach();\n        raw { reach(mode: 0, moves: false); }\n    }",
+        "    fn reach() { }\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {\n        reach();\n        raw { reach(mode: 0, moves: false); }\n    }",
     );
     none(&source, RAW_RULE);
     let source = obj(
         "",
-        "    fn clear_motive_changes() { }\n    #[bhav(label = \"Probe\")] fn probe(sim: Sim) {\n        clear_motive_changes();\n        raw { clear_motive_changes() pad(2: 0x05); }\n    }",
+        "    fn clear_motive_changes() { }\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {\n        clear_motive_changes();\n        raw { clear_motive_changes() pad(2: 0x05); }\n    }",
     );
     none(&source, RAW_RULE);
 }
@@ -413,7 +415,7 @@ fn a_template_member_names_no_builtin_call() {
     // the call would then mean. Cells name no call, so they are still spelled.
     let template = |raw: &str| {
         format!(
-            "template Base {{\n    #[bhav(label = \"Probe\")] fn probe(a: i16) {{\n        raw {{ {raw} }}\n    }}\n}}\nobject \"Synth Probe\" from Base {{\n    guid: 0x7E00_0401;\n    price: 1;\n}}\n"
+            "template Base {{\n    #[bhav(label = \"Probe\")] fn probe(&mut self, a: i16) {{\n        raw {{ {raw} }}\n    }}\n}}\nobject \"Synth Probe\" from Base {{\n    guid: 0x7E00_0401;\n    price: 1;\n}}\n"
         )
     };
     for raw in [

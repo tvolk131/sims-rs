@@ -1,0 +1,801 @@
+//! Track 8 breaking `.antics` v2 syntax modernization PR C:
+//! - Single built-in `impl Object { fn init/run/load/reset/cleanup(&self|&mut self) }` lifecycle block
+//! - Explicit `&self` / `&mut self` receivers across hooks, handlers, `#[bhav] fn`, and object/template helpers
+//! - Read-only `&self` vs mutating `&mut self` enforcement
+//! - Numbered `#[slot(N)] state attr_N: i16;` lifting on `attributes: 0;` objects preserving `OBJD.num_attributes`
+//! - `stack_obj_clobber_after_self` lint precision for `self.<user_method>(...)` vs `self.<field>` / builtin methods.
+//!
+//! Every source, name, GUID, and string in this file is synthetic.
+
+use sims_antics::compile_v2_source;
+use sims_antics::v2::lint::lint_v2_source;
+use sims_antics::v2::{
+    DecompileV2Options, PackResolverConfig, TreeCheck, decompile_iff_to_v2_report,
+    expand_v2_source_to_objects, format_v2_source, is_v2_formatted,
+};
+use sims_formats::iff::Iff;
+
+fn cfg() -> PackResolverConfig {
+    PackResolverConfig::default()
+}
+
+fn compile_ok(name: &str, src: &str) -> sims_antics::CompiledObject {
+    compile_v2_source(name, src, &cfg())
+        .unwrap_or_else(|e| panic!("{name} must compile: {e}\n{src}"))
+}
+
+fn expect_err(name: &str, src: &str, needle: &str) {
+    let err = compile_v2_source(name, src, &cfg())
+        .expect_err(&format!("{name} must fail (want '{needle}'):\n{src}"));
+    assert!(
+        err.message.contains(needle),
+        "{name}: expected '{needle}' in error: {err}"
+    );
+}
+
+#[test]
+fn impl_object_lifecycle_hooks_compile_format_lift_and_inherit() {
+    let src = r#"template Base {
+    state base_ticks: i16 = 0;
+
+    impl Object {
+        fn init(&mut self) {
+            self.base_ticks = 1;
+        }
+
+        fn run(&mut self) {
+            loop {
+                sleep(99);
+            }
+        }
+
+        fn load(&mut self) {
+            self.base_ticks += 10;
+        }
+
+        fn reset(&mut self) {
+            self.base_ticks = 0;
+        }
+
+        fn cleanup(&mut self) {
+            self.base_ticks = -1;
+        }
+    }
+}
+
+object "Demo Lamp" from Base {
+    guid: 0x7F95_0001;
+    price: 50;
+    state extra: i16 = 0;
+
+    impl Object {
+        #[id(4096)]
+        fn init(&mut self) {
+            self.extra = 2;
+        }
+
+        #[id(4097)]
+        fn run(&mut self) {
+            loop {
+                sleep(5);
+                self.bump();
+            }
+        }
+
+        fn load(&mut self) {
+            self.extra += 20;
+        }
+
+        fn reset(&mut self) {
+            self.extra = 0;
+        }
+
+        fn cleanup(&mut self) {
+            self.extra = -2;
+        }
+    }
+
+    #[bhav(id = 4300, label = "Bump")]
+    fn bump(&mut self) {
+        self.extra += 1;
+    }
+
+    #[bhav(id = 4301, label = "Reinit")]
+    fn reinit(&mut self) {
+        self.init()?;
+    }
+
+    #[bhav(id = 4302, label = "Read Only")]
+    fn is_ready(&self) -> bool {
+        self.extra > 0
+    }
+}
+"#;
+
+    let compiled = compile_ok("impl_object.antics", src);
+    // Formatting is canonical and idempotent, and preserves identical compiled bytes.
+    let formatted = format_v2_source(src).expect("format impl_object");
+    assert!(is_v2_formatted(&formatted).expect("is_v2_formatted"));
+    assert_eq!(format_v2_source(&formatted).expect("reformat"), formatted);
+    assert_eq!(
+        compile_ok("impl_object_fmt.antics", &formatted).iff_bytes,
+        compiled.iff_bytes
+    );
+
+    // Lint clean (0 warnings).
+    let diags = lint_v2_source(&formatted, "impl_object.antics").expect("lint impl_object");
+    assert!(
+        diags.is_empty(),
+        "expected 0 lint warnings, got: {diags:#?}"
+    );
+
+    // Expanded .air: template init/load/reset/cleanup appended before child; child run overrides base run.
+    let air = expand_v2_source_to_objects("impl_object.antics", src, &cfg())
+        .expect("expand")
+        .remove(0)
+        .air_source;
+    let init_at = air.find("tree 4096 \"Init\"").expect("Init tree");
+    let run_at = air.find("tree 4097 \"Main\"").expect("Main tree");
+    let init_air = &air[init_at..run_at];
+    assert!(
+        init_air.contains("my.attr[0] := 1;"),
+        "base init missing:\n{init_air}"
+    );
+    assert!(
+        init_air.contains("my.attr[1] := 2;"),
+        "child init missing:\n{init_air}"
+    );
+    let run_end = air[run_at..].find("\n}").unwrap() + run_at;
+    let run_air = &air[run_at..run_end];
+    assert!(run_air.contains("idle(5)"), "child run missing:\n{run_air}");
+    assert!(
+        !run_air.contains("idle(99)"),
+        "base run should be overridden:\n{run_air}"
+    );
+
+    // `self.init()?` lowers to `call 4096(temps)`.
+    let reinit_at = air.find("tree 4301 \"Reinit\"").expect("Reinit tree");
+    assert!(air[reinit_at..].contains("call 4096(temps)"), "{air}");
+
+    // Lifter emits single `impl Object { ... }` with `fn init(&mut self)` / `fn run(&mut self)`
+    // and accurate `&self` vs `&mut self` receivers.
+    let iff = Iff::parse(compiled.iff_bytes).expect("parse iff");
+    let report = decompile_iff_to_v2_report(&iff, &DecompileV2Options::default()).expect("lift");
+    assert!(report.compiled, "{}", report.source);
+    assert!(
+        report
+            .trees
+            .iter()
+            .filter(|t| matches!(t.id, 4096 | 4097 | 4300 | 4301 | 4302))
+            .all(|t| matches!(t.check, TreeCheck::Identical | TreeCheck::Equivalent)),
+        "{:?}\n{}",
+        report.trees,
+        report.source
+    );
+    assert_eq!(
+        report.source.matches("impl Object {").count(),
+        1,
+        "{}",
+        report.source
+    );
+    assert!(
+        report.source.contains("fn init(&mut self) {"),
+        "{}",
+        report.source
+    );
+    assert!(
+        report.source.contains("fn run(&mut self) {"),
+        "{}",
+        report.source
+    );
+    assert!(
+        report.source.contains("fn bump(&mut self) {"),
+        "{}",
+        report.source
+    );
+    assert!(
+        report.source.contains("fn read_only(&self) {"),
+        "{}",
+        report.source
+    );
+    assert!(report.source.contains("self.init()?;"), "{}", report.source);
+    assert!(
+        report.source.contains("let _ = self.bump();"),
+        "{}",
+        report.source
+    );
+    assert!(is_v2_formatted(&report.source).expect("lifted formatted"));
+}
+
+#[test]
+fn removed_lifecycle_syntax_produces_crisp_diagnostics() {
+    let wrap = |members: &str| {
+        format!(
+            "object \"Removed Lifecycle\" {{\n    guid: 0x7F95_0002;\n    state n: i16;\n{members}\n}}\n"
+        )
+    };
+
+    // Standalone lifecycle blocks are removed.
+    for (kw, want) in [
+        (
+            "init",
+            "standalone 'init { ... }' was removed: move it into 'impl Object { fn init(&mut self) { ... } }'",
+        ),
+        (
+            "main",
+            "standalone 'main { ... }' was removed: move it into 'impl Object { fn run(&mut self) { ... } }'",
+        ),
+        (
+            "load",
+            "standalone 'load { ... }' was removed: move it into 'impl Object { fn load(&mut self) { ... } }'",
+        ),
+        (
+            "reset",
+            "standalone 'reset { ... }' was removed: move it into 'impl Object { fn reset(&mut self) { ... } }'",
+        ),
+        (
+            "cleanup",
+            "standalone 'cleanup { ... }' was removed: move it into 'impl Object { fn cleanup(&mut self) { ... } }'",
+        ),
+    ] {
+        expect_err(kw, &wrap(&format!("    {kw} {{ self.n = 1; }}")), want);
+    }
+
+    // `fn main` inside `impl Object` is rejected with rename guidance to `fn run`.
+    expect_err(
+        "fn_main_in_impl",
+        &wrap("    impl Object { fn main(&mut self) { self.n = 1; } }"),
+        "'fn main' inside 'impl Object' was renamed to 'fn run'",
+    );
+
+    // Duplicate `impl Object`, duplicate hook, unknown hook, wrong trait name, attrs on `impl Object`.
+    expect_err(
+        "dup_impl_object",
+        &wrap(
+            "    impl Object { fn init(&mut self) {} }\n    impl Object { fn run(&mut self) {} }",
+        ),
+        "duplicate 'impl Object'",
+    );
+    expect_err(
+        "dup_hook",
+        &wrap("    impl Object { fn init(&mut self) {} fn init(&mut self) {} }"),
+        "duplicate lifecycle hook 'init'",
+    );
+    expect_err(
+        "unknown_hook",
+        &wrap("    impl Object { fn tick(&mut self) {} }"),
+        "unknown lifecycle hook 'tick'",
+    );
+    expect_err(
+        "wrong_impl_target",
+        &wrap("    impl Widget { fn init(&mut self) {} }"),
+        "only the built-in 'impl Object { ... }' lifecycle block is supported",
+    );
+    expect_err(
+        "attr_on_impl",
+        &wrap("    #[id(4096)] impl Object { fn init(&mut self) {} }"),
+        "attributes go on each 'fn' inside 'impl Object { ... }', not on 'impl Object' itself",
+    );
+
+    // Missing receiver or by-value `self` inside `impl Object`.
+    expect_err(
+        "missing_hook_recv",
+        &wrap("    impl Object { fn init() { self.n = 1; } }"),
+        "lifecycle hook 'init' inside 'impl Object' requires an explicit receiver",
+    );
+    expect_err(
+        "by_value_hook_self",
+        &wrap("    impl Object { fn init(self) { self.n = 1; } }"),
+        "by-value 'self' receiver is not supported",
+    );
+
+    // Bare lifecycle calls and `self.main()`.
+    expect_err(
+        "bare_main_call",
+        &wrap(
+            "    impl Object { fn run(&mut self) { loop { sleep(1); } } }\n    #[bhav] fn go(&mut self) { main()?; }",
+        ),
+        "bare 'main()' was removed: call 'self.run()'",
+    );
+    expect_err(
+        "bare_init_call",
+        &wrap(
+            "    impl Object { fn init(&mut self) { self.n = 1; } }\n    #[bhav] fn go(&mut self) { init()?; }",
+        ),
+        "lifecycle hook 'init' takes a receiver: call it as 'self.init()'",
+    );
+    expect_err(
+        "bare_run_call",
+        &wrap(
+            "    impl Object { fn run(&mut self) { loop { sleep(1); } } }\n    #[bhav] fn go(&mut self) { run()?; }",
+        ),
+        "lifecycle hook 'run' takes a receiver: call it as 'self.run()'",
+    );
+    expect_err(
+        "self_main_call",
+        &wrap(
+            "    impl Object { fn run(&mut self) { loop { sleep(1); } } }\n    #[bhav] fn go(&mut self) { self.main()?; }",
+        ),
+        "call 'self.run()' instead of 'self.main()'",
+    );
+}
+
+#[test]
+fn explicit_self_receivers_enforced_across_handlers_trees_and_helpers() {
+    let wrap = |members: &str| {
+        format!(
+            "object \"Receiver Probe\" {{\n    guid: 0x7F95_0003;\n    state n: i16;\n{members}\n}}\n"
+        )
+    };
+
+    // Interaction & functional handlers require explicit `&self` / `&mut self`.
+    expect_err(
+        "guard_no_recv",
+        &wrap("    interaction \"Use\" { guard(sim) => self.n == 0, run(&mut self, sim) {} }"),
+        "'guard' requires an explicit '&self' receiver",
+    );
+    expect_err(
+        "guard_arrow_no_parens",
+        &wrap("    interaction \"Use\" { guard => self.n == 0, run(&mut self, sim) {} }"),
+        "'guard' requires an explicit '&self' receiver",
+    );
+    expect_err(
+        "run_no_recv",
+        &wrap("    interaction \"Use\" { run(sim) { self.n = 1; } }"),
+        "'run' requires an explicit receiver",
+    );
+    expect_err(
+        "run_no_parens",
+        &wrap("    interaction \"Use\" { run { self.n = 1; } }"),
+        "'run' requires an explicit receiver",
+    );
+    expect_err(
+        "functional_shorthand_no_recv",
+        &wrap("    functional prep() { self.n = 1; }"),
+        "functional 'prep' requires an explicit '&self' / '&mut self' receiver",
+    );
+    compile_ok(
+        "functional_shorthand_empty_ok",
+        &wrap("    functional prep(&mut self) {}"),
+    );
+
+    // Non-inherit `#[bhav] fn` requires receiver; `context = inherit` forbids receiver.
+    expect_err(
+        "bhav_no_recv",
+        &wrap("    #[bhav] fn step() { temp[0] = 1; }"),
+        "'#[bhav] fn step' requires an explicit '&self' or '&mut self' receiver",
+    );
+    expect_err(
+        "inherit_with_recv",
+        &wrap("    #[bhav(context = inherit)] fn shared(&self) { temp[0] = 1; }"),
+        "cannot take '&self'",
+    );
+
+    // Free module function forbids `&self`/`&mut self` and accessing `self`.
+    expect_err(
+        "free_fn_recv",
+        "fn helper(&self) {}\nobject \"Free\" { guid: 0x7F95_0004; }",
+        "'&self' receiver is only allowed on methods inside an 'object' or 'template'",
+    );
+    expect_err(
+        "free_fn_uses_self",
+        "fn helper() { temp[0] = self.attr[0]; }\nobject \"Free\" { guid: 0x7F95_0005; #[bhav] fn go(&mut self) { helper(); } }",
+        "'self' is not available in a free function",
+    );
+
+    // Pure receiverless helper inside object is allowed, but accessing `self` without receiver fails.
+    compile_ok(
+        "pure_helper_ok",
+        &wrap(
+            "    fn double(x: i16) -> i16 { x + x }\n    #[bhav] fn go(&mut self) { self.n = double(3); }",
+        ),
+    );
+    expect_err(
+        "helper_reads_self_no_recv",
+        &wrap(
+            "    fn peek() -> i16 { self.n }\n    #[bhav] fn go(&mut self) { temp[0] = peek(); }",
+        ),
+        "method 'peek' accesses 'self' without a receiver",
+    );
+    expect_err(
+        "bare_call_to_method",
+        &wrap("    fn bump(&mut self) { self.n += 1; }\n    #[bhav] fn go(&mut self) { bump(); }"),
+        "method 'bump' takes '&mut self': call it as 'self.bump(...)'",
+    );
+    expect_err(
+        "bare_call_to_bhav",
+        &wrap(
+            "    #[bhav] fn step(&self) -> bool { self.n > 0 }\n    #[bhav] fn go(&self) { if step() { temp[0] = 1; } }",
+        ),
+        "method 'step' takes '&self': call it as 'self.step(...)'",
+    );
+    expect_err(
+        "self_call_to_receiverless_helper",
+        &wrap(
+            "    fn double(x: i16) -> i16 { x + x }\n    #[bhav] fn go(&mut self) { self.n = self.double(3); }",
+        ),
+        "'double' does not take '&self' or '&mut self': call it as 'double(...)'",
+    );
+
+    // `context = inherit` allows `tree(me)` and `Self::tree(me)` and rejects `self.tree()`.
+    compile_ok(
+        "inherit_calls_ok",
+        &wrap(
+            "    #[bhav] fn on_sim(&mut self, sim: Sim) { temp[0] = sim.age; }\n    \
+             #[bhav(context = inherit)] fn via_bare() { on_sim(me); }\n    \
+             #[bhav(context = inherit)] fn via_self_ty() { Self::on_sim(me); }",
+        ),
+    );
+    expect_err(
+        "inherit_calls_self_method",
+        &wrap(
+            "    #[bhav] fn on_obj(&self) {}\n    \
+             #[bhav(context = inherit)] fn bad() { self.on_obj(); }",
+        ),
+        "'self' is not available in a 'context = inherit' tree",
+    );
+
+    // `let _ = self.method()` allocates zero locals for both bool helpers and `#[bhav]` trees.
+    let discard_air = expand_v2_source_to_objects(
+        "discard_self.antics",
+        &wrap(
+            "    fn is_pos(&self) -> bool { self.n > 0 }\n    \
+             #[bhav] fn probe(&self) -> bool { self.n == 1 }\n    \
+             #[bhav(id = 4300)] fn go(&self) { let _ = self.is_pos(); let _ = self.probe(); }",
+        ),
+        &cfg(),
+    )
+    .expect("expand discard_self")
+    .remove(0)
+    .air_source;
+    let go_at = discard_air.find("tree 4300").expect("tree 4300");
+    assert!(!discard_air[go_at..].contains("let "), "{discard_air}");
+}
+
+#[test]
+fn readonly_self_vs_mut_self_enforced_exhaustively() {
+    let make = |recv: &str, body: &str| {
+        format!(
+            r#"use std::flags::ObjectFlags;
+fn sneak_me_write() {{ me.attr[0] = 9; }}
+fn sneak_raw() {{ raw {{ my.attr[0] := 9; }} }}
+object "Mut Enforcement" {{
+    guid: 0x7F95_0006;
+    state count: i16 = 0;
+    state busy: bool = false;
+
+    fn mut_helper(&mut self) {{ self.count += 1; }}
+    fn ro_helper(&self) -> i16 {{ self.count }}
+    fn bump_ref(p: &mut i16) {{ *p += 1; }}
+
+    #[bhav] fn mut_tree(&mut self) {{ self.count += 1; }}
+    #[bhav] fn ro_tree(&self) -> bool {{ self.count > 0 }}
+
+    #[bhav] fn check({recv}) {{
+        {body}
+    }}
+}}
+"#
+        )
+    };
+
+    // Read-only operations succeed under `&self`.
+    compile_ok(
+        "ro_ok",
+        &make(
+            "&self",
+            "let a = self.count + self.attr[0] + self.data[3] + self.ro_helper(); \
+             if self.flags.contains(ObjectFlags::InUse) && self.ro_tree() { temp[0] = a; }",
+        ),
+    );
+
+    // Every mutating / side-effecting operation on `self` is rejected under `&self` and accepted under `&mut self`.
+    let cases = [
+        ("assign_state", "self.count = 1;", "cannot mutate 'self'"),
+        ("compound_state", "self.count += 1;", "cannot mutate 'self'"),
+        ("assign_attr", "self.attr[0] = 1;", "cannot mutate 'self'"),
+        ("assign_data", "self.data[0] = 1;", "cannot mutate 'self'"),
+        (
+            "flags_set_bit",
+            "self.flags.set_bit(ObjectFlags::InUse);",
+            "cannot mutate 'self'",
+        ),
+        (
+            "flags_clear_bit",
+            "self.flags.clear_bit(ObjectFlags::InUse);",
+            "cannot mutate 'self'",
+        ),
+        (
+            "set_bit",
+            "self.data[8].set_bit(1);",
+            "cannot mutate 'self'",
+        ),
+        (
+            "clear_bit",
+            "self.data[8].clear_bit(1);",
+            "cannot mutate 'self'",
+        ),
+        (
+            "with_lock",
+            "with lock(self.busy) { temp[0] = 1; }",
+            "cannot lock a field on 'self'",
+        ),
+        (
+            "raw_block",
+            "raw { temp[0] := 1; }",
+            "cannot use 'raw { ... }'",
+        ),
+        (
+            "destroy_self",
+            "destroy_self();",
+            "cannot call 'destroy_self()'",
+        ),
+        (
+            "set_graphic",
+            "set_graphic(1);",
+            "cannot call 'set_graphic()'",
+        ),
+        (
+            "set_dynamic_sprite",
+            "set_dynamic_sprite(index: 0, value: 1);",
+            "cannot call 'set_dynamic_sprite()'",
+        ),
+        (
+            "self_remove",
+            "self.remove();",
+            "cannot call 'remove(self)'",
+        ),
+        (
+            "remove_object_self",
+            "remove_object(self);",
+            "cannot call 'remove_object(self)'",
+        ),
+        ("self_refresh", "self.refresh();", "cannot refresh 'self'"),
+        (
+            "refresh_self",
+            "refresh(target: self);",
+            "cannot refresh 'self'",
+        ),
+        (
+            "self_run_functional",
+            "self.run_functional(4);",
+            "cannot call 'self.run_functional()'",
+        ),
+        (
+            "random_into_self",
+            "random_into(self.count, 5);",
+            "cannot mutate 'self'",
+        ),
+        (
+            "inc_lt_self",
+            "if inc_lt(&mut self.count, 5) { temp[0] = 1; }",
+            "cannot mutably borrow 'self'",
+        ),
+        (
+            "dec_gt_self",
+            "if dec_gt(&mut self.count, 0) { temp[0] = 1; }",
+            "cannot mutably borrow 'self'",
+        ),
+        (
+            "borrow_arg_self",
+            "bump_ref(&mut self.count);",
+            "cannot mutably borrow 'self'",
+        ),
+        (
+            "call_mut_helper",
+            "self.mut_helper();",
+            "cannot call '&mut self' method 'mut_helper'",
+        ),
+        (
+            "call_mut_tree",
+            "self.mut_tree();",
+            "cannot call '&mut self' method 'mut_tree'",
+        ),
+        (
+            "sneak_free_me_write",
+            "sneak_me_write();",
+            "cannot mutate 'self'",
+        ),
+        ("sneak_free_raw", "sneak_raw();", "cannot use 'raw { ... }'"),
+    ];
+    for (name, body, needle) in cases {
+        expect_err(&format!("ro_{name}"), &make("&self", body), needle);
+        compile_ok(&format!("mut_{name}"), &make("&mut self", body));
+    }
+
+    // `self.init()` re-runs state initializers and functional score stores, so calling it from
+    // `&self` is rejected whenever the object has auto-initialized states (even if `fn init(&self)`
+    // itself is read-only), and allowed when `fn init(&self)` has only `#[slot(N)]` uninitialized states.
+    expect_err(
+        "ro_calls_init_with_state_init",
+        r#"object "Init Mut" {
+    guid: 0x7F95_0010;
+    state count: i16 = 5;
+    impl Object {
+        fn init(&self) {}
+    }
+    #[bhav] fn check(&self) {
+        self.init()?;
+    }
+}
+"#,
+        "cannot call '&mut self' method 'init'",
+    );
+    compile_ok(
+        "ro_calls_pure_init_ok",
+        r#"object "Init Pure" {
+    guid: 0x7F95_0011;
+    #[slot(0)] state attr_0: i16;
+    impl Object {
+        fn init(&self) {
+            temp[0] = self.attr_0;
+        }
+    }
+    #[bhav] fn check(&self) {
+        self.init()?;
+    }
+}
+"#,
+    );
+}
+
+#[test]
+fn numbered_state_attr_n_lifting_preserves_objd_num_attributes_and_lints_clean() {
+    // An object with `attributes: 0;` still gets 8 runtime attribute slots in the VM.
+    // Static `self.attr[0..=7]` accesses lift to `#[slot(N)] state attr_N: i16;` (only used slots!),
+    // while `attributes: 0;` stays preserved in the OBJD and `Init` is left untouched.
+    let src = r#"object "Zero Attrs" {
+    guid: 0x7F95_0007;
+    price: 20;
+    attributes: 0;
+
+    #[bhav(id = 4300, label = "Touch")]
+    fn touch(&mut self) {
+        self.attr[0] = 1;
+        self.attr[3] += 2;
+        temp[1] = self.attr[7];
+        self.attr[8] = 4;
+    }
+}
+"#;
+
+    let original = compile_ok("zero_attrs.antics", src);
+    let orig_iff = Iff::parse(original.iff_bytes.clone()).expect("parse orig iff");
+    let orig_objd = orig_iff
+        .chunks
+        .iter()
+        .find(|c| &c.tag == b"OBJD")
+        .expect("OBJD");
+    // Word 27 of OBJD (offset 4 + 27*2 = 58..60) is `num_attributes`.
+    let read_num_attrs = |iff: &Iff| -> u16 {
+        let objd = iff.chunks.iter().find(|c| &c.tag == b"OBJD").expect("OBJD");
+        let d = iff.data(objd);
+        u16::from_le_bytes([d[4 + 27 * 2], d[4 + 27 * 2 + 1]])
+    };
+    assert_eq!(
+        read_num_attrs(&orig_iff),
+        0,
+        "original OBJD must have attributes: 0"
+    );
+    let _ = orig_objd;
+
+    let report =
+        decompile_iff_to_v2_report(&orig_iff, &DecompileV2Options::default()).expect("lift");
+    assert!(report.compiled, "{}", report.source);
+    assert!(
+        report
+            .trees
+            .iter()
+            .all(|t| matches!(t.check, TreeCheck::Identical | TreeCheck::Equivalent)),
+        "{:?}\n{}",
+        report.trees,
+        report.source
+    );
+
+    // Preserves `attributes: 0;`, emits ONLY used `#[slot(N)] state attr_N: i16;`, and uses `self.attr_N`.
+    assert!(
+        report.source.contains("attributes: 0;"),
+        "{}",
+        report.source
+    );
+    for used in [
+        "#[slot(0)] state attr_0: i16;",
+        "#[slot(3)] state attr_3: i16;",
+        "#[slot(7)] state attr_7: i16;",
+        "self.attr_0 = 1;",
+        "self.attr_3 += 2;",
+        "temp[1] = self.attr_7;",
+        "self.attr[8] = 4;",
+    ] {
+        assert!(
+            report.source.contains(used),
+            "missing `{used}` in:\n{}",
+            report.source
+        );
+    }
+    for unused in ["attr_1", "attr_2", "attr_4", "attr_5", "attr_6"] {
+        assert!(
+            !report.source.contains(unused),
+            "unexpected unused `{unused}` in:\n{}",
+            report.source
+        );
+    }
+
+    // Recompiling lifted source preserves `OBJD.num_attributes == 0` and has 0 lint warnings.
+    let recompiled = compile_ok("lifted_zero_attrs.antics", &report.source);
+    let recomp_iff = Iff::parse(recompiled.iff_bytes).expect("parse recomp iff");
+    assert_eq!(
+        read_num_attrs(&recomp_iff),
+        0,
+        "recompiled OBJD must keep num_attributes == 0"
+    );
+    assert!(is_v2_formatted(&report.source).expect("lifted formatted"));
+    let diags = lint_v2_source(&report.source, "lifted_zero_attrs.antics").expect("lint");
+    assert!(
+        diags.is_empty(),
+        "expected 0 lint warnings on lifted output, got: {diags:#?}"
+    );
+}
+
+#[test]
+fn stack_obj_clobber_lint_skips_self_user_methods_but_flags_self_reads_and_builtins() {
+    // Calling `self.helper(sim)` after reassigning `stack_obj` does NOT trigger
+    // `stack_obj_clobber_after_self`, while reading `self.count` or calling `self.remove()` DOES.
+    let clean = r#"object "Clobber Precision" {
+    guid: 0x7F95_0008;
+    state count: i16 = 0;
+
+    #[bhav] fn helper(&self, sim: Sim) {
+        temp[0] = sim.age;
+    }
+
+    #[bhav] fn caller(&self, sim: Sim, other: ObjectId) {
+        stack_obj = other;
+        self.helper(sim);
+    }
+}
+"#;
+    let diags = lint_v2_source(clean, "clobber_clean.antics").expect("lint clean");
+    assert!(
+        !diags
+            .iter()
+            .any(|d| d.rule == "stack_obj_clobber_after_self"),
+        "self.helper(sim) must not false-positive: {diags:#?}"
+    );
+
+    let dirty_field = r#"object "Clobber Field" {
+    guid: 0x7F95_0009;
+    state count: i16 = 0;
+
+    #[bhav] fn caller(&self, sim: Sim, other: ObjectId) {
+        stack_obj = other;
+        temp[0] = self.count;
+    }
+}
+"#;
+    let diags = lint_v2_source(dirty_field, "clobber_field.antics").expect("lint dirty field");
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.rule == "stack_obj_clobber_after_self"),
+        "self.count read after stack_obj clobber must still warn: {diags:#?}"
+    );
+
+    let dirty_builtin = r#"object "Clobber Builtin" {
+    guid: 0x7F95_000A;
+
+    #[bhav] fn caller(&mut self, sim: Sim, other: ObjectId) {
+        stack_obj = other;
+        self.remove();
+    }
+}
+"#;
+    let diags =
+        lint_v2_source(dirty_builtin, "clobber_builtin.antics").expect("lint dirty builtin");
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.rule == "stack_obj_clobber_after_self"),
+        "self.remove() after stack_obj clobber must still warn: {diags:#?}"
+    );
+}

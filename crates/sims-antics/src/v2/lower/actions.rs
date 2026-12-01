@@ -41,6 +41,9 @@ impl<'a> TreeLowerer<'a> {
         };
         let kind_name = &kind_name;
         let kspan = &kspan;
+        if self.is_self_receiver_expr(receiver) {
+            self.check_self_mutable(span, "call 'self.run_functional()'")?;
+        }
         let (target_air, target_ty) = self.lower_value_expr(receiver)?;
         // A lenient engine word is the number it holds, as an `i16` receiver is.
         let target_ty = numeric_view(target_ty);
@@ -562,7 +565,8 @@ impl<'a> TreeLowerer<'a> {
         match target {
             V2Expr::Bool(_, b) => Ok(*b),
             V2Expr::Ident(_, n) if n == "stack_obj" => Ok(true),
-            V2Expr::Ident(_, n) if self.is_self_ident(n) => {
+            V2Expr::Ident(ispan, n) if self.is_self_ident(n) => {
+                self.check_self_readable(n, *ispan)?;
                 Ok(matches!(self.tree_ctx, TreeContext::SimOnObject { .. }))
             }
             V2Expr::Ident(_, n) if self.is_my_ident(n) => Ok(false),
@@ -827,6 +831,7 @@ impl<'a> TreeLowerer<'a> {
                     ),
                 ));
             }
+            self.check_self_mutable(target.span(), &format!("call '{prim}(self)'"))?;
             match self.tree_ctx {
                 TreeContext::ObjectSelf => "me",
                 TreeContext::SimOnObject { .. } if self.self_stack_target() == "stack_obj" => {

@@ -998,36 +998,38 @@ mod harness_tests {
     state seen: i16 = 0;
 
     // A main that does not return: the lot update between turns runs it.
-    main {
-        loop {
-            sleep(1);
+    impl Object {
+        fn run(&mut self) {
+            loop {
+                sleep(1);
+            }
         }
     }
 
     const beep: Sound = Sound::preset("chime", wav: "runner_beep");
 
     #[bhav(id = 4400, label = "Bump")]
-    fn bump() {
+    fn bump(&mut self) {
         self.count += 1;
         play_sound(beep);
         return true;
     }
 
     #[bhav(id = 4401, label = "Nap")]
-    fn nap() {
+    fn nap(&mut self) {
         sleep(3);
         self.count += 10;
     }
 
     #[bhav(id = 4402, label = "Loop")]
-    fn loop_forever() {
+    fn loop_forever(&mut self) {
         while 0 == 0 {
             self.count += 1;
         }
     }
 
     #[bhav(id = 4403, label = "Ask")]
-    fn ask() {
+    fn ask(&mut self) {
         if g::probe() {
             return true;
         }
@@ -1035,12 +1037,12 @@ mod harness_tests {
     }
 
     #[bhav(id = 4404, label = "Look", args = 1)]
-    fn look() {
+    fn look(&mut self) {
         self.seen = param[0];
     }
 
     #[bhav(id = 4405, label = "Pay")]
-    fn pay() {
+    fn pay(&mut self) {
         if debit_funds(25) {
             return true;
         }
@@ -1048,8 +1050,8 @@ mod harness_tests {
     }
 
     interaction "Greet" {
-        guard(sim) => self.count < 5,
-        run(sim) {
+        guard(&self, sim) => self.count < 5,
+        run(&mut self, sim) {
             sim.motive.social += 10;
             dialog(kind: yes_no, title: "Probe", message: "Hello?", buttons: ("Yes", "No"));
             self.seen = 1;
@@ -1506,27 +1508,29 @@ object "Runner Roomy" {
 
     state level: i16 = 2;
 
-    main {
-        loop {
-            sleep(1);
+    impl Object {
+        fn run(&mut self) {
+            loop {
+                sleep(1);
+            }
         }
     }
 
     #[bhav(id = 4500, label = "Raise")]
-    fn raise() {
+    fn raise(&mut self) {
         self.room_impact = 7;
         self.refresh(RefreshMode::RecountRoom);
         return true;
     }
 
     #[bhav(id = 4501, label = "Quiet")]
-    fn quiet() {
+    fn quiet(&mut self) {
         self.room_impact = 7;
         return true;
     }
 
     #[bhav(id = 4502, label = "Later")]
-    fn later() {
+    fn later(&mut self) {
         sleep(2);
         self.room_impact = 4;
         self.refresh(RefreshMode::RecountRoom);
@@ -1544,9 +1548,11 @@ object "Runner Roomy" {
 
     state charge: i16 = 9;
 
-    main {
-        loop {
-            sleep(1);
+    impl Object {
+        fn run(&mut self) {
+            loop {
+                sleep(1);
+            }
         }
     }
 }
@@ -1761,21 +1767,23 @@ expect = { objects = { other = { attrs = { charge = 1, 0 = 1 } } } }
     state count: i16 = 0;
     state seen: i16 = 0;
 
-    main {
-        loop {
-            sleep(1);
+    impl Object {
+        fn run(&mut self) {
+            loop {
+                sleep(1);
+            }
         }
     }
 
     interaction "Zap" {
         flags: 4,
-        run(sim) {
+        run(&mut self, sim) {
             self.count += 100;
         }
     }
 
     interaction "Chain" {
-        run(sim) {
+        run(&mut self, sim) {
             self.seen += 1;
             let target = self;
             stack_obj = sim;
@@ -1784,20 +1792,20 @@ expect = { objects = { other = { attrs = { charge = 1, 0 = 1 } } } }
     }
 
     interaction "Tail" {
-        run(sim) {
+        run(&mut self, sim) {
             self.seen += 10;
         }
     }
 
     interaction "Ask" {
-        run(sim) {
+        run(&mut self, sim) {
             dialog(kind: text_entry, title: "Flow", message: "Name?", buttons: ("Save",));
             self.seen = 7;
         }
     }
 
     interaction "Relax" {
-        run(sim) {
+        run(&mut self, sim) {
             set_motive_change(fun, 10, 100);
             sleep(2);
             clear_motive_changes();
@@ -1995,18 +2003,20 @@ expect = { attrs = { count = 13 }, sim = { person = { 27 = 0 } } }
     state seen: i16 = 0;
     state fault: i16 = 0;
 
-    main {
-        loop {
-            sleep(1);
+    impl Object {
+        fn run(&mut self) {
+            loop {
+                sleep(1);
+            }
         }
     }
 
     interaction "Watch Room" {
-        guard(sim) {
+        guard(&mut self, sim) {
             if self.fault == 1 { raw { call 300(); } }
             return true;
         }
-        run(sim) {
+        run(&mut self, sim) {
             sleep(2);
             if sim.motive.room == 73 { self.seen = 1; } else { self.seen = 2; }
         }
@@ -2014,23 +2024,23 @@ expect = { attrs = { count = 13 }, sim = { person = { 27 = 0 } } }
 
     interaction "Debug Label" {
         flags: 128,
-        run(sim) {
+        run(&mut self, sim) {
             self.seen = 3;
         }
     }
 
     interaction "Check Twice" {
-        guard(sim) {
+        guard(&mut self, sim) {
             self.seen += 1;
             return self.seen < 3;
         }
-        run(sim) {
+        run(&mut self, sim) {
             if self.seen == 2 { self.seen = 4; } else { self.seen = 5; }
         }
     }
 
     #[bhav(id = 4410, label = "Remove Self")]
-    fn remove_self() {
+    fn remove_self(&mut self) {
         destroy_self(no_yield: true);
         sleep(1);
         return true;
@@ -2244,15 +2254,17 @@ expect = { result = "unavailable" }
     state count: i16 = 0;
     state seen: i16 = 0;
 
-    main {
-        loop {
-            sleep(1);
+    impl Object {
+        fn run(&mut self) {
+            loop {
+                sleep(1);
+            }
         }
     }
 
     interaction "Zap" {
         flags: 4,
-        run(sim) {
+        run(&mut self, sim) {
             self.count += 100;
             let target = self;
             stack_obj = sim;
@@ -2261,23 +2273,23 @@ expect = { result = "unavailable" }
     }
 
     interaction "Tail" {
-        run(sim) {
+        run(&mut self, sim) {
             self.seen += 10;
         }
     }
 
     interaction "Labeled" {
-        guard(sim) {
+        guard(&self, sim) {
             action_label(table: 301, index: 1);
             return true;
         }
-        run(sim) {
+        run(&mut self, sim) {
             self.seen += 20;
         }
     }
 
     interaction "Relax" {
-        run(sim) {
+        run(&mut self, sim) {
             set_motive_change(fun, 30000, 100);
             sleep(2);
             clear_motive_changes();
@@ -2295,18 +2307,20 @@ expect = { result = "unavailable" }
 
     state count: i16 = 0;
 
-    main {
-        loop {
-            sleep(1);
+    impl Object {
+        fn run(&mut self) {
+            loop {
+                sleep(1);
+            }
         }
     }
 
     interaction "No Entry" {
-        guard(sim) {
+        guard(&self, sim) {
             dialog(kind: yes_no, title: "Review", message: "Continue?", buttons: ("Yes", "No"), inform: true);
             return false;
         }
-        run(sim) {
+        run(&mut self, sim) {
             self.count += 1;
         }
     }
@@ -2558,7 +2572,7 @@ expect = { attrs = { count = 4, 0 = 9 } }
     fn two_definitions(dir: &Path) -> (PathBuf, u32) {
         two_definitions_with(
             dir,
-            "main {\n        loop {\n            sleep(1);\n        }\n    }",
+            "impl Object {\n    fn run(&mut self) {\n            loop {\n                sleep(1);\n            }\n        }\n}",
         )
     }
 
@@ -2572,11 +2586,11 @@ expect = { attrs = { count = 4, 0 = 9 } }
     state n: i16 = 0;
     {main}
     interaction "Alpha" {{
-        guard(sim) {{
+        guard(&mut self, sim) {{
             if self.n == 7 {{ raw {{ call 300(); }} }}
             return true;
         }}
-        run(sim) {{
+        run(&mut self, sim) {{
             self.n += 1;
         }}
     }}
@@ -2787,11 +2801,11 @@ expect = { result = "yield" }
         }
         let bed = pack.join("objects/open-double-bed.antics");
         let src = std::fs::read_to_string(&bed).unwrap();
-        if !src.contains("\n    main {") {
+        if !src.contains("\n    impl Object {") {
             let at = src.find("\nobject \"").expect("the bed's object");
             let open = at + src[at..].find('{').unwrap() + 1;
             let text = format!(
-                "{}\n    main {{\n        loop {{\n            sleep(1);\n        }}\n    }}\n{}",
+                "{}\n    impl Object {{\n        fn run(&mut self) {{\n            loop {{\n                sleep(1);\n            }}\n        }}\n    }}\n{}",
                 &src[..open],
                 &src[open..]
             );
@@ -2939,12 +2953,14 @@ expect = { result = "yield" }
 
     state count: i16 = 0;
 
-    main {
-        return true;
+    impl Object {
+        fn run(&mut self) {
+            return true;
+        }
     }
 
     interaction "Poke" {
-        run(sim) {
+        run(&mut self, sim) {
             self.count += 1;
         }
     }
@@ -2959,8 +2975,10 @@ expect = { result = "yield" }
 
     state count: i16 = 0;
 
-    main {
-        return true;
+    impl Object {
+        fn run(&mut self) {
+            return true;
+        }
     }
 }
 "#;
@@ -3087,9 +3105,11 @@ expect = { result = true, turns = 0 }
     guid: 0x7E00_7E23;
     price: 1;
     sprite: Sprite::procedural("floor_lamp", primary: #101010, accent: #202020, trim: #303030);
-    main { return true; }
+    impl Object {
+        fn run(&mut self) { return true; }
+    }
     #[bhav(label = "Probe")]
-    fn probe() {
+    fn probe(&mut self) {
         raw { call 8191(); }
     }
 }
@@ -3148,20 +3168,22 @@ expect = { result = "yield" }
     guid: 0x7E00_7E24;
     price: 1;
     sprite: Sprite::procedural("floor_lamp", primary: #101010, accent: #202020, trim: #303030);
-    main { loop { sleep(1); } }
+    impl Object {
+        fn run(&mut self) { loop { sleep(1); } }
+    }
     interaction "Enable Decay" {
-        run(sim) {
+        run(&mut self, sim) {
             sleep(60);
             raw { my.person[29] := 0; }
         }
     }
     interaction "Wait" {
-        run(sim) {
+        run(&mut self, sim) {
             sleep(60);
         }
     }
     interaction "Short" {
-        run(sim) {
+        run(&mut self, sim) {
             sleep(10);
         }
     }
@@ -3230,15 +3252,17 @@ expect = { result = "ok", sim = { motives = { fun = 50 } } }
     guid: 0x7E00_7E25;
     price: 1;
     sprite: Sprite::procedural("floor_lamp", primary: #101010, accent: #202020, trim: #303030);
-    main { loop { sleep(1); } }
+    impl Object {
+        fn run(&mut self) { loop { sleep(1); } }
+    }
     state checked: i16 = 0;
     interaction "Probe" {
-        guard(sim) {
+        guard(&mut self, sim) {
             self.checked += 1;
             if self.checked == 2 { raw { call 300(); } }
             return true;
         }
-        run(sim) { self.checked += 10; }
+        run(&mut self, sim) { self.checked += 10; }
     }
 }
 "#;
@@ -3281,7 +3305,9 @@ expect = { error = "tree 0x012c is missing", attrs = { checked = 2 } }
     guid: 0x7E00_7E26;
     price: 1;
     sprite: Sprite::procedural("floor_lamp", primary: #101010, accent: #202020, trim: #303030);
-    main { create_object(0x7E007E26, mode: 6); }
+    impl Object {
+        fn run(&mut self) { create_object(0x7E007E26, mode: 6); }
+    }
 }
 "#,
             )],
@@ -3311,7 +3337,10 @@ expect = { error = "tree 0x012c is missing", attrs = { checked = 2 } }
         // A second definition of the subject's file whose Main returns too: the subject's
         // key is not its, so it still stops the case, naming it.
         let dir = scratch("idle-main-sibling");
-        let (_, beta) = two_definitions_with(&dir, "main {\n        return true;\n    }");
+        let (_, beta) = two_definitions_with(
+            &dir,
+            "impl Object {\n    fn run(&mut self) {\n            return true;\n        }\n}",
+        );
         let path = dir.join("sibling.test.toml");
         std::fs::write(
             &path,

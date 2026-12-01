@@ -19,7 +19,7 @@ pub template PlumbingFixture {
 
     const front: Slot = Slot::routing([0.0, -0.70, 0.0]);
 
-    fn complete_fixture_repair(sim: Sim, confirm_sfx: Sound) {
+    fn complete_fixture_repair(&mut self, sim: Sim, confirm_sfx: Sound) {
         self.broken = false;
         self.wear = 0;
         gain_skill(sim, Skill::Mechanical, mechanic_xp);

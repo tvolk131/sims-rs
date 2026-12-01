@@ -660,6 +660,7 @@ impl<'a> TreeLowerer<'a> {
                                 args,
                                 *span,
                                 InlineCallMode::TailCondition,
+                                false,
                             )?
                             .expect("tail bool helpers return a condition");
                         return Ok(Some(text));
@@ -674,6 +675,34 @@ impl<'a> TreeLowerer<'a> {
                     return Ok(None);
                 }
                 Ok(None)
+            }
+            V2Expr::MethodCall {
+                span,
+                receiver,
+                method,
+                type_args,
+                args,
+            } if type_args.is_empty()
+                && self.is_self_receiver_expr(receiver)
+                && self.env.trees.contains_key(method) =>
+            {
+                let sig = self
+                    .resolve_self_callable(method, *span)?
+                    .expect("tree exists");
+                match sig.ret {
+                    ResolvedReturnAbi::Bool
+                    | ResolvedReturnAbi::Result
+                    | ResolvedReturnAbi::OptionValue { .. } => {
+                        Ok(Some(self.prepare_callable_call(&sig, args, *span)?))
+                    }
+                    _ => Err(Error::at(
+                        *span,
+                        format!(
+                            "{} cannot be used as a condition (only '-> bool', '-> Result' and '-> Option<T>' calls can)",
+                            sig.display
+                        ),
+                    )),
+                }
             }
             V2Expr::MethodCall { method, .. } if method == "run_functional" => Ok(None),
             V2Expr::MethodCall {
@@ -719,6 +748,60 @@ impl<'a> TreeLowerer<'a> {
                 Ok(Some(self.lower_bitflag_predicate(
                     receiver, method, args, *span, false,
                 )?))
+            }
+            V2Expr::MethodCall {
+                span,
+                receiver,
+                method,
+                type_args,
+                args,
+            } if type_args.is_empty() && self.is_self_receiver_expr(receiver) => {
+                if let Some(sig) = self.resolve_self_callable(method, *span)? {
+                    return match sig.ret {
+                        ResolvedReturnAbi::Bool
+                        | ResolvedReturnAbi::Result
+                        | ResolvedReturnAbi::OptionValue { .. } => {
+                            Ok(Some(self.prepare_callable_call(&sig, args, *span)?))
+                        }
+                        _ => Err(Error::at(
+                            *span,
+                            format!(
+                                "{} cannot be used as a condition (only '-> bool', '-> Result' and '-> Option<T>' calls can)",
+                                sig.display
+                            ),
+                        )),
+                    };
+                }
+                if let Some((fn_mod, fn_decl, is_local)) =
+                    self.env
+                        .lookup_fn(&self.owner_module, method, self.in_object_scope)
+                {
+                    if self.helper_returns_condition(&fn_mod, &fn_decl, is_local)
+                        && self.has_single_inline_tail_return(&fn_decl)
+                    {
+                        let (text, _) = self
+                            .inline_helper_call_mode(
+                                &fn_mod,
+                                &fn_decl,
+                                is_local,
+                                args,
+                                *span,
+                                InlineCallMode::TailCondition,
+                                true,
+                            )?
+                            .expect("tail bool helpers return a condition");
+                        return Ok(Some(text));
+                    }
+                    return Ok(None);
+                }
+                let (val, ty) = self.lower_value_expr(expr)?;
+                if ty != ValueType::Bool {
+                    return Err(Error::at(
+                        expr.span(),
+                        "expected boolean condition (use an explicit comparison like 'x != 0')",
+                    ));
+                }
+                Ok(Some(format!("{val} != 0")))
             }
             _ => {
                 let (val, ty) = self.lower_value_expr(expr)?;
@@ -802,6 +885,20 @@ impl<'a> TreeLowerer<'a> {
                 }
                 Ok(None)
             }
+            V2Expr::MethodCall {
+                receiver,
+                method,
+                type_args,
+                ..
+            } if type_args.is_empty()
+                && self.is_self_receiver_expr(receiver)
+                && self.env.trees.contains_key(method) =>
+            {
+                if let Some(pos) = self.try_lower_simple_air_cond(expr)? {
+                    return Ok(Some(format!("!{pos}")));
+                }
+                Ok(None)
+            }
             V2Expr::MethodCall { method, .. } if method == "run_functional" => Ok(None),
             V2Expr::MethodCall {
                 span,
@@ -849,6 +946,16 @@ impl<'a> TreeLowerer<'a> {
                 Ok(Some(self.lower_bitflag_predicate(
                     receiver, method, args, *span, true,
                 )?))
+            }
+            V2Expr::MethodCall {
+                receiver,
+                type_args,
+                ..
+            } if type_args.is_empty() && self.is_self_receiver_expr(receiver) => {
+                if let Some(pos) = self.try_lower_simple_air_cond(expr)? {
+                    return Ok(Some(format!("!{pos}")));
+                }
+                Ok(None)
             }
             _ => {
                 let (val, ty) = self.lower_value_expr(expr)?;
@@ -936,7 +1043,10 @@ impl<'a> TreeLowerer<'a> {
                 method,
                 type_args,
                 args,
-            } if method == "run_functional" => {
+            } if method == "run_functional"
+                && !(self.is_self_receiver_expr(receiver)
+                    && self.env.trees.contains_key(method)) =>
+            {
                 if !type_args.is_empty() {
                     return Err(Error::at(
                         *span,
@@ -944,6 +1054,54 @@ impl<'a> TreeLowerer<'a> {
                     ));
                 }
                 self.emit_run_functional(receiver, args, *span, Some(dst_local))
+            }
+            V2Expr::MethodCall {
+                span,
+                receiver,
+                method,
+                type_args,
+                args,
+            } if type_args.is_empty()
+                && self.is_self_receiver_expr(receiver)
+                && !is_self_builtin_method(method) =>
+            {
+                if let Some(simple) = self.try_lower_simple_air_cond(expr)? {
+                    self.line(format!("if {simple} {{"));
+                    self.em.indent();
+                    self.emit_store(dst_local, ":=", "1");
+                    self.em.dedent();
+                    self.line("} else {".to_owned());
+                    self.em.indent();
+                    self.emit_store(dst_local, ":=", "0");
+                    self.em.dedent();
+                    self.line("}".to_owned());
+                    return Ok(());
+                }
+                if let Some((fn_mod, fn_decl, is_local)) =
+                    self.env
+                        .lookup_fn(&self.owner_module, method, self.in_object_scope)
+                {
+                    let (rv, vty) = self
+                        .inline_helper_call(&fn_mod, &fn_decl, is_local, args, *span, true)?
+                        .ok_or_else(|| {
+                            Error::at(
+                                *span,
+                                format!("void helper function '{method}' cannot be used as bool"),
+                            )
+                        })?;
+                    if vty != ValueType::Bool {
+                        let actual = self.env.display_value_type(&vty);
+                        return Err(Error::at(
+                            *span,
+                            format!(
+                                "helper function '{method}' returns '{actual}' and cannot be used directly as a bool condition (use an explicit comparison)"
+                            ),
+                        ));
+                    }
+                    self.emit_store(dst_local, ":=", &rv);
+                    return Ok(());
+                }
+                Err(Error::at(*span, format!("unknown method '.{method}(...)'")))
             }
             V2Expr::Call {
                 span,
@@ -1010,7 +1168,7 @@ impl<'a> TreeLowerer<'a> {
                             .lookup_fn(&self.owner_module, fname, self.in_object_scope)
                 {
                     let (rv, vty) = self
-                        .inline_helper_call(&fn_mod, &fn_decl, is_local, args, *span)?
+                        .inline_helper_call(&fn_mod, &fn_decl, is_local, args, *span, false)?
                         .ok_or_else(|| {
                             Error::at(
                                 *span,

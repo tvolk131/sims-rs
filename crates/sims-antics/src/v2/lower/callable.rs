@@ -7,14 +7,71 @@ use super::*;
 const MAX_BCON_ADDRESS: i64 = (191 << 7) | 127;
 
 impl<'a> TreeLowerer<'a> {
-    /// Whether a user `fn`, `#[bhav] fn`, or `extern` answers to `callee` (it then wins over a builtin
-    /// of the same name).
+    /// Whether a receiverless user `fn`, `#[bhav] fn`, or `extern` answers to a bare `callee`
+    /// call (it then wins over a builtin of the same name). Methods with `&self`/`&mut self`
+    /// are called as `self.<name>(...)` and do not shadow bare builtin calls.
     pub(super) fn user_callable_named(&self, callee: &V2Expr, span: Span) -> Result<bool> {
-        if self.resolve_callable(callee, span)?.is_some() {
-            return Ok(true);
+        match callee {
+            V2Expr::Ident(_, name) => {
+                if self.in_object_scope
+                    && let Some(sig) = self.env.trees.get(name)
+                {
+                    return Ok(sig.receiver == SelfReceiver::None || self.inherit_tree);
+                }
+                if let Some((_, decl, _)) =
+                    self.env
+                        .lookup_fn(&self.owner_module, name, self.in_object_scope)
+                {
+                    return Ok(decl.receiver == SelfReceiver::None);
+                }
+                Ok(false)
+            }
+            _ => Ok(self.resolve_callable(callee, span)?.is_some()),
         }
-        Ok(matches!(callee, V2Expr::Ident(_, name)
-            if self.env.lookup_fn(&self.owner_module, name, self.in_object_scope).is_some()))
+    }
+
+    /// Resolves `self.<method>(...)` against object `#[bhav] fn`s and lifecycle hooks (`init`, `run`).
+    pub(super) fn resolve_self_callable(
+        &self,
+        method: &str,
+        span: Span,
+    ) -> Result<Option<CallableSig>> {
+        if !self.in_object_scope {
+            return Ok(None);
+        }
+        if let Some(sig) = self.env.trees.get(method) {
+            self.check_receiver_call(method, sig.receiver, true, span)?;
+            return Ok(Some(sig.clone()));
+        }
+        // A tree or helper `fn` named `init` / `run` / `main` wins over the lifecycle hook.
+        if self
+            .env
+            .lookup_fn(&self.owner_module, method, self.in_object_scope)
+            .is_none()
+        {
+            if method == "main" {
+                return Err(Error::at(
+                    span,
+                    "lifecycle hook 'main' was renamed to 'run': call 'self.run()' instead of 'self.main()'",
+                ));
+            }
+            if matches!(method, "init" | "run") {
+                return match self.env.lifecycle_trees.get(method) {
+                    Some(Ok(sig)) => {
+                        self.check_receiver_call(method, sig.receiver, true, span)?;
+                        Ok(Some(sig.clone()))
+                    }
+                    Some(Err(refusal)) => Err(Error::at(span, refusal.clone())),
+                    None => Err(Error::at(
+                        span,
+                        format!(
+                            "'self.{method}()' calls the object's 'impl Object {{ fn {method}(...) }}' hook, and it declares none"
+                        ),
+                    )),
+                };
+            }
+        }
+        Ok(None)
     }
 
     pub(super) fn resolve_callable(
@@ -27,30 +84,62 @@ impl<'a> TreeLowerer<'a> {
                 if self.in_object_scope
                     && let Some(sig) = self.env.trees.get(name)
                 {
+                    self.check_receiver_call(name, sig.receiver, false, span)?;
                     return Ok(Some(sig.clone()));
                 }
-                // A tree or helper `fn` named `init` / `main` wins over the block.
+                // Bare lifecycle calls `init()`, `main()`, `run()` are removed in favor of
+                // `self.init()` / `self.run()`.
                 if self.in_object_scope
-                    && matches!(name.as_str(), "init" | "main")
+                    && matches!(name.as_str(), "init" | "main" | "run")
                     && self
                         .env
                         .lookup_fn(&self.owner_module, name, self.in_object_scope)
                         .is_none()
                 {
-                    return match self.env.lifecycle_trees.get(name.as_str()) {
-                        Some(Ok(sig)) => Ok(Some(sig.clone())),
-                        Some(Err(refusal)) => Err(Error::at(span, refusal.clone())),
-                        None => Err(Error::at(
+                    if name == "main" {
+                        return Err(Error::at(
+                            span,
+                            "bare 'main()' was removed: call 'self.run()' to invoke the object's 'impl Object { fn run(...) }' hook",
+                        ));
+                    }
+                    if self.env.lifecycle_trees.contains_key(name.as_str()) {
+                        return Err(Error::at(
                             span,
                             format!(
-                                "'{name}()' calls the object's '{name}' block, and it declares none"
+                                "lifecycle hook '{name}' takes a receiver: call it as 'self.{name}()'"
                             ),
-                        )),
-                    };
+                        ));
+                    }
+                    return Err(Error::at(
+                        span,
+                        format!(
+                            "'{name}()' must be called as 'self.{name}()', and this object declares no 'impl Object {{ fn {name}(...) }}' hook"
+                        ),
+                    ));
                 }
                 Ok(None)
             }
             V2Expr::Path(_, segs) if segs.len() == 2 => {
+                if segs[0] == "Self" && self.in_object_scope {
+                    if let Some(sig) = self.env.trees.get(&segs[1]) {
+                        if !self.inherit_tree && sig.receiver != SelfReceiver::None {
+                            return Err(Error::at(
+                                span,
+                                format!(
+                                    "method '{}' takes '{}': call it as 'self.{}(...)'",
+                                    segs[1],
+                                    sig.receiver.as_str(),
+                                    segs[1]
+                                ),
+                            ));
+                        }
+                        return Ok(Some(sig.clone()));
+                    }
+                    return Err(Error::at(
+                        span,
+                        format!("'Self' has no '#[bhav] fn {}'", segs[1]),
+                    ));
+                }
                 let Some((decl_mod, is_local, decl)) =
                     self.env
                         .lookup_extern_mod(&self.owner_module, &segs[0], self.in_object_scope)
@@ -170,7 +259,7 @@ impl<'a> TreeLowerer<'a> {
                 return Err(Error::at(
                     span,
                     format!(
-                        "{} runs in the object's own context (it has no Sim parameter) and can only be called from init/main/load/reset/cleanup or other object trees",
+                        "{} runs in the object's own context (it has no Sim parameter) and can only be called from 'impl Object' hooks (init/run/load/reset/cleanup) or other object trees",
                         sig.display
                     ),
                 ));
@@ -637,20 +726,31 @@ impl<'a> TreeLowerer<'a> {
             V2Expr::Try { inner, .. } => (inner.as_ref(), true),
             other => (other, false),
         };
-        let V2Expr::Call {
-            span,
-            callee,
-            type_args,
-            args,
-        } = call_expr
-        else {
-            return Ok(None);
-        };
-        if !type_args.is_empty() {
-            return Ok(None);
-        }
-        let Some(sig) = self.resolve_callable(callee, *span)? else {
-            return Ok(None);
+        let (sig, args, span) = match call_expr {
+            V2Expr::Call {
+                span,
+                callee,
+                type_args,
+                args,
+            } if type_args.is_empty() => {
+                let Some(sig) = self.resolve_callable(callee, *span)? else {
+                    return Ok(None);
+                };
+                (sig, args.as_slice(), *span)
+            }
+            V2Expr::MethodCall {
+                span,
+                receiver,
+                method,
+                type_args,
+                args,
+            } if type_args.is_empty() && self.is_self_receiver_expr(receiver) => {
+                let Some(sig) = self.resolve_self_callable(method, *span)? else {
+                    return Ok(None);
+                };
+                (sig, args.as_slice(), *span)
+            }
+            _ => return Ok(None),
         };
         if !matches!(
             (&sig.ret, is_try),
@@ -662,7 +762,7 @@ impl<'a> TreeLowerer<'a> {
         ) {
             return Ok(None);
         }
-        self.lower_callable_value(&sig, args, *span, is_try, true)
+        self.lower_callable_value(&sig, args, span, is_try, true)
             .map(Some)
     }
 

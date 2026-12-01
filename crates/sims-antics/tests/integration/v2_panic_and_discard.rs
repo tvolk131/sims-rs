@@ -42,7 +42,7 @@ object "Polish" {{
     guid: 0x7F40_0280;
     state n: i16;
     {items}
-    #[bhav] fn t(sim: Sim) {{ {body} }}
+    #[bhav] fn t(&mut self, sim: Sim) {{ {body} }}
 }}
 "#
     )
@@ -158,7 +158,7 @@ mod panic_macro {
             format!(
                 r#"object "Polish" {{
     guid: 0x7F40_0281;
-    #[bhav] #[ret(temp = 0)] fn t(sim: Sim) -> i16 {{ {body} }}
+    #[bhav] #[ret(temp = 0)] fn t(&mut self, sim: Sim) -> i16 {{ {body} }}
 }}
 "#
             )
@@ -233,24 +233,20 @@ mod discard_let {
     #[id(258)] fn try_light(power: i16) -> Result;
 }"#;
 
-    const HELPERS: &str = "fn ok() -> bool { self.n == 1 }
-    fn fallible() -> Result { if self.n == 2 { panic!(); } true }
-    fn val() -> i16 { self.n = 3; 7 }
-    fn noop() { self.n = 4; }
-    #[bhav] fn b(sim: Sim) -> bool { self.n == 5 }";
+    const HELPERS: &str = "fn ok(&mut self) -> bool { self.n == 1 }\n    fn fallible(&mut self) -> Result { if self.n == 2 { panic!(); } true }\n    fn val(&mut self) -> i16 { self.n = 3; 7 }\n    fn noop(&mut self) { self.n = 4; }\n    #[bhav] fn b(&mut self, sim: Sim) -> bool { self.n == 5 }";
 
     /// A bool, `Result` or predicate expression: the same nodes as `if expr {}`.
     #[test]
     fn bool_and_result_discards_match_empty_if() {
         for expr in [
-            "ok()",
-            "fallible()",
-            "b(sim)",
+            "self.ok()",
+            "self.fallible()",
+            "self.b(sim)",
             "g::try_light(3)",
             "globals::set_up_object()",
             "stack_obj.run_functional(4)",
             "self.n == 6",
-            "!ok()",
+            "!self.ok()",
         ] {
             same_iff(
                 expr,
@@ -266,8 +262,8 @@ mod discard_let {
     #[test]
     fn value_calls_match_call_statement() {
         for expr in [
-            "noop()",
-            "val()",
+            "self.noop()",
+            "self.val()",
             "sleep(1)",
             "stack_obj.play_sound(3)",
             // Builtins whose statement differs from their condition: the statement wins.
@@ -296,7 +292,7 @@ mod discard_let {
             "g::try_light(3)?",
             "g::doubled(3)?",
             "(self.n == 1)?",
-            "fallible()?",
+            "self.fallible()?",
         ] {
             same_iff(
                 expr,
@@ -388,7 +384,7 @@ mod discard_let {
     fn discard_in_a_copied_const_region() {
         let src = r#"object "Polish" {
     guid: 0x7F40_0282;
-    #[bhav] fn t() {
+    #[bhav] fn t(&mut self) {
         let shown = 7;
         const K = if temp[0] == 0 { 1 } else { 2 };
         let _ = 0;
@@ -435,8 +431,8 @@ mod discard_let {
         let src = sim_obj(
             &format!("use std::globals::*;\n{EXTERN}"),
             HELPERS,
-            "let _ = ok(); let _ = fallible(); let _ = b(sim); let _ = g::try_light(3); \
-             let _ = stack_obj.run_functional(4); let _ = noop(); let _ = 1; \
+            "let _ = self.ok(); let _ = self.fallible(); let _ = self.b(sim); let _ = g::try_light(3); \
+             let _ = stack_obj.run_functional(4); let _ = self.noop(); let _ = 1; \
              let _ = 2; let _ = sim;",
         );
         let air = air("noloc.antics", &src);
@@ -467,13 +463,13 @@ mod discard_let {
     /// `let _ = f()?;` on a `Result<bool>` does not test the payload: it is `f()?;`.
     #[test]
     fn try_on_result_bool_does_not_test_the_payload() {
-        let items = "#[bhav] #[ret(temp = 1)] fn flag(sim: Sim) -> Result<bool> { temp[1] == 2 }";
+        let items = "#[bhav] #[ret(temp = 1)] fn flag(&mut self, sim: Sim) -> Result<bool> { temp[1] == 2 }";
         same_iff(
-            "flag(sim)?",
+            "self.flag(sim)?",
             "",
             items,
-            "let _ = flag(sim)?; self.n = 9;",
-            "flag(sim)?; self.n = 9;",
+            "let _ = self.flag(sim)?; self.n = 9;",
+            "self.flag(sim)?; self.n = 9;",
         );
     }
 
@@ -553,8 +549,8 @@ mod discard_let {
         for read in [
             "for _ in 0..2 { self.n = _; }",
             "let _ = 1; self.n = _;",
-            "let _ = ok(); if _ { self.n = 1; }",
-            "let _ = val() + 1; self.n = _ + 1;",
+            "let _ = self.ok(); if _ { self.n = 1; }",
+            "let _ = self.val() + 1; self.n = _ + 1;",
         ] {
             expect_err(
                 "read.antics",
@@ -589,8 +585,8 @@ mod discard_let {
             "named",
             "",
             HELPERS,
-            "let x = val(); let _ = ok(); self.n = x;",
-            "let x = val(); if ok() {} self.n = x;",
+            "let x = self.val(); let _ = self.ok(); self.n = x;",
+            "let x = self.val(); if self.ok() {} self.n = x;",
         );
         let src = sim_obj("", "", "let mut x = 1; x += 1; self.n = x;");
         iff("mut.antics", &src);

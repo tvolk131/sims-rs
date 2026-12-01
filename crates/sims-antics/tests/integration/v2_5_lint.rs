@@ -17,6 +17,13 @@ fn obj(uses: &str, members: &str) -> String {
 
 /// Tree `probe` under `attr` (`#[bhav(..)]` and any other attribute) running `body`.
 fn tree(uses: &str, attr: &str, params: &str, body: &str) -> String {
+    let params = if attr.contains("context = inherit") || params.starts_with('&') {
+        params.to_owned()
+    } else if params.is_empty() {
+        "&mut self".to_owned()
+    } else {
+        format!("&mut self, {params}")
+    };
     obj(
         uses,
         &format!("    {attr} fn probe({params}) {{\n{body}\n    }}"),
@@ -245,7 +252,9 @@ fn no_pin_is_offered_where_it_cannot_be_written_or_tried() {
         // A lifecycle tree takes the pin since v2.6 (`v2_6_lint.rs`), once.
         obj(
             "",
-            &format!("    #[frame(keep_layout)] main {{\n{BODY}\n        {raw}\n    }}"),
+            &format!(
+                "    impl Object {{\n        #[frame(keep_layout)]\n        fn run(&mut self) {{\n    {BODY}\n            {raw}\n        }}\n    }}"
+            ),
         ),
     ] {
         iff(&source);
@@ -292,7 +301,7 @@ fn fixed(header: &str, body: &str) -> String {
     obj(
         "use std::globals::*;\n",
         &format!(
-            "    #[bhav(id = 4201)] fn show(x: i16) {{\n        dialog(kind: ok, title: \"T\", message: \"Value: $Local:0\");\n    }}\n    #[bhav(label = \"Probe\"{header})] fn probe(sim: Sim) {{\n{body}\n    }}"
+            "    #[bhav(id = 4201)] fn show(&mut self, x: i16) {{\n        dialog(kind: ok, title: \"T\", message: \"Value: $Local:0\");\n    }}\n    #[bhav(label = \"Probe\"{header})] fn probe(&mut self, sim: Sim) {{\n{body}\n    }}"
         ),
     )
 }

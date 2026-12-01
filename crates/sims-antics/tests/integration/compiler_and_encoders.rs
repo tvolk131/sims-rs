@@ -990,14 +990,14 @@ fn pack_dir_rejects_variant_guid_collisions_across_objects() {
         std::fs::write(
             dir.join("objects/first.antics"),
             "object \"First\" {\n    guid: 0x7F51_0001;\n    state level: i16;\n    \
-             init { self.level = 1; }\n    variant \"First Variant\" { guid: 0x7F51_0002 }\n}\n",
+             impl Object { fn init(&mut self) { self.level = 1; } }\n    variant \"First Variant\" { guid: 0x7F51_0002 }\n}\n",
         )
         .expect("write first");
         std::fs::write(
             dir.join("objects/second.antics"),
             format!(
                 "object \"Second\" {{\n    guid: {second_guid};\n    state level: i16;\n    \
-                 init {{ self.level = 2; }}\n}}\n"
+                 impl Object {{ fn init(&mut self) {{ self.level = 2; }} }}\n}}\n"
             ),
         )
         .expect("write second");

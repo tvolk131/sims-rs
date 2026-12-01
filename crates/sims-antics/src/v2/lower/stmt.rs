@@ -133,6 +133,9 @@ impl<'a> TreeLowerer<'a> {
                 pad4: None,
             } => {
                 self.reject_read_only_sim_slot(target)?;
+                if self.expr_targets_self(target) {
+                    self.check_self_mutable(*span, "mutate 'self'")?;
+                }
                 let lval = self.resolve_lvalue(target)?;
                 let target_ty = lval.value_type().clone();
                 // Handle bitflags `flag_set` / `flag_clear` explicitly (1-based bit index!).
@@ -261,6 +264,9 @@ impl<'a> TreeLowerer<'a> {
                 lock_expr,
                 body,
             } => {
+                if self.expr_targets_self(lock_expr) {
+                    self.check_self_mutable(*span, "lock a field on 'self'")?;
+                }
                 let lval = self.resolve_lvalue(lock_expr)?;
                 if *lval.value_type() != ValueType::Bool {
                     return Err(Error::at(
@@ -331,10 +337,14 @@ impl<'a> TreeLowerer<'a> {
                 let saved_bindings = self.var_scopes.clone();
                 let owner_module = self.owner_module.clone();
                 let in_object_scope = self.in_object_scope;
+                let self_receiver = self.self_receiver;
+                let current_fn_label = self.current_fn_label.clone();
                 if let Some(frame) = self.cleanup_scopes.last_mut() {
                     frame.cleanups.push(CleanupAction::Defer {
                         owner_module,
                         in_object_scope,
+                        self_receiver,
+                        current_fn_label,
                         body: body.clone(),
                         saved_bindings,
                     });
@@ -1139,6 +1149,9 @@ impl<'a> TreeLowerer<'a> {
             }
             V2Stmt::Expr { span: _, expr } => self.lower_expr_stmt(expr),
             V2Stmt::RawAir { span, code } => {
+                if self.self_receiver == SelfReceiver::Ref {
+                    self.check_self_mutable(*span, "use 'raw { ... }'")?;
+                }
                 self.raw_blocks += 1;
                 let layout_free = raw_block_is_layout_free(code);
                 // Discarded code emits nothing, so only emitted raw blocks count.
@@ -1358,6 +1371,25 @@ impl<'a> TreeLowerer<'a> {
                         aliased = true;
                     }
                 },
+                V2Expr::MethodCall {
+                    receiver, method, ..
+                } if matches!(receiver.as_ref(), V2Expr::Ident(_, r) if r == "self")
+                    && !is_self_builtin_method(method) =>
+                {
+                    if let Some((fn_mod, fn_decl, is_local)) =
+                        self.env.lookup_fn(owner_mod, method, allow_local)
+                        && (self.stmts_may_alias_local(&fn_decl.body, &fn_mod, is_local, depth + 1)
+                            || fn_decl
+                                .params
+                                .iter()
+                                .filter_map(|p| p.default.as_ref())
+                                .any(|def| {
+                                    self.expr_may_alias_local(def, &fn_mod, is_local, depth + 1)
+                                }))
+                    {
+                        aliased = true;
+                    }
+                }
                 _ => {}
             }
         });
@@ -1835,6 +1867,25 @@ impl<'a> TreeLowerer<'a> {
             V2Expr::Try { .. } => return self.lower_stmt(&as_stmt),
             V2Expr::Call { span, callee, .. } => (*span, Some(callee.as_ref())),
             V2Expr::MethodCall { method, .. } if method == "run_functional" => (span, None),
+            V2Expr::MethodCall {
+                span: mc_span,
+                receiver,
+                method,
+                ..
+            } if self.is_self_receiver_expr(receiver) && !is_self_builtin_method(method) => {
+                if !self.env.trees.contains_key(method)
+                    && let Some((module, decl, true)) =
+                        self.env
+                            .lookup_fn(&self.owner_module, method, self.in_object_scope)
+                {
+                    return if self.helper_returns_condition(&module, &decl, true) {
+                        self.lower_stmt(&as_if)
+                    } else {
+                        self.lower_stmt(&as_stmt)
+                    };
+                }
+                (*mc_span, None)
+            }
             V2Expr::MethodCall { .. } => return self.lower_builtin_discard(span, init),
             // A literal has nothing to evaluate (an unused `let y = 1;` leaves no node either).
             V2Expr::Int(..) | V2Expr::Bool(..) | V2Expr::Str(..) => {
@@ -2049,23 +2100,31 @@ impl<'a> TreeLowerer<'a> {
         then_body: &[V2Stmt],
         else_body: &[V2Stmt],
     ) -> Result<()> {
-        let sig = match init {
+        let (sig, cspan, args) = match init {
             V2Expr::Call {
                 span: cspan,
                 callee,
                 type_args,
-                ..
-            } if type_args.is_empty() => self.resolve_callable(callee, *cspan)?,
-            _ => None,
-        };
-        let V2Expr::Call {
-            span: cspan, args, ..
-        } = init
-        else {
-            return Err(Error::at(span, IF_LET_NEEDS_OPTION_TREE));
-        };
-        let Some(sig) = sig else {
-            return Err(Error::at(span, IF_LET_NEEDS_OPTION_TREE));
+                args,
+            } if type_args.is_empty() => {
+                let Some(sig) = self.resolve_callable(callee, *cspan)? else {
+                    return Err(Error::at(span, IF_LET_NEEDS_OPTION_TREE));
+                };
+                (sig, *cspan, args.as_slice())
+            }
+            V2Expr::MethodCall {
+                span: cspan,
+                receiver,
+                method,
+                type_args,
+                args,
+            } if type_args.is_empty() && self.is_self_receiver_expr(receiver) => {
+                let Some(sig) = self.resolve_self_callable(method, *cspan)? else {
+                    return Err(Error::at(span, IF_LET_NEEDS_OPTION_TREE));
+                };
+                (sig, *cspan, args.as_slice())
+            }
+            _ => return Err(Error::at(span, IF_LET_NEEDS_OPTION_TREE)),
         };
         let ResolvedReturnAbi::OptionValue { ty, temp } = &sig.ret else {
             return Err(Error::at(
@@ -2078,7 +2137,7 @@ impl<'a> TreeLowerer<'a> {
         };
         let temp = *temp;
         let final_ty = self.some_binding_type("if let", span, name, ty_ann, ty.clone())?;
-        let call = self.prepare_callable_call(&sig, args, *cspan)?;
+        let call = self.prepare_callable_call(&sig, args, cspan)?;
         self.line(format!("if {call} {{"));
         self.em.indent();
         self.push_scope(ScopeFrame::block());
@@ -2156,18 +2215,30 @@ impl<'a> TreeLowerer<'a> {
             return Ok(());
         }
 
-        // Form 3: `let Some(v) = f(..) else { ... };` on a `#[ret(temp = N)] -> Option<T>` tree:
-        // the call's false exit runs the else block, and `v` is the value its true exit left in
-        // `temp[N]`.
-        if let V2Expr::Call {
-            span: cspan,
-            callee,
-            type_args,
-            args,
-        } = init
-            && type_args.is_empty()
-            && let Some(sig) = self.resolve_callable(callee, *cspan)?
-        {
+        // Form 3: `let Some(v) = f(..) else { ... };` or `let Some(v) = self.f(..) else { ... };`
+        // on a `#[ret(temp = N)] -> Option<T>` tree: the call's false exit runs the else block,
+        // and `v` is the value its true exit left in `temp[N]`.
+        let opt_callable = match init {
+            V2Expr::Call {
+                span: cspan,
+                callee,
+                type_args,
+                args,
+            } if type_args.is_empty() => self
+                .resolve_callable(callee, *cspan)?
+                .map(|sig| (sig, *cspan, args.as_slice())),
+            V2Expr::MethodCall {
+                span: cspan,
+                receiver,
+                method,
+                type_args,
+                args,
+            } if type_args.is_empty() && self.is_self_receiver_expr(receiver) => self
+                .resolve_self_callable(method, *cspan)?
+                .map(|sig| (sig, *cspan, args.as_slice())),
+            _ => None,
+        };
+        if let Some((sig, cspan, args)) = opt_callable {
             let ResolvedReturnAbi::OptionValue { ty, temp } = &sig.ret else {
                 return Err(Error::at(
                     span,
@@ -2179,7 +2250,7 @@ impl<'a> TreeLowerer<'a> {
             };
             let temp = *temp;
             let final_ty = self.some_binding_type("let", span, name, ty_ann, ty.clone())?;
-            let call = self.prepare_callable_call(&sig, args, *cspan)?;
+            let call = self.prepare_callable_call(&sig, args, cspan)?;
             self.line(format!("if !{call} {{"));
             self.em.indent();
             self.push_scope(ScopeFrame::block());
@@ -2488,6 +2559,19 @@ impl<'a> TreeLowerer<'a> {
                 {
                     return self.emit_callable_stmt(&sig, args, *cspan, true);
                 }
+                if let V2Expr::MethodCall {
+                    span: cspan,
+                    receiver,
+                    method,
+                    type_args,
+                    args,
+                } = inner.as_ref()
+                    && type_args.is_empty()
+                    && self.is_self_receiver_expr(receiver)
+                    && let Some(sig) = self.resolve_self_callable(method, *cspan)?
+                {
+                    return self.emit_callable_stmt(&sig, args, *cspan, true);
+                }
                 // Generic `cond?;` on a bool expression: `if !cond { return error; }`.
                 let desugared = V2Stmt::If {
                     span: *span,
@@ -2562,6 +2646,7 @@ impl<'a> TreeLowerer<'a> {
                             return Ok(());
                         }
                         "destroy_self" => {
+                            self.check_self_mutable(*span, "call 'destroy_self()'")?;
                             let flags = self.remove_object_flags("destroy_self", args)?;
                             let target = match self.tree_ctx {
                                 TreeContext::ObjectSelf => "me",
@@ -2576,6 +2661,7 @@ impl<'a> TreeLowerer<'a> {
                             return Ok(());
                         }
                         "set_graphic" => {
+                            self.check_self_mutable(*span, "call 'set_graphic()'")?;
                             if args.len() != 1 || args[0].name.is_some() {
                                 return Err(Error::at(
                                     *span,
@@ -2625,8 +2711,9 @@ impl<'a> TreeLowerer<'a> {
                                 self.env
                                     .lookup_fn(&self.owner_module, fname, self.in_object_scope)
                             {
-                                let _ = self
-                                    .inline_helper_call(&fn_mod, &fn_decl, is_local, args, *span)?;
+                                let _ = self.inline_helper_call(
+                                    &fn_mod, &fn_decl, is_local, args, *span, false,
+                                )?;
                                 return Ok(());
                             }
                             if fname == "set_dynamic_sprite" {
@@ -2661,120 +2748,150 @@ impl<'a> TreeLowerer<'a> {
                 method,
                 type_args,
                 args,
-            } => match method.as_str() {
-                "run_functional" => {
-                    if !type_args.is_empty() {
-                        return Err(Error::at(
-                            *span,
-                            "type arguments on run_functional are only valid inside 'let Some(x) = obj.run_functional::<T>(...)'",
-                        ));
-                    }
-                    self.emit_run_functional(receiver, args, *span, None)?;
-                    Ok(())
+            } => {
+                if self.is_self_receiver_expr(receiver)
+                    && type_args.is_empty()
+                    && let Some(sig) = self.resolve_self_callable(method, *span)?
+                {
+                    return self.emit_callable_stmt(&sig, args, *span, false);
                 }
-                // `x.play_sound(s)`, `x.stop_all_sounds()`, `x.refresh(mode)`: the builtin with
-                // `target: x` (the same primitive as the call form).
-                "play_sound" | "stop_all_sounds" | "refresh" => {
-                    if !type_args.is_empty() {
-                        return Err(Error::at(
-                            *span,
-                            format!("'.{method}()' does not accept type arguments"),
-                        ));
+                match method.as_str() {
+                    "run_functional" => {
+                        if !type_args.is_empty() {
+                            return Err(Error::at(
+                                *span,
+                                "type arguments on run_functional are only valid inside 'let Some(x) = obj.run_functional::<T>(...)'",
+                            ));
+                        }
+                        self.emit_run_functional(receiver, args, *span, None)?;
+                        Ok(())
                     }
-                    if let Some(a) = args.iter().find(|a| a.name.as_deref() == Some("target")) {
-                        return Err(Error::at(
-                            a.span,
-                            format!("'.{method}()' takes no 'target:'; the receiver is the target"),
-                        ));
-                    }
-                    let mut full = args.clone();
-                    if method == "refresh" {
-                        // `x.refresh(mode)`: its one positional argument is the mode.
-                        for a in &mut full {
-                            if a.name.is_none() {
-                                a.name = Some("mode".to_owned());
+                    // `x.play_sound(s)`, `x.stop_all_sounds()`, `x.refresh(mode)`: the builtin with
+                    // `target: x` (the same primitive as the call form).
+                    "play_sound" | "stop_all_sounds" | "refresh" => {
+                        if !type_args.is_empty() {
+                            return Err(Error::at(
+                                *span,
+                                format!("'.{method}()' does not accept type arguments"),
+                            ));
+                        }
+                        if let Some(a) = args.iter().find(|a| a.name.as_deref() == Some("target")) {
+                            return Err(Error::at(
+                                a.span,
+                                format!(
+                                    "'.{method}()' takes no 'target:'; the receiver is the target"
+                                ),
+                            ));
+                        }
+                        let mut full = args.clone();
+                        if method == "refresh" {
+                            // `x.refresh(mode)`: its one positional argument is the mode.
+                            for a in &mut full {
+                                if a.name.is_none() {
+                                    a.name = Some("mode".to_owned());
+                                }
                             }
                         }
-                    }
-                    full.push(CallArg {
-                        span: receiver.span(),
-                        name: Some("target".to_owned()),
-                        value: (**receiver).clone(),
-                    });
-                    match method.as_str() {
-                        "refresh" => {
-                            let prim = self
-                                .format_prim_builtin("refresh", &full, *span)?
-                                .expect("refresh is a primitive builtin");
-                            self.line(format!("{prim};"));
-                        }
-                        _ => {
-                            let (prim, on_self) = if method == "play_sound" {
-                                self.format_play_sound(&full, *span)?
-                            } else {
-                                self.format_stop_all_sounds(&full)?
-                            };
-                            if on_self {
-                                self.emit_on_self(prim);
-                            } else {
+                        full.push(CallArg {
+                            span: receiver.span(),
+                            name: Some("target".to_owned()),
+                            value: (**receiver).clone(),
+                        });
+                        match method.as_str() {
+                            "refresh" => {
+                                let prim = self
+                                    .format_prim_builtin("refresh", &full, *span)?
+                                    .expect("refresh is a primitive builtin");
                                 self.line(format!("{prim};"));
                             }
+                            _ => {
+                                let (prim, on_self) = if method == "play_sound" {
+                                    self.format_play_sound(&full, *span)?
+                                } else {
+                                    self.format_stop_all_sounds(&full)?
+                                };
+                                if on_self {
+                                    self.emit_on_self(prim);
+                                } else {
+                                    self.line(format!("{prim};"));
+                                }
+                            }
                         }
+                        Ok(())
                     }
-                    Ok(())
-                }
-                // `sim.debit_funds(n)` / `sim.credit_funds(n)`: the Sim's household budget (the
-                // lot's family; the same primitive as `debit_funds(n)`).
-                "debit_funds" | "credit_funds" => {
-                    let s = self.format_budget_method(receiver, method, type_args, args, *span)?;
-                    self.line(format!("{s};"));
-                    Ok(())
-                }
-                "set" | "clear" | "set_all" | "clear_all" => {
-                    if !type_args.is_empty() {
-                        return Err(Error::at(
-                            *span,
-                            format!("'.{method}()' does not accept type arguments"),
-                        ));
+                    // `sim.debit_funds(n)` / `sim.credit_funds(n)`: the Sim's household budget (the
+                    // lot's family; the same primitive as `debit_funds(n)`).
+                    "debit_funds" | "credit_funds" => {
+                        let s =
+                            self.format_budget_method(receiver, method, type_args, args, *span)?;
+                        self.line(format!("{s};"));
+                        Ok(())
                     }
-                    self.emit_bitflag_mutate(receiver, method, args, *span)
-                }
-                // `x.push_interaction(menu: ...)`: `push_interaction(object: x, menu: ...)`.
-                "push_interaction" => {
-                    if !type_args.is_empty() {
-                        return Err(Error::at(
-                            *span,
-                            "'.push_interaction()' does not accept type arguments",
-                        ));
+                    "set" | "clear" | "set_all" | "clear_all" => {
+                        if !type_args.is_empty() {
+                            return Err(Error::at(
+                                *span,
+                                format!("'.{method}()' does not accept type arguments"),
+                            ));
+                        }
+                        self.emit_bitflag_mutate(receiver, method, args, *span)
                     }
-                    if let Some(a) = args
-                        .iter()
-                        .find(|a| a.name.is_none() || a.name.as_deref() == Some("object"))
-                    {
-                        return Err(Error::at(
-                            a.span,
-                            "'.push_interaction()' takes named arguments; the receiver is the object",
-                        ));
+                    // `x.push_interaction(menu: ...)`: `push_interaction(object: x, menu: ...)`.
+                    "push_interaction" => {
+                        if !type_args.is_empty() {
+                            return Err(Error::at(
+                                *span,
+                                "'.push_interaction()' does not accept type arguments",
+                            ));
+                        }
+                        if let Some(a) = args
+                            .iter()
+                            .find(|a| a.name.is_none() || a.name.as_deref() == Some("object"))
+                        {
+                            return Err(Error::at(
+                                a.span,
+                                "'.push_interaction()' takes named arguments; the receiver is the object",
+                            ));
+                        }
+                        let mut full = vec![CallArg {
+                            span: receiver.span(),
+                            name: Some("object".to_owned()),
+                            value: (**receiver).clone(),
+                        }];
+                        full.extend(args.iter().cloned());
+                        let prim = self
+                            .format_prim_builtin("push_interaction", &full, *span)?
+                            .expect("push_interaction is a primitive builtin");
+                        self.line(format!("{prim};"));
+                        Ok(())
                     }
-                    let mut full = vec![CallArg {
-                        span: receiver.span(),
-                        name: Some("object".to_owned()),
-                        value: (**receiver).clone(),
-                    }];
-                    full.extend(args.iter().cloned());
-                    let prim = self
-                        .format_prim_builtin("push_interaction", &full, *span)?
-                        .expect("push_interaction is a primitive builtin");
-                    self.line(format!("{prim};"));
-                    Ok(())
+                    "remove" => {
+                        let prim = self.format_remove_method(receiver, type_args, args, *span)?;
+                        self.line(format!("{prim};"));
+                        Ok(())
+                    }
+                    _ => {
+                        if self.is_self_receiver_expr(receiver) {
+                            if !type_args.is_empty() {
+                                return Err(Error::at(
+                                    *span,
+                                    format!("'.{method}()' does not accept type arguments"),
+                                ));
+                            }
+                            if let Some((fn_mod, fn_decl, is_local)) =
+                                self.env
+                                    .lookup_fn(&self.owner_module, method, self.in_object_scope)
+                            {
+                                let _ = self.inline_helper_call(
+                                    &fn_mod, &fn_decl, is_local, args, *span, true,
+                                )?;
+                                return Ok(());
+                            }
+                        }
+                        Err(Error::at(*span, format!("unknown method '.{method}(...)'")))
+                    }
                 }
-                "remove" => {
-                    let prim = self.format_remove_method(receiver, type_args, args, *span)?;
-                    self.line(format!("{prim};"));
-                    Ok(())
-                }
-                _ => Err(Error::at(*span, format!("unknown method '.{method}(...)'"))),
-            },
+            }
             other => Err(Error::at(
                 other.span(),
                 "expression has no effect as a statement",
@@ -2818,7 +2935,11 @@ impl<'a> TreeLowerer<'a> {
             ));
         }
         let derefed = self.maybe_auto_deref_mut_ref(receiver);
-        let lval = self.resolve_lvalue(derefed.as_ref().unwrap_or(receiver))?;
+        let target_expr = derefed.as_ref().unwrap_or(receiver);
+        if self.expr_targets_self(target_expr) {
+            self.check_self_mutable(span, &format!("mutate 'self' via '.{method}()'"))?;
+        }
+        let lval = self.resolve_lvalue(target_expr)?;
         let ValueType::Bitflags(key) = lval.value_type().clone() else {
             return Err(Error::at(
                 span,

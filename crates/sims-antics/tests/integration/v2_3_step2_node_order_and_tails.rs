@@ -98,7 +98,7 @@ fn obj(items: &str) -> String {
 /// One tree `t` (id 4200) with `attrs` added to its `#[bhav(..)]`, and the `items` it uses.
 fn obj_with(attrs: &str, items: &str, body: &str) -> String {
     obj(&format!(
-        "{items}\n    #[bhav(id = 4200{attrs})] fn t(x: i16) -> bool {{ {body} }}"
+        "{items}\n    #[bhav(id = 4200{attrs})] fn t(&mut self, x: i16) -> bool {{ {body} }}"
     ))
 }
 
@@ -166,7 +166,7 @@ fn share_tails_merges_duplicated_arms_and_loops() {
 #[test]
 fn share_tails_is_opt_in_and_keeps_distinct_nodes() {
     // The other trees of the object build the same bytes.
-    let other = "#[bhav(id = 4201)] fn u() { self.n = 1; self.n = 1; }";
+    let other = "#[bhav(id = 4201)] fn u(&mut self) { self.n = 1; self.n = 1; }";
     let plain = compile(&obj_with("", other, DUPLICATED_ARMS));
     let shared = compile(&obj_with(", share_tails", other, DUPLICATED_ARMS));
     assert_eq!(
@@ -223,10 +223,7 @@ fn pins(case: &str, extra: &str, items: &str, body: &str) {
     assert_eq!(nodes(&tree(&same, 4200).instructions), nodes(p), "{case}");
 }
 
-const HALVE: &str = "#[bhav(id = 4202)] #[ret(temp = 2)] fn halve(x: i16) -> Option<i16> {
-        if x < 2 { return None; }
-        Some(x / 2)
-    }";
+const HALVE: &str = "#[bhav(id = 4202)] #[ret(temp = 2)] fn halve(&mut self, x: i16) -> Option<i16> {\n        if x < 2 { return None; }\n        Some(x / 2)\n    }";
 
 #[test]
 fn node_order_pins_every_kind_of_body() {
@@ -252,7 +249,7 @@ fn node_order_pins_every_kind_of_body() {
         "if let",
         "",
         HALVE,
-        "if let Some(h) = halve(x) { self.n = h; } else { self.m = 1; } true",
+        "if let Some(h) = self.halve(x) { self.n = h; } else { self.m = 1; } true",
     );
     pins(
         "raw block",
@@ -266,7 +263,9 @@ fn node_order_pins_every_kind_of_body() {
 #[test]
 fn node_order_applies_to_lifecycle_trees_and_air() {
     // A lifecycle tree takes the header fields too.
-    let src = obj("#[bhav(id = 4210)] init { if self.n == 1 { self.m = 2; } self.m = 1; }");
+    let src = obj(
+        "impl Object { #[bhav(id = 4210)] fn init(&mut self) { if self.n == 1 { self.m = 2; } self.m = 1; } }",
+    );
     let plain = compile(&src);
     let p = &tree(&plain, 4210).instructions;
     let order = reversed_order(p.len());
@@ -357,7 +356,7 @@ fn node_order_is_checked() {
     );
     // `#[frame(..)]` takes them too.
     let framed = obj(&format!(
-        "#[bhav(id = 4200)] #[frame(share_tails, node_order = [{}])] fn t(x: i16) -> bool {{ {body} }}",
+        "#[bhav(id = 4200)] #[frame(share_tails, node_order = [{}])] fn t(&mut self, x: i16) -> bool {{ {body} }}",
         list(&all)
     ));
     compile(&framed);
@@ -489,9 +488,9 @@ fn share_tails_closes_frame_headroom() {
 fn rewrites_keep_calls_that_read_the_nodes_after_them() {
     // A call with inline arguments to a callee whose frame holds more than four arguments
     // reads the rest from the nodes after the call, which share_tails and node_order move.
-    const WIDE: &str = "#[bhav(id = 4201, args = 6)] fn wide(a: i16) -> bool { true }";
+    const WIDE: &str = "#[bhav(id = 4201, args = 6)] fn wide(&mut self, a: i16) -> bool { true }";
     let src = |attrs: &str, body: &str| format!("{EXTERNS}\n{}", obj_with(attrs, WIDE, body));
-    let wide_body = "if wide(1) { self.n = 1; } true";
+    let wide_body = "if self.wide(1) { self.n = 1; } true";
     compile(&src("", wide_body));
     expect_err(
         &src(", share_tails", wide_body),
@@ -505,7 +504,7 @@ fn rewrites_keep_calls_that_read_the_nodes_after_them() {
     // Through temps (more than four arguments, or none) the callee reads no node: fine.
     compile(&src(
         ", share_tails",
-        "if wide(temp[0]) { self.n = 1; } true",
+        "if self.wide(temp[0]) { self.n = 1; } true",
     ));
 
     // A narrow callee is listed in the `.air` header, and the tree shares tails.
@@ -562,14 +561,7 @@ fn review_round_1_rewrite_soundness() {
     // A sibling whose frame is inferred from its body (param[4]: five arguments) is checked by
     // the frame it compiles to, whatever its signature says.
     let inferred = obj(
-        "#[bhav(id = 4201)] fn wide() -> bool { raw { my.attr[0] := param[4]; } true }
-    #[bhav(id = 4200, node_order = [0, 2, 1, 3])] fn caller() {
-        raw {
-            call 4201(1) -> true: true, false: false;
-            op 2 (0,0,0,0,0,2,7,7) -> true: true, false: true;
-            op 3 (0,0,0,0,0,0,0,0) -> true: true, false: true;
-        }
-    }",
+        "#[bhav(id = 4201)] fn wide(&mut self) -> bool { raw { my.attr[0] := param[4]; } true }\n    #[bhav(id = 4200, node_order = [0, 2, 1, 3])] fn caller(&mut self) {\n        raw {\n            call 4201(1) -> true: true, false: false;\n            op 2 (0,0,0,0,0,2,7,7) -> true: true, false: true;\n            op 3 (0,0,0,0,0,0,0,0) -> true: true, false: true;\n        }\n    }",
     );
     expect_err(
         &inferred,
@@ -587,7 +579,7 @@ fn review_round_1_rewrite_soundness() {
 }}
 {}",
             obj(&format!(
-                "#[bhav(id = 4200, share_tails)] fn caller() -> bool {{ {body} }}"
+                "#[bhav(id = 4200, share_tails)] fn caller(&mut self) -> bool {{ {body} }}"
             ))
         )
     };
@@ -671,18 +663,7 @@ fn review_round_2_callee_libraries_and_frames() {
 
     // An inlined module helper sees only its module's declaration, but the object's own wider
     // declaration of the same ID still refuses the rewrite.
-    let src = "extern mod small { #[id(290)] fn narrow(a: i16) -> bool; }
-fn test_call() -> bool { small::narrow(1) }
-object \"Conflict\" {
-    guid: 0x7F40_02D0;
-    extern mod big { #[id(290)] fn wide(a: i16, b: i16, c: i16, d: i16, e: i16) -> bool; }
-    state n: i16;
-    #[bhav(id = 4200, node_order = [0, 2, 1])] fn caller() -> bool {
-        if test_call() { self.n = 1; } else { raw { op 3 (0,0,0,0,0,0,0,0); } }
-        true
-    }
-}
-";
+    let src = "extern mod small { #[id(290)] fn narrow(a: i16) -> bool; }\nfn test_call() -> bool { small::narrow(1) }\nobject \"Conflict\" {\n    guid: 0x7F40_02D0;\n    extern mod big { #[id(290)] fn wide(a: i16, b: i16, c: i16, d: i16, e: i16) -> bool; }\n    state n: i16;\n    #[bhav(id = 4200, node_order = [0, 2, 1])] fn caller(&mut self) -> bool {\n        if test_call() { self.n = 1; } else { raw { op 3 (0,0,0,0,0,0,0,0); } }\n        true\n    }\n}\n";
     expect_err(src, "another declaration gives a wider frame");
 
     // A semi-global's library depends on the object that runs the call: no declaration lists
@@ -691,7 +672,7 @@ object \"Conflict\" {
         format!(
             "extern mod lib {{ #[id(8192)] fn one(a: i16) -> bool; }}\n{}",
             obj(&format!(
-                "#[bhav(id = 4200, share_tails)] fn caller() -> bool {{ {body} }}"
+                "#[bhav(id = 4200, share_tails)] fn caller(&mut self) -> bool {{ {body} }}"
             ))
         )
     };
@@ -710,8 +691,12 @@ object \"Conflict\" {
 fn light_names_object_data_word_51() {
     let same = |a: &str, b: &str| {
         let (x, y) = (
-            compile(&obj(&format!("#[bhav(id = 4220)] fn t() {{ {a} }}"))),
-            compile(&obj(&format!("#[bhav(id = 4220)] fn t() {{ {b} }}"))),
+            compile(&obj(&format!(
+                "#[bhav(id = 4220)] fn t(&mut self) {{ {a} }}"
+            ))),
+            compile(&obj(&format!(
+                "#[bhav(id = 4220)] fn t(&mut self) {{ {b} }}"
+            ))),
         );
         assert_eq!(x.iff_bytes, y.iff_bytes, "{a} vs {b}");
     };
@@ -726,10 +711,10 @@ fn light_names_object_data_word_51() {
     );
     // A state of the same name still wins on `self`.
     let x = compile(&obj(
-        "state light: i16;\n    #[bhav(id = 4220)] fn t() { self.light = 3; }",
+        "state light: i16;\n    #[bhav(id = 4220)] fn t(&mut self) { self.light = 3; }",
     ));
     let y = compile(&obj(
-        "state light: i16;\n    #[bhav(id = 4220)] fn t() { self.data[51] = 3; }",
+        "state light: i16;\n    #[bhav(id = 4220)] fn t(&mut self) { self.data[51] = 3; }",
     ));
     assert_ne!(x.iff_bytes, y.iff_bytes);
 }
@@ -766,7 +751,7 @@ fn locals_and_parameters_beside_temps_already_need_no_copy() {
     // tree beside a temp costs no copy (the step 2 review of #480's staging).
     let src = |body: &str| {
         format!(
-            "{EXTERNS}\nobject \"Staging\" {{\n    guid: 0x7F40_02D1;\n    state n: i16;\n    #[bhav(id = 4230)] fn t(x: i16) {{ {body} }}\n}}\n"
+            "{EXTERNS}\nobject \"Staging\" {{\n    guid: 0x7F40_02D1;\n    state n: i16;\n    #[bhav(id = 4230)] fn t(&mut self, x: i16) {{ {body} }}\n}}\n"
         )
     };
     for (body, stores) in [

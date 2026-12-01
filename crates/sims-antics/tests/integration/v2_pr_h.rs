@@ -68,7 +68,7 @@ fn out_operand_writes_do_not_keep_the_entry_save() {
     let air = expand(
         "outs.antics",
         &obj(r#"    #[bhav]
-    fn t(sim: Sim) {
+    fn t(&mut self, sim: Sim) {
         let a: i16;
         let ev: i16;
         random_into(a, 10);
@@ -81,14 +81,14 @@ fn out_operand_writes_do_not_keep_the_entry_save() {
         raw { if random(temp[0], 3) { temp[1] := 2; } }
     }
     #[bhav]
-    fn u(sim: Sim) {
+    fn u(&mut self, sim: Sim) {
         let a: i16;
         relationship(column: 0, dir: 0, flags: 0, value: a);
         stack_obj = sim.container;
         sim.attr[1] = a;
     }
     #[bhav]
-    fn v(sim: Sim) {
+    fn v(&mut self, sim: Sim) {
         let ev: i16;
         stack_obj = sim.container;
         animate(clip: 1, table: 0, events: 1, local: ev) |e| {
@@ -110,7 +110,7 @@ fn a_read_of_an_unwritten_out_operand_keeps_the_entry_save() {
     let air = expand(
         "unwritten.antics",
         &obj(r#"    #[bhav]
-    fn t(sim: Sim) {
+    fn t(&mut self, sim: Sim) {
         let a: i16;
         let ev: i16;
         random_into(a, 10);
@@ -120,7 +120,7 @@ fn a_read_of_an_unwritten_out_operand_keeps_the_entry_save() {
         sim.attr[1] = ev;
     }
     #[bhav]
-    fn u(sim: Sim) {
+    fn u(&mut self, sim: Sim) {
         let a: i16;
         let ev: i16;
         random_into(a, 10);
@@ -130,7 +130,7 @@ fn a_read_of_an_unwritten_out_operand_keeps_the_entry_save() {
         sim.attr[1] = ev;
     }
     #[bhav]
-    fn v(sim: Sim) {
+    fn v(&mut self, sim: Sim) {
         let a: i16;
         let ev: i16;
         random_into(a, 10);
@@ -159,7 +159,7 @@ fn sim_cells_do_not_clobber_the_stack_object() {
     let air = expand(
         "sim_cells.antics",
         &obj(r#"    #[bhav]
-    fn t(sim: Sim) {
+    fn t(&mut self, sim: Sim) {
         sim.attr[2] = sim.data[3];
         self.n = 1;
     }"#),
@@ -177,7 +177,7 @@ fn raw_blocks_that_restore_the_stack_object_drop_the_save() {
     let air = expand(
         "raw_restore.antics",
         &obj(r#"    #[bhav]
-    fn t(sim: Sim) {
+    fn t(&mut self, sim: Sim) {
         raw {
             local[0] := stack_obj;
             stack_obj := my.data[2];
@@ -207,7 +207,7 @@ fn text_formatting_keeps_user_locals_in_place() {
         "From $Local:0 to $Local:1",
     ];
     #[bhav]
-    fn t() {
+    fn t(&mut self) {
         let start = self.n;
         let stop = self.n + 4;
         dialog(kind: ok, title: NOTES[0], message: NOTES[1]);
@@ -230,7 +230,7 @@ fn relationship_value_takes_cells_and_constants() {
     let air = expand(
         "rel.antics",
         &obj(r#"    #[bhav]
-    fn t(sim: Sim) {
+    fn t(&mut self, sim: Sim) {
         let o = 0;
         relationship(column: 0, dir: 2, flags: 4, local: o, value: 25);
         relationship(column: 1, dir: 0, flags: 4, value: self.n);
@@ -268,7 +268,9 @@ fn relationship_value_takes_cells_and_constants() {
     ] {
         expect_err(
             name,
-            &obj(&format!("    #[bhav] fn t(sim: Sim) {{ {body} }}")),
+            &obj(&format!(
+                "    #[bhav] fn t(&mut self, sim: Sim) {{ {body} }}"
+            )),
             needle,
         );
     }
@@ -281,7 +283,7 @@ fn relationship_reads_store_into_their_local() {
     let air = expand(
         "rel_write.antics",
         &obj(r#"    #[bhav]
-    fn t(sim: Sim) {
+    fn t(&mut self, sim: Sim) {
         let score = 3;
         relationship(column: 0, dir: 0, flags: 0, value: score);
         self.n = score;
@@ -301,13 +303,13 @@ fn return_compare_keeps_its_operator() {
     let air = expand(
         "ret.antics",
         &obj(r#"    #[bhav]
-    fn a() { return self.n == 1; }
+    fn a(&mut self) { return self.n == 1; }
     #[bhav]
-    fn b() { return self.n != 1; }
+    fn b(&mut self) { return self.n != 1; }
     #[bhav]
-    fn c() { return !(self.n == 1); }
+    fn c(&mut self) { return !(self.n == 1); }
     #[bhav]
-    fn d() { if self.n != 1 { return true; } return false; }"#),
+    fn d(&mut self) { if self.n != 1 { return true; } return false; }"#),
     );
     assert!(tree(&air, "a").contains("if my.attr[0] == 1 {"));
     assert!(tree(&air, "b").contains("if my.attr[0] != 1 {"));
@@ -344,7 +346,7 @@ fn specialize_guid_into_a_primitive_operand() {
         &obj(r#"    const ITEM_A = 0x7F40_1001;
     const ITEM_B = 0x7F40_1002;
     #[bhav]
-    fn take(sim: Sim) {
+    fn take(&mut self, sim: Sim) {
         loop {
             const ITEM = match self.n {
                 1 => ITEM_A,
@@ -384,7 +386,7 @@ fn specialize_label_with_a_statement_between() {
     let air = expand(
         "spec_label.antics",
         &obj(r#"    #[bhav]
-    fn label(spell: i16) {
+    fn label(&mut self, spell: i16) {
         const LABEL = match spell {
             1 => 13,
             2 => 14,
@@ -421,7 +423,7 @@ fn specialize_a_tuple_into_a_two_statement_tail() {
     let air = expand(
         "spec_tuple.antics",
         &obj(r#"    #[bhav]
-    fn odds(sim: Sim) {
+    fn odds(&mut self, sim: Sim) {
         const (WEAR, ODDS) = if self.n == 1 {
             (10, 100)
         } else if self.n == 2 {
@@ -461,7 +463,7 @@ fn specialize_inline_builtin_operands() {
         "spec_inline.antics",
         &obj(r#"    const CLIP_C = 3;
     #[bhav]
-    fn anim(sim: Sim) {
+    fn anim(&mut self, sim: Sim) {
         let roll: i16;
         let ev: i16;
         random_into(roll, 3);
@@ -494,7 +496,7 @@ fn specialize_regions_patterns_and_nesting() {
         "spec_regions.antics",
         &obj(r#"    const LOW = 1;
     #[bhav]
-    fn t(k: i16) {
+    fn t(&mut self, k: i16) {
         const BASE = match k {
             1 => 10,
             _ => 20,
@@ -505,7 +507,7 @@ fn specialize_regions_patterns_and_nesting() {
         return true;
     }
     #[bhav]
-    fn u(k: i16) {
+    fn u(&mut self, k: i16) {
         const PICK = match k {
             0 => LOW,
             _ => 2,
@@ -523,7 +525,7 @@ fn specialize_regions_patterns_and_nesting() {
         return true;
     }
     #[bhav]
-    fn w(k: i16) {
+    fn w(&mut self, k: i16) {
         const UNUSED = match k {
             0 => 1,
             _ => return false,
@@ -610,7 +612,7 @@ fn specialize_rejects_unsound_bindings() {
         expect_err(
             name,
             &obj(&format!(
-                "    #[bhav] fn t(k: i16) {{ {body} return true; }}"
+                "    #[bhav] fn t(&mut self, k: i16) {{ {body} return true; }}"
             )),
             needle,
         );
@@ -621,7 +623,7 @@ fn specialize_rejects_unsound_bindings() {
 #[test]
 fn specialize_survives_fmt_and_lint() {
     let src = obj(r#"    #[bhav]
-    fn label(spell: i16) {
+    fn label(&mut self, spell: i16) {
         const LABEL = match spell {
             1 => 13,
             _ => return false,
@@ -671,7 +673,7 @@ fn raw_blocks_resolve_consts_and_tuning_entries() {
     }
 "#;
     let named = obj(&format!(
-        r#"{consts}    #[bhav(id = 4300)] fn t(sim: Sim) {{
+        r#"{consts}    #[bhav(id = 4300)] fn t(&mut self, sim: Sim) {{
         raw {{
             my.attr[SLOT] := SLOT;
             expr(my.attr[0] == SLOT) -> true: @done, false: exit;
@@ -689,7 +691,7 @@ fn raw_blocks_resolve_consts_and_tuning_entries() {
 "#
     ));
     let literal = obj(&format!(
-        r#"{consts}    #[bhav(id = 4300)] fn t(sim: Sim) {{
+        r#"{consts}    #[bhav(id = 4300)] fn t(&mut self, sim: Sim) {{
         raw {{
             my.attr[3] := 3;
             expr(my.attr[0] == 3) -> true: @done, false: exit;
@@ -730,7 +732,7 @@ fn raw_blocks_resolve_consts_and_tuning_entries() {
 #[test]
 fn raw_locals_shadow_consts_tree_wide() {
     let body = r#"    #[bhav(id = 4300)]
-    fn t() {
+    fn t(&mut self) {
         raw { temp[0] := k; }
         raw {
             local k;
@@ -774,7 +776,7 @@ fn bhav_locals(name: &str, src: &str, id: u16) -> u16 {
 #[test]
 fn slot_lets_pin_their_word_and_pack_the_rest() {
     let src = obj(r#"    #[bhav]
-    fn t(sim: Sim) {
+    fn t(&mut self, sim: Sim) {
         #[slot(3)] let ev: i16;
         let a = sim.attr[2];
         let b = sim.attr[3] + a;
@@ -811,7 +813,7 @@ fn slot_lets_share_words_with_raw_and_text() {
         "Left $Local:2",
     ];
     #[bhav]
-    fn u(sim: Sim) {
+    fn u(&mut self, sim: Sim) {
         #[slot(5)] let pref: i16;
         if sim.attr[0] == 1 {
             pref = sim.data[9];
@@ -825,7 +827,7 @@ fn slot_lets_share_words_with_raw_and_text() {
         }
     }
     #[bhav]
-    fn v() {
+    fn v(&mut self) {
         #[slot(2)] let left = self.n + 4;
         dialog(kind: ok, title: NOTES[0], message: NOTES[1]);
     }
@@ -854,7 +856,7 @@ fn slot_lets_reject_unsound_pins() {
     expect_err(
         "slot_twice.antics",
         &obj(r#"    #[bhav]
-    fn t() {
+    fn t(&mut self) {
         #[slot(1)] let a = 1;
         #[slot(1)] let b = 2;
         self.n = a + b;
@@ -869,14 +871,14 @@ fn slot_lets_reject_unsound_pins() {
         return a;
     }
     #[bhav]
-    fn t() { self.n = helper(); }
+    fn t(&mut self) { self.n = helper(); }
 "#),
         "not allowed in an inlined helper",
     );
     expect_err(
         "slot_push.antics",
         &obj(r#"    #[bhav]
-    fn go_run(sim: Sim) {
+    fn go_run(&mut self, sim: Sim) {
         #[slot(1)] let a = 1;
         let o = stack_obj;
         stack_obj = sim;
@@ -888,12 +890,14 @@ fn slot_lets_reject_unsound_pins() {
     );
     expect_err(
         "slot_range.antics",
-        &obj("    #[bhav] fn t() { #[slot(300)] let a = 1; self.n = a; }\n"),
+        &obj("    #[bhav] fn t(&mut self) { #[slot(300)] let a = 1; self.n = a; }\n"),
         "out of range",
     );
     expect_err(
         "slot_some.antics",
-        &obj("    #[bhav] fn t() { #[slot(1)] let Some(x) = find(PROBE) else { return; } }\n"),
+        &obj(
+            "    #[bhav] fn t(&mut self) { #[slot(1)] let Some(x) = find(PROBE) else { return; } }\n",
+        ),
         "applies to 'let x = ..;'",
     );
 }
@@ -902,7 +906,7 @@ fn slot_lets_reject_unsound_pins() {
 #[test]
 fn slot_lets_reuse_across_scopes_and_survive_fmt() {
     let src = obj(r#"    #[bhav]
-    fn t() {
+    fn t(&mut self) {
         if self.n == 1 {
             #[slot(2)] let a = 1;
             self.n = a;
@@ -933,16 +937,24 @@ fn slot_lets_reuse_across_scopes_and_survive_fmt() {
 /// `param[N]` below the declared count is addressable.
 #[test]
 fn lifecycle_blocks_take_frames() {
-    let src = obj(r#"    #[id(4100)] #[frame(args = 4, locals = 2)] main {
-        loop {
-            sleep(10);
-            self.n += param[3];
+    let src = obj(r#"    impl Object {
+        #[id(4100)]
+        #[frame(args = 4, locals = 2)]
+        fn run(&mut self) {
+            loop {
+                sleep(10);
+                self.n += param[3];
+            }
         }
+
+        #[frame(locals = 1, revision = 3)]
+        fn init(&mut self) {
+            self.n = 5;
+        }
+
+        #[frame(locals = 0)]
+        fn load(&mut self) { self.n = 0; }
     }
-    #[frame(locals = 1, revision = 3)] init {
-        self.n = 5;
-    }
-    #[frame(locals = 0)] load { self.n = 0; }
 "#);
     let air = expand("lifeframe.antics", &src);
     let headers: Vec<&str> = air.lines().filter(|l| l.starts_with("tree ")).collect();
@@ -965,12 +977,12 @@ fn lifecycle_blocks_take_frames() {
 fn lifecycle_frames_are_checked() {
     expect_err(
         "lifeempty.antics",
-        &obj("    #[frame(empty)] main { }\n"),
+        &obj("    impl Object { #[frame(empty)] fn run(&mut self) { } }\n"),
         "'empty' is only allowed on a standalone '#[bhav] fn'",
     );
     expect_err(
         "lifeparam.antics",
-        &obj("    main { self.n = param[0]; }\n"),
+        &obj("    impl Object { fn run(&mut self) { self.n = param[0]; } }\n"),
         "param",
     );
     expect_err(

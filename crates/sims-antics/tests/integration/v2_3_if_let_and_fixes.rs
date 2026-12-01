@@ -49,10 +49,7 @@ fn lines(v: &[&str]) -> Vec<String> {
 }
 
 /// A local `#[ret(temp = 2)] -> Option<i16>` tree.
-const HALVE: &str = "#[bhav] #[ret(temp = 2)] fn halve(x: i16) -> Option<i16> {
-        if x < 2 { return None; }
-        Some(x / 2)
-    }";
+const HALVE: &str = "#[bhav] #[ret(temp = 2)] fn halve(&mut self, x: i16) -> Option<i16> {\n        if x < 2 { return None; }\n        Some(x / 2)\n    }";
 
 /// A synthetic object: `items` as object members, then one object-context tree `t` running
 /// `body` (no Sim, so no entry save of the stack object).
@@ -63,7 +60,7 @@ object "V2.3 Step One" {{
     guid: 0x7F40_02C0;
     state n: i16;
     {items}
-    #[bhav] fn t() {{ {body} }}
+    #[bhav] fn t(&mut self) {{ {body} }}
 }}
 "#
     )
@@ -101,16 +98,16 @@ mod if_let {
             "let-else",
             "",
             HALVE,
-            "if let Some(h) = halve(self.n) { self.n = h; } else { return true; }",
-            "let Some(h) = halve(self.n) else { return true; }; self.n = h;",
+            "if let Some(h) = self.halve(self.n) { self.n = h; } else { return true; }",
+            "let Some(h) = self.halve(self.n) else { return true; }; self.n = h;",
         );
         // No else block.
         same_iff(
             "no else",
             "",
             HALVE,
-            "if let Some(h) = halve(self.n) { self.n = h; } self.n += 1;",
-            "if halve(self.n) { self.n = temp[2]; } self.n += 1;",
+            "if let Some(h) = self.halve(self.n) { self.n = h; } self.n += 1;",
+            "if self.halve(self.n) { self.n = temp[2]; } self.n += 1;",
         );
     }
 
@@ -120,10 +117,10 @@ mod if_let {
             "chain",
             GLOBALS,
             HALVE,
-            "if let Some(k) = halve(self.n) { self.n = k; } \
+            "if let Some(k) = self.halve(self.n) { self.n = k; } \
              else if let Some(c: ObjectId) = globals::find_companion() { stack_obj = c; } \
              else if self.n > 3 { self.n = 0; } else { self.n = 2; }",
-            "if halve(self.n) { self.n = temp[2]; } \
+            "if self.halve(self.n) { self.n = temp[2]; } \
              else if globals::find_companion() { stack_obj = temp[0]; } \
              else if self.n > 3 { self.n = 0; } else { self.n = 2; }",
         );
@@ -136,11 +133,11 @@ mod if_let {
         };
         bad(
             "after.antics",
-            "if let Some(k) = halve(self.n) { self.n = k; } self.n = k;",
+            "if let Some(k) = self.halve(self.n) { self.n = k; } self.n = k;",
         );
         bad(
             "in_else.antics",
-            "if let Some(k) = halve(self.n) { self.n = k; } else { self.n = k; }",
+            "if let Some(k) = self.halve(self.n) { self.n = k; } else { self.n = k; }",
         );
         // An outer `k` is shadowed only inside the then block.
         let a = air(
@@ -148,7 +145,7 @@ mod if_let {
             &obj(
                 "",
                 HALVE,
-                "let k = 5; if let Some(k) = halve(self.n) { self.n = k; } self.n = k;",
+                "let k = 5; if let Some(k) = self.halve(self.n) { self.n = k; } self.n = k;",
             ),
         );
         assert_eq!(
@@ -173,9 +170,9 @@ mod if_let {
     guid: 0x7F40_02C1;
     state n: i16;
     {HALVE}
-    fn h(x: i16) -> i16 {{ if let Some(k) = halve(x) {{ k + 1 }} else {{ 0 }} }}
-    #[bhav] fn a() -> bool {{ if let Some(k) = halve(self.n) {{ k > 2 }} else {{ false }} }}
-    #[bhav] fn b() {{ self.n = h(self.n); }}
+    fn h(&mut self, x: i16) -> i16 {{ if let Some(k) = self.halve(x) {{ k + 1 }} else {{ 0 }} }}
+    #[bhav] fn a(&mut self) -> bool {{ if let Some(k) = self.halve(self.n) {{ k > 2 }} else {{ false }} }}
+    #[bhav] fn b(&mut self) {{ self.n = self.h(self.n); }}
 }}
 "#
         );
@@ -253,12 +250,12 @@ mod if_let {
         let src = obj(
             GLOBALS,
             HALVE,
-            "if let Some(k) = halve(self.n) { self.n = k; } else if let Some(c: ObjectId) = globals::find_companion() { stack_obj = c; } else { self.n = 2; }",
+            "if let Some(k) = self.halve(self.n) { self.n = k; } else if let Some(c: ObjectId) = globals::find_companion() { stack_obj = c; } else { self.n = 2; }",
         );
         let formatted = format_v2_source(&src).expect("format");
         assert!(
             formatted.contains(
-                "        if let Some(k) = halve(self.n) {\n            self.n = k;\n        } else if let Some(c: ObjectId) = globals::find_companion() {\n            stack_obj = c;\n        } else {\n            self.n = 2;\n        }\n"
+                "        if let Some(k) = self.halve(self.n) {\n            self.n = k;\n        } else if let Some(c: ObjectId) = globals::find_companion() {\n            stack_obj = c;\n        } else {\n            self.n = 2;\n        }\n"
             ),
             "{formatted}"
         );
@@ -337,11 +334,11 @@ mod short_circuit_constant_leaf {
         let src = r#"object "Constant Leaf" {
     guid: 0x7F40_02C2;
     fn h1() -> bool { return temp[0] == 1 && false; }
-    #[bhav] fn a() -> bool { return temp[0] == 1 && false; }
-    #[bhav] fn b() -> bool { return temp[0] == 1 || true; }
-    #[bhav] fn e() -> bool { return temp[0] == 1 && true; }
-    #[bhav] fn f() -> bool { return h1(); }
-    #[bhav] fn n() -> bool { if h1() { temp[2] = 1; } return true; }
+    #[bhav] fn a(&mut self) -> bool { return temp[0] == 1 && false; }
+    #[bhav] fn b(&mut self) -> bool { return temp[0] == 1 || true; }
+    #[bhav] fn e(&mut self) -> bool { return temp[0] == 1 && true; }
+    #[bhav] fn f(&mut self) -> bool { return h1(); }
+    #[bhav] fn n(&mut self) -> bool { if h1() { temp[2] = 1; } return true; }
 }
 "#;
         let a = air("leaf.antics", src);
@@ -403,10 +400,10 @@ mod functional_calls_a_sim_tree {
     /// object asks, so neither may call a Sim tree.
     #[test]
     fn is_refused() {
-        let sim_tree = "    #[bhav] fn needs_sim(sim: Sim) -> bool { sim.fame > 0 }\n";
+        let sim_tree = "    #[bhav] fn needs_sim(&self, sim: Sim) -> bool { sim.fame > 0 }\n";
         for functional in [
-            "functional cook { run(sim) { needs_sim(sim); } }",
-            "functional cook { guard(sim) { needs_sim(sim) } run(sim) { } }",
+            "functional cook { run(&mut self, sim) { self.needs_sim(sim); } }",
+            "functional cook { guard(&self, sim) { self.needs_sim(sim) } run(&mut self, sim) { } }",
         ] {
             expect_err(
                 "functional.antics",
@@ -418,8 +415,8 @@ mod functional_calls_a_sim_tree {
         iff(
             "helper.antics",
             &object(
-                "    state n: i16;\n    fn bump() { self.n += 1; }\n    \
-                 functional cook { run(sim) { bump(); } }",
+                "    state n: i16;\n    fn bump(&mut self) { self.n += 1; }\n    \
+                 functional cook { run(&mut self, sim) { self.bump(); } }",
             ),
         );
     }
@@ -434,7 +431,7 @@ mod raw_arms_that_end_alike {
     fn keep_their_layout() {
         let src = r#"object "Raw Tails" {
     guid: 0x7F40_02C4;
-    #[bhav] fn t() {
+    #[bhav] fn t(&mut self) {
         temp[3] = 4;
         raw {
             if temp[0] == 1 {
@@ -467,7 +464,7 @@ mod review_round_1 {
     fn a_raw_arm_ending_in_a_loop_keeps_its_layout() {
         let src = r#"object "Raw Loop Tail" {
     guid: 0x7F40_02C5;
-    #[bhav] fn t() {
+    #[bhav] fn t(&mut self) {
         raw {
             if temp[0] == 1 {
                 temp[1] := 1;

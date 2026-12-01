@@ -90,7 +90,7 @@ fn object(guid: u32, attrs: &str, body: &str) -> String {
     state n: i16;
     state m: i16;
     #[bhav(id = 4300, label = "Leap"{attrs})]
-    fn t({params}) -> bool {{ {body} }}
+    fn t(&mut self, {params}) -> bool {{ {body} }}
 }}"#
     )
     .replace("0X", "0x")
@@ -182,7 +182,7 @@ fn data_word_51_is_written_light() {
     let source = r#"object "Fable Leap Light" {
     guid: 0x7E00_01A3;
     #[bhav(id = 4300, label = "Glow", locals = 0)]
-    fn glow() {
+    fn glow(&mut self) {
         raw {
             my.data[51] := 25;
             temp[0] := stack.data[51];
@@ -203,7 +203,7 @@ fn option_calls_bind_their_value() {
 object "Fable Leap Option" {
     guid: 0x7E00_01A5;
     #[bhav(id = 4300, label = "Follow", locals = 0)]
-    fn follow() {
+    fn follow(&mut self) {
         if globals::find_companion() {
             stack_obj = temp[0];
         } else {
@@ -211,7 +211,7 @@ object "Fable Leap Option" {
         }
     }
     #[bhav(id = 4301, label = "Leave", locals = 0)]
-    fn leave() -> bool {
+    fn leave(&mut self) -> bool {
         if !globals::find_companion() {
             return false;
         }
@@ -252,7 +252,7 @@ fn option_reads_stop_at_a_call() {
 object "Fable Leap Option Call" {
     guid: 0x7E00_01A6;
     #[bhav(id = 4300, label = "Follow", locals = 0)]
-    fn follow() {
+    fn follow(&mut self) {
         if globals::find_companion() {
             stack_obj = temp[0];
             stop_all_sounds();
@@ -276,11 +276,13 @@ object "Fable Leap Option Call" {
 fn lifecycle_blocks_name_their_locals() {
     let source = r#"object "Fable Leap Main" {
     guid: 0x7E00_01A7;
-    #[bhav(id = 4096, locals = 1)]
-    main {
-        raw {
-            local[0] := 5;
-            my.attr[0] := local[0];
+    impl Object {
+        #[bhav(id = 4096, locals = 1)]
+        fn run(&mut self) {
+            raw {
+                local[0] := 5;
+                my.attr[0] := local[0];
+            }
         }
     }
 }"#;
@@ -328,7 +330,7 @@ fn option_reads_stop_at_a_flag_write() {
 object "Fable Leap Option Flag" {
     guid: 0x7E00_01A9;
     #[bhav(id = 4300, label = "Follow", locals = 0)]
-    fn follow() {
+    fn follow(&mut self) {
         if globals::find_companion() {
             stack_obj = temp[0];
             temp[0].set_bit(1);
@@ -359,11 +361,11 @@ fn wide_inline_calls_get_no_pin() {
     guid: 0x7E00_01AA;
     state n: i16;
     #[bhav(id = 4301, args = 6)]
-    fn wide(a: i16) -> bool { true }
+    fn wide(&mut self, a: i16) -> bool { true }
     #[bhav(id = 4302)]
-    fn nap() -> bool { sleep(1); true }
+    fn nap(&mut self) -> bool { sleep(1); true }
     #[bhav(id = 4300, label = "Leap", locals = 0)]
-    fn t() {
+    fn t(&mut self) {
         raw {
             @n0:
             expr(my.attr[0] := 1) -> true: @n3, false: error;

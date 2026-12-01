@@ -584,7 +584,7 @@ mod cost_aware_callee_inherit {
 
     // Sim-context caller with an unspellable raw op that calls shared callee 4310.
     #[bhav(id = 4300, label = "Use A", locals = 1)]
-    fn use_a(sim: Sim) {
+    fn use_a(&mut self, sim: Sim) {
         raw {
             my.motive[1] := 2;
             op 0x0002 (0x00, 0x00, 0x01, 0x00, 0x77, 0x05, 0x0a, 0x07);
@@ -597,21 +597,21 @@ mod cost_aware_callee_inherit {
 
     // Multiple object-context callers that depend on 4310 keeping `context = inherit`.
     #[bhav(id = 4301, label = "Obj B", locals = 0)]
-    fn obj_b() {
+    fn obj_b(&mut self) {
         self.slot_a = 1;
         shared_step()?;
         return true;
     }
 
     #[bhav(id = 4302, label = "Obj C", locals = 0)]
-    fn obj_c() {
+    fn obj_c(&mut self) {
         self.slot_b = 2;
         shared_step()?;
         return true;
     }
 
     #[bhav(id = 4303, label = "Obj D", locals = 0)]
-    fn obj_d() {
+    fn obj_d(&mut self) {
         self.slot_a = 3;
         shared_step()?;
         return true;
@@ -676,7 +676,7 @@ mod cost_aware_callee_inherit {
     state slot_b: i16;
 
     #[bhav(id = 4300, label = "Use Main", locals = 1)]
-    fn use_main(sim: Sim) {
+    fn use_main(&mut self, sim: Sim) {
         if sim.motive.energy < 50 {
             sim.motive.energy += 10;
         }
@@ -703,7 +703,7 @@ mod cost_aware_callee_inherit {
     // Neutral callee (`sim_ctx = false`): eligible for `context = inherit` because `4300`
     // calls it from Sim context.
     #[bhav(id = 4310, label = "Check Helper", args = 0, locals = 0)]
-    fn check_helper() {
+    fn check_helper(&mut self) {
         return temp[0] == 0;
     }
 EXTRA_CALLERS
@@ -776,21 +776,21 @@ EXTRA_CALLERS
         //    back and retains `context = inherit`.
         let extra = r#"
     #[bhav(id = 4301, label = "Sim B", locals = 0)]
-    fn sim_b(sim: Sim) {
+    fn sim_b(&mut self, sim: Sim) {
         sim.motive.energy += 1;
         raw { if !call 4310(temps) { return false; } }
         return true;
     }
 
     #[bhav(id = 4302, label = "Sim C", locals = 0)]
-    fn sim_c(sim: Sim) {
+    fn sim_c(&mut self, sim: Sim) {
         sim.motive.hunger += 1;
         raw { if !call 4310(temps) { return false; } }
         return true;
     }
 
     #[bhav(id = 4303, label = "Sim D", locals = 0)]
-    fn sim_d(sim: Sim) {
+    fn sim_d(&mut self, sim: Sim) {
         sim.motive.comfort += 1;
         raw { if !call 4310(temps) { return false; } }
         return true;

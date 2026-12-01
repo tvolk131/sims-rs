@@ -22,14 +22,14 @@ fn obj(members: &str) -> String {
 /// Wraps statements in an object-context tree that uses `level` and `mode`.
 fn tree(body: &str) -> String {
     obj(&format!(
-        "    #[bhav(label = \"Probe\")] fn probe() {{\n        self.level = 0;\n        self.mode = Mode::Off;\n{body}\n    }}"
+        "    #[bhav(label = \"Probe\")] fn probe(&mut self) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n{body}\n    }}"
     ))
 }
 
 /// Wraps statements in a Sim-context tree.
 fn sim_tree(body: &str) -> String {
     obj(&format!(
-        "    #[bhav(label = \"Probe\")] fn probe(sim: Sim) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n{body}\n    }}"
+        "    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n{body}\n    }}"
     ))
 }
 
@@ -147,7 +147,7 @@ fn set_to_next_dest_writes_the_next_cursor() {
 #[test]
 fn set_to_next_dest_into_param_and_temp_is_no_local() {
     let source = obj(
-        "    #[bhav(label = \"Probe\", args = 2)] fn probe() {\n        self.level = 0;\n        self.mode = Mode::Off;\n        if set_to_next(part, dest: param[1]) {\n            self.level = 1;\n        }\n        set_to_next(neighbor, dest: temp[2]);\n    }",
+        "    #[bhav(label = \"Probe\", args = 2)] fn probe(&mut self) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        if set_to_next(part, dest: param[1]) {\n            self.level = 1;\n        }\n        set_to_next(neighbor, dest: temp[2]);\n    }",
     );
     assert!(compiles(&source));
     clean(&source);
@@ -177,8 +177,8 @@ fn a_local_only_written_by_a_builtin_is_unused() {
 fn a_write_the_lint_cannot_tell_from_a_read_counts_as_read() {
     // A user tree named `random_into` takes the call: its arguments are plain reads.
     let source = obj(
-        "    #[bhav(label = \"Roll\")] fn random_into(x: i16, n: i16) { self.level = x + n; }\n    \
-         #[bhav(label = \"Probe\")] fn probe() {\n        self.level = 0;\n        self.mode = Mode::Off;\n        \
+        "    #[bhav(label = \"Roll\")] fn random_into(&mut self, x: i16, n: i16) { self.level = x + n; }\n    \
+         #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        \
          let roll: i16 = 2;\n        random_into(roll, 5);\n    }",
     );
     none(&source, "unused_decl");
@@ -217,7 +217,7 @@ fn an_animate_statement_local_is_only_written() {
 fn bcon_entries_read_by_name_inside_raw_are_used() {
     let source = obj(
         "    #[bcon(id = 4097, label = \"Tuning\")] mod Tuning { const low: i16 = 1; const high: i16 = 9; const mid: i16 = 5; const spare: i16 = 7; }\n    \
-         #[bhav(label = \"Probe\")] fn probe() {\n        self.level = Tuning.low;\n        self.mode = Mode::Off;\n        \
+         #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.level = Tuning.low;\n        self.mode = Mode::Off;\n        \
          raw { temp[0] := Tuning.high; }\n        raw { temp[1] := Tuning::mid; }\n    }",
     );
     let found = of(&source, "unused_decl");
@@ -230,7 +230,7 @@ fn bcon_entries_read_by_name_inside_raw_are_used() {
     // In a comment or a string of the raw code, a path is no read.
     let source = obj(
         "    #[bcon(id = 4097, label = \"Tuning\")] mod Tuning { const low: i16 = 1; const high: i16 = 9; }\n    \
-         #[bhav(label = \"Probe\")] fn probe() {\n        self.level = Tuning.low;\n        self.mode = Mode::Off;\n        \
+         #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.level = Tuning.low;\n        self.mode = Mode::Off;\n        \
          raw {\n            # Tuning.high\n            temp[0] := 1; // Tuning::high\n        }\n    }",
     );
     one(&source, "unused_decl");
@@ -290,8 +290,8 @@ fn raw_remove_object_of_a_shadowed_name_stays_raw() {
     );
     // A user function named `remove_object` would take the call.
     let source = obj(
-        "    #[bhav(label = \"Gone\")] fn remove_object(x: i16) { self.level = x; }\n    \
-         #[bhav(label = \"Probe\")] fn probe(sim: Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        \
+        "    #[bhav(label = \"Gone\")] fn remove_object(&mut self, x: i16) { self.level = x; }\n    \
+         #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        \
          raw { remove_object(1); }\n    }",
     );
     none(&source, "manual_raw_has_builtin");
@@ -362,7 +362,7 @@ fn raw_find_best_object_has_a_builtin() {
 /// A Sim-context tree with two parameters.
 fn sim_tree_with_args(body: &str) -> String {
     obj(&format!(
-        "    #[bhav(label = \"Probe\", args = 2)] fn probe(sim: Sim) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n{body}\n    }}"
+        "    #[bhav(label = \"Probe\", args = 2)] fn probe(&mut self, sim: Sim) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n{body}\n    }}"
     ))
 }
 
@@ -477,20 +477,20 @@ fn raw_job_and_search_forms_under_a_user_function_stay_raw() {
     // A user tree named like the builtin takes the v2 call.
     for (helper, stmt) in [
         (
-            "    #[bhav(label = \"Job\")] #[ret(temp = 0)] fn job_field(n: i16) -> i16 { return n; }\n    ",
+            "    #[bhav(label = \"Job\")] #[ret(temp = 0)] fn job_field(&mut self, n: i16) -> i16 { return n; }\n    ",
             "temp[1] := scope(33, 12);",
         ),
         (
-            "    #[bhav(label = \"Find\")] fn find_best_object(n: i16) -> bool { return n == 1; }\n    ",
+            "    #[bhav(label = \"Find\")] fn find_best_object(&mut self, n: i16) -> bool { return n == 1; }\n    ",
             "find_best_object(cook);",
         ),
         (
-            "    #[bhav(label = \"Step\")] fn set_to_next(n: i16) -> bool { return n == 1; }\n    ",
+            "    #[bhav(label = \"Step\")] fn set_to_next(&mut self, n: i16) -> bool { return n == 1; }\n    ",
             "set_to_next(person, dest: temp[3]);",
         ),
     ] {
         let source = obj(&format!(
-            "{helper}#[bhav(label = \"Probe\")] fn probe(sim: Sim) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n        \
+            "{helper}#[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n        \
              raw {{ {stmt} }}\n        self.level = 1;\n    }}"
         ));
         none(&source, "manual_raw_has_builtin");
@@ -659,7 +659,7 @@ fn no_stale_allow_in_a_file_that_does_not_build() {
     // Rules that read the build (`frame_headroom`, the `$Local:N` slots) are silent when a
     // file does not build, so an allow of them cannot be judged.
     let source = obj(
-        "    #[bhav(label = \"Probe\")] fn probe(o: ObjectId) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        // antics-lint: allow(frame_headroom)\n        remove_object(o);\n    }",
+        "    #[bhav(label = \"Probe\")] fn probe(&mut self, o: ObjectId) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        // antics-lint: allow(frame_headroom)\n        remove_object(o);\n    }",
     );
     assert!(!compiles(&source));
     none(&source, "stale_lint_allow");
@@ -747,12 +747,12 @@ fn code_that_may_run_is_not_unreachable() {
 #[test]
 fn a_trailing_return_after_a_leaving_if_is_not_unreachable() {
     let source = obj(
-        "    #[bhav(label = \"Probe\")] fn probe() -> bool {\n        self.level = 0;\n        self.mode = Mode::Off;\n        if self.level == 0 {\n            return true;\n        } else {\n            return false;\n        }\n        return false;\n    }",
+        "    #[bhav(label = \"Probe\")] fn probe(&mut self) -> bool {\n        self.level = 0;\n        self.mode = Mode::Off;\n        if self.level == 0 {\n            return true;\n        } else {\n            return false;\n        }\n        return false;\n    }",
     );
     none(&source, "unreachable_code");
     // After a plain `return`, it is.
     let source = obj(
-        "    #[bhav(label = \"Probe\")] fn probe() -> bool {\n        self.level = 0;\n        self.mode = Mode::Off;\n        return true;\n        return false;\n    }",
+        "    #[bhav(label = \"Probe\")] fn probe(&mut self) -> bool {\n        self.level = 0;\n        self.mode = Mode::Off;\n        return true;\n        return false;\n    }",
     );
     one(&source, "unreachable_code");
 }
@@ -796,7 +796,7 @@ fn raw_edges_may_reach_code_after_a_return() {
 fn sim_parameters_and_event_bindings_shadow_builtin_names() {
     // A Sim parameter named `param` owns `param[0]`.
     let source = obj(
-        "    #[bhav(label = \"Probe\", args = 2)] fn probe(param: Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        raw { set_to_next(person, dest: param[0]); }\n    }",
+        "    #[bhav(label = \"Probe\", args = 2)] fn probe(&mut self, param: Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        raw { set_to_next(person, dest: param[0]); }\n    }",
     );
     none(&source, "manual_raw_has_builtin");
     // An animation's `|me|` / `|param|` event binding owns the name in its handler.
@@ -817,7 +817,7 @@ fn sim_parameters_and_event_bindings_shadow_builtin_names() {
 #[test]
 fn a_tree_label_cannot_supply_the_argument_count() {
     let source = obj(
-        "    #[bhav(id = 4150, label = \"Before \\\"args: 2\\\"\")] fn probe() {\n        self.level = 0;\n        self.mode = Mode::Off;\n        raw { set_to_next(person, dest: param[0]); }\n    }",
+        "    #[bhav(id = 4150, label = \"Before \\\"args: 2\\\"\")] fn probe(&mut self) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        raw { set_to_next(person, dest: param[0]); }\n    }",
     );
     none(&source, "manual_raw_has_builtin");
 }
@@ -827,7 +827,7 @@ fn imported_helpers_take_a_builtin_name() {
     let source = format!(
         "use crate::shared::helpers::{{wipe as remove_object, draw as random_into}};\n{}",
         obj(
-            "    init {\n        raw { remove_object(0); }\n        let x = 3;\n        random_into(x, 10);\n    }"
+            "    impl Object {\n        fn init(&mut self) {\n            raw { remove_object(0); }\n            let x = 3;\n            random_into(x, 10);\n        }\n    }"
         )
     );
     none(&source, "manual_raw_has_builtin");
@@ -846,9 +846,9 @@ fn another_files_methods_do_not_take_a_builtin_name() {
         path: None,
         pack_dir: None,
     };
-    let definer = "object \"Definer\" {\n    guid: 0x7E00_0121;\n    #[bhav(label = \"Gone\")] fn remove_object(which: i16) { temp[0] = which; }\n    #[bhav(label = \"Roll\")] fn random_into(a: i16, b: i16) { temp[2] = a + b; }\n    init { remove_object(7); random_into(3, 4); }\n}\n";
+    let definer = "object \"Definer\" {\n    guid: 0x7E00_0121;\n    #[bhav(label = \"Gone\")] fn remove_object(&mut self, which: i16) { temp[0] = which; }\n    #[bhav(label = \"Roll\")] fn random_into(&mut self, a: i16, b: i16) { temp[2] = a + b; }\n    impl Object { fn init(&mut self) { self.remove_object(7); self.random_into(3, 4); } }\n}\n";
     let caller = obj(
-        "    init {\n        raw { remove_object(0); }\n        let x = 3;\n        random_into(x, 10);\n    }",
+        "    impl Object {\n        fn init(&mut self) {\n            raw { remove_object(0); }\n            let x = 3;\n            random_into(x, 10);\n        }\n    }",
     );
     let found = lint_v2_sources(&[
         input("caller.antics", caller),
@@ -870,11 +870,11 @@ fn another_files_methods_do_not_take_a_builtin_name() {
 #[test]
 fn a_user_tree_named_animate_reads_its_arguments() {
     let source = obj(
-        "    #[bhav(label = \"Anim\")] fn animate(local: i16) { self.level = local; }\n    init {\n        self.mode = Mode::Off;\n        let x = 2;\n        animate(local: x);\n    }",
+        "    #[bhav(label = \"Anim\")] fn animate(&mut self, local: i16) { self.level = local; }\n    impl Object {\n        fn init(&mut self) {\n            self.mode = Mode::Off;\n            let x = 2;\n            self.animate(local: x);\n        }\n    }",
     );
     none(&source, "unused_decl");
     let source = obj(
-        "    #[bhav(label = \"Anim\")] fn animate(local: i16) { self.level = local; }\n    init {\n        self.mode = Mode::Off;\n        let x: i16;\n        animate(local: x);\n        self.level = x;\n    }",
+        "    #[bhav(label = \"Anim\")] fn animate(&mut self, local: i16) { self.level = local; }\n    impl Object {\n        fn init(&mut self) {\n            self.mode = Mode::Off;\n            let x: i16;\n            self.animate(local: x);\n            self.level = x;\n        }\n    }",
     );
     one(&source, "uninitialized_local_read");
 }
@@ -893,27 +893,27 @@ fn an_animation_event_read_reads_its_local() {
 #[test]
 fn a_template_outside_the_linted_files_may_take_any_builtin_name() {
     // `Base` is not among the linted files: its members are unknown.
-    let source = "use crate::shared::base::Base;\nobject \"Probe\" from Base {\n    guid: 0x7E00_1003;\n    init {\n        raw { remove_object(1); }\n        let x = 12;\n        animate(local: x);\n    }\n}\n";
+    let source = "use crate::shared::base::Base;\nobject \"Probe\" from Base {\n    guid: 0x7E00_1003;\n    impl Object {\n        fn init(&mut self) {\n            raw { remove_object(1); }\n            let x = 12;\n            animate(local: x);\n        }\n    }\n}\n";
     none(source, "manual_raw_has_builtin");
     none(source, "unused_decl");
 }
 
 #[test]
 fn a_glob_import_does_not_turn_a_builtin_write_into_a_read() {
-    let source = "use crate::shared::base::*;\nobject \"Glob Probe\" {\n    guid: 0x7E00_1104;\n    init {\n        let x: i16;\n        random_into(x, 10);\n        temp[1] = x;\n    }\n}\n";
+    let source = "use crate::shared::base::*;\nobject \"Glob Probe\" {\n    guid: 0x7E00_1104;\n    impl Object {\n        fn init(&mut self) {\n            let x: i16;\n            random_into(x, 10);\n            temp[1] = x;\n        }\n    }\n}\n";
     none(source, "uninitialized_local_read");
 }
 
 #[test]
 fn escaped_labels_find_their_own_frame() {
     let source = obj(
-        "    #[bhav(label = \"Before \\\"X\\\"\", args = 2)] fn first() {\n        temp[0] = 42;\n    }\n    \
-         #[bhav(label = \"Before \\\\\\\"X\\\\\\\"\")] fn second() {\n        self.level = 0;\n        self.mode = Mode::Off;\n        raw { set_to_next(person, dest: param[0]); }\n    }",
+        "    #[bhav(label = \"Before \\\"X\\\"\", args = 2)] fn first(&mut self) {\n        temp[0] = 42;\n    }\n    \
+         #[bhav(label = \"Before \\\\\\\"X\\\\\\\"\")] fn second(&mut self) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        raw { set_to_next(person, dest: param[0]); }\n    }",
     );
     none(&source, "manual_raw_has_builtin");
     // The first tree's own frame does have two arguments.
     let source = obj(
-        "    #[bhav(label = \"Before \\\"X\\\"\", args = 2)] fn first() {\n        self.level = 0;\n        self.mode = Mode::Off;\n        raw { set_to_next(person, dest: param[1]); }\n    }",
+        "    #[bhav(label = \"Before \\\"X\\\"\", args = 2)] fn first(&mut self) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        raw { set_to_next(person, dest: param[1]); }\n    }",
     );
     one(&source, "manual_raw_has_builtin");
 }

@@ -61,7 +61,7 @@ object "Temps And Flags" {{
     guid: 0x7F40_02A0;
     state n: i16;
     {items}
-    #[bhav] fn t() {{ {body} }}
+    #[bhav] fn t(&mut self) {{ {body} }}
 }}
 "#
     )
@@ -314,7 +314,7 @@ const EXTERNS: &str = "extern mod g {
 fn staged(body: &str) -> (Vec<String>, usize, u16) {
     // `t` takes an argument: an argless object tree may be an object's bottom frame, where a
     // call staged in place that would leave no frame word at all takes the copying form.
-    let src = obj(EXTERNS, "", body).replace("fn t()", "fn t(x: i16)");
+    let src = obj(EXTERNS, "", body).replace("fn t(&mut self)", "fn t(&mut self, x: i16)");
     let (nodes, locals) = t_frame(&src);
     (tree_t(&air("staged.antics", &src)), nodes, locals)
 }
@@ -345,7 +345,7 @@ object "Temps And Flags" {{
     guid: 0x7F40_02A1;
     state n: i16;
     #[bhav(locals = 0)]
-    fn t() {{ if g::three(temp[0], temp[1], temp[2]) {{ self.n = 1; }} }}
+    fn t(&mut self) {{ if g::three(temp[0], temp[1], temp[2]) {{ self.n = 1; }} }}
 }}
 "#
     );
@@ -587,16 +587,13 @@ fn option_calls_test_like_bool_and_unwrap_with_try() {
 fn option_trees_return_some_and_none() {
     // A local tree declares the ABI too: `Some(v)` stores the value and exits true, `None`
     // exits false.
-    let items = "#[bhav] #[ret(temp = 2)] fn halve(x: i16) -> Option<i16> {
-        if x < 2 { return None; }
-        Some(x / 2)
-    }";
+    let items = "#[bhav] #[ret(temp = 2)] fn halve(&mut self, x: i16) -> Option<i16> {\n        if x < 2 { return None; }\n        Some(x / 2)\n    }";
     let a = air(
         "tree.antics",
         &obj(
             "",
             items,
-            "let Some(h) = halve(self.n) else { return false; }; self.n = h;",
+            "let Some(h) = self.halve(self.n) else { return false; }; self.n = h;",
         ),
     );
     let halve_at = a.find("\"halve\"").expect("halve");
@@ -690,7 +687,7 @@ fn option_misuse_is_refused() {
     );
     bad(
         "missing_return.antics",
-        "#[bhav] #[ret(temp = 0)] fn f(x: i16) -> Option<i16> { if x > 1 { return Some(x); } }",
+        "#[bhav] #[ret(temp = 0)] fn f(&mut self, x: i16) -> Option<i16> { if x > 1 { return Some(x); } }",
         "",
         "must return on all control-flow paths",
     );
@@ -714,8 +711,8 @@ fn objects_that_read_global_34_stage_in_the_copying_form() {
     // the store of `temp[0]` into itself stays.
     let src = r#"object "Scratch" {
     guid: 0x7F40_02A1;
-    #[bhav] fn sink(a: i16, b: i16) {}
-    #[bhav] fn t() { sink(temp[0], global[34]); }
+    #[bhav] fn sink(&mut self, a: i16, b: i16) {}
+    #[bhav] fn t(&mut self) { self.sink(temp[0], global[34]); }
 }"#;
     let t = tree_named(src, "t");
     assert_eq!(
@@ -727,8 +724,8 @@ fn objects_that_read_global_34_stage_in_the_copying_form() {
     let src = r#"object "Scratch" {
     guid: 0x7F40_02A1;
     state n: i16;
-    #[bhav] fn sink(a: i16) { self.n = global[34]; }
-    #[bhav] fn t() { sink(temp[0]); }
+    #[bhav] fn sink(&mut self, a: i16) { self.n = global[34]; }
+    #[bhav] fn t(&mut self) { self.sink(temp[0]); }
 }"#;
     let t = tree_named(src, "t");
     assert_eq!(t[0], "temp[0] := temp[0];", "{t:#?}");
@@ -743,10 +740,10 @@ fn trees_that_keep_their_layout_stage_in_the_copying_form() {
             r#"object "Layout" {{
     guid: 0x7F40_02A2;
     state n: i16;
-    #[bhav] fn sink(x: i16, y: i16) {{}}
-    #[bhav] fn t(x: i16) {{
+    #[bhav] fn sink(&mut self, x: i16, y: i16) {{}}
+    #[bhav] fn t(&mut self, x: i16) {{
         {raw}
-        sink(temp[0], temp[1]);
+        self.sink(temp[0], temp[1]);
         self.n = 10;
     }}
 }}"#
@@ -773,12 +770,12 @@ fn a_temp_loop_counter_staged_into_itself_is_still_written() {
     let src = r#"object "Loop" {
     guid: 0x7F40_02A3;
     state n: i16;
-    #[bhav] fn rewind(#[temp(0)] counter: i16) { temp[0] = -1; }
-    #[bhav] fn t() {
+    #[bhav] fn rewind(&mut self, #[temp(0)] counter: i16) { temp[0] = -1; }
+    #[bhav] fn t(&mut self) {
         #[temp(0)]
         for i in 0..3 {
             self.n = i;
-            rewind(i);
+            self.rewind(i);
         }
     }
 }"#;
@@ -788,11 +785,11 @@ fn a_temp_loop_counter_staged_into_itself_is_still_written() {
     guid: 0x7F40_02A3;
     state n: i16;
     fn test(n: i16) -> bool { n < 2 }
-    #[bhav] fn rewind(#[temp(0)] counter: i16) { temp[0] = -1; }
-    #[bhav] fn t() {
+    #[bhav] fn rewind(&mut self, #[temp(0)] counter: i16) { temp[0] = -1; }
+    #[bhav] fn t(&mut self) {
         #[temp(0)]
         for i in 0..3 {
-            if test(i) { rewind(i); }
+            if test(i) { self.rewind(i); }
         }
     }
 }"#;
@@ -808,7 +805,7 @@ extern mod globals {
 object "Merge" {
     guid: 0x7F40_02A4;
     state n: i16;
-    #[bhav] fn t() {
+    #[bhav] fn t(&mut self) {
         let Some(n) = globals::elapsed(30) else { return false; };
         self.n = n;
     }
@@ -845,7 +842,7 @@ fn frames_whose_words_are_observable_stage_in_the_copying_form() {
             r#"object "Frames" {{
     guid: 0x7F40_02A5;
     state n: i16;
-    #[bhav] fn sink(a: i16, b: i16) {{}}
+    #[bhav] fn sink(&mut self, a: i16, b: i16) {{}}
     {items}
     {t}
 }}"#
@@ -855,14 +852,17 @@ fn frames_whose_words_are_observable_stage_in_the_copying_form() {
     // 0 of: staged in place it would have no word.
     copied(
         "bottom frame",
-        &object("", "#[bhav] fn t() { sink(temp[0], temp[1]); }"),
+        &object(
+            "",
+            "#[bhav] fn t(&mut self) { self.sink(temp[0], temp[1]); }",
+        ),
     );
     // An indexed tree is entered at a numbered node.
     copied(
         "kind",
         &object(
             "",
-            "#[bhav(kind = 4)] fn t(entry: i16) { sink(temp[0], temp[1]); self.n = 1; }",
+            "#[bhav(kind = 4)] fn t(&mut self, entry: i16) { self.sink(temp[0], temp[1]); self.n = 1; }",
         ),
     );
     // Text that names frame words reads whichever local lives there.
@@ -870,8 +870,8 @@ fn frames_whose_words_are_observable_stage_in_the_copying_form() {
         "text",
         &object(
             "",
-            r#"#[bhav] fn t(x: i16) {
-        sink(temp[0], temp[1]);
+            r#"#[bhav] fn t(&mut self, x: i16) {
+        self.sink(temp[0], temp[1]);
         let shown = 7;
         dialog(kind: ok, title: "T", message: "Value: $Local:0");
         temp[2] = shown;
@@ -882,12 +882,15 @@ fn frames_whose_words_are_observable_stage_in_the_copying_form() {
     copied(
         "stale frame word",
         &object(
-            "#[bhav(locals = 1)] fn read() { temp[7] = local[0]; }",
-            "#[bhav] fn t(x: i16) { sink(temp[0], temp[1]); read(); }",
+            "#[bhav(locals = 1)] fn read(&mut self) { temp[7] = local[0]; }",
+            "#[bhav] fn t(&mut self, x: i16) { self.sink(temp[0], temp[1]); self.read(); }",
         ),
     );
     // None of these: in place.
-    let src = object("", "#[bhav] fn t(x: i16) { sink(temp[0], temp[1]); }");
+    let src = object(
+        "",
+        "#[bhav] fn t(&mut self, x: i16) { self.sink(temp[0], temp[1]); }",
+    );
     let t = tree_named(&src, "t");
     assert!(!t.iter().any(|l| l.contains("__arg")), "{t:#?}");
 }

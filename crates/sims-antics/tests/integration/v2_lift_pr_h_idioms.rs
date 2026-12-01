@@ -69,17 +69,23 @@ fn lifecycle_trees_stay_blocks_with_their_header() {
     let (lifted, trees) = lift(
         r#"object "Fable Kiln" {
     guid: 0x7E00_0120;
-    #[id(4200)] #[frame(args = 4, locals = 1)] main { temp[0] = param[1]; }
-    #[id(4201)] init { temp[1] = 2; }
+    impl Object {
+        #[id(4200)]
+        #[frame(args = 4, locals = 1)]
+        fn run(&mut self) { temp[0] = param[1]; }
+
+        #[id(4201)]
+        fn init(&mut self) { temp[1] = 2; }
+    }
 }"#,
     );
     has(
         &lifted,
         &[
             "#[bhav(id = 4200, args = 4, locals = 1, format = 0x8002, revision = ",
-            ")]\n    main {",
+            ")]\n        fn run(&self) {",
             // The default header reproduces `init`, so it takes no `#[frame]`.
-            "#[id(4201)]\n    init {",
+            "#[id(4201)]\n        fn init(&self) {",
             "temp[0] = param[1];",
         ],
     );
@@ -94,7 +100,7 @@ fn cursor_steps_and_error_returns_lift_as_builtins() {
     guid: 0x7E00_0121;
     const PROBE = 0x7E00_0121;
     #[bhav(id = 4300, locals = 0)]
-    fn step() -> bool {
+    fn step(&mut self) -> bool {
         if !set_to_next(part, dest: stack_obj) { return false; }
         while set_to_next(guid, PROBE, dest: stack_obj) {
             if temp[0] > 3 { panic!(); }
@@ -122,7 +128,7 @@ fn builtin_locals_are_pinned_with_slot() {
         r#"object "Fable Plumb" {
     guid: 0x7E00_0122;
     #[bhav(id = 4300, locals = 3)]
-    fn pinned() {
+    fn pinned(&mut self) {
         raw {
             local[2] := 14;
             find_location(mode: 1, flags: 1, local: 2);
@@ -149,7 +155,7 @@ fn a_tail_if_with_literal_only_differences_is_a_const_binding() {
         r#"object "Fable Scale" {
     guid: 0x7E00_0123;
     #[bhav(id = 4300, locals = 0)]
-    fn weigh() {
+    fn weigh(&mut self) {
         temp[2] = 1;
         const (LOW, HIGH) = if temp[0] > 3 { (5, 50) } else { (6, 60) };
         temp[1] = LOW;
@@ -171,7 +177,7 @@ fn a_tail_if_with_literal_only_differences_is_a_const_binding() {
         r#"object "Fable Scale" {
     guid: 0x7E00_0124;
     #[bhav(id = 4300, locals = 0)]
-    fn weigh() {
+    fn weigh(&mut self) {
         if temp[0] > 3 { temp[1] = 5; } else { temp[2] = 6; }
     }
 }"#,
@@ -191,9 +197,9 @@ fn a_tree_both_contexts_call_is_written_inherit() {
         temp[0] = stack_obj.attr[1];
     }
     #[bhav(id = 4301, label = "From Object", locals = 0)]
-    fn from_object() { ring(); }
+    fn from_object(&mut self) { ring(); }
     #[bhav(id = 4302, label = "From Sim", locals = 0)]
-    fn from_sim(sim: Sim) {
+    fn from_sim(&mut self, sim: Sim) {
         sim.motive[1] = 2;
         ring();
     }
@@ -217,14 +223,14 @@ fn argless_calls_between_sim_trees_name_the_sim() {
         r#"object "Fable Lute" {
     guid: 0x7E00_0126;
     #[bhav(id = 4300, label = "Tune", locals = 0)]
-    fn tune(sim: Sim) {
+    fn tune(&mut self, sim: Sim) {
         sim.motive[1] = 2;
         sim.motive[2] = 3;
     }
     #[bhav(id = 4301, label = "Play", locals = 0)]
-    fn play(sim: Sim) {
+    fn play(&mut self, sim: Sim) {
         sim.motive[3] = 1;
-        tune(sim);
+        self.tune(sim);
     }
 }"#,
     );
@@ -258,8 +264,13 @@ fn a_lifecycle_tree_the_compiler_would_rename_is_not_proven() {
         &compile(
             r#"object "Fable Clock" {
     guid: 0x7E00_0127;
-    #[id(4200)] main { temp[0] = 1; }
-    #[id(4201)] init { temp[1] = 2; }
+    impl Object {
+        #[id(4200)]
+        fn run(&mut self) { temp[0] = 1; }
+
+        #[id(4201)]
+        fn init(&mut self) { temp[1] = 2; }
+    }
 }"#,
         ),
         4200,
@@ -267,7 +278,9 @@ fn a_lifecycle_tree_the_compiler_would_rename_is_not_proven() {
     );
     let report = report(&iff);
     assert!(
-        report.source.contains("#[id(4200)]\n    main {"),
+        report
+            .source
+            .contains("#[id(4200)]\n        fn run(&self) {"),
         "{}",
         report.source
     );
@@ -288,7 +301,7 @@ fn labels_keep_quotes_spaces_and_western_letters() {
     let source = r#"object "Fable Clock" {
     guid: 0x7E00_012D;
     #[bhav(id = 4300, label = "A", locals = 0)]
-    fn a() { temp[0] = 1; }
+    fn a(&mut self) { temp[0] = 1; }
 }"#;
     for label in ["Caf\u{e9} \"Test\"", "Grill ", "   "] {
         let (lifted, _) = lift_iff(&relabel(&compile(source), 4300, label));
@@ -313,10 +326,14 @@ fn a_lifecycle_revision_is_kept() {
     let (lifted, _) = lift(
         r#"object "Fable Ledger" {
     guid: 0x7E00_0128;
-    #[id(4200)] #[frame(revision = 7)] main { temp[0] = 1; }
+    impl Object {
+        #[id(4200)]
+        #[frame(revision = 7)]
+        fn run(&mut self) { temp[0] = 1; }
+    }
 }"#,
     );
-    has(&lifted, &["revision = 7)]\n    main {"]);
+    has(&lifted, &["revision = 7)]\n        fn run(&self) {"]);
 }
 
 #[test]
@@ -325,7 +342,7 @@ fn signed_literals_lift_as_const_bindings_of_one_sign() {
         r#"object "Fable Gauge" {
     guid: 0x7E00_0129;
     #[bhav(id = 4300, locals = 0)]
-    fn dip() {
+    fn dip(&mut self) {
         if temp[0] > 3 { temp[1] = -5; } else { temp[1] = -6; }
         temp[4] = 7;
     }
@@ -337,7 +354,7 @@ fn signed_literals_lift_as_const_bindings_of_one_sign() {
         r#"object "Fable Gauge" {
     guid: 0x7E00_012A;
     #[bhav(id = 4300, locals = 0)]
-    fn dip() {
+    fn dip(&mut self) {
         if temp[0] > 3 { temp[1] = -5; } else { temp[1] = 6; }
         temp[4] = 7;
     }
@@ -357,9 +374,9 @@ fn an_inherit_tree_reads_the_stack_objects_person_kind() {
         temp[0] = stack_obj.person[65];
     }
     #[bhav(id = 4301, label = "From Object", locals = 0)]
-    fn from_object() { ring(); }
+    fn from_object(&mut self) { ring(); }
     #[bhav(id = 4302, label = "From Sim", locals = 0)]
-    fn from_sim(sim: Sim) {
+    fn from_sim(&mut self, sim: Sim) {
         sim.motive[1] = 2;
         ring();
     }
@@ -376,7 +393,7 @@ fn a_beside_step_names_its_local() {
         r#"object "Fable Hinge" {
     guid: 0x7E00_012C;
     #[bhav(id = 4300, locals = 3)]
-    fn near() -> bool {
+    fn near(&mut self) -> bool {
         #[slot(2)] let side: i16 = 1;
         if !set_to_next(beside, dest: stack_obj, local: side) { return false; }
         return true;
@@ -402,9 +419,9 @@ fn a_tree_run_by_name_keeps_its_name_table() {
     #[strings(id = 303, label = "Tree names")]
     const TREE_NAMES: &[&str] = &["Pump"];
     #[bhav(id = 4300, label = "Pump", locals = 0)]
-    fn pump() { temp[0] = 1; }
+    fn pump(&mut self) { temp[0] = 1; }
     #[bhav(id = 4301, label = "Caller", locals = 0)]
-    fn caller() {
+    fn caller(&mut self) {
         raw { run_tree_by_name(table: 303, index: 1, mode: 0); }
     }
 }"#;
@@ -415,9 +432,12 @@ fn a_tree_run_by_name_keeps_its_name_table() {
     guid: 0x7E00_012F;
     #[strings(id = 303, label = "Tree names")]
     const TREE_NAMES: &[&str] = &["Tick"];
-    #[id(4200)] main { temp[0] = 1; }
+    impl Object {
+        #[id(4200)]
+        fn run(&mut self) { temp[0] = 1; }
+    }
     #[bhav(id = 4301, label = "Caller", locals = 0)]
-    fn caller() {
+    fn caller(&mut self) {
         raw { run_tree_by_name(table: 303, index: 1, mode: 0); }
     }
 }"#;
@@ -470,31 +490,31 @@ fn a_tree_run_by_name_is_proven_only_with_the_tree_it_runs() {
     #[strings(id = 303, label = "Tree names")]
     const TREE_NAMES: &[&str] = &["Pump"];
     #[bhav(id = 4300, label = "Pump", locals = 0)]
-    fn pump() {
+    fn pump(&mut self) {
         raw { op 0x0015 (0x2c, 0x01, 0, 0, 0, 0, 0, 0); }
     }
     #[bhav(id = 4301, label = "Caller", locals = 0)]
-    fn caller() {
+    fn caller(&mut self) {
         raw { run_tree_by_name(table: 303, index: 1, mode: 0); }
     }
     #[bhav(id = 4302, label = "route ask to move animation", locals = 0)]
-    fn ask() {
+    fn ask(&mut self) {
         raw { op 0x0015 (0x2c, 0x01, 0, 0, 0, 0, 0, 0); }
     }
     #[bhav(id = 4303, label = "Route", locals = 0)]
-    fn route() {
+    fn route(&mut self) {
         raw { op 0x002d (0, 0, 0, 0, 0, 0, 0, 0); }
     }
     #[bhav(id = 4304, label = "CT - Grab", locals = 0)]
-    fn grab() {
+    fn grab(&mut self) {
         raw { op 0x0015 (0x2c, 0x01, 0, 0, 0, 0, 0, 0); }
     }
     #[bhav(id = 4305, label = "Reach", locals = 0)]
-    fn reach() {
+    fn reach(&mut self) {
         raw { op 0x002f (0, 0, 0, 0, 0, 0, 0, 0); }
     }
     #[bhav(id = 4306, label = "Relative", locals = 0)]
-    fn relative() {
+    fn relative(&mut self) {
         raw { op 0x001b (0, 0, 0, 0, 0, 0, 0, 0); }
     }
 }"#;
@@ -531,9 +551,12 @@ fn a_lookup_tries_exact_names_before_ignoring_case() {
     guid: 0x7E00_0131;
     #[strings(id = 303, label = "Tree names")]
     const TREE_NAMES: &[&str] = &["Main"];
-    #[id(4200)] main { temp[0] = 1; }
+    impl Object {
+        #[id(4200)]
+        fn run(&mut self) { temp[0] = 1; }
+    }
     #[bhav(id = 4301, label = "Caller", locals = 0)]
-    fn caller() {
+    fn caller(&mut self) {
         raw { run_tree_by_name(table: 303, index: 1, mode: 0); }
     }
 }"#;
@@ -554,9 +577,9 @@ fn a_deleted_last_chunk_names_its_tree() {
     #[strings(id = 303, label = "Tree names")]
     const TREE_NAMES: &[&str] = &["Pump"];
     #[bhav(id = 4300, label = "Pump", locals = 0)]
-    fn pump() { temp[0] = 1; }
+    fn pump(&mut self) { temp[0] = 1; }
     #[bhav(id = 4301, label = "Caller", locals = 0)]
-    fn caller() {
+    fn caller(&mut self) {
         raw { run_tree_by_name(table: 303, index: 1, mode: 0); }
     }
 }"#;
@@ -653,9 +676,12 @@ fn with_callbacks(iff: &Iff, entries: &[(u16, u16)]) -> Iff {
 fn a_callback_tree_is_proven_only_where_the_rebuilt_object_runs_it() {
     let source = r#"object "Fable Bellows" {
     guid: 0x7E00_0133;
-    #[id(4200)] main { temp[0] = 1; }
+    impl Object {
+        #[id(4200)]
+        fn run(&mut self) { temp[0] = 1; }
+    }
     #[bhav(id = 4300, label = "Pump", locals = 0)]
-    fn pump() { temp[0] = 2; }
+    fn pump(&mut self) { temp[0] = 2; }
 }"#;
     let iff = compile(source);
     // One tree as both `init` and `main`.
@@ -690,11 +716,11 @@ fn a_functional_call_is_proven_only_with_the_callback_it_runs() {
     guid: 0x7E00_0134;
     functional prep -> i16 {
         score: 10,
-        guard(sim) => true,
-        run(sim) { return 3; }
+        guard(&self, sim) => true,
+        run(&mut self, sim) { return 3; }
     }
     #[bhav(id = 4301, label = "Caller", locals = 0)]
-    fn caller() {
+    fn caller(&mut self) {
         raw { op 0x0014 (0, 0, 0, 0, 0, 0, 0, 0); }
     }
 }"#;
@@ -716,11 +742,11 @@ fn a_semi_global_link_is_kept_or_no_tree_is_proven() {
     let source = r#"object "Fable Bellows" {
     guid: 0x7E00_0135;
     #[bhav(id = 4301, label = "Caller", locals = 0)]
-    fn caller() {
+    fn caller(&mut self) {
         raw { op 0x2000 (0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff); }
     }
     #[bhav(id = 4302, label = "Plain", locals = 0)]
-    fn plain() { temp[0] = 1; }
+    fn plain(&mut self) { temp[0] = 1; }
 }"#;
     let glob = |data: &[u8]| ChunkData {
         tag: *b"GLOB",
@@ -780,9 +806,12 @@ fn definitions_sharing_a_chunk_id_share_its_callbacks() {
     // definition runs 4200 as `main` here.
     let source = r#"object "Fable Bellows" {
     guid: 0x7E00_0136;
-    #[id(4200)] main { temp[0] = 1; }
+    impl Object {
+        #[id(4200)]
+        fn run(&mut self) { temp[0] = 1; }
+    }
     #[bhav(id = 4300, label = "Pump", locals = 0)]
-    fn pump() { temp[0] = 2; }
+    fn pump(&mut self) { temp[0] = 2; }
 }"#;
     let iff = compile(source);
     let objd = iff.chunks.iter().find(|c| &c.tag == b"OBJD").expect("OBJD");
@@ -828,9 +857,9 @@ fn a_global_table_name_keeps_this_files_entry() {
     #[strings(id = 303, label = "Tree names")]
     const TREE_NAMES: &[&str] = &["Pump"];
     #[bhav(id = 4300, label = "Pump", locals = 0)]
-    fn pump() { temp[0] = 7; }
+    fn pump(&mut self) { temp[0] = 7; }
     #[bhav(id = 4301, label = "Caller", locals = 0)]
-    fn caller() {
+    fn caller(&mut self) {
         raw { run_tree_by_name(table: 303, index: 1, mode: 0, global: true); }
     }
 }"#;
@@ -852,27 +881,30 @@ fn reads_of_definitions_and_callbacks_need_the_same_tables() {
     // its callback table names a tree; the stack object may be this object.
     let source = r#"object "Fable Bellows" {
     guid: 0x7E00_0139;
-    #[id(4200)] main { temp[0] = 1; }
+    impl Object {
+        #[id(4200)]
+        fn run(&mut self) { temp[0] = 1; }
+    }
     #[bhav(id = 4300, label = "Pump", locals = 0)]
-    fn pump() { temp[0] = 2; }
+    fn pump(&mut self) { temp[0] = 2; }
     #[bhav(id = 4301, label = "Words", locals = 0)]
-    fn words() {
+    fn words(&mut self) {
         raw { op 0x0002 (0, 0, 2, 0, 0, 5, 8, 21); }
     }
     #[bhav(id = 4302, label = "Slots", locals = 0)]
-    fn slots() {
+    fn slots(&mut self) {
         raw { op 0x0002 (0, 0, 18, 0, 0, 5, 8, 35); }
     }
     #[bhav(id = 4303, label = "Mine", locals = 0)]
-    fn mine() {
+    fn mine(&mut self) {
         raw { op 0x0002 (0, 0, 0, 0, 0, 5, 8, 36); }
     }
     #[bhav(id = 4304, label = "Theirs", locals = 0)]
-    fn theirs() {
+    fn theirs(&mut self) {
         raw { op 0x0002 (0, 0, 0, 0, 0, 5, 8, 37); }
     }
     #[bhav(id = 4305, label = "Neighbor", locals = 0)]
-    fn neighbor() {
+    fn neighbor(&mut self) {
         raw { op 0x0002 (0, 0, 2, 0, 0, 5, 8, 38); }
     }
 }"#;
@@ -948,11 +980,11 @@ fn primitives_that_run_callbacks_need_the_same_tables() {
         let source = format!(
             r#"object "Fable Bellows" {{
     guid: 0x7E00_{:04X};
-    #[id(4200)] main {{ temp[0] = 1; }}
+    impl Object {{ #[id(4200)] fn run(&mut self) {{ temp[0] = 1; }} }}
     #[bhav(id = 4300, label = "Pump", locals = 0)]
-    fn pump() {{ temp[0] = 2; }}
+    fn pump(&mut self) {{ temp[0] = 2; }}
     #[bhav(id = 4301, label = "Caller", locals = 0)]
-    fn caller() {{
+    fn caller(&mut self) {{
         raw {{ op {op}; }}
     }}
 }}"#,
@@ -980,9 +1012,12 @@ fn an_objf_table_overrides_the_definition_words() {
     // the OBJD words still name 4200.
     let source = r#"object "Fable Bellows" {
     guid: 0x7E00_013B;
-    #[id(4200)] main { temp[0] = 1; }
+    impl Object {
+        #[id(4200)]
+        fn run(&mut self) { temp[0] = 1; }
+    }
     #[bhav(id = 4300, label = "Pump", locals = 0)]
-    fn pump() { temp[0] = 2; }
+    fn pump(&mut self) { temp[0] = 2; }
 }"#;
     let iff = compile(source);
     let (init, main) = init_and_main(&iff);
@@ -1041,9 +1076,9 @@ fn non_private_code_the_lift_drops_leaves_no_tree_proven() {
     let source = r#"object "Fable Bellows" {
     guid: 0x7E00_013C;
     #[bhav(id = 4300, label = "Pump", locals = 0)]
-    fn pump() { temp[0] = 2; }
+    fn pump(&mut self) { temp[0] = 2; }
     #[bhav(id = 4301, label = "Caller", locals = 0)]
-    fn caller() {
+    fn caller(&mut self) {
         raw { op 0x0100 (0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff); }
     }
 }"#;
@@ -1118,11 +1153,11 @@ fn a_global_tree_runs_with_this_object_as_owner() {
     #[strings(id = 300, label = "Lines")]
     const LINES: &[&str] = &["A"];
     #[bhav(id = 4300, label = "Pump", locals = 0)]
-    fn pump() {
+    fn pump(&mut self) {
         raw { op 0x0015 (0x2c, 0x01, 0, 0, 0, 0, 0, 0); }
     }
     #[bhav(id = 4301, label = "Caller", locals = 0)]
-    fn caller() {
+    fn caller(&mut self) {
         raw { op 0x0100 (0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff); }
     }
 }"#;
@@ -1159,9 +1194,12 @@ fn a_name_entry_zero_looks_nothing_up() {
     // Entry 0 names no tree in either table, so a changed label is not seen.
     let source = r#"object "Fable Bellows" {
     guid: 0x7E00_013D;
-    #[id(4200)] main { temp[0] = 1; }
+    impl Object {
+        #[id(4200)]
+        fn run(&mut self) { temp[0] = 1; }
+    }
     #[bhav(id = 4301, label = "Caller", locals = 0)]
-    fn caller() {
+    fn caller(&mut self) {
         raw { run_tree_by_name(table: 303, index: 0, mode: 0, global: true); }
     }
 }"#;
@@ -1175,9 +1213,12 @@ fn a_deleted_definition_does_not_stand_in_for_the_live_one() {
     // make a changed definition word look reproduced.
     let source = r#"object "Fable Bellows" {
     guid: 0x7E00_013E;
-    #[id(4200)] main { temp[0] = 1; }
+    impl Object {
+        #[id(4200)]
+        fn run(&mut self) { temp[0] = 1; }
+    }
     #[bhav(id = 4301, label = "Words", locals = 0)]
-    fn words() {
+    fn words(&mut self) {
         raw { op 0x0002 (0, 0, 47, 0, 0, 5, 8, 21); }
     }
 }"#;
@@ -1241,7 +1282,7 @@ fn a_name_this_file_lacks_may_run_another_files_tree() {
     #[strings(id = 303, label = "Tree names")]
     const TREE_NAMES: &[&str] = &["GlobalOnly"];
     #[bhav(id = 4301, label = "Caller", locals = 0)]
-    fn caller() {
+    fn caller(&mut self) {
         raw { run_tree_by_name(table: 303, index: 1, mode: 0); }
     }
 }"#;
@@ -1255,7 +1296,7 @@ fn a_global_tree_sees_the_owners_slots() {
     let source = r#"object "Fable Bellows" {
     guid: 0x7E00_0141;
     #[bhav(id = 4301, label = "Caller", locals = 0)]
-    fn caller() {
+    fn caller(&mut self) {
         raw { op 0x0100 (0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff); }
     }
 }"#;
@@ -1295,7 +1336,7 @@ fn a_functional_call_may_run_another_objects_callback() {
     let source = r#"object "Fable Bellows" {
     guid: 0x7E00_0142;
     #[bhav(id = 4301, label = "Caller", locals = 0)]
-    fn caller() {
+    fn caller(&mut self) {
         raw { op 0x0014 (0, 0, 0, 0, 0, 0, 0, 0); }
     }
 }"#;
@@ -1310,7 +1351,7 @@ fn a_global_call_waits_on_every_private_tree() {
     let source = r#"object "Fable Bellows" {
     guid: 0x7E00_0143;
     #[bhav(id = 4301, label = "Caller", locals = 0)]
-    fn caller() {
+    fn caller(&mut self) {
         raw { op 0x0100 (0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff); }
     }
 }"#;
@@ -1343,7 +1384,7 @@ fn catalog_strings_and_the_portrait_are_owner_data() {
     let source = r#"object "Fable Bellows" {
     guid: 0x7E00_0144;
     #[bhav(id = 4301, label = "Caller", locals = 0)]
-    fn caller() {
+    fn caller(&mut self) {
         raw { op 0x0100 (0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff); }
     }
 }"#;

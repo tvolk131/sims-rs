@@ -54,31 +54,31 @@ object "Open Double Bed" from BedBase {
     const left_entry: Slot = Slot::routing([-0.85, 0.0, 0.0], facing: west);
     const right_entry: Slot = Slot::routing([1.85, 0.0, 0.0], facing: east);
 
-    fn sync_occupancy() {
+    fn sync_occupancy(&mut self) {
         for part in self.parts() {
             part.occupancy = self.occupancy;
         }
     }
 
-    fn sleep_side(sim: Sim, side: BedSide) {
+    fn sleep_side(&mut self, sim: Sim, side: BedSide) {
         self.occupancy.set(side);
-        sync_occupancy();
+        self.sync_occupancy();
         defer {
             self.occupancy.clear(side);
-            sync_occupancy();
+            self.sync_occupancy();
             play_sound(wake);
         }
         play_sound(settle);
-        run_sleep_loop_tracked(sim, &mut self.completed_cycles);
+        self.run_sleep_loop_tracked(sim, &mut self.completed_cycles);
     }
 
     interaction "Sleep (Left Side)" {
         autonomy: 60,
         attenuation: 0.015,
         advertises: [energy +90, comfort +40],
-        guard(sim) => !self.occupancy.contains(BedSide::Left) && sim.motive.energy < max_entry_energy,
-        run(sim) {
-            sleep_side(sim, BedSide::Left);
+        guard(&self, sim) => !self.occupancy.contains(BedSide::Left) && sim.motive.energy < max_entry_energy,
+        run(&mut self, sim) {
+            self.sleep_side(sim, BedSide::Left);
         }
     }
 
@@ -86,9 +86,9 @@ object "Open Double Bed" from BedBase {
         autonomy: 60,
         attenuation: 0.015,
         advertises: [energy +90, comfort +40],
-        guard(sim) => !self.occupancy.contains(BedSide::Right) && sim.motive.energy < max_entry_energy,
-        run(sim) {
-            sleep_side(sim, BedSide::Right);
+        guard(&self, sim) => !self.occupancy.contains(BedSide::Right) && sim.motive.energy < max_entry_energy,
+        run(&mut self, sim) {
+            self.sleep_side(sim, BedSide::Right);
         }
     }
 }

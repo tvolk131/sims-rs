@@ -54,20 +54,20 @@ fn lifts_dialog_action_label_destroy_and_animation() {
         r#"object "Fable Kiosk" {
     guid: 0x7E00_00A0;
     #[bhav(id = 4300)]
-    fn confirm() {
+    fn confirm(&mut self) {
         dialog(kind: yes_no, message: 3, title: 2)?;
         action_label(table: 431, index: 4);
         destroy_self(no_yield: true);
     }
     #[bhav(id = 4301, locals = 2)]
-    fn spin() {
+    fn spin(&mut self) {
         raw {
             while !animate(clip: 11, table: 2, events: 1, flags: 32, local: 1) {}
             temp[3] := local[1];
         }
     }
     #[bhav(id = 4302)]
-    fn stop_spin() {
+    fn stop_spin(&mut self) {
         raw {
             while !animate(clip: 0, flags: 0, local: 1) {}
             action_string(table: 432, index: 5) pad 0xff;
@@ -95,7 +95,7 @@ fn lifts_stack_sprite_flags() {
         r#"object "Fable Tiles" {
     guid: 0x7E00_00A1;
     #[bhav(id = 4300)]
-    fn update_tiles() {
+    fn update_tiles(&mut self) {
         stack_obj.sprite_flags[3] = 1;
         temp[3] = stack_obj.sprite_flags[6];
     }
@@ -123,23 +123,23 @@ fn lifts_literal_private_calls_and_names_library_calls() {
 object "Fable Calculator" {
     guid: 0x7E00_00A2;
     #[bhav(id = 4300)]
-    fn compute(a: i16, b: i16, c: i16, d: i16) {
+    fn compute(&mut self, a: i16, b: i16, c: i16, d: i16) {
         temp[3] = a;
         return true;
     }
     #[bhav(id = 4301)]
-    fn caller() {
-        if compute(1, 0, 0, 0) { temp[4] = 9; }
+    fn caller(&mut self) {
+        if self.compute(1, 0, 0, 0) { temp[4] = 9; }
         if services::choose(-2, 3) { temp[5] = 10; }
         if services::older() { temp[6] = 11; }
         if services::fallback() { temp[7] = 12; }
     }
     #[bhav(id = 4302)]
-    fn conditional_tail() {
+    fn conditional_tail(&mut self) {
         raw { call 4300(2, 0, 0, 0); }
     }
     #[bhav(id = 4303)]
-    fn forwards_temps() {
+    fn forwards_temps(&mut self) {
         raw { call 4300(temps); }
     }
 }"#,
@@ -154,12 +154,12 @@ object "Fable Calculator" {
     };
     let lifted = round_trip(&iff, &opts);
     for spelling in [
-        "compute(1, 0, 0, 0)",
+        "self.compute(1, 0, 0, 0)",
         "globals::pick_a_dial(-2, 3)",
         "globals::pick_a_dial_306()",
         "globals::global_307()",
-        "return compute(2, 0, 0, 0);",
-        "return compute(temps);",
+        "return self.compute(2, 0, 0, 0);",
+        "return self.compute(temps);",
     ] {
         assert!(lifted.contains(spelling), "missing {spelling}\n{lifted}");
     }
@@ -177,7 +177,7 @@ fn bcon_and_sound_identifiers_follow_resource_labels() {
     const original: Sound = Sound::preset("ui_click", wav: "Fable-Ping", id: 6);
     const other: Sound = Sound::preset("ui_click", wav: "Fable_Ping", id: 8);
     #[bhav(id = 4300)]
-    fn ring() {
+    fn ring(&mut self) {
         temp[0] = Dial.first;
         temp[1] = Dial.second;
         temp[2] = Dial.third;
@@ -236,7 +236,7 @@ fn checks_each_definition_and_lists_shared_interactions_once() {
     price: 12;
     interaction "Turn Dial" {
         autonomy: 10,
-        run(sim) { return true; }
+        run(&mut self, sim) { return true; }
     }
     variant "Fable Dial Plus" { guid: 0x7E00_00A5, price: 27 }
 }"#,
@@ -285,7 +285,7 @@ fn cli_uses_explicit_global_labels() {
         r#"object "Fable Aux" {
     guid: 0x7E00_00A6;
     #[bhav(id = 4300, label = "Dial - Adjust")]
-    fn choose() { return true; }
+    fn choose(&mut self) { return true; }
 }"#,
     );
     let behavior = library_object.get(b"BHAV", 4300).expect("library tree");
@@ -302,7 +302,7 @@ fn cli_uses_explicit_global_labels() {
 object "Fable Remote" {
     guid: 0x7E00_00A7;
     #[bhav(id = 4300)]
-    fn dial() { if aux::use_dial() { temp[2] = 42; } }
+    fn dial(&mut self) { if aux::use_dial() { temp[2] = 42; } }
 }"#,
     );
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("v2-lift-pilot");
@@ -338,15 +338,15 @@ fn trees_showing_text_prove_through_lifted_strings() {
     #[strings(id = 431, label = "Action labels")]
     const LABELS: &[&str] = &["Read", "Wave"];
     #[bhav(id = 4300)]
-    fn confirm() {
+    fn confirm(&mut self) {
         dialog(kind: yes_no, message: DLG[0], title: DLG[1], icon_mode: 1)?;
     }
     #[bhav(id = 4301)]
-    fn label() {
+    fn label(&mut self) {
         action_label(table: 431, index: 2);
     }
     #[bhav(id = 4302)]
-    fn plain() {
+    fn plain(&mut self) {
         temp[0] = 1;
     }
 }"#;
@@ -422,7 +422,7 @@ fn tables_the_vm_reads_another_way_are_not_written() {
     #[strings(id = 301, label = "Dialog prim string set")]
     const DLG: &[&str] = &["Alpha"];
     #[bhav(id = 4300)]
-    fn confirm() {
+    fn confirm(&mut self) {
         dialog(kind: 0, message: 1, title: 1)?;
     }
 }"#;
@@ -523,15 +523,15 @@ fn fallback_text_tables_and_tableless_dialogs() {
     #[strings(id = 431, label = "Notes")]
     const NOTES: &[&str] = &["Read"];
     #[bhav(id = 4300)]
-    fn confirm() {
+    fn confirm(&mut self) {
         dialog(kind: yes_no, message: DLG[0])?;
     }
     #[bhav(id = 4301)]
-    fn note() {
+    fn note(&mut self) {
         raw { show_string(table: 431, index: 1); }
     }
     #[bhav(id = 4302)]
-    fn pick() {
+    fn pick(&mut self) {
         dialog(kind: 5)?;
     }
 }"#,
@@ -569,14 +569,14 @@ fn zero_node_trees_lift_as_frame_empty() {
         r#"object "Fable Empty" {
     guid: 0x7E00_00B0;
     #[bhav(id = 4300, label = "start fire", args = 4, empty)]
-    fn start_fire() {}
+    fn start_fire(&mut self) {}
     #[bhav(id = 4301, label = "Other")]
-    fn other() { temp[0] = 1; }
+    fn other(&mut self) { temp[0] = 1; }
 }"#,
     );
     let lifted = round_trip(&iff, &DecompileV2Options::default());
     assert!(
-        lifted.contains("revision = 0, empty)]\n    fn start_fire() {}"),
+        lifted.contains("revision = 0, empty)]\n    fn start_fire(&self) {}"),
         "{lifted}"
     );
 }
@@ -587,12 +587,12 @@ fn lifts_suit_burn_and_look_primitives() {
         r#"object "Fable Costume Stand" {
     guid: 0x7E00_00B0;
     #[bhav(id = 4300)]
-    fn adjust() {
+    fn adjust(&mut self) {
         change_suit(index: 3, scope: 1, remove: true);
         if burn(mode: 1, flags: 2) { look_towards(mode: -1); }
     }
     #[bhav(id = 4301)]
-    fn trim() {
+    fn trim(&mut self) {
         raw { change_suit(index: 4, scope: 1) pad(7: 0xff); }
     }
 }"#,
@@ -615,12 +615,12 @@ fn lifts_literal_drop_slots_and_supported_routing_modes() {
         r#"object "Fable Parcel Rack" {
     guid: 0x7E00_00B1;
     #[bhav(id = 4300, args = 1)]
-    fn place() {
+    fn place(&mut self) {
         if route_to(0, flags: 1, source: 0) { snap(3, mode: 4); }
         drop_onto(src: -1, dst: 2);
     }
     #[bhav(id = 4301, args = 1)]
-    fn parameter_slot() {
+    fn parameter_slot(&mut self) {
         raw { drop_onto(param[0], 2); }
     }
 }"#,
@@ -643,7 +643,7 @@ fn lifts_location_local_and_generic_calls() {
         r#"object "Fable Survey Kit" {
     guid: 0x7E00_00B2;
     #[bhav(id = 4300, locals = 2)]
-    fn survey() {
+    fn survey(&mut self) {
         raw {
             local[1] := 12;
             if find_location(mode: 3, flags: 1, local: 1) {
@@ -653,7 +653,7 @@ fn lifts_location_local_and_generic_calls() {
         }
     }
     #[bhav(id = 4301, locals = 3)]
-    fn pinned() {
+    fn pinned(&mut self) {
         raw {
             local[1] := 12;
             local[2] := 14;
@@ -683,7 +683,7 @@ fn lifts_relationship_locals_and_other_value_operands() {
         r#"object "Fable Matchbook" {
     guid: 0x7E00_00B3;
     #[bhav(id = 4300, args = 1, locals = 2)]
-    fn score() {
+    fn score(&mut self) {
         raw {
             local[0] := 11;
             relationship(column: 1, dir: 2, flags: 0, local: 0, value: local[1]);
@@ -694,7 +694,7 @@ fn lifts_relationship_locals_and_other_value_operands() {
         }
     }
     #[bhav(id = 4301, args = 1)]
-    fn nonlocals() {
+    fn nonlocals(&mut self) {
         raw {
             relationship(column: 1, dir: 0, flags: 4, value: 12);
             relationship(column: 1, dir: 0, flags: 4, value: temp[0]);
@@ -727,13 +727,13 @@ fn lifts_flagged_sound_and_keeps_the_reserved_flags_byte_raw() {
     guid: 0x7E00_00B4;
     const trill: Sound = Sound::preset("ui_click", wav: "Fable-Trill", id: 6);
     #[bhav(id = 4300)]
-    fn ring() {
+    fn ring(&mut self) {
         play_sound(trill, stack_obj, flags: 5);
         play_sound(99, flags: 8);
         stop_all_sounds(stack_obj);
     }
     #[bhav(id = 4301)]
-    fn reserved() {
+    fn reserved(&mut self) {
         raw { play_sound(6, flags: 255); }
     }
 }"#,
@@ -756,7 +756,7 @@ fn lifts_job_data_with_the_staged_career_and_level() {
         r#"object "Fable Ledger" {
     guid: 0x7E00_00B5;
     #[bhav(id = 4300)]
-    fn lookup() {
+    fn lookup(&mut self) {
         temp[3] = job_data(4, 2, 5);
         temp[4] = job_data(temp[0], 3, 6);
     }
@@ -778,16 +778,16 @@ fn lifts_distance_with_and_without_a_stack_object_move() {
         r#"object "Fable Range Meter" {
     guid: 0x7E00_00B6;
     #[bhav(id = 4300)]
-    fn measure() {
+    fn measure(&mut self) {
         temp[7] = distance_to(stack_obj, from: self, temp: 3);
     }
     #[bhav(id = 4301)]
-    fn measure_self() {
+    fn measure_self(&mut self) {
         temp[7] = distance_to(self, temp: 2);
         temp[6] = stack_obj;
     }
     #[bhav(id = 4302)]
-    fn keep_distance_in_temp() {
+    fn keep_distance_in_temp(&mut self) {
         raw { get_distance_to(temp[0]); }
         temp[7] = 2;
     }
@@ -810,7 +810,7 @@ fn lifts_sim_attributes_data_container_and_personality() {
         r#"object "Fable Profile Card" {
     guid: 0x7E00_00B7;
     #[bhav(id = 4300)]
-    fn profile(sim: Sim) {
+    fn profile(&mut self, sim: Sim) {
         sim.attr[3] = 1;
         sim.data[4] = sim.attr[3];
         temp[2] = sim.container;
@@ -840,7 +840,7 @@ fn lifts_handle_flags_and_preserves_numeric_flag_operations() {
         r#"object "Fable Switchboard" {
     guid: 0x7E00_00B8;
     #[bhav(id = 4300)]
-    fn switch() {
+    fn switch(&mut self) {
         stack_obj.flags = self.flags;
         if stack_obj.flags.is_empty() { self.flags = stack_obj.flags; }
         raw {
@@ -871,15 +871,15 @@ fn comparisons_returned_whole_lift_as_return() {
     guid: 0x7E00_00B1;
     #[slot(2)] state level: i16;
     #[bhav(id = 4300, label = "Full")]
-    fn full() { return self.level > 3; }
+    fn full(&mut self) { return self.level > 3; }
     #[bhav(id = 4301, label = "Empty")]
-    fn empty() { return !(self.level == 0); }
+    fn empty(&mut self) { return !(self.level == 0); }
     #[bhav(id = 4302, label = "Low")]
-    fn low() { if self.level > 3 { return false; } else { return true; } }
+    fn low(&mut self) { if self.level > 3 { return false; } else { return true; } }
     #[bhav(id = 4303, label = "Rich")]
-    fn rich() { return can_afford(5, category: 0); }
+    fn rich(&mut self) { return can_afford(5, category: 0); }
     #[bhav(id = 4304, label = "Poor")]
-    fn poor() { if can_afford(5, category: 0) { return false; } return true; }
+    fn poor(&mut self) { if can_afford(5, category: 0) { return false; } return true; }
 }"#,
     );
     let lifted = round_trip(&iff, &DecompileV2Options::default());
@@ -902,7 +902,7 @@ fn redundant_bool_return_suggestions_prove_equivalent() {
     // primitive call with a `bool` literal argument (which must not count as foldable).
     let object = |body: &str| {
         format!(
-            "object \"Fable Pantry\" {{\n    guid: 0x7E00_00B2;\n    #[slot(2)] state level: i16;\n    #[bhav(id = 4300, label = \"Ran\")] fn ran() {{\n        self.level = 1;\n{body}\n    }}\n}}"
+            "object \"Fable Pantry\" {{\n    guid: 0x7E00_00B2;\n    #[slot(2)] state level: i16;\n    #[bhav(id = 4300, label = \"Ran\")] fn ran(&mut self) {{\n        self.level = 1;\n{body}\n    }}\n}}"
         )
     };
     let flagged = object(
@@ -933,7 +933,7 @@ fn an_empty_string_table_lifts_empty() {
     #[strings(id = 431, label = "Empty")]
     const EMPTY: &[&str] = &[];
     #[bhav(id = 4300)]
-    fn label() { action_label(table: 431, index: 1); }
+    fn label(&mut self) { action_label(table: 431, index: 1); }
 }"#,
     );
     let lifted = round_trip(&iff, &DecompileV2Options::default());
@@ -953,7 +953,7 @@ fn picker_dialogs_read_no_strings() {
     #[strings(id = 301, label = "Dialog prim string set")]
     const DLG: &[&str] = &["Alpha"];
     #[bhav(id = 4300)]
-    fn pick() { dialog(kind: 5, message: 1)?; }
+    fn pick(&mut self) { dialog(kind: 5, message: 1)?; }
 }"#;
     let mut table = vec![0xFD, 0xFF, 2, 0];
     for (language, text) in [(1u8, "Alpha"), (2, "Alphe")] {
@@ -986,7 +986,7 @@ fn a_lifecycle_tree_written_plain_says_so() {
         r#"object "Fable Plinth" {
     guid: 0x7E00_00B5;
     #[bhav(id = 4300, label = "Rest", empty)]
-    fn rest() {}
+    fn rest(&mut self) {}
 }"#,
     );
     let objd = iff.chunks.iter().find(|c| &c.tag == b"OBJD").unwrap();
@@ -999,7 +999,7 @@ fn a_lifecycle_tree_written_plain_says_so() {
     assert!(tree.standalone_lifecycle, "{:?}", report.trees);
     assert!(
         report.source.contains(
-            "// The object's main tree, written as a plain tree: the build gives the object its own `main` tree at a new ID."
+            "// The object's run tree, written as a plain tree: the build gives the object its own `run` tree at a new ID."
         ),
         "{}",
         report.source

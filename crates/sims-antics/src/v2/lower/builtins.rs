@@ -111,6 +111,7 @@ impl<'a> TreeLowerer<'a> {
                 return Ok(air_name.clone());
             }
             if self.is_self_ident(name) {
+                self.check_self_readable(name, icon.span())?;
                 if self.has_self_obj_local {
                     return Ok("__self_obj".to_owned());
                 }
@@ -151,6 +152,9 @@ impl<'a> TreeLowerer<'a> {
             return Ok(air);
         }
         self.reject_read_only_sim_slot(expr)?;
+        if self.expr_targets_self(expr) {
+            self.check_self_mutable(expr.span(), "mutate 'self' via 'relationship()'")?;
+        }
         let lval = match self.resolve_lvalue(expr) {
             Ok(l) => l,
             Err(_) if self.eval_const_i16(expr).is_ok() => {
@@ -487,6 +491,7 @@ impl<'a> TreeLowerer<'a> {
 
     /// `set_dynamic_sprite(index: i, value: v)`: `self.sprite_flags[i] = v`.
     pub(super) fn lower_set_dynamic_sprite(&mut self, args: &[CallArg], span: Span) -> Result<()> {
+        self.check_self_mutable(span, "call 'set_dynamic_sprite()'")?;
         let mut index = None;
         let mut value = None;
         for a in args {
@@ -695,6 +700,9 @@ impl<'a> TreeLowerer<'a> {
                     range_air = tmp;
                 }
                 self.reject_read_only_sim_slot(&dst.value)?;
+                if self.expr_targets_self(&dst.value) {
+                    self.check_self_mutable(dst.span, "mutate 'self' via 'random_into()'")?;
+                }
                 let lval = self.resolve_lvalue(&dst.value)?;
                 let LValue::Direct { air, ty } = lval else {
                     return Err(Error::at(
@@ -971,11 +979,13 @@ impl<'a> TreeLowerer<'a> {
                 // Sim-on-object tree `me` is the Sim and the object is the stack object.
                 PrimArg::RefreshTarget => match (&a.value, &self.tree_ctx) {
                     (V2Expr::Ident(_, n), TreeContext::ObjectSelf) if self.is_self_ident(n) => {
+                        self.check_self_mutable(a.span, "refresh 'self'")?;
                         "me".to_owned()
                     }
                     (V2Expr::Ident(_, n), TreeContext::SimOnObject { .. })
                         if self.is_self_ident(n) =>
                     {
+                        self.check_self_mutable(a.span, "refresh 'self'")?;
                         if self.explicit_stack_obj {
                             return Err(Error::at(
                                 a.span,

@@ -169,6 +169,8 @@ pub(super) fn lower_standalone_tree(
         None => (TreeContext::ObjectSelf, false),
     };
     let mut ctx = TreeLowerer::new(env, tree_ctx, &t.owner_module, needs_self_save);
+    ctx.self_receiver = d.receiver;
+    ctx.current_fn_label = format!("'#[bhav] fn {}'", d.ident);
     ctx.inherit_tree = t.decl.inherit_context;
     ctx.tree_display = Some(format!("tree '{}'", d.ident));
     let explicit = ExplicitStackOps::default().in_stmts(&d.body, env, &t.owner_module, true);
@@ -475,6 +477,8 @@ pub(super) fn emit_guard_tree(
         owner_module,
         needs_self_save,
     );
+    ctx.self_receiver = guard.receiver;
+    ctx.current_fn_label = format!("guard '{label}'");
     ctx.object_reachable = object_reachable;
     let mut stack_ops = ExplicitStackOps::default();
     ctx.reassigns_stack_obj = match &guard.kind {

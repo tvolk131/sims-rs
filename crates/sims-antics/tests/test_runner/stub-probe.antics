@@ -15,15 +15,17 @@ object "Stub Probe" {
     state hits: i16 = 0;
     state misses: i16 = 0;
 
-    // A main that does not return, so the lot update has a thread to run between turns.
-    main {
-        loop {
-            sleep(1);
+    impl Object {
+        // A run that does not return, so the lot update has a thread to run between turns.
+        fn run(&mut self) {
+            loop {
+                sleep(1);
+            }
         }
     }
 
     #[bhav(id = 4400, label = "Ask")]
-    fn ask() {
+    fn ask(&mut self) {
         if g::probe() {
             self.hits += 1;
             return true;
@@ -33,7 +35,7 @@ object "Stub Probe" {
     }
 
     #[bhav(id = 4401, label = "Rated")]
-    fn rated() {
+    fn rated(&self) {
         if g::rate(self.hits) {
             return true;
         }
@@ -41,12 +43,12 @@ object "Stub Probe" {
     }
 
     #[bhav(id = 4402, label = "Nudge")]
-    fn nudge() {
+    fn nudge(&self) {
         push_interaction(menu: 0, object: self, priority: 3, flags: 0);
     }
 
     interaction "Poke" {
-        run(sim) {
+        run(&mut self, sim) {
             if g::probe() {
                 self.hits += 1;
             }

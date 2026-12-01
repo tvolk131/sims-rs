@@ -57,6 +57,15 @@ fn nodes(c: &CompiledObject, id: u16) -> (Vec<Node>, u16) {
 /// A synthetic object with `head` meta fields, `items` as members and one tree `t` (id 4200):
 /// `#[bhav(id = 4200{attrs})] fn t{sig} { body }`.
 fn obj(head: &str, items: &str, attrs: &str, sig: &str, body: &str) -> String {
+    let sig = if sig.starts_with("(&") {
+        sig.to_owned()
+    } else if let Some(rest) = sig.strip_prefix("()") {
+        format!("(&mut self){rest}")
+    } else if let Some(rest) = sig.strip_prefix('(') {
+        format!("(&mut self, {rest}")
+    } else {
+        sig.to_owned()
+    };
     format!(
         r#"object "V2.5 Probe" {{
     guid: 0x7F40_0300;
@@ -115,7 +124,7 @@ mod keep_layout {
     fn a_lifecycle_frame_takes_it() {
         let src = |frame: &str, tail: &str| {
             format!(
-                "object \"V2.5 Probe\" {{\n    guid: 0x7F40_0300;\n    state n: i16;\n    state m: i16;\n    {frame} main {{ {BODY} {tail} }}\n}}\n"
+                "object \"V2.5 Probe\" {{\n    guid: 0x7F40_0300;\n    state n: i16;\n    state m: i16;\n    impl Object {{ {frame} fn run(&mut self) {{ {BODY} {tail} }} }}\n}}\n"
             )
         };
         let label = |c: &CompiledObject| {
@@ -462,7 +471,7 @@ mod fixed_frame_option_alias {
             "{GLOBALS}\n{}",
             obj(
                 "",
-                "#[bhav(id = 4201)] fn show(x: i16) { dialog(kind: ok, title: \"T\", message: \"Value: $Local:0\"); }",
+                "#[bhav(id = 4201)] fn show(&mut self, x: i16) { dialog(kind: ok, title: \"T\", message: \"Value: $Local:0\"); }",
                 attrs,
                 "(sim: Sim)",
                 body,
@@ -568,7 +577,7 @@ mod fixed_frame_option_alias {
                 "{GLOBALS}\n{}",
                 obj(
                     "",
-                    "#[bhav(id = 4201)] fn show(x: i16) { dialog(kind: ok, title: \"T\", message: \"Value: $Local:0\"); }",
+                    "#[bhav(id = 4201)] fn show(&mut self, x: i16) { dialog(kind: ok, title: \"T\", message: \"Value: $Local:0\"); }",
                     fixed,
                     "(sim: Sim, x: i16)",
                     &body(tail),

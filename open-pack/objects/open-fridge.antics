@@ -27,8 +27,8 @@ object "Open Frost Fridge" {
     interaction "Cook Meal" {
         autonomy: 55,
         advertises: [hunger +75],
-        guard(sim) => self.stock > 0 && sim.motive.hunger < max_entry_hunger && can_afford(meal_cost),
-        run(sim) {
+        guard(&self, sim) => self.stock > 0 && sim.motive.hunger < max_entry_hunger && can_afford(meal_cost),
+        run(&mut self, sim) {
             if self.stock <= 0 {
                 return false;
             }

@@ -22,7 +22,7 @@ object "Open Dining Table" {
     const top_surface: Slot = Slot::container([0.0, 0.0, 0.65]);
     const front: Slot = Slot::routing([0.0, -0.75, 0.0], sitting: true);
 
-    fn toggle_table_setting(set_state: bool) {
+    fn toggle_table_setting(&mut self, set_state: bool) {
         play_sound(tap);
         sleep(action_ticks);
         self.is_set = set_state;
@@ -39,18 +39,18 @@ object "Open Dining Table" {
         autonomy: 30,
         advertises: [room +30],
         lock: self.occupied,
-        guard(sim) => !self.is_set,
-        run(sim) {
-            toggle_table_setting(true);
+        guard(&self, sim) => !self.is_set,
+        run(&mut self, sim) {
+            self.toggle_table_setting(true);
         }
     }
 
     interaction "Tidy Table" {
         autonomy: 40,
         lock: self.occupied,
-        guard(sim) => self.is_set,
-        run(sim) {
-            toggle_table_setting(false);
+        guard(&self, sim) => self.is_set,
+        run(&mut self, sim) {
+            self.toggle_table_setting(false);
         }
     }
 }

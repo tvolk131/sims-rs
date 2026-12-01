@@ -50,7 +50,7 @@ fn function<'a>(source: &'a str, name: &str) -> &'a str {
 const PADS: &str = r#"object "V2.8 Step1 Pads" {
     guid: 0x7E00_0410;
     #[bhav(id = 4300, locals = 0)]
-    fn split() {
+    fn split(&mut self) {
         raw {
             @n0:
             expr(my.attr[0] > 1) -> true: @n1, false: @n2;
@@ -63,7 +63,7 @@ const PADS: &str = r#"object "V2.8 Step1 Pads" {
         }
     }
     #[bhav(id = 4301, locals = 0)]
-    fn plain() {
+    fn plain(&mut self) {
         play_sound(7, pad3: 0x01);
         clear_motive_changes(pad2: 0x05);
     }
@@ -122,7 +122,7 @@ fn an_invalid_scope_breakpoint_leaves_out_its_pad_bytes_and_stays_proven() {
         r#"object "V2.8 Step1 Breakpoint Pads" {
     guid: 0x7E00_0411;
     #[bhav(id = 4300, locals = 0)]
-    fn split() {
+    fn split(&mut self) {
         raw {
             @n0:
             expr(my.attr[0] > 1) -> true: @n1, false: @n2;
@@ -161,7 +161,7 @@ fn a_spelling_given_after_the_lift_converges_keeps_an_identical_trees_pad_bytes(
         r#"object "V2.8 Step1 Late Pads" {
     guid: 0x7E00_0412;
     #[bhav(id = 4300, locals = 10)]
-    fn late() {
+    fn late(&mut self) {
         #[slot(7)] let slot_7: i16;
         #[slot(8)] let slot_8: i16;
         slot_8 = 0;
@@ -199,7 +199,7 @@ fn a_spelling_given_after_the_lift_converges_keeps_its_pad_bytes_beside_ones_lef
         r#"object "V2.8 Step1 Settled Pads" {
     guid: 0x7E00_0413;
     #[bhav(id = 4300, locals = 10)]
-    fn settled() {
+    fn settled(&mut self) {
         raw {
             @n0:
             expr(my.attr[0] > 1) -> true: @n1, false: @n2;
@@ -239,7 +239,7 @@ fn a_construct_written_raw_forgets_the_pads_its_discarded_text_left_out() {
         r#"object "V2.8 Step1 Discarded Pads" {
     guid: 0x7E00_0414;
     #[bhav(id = 4300, locals = 10)]
-    fn discarded() {
+    fn discarded(&mut self) {
         raw {
             @n0:
             expr(my.attr[0] += 1) -> true: @n1, false: error;

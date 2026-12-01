@@ -25,8 +25,8 @@ object "Open Hearth Stove" {
 
     functional cook(cooking_skill: i16, sim_id: ObjectId, plate_slot: i16, prep_bonus: i16) -> ObjectId {
         score: cook_score,
-        guard(sim) => !self.occupied,
-        run(sim) {
+        guard(&self, sim) => !self.occupied,
+        run(&mut self, sim) {
             // One cook at a time: the stove is taken until the plate is served or the cook fails.
             with lock(self.occupied) {
                 play_sound(sizzle);

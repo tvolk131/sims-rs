@@ -477,55 +477,48 @@ fn lower_object_with(
                     }
                     local_bitflags_raw.insert(b.name.clone(), (owner_mod.to_owned(), b.clone()));
                 }
-                ObjectMember::Init(b) => {
-                    note_lifecycle_frame("Init", b.frame.clone())?;
-                    if let Some(pid) = b.pinned_id {
-                        init_pinned_id = Some(pid);
+                ObjectMember::ImplObject(imp) => {
+                    for b in &imp.hooks {
+                        let label = b.kind.bhav_label();
+                        note_lifecycle_frame(label, b.frame.clone())?;
+                        let blk = OwnedStmtBlock {
+                            owner_module: owner_mod.to_owned(),
+                            receiver: b.receiver,
+                            stmts: b.body.clone(),
+                        };
+                        match b.kind {
+                            LifecycleKind::Init => {
+                                if let Some(pid) = b.pinned_id {
+                                    init_pinned_id = Some(pid);
+                                }
+                                init_blocks.push(blk);
+                            }
+                            LifecycleKind::Run => {
+                                if let Some(pid) = b.pinned_id {
+                                    main_pinned_id = Some(pid);
+                                }
+                                main_block = Some(blk);
+                            }
+                            LifecycleKind::Load => {
+                                if let Some(pid) = b.pinned_id {
+                                    load_pinned_id = Some(pid);
+                                }
+                                load_blocks.push(blk);
+                            }
+                            LifecycleKind::Reset => {
+                                if let Some(pid) = b.pinned_id {
+                                    reset_pinned_id = Some(pid);
+                                }
+                                reset_blocks.push(blk);
+                            }
+                            LifecycleKind::Cleanup => {
+                                if let Some(pid) = b.pinned_id {
+                                    cleanup_pinned_id = Some(pid);
+                                }
+                                cleanup_blocks.push(blk);
+                            }
+                        }
                     }
-                    init_blocks.push(OwnedStmtBlock {
-                        owner_module: owner_mod.to_owned(),
-                        stmts: b.body.clone(),
-                    });
-                }
-                ObjectMember::Main(b) => {
-                    note_lifecycle_frame("Main", b.frame.clone())?;
-                    if let Some(pid) = b.pinned_id {
-                        main_pinned_id = Some(pid);
-                    }
-                    main_block = Some(OwnedStmtBlock {
-                        owner_module: owner_mod.to_owned(),
-                        stmts: b.body.clone(),
-                    });
-                }
-                ObjectMember::Load(b) => {
-                    note_lifecycle_frame("Load", b.frame.clone())?;
-                    if let Some(pid) = b.pinned_id {
-                        load_pinned_id = Some(pid);
-                    }
-                    load_blocks.push(OwnedStmtBlock {
-                        owner_module: owner_mod.to_owned(),
-                        stmts: b.body.clone(),
-                    });
-                }
-                ObjectMember::Reset(b) => {
-                    note_lifecycle_frame("Reset", b.frame.clone())?;
-                    if let Some(pid) = b.pinned_id {
-                        reset_pinned_id = Some(pid);
-                    }
-                    reset_blocks.push(OwnedStmtBlock {
-                        owner_module: owner_mod.to_owned(),
-                        stmts: b.body.clone(),
-                    });
-                }
-                ObjectMember::Cleanup(b) => {
-                    note_lifecycle_frame("Cleanup", b.frame.clone())?;
-                    if let Some(pid) = b.pinned_id {
-                        cleanup_pinned_id = Some(pid);
-                    }
-                    cleanup_blocks.push(OwnedStmtBlock {
-                        owner_module: owner_mod.to_owned(),
-                        stmts: b.body.clone(),
-                    });
                 }
                 ObjectMember::Functional(f) => {
                     if !seen_functionals_here.insert(f.kind.clone()) {
@@ -1238,12 +1231,25 @@ fn lower_object_with(
         for (ident, sig) in &mut env.trees {
             sig.id = tree_ids[ident];
         }
-        // `init()` / `main()` call the object's own block, an object tree with no parameters
-        // (argless, so `call ID(temps)`). A block the call cannot enter at its start, or whose
-        // frame reads more argument words than the 8 temps, is refused at the call.
-        for (name, label, id, declared) in [
-            ("init", "Init", init_id, !init_blocks.is_empty()),
-            ("main", "Main", main_id, main_block.is_some()),
+        // `self.init()` / `self.run()` call the object's own lifecycle hook, an object tree with
+        // no parameters (argless, so `call ID(temps)`). A hook the call cannot enter at its start,
+        // or whose frame reads more argument words than the 8 temps, is refused at the call.
+        let init_mutates_self = init_blocks
+            .iter()
+            .any(|b| b.receiver == SelfReceiver::MutRef)
+            || functionals.iter().any(|f| f.decl.score.is_some())
+            || env.states.values().any(|s| !s.skip_zero_init);
+        let init_recv = if init_mutates_self {
+            SelfReceiver::MutRef
+        } else {
+            SelfReceiver::Ref
+        };
+        let run_recv = main_block
+            .as_ref()
+            .map_or(SelfReceiver::MutRef, |b| b.receiver);
+        for (name, label, id, declared, recv) in [
+            ("init", "Init", init_id, !init_blocks.is_empty(), init_recv),
+            ("run", "Main", main_id, main_block.is_some(), run_recv),
         ] {
             if !declared {
                 continue;
@@ -1252,17 +1258,18 @@ fn lower_object_with(
             let args = frame.and_then(|f| f.args).map_or(0, usize::from);
             let entry = if frame.and_then(|f| f.kind) == Some(4) {
                 Err(format!(
-                    "'{name}()' cannot call the object's '{name}' block: its frame is kind 4, so a call enters it at the node 'temp[0]' names, not at its start"
+                    "'self.{name}()' cannot call the object's '{name}' hook: its frame is kind 4, so a call enters it at the node 'temp[0]' names, not at its start"
                 ))
             } else if args > 8 {
                 Err(format!(
-                    "'{name}()' passes the 8 temps, and the object's '{name}' block reads {args} argument words ('#[frame(args = {args})]')"
+                    "'self.{name}()' passes the 8 temps, and the object's '{name}' hook reads {args} argument words ('#[frame(args = {args})]')"
                 ))
             } else {
                 Ok(CallableSig {
-                    display: format!("the object's '{name}' block"),
+                    display: format!("the object's '{name}' hook"),
                     id,
                     context: CallContext::ObjectSelf,
+                    receiver: recv,
                     params: Vec::new(),
                     ret: ResolvedReturnAbi::Bool,
                     frame_args: Some(args),
@@ -1361,8 +1368,10 @@ fn lower_object_with(
             };
             ctx.line(format!("my.attr[{}] := {rhs};", st.attr_index));
         }
-        // Append template + object `init { ... }` hooks, each in its own lexical/cleanup scope.
+        // Append template + object `impl Object { fn init(...) }` hooks, each in its own lexical/cleanup scope.
         for blk in &init_blocks {
+            ctx.self_receiver = blk.receiver;
+            ctx.current_fn_label = "lifecycle hook 'init'".to_owned();
             ctx.with_owner_module(&blk.owner_module, |c| {
                 c.push_scope(ScopeFrame::block());
                 let r = c.lower_stmts(&blk.stmts);
@@ -1385,7 +1394,7 @@ fn lower_object_with(
         write_framed_tree(&mut trees_air, ctx, init_id, "Init", &frame, 0, "Init")?;
     }
 
-    // 8d. Main tree.
+    // 8d. Main tree (`impl Object { fn run(...) }`).
     {
         let mut ctx = TreeLowerer::new(&env, TreeContext::ObjectSelf, &resolved.module_id, false);
         let frame = lifecycle_frames.get("Main").cloned().unwrap_or_default();
@@ -1397,6 +1406,8 @@ fn lower_object_with(
             ExplicitStackOps::for_tree().in_stmts(&b.stmts, &env, &b.owner_module, true)
         });
         if let Some(blk) = &main_block {
+            ctx.self_receiver = blk.receiver;
+            ctx.current_fn_label = "lifecycle hook 'run'".to_owned();
             ctx.with_owner_module(&blk.owner_module, |c| {
                 c.push_scope(ScopeFrame::block());
                 let r = c.lower_stmts(&blk.stmts);
@@ -1413,7 +1424,7 @@ fn lower_object_with(
                 ctx.line("return true;".to_owned());
             }
         } else {
-            // An object with no `main` idles: `loop { sleep(1); }`. A Main that returns is
+            // An object with no `run` idles: `loop { sleep(1); }`. A Main that returns is
             // an error (0x3e9) in the original engine, so the default never returns.
             ctx.line("while true {".to_owned());
             ctx.em.indent();
@@ -1426,10 +1437,16 @@ fn lower_object_with(
 
     // 8d2. Optional OBJf lifecycle hooks: `load` (OBJf 2), `reset` (OBJf 3), `cleanup` (OBJf 4).
     let mut callback_specs = Vec::with_capacity(functionals.len() + 3);
-    for (cb_index, tree_label, pinned_id, blocks) in [
-        (2usize, "Load", load_pinned_id, &load_blocks),
-        (3usize, "Reset", reset_pinned_id, &reset_blocks),
-        (4usize, "Cleanup", cleanup_pinned_id, &cleanup_blocks),
+    for (cb_index, tree_label, hook_name, pinned_id, blocks) in [
+        (2usize, "Load", "load", load_pinned_id, &load_blocks),
+        (3usize, "Reset", "reset", reset_pinned_id, &reset_blocks),
+        (
+            4usize,
+            "Cleanup",
+            "cleanup",
+            cleanup_pinned_id,
+            &cleanup_blocks,
+        ),
     ] {
         if blocks.is_empty() {
             continue;
@@ -1450,6 +1467,8 @@ fn lower_object_with(
             .iter()
             .any(|b| stack_ops.in_stmts(&b.stmts, &env, &b.owner_module, true));
         for blk in blocks {
+            ctx.self_receiver = blk.receiver;
+            ctx.current_fn_label = format!("lifecycle hook '{hook_name}'");
             ctx.with_owner_module(&blk.owner_module, |c| {
                 c.push_scope(ScopeFrame::block());
                 let r = c.lower_stmts(&blk.stmts);
@@ -1531,6 +1550,8 @@ fn lower_object_with(
             &func.owner_module,
             needs_self_save,
         );
+        ctx.self_receiver = func.decl.run_receiver;
+        ctx.current_fn_label = format!("functional '{}' run", func.decl.kind);
         ctx.object_reachable = true;
         ctx.reassigns_stack_obj =
             ExplicitStackOps::for_tree().in_stmts(&func.decl.body, &env, &func.owner_module, true);
@@ -1621,6 +1642,7 @@ fn lower_object_with(
             let composed_guard = match &inter.decl.guard {
                 None => GuardDecl {
                     span: lspan,
+                    receiver: SelfReceiver::Ref,
                     sim_binding: inter.decl.sim_binding.clone(),
                     autonomous_binding: None,
                     kind: GuardBody::Expr(not_locked),
@@ -1639,6 +1661,7 @@ fn lower_object_with(
                         };
                         GuardDecl {
                             span: existing.span,
+                            receiver: existing.receiver,
                             sim_binding: existing.sim_binding.clone(),
                             autonomous_binding: existing.autonomous_binding.clone(),
                             kind: GuardBody::Expr(combined),
@@ -1659,6 +1682,7 @@ fn lower_object_with(
                         body.extend(stmts.iter().cloned());
                         GuardDecl {
                             span: existing.span,
+                            receiver: existing.receiver,
                             sim_binding: existing.sim_binding.clone(),
                             autonomous_binding: existing.autonomous_binding.clone(),
                             kind: GuardBody::Block(body),
@@ -1709,6 +1733,8 @@ fn lower_object_with(
             &inter.owner_module,
             needs_self_save,
         );
+        ctx.self_receiver = inter.decl.run_receiver;
+        ctx.current_fn_label = format!("interaction '{}' run", inter.decl.label);
         ctx.reassigns_stack_obj = ExplicitStackOps::for_tree().in_stmts(
             &effective_run_body,
             &env,
@@ -1934,7 +1960,11 @@ fn lower_object_with(
         .unwrap_or(0);
     let state_count = u16::try_from(state_count)
         .map_err(|_| Error::at(obj.span, "object declares too many state attributes"))?;
+    // The Sims 1 VM always allocates `num_attributes.max(8)` attribute slots at runtime, so an
+    // explicit `attributes: N;` (such as `attributes: 0;` on lifted original objects) keeps its
+    // exact OBJD word whenever all declared states fit within `N.max(8)`.
     let num_attributes = match explicit_attributes {
+        Some(explicit) if state_count <= explicit.max(8) => explicit,
         Some(explicit) => state_count.max(explicit),
         None => state_count.max(8),
     };

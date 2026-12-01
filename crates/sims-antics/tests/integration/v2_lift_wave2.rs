@@ -68,21 +68,21 @@ fn failed_calls_returning_error_lift_as_try() {
     let source = r#"object "Fable Quill" {
     guid: 0x7E00_0150;
     #[bhav(id = 4300, locals = 0)]
-    fn ready() -> bool {
+    fn ready(&mut self) -> bool {
         if temp[0] > 3 { return false; }
         return true;
     }
     #[bhav(id = 4301, locals = 0)]
-    fn work() {
-        if !ready() { panic!(); }
+    fn work(&mut self) {
+        if !self.ready() { panic!(); }
         temp[1] = 2;
-        if !ready() { panic!(); }
+        if !self.ready() { panic!(); }
         temp[2] = 3;
     }
     #[bhav(id = 4302, locals = 0)]
-    fn finish() -> bool {
+    fn finish(&mut self) -> bool {
         temp[3] = 1;
-        if ready() { return true; } else { panic!(); }
+        if self.ready() { return true; } else { panic!(); }
     }
 }"#;
     for behavioral in [false, true] {
@@ -102,7 +102,7 @@ fn same_arms_join_with_or_and_shared_tails_move_after_the_chain() {
     let source = r#"object "Fable Loom" {
     guid: 0x7E00_0151;
     #[bhav(id = 4300, locals = 0)]
-    fn weave() {
+    fn weave(&mut self) {
         if temp[0] == 1 {
             temp[1] = 5;
             temp[2] = 6;
@@ -136,7 +136,7 @@ fn remove_object_lifts_as_remove() {
     let source = r#"object "Fable Broom" {
     guid: 0x7E00_0152;
     #[bhav(id = 4300, locals = 0)]
-    fn sweep() {
+    fn sweep(&mut self) {
         stack_obj = temp[0];
         stack_obj.remove(skip_resets: true);
         stack_obj = temp[1];
@@ -162,7 +162,7 @@ fn set_to_next_writes_locals_params_and_temps() {
     let source = r#"object "Fable Abacus" {
     guid: 0x7E00_0153;
     #[bhav(id = 4300, args = 4, locals = 1)]
-    fn count() {
+    fn count(&mut self) {
         while set_to_next(person, dest: temp[2]) {
             temp[3] += 1;
         }
@@ -189,7 +189,7 @@ fn find_best_object_lifts_as_a_condition() {
     let source = r#"object "Fable Ladle" {
     guid: 0x7E00_0154;
     #[bhav(id = 4300, locals = 0)]
-    fn seek() {
+    fn seek(&mut self) {
         if find_best_object(cook) {
             temp[1] = 1;
         }
@@ -208,7 +208,7 @@ fn definition_and_job_cells_lift_by_name() {
     let source = r#"object "Fable Ledger" {
     guid: 0x7E00_0155;
     #[bhav(id = 4300, locals = 0)]
-    fn audit() {
+    fn audit(&mut self) {
         stack_obj = temp[0];
         if stack_obj.object_type == 2 { temp[1] = 1; }
         temp[2] = stack_obj.sub_index;
@@ -236,13 +236,13 @@ fn temps_calls_to_trees_with_arguments_pass_the_temps() {
     let source = r#"object "Fable Kettle" {
     guid: 0x7E00_0156;
     #[bhav(id = 4300, locals = 0)]
-    fn boil(level: i16, heat: i16) -> bool {
+    fn boil(&mut self, level: i16, heat: i16) -> bool {
         if level > heat { return false; }
         return true;
     }
     #[bhav(id = 4301, args = 4, locals = 0)]
-    fn heat() {
-        if !boil(2, 4) { return false; }
+    fn heat(&mut self) {
+        if !self.boil(2, 4) { return false; }
         temp[0] = 5;
         raw {
             call 4300(temps) -> true: @next, false: false;
@@ -267,7 +267,7 @@ fn set_to_next_into_a_local_declares_the_local() {
     let source = r#"object "Fable Compass" {
     guid: 0x7E00_0157;
     #[bhav(id = 4300, locals = 1)]
-    fn scan() {
+    fn scan(&mut self) {
         #[slot(0)] let cursor: i16;
         if set_to_next(person, dest: cursor) {
             temp[0] = 1;
@@ -293,7 +293,7 @@ fn function_cells_v2_cannot_name_stay_scoped() {
     let source = r#"object "Fable Sextant" {
     guid: 0x7E00_0158;
     #[bhav(id = 4300, locals = 0)]
-    fn probe() {
+    fn probe(&mut self) {
         stack_obj = temp[0];
         if stack_obj.has_function[255] { temp[2] = 1; }
         raw {
@@ -314,7 +314,7 @@ fn shared_tails_keep_the_comments_before_them() {
     let source = r#"object "Fable Lantern" {
     guid: 0x7E00_0159;
     #[bhav(id = 4300, locals = 0)]
-    fn trap() {
+    fn trap(&mut self) {
         if temp[0] == 1 {
             temp[1] = 1;
             loop { breakpoint(1); }
@@ -324,7 +324,7 @@ fn shared_tails_keep_the_comments_before_them() {
         }
     }
     #[bhav(id = 4301, locals = 0)]
-    fn halt() {
+    fn halt(&mut self) {
         if temp[0] == 1 {
             loop { breakpoint(1); }
         } else {
@@ -350,7 +350,7 @@ fn function_cells_tested_above_zero_stay_scoped_and_cost_nothing_else() {
     let source = r#"object "Fable Hearth" {
     guid: 0x7E00_015A;
     #[bhav(id = 4300, args = 1, locals = 3)]
-    fn go() {
+    fn go(&mut self) {
         raw {
             local[0] := 0;
             local[1] := 1000;
@@ -387,7 +387,7 @@ fn for_loop_cursors_are_not_builtin_locals() {
     let source = r#"object "Fable Sieve" {
     guid: 0x7E00_015B;
     #[bhav(id = 4300, locals = 2)]
-    fn scan() {
+    fn scan(&mut self) {
         for p in lot.objects() {
             raw {
                 temp[2] := scope(21, 30);
@@ -415,7 +415,7 @@ fn a_raw_self_loop_keeps_its_comment_without_an_allow() {
     let source = r#"object "Fable Kiln" {
     guid: 0x7E00_015C;
     #[bhav(id = 4300, locals = 0)]
-    fn trap() {
+    fn trap(&mut self) {
         if temp[0] == 1 {
             temp[1] = 1;
             return true;

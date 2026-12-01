@@ -16,10 +16,10 @@ object "Open Dining Chair" from SeatBase {
         autonomy: 45,
         advertises: [comfort +45],
         lock: self.occupied,
-        guard(sim) => sim.motive.comfort < max_entry_comfort,
-        run(sim) {
+        guard(&self, sim) => sim.motive.comfort < max_entry_comfort,
+        run(&mut self, sim) {
             play_sound(creak);
-            sit_comfort_loop(sim);
+            self.sit_comfort_loop(sim);
         }
     }
 }

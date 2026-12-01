@@ -22,7 +22,9 @@ fn obj(members: &str) -> String {
 
 /// `#[bhav] fn probe` running `body`, in an object that also holds `extra`.
 fn tree_with(extra: &str, body: &str) -> String {
-    obj(&format!("{extra}    #[bhav] fn probe() {{\n{body}\n    }}"))
+    obj(&format!(
+        "{extra}    #[bhav] fn probe(&mut self) {{\n{body}\n    }}"
+    ))
 }
 
 fn tree(body: &str) -> String {
@@ -32,7 +34,7 @@ fn tree(body: &str) -> String {
 /// An interaction whose run body (`sim` is the Sim) is `body`.
 fn interaction(body: &str) -> String {
     obj(&format!(
-        "    interaction \"Poke\" {{\n        run(sim) {{\n{body}\n        }}\n    }}"
+        "    interaction \"Poke\" {{\n        run(&mut self, sim) {{\n{body}\n        }}\n    }}"
     ))
 }
 
@@ -172,7 +174,7 @@ fn set_to_next_skips_a_constant_name_another_scope_hides() {
     let raw = "raw { set_to_next(guid, guid: 0x7E000801, dest: local[0]); }";
     // A block `const` of the file may shadow `GUID_7E000801`: the next name of the value.
     let source = tree_with(
-        "    const GUID_7E000801 = 0x7E00_0801;\n    const OTHER = 0x7E00_0801;\n    #[bhav] fn chooser() {\n        const GUID_7E000801 = if temp[1] > 0 { 0x7E00_0802 } else { 0x7E00_0803 };\n        self.n = 1;\n    }\n",
+        "    const GUID_7E000801 = 0x7E00_0801;\n    const OTHER = 0x7E00_0801;\n    #[bhav] fn chooser(&mut self) {\n        const GUID_7E000801 = if temp[1] > 0 { 0x7E00_0802 } else { 0x7E00_0803 };\n        self.n = 1;\n    }\n",
         &format!("        {raw}"),
     );
     stands(
@@ -182,7 +184,7 @@ fn set_to_next_skips_a_constant_name_another_scope_hides() {
     );
     // The object's template hides the file's `OTHER` with another value: the literal.
     let source = format!(
-        "const OTHER = 0x7E00_0801;\n\ntemplate Base {{\n    const OTHER = 0x7E00_0802;\n}}\n\nobject \"Synth Probe\" from Base {{\n    guid: 0x7E00_0870;\n    price: 1;\n    state n: i16;\n    #[bhav] fn probe() {{\n        {raw}\n        self.n = 1;\n    }}\n}}\n"
+        "const OTHER = 0x7E00_0801;\n\ntemplate Base {{\n    const OTHER = 0x7E00_0802;\n}}\n\nobject \"Synth Probe\" from Base {{\n    guid: 0x7E00_0870;\n    price: 1;\n    state n: i16;\n    #[bhav] fn probe(&mut self) {{\n        {raw}\n        self.n = 1;\n    }}\n}}\n"
     );
     stands(
         &source,
@@ -191,7 +193,7 @@ fn set_to_next_skips_a_constant_name_another_scope_hides() {
     );
     // ...and its template's constant of the value is named.
     let source = format!(
-        "template Base {{\n    const BASE_PARTNER = 0x7E00_0801;\n}}\n\nobject \"Synth Probe\" from Base {{\n    guid: 0x7E00_0870;\n    price: 1;\n    state n: i16;\n    #[bhav] fn probe() {{\n        {raw}\n        self.n = 1;\n    }}\n}}\n"
+        "template Base {{\n    const BASE_PARTNER = 0x7E00_0801;\n}}\n\nobject \"Synth Probe\" from Base {{\n    guid: 0x7E00_0870;\n    price: 1;\n    state n: i16;\n    #[bhav] fn probe(&mut self) {{\n        {raw}\n        self.n = 1;\n    }}\n}}\n"
     );
     stands(
         &source,
@@ -307,7 +309,7 @@ fn a_typed_name_a_state_hides_keeps_the_cell_number() {
     // `state broken` makes `self.broken` the state: the cell keeps its number.
     let raw = "raw { local[0] := my.data[15]; }";
     let source = obj(&format!(
-        "    state broken: i16;\n    #[bhav] fn probe() {{\n        {raw}\n        self.n = local[0];\n    }}"
+        "    state broken: i16;\n    #[bhav] fn probe(&mut self) {{\n        {raw}\n        self.n = local[0];\n    }}"
     ));
     stands(&source, raw, "local[0] = self.data[15];");
 }
@@ -374,7 +376,10 @@ fn local_blocks_of_many_objects_all_stand_past_eight() {
         .map(|k| {
             object(
                 k,
-                &format!("    #[bhav] fn probe() {{\n        {}\n    }}", raw(k)),
+                &format!(
+                    "    #[bhav] fn probe(&mut self) {{\n        {}\n    }}",
+                    raw(k)
+                ),
             )
         })
         .collect::<Vec<_>>()
@@ -406,7 +411,7 @@ fn local_blocks_of_one_object_stand_one_round_each_then_on_the_budget() {
                 ""
             };
             format!(
-                "    #[bhav] fn probe{k}() {{\n{allow}        raw {{ local[0] := {k}; }}\n    }}"
+                "    #[bhav] fn probe{k}(&mut self) {{\n{allow}        raw {{ local[0] := {k}; }}\n    }}"
             )
         })
         .collect();
@@ -434,7 +439,7 @@ fn a_block_lowering_meets_once_per_copy_takes_one_trial() {
     let first = "raw { local[0] := global[2]; }";
     let second = "raw { local[0] := 42; }";
     let source = obj(&format!(
-        "    #[bhav(keep_layout)] fn copies() {{\n        const PICK = match temp[0] {{ {}, _ => 16 }};\n        {first}\n        self.n = PICK;\n    }}\n    #[bhav] fn other() {{\n        {second}\n    }}",
+        "    #[bhav(keep_layout)] fn copies(&mut self) {{\n        const PICK = match temp[0] {{ {}, _ => 16 }};\n        {first}\n        self.n = PICK;\n    }}\n    #[bhav] fn other(&mut self) {{\n        {second}\n    }}",
         arms.join(", ")
     ));
     let original = iff(&source);
@@ -459,11 +464,13 @@ fn local_candidates_never_take_the_pin_advice_s_budget() {
     let anchor = "raw { remove_object(0, flags: 3); }";
     let mut members: Vec<String> = (0..9)
         .map(|k| {
-            format!("    #[bhav] fn trial{k}() {{\n        raw {{ local[0] := {k}; }}\n    }}")
+            format!(
+                "    #[bhav] fn trial{k}(&mut self) {{\n        raw {{ local[0] := {k}; }}\n    }}"
+            )
         })
         .collect();
     members.push(format!(
-        "    #[bhav(label = \"P\")] fn probe() {{\n{body}\n        {anchor}\n    }}"
+        "    #[bhav(label = \"P\")] fn probe(&mut self) {{\n{body}\n        {anchor}\n    }}"
     ));
     let source = obj(&members.join("\n"));
     iff(&source);

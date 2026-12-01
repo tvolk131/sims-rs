@@ -32,7 +32,7 @@ const LAMP: &str = r#"object "Synth Lamp" {
     mod Tuning { const cheap: i16 = 10; const bright: i16 = 25; }
 
     #[bhav(id = 4200, label = "Helper Tree")]
-    fn helper(sim: Sim) {
+    fn helper(&mut self, sim: Sim) {
         loop {
             if self.level > Tuning.bright { break; }
             self.level += 1;
@@ -45,21 +45,23 @@ const LAMP: &str = r#"object "Synth Lamp" {
         random_into(temp[2], 10);
     }
 
-    main {
-        loop {
-            sleep(30);
-            if self.power { self.level += 2; }
+    impl Object {
+        fn run(&mut self) {
+            loop {
+                sleep(30);
+                if self.power { self.level += 2; }
+            }
         }
     }
 
     interaction "Turn On" {
         autonomy: 40,
         advertises: [room +40],
-        guard(sim) => !self.power,
-        run(sim) {
+        guard(&self, sim) => !self.power,
+        run(&mut self, sim) {
             self.power = true;
             sim.motive.room += boost;
-            helper(sim);
+            self.helper(sim);
         }
     }
 }
@@ -79,7 +81,7 @@ const COUNTER: &str = r#"object "Synth Counter" {
     mod Limits { const low: i16 = 2; const high: i16 = 9; }
 
     #[bhav(id = 4300, label = "Bump")]
-    fn bump() {
+    fn bump(&mut self) {
         if self.count < Limits.high {
             self.count += 1;
         } else {
@@ -89,7 +91,7 @@ const COUNTER: &str = r#"object "Synth Counter" {
     }
 
     #[bhav(id = 4302, label = "Census")]
-    fn census() {
+    fn census(&mut self) {
         temp[0] = 0;
         for o in lot.objects() {
             temp[0] += 1;
@@ -98,26 +100,29 @@ const COUNTER: &str = r#"object "Synth Counter" {
     }
 
     #[bhav(id = 4301, label = "Drain")]
-    fn drain() {
+    fn drain(&mut self) {
         while self.count > 0 {
             self.count -= 1;
-            bump();
+            self.bump();
         }
         return self.limit == 0;
     }
 
-    init {
-        self.count = 0;
-        self.limit = Limits.high;
-    }
+    impl Object {
+        fn init(&mut self) {
+            self.count = 0;
+            self.limit = Limits.high;
+        }
 
-    main {
-        loop {
-            sleep(10);
-            bump();
-            if self.count == Limits.high { drain(); }
+        fn run(&mut self) {
+            loop {
+                sleep(10);
+                self.bump();
+                if self.count == Limits.high { self.drain(); }
+            }
         }
     }
+
 }
 "#;
 
@@ -199,10 +204,10 @@ fn assert_round_trip(name: &str, source: &str) -> String {
 fn synthetic_lamp_round_trips_with_idioms() {
     let source = assert_round_trip("synth-lamp.antics", LAMP);
     for idiom in [
-        // A lifecycle block takes a header only when the default one does not do: `main`'s
+        // A lifecycle hook takes a header only when the default one does not do: `run`'s
         // `sleep(30)` stages its ticks in `param[0]`, which the default header gives it.
-        "#[id(4096)]\n    init {",
-        "#[id(4097)]\n    main {",
+        "#[id(4096)]\n        fn init(&mut self) {",
+        "#[id(4097)]\n        fn run(&mut self) {",
         "sleep(30);",
         "loop {",
         "if self.attr_0 != 0 {",
@@ -212,7 +217,7 @@ fn synthetic_lamp_round_trips_with_idioms() {
         "debit_funds(5, category: 0);",
         "random_into(temp[2], 10);",
         "label = \"Can_TurnOn\"",
-        "fn can_turn_on(sim: Sim) {",
+        "fn can_turn_on(&self, sim: Sim) {",
         "sim.motive.room += SynthLampTuning::e0;",
         "guid: 0x7E00_0001;",
         "#[bcon(id = 4097, label = \"Tuning\")]\n    mod Tuning {",
@@ -234,7 +239,10 @@ fn synthetic_counter_round_trips() {
     // The census loop's cursor is `stack_obj` itself (no loop local) since v2 PR F.
     assert!(source.contains("for o in lot.objects() {"), "{source}");
     assert!(!source.contains("set_to_next"), "{source}");
-    assert!(source.contains("#[id(4096)]\n    init {"), "{source}");
+    assert!(
+        source.contains("#[id(4096)]\n        fn init(&mut self) {"),
+        "{source}"
+    );
 }
 
 /// v2 PR F shapes: `for` loops whose cursor is `stack_obj` itself, sound ID 0, two FWAVs
@@ -248,7 +256,7 @@ const CURSOR: &str = r#"object "Synth Cursor" {
     const chime_again: Sound = Sound::preset("ui_click", wav: "synth_chime", id: 7);
 
     #[bhav(id = 4302, label = "Census")]
-    fn census() {
+    fn census(&mut self) {
         temp[0] = 0;
         for o in lot.objects() {
             if o.data[3] > 0 {
@@ -259,7 +267,7 @@ const CURSOR: &str = r#"object "Synth Cursor" {
     }
 
     #[bhav(id = 4303, label = "People")]
-    fn people() {
+    fn people(&mut self) {
         temp[1] = 0;
         for p in lot.sims() {
             if p.kind == 0 {
@@ -270,26 +278,28 @@ const CURSOR: &str = r#"object "Synth Cursor" {
     }
 
     #[bhav(id = 4304, label = "Kinded", kind = 3)]
-    fn kinded() {
+    fn kinded(&mut self) {
         play_sound(chime);
         play_sound(chime_again);
         return true;
     }
 
     #[bhav(id = 4305, label = "Chime For")]
-    fn chime_for(sim: Sim) {
+    fn chime_for(&mut self, sim: Sim) {
         sim.motive[13] += 1;
         play_sound(chime);
         play_sound(chime, sim);
         return true;
     }
 
-    main {
-        loop {
-            sleep(10);
-            census();
-            people();
-            kinded();
+    impl Object {
+        fn run(&mut self) {
+            loop {
+                sleep(10);
+                self.census();
+                self.people();
+                self.kinded();
+            }
         }
     }
 }
@@ -305,7 +315,7 @@ fn zero_local_loops_sounds_and_frame_kinds_round_trip() {
         "for p in lot.sims() {",
         "if p.kind == 0 {",
         "temp[1] += p.personality.playful;",
-        "#[bhav(id = 4304, label = \"Kinded\", args = 0, locals = 0, format = 0x8002, revision = 0, kind = 3)]\n    fn kinded() {",
+        "#[bhav(id = 4304, label = \"Kinded\", args = 0, locals = 0, format = 0x8002, revision = 0, kind = 3)]\n    fn kinded(&self) {",
         "const sound_0: Sound = Sound::fwav(0, wav: \"synth_chime\");",
         "const sound_7: Sound = Sound::fwav(7, wav: \"synth_chime\");",
         "play_sound(sound_0);",
@@ -338,7 +348,7 @@ object "Synth Picker" {
     state mode: Mode;
     #[slot(2)] state level: i16;
     #[bhav(id = 4200, label = "Pick", kind = 3)]
-    fn pick() {
+    fn pick(&mut self) {
         self.level = if self.level>3 {1} else if self.level > 1 { 2 }   else {3};
         self.level = match self.mode { Mode::Off|Mode::Low => 1,
             Mode::High => 2 };
@@ -361,7 +371,7 @@ fn formatter_handles_if_expressions_or_patterns_and_frame_kinds() {
         "idempotent"
     );
     for expected in [
-        "    #[bhav(id = 4200, label = \"Pick\", kind = 3)]\n    fn pick() {\n",
+        "    #[bhav(id = 4200, label = \"Pick\", kind = 3)]\n    fn pick(&mut self) {\n",
         "        self.level = if self.level > 3 {\n            1\n        } else if self.level > 1 {\n            2\n        } else {\n            3\n        };\n",
         "            Mode::Off | Mode::Low => 1,\n",
         "            Mode::Off | Mode::Low => {\n                self.level += 1;\n            }\n",
@@ -514,7 +524,7 @@ const SPARSE: &str = r#"object "Synth Sparse" {
     #[slot(2)] state level: i16;
 
     #[bhav(id = 4500, label = "Poke")]
-    fn poke() {
+    fn poke(&mut self) {
         self.level += 1;
         raw { my.attr[20] := 1; }
         return true;
@@ -699,18 +709,20 @@ object "Synth Dimmer" {
     fn band(x: i16) -> i16 {
         return match x { -32768..=-1 => -1, 0 => 0, 1..=9 => 1, _ => 2 };
     }
-    init {
-        self.mode = Mode::Low;
-        self.level = match self.mode { Mode::Off => pick(Mode::High),
-            Mode::Low => -band(3) * 2, // the usual case
-            _ => 7 };
-        let big = match self.level { 0 => self.level > 3, _ => !(self.level > 5) };
-        if big { self.level = 1; }
+    impl Object {
+        fn init(&mut self) {
+            self.mode = Mode::Low;
+            self.level = match self.mode { Mode::Off => pick(Mode::High),
+                Mode::Low => -band(3) * 2, // the usual case
+                _ => 7 };
+            let big = match self.level { 0 => self.level > 3, _ => !(self.level > 5) };
+            if big { self.level = 1; }
+        }
     }
     #[bhav(label = "Init Budget")]
-    fn init_budget() { self.level = 2; }
+    fn init_budget(&mut self) { self.level = 2; }
     #[bhav(label = "Main Budget")]
-    fn main_budget() { loop { sleep(20); self.level += 1; } }
+    fn main_budget(&mut self) { loop { sleep(20); self.level += 1; } }
     variant "Budget Dimmer" { guid: 0x7E00_0005, price: 15, description: "A cheaper dimmer.", init: init_budget, main: main_budget }
     /// Same trees, another price.
     variant "Plain Dimmer" { guid: 0x7E00_0006 }
@@ -723,9 +735,9 @@ fn formatter_keeps_empty_frames() {
     guid: 0x7E00_0008; price: 1;
     sprite: Sprite::procedural("floor_lamp", primary: #504030, accent: #A09080, trim: #201810);
     #[bhav(id = 4300, label = "A", empty)]
-    fn a() {   }
+    fn a(&mut self) {   }
     #[bhav(id = 4301, label = "B", args = 4, empty)]
-    fn b() {
+    fn b(&mut self) {
     }
 }
 "#;
@@ -737,8 +749,8 @@ fn formatter_keeps_empty_frames() {
         "idempotent"
     );
     for expected in [
-        "    #[bhav(id = 4300, label = \"A\", empty)]\n    fn a() {}\n",
-        "    #[bhav(id = 4301, label = \"B\", args = 4, empty)]\n    fn b() {}\n",
+        "    #[bhav(id = 4300, label = \"A\", empty)]\n    fn a(&mut self) {}\n",
+        "    #[bhav(id = 4301, label = \"B\", args = 4, empty)]\n    fn b(&mut self) {}\n",
     ] {
         assert!(
             formatted.contains(expected),
@@ -762,9 +774,13 @@ fn formatter_handles_pr_h_attributes_and_constant_bindings() {
     #[slot(2)] state level: i16;
     #[bhav(id = 4300, label = "Helper", context = inherit)]
     fn helper() { me.attr[2] = 1; }
-    #[id(4301)] #[frame(args = 4)] main { temp[0] = 1; }
+    impl Object {
+        #[id(4301)]
+        #[frame(args = 4)]
+        fn run(&mut self) { temp[0] = 1; }
+    }
     #[bhav(id = 4302, label = "Probe")]
-    fn probe() {
+    fn probe(&mut self) {
         #[slot( 3 )] let x: i16;
         const(A, B) = if temp[0] > 0 {(1, 2)}   else {  (3, 4) };
         const C = if temp[1] > 0 { 5 } else { 6 };
@@ -819,8 +835,8 @@ fn formatter_handles_match_expressions_and_variants() {
     for expected in [
         "        return match mode {\n            Mode::Off => 0,\n            Mode::Low => 10,\n            Mode::High => 20\n        };\n",
         "            -32768..=-1 => -1,\n",
-        "            Mode::Low => -band(3) * 2, // the usual case\n",
-        "            _ => !(self.level > 5)\n        };\n",
+        "                Mode::Low => -band(3) * 2, // the usual case\n",
+        "                _ => !(self.level > 5)\n            };\n",
         "\n\n    variant \"Budget Dimmer\" {\n        guid: 0x7E00_0005,\n        price: 15,\n",
         "\n\n    /// Same trees, another price.\n    variant \"Plain Dimmer\" {\n        guid: 0x7E00_0006\n    }\n}\n",
     ] {
@@ -902,7 +918,7 @@ fn a_variant_v2_cannot_spell_is_reported() {
         decompile_iff_to_v2_report(&iff, &DecompileV2Options::default()).expect("decompile");
     let source = &report.source;
     assert!(
-        source.contains("// variant \"Odd Counter\" (0x7E00_0009) is not written: its init tree 4097 is written as the object's main block."),
+        source.contains("// variant \"Odd Counter\" (0x7E00_0009) is not written: its init tree 4097 is written as the object's run block."),
         "{source}"
     );
     assert!(!source.contains("multi-tile"), "{source}");
@@ -947,7 +963,7 @@ sprite: Sprite::procedural("floor_lamp", primary: #101010, accent: #202020, trim
     #[bcon(id = 4097, label = "K")]
     mod K { const a: i16 = 1; const b: i16 = 2; }
     #[bhav(id = 4200, label = "T")]
-    fn t() {
+    fn t(&mut self) {
         if self.n>K.a{self.n-=1;}else{self.n=-K.b;}   // trailing line comment
         raw {
               temp[0] := 1;
@@ -991,7 +1007,7 @@ fn formatter_is_idempotent_and_keeps_comments() {
 
 #[test]
 fn formatter_handles_unicode_indentation_and_raw_comments() {
-    let source = "object \"Synth Odd\" {\n    guid: 0x7E00_0004;\n    #[bhav(id = 4200, label = \"T\")] fn t() {\n        raw // why raw\n        {\n            temp[0] := 1;\n \u{a0}           temp[1] := 2;\n        }\n        raw /* a */ { temp[2] := 3; }\n        return true;\n    }\n}\n";
+    let source = "object \"Synth Odd\" {\n    guid: 0x7E00_0004;\n    #[bhav(id = 4200, label = \"T\")] fn t(&mut self) {\n        raw // why raw\n        {\n            temp[0] := 1;\n \u{a0}           temp[1] := 2;\n        }\n        raw /* a */ { temp[2] := 3; }\n        return true;\n    }\n}\n";
     compile("odd.antics", source);
     let once = format_v2_source(source).expect("format");
     assert_eq!(format_v2_source(&once).expect("format twice"), once);
@@ -1007,7 +1023,7 @@ fn formatter_handles_unicode_indentation_and_raw_comments() {
 fn end_of_line_comments_stay_on_the_line_they_end() {
     // A one-line block the formatter expands keeps a trailing comment (and lint
     // directive) on its opening line, not after the closing `}`.
-    let source = "object \"Synth Eol\" {\n    guid: 0x7E00_0005;\n    price: 1;\n    #[slot(2)] state level: i16;\n    state on: bool;\n    fn on() -> bool {\n        if !self.on { return false; } // antics-lint: allow(redundant_bool_return)\n        return true;\n    }\n    #[bhav(label = \"T\")] fn t() {\n        if self.level > 2 { self.level = 0; } // gap: why\n        self.on = on();\n    }\n}\n";
+    let source = "object \"Synth Eol\" {\n    guid: 0x7E00_0005;\n    price: 1;\n    #[slot(2)] state level: i16;\n    state on: bool;\n    fn on(&mut self) -> bool {\n        if !self.on { return false; } // antics-lint: allow(redundant_bool_return)\n        return true;\n    }\n    #[bhav(label = \"T\")] fn t(&mut self) {\n        if self.level > 2 { self.level = 0; } // gap: why\n        self.on = self.on();\n    }\n}\n";
     let once = format_v2_source(source).expect("format");
     assert_eq!(format_v2_source(&once).expect("format twice"), once);
     assert!(
@@ -1040,7 +1056,7 @@ fn end_of_line_comments_stay_on_the_line_they_end() {
 fn end_of_line_directives_cover_else_arms_and_follow_raw_blocks() {
     // The directive lands in the first arm; it covers the whole `if` / `else` chain. A
     // multi-line `raw` block earlier in the tree does not stop the relocation.
-    let source = "object \"Synth Eol\" {\n    guid: 0x7E00_0006;\n    price: 1;\n    #[slot(2)] state level: i16;\n    #[bhav(label = \"T\")] fn t() {\n        raw {\n            temp[0] := 1;\n        }\n        if self.level > 2 { self.level = 0; } // gap: why\n        if self.level > 1 { sleep(1); } else { while true { sleep(1); } } // antics-lint: allow(while_true)\n    }\n}\n";
+    let source = "object \"Synth Eol\" {\n    guid: 0x7E00_0006;\n    price: 1;\n    #[slot(2)] state level: i16;\n    #[bhav(label = \"T\")] fn t(&mut self) {\n        raw {\n            temp[0] := 1;\n        }\n        if self.level > 2 { self.level = 0; } // gap: why\n        if self.level > 1 { sleep(1); } else { while true { sleep(1); } } // antics-lint: allow(while_true)\n    }\n}\n";
     let once = format_v2_source(source).expect("format");
     assert_eq!(format_v2_source(&once).expect("format twice"), once);
     assert!(
@@ -1061,7 +1077,7 @@ fn end_of_line_directives_cover_else_arms_and_follow_raw_blocks() {
         );
     }
     // The block opens on the line a multi-line raw block ends on.
-    let source = "object \"Synth Eol\" {\n    guid: 0x7E00_0007;\n    price: 1;\n    #[slot(2)] state level: i16;\n    #[bhav(label = \"T\")] fn t() {\n        raw {\n            temp[0] := 1;\n        } if self.level > 1 { while true { sleep(1); } } // antics-lint: allow(while_true)\n    }\n}\n";
+    let source = "object \"Synth Eol\" {\n    guid: 0x7E00_0007;\n    price: 1;\n    #[slot(2)] state level: i16;\n    #[bhav(label = \"T\")] fn t(&mut self) {\n        raw {\n            temp[0] := 1;\n        } if self.level > 1 { while true { sleep(1); } } // antics-lint: allow(while_true)\n    }\n}\n";
     let once = format_v2_source(source).expect("format");
     assert_eq!(format_v2_source(&once).expect("format twice"), once);
     for text in [source, once.as_str()] {
@@ -1245,7 +1261,7 @@ const PR_E_IDIOMS: &str = r#"object "Synth Switchboard" {
     #[slot(3)] state mode: i16;
 
     #[bhav(id = 4400, label = "Chain")]
-    fn chain() {
+    fn chain(&mut self) {
         if self.level == 1 {
             self.mode = 4;
         } else if self.level == 2 {
@@ -1266,7 +1282,7 @@ const PR_E_IDIOMS: &str = r#"object "Synth Switchboard" {
     }
 
     #[bhav(id = 4401, label = "Counted")]
-    fn counted() {
+    fn counted(&mut self) {
         temp[0] = 0;
         while inc_lt(&mut temp[0], 5) {
             self.level += 1;
@@ -1277,7 +1293,7 @@ const PR_E_IDIOMS: &str = r#"object "Synth Switchboard" {
     }
 
     #[bhav(id = 4402, label = "Slots", args = 2)]
-    fn slots() {
+    fn slots(&mut self) {
         self.level = self.slot[0];
         notify_out_of_idle();
         param[1] = 3;
@@ -1285,7 +1301,7 @@ const PR_E_IDIOMS: &str = r#"object "Synth Switchboard" {
     }
 
     #[bhav(id = 4403, label = "Sim Side")]
-    fn sim_side(sim: Sim) {
+    fn sim_side(&mut self, sim: Sim) {
         set_dynamic_sprite(index: 2, value: 1);
         self.level = self.slot[1];
         push_interaction(menu: 2, object: self, priority: 50, flags: 0);
@@ -1293,7 +1309,7 @@ const PR_E_IDIOMS: &str = r#"object "Synth Switchboard" {
     }
 
     #[bhav(id = 4404, label = "Pushes")]
-    fn pushes() {
+    fn pushes(&mut self) {
         push_interaction(menu: 2, object: self, priority: 50, flags: 0);
         push_interaction(menu: 2, object: stack_obj, priority: 50, flags: 0);
     }
@@ -1347,7 +1363,7 @@ fn a_relowering_idiom_that_is_not_proven_falls_back_inside_the_tree() {
     #[slot(2)] state level: i16;
 
     #[bhav(id = 4410, label = "Relay")]
-    fn relay() {
+    fn relay(&mut self) {
         stack_obj = 0;
         raw { run_functional_tree(4); }
         self.level = 3;
@@ -1378,7 +1394,7 @@ fn an_extra_idiom_that_does_not_compile_is_dropped_before_the_tree_is_lowered() 
     sprite: Sprite::procedural("floor_lamp", primary: #101010, accent: #202020, trim: #303030);
 
     #[bhav(id = 4420, label = "Patch")]
-    fn patch() {
+    fn patch(&mut self) {
         raw {
             local[0] := my.id;
             push_interaction(menu: 0, object: 0, priority: 0, flags: 2);

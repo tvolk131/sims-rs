@@ -27,15 +27,17 @@ object "Open Street Mailbox" {
 
     const front: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
-    init {
-        if self.unpaid_bills > 0 {
-            self.room_impact = unpaid_room_impact;
+    impl Object {
+        fn init(&mut self) {
+            if self.unpaid_bills > 0 {
+                self.room_impact = unpaid_room_impact;
+            }
         }
     }
 
     /// Sets the room impact for the unpaid bills and has the room recounted (a room keeps its
     /// score until then).
-    fn update_room_impact() {
+    fn update_room_impact(&mut self) {
         if self.unpaid_bills > 0 {
             self.room_impact = unpaid_room_impact;
         } else {
@@ -48,8 +50,8 @@ object "Open Street Mailbox" {
         autonomy: 70,
         advertises: [room +25],
         lock: self.occupied,
-        guard(sim) => self.unpaid_bills > 0 && can_afford(bill_amount, category: 5),
-        run(sim) {
+        guard(&self, sim) => self.unpaid_bills > 0 && can_afford(bill_amount, category: 5),
+        run(&mut self, sim) {
             play_sound(latch);
             if self.unpaid_bills <= 0 {
                 return false;
@@ -60,7 +62,7 @@ object "Open Street Mailbox" {
             }
             self.unpaid_bills -= 1;
             self.paid_bills += 1;
-            update_room_impact();
+            self.update_room_impact();
             play_sound(paid_chime);
         }
     }
@@ -69,11 +71,11 @@ object "Open Street Mailbox" {
         autonomy: 25,
         advertises: [fun +10],
         lock: self.occupied,
-        run(sim) {
+        run(&mut self, sim) {
             play_sound(latch);
             if self.unpaid_bills == 0 {
                 self.unpaid_bills = 1;
-                update_room_impact();
+                self.update_room_impact();
             }
             sim.motive.fun += check_fun_gain;
         }

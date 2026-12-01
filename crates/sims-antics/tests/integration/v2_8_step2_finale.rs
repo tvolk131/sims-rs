@@ -73,13 +73,13 @@ fn a_temps_call_passes_the_temps_through() {
     let source = r#"object "V2.8 Finale Temps" {
     guid: 0x7E00_0420;
     state n: i16;
-    #[bhav(id = 4300)] fn add(a: i16, b: i16) { self.n = a + b; }
-    #[bhav(id = 4301)] fn caller() {
+    #[bhav(id = 4300)] fn add(&mut self, a: i16, b: i16) { self.n = a + b; }
+    #[bhav(id = 4301)] fn caller(&mut self) {
         temp[0] = 3;
         temp[1] = 4;
-        add(temps)?;
-        if add(temps) { self.n += 1; }
-        add(1, 2)?;
+        self.add(temps)?;
+        if self.add(temps) { self.n += 1; }
+        self.add(1, 2)?;
     }
 }"#;
     for report in both(source, 4301) {
@@ -96,11 +96,11 @@ fn a_sim_tree_passes_the_sim_and_the_temps() {
     let source = r#"object "V2.8 Finale Sim Temps" {
     guid: 0x7E00_0421;
     state n: i16;
-    #[bhav(id = 4300)] fn helper(sim: Sim, a: i16) { sim.person[40] = a; }
-    #[bhav(id = 4301)] fn caller(sim: Sim) {
+    #[bhav(id = 4300)] fn helper(&mut self, sim: Sim, a: i16) { sim.person[40] = a; }
+    #[bhav(id = 4301)] fn caller(&mut self, sim: Sim) {
         sim.person[41] = 2;
-        helper(sim, temps)?;
-        helper(sim, 5)?;
+        self.helper(sim, temps)?;
+        self.helper(sim, 5)?;
     }
 }"#;
     for report in both(source, 4301) {
@@ -117,18 +117,22 @@ fn a_wide_callee_never_takes_the_temps_by_name() {
     let source = r#"object "V2.8 Finale Wide" {
     guid: 0x7E00_0422;
     state n: i16;
-    #[bhav(id = 4300, args = 9)] fn wide(a: i16) { self.n = a; }
-    #[bhav(id = 4302)] fn literal() { wide(5)?; }
-    #[bhav(id = 4301)] fn caller() {
+    #[bhav(id = 4300, args = 9)] fn wide(&mut self, a: i16) { self.n = a; }
+    #[bhav(id = 4302)] fn literal(&mut self) { self.wide(5)?; }
+    #[bhav(id = 4301)] fn caller(&mut self) {
         temp[0] = 1;
         raw { if !call 4300(temps) { return error; } }
         self.n += 1;
     }
 }"#;
     for report in both(source, 4301) {
-        assert!(report.source.contains("fn wide()"), "{}", report.source);
+        assert!(
+            report.source.contains("fn wide(&mut self)"),
+            "{}",
+            report.source
+        );
         let caller = function(&report.source, "caller");
-        assert!(caller.contains("wide()?;"), "{caller}");
+        assert!(caller.contains("self.wide()?;"), "{caller}");
         assert!(!caller.contains("wide(temps)"), "{caller}");
     }
 }
@@ -136,9 +140,11 @@ fn a_wide_callee_never_takes_the_temps_by_name() {
 const LIFECYCLE: &str = r#"object "V2.8 Finale Init" {
     guid: 0x7E00_0423;
     state n: i16;
-    #[bhav(id = 4103, args = 0, locals = 0, format = 0x8002, revision = 0KIND)]
-    init { self.n = 1; }
-    #[bhav(id = 4300)] fn again() {
+    impl Object {
+        #[bhav(id = 4103, args = 0, locals = 0, format = 0x8002, revision = 0KIND)]
+        fn init(&mut self) { self.n = 1; }
+    }
+    #[bhav(id = 4300)] fn again(&mut self) {
         raw { if !call 4103(temps) { return error; } }
         self.n += 2;
     }
@@ -175,33 +181,33 @@ fn a_kind_4_init_block_keeps_its_call() {
 #[test]
 fn a_tree_labelled_init_leaves_the_block_its_name() {
     let source = LIFECYCLE.replace("KIND", "").replace(
-        "#[bhav(id = 4300)] fn again() {",
-        "#[bhav(id = 4301, label = \"init\")] fn other() { self.n = 4; }\n    #[bhav(id = 4300)] fn again() {",
+        "#[bhav(id = 4300)] fn again(&mut self) {",
+        "#[bhav(id = 4301, label = \"init\")] fn other(&mut self) { self.n = 4; }\n    #[bhav(id = 4300)] fn again(&mut self) {",
     );
     for report in both(&source, 4300) {
-        assert!(!report.source.contains("fn init("), "{}", report.source);
+        assert!(report.source.contains("fn init_4301("), "{}", report.source);
         assert!(
-            function(&report.source, "again").contains("init()"),
+            function(&report.source, "again").contains("self.init()"),
             "{}",
             report.source
         );
     }
 }
 
-/// `init()` is an object-tree call: a Sim tree keeps its temps call of the block numbered.
+/// `self.init()` is an object-tree call: a Sim tree keeps its temps call of the block numbered.
 #[test]
 fn a_sim_tree_keeps_its_init_call() {
     let source = LIFECYCLE.replace("KIND", "").replace(
-        "#[bhav(id = 4300)] fn again() {\n        raw {",
-        "#[bhav(id = 4300)] fn again(sim: Sim) {\n        sim.person[40] = 1;\n        raw {",
+        "#[bhav(id = 4300)] fn again(&mut self) {\n        raw {",
+        "#[bhav(id = 4300)] fn again(&mut self, sim: Sim) {\n        sim.person[40] = 1;\n        raw {",
     );
-    assert!(source.contains("again(sim: Sim)"));
+    assert!(source.contains("again(&mut self, sim: Sim)"));
     let iff = build(&source);
     for behavioral in [false, true] {
         let report = lift(&iff, behavioral);
         let again = function(&report.source, "again");
-        assert!(again.contains("(sim: Sim)"), "{again}");
-        assert!(!again.contains("init()"), "{again}");
+        assert!(again.contains("sim: Sim)"), "{again}");
+        assert!(!again.contains("self.init()"), "{again}");
     }
 }
 
@@ -211,12 +217,12 @@ fn stack_object_type_attributes() {
     let source = r#"object "V2.8 Finale Cells" {
     guid: 0x7E00_0424;
     state n: i16;
-    #[bhav(id = 4300)] fn cells() {
+    #[bhav(id = 4300)] fn cells(&mut self) {
         stack_obj.type_attr[2] += 3;
         if stack_obj.type_attr[7] == 1 { self.n = 1; }
         stack_obj.type_attr[4] = self.n;
     }
-    #[bhav(id = 4301)] fn scan() {
+    #[bhav(id = 4301)] fn scan(&mut self) {
         for o in lot.objects() {
             if o.type_attr[1] == 2 { self.n += 1; }
         }
@@ -244,7 +250,7 @@ fn a_type_attribute_is_never_borrowed() {
     let source = r#"object "V2.8 Finale Borrow" {
     guid: 0x7E00_0425;
     state n: i16;
-    #[bhav(id = 4300)] fn bump() {
+    #[bhav(id = 4300)] fn bump(&mut self) {
         raw { if scope(37, 1) inc_lt 5 { my.attr[0] := 1; } }
     }
 }"#;
@@ -266,7 +272,7 @@ fn a_type_attribute_is_never_an_is_type_receiver() {
     let source = r#"object "V2.8 Finale Is Type" {
     guid: 0x7E00_0427;
     state n: i16;
-    #[bhav(id = 4300)] fn probe() {
+    #[bhav(id = 4300)] fn probe(&mut self) {
         stack_obj.type_attr[1] = 2;
         raw { if test_object_type(0x7E00_0499, scope(37, 0)) { my.attr[0] := 1; } }
     }
@@ -299,7 +305,7 @@ fn a_type_attribute_is_never_an_is_type_receiver() {
 fn create_object_modes_by_name() {
     let source = r#"object "V2.8 Finale Create" {
     guid: 0x7E00_0426;
-    #[bhav(id = 4300)] fn make() {
+    #[bhav(id = 4300)] fn make(&mut self) {
         create_object(0x7E00_0499, mode: stack_slot_2, flags: 0, dest: stack_obj);
         create_object(0x7E00_0499, mode: my_slot_3, flags: 0, dest: stack_obj);
         create_object(0x7E00_0499, mode: here, flags: 0, dest: stack_obj);

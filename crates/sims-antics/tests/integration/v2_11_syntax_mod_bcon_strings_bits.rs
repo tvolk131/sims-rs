@@ -51,7 +51,7 @@ object "Synth Bcon Mod" {
     }
 
     #[bhav(id = 4300, label = "Compute")]
-    fn compute() {
+    fn compute(&mut self) {
         self.out = Tuning::e0 + Tuning::e1 + library_consts::g257_2 + library_consts::g257_3;
     }
 }
@@ -76,7 +76,7 @@ object "Synth Bcon Mod" {
     }
 
     #[bhav(id = 4300, label = "Compute")]
-    fn compute() {
+    fn compute(&mut self) {
         self.out = Tuning::e0 + Tuning::e1 + library_consts::g257_2 + library_consts::g257_3;
     }
 }
@@ -98,7 +98,7 @@ object "Synth Bcon Label" {
     }
 
     #[bhav(id = 4300)]
-    fn read() {
+    fn read(&mut self) {
         self.out = Tuning::first;
     }
 }
@@ -120,8 +120,10 @@ use crate::shared_consts::shared;
 object "Synth Importer" {
     guid: 0x7E00_0B03;
     state out: i16;
-    init {
-        self.out = shared::magic;
+    impl Object {
+        fn init(&mut self) {
+            self.out = shared::magic;
+        }
     }
 }
 "#;
@@ -152,7 +154,7 @@ object "Synth Strings" {
     const EMPTY: &[&str] = &[];
 
     #[bhav(id = 4300)]
-    fn run() {
+    fn run(&mut self) {
         show_string(table: 300, index: 1);
         dialog(kind: ok, title: DIALOGS[0], message: DIALOGS[1]);
         action_label(table: 302, index: 1);
@@ -182,7 +184,7 @@ object "Synth Strings" {
     const EMPTY = &[];
 
     #[bhav(id = 4300)]
-    fn run() {
+    fn run(&mut self) {
         show_string(table: 300, index: 1);
         dialog(kind: ok, title: DIALOGS[0], message: DIALOGS[1]);
         action_label(table: 302, index: 1);
@@ -225,7 +227,7 @@ object "Synth Bit Ops" {
     ];
 
     #[bhav(id = 4300, label = "Work", locals = 0)]
-    fn work() -> bool {
+    fn work(&mut self) -> bool {
         #[pad4(0xff)] self.n.set_bit(Tuning::bit_idx);
         self.n.clear_bit(2);
         if !self.n.has_bit(1) && expr(self.n.has_bit(3), pad4: 0x06) {
@@ -340,7 +342,9 @@ object "Legacy Extern Bcon" { guid: 0x7E00_0B31; }"#,
         r#"object "Legacy Flag Set" {
     guid: 0x7E00_0B34;
     state n: i16;
-    init { self.n flag_set 1; }
+    impl Object {
+        fn init(&mut self) { self.n flag_set 1; }
+    }
 }"#,
         "the infix 'flag_set' operator was removed",
     );
@@ -348,7 +352,9 @@ object "Legacy Extern Bcon" { guid: 0x7E00_0B31; }"#,
         r#"object "Legacy Flag Clear" {
     guid: 0x7E00_0B35;
     state n: i16;
-    init { self.n flag_clear 1; }
+    impl Object {
+        fn init(&mut self) { self.n flag_clear 1; }
+    }
 }"#,
         "the infix 'flag_clear' operator was removed",
     );
@@ -356,7 +362,9 @@ object "Legacy Extern Bcon" { guid: 0x7E00_0B31; }"#,
         r#"object "Legacy Flag Test" {
     guid: 0x7E00_0B36;
     state n: i16;
-    init { if self.n flag_test 1 { self.n = 2; } }
+    impl Object {
+        fn init(&mut self) { if self.n flag_test 1 { self.n = 2; } }
+    }
 }"#,
         "the infix 'flag_test' operator was removed",
     );
@@ -479,7 +487,9 @@ object "Bad Extern Attr" { guid: 0x7E00_0B47; }"#,
     guid: 0x7E00_0B4C;
     #[strings(id = 300)]
     const OTHER: &[&str] = &["Hi"];
-    init { dialog(kind: ok, message: OTHER[0]); }
+    impl Object {
+        fn init(&mut self) { dialog(kind: ok, message: OTHER[0]); }
+    }
 }"#,
         "must reference table 301",
     );
@@ -488,7 +498,9 @@ object "Bad Extern Attr" { guid: 0x7E00_0B47; }"#,
     guid: 0x7E00_0B4D;
     #[strings(id = 301)]
     const DLG: &[&str] = &["Hi"];
-    init { dialog(kind: ok, message: DLG[1]); }
+    impl Object {
+        fn init(&mut self) { dialog(kind: ok, message: DLG[1]); }
+    }
 }"#,
         "out of bounds",
     );
@@ -507,7 +519,9 @@ object "Bad Extern Attr" { guid: 0x7E00_0B47; }"#,
         r#"object "SetBit Value" {
     guid: 0x7E00_0B50;
     state n: i16;
-    init { let x = self.n.set_bit(1); }
+    impl Object {
+        fn init(&mut self) { let x = self.n.set_bit(1); }
+    }
 }"#,
         "is a statement and cannot be used as a value expression",
     );
@@ -515,7 +529,9 @@ object "Bad Extern Attr" { guid: 0x7E00_0B47; }"#,
         r#"object "ClearBit Cond" {
     guid: 0x7E00_0B51;
     state n: i16;
-    init { if self.n.clear_bit(1) { self.n = 2; } }
+    impl Object {
+        fn init(&mut self) { if self.n.clear_bit(1) { self.n = 2; } }
+    }
 }"#,
         "is a statement and cannot be used as a value expression",
     );
@@ -523,7 +539,9 @@ object "Bad Extern Attr" { guid: 0x7E00_0B47; }"#,
         r#"object "HasBit Arity" {
     guid: 0x7E00_0B52;
     state n: i16;
-    init { if self.n.has_bit(1, 2) { self.n = 2; } }
+    impl Object {
+        fn init(&mut self) { if self.n.has_bit(1, 2) { self.n = 2; } }
+    }
 }"#,
         "'.has_bit(bit)' takes exactly 1 positional argument",
     );
@@ -531,7 +549,9 @@ object "Bad Extern Attr" { guid: 0x7E00_0B47; }"#,
         r#"object "SetBit Named" {
     guid: 0x7E00_0B53;
     state n: i16;
-    init { self.n.set_bit(bit: 1); }
+    impl Object {
+        fn init(&mut self) { self.n.set_bit(bit: 1); }
+    }
 }"#,
         "takes a positional bit argument, not a named argument",
     );
@@ -549,10 +569,12 @@ object "Dup Bcon Attr" { guid: 0x7E00_0B54; }"#,
         r#"object "Match Arm Legacy" {
     guid: 0x7E00_0B55;
     state n: i16;
-    init {
-        match self.n {
-            0 => self.n flag_set 1,
-            _ => {}
+    impl Object {
+        fn init(&mut self) {
+            match self.n {
+                0 => self.n flag_set 1,
+                _ => {}
+            }
         }
     }
 }"#,
@@ -563,22 +585,26 @@ object "Dup Bcon Attr" { guid: 0x7E00_0B54; }"#,
     let arm_src = r#"object "Match Arm Bit Ops" {
     guid: 0x7E00_0B56;
     state n: i16;
-    init {
-        match self.n {
-            0 => self.n.set_bit(1),
-            1 => self.n.clear_bit(1),
-            _ => {}
+    impl Object {
+        fn init(&mut self) {
+            match self.n {
+                0 => self.n.set_bit(1),
+                1 => self.n.clear_bit(1),
+                _ => {}
+            }
         }
     }
 }"#;
     let block_src = r#"object "Match Arm Bit Ops" {
     guid: 0x7E00_0B56;
     state n: i16;
-    init {
-        match self.n {
-            0 => { self.n.set_bit(1); }
-            1 => { self.n.clear_bit(1); }
-            _ => {}
+    impl Object {
+        fn init(&mut self) {
+            match self.n {
+                0 => { self.n.set_bit(1); }
+                1 => { self.n.clear_bit(1); }
+                _ => {}
+            }
         }
     }
 }"#;
@@ -594,7 +620,7 @@ template SynthBase {
     const DIALOG: &[&str] = &["Count is $Local:0"];
 
     #[bhav(id = 4300)]
-    fn show_in_tpl() {
+    fn show_in_tpl(&mut self) {
         let count: i16 = 5;
         dialog(kind: ok, message: DIALOG[0]);
     }
@@ -604,7 +630,7 @@ object "Synth Child" from SynthBase {
     guid: 0x7E00_0B60;
 
     #[bhav(id = 4301)]
-    fn show_in_obj() {
+    fn show_in_obj(&mut self) {
         let count2: i16 = 7;
         dialog(kind: ok, message: DIALOG[0]);
     }
@@ -623,7 +649,7 @@ object "Synth Deref Bit" {
     guid: 0x7E00_0B61;
     state n: i16;
 
-    fn check_bit(p: &mut i16) -> bool {
+    fn check_bit(&mut self, p: &mut i16) -> bool {
         if (*p).has_bit(self.n) {
             return true;
         }
@@ -631,9 +657,9 @@ object "Synth Deref Bit" {
     }
 
     #[bhav(id = 4300)]
-    fn run() -> bool {
+    fn run(&mut self) -> bool {
         let mut x: i16 = 1;
-        return check_bit(&mut x);
+        return self.check_bit(&mut x);
     }
 }
 "#;
@@ -666,7 +692,7 @@ object "Synth Const Collision" {
         const BCON_E: i16 = 10;
     }
     #[bhav(id = 4300)]
-    fn run() {
+    fn run(&mut self) {
         dialog(kind: ok, message: DIALOG[0]);
         show_string(table: 302, index: 1);
     }
@@ -717,7 +743,7 @@ object "Synth World Bcon" {
         const e0: i16 = 42;
     }
     #[bhav(id = 4300)]
-    fn read() {
+    fn read(&mut self) {
         self.out = WorldTuning::e0;
     }
 }
@@ -741,7 +767,7 @@ object "Synth Pub Local Extern" {
         #[addr(16514)] const unused_entry: i16;
     }
     #[bhav(id = 4300)]
-    fn run() {}
+    fn run(&mut self) {}
 }
 "#;
     compile(pub_local_ext);
@@ -780,7 +806,7 @@ object "Bad Addr Bcon Combo" { guid: 0x7E00_0B65; }"#,
 object "Synth Bank Base" {
     guid: 0x7E00_0B67;
     #[bhav(id = 4096)]
-    fn f(x: i16) {
+    fn f(&mut self, x: i16) {
         let mut a: i16 = 0;
         const bank = if x == 0 { local } else { temp };
         bank[0] = 1;
