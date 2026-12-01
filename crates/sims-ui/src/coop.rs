@@ -707,6 +707,14 @@ impl CoopLobbyDialog {
         self.hovered != prev
     }
 
+    /// Clears transient hover state and cached hover coordinates when the
+    /// pointer leaves the window, preserving any active press capture. Returns
+    /// `true` if a control was highlighted.
+    pub fn clear_hover(&mut self) -> bool {
+        self.last_hover_at = None;
+        self.hovered.take().is_some()
+    }
+
     /// Handles mouse press at `(x, y)`. Returns `true` if consumed by the dialog.
     pub fn pointer_down(
         &mut self,

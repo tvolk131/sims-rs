@@ -393,6 +393,10 @@ pub struct Hud {
     /// held across modal redraws so a background selection change does not
     /// rebind or dismiss an open balloon until the live-panel update resumes.
     last_live_snapshot: Option<Snapshot>,
+    /// Whether `last_live_snapshot` already had [`Snapshot::with_selected_fame`]
+    /// applied, so switching to the Job tab right before a modal opens still
+    /// enriches the held snapshot once without losing its frozen selection.
+    last_live_snapshot_has_fame: bool,
     /// Clipped screen-space write bounds recorded by `Frame::from_packed_tracked`
     /// during the most recent [`Hud::draw_for_lot_at_with_selection`] call, or
     /// `None` if tracking overflowed or the draw aborted early.
@@ -894,6 +898,7 @@ impl Hud {
             funds_flash: FundsFlash::default(),
             sign_hook: SignHook::default(),
             last_live_snapshot: None,
+            last_live_snapshot_has_fame: false,
             last_color_dirty_rects: None,
             modal_held_relation: None,
             pressed_relation_sign: None,
@@ -1420,6 +1425,7 @@ impl Hud {
         self.needs_trend_reuse_redraw = false;
         self.external_modal = false;
         self.last_live_snapshot = None;
+        self.last_live_snapshot_has_fame = false;
         self.modal_held_relation = None;
         self.pressed_relation_sign = None;
         self.controls.trends = [None; 8];
@@ -2016,9 +2022,9 @@ impl Hud {
         sell: Option<&SellInfo>,
     ) {
         let snapshot = if self.do_modal_held() {
-            self.last_live_snapshot.clone().unwrap_or_else(|| {
-                self.for_panel(
-                    self.household(world, residential, self.drawn_selection),
+            self.held_live_snapshot(world, |hud| {
+                hud.for_panel(
+                    hud.household(world, residential, hud.drawn_selection),
                     world,
                 )
             })
@@ -3195,6 +3201,28 @@ impl Hud {
             .with_careers(&self.careers)
     }
 
+    /// Returns the frozen `last_live_snapshot` during `DoModal` (or computes
+    /// `fallback` if none has been captured yet). If the Job tab was opened
+    /// after the snapshot was captured (e.g. switched from Needs right before a
+    /// modal opened), enriches the frozen selected resident's Fame fields once.
+    fn held_live_snapshot(
+        &mut self,
+        world: &World,
+        fallback: impl FnOnce(&Self) -> Snapshot,
+    ) -> Snapshot {
+        if let Some(mut held) = self.last_live_snapshot.take() {
+            if self.controls.panel == Some(UiPanel::Job) && !self.last_live_snapshot_has_fame {
+                held = held.with_selected_fame(world, &self.known, &self.fame);
+                self.last_live_snapshot_has_fame = true;
+            }
+            let out = held.clone();
+            self.last_live_snapshot = Some(held);
+            out
+        } else {
+            fallback(self)
+        }
+    }
+
     /// `snapshot` with what the open panel reads besides.
     fn for_panel(&self, snapshot: Snapshot, world: &World) -> Snapshot {
         match self.controls.panel {
@@ -3360,9 +3388,7 @@ impl Hud {
         let live_household = self.household(world, residential, selected_override);
         let snapshot = if do_modal {
             self.step_needs_trend(world, &live_household, clock_us, true);
-            self.last_live_snapshot
-                .clone()
-                .unwrap_or_else(|| self.for_panel(live_household, world))
+            self.held_live_snapshot(world, |hud| hud.for_panel(live_household, world))
         } else {
             self.drawn_selection = selected_override;
             if self.controls.follow(Selected::of(&live_household)) {
@@ -3415,6 +3441,7 @@ impl Hud {
                 self.play(WHOOSH);
             }
             self.last_live_snapshot = Some(snapshot.clone());
+            self.last_live_snapshot_has_fame = self.controls.panel == Some(UiPanel::Job);
             snapshot
         };
         self.items = hud::layout_with_options_lot(

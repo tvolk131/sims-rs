@@ -524,6 +524,12 @@ impl PhoneBookDialog {
         self.hovered != prev
     }
 
+    /// Clears transient hover highlight when the pointer leaves the window,
+    /// preserving any active press capture. Returns `true` if hover changed.
+    pub fn clear_hover(&mut self) -> bool {
+        self.hovered.take().is_some()
+    }
+
     pub fn pointer_down(
         &mut self,
         frame_size: [u32; 2],

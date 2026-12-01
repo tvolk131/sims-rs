@@ -217,16 +217,18 @@ impl Game {
             return false;
         }
         let in_view = self.in_view(point);
+        let overlay_hover_changed = self.pointer.and_then(|p| self.coop_overlay_buttons.hit(p))
+            != in_view
+                .then(|| self.coop_overlay_buttons.hit(point))
+                .flatten();
         if let Some(dialog) = self.help_dialog.as_mut().filter(|dialog| dialog.is_open()) {
             self.pointer = in_view.then_some(point);
-            return dialog.drag(point, self.view.size, &self.hud.art);
+            return dialog.drag(point, self.view.size, &self.hud.art) || overlay_hover_changed;
         }
         if !in_view {
             return self.leave();
         }
         let pointed_before = self.pointed();
-        let overlay_hover_changed = self.pointer.and_then(|p| self.coop_overlay_buttons.hit(p))
-            != self.coop_overlay_buttons.hit(point);
         self.pointer = Some(point);
         if self.coop_lobby.is_open() {
             let size = [
@@ -1098,15 +1100,23 @@ impl Game {
     /// if the frame changes.
     pub fn leave(&mut self) -> bool {
         let pointed_before = self.pointed();
+        let mut modal_or_overlay_changed = self
+            .pointer
+            .and_then(|p| self.coop_overlay_buttons.hit(p))
+            .is_some();
+        modal_or_overlay_changed |= self.coop_lobby.clear_hover();
+        modal_or_overlay_changed |= self.shop_dialog.clear_hover();
+        modal_or_overlay_changed |= self.phonebook_dialog.clear_hover();
+        modal_or_overlay_changed |= self.book_dialog.clear_hover();
         self.pointer = None;
         self.highlighted = None;
         if let Some(dialog) = self.help_dialog.as_mut().filter(|dialog| dialog.is_open()) {
-            return dialog.leave();
+            return dialog.leave() || modal_or_overlay_changed;
         }
         if let Some(picker) = &mut self.destination_picker {
-            return picker.leave(self.clock_us);
+            return picker.leave(self.clock_us) || modal_or_overlay_changed;
         }
-        let mut redraw = self.hud.leave();
+        let mut redraw = self.hud.leave() || modal_or_overlay_changed;
         redraw |= self.drawn_camera.walls == Walls::Cutaway
             && self.drawn_camera.focus.tool.is_some()
             && self.drawn_camera.focus.pointer.is_some();

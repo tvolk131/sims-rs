@@ -966,6 +966,12 @@ impl ShopPickerDialog {
         self.hovered != prev
     }
 
+    /// Clears transient hover highlight when the pointer leaves the window,
+    /// preserving any active press capture. Returns `true` if hover changed.
+    pub fn clear_hover(&mut self) -> bool {
+        self.hovered.take().is_some()
+    }
+
     /// Handles pointer press; returns `true` if captured by the dialog.
     pub fn pointer_down(
         &mut self,

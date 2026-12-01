@@ -5242,3 +5242,170 @@ fn expanding_collapsed_job_strip_during_modal_preserves_fame_data() {
     assert_eq!(fame_item.1[3], 3);
     assert!(!fame_item.2.is_empty());
 }
+
+#[test]
+fn switching_from_needs_to_job_before_modal_preserves_fame_data_and_frozen_selection() {
+    use sims_ui::command::Panel as UiPanel;
+    use sims_ui::household::Fame;
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open");
+    game.resize([800, 600]);
+    let mut world = game.lot.world().clone();
+    let selected_id = world.selected().expect("selected person");
+    let guid = world.objects[&selected_id].guid;
+    let obj = world.objects.get_mut(&selected_id).expect("selected obj");
+    let person = obj.person.as_mut().expect("person");
+    if person.data.len() <= 81 {
+        person.data.resize(82, 0);
+    }
+    person.data[56] = 0;
+    person.data[80] = 50;
+    person.data[81] = 3;
+    if let Some(n) = world
+        .neighbors
+        .slots
+        .iter_mut()
+        .flatten()
+        .find(|n| n.guid == guid)
+    {
+        if n.data.len() <= 81 {
+            n.data.resize(82, 0);
+        }
+        n.data[56] = 0;
+        n.data[80] = 50;
+        n.data[81] = 3;
+    }
+
+    let mut panel_strings = vec!["Fame".to_owned()];
+    panel_strings.extend((0..=10).map(|i| format!("Rank {i}")));
+    panel_strings.push("Need %s stars".to_owned());
+    let friend_needed: Vec<String> = (0..=10).map(|i| (i * 2).to_string()).collect();
+    let score_needed: Vec<String> = (0..=10).map(|i| (i * 100).to_string()).collect();
+    let skills_needed: Vec<String> = (0..=10).map(|_| "6,0,7,0,0,0".to_owned()).collect();
+    game.hud.set_superstar_fame_for_test(Fame::from_tables(
+        &panel_strings,
+        &friend_needed,
+        &score_needed,
+        &skills_needed,
+    ));
+    game.hud.controls.mode = Mode::Live;
+    game.hud.controls.panel = Some(UiPanel::Needs);
+    game.hud.controls.expanded = true;
+
+    // 1. Render on Needs tab so `last_live_snapshot` is captured without Fame data.
+    let mut canvas = sims_render::Canvas::new(800, 600, [0, 0, 0]);
+    game.hud.draw_for_lot_at_with_selection(
+        &world,
+        true,
+        None,
+        sims_ui::options::LotVisibility::default(),
+        &game.assets,
+        &game.view,
+        &game.pace,
+        None,
+        None,
+        0,
+        None,
+        &mut canvas,
+    );
+
+    // 2. Switch to Job tab AND open a modal WITHOUT an intervening redraw.
+    game.hud.controls.panel = Some(UiPanel::Job);
+    game.hud.set_external_modal(true);
+    // Also exercise `relayout_panel` under modal hold before drawing.
+    game.hud.relayout_panel(
+        [800, 600],
+        &world,
+        true,
+        None,
+        sims_ui::options::LotVisibility::default(),
+        &game.assets,
+        None,
+    );
+    let check_fame = |hud: &crate::hud::Hud| {
+        let fame_item = hud
+            .items()
+            .iter()
+            .find_map(|item| match &item.kind {
+                sims_ui::hud::Kind::Fame {
+                    fame_title,
+                    needs,
+                    friends_text,
+                    ..
+                } => Some((fame_title.as_str(), *needs, friends_text.as_str())),
+                _ => None,
+            })
+            .expect("Job tab under modal hold must render Kind::Fame");
+        assert_eq!(fame_item.0, "Rank 3");
+        assert_eq!(fame_item.1[0], 6);
+        assert_eq!(fame_item.1[2], 7);
+        assert!(!fame_item.2.is_empty());
+    };
+    check_fame(&game.hud);
+
+    game.hud.draw_for_lot_at_with_selection(
+        &world,
+        true,
+        None,
+        sims_ui::options::LotVisibility::default(),
+        &game.assets,
+        &game.view,
+        &game.pace,
+        None,
+        None,
+        0,
+        None,
+        &mut canvas,
+    );
+    check_fame(&game.hud);
+}
+
+#[test]
+fn leave_and_help_topics_hover_track_overlay_and_clear_modal_hover() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open");
+    game.resize([800, 600]);
+    game.open_coop_lobby(None);
+    let snap = game.coop_snapshot();
+    let layout = game.coop_lobby.layout([800, 600], &snap);
+    let close_pt = [layout.close_btn.x + 4, layout.close_btn.y + 4];
+
+    // Hover a lobby control, then leave the window: leave must return true,
+    // clear the lobby highlight, invalidate cached hover coordinates, and
+    // re-entering the exact same pixel must highlight and return true again.
+    assert!(game.hover(close_pt));
+    assert!(!game.hover(close_pt));
+    assert!(
+        game.leave(),
+        "leaving the window while a lobby button is hovered must request redraw"
+    );
+    assert!(
+        game.hover(close_pt),
+        "re-entering the same lobby button after leave must re-highlight and request redraw"
+    );
+    game.close_coop_lobby();
+
+    // Leaving the window while hovering a co-op overlay button must request redraw.
+    let overlay_rect = sims_ui::frame::Rect::new(10, 10, 80, 24);
+    game.coop_overlay_buttons.lobby_rect = Some(overlay_rect);
+    let _ = game.hover([20, 20]);
+    assert!(
+        game.leave(),
+        "leaving the window from an exposed co-op overlay button must request redraw"
+    );
+
+    // Moving onto an exposed co-op overlay button while Help Topics is open must
+    // also report a redraw.
+    let mut help = sims_ui::help::HelpDialog::new(Vec::new(), "OK".into(), &game.hud.art);
+    help.open();
+    game.help_dialog = Some(help);
+    assert!(
+        game.hover([20, 20]),
+        "entering a co-op overlay button while Help Topics is open must request redraw"
+    );
+    assert!(
+        game.leave(),
+        "leaving a co-op overlay button while Help Topics is open must request redraw"
+    );
+}
