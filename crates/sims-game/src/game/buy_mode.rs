@@ -416,12 +416,17 @@ impl Game {
                 return;
             }
             self.coop_buy_preview = None;
-        } else if let Err(e) = self
-            .lot
-            .set_mode_releasing_buy_cursor(panel_mode_for(mode), self.buy_cursor.as_ref())
-        {
-            self.note = Some(format!("The mode was not changed: {e}"));
-            return;
+        } else {
+            if self.lot.has_answered_dialog() && !self.modal_reader_open() {
+                let _ = self.run(1);
+            }
+            if let Err(e) = self
+                .lot
+                .set_mode_releasing_buy_cursor(panel_mode_for(mode), self.buy_cursor.as_ref())
+            {
+                self.note = Some(format!("The mode was not changed: {e}"));
+                return;
+            }
         }
         self.buy_cursor = None;
         self.buy_dragging = None;

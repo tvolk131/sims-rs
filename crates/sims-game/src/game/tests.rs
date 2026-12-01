@@ -10779,3 +10779,447 @@ fn the_event_owners_icon_shows_with_an_owner_gives_way_to_its_dialog_and_takes_p
     assert_eq!(game.event_icon_rect(), None);
     assert_eq!(game.canvas.color, before);
 }
+
+#[test]
+fn coop_focus_disconnect_modal_replay_audio_order_and_async_startup_blur() {
+    use sims_net::{
+        Command as NetCommand, DialogAnswer as NetDialogAnswer, IrohConfig, ManifestDigest,
+        MemoryMesh, SessionConfig, Transport as _,
+    };
+    use sims_vm::boot::save::Saved;
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+
+    let inject_dialogs = |game: &mut Game, count: usize| {
+        let phone = *game
+            .lot
+            .world()
+            .objects
+            .iter()
+            .find(|(_, o)| o.guid == 0x7F00_0030)
+            .expect("open-pack phone object")
+            .0;
+        let saved = game.lot.save().expect("save");
+        let body = saved.world().encode();
+        let encoded = saved.encode();
+        let tail = encoded[8..]
+            .strip_prefix(body.as_slice())
+            .expect("world first");
+        let mut world = saved.world().clone();
+        if let Some(obj) = world.objects.get_mut(&phone) {
+            obj.set_flags(1, false);
+        }
+        for _ in 0..count {
+            world.dialogs.records.push(sims_sim::Dialog {
+                caller: phone,
+                operands: [0, 0, 2, 0, 0, 1, 0, 0],
+                status: 0,
+            });
+        }
+        let mut rebuilt = encoded[..8].to_vec();
+        rebuilt.extend_from_slice(&world.encode());
+        rebuilt.extend_from_slice(tail);
+        game.lot
+            .restore(Saved::decode(&rebuilt).expect("decode"))
+            .expect("restore");
+    };
+
+    // 1. P1: Disconnect in Options with Help Topics open and blocking dialogs:
+    //    - 2-dialog case: Help Topics stays open without stepping under it;
+    //      closing Help lets `advance_while` in Options replay prompt #1 and
+    //      surface prompt #2 (never hidden under Help); prompt #2's 40 s
+    //      auto-answer timer completes replay in Options, applies deferred
+    //      manual pause, and switching Options -> Live succeeds.
+    //    - 1-dialog case: closing Help and immediately calling
+    //      `set_mode(Mode::Live)` (before `advance_while`) replays cleanly
+    //      without `OrderError::Asking` and applies deferred manual pause.
+    for dialog_count in [2usize, 1usize] {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        host.resize([800, 600]);
+        assert_eq!(host.run(1), 1);
+        inject_dialogs(&mut host, dialog_count);
+
+        let mesh = MemoryMesh::new(171 + dialog_count as u64);
+        let host_tx = mesh.add_node("mem://r17-c1-host");
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            ManifestDigest([0x71; 32]),
+            CoopStartOptions {
+                player_name: "Host".into(),
+                prime_tick_on_start: false,
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("host start");
+
+        // Tick 1 opens blocking prompt #1 in co-op.
+        let _ = host.coop_pump(true, true).expect("open dialog 1");
+        assert!(host.asking().is_some(), "prompt #1 must be active");
+        let dlg_id = host
+            .lot
+            .coop()
+            .and_then(|c| c.active_dialog)
+            .expect("coop dialog id");
+
+        // Manually pause and answer prompt #1 while paused so the answer stays
+        // queued on the VM until replay.
+        host.coop_submit_command(NetCommand::SetPaused { paused: true })
+            .expect("manual pause");
+        host.coop_submit_command(NetCommand::AnswerBlockingDialog {
+            dialog_id: dlg_id,
+            answer: NetDialogAnswer {
+                status: 2,
+                bitmap_id: None,
+                text: None,
+            },
+        })
+        .expect("answer dialog 1");
+        let _ = host.coop_pump(true, true).expect("commit pause+answer");
+        assert!(host.lot.has_answered_dialog());
+
+        // Enter Options and open Help Topics, then disconnect from co-op.
+        host.set_mode(sims_ui::command::Mode::Options);
+        assert_eq!(host.mode(), sims_ui::command::Mode::Options);
+        host.command(Command::OpenHelp, None);
+        assert!(host.help_dialog().is_some());
+        host.leave_coop();
+        assert!(!host.coop_active());
+        assert!(
+            host.help_dialog().is_some(),
+            "disconnect must keep Help Topics open"
+        );
+        assert!(
+            host.lot.has_answered_dialog(),
+            "disconnect must not step the lot underneath Help Topics"
+        );
+
+        // Close Help Topics while still in Options.
+        assert!(host.dialog_confirm_key(DialogKey::Escape).redraw);
+        assert!(host.help_dialog().is_none());
+        assert_eq!(host.mode(), sims_ui::command::Mode::Options);
+
+        if dialog_count == 2 {
+            // `advance_while` in Options replays prompt #1 and surfaces prompt #2
+            // cleanly with no modal reader covering it.
+            let _ = host.advance_while(100_000, 100_000, |_| true);
+            assert!(
+                host.asking().is_some(),
+                "replaying prompt #1 must open prompt #2"
+            );
+            assert!(host.help_dialog().is_none());
+            assert_eq!(host.mode(), sims_ui::command::Mode::Options);
+
+            // Letting prompt #2's 40 s auto-answer timer fire while still in
+            // Options replays cleanly and applies the deferred manual pause.
+            let _ = host.advance_while(45_000_000, 45_000_000, |_| true);
+            assert!(host.asking().is_none());
+            assert!(!host.lot.has_answered_dialog());
+            assert!(
+                host.paused(),
+                "deferred manual pause from co-op must apply once prompt #2 replays"
+            );
+            host.set_mode(sims_ui::command::Mode::Live);
+            assert_eq!(
+                host.mode(),
+                sims_ui::command::Mode::Live,
+                "switching Options -> Live after prompt #2 auto-answers must succeed"
+            );
+        } else {
+            // Immediate click on Live (before `advance_while`) must replay the
+            // answered tick cleanly and switch to Live without `OrderError::Asking`.
+            host.set_mode(sims_ui::command::Mode::Live);
+            assert_eq!(
+                host.mode(),
+                sims_ui::command::Mode::Live,
+                "switching Options -> Live after Help closes must not fail with OrderError::Asking"
+            );
+            assert!(!host.lot.has_answered_dialog());
+            assert!(
+                host.paused(),
+                "deferred manual pause from co-op must apply once replay completes"
+            );
+        }
+    }
+
+    // 2. P2 #1: Cancelling or failing an unattached join must NOT consume a
+    //    queued dialog answer or advance the offline lot.
+    for reject_instead_of_cancel in [false, true] {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        for g in [&mut host, &mut peer] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        inject_dialogs(&mut peer, 1);
+        assert_eq!(peer.run(1), 0, "offline lot stops on blocking dialog");
+        assert!(peer.asking().is_some());
+        peer.lot.answer(2).expect("answer offline dialog");
+        assert!(peer.lot.has_answered_dialog());
+        let ticks_before = peer.lot.ticks();
+
+        let mesh = MemoryMesh::new(173 + u64::from(reject_instead_of_cancel));
+        let host_tx = mesh.add_node("mem://r17-c2-host");
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node("mem://r17-c2-peer");
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            ManifestDigest([0xA1; 32]),
+            CoopStartOptions::default(),
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            ManifestDigest([0xB2; 32]),
+            "Peer",
+        )
+        .expect("unattached peer join");
+        assert!(peer.lot.coop().is_none(), "joiner lot is not attached yet");
+
+        if reject_instead_of_cancel {
+            for _ in 0..10 {
+                let _ = mesh.step_n(4);
+                let _ = host.coop_poll();
+                let _ = mesh.step_n(4);
+                let out = peer.coop_poll();
+                if out.ended {
+                    assert!(!out.detached_lot);
+                    break;
+                }
+            }
+            assert!(!peer.coop_active());
+        } else {
+            peer.leave_coop();
+            assert!(!peer.coop_active());
+        }
+        assert!(
+            peer.lot.has_answered_dialog(),
+            "unattached join cancel/reject must leave offline answered dialog untouched"
+        );
+        assert_eq!(
+            peer.lot.ticks(),
+            ticks_before,
+            "unattached join cancel/reject must not advance the offline lot"
+        );
+        host.leave_coop();
+    }
+
+    // 3. P2 #2: Sounds emitted during a dialog replay tick that applies a
+    //    deferred manual pause must reach the mixer BEFORE `SoundEvent::Pause`
+    //    so they are held instead of starting after `Pause`.
+    {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        host.resize([800, 600]);
+        assert_eq!(host.run(1), 1);
+        inject_dialogs(&mut host, 1);
+
+        let mut feed = crate::sound::Feed::default();
+        feed.update(&mut host, |_| {});
+
+        let mesh = MemoryMesh::new(175);
+        let host_tx = mesh.add_node("mem://r17-c3-host");
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            ManifestDigest([0x73; 32]),
+            CoopStartOptions {
+                player_name: "Host".into(),
+                prime_tick_on_start: false,
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("host start");
+
+        let _ = host.coop_pump(true, true).expect("open dialog");
+        let dlg_id = host
+            .lot
+            .coop()
+            .and_then(|c| c.active_dialog)
+            .expect("coop dialog id");
+        host.coop_submit_command(NetCommand::SetPaused { paused: true })
+            .expect("manual pause");
+        host.coop_submit_command(NetCommand::AnswerBlockingDialog {
+            dialog_id: dlg_id,
+            answer: NetDialogAnswer {
+                status: 2,
+                bitmap_id: None,
+                text: None,
+            },
+        })
+        .expect("answer dialog");
+        let _ = host.coop_pump(true, true).expect("commit pause+answer");
+        // Clear any earlier sounds and verify `Feed` currently sees paused == true
+        // in co-op, then leave while Help Topics defers replay so we can observe
+        // the exact unpaused -> paused replay transition.
+        feed.update(&mut host, |_| {});
+        host.command(Command::OpenHelp, None);
+        host.leave_coop();
+        assert!(!host.paused(), "pre-replay world is unpaused");
+        feed.update(&mut host, |_| {});
+        // Close Help and seed a sound just before the replay tick so even if
+        // the open-pack lot emits zero step sounds on this tick, both queued
+        // and step sounds are verified ahead of `SoundEvent::Pause`.
+        assert!(host.dialog_confirm_key(DialogKey::Escape).redraw);
+        host.keep_sounds(vec![sims_vm::SoundEvent::Play {
+            object: 1,
+            name: "replay_marker_sfx".into(),
+        }]);
+        assert_eq!(host.run(1), 1);
+        assert!(host.paused(), "deferred manual pause applied on replay");
+
+        let mut events = Vec::new();
+        feed.update(&mut host, |input| {
+            if let crate::sound::Input::Events(batch) = input {
+                events.extend(batch);
+            }
+        });
+        let sfx_pos = events
+            .iter()
+            .position(|e| {
+                matches!(e, sims_audio::SoundEvent::Play { name, .. } if name == "replay_marker_sfx")
+            })
+            .expect("replay sound must be emitted");
+        let pause_pos = events
+            .iter()
+            .position(|e| matches!(e, sims_audio::SoundEvent::Pause))
+            .expect("deferred manual pause must emit SoundEvent::Pause");
+        assert!(
+            sfx_pos < pause_pos,
+            "replay sounds must arrive BEFORE SoundEvent::Pause (got sfx={sfx_pos}, pause={pause_pos})"
+        );
+    }
+
+    // 4. P2 #3: Focus loss during async `CoopPhase::Starting` (both host and
+    //    join) must be preserved into `Active` and pause the session once
+    //    connected/ready, while blur-then-refocus during `Starting` stays unpaused.
+    {
+        let manifest = ManifestDigest([0x74; 32]);
+
+        // 4a. Host blurs during async startup -> pauses once active & ticked.
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        host.resize([800, 600]);
+        assert_eq!(host.run(1), 1);
+        let mut host_feed = crate::sound::Feed::default();
+        host_feed.update(&mut host, |_| {});
+        host.coop_start_host_async(Some(CoopStartOptions {
+            player_name: "AsyncHost".into(),
+            iroh_config: IrohConfig::Loopback,
+            manifest_override: Some(manifest),
+            ..CoopStartOptions::default()
+        }))
+        .expect("start host async");
+        assert!(host.coop.is_starting());
+        assert!(!host_feed.set_focused(false, &mut host, |_| {}));
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while host.coop.is_starting() && std::time::Instant::now() < deadline {
+            let _ = host.coop_poll();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            host.coop.is_active(),
+            "async host must enter Active within timeout"
+        );
+        let _ = host.coop_pump(true, true).expect("host pump after startup");
+        assert!(
+            host.paused(),
+            "blur during async host startup must pause the session once active"
+        );
+        assert!(
+            host.coop.session().expect("s").time.explicit_pause_is_focus,
+            "pause from async-startup blur must be a focus pause"
+        );
+
+        // Refocus host so the session resumes, then test peer async join blur.
+        assert!(!host_feed.set_focused(true, &mut host, |_| {}));
+        let _ = host.coop_pump(true, true).expect("host resume pump");
+        assert!(!host.paused());
+
+        // 4b. Peer blurs during async join startup -> pauses both peers once synced.
+        let ticket = host
+            .coop_invite_ticket()
+            .expect("host invite ticket")
+            .to_owned();
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        peer.resize([800, 600]);
+        assert_eq!(peer.run(1), 1);
+        let mut peer_feed = crate::sound::Feed::default();
+        peer_feed.update(&mut peer, |_| {});
+        peer.coop_start_join_async(
+            ticket,
+            Some(CoopStartOptions {
+                player_name: "AsyncPeer".into(),
+                iroh_config: IrohConfig::Loopback,
+                manifest_override: Some(manifest),
+                ..CoopStartOptions::default()
+            }),
+        )
+        .expect("start join async");
+        assert!(peer.coop.is_starting());
+        assert!(!peer_feed.set_focused(false, &mut peer, |_| {}));
+
+        let join_deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while std::time::Instant::now() < join_deadline {
+            let _ = host.coop_pump(true, true).expect("host pump");
+            let _ = peer.coop_pump(false, true).expect("peer pump");
+            if peer.coop.is_active() && peer.lot.coop().is_some() && host.paused() && peer.paused()
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            host.paused() && peer.paused(),
+            "blur during async join startup must pause both peers once connected & synced"
+        );
+        assert!(peer.coop.session().expect("s").time.explicit_pause_is_focus);
+
+        // Refocus peer -> both resume cleanly.
+        assert!(!peer_feed.set_focused(true, &mut peer, |_| {}));
+        let resume_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < resume_deadline {
+            let _ = host.coop_pump(true, true).expect("host pump");
+            let _ = peer.coop_pump(false, true).expect("peer pump");
+            if !host.paused() && !peer.paused() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!host.paused() && !peer.paused());
+        peer.leave_coop();
+        host.leave_coop();
+
+        // 4c. Blur then refocus during async host startup must stay unpaused.
+        let mut host2 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host2");
+        host2.resize([800, 600]);
+        assert_eq!(host2.run(1), 1);
+        let mut feed2 = crate::sound::Feed::default();
+        feed2.update(&mut host2, |_| {});
+        host2
+            .coop_start_host_async(Some(CoopStartOptions {
+                player_name: "AsyncHost2".into(),
+                iroh_config: IrohConfig::Loopback,
+                manifest_override: Some(manifest),
+                ..CoopStartOptions::default()
+            }))
+            .expect("start host2 async");
+        assert!(host2.coop.is_starting());
+        assert!(!feed2.set_focused(false, &mut host2, |_| {}));
+        assert!(!feed2.set_focused(true, &mut host2, |_| {}));
+        let deadline2 = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while host2.coop.is_starting() && std::time::Instant::now() < deadline2 {
+            let _ = host2.coop_poll();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(host2.coop.is_active());
+        let _ = host2.coop_pump(true, true).expect("host2 pump");
+        assert!(
+            !host2.paused(),
+            "blur followed by refocus during async startup must stay unpaused"
+        );
+        host2.leave_coop();
+    }
+}

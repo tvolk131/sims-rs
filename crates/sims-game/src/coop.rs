@@ -561,6 +561,8 @@ pub struct CoopPollOutput {
     pub drift_events: usize,
     /// Whether the session ended or was rejected and has detached.
     pub ended: bool,
+    /// Whether teardown actually detached an attached co-op `Lot` (`lot.coop().is_some()`).
+    pub detached_lot: bool,
     /// Set when the host's verified `"SCOP"` v2 snapshot belongs to a different
     /// `(house, family)` than the currently booted guest lot so the shell can
     /// stage the matching house before completing verified restore & ACK.
@@ -614,6 +616,9 @@ struct PendingIrohStart {
     abort_handle: tokio::task::AbortHandle,
     cancelled: Arc<AtomicBool>,
     rx: mpsc::Receiver<AsyncBindOutcome>,
+    /// Last focus-pause request received while async startup was still in flight,
+    /// forwarded into `ActiveCoop` as soon as startup transitions to `Active`.
+    pending_focus_pause: Option<bool>,
 }
 
 impl PendingIrohStart {
@@ -1134,8 +1139,13 @@ impl CoopController {
     /// unfocused lot never briefly resumes and a peer's manual pause is never
     /// cleared on refocus.
     pub fn request_focus_pause(&mut self, paused: bool) {
-        let CoopPhase::Active(active) = &mut self.phase else {
-            return;
+        let active = match &mut self.phase {
+            CoopPhase::Starting(pending) => {
+                pending.pending_focus_pause = Some(paused);
+                return;
+            }
+            CoopPhase::Active(active) => active,
+            _ => return,
         };
         active.window_focused = !paused;
         active.focus_rollback_recovery = None;
@@ -1365,6 +1375,7 @@ impl CoopController {
             abort_handle: handle.abort_handle(),
             cancelled: Arc::clone(&cancelled),
             rx,
+            pending_focus_pause: None,
         });
         Ok(())
     }
@@ -1424,6 +1435,7 @@ impl CoopController {
             abort_handle: handle.abort_handle(),
             cancelled: Arc::clone(&cancelled),
             rx,
+            pending_focus_pause: None,
         });
         Ok(())
     }
@@ -1494,9 +1506,13 @@ impl CoopController {
             // receives a verified `"SCOP"` v2 snapshot immediately on `Welcome`.
             let _ = active.node.advance_host_tick(&mut active.transport);
             if let Ok(Some(applied)) = active.node.step_next_tick(true) {
-                let report = lot
-                    .apply_coop_batch(&applied, active.node.session_mut())
-                    .map_err(|e| format!("co-op prime tick failed: {e}"))?;
+                let report = match lot.apply_coop_batch(&applied, active.node.session_mut()) {
+                    Ok(report) => report,
+                    Err(e) => {
+                        let _ = lot.detach_coop_with_local_mode(None);
+                        return Err(format!("co-op prime tick failed: {e}"));
+                    }
+                };
                 let _ = active.node.report_local_tick(
                     &mut active.transport,
                     report.tick,
@@ -1669,6 +1685,9 @@ impl CoopController {
                             };
                             match start_res {
                                 Ok(()) => {
+                                    if pending.pending_focus_pause == Some(true) {
+                                        self.request_focus_pause(true);
+                                    }
                                     out.redraw = true;
                                     if pending.is_host
                                         && let Some(ticket) = self.invite_ticket()
@@ -2075,7 +2094,7 @@ impl CoopController {
         }
 
         if let Some(failed_state) = disconnect_with_state {
-            self.shutdown_active(lot, false);
+            out.detached_lot = self.shutdown_active(lot, false);
             self.phase = CoopPhase::Failed(failed_state);
             out.ended = true;
             out.redraw = true;
@@ -2132,15 +2151,28 @@ impl CoopController {
         &mut self,
         lot: &mut Lot,
     ) -> Result<String, RestageAttemptError> {
+        self.try_complete_pending_restage_tracking_detach(lot).0
+    }
+
+    pub(crate) fn try_complete_pending_restage_tracking_detach(
+        &mut self,
+        lot: &mut Lot,
+    ) -> (Result<String, RestageAttemptError>, bool) {
         let CoopPhase::Active(active) = &mut self.phase else {
-            return Err(RestageAttemptError::Fatal(
-                "not in an active co-op session".into(),
-            ));
+            return (
+                Err(RestageAttemptError::Fatal(
+                    "not in an active co-op session".into(),
+                )),
+                false,
+            );
         };
         let Some(pending) = active.pending_restage.take() else {
-            return Err(RestageAttemptError::Fatal(
-                "no pending co-op snapshot restage".into(),
-            ));
+            return (
+                Err(RestageAttemptError::Fatal(
+                    "no pending co-op snapshot restage".into(),
+                )),
+                false,
+            );
         };
         let Some(mut pending_session) = active
             .node
@@ -2151,9 +2183,9 @@ impl CoopController {
                 "Missing pending session for snapshot {}",
                 pending.snapshot_id
             );
-            self.shutdown_active(lot, false);
+            let detached = self.shutdown_active(lot, false);
             self.phase = CoopPhase::Failed(ConnectionState::Error(msg.clone()));
-            return Err(RestageAttemptError::Fatal(msg));
+            return (Err(RestageAttemptError::Fatal(msg)), detached);
         };
         pending_session.current_tick = pending.at_tick;
         match lot.restore_coop_snapshot_verified(
@@ -2170,19 +2202,22 @@ impl CoopController {
                         "Could not confirm restaged snapshot {}: {err}",
                         pending.snapshot_id
                     );
-                    self.shutdown_active(lot, false);
+                    let detached = self.shutdown_active(lot, false);
                     self.phase = CoopPhase::Failed(ConnectionState::Error(msg.clone()));
-                    return Err(RestageAttemptError::Fatal(msg));
+                    return (Err(RestageAttemptError::Fatal(msg)), detached);
                 }
                 active.reconcile_focus_pause_after_snapshot_restore();
                 active.resync_reason = None;
                 active.resync_progress_ticks = 0;
                 active.snapshot_restore_count = active.snapshot_restore_count.saturating_add(1);
                 active.refresh_known_names();
-                Ok(format!(
-                    "Co-op Lot {} synced at tick {} (verified).",
-                    pending.host_house, pending.at_tick.0
-                ))
+                (
+                    Ok(format!(
+                        "Co-op Lot {} synced at tick {} (verified).",
+                        pending.host_house, pending.at_tick.0
+                    )),
+                    false,
+                )
             }
             Err(sims_vm::boot::save::SaveError::OtherHouse { .. })
             | Err(sims_vm::boot::save::SaveError::OtherLoad) => {
@@ -2196,13 +2231,13 @@ impl CoopController {
                 );
                 // Keep snapshot parked so caller can try another local candidate!
                 active.pending_restage = Some(pending);
-                Err(RestageAttemptError::Mismatch(msg))
+                (Err(RestageAttemptError::Mismatch(msg)), false)
             }
             Err(err) => {
                 let msg = format!("Snapshot verification/restore failed: {err}");
-                self.shutdown_active(lot, false);
+                let detached = self.shutdown_active(lot, false);
                 self.phase = CoopPhase::Failed(ConnectionState::Error(msg.clone()));
-                Err(RestageAttemptError::Fatal(msg))
+                (Err(RestageAttemptError::Fatal(msg)), detached)
             }
         }
     }
@@ -2210,20 +2245,29 @@ impl CoopController {
     /// Completes a parked host-lot snapshot restore onto `lot` (single-shot
     /// wrapper that disconnects cleanly on any mismatch or failure).
     pub fn complete_pending_restage(&mut self, lot: &mut Lot) -> Result<String, String> {
-        match self.try_complete_pending_restage(lot) {
-            Ok(note) => Ok(note),
-            Err(RestageAttemptError::Mismatch(msg)) => {
-                self.fail_pending_restage(lot, msg.clone());
-                Err(msg)
+        self.complete_pending_restage_tracking_detach(lot).0
+    }
+
+    pub(crate) fn complete_pending_restage_tracking_detach(
+        &mut self,
+        lot: &mut Lot,
+    ) -> (Result<String, String>, bool) {
+        match self.try_complete_pending_restage_tracking_detach(lot) {
+            (Ok(note), detached) => (Ok(note), detached),
+            (Err(RestageAttemptError::Mismatch(msg)), _) => {
+                let detached = self.fail_pending_restage(lot, msg.clone());
+                (Err(msg), detached)
             }
-            Err(RestageAttemptError::Fatal(msg)) => Err(msg),
+            (Err(RestageAttemptError::Fatal(msg)), detached) => (Err(msg), detached),
         }
     }
 
     /// Aborts a parked host-lot restage cleanly with an actionable UI error.
-    pub fn fail_pending_restage(&mut self, lot: &mut Lot, reason: String) {
-        self.shutdown_active(lot, false);
+    /// Returns whether an attached co-op lot was detached.
+    pub fn fail_pending_restage(&mut self, lot: &mut Lot, reason: String) -> bool {
+        let detached = self.shutdown_active(lot, false);
         self.phase = CoopPhase::Failed(ConnectionState::Error(reason));
+        detached
     }
 
     /// Host-only: accumulates `step_elapsed_us` toward owed lockstep ticks
@@ -2471,21 +2515,24 @@ impl CoopController {
     /// `lot.detach_coop()`, and cleanly shuts down any `iroh` endpoint and
     /// Tokio worker runtime synchronously (blocking up to bounded drain/close
     /// timeouts so tests and process exit leave zero background threads).
-    pub fn leave_and_shutdown(&mut self, lot: &mut Lot) {
-        self.shutdown_active(lot, true);
+    /// Returns whether an attached co-op lot was detached.
+    pub fn leave_and_shutdown(&mut self, lot: &mut Lot) -> bool {
+        let detached = self.shutdown_active(lot, true);
         self.phase = CoopPhase::Idle;
+        detached
     }
 
     /// Interactive non-blocking leave/cancel for UI buttons: sends `Goodbye`,
     /// detaches `lot.detach_coop()`, and hands endpoint drain/close + runtime
     /// shutdown to a short-lived background teardown thread so the `winit` UI
-    /// thread never stalls.
-    pub fn leave_nonblocking(&mut self, lot: &mut Lot) {
-        self.shutdown_active(lot, false);
+    /// thread never stalls. Returns whether an attached co-op lot was detached.
+    pub fn leave_nonblocking(&mut self, lot: &mut Lot) -> bool {
+        let detached = self.shutdown_active(lot, false);
         self.phase = CoopPhase::Idle;
+        detached
     }
 
-    fn shutdown_active(&mut self, lot: &mut Lot, blocking: bool) {
+    fn shutdown_active(&mut self, lot: &mut Lot, blocking: bool) -> bool {
         let prev = std::mem::replace(&mut self.phase, CoopPhase::Idle);
         let was_attached = lot.coop().is_some();
         let mut restore_mode: Option<sims_vm::PanelMode> = None;
@@ -2525,6 +2572,7 @@ impl CoopController {
         // (deferring both until after dialog replay if a blocking dialog froze
         // the VM, and leaving an unattached offline lot completely untouched).
         let _ = lot.detach_coop_with_local_mode(restore_mode);
+        was_attached
     }
 
     /// Builds a read-only [`CoopSnapshot`] for [`sims_ui::coop::CoopLobbyDialog`]

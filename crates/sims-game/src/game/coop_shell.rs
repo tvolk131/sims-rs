@@ -152,10 +152,13 @@ impl Game {
     pub fn try_complete_pending_coop_restage(
         &mut self,
     ) -> Result<(), crate::coop::RestageAttemptError> {
-        let note = match self.coop.try_complete_pending_restage(&mut self.lot) {
+        let (res, detached_lot) = self
+            .coop
+            .try_complete_pending_restage_tracking_detach(&mut self.lot);
+        let note = match res {
             Ok(note) => note,
             Err(err) => {
-                if !self.coop.is_active_or_starting() {
+                if detached_lot {
                     self.sync_hud_mode_after_coop_disconnect();
                 }
                 return Err(err);
@@ -171,10 +174,13 @@ impl Game {
     /// `Game`, verifying the snapshot transactionally BEFORE sending the
     /// completion ACK to the host.
     pub fn complete_pending_coop_restage(&mut self) -> Result<(), String> {
-        let note = match self.coop.complete_pending_restage(&mut self.lot) {
+        let (res, detached_lot) = self
+            .coop
+            .complete_pending_restage_tracking_detach(&mut self.lot);
+        let note = match res {
             Ok(note) => note,
             Err(err) => {
-                if !self.coop.is_active_or_starting() {
+                if detached_lot {
                     self.sync_hud_mode_after_coop_disconnect();
                 }
                 return Err(err);
@@ -188,9 +194,12 @@ impl Game {
 
     /// Fails and cleans up a parked host-lot restage with an actionable message.
     pub fn fail_pending_coop_restage(&mut self, reason: String) {
-        self.coop
-            .fail_pending_restage(&mut self.lot, reason.clone());
-        self.sync_hud_mode_after_coop_disconnect();
+        if self
+            .coop
+            .fail_pending_restage(&mut self.lot, reason.clone())
+        {
+            self.sync_hud_mode_after_coop_disconnect();
+        }
         self.note = Some(reason);
     }
 
@@ -412,7 +421,7 @@ impl Game {
         if out.snapshot_restored {
             self.sync_after_coop_snapshot_restore();
         }
-        if out.ended {
+        if out.detached_lot {
             self.sync_hud_mode_after_coop_disconnect();
         }
         out
@@ -508,8 +517,9 @@ impl Game {
         self.coop_buy_preview = None;
         self.coop_overlay_buttons = CoopOverlayButtons::default();
         self.submitted_coop_special_panel = None;
-        self.coop.leave_and_shutdown(&mut self.lot);
-        self.sync_hud_mode_after_coop_disconnect();
+        if self.coop.leave_and_shutdown(&mut self.lot) {
+            self.sync_hud_mode_after_coop_disconnect();
+        }
         self.note = Some(if was_remote {
             "Disconnected from co-op session (read-only remote lot; return to Neighborhood for local saves)."
                 .into()
@@ -525,8 +535,9 @@ impl Game {
         self.coop_buy_preview = None;
         self.coop_overlay_buttons = CoopOverlayButtons::default();
         self.submitted_coop_special_panel = None;
-        self.coop.leave_nonblocking(&mut self.lot);
-        self.sync_hud_mode_after_coop_disconnect();
+        if self.coop.leave_nonblocking(&mut self.lot) {
+            self.sync_hud_mode_after_coop_disconnect();
+        }
         self.note = Some(if was_remote {
             "Disconnected from co-op session (read-only remote lot; return to Neighborhood for local saves)."
                 .into()
@@ -539,13 +550,12 @@ impl Game {
     /// after co-op teardown (for example, when a locally clicked Buy/Build
     /// switch had not yet committed before `SessionClosed` or `leave_coop`).
     /// Also replays any already-answered co-op blocking dialog tick that was
-    /// held behind a pause so disconnecting in Options never strands the lot
-    /// with `Lot::ready() == Err(Asking)`.
+    /// held behind a pause (once no modal reader covers it) so disconnecting
+    /// in Options never strands the lot with `Lot::ready() == Err(Asking)`.
     pub(super) fn sync_hud_mode_after_coop_disconnect(&mut self) {
-        if self.lot.has_answered_dialog() {
-            let saved_help = self.help_dialog.take();
+        if self.lot.has_answered_dialog() && !self.hud.has_ui_dialog() && !self.modal_reader_open()
+        {
             let _ = self.run(1);
-            self.help_dialog = saved_help;
         }
         let vm_mode = match self.lot.mode() {
             sims_vm::PanelMode::Live | sims_vm::PanelMode::Camera => Mode::Live,

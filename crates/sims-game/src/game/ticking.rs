@@ -588,6 +588,19 @@ impl Game {
                 return (0, false);
             }
         }
+        // An answered blocking dialog whose replay was held back by a modal
+        // reader (such as Help Topics) or a paused co-op disconnect finishes
+        // replaying as soon as the modal closes, even if the HUD is currently
+        // in Options/Buy/Build, so the lot is never left stuck in `Asking`.
+        if self.lot.has_answered_dialog()
+            && !self.hud.has_ui_dialog()
+            && !self.modal_reader_open()
+            && self.trip_request().is_none()
+        {
+            let ran = self.run(1);
+            self.pace.restart();
+            return (ran, false);
+        }
         if self.hud.controls.mode != Mode::Live
             || self.hud.has_ui_dialog()
             || self.modal_reader_open()
@@ -718,6 +731,8 @@ impl Game {
                 self.hud.clear_vm_dialog();
             }
             let mode_before = self.lot.mode();
+            let paused_before = self.paused();
+            let replayed_answer = self.lot.has_answered_dialog();
             let step = if self.play {
                 self.lot.step_play()
             } else {
@@ -727,9 +742,6 @@ impl Game {
                 Ok(update) => {
                     ran += 1;
                     self.commit_tick_outfits();
-                    if self.lot.mode() != mode_before {
-                        self.sync_hud_mode_after_coop_disconnect();
-                    }
                     if cleared_direct_answer {
                         self.hud.read_dialog(self.lot.world(), &self.assets);
                     }
@@ -751,6 +763,14 @@ impl Game {
                     self.view.masks_rebuilt(update.masks_rebuilt);
                     self.keep_sounds(update.sounds);
                     self.keep_ui_effects(update.ui_effects);
+                    if self.lot.mode() != mode_before {
+                        self.sync_hud_mode_after_coop_disconnect();
+                    }
+                    if (self.paused() && !paused_before)
+                        || (replayed_answer && (self.paused() || self.mode() != Mode::Live))
+                    {
+                        self.mark_audio_pause_boundary();
+                    }
                     for (req, resp) in update.special_panels_answered {
                         if matches!(
                             req,
