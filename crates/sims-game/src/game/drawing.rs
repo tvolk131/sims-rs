@@ -84,6 +84,7 @@ impl Game {
     /// Second half of one main-loop pass (`0x5d5e51` clock tick + `0x5d5eb5`
     /// need-bar draw), run after the pass's lot updates ([`Hud::interface_draw`]).
     pub fn interface_draw(&mut self, clock_ms: u64) {
+        self.set_system_clock_ms(clock_ms);
         let selected_override = self.panel_selected_override();
         let world = self.lot.world();
         let residential = self.lot.residential();
@@ -108,6 +109,7 @@ impl Game {
     /// is taken as 1 (the interface's clock wraps on its own, as the
     /// original's does).
     pub fn interface_frame(&mut self, clock_ms: u64, do_modal: bool) {
+        self.set_system_clock_ms(clock_ms);
         self.sync_do_modal();
         let selected_override = self.panel_selected_override();
         let world = self.lot.world();
@@ -198,6 +200,11 @@ impl Game {
 
     /// Draws the frame.
     pub(super) fn draw(&mut self) {
+        // A centred Special Effect snapshot is taken from the house view
+        // drawn alone before the frame (0x4a8f76..0x4a91e9).
+        if self.centre_snapshot_asked() {
+            self.take_centre_snapshot();
+        }
         self.draw_frame(false);
     }
 
@@ -678,6 +685,15 @@ impl Game {
             cur_dynamic_rects.push(drawn);
             cur_restore_full_rects.push(drawn);
         }
+        // The picture-in-picture window, the view's other child (0x4d0976),
+        // likewise: it is never drawn without a Special Effect showing it,
+        // and its rectangle goes back to the cached lot when it goes.
+        let pip = self.draw_pip();
+        if let Some(rect) = pip {
+            let drawn = [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height];
+            cur_dynamic_rects.push(drawn);
+            cur_restore_full_rects.push(drawn);
+        }
         let world = self.lot.world();
         let was_ui_animating = self.ui_animating_prev;
         let blink_changed = self.hud.sync_clock_blink(world, self.clock_us);
@@ -756,6 +772,7 @@ impl Game {
             && !self.phonebook_dialog.is_open()
             && self.destination_picker.is_none()
             && self.tutorial_marker.is_none()
+            && pip.is_none()
             && sell.is_none();
         let cur_steady_key = if steady_eligible {
             let world = self.lot.world();

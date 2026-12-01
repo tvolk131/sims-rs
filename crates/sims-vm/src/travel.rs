@@ -6309,6 +6309,7 @@ fn boot_destination_for_edit(
         committed_outfits: std::collections::BTreeMap::new(),
         coop: None,
         move_objects: false,
+        live_pip: true,
         nonzero_low_pointer_checks: BTreeSet::new(),
         deferred_joiners: None,
     })
@@ -7610,6 +7611,7 @@ fn boot_destination_lot(
         committed_outfits: std::collections::BTreeMap::new(),
         coop: None,
         move_objects: false,
+        live_pip: true,
         nonzero_low_pointer_checks: BTreeSet::new(),
         deferred_joiners: None,
     };
@@ -8820,6 +8822,7 @@ fn reconcile_frozen_home_lot(
         committed_outfits: std::collections::BTreeMap::new(),
         coop: None,
         move_objects: false,
+        live_pip: true,
         nonzero_low_pointer_checks: BTreeSet::new(),
         deferred_joiners,
     };

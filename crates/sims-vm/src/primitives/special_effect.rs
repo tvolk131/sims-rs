@@ -24,16 +24,19 @@
 //!   A shown effect yields; one not shown takes the true branch at once.
 //! - Any other state: the true branch.
 //!
-//! The options' flag is a check box of the Options panel (0x5164ae,
-//! setter 0x4e62fa). The options' constructor (0x4e5f63) writes 0, but in
-//! the frozen image of the running game the options (0x6f2628) hold 1 at
-//! +4, so the saved options turn it on. The Goth day recording agrees:
-//! at tick 2747 objects 12 and 334 run Special Effect (flags 0x43) on the
+//! The options' flag is the Options panel's live picture-in-picture
+//! check box (options +4, setter 0x4e62fa). The options' constructor
+//! (0x4e5f63) writes 0, but in the frozen image of the running game the
+//! options (0x6f2628) hold 1 at +4, and a saved options file older than
+//! version 3 turns it on (0x4e6814). The Goth day recording agrees: at
+//! tick 2747 objects 12 and 334 run Special Effect (flags 0x43) on the
 //! residential Goth lot, and state 1 yields once more before their next
-//! sleep, which only a shown effect does. So it is taken as on here.
-//! Turning it off in the Options panel changes how long a script waits
-//! here; the panel is not ported. See
-//! docs/decisions/20261115-snap-offset-order.md.
+//! sleep, which only a shown effect does. It is the player's choice, so
+//! it is an input ([`crate::Interpreter::live_pip`]): on unless a booted
+//! lot outside co-op is told otherwise. Turning it off changes how long a
+//! script waits here, so a co-op lot keeps it on for every player. See
+//! docs/decisions/20261115-snap-offset-order.md and
+//! docs/decisions/20261201-special-effect-pip-autocenter-snapshot.md.
 //!
 //! When the effect is shown and flag 0x40 is clear, the primitive broadcasts
 //! message 0x10c to the game's listeners (0x44abda to 0x44abee, 0x40760d).
@@ -48,14 +51,20 @@
 //! tick 39610 of the Goth day when the raccoon runs Special Effect with
 //! flag 0x40 clear while everyone sleeps at speed 1000).
 //!
-//! What else showing does is presentation and is not modeled: the text from
-//! STR# 0x131 formatted by 0x44bf1a, and the effect itself (0x4a6950).
+//! What else showing does is presentation: the primitive formats the
+//! caption, entry byte 5 of the tree's STR# 0x131 (0x44abf5 to 0x44ac86,
+//! through 0x44bf1a), and hands the effect to the lot view (0x44ac86 to
+//! 0x44acd3, 0x4a6950 → 0x4d3816), which centres on the target, takes a
+//! snapshot, or shows or takes down its picture-in-picture window. That
+//! is noted as a [`UiEffectEvent::SpecialEffect`] for the game to draw,
+//! without changing the world.
 //!
 //! Ported from the original's code (above). The old prototype's port
 //! (legacy/crates/sims-vm/src/effect.rs) agrees on the states and gates.
 
 use crate::fault::Trap;
 use crate::interpreter::{Flow, Machine, word};
+use crate::primitives::ui_effect::{SpecialEffect, UiEffectEvent};
 use sims_sim::speed::NORMAL;
 
 /// Global 9: the family of the lot.
@@ -74,9 +83,8 @@ mod person {
     pub const FAMILY: usize = 61;
     pub const DATE: usize = 77;
 }
-/// Whether the game's options show effects (options +4, 0x4cfe18): on, as
-/// the running game holds it (0x6f262c is 1 in the frozen image).
-const OPTION_SHOWS_EFFECTS: bool = true;
+/// The caption's string table (0x44ac2c).
+const CAPTIONS: u16 = 0x131;
 
 impl Machine<'_, '_> {
     pub(crate) fn special_effect(&mut self, operands: &[u8; 8]) -> Result<Flow, Trap> {
@@ -98,13 +106,25 @@ impl Machine<'_, '_> {
                 }
                 let flags = operands[4];
                 let scope = if flags & 0x20 != 0 { 25 } else { 7 };
-                self.read(scope, word(operands, 0))?;
+                let duration = self.read(scope, word(operands, 0))?;
                 if self.shows_effect(flags)? {
                     // 0x44abda to 0x44abee → 0x4f684c to 0x4f6873: message
                     // 0x10c resets speed to normal unless flag 0x40 is set.
                     if flags & KEEP_SPEED == 0 && self.world.speed() != NORMAL {
                         self.world.set_speed(i32::from(NORMAL));
                     }
+                    let effect = SpecialEffect {
+                        target: target as u16,
+                        show: flags & 1 != 0,
+                        centre: flags & 8 != 0,
+                        only_unseen: flags & 4 == 0,
+                        snapshot: flags & 0x10 != 0,
+                        duration_ms: i32::from(duration) * 1000,
+                        size: operands[2],
+                        style: operands[3],
+                        caption: self.caption(operands[5]),
+                    };
+                    self.emit_ui_effect(UiEffectEvent::SpecialEffect(effect));
                     Ok(Flow::Yield)
                 } else {
                     Ok(Flow::Branch(true))
@@ -117,7 +137,7 @@ impl Machine<'_, '_> {
     /// Whether Special Effect shows its effect (0x44ab42 to 0x44abcc).
     fn shows_effect(&self, flags: u8) -> Result<bool, Trap> {
         let forced = flags & 8 != 0;
-        if !OPTION_SHOWS_EFFECTS && !forced {
+        if !self.live_pip && !forced {
             return Ok(false);
         }
         let global = |index: usize| {
@@ -142,5 +162,26 @@ impl Machine<'_, '_> {
         };
         let family = global(FAMILY)?;
         Ok(word(person::FAMILY)? == family || (family == 0 && word(person::DATE)? != 0))
+    }
+
+    /// The caption (0x44abf5 to 0x44ac86): entry `entry` (1-based,
+    /// 0x4704fa) of the tree's STR# 0x131 (0x47028b), formatted through
+    /// 0x44bf1a when it is not empty. It is presentation: a table the
+    /// loader reads by a path that is not ported, or a text whose tokens
+    /// are not, gives no caption or the text as it is, and never stops the
+    /// script.
+    fn caption(&self, entry: u8) -> Option<String> {
+        let index = usize::from(entry).checked_sub(1)?;
+        let text = self
+            .string_table(CAPTIONS, "Special Effect's")
+            .ok()
+            .flatten()?
+            .get(index)
+            .filter(|text| !text.is_empty())?
+            .clone();
+        Some(
+            self.format_text(text.clone(), "Special Effect's", false)
+                .map_or(text, |formatted| formatted.text),
+        )
     }
 }

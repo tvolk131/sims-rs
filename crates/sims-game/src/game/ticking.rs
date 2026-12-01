@@ -275,6 +275,10 @@ impl Game {
         {
             consider(us.max(1_000));
         }
+        // The picture-in-picture window goes when its timer runs out.
+        if can_draw && let Some(us) = self.pip_remaining_us() {
+            consider(us.max(1_000));
+        }
         if can_draw {
             if let Some(picker) = &self.destination_picker {
                 if let Some(us) = picker.next_wake_us(self.clock_us, anim_interval_us) {
@@ -585,6 +589,11 @@ impl Game {
             // in play mode, as the original does. Set before every step: no
             // save holds it, so a restore or a trip turns it off.
             self.lot.present_non_modal_dialogs(self.play);
+            // Special Effect reads the Options panel's live picture-in-picture
+            // box (options +4, `0x44ab49`). Set before every step for the
+            // same reason; a co-op lot runs with it on whatever it is given.
+            self.lot
+                .set_live_pip(self.hud.controls.options.play.live_pip);
             // A blocking dialog answered directly through `Lot::answer` cleared
             // `self.lot.asking()` without going through `Game::answer`; drop
             // the outgoing modal widget before replaying the tick so both
@@ -798,8 +807,8 @@ impl Game {
 
     /// Applies and queues a step's UI Effect highlight requests.
     pub(super) fn keep_ui_effects(&mut self, effects: Vec<UiEffectEvent>) {
-        for &effect in &effects {
-            match effect {
+        for effect in &effects {
+            match *effect {
                 UiEffectEvent::Button { id, highlight } => {
                     self.place_tutorial_marker(MarkerTarget::Button(id), highlight);
                     if highlight {
@@ -853,6 +862,9 @@ impl Game {
                 }
                 UiEffectEvent::HeadlineStep { target } => {
                     self.hud.step_headline(self.lot.world(), target);
+                }
+                UiEffectEvent::SpecialEffect(ref effect) => {
+                    self.special_effect(effect);
                 }
             }
         }

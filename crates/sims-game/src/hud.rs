@@ -514,6 +514,7 @@ impl HudStatic {
                     .chain(&camera::RESOURCES)
                     .chain(&camera::HELP_RESOURCES)
                     .chain(&sims_ui::help::RESOURCES)
+                    .chain(&sims_ui::pip::RESOURCES)
                     .chain(&[
                         options::id::SAVE_CARD,
                         sims_ui::neighborhood::art_id::POPUP_TILER,

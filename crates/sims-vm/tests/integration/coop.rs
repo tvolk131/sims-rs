@@ -1187,3 +1187,77 @@ fn coop_refuses_a_peer_pick_on_an_object_parked_off_the_lot() {
             .expect("the lot goes on after the refusal");
     }
 }
+
+#[test]
+fn live_pip_is_a_single_player_input_and_on_in_coop() {
+    // Special Effect reads the Options panel's live picture-in-picture box
+    // (options +4, 0x4cfe18, at 0x44ab49). Turned off, the reference day's
+    // effects without flag 8 (tick 2747, flags 0x43) are not shown, so
+    // their scripts wait a turn less. A co-op lot runs with it on whatever
+    // it is given, so every player's lot stays the same.
+    let Some((root, house)) = goth_house() else {
+        return;
+    };
+    const TICKS: usize = 2760;
+    let single = |live_pip: bool| {
+        // The answers are the reference day's first two dialogs'.
+        let mut lot = Lot::load(&root, &house, &[3, 3], Frames::default()).expect("load");
+        lot.set_live_pip(live_pip);
+        let mut effects = 0;
+        for _ in 0..TICKS {
+            let update = lot.step().expect("step");
+            effects += update
+                .ui_effects
+                .iter()
+                .filter(|e| matches!(e, sims_vm::UiEffectEvent::SpecialEffect(_)))
+                .count();
+        }
+        (lot.world().hash(), effects)
+    };
+    let (on, on_effects) = single(true);
+    let (off, off_effects) = single(false);
+    assert!(
+        on_effects > 0,
+        "the reference day shows an effect by tick {TICKS}"
+    );
+    assert!(off_effects < on_effects, "{off_effects} vs {on_effects}");
+    assert_ne!(on, off, "the input changes the single-player lot");
+
+    let coop = |live_pip: bool| {
+        let mut lot = load_goth_lot(&root, &house);
+        lot.set_live_pip(live_pip);
+        let mut session = SessionState::new("Host", None, SessionConfig::default());
+        lot.sync_initial_coop_session(&mut session);
+        lot.attach_coop_context(CoopVmContext::new(session))
+            .unwrap();
+        let mut effects = 0;
+        for _ in 0..TICKS {
+            let session = &lot.coop().unwrap().session;
+            let batch = sims_net::TickBatch {
+                epoch: session.epoch,
+                tick: session.current_tick.next(),
+                commands: Vec::new(),
+                pacing_hint_ms: 0,
+                host_fingerprint: None,
+            };
+            let report = lot.apply_coop_tick_batch(&batch).expect("the tick runs");
+            effects += report
+                .update
+                .iter()
+                .flat_map(|u| &u.ui_effects)
+                .filter(|e| matches!(e, sims_vm::UiEffectEvent::SpecialEffect(_)))
+                .count();
+        }
+        (lot.world().hash(), effects)
+    };
+    let (coop_off, coop_off_effects) = coop(false);
+    assert!(
+        coop_off_effects > 0,
+        "co-op shows the effects with the box off"
+    );
+    assert_eq!(
+        (coop_off, coop_off_effects),
+        coop(true),
+        "co-op pins the box on"
+    );
+}

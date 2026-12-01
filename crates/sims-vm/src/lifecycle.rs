@@ -3231,6 +3231,7 @@ fn boot_from_saved_lot(
         committed_outfits: std::collections::BTreeMap::new(),
         coop: None,
         move_objects: false,
+        live_pip: true,
         nonzero_low_pointer_checks: BTreeSet::new(),
         deferred_joiners,
     })
@@ -3706,6 +3707,7 @@ fn boot_from_base_house(
         committed_outfits: std::collections::BTreeMap::new(),
         coop: None,
         move_objects: false,
+        live_pip: true,
         nonzero_low_pointer_checks: BTreeSet::new(),
         deferred_joiners: None,
     })

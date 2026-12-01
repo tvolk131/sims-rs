@@ -447,6 +447,41 @@ impl People {
         self.note(drawn.problems);
     }
 
+    /// Like [`People::draw_in_viewport`], for a second view of the lot
+    /// ([`sims_people::People::draw_on_lot_in_second_viewport`]), with the
+    /// censor mosaic over its censored people as the original's view draw
+    /// makes it (0x4b3510), its depth test reading the lot's depth from
+    /// before the people. The mosaic draws from a copy of its stream, so
+    /// the main view's mosaic draws on as it would have.
+    pub(crate) fn draw_in_second_viewport(
+        &mut self,
+        world: &World,
+        lot: &sims_render::Lot,
+        camera: &Camera,
+        viewport: (u32, u32),
+        restore_generation: u64,
+        canvas: &mut Canvas,
+    ) {
+        let lot_depth = canvas.depth.clone();
+        let (drawn, censored) = self
+            .people
+            .draw_on_lot_in_second_viewport(world, camera, viewport, canvas);
+        self.note(drawn.problems);
+        if !censored.is_empty() {
+            let mut random = *self.censor_random.follow(world, restore_generation);
+            sims_render::draw_censor(
+                lot,
+                camera,
+                viewport,
+                &censored,
+                &lot_depth,
+                || random.next_u32(),
+                canvas,
+                &mut Vec::new(),
+            );
+        }
+    }
+
     /// Like [`People::draw_in_viewport`], additionally recording the tight
     /// screen bounding rectangles `[x0, y0, x1, y1)` of every pixel written
     /// for each drawn person and plumb bob into `written_rects`.

@@ -59,6 +59,7 @@ pub mod options;
 pub mod overhead;
 pub mod phonebook;
 pub mod pie;
+pub mod pip;
 pub mod queue;
 pub mod resample;
 pub mod saves;

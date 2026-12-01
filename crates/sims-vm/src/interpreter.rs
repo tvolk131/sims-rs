@@ -222,6 +222,13 @@ pub struct Interpreter<'a> {
     /// consulted by Buy Mode pickup/placement/delete operations (`crate::buy`);
     /// normal simulation ticks never set this.
     pub move_objects: bool,
+    /// Whether the game's options show live picture-in-picture (options
+    /// +4, `0x4cfe18`), which Special Effect reads (`0x44ab49`): it is the
+    /// player's choice, not the lot's, so it is an input here.
+    /// [`Interpreter::new`] gives true, as the running game holds it, and
+    /// a booted lot passes its own outside co-op
+    /// ([`crate::boot::Lot::set_live_pip`]).
+    pub live_pip: bool,
     /// The prices the day's statistics work the architecture's value out
     /// with (0x47b006), from the lot's install
     /// ([`crate::lifecycle::LotPrices`]). None leaves the value as it was.
@@ -304,6 +311,7 @@ impl<'a> Interpreter<'a> {
             global_lib: program.libraries.get(&program.global),
             fast: None,
             move_objects: false,
+            live_pip: true,
             architecture_prices: None,
             draining_removals: false,
             floor_categories: None,
@@ -462,6 +470,7 @@ impl<'a> Interpreter<'a> {
             deleted: self.deleted,
             sounds: self.sounds,
             ui_effects: self.ui_effects,
+            live_pip: self.live_pip,
             masks_rebuilt: self.masks_rebuilt,
             base,
             synchronous,
@@ -630,6 +639,8 @@ pub(crate) struct Machine<'a, 'w> {
     pub(crate) deleting: Option<&'a RefCell<std::collections::BTreeSet<u16>>>,
     /// See [`Interpreter::view_rotation`].
     pub view_rotation: u8,
+    /// See [`Interpreter::live_pip`].
+    pub live_pip: bool,
     /// See [`Interpreter::view_centre`].
     pub view_centre: Option<[i8; 2]>,
     /// See [`Interpreter::refreshing`].
@@ -712,6 +723,7 @@ impl<'a> Machine<'a, '_> {
             in_both_ways: self.in_both_ways,
             nonzero_low_pointer_checks: self.nonzero_low_pointer_checks,
             move_objects: false,
+            live_pip: self.live_pip,
             architecture_prices: None,
             draining_removals: false,
             floor_categories: self.floor_categories,

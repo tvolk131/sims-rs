@@ -450,6 +450,11 @@ pub struct Lot {
     /// Buy Mode `move_objects` cheat override (`false` by default). Does not
     /// affect normal simulation ticks.
     pub(crate) move_objects: bool,
+    /// The Options panel's live picture-in-picture check box (options +4,
+    /// `0x4cfe18`), which Special Effect reads at `0x44ab49`. On by
+    /// default; a co-op lot runs with it on whatever this holds, so every
+    /// player's scripts wait the same.
+    pub(crate) live_pip: bool,
     /// Specific `(object_id, tree_id, node)` comparisons where the caller has
     /// established from a recording that the overlapped `code_owner`
     /// (`cObjectModule*`) pointer has a nonzero low 16-bit half
@@ -1892,6 +1897,7 @@ impl Lot {
             committed_outfits: std::collections::BTreeMap::new(),
             coop: None,
             move_objects: false,
+            live_pip: true,
             nonzero_low_pointer_checks: BTreeSet::new(),
             deferred_joiners: None,
         })
@@ -2091,6 +2097,7 @@ impl Lot {
             nonzero_low_pointer_checks: (coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut frame_errors = Vec::new();
@@ -2265,6 +2272,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -2298,6 +2306,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -2336,6 +2345,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -2372,6 +2382,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -2402,6 +2413,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -2440,6 +2452,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -2493,6 +2506,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -2555,6 +2569,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         interpreter
@@ -2605,6 +2620,19 @@ impl Lot {
     /// Whether the Buy Mode `move_objects` cheat override is currently enabled.
     pub fn move_objects(&self) -> bool {
         self.move_objects
+    }
+
+    /// Sets the Options panel's live picture-in-picture check box (options
+    /// +4, `0x4cfe18`) this lot's scripts read (Special Effect, `0x44ab49`).
+    /// It changes how long a Special Effect waits, so a co-op lot ignores it
+    /// and runs with it on.
+    pub fn set_live_pip(&mut self, enabled: bool) {
+        self.live_pip = enabled;
+    }
+
+    /// The live picture-in-picture check box this lot was given.
+    pub fn live_pip(&self) -> bool {
+        self.live_pip
     }
 
     /// Adjusts household funds by signed `delta` directly on the live
@@ -2741,6 +2769,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let release_cursor = cursor
@@ -2881,6 +2910,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -2922,6 +2952,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         interpreter
@@ -2941,6 +2972,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         interpreter
@@ -2959,6 +2991,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         interpreter
@@ -2985,6 +3018,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let lead = interpreter.lead_object(&self.world, id);
@@ -3060,6 +3094,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3146,6 +3181,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         if !self.is_live_buy_cursor(cursor) {
@@ -3208,6 +3244,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3243,6 +3280,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3278,6 +3316,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3311,6 +3350,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3344,6 +3384,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3382,6 +3423,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3424,6 +3466,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3479,6 +3522,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         for purchase in dropped {
@@ -3523,6 +3567,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3616,6 +3661,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3720,6 +3766,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3772,6 +3819,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3810,6 +3858,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3850,6 +3899,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3880,6 +3930,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3909,6 +3960,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3947,6 +3999,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -4004,6 +4057,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -4057,6 +4111,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -4125,6 +4180,7 @@ impl Lot {
                     nonzero_low_pointer_checks: (self.coop.is_none()
                         && !self.nonzero_low_pointer_checks.is_empty())
                     .then_some(&self.nonzero_low_pointer_checks),
+                    live_pip: self.coop.is_some() || self.live_pip,
                     ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
                 };
                 let mut world = self.world.clone();
@@ -4212,6 +4268,7 @@ impl Lot {
                     nonzero_low_pointer_checks: (self.coop.is_none()
                         && !self.nonzero_low_pointer_checks.is_empty())
                     .then_some(&self.nonzero_low_pointer_checks),
+                    live_pip: self.coop.is_some() || self.live_pip,
                     ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
                 };
                 let mut world = self.world.clone();
@@ -4625,6 +4682,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         interpreter
@@ -4776,6 +4834,7 @@ mod tests {
             committed_outfits: std::collections::BTreeMap::new(),
             coop: None,
             move_objects: false,
+            live_pip: true,
             nonzero_low_pointer_checks: std::collections::BTreeSet::new(),
             deferred_joiners: None,
         }
