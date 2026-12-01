@@ -9873,6 +9873,290 @@ fn coop_focus_pause_r12_locked_manual_unpause_same_tick_takeover_and_teardown() 
 }
 
 #[test]
+fn coop_focus_pause_r13_speed_lock_unlock_snapshot_manual_unpause_takeover_and_buy_teardown() {
+    use crate::coop::{CoopStartOptions, CoopTransport};
+    use sims_net::{
+        Command, ManifestDigest, MemoryMesh, PlayerRole, SessionConfig, Transport as _,
+    };
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+
+    // 1. P1 #1: Guest blurs while speed-locked, sends `AcquireFocusPause`, and
+    //    refocuses while that acquire is in flight (guest still sees
+    //    `host_speed_lock == true`). Host unlocks speed before executing the
+    //    acquire, so it commits — focused guest must still release it and
+    //    resume the shared lot.
+    {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        for g in [&mut host, &mut peer] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let mesh = MemoryMesh::new(131);
+        let host_tx = mesh.add_node("mem://r13-c1-host");
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node("mem://r13-c1-peer");
+        let manifest = ManifestDigest([0xD1; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions {
+                player_name: "Host".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    host_speed_lock: true,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            manifest,
+            "Peer",
+        )
+        .expect("peer join");
+
+        let pump = |host: &mut Game, peer: &mut Game, n: usize| {
+            for _ in 0..n {
+                let _ = mesh.step_n(6);
+                let _ = host.coop_pump(true, true).expect("host pump");
+                let _ = mesh.step_n(6);
+                let _ = peer.coop_pump(false, true).expect("peer pump");
+            }
+        };
+        pump(&mut host, &mut peer, 25);
+        assert!(peer.coop.session().expect("s").time.host_speed_lock);
+
+        let mut peer_feed = crate::sound::Feed::default();
+        peer_feed.update(&mut peer, |_| {});
+
+        // Guest blurs -> transmits `AcquireFocusPause` while speed-locked.
+        assert!(!peer_feed.set_focused(false, &mut peer, |_| {}));
+        peer.coop
+            .flush_staged_focus_pause()
+            .expect("peer flush acquire");
+        assert!(peer.coop.has_pending_local_pause());
+
+        // Guest refocuses BEFORE host unlocks (guest still sees speed lock).
+        assert!(!peer_feed.set_focused(true, &mut peer, |_| {}));
+
+        // Host unlocks speed BEFORE polling/executing guest's `AcquireFocusPause`.
+        host.coop
+            .submit_command(Command::SetHostSpeedLock { locked: false })
+            .expect("host unlock");
+        let _ = host.coop_pump(true, true).expect("host unlock batch");
+        pump(&mut host, &mut peer, 20);
+
+        assert!(
+            !host.paused() && !peer.paused(),
+            "focused guest must release an in-flight AcquireFocusPause that succeeded after host unlocked speed"
+        );
+        host.leave_coop();
+        peer.leave_coop();
+    }
+
+    // 2. P1 #2: Focused guest owns focus pause G, submits `ManualUnpause`
+    //    while local view still has `host_speed_lock == false`, then host
+    //    enables `host_speed_lock` and rejects `ManualUnpause`, and a
+    //    same-epoch drift snapshot covers that rejection before the guest steps
+    //    the batch. Snapshot reconciliation must still restore `WantRelease`
+    //    and resume both players.
+    {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        for g in [&mut host, &mut peer] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let mesh = MemoryMesh::new(132);
+        let host_tx = mesh.add_node("mem://r13-c2-host");
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node("mem://r13-c2-peer");
+        let manifest = ManifestDigest([0xD2; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions {
+                player_name: "Host".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            manifest,
+            "Peer",
+        )
+        .expect("peer join");
+
+        let pump = |host: &mut Game, peer: &mut Game, n: usize| {
+            for _ in 0..n {
+                let _ = mesh.step_n(6);
+                let _ = host.coop_pump(true, true).expect("host pump");
+                let _ = mesh.step_n(6);
+                let _ = peer.coop_pump(false, true).expect("peer pump");
+            }
+        };
+        pump(&mut host, &mut peer, 25);
+
+        let mut peer_feed = crate::sound::Feed::default();
+        peer_feed.update(&mut peer, |_| {});
+
+        // Guest blurs and commits focus pause G.
+        assert!(!peer_feed.set_focused(false, &mut peer, |_| {}));
+        pump(&mut host, &mut peer, 12);
+        assert!(host.paused() && peer.paused());
+        assert!(peer.coop.session().expect("s").time.explicit_pause_is_focus);
+
+        // Guest refocuses (`WantRelease`), then immediately submits manual
+        // unpause while local `host_speed_lock` is still false; flushing
+        // clears `WantRelease` because `ManualUnpause` is in flight.
+        assert!(!peer_feed.set_focused(true, &mut peer, |_| {}));
+        peer.coop
+            .submit_command(Command::SetPaused { paused: false })
+            .expect("peer manual unpause");
+        peer.coop
+            .flush_staged_focus_pause()
+            .expect("flush clears WantRelease");
+
+        // Host enables `host_speed_lock` on Tick T; diverge peer so stepping
+        // Tick T reports a drifted fingerprint while host advances Tick T+1
+        // (stamping and rejecting peer's `ManualUnpause`) and then serves a
+        // same-epoch drift snapshot at Tick T+1 BEFORE peer ever steps T+1!
+        host.coop
+            .submit_command(Command::SetHostSpeedLock { locked: true })
+            .expect("host lock");
+        let _ = host.coop_pump(true, true).expect("host lock tick T");
+        // Diverge peer's lot before peer steps Tick T.
+        let _ = peer.lot_mut().unpause();
+        let _ = peer.lot_mut().step();
+        // Deliver Tick T to peer and let peer step Tick T (reporting drift),
+        // without letting peer step Tick T+1 yet.
+        let _ = mesh.step_n(4);
+        let _ = peer.coop_pump(false, true).expect("peer step tick T drift");
+        // Now host receives peer's ManualUnpause AND stamps+rejects it at T+1,
+        // then sees peer's drifted TickAck(T) and captures the snapshot at T+1.
+        let _ = mesh.step_n(4);
+        let _ = host.coop_pump(true, true).expect("host reject tick T+1");
+        assert!(
+            host.coop.session().expect("s").time.explicit_pause_is_focus,
+            "host must still hold guest's automatic focus pause after rejecting manual unpause under speed lock"
+        );
+        let restores_before = peer.coop.snapshot_restore_count();
+        for _ in 0..20 {
+            let _ = mesh.step_n(4);
+            let _ = host.coop_poll();
+            let _ = mesh.step_n(4);
+            let _ = peer.coop_poll();
+            if peer.coop.snapshot_restore_count() > restores_before {
+                break;
+            }
+        }
+        assert!(
+            peer.coop.snapshot_restore_count() > restores_before,
+            "drift resync snapshot must have restored on guest before stepping T+1"
+        );
+        pump(&mut host, &mut peer, 20);
+        assert!(
+            !host.paused() && !peer.paused(),
+            "focused guest must restore WantRelease after same-epoch snapshot prunes rejected ManualUnpause"
+        );
+        host.leave_coop();
+        peer.leave_coop();
+    }
+
+    // 3. P1 #4: Leaving co-op while the LOCAL player is in Buy or Build mode
+    //    must clear co-op's mirrored mode pause bit (global 17) when no manual
+    //    pause was active, while still preserving a manual pause.
+    for (seed, tag, mode, manual_pause) in [
+        (133u64, 0xD3u8, sims_ui::command::Mode::Buy, false),
+        (134, 0xD4, sims_ui::command::Mode::Build, false),
+        (135, 0xD5, sims_ui::command::Mode::Buy, true),
+    ] {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        for g in [&mut host, &mut peer] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let mesh = MemoryMesh::new(seed);
+        let host_tx = mesh.add_node(format!("mem://r13-c4-{tag}-host"));
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node(format!("mem://r13-c4-{tag}-peer"));
+        let manifest = ManifestDigest([tag; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions {
+                player_name: "Host".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            manifest,
+            "Peer",
+        )
+        .expect("peer join");
+
+        let pump = |host: &mut Game, peer: &mut Game, n: usize| {
+            for _ in 0..n {
+                let _ = mesh.step_n(6);
+                let _ = host.coop_pump(true, true).expect("host pump");
+                let _ = mesh.step_n(6);
+                let _ = peer.coop_pump(false, true).expect("peer pump");
+            }
+        };
+        pump(&mut host, &mut peer, 25);
+
+        if manual_pause {
+            host.coop
+                .submit_command(Command::SetPaused { paused: true })
+                .expect("manual pause");
+            pump(&mut host, &mut peer, 8);
+            assert!(peer.paused());
+        }
+
+        // Local peer enters Buy or Build mode; co-op mirrors pause into global 17.
+        peer.set_mode(mode);
+        pump(&mut host, &mut peer, 10);
+        assert!(peer.paused());
+        assert_eq!(peer.coop.node().expect("node").role(), PlayerRole::Peer);
+
+        // Peer disconnects while still in local Buy/Build, then returns to Live offline.
+        peer.leave_coop();
+        assert!(!peer.coop_active());
+        assert_eq!(
+            peer.paused(),
+            manual_pause,
+            "teardown from local {mode:?} must clear mirrored mode pause when manual={manual_pause}"
+        );
+        peer.set_mode(sims_ui::command::Mode::Live);
+        assert_eq!(
+            peer.paused(),
+            manual_pause,
+            "returning to Live offline after leaving from {mode:?} must have paused={manual_pause}"
+        );
+        host.leave_coop();
+    }
+}
+
+#[test]
 fn the_budget_opens_only_on_a_residential_lot_outside_edit_budget_and_other_modals() {
     fn patch_world(game: &mut Game, f: impl FnOnce(&mut sims_sim::World)) {
         let saved = game.lot.save().expect("save");

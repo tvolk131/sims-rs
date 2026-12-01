@@ -2164,3 +2164,163 @@ fn command_dropped_survives_transport_backpressure_and_release_focus_pause_is_ge
         b2.commands
     );
 }
+
+#[test]
+fn same_poll_snapshot_final_chunk_and_host_takeover_evicts_stale_apply_snapshot() {
+    let mesh = MemoryMesh::new(97);
+    let manifest = sample_manifest(b"same-poll-snap-takeover");
+    let mut t1 = mesh.add_node("mem:sp-p1");
+    let addr1 = t1.local_address().clone();
+    let mut t2 = mesh.add_node("mem:sp-p2");
+    let mut t3 = mesh.add_node("mem:sp-p3");
+    let cfg = SessionConfig {
+        fingerprint_interval: 1,
+        ..SessionConfig::default()
+    };
+    let mut n1 = LockstepNode::new_host("P1", Some("mem:sp-p1".into()), manifest, cfg);
+    t2.connect(&addr1).unwrap();
+    t3.connect(&addr1).unwrap();
+    let mut n2 = LockstepNode::new_peer("P2", Some("mem:sp-p2".into()), manifest, addr1.clone());
+    let mut n3 = LockstepNode::new_peer("P3", Some("mem:sp-p3".into()), manifest, addr1);
+    let addr3_direct = t3.local_address().clone();
+    t2.connect(&addr3_direct).unwrap();
+
+    for _ in 0..10 {
+        n1.poll(&mut t1);
+        n2.poll(&mut t2);
+        n3.poll(&mut t3);
+        mesh.step();
+    }
+    assert!(n2.local_player_id().is_some());
+    assert!(n3.local_player_id().is_some());
+
+    // Advance 3 ticks so all three nodes share identical state + fingerprint.
+    let fp_for = |tick: Tick| [tick.0 as u8; 32];
+    for _ in 0..3 {
+        n1.advance_host_tick(&mut t1).unwrap();
+        for _ in 0..4 {
+            n1.poll(&mut t1);
+            n2.poll(&mut t2);
+            n3.poll(&mut t3);
+            mesh.step();
+            if let Some(b) = n1.step_next_tick(true).unwrap() {
+                n1.report_local_tick(&mut t1, b.tick, 0, Some(fp_for(b.tick)))
+                    .unwrap();
+            }
+            if let Some(b) = n2.step_next_tick(true).unwrap() {
+                n2.report_local_tick(&mut t2, b.tick, 0, Some(fp_for(b.tick)))
+                    .unwrap();
+            }
+            if let Some(b) = n3.step_next_tick(true).unwrap() {
+                n3.report_local_tick(&mut t3, b.tick, 0, Some(fp_for(b.tick)))
+                    .unwrap();
+            }
+        }
+    }
+    let _ = n1.drain_events();
+    let _ = n2.drain_events();
+    let _ = n3.drain_events();
+    let shared_tick = n1.session().current_tick;
+    assert_eq!(n2.session().current_tick, shared_tick);
+    assert_eq!(n3.session().current_tick, shared_tick);
+
+    // Trigger a drift snapshot for P3 from P1 by reporting a bogus fingerprint
+    // on P3 at the next tick.
+    n1.advance_host_tick(&mut t1).unwrap();
+    for _ in 0..4 {
+        n1.poll(&mut t1);
+        n2.poll(&mut t2);
+        n3.poll(&mut t3);
+        mesh.step();
+        if let Some(b) = n1.step_next_tick(true).unwrap() {
+            n1.report_local_tick(&mut t1, b.tick, 0, Some(fp_for(b.tick)))
+                .unwrap();
+        }
+        if let Some(b) = n2.step_next_tick(true).unwrap() {
+            n2.report_local_tick(&mut t2, b.tick, 0, Some(fp_for(b.tick)))
+                .unwrap();
+        }
+        if let Some(b) = n3.step_next_tick(true).unwrap() {
+            n3.report_local_tick(&mut t3, b.tick, 0, Some([0xFF; 32]))
+                .unwrap();
+        }
+    }
+    // Wait until P1 emits SnapshotNeeded for P3.
+    let mut cap_id = None;
+    let mut cap_player = None;
+    for _ in 0..8 {
+        n1.poll(&mut t1);
+        n2.poll(&mut t2);
+        n3.poll(&mut t3);
+        mesh.step();
+        for ev in n1.drain_events() {
+            if let NodeEvent::SnapshotNeeded {
+                snapshot_id,
+                player_id,
+                ..
+            } = ev
+            {
+                cap_id = Some(snapshot_id);
+                cap_player = Some(player_id);
+            }
+        }
+        if cap_id.is_some() {
+            break;
+        }
+    }
+    let sid = cap_id.expect("P1 must request snapshot capture for drifting P3");
+    let target_p3 = cap_player.expect("target player");
+    assert_eq!(Some(target_p3), n3.local_player_id());
+    let _ = n3.drain_events();
+
+    // P1 sends a 1-chunk snapshot to P3 AND immediately leaves so P2 promotes
+    // and sends `HostTakeover` to P3 BEFORE P3 polls!
+    let world_hash = [0x42u8; 32];
+    n1.send_snapshot(
+        &mut t1,
+        sid,
+        world_hash,
+        vec![0xAA; 64],
+        SnapshotCompression::None,
+        4096,
+    )
+    .unwrap();
+    // Deliver P1's snapshot chunk into P3's inbound queue (without polling P3).
+    for _ in 0..4 {
+        n1.poll(&mut t1);
+        mesh.step();
+    }
+    // Now P1 leaves gracefully -> P2 promotes and sends `HostTakeover` to P3,
+    // ALSO queued into P3 before P3 polls!
+    n1.leave_gracefully(&mut t1).unwrap();
+    let addr2 = t2.local_address().clone();
+    let addr3 = t3.local_address().clone();
+    let _ = t1.disconnect(&addr2);
+    let _ = t1.disconnect(&addr3);
+    for _ in 0..10 {
+        n2.poll(&mut t2);
+        mesh.step();
+    }
+    assert_eq!(n2.role(), PlayerRole::Host, "P2 must promote to Host");
+
+    // Now P3 executes ONE poll processing BOTH P1's final SnapshotChunk and
+    // P2's HostTakeover in the same poll pass.
+    n3.poll(&mut t3);
+    let events = n3.drain_events();
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, NodeEvent::ApplySnapshot { .. })),
+        "stale ApplySnapshot from old host must be evicted when HostTakeover clears pending_snapshot_install in the same poll: {events:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, NodeEvent::HostChanged { .. })),
+        "P3 must emit HostChanged for P2 takeover: {events:?}"
+    );
+    assert!(
+        n3.pending_snapshot_session(sid).is_none(),
+        "superseded old-host snapshot install must be cleared"
+    );
+}

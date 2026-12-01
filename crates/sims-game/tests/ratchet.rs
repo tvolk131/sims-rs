@@ -793,8 +793,9 @@ fn self_check() -> Result<(), String> {
             ));
         }
     }
+    let first_recording = format!("{} {}", RECORDINGS[0].name, RECORDINGS[0].legs[0].house);
     let replay_pre_rot_fields = [
-        (0, "recording", "magic-town-portal 96"),
+        (0, "recording", first_recording.as_str()),
         (1, "streams", "1 2 3 4"),
         (2, "tick", "1"),
         (3, "zoom", "far"),

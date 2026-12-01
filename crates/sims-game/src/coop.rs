@@ -900,6 +900,17 @@ impl ActiveCoop {
         if let Some(recovery) = self.focus_rollback_recovery.take() {
             self.apply_focus_rollback_recovery(recovery, focus_acquire_cutoff);
         }
+        if self.focus_goal == FocusPauseGoal::Idle && self.window_focused {
+            // A focused client must never stay holding an automatic focus pause
+            // (or an in-flight `AcquireFocusPause` still newer than `cutoff_seq`)
+            // after snapshot reconciliation prunes a rejected/superseded
+            // `ManualUnpause`, `ManualPause`, or dropped `FocusRelease`.
+            let (owned_gen, pending_focus_acquire) =
+                CoopController::in_flight_blur_pause_state(self);
+            if owned_gen.is_some() || pending_focus_acquire {
+                self.focus_goal = FocusPauseGoal::WantRelease;
+            }
+        }
         self.wait_batch_before_focus_retry = false;
     }
 }
@@ -1067,10 +1078,14 @@ impl CoopController {
         for entry in &active.pending_local_pauses {
             match entry.kind {
                 LocalPauseKind::FocusAcquire => {
+                    // Track an in-flight `AcquireFocusPause` even while the
+                    // local view still sees `host_speed_lock`: the host may
+                    // unlock before executing it, so a refocus before commit
+                    // must keep `WantRelease` staged until it resolves.
                     if !peer_speed_locked {
                         owned_gen = None;
-                        pending_focus_acquire = true;
                     }
+                    pending_focus_acquire = true;
                 }
                 LocalPauseKind::ManualPause | LocalPauseKind::ManualUnpause => {
                     if !peer_speed_locked {
@@ -2435,7 +2450,7 @@ impl CoopController {
 
     fn shutdown_active(&mut self, lot: &mut Lot, blocking: bool) {
         let prev = std::mem::replace(&mut self.phase, CoopPhase::Idle);
-        let mut restore_live_mode = false;
+        let mut restore_mode: Option<sims_vm::PanelMode> = None;
         let mut clear_coop_pause = false;
         match prev {
             CoopPhase::Starting(mut pending) => {
@@ -2448,17 +2463,25 @@ impl CoopController {
             CoopPhase::Active(mut active) => {
                 let session = active.node.session();
                 let t = &session.time;
-                let local_is_live = active
+                if let Some(local_mode) = active
                     .node
                     .local_player_id()
                     .and_then(|id| session.players.get(&id))
-                    .is_some_and(|p| p.mode == PlayerMode::Live);
-                restore_live_mode = local_is_live && lot.mode() != sims_vm::PanelMode::Live;
-                // Clear automatic co-op focus pauses (and remote Buy/Build
-                // pauses when the local player is in Live Mode) on detach while
-                // preserving any manual explicit pause (`explicit_pause && !explicit_pause_is_focus`).
-                clear_coop_pause = (t.explicit_pause && t.explicit_pause_is_focus)
-                    || (restore_live_mode && !t.explicit_pause);
+                    .map(|p| match p.mode {
+                        PlayerMode::Live => sims_vm::PanelMode::Live,
+                        PlayerMode::Buy => sims_vm::PanelMode::Buy,
+                        PlayerMode::Build => sims_vm::PanelMode::Build,
+                    })
+                    && lot.mode() != local_mode
+                {
+                    restore_mode = Some(local_mode);
+                }
+                // Co-op mirrors every pause reason (explicit, focus, Buy/Build,
+                // and blocking dialogs) into global 17. On detach, clear global
+                // 17 unless a manual explicit pause (`explicit_pause &&
+                // !explicit_pause_is_focus`) was active so leaving co-op from
+                // Live, Buy, or Build never strands the offline lot paused.
+                clear_coop_pause = !t.explicit_pause || t.explicit_pause_is_focus;
                 let _ = active.node.leave_gracefully(&mut active.transport);
                 if blocking {
                     active.transport.shutdown();
@@ -2469,8 +2492,8 @@ impl CoopController {
             CoopPhase::Idle | CoopPhase::Failed(_) => {}
         }
         let _ = lot.detach_coop();
-        if restore_live_mode {
-            let _ = lot.set_mode(sims_vm::PanelMode::Live);
+        if let Some(mode) = restore_mode {
+            let _ = lot.set_mode(mode);
         }
         if clear_coop_pause {
             let _ = lot.unpause();

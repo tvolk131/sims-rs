@@ -559,6 +559,17 @@ impl LockstepNode {
             .map(|p| &p.session)
     }
 
+    /// Clears any staged snapshot install together with any queued
+    /// [`NodeEvent::ApplySnapshot`] still sitting in `self.events` from the
+    /// same `poll()` pass so a superseded snapshot (e.g. final chunk followed
+    /// immediately by `HostTakeover`, promotion, or resync reset) can never
+    /// disconnect the peer on a missing pending session.
+    fn clear_pending_snapshot_install(&mut self) {
+        self.pending_snapshot_install = None;
+        self.events
+            .retain(|ev| !matches!(ev, NodeEvent::ApplySnapshot { .. }));
+    }
+
     /// Confirms that the caller has finished loading the REDB snapshot emitted
     /// via [`NodeEvent::ApplySnapshot`], atomically installing the snapshot's
     /// [`SessionState`], unblocking tick stepping, and acknowledging completion
@@ -1763,7 +1774,7 @@ impl LockstepNode {
                     // Syncing peer fell too far behind to catch up via buffered batches.
                     self.pending_batches.clear();
                     self.active_snapshot_rx = None;
-                    self.pending_snapshot_install = None;
+                    self.clear_pending_snapshot_install();
                     self.awaiting_snapshot_id = None;
                     self.retry_or_abort_snapshot(transport, "syncing tick buffer overflow");
                 }
@@ -2080,7 +2091,7 @@ impl LockstepNode {
             self.session.host_id = new_host;
             self.awaiting_snapshot_id = None;
             self.active_snapshot_rx = None;
-            self.pending_snapshot_install = None;
+            self.clear_pending_snapshot_install();
             self.last_snapshot_stamped_seq = None;
             self.last_snapshot_stamped_focus_acquire_seq = None;
             self.resync_requested = true;
@@ -2168,7 +2179,7 @@ impl LockstepNode {
             // recovery immediately at the matching tick.
             self.awaiting_snapshot_id = None;
             self.active_snapshot_rx = None;
-            self.pending_snapshot_install = None;
+            self.clear_pending_snapshot_install();
             self.resync_requested = false;
             self.snapshot_retry_count = 0;
             let _ = self.enqueue_peer_to_host(
@@ -2188,7 +2199,7 @@ impl LockstepNode {
                 .adopt_failover(new_epoch, new_host, Some(old_host));
             self.awaiting_snapshot_id = None;
             self.active_snapshot_rx = None;
-            self.pending_snapshot_install = None;
+            self.clear_pending_snapshot_install();
             self.last_snapshot_stamped_seq = None;
             self.last_snapshot_stamped_focus_acquire_seq = None;
             self.resync_requested = true;
@@ -2268,7 +2279,7 @@ impl LockstepNode {
                         self.local_player_id = None;
                         self.peer_phase = PeerConnectionPhase::Connecting;
                         self.pending_batches.clear();
-                        self.pending_snapshot_install = None;
+                        self.clear_pending_snapshot_install();
                         self.active_snapshot_rx = None;
                         self.awaiting_snapshot_id = None;
                         self.events.push_back(NodeEvent::SessionEnded {
@@ -2348,7 +2359,7 @@ impl LockstepNode {
                 self.primed = true;
                 self.awaiting_snapshot_id = None;
                 self.active_snapshot_rx = None;
-                self.pending_snapshot_install = None;
+                self.clear_pending_snapshot_install();
                 self.last_snapshot_stamped_seq = None;
                 self.last_snapshot_stamped_focus_acquire_seq = None;
                 // Preserve surviving peers' already-applied `CommandSeq`s across
