@@ -2491,8 +2491,11 @@ const REPORT_CARD_TITLE: &str = "Report Card";
 
 /// Draws the Child Report Card subpanel (`[esi + 0x124]`, `0x532d47..0x532e63`):
 /// title `"Report Card"` in font 10 at `(panel.x, panel.y)` (western), and
-/// the child's grade (`work.iff STR# 4097` or `"No cJob Object!"`) centered
-/// in font 18 vertically centered in `panel`.
+/// the child's grade (`work.iff STR# 4097` or `"No cJob Object!"`) inside
+/// its `cTSWinButton` (`[esi + 0xf8]`, `0x532c08..0x532c4a`: width = `panel.width`,
+/// height = `font.line_height`, `y = (panel.height - font.line_height) / 2`),
+/// drawn by `cTSWinButton::Draw` (`0x5e3f3c..0x5e4017`) centered horizontally
+/// by `font.box_width` and vertically by the `'A'` glyph box ([`text_box_y`]).
 ///
 /// **Not drawn:** the 333 ms blink for grades `>= 10` (`0x532de9 -> 0x5306df`,
 /// same blink button as the Adult Job panel's performance).
@@ -2501,11 +2504,12 @@ fn draw_report_card(frame: &mut Frame, art: &Art, panel: Rect, grade: &str) {
         font.draw(frame, REPORT_CARD_TITLE, [panel.x, panel.y], LABEL);
     }
     if let Some(font) = art.font(REPORT_CARD_GRADE_FONT) {
-        let w = font.width(grade);
+        let w = font.box_width(grade);
         let x = panel.x.saturating_add((panel.width - w) / 2);
-        let y = panel
+        let button_y = panel
             .y
             .saturating_add((panel.height - font.line_height) / 2);
+        let y = text_box_y(font, button_y, font.line_height);
         font.draw(frame, grade, [x, y], LABEL);
     }
 }
@@ -8284,5 +8288,82 @@ mod tests {
         assert_eq!(controls.interests_page, 1);
         clamp_pages(&mut controls, &adult, [800, 600]);
         assert_eq!(controls.interests_page, 1);
+    }
+
+    #[test]
+    fn report_card_centers_grade_with_button_a_box_and_box_width() {
+        // Synthetic font mirroring `variablesans_16` (`0x532c08..0x532c4a` +
+        // `0x5e3f3c..0x5e4017`): `line_height = 24` while `'A'` and `'B'` have
+        // `height = 18`, `bearing_y = 5` (so `text_box_y` shifts the grade up
+        // by 2 px relative to naive `(panel.height - line_height) / 2`), and
+        // `bearing_x = 12` on `'g'` yields `width_extra = 4` (`12 / 3`) so
+        // `box_width("B") != width("B")` shifts horizontal centering by 2 px.
+        let glyphs = vec![
+            sims_formats::ffn::Glyph {
+                code: u16::from(b'A'),
+                width: 10,
+                height: 18,
+                atlas_x: 0,
+                atlas_y: 0,
+                first_bearing: 0,
+                bearing_x: 0,
+                bearing_y: 5,
+            },
+            sims_formats::ffn::Glyph {
+                code: u16::from(b'B'),
+                width: 10,
+                height: 18,
+                atlas_x: 0,
+                atlas_y: 0,
+                first_bearing: 0,
+                bearing_x: 0,
+                bearing_y: 5,
+            },
+            sims_formats::ffn::Glyph {
+                code: u16::from(b'g'),
+                width: 10,
+                height: 24,
+                atlas_x: 0,
+                atlas_y: 0,
+                first_bearing: 0,
+                bearing_x: 12,
+                bearing_y: 0,
+            },
+        ];
+        let font = Font::new(sims_formats::ffn::Font {
+            flags: 9,
+            glyphs,
+            width: 10,
+            height: 24,
+            coverage: vec![15; 10 * 24],
+        });
+        let mut art = Art::default();
+        art.insert_font(REPORT_CARD_GRADE_FONT, font);
+
+        let rect = Rect::new(0, 0, 80, 60);
+        let mut frame = Frame::new(80, 60, [0; 3]);
+        draw_report_card(&mut frame, &art, rect, "B");
+
+        let font_ref = art.font(REPORT_CARD_GRADE_FONT).unwrap();
+        let button_y = (rect.height - font_ref.line_height) / 2;
+        let expected_draw_y = text_box_y(font_ref, button_y, font_ref.line_height);
+        // Naive `(panel.height - line_height) / 2` would draw at `button_y`;
+        // `'A'`-box centering (`cTSWinButton::Draw`, `0x5e3f3c..0x5e4017`) shifts
+        // `expected_draw_y` upward by 2 px (`(24 - 18) / 2 - 5 == -2`).
+        assert_eq!(expected_draw_y, button_y - 2);
+        // `box_width` includes `width_extra = 4`, shifting x left by 2 px
+        // relative to `font.width("B")`.
+        assert_eq!(font_ref.box_width("B"), font_ref.width("B") + 4);
+        let expected_top = expected_draw_y + 5;
+        let expected_x = (rect.width - font_ref.box_width("B")) / 2;
+        let naive_x = (rect.width - font_ref.width("B")) / 2;
+        assert_eq!(expected_x, naive_x - 2);
+        assert_eq!(frame.pixel(expected_x - 1, expected_top), Some([0; 3]));
+        assert_eq!(frame.pixel(expected_x, expected_top - 1), Some([0; 3]));
+        assert_eq!(frame.pixel(expected_x, expected_top), Some(LABEL));
+        assert_eq!(frame.pixel(expected_x + 9, expected_top), Some(LABEL));
+        assert_eq!(frame.pixel(expected_x + 10, expected_top), Some([0; 3]));
+        assert_eq!(frame.pixel(expected_x, expected_top + 17), Some(LABEL));
+        assert_eq!(frame.pixel(expected_x, expected_top + 18), Some([0; 3]));
     }
 }

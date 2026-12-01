@@ -362,8 +362,8 @@ strip = yes
 panel = needs
 pie = 248 312
 original = pie-open-a.ppm 0358769938527921768a406bf812f101c4b25309c3b9e3fb7375ef06c8df7685
-ours = a5d498a0048650e635acacb3ea02aca459bd3e004c17b91164fa846bb30ef32a
-floors = frame 99.46 surface 99.38 objects 99.13 people 94.05 panel 99.97
+ours = ce8e2042a2ad077e351f118b8fcbe80c5f76275f3056cfc625ae03fd040d4b29
+floors = frame 99.69 surface 99.62 objects 99.64 people 100.00 panel 99.97
 
 [panel-job]
 about = 10:20 PM, the clock running (seg4j, update 383): person 16 selected, the job panel shows a child's school grade. The original's screenshot, taken while ticks 116955 to 116963 ran, shows the lot's last frame before it, drawn after tick 116932 (the capture's frame watch), while the living room's lamp was still lit (it goes dark at tick 116945).
@@ -380,8 +380,8 @@ strip = yes
 panel = job
 pointer = 200 290 502 548
 original = panel-job.ppm aecbdb0c008eb201e43ef664e735e87e636710ecf91b1926250a4f7c48086b08
-ours = 9a30b419b561fc0ef88c9b24e71bb1600154f64ee684398254e652d33de14a77
-floors = frame 99.27 surface 99.48 objects 97.56 people 98.57 panel 99.74
+ours = 597cfd7cf2110ec9d1f14bdeff5ab33ccef42d0e1a2b43b4f5d14bd9ef8a7e12
+floors = frame 99.32 surface 99.48 objects 97.56 people 98.57 panel 99.99
 
 [panel-house]
 about = 10:30 PM, the clock running (seg4j, update 666): the house panel, its counts and its five gauges. The original's screenshot, taken while ticks 117238 to 117240 ran, shows the lot's last frame before it, drawn after tick 117209 (the capture's frame watch).

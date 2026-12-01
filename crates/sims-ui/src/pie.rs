@@ -60,9 +60,11 @@ pub const REACH: i32 = 150;
 const INSET: i32 = 3;
 
 /// The colours the people panel gives its menus (0x518712 to 0x518785),
-/// as the 16-bit screen shows them.
+/// as the 16-bit screen shows them. The drop shadow comes from `cTSFont`
+/// flag `0x10` (`0x60b215..0x60b28b`): solid black (`push 0` at `0x60b22b`)
+/// drawn at `(+2, +2)` (`0x60b240..0x60b24d`) before the foreground text.
 const BOX: [u8; 3] = rgb(0, 40, 140);
-const SHADOW: [u8; 3] = [0, 0, 82];
+const SHADOW: [u8; 3] = [0, 0, 0];
 const TEXT: [u8; 3] = rgb(165, 195, 214);
 const HIGHLIGHT: [u8; 3] = rgb(255, 255, 255);
 /// The highlighted label while a mouse button is held, and the title.
@@ -322,7 +324,8 @@ fn draw_box(frame: &mut Frame, r: Rect, rgb: [u8; 3]) {
     }
 }
 
-/// A label's box and its text, 3 pixels in (0x5eafda).
+/// A label's box and its text, 3 pixels in (`0x5eafda`), with font flag
+/// `0x10`'s black drop shadow 2 pixels below and right (`0x60b215..0x60b28b`).
 fn draw_label(frame: &mut Frame, font: &Font, label: &Label, rgb: [u8; 3]) {
     draw_box(frame, label.rect, BOX);
     let x = label.rect.x.saturating_add(INSET);
@@ -330,7 +333,7 @@ fn draw_label(frame: &mut Frame, font: &Font, label: &Label, rgb: [u8; 3]) {
     font.draw(
         frame,
         &label.text,
-        [x.saturating_add(1), y.saturating_add(1)],
+        [x.saturating_add(2), y.saturating_add(2)],
         SHADOW,
     );
     font.draw(frame, &label.text, [x, y], rgb);
@@ -811,7 +814,7 @@ mod tests {
     }
 
     #[test]
-    fn label_shadow_stays_one_pixel_below_and_right_in_each_state() {
+    fn label_shadow_stays_two_pixels_below_and_right_in_black_in_each_state() {
         let art = art();
         let l = layout([240, 240], [120, 120], "", &entries(&["A"]), &art).unwrap();
         let x = l.labels[0].rect.x + INSET;
@@ -824,10 +827,11 @@ mod tests {
             let mut frame = Frame::new(240, 240, [0; 3]);
             draw(&mut frame, &art, &l, None, highlighted, pressed);
             assert_eq!(frame.pixel(x + 1, y + 1), Some(foreground));
-            assert_eq!(frame.pixel(x + 4, y), Some(BOX));
-            assert_eq!(frame.pixel(x + 4, y + 1), Some([0, 0, 82]));
-            assert_eq!(frame.pixel(x, y + 23), Some(BOX));
-            assert_eq!(frame.pixel(x + 1, y + 23), Some([0, 0, 82]));
+            assert_eq!(frame.pixel(x + 4, y + 1), Some(BOX));
+            assert_eq!(frame.pixel(x + 4, y + 2), Some([0, 0, 0]));
+            assert_eq!(frame.pixel(x + 1, y + 23), Some(BOX));
+            assert_eq!(frame.pixel(x + 2, y + 23), Some([0, 0, 0]));
+            assert_eq!(frame.pixel(x + 2, y + 24), Some([0, 0, 0]));
         }
     }
 

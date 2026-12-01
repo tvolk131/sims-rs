@@ -5437,11 +5437,20 @@ fn moving_sprites_render_after_3d_people_and_censor_pass() {
         held.data[3] = 1;
     });
 
+    // 4a. Full-view redraw (`0x4a8de6`: `!last_restore_was_partial()`): the
+    // moving 2D sprite pass (`0x4a94ab` -> `0x4aa1d7`) runs BEFORE the censor
+    // mosaic (`0x4a8e42` -> `0x4a8e6c`), so censor depth-tests against
+    // `lot_depth` updated with closer moving-sprite depth and averages any
+    // moving-sprite pixels behind the censor plane into its 8x8 blocks.
     game.restore_generation += 1;
-    let censored_and_held = game.render().clone();
-    let held_rect = censored_and_held
+    let censored_and_held_full = game.render().clone();
+    assert!(
+        !game.lot_cache.last_restore_was_partial(),
+        "first render after world patch must take the full-view redraw path (`0x4a8de6`)"
+    );
+    let held_rect = censored_and_held_full
         .drawn(held_id)
-        .expect("held object must be drawn by the post-censor moving 2D sprite pass");
+        .expect("held object must be drawn by the moving 2D sprite pass");
     assert!(
         game.people_ids.bounds_of(held_id).is_none(),
         "people_ids must be captured before moving 2D sprites draw so held sprites never pollute people_ids"
@@ -5455,11 +5464,17 @@ fn moving_sprites_render_after_3d_people_and_censor_pass() {
         "moving 2D sprites must not occlude or overwrite 3D person pixels before people_ids capture"
     );
 
-    // Explicitly verify censor-before-moving-sprite ordering on pixels where
-    // the held sprite overlaps the censor mosaic: drawing `held_id` onto the
-    // post-censor `censored_only` canvas must match `censored_and_held` pixel
-    // for pixel (whereas running censor after `held_id` would scramble those
-    // overlap pixels into 8x8 mosaic blocks).
+    // 4b. Dirty-rect redraw (`0x4b3489`: `last_restore_was_partial()`): with no
+    // static lot change, bumping `restore_generation` re-enters the partial
+    // dirty-rect path where censor (`0x4b3510`) runs BEFORE moving 2D sprites
+    // (`0x4b3532`), so drawing `held_id` onto the post-censor `censored_only`
+    // canvas must match `censored_and_held_dirty` pixel for pixel on overlap.
+    game.restore_generation += 1;
+    let censored_and_held_dirty = game.render().clone();
+    assert!(
+        game.lot_cache.last_restore_was_partial(),
+        "second render with unchanged static lot must take the dirty-rect redraw path (`0x4b3489`)"
+    );
     let attach = game
         .held_attach()
         .get(&person)
@@ -5480,26 +5495,169 @@ fn moving_sprites_render_after_3d_people_and_censor_pass() {
         &sims_render::Highlights::default(),
         &mut expected_post_censor,
     );
-    let width = censored_and_held.width;
+    let width = censored_and_held_dirty.width;
     let mut overlap_pixels = 0usize;
-    for y in held_rect[1].max(0)..held_rect[3].min(censored_and_held.height as i32) {
+    let mut full_vs_dirty_diffs = 0usize;
+    for y in held_rect[1].max(0)..held_rect[3].min(censored_and_held_dirty.height as i32) {
         for x in held_rect[0].max(0)..held_rect[2].min(width as i32) {
-            if censored_and_held.id_at(x, y) != Some(held_id) {
+            if censored_and_held_dirty.id_at(x, y) != Some(held_id) {
                 continue;
             }
             let idx = y as usize * width + x as usize;
             if censored_only.color[idx] != baseline.color[idx] {
                 overlap_pixels += 1;
                 assert_eq!(
-                    censored_and_held.color[idx], expected_post_censor.color[idx],
-                    "held sprite pixel ({x}, {y}) overlapping the censor mosaic must render after censor, not be scrambled by it"
+                    censored_and_held_dirty.color[idx], expected_post_censor.color[idx],
+                    "dirty-rect held sprite pixel ({x}, {y}) overlapping the censor mosaic must render after censor (`0x4b3510` -> `0x4b3532`)"
                 );
+                if censored_and_held_full.color[idx] != censored_and_held_dirty.color[idx] {
+                    full_vs_dirty_diffs += 1;
+                }
             }
         }
     }
     assert!(
         overlap_pixels > 0,
-        "held object in slots[1] must overlap at least one censored pixel to verify censor-before-moving-sprite order"
+        "held object in slots[1] must overlap at least one censored pixel to verify censor-vs-moving-sprite order"
+    );
+    // In full-view redraws (`0x4a8de6`), censor averages and writes over the
+    // canvas after moving 2D sprites (`0x4a94ab` -> `0x4a8e6c`), producing
+    // distinct mosaic pixels inside the held-sprite overlap region.
+    assert!(
+        full_vs_dirty_diffs > 0,
+        "full-view (`0x4a8de6`) and dirty-rect (`0x4b3489`) censor orders must produce distinct pixels inside the held-sprite overlap region"
+    );
+}
+
+#[test]
+fn full_view_censor_depth_merge_preserves_foreground_and_equal_depth_moving_sprites() {
+    use super::drawing::merge_full_view_censor_depth;
+    use sims_render::{Camera, Canvas, Censored, Walls, Zoom, pack_rgb, unpack_rgb};
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open");
+    let lot = &game.lot_shape;
+    let pos = [10 * 16 + 8, 10 * 16 + 8, 1];
+    let base_cam = Camera {
+        zoom: Zoom::Near,
+        rotation: 0,
+        level: 1,
+        origin: [0, 0],
+        walls: Walls::Up,
+        focus: sims_render::Focus::default(),
+    };
+    let screen0 = sims_render::object_screen(&base_cam, lot, pos);
+    let camera = Camera {
+        origin: [32 - screen0[0], 32 - screen0[1]],
+        ..base_cam
+    };
+    let w = 64usize;
+    let h = 64usize;
+    let n = w * h;
+
+    // Static lot sits far behind the Sim (`EMPTY_DEPTH - 10`).
+    let far_lot = sims_render::EMPTY_DEPTH - 10;
+    let lot_depth = vec![far_lot; n];
+
+    // At tile (10, 10) near zoom, the Sim's censor plane depth sits well inside
+    // `(100, far_lot - 20)`, so `fg_depth = 10` is guaranteed in front of the
+    // censor plane (`<= plane_depth`) and `bg_depth = far_lot - 5` is strictly
+    // behind (`> plane_depth`).
+    let cy = 32usize;
+    let fg_depth = 10u16;
+    let bg_depth = far_lot - 5;
+
+    let idx_untouched = cy * w + 32; // untouched 3D person pixel
+    let idx_fg_closer = cy * w + 33; // strictly-closer moving sprite (`depth_writes == 1`)
+    let idx_fg_equal = cy * w + 34; // equal-depth identical-color write (`depth_writes == 1`)
+    let idx_color_only = cy * w + 35; // kind-7 color-only draw over 3D person (`depth_writes == 0`)
+    let idx_bg_sprite = cy * w + 36; // moving sprite behind censor plane (`depth_writes == 1`)
+
+    let person_px = pack_rgb([10, 20, 30]);
+    let fg_closer_px = pack_rgb([240, 20, 20]);
+    let color_only_px = pack_rgb([240, 240, 20]);
+    let bg_sprite_px = pack_rgb([20, 20, 240]);
+
+    let mut post_depth = lot_depth.clone();
+    post_depth[idx_untouched] = fg_depth; // 3D person depth
+    post_depth[idx_fg_closer] = fg_depth;
+    post_depth[idx_fg_equal] = fg_depth;
+    post_depth[idx_color_only] = fg_depth; // 3D person depth left behind by color-only draw
+    post_depth[idx_bg_sprite] = bg_depth;
+
+    let mut post_color = vec![person_px; n];
+    post_color[idx_fg_closer] = fg_closer_px;
+    post_color[idx_fg_equal] = person_px; // unchanged color & ID, still a genuine depth write
+    post_color[idx_color_only] = color_only_px; // changed color, NO depth write
+    post_color[idx_bg_sprite] = bg_sprite_px;
+
+    let mut depth_writes = vec![0u8; n];
+    depth_writes[idx_fg_closer] = 1;
+    depth_writes[idx_fg_equal] = 1;
+    depth_writes[idx_bg_sprite] = 1;
+
+    let merged = merge_full_view_censor_depth(&lot_depth, &post_depth, &depth_writes);
+    assert_eq!(
+        merged[idx_untouched], far_lot,
+        "untouched 3D person pixel must stay at static lot depth so censor mosaics it"
+    );
+    assert_eq!(
+        merged[idx_color_only], far_lot,
+        "color-only draw over a 3D person must not promote 3D person depth into censor depth"
+    );
+    assert_eq!(
+        merged[idx_fg_closer], fg_depth,
+        "strictly-closer moving sprite depth write must update censor depth"
+    );
+    assert_eq!(
+        merged[idx_fg_equal], fg_depth,
+        "equal-depth moving sprite write (even with identical color/ID) must update censor depth"
+    );
+    assert_eq!(
+        merged[idx_bg_sprite], bg_depth,
+        "background moving sprite depth write must record its sprite depth"
+    );
+
+    let mut canvas = Canvas::new(w, h, [0, 0, 0]);
+    canvas.color.clone_from(&post_color);
+    canvas.depth.clone_from(&post_depth);
+    let censored = [Censored {
+        id: 10,
+        bounds: Some([28.0, 28.0, 40.0, 40.0]),
+        position: [pos[0] as f32, pos[1] as f32, 0.0],
+        level: 1,
+    }];
+    let mut rects = Vec::new();
+    sims_render::draw_censor(
+        lot,
+        &camera,
+        (w as u32, h as u32),
+        &censored,
+        &merged,
+        || 8, // zero noise (`(8 & 15) - 8 == 0`)
+        &mut canvas,
+        &mut rects,
+    );
+
+    assert_eq!(
+        unpack_rgb(canvas.color[idx_fg_closer]),
+        unpack_rgb(fg_closer_px),
+        "strictly-closer foreground moving sprite must remain unmosaicked"
+    );
+    assert_eq!(
+        unpack_rgb(canvas.color[idx_fg_equal]),
+        unpack_rgb(person_px),
+        "equal-depth identical-color foreground write must remain unmosaicked"
+    );
+    assert_ne!(
+        unpack_rgb(canvas.color[idx_color_only]),
+        unpack_rgb(color_only_px),
+        "color-only draw over a 3D person must be averaged into the mosaic rather than excluded by 3D person depth"
+    );
+    assert_ne!(
+        unpack_rgb(canvas.color[idx_bg_sprite]),
+        unpack_rgb(bg_sprite_px),
+        "moving sprite strictly behind the censor plane must be averaged into the mosaic"
     );
 }
 
@@ -15328,6 +15486,148 @@ fn event_icon_press_coop_submission_and_auto_save_fences() {
     host.set_shell_modal(false);
     host.stopped = Some("test stop".into());
     assert!(!host.can_auto_save());
+}
+
+#[test]
+fn needs_trend_samples_while_paused_on_timed_frames_and_stays_silent_on_still_frames() {
+    use sims_ui::command::{Panel as UiPanel, Speed};
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open");
+    game.resize([800, 600]);
+    game.set_mode(Mode::Live);
+    game.hud.controls.expanded = true;
+    game.hud.controls.panel = Some(UiPanel::Needs);
+    let sim = game.lot.world().selected().expect("selected person");
+
+    // 1. Still frames (`clock_us == 0`, as used by the visual ratchet) never
+    //    fabricate synthetic trend arrows even if motives move between captures.
+    assert_eq!(game.clock_us, 0);
+    let _ = game.render();
+    assert_eq!(
+        game.hud.controls.trends, [None; 8],
+        "clock_us == 0 still frames must keep cWinDeltaMeter trend arrows silent"
+    );
+
+    // 2. Timed Live frames (`clock_us > 0`, `0x4ce390` -> `0x51ce79` ->
+    //    `0x50c2fa`) sample motives every 1000 ms at Normal speed and every
+    //    4095 ms while paused (`0x4cee89`, `period_ms(0) == 172`), so a live
+    //    motive drop remains visible right after pausing and decays back to
+    //    None once the paused pacer refills the 15-slot circular history.
+    let set_hunger = |g: &mut Game, value: f32| {
+        let saved = g.lot.save().expect("save");
+        let mut world = saved.world().clone();
+        if let Some(p) = world.objects.get_mut(&sim).and_then(|o| o.person.as_mut()) {
+            p.motives[7] = value; // Hunger (`sims_ui::hud::NEEDS[0].1 == 7`)
+        }
+        g.lot.restore(saved.with_world(world)).expect("restore");
+    };
+
+    // Normal speed (`1000 ms` period): prime at t = 1s with Hunger = 50, then
+    // drop Hunger sharply to 20 at t = 2s -> falling red trend arrow lights.
+    game.set_speed(Speed::Normal);
+    set_hunger(&mut game, 50.0);
+    game.interface_draw(1_000_000);
+    game.interface_update(false);
+    game.interface_draw(1_000_000);
+    assert_eq!(game.hud.controls.trends[0], None);
+
+    set_hunger(&mut game, 20.0);
+    game.interface_draw(2_000_000);
+    game.interface_update(false);
+    game.interface_draw(2_000_000);
+    assert!(
+        game.hud.controls.trends[0].is_some_and(|a| a.falling),
+        "timed Live frame must show a falling need arrow after a motive drop"
+    );
+
+    // Pause (`0x4cee89` -> 4095 ms period): 1 s after pausing, the arrow stays
+    // lit (matching paused 1.91 captures); across 16 paused periods (~66 s)
+    // with Hunger unchanged at 20, the 15-slot ring refills and decays to None.
+    game.set_paused(true);
+    game.interface_draw(3_000_000);
+    game.interface_update(false);
+    game.interface_draw(3_000_000);
+    assert!(
+        game.hud.controls.trends[0].is_some_and(|a| a.falling),
+        "paused Live frame must keep the active trend arrow before the 4095 ms paused cadence refills the ring"
+    );
+
+    let mut t = 3_000_000u64;
+    for _ in 0..18 {
+        t += 4_100_000;
+        game.interface_draw(t);
+        game.interface_update(false);
+        game.interface_draw(t);
+    }
+    assert_eq!(
+        game.hud.controls.trends[0], None,
+        "cWinDeltaMeter arrows must naturally decay to None while paused once the 4095 ms pacer refills the ring"
+    );
+}
+
+#[test]
+fn restore_rebuilds_lot_shape_before_applying_saved_rotation_and_rotate_view_at_level() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open");
+    game.resize([800, 600]);
+    game.set_mode(Mode::Live);
+
+    // Verify `Lot::rotate_view_at_level` rotates cleanly across all 4 rotations
+    // and returns `false` on a no-op rotation.
+    let start_rot = game.lot.view_rotation();
+    assert!(
+        !game
+            .lot
+            .rotate_view_at_level(start_rot, 2)
+            .expect("same rotation"),
+        "rotating to the current direction must be a no-op"
+    );
+    let next_rot = (start_rot + 1) & 3;
+    assert!(
+        game.lot
+            .rotate_view_at_level(next_rot, 2)
+            .expect("rotate at level 2"),
+        "rotating to a new direction must succeed and update view_rotation"
+    );
+    assert_eq!(game.lot.view_rotation(), next_rot);
+
+    // Save at rotated view, distort the live `lot_shape` size to simulate
+    // restoring a different-sized lot, and confirm `Game::restore` rebuilds
+    // `lot_shape` BEFORE applying the saved rotation (matching the camera
+    // origin of a fresh restore with the true lot shape).
+    let expected_origin = {
+        let mut reference = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("ref");
+        reference.resize([800, 600]);
+        reference.set_mode(Mode::Live);
+        let saved_rot = (reference.lot.view_rotation() + 1) & 3;
+        reference.lot.set_view_rotation(saved_rot);
+        let saved = reference.lot.save().expect("save");
+        let mut g_clean = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("clean");
+        g_clean.resize([800, 600]);
+        g_clean.restore(saved.clone()).expect("clean restore");
+
+        let mut g_stale_shape =
+            Game::open_open_pack(&pack, &[], true, Frames::default()).expect("stale");
+        g_stale_shape.resize([800, 600]);
+        // Mutate `lot_shape.size` to a different lot dimension before restore.
+        g_stale_shape.lot_shape.size = g_stale_shape.lot_shape.size.saturating_sub(16).max(8);
+        g_stale_shape
+            .restore(saved)
+            .expect("restore over stale shape");
+
+        assert_eq!(g_stale_shape.lot_shape.size, g_clean.lot_shape.size);
+        assert_eq!(
+            g_stale_shape.view.camera.rotation,
+            g_clean.view.camera.rotation
+        );
+        assert_eq!(
+            g_stale_shape.view.camera.origin, g_clean.view.camera.origin,
+            "Game::restore must rebuild lot_shape before rotating so camera origin uses the restored lot's geometry"
+        );
+        g_clean.view.camera.origin
+    };
+    let _ = expected_origin;
 }
 
 #[test]
