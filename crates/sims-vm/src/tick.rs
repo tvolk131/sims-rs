@@ -839,9 +839,16 @@ impl Interpreter<'_> {
                      the cursor kept; carrying on in the next update is not ported"
                 )));
             }
-            if id == u16::MAX {
+            // 0x46d666 increments the cursor as the tick left it: an
+            // object deleted under the cursor moved it on by one already
+            // (0x87, 0x46d329), so the next ID waits for the next pass.
+            let after = u16::try_from(world.scheduler_cursor).map_err(|_| {
+                TickError::Unsupported(format!("a scheduler cursor of {}", world.scheduler_cursor))
+            })?;
+            if after == u16::MAX {
                 break;
             }
+            cursor = after + 1;
         }
         world.scheduler_cursor = 0;
         Ok(!partial)

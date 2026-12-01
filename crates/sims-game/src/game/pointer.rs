@@ -1517,6 +1517,47 @@ impl Game {
         closed
     }
 
+    /// The interface's part of signal 0x87, sent as object or person `id`
+    /// is deleted (0x441009 → 0x4f665a). The person hook (0x4cfa62)
+    /// does nothing. The current tool's hook (`vf+0x6c`) does something
+    /// only for the live mode's picker (0x48e19f): if an entry of the
+    /// menu it listed has `id` for its caller or target (+4, +8), the pie
+    /// menu closes (`vf+0x268(-1)` on both of its windows), the tool
+    /// forgets the entry it reached (0x48dce2 with -1) and the object
+    /// under the pointer becomes none (0x48c834 with 0), so the next
+    /// frame's pick lists whatever is under the pointer anew
+    /// ([`Game::follow`]). The house view then takes down its
+    /// picture-in-picture window if it shows `id` (0x4d2db4 → 0x525390).
+    pub(super) fn object_removed(&mut self, id: u16) {
+        if self.picker_lists(id) {
+            self.close_menu();
+            self.highlighted = None;
+            self.listed = None;
+            self.reached = None;
+            self.dirty = true;
+        }
+        self.close_pip(id);
+    }
+
+    /// Whether the menu the live mode's picker listed, open or not, has
+    /// an entry whose caller or target is `id` (0x48e1b6..0x48e1c4). An
+    /// entry of the fallback listing, which has no action, is the menu's
+    /// person's on its object.
+    fn picker_lists(&self, id: u16) -> bool {
+        let lists = |person: u16, object: u16, entries: &[menu::Entry]| {
+            entries.iter().any(|entry| match &entry.action {
+                Some(action) => action.caller == id as i16 || action.target == id as i16,
+                None => person == id || object == id,
+            })
+        };
+        self.hud
+            .menu
+            .as_ref()
+            .is_some_and(|m| lists(m.person, m.object, &m.entries))
+            || matches!(&self.listed, Some((person, object, Ok(listing)))
+                if lists(*person, *object, &listing.entries))
+    }
+
     /// Handles Escape in Options mode (`cWinOptions::OnKeyDown`,
     /// `0x517904..0x517954`): closes any open Options subpanel tab (and help
     /// balloon) and consumes Escape so pressing Escape in Options never exits

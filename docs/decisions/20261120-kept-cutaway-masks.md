@@ -21,8 +21,10 @@ What the original does:
   - a room update ends (0x466c3c, at 0x466ef6), for the levels it ran
     for, whether or not it counted a room; the update runs from the
     frame's draw when rooms wait (0x467094, from 0x4a8895), and at load;
-  - message 0x85 arrives (0x41648c), for every level. Its senders were
-    not read.
+  - message 0x85 arrives (0x41648c), for every level. Its senders are
+    the terrain tools, the terrain undo record and two developer paths
+    (`20261128-cutaway-lighting-and-pet-animation-parity.md`,
+    `20261201-signal-parity-0x87-0x106-0x85.md`).
 - A change of zoom (0x4a7c9f) builds none: it calls 0x4ab992 only. A
   house opens at far zoom (0x4a6c5f), after its load's room update.
 - Built at another zoom, a part can differ by a row of tiles. The
@@ -77,5 +79,7 @@ zoom shown, as before.
 
 Not modeled:
 
-- Message 0x85, whose senders were not read.
+- Message 0x85, whose senders were not read. (Since wired: a terrain
+  edit, its undo and its redo build the parts; see
+  `20261128-cutaway-lighting-and-pet-animation-parity.md`.)
 - Rooms whose +0x34 is 0, which a build skips: none was seen.

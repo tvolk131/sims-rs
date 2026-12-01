@@ -866,11 +866,17 @@ impl Game {
                 UiEffectEvent::SpecialEffect(ref effect) => {
                     self.special_effect(effect);
                 }
+                UiEffectEvent::Removed { object } => self.object_removed(object),
             }
         }
         let retained: Vec<_> = effects
             .into_iter()
-            .filter(|e| !matches!(e, UiEffectEvent::HeadlineStep { .. }))
+            .filter(|e| {
+                !matches!(
+                    e,
+                    UiEffectEvent::HeadlineStep { .. } | UiEffectEvent::Removed { .. }
+                )
+            })
             .collect();
         keep(&mut self.ui_effects, retained, SOUNDS_KEPT);
     }

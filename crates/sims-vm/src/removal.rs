@@ -448,8 +448,13 @@ impl Interpreter<'_> {
     /// keeps its mark that a person is in it until the next person to
     /// leave it clears the mark.
     ///
-    /// Not modeled, being presentation: the signals to the interface
-    /// (0x87, 0x88), the object's redraw (0x434101), the registry's
+    /// The 0x87 signal moves the scheduler's cursor (see
+    /// [`Interpreter::delete_one`]); the interface's handling of it (the
+    /// pie menu's close, 0x48e19f) is the shell's, from
+    /// [`crate::UiEffectEvent::Removed`].
+    ///
+    /// Not modeled, being presentation: the 0x88 signal to the interface,
+    /// the house view's redraw list (0x4a837c), the object's redraw (0x434101), the registry's
     /// interface hooks (0x4481eb, which changes nothing for a person or
     /// any object but an indicator or a star marker), the interface object
     /// of GUID 0x3EEC206C (registry +0x80), and the release of its indicator.
@@ -529,6 +534,17 @@ impl Interpreter<'_> {
             .ok_or_else(|| fail(Trap::native(10, "missing object")))?;
         let person = object.person.is_some();
         let selected = object.selected;
+        // 0x441009 sends 0x87 with the ID before anything else goes. The
+        // simulator's handler (0x46d329) moves its scheduler cursor off the
+        // object when the cursor is on it, to the next ID; the pass then
+        // increments the cursor as it stands (0x46d666), so the object
+        // after a running object that is deleted in its own tick waits for
+        // the next pass ([`Interpreter::scheduler_pass`]).
+        if world.scheduler_cursor == id as i16 {
+            world.scheduler_cursor = world.scheduler_cursor.wrapping_add(1);
+        }
+        // The interface's part of 0x87 (0x4f665a) is the shell's.
+        self.emit_ui_effect(crate::UiEffectEvent::Removed { object: id });
         // Native `0x440fff` never refuses deletion when another person holds a
         // route context targeting `id`: `0x441096` (`drop_references` ->
         // `0x45e791`) resets any person using `id` or displaying its icon

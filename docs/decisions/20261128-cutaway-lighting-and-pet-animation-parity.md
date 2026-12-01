@@ -27,8 +27,9 @@ every level. There are five senders, and none is in live play:
 
 So a terrain edit, its undo and its redo build the parts at the zoom shown:
 `Focus::masks_built_at` becomes None. That is the game's to do (below).
-The object manager also takes the message (`0x443045`); what it does with
-it was not read.
+The object manager also takes the message (`0x443045`): it runs every
+object's virtual function `0x74` (`0x443499`), which refreshes each person
+(`20261201-signal-parity-0x87-0x106-0x85.md`).
 
 **Rooms whose `+0x34` is 0.** The field says the room number is in use. It
 is cleared for all rooms when they are numbered again (`0x4678c6`) and set

@@ -140,6 +140,14 @@ pub enum UiEffectEvent {
     /// its effect and handed it to the lot view (`0x44acd3` → `0x4a6950`
     /// → `0x4d3816`). See [`SpecialEffect`].
     SpecialEffect(SpecialEffect),
+    /// Not from UI Effect: an object or person was deleted (0x440eeb),
+    /// which signals 0x87 with its ID (0x441009) before anything else
+    /// goes. The interface's handler (0x4f665a) hands it to the current
+    /// tool, whose pie menu closes if it lists the object (0x48e19f), and
+    /// to the house view, whose picture-in-picture window closes if it
+    /// shows it (0x4d2db4 -> 0x525390). Noted for every object, the tiles
+    /// of a group and the objects a deleted object holds included.
+    Removed { object: u16 },
 }
 
 /// What a shown Special Effect hands the lot view (`0x44ac86..0x44acd3`,
