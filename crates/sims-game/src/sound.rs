@@ -794,9 +794,15 @@ impl Feed {
             send(Input::Events(enter_live()));
         }
         self.flush_pre_pause_audio(game, &mut send);
-        let sounds = game.take_sounds();
-        if !sounds.is_empty() {
-            send(Input::Events(sounds.into_iter().map(event).collect()));
+        // Keep post-boundary sounds queued when a deferred `Pause`/`Unpause`
+        // boundary is still waiting for the next `Feed::update`, so blur never
+        // delivers post-transition sounds (e.g. after entering Options) ahead
+        // of the deferred `Pause` that must precede them.
+        if !game.has_pending_audio_pause() && !self.pause_dirty {
+            let sounds = game.take_sounds();
+            if !sounds.is_empty() {
+                send(Input::Events(sounds.into_iter().map(event).collect()));
+            }
         }
         for voice_input in game.take_voice_inputs() {
             send(voice_input);

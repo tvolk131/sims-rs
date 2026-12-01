@@ -12387,6 +12387,10 @@ fn coop_focus_pause_r23_buffered_resume_snapshot_unpause_and_cap() {
         }]);
         host.set_mode(Mode::Options);
         assert_eq!(host.mode(), Mode::Options);
+        host.keep_sounds(vec![sims_vm::SoundEvent::Play {
+            object: 1,
+            name: "after_options_boundary_sfx".into(),
+        }]);
 
         let mut blur_events = Vec::new();
         feed.set_focused(false, &mut host, |input| {
@@ -12405,6 +12409,12 @@ fn coop_focus_pause_r23_buffered_resume_snapshot_unpause_and_cap() {
             })
             .expect("blur must flush intervening sound after earlier co-op Pause");
         assert!(blur_pause_pos < blur_sfx_pos);
+        assert!(
+            !blur_events.iter().any(|e| {
+                matches!(e, sims_audio::SoundEvent::Play { name, .. } if name == "after_options_boundary_sfx")
+            }),
+            "blur must NOT flush post-Options sounds ahead of the deferred Options Pause: {blur_events:?}"
+        );
 
         let mut post_blur_events = Vec::new();
         feed.update(&mut host, |input| {
@@ -12412,11 +12422,19 @@ fn coop_focus_pause_r23_buffered_resume_snapshot_unpause_and_cap() {
                 post_blur_events.extend(batch);
             }
         });
+        let options_pause_pos = post_blur_events
+            .iter()
+            .position(|e| matches!(e, sims_audio::SoundEvent::Pause))
+            .expect("later Options deferred audio boundary must still fire on next Feed::update after blur");
+        let post_options_sfx_pos = post_blur_events
+            .iter()
+            .position(|e| {
+                matches!(e, sims_audio::SoundEvent::Play { name, .. } if name == "after_options_boundary_sfx")
+            })
+            .expect("post-Options sound must be emitted on Feed::update");
         assert!(
-            post_blur_events
-                .iter()
-                .any(|e| matches!(e, sims_audio::SoundEvent::Pause)),
-            "later Options deferred audio boundary must still fire on next Feed::update after blur: {post_blur_events:?}"
+            options_pause_pos < post_options_sfx_pos,
+            "Options Pause must precede post-Options sound on Feed::update: {post_blur_events:?}"
         );
         host.leave_coop();
     }
