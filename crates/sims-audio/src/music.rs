@@ -24,6 +24,7 @@
 
 use crate::decode::Kind;
 use crate::files::{SoundFiles, Source, key};
+use crate::levels;
 use crate::player::{RATE, VOLUME_STEPS};
 use crate::{Error, Pcm, Result, wav, xa};
 use std::collections::BTreeMap;
@@ -860,12 +861,42 @@ impl<S: TrackSource> ModeMusicPlayer<S> {
                 }
             }
 
-            // Makin' Magic Build <-> Buy keeps playing (`0x575467..0x5754bf`).
+            // Makin' Magic Build <-> Buy keeps playing (`0x575467..0x5754bf`),
+            // including after returning from Options.
             MusicMode::MagicTownBuild | MusicMode::MagicTownBuy
-                if matches!(
+                if (matches!(
                     previous,
                     MusicMode::MagicTownBuild | MusicMode::MagicTownBuy
-                ) && self.current.is_some() => {}
+                ) || (previous == MusicMode::Options
+                    && matches!(
+                        self.active_station,
+                        Some(MusicMode::MagicTownBuild | MusicMode::MagicTownBuy)
+                    )))
+                    && self.current.is_some() =>
+            {
+                let crossfade = self.crossfade_frames();
+                if let Some(deck) = self.current.as_mut()
+                    && deck.stop_at_zero
+                {
+                    deck.start_fade(MAX_VOLUME, crossfade, false);
+                }
+            }
+
+            // Returning from Options or FamilyBin to the station that is
+            // already playing keeps the active deck uninterrupted instead of
+            // restarting a new track.
+            station
+                if matches!(previous, MusicMode::Options | MusicMode::FamilyBin)
+                    && self.active_station == Some(station)
+                    && self.current.is_some() =>
+            {
+                let crossfade = self.crossfade_frames();
+                if let Some(deck) = self.current.as_mut()
+                    && deck.stop_at_zero
+                {
+                    deck.start_fade(MAX_VOLUME, crossfade, false);
+                }
+            }
 
             // Switch to a playable station mode.
             station => {
@@ -926,14 +957,21 @@ impl<S: TrackSource> ModeMusicPlayer<S> {
     }
 
     /// Mixes streaming mode music into an interleaved stereo buffer using
-    /// saturating addition (so callers can overlay directly onto `Player` output).
+    /// saturating addition (so callers can overlay directly onto `Player` output),
+    /// scaling volume through Complete Collection 1.91's DirectSound logarithmic
+    /// dB curve ([`levels::attenuation`] + [`levels::gain`], `0x57f759`/`0x581e45`).
     pub fn mix_into_stereo(&mut self, dst: &mut [i16]) {
         if self.paused || dst.len() < 2 {
             return;
         }
-        // Combined music + master gain (`0..=1024`).
-        let group_gain = ((i64::from(self.volume) * i64::from(self.master_volume)) >> 10)
-            .clamp(0, i64::from(MAX_VOLUME));
+        // Combined music + master gain in 16.16 fixed point via 1.91's
+        // DirectSound dB curve (exact 0 when either volume is 0; 65536 at 1024/1024).
+        let gain_fp = if self.volume <= 0 || self.master_volume <= 0 {
+            0i64
+        } else {
+            let att = levels::attenuation(i64::from(self.volume), i64::from(self.master_volume));
+            i64::from(levels::gain(att))
+        };
 
         for pair in dst.as_chunks_mut::<2>().0 {
             let mut left = 0i32;
@@ -963,11 +1001,11 @@ impl<S: TrackSource> ModeMusicPlayer<S> {
                 }
             }
 
-            if group_gain > 0 {
-                let sl = ((i64::from(left) * group_gain) >> 10)
+            if gain_fp > 0 {
+                let sl = ((i64::from(left) * gain_fp) >> 16)
                     .clamp(i64::from(i16::MIN), i64::from(i16::MAX))
                     as i16;
-                let sr = ((i64::from(right) * group_gain) >> 10)
+                let sr = ((i64::from(right) * gain_fp) >> 16)
                     .clamp(i64::from(i16::MIN), i64::from(i16::MAX))
                     as i16;
                 pair[0] = pair[0].saturating_add(sl);

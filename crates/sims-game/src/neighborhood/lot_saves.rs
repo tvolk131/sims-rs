@@ -757,7 +757,11 @@ impl NeighborhoodShell {
         game.resize(self.size);
         let initial_days_played = game.lot().world().globals.get(28).copied().unwrap_or(0);
         let ticks = restored_tick.unwrap_or_else(|| u64::from(game.lot().ticks()));
-        let next_music = sound::lot_music_mode(game.mode(), game.lot().lot_id());
+        let next_music = sound::lot_music_mode_for_lot(
+            game.mode(),
+            game.lot().lot_id(),
+            game.lot().residential(),
+        );
 
         // Replace live session only after the reconciled boot succeeded.
         self.stored = snapshot.neighborhood;

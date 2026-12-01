@@ -717,12 +717,18 @@ fn mixer_attenuates_by_zoom_indoor_outdoor_and_volume_steps() {
     let near_in = mixer.render_stereo(16)[0];
     assert!(near_in > 0 && near_in < far_out);
 
-    // VOLUME_STEPS 0 silences output; step 5 is strictly between 0 and 10
+    // VOLUME_STEPS 0 silences output; step 5 matches 1.91's DirectSound dB curve.
     mixer.set_outdoor_percent(100);
     let _ = mixer.render_stereo(200);
     mixer.set_volume_step(5);
     assert_eq!(mixer.volume(), VOLUME_STEPS[5]);
     let mid_vol = mixer.render_stereo(16)[0];
+    let expected_mid = {
+        let att = sims_audio::levels::attenuation(i64::from(VOLUME_STEPS[5]), 1024);
+        let gain = i64::from(sims_audio::levels::gain(att));
+        ((10_000i64 * gain) >> 16) as i16
+    };
+    assert_eq!(mid_vol, expected_mid);
     assert!(mid_vol > 0 && mid_vol < near_out);
 
     mixer.set_volume_step(0);

@@ -577,9 +577,11 @@ impl NeighborhoodShell {
             ActiveScreen::Loading(_) => MusicMode::Load,
             ActiveScreen::Neighborhood => music_mode_for_kind(self.kind),
             ActiveScreen::FamilyBin | ActiveScreen::CreateFamily(_) => MusicMode::FamilyBin,
-            ActiveScreen::Lot(session) => {
-                sound::lot_music_mode(session.game.mode(), session.game.lot().lot_id())
-            }
+            ActiveScreen::Lot(session) => sound::lot_music_mode_for_lot(
+                session.game.mode(),
+                session.game.lot().lot_id(),
+                session.game.lot().residential(),
+            ),
         }
     }
 

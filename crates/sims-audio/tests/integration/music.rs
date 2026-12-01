@@ -194,18 +194,36 @@ fn music_volume_slider_follows_191_volume_steps_and_mixes() {
     player.set_crossfade_ms(0);
     player.set_mode(MusicMode::Buy);
 
-    // Step 10 = full volume (1024).
+    // Step 10 = full volume (1024 -> 0 dB -> 1.0x).
     assert_eq!(player.volume_step(), 10);
     assert_eq!(player.volume(), VOLUME_STEPS[10]);
     let full = player.render_stereo(16);
     assert_eq!(full[0], 10_000);
 
-    // Step 5 = 740 / 1024.
-    player.set_volume_step(5);
-    assert_eq!(player.volume(), VOLUME_STEPS[5]);
-    let mid = player.render_stereo(16);
-    let expected_mid = ((10_000i64 * i64::from(VOLUME_STEPS[5])) >> 10) as i16;
-    assert_eq!(mid[0], expected_mid);
+    // Every step 0..=10 matches 1.91's DirectSound logarithmic dB curve
+    // (`levels::attenuation` + `levels::gain`) monotonically.
+    let mut prev = -1i16;
+    for (step, &vol) in VOLUME_STEPS.iter().enumerate() {
+        player.set_volume_step(step);
+        assert_eq!(player.volume(), vol);
+        let sample = player.render_stereo(16)[0];
+        let expected = if step == 0 {
+            0i16
+        } else {
+            let att = sims_audio::levels::attenuation(i64::from(vol), 1024);
+            let gain = i64::from(sims_audio::levels::gain(att));
+            ((10_000i64 * gain) >> 16) as i16
+        };
+        assert_eq!(
+            sample, expected,
+            "step {step} must follow DirectSound dB curve"
+        );
+        assert!(
+            sample > prev,
+            "step {step} ({sample}) must exceed prior ({prev})"
+        );
+        prev = sample;
+    }
 
     // Step 0 = exact silence (0).
     player.set_volume_step(0);
@@ -218,6 +236,80 @@ fn music_volume_slider_follows_191_volume_steps_and_mixes() {
     let mut buf = vec![30_000i16; 8];
     player.mix_into_stereo(&mut buf);
     assert!(buf.iter().all(|&s| s == i16::MAX));
+}
+
+#[test]
+fn options_and_family_bin_round_trips_preserve_active_station_without_restarting() {
+    let mut catalog = ModeCatalog::empty();
+    catalog.insert(MusicMode::Buy, vec!["buy_a.wav".into(), "buy_b.wav".into()]);
+    catalog.insert(
+        MusicMode::Build,
+        vec!["build_a.wav".into(), "build_b.wav".into()],
+    );
+    catalog.insert(
+        MusicMode::Downtown,
+        vec!["dt_a.wav".into(), "dt_b.wav".into()],
+    );
+    catalog.insert(
+        MusicMode::MagicTownBuild,
+        vec!["mm_build_a.wav".into(), "mm_build_b.wav".into()],
+    );
+    catalog.insert(
+        MusicMode::MagicTownBuy,
+        vec!["mm_buy_a.wav".into(), "mm_buy_b.wav".into()],
+    );
+
+    let mut files = BTreeMap::new();
+    for name in [
+        "buy_a.wav",
+        "buy_b.wav",
+        "build_a.wav",
+        "build_b.wav",
+        "dt_a.wav",
+        "dt_b.wav",
+        "mm_build_a.wav",
+        "mm_build_b.wav",
+        "mm_buy_a.wav",
+        "mm_buy_b.wav",
+    ] {
+        files.insert(name.to_owned(), make_wav(RATE, 2, RATE as usize * 5, 8_000));
+    }
+
+    let mut player = ModeMusicPlayer::new(catalog, files, 13);
+
+    // Buy -> Options -> Buy keeps the exact same track without restarting.
+    player.set_mode(MusicMode::Buy);
+    let buy_track = player.current_track().unwrap().to_owned();
+    let _ = player.render_stereo(512);
+    player.set_mode(MusicMode::Options);
+    assert_eq!(player.current_track(), Some(buy_track.as_str()));
+    player.set_mode(MusicMode::Buy);
+    assert_eq!(player.current_track(), Some(buy_track.as_str()));
+    assert!(!player.is_fading_out());
+
+    // Build -> Options -> Build preserves the active Build track.
+    player.set_mode(MusicMode::Build);
+    let build_track = player.current_track().unwrap().to_owned();
+    player.set_mode(MusicMode::Options);
+    player.set_mode(MusicMode::Build);
+    assert_eq!(player.current_track(), Some(build_track.as_str()));
+
+    // Downtown -> Options -> Downtown and Downtown -> FamilyBin -> Downtown preserve track.
+    player.set_mode(MusicMode::Downtown);
+    let dt_track = player.current_track().unwrap().to_owned();
+    player.set_mode(MusicMode::Options);
+    player.set_mode(MusicMode::Downtown);
+    assert_eq!(player.current_track(), Some(dt_track.as_str()));
+    player.set_mode(MusicMode::FamilyBin);
+    player.set_mode(MusicMode::Downtown);
+    assert_eq!(player.current_track(), Some(dt_track.as_str()));
+
+    // MagicTownBuild -> Options -> MagicTownBuy preserves the Magic Town deck.
+    player.set_mode(MusicMode::MagicTownBuild);
+    let mm_track = player.current_track().unwrap().to_owned();
+    player.set_mode(MusicMode::Options);
+    player.set_mode(MusicMode::MagicTownBuy);
+    assert_eq!(player.current_track(), Some(mm_track.as_str()));
 }
 
 #[test]

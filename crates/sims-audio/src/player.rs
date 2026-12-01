@@ -1557,6 +1557,16 @@ impl<S: Samples> Player<S> {
         self.end_track(track, None);
     }
 
+    /// Stops HIT's `MainMusicLoop` and any `FadeAndKillTrackSlow` fade-out
+    /// immediately without changing `music_started`, `music_mode`, `ambience`,
+    /// or `day_night`. Used by callers that drive streaming mode music through
+    /// [`crate::music::ModeMusicPlayer`] so `MainMusicLoop` never overlaps a
+    /// streaming mode-music station.
+    pub fn stop_main_music(&mut self) {
+        self.kill_track(music::FADE_AND_KILL_SLOW);
+        self.kill_track(music::MAIN_MUSIC_LOOP);
+    }
+
     /// [`Player::kill_track`], sparing the thread running (`kill_trk`
     /// ends it on its own).
     fn end_track(&mut self, track: u32, running: Option<u32>) {
