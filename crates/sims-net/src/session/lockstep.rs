@@ -1025,6 +1025,13 @@ impl LockstepNode {
                 .and_modify(|cur| *cur = (*cur).max(cseq))
                 .or_insert(cseq);
         }
+        // Keep sequence tracking maps bounded to currently active players on
+        // both hosts and peers once `PlayerLeft` removes a departed player.
+        let active_players = &self.session.players;
+        self.applied_peer_seqs
+            .retain(|pid, _| active_players.contains_key(pid));
+        self.applied_peer_focus_acquire_seqs
+            .retain(|pid, _| active_players.contains_key(pid));
         // Transition any JoinStamped peers now present in `session.players` to Active.
         if self.role == PlayerRole::Host {
             for track in self.host_peers_by_addr.values_mut() {
@@ -2867,4 +2874,100 @@ fn peer_matches_player(peer: &PeerAddress, player: &PerPlayerState) -> bool {
         .endpoint_hint
         .as_deref()
         .is_some_and(|hint| peer_matches_hint(peer, hint))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transport::MemoryMesh;
+
+    #[test]
+    fn peer_prunes_applied_command_seq_maps_when_other_player_leaves() {
+        let mesh = MemoryMesh::new(188);
+        let manifest = ManifestDigest([0x88; 32]);
+        let mut t1 = mesh.add_node("mem:p1-prune");
+        let host_addr = t1.local_address().clone();
+        let mut t2 = mesh.add_node("mem:p2-prune");
+        let mut t3 = mesh.add_node("mem:p3-prune");
+
+        let mut n1 = LockstepNode::new_host(
+            "Host",
+            Some("mem:p1-prune".into()),
+            manifest,
+            SessionConfig::default(),
+        );
+        t2.connect(&host_addr).unwrap();
+        t3.connect(&host_addr).unwrap();
+        let mut n2 = LockstepNode::new_peer(
+            "P2",
+            Some("mem:p2-prune".into()),
+            manifest,
+            host_addr.clone(),
+        );
+        let mut n3 = LockstepNode::new_peer("P3", Some("mem:p3-prune".into()), manifest, host_addr);
+
+        for _ in 0..8 {
+            n1.poll(&mut t1);
+            n2.poll(&mut t2);
+            n3.poll(&mut t3);
+            mesh.step();
+        }
+        let p3_id = n3.local_player_id().expect("P3 id");
+
+        // Advance tick 1 so P2 and P3 are active, then P3 submits a focus
+        // acquire so both sequence maps record P3 on P2.
+        n1.advance_host_tick(&mut t1).unwrap();
+        for _ in 0..6 {
+            n1.poll(&mut t1);
+            n2.poll(&mut t2);
+            n3.poll(&mut t3);
+            let _ = n1.step_next_tick(true).unwrap();
+            let _ = n2.step_next_tick(true).unwrap();
+            let _ = n3.step_next_tick(true).unwrap();
+            mesh.step();
+        }
+        n3.submit_command(&mut t3, Command::AcquireFocusPause)
+            .unwrap();
+        for _ in 0..4 {
+            mesh.step();
+            n1.poll(&mut t1);
+        }
+        n1.advance_host_tick(&mut t1).unwrap();
+        for _ in 0..6 {
+            n1.poll(&mut t1);
+            n2.poll(&mut t2);
+            n3.poll(&mut t3);
+            let _ = n1.step_next_tick(true).unwrap();
+            let _ = n2.step_next_tick(true).unwrap();
+            let _ = n3.step_next_tick(true).unwrap();
+            mesh.step();
+        }
+        assert!(n2.applied_peer_seqs.contains_key(&p3_id));
+        assert!(n2.applied_peer_focus_acquire_seqs.contains_key(&p3_id));
+
+        // P3 leaves gracefully -> host stamps `PlayerLeft` -> P2 applies it
+        // and must prune P3 from both sequence tracking maps.
+        n3.leave_gracefully(&mut t3).unwrap();
+        for _ in 0..6 {
+            mesh.step();
+            n1.poll(&mut t1);
+        }
+        n1.advance_host_tick(&mut t1).unwrap();
+        for _ in 0..6 {
+            n1.poll(&mut t1);
+            n2.poll(&mut t2);
+            let _ = n1.step_next_tick(true).unwrap();
+            let _ = n2.step_next_tick(true).unwrap();
+            mesh.step();
+        }
+        assert!(!n2.session().players.contains_key(&p3_id));
+        assert!(
+            !n2.applied_peer_seqs.contains_key(&p3_id),
+            "peer must prune departed player from applied_peer_seqs"
+        );
+        assert!(
+            !n2.applied_peer_focus_acquire_seqs.contains_key(&p3_id),
+            "peer must prune departed player from applied_peer_focus_acquire_seqs"
+        );
+    }
 }

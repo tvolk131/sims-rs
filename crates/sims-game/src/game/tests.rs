@@ -11222,4 +11222,86 @@ fn coop_focus_disconnect_modal_replay_audio_order_and_async_startup_blur() {
         );
         host2.leave_coop();
     }
+
+    // 5. Co-op batch catch-up audio ordering: when one catch-up pass queues
+    //    sounds from an unpaused batch and a later batch in the same pass
+    //    commits a focus pause, `Feed::update` must deliver those sounds
+    //    BEFORE `SoundEvent::Pause` so they are held instead of playing while paused.
+    {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        for g in [&mut host, &mut peer] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let mesh = MemoryMesh::new(185);
+        let host_tx = mesh.add_node("mem://r18-c5-host");
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node("mem://r18-c5-peer");
+        let manifest = ManifestDigest([0x85; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions::default(),
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            manifest,
+            "Peer",
+        )
+        .expect("peer join");
+        for _ in 0..25 {
+            let _ = mesh.step_n(6);
+            let _ = host.coop_pump(true, true).expect("host");
+            let _ = mesh.step_n(6);
+            let _ = peer.coop_pump(false, true).expect("peer");
+        }
+        assert!(!host.paused() && !peer.paused());
+
+        let mut peer_feed = crate::sound::Feed::default();
+        peer_feed.update(&mut peer, |_| {});
+
+        // Host schedules one unpaused tick, then blurs and schedules a second
+        // tick carrying `AcquireFocusPause`, BEFORE `peer` pumps either batch.
+        let _ = host.coop_pump(true, true).expect("host unpaused tick");
+        host.request_coop_focus_pause(true);
+        let _ = host.coop_pump(true, true).expect("host focus pause tick");
+        assert!(host.paused());
+
+        // Seed an unpaused sound on `peer` representing batch-1 sound output,
+        // then let `peer` catch up across both batches in one pass.
+        peer.keep_sounds(vec![sims_vm::SoundEvent::Play {
+            object: 1,
+            name: "coop_catchup_pre_pause_sfx".into(),
+        }]);
+        let _ = mesh.step_n(12);
+        let stats = peer.coop_pump(false, true).expect("peer catch-up");
+        assert!(stats.batches_applied >= 2);
+        assert!(peer.paused());
+
+        let mut events = Vec::new();
+        peer_feed.update(&mut peer, |input| {
+            if let crate::sound::Input::Events(batch) = input {
+                events.extend(batch);
+            }
+        });
+        let sfx_pos = events
+            .iter()
+            .position(|e| {
+                matches!(e, sims_audio::SoundEvent::Play { name, .. } if name == "coop_catchup_pre_pause_sfx")
+            })
+            .expect("pre-pause catch-up sound must be emitted");
+        let pause_pos = events
+            .iter()
+            .position(|e| matches!(e, sims_audio::SoundEvent::Pause))
+            .expect("catch-up focus pause must emit SoundEvent::Pause");
+        assert!(
+            sfx_pos < pause_pos,
+            "co-op catch-up sounds must arrive BEFORE SoundEvent::Pause (got sfx={sfx_pos}, pause={pause_pos})"
+        );
+        peer.leave_coop();
+        host.leave_coop();
+    }
 }

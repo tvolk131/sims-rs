@@ -1831,6 +1831,19 @@ fn open_goth(install: &Path) -> Result<Game, String> {
     Ok(game)
 }
 
+fn open_unrecorded_house(install: &Path, house: i16) -> Result<Game, String> {
+    let mut game = Game::open(&Options {
+        house: install.join(format!("UserData/Houses/House{house:02}.iff")),
+        install: install.to_path_buf(),
+        answers: vec![3],
+        play: false,
+        frames: Frames::default(),
+    })
+    .map_err(|e| format!("house {house} does not open: {e}"))?;
+    game.resize([WIDTH as i32, HEIGHT as i32]);
+    Ok(game)
+}
+
 /// A folder removed when this is dropped, on an error or a panic too.
 struct TempDir(PathBuf);
 
@@ -4556,7 +4569,8 @@ fn run(config: &Config) -> Result<(), Vec<String>> {
             run_to(&mut game, scene.tick).map_err(|e| fail(format!("{name}: {e}")))?;
             let branch = match unrecorded_branch.as_mut() {
                 Some(branch) => branch,
-                None => unrecorded_branch.insert(open_goth(install).map_err(fail)?),
+                None => unrecorded_branch
+                    .insert(open_unrecorded_house(install, game.lot().lot_id()).map_err(fail)?),
             };
             if scene.paused_ticks == 0 {
                 let saved = game.save().map_err(|e| fail(format!("{name}: {e}")))?;

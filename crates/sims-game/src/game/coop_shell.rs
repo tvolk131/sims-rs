@@ -362,7 +362,8 @@ impl Game {
     /// batch: a non-modal dialog it showed is read from that tick.
     fn apply_coop_prime_report(&mut self) {
         if let Some(report) = self.coop.take_prime_report() {
-            self.apply_coop_batch_side_effects(&report);
+            let paused_before = self.paused();
+            self.apply_coop_batch_side_effects(&report, paused_before);
         }
     }
 
@@ -444,12 +445,16 @@ impl Game {
         stats.drift_events += poll.drift_events as u32;
 
         let flush = self.coop.is_host() || flush_peer;
-        while let Some(report) = self.coop.step_next_batch(&mut self.lot, flush)? {
+        loop {
+            let paused_before = self.paused();
+            let Some(report) = self.coop.step_next_batch(&mut self.lot, flush)? else {
+                break;
+            };
             stats.batches_applied += 1;
             if report.stepped {
                 stats.sim_ticks_stepped += 1;
             }
-            self.apply_coop_batch_side_effects(&report);
+            self.apply_coop_batch_side_effects(&report, paused_before);
         }
 
         // For peers, flush any coalesced focus pause/release onto the wire now
@@ -466,12 +471,16 @@ impl Game {
             stats.host_scheduled = true;
         }
 
-        while let Some(report) = self.coop.step_next_batch(&mut self.lot, flush)? {
+        loop {
+            let paused_before = self.paused();
+            let Some(report) = self.coop.step_next_batch(&mut self.lot, flush)? else {
+                break;
+            };
             stats.batches_applied += 1;
             if report.stepped {
                 stats.sim_ticks_stepped += 1;
             }
-            self.apply_coop_batch_side_effects(&report);
+            self.apply_coop_batch_side_effects(&report, paused_before);
         }
 
         let poll2 = self.coop_poll();
@@ -731,6 +740,7 @@ impl Game {
                 break;
             }
             self.sync_do_modal();
+            let paused_before = self.paused();
             let hud = &mut self.hud;
             match self
                 .coop
@@ -748,7 +758,7 @@ impl Game {
                     if report.stepped {
                         ran += 1;
                     }
-                    self.apply_coop_batch_side_effects(&report);
+                    self.apply_coop_batch_side_effects(&report, paused_before);
                     continue;
                 }
                 Ok(None) => {}
@@ -763,6 +773,7 @@ impl Game {
                 // stamp it, keeping rapid toggles cancellable across wakeups.
                 match self.coop.schedule_one_host_tick_if_due() {
                     Ok(true) => {
+                        let paused_before = self.paused();
                         let hud = &mut self.hud;
                         match self.coop.step_next_batch_with(&mut self.lot, true, |lot| {
                             if clock_us > 0 {
@@ -778,7 +789,7 @@ impl Game {
                                 if report.stepped {
                                     ran += 1;
                                 }
-                                self.apply_coop_batch_side_effects(&report);
+                                self.apply_coop_batch_side_effects(&report, paused_before);
                                 continue;
                             }
                             Ok(None) => break,
@@ -820,6 +831,7 @@ impl Game {
     pub(super) fn apply_coop_batch_side_effects(
         &mut self,
         report: &sims_vm::coop::CoopBatchReport,
+        paused_before: bool,
     ) {
         // A non-modal answer applied closes its widget on every peer, as
         // `0x4370be` destroys it: the text read for it goes, so the
@@ -870,6 +882,13 @@ impl Game {
                     &update.non_modal_shown,
                 );
             }
+        }
+        // If this batch transitioned the session into a paused state (focus
+        // pause, manual pause, remote Buy/Build, or blocking dialog), move any
+        // sounds already queued in this catch-up pass into `pre_pause_sounds`
+        // so `Feed::update` delivers them before `SoundEvent::Pause`.
+        if self.paused() && !paused_before {
+            self.mark_audio_pause_boundary();
         }
         if (answered_non_modal || (answered_modal && report.stepped)) && self.lot.asking().is_none()
         {
@@ -998,6 +1017,9 @@ impl Game {
         self.people.refresh(self.lot.world());
         if let Ok(shape) = sims_render::Lot::from_world(self.lot.world()) {
             self.lot_shape = shape.with_floor_rotation(self.lot.floor_rotation());
+        }
+        if self.paused() && !self.sounds.is_empty() {
+            self.mark_audio_pause_boundary();
         }
         self.clear_lot_cache();
         self.restore_generation = self.restore_generation.wrapping_add(1);

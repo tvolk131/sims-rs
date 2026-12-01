@@ -330,7 +330,7 @@ pub struct PreloadedBoot<'a> {
 
 /// Co-op state deferred across [`Lot::detach_coop_with_local_mode`] while a
 /// blocking dialog holds the pre-tick world for replay.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct DeferredOfflineSync {
     pub(crate) manual_pause: bool,
     pub(crate) mode: Option<PanelMode>,

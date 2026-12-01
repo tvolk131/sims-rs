@@ -6964,9 +6964,27 @@ mod tests {
             );
             assert!(lot.coop().is_none());
 
+            // Saving and restoring before the interrupted dialog tick replays
+            // must preserve `deferred_offline_sync` (both manual pause and mode).
+            let pre_replay_saved = lot.save().expect("save before deferred replay").encode();
+            lot.restore(
+                crate::boot::save::Saved::decode(&pre_replay_saved)
+                    .expect("decode pre-replay save"),
+            )
+            .expect("restore pre-replay save");
+            assert_eq!(lot.has_answered_dialog(), answer_before_detach);
+            assert!(!lot.world().paused());
+
             // Answer offline (if not already answered in co-op) and replay the
             // interrupted tick: deferred mode + manual pause must apply cleanly.
             if !answer_before_detach {
+                // Restoring a save taken while `asking()` starts before the
+                // asking tick, so stepping once re-opens the dialog (leaving
+                // `deferred_offline_sync` intact) before answering.
+                assert!(matches!(
+                    lot.step(),
+                    Err(crate::boot::StepError::Asking { .. })
+                ));
                 lot.answer(crate::Answer {
                     status: 2,
                     bitmap_id: None,
