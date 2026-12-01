@@ -223,10 +223,14 @@ impl Interpreter<'_> {
     ///     depends on it (0x442d70 with 0, object flag 0x1000);
     ///   - anything else: nothing.
     ///
-    /// Before the walk the original posts two interface messages
-    /// (0x445e2e), which are not simulation state.
+    /// Before the walk the original calls `0x445e2e` (`0x445cf6`), which clears
+    /// the lot's active fire/emergency list (`[registry + 0x38]`, `world.fires`)
+    /// and posts interface signal `0x108` (`0x40760d`) so edit-mode and arrival
+    /// lots start without stale `Load`-time emergency locks from community-lot
+    /// controllers.
     pub(crate) fn clear_for_arrival(&self, world: &mut World) -> Result<(), Fault> {
         use crate::factory::word::{ON_ARRIVAL, TYPE};
+        world.fires.clear();
         let mut id: u16 = 1;
         while world
             .objects

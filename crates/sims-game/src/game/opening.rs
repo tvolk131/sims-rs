@@ -381,6 +381,7 @@ impl Game {
             neighborhood_slot: 1,
             active_special_panel: None,
             submitted_coop_special_panel: None,
+            coop_last_submitted_mode: None,
             ordered_wardrobe: None,
             pending_travel_lot: None,
             special_lot_catalog: Vec::new(),
@@ -442,9 +443,13 @@ impl Game {
         };
         game.sync_view();
         if edit_mode && game.stopped.is_none() {
-            // `0x4f1bd9..0x4f1be5`, `0x4f2510..0x4f2520`, `0x46d8c9`:
-            // unoccupied edit-mode lots enable budget mode (global 32 = 1 ->
-            // §999,999) and enter Buy mode out of Live mode.
+            // `0x4f1bd9..0x4f1be5`, `0x4f1ff2 -> 0x445e2e`, `0x4f2510..0x4f2520`,
+            // `0x46d8c9`: unoccupied edit-mode lots clear stale `Load`-time
+            // emergency entries, enable budget mode (global 32 = 1 -> §999,999),
+            // and enter Buy mode out of Live mode.
+            if !has_family {
+                game.lot.clear_load_emergencies();
+            }
             game.lot.set_edit_budget(true);
             game.set_mode(Mode::Buy);
         }
@@ -700,6 +705,7 @@ impl Game {
             neighborhood_slot: 1,
             active_special_panel: None,
             submitted_coop_special_panel: None,
+            coop_last_submitted_mode: None,
             ordered_wardrobe: None,
             pending_travel_lot: None,
             special_lot_catalog: Vec::new(),
@@ -761,6 +767,9 @@ impl Game {
         };
         game.sync_view();
         if edit_mode && game.stopped.is_none() {
+            if !has_family {
+                game.lot.clear_load_emergencies();
+            }
             game.lot.set_edit_budget(true);
             game.set_mode(Mode::Buy);
         }
@@ -993,6 +1002,7 @@ impl Game {
             neighborhood_slot: 1,
             active_special_panel: None,
             submitted_coop_special_panel: None,
+            coop_last_submitted_mode: None,
             ordered_wardrobe: None,
             pending_travel_lot: None,
             special_lot_catalog: Vec::new(),
@@ -1054,6 +1064,9 @@ impl Game {
         };
         game.sync_view();
         if edit_mode && game.stopped.is_none() {
+            if !has_family {
+                game.lot.clear_load_emergencies();
+            }
             game.lot.set_edit_budget(true);
             game.set_mode(Mode::Buy);
         }
@@ -1216,6 +1229,7 @@ impl Game {
             neighborhood_slot: 1,
             active_special_panel: None,
             submitted_coop_special_panel: None,
+            coop_last_submitted_mode: None,
             ordered_wardrobe: None,
             pending_travel_lot: None,
             special_lot_catalog: Vec::new(),

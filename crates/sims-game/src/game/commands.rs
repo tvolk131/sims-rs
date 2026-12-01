@@ -106,6 +106,7 @@ impl Game {
         self.build_preview_shape = None;
         self.live_panel_expanded = true;
         self.submitted_coop_special_panel = None;
+        self.coop_last_submitted_mode = None;
         self.close_special_panel_ui();
         if let Some(dialog) = &mut self.help_dialog {
             dialog.close();
@@ -115,7 +116,16 @@ impl Game {
         self.pending_travel_lot = None;
         self.ui_animating_prev = false;
         self.hud.forget();
-        self.hud.controls.mode = ui_mode(self.lot.mode());
+        // `0x4f2510..0x4f254a`: loading a lot with an active emergency
+        // (`!world.fires.is_empty()`) or a community visit cannot remain in
+        // Buy/Build when Live is enabled; drop back to Live so a Save Manager
+        // or co-op restore never leaves Buy/Build active over an active fire.
+        let mut mode = ui_mode(self.lot.mode());
+        if !self.mode_enabled(mode) && self.mode_enabled(Mode::Live) {
+            let _ = self.lot.set_mode(panel_mode_for(Mode::Live));
+            mode = Mode::Live;
+        }
+        self.hud.controls.mode = mode;
         self.blink_dirty = false;
         self.dirty = false;
         self.restore_dirty_on_quit_cancel = false;
@@ -601,6 +611,7 @@ impl Game {
             }
             Command::BuyToggleSort => {
                 self.toggle_buy_sort();
+                self.submit_coop_same_mode_if_needed(NetPlayerMode::Buy);
                 Outcome::redraw()
             }
             Command::BuyPage(_) => {
@@ -641,6 +652,14 @@ impl Game {
                     self.layout_buy();
                 } else if self.hud.controls.mode == Mode::Build {
                     self.layout_build();
+                }
+                if let Some(net_mode) = match self.hud.controls.mode {
+                    Mode::Live => Some(NetPlayerMode::Live),
+                    Mode::Buy => Some(NetPlayerMode::Buy),
+                    Mode::Build => Some(NetPlayerMode::Build),
+                    Mode::Options => None,
+                } {
+                    self.submit_coop_same_mode_if_needed(net_mode);
                 }
                 Outcome::redraw()
             }
@@ -807,6 +826,7 @@ impl Game {
                     } else {
                         self.toggle_panel();
                     }
+                    self.submit_coop_same_mode_if_needed(NetPlayerMode::Live);
                 } else {
                     self.set_mode(Mode::Live);
                 }
@@ -819,6 +839,7 @@ impl Game {
                         self.hud.play(crate::hud::CLICK);
                         self.flush_hud_sounds();
                     }
+                    self.submit_coop_same_mode_if_needed(NetPlayerMode::Buy);
                 } else {
                     self.set_mode(Mode::Buy);
                 }
@@ -828,6 +849,7 @@ impl Game {
                     if !self.hud.controls.expanded {
                         self.toggle_panel();
                     }
+                    self.submit_coop_same_mode_if_needed(NetPlayerMode::Build);
                 } else {
                     self.set_mode(Mode::Build);
                 }

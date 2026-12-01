@@ -263,12 +263,36 @@ impl NeighborhoodShell {
                 .get(&home_family_id)
                 .map(|f| f.members.clone())
                 .unwrap_or_default();
+            let is_eligible_leader = |guid: u32| -> bool {
+                world.people.iter().any(|&id| {
+                    world.objects.get(&id).is_some_and(|o| {
+                        if o.guid != guid || o.data.get(29).copied().unwrap_or(0) < 0 {
+                            return false;
+                        }
+                        let Some(person) = o.person.as_ref() else {
+                            return false;
+                        };
+                        let age = person.data.get(58).copied().unwrap_or(0);
+                        let kind = person.data.get(65).copied().unwrap_or(0);
+                        let human = matches!(kind, 0 | 1);
+                        let adult_human = human && (age == 0 || age >= 18);
+                        if matches!(dest_house, 21..=30 | 40..=49 | 81..=89) {
+                            adult_human
+                        } else {
+                            human
+                        }
+                    })
+                })
+            };
             let selected_guid = world
                 .selected()
                 .and_then(|sel| world.objects.get(&sel))
                 .map(|o| o.guid)
                 .filter(|g| fam_members.contains(g));
             selected_guid
+                .filter(|&g| is_eligible_leader(g))
+                .or_else(|| fam_members.iter().copied().find(|&g| is_eligible_leader(g)))
+                .or(selected_guid)
                 .or_else(|| fam_members.first().copied())
                 .ok_or_else(|| format!("household {home_family_id} has no living members"))?
         };
