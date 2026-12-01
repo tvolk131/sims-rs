@@ -4,12 +4,12 @@ use crate::common::helpers::set_toggle_state;
 
 /// Power-state template with an overridable `on_power_changed` hook for objects with custom pie-menu labels.
 pub template ToggleablePower {
-    param initial_power: bool = false;
+    const initial_power: bool = false;
 
     state occupied: bool = false;
     state power: bool = initial_power;
 
-    sound switch_click = preset("ui_click");
+    const switch_click: Sound = Sound::preset("ui_click");
 
     fn on_power_changed(sim: Sim, on: bool) {}
 
@@ -21,12 +21,12 @@ pub template ToggleablePower {
 
 /// Toggleable device template adding reusable `"Turn On"` / `"Turn Off"` pie-menu interactions.
 pub template ToggleableDevice {
-    param initial_power: bool = false;
+    const initial_power: bool = false;
 
     state occupied: bool = false;
     state power: bool = initial_power;
 
-    sound switch_click = preset("ui_click");
+    const switch_click: Sound = Sound::preset("ui_click");
 
     fn on_power_changed(sim: Sim, on: bool) {}
 

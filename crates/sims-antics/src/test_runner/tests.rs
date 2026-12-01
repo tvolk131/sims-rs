@@ -1004,7 +1004,7 @@ mod harness_tests {
         }
     }
 
-    sound beep = preset("chime", wav: "runner_beep");
+    const beep: Sound = Sound::preset("chime", wav: "runner_beep");
 
     #[bhav(id = 4400, label = "Bump")]
     fn bump() {

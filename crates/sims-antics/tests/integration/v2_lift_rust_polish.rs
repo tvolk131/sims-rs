@@ -111,7 +111,7 @@ fn an_else_holding_only_an_if_is_else_if() {
 fn trees_are_called_by_their_own_name_and_keep_the_id_on_a_clash() {
     let source = r#"object "Fable Polish Names" {
     guid: 0x7E00_0171;
-    sound chime = fwav(0, wav: "fable_chime");
+    const chime: Sound = Sound::fwav(0, wav: "fable_chime");
     #[bhav(id = 4300, label = "Have A Meal")]
     fn first() {
         if check_for_food() {

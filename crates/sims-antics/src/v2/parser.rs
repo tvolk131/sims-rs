@@ -490,6 +490,9 @@ impl Parser {
                 }
                 "bcon" => return Err(Error::at(kw_span, REMOVED_BCON)),
                 "strings" => return Err(Error::at(kw_span, REMOVED_STRINGS)),
+                "sound" => return Err(Error::at(kw_span, REMOVED_SOUND)),
+                "slot" => return Err(Error::at(kw_span, REMOVED_SLOT)),
+                "param" => return Err(Error::at(kw_span, REMOVED_PARAM)),
                 "const" => items.push(V2Item::Const(self.parse_const(kw_span, is_pub)?)),
                 "fn" => items.push(V2Item::Fn(self.parse_fn(kw_span, is_pub)?)),
                 "template" => items.push(V2Item::Template(self.parse_template(kw_span, is_pub)?)),
@@ -1520,6 +1523,9 @@ impl Parser {
                 }
                 "bcon" => return Err(Error::at(kw_span, REMOVED_BCON)),
                 "strings" => return Err(Error::at(kw_span, REMOVED_STRINGS)),
+                "sound" => return Err(Error::at(kw_span, REMOVED_SOUND)),
+                "slot" => return Err(Error::at(kw_span, REMOVED_SLOT)),
+                "param" => return Err(Error::at(kw_span, REMOVED_PARAM)),
                 "tree" => {
                     return Err(Error::at(
                         kw_span,
@@ -1552,10 +1558,7 @@ impl Parser {
                     )?));
                 }
                 "const" => {
-                    members.push(ObjectMember::Const(self.parse_const(kw_span, false)?));
-                }
-                "param" => {
-                    members.push(self.parse_param_member(kw_span)?);
+                    members.push(self.parse_object_const_member(kw_span)?);
                 }
                 "state" => {
                     if self.peek().kind == TokenKind::LBrace {
@@ -1568,12 +1571,6 @@ impl Parser {
                     members.push(ObjectMember::State(
                         self.parse_state_decl(kw_span, attrs.slot)?,
                     ));
-                }
-                "sound" => {
-                    members.push(ObjectMember::Sound(self.parse_sound_decl(kw_span)?));
-                }
-                "slot" => {
-                    members.push(ObjectMember::Slot(self.parse_slot_decl(kw_span)?));
                 }
                 "enum" => {
                     members.push(ObjectMember::Enum(self.parse_enum(kw_span, false)?));
@@ -1695,23 +1692,19 @@ impl Parser {
                         self.parse_meta_field(meta_key, kw_span)?,
                     ));
                 }
-                param_name => {
-                    // Template parameter binding: `energy_step: 20;` or `energy_step = 20;`
-                    if !self.eat(&TokenKind::Colon) && !self.eat(&TokenKind::Assign) {
+                other => {
+                    if matches!(self.peek().kind, TokenKind::Colon | TokenKind::Assign) {
                         return Err(Error::at(
-                            span,
+                            kw_span,
                             format!(
-                                "unexpected member '{param_name}' (expected ':' or '=' for parameter binding)"
+                                "bare template parameter binding '{other}: ...' was removed: override template constants with 'const {other} = ...;' (or 'const {other}: i16 = ...;' / 'const {other}: bool = ...;')"
                             ),
                         ));
                     }
-                    let value = self.parse_param_value()?;
-                    self.eat_member_terminator();
-                    members.push(ObjectMember::ParamAssign(ParamAssignDecl {
-                        span: kw_span,
-                        name: param_name.to_owned(),
-                        value,
-                    }));
+                    return Err(Error::at(
+                        span,
+                        format!("unexpected member '{other}' in object or template body"),
+                    ));
                 }
             }
         }
@@ -1781,72 +1774,153 @@ impl Parser {
         let _ = self.eat(&TokenKind::Semicolon) || self.eat(&TokenKind::Comma);
     }
 
-    fn parse_param_member(&mut self, span: Span) -> Result<ObjectMember> {
-        // A tuning parameter is a constant, so a const binding may yield it.
-        let (name, name_span) = self.expect_ident("parameter name")?;
+    /// Parses an object/template `const` member (excluding `#[strings(...)] const`, which is
+    /// dispatched separately):
+    /// - `const NAME: Sound = Sound::preset(...) | Sound::fwav(...);`
+    /// - `const NAME: Slot = Slot::routing(...) | Slot::container(...) | Slot { ... };`
+    /// - `const NAME: i16 [= val];` / `const NAME: bool [= val];`
+    /// - `const NAME = true | false;` (untyped bool template constant override)
+    /// - `const NAME = <int>;` (compile-time integer constant or untyped i16 template override)
+    fn parse_object_const_member(&mut self, span: Span) -> Result<ObjectMember> {
+        let (name, name_span) = self.expect_ident("constant name")?;
         if name == "self" {
             return Err(Error::at(
                 name_span,
-                "'self' always names the running object and cannot be used as a parameter name",
+                "'self' always names the running object and cannot name a constant",
             ));
         }
-        if name == "stack_obj" {
+        if self.eat(&TokenKind::Colon) {
+            let (ty_name, ty_span) =
+                self.expect_ident("constant type ('i16', 'bool', 'Sound', or 'Slot')")?;
+            match ty_name.as_str() {
+                "Sound" => {
+                    if !self.eat(&TokenKind::Assign) {
+                        return Err(Error::at(
+                            self.span(),
+                            format!(
+                                "sound constant '{name}' requires an initializer ('= Sound::preset(...)' or '= Sound::fwav(...)')"
+                            ),
+                        ));
+                    }
+                    let decl = self.parse_sound_rhs(span, name)?;
+                    self.expect(&TokenKind::Semicolon, "';'")?;
+                    return Ok(ObjectMember::Sound(decl));
+                }
+                "Slot" => {
+                    if !self.eat(&TokenKind::Assign) {
+                        return Err(Error::at(
+                            self.span(),
+                            format!(
+                                "slot constant '{name}' requires an initializer ('= Slot::routing(...)', '= Slot::container(...)', or '= Slot {{ ... }}')"
+                            ),
+                        ));
+                    }
+                    let decl = self.parse_slot_rhs(span, name)?;
+                    self.expect(&TokenKind::Semicolon, "';'")?;
+                    return Ok(ObjectMember::Slot(decl));
+                }
+                "i16" | "bool" => {
+                    if name == "stack_obj" {
+                        return Err(Error::at(
+                            name_span,
+                            "'stack_obj' is the frame's stack object and cannot name a constant",
+                        ));
+                    }
+                    let ty = if ty_name == "i16" {
+                        ParamType::I16
+                    } else {
+                        ParamType::Bool
+                    };
+                    let default = if self.eat(&TokenKind::Assign) {
+                        let val = self.parse_param_value()?;
+                        match (ty, val) {
+                            (ParamType::I16, ParamValue::I16(_))
+                            | (ParamType::Bool, ParamValue::Bool(_)) => {}
+                            (ParamType::I16, ParamValue::Bool(_)) => {
+                                return Err(Error::at(
+                                    span,
+                                    format!(
+                                        "const '{name}' declared as i16 cannot have a bool value"
+                                    ),
+                                ));
+                            }
+                            (ParamType::Bool, ParamValue::I16(_)) => {
+                                return Err(Error::at(
+                                    span,
+                                    format!(
+                                        "const '{name}' declared as bool cannot have an integer value"
+                                    ),
+                                ));
+                            }
+                        }
+                        Some(val)
+                    } else {
+                        None
+                    };
+                    self.expect(&TokenKind::Semicolon, "';'")?;
+                    return Ok(ObjectMember::Param(ParamDecl {
+                        span,
+                        name,
+                        ty,
+                        default,
+                    }));
+                }
+                other => {
+                    return Err(Error::at(
+                        ty_span,
+                        format!(
+                            "const '{name}' has unsupported type '{other}' (expected 'i16', 'bool', 'Sound', or 'Slot')"
+                        ),
+                    ));
+                }
+            }
+        }
+        self.expect(&TokenKind::Assign, "'=' or ':'")?;
+        if self.is_ident("Sound") {
             return Err(Error::at(
-                name_span,
-                "'stack_obj' is the frame's stack object and cannot be used as a parameter name",
+                self.span(),
+                format!(
+                    "sound constant '{name}' requires type annotation ': Sound' ('const {name}: Sound = Sound::...;')"
+                ),
             ));
         }
-        if self.eat(&TokenKind::Assign) {
-            // `param energy_step = 20;` binding form
-            let value = self.parse_param_value()?;
-            self.eat_member_terminator();
+        if self.is_ident("Slot") {
+            return Err(Error::at(
+                self.span(),
+                format!(
+                    "slot constant '{name}' requires type annotation ': Slot' ('const {name}: Slot = Slot::...;')"
+                ),
+            ));
+        }
+        if self.is_ident("true") || self.is_ident("false") {
+            if name == "stack_obj" {
+                return Err(Error::at(
+                    name_span,
+                    "'stack_obj' is the frame's stack object and cannot name a constant",
+                ));
+            }
+            let b = self.is_ident("true");
+            self.bump();
+            self.expect(&TokenKind::Semicolon, "';'")?;
             return Ok(ObjectMember::ParamAssign(ParamAssignDecl {
                 span,
                 name,
-                value,
+                value: ParamValue::Bool(b),
             }));
         }
-        self.expect(&TokenKind::Colon, "':'")?;
-        let (ty_name, ty_span) = self.expect_ident("param type ('i16' or 'bool')")?;
-        let ty = match ty_name.as_str() {
-            "i16" => ParamType::I16,
-            "bool" => ParamType::Bool,
-            other => {
-                return Err(Error::at(
-                    ty_span,
-                    format!(
-                        "param '{name}' has unsupported type '{other}' (expected 'i16' or 'bool')"
-                    ),
-                ));
-            }
-        };
-        let default = if self.eat(&TokenKind::Assign) {
-            let val = self.parse_param_value()?;
-            match (ty, val) {
-                (ParamType::I16, ParamValue::I16(_)) | (ParamType::Bool, ParamValue::Bool(_)) => {}
-                (ParamType::I16, ParamValue::Bool(_)) => {
-                    return Err(Error::at(
-                        span,
-                        format!("param '{name}' declared as i16 cannot default to bool"),
-                    ));
-                }
-                (ParamType::Bool, ParamValue::I16(_)) => {
-                    return Err(Error::at(
-                        span,
-                        format!("param '{name}' declared as bool cannot default to integer"),
-                    ));
-                }
-            }
-            Some(val)
-        } else {
-            None
-        };
-        self.eat_member_terminator();
-        Ok(ObjectMember::Param(ParamDecl {
+        let (value, vspan) = self.parse_signed_int("constant value")?;
+        if !(i64::from(i16::MIN)..=i64::from(u32::MAX)).contains(&value) {
+            return Err(Error::at(
+                vspan,
+                format!("constant {value} must be an i16 or a 32-bit GUID"),
+            ));
+        }
+        self.expect(&TokenKind::Semicolon, "';'")?;
+        Ok(ObjectMember::Const(ConstDecl {
             span,
+            is_pub: false,
             name,
-            ty,
-            default,
+            value,
         }))
     }
 
@@ -1978,14 +2052,23 @@ impl Parser {
         }
     }
 
-    fn parse_sound_decl(&mut self, span: Span) -> Result<SoundDecl> {
-        let (name, _) = self.expect_ident("sound identifier")?;
+    fn parse_sound_rhs(&mut self, span: Span, name: String) -> Result<SoundDecl> {
         let mut preset = SoundPreset::UiClick;
         let mut wav_name = None;
         let mut explicit_id = None;
-        if self.eat(&TokenKind::Assign) || self.eat(&TokenKind::Colon) {
-            if self.eat_ident("fwav") {
-                // `fwav(N[, wav: "name"])`: the FWAV with ID N (the default preset's samples).
+        let rhs_span = self.span();
+        if !self.eat_ident("Sound") || !self.eat(&TokenKind::ColonColon) {
+            return Err(Error::at(
+                rhs_span,
+                format!(
+                    "expected 'Sound::preset(...)' or 'Sound::fwav(...)' for sound constant '{name}'"
+                ),
+            ));
+        }
+        let (ctor, cspan) = self.expect_ident("'preset' or 'fwav'")?;
+        match ctor.as_str() {
+            "fwav" => {
+                // `Sound::fwav(N[, wav: "name"])`: the FWAV with ID N (the default preset's samples).
                 self.expect(&TokenKind::LParen, "'('")?;
                 explicit_id = Some(self.expect_u16("FWAV sound id")?);
                 if self.eat(&TokenKind::Comma) && self.peek().kind != TokenKind::RParen {
@@ -2001,7 +2084,8 @@ impl Parser {
                     self.eat(&TokenKind::Comma);
                 }
                 self.expect(&TokenKind::RParen, "')'")?;
-            } else if self.eat_ident("preset") {
+            }
+            "preset" => {
                 self.expect(&TokenKind::LParen, "'('")?;
                 let (pname, pspan) = self.expect_string("sound preset name")?;
                 preset = parse_sound_preset(&pname, pspan)?;
@@ -2028,12 +2112,16 @@ impl Parser {
                     }
                 }
                 self.expect(&TokenKind::RParen, "')'")?;
-            } else {
-                let (pname, pspan) = self.expect_string("sound preset name")?;
-                preset = parse_sound_preset(&pname, pspan)?;
+            }
+            other => {
+                return Err(Error::at(
+                    cspan,
+                    format!(
+                        "unknown Sound constructor 'Sound::{other}' (expected 'Sound::preset' or 'Sound::fwav')"
+                    ),
+                ));
             }
         }
-        self.eat_member_terminator();
         Ok(SoundDecl {
             span,
             name,
@@ -2043,9 +2131,17 @@ impl Parser {
         })
     }
 
-    fn parse_slot_decl(&mut self, span: Span) -> Result<SlotDecl> {
-        let (name, _) = self.expect_ident("slot name")?;
-        if self.eat(&TokenKind::Assign) {
+    fn parse_slot_rhs(&mut self, span: Span, name: String) -> Result<SlotDecl> {
+        let rhs_span = self.span();
+        if !self.eat_ident("Slot") {
+            return Err(Error::at(
+                rhs_span,
+                format!(
+                    "expected 'Slot::routing(...)', 'Slot::container(...)', or 'Slot {{ ... }}' for slot constant '{name}'"
+                ),
+            ));
+        }
+        if self.eat(&TokenKind::ColonColon) {
             let (ctor, cspan) = self.expect_ident("slot constructor ('routing' or 'container')")?;
             let mut slot = match ctor.as_str() {
                 "routing" => default_routing_slot(span, name),
@@ -2054,7 +2150,7 @@ impl Parser {
                     return Err(Error::at(
                         cspan,
                         format!(
-                            "unknown slot constructor '{other}' (expected 'routing' or 'container')"
+                            "unknown Slot constructor 'Slot::{other}' (expected 'Slot::routing' or 'Slot::container')"
                         ),
                     ));
                 }
@@ -2070,10 +2166,16 @@ impl Parser {
                 self.parse_slot_field(&mut slot, &key, kspan, false)?;
             }
             self.expect(&TokenKind::RParen, "')'")?;
-            self.eat_member_terminator();
             return Ok(slot);
         }
-        self.expect(&TokenKind::LBrace, "'{' or '='")?;
+        if !self.eat(&TokenKind::LBrace) {
+            return Err(Error::at(
+                self.span(),
+                format!(
+                    "expected '::routing(...)', '::container(...)', or '{{ ... }}' after 'Slot' for slot constant '{name}'"
+                ),
+            ));
+        }
         let mut slot = default_routing_slot(span, name);
         while !self.eat(&TokenKind::RBrace) {
             let (key, kspan) = self.expect_ident("slot field name")?;
@@ -2084,7 +2186,6 @@ impl Parser {
                 break;
             }
         }
-        self.eat(&TokenKind::Semicolon);
         Ok(slot)
     }
 
@@ -3357,7 +3458,9 @@ impl Parser {
                     let body = self.parse_block()?;
                     return Ok(V2Stmt::Defer { span, body });
                 }
-                "repeat" => return self.parse_repeat_stmt(span),
+                "repeat" if self.at_removed_repeat_stmt() => {
+                    return Err(Error::at(span, REMOVED_REPEAT));
+                }
                 "while" => return self.parse_while_stmt(span),
                 "loop" if self.peek_at(1).kind == TokenKind::LBrace => {
                     return self.parse_loop_stmt(span);
@@ -3806,7 +3909,7 @@ impl Parser {
         Some(name)
     }
 
-    /// `'label: loop / while / for / repeat ..` (the loop keeps its keyword's span) or
+    /// `'label: loop / while / for ..` (the loop keeps its keyword's span) or
     /// `'label: { .. }` (a block `break 'label;` leaves).
     fn parse_labelled_stmt(&mut self, span: Span) -> Result<V2Stmt> {
         let TokenKind::Label(name) = self.peek().kind.clone() else {
@@ -3829,38 +3932,131 @@ impl Parser {
             }
             TokenKind::Ident(k) if k == "while" => self.parse_while_stmt(kw_span)?,
             TokenKind::Ident(k) if k == "for" => self.parse_for_stmt(kw_span)?,
-            TokenKind::Ident(k) if k == "repeat" => self.parse_repeat_stmt(kw_span)?,
+            TokenKind::Ident(k) if k == "repeat" => {
+                return Err(Error::at(kw_span, REMOVED_REPEAT));
+            }
             _ => {
                 return Err(Error::at(
                     kw_span,
                     format!(
-                        "the label '{name} goes on a loop ('loop', 'while', 'for', 'repeat') or a \
+                        "the label '{name} goes on a loop ('loop', 'while', 'for') or a \
                          block ('{{ .. }}')"
                     ),
                 ));
             }
         };
         match &mut stmt {
-            V2Stmt::Repeat { label, .. }
-            | V2Stmt::While { label, .. }
-            | V2Stmt::ForEach { label, .. } => *label = Some(name),
+            V2Stmt::While { label, .. } | V2Stmt::ForEach { label, .. } => *label = Some(name),
             _ => return Err(Error::at(kw_span, "expected a loop after the label")),
         }
         Ok(stmt)
     }
 
-    fn parse_repeat_stmt(&mut self, span: Span) -> Result<V2Stmt> {
-        self.bump(); // 'repeat'
-        let count = self.parse_expr()?;
-        let cancel_on_abort = self.eat_ident("cancel_on_abort");
-        let body = self.parse_block()?;
-        Ok(V2Stmt::Repeat {
-            span,
-            count,
-            cancel_on_abort,
-            body,
-            label: None,
-        })
+    /// Distinguishes a removed `repeat <count> [cancel_on_abort] { ... }` loop statement from an
+    /// ordinary assignment/call/expression statement starting with a variable or function named
+    /// `repeat` (e.g. `repeat += 1;`, `repeat = 2;`, `repeat(3);`, `repeat + 1`).
+    fn at_removed_repeat_stmt(&self) -> bool {
+        match &self.peek_at(1).kind {
+            TokenKind::LBrace => true,
+            TokenKind::LParen => {
+                // `repeat (n + 1) { ... }` is the removed loop; `repeat(n);` or `repeat(n) + 1` is a call.
+                let mut depth = 0usize;
+                let mut off = 1usize;
+                loop {
+                    match &self.peek_at(off).kind {
+                        TokenKind::LParen => depth += 1,
+                        TokenKind::RParen => {
+                            depth -= 1;
+                            if depth == 0 {
+                                let next = &self.peek_at(off + 1).kind;
+                                return matches!(next, TokenKind::LBrace)
+                                    || matches!(next, TokenKind::Ident(s) if s == "cancel_on_abort");
+                            }
+                        }
+                        TokenKind::Eof => return false,
+                        _ => {}
+                    }
+                    off += 1;
+                }
+            }
+            // Tokens that can only continue an expression/statement starting with the identifier
+            // `repeat` (never begin a legacy `repeat <count> { ... }` count expression).
+            TokenKind::Assign
+            | TokenKind::PlusEq
+            | TokenKind::MinusEq
+            | TokenKind::StarEq
+            | TokenKind::SlashEq
+            | TokenKind::PercentEq
+            | TokenKind::AmpEq
+            | TokenKind::PipeEq
+            | TokenKind::CaretEq
+            | TokenKind::Plus
+            | TokenKind::Star
+            | TokenKind::Slash
+            | TokenKind::Percent
+            | TokenKind::Amp
+            | TokenKind::Pipe
+            | TokenKind::Caret
+            | TokenKind::AndAnd
+            | TokenKind::OrOr
+            | TokenKind::EqEq
+            | TokenKind::BangEq
+            | TokenKind::Lt
+            | TokenKind::LtEq
+            | TokenKind::Gt
+            | TokenKind::GtEq
+            | TokenKind::Dot
+            | TokenKind::DotDot
+            | TokenKind::DotDotEq
+            | TokenKind::Colon
+            | TokenKind::ColonColon
+            | TokenKind::Comma
+            | TokenKind::Semicolon
+            | TokenKind::RBrace
+            | TokenKind::RParen
+            | TokenKind::RBracket
+            | TokenKind::LBracket
+            | TokenKind::Question
+            | TokenKind::Arrow
+            | TokenKind::FatArrow
+            | TokenKind::Eof => false,
+            TokenKind::Ident(s) if s == "as" => false,
+            // Otherwise (e.g. `repeat 3 { ... }`, `repeat n { ... }`, `repeat -1 { ... }`),
+            // require a `{` at depth 0 before any statement boundary (`;`, `}`) or nested
+            // control-flow header (`if`, `match`, `while`, `for`, `loop`), so `repeat - 1` or
+            // `repeat - if c { 1 } else { 2 }` still parses as an ordinary expression.
+            _ => {
+                let mut depth = 0usize;
+                let mut off = 1usize;
+                loop {
+                    match &self.peek_at(off).kind {
+                        TokenKind::LParen | TokenKind::LBracket => depth += 1,
+                        TokenKind::RParen | TokenKind::RBracket => {
+                            if depth == 0 {
+                                return false;
+                            }
+                            depth -= 1;
+                        }
+                        TokenKind::LBrace if depth == 0 => return true,
+                        TokenKind::Semicolon | TokenKind::RBrace | TokenKind::Eof if depth == 0 => {
+                            return false;
+                        }
+                        TokenKind::Ident(s)
+                            if depth == 0
+                                && matches!(
+                                    s.as_str(),
+                                    "if" | "match" | "while" | "for" | "loop"
+                                ) =>
+                        {
+                            return false;
+                        }
+                        TokenKind::Eof => return false,
+                        _ => {}
+                    }
+                    off += 1;
+                }
+            }
+        }
     }
 
     fn parse_while_stmt(&mut self, span: Span) -> Result<V2Stmt> {
@@ -3879,12 +4075,19 @@ impl Parser {
 
     fn parse_for_stmt(&mut self, span: Span) -> Result<V2Stmt> {
         self.bump(); // 'for'
+        if self.peek().kind == TokenKind::LParen {
+            return Err(Error::at(
+                self.span(),
+                "destructuring patterns like 'for (i, x) in ...' are not supported in .antics: bind a single identifier ('for i in a..b { ... }')",
+            ));
+        }
         let (binding, _) = self.expect_binding_ident("loop variable name")?;
         if !self.eat_ident("in") {
             return Err(Error::at(self.span(), "expected 'in' in 'for' loop"));
         }
         let ispan = self.span();
         if let Some(iter) = self.try_parse_range_iter()? {
+            let cancel_on_abort = self.eat_ident("cancel_on_abort");
             let body = self.parse_block()?;
             if self.eat_ident("else") {
                 return Err(Error::at(
@@ -3896,6 +4099,7 @@ impl Parser {
                 span,
                 binding,
                 iter,
+                cancel_on_abort,
                 body,
                 else_body: None,
                 label: None,
@@ -3962,6 +4166,28 @@ impl Parser {
                 ));
             }
         };
+        if self.peek().kind == TokenKind::Dot {
+            let dspan = self.span();
+            self.bump();
+            if let TokenKind::Ident(m) = &self.peek().kind {
+                return Err(Error::at(
+                    self.span(),
+                    format!(
+                        "iterator adapter '.{m}(...)' is not supported on object iterators in .antics"
+                    ),
+                ));
+            }
+            return Err(Error::at(
+                dspan,
+                "iterator adapters are not supported on object iterators in .antics",
+            ));
+        }
+        if self.is_ident("cancel_on_abort") {
+            return Err(Error::at(
+                self.span(),
+                "'cancel_on_abort' is only supported on 'while' and range 'for' loops, not object iterators",
+            ));
+        }
         let body = self.parse_block()?;
         let else_body = if self.eat_ident("else") {
             Some(self.parse_block()?)
@@ -3972,28 +4198,82 @@ impl Parser {
             span,
             binding,
             iter,
+            cancel_on_abort: false,
             body,
             else_body,
             label: None,
         })
     }
 
+    /// Formats a clear diagnostic for an unsupported range iterator adapter.
+    fn unsupported_range_adapter_error(m: &str, mspan: Span) -> Error {
+        match m {
+            "step_by" => Error::at(
+                mspan,
+                "range adapter '.step_by(...)' is not supported in .antics: only '.rev()' is supported on ranges; use a 'while' loop with an explicit step instead",
+            ),
+            "enumerate" => Error::at(
+                mspan,
+                "iterator adapter '.enumerate()' is not supported in .antics: only '.rev()' is supported on ranges; track an explicit counter with 'let i = 0;' instead",
+            ),
+            _ => Error::at(
+                mspan,
+                format!(
+                    "iterator adapter '.{m}(...)' is not supported in .antics: only '.rev()' is supported on ranges ('for i in (a..b).rev() {{ ... }}')"
+                ),
+            ),
+        }
+    }
+
     /// Parses `a..b`, `a..=b`, or `(a..b).rev()` when the iterator is a range (anything other
     /// than the built-in object iterators).
     fn try_parse_range_iter(&mut self) -> Result<Option<ForEachIter>> {
+        if matches!(self.peek().kind, TokenKind::DotDot | TokenKind::DotDotEq) {
+            return Err(Error::at(
+                self.span(),
+                "open-start ranges ('..n' / '..=n') are not supported in 'for' loops: specify an explicit start bound ('for i in 0..n { ... }')",
+            ));
+        }
+        if self.peek().kind == TokenKind::LBracket
+            || (self.peek().kind == TokenKind::Amp && self.peek_at(1).kind == TokenKind::LBracket)
+        {
+            return Err(Error::at(
+                self.span(),
+                "iterating over array/slice literals ('[...]' / '&[...]') is not supported in .antics: use an integer range ('for i in 0..n { ... }') or a built-in object iterator ('objects_of::<T>()', 'objects_by_guid(...)', 'lot.sims()', 'lot.objects()', 'self.parts()')",
+            ));
+        }
+        if self.peek().kind == TokenKind::Amp {
+            return Err(Error::at(
+                self.span(),
+                "iterating over references ('&...') is not supported in .antics: use an integer range ('for i in 0..n { ... }') or a built-in object iterator ('objects_of::<T>()', 'objects_by_guid(...)', 'lot.sims()', 'lot.objects()', 'self.parts()')",
+            ));
+        }
         if self.peek().kind == TokenKind::LParen {
             // `(a..b).rev()`, or a range whose start is parenthesized (`(n + 1)..m`).
             // Once the start is followed by `..`/`..=` inside the parentheses, this is the
             // reversed form and its errors are reported as such.
             let (saved_pos, saved_depth) = (self.pos, self.depth);
             self.bump();
+            if matches!(self.peek().kind, TokenKind::DotDot | TokenKind::DotDotEq) {
+                return Err(Error::at(
+                    self.span(),
+                    "open-start ranges ('..n' / '..=n') are not supported in 'for' loops: specify an explicit start bound ('for i in (0..n).rev() { ... }')",
+                ));
+            }
             let rev = match self.parse_expr() {
                 Ok(start)
                     if matches!(self.peek().kind, TokenKind::DotDot | TokenKind::DotDotEq) =>
                 {
+                    let dot_span = self.span();
                     let inclusive = self.eat(&TokenKind::DotDotEq);
                     if !inclusive {
                         self.bump();
+                    }
+                    if self.peek().kind == TokenKind::RParen {
+                        return Err(Error::at(
+                            dot_span,
+                            "open-ended range 'a..' is not supported in 'for' loops: specify an explicit end bound ('for i in (a..b).rev() { ... }')",
+                        ));
                     }
                     let end = self.parse_expr()?;
                     Some((start, end, inclusive))
@@ -4002,16 +4282,34 @@ impl Parser {
             };
             if let Some((start, end, inclusive)) = rev {
                 self.expect(&TokenKind::RParen, "')'")?;
-                self.expect(&TokenKind::Dot, "'.rev()'")?;
+                if !self.eat(&TokenKind::Dot) {
+                    return Err(Error::at(
+                        self.span(),
+                        "parenthesized range '(a..b)' is only used with '.rev()': write 'for i in a..b { ... }' or 'for i in (a..b).rev() { ... }'",
+                    ));
+                }
                 let (m, mspan) = self.expect_ident("'rev'")?;
                 if m != "rev" {
-                    return Err(Error::at(
-                        mspan,
-                        format!("unknown range adapter '.{m}()' (expected '.rev()')"),
-                    ));
+                    return Err(Self::unsupported_range_adapter_error(&m, mspan));
                 }
                 self.expect(&TokenKind::LParen, "'('")?;
                 self.expect(&TokenKind::RParen, "')'")?;
+                if self.peek().kind == TokenKind::Dot {
+                    let dspan = self.span();
+                    self.bump();
+                    if let TokenKind::Ident(chain) = &self.peek().kind {
+                        return Err(Error::at(
+                            self.span(),
+                            format!(
+                                "chained range adapter '.{chain}(...)' after '.rev()' is not supported in .antics: only '(a..b).rev()' and '(a..=b).rev()' are supported"
+                            ),
+                        ));
+                    }
+                    return Err(Error::at(
+                        dspan,
+                        "chained range adapters after '.rev()' are not supported in .antics",
+                    ));
+                }
                 return Ok(Some(ForEachIter::Range {
                     start,
                     end,
@@ -4054,15 +4352,126 @@ impl Parser {
         }))
     }
 
+    fn is_unsupported_for_iter_method(name: &str) -> bool {
+        matches!(
+            name,
+            "iter"
+                | "into_iter"
+                | "iter_mut"
+                | "enumerate"
+                | "step_by"
+                | "take"
+                | "skip"
+                | "filter"
+                | "map"
+                | "flat_map"
+                | "filter_map"
+                | "rev"
+                | "zip"
+                | "chain"
+                | "fold"
+                | "cloned"
+                | "copied"
+                | "cycle"
+                | "peekable"
+        )
+    }
+
+    /// Scans tokens starting at `from` up to the next `{`, `;`, or `Eof` for an unsupported Rust
+    /// iterator method/adapter call `.method(`. Used when `parse_expr()` fails on closure syntax
+    /// such as `values.iter().map(|x| x)` or `values.filter(|x| x > 0)`.
+    fn find_unsupported_iter_method_ahead(&self, from: usize) -> Option<(String, Span)> {
+        let mut i = from;
+        while i < self.tokens.len() {
+            match &self.tokens[i].kind {
+                TokenKind::LBrace | TokenKind::Semicolon | TokenKind::Eof => break,
+                TokenKind::Dot => {
+                    if let (Some(mid), Some(lp)) = (self.tokens.get(i + 1), self.tokens.get(i + 2))
+                        && let TokenKind::Ident(m) = &mid.kind
+                        && lp.kind == TokenKind::LParen
+                        && Self::is_unsupported_for_iter_method(m)
+                    {
+                        return Some((m.clone(), mid.span));
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        None
+    }
+
     fn parse_range_bounds(&mut self) -> Result<(V2Expr, V2Expr, bool)> {
-        let start = self.parse_expr()?;
+        let start_pos = self.pos;
+        let start = match self.parse_expr() {
+            Ok(e) => e,
+            Err(e) => {
+                if let Some((method, span)) = self.find_unsupported_iter_method_ahead(start_pos) {
+                    return Err(Error::at(
+                        span,
+                        format!(
+                            "iterator method '.{method}(...)' is not supported in 'for' loops: use an integer range ('a..b', 'a..=b', '(a..b).rev()') or a built-in object iterator ('objects_of::<T>()', 'objects_by_guid(...)', 'lot.sims()', 'lot.objects()', 'self.parts()')"
+                        ),
+                    ));
+                }
+                return Err(e);
+            }
+        };
         let inclusive = if self.eat(&TokenKind::DotDotEq) {
             true
-        } else {
-            self.expect(&TokenKind::DotDot, "'..' or '..='")?;
+        } else if self.eat(&TokenKind::DotDot) {
             false
+        } else {
+            return Err(match &start {
+                V2Expr::MethodCall { span, method, .. }
+                    if Self::is_unsupported_for_iter_method(method) =>
+                {
+                    Error::at(
+                        *span,
+                        format!(
+                            "iterator method '.{method}(...)' is not supported in 'for' loops: use an integer range ('a..b', 'a..=b', '(a..b).rev()') or a built-in object iterator ('objects_of::<T>()', 'objects_by_guid(...)', 'lot.sims()', 'lot.objects()', 'self.parts()')"
+                        ),
+                    )
+                }
+                V2Expr::Ident(id_span, name) => Error::at(
+                    *id_span,
+                    format!(
+                        "unsupported 'for' iterator '{name}': .antics 'for' loops only iterate integer ranges ('a..b', 'a..=b', '(a..b).rev()') or built-in object iterators ('objects_of::<T>()', 'objects_by_guid(...)', 'lot.sims()', 'lot.objects()', 'self.parts()')"
+                    ),
+                ),
+                _ => Error::at(
+                    self.span(),
+                    "expected '..' or '..=' in 'for' range loop (supported iterators: 'a..b', 'a..=b', '(a..b).rev()', 'objects_of::<T>()', 'objects_by_guid(...)', 'lot.sims()', 'lot.objects()', 'self.parts()')",
+                ),
+            });
         };
-        let end = self.parse_expr()?;
+        if self.peek().kind == TokenKind::LBrace {
+            return Err(Error::at(
+                self.span(),
+                "open-ended range 'a..' is not supported in 'for' loops: specify an explicit end bound ('for i in a..b { ... }') or use 'loop { ... }' / 'while ... { ... }'",
+            ));
+        }
+        let end_pos = self.pos;
+        let end = match self.parse_expr() {
+            Ok(e) => e,
+            Err(e) => {
+                if let Some((method, span)) = self.find_unsupported_iter_method_ahead(end_pos) {
+                    return Err(Self::unsupported_range_adapter_error(&method, span));
+                }
+                return Err(e);
+            }
+        };
+        if let V2Expr::MethodCall { span, method, .. } = &end {
+            if method == "rev" {
+                return Err(Error::at(
+                    *span,
+                    "range adapter '.rev()' requires parentheses around the range: write 'for i in (a..b).rev() { ... }'",
+                ));
+            }
+            if Self::is_unsupported_for_iter_method(method) {
+                return Err(Self::unsupported_range_adapter_error(method, *span));
+            }
+        }
         Ok((start, end, inclusive))
     }
 
@@ -5196,6 +5605,10 @@ const EXTERN_LIBRARY_ON_BCON: &str = "only 'extern mod' takes a semi-global libr
 const REMOVED_BCON: &str = "the 'bcon' keyword was removed: use '#[bcon(id = N, label = \"Label\")] mod Name { const entry: i16 = value; }' instead";
 const REMOVED_EXTERN_BCON: &str = "the 'extern bcon' syntax was removed: use '#[bcon] extern mod name { #[addr(N)] const entry: i16; }' instead";
 const REMOVED_STRINGS: &str = "the 'strings' keyword was removed: use '#[strings(id = N, label = \"Label\")] const NAME: &[&str] = &[...];' instead";
+const REMOVED_SOUND: &str = "the 'sound' keyword was removed: use 'const NAME: Sound = Sound::preset(\"...\");' or 'const NAME: Sound = Sound::fwav(N[, wav: \"...\"]);' instead";
+const REMOVED_SLOT: &str = "the 'slot' keyword was removed: use 'const NAME: Slot = Slot::routing([x, y, z], ...);', 'const NAME: Slot = Slot::container([x, y, z], ...);', or 'const NAME: Slot = Slot { ... };' instead";
+const REMOVED_PARAM: &str = "the 'param' keyword was removed: use 'const NAME: i16 [= value];' or 'const NAME: bool [= value];' (and override in inheriting objects with 'const NAME[: Type] = value;') instead";
+const REMOVED_REPEAT: &str = "the 'repeat' keyword was removed: use 'for _ in 0..N { ... }' (or 'for _ in 0..N cancel_on_abort { ... }') instead";
 
 fn is_meta_field_name(name: &str) -> bool {
     matches!(

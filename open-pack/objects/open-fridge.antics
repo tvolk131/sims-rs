@@ -11,18 +11,18 @@ object "Open Frost Fridge" {
     description: "A clean-room kitchen refrigerator that checks funds and stock, then coordinates Counter prep and Stove cooking.";
     sprite: Sprite::procedural("fridge", primary: #E4EAEE, accent: #B0BCC6, trim: #5C6670);
 
-    param initial_stock: i16 = 5;
-    param meal_cost: i16 = 15;
-    param max_entry_hunger: i16 = 90;
-    param cooking_xp: i16 = 20;
+    const initial_stock: i16 = 5;
+    const meal_cost: i16 = 15;
+    const max_entry_hunger: i16 = 90;
+    const cooking_xp: i16 = 20;
 
     state stock: i16 = initial_stock;
     state meals_cooked: i16 = 0;
     state last_plate: ObjectId = 0;
 
-    sound door = preset("soft_thud", wav: "open_fridge_door");
+    const door: Sound = Sound::preset("soft_thud", wav: "open_fridge_door");
 
-    slot front = routing([0.0, -0.75, 0.0]);
+    const front: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
     interaction "Cook Meal" {
         autonomy: 55,

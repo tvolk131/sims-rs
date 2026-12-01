@@ -645,7 +645,7 @@ fn constant_casts_follow_the_value_rules() {
 object "Typed Std" {
     guid: 0x7F40_0250;
     state n: i16;
-    param enabled: bool = true;
+    const enabled: bool = true;
     #[bhav] fn t(sim: Sim) {
         refresh(target: Direction::from_raw(Direction::NorthEast) as i16, mode: 0);
         drop_onto(src: Direction::from_raw(-32768) as i16, dst: 2);

@@ -351,7 +351,7 @@ mod discard_let {
             ("10 % divisor", "%="),
             ("divisor + 1", "bcon.divisor"),
         ] {
-            let items = "param divisor: i16 = 2;";
+            let items = "const divisor: i16 = 2;";
             let a = air(
                 "eval.antics",
                 &sim_obj("", items, &format!("let _ = {expr};")),
@@ -407,7 +407,7 @@ mod discard_let {
             format!(
                 r#"object "Polish" {{
     guid: 0x7F40_0283;
-    sound ding = preset("ui_click");
+    const ding: Sound = Sound::preset("ui_click");
     #[bhav(context = inherit)]
     fn t() {{
         play_sound(ding);

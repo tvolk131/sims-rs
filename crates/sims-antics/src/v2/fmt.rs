@@ -553,7 +553,7 @@ impl Frame {
 fn is_space_keyword(s: &str) -> bool {
     matches!(
         s,
-        "if" | "while" | "match" | "return" | "in" | "else" | "for" | "repeat" | "const"
+        "if" | "while" | "match" | "return" | "in" | "else" | "for" | "const"
     )
 }
 
@@ -569,10 +569,7 @@ fn member_keyword(s: &str) -> Option<&'static str> {
         "bitflags" => "bitflags",
         "extern" => "extern",
         "mod" => "mod",
-        "param" => "param",
         "state" => "state",
-        "sound" => "sound",
-        "slot" => "slot",
         "init" | "main" | "load" | "reset" | "cleanup" => "lifecycle",
         "functional" => "functional",
         "interaction" => "interaction",
@@ -974,8 +971,24 @@ fn member_kind(toks: &[Tok], a: &Analysis, mut i: usize) -> &'static str {
             continue;
         }
         if t.class == Class::Ident {
-            if is_strings && t.text == "const" {
-                return "strings";
+            if t.text == "const" {
+                if is_strings {
+                    return "strings";
+                }
+                if toks.get(i + 1).is_some_and(|n| n.class == Class::Ident)
+                    && toks
+                        .get(i + 2)
+                        .is_some_and(|n| n.class == Class::Punct && n.text == ":")
+                    && let Some(ty) = toks.get(i + 3)
+                    && ty.class == Class::Ident
+                {
+                    match ty.text.as_str() {
+                        "Sound" => return "sound",
+                        "Slot" => return "slot",
+                        _ => {}
+                    }
+                }
+                return "const";
             }
             return member_keyword(&t.text).unwrap_or("field");
         }
@@ -1420,9 +1433,9 @@ mod tests {
 
     #[test]
     fn reflows_object_members_and_statements() {
-        let src = "object \"Synth\"{guid:0x7E00_0001;price:10;\nparam a:i16=-5;state b:bool=false;\ninteraction \"Go\"{autonomy:5,advertises:[fun +5],guard(sim)=>!self.b,run(sim){if self.b{return false;}else{self.b=true;}}}}";
+        let src = "object \"Synth\"{guid:0x7E00_0001;price:10;\nconst a:i16=-5;state b:bool=false;\ninteraction \"Go\"{autonomy:5,advertises:[fun +5],guard(sim)=>!self.b,run(sim){if self.b{return false;}else{self.b=true;}}}}";
         let out = fmt(src);
-        let expected = "object \"Synth\" {\n    guid: 0x7E00_0001;\n    price: 10;\n    param a: i16 = -5;\n\n    state b: bool = false;\n\n    interaction \"Go\" {\n        autonomy: 5,\n        advertises: [fun +5],\n        guard(sim) => !self.b,\n        run(sim) {\n            if self.b {\n                return false;\n            } else {\n                self.b = true;\n            }\n        }\n    }\n}\n";
+        let expected = "object \"Synth\" {\n    guid: 0x7E00_0001;\n    price: 10;\n    const a: i16 = -5;\n\n    state b: bool = false;\n\n    interaction \"Go\" {\n        autonomy: 5,\n        advertises: [fun +5],\n        guard(sim) => !self.b,\n        run(sim) {\n            if self.b {\n                return false;\n            } else {\n                self.b = true;\n            }\n        }\n    }\n}\n";
         assert_eq!(out, expected);
     }
 

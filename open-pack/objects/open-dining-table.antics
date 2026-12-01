@@ -10,17 +10,17 @@ object "Open Dining Table" {
     description: "A clean-room solid wood dining table with a serving surface and quick refreshment interaction.";
     sprite: Sprite::procedural("table", primary: #A67648, accent: #CCA272, trim: #583C24);
 
-    param action_ticks: i16 = 1;
+    const action_ticks: i16 = 1;
     /// The room impact (object data word 7) while the table is set: the room score counts it.
-    param set_room_impact: i16 = 3;
+    const set_room_impact: i16 = 3;
 
     state occupied: bool = false;
     state is_set: bool = false;
 
-    sound tap = preset("wood_creak", wav: "open_table_tap");
+    const tap: Sound = Sound::preset("wood_creak", wav: "open_table_tap");
 
-    slot top_surface = container([0.0, 0.0, 0.65]);
-    slot front = routing([0.0, -0.75, 0.0], sitting: true);
+    const top_surface: Slot = Slot::container([0.0, 0.0, 0.65]);
+    const front: Slot = Slot::routing([0.0, -0.75, 0.0], sitting: true);
 
     fn toggle_table_setting(set_state: bool) {
         play_sound(tap);

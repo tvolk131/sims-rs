@@ -23,10 +23,10 @@ const LAMP: &str = r#"object "Synth Lamp" {
     description: "synthetic";
     sprite: Sprite::procedural("floor_lamp", primary: #F2E0AE, accent: #FCF0CE, trim: #745E3E);
 
-    param boost: i16 = 35;
+    const boost: i16 = 35;
     state power: bool = false;
     #[slot(5)] state level: i16;
-    sound click = preset("ui_click");
+    const click: Sound = Sound::preset("ui_click");
 
     #[bcon(id = 4097, label = "Tuning")]
     mod Tuning { const cheap: i16 = 10; const bright: i16 = 25; }
@@ -217,7 +217,7 @@ fn synthetic_lamp_round_trips_with_idioms() {
         "guid: 0x7E00_0001;",
         "#[bcon(id = 4097, label = \"Tuning\")]\n    mod Tuning {",
         // The FWAV keeps its ID and event name.
-        "= fwav(1, wav: ",
+        "= Sound::fwav(1, wav: ",
     ] {
         assert!(source.contains(idiom), "missing `{idiom}` in:\n{source}");
     }
@@ -244,8 +244,8 @@ const CURSOR: &str = r#"object "Synth Cursor" {
     price: 25;
     sprite: Sprite::procedural("floor_lamp", primary: #6A5A48, accent: #CFC2A8, trim: #3A2E22);
 
-    sound chime = preset("ui_click", wav: "synth_chime", id: 0);
-    sound chime_again = preset("ui_click", wav: "synth_chime", id: 7);
+    const chime: Sound = Sound::preset("ui_click", wav: "synth_chime", id: 0);
+    const chime_again: Sound = Sound::preset("ui_click", wav: "synth_chime", id: 7);
 
     #[bhav(id = 4302, label = "Census")]
     fn census() {
@@ -306,8 +306,8 @@ fn zero_local_loops_sounds_and_frame_kinds_round_trip() {
         "if p.kind == 0 {",
         "temp[1] += p.personality.playful;",
         "#[bhav(id = 4304, label = \"Kinded\", args = 0, locals = 0, format = 0x8002, revision = 0, kind = 3)]\n    fn kinded() {",
-        "sound sound_0 = fwav(0, wav: \"synth_chime\");",
-        "sound sound_7 = fwav(7, wav: \"synth_chime\");",
+        "const sound_0: Sound = Sound::fwav(0, wav: \"synth_chime\");",
+        "const sound_7: Sound = Sound::fwav(7, wav: \"synth_chime\");",
         "play_sound(sound_0);",
         "play_sound(sound_7);",
         // In an interaction the default target is the object, `sim` the other one.

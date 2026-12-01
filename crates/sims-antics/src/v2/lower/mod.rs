@@ -3,7 +3,7 @@
 //! Performs template expansion, parameter validation, state-to-attribute allocation,
 //! context safety (`self` vs `sim`), automatic `stack_obj` preservation, hygienic
 //! helper inlining with `&mut` references, `with lock(...)`, LIFO `defer { ... }`,
-//! `repeat ... cancel_on_abort`, and short-circuit boolean/return lowering.
+//! `for _ in 0..N cancel_on_abort`, and short-circuit boolean/return lowering.
 
 use crate::art::FurnitureShape;
 use crate::error::{Error, Result, Span};

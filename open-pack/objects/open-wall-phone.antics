@@ -18,23 +18,23 @@ object "Open Wall Phone" {
         InsufficientFunds = 5,
     }
 
-    param grocery_cost: i16 = 40;
-    param grocery_stock_bonus: i16 = 4;
-    param chat_ticks: i16 = 2;
-    param chat_social_gain: i16 = 35;
-    param chat_fun_gain: i16 = 15;
-    param grocery_comfort_gain: i16 = 10;
-    param info_fun_gain: i16 = 10;
+    const grocery_cost: i16 = 40;
+    const grocery_stock_bonus: i16 = 4;
+    const chat_ticks: i16 = 2;
+    const chat_social_gain: i16 = 35;
+    const chat_fun_gain: i16 = 15;
+    const grocery_comfort_gain: i16 = 10;
+    const info_fun_gain: i16 = 10;
 
     state occupied: bool = false;
     state last_outcome: CallOutcome = CallOutcome::None;
     state completed_calls: i16 = 0;
 
-    sound ring = preset("phone_ring", wav: "open_phone_ring");
-    sound dial = preset("phone_dial", wav: "open_phone_dial");
-    sound confirm = preset("chime", wav: "open_phone_confirm");
+    const ring: Sound = Sound::preset("phone_ring", wav: "open_phone_ring");
+    const dial: Sound = Sound::preset("phone_dial", wav: "open_phone_dial");
+    const confirm: Sound = Sound::preset("chime", wav: "open_phone_confirm");
 
-    slot front = routing([0.0, -0.65, 0.0]);
+    const front: Slot = Slot::routing([0.0, -0.65, 0.0]);
 
     fn deliver_groceries(sim: Sim) -> bool {
         if debit_funds(grocery_cost) {

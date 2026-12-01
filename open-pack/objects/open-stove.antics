@@ -10,18 +10,18 @@ object "Open Hearth Stove" {
     description: "A clean-room kitchen range that scales meal nutrition with Cooking skill and spawns an Open Meal Plate.";
     sprite: Sprite::procedural("stove", primary: #DADEE4, accent: #949CA6, trim: #2E343C);
 
-    param cook_score: i16 = 60;
-    param cook_ticks: i16 = 2;
-    param base_hunger_value: i16 = 30;
-    param skill_divisor: i16 = 20;
-    param max_nutrition: i16 = 95;
+    const cook_score: i16 = 60;
+    const cook_ticks: i16 = 2;
+    const base_hunger_value: i16 = 30;
+    const skill_divisor: i16 = 20;
+    const max_nutrition: i16 = 95;
 
     state meals_cooked: i16 = 0;
     state occupied: bool = false;
 
-    sound sizzle = preset("sizzle", wav: "open_stove_sizzle");
+    const sizzle: Sound = Sound::preset("sizzle", wav: "open_stove_sizzle");
 
-    slot front = routing([0.0, -0.75, 0.0]);
+    const front: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
     functional cook(cooking_skill: i16, sim_id: ObjectId, plate_slot: i16, prep_bonus: i16) -> ObjectId {
         score: cook_score,

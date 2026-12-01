@@ -8,14 +8,14 @@ object "Open Ceramic Basin" {
     description: "A clean-room porcelain fixture that restores Bladder and Hygiene.";
     sprite: Sprite::procedural("basin", primary: #E8ECF0, accent: #D0E0EE, trim: #949EA8);
 
-    param max_bladder: i16 = 90;
-    param hygiene_gain: i16 = 25;
+    const max_bladder: i16 = 90;
+    const hygiene_gain: i16 = 25;
 
     state uses: i16 = 0;
 
-    sound flush = preset("water_flush", wav: "open_basin_flush");
+    const flush: Sound = Sound::preset("water_flush", wav: "open_basin_flush");
 
-    slot front = routing([0.0, -0.65, 0.0]);
+    const front: Slot = Slot::routing([0.0, -0.65, 0.0]);
 
     fn wash_hands(sim: Sim) {
         sim.motive.hygiene += hygiene_gain;

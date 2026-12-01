@@ -1,0 +1,1082 @@
+//! Track 8 breaking `.antics` v2 syntax modernization PR B:
+//! - `const NAME: Sound = Sound::preset(...)` / `Sound::fwav(...)` (removing `sound`)
+//! - `const NAME: Slot = Slot::routing(...)` / `Slot::container(...)` / `Slot { ... }` (removing `slot`)
+//! - Overridable template `const NAME: i16|bool [= val];` & `const NAME[: Type] = val;` (removing `param` and bare bindings)
+//! - `for _ in 0..N [cancel_on_abort]` & `for i in a..b [cancel_on_abort]` (removing `repeat`)
+//! - Crisp diagnostics for unsupported Rust iterator combinators / non-range iterables in `for`.
+
+use sims_antics::compile_v2_source;
+use sims_antics::v2::lint::{LintInput, lint_v2_source, lint_v2_sources};
+use sims_antics::v2::{
+    DecompileV2Options, PackResolverConfig, decompile_iff_to_v2, expand_v2_source_to_objects,
+    format_v2_source,
+};
+use sims_formats::iff::Iff;
+
+fn cfg() -> PackResolverConfig {
+    PackResolverConfig::default()
+}
+
+fn compile_ok(name: &str, src: &str) -> Vec<u8> {
+    compile_v2_source(name, src, &cfg())
+        .unwrap_or_else(|e| panic!("{name}: {e}"))
+        .iff_bytes
+}
+
+fn expect_err(name: &str, src: &str, needle: &str) {
+    let err = compile_v2_source(name, src, &cfg()).expect_err(&format!("{name} must fail"));
+    assert!(
+        err.message.contains(needle),
+        "{name}: expected '{needle}' in error: {err}"
+    );
+}
+
+#[test]
+fn sound_and_slot_const_forms_compile_format_lift_and_override() {
+    let src = r#"template Base {
+    const step: i16 = 5;
+
+    const click: Sound = Sound::preset("ui_click");
+    const chime: Sound = Sound::fwav(7, wav: "base_chime");
+
+    const front: Slot = Slot::routing([0.0, -0.75, 0.0], facing: north);
+    const surface: Slot = Slot::container([0.0, 0.0, 0.64]);
+}
+
+object "Demo" from Base {
+    guid: 0x7F90_0001;
+    price: 50;
+
+    const click: Sound = Sound::preset("chime", wav: "demo_click");
+    const side: Slot = Slot {
+        kind: routing,
+        offset: [0.5, 0.0, 0.0],
+        standing: true,
+        sitting: false,
+        ground: true,
+        facing: east,
+    };
+
+    #[slot(0)] state count: i16 = 0;
+
+    interaction "Use" {
+        autonomy: 10,
+        run(sim) {
+            #[slot(0)] let k = step;
+            self.count += k;
+            play_sound(click);
+            play_sound(chime);
+            route_to(slot: front, source: 0, flags: 0);
+            route_to(slot: side, source: 0, flags: 0);
+            snap(slot: front, mode: 0, flags: 0);
+        }
+    }
+}
+"#;
+
+    let iff_bytes = compile_ok("sound_slot.antics", src);
+    let formatted = format_v2_source(src).expect("format sound_slot");
+    let formatted_twice = format_v2_source(&formatted).expect("reformat sound_slot");
+    assert_eq!(formatted, formatted_twice, "formatter must be idempotent");
+    // Blank line separation between `const ...: Sound` and `const ...: Slot` groups is preserved.
+    assert!(
+        formatted.contains(
+            "    const click: Sound = Sound::preset(\"ui_click\");\n    const chime: Sound = Sound::fwav(7, wav: \"base_chime\");\n\n    const front: Slot = Slot::routing([0.0, -0.75, 0.0], facing: north);\n    const surface: Slot = Slot::container([0.0, 0.0, 0.64]);"
+        ),
+        "unexpected grouping:\n{formatted}"
+    );
+    let lints = lint_v2_source(src, "sound_slot.antics").expect("lint sound_slot");
+    assert!(
+        lints.is_empty(),
+        "expected 0 lint warnings, got: {lints:#?}"
+    );
+
+    // Decompiler emits `const <ident>: Sound = Sound::fwav(<id>, wav: "<wav>");`.
+    let iff = Iff::parse(iff_bytes).expect("parse demo IFF");
+    assert!(
+        iff.get(b"SLOT", 128).is_some(),
+        "SLOT chunk must be emitted"
+    );
+    let lifted = decompile_iff_to_v2(&iff, &DecompileV2Options::default()).expect("decompile demo");
+    assert!(
+        lifted.contains("const demo_click: Sound = Sound::fwav(1, wav: \"demo_click\");"),
+        "expected Sound::fwav const in lifted source:\n{lifted}"
+    );
+    assert!(
+        lifted.contains("const base_chime: Sound = Sound::fwav(7, wav: \"base_chime\");"),
+        "expected Sound::fwav const for chime in lifted source:\n{lifted}"
+    );
+    assert_eq!(
+        format_v2_source(&lifted).expect("format lifted"),
+        lifted,
+        "lifted source must be fmt-canonical"
+    );
+}
+
+#[test]
+fn template_const_overrides_typed_and_untyped_produce_identical_bcon_4096() {
+    let make_src = |overrides: &str| {
+        format!(
+            r#"template TuningBase {{
+    const req_step: i16;
+    const req_flag: bool;
+    const opt_step: i16 = 10;
+    const opt_flag: bool = false;
+
+    state total: i16 = 0;
+
+    init {{
+        if req_flag {{
+            self.total = req_step + opt_step;
+        }}
+        if opt_flag {{
+            self.total += 100;
+        }}
+    }}
+}}
+
+object "Tuned" from TuningBase {{
+    guid: 0x7F90_0002;
+{overrides}
+}}
+"#
+        )
+    };
+
+    let typed = make_src(
+        "    const req_step: i16 = 25;\n    const req_flag: bool = true;\n    const opt_step: i16 = 15;\n    const opt_flag: bool = true;",
+    );
+    let untyped = make_src(
+        "    const req_step = 25;\n    const req_flag = true;\n    const opt_step = 15;\n    const opt_flag = true;",
+    );
+
+    let typed_iff = compile_ok("typed.antics", &typed);
+    let untyped_iff = compile_ok("untyped.antics", &untyped);
+    assert_eq!(
+        typed_iff, untyped_iff,
+        "typed and untyped template const overrides must produce identical IFF bytes"
+    );
+
+    // Check BCON 4096 contains `[25, 15]` in template declaration order (`req_step`, `opt_step`).
+    let iff = Iff::parse(typed_iff.clone()).expect("parse IFF");
+    let bcon = iff.get(b"BCON", 4096).expect("BCON 4096 tuning table");
+    let data = &typed_iff[bcon.payload.clone()];
+    let count = data[0] as usize;
+    assert_eq!(count, 2, "expected 2 i16 tuning consts in BCON 4096");
+    let e0 = i16::from_le_bytes([data[2], data[3]]);
+    let e1 = i16::from_le_bytes([data[4], data[5]]);
+    assert_eq!((e0, e1), (25, 15));
+
+    // Both typed and untyped overrides lint cleanly with zero warnings (same-file and foreign-file).
+    assert!(
+        lint_v2_source(&typed, "typed.antics")
+            .expect("lint typed")
+            .is_empty()
+    );
+    assert!(
+        lint_v2_source(&untyped, "untyped.antics")
+            .expect("lint untyped")
+            .is_empty()
+    );
+    let foreign_obj = r#"use crate::tpl::TuningBase;
+
+object "ForeignTuned" from TuningBase {
+    guid: 0x7F90_0003;
+    const req_step = 25;
+    const req_flag = true;
+}
+"#;
+    let foreign_lints = lint_v2_source(foreign_obj, "foreign.antics").expect("lint foreign");
+    assert!(
+        foreign_lints.is_empty(),
+        "foreign-template untyped const overrides must not trigger unused_decl: {foreign_lints:#?}"
+    );
+
+    // Plain untyped compile-time const inside a standalone object does NOT emit BCON 4096.
+    let plain_const_src = r#"object "PlainConst" {
+    guid: 0x7F90_0004;
+    const MAGIC = 42;
+    state n: i16 = 0;
+    init {
+        self.n = MAGIC;
+    }
+}
+"#;
+    let plain_iff = Iff::parse(compile_ok("plain.antics", plain_const_src)).expect("parse plain");
+    assert!(
+        plain_iff.get(b"BCON", 4096).is_none(),
+        "untyped compile-time const must not allocate BCON 4096"
+    );
+}
+
+#[test]
+fn for_range_counted_and_cancel_on_abort_compile_and_snapshot_mutated_bounds() {
+    // 1. Counted loop (`for _ in 0..N`) and general range loops with `cancel_on_abort`.
+    let src = r#"object "ForLoops" {
+    guid: 0x7F90_0010;
+    const cycles: i16 = 4;
+
+    state a: i16 = 0;
+    state b: i16 = 0;
+    state c: i16 = 0;
+    state d: i16 = 0;
+
+    interaction "Run All" {
+        autonomy: 10,
+        run(sim) {
+            for _ in 0..cycles cancel_on_abort {
+                self.a += 1;
+            }
+            for i in 0..3 cancel_on_abort {
+                self.b += i;
+            }
+            for i in 1..=3 cancel_on_abort {
+                self.c += i;
+            }
+            for i in (0..3).rev() cancel_on_abort {
+                self.d += i;
+            }
+            #[temp(0)]
+            for _ in 0..2 cancel_on_abort {
+                self.a += 10;
+            }
+            'outer: for _ in 0..5 {
+                if self.a > 10 {
+                    break 'outer;
+                }
+                self.a += 1;
+            }
+        }
+    }
+}
+"#;
+    let _iff = compile_ok("for_loops.antics", src);
+    let formatted = format_v2_source(src).expect("format for_loops");
+    assert_eq!(formatted, src, "for_loops fixture must be fmt-canonical");
+    let lints = lint_v2_source(src, "for_loops.antics").expect("lint for_loops");
+    assert!(
+        lints.is_empty(),
+        "expected 0 lint warnings, got: {lints:#?}"
+    );
+
+    // 2. Verify mutated upper bound in `for _ in 0..n` snapshots `n` before the loop!
+    let mutated_local = r#"object "MutBound" {
+    guid: 0x7F90_0011;
+    state hits: i16 = 0;
+    init {
+        let mut n: i16 = 3;
+        for _ in 0..n {
+            self.hits += 1;
+            n += 1;
+        }
+    }
+}
+"#;
+    let expanded = expand_v2_source_to_objects("mut_bound.antics", mutated_local, &cfg())
+        .expect("expand mut_bound");
+    assert!(
+        expanded[0].air_source.contains("let __range_"),
+        "mutated local upper bound must be snapshotted before counted loop:\n{}",
+        expanded[0].air_source
+    );
+
+    let mutated_state = r#"object "MutStateBound" {
+    guid: 0x7F90_0012;
+    state limit: i16 = 3;
+    state hits: i16 = 0;
+    init {
+        for _ in 0..self.limit {
+            self.hits += 1;
+            self.limit += 1;
+        }
+    }
+}
+"#;
+    let expanded_state =
+        expand_v2_source_to_objects("mut_state_bound.antics", mutated_state, &cfg())
+            .expect("expand mut_state_bound");
+    assert!(
+        expanded_state[0].air_source.contains("let __range_"),
+        "field upper bound must be snapshotted before counted loop:\n{}",
+        expanded_state[0].air_source
+    );
+
+    let mutated_cast = r#"object "MutCastBound" {
+    guid: 0x7F90_0015;
+    state hits: i16 = 0;
+    init {
+        let mut n: i16 = 3;
+        for _ in 0..(n as i16) {
+            self.hits += 1;
+            n += 1;
+        }
+    }
+}
+"#;
+    let expanded_cast = expand_v2_source_to_objects("mut_cast_bound.antics", mutated_cast, &cfg())
+        .expect("expand mut_cast_bound");
+    assert!(
+        expanded_cast[0].air_source.contains("let __range_"),
+        "cast upper bound must be snapshotted before counted loop:\n{}",
+        expanded_cast[0].air_source
+    );
+
+    // Unmutated local upper bound avoids an unnecessary snapshot (stays compact like `repeat`).
+    let unmutated = r#"object "StableBound" {
+    guid: 0x7F90_0013;
+    state hits: i16 = 0;
+    init {
+        let n: i16 = 3;
+        for _ in 0..n {
+            self.hits += 1;
+        }
+    }
+}
+"#;
+    let expanded_stable = expand_v2_source_to_objects("stable_bound.antics", unmutated, &cfg())
+        .expect("expand stable_bound");
+    assert!(
+        !expanded_stable[0].air_source.contains("let __range_"),
+        "immutable local upper bound should not allocate an extra snapshot:\n{}",
+        expanded_stable[0].air_source
+    );
+}
+
+#[cfg(feature = "vm-replay")]
+#[test]
+fn for_counted_mutated_bound_and_cancel_on_abort_execute_accurately_in_vm() {
+    use std::path::Path;
+    use std::process::Command;
+
+    let src = r#"object "LoopProbe" {
+    guid: 0x7F90_0014;
+    state hits: i16 = 0;
+    state sum: i16 = 0;
+    state limit: i16 = 3;
+
+    #[bhav(id = 4098, label = "MutLocal")]
+    fn mut_local() {
+        let mut n: i16 = 3;
+        for _ in 0..n {
+            self.hits += 1;
+            n += 1;
+        }
+        return true;
+    }
+
+    #[bhav(id = 4099, label = "MutField")]
+    fn mut_field() {
+        for _ in 0..self.limit {
+            self.hits += 1;
+            self.limit += 1;
+        }
+        return true;
+    }
+
+    #[bhav(id = 4100, label = "MutSlotLocal")]
+    fn mut_slot_local() {
+        #[slot(0)]
+        let n: i16 = 3;
+        for _ in 0..n {
+            self.hits += 1;
+            local[0] -= 1;
+        }
+        return true;
+    }
+
+    fn dec_local_raw() {
+        raw {
+            local[0] -= 1;
+        }
+    }
+
+    #[bhav(id = 4101, label = "MutHelperRaw")]
+    fn mut_helper_raw() {
+        let n: i16 = 3;
+        for _ in 0..n {
+            self.hits += 1;
+            dec_local_raw();
+        }
+        return true;
+    }
+
+    interaction "Counted" {
+        autonomy: 10,
+        run(sim) {
+            for i in 1..=4 cancel_on_abort {
+                sleep(1);
+                self.sum += i;
+            }
+        }
+    }
+}
+"#;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("v2-12-loop-probe-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    std::fs::write(dir.join("probe.antics"), src).expect("write probe.antics");
+    let spec = r#"[subject]
+antics = "probe.antics"
+
+[sim]
+
+[[test]]
+name = "mutated local bound runs exact initial count"
+tree = "MutLocal"
+expect = { result = true, attrs = { hits = 3 } }
+
+[[test]]
+name = "mutated field bound runs exact initial count"
+tree = "MutField"
+expect = { result = true, attrs = { hits = 3, limit = 6 } }
+
+[[test]]
+name = "mutated #[slot(0)] bound via local[0] runs exact initial count"
+tree = "MutSlotLocal"
+expect = { result = true, attrs = { hits = 3 } }
+
+[[test]]
+name = "mutated bound via helper raw local[0] runs exact initial count"
+tree = "MutHelperRaw"
+expect = { result = true, attrs = { hits = 3 } }
+
+[[test]]
+name = "range for cancel_on_abort sums 1..=4 when uninterrupted"
+interaction = "Counted"
+expect = { attrs = { sum = 10 } }
+
+[[test]]
+name = "range for cancel_on_abort stops early when cancelled"
+action = "Counted"
+me = "sim"
+turns = 4
+given = { sim = { priority = 0 } }
+expect = { result = true, attrs = { sum = 0 } }
+"#;
+    let spec_path = dir.join("probe.test.toml");
+    std::fs::write(&spec_path, spec).expect("write probe.test.toml");
+    let out = Command::new(env!("CARGO_BIN_EXE_sims-antics"))
+        .arg("test")
+        .arg(&spec_path)
+        .output()
+        .expect("run sims-antics test");
+    assert!(
+        out.status.success(),
+        "loop probe suite failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn removed_keywords_and_malformed_const_forms_produce_crisp_diagnostics() {
+    let obj = |members: &str| format!("object \"Neg\" {{\n    guid: 0x7F90_0020;\n{members}\n}}\n");
+
+    // Removed `sound`, `slot`, `param`, bare binding, `repeat`.
+    expect_err(
+        "removed_sound_obj.antics",
+        &obj("    sound click = preset(\"ui_click\");"),
+        "the 'sound' keyword was removed",
+    );
+    expect_err(
+        "removed_sound_top.antics",
+        "sound click = preset(\"ui_click\");",
+        "the 'sound' keyword was removed",
+    );
+    expect_err(
+        "removed_slot_obj.antics",
+        &obj("    slot front = routing([0.0, -0.75, 0.0]);"),
+        "the 'slot' keyword was removed",
+    );
+    expect_err(
+        "removed_slot_block.antics",
+        &obj("    slot front { kind: routing, offset: [0.0, 0.0, 0.0] }"),
+        "the 'slot' keyword was removed",
+    );
+    expect_err(
+        "removed_slot_top.antics",
+        "slot front = routing([0.0, 0.0, 0.0]);",
+        "the 'slot' keyword was removed",
+    );
+    expect_err(
+        "removed_param_obj.antics",
+        &obj("    param step: i16 = 5;"),
+        "the 'param' keyword was removed",
+    );
+    expect_err(
+        "removed_param_assign.antics",
+        &obj("    param step = 5;"),
+        "the 'param' keyword was removed",
+    );
+    expect_err(
+        "removed_param_top.antics",
+        "param step: i16 = 5;",
+        "the 'param' keyword was removed",
+    );
+    expect_err(
+        "removed_bare_colon.antics",
+        &obj("    energy_step: 20;"),
+        "bare template parameter binding 'energy_step: ...' was removed",
+    );
+    expect_err(
+        "removed_bare_eq.antics",
+        &obj("    energy_step = 20;"),
+        "bare template parameter binding 'energy_step: ...' was removed",
+    );
+    expect_err(
+        "removed_repeat.antics",
+        &obj("    init { repeat 3 { sleep(1); } }"),
+        "the 'repeat' keyword was removed",
+    );
+    expect_err(
+        "removed_labelled_repeat.antics",
+        &obj("    init { 'r: repeat 3 { sleep(1); } }"),
+        "the 'repeat' keyword was removed",
+    );
+
+    // Malformed `const ...: Sound` / `const ...: Slot` / template `const` forms.
+    expect_err(
+        "sound_missing_ty.antics",
+        &obj("    const click = Sound::preset(\"ui_click\");"),
+        "requires type annotation ': Sound'",
+    );
+    expect_err(
+        "sound_missing_init.antics",
+        &obj("    const click: Sound;"),
+        "sound constant 'click' requires an initializer",
+    );
+    expect_err(
+        "sound_unqualified.antics",
+        &obj("    const click: Sound = preset(\"ui_click\");"),
+        "expected 'Sound::preset(...)' or 'Sound::fwav(...)'",
+    );
+    expect_err(
+        "sound_unknown_ctor.antics",
+        &obj("    const click: Sound = Sound::beep(\"ui_click\");"),
+        "unknown Sound constructor 'Sound::beep'",
+    );
+    expect_err(
+        "slot_missing_ty.antics",
+        &obj("    const front = Slot::routing([0.0, -0.75, 0.0]);"),
+        "requires type annotation ': Slot'",
+    );
+    expect_err(
+        "slot_struct_missing_ty.antics",
+        &obj("    const front = Slot { kind: routing };"),
+        "requires type annotation ': Slot'",
+    );
+    expect_err(
+        "slot_missing_init.antics",
+        &obj("    const front: Slot;"),
+        "slot constant 'front' requires an initializer",
+    );
+    expect_err(
+        "slot_unqualified.antics",
+        &obj("    const front: Slot = routing([0.0, -0.75, 0.0]);"),
+        "expected 'Slot::routing(...)', 'Slot::container(...)', or 'Slot { ... }'",
+    );
+    expect_err(
+        "abstract_in_object.antics",
+        &obj("    const step: i16;"),
+        "abstract 'const step: i16;' without a value is only allowed in a 'template'",
+    );
+    expect_err(
+        "override_without_value.antics",
+        r#"template T { const step: i16 = 5; }
+object "O" from T {
+    guid: 0x7F90_0021;
+    const step: i16;
+}"#,
+        "const override 'step' in object 'O' must provide a value",
+    );
+    expect_err(
+        "override_type_mismatch_typed.antics",
+        r#"template T { const step: i16 = 5; }
+object "O" from T {
+    guid: 0x7F90_0022;
+    const step: bool = true;
+}"#,
+        "const 'step' expects i16, found bool",
+    );
+    expect_err(
+        "override_type_mismatch_untyped_int.antics",
+        r#"template T { const flag: bool = false; }
+object "O" from T {
+    guid: 0x7F90_0023;
+    const flag = 1;
+}"#,
+        "const 'flag' expects bool, found integer",
+    );
+    expect_err(
+        "override_type_mismatch_untyped_bool.antics",
+        r#"template T { const step: i16 = 5; }
+object "O" from T {
+    guid: 0x7F90_0024;
+    const step = true;
+}"#,
+        "const 'step' expects i16, found bool",
+    );
+    expect_err(
+        "override_i16_overflow.antics",
+        r#"template T { const step: i16 = 5; }
+object "O" from T {
+    guid: 0x7F90_0025;
+    const step = 70000;
+}"#,
+        "const 'step' expects i16, value 70000 is out of range",
+    );
+    expect_err(
+        "template_untyped_bool.antics",
+        r#"template T { const flag = true; }
+object "O" from T { guid: 0x7F90_0026; }"#,
+        "requires type annotation ': bool'",
+    );
+}
+
+#[test]
+fn unsupported_for_iterators_and_combinators_produce_crisp_diagnostics() {
+    let init = |body: &str| {
+        format!(
+            "object \"ForNeg\" {{\n    guid: 0x7F90_0030;\n    state n: i16 = 0;\n    init {{\n        {body}\n    }}\n}}\n"
+        )
+    };
+    let inter = |body: &str| {
+        format!(
+            "object \"ForNeg\" {{\n    guid: 0x7F90_0031;\n    state n: i16 = 0;\n    interaction \"Go\" {{\n        run(sim) {{\n            {body}\n        }}\n    }}\n}}\n"
+        )
+    };
+
+    let cases: &[(&str, String, &str)] = &[
+        (
+            "step_by_paren",
+            init("for i in (0..10).step_by(2) { self.n += i; }"),
+            "range adapter '.step_by(...)' is not supported",
+        ),
+        (
+            "step_by_bare",
+            init("for i in 0..10.step_by(2) { self.n += i; }"),
+            "range adapter '.step_by(...)' is not supported",
+        ),
+        (
+            "enumerate_range",
+            init("for i in (0..5).enumerate() { self.n += i; }"),
+            "iterator adapter '.enumerate()' is not supported",
+        ),
+        (
+            "tuple_destructure",
+            init("for (i, x) in 0..5 { self.n += i; }"),
+            "destructuring patterns like 'for (i, x) in ...' are not supported",
+        ),
+        (
+            "chained_after_rev",
+            init("for i in (0..5).rev().take(2) { self.n += i; }"),
+            "chained range adapter '.take(...)' after '.rev()' is not supported",
+        ),
+        (
+            "take_adapter",
+            init("for i in (0..5).take(2) { self.n += i; }"),
+            "iterator adapter '.take(...)' is not supported",
+        ),
+        (
+            "skip_adapter",
+            init("for i in (0..5).skip(1) { self.n += i; }"),
+            "iterator adapter '.skip(...)' is not supported",
+        ),
+        (
+            "filter_adapter",
+            init("for i in (0..5).filter(1) { self.n += i; }"),
+            "iterator adapter '.filter(...)' is not supported",
+        ),
+        (
+            "map_adapter",
+            init("for i in (0..5).map(1) { self.n += i; }"),
+            "iterator adapter '.map(...)' is not supported",
+        ),
+        (
+            "paren_range_no_rev",
+            init("for i in (0..5) { self.n += i; }"),
+            "parenthesized range '(a..b)' is only used with '.rev()'",
+        ),
+        (
+            "rev_without_parens",
+            init("for i in 0..5.rev() { self.n += i; }"),
+            "range adapter '.rev()' requires parentheses around the range",
+        ),
+        (
+            "iter_method",
+            init("for x in items.iter() { self.n += x; }"),
+            "iterator method '.iter(...)' is not supported",
+        ),
+        (
+            "into_iter_method",
+            init("for x in items.into_iter() { self.n += x; }"),
+            "iterator method '.into_iter(...)' is not supported",
+        ),
+        (
+            "bare_collection",
+            init("for x in items { self.n += x; }"),
+            "unsupported 'for' iterator 'items'",
+        ),
+        (
+            "array_literal",
+            init("for x in [1, 2, 3] { self.n += x; }"),
+            "iterating over array/slice literals",
+        ),
+        (
+            "slice_literal",
+            init("for x in &[1, 2, 3] { self.n += x; }"),
+            "iterating over array/slice literals",
+        ),
+        (
+            "ref_collection",
+            init("for x in &items { self.n += x; }"),
+            "iterating over references ('&...') is not supported",
+        ),
+        (
+            "open_start",
+            init("for i in ..5 { self.n += i; }"),
+            "open-start ranges ('..n' / '..=n') are not supported",
+        ),
+        (
+            "open_start_inclusive",
+            init("for i in ..=5 { self.n += i; }"),
+            "open-start ranges ('..n' / '..=n') are not supported",
+        ),
+        (
+            "open_start_rev",
+            init("for i in (..5).rev() { self.n += i; }"),
+            "open-start ranges ('..n' / '..=n') are not supported",
+        ),
+        (
+            "open_end",
+            init("for i in 0.. { self.n += i; }"),
+            "open-ended range 'a..' is not supported",
+        ),
+        (
+            "object_iter_adapter",
+            inter("for s in lot.sims().enumerate() { self.n += 1; }"),
+            "iterator adapter '.enumerate(...)' is not supported on object iterators",
+        ),
+        (
+            "cancel_on_abort_object_iter",
+            inter("for s in lot.sims() cancel_on_abort { self.n += 1; }"),
+            "'cancel_on_abort' is only supported on 'while' and range 'for' loops",
+        ),
+        (
+            "cancel_on_abort_in_init",
+            init("for _ in 0..3 cancel_on_abort { self.n += 1; }"),
+            "'cancel_on_abort' requires a Sim interaction context",
+        ),
+        (
+            "cancel_on_abort_in_defer",
+            inter("defer { for _ in 0..2 cancel_on_abort { self.n += 1; } }"),
+            "'cancel_on_abort' is not allowed inside a 'defer' block",
+        ),
+        (
+            "non_i16_bound",
+            init("for _ in 0..true { self.n += 1; }"),
+            "range bounds must be i16",
+        ),
+    ];
+
+    for (name, src, needle) in cases {
+        expect_err(name, src, needle);
+    }
+}
+
+#[test]
+fn review_round1_regressions() {
+    // Medium 1: `cancel_on_abort` remains a valid identifier as a range upper bound, including
+    // when followed by a second `cancel_on_abort` modifier.
+    let bound_named_cancel = r#"object "CancelIdent" {
+    guid: 0x7F90_0040;
+    state total: i16 = 0;
+
+    interaction "Go" {
+        autonomy: 10,
+        run(sim) {
+            let cancel_on_abort: i16 = 3;
+            for i in 0..cancel_on_abort {
+                self.total += i;
+            }
+            for i in 0..cancel_on_abort cancel_on_abort {
+                sleep(1);
+                self.total += i;
+            }
+        }
+    }
+}
+"#;
+    compile_ok("cancel_ident.antics", bound_named_cancel);
+
+    // Medium 2: cross-kind `const` collisions (same object and inherited template) are rejected.
+    expect_err(
+        "cross_kind_sound_i16.antics",
+        r#"object "Clash" {
+    guid: 0x7F90_0041;
+    const x: Sound = Sound::fwav(7);
+    const x: i16 = 3;
+}"#,
+        "duplicate const 'x'",
+    );
+    expect_err(
+        "cross_kind_sound_slot.antics",
+        r#"object "Clash" {
+    guid: 0x7F90_0042;
+    const x: Sound = Sound::fwav(7);
+    const x: Slot = Slot::routing([0.0, 0.0, 0.0]);
+}"#,
+        "duplicate const 'x'",
+    );
+    expect_err(
+        "cross_kind_inherited_param_sound.antics",
+        r#"template Base {
+    const x: i16 = 3;
+}
+object "Clash" from Base {
+    guid: 0x7F90_0043;
+    const x: Sound = Sound::fwav(7);
+}"#,
+        "duplicate const 'x'",
+    );
+    expect_err(
+        "cross_kind_inherited_sound_param.antics",
+        r#"template Base {
+    const x: Sound = Sound::fwav(7);
+}
+object "Clash" from Base {
+    guid: 0x7F90_0044;
+    const x: i16 = 3;
+}"#,
+        "duplicate const 'x'",
+    );
+    expect_err(
+        "cross_kind_inherited_slot_const.antics",
+        r#"template Base {
+    const x: Slot = Slot::routing([0.0, 0.0, 0.0]);
+}
+object "Clash" from Base {
+    guid: 0x7F90_0045;
+    const x = 1;
+}"#,
+        "duplicate const 'x'",
+    );
+
+    // Low 1: `repeat` is usable as a local variable or function name in statements, while
+    // `repeat (expr) { ... }` still produces the removed-keyword migration error.
+    let repeat_as_ident = r#"object "RepeatIdent" {
+    guid: 0x7F90_0046;
+    state total: i16 = 0;
+
+    fn repeat(x: i16) {
+        self.total += x;
+    }
+
+    init {
+        let mut repeat: i16 = 3;
+        repeat += 1;
+        repeat = repeat + 2;
+        self.total = repeat;
+    }
+
+    #[bhav(id = 4098, label = "CallRepeat")]
+    fn call_repeat() {
+        repeat(4);
+        return true;
+    }
+}
+"#;
+    compile_ok("repeat_ident.antics", repeat_as_ident);
+    expect_err(
+        "removed_repeat_paren.antics",
+        r#"object "Bad" {
+    guid: 0x7F90_0047;
+    init {
+        repeat (1 + 2) {
+            sleep(1);
+        }
+    }
+}"#,
+        "the 'repeat' keyword was removed",
+    );
+
+    // Low 2: `shadowed_const` catches block `const` bindings shadowing inherited template consts,
+    // while legitimate child overrides of template consts do not warn.
+    let inherited_shadow = r#"template Base {
+    const X: i16 = 3;
+}
+
+object "Child" from Base {
+    guid: 0x7F90_0048;
+    state n: i16 = 0;
+
+    init {
+        const X = if true { 2 } else { 3 };
+        self.n = X;
+    }
+}
+"#;
+    compile_ok("inherited_shadow.antics", inherited_shadow);
+    let diags = lint_v2_source(inherited_shadow, "inherited_shadow.antics").expect("lint");
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.rule == "shadowed_const" && d.message.contains("`X`")),
+        "expected shadowed_const for block const shadowing inherited template const: {diags:#?}"
+    );
+}
+
+#[test]
+fn review_round2_regressions() {
+    // Medium 1: `repeat` works as a normal identifier at the start of tail/binary expressions
+    // (`repeat + 1`, `repeat - 1`, `repeat as i16`, etc.), while `repeat 3 { ... }` still errors.
+    let repeat_in_expr = r#"fn next(repeat: i16) -> i16 {
+    repeat + 1
+}
+
+fn prev(repeat: i16) -> i16 {
+    repeat - 1
+}
+
+object "RepeatExpr" {
+    guid: 0x7F90_0050;
+    state total: i16 = 0;
+
+    init {
+        let a: i16 = next(2);
+        let b: i16 = prev(5);
+        self.total = a + b;
+    }
+}
+"#;
+    compile_ok("repeat_in_expr.antics", repeat_in_expr);
+    expect_err(
+        "removed_repeat_expr_count.antics",
+        r#"object "Bad" {
+    guid: 0x7F90_0051;
+    init {
+        let n: i16 = 2;
+        repeat n + 1 {
+            sleep(1);
+        }
+    }
+}"#,
+        "the 'repeat' keyword was removed",
+    );
+
+    // Medium 2: untyped template override `const X = 2;` for a template tuning `const X: i16;`
+    // must NOT trigger `unused_decl`, while an unrelated unused `const Y = 3;` still does.
+    let same_file_override = r#"template Base {
+    const X: i16;
+}
+
+object "Probe" from Base {
+    guid: 0x7F90_0052;
+    const X = 2;
+    const UNUSED = 9;
+}
+"#;
+    compile_ok("same_file_override.antics", same_file_override);
+    let diags = lint_v2_source(same_file_override, "same_file_override.antics").expect("lint");
+    assert!(
+        !diags
+            .iter()
+            .any(|d| d.rule == "unused_decl" && d.message.contains("`X`")),
+        "required template override `X` must not warn unused_decl: {diags:#?}"
+    );
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.rule == "unused_decl" && d.message.contains("`UNUSED`")),
+        "unrelated unused constant `UNUSED` must still warn unused_decl: {diags:#?}"
+    );
+
+    // Low 1: cross-file template inheritance reports both `unused_decl` on non-override consts
+    // and `shadowed_const` on block consts shadowing inherited template constants when both
+    // files are linted together (while still avoiding false positives on legitimate overrides).
+    let base_src = r#"pub template Base {
+    const Z: i16 = 3;
+}
+"#;
+    let child_src = r#"use crate::base::Base;
+
+object "Probe" from Base {
+    guid: 0x7F90_0053;
+    const UNUSED = 1;
+
+    init {
+        const Z = if true { 1 } else { 2 };
+        self.graphic = Z;
+    }
+}
+"#;
+    let cross_diags = lint_v2_sources(&[
+        LintInput {
+            name: "base.antics".to_owned(),
+            source: base_src.to_owned(),
+            path: None,
+            pack_dir: None,
+        },
+        LintInput {
+            name: "child.antics".to_owned(),
+            source: child_src.to_owned(),
+            path: None,
+            pack_dir: None,
+        },
+    ])
+    .expect("cross-file lint");
+    assert!(
+        cross_diags
+            .iter()
+            .any(|d| d.rule == "unused_decl" && d.message.contains("`UNUSED`")),
+        "expected unused_decl for `UNUSED` in cross-file lint: {cross_diags:#?}"
+    );
+    assert!(
+        cross_diags
+            .iter()
+            .any(|d| d.rule == "shadowed_const" && d.message.contains("`Z`")),
+        "expected shadowed_const for block `Z` shadowing cross-file template `Base`: {cross_diags:#?}"
+    );
+
+    // Low 2: closure adapters in `for` loops report crisp iterator diagnostics rather than
+    // failing with `expected expression, found Pipe`.
+    expect_err(
+        "for_iter_map_closure.antics",
+        r#"object "Bad" {
+    guid: 0x7F90_0054;
+    state n: i16 = 0;
+    init {
+        for i in values.iter().map(|x| x) {
+            self.n += i;
+        }
+    }
+}"#,
+        "iterator method '.iter(...)' is not supported",
+    );
+    expect_err(
+        "for_filter_closure.antics",
+        r#"object "Bad" {
+    guid: 0x7F90_0055;
+    state n: i16 = 0;
+    init {
+        for i in values.filter(|x| x > 0) {
+            self.n += i;
+        }
+    }
+}"#,
+        "iterator method '.filter(...)' is not supported",
+    );
+    expect_err(
+        "for_range_filter_closure.antics",
+        r#"object "Bad" {
+    guid: 0x7F90_0056;
+    state n: i16 = 0;
+    init {
+        for i in 0..5.filter(|x| x > 0) {
+            self.n += i;
+        }
+    }
+}"#,
+        "iterator adapter '.filter(...)' is not supported",
+    );
+}

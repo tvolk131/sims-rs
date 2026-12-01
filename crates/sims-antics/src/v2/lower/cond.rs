@@ -1406,7 +1406,6 @@ impl<'a> TreeLowerer<'a> {
             V2Stmt::If { cond, .. } | V2Stmt::While { cond, .. } => {
                 self.expr_starts_with_infallible_test(cond)
             }
-            V2Stmt::Repeat { count, .. } => self.is_infallible_plain_operand(count),
             V2Stmt::ForEach { iter, .. } => match iter {
                 ForEachIter::ObjectsByGuid(_)
                 | ForEachIter::LotSims

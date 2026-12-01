@@ -135,7 +135,7 @@ mod labels {
     }
 
     #[bhav(id = 4201)] fn counted() {
-        'r: repeat 4 {
+        'r: for _ in 0..4 {
             self.n += 1;
             loop {
                 self.m += 1;
@@ -268,7 +268,7 @@ expect = { attrs = { k = 2, busy = 0 } }
     fn crossing_jumps_restore_and_clean_up() {
         let src = obj(
             "",
-            "'r: repeat 4 { self.n += 1; for p in objects_of::<Self>() { if p.n == 1 { continue 'r; } p.m = 2; } }",
+            "'r: for _ in 0..4 { self.n += 1; for p in objects_of::<Self>() { if p.n == 1 { continue 'r; } p.m = 2; } }",
         );
         let lines = tree_lines(&air(&src), "t");
         let at = lines

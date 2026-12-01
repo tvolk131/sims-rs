@@ -460,7 +460,7 @@ pub enum MetaFieldKind {
     SemiGlobal(String),
 }
 
-/// Compile-time tuning parameter declaration (`param name: i16 [= default];` or `bool`).
+/// Overridable compile-time tuning constant (`const name: i16 [= default];` or `bool`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParamDecl {
     pub span: Span,
@@ -481,7 +481,7 @@ pub enum ParamValue {
     Bool(bool),
 }
 
-/// Template parameter binding (`energy_step: 20;` or `param energy_step = 20;`).
+/// Untyped boolean template constant override (`const initial_power = true;`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParamAssignDecl {
     pub span: Span,
@@ -517,7 +517,7 @@ pub enum StateInitValue {
     BitOr(Span, Box<StateInitValue>, Box<StateInitValue>),
 }
 
-/// Typed sound declaration (`sound settle = preset("soft_thud");`).
+/// Typed sound constant (`const settle: Sound = Sound::preset("soft_thud");`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SoundDecl {
     pub span: Span,
@@ -529,7 +529,7 @@ pub struct SoundDecl {
     pub explicit_id: Option<u16>,
 }
 
-/// Typed routing/container slot declaration (`slot use_slot { ... }`).
+/// Typed routing/container slot constant (`const front: Slot = Slot::routing([0.0, -0.75, 0.0]);` or `Slot { ... }`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SlotDecl {
     pub span: Span,
@@ -743,14 +743,6 @@ pub enum V2Stmt {
         span: Span,
         body: Vec<V2Stmt>,
     },
-    Repeat {
-        span: Span,
-        count: V2Expr,
-        cancel_on_abort: bool,
-        body: Vec<V2Stmt>,
-        /// `'label: repeat ..`: the name `break 'label;` / `continue 'label;` use.
-        label: Option<String>,
-    },
     While {
         span: Span,
         cond: V2Expr,
@@ -763,6 +755,8 @@ pub enum V2Stmt {
         span: Span,
         binding: String,
         iter: ForEachIter,
+        /// `for _ in 0..n cancel_on_abort { ... }` / `for i in a..b cancel_on_abort { ... }`.
+        cancel_on_abort: bool,
         body: Vec<V2Stmt>,
         /// Runs on iterator exhaustion, outside the scope of the loop binding.
         else_body: Option<Vec<V2Stmt>>,

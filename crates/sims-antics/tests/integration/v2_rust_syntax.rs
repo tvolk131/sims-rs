@@ -407,8 +407,8 @@ fn bcon_paths_read_like_fields() {
 fn fwav_sounds_match_preset_ids() {
     let src = |a: &str, b: &str| {
         obj(&format!(
-            "    sound ping = {a};
-    sound pong = {b};
+            "    const ping: Sound = {a};
+    const pong: Sound = {b};
     interaction \"Use\" {{
         run(sim) {{
             play_sound(ping);
@@ -419,10 +419,10 @@ fn fwav_sounds_match_preset_ids() {
     };
     assert_same(
         "fwav",
-        &src("fwav(6, wav: \"probe_ping\")", "fwav(9)"),
+        &src("Sound::fwav(6, wav: \"probe_ping\")", "Sound::fwav(9)"),
         &src(
-            "preset(\"ui_click\", wav: \"probe_ping\", id: 6)",
-            "preset(\"ui_click\", id: 9)",
+            "Sound::preset(\"ui_click\", wav: \"probe_ping\", id: 6)",
+            "Sound::preset(\"ui_click\", id: 9)",
         ),
     );
 }
@@ -456,7 +456,7 @@ fn const_params_specialize_and_require_constants() {
     );
     // A tunable `param` is a run-time BCON read, not a constant.
     expect_err(
-        &obj("    param k_tuning: i16 = 1;
+        &obj("    const k_tuning: i16 = 1;
     fn pick(const k: i16) {
         const X = if k == 1 { 10 } else { 20 };
         self.n = X;
@@ -549,7 +549,7 @@ fn temp_range_loops_count_in_the_temp() {
 fn methods_match_the_call_forms() {
     assert_same(
         "methods",
-        &obj("    sound ping = fwav(3);
+        &obj("    const ping: Sound = Sound::fwav(3);
     interaction \"Use\" {
         run(sim) {
             self.play_sound(ping);
@@ -557,7 +557,7 @@ fn methods_match_the_call_forms() {
             sim.debit_funds(5, category: 2);
         }
     }"),
-        &obj("    sound ping = fwav(3);
+        &obj("    const ping: Sound = Sound::fwav(3);
     interaction \"Use\" {
         run(sim) {
             play_sound(ping);
@@ -796,7 +796,7 @@ fn me_reads_like_the_sim_handle_in_inherit_trees() {
             "object \"Syntax Probe\" {{
     guid: 0x7F50_0001;
     state n: i16;
-    sound ding = preset(\"ui_click\", wav: \"probe_ding\");
+    const ding: Sound = Sound::preset(\"ui_click\", wav: \"probe_ding\");
 
     #[bhav(id = 4100, label = \"me probe\", context = inherit)]
     fn me_probe() -> bool {{

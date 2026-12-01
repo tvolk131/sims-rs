@@ -341,84 +341,6 @@ impl<'a> TreeLowerer<'a> {
                 }
                 Ok(())
             }
-            V2Stmt::Repeat {
-                span,
-                count,
-                cancel_on_abort,
-                body,
-                label,
-            } => {
-                let jump = self.loop_label(*span, label.as_deref(), body)?;
-                let lp = air_label_prefix(jump.as_ref());
-                self.note_loop_raw_cursor(None, body);
-                if *cancel_on_abort && matches!(self.tree_ctx, TreeContext::ObjectSelf) {
-                    return Err(Error::at(
-                        *span,
-                        "'cancel_on_abort' requires a Sim interaction context (not available in init/main)",
-                    ));
-                }
-                if *cancel_on_abort && self.in_defer() {
-                    return Err(Error::at(
-                        *span,
-                        "'cancel_on_abort' is not allowed inside a 'defer' block",
-                    ));
-                }
-                let (limit_air, _) = self.lower_value_expr(count)?;
-                let cancel_flag = if *cancel_on_abort {
-                    let f = self.fresh("abort");
-                    self.line(format!("let {f} = 0;"));
-                    Some(f)
-                } else {
-                    None
-                };
-                let counter = self.fresh("rep");
-                self.line(format!("let {counter} = 0;"));
-                self.line(format!("{lp}while {counter} < {limit_air} {{"));
-                self.em.indent();
-                let after_loop = self.next_ignores_last_result;
-                self.push_scope(ScopeFrame {
-                    cleanups: Vec::new(),
-                    is_loop_body: true,
-                    is_fn_root: false,
-                    is_air_while: true,
-                    owner_defer_id: self.current_defer_id,
-                    cancel_flag: cancel_flag.clone(),
-                    restore_stack_on_break: false,
-                    continue_step: Some(ContinueStep::Counter(counter.clone())),
-                    jump,
-                    break_ignores_last_result: after_loop,
-                    continue_ignores_last_result: true,
-                    ..ScopeFrame::block()
-                });
-                if let Some(flag) = &cancel_flag {
-                    self.line("if my.person.priority == 0 {".to_owned());
-                    self.em.indent();
-                    self.emit_store(flag, ":=", "1");
-                    self.line("break;".to_owned());
-                    self.em.dedent();
-                    self.line("}".to_owned());
-                }
-                self.next_ignores_last_result = true;
-                let res = self.lower_stmts(body);
-                self.next_ignores_last_result = after_loop;
-                let pop_res = self.pop_scope_and_run_cleanups();
-                self.line(format!("{counter} += 1;"));
-                self.em.dedent();
-                self.line("}".to_owned());
-                res.and(pop_res)?;
-                if let Some(inner_flag) = &cancel_flag
-                    && let Some((_, outer_flag)) = self.enclosing_cancel_flag()
-                {
-                    self.line(format!("if {inner_flag} != 0 {{"));
-                    self.em.indent();
-                    self.emit_store(&outer_flag, ":=", "1");
-                    self.em.dedent();
-                    self.line("}".to_owned());
-                }
-                self.emit_inline_fn_return_propagation(None)?;
-                self.emit_cancel_propagation(None)?;
-                Ok(())
-            }
             V2Stmt::While {
                 span,
                 cond,
@@ -582,6 +504,7 @@ impl<'a> TreeLowerer<'a> {
                 span,
                 binding,
                 iter,
+                cancel_on_abort,
                 body,
                 else_body,
                 label,
@@ -601,8 +524,37 @@ impl<'a> TreeLowerer<'a> {
                     temp,
                 } = iter
                 {
-                    return self
-                        .lower_range_for(binding, start, end, *inclusive, *rev, *temp, body, jump);
+                    if *cancel_on_abort && matches!(self.tree_ctx, TreeContext::ObjectSelf) {
+                        return Err(Error::at(
+                            *span,
+                            "'cancel_on_abort' requires a Sim interaction context (not available in init/main)",
+                        ));
+                    }
+                    if *cancel_on_abort && self.in_defer() {
+                        return Err(Error::at(
+                            *span,
+                            "'cancel_on_abort' is not allowed inside a 'defer' block",
+                        ));
+                    }
+                    if binding == "_"
+                        && !*inclusive
+                        && !*rev
+                        && temp.is_none()
+                        && matches!(start, V2Expr::Int(_, 0))
+                    {
+                        return self.lower_counted_for(end, *cancel_on_abort, body, jump);
+                    }
+                    return self.lower_range_for(
+                        binding,
+                        start,
+                        end,
+                        *inclusive,
+                        *rev,
+                        *temp,
+                        *cancel_on_abort,
+                        body,
+                        jump,
+                    );
                 }
                 if else_body.as_deref().is_some_and(stmts_exit_loop) {
                     return Err(Error::at(
@@ -1352,6 +1304,198 @@ impl<'a> TreeLowerer<'a> {
     /// - `(a..b).rev()` → `i := b; while i dec_gt a - 1 { ... }` (literal bounds above -32768);
     /// - `(a..=b).rev()` → the same with `b + 1` (literal `b < 32767` too).
     ///
+    /// Whether `expr` (or any inline helper it calls) mentions `local[...]` or calls a helper
+    /// containing `raw { ... }` or `local[...]`.
+    fn expr_may_alias_local(
+        &self,
+        expr: &V2Expr,
+        owner_mod: &str,
+        allow_local: bool,
+        depth: usize,
+    ) -> bool {
+        let mut aliased = false;
+        super::specialize::visit_expr(expr, &mut |e| {
+            if aliased {
+                return;
+            }
+            match e {
+                V2Expr::Ident(_, n) if n == "local" => {
+                    aliased = true;
+                }
+                V2Expr::Call { callee, .. } => match callee.as_ref() {
+                    V2Expr::Ident(_, fname) => {
+                        if let Some((fn_mod, fn_decl, is_local)) =
+                            self.env.lookup_fn(owner_mod, fname, allow_local)
+                            && (self.stmts_may_alias_local(
+                                &fn_decl.body,
+                                &fn_mod,
+                                is_local,
+                                depth + 1,
+                            ) || fn_decl
+                                .params
+                                .iter()
+                                .filter_map(|p| p.default.as_ref())
+                                .any(|def| {
+                                    self.expr_may_alias_local(def, &fn_mod, is_local, depth + 1)
+                                }))
+                        {
+                            aliased = true;
+                        }
+                    }
+                    V2Expr::Path(_, segs) => {
+                        // An `extern mod` call runs in its own BHAV frame; any other
+                        // path call may inline a helper into this frame.
+                        let is_extern = segs.len() == 2
+                            && self
+                                .env
+                                .lookup_extern_mod(owner_mod, &segs[0], allow_local)
+                                .is_some();
+                        if !is_extern {
+                            aliased = true;
+                        }
+                    }
+                    _ => {
+                        aliased = true;
+                    }
+                },
+                _ => {}
+            }
+        });
+        aliased
+    }
+
+    /// Whether `stmts` (or any inline helper they call) contains a `raw { ... }` block or an
+    /// explicit `local[...]` reference that could alias a local variable in the caller's frame.
+    fn stmts_may_alias_local(
+        &self,
+        stmts: &[V2Stmt],
+        owner_mod: &str,
+        allow_local: bool,
+        depth: usize,
+    ) -> bool {
+        if depth > MAX_INLINE_DEPTH {
+            return true;
+        }
+        for stmt in stmts {
+            if matches!(stmt, V2Stmt::RawAir { .. }) {
+                return true;
+            }
+            for expr in super::specialize::stmt_exprs(stmt) {
+                if self.expr_may_alias_local(expr, owner_mod, allow_local, depth) {
+                    return true;
+                }
+            }
+            for sub in super::specialize::stmt_bodies(stmt) {
+                if self.stmts_may_alias_local(sub, owner_mod, allow_local, depth) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Counted loop fast path for `for _ in 0..N [cancel_on_abort] { ... }`.
+    /// Lowers directly to `let __rep = 0; while __rep < limit { ...; __rep += 1; }`, preserving
+    /// compact BHAV codegen (byte-identical to the removed `repeat N` form) while snapshotting
+    /// any upper bound that the loop body could mutate.
+    fn lower_counted_for(
+        &mut self,
+        end: &V2Expr,
+        cancel_on_abort: bool,
+        body: &[V2Stmt],
+        jump: Option<JumpLabel>,
+    ) -> Result<()> {
+        let lp = air_label_prefix(jump.as_ref());
+        let (mut limit_air, limit_ty) = self.lower_value_expr(end)?;
+        if !i16_like(&limit_ty) {
+            return Err(Error::at(
+                end.span(),
+                format!(
+                    "range bounds must be i16, found '{}'",
+                    self.env.display_value_type(&limit_ty)
+                ),
+            ));
+        }
+        let stable = self.try_const_i16_air_operand(end)?.is_some()
+            || matches!(
+                end,
+                V2Expr::Ident(_, name)
+                    if match self.lookup_var(name) {
+                        Some(Binding::ConstI16 { .. }) => true,
+                        Some(Binding::Local { air_name, .. }) => {
+                            !air_name.starts_with("__slot")
+                                && !self.stmts_write_ident(body, name)?
+                                && !self.stmts_may_alias_local(
+                                    body,
+                                    &self.owner_module,
+                                    self.in_object_scope,
+                                    0,
+                                )
+                        }
+                        _ => false,
+                    }
+            );
+        if !stable {
+            let snap = self.fresh("range");
+            self.emit_let(&snap, &limit_air);
+            limit_air = snap;
+        }
+        let cancel_flag = if cancel_on_abort {
+            let f = self.fresh("abort");
+            self.line(format!("let {f} = 0;"));
+            Some(f)
+        } else {
+            None
+        };
+        let counter = self.fresh("rep");
+        self.line(format!("let {counter} = 0;"));
+        self.line(format!("{lp}while {counter} < {limit_air} {{"));
+        self.em.indent();
+        let after_loop = self.next_ignores_last_result;
+        self.push_scope(ScopeFrame {
+            cleanups: Vec::new(),
+            is_loop_body: true,
+            is_fn_root: false,
+            is_air_while: true,
+            owner_defer_id: self.current_defer_id,
+            cancel_flag: cancel_flag.clone(),
+            restore_stack_on_break: false,
+            continue_step: Some(ContinueStep::Counter(counter.clone())),
+            jump,
+            break_ignores_last_result: after_loop,
+            continue_ignores_last_result: true,
+            ..ScopeFrame::block()
+        });
+        if let Some(flag) = &cancel_flag {
+            self.line("if my.person.priority == 0 {".to_owned());
+            self.em.indent();
+            self.emit_store(flag, ":=", "1");
+            self.line("break;".to_owned());
+            self.em.dedent();
+            self.line("}".to_owned());
+        }
+        self.next_ignores_last_result = true;
+        let res = self.lower_stmts(body);
+        self.next_ignores_last_result = after_loop;
+        let pop_res = self.pop_scope_and_run_cleanups();
+        self.line(format!("{counter} += 1;"));
+        self.em.dedent();
+        self.line("}".to_owned());
+        res.and(pop_res)?;
+        if let Some(inner_flag) = &cancel_flag
+            && let Some((_, outer_flag)) = self.enclosing_cancel_flag()
+        {
+            self.line(format!("if {inner_flag} != 0 {{"));
+            self.em.indent();
+            self.emit_store(&outer_flag, ":=", "1");
+            self.em.dedent();
+            self.line("}".to_owned());
+        }
+        self.emit_inline_fn_return_propagation(None)?;
+        self.emit_cancel_propagation(None)?;
+        Ok(())
+    }
+
     /// Every other range (a run-time inclusive or reversed bound, or a literal one at the i16
     /// edge) uses the edge-safe form `if a < b { i := first; while true { ...; if i == last {
     /// break; } i ±= 1; } }`, which never steps past the last value. Non-literal bounds are read
@@ -1365,11 +1509,12 @@ impl<'a> TreeLowerer<'a> {
         inclusive: bool,
         rev: bool,
         temp: Option<u8>,
+        cancel_on_abort: bool,
         body: &[V2Stmt],
         jump: Option<JumpLabel>,
     ) -> Result<()> {
         let lp = air_label_prefix(jump.as_ref());
-        if self.stmts_write_ident(body, binding)? {
+        if binding != "_" && self.stmts_write_ident(body, binding)? {
             return Err(Error::at(
                 start.span(),
                 format!("the range loop variable '{binding}' is read-only"),
@@ -1401,10 +1546,23 @@ impl<'a> TreeLowerer<'a> {
         };
         let lo = snapshot(self, start)?;
         let hi = snapshot(self, end)?;
+        let cancel_flag = if cancel_on_abort {
+            let f = self.fresh("abort");
+            self.line(format!("let {f} = 0;"));
+            Some(f)
+        } else {
+            None
+        };
         // `#[temp(N)]`: the counter is `temp[N]` itself, set by a plain store.
         let iter_var = match temp {
             Some(t) => format!("temp[{t}]"),
-            None => self.fresh(&format!("v_{binding}")),
+            None => {
+                if binding == "_" {
+                    self.fresh("range_i")
+                } else {
+                    self.fresh(&format!("v_{binding}"))
+                }
+            }
         };
         let set_iter = |c: &mut Self, value: &str| {
             if temp.is_some() {
@@ -1493,7 +1651,7 @@ impl<'a> TreeLowerer<'a> {
             is_fn_root: false,
             is_air_while: true,
             owner_defer_id: self.current_defer_id,
-            cancel_flag: None,
+            cancel_flag: cancel_flag.clone(),
             restore_stack_on_break: false,
             continue_step: edge_step.clone(),
             jump,
@@ -1501,20 +1659,30 @@ impl<'a> TreeLowerer<'a> {
             continue_ignores_last_result: true,
             ..ScopeFrame::block()
         });
+        if let Some(flag) = &cancel_flag {
+            self.line("if my.person.priority == 0 {".to_owned());
+            self.em.indent();
+            self.emit_store(flag, ":=", "1");
+            self.line("break;".to_owned());
+            self.em.dedent();
+            self.line("}".to_owned());
+        }
         // A `#[temp]` counter is a read-only operand, not a frame local: a helper it is passed
         // to gets its own copy.
-        let counter = if temp.is_some() {
-            Binding::Operand {
-                air: iter_var.clone(),
-                ty: ValueType::I16,
-            }
-        } else {
-            Binding::Local {
-                air_name: iter_var.clone(),
-                ty: ValueType::I16,
-            }
-        };
-        self.bind_var(binding.to_owned(), counter);
+        if binding != "_" {
+            let counter = if temp.is_some() {
+                Binding::Operand {
+                    air: iter_var.clone(),
+                    ty: ValueType::I16,
+                }
+            } else {
+                Binding::Local {
+                    air_name: iter_var.clone(),
+                    ty: ValueType::I16,
+                }
+            };
+            self.bind_var(binding.to_owned(), counter);
+        }
         let (body_mark, raw_before) = (self.em.mark(), self.raw_blocks);
         let in_temp_loop = usize::from(temp.is_some());
         self.temp_loops += in_temp_loop;
@@ -1535,6 +1703,15 @@ impl<'a> TreeLowerer<'a> {
         res.and(pop_res)?;
         if temp.is_some() {
             self.check_temp_counter_untouched(start.span(), &iter_var, body_mark, raw_before)?;
+        }
+        if let Some(inner_flag) = &cancel_flag
+            && let Some((_, outer_flag)) = self.enclosing_cancel_flag()
+        {
+            self.line(format!("if {inner_flag} != 0 {{"));
+            self.em.indent();
+            self.emit_store(&outer_flag, ":=", "1");
+            self.em.dedent();
+            self.line("}".to_owned());
         }
         self.emit_inline_fn_return_propagation(None)?;
         self.emit_cancel_propagation(None)?;

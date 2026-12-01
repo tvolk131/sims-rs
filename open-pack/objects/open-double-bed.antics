@@ -38,21 +38,21 @@ object "Open Double Bed" from BedBase {
         },
     ];
 
-    sleep_cycles: 5;
-    energy_step: 24;
-    comfort_step: 10;
-    max_entry_energy: 85;
-    wake_energy: 95;
+    const sleep_cycles: i16 = 5;
+    const energy_step: i16 = 24;
+    const comfort_step: i16 = 10;
+    const max_entry_energy: i16 = 85;
+    const wake_energy: i16 = 95;
 
     state occupancy: BedSide = BedSide::None;
     state reserved: i16 = 0; // antics-lint: allow(unused_decl) keeps the attribute layout of saved lots
     state completed_cycles: i16 = 0;
 
-    sound settle = preset("soft_thud", wav: "open_double_bed_settle");
-    sound wake = preset("wood_creak", wav: "open_double_bed_wake");
+    const settle: Sound = Sound::preset("soft_thud", wav: "open_double_bed_settle");
+    const wake: Sound = Sound::preset("wood_creak", wav: "open_double_bed_wake");
 
-    slot left_entry = routing([-0.85, 0.0, 0.0], facing: west);
-    slot right_entry = routing([1.85, 0.0, 0.0], facing: east);
+    const left_entry: Slot = Slot::routing([-0.85, 0.0, 0.0], facing: west);
+    const right_entry: Slot = Slot::routing([1.85, 0.0, 0.0], facing: east);
 
     fn sync_occupancy() {
         for part in self.parts() {

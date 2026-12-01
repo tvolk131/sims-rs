@@ -104,10 +104,6 @@ pub(super) fn stmts_mutate_or_borrow_ident_in(
         V2Stmt::Defer { body, .. } | V2Stmt::Block { body, .. } => {
             stmts_mutate_or_borrow_ident_in(body, target_name, w)
         }
-        V2Stmt::Repeat { count, body, .. } => {
-            expr_borrows_ident_in(count, target_name, w)
-                || stmts_mutate_or_borrow_ident_in(body, target_name, w)
-        }
         V2Stmt::While { cond, body, .. } => {
             expr_borrows_ident_in(cond, target_name, w)
                 || stmts_mutate_or_borrow_ident_in(body, target_name, w)
@@ -349,9 +345,7 @@ fn jumps_out_by_label_except(stmts: &[V2Stmt], own: Option<&str>) -> bool {
                     return !inner.contains(&l.as_str()) && own != Some(l.as_str());
                 }
                 V2Stmt::Block { label, .. } => Some(label.as_str()),
-                V2Stmt::Repeat { label, .. }
-                | V2Stmt::While { label, .. }
-                | V2Stmt::ForEach { label, .. } => label.as_deref(),
+                V2Stmt::While { label, .. } | V2Stmt::ForEach { label, .. } => label.as_deref(),
                 _ => None,
             };
             inner.extend(own_label);
@@ -432,7 +426,6 @@ pub(super) fn stmts_have_return(stmts: &[V2Stmt]) -> bool {
         V2Stmt::WithLock { body, .. }
         | V2Stmt::Defer { body, .. }
         | V2Stmt::Block { body, .. }
-        | V2Stmt::Repeat { body, .. }
         | V2Stmt::While { body, .. }
         | V2Stmt::Animate { body, .. } => stmts_have_return(body),
         V2Stmt::ForEach {
@@ -459,9 +452,7 @@ pub(super) fn stmts_have_return(stmts: &[V2Stmt]) -> bool {
 /// inside one of the helper's own loops, including the loop for animation events.
 pub(super) fn stmts_return_through_loop(stmts: &[V2Stmt]) -> bool {
     stmts.iter().any(|stmt| match stmt {
-        V2Stmt::Repeat { body, .. } | V2Stmt::While { body, .. } | V2Stmt::Animate { body, .. } => {
-            stmts_have_return(body)
-        }
+        V2Stmt::While { body, .. } | V2Stmt::Animate { body, .. } => stmts_have_return(body),
         // The exhaustion block is lowered inside the iterator's loop, so a return there leaves
         // a loop too.
         V2Stmt::ForEach {
@@ -588,7 +579,20 @@ pub(super) fn stmts_preserve_helper_cell(
             ..
         } => expr_ok(cond) && preserves(then_body) && preserves(else_body),
         V2Stmt::While { cond, body, .. } => expr_ok(cond) && preserves(body),
-        V2Stmt::Repeat { count, body, .. } => expr_ok(count) && preserves(body),
+        V2Stmt::ForEach {
+            iter: ForEachIter::Range {
+                start, end, temp, ..
+            },
+            body,
+            ..
+        } => {
+            let temp_ok = match (temp, cell) {
+                (Some(_), HelperCell::Pure) => false,
+                (Some(t), HelperCell::Temp(i)) => i16::from(*t) != i,
+                _ => true,
+            };
+            temp_ok && expr_ok(start) && expr_ok(end) && preserves(body)
+        }
         V2Stmt::Match {
             scrutinee, arms, ..
         } => expr_ok(scrutinee) && arms.iter().all(|a| preserves(&a.body)),
@@ -762,17 +766,6 @@ pub(super) fn stmts_may_clobber_stack_obj(
         }
         V2Stmt::Defer { body, .. } | V2Stmt::Block { body, .. } => {
             stmts_may_clobber_stack_obj(body, env, owner_mod, allow_local_fns, sim_name, depth)
-        }
-        V2Stmt::Repeat { count, body, .. } => {
-            expr_may_clobber_stack_obj(count, env, owner_mod, allow_local_fns, sim_name, depth)
-                || stmts_may_clobber_stack_obj(
-                    body,
-                    env,
-                    owner_mod,
-                    allow_local_fns,
-                    sim_name,
-                    depth,
-                )
         }
         V2Stmt::While { cond, body, .. } => {
             expr_may_clobber_stack_obj(cond, env, owner_mod, allow_local_fns, sim_name, depth)

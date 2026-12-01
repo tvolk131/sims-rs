@@ -116,7 +116,7 @@ mod self_binding {
         expect_err(&obj("", "const self = 3;", "", ""), NEEDLE);
         expect_err(&format!("const self = 3;\n{}", obj("", "", "", "")), NEEDLE);
         // A tuning parameter, which a const binding may yield.
-        expect_err(&obj("", "param self: i16 = 3;", "", ""), NEEDLE);
+        expect_err(&obj("", "const self: i16 = 3;", "", ""), NEEDLE);
         // Parameters: a Sim parameter, a helper's, a tree's.
         let src = r#"object "V2.4 Probe" {
     guid: 0x7F40_02E0;

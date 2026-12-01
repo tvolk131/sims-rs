@@ -9,18 +9,18 @@ object "Open Oak Front Door" {
     description: "A clean-room architectural entry door with knock/welcome social interaction and lock state.";
     sprite: Sprite::procedural("front_door", primary: #885634, accent: #D6C698, trim: #4E3422);
 
-    param greet_ticks: i16 = 1;
-    param social_gain: i16 = 30;
-    param fun_gain: i16 = 10;
+    const greet_ticks: i16 = 1;
+    const social_gain: i16 = 30;
+    const fun_gain: i16 = 10;
 
     state occupied: bool = false;
     state welcomed_guests: i16 = 0;
     state locked: bool = false;
 
-    sound knock = preset("wood_creak", wav: "open_door_knock");
-    sound bell = preset("chime", wav: "open_door_bell");
+    const knock: Sound = Sound::preset("wood_creak", wav: "open_door_knock");
+    const bell: Sound = Sound::preset("chime", wav: "open_door_bell");
 
-    slot front = routing([0.0, -0.75, 0.0]);
+    const front: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
     interaction "Knock and Welcome" {
         autonomy: 35,

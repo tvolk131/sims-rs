@@ -2681,7 +2681,6 @@ fn for_each_ast_stmt_list<'a>(
                     walk(else_body, f);
                 }
                 V2Stmt::While { body, .. }
-                | V2Stmt::Repeat { body, .. }
                 | V2Stmt::Block { body, .. }
                 | V2Stmt::WithLock { body, .. }
                 | V2Stmt::Defer { body, .. } => walk(body, f),
@@ -2974,7 +2973,6 @@ fn nested_if_spellings(text: &str, refused: &BTreeSet<String>) -> Vec<Rewrite> {
                     visit(else_body, text, tokens, offsets, pairs, refused, out);
                 }
                 V2Stmt::While { body, .. }
-                | V2Stmt::Repeat { body, .. }
                 | V2Stmt::Block { body, .. }
                 | V2Stmt::WithLock { body, .. }
                 | V2Stmt::Defer { body, .. } => {
@@ -3417,6 +3415,15 @@ impl BranchSymbols {
                     }
                     ObjectMember::Sound(s) => {
                         declared_consts.insert(s.name.clone());
+                    }
+                    ObjectMember::Slot(s) => {
+                        declared_consts.insert(s.name.clone());
+                    }
+                    ObjectMember::Param(p) => {
+                        declared_consts.insert(p.name.clone());
+                    }
+                    ObjectMember::ParamAssign(pa) => {
+                        declared_consts.insert(pa.name.clone());
                     }
                     ObjectMember::Strings(s) => {
                         declared_consts.insert(s.name.clone());
@@ -6615,7 +6622,7 @@ impl Model {
         let interactions = interaction_comments(tables);
 
         // Sounds: v2 can pin an FWAV's ID and event name when the name is a plain file
-        // name (`sound s = fwav(N, wav: "name")`).
+        // name (`const s: Sound = Sound::fwav(N, wav: "name");`).
         let original_sounds = fwav_sounds(iff);
         let mut sounds = BTreeMap::new();
         let mut sounds_skipped = BTreeMap::new();
@@ -11383,7 +11390,7 @@ impl Model {
         }
         for (id, sound) in &self.sounds {
             out.line(format!(
-                "sound {} = fwav({id}, wav: \"{}\");",
+                "const {}: Sound = Sound::fwav({id}, wav: \"{}\");",
                 sound.ident, sound.wav
             ));
         }

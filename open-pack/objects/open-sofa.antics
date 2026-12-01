@@ -9,21 +9,21 @@ object "Open Plush Sofa" from SeatBase {
     description: "A clean-room upholstered living room sofa for relaxing, napping, and casual chatting.";
     sprite: Sprite::procedural("sofa", primary: #5C8098, accent: #84A4B8, trim: #583E2A);
 
-    comfort_step: 24;
-    max_entry_comfort: 100;
+    const comfort_step: i16 = 24;
+    const max_entry_comfort: i16 = 100;
 
-    param nap_cycles: i16 = 3;
-    param nap_energy_step: i16 = 18;
-    param nap_comfort_step: i16 = 12;
-    param max_nap_energy: i16 = 85;
-    param chat_cycles: i16 = 2;
-    param chat_social_step: i16 = 22;
-    param chat_comfort_step: i16 = 14;
+    const nap_cycles: i16 = 3;
+    const nap_energy_step: i16 = 18;
+    const nap_comfort_step: i16 = 12;
+    const max_nap_energy: i16 = 85;
+    const chat_cycles: i16 = 2;
+    const chat_social_step: i16 = 22;
+    const chat_comfort_step: i16 = 14;
 
     state sessions: i16 = 0;
 
-    sound creak = preset("wood_creak", wav: "open_sofa_creak");
-    sound chime = preset("chime", wav: "open_sofa_chime");
+    const creak: Sound = Sound::preset("wood_creak", wav: "open_sofa_creak");
+    const chime: Sound = Sound::preset("chime", wav: "open_sofa_chime");
 
     interaction "Relax" {
         autonomy: 55,

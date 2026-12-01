@@ -5,19 +5,19 @@ use crate::common::helpers::gain_skill;
 pub template PlumbingFixture {
     category: plumbing;
 
-    param break_threshold: i16 = 3;
-    param use_ticks: i16 = 2;
-    param max_use_cycles: i16 = 4;
-    param motive_step: i16 = 35;
-    param max_entry_motive: i16 = 95;
-    param repair_ticks: i16 = 2;
-    param mechanic_xp: i16 = 15;
+    const break_threshold: i16 = 3;
+    const use_ticks: i16 = 2;
+    const max_use_cycles: i16 = 4;
+    const motive_step: i16 = 35;
+    const max_entry_motive: i16 = 95;
+    const repair_ticks: i16 = 2;
+    const mechanic_xp: i16 = 15;
 
     state occupied: bool = false;
     state wear: i16 = 0;
     state broken: bool = false;
 
-    slot front = routing([0.0, -0.70, 0.0]);
+    const front: Slot = Slot::routing([0.0, -0.70, 0.0]);
 
     fn complete_fixture_repair(sim: Sim, confirm_sfx: Sound) {
         self.broken = false;

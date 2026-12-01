@@ -63,7 +63,7 @@ fn lacks(lifted: &str, spellings: &[&str]) {
 fn typed_constants_bring_their_imports_and_method_forms_replace_target_arguments() {
     let source = r#"object "Fable Wave3 Lamp" {
     guid: 0x7E00_0160;
-    sound chime = fwav(0, wav: "fable_chime");
+    const chime: Sound = Sound::fwav(0, wav: "fable_chime");
     #[bhav(id = 4300)]
     fn lit() {
         raw {

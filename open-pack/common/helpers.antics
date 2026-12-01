@@ -153,7 +153,7 @@ pub fn repair_by_progress(
 /// Returns `true` if all `target_cycles` completed without cancellation.
 pub fn run_timed_cycles(target_cycles: i16, ticks: i16 = 2) -> bool {
     let mut cycles: i16 = 0;
-    repeat target_cycles cancel_on_abort {
+    for _ in 0..target_cycles cancel_on_abort {
         sleep(ticks);
         cycles += 1;
     }

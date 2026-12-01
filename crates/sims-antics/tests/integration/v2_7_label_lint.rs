@@ -291,8 +291,8 @@ fn an_unused_loop_label_is_reported_and_dropping_it_changes_no_byte() {
             "for i in 0..3 {\n            self.n += i;\n        }",
         ),
         (
-            "'l: repeat 3 {\n            self.n += 1;\n        }",
-            "repeat 3 {\n            self.n += 1;\n        }",
+            "'l: for _ in 0..3 {\n            self.n += 1;\n        }",
+            "for _ in 0..3 {\n            self.n += 1;\n        }",
         ),
         (
             "#[temp(2)] 'l: for i in 0..3 {\n            self.n += i;\n        }",
@@ -360,7 +360,7 @@ fn a_label_named_by_any_nested_jump_is_used() {
         "'l: loop {\n            idle(1);\n            match self.n {\n                1 => {\n                    break 'l;\n                }\n                _ => {}\n            }\n        }",
         "'b: {\n            with lock(self.busy) {\n                if self.n == 0 {\n                    break 'b;\n                }\n                self.m = 5;\n            }\n        }",
         "'l: for i in 0..3 {\n            loop {\n                if self.n > i {\n                    continue 'l;\n                }\n                break;\n            }\n        }",
-        "'l: repeat 3 {\n            'b: {\n                if self.n > 1 {\n                    break 'l;\n                }\n                if self.m > 1 {\n                    break 'b;\n                }\n                self.n += 1;\n            }\n        }",
+        "'l: for _ in 0..3 {\n            'b: {\n                if self.n > 1 {\n                    break 'l;\n                }\n                if self.m > 1 {\n                    break 'b;\n                }\n                self.n += 1;\n            }\n        }",
         "'l: while self.n < 9 {\n            self.n += 1;\n            let v = if self.m > 0 { self.m } else { break 'l; };\n            self.m = v;\n        }",
     ] {
         none(&tree(&format!("        {body}")), UNUSED_LABEL);
@@ -1072,7 +1072,7 @@ fn a_loop_own_break_does_not_keep_a_cleanup_write_on_a_return() {
                 x = 1;
             }
             with lock(self.busy) {
-                repeat 1 {
+                for _ in 0..1 {
                     break;
                 }
                 return;
