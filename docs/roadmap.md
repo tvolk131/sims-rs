@@ -6751,29 +6751,115 @@ through their public interfaces only; the simulation never depends on it.
     parity windows, same-tick dropped co-op `SetMode` retry edge case in
     #607, CST credits fallback, and native renderer frame-pace word during
     travel splash).
+- **Done (Batch 48 — `.antics` Zero-`temp` Phase 2, Visual Parity Pass 3, VM memory layout & copy-on-write interactive ticks, event owner's icon click & simulator auto-save request drain, #612, #613, #614, #615):**
+  - **`.antics` Zero-`temp` Phase 2 (#612, `9b55fdb06`,
+    `docs/decisions/20261201-antics-zero-temp-phase2.md`):**
+    - Sound behavioral-mode verifier liveness (`verify/live.rs`,
+      `verify/iff.rs`, `verify/replay.rs`): dead live-out `temp[N]`
+      masking, `allow_locals_from_zero`, per-event temp observation, and
+      external library callback auditing (`LibraryPrivateCallers`), while
+      keeping strict mode 100% unchanged and fault-exit `0xFF` temp
+      observation intact in both modes.
+    - Behavioral-only symbolic destination/source modeling for
+      `RandomNumber` (opcode `8`), `GetDistanceTo` (opcode `11`), and
+      `Relationship` (opcode `26`).
+    - Inter-procedural & copy-staging-aware ABI lifting
+      (`v2/lower/{trees,callable}.rs`, `v2/decompile.rs`,
+      `v2/zero_temp.rs`), bringing cumulative Phase 1+2 reductions to
+      **-8,021 (-19.97%)** behavioral and **-6,008 (-18.08%)** strict
+      non-raw `temp[N]` tokens across 1,191 objects with **0 `Different`**
+      and **65/65** `open-pack/` outputs SHA-256 identical.
+  - **Visual Parity Pass 3 — 3D people draw order, animation rotation
+    thresholds, skinning endpoints, and pie-head audit (#613, `cce38ad0d`,
+    `docs/decisions/20261201-visual-parity-pass3-3d-shading-and-pie-head.md`):**
+    - Reordered `Game::draw` to follow native dirty-rect redraw order
+      (`0x4b3489`: 3D people + overhead indicators → censor mosaic against
+      static lot depth → moving 2D sprites & headlines), removing the
+      obsolete `censor_canvas` workaround.
+    - Matched native `cAnimLayer::Update` (`0x597c96`, `0x597ebb`–`0x5985b0`)
+      zero-frame early exit, layer-wide frame timing, `0.01f`/`0.99f`
+      rotation interpolation thresholds, and bone `blends` flag
+      (`flags[2]`), plus vertex skinning `weight <= 0` / `weight >= 1.0`
+      endpoints (`skin.rs`) and a 1.91 RGB565 shading & pie-head parity
+      audit.
+    - Raised **6 ratchet floors across 3 scenes** with **0 lowered
+      floors** (`lot96-vendor-1031` people `76.59% -> 93.81%` / `+17.22%`,
+      frame `99.85% -> 99.92%`, surface `99.92% -> 99.93%`;
+      `lot96-vendor-1046` people `94.06% -> 94.51%`; `pet-groceries`
+      frame `99.83% -> 99.85%`, objects `99.74% -> 99.82%`);
+      `Saved::FORMAT` (`18`) and `PROTOCOL_VERSION` unchanged.
+  - **VM memory layout & copy-on-write interactive ticks (#614,
+    `e3b47789d`,
+    `docs/decisions/20261201-vm-memory-layout-and-cow-perf.md`):**
+    - Boxed cold `Object.person` and `Object.multipart` records (`Object`
+      `984 -> 280 B`, `World` `1,624 -> 1,192 B`), introduced safe zero-alloc
+      `InlineWords` (up to 8 inline `i16`s) for `Object.temps` and
+      `Frame.{parameters, locals}`, wrapped remaining per-tick `World`
+      fields in `CowBox`/`CowMap`, and shared the base install index via
+      `Arc<Index>`.
+    - Cut `World::clone()` + drop from `51.4 -> 0.68 µs` on Lot 5 and
+      `18.2 -> 0.60 µs` on Lot 21, reducing interactive ticks from
+      `35.5 -> 29.1 µs` (Lot 5) and `150.7 -> 140.8 µs` (Lot 21) with
+      headless ticks unchanged.
+    - 100% safe Rust, byte-identical `postcard` wire format across every
+      changed type (`sims-sim/tests/integration/layout.rs`), `Saved::FORMAT`
+      (`18`), `PROTOCOL_VERSION` (`11`), `World::hash()`, and all 28
+      ratchet scenes unchanged.
+  - **Event owner's icon click action & simulator auto-save request drain
+    (#615, `64f0c2f99`,
+    `docs/decisions/20261201-tutorial-icon-click-and-autosave.md`):**
+    - **Event owner's icon (`cTutorialIcon::OnMouseDownL`, `0x4ffefa` →
+      `0x444c73` → `0x452bed` → `0x4021f2` / `0x4749b5`):** left mouse
+      press synchronously runs the current event owner's `"show situation
+      info"` (`0x6c3ce8`) tree (`stack_object = 0`, empty args), preserving
+      any sleeping Main frame underneath (`Notify Out Of Idle`), returning
+      silently when `event_owner == 0` or the tree is absent, and rolling
+      back without halting on faults (including native `0x44f` on yield).
+      Co-op deterministic via `Command::TriggerEventOwnerIcon`
+      (`PROTOCOL_VERSION`: `11 -> 12`, `Saved::FORMAT` unchanged at `18`),
+      with paused informing non-modal dialog promotion & prompt ID refresh,
+      single-delivery `UiEffectEvent::Removed`, and mode/selection
+      reconciliation (including GSC 42 zoning-guarded co-op selection
+      mirroring).
+    - **Simulator auto-save request (`cSimulator + 0xe0`, `0x46cf41`,
+      `0x46dc55`, `0x46daa5..0x46dabf` → `0x4f26cf`):** transient,
+      non-hashed, non-serialized `Lot::auto_save_requested`, cleared on
+      load/restore and co-op snapshot restore, drained via
+      `NeighborhoodShell::pump_auto_save` and `App::pump_auto_save` after
+      travel resolution, deferred across game/shell modals and unresolved
+      trips, coalesced with Save / Quick Save / F9 Restore / mouse input,
+      and fenced for co-op guests, remote host worlds, co-op startup,
+      active visits, destination edit sessions, and stopped lots. Preserves
+      the Alter Budget category-8 trap (`0x46d933` targets `[cSimulator +
+      0x1a4]`, not `+0xe0`).
+  - **Follow-ups:** see Next and the ADRs' Residuals (Pass 4 moving-sprite
+    & HUD parity, remaining P2 neighborhood/HUD windows, Track 8 lifter
+    speed / structured autofix / builders & stdlib, and unported GSC 39/40
+    senders for `cSimulator + 0xe0`).
 - **Next (in flight, in order of player impact):**
   - **Active / queued waves:**
-    - **Visual parity wave (Track A):** Visual Parity Pass 3 and continued
-      capture-backed pixel ratchet and presentation parity across
-      remaining scene residuals (after Pass 2 in #608).
-    - **Remaining P2 UI parity windows (1.91 VM→UI audit):** all P0 and P1
-      audit items are complete (Batch 46 closed #601, #603, #604; Batch 47
-      closed #606 and #607), and the first four P2 windows landed in #609
-      and #610.
-    - **`.antics` Zero-`temp` Phase 2 (after #602):** dead
-      live-out `temp[N]` masking in `verify/live.rs`, symbolic `random` /
-      `relationship` / `distance_to` destinations, and inter-procedural
-      `#[temp(k)]` / `#[ret(temp = k)]` lifting (the ADR's section 5).
+    - **Visual Parity Pass 4 (Track A):** moving-sprite tile-sorted pass
+      (`0x4aa1d7`), full-view censor vs. moving-sprite ordering (`0x4a8de6`
+      / `0x4a8e6c`), translucent 2D sprite layering, and remaining HUD /
+      sub-pixel ratchet residuals (following Pass 3 in #613).
+    - **Remaining P2 neighborhood & HUD windows (1.91 VM→UI audit):** all
+      P0 and P1 audit items are complete (Batch 46 closed #601, #603, #604;
+      Batch 47 closed #606 and #607), four P2 windows landed in #609/#610,
+      and the event owner's icon click + simulator auto-save request drain
+      landed in #615.
+    - **Track 8 `.antics` v2 follow-ups (after Zero-`temp` Phase 2 in
+      #612):** Lifter Speed optimization, Structured Autofix / `lint
+      --fix`, and Builders / Stdlib passes.
     - **Scenario 3B follow-up (#598, Track A):** route the player's
       camera rotations in `crates/sims-game/src/game/drawing.rs` through
       `Lot::rotate_view()` (a stamped command in co-op). (Batch 47, #608,
       landed the house-view `refresh_visible_people` path and coordinated
       28-scene ratchet re-pin while keeping `Lot::pause()` pure.)
-    - **Interactive tick follow-up (#599):** an interactive tick still
-      clones and drops the non-object `World` state (person outfits,
-      rooms, animators, routing, frame storage, families), most of the
-      remaining interactive overhead; making those copy-on-write touches
-      types `sims-people` reads.
+    - **Interactive tick residual (#599, #614):** Batch 48 (#614) closed
+      the `World` deep-copy and small-buffer allocation overhead (`World`
+      clone `< 0.7 µs`); remaining interactive vs. headless gap is
+      per-object rollback bookkeeping and the 1.6 ms base-index copy on
+      cached entries with character files.
   - **Travel follow-ups:**
     - The strand when a marker's Find Location places nobody (#464); the
       original most likely strands too.

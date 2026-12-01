@@ -44,8 +44,9 @@ use std::fmt;
 /// 10 for `Saved` format 17 (deferred home-lot return joiner recovery) and
 /// its fingerprint; 11 for [`WireMessage::CommandDropped`],
 /// [`Command::AcquireFocusPause`], [`Command::ReleaseFocusPause`],
-/// `TimeControlState` focus-pause identity, and `stamped_*_seqs` cutoffs.
-pub const PROTOCOL_VERSION: u32 = 11;
+/// `TimeControlState` focus-pause identity, and `stamped_*_seqs` cutoffs;
+/// 12 for [`Command::TriggerEventOwnerIcon`].
+pub const PROTOCOL_VERSION: u32 = 12;
 
 /// ALPN identifier for `iroh` QUIC co-op sessions. Not tied to
 /// [`PROTOCOL_VERSION`]: see there.
@@ -666,6 +667,10 @@ pub enum Command {
     /// batch) bumps `explicit_pause_gen`, causing this release to be ignored so
     /// a peer's or local manual pause is never cleared.
     ReleaseFocusPause { expected_gen: u64 },
+    /// Clicks the event owner's icon (`cTutorialIcon`, `0x4ffefa` -> `0x444c73`
+    /// -> `0x452bed`), synchronously running the current event owner's
+    /// `"show situation info"` named tree on every peer in lockstep order.
+    TriggerEventOwnerIcon,
 }
 
 impl Command {

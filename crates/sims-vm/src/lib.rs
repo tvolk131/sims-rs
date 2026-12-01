@@ -80,6 +80,7 @@ pub mod travel;
 mod visits;
 
 pub use animator::snap_to_path;
+pub use boot::{EventIconTrigger, SHOW_SITUATION_INFO_TREE};
 pub use build::{
     ARCHITECTURE_BUDGET, BuildHistory, BuildPrices, DEFAULT_GRASS_PRICE, DEFAULT_POOL_PRICE,
     DEFAULT_ROOF_PATTERN, DEFAULT_TERRAIN_PRICE, DEFAULT_WATER_PRICE, FLAG_LOCKED, FloorDragMode,

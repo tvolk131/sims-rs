@@ -346,6 +346,10 @@ pub struct Lot {
     /// update's own are in [`Update::ui_effects`]. Neither saved nor
     /// hashed.
     pub(crate) removed: Vec<u16>,
+    /// Transient simulator auto-save request (`cSimulator + 0xe0`, cleared on
+    /// load/restore at `0x46cf41`, set at `0x46dc55`, drained and cleared at
+    /// `0x46daa5..0x46dabf` -> `0x4f26cf`). Neither saved nor hashed.
+    pub(crate) auto_save_requested: bool,
     pub(crate) fast: crate::program::ProgramFast,
     pub(crate) catalog: Arc<Catalog>,
     /// The floor and wall catalogs the load renumbered the lot's patterns
@@ -823,6 +827,22 @@ pub struct Menu {
 pub struct Highlight {
     pub action: sims_formats::saved_objects::Interaction,
     pub sounds: Vec<crate::SoundEvent>,
+}
+
+/// Named BHAV executed synchronously on `World::event_owner` when clicking
+/// `cTutorialIcon` (`0x4ffefa` -> `0x444c73` -> `0x452bed`, string at
+/// `0x6c3ce8`).
+pub const SHOW_SITUATION_INFO_TREE: &str = "show situation info";
+
+/// What [`Lot::trigger_event_owner_icon`] did: whether the event owner had a
+/// `"show situation info"` tree that ran, plus any presentation side effects.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct EventIconTrigger {
+    pub ran: bool,
+    pub sounds: Vec<crate::SoundEvent>,
+    pub ui_effects: Vec<crate::UiEffectEvent>,
+    pub masks_rebuilt: u8,
+    pub non_modal_shown: Vec<u16>,
 }
 
 /// What [`Lot::cancel`] did: whether the press counts, and the trees'
@@ -1912,6 +1932,7 @@ impl Lot {
         Ok(Self {
             program,
             removed: Vec::new(),
+            auto_save_requested: false,
             fast,
             catalog,
             surfaces,
@@ -2502,6 +2523,106 @@ impl Lot {
         Ok(Cancelled {
             counts,
             sounds: sounds.into_inner(),
+        })
+    }
+
+    /// Runs the event owner's `"show situation info"` named tree synchronously
+    /// on the owner's thread (`cTutorialIcon::OnMouseDownL` `0x4ffefa` ->
+    /// `0x444c73` -> `0x452bed` -> `0x4021f2` / `0x4749b5`), with `stack_object
+    /// = 0` and empty arguments.
+    ///
+    /// Returns `EventIconTrigger { ran: false, .. }` silently when there is no
+    /// event owner (`World::event_owner == 0`), the owner is missing, or the
+    /// owner has no `"show situation info"` tree (`0x452c29` -> `0x452c3e`).
+    /// On a fault (including native error `0x44f` if the tree attempts to
+    /// yield), leaves the lot unchanged and does not halt it.
+    pub fn trigger_event_owner_icon(&mut self) -> Result<EventIconTrigger, OrderError> {
+        self.ready()?;
+        let owner = self.world.event_owner;
+        if owner == 0 {
+            return Ok(EventIconTrigger::default());
+        }
+        let Some(owner_obj) = self.world.objects.get(&owner) else {
+            return Ok(EventIconTrigger::default());
+        };
+        let Some(def) =
+            crate::interpreter::object_definition(&self.catalog, &self.world, owner_obj.guid)
+        else {
+            return Ok(EventIconTrigger::default());
+        };
+        let tree = match self
+            .program
+            .named_tree(def.resource, SHOW_SITUATION_INFO_TREE)
+        {
+            Ok(Some(tree)) => tree,
+            Ok(None) => return Ok(EventIconTrigger::default()),
+            Err(message) => {
+                return Err(OrderError::Refused(crate::Fault {
+                    object: owner,
+                    at: None,
+                    trap: crate::Trap::unsupported(message),
+                }));
+            }
+        };
+        let sounds = RefCell::new(Vec::new());
+        let ui_effects = RefCell::new(Vec::new());
+        let masks_rebuilt = Cell::new(0u8);
+        let character_names = RefCell::new(self.character_names.clone());
+        let dialog_text = RefCell::new(self.last_dialog_text.clone());
+        let special_panels = RefCell::new(self.special_panels.clone());
+        let active_family = (self.load.house != 0
+            && self.load.family == 0
+            && !self.world.families.iter().any(|f| f.id == 0))
+        .then_some(&[][..]);
+        let interpreter = Interpreter {
+            floor_categories: Some(self.architecture_prices.floor_categories()),
+            fast: Some(&self.fast),
+            sounds: Some(&sounds),
+            ui_effects: Some(&ui_effects),
+            masks_rebuilt: Some(&masks_rebuilt),
+            view_rotation: self.view_rotation,
+            view_centre: self.view_centre,
+            character_names: Some(&character_names),
+            default_character_name: Some(&self.default_character_name),
+            active_family,
+            dialog_text: Some(&dialog_text),
+            special_panels: Some(&special_panels),
+            architecture_prices: Some(&self.architecture_prices),
+            nonzero_low_pointer_checks: (self.coop.is_none()
+                && !self.nonzero_low_pointer_checks.is_empty())
+            .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
+            ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
+        };
+        let mut world = self.world.clone();
+        let prev_dialogs = world.dialogs.records.len();
+        interpreter
+            .run_tree(&mut world, owner, tree, 0, &[], crate::TURN_BUDGET)
+            .map_err(OrderError::Refused)?;
+        let panels = special_panels.into_inner();
+        let mut non_modal_shown = Vec::new();
+        if panels.present_non_modal {
+            for record in &mut world.dialogs.records[prev_dialogs..] {
+                let kind = record.operands[5] & 0x7f;
+                if record.status == 0
+                    && !crate::primitives::dialog::modal(&record.operands)
+                    && kind <= 4
+                {
+                    record.status = 1; // SHOWN
+                    non_modal_shown.push(record.caller);
+                }
+            }
+        }
+        self.world = world;
+        self.character_names = character_names.into_inner();
+        self.last_dialog_text = dialog_text.into_inner();
+        self.special_panels = panels;
+        Ok(EventIconTrigger {
+            ran: true,
+            sounds: sounds.into_inner(),
+            ui_effects: ui_effects.into_inner(),
+            masks_rebuilt: masks_rebuilt.get(),
+            non_modal_shown,
         })
     }
 
@@ -4848,6 +4969,25 @@ impl Lot {
         std::mem::take(&mut self.removed)
     }
 
+    /// Marks the transient simulator auto-save request flag (`cSimulator + 0xe0`,
+    /// `0x46dc55`) so the shell drains and executes a lot save (`0x46dab4` ->
+    /// `0x4f26cf`) after the tick loop without altering `World` or world hashes.
+    pub fn request_auto_save(&mut self) {
+        self.auto_save_requested = true;
+    }
+
+    /// Whether a transient simulator auto-save request (`cSimulator + 0xe0`) is
+    /// currently pending.
+    pub fn auto_save_requested(&self) -> bool {
+        self.auto_save_requested
+    }
+
+    /// Drains and clears the transient simulator auto-save request flag
+    /// (`0x46daa5..0x46dabf`), returning whether a save was requested.
+    pub fn take_auto_save_requested(&mut self) -> bool {
+        std::mem::replace(&mut self.auto_save_requested, false)
+    }
+
     pub fn world(&self) -> &World {
         &self.world
     }
@@ -5235,6 +5375,7 @@ mod tests {
         Lot {
             program,
             removed: Vec::new(),
+            auto_save_requested: false,
             fast,
             catalog,
             surfaces: sims_content::Surfaces::default(),
@@ -7279,5 +7420,249 @@ mod tests {
         assert_eq!(lot.world.animators[&2].clock, 0);
         assert_eq!(lot.world.animators[&3].clock, 0);
         assert_eq!(lot.world.animators[&4].clock, LOADED.clock_at(300));
+    }
+
+    #[test]
+    fn event_owner_icon_trigger_runs_show_situation_info_and_auto_save_is_transient() {
+        use sims_content::{Catalog, Object as CatalogObject};
+        use sims_formats::behavior::{Behavior, Instruction};
+        use sims_formats::saved_objects::Frame;
+        use sims_sim::Object;
+        use std::sync::Arc;
+
+        const OWNER_GUID: u32 = 0x00ab_cdef;
+        const FILE: usize = 0;
+        const MAIN_TREE: u16 = 4096;
+        const SHOW_INFO_TREE: u16 = 4097;
+
+        let make_behavior = |args: u8, instructions: Vec<Instruction>| Behavior {
+            format: 0x8002,
+            kind: 0,
+            args,
+            locals: 0,
+            revision: 0,
+            instructions,
+        };
+        let sleep_main = make_behavior(
+            1,
+            vec![Instruction {
+                opcode: 0, // Sleep(param[0])
+                on_true: 254,
+                on_false: 255,
+                operands: [0, 0, 0, 0, 0, 0, 0, 0],
+            }],
+        );
+        // `show situation info`:
+        //   0: My Attribute[0] := Literal 42  (opcode 2, Expression)
+        //   1: Stack Object := My Object ID   (opcode 2, Expression)
+        //   2: Notify Stack Object out of Idle (opcode 49)
+        let show_info = make_behavior(
+            0,
+            vec![
+                Instruction {
+                    opcode: 2,
+                    on_true: 1,
+                    on_false: 255,
+                    operands: [0, 0, 42, 0, 0, 5, 0, 7], // My Attr[0] = Literal 42
+                },
+                Instruction {
+                    opcode: 2,
+                    on_true: 2,
+                    on_false: 255,
+                    operands: [0, 0, 11, 0, 0, 5, 10, 3], // Stack Obj = My Data[11]
+                },
+                Instruction {
+                    opcode: 49,
+                    on_true: 254,
+                    on_false: 255,
+                    operands: [0; 8],
+                },
+            ],
+        );
+
+        let build_program = |trees: Vec<(u16, &str, Behavior)>| {
+            let mut behaviors = BTreeMap::new();
+            let mut names = BTreeMap::new();
+            for (id, label, behavior) in trees {
+                behaviors.insert(id, behavior);
+                names.insert(id, label.to_owned());
+            }
+            let mut libraries = BTreeMap::new();
+            libraries.insert(
+                FILE,
+                crate::Library::from(crate::LibraryData {
+                    behaviors,
+                    names,
+                    ..crate::LibraryData::default()
+                }),
+            );
+            Program {
+                global: FILE,
+                libraries,
+                semi_globals: BTreeMap::new(),
+                careers: None,
+                career_texts_end: false,
+                labels_hold_no_token: false,
+                zoning: BTreeMap::new(),
+                animations: Default::default(),
+                people: Default::default(),
+                icon_frames: None,
+                wardrobe: None,
+                ordered_wardrobe: None,
+                character_files: Default::default(),
+                expansions: 0,
+                characters: Default::default(),
+            }
+        };
+
+        let catalog = Catalog {
+            global: FILE,
+            objects: vec![CatalogObject {
+                guid: OWNER_GUID,
+                resource: FILE,
+                chunk: 4096,
+                kind: 4,
+                master: 0,
+            }],
+            by_guid: BTreeMap::from([(OWNER_GUID, 0)]),
+            semi_globals: BTreeMap::new(),
+            diagnostics: Vec::new(),
+        };
+        let mut owner_obj = Object {
+            id: 1,
+            guid: OWNER_GUID,
+            position: [40, 40, 1],
+            footprint: [0; 4],
+            unknown_short: 0,
+            data: vec![0; 64],
+            attributes: vec![0; 4],
+            temps: vec![0; 8].into(),
+            obsolete_word: 0,
+            stack_capacity_bytes: 0,
+            stack: vec![Frame {
+                tree: MAIN_TREE,
+                node: 0,
+                stack_object: 0,
+                primitive_state: 0,
+                code_owner_type: 1,
+                parameters: vec![50].into(),
+                locals: Vec::new().into(),
+            }],
+            relationship_flag: -1,
+            relationships: Vec::new(),
+            slots: Vec::new(),
+            dynamic_sprites: Vec::new(),
+            multipart: None,
+            portal: None,
+            person: None,
+            registry_word: Some(0),
+            last_result: false,
+            removal_skips_resets: false,
+            selected: false,
+        };
+        owner_obj.data[11] = 1; // My Object ID = 1
+        owner_obj.set_countdown(50);
+
+        let mut world = World::empty();
+        world.size = 8;
+        world.types.insert(1, OWNER_GUID);
+        world.objects.insert(1, owner_obj);
+        world.event_owner = 0;
+
+        let mut lot_inst = lot(world, true, Frames::parse("none").unwrap());
+        lot_inst.program = build_program(vec![
+            (MAIN_TREE, "main", sleep_main.clone()),
+            (SHOW_INFO_TREE, "Show Situation Info", show_info),
+        ]);
+        lot_inst.catalog = Arc::new(catalog);
+        lot_inst.fast = crate::program::ProgramFast::build(&lot_inst.program, &lot_inst.catalog);
+
+        // 1. No event owner -> silent no-op.
+        let before_hash = lot_inst.world.hash();
+        let no_owner = lot_inst.trigger_event_owner_icon().expect("no owner ok");
+        assert!(!no_owner.ran);
+        assert_eq!(lot_inst.world.hash(), before_hash);
+
+        // 2. Event owner set -> runs "Show Situation Info" synchronously, sets
+        //    attribute[0] = 42, wakes sleeping Main frame (param[0] & countdown = 0),
+        //    and leaves the Main frame intact underneath.
+        lot_inst.world.event_owner = 1;
+        let triggered = lot_inst.trigger_event_owner_icon().expect("runs ok");
+        assert!(triggered.ran);
+        assert_eq!(lot_inst.world.objects[&1].attributes[0], 42);
+        assert_eq!(lot_inst.world.objects[&1].stack.len(), 1);
+        assert_eq!(lot_inst.world.objects[&1].stack[0].parameters[0], 0);
+        assert_eq!(lot_inst.world.objects[&1].countdown(), Some(0));
+
+        // 3. Yielding tree fails with native error 0x44f without mutating world
+        //    or halting the lot.
+        let yielding = make_behavior(
+            1,
+            vec![
+                Instruction {
+                    opcode: 2, // Param[0] := Literal 5
+                    on_true: 1,
+                    on_false: 255,
+                    operands: [0, 0, 5, 0, 0, 5, 9, 7],
+                },
+                Instruction {
+                    opcode: 0, // Sleep(Param[0])
+                    on_true: 254,
+                    on_false: 255,
+                    operands: [0; 8],
+                },
+            ],
+        );
+        lot_inst
+            .world
+            .objects
+            .get_mut(&1)
+            .unwrap()
+            .set_countdown(-1);
+        lot_inst.program = build_program(vec![
+            (MAIN_TREE, "main", sleep_main),
+            (SHOW_INFO_TREE, "show situation info", yielding),
+        ]);
+        lot_inst.fast = crate::program::ProgramFast::build(&lot_inst.program, &lot_inst.catalog);
+        let hash_before_fault = lot_inst.world.hash();
+        let err = lot_inst
+            .trigger_event_owner_icon()
+            .expect_err("yielding sync tree must return 0x44f");
+        match err {
+            OrderError::Refused(fault) => match &*fault.trap {
+                crate::TrapKind::Native { code, .. } => assert_eq!(*code, 0x44f),
+                other => panic!("expected native 0x44f trap, got {other:?}"),
+            },
+            other => panic!("expected Refused, got {other:?}"),
+        }
+        assert_eq!(lot_inst.world.hash(), hash_before_fault);
+        assert!(!lot_inst.halted);
+
+        // 4. Owner without "show situation info" -> silent no-op.
+        lot_inst.program = build_program(vec![]);
+        lot_inst.fast = crate::program::ProgramFast::build(&lot_inst.program, &lot_inst.catalog);
+        let missing = lot_inst
+            .trigger_event_owner_icon()
+            .expect("missing tree ok");
+        assert!(!missing.ran);
+
+        // 5. Simulator auto-save request flag (`cSimulator + 0xe0`): transient,
+        //    does not alter World::hash(), cleared on take and on restore.
+        let hash_before_autosave = lot_inst.world.hash();
+        assert!(!lot_inst.auto_save_requested());
+        lot_inst.request_auto_save();
+        assert!(lot_inst.auto_save_requested());
+        assert_eq!(lot_inst.world.hash(), hash_before_autosave);
+        assert!(lot_inst.take_auto_save_requested());
+        assert!(!lot_inst.auto_save_requested());
+        assert!(!lot_inst.take_auto_save_requested());
+
+        lot_inst.request_auto_save();
+        let saved = lot_inst.save().expect("save");
+        lot_inst.restore(saved).expect("restore");
+        assert!(
+            !lot_inst.auto_save_requested(),
+            "restore must clear transient cSimulator+0xe0 auto-save flag (0x46cf41)"
+        );
     }
 }

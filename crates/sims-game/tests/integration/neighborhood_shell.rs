@@ -1436,3 +1436,120 @@ fn credits_roll_rises_from_the_install_and_closes_by_key_button_and_end() {
     drop(shell);
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn pump_auto_save_persists_home_lot_once_and_respects_fences() {
+    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
+        eprintln!("SIMS_INSTALL is not set; skipping pump_auto_save integration test");
+        return;
+    };
+    let install = PathBuf::from(root);
+    let tmp_dir = crate::common::TempDir::new("autosave-req");
+    let saves_path = tmp_dir.join("saves.redb");
+
+    let mut shell = NeighborhoodShell::open(
+        install.clone(),
+        saves_path.clone(),
+        1,
+        true,
+        vec![3],
+        Frames::default(),
+    )
+    .expect("open neighborhood shell");
+
+    let occupied_lot = shell
+        .map()
+        .lots
+        .iter()
+        .find(|l| matches!(l.status, LotStatus::Occupied { .. }))
+        .expect("occupied residential lot")
+        .id as u32;
+    shell.enter_lot(occupied_lot).expect("enter occupied lot");
+    assert_eq!(shell.screen(), ScreenKind::Lot);
+
+    // No request pending initially.
+    assert!(!shell.pump_auto_save());
+
+    // Advance one tick so the lot is dirty, then set the transient simulator
+    // auto-save flag (`cSimulator + 0xe0`) and drain via `pump_auto_save()`.
+    assert!(
+        shell
+            .store()
+            .load_saved_lot("UserData", occupied_lot)
+            .expect("query saved lot before")
+            .is_none(),
+        "no saved lot blob should exist before auto-save"
+    );
+    let rev_before = shell
+        .store()
+        .load_neighborhood("UserData")
+        .expect("load nh before")
+        .expect("UserData")
+        .revision;
+    let expected_globals = {
+        let game = shell.game_mut().expect("active lot");
+        game.run(1);
+        game.lot_mut().request_auto_save();
+        assert!(game.auto_save_requested());
+        game.lot().world().globals.clone()
+    };
+
+    // While Save Manager is open, `pump_auto_save()` must defer without
+    // clearing the request or writing behind the captured slot list.
+    assert!(shell.open_save_manager(None));
+    assert!(
+        !shell.pump_auto_save(),
+        "Save Manager modal must defer auto-save"
+    );
+    assert!(
+        shell.game().expect("active lot").auto_save_requested(),
+        "deferral during Save Manager must preserve cSimulator+0xe0"
+    );
+    assert!(
+        shell
+            .store()
+            .load_saved_lot("UserData", occupied_lot)
+            .expect("query saved lot during modal")
+            .is_none(),
+        "deferred auto-save must not write while Save Manager is open"
+    );
+    shell.close_save_manager();
+
+    assert!(
+        shell.pump_auto_save(),
+        "pump_auto_save must save and redraw once Save Manager closes"
+    );
+    {
+        let game = shell.game_mut().expect("active lot");
+        assert!(
+            !game.auto_save_requested(),
+            "pump_auto_save must clear cSimulator+0xe0 immediately (0x46dabf)"
+        );
+        assert!(
+            !game.dirty(),
+            "successful auto-save must clear dirty flag (0x4f28ab)"
+        );
+    }
+    let rev_after = shell
+        .store()
+        .load_neighborhood("UserData")
+        .expect("load nh after")
+        .expect("UserData")
+        .revision;
+    assert!(
+        rev_after > rev_before,
+        "auto-save must advance neighborhood revision ({rev_before} -> {rev_after})"
+    );
+    let saved_bytes = shell
+        .store()
+        .load_saved_lot("UserData", occupied_lot)
+        .expect("load saved lot")
+        .expect("auto-save must persist the lot into the neighborhood store");
+    let saved = sims_vm::boot::save::Saved::decode(&saved_bytes).expect("decode saved lot");
+    assert_eq!(saved.world().globals, expected_globals);
+    // Calling `pump_auto_save()` again with no new request is a no-op.
+    assert!(!shell.pump_auto_save());
+
+    drop(shell);
+    drop(tmp_dir);
+}

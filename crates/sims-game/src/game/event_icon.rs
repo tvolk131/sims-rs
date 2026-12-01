@@ -107,6 +107,86 @@ impl Game {
             .is_some_and(|rect| rect.contains(point[0], point[1]))
     }
 
+    /// Handles a left mouse press on the visible event owner's icon
+    /// (`cTutorialIcon::OnMouseDownL`, `0x4ffefa` -> `0x444c73` -> `0x452bed`).
+    ///
+    /// Always swallows the press so it never reaches the lot underneath. In
+    /// co-op, submits [`NetCommand::TriggerEventOwnerIcon`] so every peer runs
+    /// the owner's `"show situation info"` tree on the same lockstep tick.
+    pub(super) fn press_event_icon(&mut self, point: [i32; 2], cleared: bool) -> Outcome {
+        self.pointer = Some(point);
+        if self.stopped.is_some() {
+            return Outcome {
+                redraw: cleared,
+                ..Outcome::default()
+            };
+        }
+        if self.coop.is_active() {
+            if let Err(e) = self.coop.submit_command(NetCommand::TriggerEventOwnerIcon) {
+                self.note = Some(format!("Event icon action was not sent: {e}"));
+                return Outcome::redraw();
+            }
+            return Outcome {
+                redraw: cleared,
+                ..Outcome::default()
+            };
+        }
+        if self.coop.is_starting() {
+            return Outcome {
+                redraw: cleared,
+                ..Outcome::default()
+            };
+        }
+        self.lot.present_non_modal_dialogs(self.play);
+        let mode_before = self.lot.mode();
+        match self.lot.trigger_event_owner_icon() {
+            Ok(trigger) if trigger.ran => {
+                self.view.masks_rebuilt(trigger.masks_rebuilt);
+                self.keep_sounds(trigger.sounds);
+                self.keep_ui_effects(trigger.ui_effects);
+                if !trigger.non_modal_shown.is_empty() {
+                    self.hud.read_non_modal_shown(
+                        self.lot.world(),
+                        &self.assets,
+                        &trigger.non_modal_shown,
+                    );
+                }
+                if self.lot.mode() != mode_before || self.lot.has_active_emergency() {
+                    if let Some(cursor) = self.buy_cursor.take() {
+                        let _ = self.lot.buy_cancel(&cursor);
+                        self.deliver_lot_removals();
+                    }
+                    if let Some(wc) = self.wall_cursor.take() {
+                        let _ = self.lot.build_cursor_close(&wc);
+                    }
+                    self.sync_hud_mode_after_coop_disconnect();
+                }
+                self.dirty = true;
+                self.world_sound_rev = self.world_sound_rev.wrapping_add(1);
+                self.hud.sync_character_names(self.lot.character_names());
+                let world = self.lot.world();
+                self.people.refresh(world);
+                if let Ok(shape) = sims_render::Lot::from_world(world) {
+                    self.lot_shape = shape.with_floor_rotation(self.lot.floor_rotation());
+                }
+                Outcome::redraw()
+            }
+            Ok(_)
+            | Err(
+                sims_vm::boot::OrderError::Asking
+                | sims_vm::boot::OrderError::Halted
+                | sims_vm::boot::OrderError::Incomplete,
+            ) => Outcome {
+                redraw: cleared,
+                ..Outcome::default()
+            },
+            Err(sims_vm::boot::OrderError::Refused(fault)) => {
+                self.note = Some(format!("Event icon action failed: {fault}"));
+                Outcome::redraw()
+            }
+        }
+    }
+
     /// Forgets where the icon was drawn, when the lot it was drawn over is
     /// replaced: the next frame draws it again if it is shown.
     pub(super) fn forget_event_icon(&mut self) {
