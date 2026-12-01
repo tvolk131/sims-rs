@@ -69,7 +69,7 @@ fn with_goth_people(
         .read_neighbors(neighborhood, &sims_sim::neighbors::registry(index, catalog))
         .unwrap();
     world.drop_empty_families().unwrap();
-    world.type_attributes = program.type_attributes(catalog).unwrap();
+    world.type_attributes = program.type_attributes(catalog).unwrap().into();
     world.read_type_attributes(neighborhood.type_attributes.as_ref().unwrap());
     assert_eq!(interpreter.create_indicators(&mut world), Ok([1, 2]));
     world.read_simulator(&house.simulator);
@@ -101,7 +101,7 @@ fn format_7_bytes(world: &World) -> Vec<u8> {
         position: [i32; 3],
         unknown_short: i16,
         attributes: &'a Vec<i16>,
-        temps: &'a Vec<i16>,
+        temps: &'a sims_formats::inline_words::InlineWords,
         data: &'a Vec<i16>,
         obsolete_word: i16,
         stack_capacity_bytes: i32,
@@ -110,9 +110,9 @@ fn format_7_bytes(world: &World) -> Vec<u8> {
         relationships: &'a Vec<saved::Relationship>,
         slots: &'a Vec<saved::Slot>,
         dynamic_sprites: &'a Vec<i16>,
-        multipart: &'a Option<saved::Multipart>,
+        multipart: &'a Option<Box<saved::Multipart>>,
         portal: &'a Option<Vec<f32>>,
-        person: &'a Option<saved::Person>,
+        person: &'a Option<Box<saved::Person>>,
         registry_word: Option<i32>,
         last_result: bool,
         removal_skips_resets: bool,
@@ -291,7 +291,7 @@ fn format_10_bytes(world: &World) -> Vec<u8> {
 /// both and drops them, so a state pinned under format 12 can be shown
 /// to be the same state.
 fn format_12_bytes(world: &World) -> Vec<u8> {
-    assert_eq!(world.routing, sims_sim::route::Routing::default());
+    assert_eq!(world.routing, sims_sim::route::Routing::default().into());
     let mut old = world.clone();
     old.animators.clear();
     let mut encoded = format_14_bytes(&old);
@@ -337,10 +337,11 @@ fn splice(whole: &[u8], whole_blank: &[u8], part: &[u8], blank: &[u8], old: &[u8
 }
 
 /// A map's encoding with each value written by `value`.
-fn map_bytes<K: serde::Serialize, V>(
-    map: &std::collections::BTreeMap<K, V>,
+fn map_bytes<'a, K: serde::Serialize + 'a, V: 'a>(
+    map: impl IntoIterator<Item = (&'a K, &'a V)>,
     value: impl Fn(&V) -> Vec<u8>,
 ) -> Vec<u8> {
+    let map: Vec<_> = map.into_iter().collect();
     let mut bytes = postcard::to_allocvec(&(map.len() as u64)).unwrap();
     for (key, item) in map {
         bytes.extend(postcard::to_allocvec(key).unwrap());
@@ -608,7 +609,7 @@ fn format_18_bytes(world: &World) -> Vec<u8> {
         ..Default::default()
     };
     let blank = World {
-        routing: marker.clone(),
+        routing: marker.clone().into(),
         ..world.clone()
     };
     splice(
@@ -735,7 +736,7 @@ fn format_15_bytes(world: &World) -> Vec<u8> {
     let rooms = &world.rooms;
     let blank_rooms = Rooms {
         rooms: Default::default(),
-        ..rooms.clone()
+        ..Rooms::clone(rooms)
     };
     let old_rooms = splice(
         &postcard::to_allocvec(rooms).unwrap(),
@@ -749,7 +750,7 @@ fn format_15_bytes(world: &World) -> Vec<u8> {
         }),
     );
     let blank = World {
-        rooms: Rooms::default(),
+        rooms: Rooms::default().into(),
         ..world.clone()
     };
     splice(

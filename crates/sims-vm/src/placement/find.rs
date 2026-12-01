@@ -1819,7 +1819,7 @@ mod tests {
                 position: [32, 48, 1],
                 unknown_short: 0,
                 attributes: Vec::new(),
-                temps: Vec::new(),
+                temps: Default::default(),
                 data,
                 obsolete_word: 0,
                 stack_capacity_bytes: 0,

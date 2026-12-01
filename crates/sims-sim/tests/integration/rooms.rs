@@ -479,7 +479,7 @@ fn thing(id: u16) -> Object {
         position: [0; 3],
         unknown_short: 0,
         attributes: Vec::new(),
-        temps: vec![0; 8],
+        temps: [0; 8].into(),
         data: vec![0; 72],
         obsolete_word: 0,
         stack_capacity_bytes: 0,

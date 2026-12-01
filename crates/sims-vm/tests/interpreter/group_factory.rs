@@ -108,7 +108,7 @@ fn a_group_is_made_lead_first_from_its_catalog_master() {
     assert_eq!(fx.world.order, [5, 4, 3, LAMP, SIM]);
     // The tiles chain from the lead, and each knows its place in the group
     // and its offset from the lead (facing 0).
-    assert_eq!(fx.world.next_parts, BTreeMap::from([(3, 4), (4, 5)]));
+    assert_eq!(fx.world.next_parts, BTreeMap::from([(3, 4), (4, 5)]).into());
     let multipart = |id: u16| {
         let m = fx.world.objects[&id].multipart.clone().unwrap();
         (m.offset, m.group, m.parent)
@@ -296,7 +296,7 @@ fn find_location_mode_1_on_a_tile_takes_its_group_off() {
         Ok(true)
     );
     assert_eq!(fx.world.globals[COUNT] - before, 1);
-    assert_eq!(fx.world.next_parts, BTreeMap::from([(3, 5)]));
+    assert_eq!(fx.world.next_parts, BTreeMap::from([(3, 5)]).into());
     assert_eq!(fx.world.objects[&4].multipart.as_ref().unwrap().parent, 0);
 }
 
@@ -316,7 +316,7 @@ fn removing_a_tile_queues_its_lead() {
     assert_eq!(on_tile(&mut fx, REMOVE, [1, 0, 0, 0, 0, 0, 0, 0]), Ok(true));
     assert_eq!(fx.world.removals, [4]);
     assert_eq!(fx.world.globals[COUNT] - before, 3);
-    assert_eq!(fx.world.next_parts, BTreeMap::from([(3, 4), (4, 5)]));
+    assert_eq!(fx.world.next_parts, BTreeMap::from([(3, 4), (4, 5)]).into());
 }
 
 #[test]

@@ -73,7 +73,7 @@ impl Machine<'_, '_> {
     fn person_mut(&mut self) -> Result<&mut sims_formats::saved_objects::Person, Trap> {
         self.me_mut()?
             .person
-            .as_mut()
+            .as_deref_mut()
             .ok_or_else(|| Trap::invalid("a person with no person record".into()))
     }
 }

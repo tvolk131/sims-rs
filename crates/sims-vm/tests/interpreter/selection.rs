@@ -1018,7 +1018,7 @@ fn before_the_frame_the_selected_familys_friend_count_is_worked_out() {
         friends: -1,
         stale: true,
     };
-    fx.world.families = vec![family(7, &[0xb]), family(5, &[0xa]), family(5, &[])];
+    fx.world.families = vec![family(7, &[0xb]), family(5, &[0xa]), family(5, &[])].into();
     let interpreter = Interpreter::new(&fx.program, &fx.catalog, fx.stream);
     // An empty lot counts nothing.
     fx.world.globals[9] = 0;

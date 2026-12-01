@@ -39,7 +39,7 @@ fn motives(fx: &mut Fixture, values: &[(usize, f32)]) {
 }
 
 fn temps(object: &sims_sim::Object) -> Vec<i16> {
-    object.temps.clone()
+    object.temps.to_vec()
 }
 
 #[test]
@@ -60,7 +60,7 @@ fn the_stack_objects_lowest_five_go_into_my_temps() {
     );
     // The moods do not count, however low.
     fx.sim_mut().person.as_mut().unwrap().motives[3] = -100.0;
-    fx.lamp_mut().temps = vec![-1; 8];
+    fx.lamp_mut().temps = vec![-1; 8].into();
     let sim_temps = temps(fx.sim());
     assert_eq!(run(&mut fx, LAMP, SIM as i16, worst(1, 0)), Ok(true));
     assert_eq!(temps(fx.lamp()), vec![15, 13, 7, 9, 5, -1, -1, -1]);
@@ -124,7 +124,7 @@ fn no_person_there_is_native_error_0xa() {
 fn word_3_past_2_is_native_error_0x1e() {
     for option in [3, 0x8000] {
         let mut fx = Fixture::new();
-        fx.lamp_mut().temps = vec![-1; 8];
+        fx.lamp_mut().temps = vec![-1; 8].into();
         assert_eq!(
             code(run(&mut fx, LAMP, SIM as i16, worst(1, option))),
             Some(0x1e)

@@ -80,7 +80,7 @@ fn asking() -> Option<(Game, u16)> {
         let mut frame = object.stack[0].clone();
         frame.tree = ASKS_AND_WAITS;
         frame.node = 0;
-        frame.locals = vec![0; LOCALS];
+        frame.locals = vec![0; LOCALS].into();
         frame.parameters.clear();
         frame.primitive_state = 0;
         object.stack = vec![frame];

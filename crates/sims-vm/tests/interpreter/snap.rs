@@ -1184,11 +1184,11 @@ fn group_snapper(blocked: &[[i32; 2]]) -> (Fixture, u16, Vec<u16>) {
     let tile = person_at(&mut fx, [40, 56]);
     let blockers = blocked.iter().map(|&at| person_at(&mut fx, at)).collect();
     for (id, offset, parent) in [(me, [0, 0, 0], 0), (tile, [0, 1, 0], me as i16)] {
-        fx.world.objects.get_mut(&id).unwrap().multipart = Some(Multipart {
+        fx.world.objects.get_mut(&id).unwrap().multipart = Some(Box::new(Multipart {
             offset,
             group: offset,
             parent,
-        });
+        }));
     }
     fx.world.next_parts.insert(me, tile);
     fx.lamp_mut().position = [56, 40, 1];

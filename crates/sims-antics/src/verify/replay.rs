@@ -238,7 +238,7 @@ mod vm {
             position: [0; 3],
             unknown_short: 0,
             attributes: set(attribute_count, &w.attrs),
-            temps: set(TEMPS, &w.temps),
+            temps: set(TEMPS, &w.temps).into(),
             data: vec![0; 72],
             obsolete_word: 0,
             stack_capacity_bytes: 0,
@@ -271,7 +271,7 @@ mod vm {
         World {
             globals: vec![0; 64],
             order: vec![ME],
-            types: BTreeMap::from([(TYPE, GUID)]),
+            types: BTreeMap::from([(TYPE, GUID)]).into(),
             objects: BTreeMap::from([(ME, object)]).into(),
             frame_storage: BTreeMap::from([(ME, storage)]).into(),
             ..World::empty()
@@ -321,7 +321,7 @@ mod vm {
         let me = run.world.objects.get(&ME).cloned();
         let (temps, attributes, data, last_result) = me.map_or_else(
             || (Vec::new(), Vec::new(), Vec::new(), false),
-            |o| (o.temps, o.attributes, o.data, o.last_result),
+            |o| (o.temps.into_vec(), o.attributes, o.data, o.last_result),
         );
         Observed {
             returned: run.returned,

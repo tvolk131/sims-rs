@@ -1851,7 +1851,7 @@ impl People {
             };
             let body = self
                 .cast
-                .residents_in(world, [(id, object.guid, person)])
+                .residents_in(world, [(id, object.guid, &**person)])
                 .and_then(|found| {
                     let resident = found
                         .into_iter()
@@ -3340,7 +3340,7 @@ mod tests {
                 position: [12 * 16 + 8, 12 * 16 + 8, 1],
                 unknown_short: 0,
                 attributes: Vec::new(),
-                temps: Vec::new(),
+                temps: Default::default(),
                 data,
                 obsolete_word: 0,
                 stack_capacity_bytes: 0,
@@ -3518,7 +3518,7 @@ mod tests {
                 position: [fx, fy, 1],
                 unknown_short: 0,
                 attributes: Vec::new(),
-                temps: Vec::new(),
+                temps: Default::default(),
                 data,
                 obsolete_word: 0,
                 stack_capacity_bytes: 0,

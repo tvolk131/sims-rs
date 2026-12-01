@@ -9,6 +9,7 @@ pub mod ffn;
 pub mod field;
 pub mod iff;
 pub mod iff_write;
+pub mod inline_words;
 mod legacy_sprite;
 pub mod lot;
 pub mod neighborhood;

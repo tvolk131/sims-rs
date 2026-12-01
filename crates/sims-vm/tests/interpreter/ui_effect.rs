@@ -6999,12 +6999,15 @@ fn round_24_search_callback_invariance_expr_g34_redirect_and_formal_skip() {
         );
         // Pre-seed `suit_scan_cache` with `nmfit_01` BEFORE `fmfit_02` so we
         // deterministically test `0x40b2f5..0x40b310` skipping formal after naked!
-        fx.world.suit_scan_cache = Some(vec![
-            "b001mafit_01".into(),
-            "c001ma_01".into(),
-            "nmfit_01".into(),
-            "fmfit_02".into(),
-        ]);
+        fx.world.suit_scan_cache = Some(
+            vec![
+                "b001mafit_01".into(),
+                "c001ma_01".into(),
+                "nmfit_01".into(),
+                "fmfit_02".into(),
+            ]
+            .into(),
+        );
         fx.program.people.textures = vec![
             "b001mafitlgt_01".into(),
             "c001malgt_01".into(),

@@ -285,11 +285,11 @@ fn a_multi_tile_object_is_rebuilt_as_a_group() {
     fx.words(file)[10] = 5;
     fx.words(file)[11] = -1;
     for (id, parent, place) in [(lead, 0, 0), (tile, lead as i16, 1)] {
-        fx.world.objects.get_mut(&id).unwrap().multipart = Some(Multipart {
+        fx.world.objects.get_mut(&id).unwrap().multipart = Some(Box::new(Multipart {
             offset: [place, 0, 0],
             group: [place, 0, 0],
             parent,
-        });
+        }));
     }
     fx.world.next_parts.insert(lead, tile);
     fx.world.changed_types.insert(WIDGET);
@@ -556,7 +556,7 @@ pub(crate) fn resident(fx: &mut Fixture) -> People {
     let mut sim = object(PERSON, RESIDENT);
     let mut data = person();
     data.data[73] = 0;
-    sim.person = Some(data);
+    sim.person = Some(Box::new(data));
     sim.position = [56, 56, 1];
     sim.data[1] = 0;
     (sim.data[2], sim.data[3], sim.data[14], sim.data[26]) = (0, -1, -1, 0);
@@ -1250,7 +1250,7 @@ fn relationship_reads_and_writes_rows_kept_on_the_object() {
     let (mut fx, _) = widgets();
     let interpreter = Interpreter::new(&fx.program, &fx.catalog, fx.stream);
     assert_eq!(interpreter.create(&mut fx.world, WIDGET), Ok(3));
-    fx.lamp_mut().temps = vec![0; 8];
+    fx.lamp_mut().temps = vec![0; 8].into();
     // Reading a number that is not there, with flag 1: the false branch,
     // and no row is made.
     assert_eq!(
@@ -1325,7 +1325,7 @@ fn set_to_next_walks_the_objects_on_a_tile_and_beside_one() {
     let behind = stand(&mut fx, [2, 3]);
     let south = stand(&mut fx, [2, 3]);
     let outside = stand(&mut fx, [1, 2]);
-    fx.lamp_mut().temps = vec![0, middle as i16, 0, 0, 0, 0, 0, 0];
+    fx.lamp_mut().temps = vec![0, middle as i16, 0, 0, 0, 0, 0, 0].into();
     // Mode 9: the first object on each tile beside the one local 0 names,
     // if it is in the same room. East, then south; the tile to the west
     // is outside the walls, and nothing stands to the north.
@@ -1389,7 +1389,7 @@ fn a_new_object_can_be_created_off_the_lot_and_run_a_tree_by_name() {
             by_name(3, ERROR, RETURN_TRUE),
         ]),
     );
-    fx.lamp_mut().temps = vec![4, 0, 0, 0, 0, 0, 0, 0];
+    fx.lamp_mut().temps = vec![4, 0, 0, 0, 0, 0, 0, 0].into();
     assert_eq!(fx.run(), Ok(true));
     // The new object is registered at the head of the list, off the lot,
     // with its Init and first turn run.
@@ -1539,11 +1539,11 @@ fn what_removing_a_person_does_not_port_fails_loudly() {
     assert!(early.contains("rooms out"), "{early}");
     // A person standing on several tiles.
     let wide = fails(&|w| {
-        w.objects.get_mut(&PERSON).unwrap().multipart = Some(Multipart {
+        w.objects.get_mut(&PERSON).unwrap().multipart = Some(Box::new(Multipart {
             offset: [0; 3],
             group: [0; 3],
             parent: 0,
-        })
+        }))
     });
     assert!(
         wide.contains("several tiles") || wide.contains("multi"),

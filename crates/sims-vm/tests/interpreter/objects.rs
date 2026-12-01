@@ -128,8 +128,8 @@ fn an_inherited_tree_bit_survives_a_saved_sleep_until_dispatch() {
     let caller = Frame {
         tree: 4096,
         node: 0,
-        parameters: Vec::new(),
-        locals: Vec::new(),
+        parameters: Default::default(),
+        locals: Default::default(),
         stack_object: 0,
         primitive_state: 0,
         code_owner_type: instance.type_id as i16,
@@ -138,7 +138,7 @@ fn an_inherited_tree_bit_survives_a_saved_sleep_until_dispatch() {
         caller.clone(),
         Frame {
             tree: 280,
-            parameters: vec![20_000],
+            parameters: [20_000].into(),
             ..caller
         },
     ];
@@ -183,7 +183,7 @@ fn a_saved_object_gets_the_constructors_storage_and_its_saved_fields() {
     let mut fx = lot();
     // What the earlier load steps left: an instance list, a queued
     // removal, the random streams.
-    fx.world.instances = BTreeMap::from([(CHAIR, Vec::new())]);
+    fx.world.instances = BTreeMap::from([(CHAIR, Vec::new())]).into();
     fx.world.removals = vec![42];
     let before = fx.world.clone();
     let mut bare = saved(4, STOOL);
@@ -219,7 +219,10 @@ fn a_saved_object_gets_the_constructors_storage_and_its_saved_fields() {
     // A record without a scheduler word keeps the one registration gave.
     assert_eq!((stool.countdown(), stool.flags()), (Some(-1), 0));
     // A type with an instance list gets its objects, in the file's order.
-    assert_eq!(world.instances, BTreeMap::from([(CHAIR, vec![9, 6])]));
+    assert_eq!(
+        world.instances,
+        BTreeMap::from([(CHAIR, vec![9, 6])]).into()
+    );
     assert!(world.next_parts.is_empty());
     // Nothing else moves.
     assert_eq!(world.removals, before.removals);
@@ -351,7 +354,7 @@ fn tiles_join_their_leads_list_in_the_files_order() {
     read(&mut fx, &objects, &People::default()).unwrap();
     assert_eq!(
         fx.world.next_parts,
-        BTreeMap::from([(9, 4), (4, 6), (6, 3), (7, 5)])
+        BTreeMap::from([(9, 4), (4, 6), (6, 3), (7, 5)]).into()
     );
     // A tile whose lead is missing, or is not a multi-tile object, or is
     // itself.

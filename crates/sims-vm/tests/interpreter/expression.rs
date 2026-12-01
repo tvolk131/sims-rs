@@ -238,7 +238,7 @@ fn pointer_half_local_zero_test_resolves_without_weakening_value_reads() {
             ),
         );
         fx.thread(LAMP, 4096, &vec![0; usize::from(args)]);
-        fx.lamp_mut().stack[0].locals = vec![0; usize::from(locals)];
+        fx.lamp_mut().stack[0].locals = vec![0; usize::from(locals)].into();
         fx.world.frame_storage.insert(
             LAMP,
             sims_sim::FrameStorage {

@@ -309,7 +309,7 @@ pub(crate) fn suit_scan_order(program: &Program, world: &mut World) -> Vec<Strin
     if let Some(cached) = &world.suit_scan_cache
         && !cached.is_empty()
     {
-        return cached.clone();
+        return Vec::clone(cached);
     }
     let people = &program.people;
     if people.suit_table.is_empty()
@@ -322,7 +322,7 @@ pub(crate) fn suit_scan_order(program: &Program, world: &mut World) -> Vec<Strin
             .map(|b| sims_formats::strings::decode(b, 1))
             .collect();
         if !scan.is_empty() {
-            world.suit_scan_cache = Some(scan.clone());
+            world.suit_scan_cache = Some(scan.clone().into());
         }
         return scan;
     }
@@ -362,7 +362,7 @@ pub(crate) fn suit_scan_order(program: &Program, world: &mut World) -> Vec<Strin
     }
     let scan = table.scan_names();
     if !scan.is_empty() {
-        world.suit_scan_cache = Some(scan.clone());
+        world.suit_scan_cache = Some(scan.clone().into());
     }
     scan
 }

@@ -16,7 +16,7 @@ use sims_sim::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-fn object(id: u16, guid: u32) -> Object {
+pub(crate) fn object(id: u16, guid: u32) -> Object {
     Object {
         id,
         guid,
@@ -24,7 +24,7 @@ fn object(id: u16, guid: u32) -> Object {
         position: [24, 24, 1],
         unknown_short: 1,
         attributes: vec![3, -4],
-        temps: vec![0; 8],
+        temps: [0; 8].into(),
         data: (0..72).collect(),
         obsolete_word: 0,
         stack_capacity_bytes: 512,
@@ -32,8 +32,8 @@ fn object(id: u16, guid: u32) -> Object {
             stack_object: id as i16,
             tree: 4096,
             node: 3,
-            parameters: vec![1, 2, 3, 4],
-            locals: vec![-1],
+            parameters: [1, 2, 3, 4].into(),
+            locals: [-1].into(),
             primitive_state: 0,
             code_owner_type: 7,
         }],
@@ -73,7 +73,7 @@ fn world() -> World {
         },
         order: vec![5, 2],
         people: vec![5],
-        types: BTreeMap::from([(7, 0x1111), (8, 0x2222)]),
+        types: BTreeMap::from([(7, 0x1111), (8, 0x2222)]).into(),
         objects: BTreeMap::from([(2, object(2, 0x1111)), (5, object(5, 0x2222))]).into(),
         arrays: BTreeMap::from([(
             1,
@@ -90,8 +90,9 @@ fn world() -> World {
         type_attributes: vec![TypeAttributes {
             guid: 0x1111,
             values: vec![0, 1, -1],
-        }],
-        instances: BTreeMap::from([(0x2222, vec![5])]),
+        }]
+        .into(),
+        instances: BTreeMap::from([(0x2222, vec![5])]).into(),
         event_owner: 2,
         magic_history: Some(MagicHistory {
             family: 5,
@@ -99,7 +100,7 @@ fn world() -> World {
         }),
         indicators: [2, 0],
         changed_types: BTreeSet::from([0x2222]),
-        next_parts: BTreeMap::from([(2, 5)]),
+        next_parts: BTreeMap::from([(2, 5)]).into(),
         skeleton_files: BTreeSet::from(["adult.bcf".to_owned()]),
         rooms: Rooms {
             map: [vec![0, -5, 1, -1], vec![1024]],
@@ -145,7 +146,8 @@ fn world() -> World {
             pending: 2,
             outdoor_sum: F32::from_f32(3.0),
             outdoor_score: F32::from_f32(1.0),
-        },
+        }
+        .into(),
         fires: vec![7],
         frame_storage: BTreeMap::from([(
             2,
@@ -220,7 +222,8 @@ fn world() -> World {
                 friends: -1,
                 stale: true,
             },
-        ],
+        ]
+        .into(),
         headlines: BTreeMap::from([(
             5,
             Headline {
@@ -228,7 +231,7 @@ fn world() -> World {
                 duration: -1,
             },
         )]),
-        animators: BTreeMap::from([(5, animator())]),
+        animators: BTreeMap::from([(5, animator())]).into(),
         usage: HouseUsage {
             history: [
                 Usage {
@@ -248,13 +251,14 @@ fn world() -> World {
                 routing: 3,
             },
         },
-        routing: routing(),
+        routing: routing().into(),
         action_serial: 9,
-        base_layers: BTreeMap::from([(5, base_layer())]),
+        base_layers: BTreeMap::from([(5, base_layer())]).into(),
         translated_bones: BTreeMap::from([(
             5,
             BTreeSet::from(["PELVIS".to_owned(), "ROOT".to_owned()]),
-        )]),
+        )])
+        .into(),
         neighborhood_data: [0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -6, 0],
         held_poses: BTreeMap::from([(
             6,
@@ -287,11 +291,11 @@ fn world() -> World {
         generated_portrait_2002: BTreeSet::new(),
         made_portrait_head: BTreeMap::new(),
         ambiguous_portraits: BTreeSet::new(),
-        loaded_indexed_skeletons: BTreeMap::new(),
-        loaded_indexed_suits: BTreeMap::new(),
-        loaded_indexed_suit_bones: BTreeMap::new(),
-        made_outfits: BTreeMap::new(),
-        person_outfits: BTreeMap::new(),
+        loaded_indexed_skeletons: BTreeMap::new().into(),
+        loaded_indexed_suits: BTreeMap::new().into(),
+        loaded_indexed_suit_bones: BTreeMap::new().into(),
+        made_outfits: BTreeMap::new().into(),
+        person_outfits: BTreeMap::new().into(),
         scratch_ptrs: sims_sim::ScratchPtrs::new(),
         runtime_added_suits: Vec::new(),
         suit_scan_cache: None,
@@ -722,7 +726,7 @@ fn animator_20_bytes(animator: &Animator) -> Vec<u8> {
 /// [`format_21_bytes`], and the older formats' encodings from this one.
 fn format_20_bytes(world: &World) -> Vec<u8> {
     let blank = World {
-        animators: BTreeMap::new(),
+        animators: BTreeMap::new().into(),
         ..world.clone()
     };
     splice(
@@ -822,7 +826,7 @@ fn format_18_bytes(world: &World) -> Vec<u8> {
         ..Default::default()
     };
     let blank = World {
-        routing: marker.clone(),
+        routing: marker.clone().into(),
         ..world.clone()
     };
     splice(
@@ -839,7 +843,7 @@ fn format_18_bytes(world: &World) -> Vec<u8> {
 /// ([`Animator::head`]). This writes the animators again without them.
 fn format_17_bytes(world: &World) -> Vec<u8> {
     let blank = World {
-        animators: BTreeMap::new(),
+        animators: BTreeMap::new().into(),
         ..world.clone()
     };
     splice(
@@ -886,10 +890,11 @@ fn splice(whole: &[u8], whole_blank: &[u8], part: &[u8], blank: &[u8], old: &[u8
 }
 
 /// A map's encoding with each value written by `value`.
-fn map_bytes<K: serde::Serialize, V>(
-    map: &BTreeMap<K, V>,
+fn map_bytes<'a, K: serde::Serialize + 'a, V: 'a>(
+    map: impl IntoIterator<Item = (&'a K, &'a V)>,
     value: impl Fn(&V) -> Vec<u8>,
 ) -> Vec<u8> {
+    let map: Vec<_> = map.into_iter().collect();
     let mut bytes = postcard::to_allocvec(&(map.len() as u64)).unwrap();
     for (key, item) in map {
         bytes.extend(postcard::to_allocvec(key).unwrap());
@@ -970,7 +975,7 @@ fn animator_15_bytes(animator: &Animator) -> Vec<u8> {
 /// without those bytes.
 fn format_16_bytes(world: &World) -> Vec<u8> {
     let blank = World {
-        animators: BTreeMap::new(),
+        animators: BTreeMap::new().into(),
         ..world.clone()
     };
     splice(
@@ -992,7 +997,7 @@ const PINNED_16: &str = "794f72b969d9d0351f10ee7d8aca0b0177c29f5704bdb79e641c76f
 /// The encoding of `world` with each animator as format 15 wrote it.
 fn without_motion_steps(world: &World) -> Vec<u8> {
     let blank = World {
-        animators: BTreeMap::new(),
+        animators: BTreeMap::new().into(),
         ..world.clone()
     };
     splice(
@@ -1014,7 +1019,7 @@ fn format_15_bytes(world: &World) -> Vec<u8> {
     let rooms = &world.rooms;
     let blank_rooms = Rooms {
         rooms: BTreeMap::new(),
-        ..rooms.clone()
+        ..Rooms::clone(rooms)
     };
     let old_rooms = splice(
         &postcard::to_allocvec(rooms).unwrap(),
@@ -1028,7 +1033,7 @@ fn format_15_bytes(world: &World) -> Vec<u8> {
         }),
     );
     let blank = World {
-        rooms: Rooms::default(),
+        rooms: Rooms::default().into(),
         ..world.clone()
     };
     splice(
@@ -1129,7 +1134,7 @@ const PINNED_13: &str = "67f6d55218dde3333e03d82ef2b1648f59e3b6ec3d67fb63477f963
 /// zero bytes when empty) and the route's fields at the end of an
 /// animator, the last thing encoded before the usage counts.
 fn format_12_bytes(mut world: World) -> Vec<u8> {
-    world.routing = Routing::default();
+    world.routing = Routing::default().into();
     assert!(world.animators.len() <= 1);
     let motion = match world.animators.values_mut().next() {
         Some(animator) => {
@@ -1495,7 +1500,7 @@ fn snapshot_floor_rotations_round_trip_and_clear_on_plain_save() {
     }
 }
 
-fn person() -> sims_formats::saved_objects::Person {
+pub(crate) fn person() -> sims_formats::saved_objects::Person {
     let interaction = sims_formats::saved_objects::Interaction {
         join: 0,
         uid: 0,
@@ -1578,7 +1583,7 @@ fn the_selected_sim_is_the_first_marked_person() {
     assert_eq!(world.selected_whereabouts(), None);
     for id in [2, 7, 9] {
         let mut sim = object(id, 0x3333);
-        sim.person = Some(person());
+        sim.person = Some(Box::new(person()));
         world.objects.insert(id, sim);
     }
     world.order = vec![5, 2, 9, 7];

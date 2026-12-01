@@ -996,7 +996,7 @@ fn top_mut(world: &mut World, me: u16) -> Result<&mut Frame, Trap> {
 fn person_data(object: &Object) -> Result<&sims_formats::saved_objects::Person, Trap> {
     object
         .person
-        .as_ref()
+        .as_deref()
         .ok_or_else(|| Trap::native(0x1c, "object is not a person"))
 }
 

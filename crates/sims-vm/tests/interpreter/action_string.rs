@@ -132,7 +132,7 @@ fn a_string_with_tokens_fails_loudly_before_anything_changes() {
         ("$JobDesc:0:1", 0u32, "0x44c9fc"),
     ] {
         let mut fx = named(SIM, SIM_FILE, 1);
-        fx.sim_mut().stack[0].locals = vec![0; 4];
+        fx.sim_mut().stack[0].locals = vec![0; 4].into();
         fx.program.career_texts_end = true;
         fx.program
             .libraries
@@ -163,7 +163,7 @@ fn a_string_with_tokens_fails_loudly_before_anything_changes() {
     // With 11 locals and local 1 = 10 (`"10:00 am"`), `$Job:0:$TimeLocal:1`
     // becomes `$Job:0:10:00 am` and reads local 0 (marked half of a pointer).
     let mut fx = named(SIM, SIM_FILE, 1);
-    fx.sim_mut().stack[0].locals = vec![0, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    fx.sim_mut().stack[0].locals = vec![0, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0].into();
     fx.program.career_texts_end = true;
     fx.program
         .libraries
@@ -192,7 +192,7 @@ fn a_string_with_tokens_fails_loudly_before_anything_changes() {
     // so second index is -1): neither reads local 0, so both succeed.
     for (text, hour) in [("$Job:0:1$TimeLocal:1", 10), ("$Job:0:$TimeLocal:1", 5)] {
         let mut fx = named(SIM, SIM_FILE, 1);
-        fx.sim_mut().stack[0].locals = vec![0, hour, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        fx.sim_mut().stack[0].locals = vec![0, hour, 0, 0, 0, 0, 0, 0, 0, 0, 0].into();
         fx.program.career_texts_end = true;
         fx.program
             .libraries

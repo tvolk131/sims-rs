@@ -2005,7 +2005,7 @@ fn decode_travel_envelope(bytes: &[u8]) -> Result<PersistedTravelRecord, TravelE
                 .and_then(|inputs| inputs.avatar.as_mut()),
             suit_catalogs,
         ) {
-            (Some(avatar), Some(catalogs)) => avatar.suit_catalogs = catalogs,
+            (Some(avatar), Some(catalogs)) => avatar.suit_catalogs = catalogs.into(),
             (None, None) => {}
             _ => {
                 return Err(TravelError::SessionMismatch(
@@ -6450,7 +6450,7 @@ pub struct HeldGame {
     avatar: AvatarCaches,
     action_serial: i32,
     instance_types: BTreeSet<u32>,
-    type_attributes: Vec<sims_sim::TypeAttributes>,
+    type_attributes: sims_sim::CowBox<Vec<sims_sim::TypeAttributes>>,
     /// Global 25, which a load keeps from before it (0x46cfb3).
     global25: i16,
     /// Global 30: free will, the game's option, which a load sets again.
@@ -6538,13 +6538,13 @@ impl HeldGame {
 /// 20261127`, seg2k to seg2l).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub(crate) struct AvatarCaches {
-    skeletons: BTreeMap<String, Option<String>>,
-    suits: BTreeMap<String, Option<bool>>,
-    suit_bones: BTreeMap<String, Vec<Vec<String>>>,
+    skeletons: sims_sim::CowBox<BTreeMap<String, Option<String>>>,
+    suits: sims_sim::CowBox<BTreeMap<String, Option<bool>>>,
+    suit_bones: sims_sim::CowBox<BTreeMap<String, Vec<Vec<String>>>>,
     #[serde(skip)]
-    suit_catalogs: BTreeMap<String, String>,
+    suit_catalogs: sims_sim::CowBox<BTreeMap<String, String>>,
     added_suits: Vec<String>,
-    suit_scan: Option<Vec<String>>,
+    suit_scan: Option<sims_sim::CowBox<Vec<String>>>,
 }
 
 impl AvatarCaches {
@@ -6680,7 +6680,8 @@ fn load_destination_world(
         world.delete_empty_families();
         world.type_attributes = program
             .type_attributes(catalog)
-            .map_err(|e| TravelError::Lot(e.to_string()))?;
+            .map_err(|e| TravelError::Lot(e.to_string()))?
+            .into();
         if let Some(saved_tatt) = &stored.type_attributes {
             world.read_type_attributes(saved_tatt);
         }
@@ -6866,7 +6867,8 @@ fn load_destination_world(
     world.delete_empty_families();
     world.type_attributes = program
         .type_attributes(catalog)
-        .map_err(|e| TravelError::Lot(e.to_string()))?;
+        .map_err(|e| TravelError::Lot(e.to_string()))?
+        .into();
     if let Some(saved_tatt) = &stored.type_attributes {
         world.read_type_attributes(saved_tatt);
     }
@@ -8299,7 +8301,8 @@ fn reconcile_frozen_home_lot(
     world.delete_empty_families();
     world.type_attributes = program
         .type_attributes(&catalog)
-        .map_err(|e| TravelError::Lot(e.to_string()))?;
+        .map_err(|e| TravelError::Lot(e.to_string()))?
+        .into();
     if let Some(saved_tatt) = &stored.type_attributes {
         world.read_type_attributes(saved_tatt);
     }
@@ -9640,7 +9643,7 @@ pub(crate) fn ordered_wardrobe(install: &Install) -> Result<sims_content::Import
 /// Shared install + neighborhood resources loaded for a REDB lot transition.
 struct StoreRuntime {
     install: Install,
-    index: Index,
+    index: std::sync::Arc<Index>,
     catalog: Catalog,
     program: Program,
     surfaces: Surfaces,
@@ -9750,7 +9753,7 @@ impl StoreRuntime {
         let surfaces = Surfaces::build(&install).map_err(|e| TravelError::Lot(e.to_string()))?;
         Ok(Self {
             install,
-            index,
+            index: std::sync::Arc::new(index),
             catalog,
             program,
             surfaces,
@@ -10025,15 +10028,17 @@ mod tests {
                 crt: CrtRng::from_state(0x89ab),
                 skeleton_files: BTreeSet::from(["adult-skeleton".to_owned()]),
                 avatar: Some(AvatarCaches {
-                    skeletons: BTreeMap::from([("adult".to_owned(), Some("cat".to_owned()))]),
-                    suits: BTreeMap::from([("suit".to_owned(), None)]),
-                    suit_bones: BTreeMap::new(),
+                    skeletons: BTreeMap::from([("adult".to_owned(), Some("cat".to_owned()))])
+                        .into(),
+                    suits: BTreeMap::from([("suit".to_owned(), None)]).into(),
+                    suit_bones: BTreeMap::new().into(),
                     suit_catalogs: BTreeMap::from([(
                         "head_swap".to_owned(),
                         "expansionpack/expansionpack.far/skins/head.cmx.bcf".to_owned(),
-                    )]),
+                    )])
+                    .into(),
                     added_suits: vec!["added".to_owned()],
-                    suit_scan: Some(vec![]),
+                    suit_scan: Some(vec![].into()),
                 }),
                 action_serial: Some(189),
             }),
@@ -10336,7 +10341,7 @@ mod tests {
         // them its objects in registration order, not ID order, all but a
         // stripped person's, and makes no list for a third type.
         let mut left = World::empty();
-        left.instances = BTreeMap::from([(0x7001, vec![9]), (0x7002, vec![])]);
+        left.instances = BTreeMap::from([(0x7001, vec![9]), (0x7002, vec![])]).into();
         let types = instance_types(&left);
         assert_eq!(types, BTreeSet::from([0x7001, 0x7002]));
 
@@ -10354,11 +10359,11 @@ mod tests {
         next.order = vec![5, 8, 3, 7, 4];
         // A list the lot held of its own (a snapshot saved in another
         // game) is not the running game's.
-        next.instances = BTreeMap::from([(0x7003, vec![7])]);
+        next.instances = BTreeMap::from([(0x7003, vec![7])]).into();
         carry_instance_lists(&mut next, &types, &[8]);
         assert_eq!(
             next.instances,
-            BTreeMap::from([(0x7001, vec![5, 3]), (0x7002, vec![4])])
+            BTreeMap::from([(0x7001, vec![5, 3]), (0x7002, vec![4])]).into()
         );
 
         // A lot not read yet gets the lists empty, for its read to fill.
@@ -10366,7 +10371,7 @@ mod tests {
         carry_instance_lists(&mut fresh, &types, &[]);
         assert_eq!(
             fresh.instances,
-            BTreeMap::from([(0x7001, vec![]), (0x7002, vec![])])
+            BTreeMap::from([(0x7001, vec![]), (0x7002, vec![])]).into()
         );
     }
 
@@ -10403,7 +10408,7 @@ mod tests {
             position: [0; 3],
             unknown_short: 0,
             attributes: Vec::new(),
-            temps: vec![0; 8],
+            temps: [0; 8].into(),
             data: vec![0; 128],
             obsolete_word: 0,
             stack_capacity_bytes: 0,
@@ -10414,7 +10419,7 @@ mod tests {
             dynamic_sprites: Vec::new(),
             multipart: None,
             portal: None,
-            person: Some(Person {
+            person: Some(Box::new(Person {
                 animation_events: 0,
                 engaged: 0,
                 appearance: Default::default(),
@@ -10431,7 +10436,7 @@ mod tests {
                 queue: Vec::new(),
                 object_uses: Vec::new(),
                 motive_deltas: Vec::new(),
-            }),
+            })),
             registry_word: None,
             last_result: false,
             removal_skips_resets: false,
@@ -13703,8 +13708,8 @@ mod tests {
                 tree: 0x1004,
                 node: 3,
                 stack_object: 0,
-                parameters: Vec::new(),
-                locals: Vec::new(),
+                parameters: Default::default(),
+                locals: Default::default(),
                 primitive_state: 0,
                 code_owner_type: type_id as i16,
             },
@@ -14457,8 +14462,8 @@ mod tests {
             tree,
             node,
             stack_object: 0,
-            parameters: Vec::new(),
-            locals: Vec::new(),
+            parameters: Default::default(),
+            locals: Default::default(),
             primitive_state: 0,
             code_owner_type: 7,
         };
@@ -14478,7 +14483,7 @@ mod tests {
         // a valid sleep-count parameter (`parameters: vec![100]`) -> defer, and
         // confirm `Interpreter::step` executes the wrapper without trapping.
         let mut valid_wrapper = frame(0x0118, 0);
-        valid_wrapper.parameters = vec![100];
+        valid_wrapper.parameters = vec![100].into();
         let mut valid_wrapper_world = make_world(vec![frame(0x1004, 1), valid_wrapper]);
         assert_eq!(
             frozen_tail_calls_routine_32(&program, &catalog, &valid_wrapper_world, sim_guid),
@@ -14559,7 +14564,7 @@ mod tests {
         );
         let mut bad_wrapper = frame(0x0118, 0);
         bad_wrapper.primitive_state = 2;
-        bad_wrapper.parameters = vec![100];
+        bad_wrapper.parameters = vec![100].into();
         assert_eq!(
             frozen_tail_calls_routine_32(
                 &program,
@@ -17906,7 +17911,7 @@ mod tests {
                 position: pos,
                 unknown_short: 0,
                 attributes: Vec::new(),
-                temps: vec![0; 8],
+                temps: [0; 8].into(),
                 data: vec![0; 72],
                 obsolete_word: 0,
                 stack_capacity_bytes: 0,

@@ -221,11 +221,11 @@ fn grab_takes_an_object_out_of_the_container_that_holds_it() {
 #[test]
 fn a_tile_of_a_group_is_never_grabbed() {
     let (mut fx, id) = lot(false);
-    fx.world.objects.get_mut(&id).unwrap().multipart = Some(Multipart {
+    fx.world.objects.get_mut(&id).unwrap().multipart = Some(Box::new(Multipart {
         offset: [0; 3],
         group: [0; 3],
         parent: 0,
-    });
+    }));
     let before = hash_without_frames(&fx.world);
     assert_eq!(grab(&mut fx, LAMP, id as i16), Ok(false));
     assert_eq!(hash_without_frames(&fx.world), before);

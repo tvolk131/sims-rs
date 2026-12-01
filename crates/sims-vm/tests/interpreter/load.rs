@@ -300,7 +300,7 @@ fn a_person_lets_go_of_a_duplicate_and_one_using_it_fails() {
         assert_eq!(fx.world.encode(), before.encode(), "nothing ran");
         // A reference to the instance that is kept is no obstacle.
         let person = fx.world.objects.get_mut(&9).unwrap().person.as_mut();
-        *person.unwrap() = person_referring_to(2);
+        **person.unwrap() = person_referring_to(2);
         let interpreter = Interpreter::new(&fx.program, &fx.catalog, fx.stream);
         let done = interpreter.reconcile_controllers(&mut fx.world).unwrap();
         assert_eq!(done.removed, [1]);
@@ -492,7 +492,7 @@ fn reading_the_type_table_replaces_it_and_marks_the_changed_types() {
     // The table holds the saved IDs of the types that have a definition.
     assert_eq!(
         world.types,
-        std::collections::BTreeMap::from([(40, WIDGET), (41, LAMP_GUID)])
+        std::collections::BTreeMap::from([(40, WIDGET), (41, LAMP_GUID)]).into()
     );
     // A new object's frames use the saved ID.
     assert_eq!(interpreter.create(&mut world, WIDGET), Ok(1));
@@ -522,6 +522,6 @@ fn two_saved_types_for_one_definition_keep_the_later_id() {
     assert!(world.changed_types.is_empty());
     assert_eq!(
         world.types,
-        std::collections::BTreeMap::from([(44, WIDGET)])
+        std::collections::BTreeMap::from([(44, WIDGET)]).into()
     );
 }

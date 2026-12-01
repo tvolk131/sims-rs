@@ -5920,7 +5920,7 @@ fn the_recorded_buy_chair_order_replayed_in_the_window_matches_the_recording() {
         chair
             .stack
             .iter()
-            .map(|f| (f.tree, f.node, f.parameters.clone()))
+            .map(|f| (f.tree, f.node, f.parameters.to_vec()))
             .collect::<Vec<_>>(),
         vec![(4096, 0, vec![0, 0, 0, 0]), (280, 0, vec![20000])]
     );
@@ -5939,7 +5939,7 @@ fn the_recorded_buy_chair_order_replayed_in_the_window_matches_the_recording() {
         tile_cursor
             .stack
             .iter()
-            .map(|f| (f.tree, f.node, f.parameters.clone()))
+            .map(|f| (f.tree, f.node, f.parameters.to_vec()))
             .collect::<Vec<_>>(),
         vec![(4096, 0, vec![0, 0, 0, 0])]
     );

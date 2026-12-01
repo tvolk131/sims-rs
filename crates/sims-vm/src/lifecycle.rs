@@ -1850,7 +1850,7 @@ pub struct VmInstallCache {
 struct VmInstallCacheInner {
     install: Install,
     pool: ArchivePool,
-    base_index: Index,
+    base_index: Arc<Index>,
     base_first_by_name: BTreeMap<String, usize>,
     base_qualified_names: BTreeSet<String>,
     base_missing_unqualified_semi_globals: BTreeSet<String>,
@@ -1876,7 +1876,7 @@ struct VmInstallCacheInner {
 /// load reads from disk.
 pub(crate) struct CachedTransition {
     pub(crate) install: Install,
-    pub(crate) index: Index,
+    pub(crate) index: Arc<Index>,
     pub(crate) catalog: Catalog,
     pub(crate) program: Program,
     pub(crate) surfaces: Surfaces,
@@ -2016,7 +2016,7 @@ impl VmInstallCache {
             inner: Arc::new(VmInstallCacheInner {
                 install,
                 pool,
-                base_index,
+                base_index: Arc::new(base_index),
                 base_first_by_name,
                 base_qualified_names,
                 base_missing_unqualified_semi_globals,
@@ -2088,7 +2088,7 @@ impl VmInstallCache {
 /// Shared install + neighborhood resources built when opening a lot from REDB.
 struct StoreRuntime {
     install: Install,
-    index: Index,
+    index: Arc<Index>,
     catalog: Catalog,
     program: Program,
     unresolved_people: BTreeMap<u32, String>,
@@ -2394,7 +2394,7 @@ impl StoreRuntime {
         let default_character_name = crate::boot::read_default_character_name(&install);
         Ok(Self {
             install,
-            index,
+            index: Arc::new(index),
             catalog,
             program,
             unresolved_people,
@@ -2411,10 +2411,13 @@ impl StoreRuntime {
         character_files: &BTreeMap<String, Vec<u8>>,
     ) -> Result<Self, LifecycleError> {
         let inner = &cache.inner;
-        let mut index = inner.base_index.clone();
+        // Shared with the cache unless this neighborhood adds character
+        // files, which go into a copy.
+        let mut index = Arc::clone(&inner.base_index);
         let inserted_range = if character_files.is_empty() {
             0..0
         } else {
+            let index = Arc::make_mut(&mut index);
             let char_mount = index
                 .mounts
                 .iter()
@@ -2914,7 +2917,8 @@ fn boot_from_saved_lot(
     }
     world.type_attributes = program
         .type_attributes(&catalog)
-        .map_err(|e| LifecycleError::Lot(e.to_string()))?;
+        .map_err(|e| LifecycleError::Lot(e.to_string()))?
+        .into();
     if let Some(saved_tatt) = &stored.type_attributes {
         world.read_type_attributes(saved_tatt);
     }
@@ -3349,7 +3353,8 @@ fn boot_from_base_house(
         }
         world.type_attributes = program
             .type_attributes(&catalog)
-            .map_err(|e| LifecycleError::Lot(e.to_string()))?;
+            .map_err(|e| LifecycleError::Lot(e.to_string()))?
+            .into();
         if let Some(game) = handoff.and_then(|h| h.game.as_ref()) {
             game.give_type_attributes(&mut world.type_attributes)
                 .map_err(|e| LifecycleError::Lot(e.to_string()))?;
@@ -4786,7 +4791,7 @@ mod tests {
                 position: [-16, -16, 1],
                 unknown_short: 0,
                 attributes: Vec::new(),
-                temps: Vec::new(),
+                temps: Default::default(),
                 data: vec![0; 72],
                 obsolete_word: 0,
                 stack_capacity_bytes: 0,
@@ -5663,8 +5668,8 @@ mod tests {
                 stack_object: visitor_ground_id as i16,
                 tree: 4096,
                 node: 0,
-                parameters: Vec::new(),
-                locals: Vec::new(),
+                parameters: Default::default(),
+                locals: Default::default(),
                 primitive_state: 0,
                 code_owner_type: next_type as i16,
             });
@@ -5755,8 +5760,8 @@ mod tests {
                 stack_object: visitor_ground_id as i16,
                 tree: 4096,
                 node: 0,
-                parameters: Vec::new(),
-                locals: Vec::new(),
+                parameters: Default::default(),
+                locals: Default::default(),
                 primitive_state: 0,
                 code_owner_type: next_type as i16,
             });
@@ -6164,8 +6169,8 @@ mod tests {
             tree: fire_tree,
             node: fire_node,
             stack_object: caller as i16,
-            parameters: vec![0; 4],
-            locals: vec![0; 8],
+            parameters: [0; 4].into(),
+            locals: [0; 8].into(),
             primitive_state: 0,
             code_owner_type: owner_type as i16,
         });

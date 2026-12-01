@@ -283,10 +283,10 @@ impl Interpreter<'_> {
                 count: 0,
             },
             files: world.skeleton_files.clone(),
-            loaded_skeletons: world.loaded_indexed_skeletons.clone(),
-            loaded_suits: world.loaded_indexed_suits.clone(),
-            loaded_suit_bones: world.loaded_indexed_suit_bones.clone(),
-            loaded_suit_catalogs: world.loaded_indexed_suit_catalogs.clone(),
+            loaded_skeletons: BTreeMap::clone(&world.loaded_indexed_skeletons),
+            loaded_suits: BTreeMap::clone(&world.loaded_indexed_suits),
+            loaded_suit_bones: BTreeMap::clone(&world.loaded_indexed_suit_bones),
+            loaded_suit_catalogs: BTreeMap::clone(&world.loaded_indexed_suit_catalogs),
             runtime_added_suits: world.runtime_added_suits.clone(),
         };
         let expansions = world.globals.get(20).copied().unwrap_or(0);
@@ -499,10 +499,10 @@ impl Interpreter<'_> {
         let count = draws.count;
         world.crt_rng = crt;
         world.skeleton_files = files;
-        world.loaded_indexed_skeletons = loaded_skeletons;
-        world.loaded_indexed_suits = loaded_suits;
-        world.loaded_indexed_suit_bones = loaded_suit_bones;
-        world.loaded_indexed_suit_catalogs = loaded_suit_catalogs;
+        world.loaded_indexed_skeletons = loaded_skeletons.into();
+        world.loaded_indexed_suits = loaded_suits.into();
+        world.loaded_indexed_suit_bones = loaded_suit_bones.into();
+        world.loaded_indexed_suit_catalogs = loaded_suit_catalogs.into();
         world.runtime_added_suits = runtime_added_suits;
         world.person_outfits.extend(person_outfits);
         for guid in dirtied_portraits {
@@ -517,7 +517,7 @@ impl Interpreter<'_> {
         world.objects = objects.into();
         world.order = order.clone();
         world.people = world.registered_people();
-        world.next_parts = next_parts;
+        world.next_parts = next_parts.into();
         world.animators.extend(animators);
         world.held_poses.extend(held_poses);
         world.base_layers.extend(base_layers);
@@ -611,7 +611,7 @@ impl Interpreter<'_> {
             position: saved.position,
             unknown_short: saved.unknown_short,
             attributes: saved.attributes.clone(),
-            temps: saved.temps.clone(),
+            temps: saved.temps.clone().into(),
             data: saved.data.clone(),
             obsolete_word: saved.obsolete_word,
             stack_capacity_bytes: saved.stack_capacity_bytes,
@@ -620,9 +620,9 @@ impl Interpreter<'_> {
             relationships: saved.relationships.clone(),
             slots: saved.slots.clone(),
             dynamic_sprites: saved.dynamic_sprites.clone(),
-            multipart: saved.multipart.clone(),
+            multipart: saved.multipart.clone().map(Box::new),
             portal: saved.portal.clone(),
-            person: saved.person.clone(),
+            person: saved.person.clone().map(Box::new),
             registry_word: Some(registry_word(saved, expansions, version)),
             last_result: false,
             removal_skips_resets: false,

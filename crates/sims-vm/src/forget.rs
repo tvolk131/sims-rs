@@ -201,6 +201,6 @@ fn person_of(world: &mut World, id: u16) -> Result<&mut sims_formats::saved_obje
     world
         .objects
         .get_mut(&id)
-        .and_then(|o| o.person.as_mut())
+        .and_then(|o| o.person.as_deref_mut())
         .ok_or_else(|| Trap::native(0x1c, "object is not a person"))
 }

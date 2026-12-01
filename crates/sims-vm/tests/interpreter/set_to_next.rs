@@ -276,11 +276,11 @@ const TILE_GUID: u32 = 0x3333;
 /// goes.
 fn add_tile(fx: &mut Fixture, id: u16, parent: i16) {
     let mut tile = object(id, TILE_GUID);
-    tile.multipart = Some(sims_formats::saved_objects::Multipart {
+    tile.multipart = Some(Box::new(sims_formats::saved_objects::Multipart {
         offset: [0; 3],
         group: [0; 3],
         parent,
-    });
+    }));
     fx.world.order.insert(0, id);
     fx.world.objects.insert(id, tile);
 }

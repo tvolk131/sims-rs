@@ -101,6 +101,15 @@ impl<T> CowBox<T> {
     pub fn ptr_eq_or(&self, other: &Self, eq: impl FnOnce(&T, &T) -> bool) -> bool {
         Arc::ptr_eq(&self.0, &other.0) || eq(&self.0, &other.0)
     }
+
+    /// Returns the value, cloning it only if the allocation is shared.
+    #[inline]
+    pub fn into_inner(self) -> T
+    where
+        T: Clone,
+    {
+        Arc::unwrap_or_clone(self.0)
+    }
 }
 
 impl<T> Clone for CowBox<T> {
@@ -151,6 +160,36 @@ impl<T> From<T> for CowBox<T> {
     #[inline]
     fn from(value: T) -> Self {
         Self::new(value)
+    }
+}
+
+impl<A, T: FromIterator<A>> FromIterator<A> for CowBox<T> {
+    fn from_iter<I: IntoIterator<Item = A>>(iter: I) -> Self {
+        Self::new(iter.into_iter().collect())
+    }
+}
+
+impl<'a, T> IntoIterator for &'a CowBox<T>
+where
+    &'a T: IntoIterator,
+{
+    type Item = <&'a T as IntoIterator>::Item;
+    type IntoIter = <&'a T as IntoIterator>::IntoIter;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.as_ref().into_iter()
+    }
+}
+
+impl<'a, T: Clone> IntoIterator for &'a mut CowBox<T>
+where
+    &'a mut T: IntoIterator,
+{
+    type Item = <&'a mut T as IntoIterator>::Item;
+    type IntoIter = <&'a mut T as IntoIterator>::IntoIter;
+
+    fn into_iter(self) -> Self::IntoIter {
+        Arc::make_mut(&mut self.0).into_iter()
     }
 }
 
@@ -1329,6 +1368,12 @@ impl<K: CowKey, V> From<BTreeMap<K, V>> for CowMap<K, V> {
             inner.insert_owned(k, v);
         }
         Self(Arc::new(inner))
+    }
+}
+
+impl<K: CowKey, V: Clone> From<CowMap<K, V>> for BTreeMap<K, V> {
+    fn from(map: CowMap<K, V>) -> Self {
+        map.iter().map(|(k, v)| (*k, v.clone())).collect()
     }
 }
 

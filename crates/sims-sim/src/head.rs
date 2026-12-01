@@ -621,7 +621,7 @@ mod tests {
                 position,
                 unknown_short: 0,
                 attributes: Vec::new(),
-                temps: Vec::new(),
+                temps: Default::default(),
                 data: Vec::new(),
                 obsolete_word: 0,
                 stack_capacity_bytes: 0,

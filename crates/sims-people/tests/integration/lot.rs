@@ -1638,7 +1638,7 @@ fn costume_suits_and_empty_appearance_accessories_render_through_world_person_ou
     let sim_skeleton = cast
         .residents_in(
             lot.world(),
-            [(sim_id, sim_obj.guid, sim_obj.person.as_ref().unwrap())],
+            [(sim_id, sim_obj.guid, sim_obj.person.as_deref().unwrap())],
         )
         .expect("resident skeleton")
         .into_iter()

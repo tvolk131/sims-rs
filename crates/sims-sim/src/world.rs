@@ -297,7 +297,7 @@ pub struct World {
     pub people: Vec<u16>,
     /// The lot's object type table (objt): type ID to GUID. Script frames
     /// name the object whose code they run by type ID.
-    pub types: BTreeMap<u16, u32>,
+    pub types: CowBox<BTreeMap<u16, u32>>,
     pub objects: CowMap<u16, Object>,
     /// Lot arrays (floors, walls, terrain and more) by Arry chunk ID.
     pub arrays: CowMap<u16, Array>,
@@ -308,12 +308,12 @@ pub struct World {
     /// original keeps with its catalog and saves in the neighborhood file
     /// (TATT). One record per definition that asks for any, in catalog
     /// order. A type is looked up by GUID and the first record wins.
-    pub type_attributes: Vec<TypeAttributes>,
+    pub type_attributes: CowBox<Vec<TypeAttributes>>,
     /// The instances of each type a script has asked for the instances of,
     /// by GUID. The original makes a type's list on first use, from the
     /// objects of that type in ID order, and from then on appends each new
     /// instance (0x445857).
-    pub instances: BTreeMap<u32, Vec<u16>>,
+    pub instances: CowBox<BTreeMap<u32, Vec<u16>>>,
     /// The object that owns interface events, or 0 for none (0x44d906).
     pub event_owner: u16,
     /// The magic history of the family the game has selected, or None
@@ -334,7 +334,7 @@ pub struct World {
     /// ID of that tile: the list the original keeps from a group's lead
     /// tile through its other tiles (0x4228a9). Reading saved objects
     /// appends each tile to its lead's list in the file's order.
-    pub next_parts: BTreeMap<u16, u16>,
+    pub next_parts: CowBox<BTreeMap<u16, u16>>,
     /// The skeleton files the running game has read, by name. Reading one
     /// for the first time draws from the C runtime's random stream
     /// (0x598af7), so whether a file was read before is state. It belongs
@@ -343,7 +343,7 @@ pub struct World {
     /// The lot's rooms, worked out from its walls ([`World::rebuild_rooms`],
     /// 0x479d9a). Empty on a lot whose rooms have not been worked out: the
     /// rooms of the lot the game holds before a load are not modeled.
-    pub rooms: Rooms,
+    pub rooms: CowBox<Rooms>,
     /// The objects on the lot's list of burning fires, in the order they
     /// joined it (Generic Sims Call routines 10 and 11).
     pub fires: Vec<u16>,
@@ -363,12 +363,12 @@ pub struct World {
     /// For each person whose animator has run, what it keeps. A person
     /// with no entry has the animator the load leaves; see
     /// [`crate::animator::LOADED`].
-    pub animators: BTreeMap<u16, Animator>,
+    pub animators: CowMap<u16, Animator>,
     /// How often the household was counted on the lot. See [`HouseUsage`].
     pub usage: HouseUsage,
     /// The people's routes and what routing changed elsewhere. See
     /// [`Routing`].
-    pub routing: Routing,
+    pub routing: CowBox<Routing>,
     /// The last unique number given to a person's running action
     /// (0x6e4904). A new action with a target and no number takes the
     /// next one (0x41f158). It belongs to the running game, not to the
@@ -392,7 +392,7 @@ pub struct World {
     /// The neighborhood's families, in the order the neighborhood's
     /// reload sorts them. See [`Family`]. Like the neighborhood's
     /// people, they belong to the running game, not to the lot.
-    pub families: Vec<Family>,
+    pub families: CowBox<Vec<Family>>,
     /// The live family-0 record's funds (+0x118), read from the neighborhood.
     /// Like the FAMI record itself, these funds are saved with the neighborhood.
     #[serde(skip)]
@@ -409,7 +409,7 @@ pub struct World {
     /// exactly when that slot is filled. Kept apart from the animator so
     /// that the encodings of the states before it was kept stay a prefix
     /// of the new ones.
-    pub base_layers: BTreeMap<u16, Layer>,
+    pub base_layers: CowBox<BTreeMap<u16, Layer>>,
     /// The bones of each person's skin whose translation a layer has
     /// written since the skin was made, by name. The skin's update keeps
     /// a bone's translation when no layer it samples moves that bone
@@ -419,7 +419,7 @@ pub struct World {
     /// counted, so this may hold more than the original moved. Kept apart
     /// from the animator so that the encodings of the states before it
     /// was kept stay a prefix of the new ones.
-    pub translated_bones: BTreeMap<u16, BTreeSet<String>>,
+    pub translated_bones: CowBox<BTreeMap<u16, BTreeSet<String>>>,
     /// The neighborhood's sixteen data words (the neighborhood's +0x128),
     /// as the neighborhood file's NGBH chunk gives them. Scripts read
     /// words 1 to 15 through scope 34 (0x4531bf) and cannot write them;
@@ -513,7 +513,7 @@ pub struct World {
     /// catalog loads cannot overwrite it. Kept out of [`World::encode`] to
     /// preserve snapshot format 32; `sims_vm::boot::save::Saved` preserves it.
     #[serde(skip)]
-    pub loaded_indexed_skeletons: BTreeMap<String, Option<String>>,
+    pub loaded_indexed_skeletons: CowBox<BTreeMap<String, Option<String>>>,
     /// Lazy `.ndx`-indexed appearances populated at runtime (`0x5a044d` →
     /// `0x5a38da` → `0x59f35f`): maps lowercased appearance name to
     /// `Some(has_head)` when loaded directly or filled as a sibling by another
@@ -521,27 +521,27 @@ pub struct World {
     /// loads cannot overwrite it. Kept out of [`World::encode`] to preserve
     /// snapshot format 32; `sims_vm::boot::save::Saved` preserves it.
     #[serde(skip)]
-    pub loaded_indexed_suits: BTreeMap<String, Option<bool>>,
+    pub loaded_indexed_suits: CowBox<BTreeMap<String, Option<bool>>>,
     /// Per-suit required `"HEAD"` mesh bone lists from the first `.ndx` `.bcf`
     /// catalog that registered each runtime-loaded suit (`0x59f34c..0x59f35f`),
     /// so duplicate suit names across catalogs preserve the winning catalog's
     /// mesh requirements (`0x599f8a..0x59a01c`). Kept out of [`World::encode`]
     /// to preserve snapshot format 32; `sims_vm::boot::save::Saved` preserves it.
     #[serde(skip)]
-    pub loaded_indexed_suit_bones: BTreeMap<String, Vec<Vec<String>>>,
+    pub loaded_indexed_suit_bones: CowBox<BTreeMap<String, Vec<Vec<String>>>>,
     /// Winning `.bcf` catalog location (`Resource::location`) for each
     /// runtime-loaded `.ndx` suit in [`World::loaded_indexed_suits`]
     /// (`0x59f34c..0x59f35f`). Kept out of [`World::encode`] to preserve
     /// snapshot format 32; `sims_vm::boot::save::Saved` preserves it.
     #[serde(skip)]
-    pub loaded_indexed_suit_catalogs: BTreeMap<String, String>,
+    pub loaded_indexed_suit_catalogs: CowBox<BTreeMap<String, String>>,
     /// `STR# 200` outfit rows rewritten by `Make New Character` (`0x40d183`,
     /// `0x40d4e7`, `0x40a5e2` rows 2 and 30–34, `0x40a667` rows 30 and 34,
     /// `0x40ac57` rows 1, 2, and 15–18) for runtime-made characters, kept out
     /// of [`World::characters`] / [`World::encode`] to preserve snapshot format
     /// 32; `sims_vm::boot::save::Saved` preserves it.
     #[serde(skip)]
-    pub made_outfits: BTreeMap<u32, BTreeMap<usize, String>>,
+    pub made_outfits: CowBox<BTreeMap<u32, BTreeMap<usize, String>>>,
     /// Per-person live `cTSPerson` attachment slots (`[ebx + 0x258]` head,
     /// `[ebx + 0x25c]` body & body_alt, `[ebx + 0x268]` left & right extras,
     /// `[ebx + 0x274]` accessories), cached dressing guard (`[ebx + 0x1b0..0x1bc]`),
@@ -549,7 +549,7 @@ pub struct World {
     /// Kept out of [`World::encode`] to preserve snapshot format 32;
     /// `sims_vm::boot::save::Saved` preserves it across save/restore.
     #[serde(skip)]
-    pub person_outfits: BTreeMap<u16, PersonOutfit>,
+    pub person_outfits: CowMap<u16, PersonOutfit>,
     /// Compact bitmask consolidating the four `[object + 0x128]` scratch
     /// destination pointer states (`SCRATCH_PTR_SET`, `SCRATCH_PTR_SET_TO_NEXT`,
     /// `SCRATCH_PTR_EXPRESSION`, `SCRATCH_PTR_ARG_SLOT`). Kept out of
@@ -570,7 +570,7 @@ pub struct World {
     /// [`World::encode`] to preserve snapshot format 32;
     /// `sims_vm::boot::save::Saved` preserves it across save/restore.
     #[serde(skip)]
-    pub suit_scan_cache: Option<Vec<String>>,
+    pub suit_scan_cache: Option<CowBox<Vec<String>>>,
     /// Lazily maintained reverse index from GUID to lowest type ID in
     /// [`World::types`], stored behind [`Arc`] so [`World::clone`] is `O(1)`.
     #[doc(hidden)]
@@ -1323,7 +1323,7 @@ pub struct Object {
     pub position: [i32; 3],
     pub unknown_short: i16,
     pub attributes: Vec<i16>,
-    pub temps: Vec<i16>,
+    pub temps: sims_formats::inline_words::InlineWords,
     pub data: Vec<i16>,
     pub obsolete_word: i16,
     /// Size of the native frame arena, in bytes.
@@ -1334,9 +1334,9 @@ pub struct Object {
     pub relationships: Vec<Relationship>,
     pub slots: Vec<Slot>,
     pub dynamic_sprites: Vec<i16>,
-    pub multipart: Option<Multipart>,
+    pub multipart: Option<Box<Multipart>>,
     pub portal: Option<Vec<f32>>,
-    pub person: Option<Person>,
+    pub person: Option<Box<Person>>,
     /// Scheduler countdown (low half) and flags (high half); None when the
     /// save carries none.
     pub registry_word: Option<i32>,
@@ -1425,36 +1425,36 @@ impl World {
             },
             order: Vec::new(),
             people: Vec::new(),
-            types: BTreeMap::new(),
+            types: BTreeMap::new().into(),
             objects: CowMap::new(),
             arrays: CowMap::new(),
             removals: Vec::new(),
-            type_attributes: Vec::new(),
-            instances: BTreeMap::new(),
+            type_attributes: Vec::new().into(),
+            instances: BTreeMap::new().into(),
             event_owner: 0,
             magic_history: None,
             indicators: [0; 2],
             indicator_queues: IndicatorQueues::default(),
             highest_freed: 0,
             changed_types: BTreeSet::new(),
-            next_parts: BTreeMap::new(),
+            next_parts: BTreeMap::new().into(),
             skeleton_files: BTreeSet::new(),
-            rooms: Rooms::default(),
+            rooms: Rooms::default().into(),
             fires: Vec::new(),
             frame_storage: CowMap::new(),
             dialogs: Dialogs::default(),
             person_ticks: BTreeMap::new(),
             neighbors: CowBox::default(),
-            animators: BTreeMap::new(),
+            animators: CowMap::new(),
             usage: HouseUsage::default(),
-            routing: Routing::default(),
+            routing: CowBox::default(),
             action_serial: 0,
             advertisement_record: None,
-            families: Vec::new(),
+            families: Vec::new().into(),
             family_zero_funds: None,
             headlines: BTreeMap::new(),
-            base_layers: BTreeMap::new(),
-            translated_bones: BTreeMap::new(),
+            base_layers: BTreeMap::new().into(),
+            translated_bones: BTreeMap::new().into(),
             neighborhood_data: [0; 16],
             held_poses: BTreeMap::new(),
             stops_asked: BTreeSet::new(),
@@ -1465,12 +1465,12 @@ impl World {
             generated_portrait_2002: BTreeSet::new(),
             made_portrait_head: BTreeMap::new(),
             ambiguous_portraits: BTreeSet::new(),
-            loaded_indexed_skeletons: BTreeMap::new(),
-            loaded_indexed_suits: BTreeMap::new(),
-            loaded_indexed_suit_bones: BTreeMap::new(),
-            loaded_indexed_suit_catalogs: BTreeMap::new(),
-            made_outfits: BTreeMap::new(),
-            person_outfits: BTreeMap::new(),
+            loaded_indexed_skeletons: BTreeMap::new().into(),
+            loaded_indexed_suits: BTreeMap::new().into(),
+            loaded_indexed_suit_bones: BTreeMap::new().into(),
+            loaded_indexed_suit_catalogs: BTreeMap::new().into(),
+            made_outfits: BTreeMap::new().into(),
+            person_outfits: CowMap::new(),
             scratch_ptrs: ScratchPtrs::new(),
             runtime_added_suits: Vec::new(),
             suit_scan_cache: None,
@@ -1739,7 +1739,7 @@ impl World {
                 list.push(id);
             }
         }
-        self.instances = lists;
+        self.instances = lists.into();
     }
 
     /// The canonical encoding: postcard, which writes fields in declaration
@@ -1910,7 +1910,7 @@ impl Object {
             position: instance.position,
             unknown_short: instance.unknown_short,
             attributes: instance.attributes.clone(),
-            temps: instance.temps.clone(),
+            temps: instance.temps.clone().into(),
             data: instance.data.clone(),
             obsolete_word: instance.obsolete_word,
             stack_capacity_bytes: instance.stack_capacity_bytes,
@@ -1919,9 +1919,9 @@ impl Object {
             relationships: instance.relationships.clone(),
             slots: instance.slots.clone(),
             dynamic_sprites: instance.dynamic_sprites.clone(),
-            multipart: instance.multipart.clone(),
+            multipart: instance.multipart.clone().map(Box::new),
             portal: instance.portal.clone(),
-            person: instance.person.clone(),
+            person: instance.person.clone().map(Box::new),
             registry_word: instance.registry_word,
             last_result: false,
             removal_skips_resets: false,

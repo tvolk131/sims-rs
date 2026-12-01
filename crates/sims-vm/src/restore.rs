@@ -572,7 +572,7 @@ mod tests {
             position: [160, 240, 1],
             unknown_short: 0,
             attributes: Vec::new(),
-            temps: vec![0; 8],
+            temps: [0; 8].into(),
             data: {
                 let mut d = vec![0; 72];
                 d[1] = 2; // facing 2
@@ -587,7 +587,7 @@ mod tests {
             dynamic_sprites: Vec::new(),
             multipart: None,
             portal: None,
-            person: Some(person),
+            person: Some(Box::new(person)),
             registry_word: None,
             last_result: false,
             removal_skips_resets: false,

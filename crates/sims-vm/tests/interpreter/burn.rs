@@ -195,11 +195,11 @@ fn the_tiles_of_a_group_that_catches_are_gathered() {
         let tile = widget(&mut fx, [1, 1], false);
         fx.world.objects.get_mut(&tile).unwrap().data[62] = 1;
         for (id, parent) in [(lead, 0), (tile, lead as i16)] {
-            fx.world.objects.get_mut(&id).unwrap().multipart = Some(Multipart {
+            fx.world.objects.get_mut(&id).unwrap().multipart = Some(Box::new(Multipart {
                 offset: [0; 3],
                 group: [0; 3],
                 parent,
-            });
+            }));
         }
         fx.world.next_parts.insert(lead, tile);
         fx.words(file)[10] = 1;

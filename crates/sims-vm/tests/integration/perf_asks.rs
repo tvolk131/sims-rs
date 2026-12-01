@@ -148,3 +148,209 @@ fn bench_interactive_vs_headless_play_ticks() {
         }
     }
 }
+
+/// The in-memory sizes of the VM's per-object state, and how long a
+/// `World` clone (the snapshot an interactive tick keeps) takes on lot 5
+/// and lot 21 after 3,000 play ticks.
+#[test]
+#[allow(clippy::disallowed_methods)] // A benchmark times itself.
+#[ignore = "benchmark; run with --ignored --nocapture"]
+fn bench_layout_sizes_and_world_clone() {
+    use sims_formats::saved_objects::{Frame, Person};
+    use sims_sim::{Object, World};
+    eprintln!(
+        "BENCH_LAYOUT size_of Object={} Frame={} Person={} World={}",
+        std::mem::size_of::<Object>(),
+        std::mem::size_of::<Frame>(),
+        std::mem::size_of::<Person>(),
+        std::mem::size_of::<World>(),
+    );
+    let Some(root) = install() else {
+        return;
+    };
+    for (label, file, view) in [
+        (
+            "lot5",
+            "UserData/Houses/House05.iff",
+            Some(LOT5_VIEW_CENTRE),
+        ),
+        ("lot21", "UserData/Houses/House21.iff", None),
+    ] {
+        let house = root.join(file);
+        let mut lot = Lot::load_viewed(&root, &house, &[], Frames::default(), view)
+            .unwrap_or_else(|e| panic!("{} boots: {e}", house.display()));
+        lot.wait_for_answers();
+        while lot.ticks() < 3000 {
+            if let Err(StepError::Asking { .. }) = lot.step_play() {
+                answer_waiting(&mut lot);
+            }
+        }
+        let world = lot.world();
+        let objects = world.objects.len();
+        let people = world
+            .objects
+            .values()
+            .filter(|o| o.person.is_some())
+            .count();
+        const CLONES: u32 = 2000;
+        let mut best = f64::MAX;
+        for _ in 0..5 {
+            let start = Instant::now();
+            for _ in 0..CLONES {
+                let copy: World = world.clone();
+                std::hint::black_box(&copy);
+            }
+            best = best.min(start.elapsed().as_secs_f64() * 1e6 / f64::from(CLONES));
+        }
+        eprintln!(
+            "BENCH_WORLD_CLONE {label}: objects={objects} people={people} \
+             clone+drop={best:.2} us"
+        );
+        let mut parts = Vec::new();
+        macro_rules! field {
+            ($name:ident) => {{
+                let start = Instant::now();
+                for _ in 0..CLONES {
+                    std::hint::black_box(world.$name.clone());
+                }
+                parts.push((
+                    start.elapsed().as_secs_f64() * 1e6 / f64::from(CLONES),
+                    stringify!($name),
+                ));
+            }};
+        }
+        field!(globals);
+        field!(budget);
+        field!(order);
+        field!(people);
+        field!(types);
+        field!(objects);
+        field!(arrays);
+        field!(removals);
+        field!(type_attributes);
+        field!(instances);
+        field!(changed_types);
+        field!(next_parts);
+        field!(skeleton_files);
+        field!(rooms);
+        field!(fires);
+        field!(frame_storage);
+        field!(dialogs);
+        field!(person_ticks);
+        field!(neighbors);
+        field!(animators);
+        field!(usage);
+        field!(routing);
+        field!(advertisement_record);
+        field!(families);
+        field!(headlines);
+        field!(base_layers);
+        field!(translated_bones);
+        field!(held_poses);
+        field!(stops_asked);
+        field!(characters);
+        field!(portraits);
+        field!(dirty_portraits);
+        field!(saved_portraits);
+        field!(made_portrait_head);
+        field!(ambiguous_portraits);
+        field!(loaded_indexed_skeletons);
+        field!(loaded_indexed_suits);
+        field!(loaded_indexed_suit_bones);
+        field!(loaded_indexed_suit_catalogs);
+        field!(made_outfits);
+        field!(person_outfits);
+        field!(scratch_ptrs);
+        field!(runtime_added_suits);
+        field!(suit_scan_cache);
+        field!(types_by_guid);
+        field!(dirty_frames);
+        field!(family_flags);
+        field!(trip_request);
+        field!(indicator_queues);
+        parts.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let top: Vec<String> = parts
+            .iter()
+            .take(12)
+            .map(|(us, name)| format!("{name}={us:.2}"))
+            .collect();
+        eprintln!("BENCH_WORLD_FIELDS {label} (us): {}", top.join(" "));
+    }
+}
+
+/// Times a cached lot entry (`enter_lot_with_cache`) of lot 5, base and
+/// saved, warm: the cache is loaded once, then each entry is timed.
+#[test]
+#[allow(clippy::disallowed_methods)] // A benchmark times itself.
+#[ignore = "benchmark; run with --ignored --nocapture"]
+fn bench_cached_enter_lot() {
+    use sims_sim::neighborhood_store::NeighborhoodStore;
+    let Some(root) = install() else {
+        return;
+    };
+    let db = std::env::temp_dir().join(format!(
+        "sims-vm-perf-asks-enter-lot-{}.redb",
+        std::process::id()
+    ));
+    {
+        let store = NeighborhoodStore::open(&db).unwrap();
+        store
+            .import_directory("UserData", &root.join("UserData"), 0xff)
+            .unwrap();
+        let cache = sims_vm::VmInstallCache::load(&root).unwrap();
+        let enter = |label: &str| {
+            let mut best = f64::MAX;
+            let mut hash = String::new();
+            for _ in 0..7 {
+                let start = Instant::now();
+                let lot = sims_vm::lifecycle::enter_lot_with_cache(
+                    &cache,
+                    &store,
+                    "UserData",
+                    5,
+                    &[3],
+                    Frames::default(),
+                )
+                .unwrap();
+                best = best.min(start.elapsed().as_secs_f64() * 1000.0);
+                hash = lot.world().hash_hex();
+            }
+            eprintln!(
+                "BENCH_ENTER_LOT {label} lot5 cached: best of 7 = {best:.2} ms, hash={}",
+                &hash[..16]
+            );
+            hash
+        };
+        enter("base");
+        let mut lot = sims_vm::lifecycle::enter_lot_with_cache(
+            &cache,
+            &store,
+            "UserData",
+            5,
+            &[3],
+            Frames::default(),
+        )
+        .unwrap();
+        for _ in 0..30 {
+            lot.step().unwrap();
+        }
+        sims_vm::lifecycle::save_and_leave_lot(&root, &store, "UserData", &mut lot).unwrap();
+        enter("saved");
+    }
+    let _ = std::fs::remove_file(&db);
+    // What `enter_lot_with_cache` pays to copy the install's index.
+    let install = sims_content::Install::detect(&root).unwrap();
+    let index = sims_content::Index::build(&install).unwrap();
+    let mut best = f64::MAX;
+    for _ in 0..7 {
+        let start = Instant::now();
+        let copy = std::hint::black_box(index.clone());
+        drop(copy);
+        best = best.min(start.elapsed().as_secs_f64() * 1000.0);
+    }
+    eprintln!(
+        "BENCH_INDEX_CLONE resources={} mounts={}: best of 7 = {best:.3} ms",
+        index.resources.len(),
+        index.mounts.len()
+    );
+}

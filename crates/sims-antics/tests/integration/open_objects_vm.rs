@@ -418,7 +418,7 @@ fn make_object(id: u16, guid: u32, is_person: bool) -> Object {
         position: [0; 3],
         unknown_short: 0,
         attributes: vec![0; 8],
-        temps: vec![0; 8],
+        temps: [0; 8].into(),
         data: vec![0; 72],
         obsolete_word: 0,
         stack_capacity_bytes: 0,
@@ -432,7 +432,7 @@ fn make_object(id: u16, guid: u32, is_person: bool) -> Object {
         dynamic_sprites: Vec::new(),
         multipart: None,
         portal: None,
-        person,
+        person: person.map(Box::new),
         registry_word: None,
         last_result: false,
         removal_skips_resets: false,
@@ -585,7 +585,8 @@ fn starter_objects_compile_package_and_execute_live_in_sims_vm() {
             (2, COT_GUID),
             (3, BASIN_GUID),
             (4, SIM_GUID),
-        ]),
+        ])
+        .into(),
         objects: BTreeMap::from([
             (BENCH_OBJ, make_object(BENCH_OBJ, BENCH_GUID, false)),
             (COT_OBJ, make_object(COT_OBJ, COT_GUID, false)),
@@ -648,8 +649,8 @@ fn starter_objects_compile_package_and_execute_live_in_sims_vm() {
         stack_object: SIM_OBJ as i16,
         tree: 4099,
         node: 0,
-        parameters: vec![0],
-        locals: vec![0],
+        parameters: [0].into(),
+        locals: [0].into(),
         primitive_state: 0,
         code_owner_type: 2, // COT_GUID
     }];
@@ -872,7 +873,7 @@ tree 4098 "RouteLiteralSlot2" (args: 3) {
         global_rng: GameRng::from_state(2),
         order: vec![1, 2],
         people: vec![2],
-        types: BTreeMap::from([(1, OBJ_GUID), (2, SIM_GUID)]),
+        types: BTreeMap::from([(1, OBJ_GUID), (2, SIM_GUID)]).into(),
         objects: BTreeMap::from([(1, obj), (2, sim)]).into(),
         indicators: [1, 2],
         ..World::empty()
@@ -905,8 +906,8 @@ tree 4098 "RouteLiteralSlot2" (args: 3) {
         stack_object: 0,
         tree: 4096,
         node: 0,
-        parameters: vec![77],
-        locals: vec![0; locals_len],
+        parameters: [77].into(),
+        locals: sims_formats::inline_words::InlineWords::from_elem(0, locals_len),
         primitive_state: 0,
         code_owner_type: 1,
     }];
@@ -940,8 +941,8 @@ tree 4098 "RouteLiteralSlot2" (args: 3) {
         stack_object: 1,
         tree: 4097,
         node: 0,
-        parameters: vec![0, 0, 0], // param[2] = 0 != literal slot 2!
-        locals: Vec::new(),
+        parameters: [0, 0, 0].into(), // param[2] = 0 != literal slot 2!
+        locals: Default::default(),
         primitive_state: 0,
         code_owner_type: 1,
     }];
@@ -960,8 +961,8 @@ tree 4098 "RouteLiteralSlot2" (args: 3) {
         stack_object: 1,
         tree: 4098,
         node: 0,
-        parameters: vec![99, 99, 99], // param[2] = 99 != literal slot 2!
-        locals: Vec::new(),
+        parameters: [99, 99, 99].into(), // param[2] = 99 != literal slot 2!
+        locals: Default::default(),
         primitive_state: 0,
         code_owner_type: 1,
     }];

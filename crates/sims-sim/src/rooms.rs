@@ -782,7 +782,7 @@ impl World {
                 array.data = flags;
             }
         }
-        self.rooms = rooms;
+        self.rooms = rooms.into();
         Ok(())
     }
 

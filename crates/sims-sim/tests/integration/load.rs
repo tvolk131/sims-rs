@@ -201,7 +201,7 @@ fn attributes(guid: u32, values: &[i16]) -> TypeAttributes {
 
 fn read(records: &[TypeAttributes], rows: Vec<Entry>) -> Vec<TypeAttributes> {
     let mut world = World::empty();
-    world.type_attributes = records.to_vec();
+    world.type_attributes = records.to_vec().into();
     world.read_type_attributes(&Tatt {
         version: 0,
         packed: true,
@@ -209,7 +209,7 @@ fn read(records: &[TypeAttributes], rows: Vec<Entry>) -> Vec<TypeAttributes> {
         count_end: 0,
         consumed: 0,
     });
-    world.type_attributes
+    world.type_attributes.into_inner()
 }
 
 #[test]
@@ -261,7 +261,7 @@ fn object_at(id: u16, position: [i32; 3]) -> sims_sim::Object {
         position,
         unknown_short: 0,
         attributes: Vec::new(),
-        temps: Vec::new(),
+        temps: Default::default(),
         data: Vec::new(),
         obsolete_word: 0,
         stack_capacity_bytes: 0,
@@ -289,7 +289,7 @@ fn the_scheduler_word_keeps_a_countdown_and_flags() {
         position: [0; 3],
         unknown_short: 0,
         attributes: Vec::new(),
-        temps: Vec::new(),
+        temps: Default::default(),
         data: Vec::new(),
         obsolete_word: 0,
         stack_capacity_bytes: 0,
@@ -947,7 +947,7 @@ fn person_of(id: u16, guid: u32, family: i16, visitor: i16) -> sims_sim::Object 
     (data[61], data[32]) = (family, visitor);
     let mut object = object_at(id, [8, 8, 1]);
     object.guid = guid;
-    object.person = Some(Person {
+    object.person = Some(Box::new(Person {
         animation_events: 0,
         engaged: 0,
         appearance: Default::default(),
@@ -964,7 +964,7 @@ fn person_of(id: u16, guid: u32, family: i16, visitor: i16) -> sims_sim::Object 
         queue: Vec::new(),
         object_uses: Vec::new(),
         motive_deltas: Vec::new(),
-    });
+    }));
     object
 }
 

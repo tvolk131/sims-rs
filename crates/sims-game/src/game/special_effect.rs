@@ -448,7 +448,7 @@ impl Game {
     /// (`frame`), when it is live; the first picture of a window that
     /// takes a snapshot goes into the album with the caption, which the
     /// window then drops (0x5256b0..0x5256fb).
-    fn draw_pip_picture(&mut self, frame: bool) {
+    pub(super) fn draw_pip_picture(&mut self, frame: bool) {
         let live = self.hud.controls.options.play.live_pip;
         let Some(pip) = self.effects.pip.as_ref() else {
             return;

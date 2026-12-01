@@ -1085,7 +1085,7 @@ fn sim_object(state: &SimState) -> Result<Object> {
         position: [32, 32, 1],
         unknown_short: 0,
         attributes,
-        temps,
+        temps: temps.into(),
         data,
         obsolete_word: 0,
         stack_capacity_bytes: 512,
@@ -1094,8 +1094,8 @@ fn sim_object(state: &SimState) -> Result<Object> {
             stack_object: 0,
             tree: SIM_MAIN,
             node: 0,
-            parameters: vec![0],
-            locals: Vec::new(),
+            parameters: [0].into(),
+            locals: Default::default(),
             primitive_state: 0,
             code_owner_type: SIM_TYPE as i16,
         }],
@@ -1111,7 +1111,7 @@ fn sim_object(state: &SimState) -> Result<Object> {
         dynamic_sprites: Vec::new(),
         multipart: None,
         portal: None,
-        person: Some(Person {
+        person: Some(Box::new(Person {
             animation_events: 0,
             engaged: 0,
             appearance: Default::default(),
@@ -1128,7 +1128,7 @@ fn sim_object(state: &SimState) -> Result<Object> {
             queue: Vec::new(),
             object_uses: Vec::new(),
             motive_deltas: Vec::new(),
-        }),
+        })),
         // Scheduler flag 1 (the factory's "ready"), no countdown: the lot update ticks it.
         registry_word: Some(0x0001_ffff),
         last_result: false,
@@ -1681,7 +1681,7 @@ fn run_case(
         ("data", &case.given.data, 1),
     ] {
         let o = world.objects.get_mut(&subject).expect("made above");
-        let words = if pick == 0 { &mut o.temps } else { &mut o.data };
+        let words: &mut [i16] = if pick == 0 { &mut o.temps } else { &mut o.data };
         for (&i, &v) in values {
             let len = words.len();
             *words.get_mut(usize::from(i)).ok_or_else(|| {
@@ -1893,8 +1893,8 @@ fn replace_returned_mains(
             stack_object: 0,
             tree: IDLE_MAIN,
             node: 0,
-            parameters: vec![0; args.max(4)],
-            locals: vec![0; locals],
+            parameters: vec![0; args.max(4)].into(),
+            locals: sims_formats::inline_words::InlineWords::from_elem(0, locals),
             primitive_state: 0,
             code_owner_type: IDLE_TYPE as i16,
         }];
@@ -2012,8 +2012,8 @@ fn run_tree(
         stack_object: stack_obj,
         tree,
         node: 0,
-        parameters,
-        locals: vec![0; locals],
+        parameters: parameters.into(),
+        locals: sims_formats::inline_words::InlineWords::from_elem(0, locals),
         primitive_state: 0,
         code_owner_type: owner_type as i16,
     }];

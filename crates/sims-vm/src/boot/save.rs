@@ -1171,17 +1171,17 @@ fn migrate_v17_to_v18(record: &str, body: &[u8]) -> Result<Vec<u8>, MigrationErr
         generated_portrait_2002: v17.generated_portrait_2002,
         made_portrait_head: v17.made_portrait_head,
         ambiguous_portraits: v17.ambiguous_portraits,
-        loaded_indexed_skeletons: v17.loaded_indexed_skeletons,
-        loaded_indexed_suits: v17.loaded_indexed_suits,
-        loaded_indexed_suit_bones: v17.loaded_indexed_suit_bones,
-        made_outfits: v17.made_outfits,
-        person_outfits: v17.person_outfits,
+        loaded_indexed_skeletons: v17.loaded_indexed_skeletons.into(),
+        loaded_indexed_suits: v17.loaded_indexed_suits.into(),
+        loaded_indexed_suit_bones: v17.loaded_indexed_suit_bones.into(),
+        made_outfits: v17.made_outfits.into(),
+        person_outfits: v17.person_outfits.into(),
         scratch_ptr_set: v17.scratch_ptr_set,
         scratch_ptr_set_to_next: v17.scratch_ptr_set_to_next,
         scratch_ptr_expression: v17.scratch_ptr_expression,
         scratch_ptr_arg_slot: v17.scratch_ptr_arg_slot,
         runtime_added_suits: v17.runtime_added_suits,
-        suit_scan_cache: v17.suit_scan_cache,
+        suit_scan_cache: v17.suit_scan_cache.map(Into::into),
         special_panels: v17.special_panels,
         special_panel_responses: v17.special_panel_responses,
         family_flags: v17.family_flags,
@@ -1190,7 +1190,7 @@ fn migrate_v17_to_v18(record: &str, body: &[u8]) -> Result<Vec<u8>, MigrationErr
         trip_request_tail: v17.trip_request_tail,
         highest_freed: v17.highest_freed,
         dialog_texts: v17.dialog_texts,
-        loaded_indexed_suit_catalogs: v17.loaded_indexed_suit_catalogs,
+        loaded_indexed_suit_catalogs: v17.loaded_indexed_suit_catalogs.into(),
         person_outfit_meta: v17.person_outfit_meta,
         animator_offsets: v17.animator_offsets,
         deferred_joiners: v17.deferred_joiners,
@@ -1337,17 +1337,17 @@ pub struct Saved {
     generated_portrait_2002: BTreeSet<PortraitFile>,
     made_portrait_head: BTreeMap<u32, Option<bool>>,
     ambiguous_portraits: BTreeSet<u32>,
-    loaded_indexed_skeletons: BTreeMap<String, Option<String>>,
-    loaded_indexed_suits: BTreeMap<String, Option<bool>>,
-    loaded_indexed_suit_bones: BTreeMap<String, Vec<Vec<String>>>,
-    made_outfits: BTreeMap<u32, BTreeMap<usize, String>>,
-    person_outfits: BTreeMap<u16, PersonOutfit>,
+    loaded_indexed_skeletons: sims_sim::CowBox<BTreeMap<String, Option<String>>>,
+    loaded_indexed_suits: sims_sim::CowBox<BTreeMap<String, Option<bool>>>,
+    loaded_indexed_suit_bones: sims_sim::CowBox<BTreeMap<String, Vec<Vec<String>>>>,
+    made_outfits: sims_sim::CowBox<BTreeMap<u32, BTreeMap<usize, String>>>,
+    person_outfits: sims_sim::CowMap<u16, PersonOutfit>,
     scratch_ptr_set: BTreeSet<u16>,
     scratch_ptr_set_to_next: BTreeSet<u16>,
     scratch_ptr_expression: BTreeSet<u16>,
     scratch_ptr_arg_slot: BTreeSet<u16>,
     runtime_added_suits: Vec<String>,
-    suit_scan_cache: Option<Vec<String>>,
+    suit_scan_cache: Option<sims_sim::CowBox<Vec<String>>>,
     /// Format 9 on: registry special-panel slots (`cObjectRegistry +0xe8..=+0x10c`)
     /// and queued special-panel responses for `Dialog` kinds `5..=15`.
     pub(crate) special_panels: SpecialPanels,
@@ -1380,7 +1380,7 @@ pub struct Saved {
     /// Format 15 on: winning `.bcf` catalog locations for runtime-loaded `.ndx`
     /// suits (`World::loaded_indexed_suit_catalogs`) and per-person live
     /// attachment order / catalog metadata (`PersonOutfitMeta`).
-    loaded_indexed_suit_catalogs: BTreeMap<String, String>,
+    loaded_indexed_suit_catalogs: sims_sim::CowBox<BTreeMap<String, String>>,
     person_outfit_meta: BTreeMap<u16, PersonOutfitMeta>,
     /// Format 16 on: non-zero stored animator placement offsets (`+0x8c..+0x94`,
     /// `Animator::offset`), omitted from [`World::encode`]. `None` marks a save
@@ -1423,17 +1423,17 @@ struct SavedWire<'a> {
     generated_portrait_2002: &'a BTreeSet<PortraitFile>,
     made_portrait_head: &'a BTreeMap<u32, Option<bool>>,
     ambiguous_portraits: &'a BTreeSet<u32>,
-    loaded_indexed_skeletons: &'a BTreeMap<String, Option<String>>,
-    loaded_indexed_suits: &'a BTreeMap<String, Option<bool>>,
-    loaded_indexed_suit_bones: &'a BTreeMap<String, Vec<Vec<String>>>,
-    made_outfits: &'a BTreeMap<u32, BTreeMap<usize, String>>,
-    person_outfits: &'a BTreeMap<u16, PersonOutfit>,
+    loaded_indexed_skeletons: &'a sims_sim::CowBox<BTreeMap<String, Option<String>>>,
+    loaded_indexed_suits: &'a sims_sim::CowBox<BTreeMap<String, Option<bool>>>,
+    loaded_indexed_suit_bones: &'a sims_sim::CowBox<BTreeMap<String, Vec<Vec<String>>>>,
+    made_outfits: &'a sims_sim::CowBox<BTreeMap<u32, BTreeMap<usize, String>>>,
+    person_outfits: &'a sims_sim::CowMap<u16, PersonOutfit>,
     scratch_ptr_set: &'a BTreeSet<u16>,
     scratch_ptr_set_to_next: &'a BTreeSet<u16>,
     scratch_ptr_expression: &'a BTreeSet<u16>,
     scratch_ptr_arg_slot: &'a BTreeSet<u16>,
     runtime_added_suits: &'a Vec<String>,
-    suit_scan_cache: &'a Option<Vec<String>>,
+    suit_scan_cache: &'a Option<sims_sim::CowBox<Vec<String>>>,
     special_panels: &'a SpecialPanels,
     special_panel_responses: &'a VecDeque<SpecialPanelResponse>,
     family_flags: &'a Option<BTreeMap<i32, u32>>,
@@ -1442,7 +1442,7 @@ struct SavedWire<'a> {
     trip_request_tail: &'a Option<sims_sim::TripTail>,
     highest_freed: u16,
     dialog_texts: &'a BTreeMap<u16, Vec<String>>,
-    loaded_indexed_suit_catalogs: &'a BTreeMap<String, String>,
+    loaded_indexed_suit_catalogs: &'a sims_sim::CowBox<BTreeMap<String, String>>,
     person_outfit_meta: &'a BTreeMap<u16, PersonOutfitMeta>,
     animator_offsets: Option<BTreeMap<u16, [sims_core::F32; 3]>>,
     deferred_joiners: &'a Option<crate::travel::DeferredJoiners>,
@@ -2250,7 +2250,7 @@ mod tests {
             .set(43, sims_sim::SCRATCH_PTR_SET_TO_NEXT);
         world.scratch_ptrs.set(44, sims_sim::SCRATCH_PTR_ARG_SLOT);
         world.runtime_added_suits.push("late_suit".into());
-        world.suit_scan_cache = Some(vec!["suit_a".into(), "late_suit".into()]);
+        world.suit_scan_cache = Some(vec!["suit_a".into(), "late_suit".into()].into());
         world.family_flags.insert(3, 0x15);
         let saved = Saved {
             generated_portrait_2002: world.generated_portrait_2002.clone(),
@@ -2329,15 +2329,15 @@ mod tests {
         );
         assert_eq!(
             decoded.world().loaded_indexed_skeletons,
-            BTreeMap::from([("beta".to_owned(), Some("alpha.bcf".to_owned()))])
+            BTreeMap::from([("beta".to_owned(), Some("alpha.bcf".to_owned()))]).into()
         );
         assert_eq!(
             decoded.world().loaded_indexed_suits,
-            BTreeMap::from([("suit_b".to_owned(), Some(true))])
+            BTreeMap::from([("suit_b".to_owned(), Some(true))]).into()
         );
         assert_eq!(
             decoded.world().loaded_indexed_suit_bones,
-            BTreeMap::from([("suit_b".to_owned(), vec![vec!["HEAD".to_owned()]])])
+            BTreeMap::from([("suit_b".to_owned(), vec![vec!["HEAD".to_owned()]])]).into()
         );
         assert_eq!(
             decoded.world().made_outfits,
@@ -2348,6 +2348,7 @@ mod tests {
                     (2, "c001,HEAD-HEAD=c001".to_owned()),
                 ])
             )])
+            .into()
         );
         assert_eq!(
             decoded
@@ -2383,7 +2384,7 @@ mod tests {
         );
         assert_eq!(
             decoded.world().suit_scan_cache,
-            Some(vec!["suit_a".to_owned(), "late_suit".to_owned()])
+            Some(vec!["suit_a".to_owned(), "late_suit".to_owned()].into())
         );
         assert_eq!(decoded.world().family_flags, BTreeMap::from([(3, 0x15)]));
     }
@@ -2922,17 +2923,17 @@ mod tests {
             generated_portrait_2002: s.generated_portrait_2002,
             made_portrait_head: s.made_portrait_head,
             ambiguous_portraits: s.ambiguous_portraits,
-            loaded_indexed_skeletons: s.loaded_indexed_skeletons,
-            loaded_indexed_suits: s.loaded_indexed_suits,
-            loaded_indexed_suit_bones: s.loaded_indexed_suit_bones,
-            made_outfits: s.made_outfits,
-            person_outfits: s.person_outfits,
+            loaded_indexed_skeletons: s.loaded_indexed_skeletons.into_inner(),
+            loaded_indexed_suits: s.loaded_indexed_suits.into_inner(),
+            loaded_indexed_suit_bones: s.loaded_indexed_suit_bones.into_inner(),
+            made_outfits: s.made_outfits.into_inner(),
+            person_outfits: s.person_outfits.into(),
             scratch_ptr_set: s.scratch_ptr_set,
             scratch_ptr_set_to_next: s.scratch_ptr_set_to_next,
             scratch_ptr_expression: s.scratch_ptr_expression,
             scratch_ptr_arg_slot: s.scratch_ptr_arg_slot,
             runtime_added_suits: s.runtime_added_suits,
-            suit_scan_cache: s.suit_scan_cache,
+            suit_scan_cache: s.suit_scan_cache.map(sims_sim::CowBox::into_inner),
             special_panels: s.special_panels,
             special_panel_responses: s.special_panel_responses,
             family_flags: s.family_flags,
@@ -3040,17 +3041,20 @@ mod tests {
             generated_portrait_2002: saved.generated_portrait_2002.clone(),
             made_portrait_head: saved.made_portrait_head.clone(),
             ambiguous_portraits: saved.ambiguous_portraits.clone(),
-            loaded_indexed_skeletons: saved.loaded_indexed_skeletons.clone(),
-            loaded_indexed_suits: saved.loaded_indexed_suits.clone(),
-            loaded_indexed_suit_bones: saved.loaded_indexed_suit_bones.clone(),
-            made_outfits: saved.made_outfits.clone(),
-            person_outfits: saved.person_outfits.clone(),
+            loaded_indexed_skeletons: saved.loaded_indexed_skeletons.clone().into_inner(),
+            loaded_indexed_suits: saved.loaded_indexed_suits.clone().into_inner(),
+            loaded_indexed_suit_bones: saved.loaded_indexed_suit_bones.clone().into_inner(),
+            made_outfits: saved.made_outfits.clone().into_inner(),
+            person_outfits: saved.person_outfits.clone().into(),
             scratch_ptr_set: saved.scratch_ptr_set.clone(),
             scratch_ptr_set_to_next: saved.scratch_ptr_set_to_next.clone(),
             scratch_ptr_expression: saved.scratch_ptr_expression.clone(),
             scratch_ptr_arg_slot: saved.scratch_ptr_arg_slot.clone(),
             runtime_added_suits: saved.runtime_added_suits.clone(),
-            suit_scan_cache: saved.suit_scan_cache.clone(),
+            suit_scan_cache: saved
+                .suit_scan_cache
+                .clone()
+                .map(sims_sim::CowBox::into_inner),
             special_panels: saved.special_panels.clone(),
             special_panel_responses: saved.special_panel_responses.clone(),
             family_flags: saved.family_flags.clone(),
@@ -3146,17 +3150,20 @@ mod tests {
             generated_portrait_2002: saved.generated_portrait_2002.clone(),
             made_portrait_head: saved.made_portrait_head.clone(),
             ambiguous_portraits: saved.ambiguous_portraits.clone(),
-            loaded_indexed_skeletons: saved.loaded_indexed_skeletons.clone(),
-            loaded_indexed_suits: saved.loaded_indexed_suits.clone(),
-            loaded_indexed_suit_bones: saved.loaded_indexed_suit_bones.clone(),
-            made_outfits: saved.made_outfits.clone(),
-            person_outfits: saved.person_outfits.clone(),
+            loaded_indexed_skeletons: saved.loaded_indexed_skeletons.clone().into_inner(),
+            loaded_indexed_suits: saved.loaded_indexed_suits.clone().into_inner(),
+            loaded_indexed_suit_bones: saved.loaded_indexed_suit_bones.clone().into_inner(),
+            made_outfits: saved.made_outfits.clone().into_inner(),
+            person_outfits: saved.person_outfits.clone().into(),
             scratch_ptr_set: saved.scratch_ptr_set.clone(),
             scratch_ptr_set_to_next: saved.scratch_ptr_set_to_next.clone(),
             scratch_ptr_expression: saved.scratch_ptr_expression.clone(),
             scratch_ptr_arg_slot: saved.scratch_ptr_arg_slot.clone(),
             runtime_added_suits: saved.runtime_added_suits.clone(),
-            suit_scan_cache: saved.suit_scan_cache.clone(),
+            suit_scan_cache: saved
+                .suit_scan_cache
+                .clone()
+                .map(sims_sim::CowBox::into_inner),
             special_panels: saved.special_panels.clone(),
             special_panel_responses: saved.special_panel_responses.clone(),
             family_flags: saved.family_flags.clone(),
@@ -3197,7 +3204,7 @@ mod tests {
                 position: [0; 3],
                 unknown_short: 0,
                 attributes: Vec::new(),
-                temps: Vec::new(),
+                temps: Default::default(),
                 data: Vec::new(),
                 obsolete_word: 0,
                 stack_capacity_bytes: 0,
@@ -3289,17 +3296,20 @@ mod tests {
             generated_portrait_2002: saved.generated_portrait_2002.clone(),
             made_portrait_head: saved.made_portrait_head.clone(),
             ambiguous_portraits: saved.ambiguous_portraits.clone(),
-            loaded_indexed_skeletons: saved.loaded_indexed_skeletons.clone(),
-            loaded_indexed_suits: saved.loaded_indexed_suits.clone(),
-            loaded_indexed_suit_bones: saved.loaded_indexed_suit_bones.clone(),
-            made_outfits: saved.made_outfits.clone(),
-            person_outfits: saved.person_outfits.clone(),
+            loaded_indexed_skeletons: saved.loaded_indexed_skeletons.clone().into_inner(),
+            loaded_indexed_suits: saved.loaded_indexed_suits.clone().into_inner(),
+            loaded_indexed_suit_bones: saved.loaded_indexed_suit_bones.clone().into_inner(),
+            made_outfits: saved.made_outfits.clone().into_inner(),
+            person_outfits: saved.person_outfits.clone().into(),
             scratch_ptr_set: saved.scratch_ptr_set.clone(),
             scratch_ptr_set_to_next: saved.scratch_ptr_set_to_next.clone(),
             scratch_ptr_expression: saved.scratch_ptr_expression.clone(),
             scratch_ptr_arg_slot: saved.scratch_ptr_arg_slot.clone(),
             runtime_added_suits: saved.runtime_added_suits.clone(),
-            suit_scan_cache: saved.suit_scan_cache.clone(),
+            suit_scan_cache: saved
+                .suit_scan_cache
+                .clone()
+                .map(sims_sim::CowBox::into_inner),
             special_panels: saved.special_panels.clone(),
             special_panel_responses: saved.special_panel_responses.clone(),
             family_flags: saved.family_flags.clone(),
@@ -3403,17 +3413,20 @@ mod tests {
             generated_portrait_2002: saved.generated_portrait_2002.clone(),
             made_portrait_head: saved.made_portrait_head.clone(),
             ambiguous_portraits: saved.ambiguous_portraits.clone(),
-            loaded_indexed_skeletons: saved.loaded_indexed_skeletons.clone(),
-            loaded_indexed_suits: saved.loaded_indexed_suits.clone(),
-            loaded_indexed_suit_bones: saved.loaded_indexed_suit_bones.clone(),
-            made_outfits: saved.made_outfits.clone(),
-            person_outfits: saved.person_outfits.clone(),
+            loaded_indexed_skeletons: saved.loaded_indexed_skeletons.clone().into_inner(),
+            loaded_indexed_suits: saved.loaded_indexed_suits.clone().into_inner(),
+            loaded_indexed_suit_bones: saved.loaded_indexed_suit_bones.clone().into_inner(),
+            made_outfits: saved.made_outfits.clone().into_inner(),
+            person_outfits: saved.person_outfits.clone().into(),
             scratch_ptr_set: saved.scratch_ptr_set.clone(),
             scratch_ptr_set_to_next: saved.scratch_ptr_set_to_next.clone(),
             scratch_ptr_expression: saved.scratch_ptr_expression.clone(),
             scratch_ptr_arg_slot: saved.scratch_ptr_arg_slot.clone(),
             runtime_added_suits: saved.runtime_added_suits.clone(),
-            suit_scan_cache: saved.suit_scan_cache.clone(),
+            suit_scan_cache: saved
+                .suit_scan_cache
+                .clone()
+                .map(sims_sim::CowBox::into_inner),
             special_panels: saved.special_panels.clone(),
             special_panel_responses: saved.special_panel_responses.clone(),
             family_flags: saved.family_flags.clone(),
@@ -3422,7 +3435,7 @@ mod tests {
             trip_request_tail: saved.trip_request_tail,
             highest_freed: saved.highest_freed,
             dialog_texts: saved.dialog_texts.clone(),
-            loaded_indexed_suit_catalogs: saved.loaded_indexed_suit_catalogs.clone(),
+            loaded_indexed_suit_catalogs: saved.loaded_indexed_suit_catalogs.clone().into_inner(),
             person_outfit_meta: saved.person_outfit_meta.clone(),
         };
         let mut raw_v15 = Vec::new();
@@ -3506,17 +3519,20 @@ mod tests {
             generated_portrait_2002: saved.generated_portrait_2002.clone(),
             made_portrait_head: saved.made_portrait_head.clone(),
             ambiguous_portraits: saved.ambiguous_portraits.clone(),
-            loaded_indexed_skeletons: saved.loaded_indexed_skeletons.clone(),
-            loaded_indexed_suits: saved.loaded_indexed_suits.clone(),
-            loaded_indexed_suit_bones: saved.loaded_indexed_suit_bones.clone(),
-            made_outfits: saved.made_outfits.clone(),
-            person_outfits: saved.person_outfits.clone(),
+            loaded_indexed_skeletons: saved.loaded_indexed_skeletons.clone().into_inner(),
+            loaded_indexed_suits: saved.loaded_indexed_suits.clone().into_inner(),
+            loaded_indexed_suit_bones: saved.loaded_indexed_suit_bones.clone().into_inner(),
+            made_outfits: saved.made_outfits.clone().into_inner(),
+            person_outfits: saved.person_outfits.clone().into(),
             scratch_ptr_set: saved.scratch_ptr_set.clone(),
             scratch_ptr_set_to_next: saved.scratch_ptr_set_to_next.clone(),
             scratch_ptr_expression: saved.scratch_ptr_expression.clone(),
             scratch_ptr_arg_slot: saved.scratch_ptr_arg_slot.clone(),
             runtime_added_suits: saved.runtime_added_suits.clone(),
-            suit_scan_cache: saved.suit_scan_cache.clone(),
+            suit_scan_cache: saved
+                .suit_scan_cache
+                .clone()
+                .map(sims_sim::CowBox::into_inner),
             special_panels: saved.special_panels.clone(),
             special_panel_responses: saved.special_panel_responses.clone(),
             family_flags: saved.family_flags.clone(),
@@ -3525,7 +3541,7 @@ mod tests {
             trip_request_tail: saved.trip_request_tail,
             highest_freed: saved.highest_freed,
             dialog_texts: saved.dialog_texts.clone(),
-            loaded_indexed_suit_catalogs: saved.loaded_indexed_suit_catalogs.clone(),
+            loaded_indexed_suit_catalogs: saved.loaded_indexed_suit_catalogs.clone().into_inner(),
             person_outfit_meta: saved.person_outfit_meta.clone(),
             animator_offsets: Some(collect_animator_offsets(&saved.world)),
         };
@@ -3594,17 +3610,20 @@ mod tests {
             generated_portrait_2002: saved.generated_portrait_2002.clone(),
             made_portrait_head: saved.made_portrait_head.clone(),
             ambiguous_portraits: saved.ambiguous_portraits.clone(),
-            loaded_indexed_skeletons: saved.loaded_indexed_skeletons.clone(),
-            loaded_indexed_suits: saved.loaded_indexed_suits.clone(),
-            loaded_indexed_suit_bones: saved.loaded_indexed_suit_bones.clone(),
-            made_outfits: saved.made_outfits.clone(),
-            person_outfits: saved.person_outfits.clone(),
+            loaded_indexed_skeletons: saved.loaded_indexed_skeletons.clone().into_inner(),
+            loaded_indexed_suits: saved.loaded_indexed_suits.clone().into_inner(),
+            loaded_indexed_suit_bones: saved.loaded_indexed_suit_bones.clone().into_inner(),
+            made_outfits: saved.made_outfits.clone().into_inner(),
+            person_outfits: saved.person_outfits.clone().into(),
             scratch_ptr_set: saved.scratch_ptr_set.clone(),
             scratch_ptr_set_to_next: saved.scratch_ptr_set_to_next.clone(),
             scratch_ptr_expression: saved.scratch_ptr_expression.clone(),
             scratch_ptr_arg_slot: saved.scratch_ptr_arg_slot.clone(),
             runtime_added_suits: saved.runtime_added_suits.clone(),
-            suit_scan_cache: saved.suit_scan_cache.clone(),
+            suit_scan_cache: saved
+                .suit_scan_cache
+                .clone()
+                .map(sims_sim::CowBox::into_inner),
             special_panels: saved.special_panels.clone(),
             special_panel_responses: saved.special_panel_responses.clone(),
             family_flags: saved.family_flags.clone(),
@@ -3613,7 +3632,7 @@ mod tests {
             trip_request_tail: saved.trip_request_tail,
             highest_freed: saved.highest_freed,
             dialog_texts: saved.dialog_texts.clone(),
-            loaded_indexed_suit_catalogs: saved.loaded_indexed_suit_catalogs.clone(),
+            loaded_indexed_suit_catalogs: saved.loaded_indexed_suit_catalogs.clone().into_inner(),
             person_outfit_meta: saved.person_outfit_meta.clone(),
             animator_offsets: Some(collect_animator_offsets(&saved.world)),
             deferred_joiners: saved.deferred_joiners.clone(),
@@ -3660,17 +3679,20 @@ mod tests {
                 generated_portrait_2002: self.generated_portrait_2002.clone(),
                 made_portrait_head: self.made_portrait_head.clone(),
                 ambiguous_portraits: self.ambiguous_portraits.clone(),
-                loaded_indexed_skeletons: self.loaded_indexed_skeletons.clone(),
-                loaded_indexed_suits: self.loaded_indexed_suits.clone(),
-                loaded_indexed_suit_bones: self.loaded_indexed_suit_bones.clone(),
-                made_outfits: self.made_outfits.clone(),
-                person_outfits: self.person_outfits.clone(),
+                loaded_indexed_skeletons: self.loaded_indexed_skeletons.clone().into_inner(),
+                loaded_indexed_suits: self.loaded_indexed_suits.clone().into_inner(),
+                loaded_indexed_suit_bones: self.loaded_indexed_suit_bones.clone().into_inner(),
+                made_outfits: self.made_outfits.clone().into_inner(),
+                person_outfits: self.person_outfits.clone().into(),
                 scratch_ptr_set: self.scratch_ptr_set.clone(),
                 scratch_ptr_set_to_next: self.scratch_ptr_set_to_next.clone(),
                 scratch_ptr_expression: self.scratch_ptr_expression.clone(),
                 scratch_ptr_arg_slot: self.scratch_ptr_arg_slot.clone(),
                 runtime_added_suits: self.runtime_added_suits.clone(),
-                suit_scan_cache: self.suit_scan_cache.clone(),
+                suit_scan_cache: self
+                    .suit_scan_cache
+                    .clone()
+                    .map(sims_sim::CowBox::into_inner),
                 special_panels: self.special_panels.clone(),
                 special_panel_responses: self.special_panel_responses.clone(),
                 family_flags: self.family_flags.clone(),
@@ -3679,7 +3701,10 @@ mod tests {
                 trip_request_tail: self.trip_request_tail,
                 highest_freed: self.highest_freed,
                 dialog_texts: self.dialog_texts.clone(),
-                loaded_indexed_suit_catalogs: self.loaded_indexed_suit_catalogs.clone(),
+                loaded_indexed_suit_catalogs: self
+                    .loaded_indexed_suit_catalogs
+                    .clone()
+                    .into_inner(),
                 person_outfit_meta: self.person_outfit_meta.clone(),
             };
             let mut raw = Vec::new();
@@ -3695,11 +3720,11 @@ mod tests {
             generated_portrait_2002: BTreeSet::new(),
             made_portrait_head: BTreeMap::new(),
             ambiguous_portraits: BTreeSet::new(),
-            loaded_indexed_skeletons: BTreeMap::new(),
-            loaded_indexed_suits: BTreeMap::new(),
-            loaded_indexed_suit_bones: BTreeMap::new(),
-            made_outfits: BTreeMap::new(),
-            person_outfits: BTreeMap::new(),
+            loaded_indexed_skeletons: BTreeMap::new().into(),
+            loaded_indexed_suits: BTreeMap::new().into(),
+            loaded_indexed_suit_bones: BTreeMap::new().into(),
+            made_outfits: BTreeMap::new().into(),
+            person_outfits: sims_sim::CowMap::new(),
             scratch_ptr_set: BTreeSet::new(),
             scratch_ptr_set_to_next: BTreeSet::new(),
             scratch_ptr_expression: BTreeSet::new(),
@@ -3732,7 +3757,7 @@ mod tests {
             trip_request_tail: None,
             highest_freed: 0,
             dialog_texts: BTreeMap::new(),
-            loaded_indexed_suit_catalogs: BTreeMap::new(),
+            loaded_indexed_suit_catalogs: BTreeMap::new().into(),
             person_outfit_meta: BTreeMap::new(),
             animator_offsets: Some(BTreeMap::new()),
             deferred_joiners: None,

@@ -133,7 +133,7 @@ pub fn object(id: u16, guid: u32) -> Object {
         position: [0; 3],
         unknown_short: 0,
         attributes: vec![10, 11, 12],
-        temps: vec![0; 8],
+        temps: [0; 8].into(),
         data: (0..72).map(|n| n * 2).collect(),
         obsolete_word: 0,
         stack_capacity_bytes: 0,
@@ -210,14 +210,14 @@ pub fn person() -> Person {
 pub fn world() -> World {
     let mut sim = object(SIM, SIM_GUID);
     sim.attributes = vec![20, 21];
-    sim.person = Some(person());
+    sim.person = Some(Box::new(person()));
     World {
         globals: (0..64).map(|n| n + 100).collect(),
         lot_rng: GameRng::from_state(1),
         global_rng: GameRng::from_state(2),
         order: vec![LAMP, SIM],
         people: vec![SIM],
-        types: BTreeMap::from([(7, LAMP_GUID), (8, SIM_GUID)]),
+        types: BTreeMap::from([(7, LAMP_GUID), (8, SIM_GUID)]).into(),
         objects: BTreeMap::from([(LAMP, object(LAMP, LAMP_GUID)), (SIM, sim)]).into(),
         // The family global 9 names, whose one member is the Sim's type.
         families: vec![sims_sim::neighbors::Family {
@@ -226,7 +226,8 @@ pub fn world() -> World {
             members: vec![SIM_GUID],
             friends: 0,
             stale: true,
-        }],
+        }]
+        .into(),
         ..World::empty()
     }
 }
@@ -407,8 +408,8 @@ impl Fixture {
             stack_object: 0,
             tree,
             node: 0,
-            parameters: parameters.to_vec(),
-            locals: Vec::new(),
+            parameters: parameters.to_vec().into(),
+            locals: Default::default(),
             primitive_state: 0,
             code_owner_type: code_owner_type as i16,
         }];
@@ -468,7 +469,7 @@ impl Fixture {
     /// Adds a Sim of the Sim's type, registered after the others.
     pub fn add_sim(&mut self, id: u16) -> &mut Object {
         let mut sim = object(id, SIM_GUID);
-        sim.person = Some(person());
+        sim.person = Some(Box::new(person()));
         self.world.order.push(id);
         self.world.people.push(id);
         self.world.objects.insert(id, sim);

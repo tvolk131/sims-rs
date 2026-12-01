@@ -727,7 +727,7 @@ object "V2.10 Last Result VM" {
             position: [16, 16, 1],
             unknown_short: 0,
             attributes: vec![0; 8],
-            temps: vec![0; 8],
+            temps: [0; 8].into(),
             data: sim_data,
             obsolete_word: 0,
             stack_capacity_bytes: 512,
@@ -735,8 +735,8 @@ object "V2.10 Last Result VM" {
                 stack_object: obj_id as i16,
                 tree: 4300,
                 node: 0,
-                parameters: vec![0; 4],
-                locals: vec![0; 8],
+                parameters: [0; 4].into(),
+                locals: [0; 8].into(),
                 primitive_state: 0,
                 code_owner_type: 2,
             }],
@@ -752,7 +752,7 @@ object "V2.10 Last Result VM" {
             dynamic_sprites: Vec::new(),
             multipart: None,
             portal: None,
-            person: Some(Person {
+            person: Some(Box::new(Person {
                 animation_events: 0,
                 engaged: 0,
                 appearance: Default::default(),
@@ -769,7 +769,7 @@ object "V2.10 Last Result VM" {
                 queue: Vec::new(),
                 object_uses: Vec::new(),
                 motive_deltas: Vec::new(),
-            }),
+            })),
             registry_word: Some(0xffff),
             last_result: false,
             removal_skips_resets: false,
@@ -785,7 +785,7 @@ object "V2.10 Last Result VM" {
             position: [16, 16, 1],
             unknown_short: 0,
             attributes: vec![0; 8],
-            temps: vec![0; 8],
+            temps: [0; 8].into(),
             data: target_data,
             obsolete_word: 0,
             stack_capacity_bytes: 512,
@@ -804,7 +804,7 @@ object "V2.10 Last Result VM" {
         };
         let mut world = World::empty();
         world.globals = vec![0; 64];
-        world.types = BTreeMap::from([(1, sim_guid), (2, obj_guid)]);
+        world.types = BTreeMap::from([(1, sim_guid), (2, obj_guid)]).into();
         world.objects.insert(sim_id, sim_obj);
         world.objects.insert(obj_id, target_obj);
 
@@ -1061,7 +1061,7 @@ object "V2.10 Round 2 VM" {
                 position: [16, 16, 1],
                 unknown_short: 0,
                 attributes: vec![0; 8],
-                temps: vec![0; 8],
+                temps: [0; 8].into(),
                 data: sim_data,
                 obsolete_word: 0,
                 stack_capacity_bytes: 512,
@@ -1069,8 +1069,8 @@ object "V2.10 Round 2 VM" {
                     stack_object: obj_id as i16,
                     tree: tree_id,
                     node: 0,
-                    parameters: vec![0; 4],
-                    locals: vec![0; 8],
+                    parameters: [0; 4].into(),
+                    locals: [0; 8].into(),
                     primitive_state: 0,
                     code_owner_type: 2,
                 }],
@@ -1086,7 +1086,7 @@ object "V2.10 Round 2 VM" {
                 dynamic_sprites: Vec::new(),
                 multipart: None,
                 portal: None,
-                person: Some(Person {
+                person: Some(Box::new(Person {
                     animation_events: 0,
                     engaged: 0,
                     appearance: Default::default(),
@@ -1103,7 +1103,7 @@ object "V2.10 Round 2 VM" {
                     queue: Vec::new(),
                     object_uses: Vec::new(),
                     motive_deltas: Vec::new(),
-                }),
+                })),
                 registry_word: Some(0xffff),
                 last_result: false,
                 removal_skips_resets: false,
@@ -1119,7 +1119,7 @@ object "V2.10 Round 2 VM" {
                 position: [16, 16, 1],
                 unknown_short: 0,
                 attributes: vec![0; 8],
-                temps: vec![0; 8],
+                temps: [0; 8].into(),
                 data: target_data,
                 obsolete_word: 0,
                 stack_capacity_bytes: 512,
@@ -1138,7 +1138,7 @@ object "V2.10 Round 2 VM" {
             };
             let mut world = World::empty();
             world.globals = vec![0; 64];
-            world.types = BTreeMap::from([(1, sim_guid), (2, obj_guid)]);
+            world.types = BTreeMap::from([(1, sim_guid), (2, obj_guid)]).into();
             world.objects.insert(sim_id, sim_obj);
             world.objects.insert(obj_id, target_obj);
 
