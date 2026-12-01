@@ -27,7 +27,8 @@ impl NeighborhoodShell {
                 1 => Some(0),
                 n => Some((n - 1) as u8),
             },
-            DialogKey::Char(ch) if count >= 2 => {
+            // The radio dialog takes only Enter and Escape (`0x5277ca`).
+            DialogKey::Char(ch) if count >= 2 && dlg.message.choices.is_empty() => {
                 let lower = ch.to_ascii_lowercase();
                 if lower == self.dialogs.labels.yes_key().to_ascii_lowercase() {
                     Some(0)

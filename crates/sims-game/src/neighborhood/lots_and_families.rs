@@ -745,6 +745,7 @@ impl NeighborhoodShell {
             house_name: meta.map_or_else(String::new, |m| m.lot_name.clone()),
             house_description: meta.map_or_else(String::new, |m| m.lot_description.clone()),
             kind,
+            tutorial: meta.is_some_and(|m| m.tutorial),
             has_house: meta.is_some_and(|m| m.has_house),
             house_cost: meta.map_or(0, |m| m.house_cost),
             magic_cost: self.magic_cost_for_lot(lot_id),
