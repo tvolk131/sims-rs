@@ -186,6 +186,9 @@ impl Game {
             self.buy_in_house = false;
             self.buy_selected = None;
             self.hud.buy_state.selected = None;
+            if self.hud.controls.mode == Mode::Build {
+                self.hud.build_state.selected = None;
+            }
             let sounds = self.hud.take_sounds();
             self.keep_sounds(sounds);
             if self.hud.controls.mode == Mode::Build {
@@ -234,6 +237,9 @@ impl Game {
                 self.buy_in_house = false;
                 self.buy_selected = None;
                 self.hud.buy_state.selected = None;
+                if self.hud.controls.mode == Mode::Build {
+                    self.hud.build_state.selected = None;
+                }
                 self.refresh_world();
                 if self.hud.controls.mode == Mode::Build {
                     self.layout_build();
@@ -667,11 +673,61 @@ impl Game {
         }
         let had_selection = self.buy_selected.take().is_some();
         let had_hud = self.hud.buy_state.selected.take().is_some();
+        if self.hud.controls.mode == Mode::Build
+            && (had_selection || had_cursor || had_coop_preview)
+        {
+            self.hud.build_state.selected = None;
+        }
         if had_selection || had_hud || had_cursor || had_build_drag || had_coop_preview {
             if self.hud.controls.mode == Mode::Buy {
                 self.layout_buy();
             } else if self.hud.controls.mode == Mode::Build {
                 self.layout_build();
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Cancels an active Build Mode tool/cursor/selection (`Escape` in Build
+    /// Mode): clears any active Build drag, wall cursor, terrain/water hover
+    /// overlay, or catalog item selection, and reverts non-Hand Build tools
+    /// back to `BuildTool::Hand`. Returns `true` if any Build tool state was
+    /// active and cancelled.
+    pub fn cancel_build_tool(&mut self) -> bool {
+        if self.hud.controls.mode != Mode::Build {
+            return false;
+        }
+        let had_drag = self.build_drag.take().is_some();
+        let had_preview = self.build_preview_shape.take().is_some();
+        let had_terrain = self.terrain_hover_overlay.take().is_some();
+        let had_water = self.water_hover_overlay.take().is_some();
+        let had_wall_cursor = self.wall_cursor.is_some();
+        if had_wall_cursor {
+            self.close_wall_cursor();
+        }
+        let had_build_item = self.hud.build_state.selected.take().is_some();
+        let had_non_hand_tool = self
+            .hud
+            .build_state
+            .tool
+            .is_some_and(|tool| tool != BuildTool::Hand);
+        if had_non_hand_tool {
+            let catalog = self.hud.ensure_build_catalog(&self.assets).clone();
+            self.hud.build_state.select_tool(BuildTool::Hand, &catalog);
+        }
+        if had_drag
+            || had_preview
+            || had_terrain
+            || had_water
+            || had_wall_cursor
+            || had_build_item
+            || had_non_hand_tool
+        {
+            self.layout_build();
+            if had_wall_cursor || had_drag {
+                self.refresh_world();
             }
             true
         } else {
@@ -695,10 +751,26 @@ impl Game {
             return false;
         };
         let steps = if clockwise { 1 } else { -1 };
-        if let Err(e) = self.lot.buy_turn(&mut cursor, steps) {
-            self.note = Some(format!("The object was not rotated: {e}"));
-        } else {
-            self.refresh_world();
+        match self.lot.buy_turn(&mut cursor, steps) {
+            Ok(_) => {
+                // Native `0x486cb8 -> 0x486df7`: remember the rotated facing on
+                // the Hand Tool (`tool[0x10]`) so re-entering the house view or
+                // `Shift`-repeat placement preserves it even when the new angle
+                // does not currently fit at the hovered tile.
+                if let Some(facing) = self
+                    .lot
+                    .world()
+                    .objects
+                    .get(&cursor.held)
+                    .and_then(|o| o.data.get(1).copied())
+                {
+                    self.buy_facing = Some(facing);
+                }
+                self.refresh_world();
+            }
+            Err(e) => {
+                self.note = Some(format!("The object was not rotated: {e}"));
+            }
         }
         self.buy_cursor = Some(cursor);
         true

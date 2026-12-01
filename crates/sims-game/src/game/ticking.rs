@@ -288,8 +288,13 @@ impl Game {
     /// top says why.
     pub fn set_speed(&mut self, speed: Speed) {
         let level = pace::level(speed);
+        let in_live = self.hud.controls.mode == sims_ui::command::Mode::Live;
         if self.coop.is_active() {
-            if self.coop.session().is_some_and(|s| s.time.explicit_pause)
+            // `0x53a620`, `0x53a6a3`, `0x53a723`: speed buttons and `1`/`2`/`3`
+            // unpause only while in Live Mode; in Buy/Build/Options they update
+            // the selected speed without clearing the pause flag.
+            if in_live
+                && self.coop.session().is_some_and(|s| s.time.explicit_pause)
                 && let Err(e) = self
                     .coop
                     .submit_command(NetCommand::SetPaused { paused: false })
@@ -301,13 +306,13 @@ impl Game {
                 speed: NetSimSpeed::new(level),
             }) {
                 self.note = Some(format!("The speed was not changed: {e}"));
-            } else if self.hud.controls.mode == sims_ui::command::Mode::Live {
+            } else if in_live {
                 self.hud.set_idle_speed(false);
             }
             return;
         }
         let was_paused = self.paused();
-        let result = if was_paused {
+        let result = if in_live && was_paused {
             self.lot.unpause().map(|_| self.pace.restart())
         } else {
             Ok(())
@@ -323,12 +328,12 @@ impl Game {
         });
         match result {
             Ok(()) => {
-                if was_paused && !self.paused() {
+                if in_live && was_paused && !self.paused() {
                     self.mark_audio_pause_boundary();
                 }
                 // 0x53a5e3, 0x53a661..0x53a666, 0x53a6dc..0x53a6e1: manual
                 // speed presses in Live mode clear `[control_panel + 0x1ec]`.
-                if self.hud.controls.mode == sims_ui::command::Mode::Live {
+                if in_live {
                     self.hud.set_idle_speed(false);
                 }
             }

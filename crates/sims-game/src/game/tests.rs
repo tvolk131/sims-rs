@@ -15702,3 +15702,337 @@ fn edit_bio_wheel_scrolls_long_biography_without_closing() {
     assert!(game.edit_bio_wheel(-1.0), "wheel down should scroll down");
     assert!(game.edit_bio_dialog().is_some());
 }
+
+#[test]
+fn speed_hotkeys_outside_live_mode_preserve_pause_state() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    let _ = game.render();
+
+    // Live Mode (`0x53a620`, `0x53a6a3`, `0x53a723`): pressing 1/2/3 unpauses and sets speed.
+    game.set_paused(true);
+    assert!(game.paused());
+    game.set_speed(Speed::Fast);
+    assert!(
+        !game.paused(),
+        "Live Mode speed hotkey must unpause the lot"
+    );
+    assert_eq!(game.lot.world().speed(), pace::level(Speed::Fast));
+
+    // Outside Live Mode (Buy, Build, Options): 1/2/3 updates speed WITHOUT clearing pause.
+    game.set_paused(true);
+    assert!(game.paused());
+    for (mode, speed) in [
+        (Mode::Buy, Speed::Ultra),
+        (Mode::Build, Speed::Normal),
+        (Mode::Options, Speed::Fast),
+    ] {
+        game.set_mode(mode);
+        assert_eq!(game.mode(), mode);
+        game.set_speed(speed);
+        assert!(
+            game.paused(),
+            "speed hotkey in {mode:?} must not unpause global[17]"
+        );
+        assert_eq!(game.lot.world().speed(), pace::level(speed));
+    }
+}
+
+#[test]
+fn enter_follow_only_works_in_live_mode() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    let _ = game.run(1);
+    let _ = game.render();
+    assert!(game.local_selected_sim().is_some());
+
+    // `0x4d14d2..0x4d14e0`: VK_RETURN only toggles follow when mode == Live (2).
+    for mode in [Mode::Buy, Mode::Build, Mode::Options] {
+        game.set_mode(mode);
+        assert_eq!(game.mode(), mode);
+        assert!(
+            !game.toggle_follow_selected(),
+            "Enter follow must be ignored in {mode:?}"
+        );
+        assert_eq!(game.followed(), None);
+    }
+
+    game.set_mode(Mode::Live);
+    assert!(game.toggle_follow_selected());
+    assert!(game.followed().is_some());
+    assert!(game.toggle_follow_selected());
+    assert_eq!(game.followed(), None);
+}
+
+#[test]
+fn page_up_down_play_ui_error_at_boundaries() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    let _ = game.render();
+    let _ = game.take_sounds();
+
+    let played_error = |game: &mut Game| {
+        game.take_sounds()
+            .iter()
+            .any(|s| matches!(s, SoundEvent::Play { name, .. } if name == crate::hud::ERROR))
+    };
+
+    // Floor 1 -> PageDown plays UI_error (`0x4d1409 -> 0x4d148f`).
+    assert_eq!(game.view.camera.level, 1);
+    assert!(!game.step_floor(false));
+    assert!(
+        played_error(&mut game),
+        "PageDown on floor 1 must play UI_error"
+    );
+
+    // Mark an interior upper-level tile supported (`UPPER_FLAGS = 108`, bit 1):
+    // Live Mode still disables floor 2 (PageUp plays UI_error), while Build Mode
+    // enables floor 2 (PageUp moves up silently, then a second PageUp at floor 2
+    // plays UI_error, and PageDown steps back to floor 1).
+    let saved = game.save().expect("save");
+    let mut world = saved.world().clone();
+    world.arrays.insert(
+        108,
+        sims_formats::lot::Array {
+            width: 64,
+            height: 64,
+            stride: 1,
+            encoding: 0,
+            data: {
+                let mut data = vec![0u8; 64 * 64];
+                data[4 * 64 + 4] = 1;
+                data
+            },
+        },
+    );
+    game.restore(saved.with_world(world)).expect("restore");
+    let _ = game.take_sounds();
+
+    assert!(!game.floor_up_enabled());
+    assert!(!game.step_floor(true));
+    assert!(
+        played_error(&mut game),
+        "PageUp with upper floor disabled must play UI_error"
+    );
+
+    game.set_mode(Mode::Build);
+    let _ = game.take_sounds();
+    assert!(game.floor_up_enabled());
+    assert!(game.step_floor(true));
+    assert_eq!(game.view.camera.level, 2);
+    assert!(!played_error(&mut game));
+    assert!(!game.step_floor(true));
+    assert!(
+        played_error(&mut game),
+        "PageUp on floor 2 must play UI_error"
+    );
+    assert!(game.step_floor(false));
+    assert_eq!(game.view.camera.level, 1);
+}
+
+#[test]
+fn escape_cancels_build_tool_help_balloon_and_delete_clears_build_selection() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    let _ = game.render();
+
+    // Selecting Wall tool in Build Mode: Escape (`cancel_build_tool`) closes
+    // the wall cursor and reverts to Hand tool, and a second call returns false.
+    game.set_mode(Mode::Build);
+    game.select_build_tool(BuildTool::Wall);
+    assert_eq!(game.hud.build_state.tool, Some(BuildTool::Wall));
+    assert!(game.cancel_build_tool());
+    assert_eq!(game.hud.build_state.tool, Some(BuildTool::Hand));
+    assert!(game.wall_cursor.is_none());
+    assert!(!game.cancel_build_tool());
+
+    // Selecting a Build catalog object item: `sell_held` clears `build_state.selected` too.
+    let catalog = game.hud.ensure_build_catalog(&game.assets).clone();
+    if let Some((tool, item)) = [
+        BuildTool::Doors,
+        BuildTool::Windows,
+        BuildTool::Plants,
+        BuildTool::Stairs,
+        BuildTool::Fireplace,
+    ]
+    .into_iter()
+    .find_map(|tool| {
+        catalog
+            .items_for(tool)
+            .first()
+            .map(|entry| (tool, entry.id))
+    }) {
+        game.select_build_tool(tool);
+        game.select_build_item(item);
+        assert_eq!(game.hud.build_state.selected, Some(item));
+        game.hover([400, 220]);
+        if game.buy_cursor().is_some() {
+            assert!(game.sell_held());
+            assert_eq!(
+                game.hud.build_state.selected, None,
+                "Delete/Backspace on Build object preview must clear Build catalog selection"
+            );
+        }
+    }
+
+    // Dismissing an open help balloon via `dismiss_help` consumes Escape and flushes UI_whoosh.
+    game.set_mode(Mode::Live);
+    game.hud.controls.help = Some(sims_ui::balloon::Help::Sign(1));
+    let _ = game.take_sounds();
+    assert!(game.dismiss_help());
+    assert!(game.hud.controls.help.is_none());
+    assert!(!game.dismiss_help());
+}
+
+#[test]
+fn rotate_held_preserves_buy_facing_for_repeat_placement() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    let _ = game.render();
+
+    let ((target_id, _), _) = find_two_pickable_objects(&mut game);
+    let saved = game.save().expect("save");
+    let mut world = saved.world().clone();
+    let obj = world.objects.get_mut(&target_id).expect("target object");
+    obj.data[23] = 2;
+    let before_facing = obj.data[1];
+    game.restore(saved.with_world(world)).expect("restore");
+    game.lot.set_move_objects(true);
+
+    game.set_mode(Mode::Buy);
+    let cursor = game
+        .lot
+        .buy_pick_up(target_id)
+        .expect("pick up")
+        .expect("buy cursor");
+    game.buy_cursor = Some(cursor);
+    assert!(game.rotate_held(true));
+    let after_facing = game.lot.world().objects[&target_id].data[1];
+    assert_eq!(after_facing, (before_facing + 2).rem_euclid(8));
+    assert_eq!(
+        game.buy_facing,
+        Some(after_facing),
+        "keyboard rotation (`0x486cb8 -> 0x486df7`) must update stored Buy tool facing"
+    );
+}
+
+#[test]
+fn edit_mode_blocks_camera_strip_and_fire_blocks_buy_build_hotkeys() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    let _ = game.render();
+
+    // Active fire emergency blocks F2 (Buy) and F3 (Build) hotkeys while leaving F5 (Options) active.
+    let saved = game.save().expect("save");
+    let mut world = saved.world().clone();
+    world.fires.push(1);
+    game.restore(saved.with_world(world)).expect("restore");
+    let _ = game.take_sounds();
+    game.hotkey_mode(Mode::Buy);
+    assert_eq!(game.mode(), Mode::Live);
+    game.hotkey_mode(Mode::Build);
+    assert_eq!(game.mode(), Mode::Live);
+    assert!(
+        game.take_sounds().is_empty(),
+        "disabled Buy/Build hotkeys must play no sound"
+    );
+    game.hotkey_mode(Mode::Options);
+    assert_eq!(game.mode(), Mode::Options);
+
+    // Edit mode (`global[32] == 1`) disables both Live (F1) and Camera strip (F4, `0x4d1718`).
+    let saved = game.save().expect("save");
+    let mut world = saved.world().clone();
+    world.fires.clear();
+    if world.globals.len() > 32 {
+        world.globals[32] = 1;
+    }
+    game.restore(saved.with_world(world)).expect("restore");
+    game.set_mode(Mode::Buy);
+    assert!(!game.toggle_camera_strip());
+    assert!(!game.camera_strip_open());
+    game.hotkey_mode(Mode::Live);
+    assert_eq!(game.mode(), Mode::Buy);
+}
+
+#[test]
+fn coop_blocks_local_shop_and_preserves_pause_on_buy_mode_speed_hotkey() {
+    use sims_net::Transport;
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open host");
+    let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open peer");
+    let mesh = sims_net::MemoryMesh::new(4299);
+    let h_tx = mesh.add_node("mem://hotkey-coop-host");
+    let h_addr = h_tx.local_address().clone();
+    let p_tx = mesh.add_node("mem://hotkey-coop-peer");
+    let manifest = sims_net::ManifestDigest([0x33; 32]);
+    host.coop_start_host_with_transport(
+        crate::coop::CoopTransport::memory(h_tx),
+        manifest,
+        crate::coop::CoopStartOptions {
+            player_name: "Host".into(),
+            prime_tick_on_start: true,
+            ..crate::coop::CoopStartOptions::default()
+        },
+    )
+    .expect("start host");
+    peer.coop_start_join_with_transport(
+        crate::coop::CoopTransport::memory(p_tx),
+        h_addr,
+        manifest,
+        "Peer",
+    )
+    .expect("start peer");
+    for _ in 0..40 {
+        let _ = mesh.step_n(4);
+        let need_host_tick = peer.coop.session().is_none_or(|s| s.players.len() < 2);
+        host.coop_pump(need_host_tick, true).expect("host pump");
+        let _ = mesh.step_n(4);
+        peer.coop_pump(false, true).expect("peer pump");
+        if host.coop.session().is_some_and(|s| s.players.len() == 2)
+            && peer.coop.session().is_some_and(|s| s.players.len() == 2)
+        {
+            break;
+        }
+    }
+    assert!(host.coop_active() && peer.coop_active());
+
+    // F8 (`open_shop`) must be refused in co-op so local world funds can never be mutated.
+    let funds_before = sims_vm::available_funds(host.lot.world());
+    assert!(!host.open_shop(sims_ui::shop::ShopKind::VacationKiosk));
+    assert!(!host.shop_open());
+    assert_eq!(sims_vm::available_funds(host.lot.world()), funds_before);
+
+    // Pause explicitly, switch host to Buy Mode, then call `set_speed(Speed::Fast)`:
+    // explicit pause must remain active while speed updates authoritatively.
+    host.set_paused(true);
+    host.set_mode(Mode::Buy);
+    for _ in 0..10 {
+        let _ = mesh.step_n(4);
+        host.coop_pump(true, true).expect("host pump");
+        let _ = mesh.step_n(4);
+        peer.coop_pump(false, true).expect("peer pump");
+    }
+    assert_eq!(host.mode(), Mode::Buy);
+    assert!(host.coop.session().is_some_and(|s| s.time.explicit_pause));
+
+    host.set_speed(Speed::Fast);
+    for _ in 0..10 {
+        let _ = mesh.step_n(4);
+        host.coop_pump(true, true).expect("host pump");
+        let _ = mesh.step_n(4);
+        peer.coop_pump(false, true).expect("peer pump");
+    }
+    assert!(
+        host.coop.session().is_some_and(|s| s.time.explicit_pause),
+        "co-op speed hotkey in Buy Mode must not clear explicit pause"
+    );
+    assert_eq!(host.lot.world().speed(), pace::level(Speed::Fast));
+    assert_eq!(peer.lot.world().speed(), pace::level(Speed::Fast));
+}

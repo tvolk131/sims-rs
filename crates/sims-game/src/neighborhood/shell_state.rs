@@ -486,7 +486,8 @@ impl NeighborhoodShell {
     }
 
     pub fn has_dialog(&self) -> bool {
-        if self.save_manager.is_open()
+        if self.dialog.is_some()
+            || self.save_manager.is_open()
             || self.album_dialog.is_open()
             || self.travel_dialog_state.is_some()
             || self.coop_lobby.is_open()
@@ -498,7 +499,7 @@ impl NeighborhoodShell {
         match &self.screen {
             ActiveScreen::Lot(session) => session.game.has_dialog() || session.game.shop_open(),
             ActiveScreen::CreateFamily(caf) => caf.controller().confirm().is_some(),
-            _ => self.dialog.is_some(),
+            _ => false,
         }
     }
 
