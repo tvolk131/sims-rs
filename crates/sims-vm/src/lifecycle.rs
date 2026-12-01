@@ -4647,14 +4647,29 @@ fn evict_or_bulldoze(
     saved.deletion_epoch = stored.deletion_epoch;
     saved.family_flags = Some(saved.world.family_flags.clone());
     let lot_bytes = saved.encode();
-    match store.save_lot_and_neighborhood_checked(
-        neighborhood_id,
-        house,
-        Some((origin_instance_id, origin_revision)),
-        &lot_bytes,
-        &stored,
-        &removed_character_files,
-    )? {
+    // A bulldozed lot's map thumbnail goes in the same transaction, so no
+    // commit leaves a picture of a house that is gone.
+    let expected = Some((origin_instance_id, origin_revision));
+    let committed = if bulldoze {
+        store.save_lot_and_neighborhood_removing_thumbnail_checked(
+            neighborhood_id,
+            house,
+            expected,
+            &lot_bytes,
+            &stored,
+            &removed_character_files,
+        )?
+    } else {
+        store.save_lot_and_neighborhood_checked(
+            neighborhood_id,
+            house,
+            expected,
+            &lot_bytes,
+            &stored,
+            &removed_character_files,
+        )?
+    };
+    match committed {
         Ok((_, _)) => {}
         Err(CheckedCommitError::InstanceMismatch { expected, current }) => {
             return Err(LifecycleError::NeighborhoodMismatch {

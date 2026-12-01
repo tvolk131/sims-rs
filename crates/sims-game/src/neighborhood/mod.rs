@@ -182,9 +182,11 @@ enum ShellDialogKind {
         home_house: u32,
         destination_house: u32,
     },
-    /// Rezone mode's zoning picker (`0x558b1c`, a `cWinRadioDialogBox`).
+    /// Rezone mode's zoning picker (`0x558b1c`, a `cWinRadioDialogBox`),
+    /// with the fence of the neighborhood it was opened on.
     ChooseZone {
         lot_id: u16,
+        fence: RezoneFence,
     },
     /// The eviction question before rezoning an occupied lot (`0x558d50`).
     ConfirmRezoneEvict {
@@ -262,9 +264,6 @@ struct ShellDialog {
 struct LotMeta {
     house_cost: i32,
     has_house: bool,
-    /// The house's built flag alone (global 22, the lot record's `+0x18`),
-    /// which Rezone's bulldoze question follows (`0x558c64`, `0x558dc1`).
-    built: bool,
     from_saved_lot: bool,
     lot_name: String,
     lot_description: String,
@@ -1616,6 +1615,20 @@ fn load_neighborhood_faces_cached(
     (faces, new_base_cat)
 }
 
+/// A lot's built flag alone (house global 22, the lot record's `+0x18`),
+/// which Rezone's bulldoze question follows (`0x558c64`, `0x558dc1`), read
+/// from its stored bytes as [`build_lot_meta`] reads them: the saved lot
+/// when it decodes, else the base house's `SIMI`, else not built.
+fn lot_built_flag(saved_lot: Option<&[u8]>, base_house: Option<&[u8]>) -> bool {
+    if let Some(saved) = saved_lot.and_then(|bytes| Saved::decode(bytes).ok()) {
+        return saved.world().globals.get(22).copied().unwrap_or(0) != 0;
+    }
+    base_house
+        .and_then(|bytes| Iff::find_first_physical(bytes, b"SIMI").ok().flatten())
+        .and_then(|simi| sims_formats::lot::Simulator::parse(&simi).ok())
+        .is_some_and(|sim| sim.globals.get(22).copied().unwrap_or(0) != 0)
+}
+
 fn build_lot_meta(
     store: &NeighborhoodStore,
     neighborhood_id: &str,
@@ -1640,7 +1653,6 @@ fn build_lot_meta(
             );
             let built_flag = world.globals.get(22).copied().unwrap_or(0) != 0;
             let has_house = built_flag || b.architecture_value > 0 || b.objects_value > 0;
-            let built = built_flag;
             let filter_mask = world.globals.get(37).copied().map(|v| v as u16);
             let tutorial = world.globals.get(TUTORIAL_GLOBAL).is_some_and(|&v| v != 0);
             let lot_name = if saved.lot_name().is_empty() {
@@ -1658,7 +1670,6 @@ fn build_lot_meta(
                 LotMeta {
                     house_cost,
                     has_house,
-                    built,
                     from_saved_lot: true,
                     lot_name,
                     lot_description,
@@ -1670,7 +1681,6 @@ fn build_lot_meta(
         }
         let mut house_cost = 0;
         let mut has_house = false;
-        let mut built = false;
         let mut tutorial = false;
         if let Ok(Some(base_bytes)) = store.load_base_house(neighborhood_id, house)
             && let Ok(Some(simi_bytes)) = Iff::find_first_physical(&base_bytes, b"SIMI")
@@ -1684,7 +1694,6 @@ fn build_lot_meta(
             );
             let built_flag = sim.globals.get(22).copied().unwrap_or(0) != 0;
             has_house = built_flag || sim.architecture_value > 0 || sim.objects_value > 0;
-            built = built_flag;
             tutorial = sim.globals.get(TUTORIAL_GLOBAL).is_some_and(|&v| v != 0);
         }
         out.insert(
@@ -1692,7 +1701,6 @@ fn build_lot_meta(
             LotMeta {
                 house_cost,
                 has_house,
-                built,
                 from_saved_lot: false,
                 lot_name: default_name,
                 lot_description: default_desc,

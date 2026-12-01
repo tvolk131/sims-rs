@@ -4130,6 +4130,8 @@ mod tests {
     use sims_net::SessionConfig;
     use sims_sim::Object;
 
+    mod wire_golden;
+
     fn test_person(id: u16, guid: u32, pos: [i32; 3]) -> Object {
         let idle = Interaction {
             join: 0,

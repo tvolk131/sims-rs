@@ -1418,6 +1418,92 @@ fn save_characters_and_neighborhood_checked_is_atomic_and_handles_rollover() {
     );
 }
 
+/// A bulldozed lot's thumbnail goes in the commit that clears the lot: a
+/// fenced save that commits removes it (and only it) with the lot and the
+/// neighborhood; one refused by its fence leaves the lot, the
+/// neighborhood and the thumbnail as they were.
+#[test]
+fn bulldoze_commit_removes_the_lot_thumbnail_in_the_same_transaction() {
+    use sims_sim::{CheckedCommitError, StoredLotThumbnail, ThumbnailSurface565};
+
+    let db = TempDb::new("bulldoze-thumbnail");
+    let store = NeighborhoodStore::open(&db.0).unwrap();
+    store
+        .save_lot_and_neighborhood("NH1", 5, b"house", &sample_neighborhood("NH1"))
+        .unwrap();
+    let nh = store.load_neighborhood("NH1").unwrap().unwrap();
+    let thumb = StoredLotThumbnail {
+        normal: ThumbnailSurface565::new(2, 2, vec![0x1234; 4]).unwrap(),
+        roofs_off: None,
+    };
+    for lot in [5, 6] {
+        store
+            .save_lot_thumbnail_checked("NH1", nh.instance_id, lot, &thumb)
+            .unwrap()
+            .unwrap();
+    }
+
+    // A stale fence refuses the whole commit, the thumbnail included.
+    let stale = (nh.instance_id, nh.revision + 1);
+    assert_eq!(
+        store
+            .save_lot_and_neighborhood_removing_thumbnail_checked(
+                "NH1",
+                5,
+                Some(stale),
+                b"cleared",
+                &nh,
+                &[],
+            )
+            .unwrap(),
+        Err(CheckedCommitError::RevisionMismatch {
+            expected: nh.revision + 1,
+            current: nh.revision,
+        })
+    );
+    assert_eq!(store.load_saved_lot("NH1", 5).unwrap().unwrap(), b"house");
+    assert_eq!(
+        store.load_neighborhood("NH1").unwrap().unwrap().revision,
+        nh.revision
+    );
+    assert_eq!(
+        store.load_lot_thumbnail("NH1", 5).unwrap(),
+        Some(thumb.clone())
+    );
+
+    // The fenced commit clears the lot and drops lot 5's thumbnail alone.
+    let (_, revision) = store
+        .save_lot_and_neighborhood_removing_thumbnail_checked(
+            "NH1",
+            5,
+            Some((nh.instance_id, nh.revision)),
+            b"cleared",
+            &nh,
+            &[],
+        )
+        .unwrap()
+        .unwrap();
+    assert!(revision > nh.revision);
+    assert_eq!(store.load_saved_lot("NH1", 5).unwrap().unwrap(), b"cleared");
+    assert!(store.load_lot_thumbnail("NH1", 5).unwrap().is_none());
+    assert_eq!(store.load_lot_thumbnail("NH1", 6).unwrap(), Some(thumb));
+
+    // A plain checked save keeps the thumbnails it does not name.
+    let nh = store.load_neighborhood("NH1").unwrap().unwrap();
+    store
+        .save_lot_and_neighborhood_checked(
+            "NH1",
+            6,
+            Some((nh.instance_id, nh.revision)),
+            b"saved",
+            &nh,
+            &[],
+        )
+        .unwrap()
+        .unwrap();
+    assert!(store.load_lot_thumbnail("NH1", 6).unwrap().is_some());
+}
+
 #[test]
 fn lot_thumbnails_checked_crud_fencing_corruption_and_purge() {
     use sims_sim::{

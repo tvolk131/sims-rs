@@ -3159,6 +3159,55 @@ impl NeighborhoodStore {
         remove_character_files: &[String],
         character_files: &[(String, Vec<u8>)],
     ) -> Result<std::result::Result<(u128, u64), CheckedCommitError>> {
+        self.commit_lots_neighborhood_and_characters(
+            id,
+            lots,
+            expected,
+            state,
+            remove_character_files,
+            character_files,
+            None,
+        )
+    }
+
+    /// [`Self::save_lot_and_neighborhood_checked`] for a bulldozed lot:
+    /// the lot's stored map thumbnail goes in the same transaction as the
+    /// cleared lot, the neighborhood and the character files, so no commit
+    /// leaves a thumbnail behind for a lot that no longer has a house. On
+    /// a mismatch nothing changes, the thumbnail included.
+    pub fn save_lot_and_neighborhood_removing_thumbnail_checked(
+        &self,
+        id: &str,
+        house: u32,
+        expected: Option<(u128, u64)>,
+        lot_bytes: &[u8],
+        state: &StoredNeighborhood,
+        remove_character_files: &[String],
+    ) -> Result<std::result::Result<(u128, u64), CheckedCommitError>> {
+        self.commit_lots_neighborhood_and_characters(
+            id,
+            &[(house, lot_bytes)],
+            expected,
+            state,
+            remove_character_files,
+            &[],
+            Some(house),
+        )
+    }
+
+    /// The one write transaction behind the checked lot saves; with
+    /// `remove_thumbnail`, that lot's stored map thumbnail is removed in it.
+    #[allow(clippy::too_many_arguments)]
+    fn commit_lots_neighborhood_and_characters(
+        &self,
+        id: &str,
+        lots: &[(u32, &[u8])],
+        expected: Option<(u128, u64)>,
+        state: &StoredNeighborhood,
+        remove_character_files: &[String],
+        character_files: &[(String, Vec<u8>)],
+        remove_thumbnail: Option<u32>,
+    ) -> Result<std::result::Result<(u128, u64), CheckedCommitError>> {
         let mut seen_names: BTreeSet<&str> = BTreeSet::new();
         for (filename, _) in character_files {
             if filename.is_empty() {
@@ -3252,6 +3301,10 @@ impl NeighborhoodStore {
                         .insert((id, filename.as_str()), bytes.as_slice())
                         .map_err(store)?;
                 }
+            }
+            if let Some(lot_id) = remove_thumbnail {
+                let mut thumb_table = txn.open_table(NEIGHBORHOOD_LOT_THUMBNAILS).map_err(store)?;
+                thumb_table.remove((id, lot_id)).map_err(store)?;
             }
         }
         txn.commit().map_err(store)?;
