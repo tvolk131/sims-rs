@@ -43,8 +43,9 @@ use sims_antics::{
     structured_lift_header_check,
     v2::{DecompileV2Options, TreeCheck, decompile_iff_to_v2_report, is_v2_source},
     verify::{
-        ParamDomain, check_tree_with_callees, extract_bhav_from_iff, library_argless_from_iff,
-        library_arities_from_iff, parse_param_domain_arg, single_file_problem,
+        LibraryPrivateCallers, ParamDomain, check_tree_with_callees, extract_bhav_from_iff,
+        library_argless_from_iff, library_arities_from_iff, library_private_callers_from_iff,
+        library_temp_effects_from_iff, parse_param_domain_arg, single_file_problem,
         v2_enum_param_domains,
     },
     verify_object_safety, verify_pack_safety,
@@ -2258,7 +2259,7 @@ fn lift_v2(
     out: &mut OutWriter<impl Write>,
 ) -> Result<(), CliError> {
     // Library arities are the same for every private caller; private ones come from the file.
-    let library_arities = resolved
+    let library_arities: std::collections::BTreeMap<u16, usize> = resolved
         .map(|r| {
             r.for_tree(4096)
                 .arities
@@ -2268,9 +2269,12 @@ fn lift_v2(
                 .collect()
         })
         .unwrap_or_default();
+    let lib_info = lift_v2_library_info(arity_opts, resolved, &library_arities, behavioral);
     let options = DecompileV2Options {
         library_arities,
-        library_names: lift_v2_library_names(arity_opts, resolved),
+        library_names: lib_info.names,
+        library_temp_effects: lib_info.temp_effects,
+        library_private_callers: lib_info.private_callers,
         behavioral,
         ..DecompileV2Options::default()
     };
@@ -2336,11 +2340,21 @@ fn lift_v2(
     Ok(())
 }
 
-fn lift_v2_library_names(
+struct LiftV2LibraryInfo {
+    names: std::collections::BTreeMap<u16, String>,
+    temp_effects: std::collections::BTreeMap<u16, (u8, u8)>,
+    private_callers: LibraryPrivateCallers,
+}
+
+fn lift_v2_library_info(
     opts: &ArityOptions,
     resolved: Option<&FileArities>,
-) -> std::collections::BTreeMap<u16, String> {
+    library_arities: &std::collections::BTreeMap<u16, usize>,
+    behavioral: bool,
+) -> LiftV2LibraryInfo {
     let mut names = std::collections::BTreeMap::new();
+    let mut global_iff: Option<Iff> = None;
+    let mut semi_iff: Option<Iff> = None;
     let mut add_names = |iff: &Iff, range: std::ops::RangeInclusive<u16>| {
         names.extend(
             vm_kept_bhavs(iff)
@@ -2350,27 +2364,27 @@ fn lift_v2_library_names(
                 .map(|c| (c.id, c.label.clone())),
         );
     };
-    for (spec, default_member, flag, range) in [
-        (&opts.globals, Some("Global.iff"), "--globals", GLOBAL_TREES),
-        (&opts.semi_global, None, "--semiglobal", SEMI_GLOBAL_TREES),
-    ] {
-        // The overrides were already read and validated during arity resolution.
-        if let Some(spec) = spec
-            && let Ok((iff, _)) = read_override_iff(spec, default_member, flag)
-        {
-            add_names(&iff, range);
-        }
+    if let Some(spec) = &opts.globals
+        && let Ok((iff, _)) = read_override_iff(spec, Some("Global.iff"), "--globals")
+    {
+        add_names(&iff, GLOBAL_TREES);
+        global_iff = Some(iff);
+    }
+    if let Some(spec) = &opts.semi_global
+        && let Ok((iff, _)) = read_override_iff(spec, None, "--semiglobal")
+    {
+        add_names(&iff, SEMI_GLOBAL_TREES);
+        semi_iff = Some(iff);
     }
 
     #[cfg(feature = "install-catalog")]
     if !opts.no_catalog
-        && (opts.globals.is_none() || opts.semi_global.is_none())
+        && (global_iff.is_none() || semi_iff.is_none())
         && let Some(root) = opts.install.as_deref()
         && let Ok(install) = sims_content::Install::detect(root)
         && let Ok(index) = sims_content::Index::build(&install)
     {
-        let global = opts
-            .globals
+        let global = global_iff
             .is_none()
             .then(|| {
                 index
@@ -2379,28 +2393,70 @@ fn lift_v2_library_names(
                     .map(|(_, r)| r)
             })
             .flatten();
-        let semi_global = resolved
-            .map(|r| &r.for_tree(4096).semi_global.source)
-            .and_then(|source| match source {
-                AritySource::Catalog(location) => index
-                    .resources
-                    .iter()
-                    .find(|r| r.location(&index.root) == *location),
-                _ => None,
-            });
-        for (resource, range) in [(global, GLOBAL_TREES), (semi_global, SEMI_GLOBAL_TREES)] {
-            if let Some(resource) = resource
-                && std::fs::metadata(&resource.path).is_ok_and(|m| m.is_file())
-                && let Ok(bytes) = resource.read()
-                && let Ok(iff) = Iff::parse(bytes)
-            {
-                add_names(&iff, range);
-            }
+        let semi_global = semi_iff
+            .is_none()
+            .then(|| {
+                resolved
+                    .map(|r| &r.for_tree(4096).semi_global.source)
+                    .and_then(|source| match source {
+                        AritySource::Catalog(location) => index
+                            .resources
+                            .iter()
+                            .find(|r| r.location(&index.root) == *location),
+                        _ => None,
+                    })
+            })
+            .flatten();
+        if let Some(resource) = global
+            && std::fs::metadata(&resource.path).is_ok_and(|m| m.is_file())
+            && let Ok(bytes) = resource.read()
+            && let Ok(iff) = Iff::parse(bytes)
+        {
+            add_names(&iff, GLOBAL_TREES);
+            global_iff = Some(iff);
+        }
+        if let Some(resource) = semi_global
+            && std::fs::metadata(&resource.path).is_ok_and(|m| m.is_file())
+            && let Ok(bytes) = resource.read()
+            && let Ok(iff) = Iff::parse(bytes)
+        {
+            add_names(&iff, SEMI_GLOBAL_TREES);
+            semi_iff = Some(iff);
         }
     }
     #[cfg(not(feature = "install-catalog"))]
     let _ = resolved;
-    names
+
+    let mut effects = std::collections::BTreeMap::new();
+    let mut private_callers = LibraryPrivateCallers::default();
+    if behavioral {
+        if let Some(g) = &global_iff {
+            if let Ok(ge) = library_temp_effects_from_iff(&g.bytes, library_arities, &effects, true)
+            {
+                effects.extend(ge);
+            }
+            match library_private_callers_from_iff(&g.bytes, true) {
+                Ok(audit) => private_callers.merge(&audit),
+                Err(_) => private_callers.incomplete = true,
+            }
+        }
+        if let Some(s) = &semi_iff {
+            if let Ok(se) =
+                library_temp_effects_from_iff(&s.bytes, library_arities, &effects, false)
+            {
+                effects.extend(se);
+            }
+            match library_private_callers_from_iff(&s.bytes, false) {
+                Ok(audit) => private_callers.merge(&audit),
+                Err(_) => private_callers.incomplete = true,
+            }
+        }
+    }
+    LiftV2LibraryInfo {
+        names,
+        temp_effects: effects,
+        private_callers,
+    }
 }
 
 fn cmd_fmt(args: &[OsString]) -> Result<(), CliError> {
@@ -2861,6 +2917,7 @@ fn cmd_verify_equiv(args: &[OsString]) -> Result<(), CliError> {
     // that supplies it says so, and its count is 0.
     let mut library: std::collections::BTreeMap<u16, (Option<usize>, bool, PathBuf)> =
         std::collections::BTreeMap::new();
+    let mut library_bytes: Vec<(Vec<u8>, bool)> = Vec::new();
     for (extra, semi) in &with {
         let bytes = read(extra)?;
         let arities =
@@ -2897,6 +2954,9 @@ fn cmd_verify_equiv(args: &[OsString]) -> Result<(), CliError> {
             }
             library.insert(id, (argc, is_argless, extra.clone()));
         }
+        if opts.live.behavioral {
+            library_bytes.push((bytes, *semi));
+        }
     }
     opts.extra_argless.extend(
         library
@@ -2909,6 +2969,50 @@ fn cmd_verify_equiv(args: &[OsString]) -> Result<(), CliError> {
             .into_iter()
             .filter_map(|(id, (argc, _, _))| Some((id, argc?))),
     );
+    if opts.live.behavioral && !library_bytes.is_empty() {
+        // Compute global library temp effects first, then semi-globals using them.
+        // If the same library ID appears in multiple supplied files, drop it so callers
+        // treat its temp effects conservatively as `(0xFF, 0xFF)`.
+        let mut seen_ids: std::collections::BTreeSet<u16> = std::collections::BTreeSet::new();
+        let mut ambiguous_ids: std::collections::BTreeSet<u16> = std::collections::BTreeSet::new();
+        for is_semi in [false, true] {
+            for (bytes, semi) in &library_bytes {
+                if *semi != is_semi {
+                    continue;
+                }
+                if let Ok(iff) = Iff::parse(bytes.clone()) {
+                    for c in &iff.chunks {
+                        if &c.tag == b"BHAV"
+                            && ((!is_semi && (256..=4095).contains(&c.id))
+                                || (is_semi && c.id >= 8192))
+                            && !seen_ids.insert(c.id)
+                        {
+                            ambiguous_ids.insert(c.id);
+                        }
+                    }
+                }
+                if let Ok(eff) = library_temp_effects_from_iff(
+                    bytes,
+                    &opts.extra_arities,
+                    &opts.extra_temp_effects,
+                    !is_semi,
+                ) {
+                    for (id, (r, w)) in eff {
+                        if !ambiguous_ids.contains(&id) {
+                            opts.extra_temp_effects.insert(id, (r, w));
+                        }
+                    }
+                }
+                match library_private_callers_from_iff(bytes, !is_semi) {
+                    Ok(audit) => opts.library_private_callers.merge(&audit),
+                    Err(_) => opts.library_private_callers.incomplete = true,
+                }
+            }
+            for &id in &ambiguous_ids {
+                opts.extra_temp_effects.remove(&id);
+            }
+        }
+    }
     let (a, b) = (read(&path_a)?, read(&path_b)?);
     for (bytes, path) in [(&a, &path_a), (&b, &path_b)] {
         if labels.is_empty() {

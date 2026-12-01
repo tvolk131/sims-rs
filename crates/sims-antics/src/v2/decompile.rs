@@ -30,8 +30,9 @@ use crate::v2::fmt::format_v2_source;
 use crate::v2::parser::snake_case_ident;
 use crate::v2::{PackResolverConfig, compile_expanded_v2_object, expand_v2_source_to_objects};
 use crate::verify::{
-    EquivOptions, EquivResult, LiveContext, LiveOptions, apply_operand_pad,
-    canonicalize_primitive_operands, check_bhav_equivalent_combined, same_tree_bytes,
+    EquivOptions, EquivResult, LibraryPrivateCallers, LiveContext, LiveOptions, apply_operand_pad,
+    canonicalize_primitive_operands, check_bhav_equivalent_combined, common_callee_temp_effects,
+    compute_callee_temp_effects, compute_live_out_temps, main_callback_trees, same_tree_bytes,
 };
 use sims_formats::behavior::{Instruction, InteractionTable, ObjectDefinition};
 use sims_formats::iff::{Chunk, Iff};
@@ -118,6 +119,12 @@ pub struct DecompileV2Options {
     pub library_arities: BTreeMap<u16, usize>,
     /// Optional BHAV labels for the same global and semi-global libraries.
     pub library_names: BTreeMap<u16, String>,
+    /// Conservative `(may_read_temps, may_write_temps)` bitmasks for trusted global
+    /// (`256..=4095`) and semi-global (`8192+`) library trees (behavioral mode only).
+    pub library_temp_effects: BTreeMap<u16, (u8, u8)>,
+    /// Audit of external global/semi-global libraries for calls back into private trees
+    /// (behavioral mode only).
+    pub library_private_callers: LibraryPrivateCallers,
     /// Compile the generated source and check every tree against the original, falling
     /// back to `raw` where needed (default `true`). Without it the output is the most
     /// readable translation, unchecked.
@@ -136,6 +143,8 @@ impl Default for DecompileV2Options {
         Self {
             library_arities: BTreeMap::new(),
             library_names: BTreeMap::new(),
+            library_temp_effects: BTreeMap::new(),
+            library_private_callers: LibraryPrivateCallers::default(),
             validate: true,
             behavioral: false,
         }
@@ -6343,6 +6352,20 @@ struct Model {
     library_arities: BTreeMap<u16, usize>,
     /// Trees are checked under the behavioral relation ([`DecompileV2Options::behavioral`]).
     behavioral: bool,
+    /// Per-tree conservative `live_out_temps` masks from the original IFF (behavioral only).
+    live_out_temps: BTreeMap<u16, u8>,
+    /// Per-private-tree conservative `(may_read, may_write)` temp effects from the original
+    /// IFF (behavioral only).
+    callee_temp_effects: BTreeMap<u16, (u8, u8)>,
+    /// Conservative `(may_read, may_write)` temp effects for trusted global and semi-global
+    /// library trees (behavioral only).
+    library_temp_effects: BTreeMap<u16, (u8, u8)>,
+    /// Audit of external global/semi-global libraries for calls back into private trees
+    /// (behavioral only).
+    library_private_callers: LibraryPrivateCallers,
+    /// Private BHAV IDs registered as `Callback::Main` (slot 1) in the original IFF, or
+    /// `None` if an `OBJf` failed to parse (behavioral only).
+    main_trees: Option<BTreeSet<u16>>,
 }
 
 impl Model {
@@ -6804,6 +6827,34 @@ impl Model {
         });
 
         let ctx_original = live_context(iff, &options.library_arities);
+        let library_temp_effects: BTreeMap<u16, (u8, u8)> = if behavioral {
+            options
+                .library_temp_effects
+                .iter()
+                .filter(|&(&id, _)| id >= 256 && !(4096..=8191).contains(&id))
+                .map(|(&id, &eff)| (id, eff))
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
+        let (live_out_temps, callee_temp_effects, main_trees) = if behavioral {
+            let orig_trees: BTreeMap<u16, BhavChunk> =
+                trees.iter().map(|t| (t.id, t.original.clone())).collect();
+            (
+                compute_live_out_temps(
+                    iff,
+                    &orig_trees,
+                    &lift_arities,
+                    &library_temp_effects,
+                    &options.library_private_callers,
+                    ctx_original.my_attribute_count,
+                ),
+                compute_callee_temp_effects(&orig_trees, &lift_arities, &library_temp_effects),
+                main_callback_trees(iff),
+            )
+        } else {
+            (BTreeMap::new(), BTreeMap::new(), None)
+        };
         let strings = strings_models(iff, &trees);
         Ok(Self {
             name: objd_chunk.label.trim().to_owned(),
@@ -6838,6 +6889,11 @@ impl Model {
             original_callbacks: callback_slots(iff),
             library_arities: options.library_arities.clone(),
             behavioral,
+            live_out_temps,
+            callee_temp_effects,
+            library_temp_effects,
+            library_private_callers: options.library_private_callers.clone(),
+            main_trees,
         })
     }
 
@@ -7011,6 +7067,39 @@ impl Model {
             lookup: NameLookup::of(&iff),
             callbacks: callback_slots(&iff),
             attributes: objd_attributes(&iff),
+            beh_meta: std::cell::OnceCell::new(),
+        })
+    }
+
+    fn recompiled_beh_meta<'a>(&self, recompiled: &'a RecompiledFile) -> &'a RecompiledBehMeta {
+        recompiled.beh_meta.get_or_init(|| {
+            if !self.behavioral {
+                return RecompiledBehMeta::default();
+            }
+            let Ok(iff) = Iff::parse(recompiled.iff_bytes.clone()) else {
+                return RecompiledBehMeta::default();
+            };
+            let arities = recompiled
+                .ctx
+                .callee_arities
+                .as_ref()
+                .unwrap_or(&self.library_arities);
+            RecompiledBehMeta {
+                live_out_temps: compute_live_out_temps(
+                    &iff,
+                    &recompiled.trees,
+                    arities,
+                    &self.library_temp_effects,
+                    &self.library_private_callers,
+                    recompiled.ctx.my_attribute_count,
+                ),
+                callee_temp_effects: compute_callee_temp_effects(
+                    &recompiled.trees,
+                    arities,
+                    &self.library_temp_effects,
+                ),
+                main_trees: main_callback_trees(&iff),
+            }
         })
     }
 
@@ -7042,17 +7131,46 @@ impl Model {
         {
             return TreeCheck::Equivalent;
         }
-        let key = (t.id, format!("{b:?}"), format!("{:?}", recompiled.ctx));
+        let mut live_opts = lift_live_options(self.behavioral);
+        let (ctx_a, ctx_b, cache_ctx) = if self.behavioral {
+            let meta = self.recompiled_beh_meta(recompiled);
+            let mask = self.live_out_temps.get(&t.id).copied().unwrap_or(0xFF)
+                | meta.live_out_temps.get(&t.id).copied().unwrap_or(0xFF);
+            live_opts.live_out_temps = mask;
+            let allow_zero = match (&self.main_trees, &meta.main_trees) {
+                (Some(ma), Some(mb)) => !ma.contains(&t.id) && !mb.contains(&t.id),
+                _ => false,
+            };
+            live_opts.allow_locals_from_zero = allow_zero;
+            let mut effects =
+                common_callee_temp_effects(&self.callee_temp_effects, &meta.callee_temp_effects);
+            for (&id, &e) in &self.library_temp_effects {
+                effects.insert(id, e);
+            }
+            let mut ca = self.ctx_original.clone();
+            let mut cb = recompiled.ctx.clone();
+            ca.callee_temp_effects = Some(effects.clone());
+            cb.callee_temp_effects = Some(effects.clone());
+            let key_ctx = format!("{:?}|{mask}|{allow_zero}|{effects:?}", recompiled.ctx);
+            (Cow::Owned(ca), Cow::Owned(cb), key_ctx)
+        } else {
+            (
+                Cow::Borrowed(&self.ctx_original),
+                Cow::Borrowed(&recompiled.ctx),
+                format!("{:?}", recompiled.ctx),
+            )
+        };
+        let key = (t.id, format!("{b:?}"), cache_ctx);
         if let Some(hit) = cache.get(&key) {
             return hit.clone();
         }
         let (_, result) = check_bhav_equivalent_combined(
             &original,
-            &self.ctx_original,
+            &ctx_a,
             &candidate,
-            &recompiled.ctx,
+            &ctx_b,
             &EquivOptions::default(),
-            &lift_live_options(self.behavioral),
+            &live_opts,
         );
         let check = match result {
             EquivResult::Equivalent { .. } => TreeCheck::Equivalent,
@@ -7695,19 +7813,35 @@ impl Model {
             let all = apply_groups(&base, &groups);
             let likely = match self.compile(&all) {
                 Ok(built) if built.iff_bytes == recompiled.iff_bytes => groups,
-                Ok(built) => groups
-                    .into_iter()
-                    .filter(|g| {
-                        g.iter().all(|r| {
-                            tree_id_at(&base, r.range.start).is_none_or(|id| {
-                                matches!(
-                                    (recompiled.trees.get(&id), built.trees.get(&id)),
-                                    (Some(a), Some(b)) if same_tree_bytes(a, b)
-                                )
+                Ok(built) => {
+                    // Track which tree IDs are touched by >1 group: if a shared caller tree
+                    // changed bytes, another group sharing that caller may have caused it, so
+                    // keep groups whose only dirty trees are shared and let `keep_joint` bisect.
+                    let mut tree_touch_count: BTreeMap<u16, usize> = BTreeMap::new();
+                    for g in &groups {
+                        let ids: BTreeSet<u16> = g
+                            .iter()
+                            .filter_map(|r| tree_id_at(&base, r.range.start))
+                            .collect();
+                        for id in ids {
+                            *tree_touch_count.entry(id).or_default() += 1;
+                        }
+                    }
+                    groups
+                        .into_iter()
+                        .filter(|g| {
+                            g.iter().all(|r| {
+                                tree_id_at(&base, r.range.start).is_none_or(|id| {
+                                    tree_touch_count.get(&id).copied().unwrap_or(0) > 1
+                                        || matches!(
+                                            (recompiled.trees.get(&id), built.trees.get(&id)),
+                                            (Some(a), Some(b)) if same_tree_bytes(a, b)
+                                        )
+                                })
                             })
                         })
-                    })
-                    .collect(),
+                        .collect()
+                }
                 Err(_) => groups,
             };
             if likely.is_empty() {
@@ -7772,25 +7906,31 @@ impl Model {
             .collect();
         text = apply_rewrites_fast(text, rws);
 
-        // 1B-ii: `extern` 0-param fns -> `#[temp(k)]` params + call-site folding.
-        if crate::v2::trial_exhausted() {
-            return text;
+        // 1B-ii: `extern` 0-param fns -> `#[temp(k)]` params + call-site folding
+        // (full pass first, then atomic-only fallback for `copy_staging` callers).
+        for atomic_only in [false, true] {
+            if crate::v2::trial_exhausted() {
+                return text;
+            }
+            let groups: Vec<Vec<Rewrite>> = extern_temp_param_groups(&text, atomic_only)
+                .into_iter()
+                .map(|g| g.into_iter().map(to_rw).collect())
+                .collect();
+            text = apply_groups_fast(text, groups);
         }
-        let groups: Vec<Vec<Rewrite>> = extern_temp_param_groups(&text)
-            .into_iter()
-            .map(|g| g.into_iter().map(to_rw).collect())
-            .collect();
-        text = apply_groups_fast(text, groups);
 
-        // 1C: Private standalone `#[bhav]` `args = 1..=8` & read-only/leading `#[temp(k)]` params.
-        if crate::v2::trial_exhausted() {
-            return text;
+        // 1C: Private standalone `#[bhav]` `args = 1..=8` & read-only/leading/pass-through
+        // `#[temp(k)]` params (full pass first, then atomic-only fallback for `copy_staging`).
+        for atomic_only in [false, true] {
+            if crate::v2::trial_exhausted() {
+                return text;
+            }
+            let groups: Vec<Vec<Rewrite>> = private_param_groups(&text, atomic_only)
+                .into_iter()
+                .map(|g| g.into_iter().map(to_rw).collect())
+                .collect();
+            text = apply_groups_fast(text, groups);
         }
-        let groups: Vec<Vec<Rewrite>> = private_param_groups(&text)
-            .into_iter()
-            .map(|g| g.into_iter().map(to_rw).collect())
-            .collect();
-        text = apply_groups_fast(text, groups);
 
         // 1D: Value-returning `#[ret(temp = 0)] -> Option<i16>` / `-> i16` on private & extern fns.
         if crate::v2::trial_exhausted() {
@@ -7822,21 +7962,44 @@ impl Model {
     /// reported verdict, and adds zero lint warnings.
     fn behavioral_zero_temp(
         &self,
-        text: String,
-        (recompiled, checks): (RecompiledFile, BTreeMap<u16, TreeCheck>),
+        mut text: String,
+        (mut recompiled, mut checks): (RecompiledFile, BTreeMap<u16, TreeCheck>),
         cache: &mut BTreeMap<(u16, String, String), TreeCheck>,
     ) -> (String, RecompiledFile, BTreeMap<u16, TreeCheck>) {
-        use crate::v2::lint::lint_v2_source;
-        use crate::v2::zero_temp::{BehavioralTempEdit, behavioral_temp_edits};
         if !self.behavioral || !text.contains("temp[") {
             return (text, recompiled, checks);
         }
+        // Up to 2 passes so newly dead/promoted temp ranges unlock cascading folds.
+        for _ in 0..2 {
+            if !text.contains("temp[") {
+                break;
+            }
+            let (next_text, next_recompiled, next_checks, changed) =
+                self.behavioral_zero_temp_pass(text, (recompiled, checks), cache);
+            text = next_text;
+            recompiled = next_recompiled;
+            checks = next_checks;
+            if !changed {
+                break;
+            }
+        }
+        (text, recompiled, checks)
+    }
+
+    fn behavioral_zero_temp_pass(
+        &self,
+        text: String,
+        (recompiled, checks): (RecompiledFile, BTreeMap<u16, TreeCheck>),
+        cache: &mut BTreeMap<(u16, String, String), TreeCheck>,
+    ) -> (String, RecompiledFile, BTreeMap<u16, TreeCheck>, bool) {
+        use crate::v2::lint::lint_v2_source;
+        use crate::v2::zero_temp::{BehavioralTempEdit, behavioral_temp_edits};
+        if !self.behavioral || !text.contains("temp[") {
+            return (text, recompiled, checks, false);
+        }
         let mut eligible: BTreeSet<u16> = BTreeSet::new();
         for t in &self.trees {
-            if t.omitted.is_some() {
-                continue;
-            }
-            if matches!(checks.get(&t.id), Some(TreeCheck::Identical) | None) {
+            if t.omitted.is_some() || !checks.contains_key(&t.id) {
                 continue;
             }
             if matches!(
@@ -7847,15 +8010,49 @@ impl Model {
             }
         }
         if eligible.is_empty() {
-            return (text, recompiled, checks);
+            return (text, recompiled, checks, false);
         }
         let std_globals: BTreeMap<&'static str, usize> = std_global_table()
             .values()
             .map(|g| (g.name, g.params))
             .collect();
-        let by_tree = behavioral_temp_edits(&text, &eligible, &std_globals);
+        let std_global_ids: BTreeMap<&'static str, u16> = std_global_table()
+            .iter()
+            .map(|(&id, g)| (g.name, id))
+            .collect();
+        let meta = self.recompiled_beh_meta(&recompiled);
+        let merged_live_out: BTreeMap<u16, u8> = eligible
+            .iter()
+            .map(|&id| {
+                let m = self.live_out_temps.get(&id).copied().unwrap_or(0xFF)
+                    | meta.live_out_temps.get(&id).copied().unwrap_or(0xFF);
+                (id, m)
+            })
+            .collect();
+        let mut common_effects =
+            common_callee_temp_effects(&self.callee_temp_effects, &meta.callee_temp_effects);
+        for (&id, &e) in &self.library_temp_effects {
+            common_effects.insert(id, e);
+        }
+        let allow_zero_trees: BTreeSet<u16> = match (&self.main_trees, &meta.main_trees) {
+            (Some(ma), Some(mb)) => eligible
+                .iter()
+                .copied()
+                .filter(|id| !ma.contains(id) && !mb.contains(id))
+                .collect(),
+            _ => BTreeSet::new(),
+        };
+        let by_tree = behavioral_temp_edits(
+            &text,
+            &eligible,
+            &merged_live_out,
+            &common_effects,
+            &allow_zero_trees,
+            &std_globals,
+            &std_global_ids,
+        );
         if by_tree.is_empty() {
-            return (text, recompiled, checks);
+            return (text, recompiled, checks, false);
         }
         let lint_counts = |t: &str| -> Option<BTreeMap<&'static str, usize>> {
             let diags = lint_v2_source(t, "decompiled.antics").ok()?;
@@ -7867,13 +8064,22 @@ impl Model {
         };
         let before_lints = lint_counts(&text);
 
-        let mut todo: BTreeMap<u16, Vec<Vec<BehavioralTempEdit>>> = by_tree
-            .into_iter()
-            .map(|(id, edits)| (id, vec![edits]))
-            .collect();
+        let mut header_unpins: BTreeMap<u16, BehavioralTempEdit> = BTreeMap::new();
+        let mut todo: BTreeMap<u16, Vec<Vec<BehavioralTempEdit>>> = BTreeMap::new();
+        for (id, (unpin, edits)) in by_tree {
+            if let Some(u) = unpin {
+                header_unpins.insert(id, u);
+            }
+            todo.insert(id, vec![edits]);
+        }
 
-        let apply_edits = |edits: &[&BehavioralTempEdit]| -> String {
+        let apply_edits = |edits: &[&BehavioralTempEdit], unpin_ids: &BTreeSet<u16>| -> String {
             let mut sorted: Vec<&BehavioralTempEdit> = edits.to_vec();
+            for &id in unpin_ids {
+                if let Some(u) = header_unpins.get(&id) {
+                    sorted.push(u);
+                }
+            }
             sorted.sort_by_key(|e| std::cmp::Reverse((e.range.start, e.range.end)));
             let mut out = text.clone();
             for e in sorted {
@@ -7888,37 +8094,59 @@ impl Model {
             BEHAVIORAL_ZERO_TEMP_BUILDS
         };
         let mut kept: BTreeMap<u16, Vec<BehavioralTempEdit>> = BTreeMap::new();
+        let mut batch_queue: std::collections::VecDeque<Vec<(u16, Vec<BehavioralTempEdit>)>> =
+            std::collections::VecDeque::new();
         for _ in 0..beh_budget {
-            let mut active: Vec<(u16, Vec<BehavioralTempEdit>)> = Vec::new();
-            let ids: Vec<u16> = todo.keys().copied().collect();
-            for id in ids {
-                if let Some(stack) = todo.get_mut(&id) {
-                    if let Some(chunk) = stack.pop() {
-                        active.push((id, chunk));
-                    }
-                    if stack.is_empty() {
-                        todo.remove(&id);
+            let active = if let Some(b) = batch_queue.pop_front() {
+                b
+            } else {
+                let mut next = Vec::new();
+                let ids: Vec<u16> = todo.keys().copied().collect();
+                for id in ids {
+                    if let Some(stack) = todo.get_mut(&id) {
+                        if let Some(chunk) = stack.pop() {
+                            next.push((id, chunk));
+                        }
+                        if stack.is_empty() {
+                            todo.remove(&id);
+                        }
                     }
                 }
-            }
+                next
+            };
             if active.is_empty() {
                 break;
             }
             let mut trial: Vec<&BehavioralTempEdit> =
                 kept.values().flat_map(|v| v.iter()).collect();
-            for (_, chunk) in &active {
+            let mut unpin_ids: BTreeSet<u16> = kept
+                .iter()
+                .filter(|(_, v)| v.iter().any(|e| e.needs_local))
+                .map(|(&id, _)| id)
+                .collect();
+            for (id, chunk) in &active {
+                if chunk.iter().any(|e| e.needs_local) {
+                    unpin_ids.insert(*id);
+                }
                 trial.extend(chunk.iter());
             }
-            let edited = apply_edits(&trial);
+            let edited = apply_edits(&trial, &unpin_ids);
             let Ok(rebuilt) = self.compile(&edited) else {
-                for (id, chunk) in active {
-                    if chunk.len() > 1 {
-                        let mid = chunk.len() / 2;
-                        let (a, b) = chunk.split_at(mid);
-                        let stack = todo.entry(id).or_default();
-                        stack.push(b.to_vec());
-                        stack.push(a.to_vec());
-                    }
+                // Isolate a compile failure across trees first so one bad tree never
+                // drops all other trees' valid edits; then bisect within a single tree.
+                if active.len() > 1 {
+                    let mid = active.len() / 2;
+                    let (left, right) = active.split_at(mid);
+                    batch_queue.push_back(left.to_vec());
+                    batch_queue.push_back(right.to_vec());
+                } else if let Some((id, chunk)) = active.into_iter().next()
+                    && chunk.len() > 1
+                {
+                    let mid = chunk.len() / 2;
+                    let (a, b) = chunk.split_at(mid);
+                    let stack = todo.entry(id).or_default();
+                    stack.push(b.to_vec());
+                    stack.push(a.to_vec());
                 }
                 continue;
             };
@@ -7943,9 +8171,14 @@ impl Model {
         }
         let final_edits: Vec<&BehavioralTempEdit> = kept.values().flat_map(|v| v.iter()).collect();
         if final_edits.is_empty() {
-            return (text, recompiled, checks);
+            return (text, recompiled, checks, false);
         }
-        let edited = apply_edits(&final_edits);
+        let kept_unpin_ids: BTreeSet<u16> = kept
+            .iter()
+            .filter(|(_, v)| v.iter().any(|e| e.needs_local))
+            .map(|(&id, _)| id)
+            .collect();
+        let edited = apply_edits(&final_edits, &kept_unpin_ids);
         let lint_ok = match (&before_lints, lint_counts(&edited)) {
             (Some(before), Some(after)) => after
                 .iter()
@@ -7954,13 +8187,24 @@ impl Model {
             (Some(_), None) => false,
         };
         if !lint_ok {
-            return (text, recompiled, checks);
+            return (text, recompiled, checks, false);
         }
         let Ok(rebuilt) = self.compile(&edited) else {
-            return (text, recompiled, checks);
+            return (text, recompiled, checks, false);
         };
         let (new_checks, _) = self.check_all(&rebuilt, cache);
-        let verdicts_preserved = new_checks == checks;
+        let verdicts_preserved = checks.len() == new_checks.len()
+            && checks
+                .iter()
+                .all(|(id, old)| match (old, new_checks.get(id)) {
+                    (a, Some(b)) if a == b => true,
+                    (TreeCheck::Identical, Some(TreeCheck::Equivalent))
+                        if kept.contains_key(id) =>
+                    {
+                        true
+                    }
+                    _ => false,
+                });
         let codes_proven = kept.keys().all(|&id| {
             self.tree(id).is_some_and(|t| {
                 matches!(
@@ -7970,9 +8214,9 @@ impl Model {
             })
         });
         if verdicts_preserved && codes_proven {
-            (edited, rebuilt, new_checks)
+            (edited, rebuilt, new_checks, true)
         } else {
-            (text, recompiled, checks)
+            (text, recompiled, checks, false)
         }
     }
 
@@ -9002,6 +9246,13 @@ fn definition_data(iff: &Iff) -> Option<Vec<(u16, u16, Vec<u8>)>> {
     )
 }
 
+#[derive(Default)]
+struct RecompiledBehMeta {
+    live_out_temps: BTreeMap<u16, u8>,
+    callee_temp_effects: BTreeMap<u16, (u8, u8)>,
+    main_trees: Option<BTreeSet<u16>>,
+}
+
 struct RecompiledFile {
     /// The whole compiled object.
     iff_bytes: Vec<u8>,
@@ -9014,6 +9265,7 @@ struct RecompiledFile {
     attributes: Option<u16>,
     lookup: NameLookup,
     callbacks: Option<Callbacks>,
+    beh_meta: std::cell::OnceCell<RecompiledBehMeta>,
 }
 
 /// A string table as the VM reads it: its US English texts in order when the VM's
@@ -10228,11 +10480,12 @@ fn interaction_comments(tables: Vec<(Vec<u16>, Vec<String>)>) -> Vec<String> {
 
 /// The header lines of a source checked under the behavioral relation. They name the
 /// relation only: which trees proved is in the lift's report, not the source.
-const BEHAVIORAL_HEADER: [&str; 4] = [
-    "// Checked in behavioral mode (`--behavioral`): node numbers and frame storage were not",
-    "// compared, so a tree proven equivalent is equivalent only for runs that start and end",
-    "// under one build (docs/decisions/20261123-verifier-behavioral-mode.md). Not every tree",
-    "// is proven; the lift's report lists the ones that are not.",
+const BEHAVIORAL_HEADER: [&str; 5] = [
+    "// Checked in behavioral mode (`--behavioral`): node numbers, frame storage, and provably",
+    "// dead live-out temps were not compared (assumes no out-of-model stack-overflow/budget",
+    "// fault or unindexed external caller reads masked temps), so a tree proven equivalent is",
+    "// equivalent only for runs that start and end under one build",
+    "// (docs/decisions/20261123-verifier-behavioral-mode.md). Not every tree is proven.",
 ];
 
 /// The checker's bounds for `lift`: the defaults, but at most 50,000 pairs of paths with

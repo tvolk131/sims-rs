@@ -319,10 +319,17 @@ mod vm {
 
     pub(super) fn observe(run: Run, opts: &LiveOptions) -> Observed {
         let me = run.world.objects.get(&ME).cloned();
-        let (temps, attributes, data, last_result) = me.map_or_else(
+        let (mut temps, attributes, data, last_result) = me.map_or_else(
             || (Vec::new(), Vec::new(), Vec::new(), false),
             |o| (o.temps, o.attributes, o.data, o.last_result),
         );
+        if opts.behavioral && opts.live_out_temps != 0xFF {
+            for (i, slot) in temps.iter_mut().enumerate().take(8) {
+                if (opts.live_out_temps & (1u8 << i)) == 0 {
+                    *slot = 0;
+                }
+            }
+        }
         Observed {
             returned: run.returned,
             temps,
