@@ -207,7 +207,7 @@ fn print_usage() {
          sims-antics lift --v2 --batch <manifest.tsv|-> [--out-dir <dir>] [--jobs <N>] [--install <dir>] [--globals ...] [--semiglobal ...] [--no-catalog] [--behavioral]   (batch-decompiles TSV manifest lines `<src>\\t<out>` or `<src>\\t<entry>\\t<out>` in one process,\n              sharing one install catalog, library analysis cache, and FAR directory cache across worker threads)\n  \
          sims-antics build <pack_dir> --out <dir>\n  \
          sims-antics fmt [--check] [--stdout] <file.antics|dir...>   (canonical .antics v2 layout; --check exits 1 if any file would change)\n  \
-         sims-antics lint [--deny-warnings] [--json] <file.antics|dir...>   (.antics v2 lints; exits 1 on an error, or on any finding with --deny-warnings)\n  \
+         sims-antics lint [--fix [--dry-run]] [--deny-warnings] [--json] <file.antics|dir...>   (.antics v2 lints; --fix applies verified machine-applicable fixes; exits 1 on an error, or on any remaining finding with --deny-warnings)\n  \
          sims-antics test <file.test.toml|dir...>   (live sims-vm unit tests, needs the vm-replay feature; exits 1 on any failure)\n\
          lift arities: inside an install, global and semi-global callee arities come from its catalog;\n  \
          --globals/--semiglobal replace one range; --no-catalog disables catalog lookup (private arities\n  \
@@ -3791,13 +3791,16 @@ fn cmd_test(args: &[OsString]) -> Result<(), CliError> {
     Ok(())
 }
 
-/// `sims-antics lint [--deny-warnings] [--json] <path...>`: `.antics` v2 lints.
+/// `sims-antics lint [--fix [--dry-run]] [--deny-warnings] [--json] <path...>`: `.antics` v2 lints.
 fn cmd_lint(args: &[OsString]) -> Result<(), CliError> {
     use sims_antics::v2::lint::{
-        LintInput, Severity, diagnostics_to_json, lint_v2_sources, pack_dir_of, render_diagnostic,
+        LintInput, Severity, diagnostics_to_json, fix_v2_inputs, lint_v2_sources, pack_dir_of,
+        render_diagnostic,
     };
     let mut deny_warnings = false;
     let mut json = false;
+    let mut fix = false;
+    let mut dry_run = false;
     let mut paths: Vec<PathBuf> = Vec::new();
     let mut end_of_flags = false;
     for arg in &args[1..] {
@@ -3809,6 +3812,14 @@ fn cmd_lint(args: &[OsString]) -> Result<(), CliError> {
                 }
                 "--json" => {
                     json = true;
+                    continue;
+                }
+                "--fix" => {
+                    fix = true;
+                    continue;
+                }
+                "--dry-run" => {
+                    dry_run = true;
                     continue;
                 }
                 "--" => {
@@ -3827,6 +3838,9 @@ fn cmd_lint(args: &[OsString]) -> Result<(), CliError> {
         }
         paths.push(PathBuf::from(arg));
     }
+    if dry_run && !fix {
+        return Err("--dry-run requires --fix".to_owned().into());
+    }
     if paths.is_empty() {
         return Err("lint requires at least one <file.antics|dir>"
             .to_owned()
@@ -3834,8 +3848,17 @@ fn cmd_lint(args: &[OsString]) -> Result<(), CliError> {
     }
     let files = sims_antics::v2::fmt::collect_antics_files(&paths).map_err(|e| e.to_string())?;
     let mut inputs = Vec::new();
+    let mut seen_ids: BTreeSet<FileIdentity> = BTreeSet::new();
+    let mut seen_names: BTreeSet<String> = BTreeSet::new();
     for file in files {
         let shown = sanitize_path_display(&file);
+        if fix {
+            let id = FileIdentity::of_path(&file)
+                .map_err(|e| format!("failed to inspect {shown}: {e}"))?;
+            if !seen_ids.insert(id) || !seen_names.insert(shown.clone()) {
+                continue;
+            }
+        }
         let source =
             std::fs::read_to_string(&file).map_err(|e| format!("failed to read {shown}: {e}"))?;
         // A `.air` (Antics IR) file shares the extension; it is not v2.
@@ -3850,7 +3873,111 @@ fn cmd_lint(args: &[OsString]) -> Result<(), CliError> {
             path: Some(file),
         });
     }
-    let diagnostics = lint_v2_sources(&inputs).map_err(|e| e.to_string())?;
+    let diagnostics = if fix {
+        let (outcomes, mut post_diags) = fix_v2_inputs(&inputs).map_err(|e| e.to_string())?;
+        let mut wrote_any = false;
+        if !dry_run {
+            // Preflight every changed target before writing any file so a symlink or
+            // non-regular path fails atomically without leaving earlier files half-written.
+            let mut planned_writes: Vec<(PathBuf, FileIdentity, String, &[u8])> = Vec::new();
+            for (input, outcome) in inputs.iter().zip(&outcomes) {
+                if !outcome.changed {
+                    continue;
+                }
+                let Some(path) = input.path.as_deref() else {
+                    continue;
+                };
+                let meta = std::fs::symlink_metadata(path).map_err(|e| {
+                    format!("failed to inspect {}: {e}", sanitize_path_display(path))
+                })?;
+                if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                    return Err(format!(
+                        "refusing to overwrite symlink or non-regular file {}",
+                        sanitize_path_display(path)
+                    )
+                    .into());
+                }
+                let parent = path.parent().unwrap_or_else(|| Path::new("."));
+                let parent_canon = ensure_real_dir(parent, None)?;
+                let parent_id = FileIdentity::of_path(&parent_canon).map_err(|e| {
+                    format!(
+                        "failed to identify parent directory {}: {e}",
+                        parent_canon.display()
+                    )
+                })?;
+                let filename = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .ok_or_else(|| {
+                        format!("invalid UTF-8 filename for {}", sanitize_path_display(path))
+                    })?
+                    .to_owned();
+                planned_writes.push((
+                    parent_canon,
+                    parent_id,
+                    filename,
+                    outcome.fixed_source.as_bytes(),
+                ));
+            }
+            for (parent_canon, parent_id, filename, bytes) in planned_writes {
+                write_contained_file_verified(
+                    &parent_canon,
+                    None,
+                    Some(&parent_id),
+                    &filename,
+                    bytes,
+                )?;
+                wrote_any = true;
+            }
+        }
+        for (input, outcome) in inputs.iter_mut().zip(&outcomes) {
+            if outcome.changed {
+                input.source = outcome.fixed_source.clone();
+            }
+        }
+        if wrote_any {
+            // Re-lint against the newly written on-disk files so cross-file pack resolution
+            // reflects any modified library modules.
+            post_diags = lint_v2_sources(&inputs).map_err(|e| e.to_string())?;
+        }
+        if !json {
+            let prefix = if dry_run { "would fix" } else { "fixed" };
+            let mut files_changed = 0usize;
+            let mut total_fixes = 0usize;
+            let mut total_skipped = 0usize;
+            for outcome in &outcomes {
+                if outcome.changed {
+                    files_changed += 1;
+                    total_fixes += outcome.fixes_applied;
+                    eprintln!(
+                        "{prefix} {}: {} fix(es) in {} pass(es) ({} edit(s), {} import(s))",
+                        outcome.name,
+                        outcome.fixes_applied,
+                        outcome.passes,
+                        outcome.edits_applied,
+                        outcome.imports_added,
+                    );
+                }
+                if outcome.fixes_skipped > 0 {
+                    total_skipped += outcome.fixes_skipped;
+                    eprintln!(
+                        "note: skipped {} unverified fix(es) in {}",
+                        outcome.fixes_skipped, outcome.name
+                    );
+                }
+            }
+            if dry_run {
+                eprintln!(
+                    "dry-run: {files_changed} file(s) would be modified, {total_fixes} fix(es) would be applied"
+                );
+            } else if files_changed > 0 || total_skipped > 0 {
+                eprintln!("applied {total_fixes} fix(es) across {files_changed} file(s)");
+            }
+        }
+        post_diags
+    } else {
+        lint_v2_sources(&inputs).map_err(|e| e.to_string())?
+    };
     let mut out = OutWriter::stdout();
     if json {
         out.writeln_str(&diagnostics_to_json(&diagnostics))?;
