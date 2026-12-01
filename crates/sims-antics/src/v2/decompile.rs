@@ -28,7 +28,9 @@ use crate::structure_lift::{
 use crate::v2::ast::{is_reserved_type_name, object_type_ident};
 use crate::v2::fmt::format_v2_source;
 use crate::v2::parser::snake_case_ident;
-use crate::v2::{PackResolverConfig, compile_expanded_v2_object, expand_v2_source_to_objects};
+use crate::v2::{
+    PackResolverConfig, compile_expanded_v2_object_for_check, expand_v2_source_to_objects,
+};
 use crate::verify::{
     EquivOptions, EquivResult, LibraryPrivateCallers, LiveContext, LiveOptions, apply_operand_pad,
     canonicalize_primitive_operands, check_bhav_equivalent_combined, common_callee_temp_effects,
@@ -232,6 +234,17 @@ pub fn decompile_iff_to_v2_report(
     iff: &Iff,
     options: &DecompileV2Options,
 ) -> Result<DecompileV2Report> {
+    // Run the entire lift on one deep-stack thread so recursive passes (v2 parser, lowering,
+    // `.air` compiler, linter) reuse `ON_DEEP_STACK` instead of spawning an OS thread per build.
+    let iff_clone = iff.clone();
+    let opts_clone = options.clone();
+    crate::deep_stack::run(move || decompile_iff_to_v2_report_inner(&iff_clone, &opts_clone))
+}
+
+fn decompile_iff_to_v2_report_inner(
+    iff: &Iff,
+    options: &DecompileV2Options,
+) -> Result<DecompileV2Report> {
     let mut model = Model::build(iff, options)?;
     let mut plan = Plan::initial(&model);
     if !options.validate {
@@ -260,7 +273,7 @@ pub fn decompile_iff_to_v2_report(
         });
     }
 
-    let mut cache: BTreeMap<(u16, String, String), TreeCheck> = BTreeMap::new();
+    let mut cache = TreeCheckCache::default();
     let mut first_compiled: Option<(Vec<TreeModel>, Plan)> = None;
     let capture_first = !model.behavioral && !plan.inherit.is_empty();
     let converged = run_ladder(
@@ -304,7 +317,7 @@ struct FinalizedCore {
 fn finalize_core(
     model: &Model,
     plan: &Plan,
-    cache: &mut BTreeMap<(u16, String, String), TreeCheck>,
+    cache: &mut TreeCheckCache,
     restored: Checked,
 ) -> Result<FinalizedCore> {
     let mut final_plan = plan.clone();
@@ -379,7 +392,7 @@ fn strict_core_trees(model: &Model, core: &FinalizedCore) -> Result<Vec<Decompil
 fn finish_finalize_lift(
     model: &Model,
     core: FinalizedCore,
-    cache: &mut BTreeMap<(u16, String, String), TreeCheck>,
+    cache: &mut TreeCheckCache,
 ) -> Result<DecompileV2Report> {
     let FinalizedCore {
         final_plan,
@@ -421,8 +434,7 @@ fn finish_finalize_lift(
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
-    let (text, recompiled, mut checks) =
-        model.behavioral_zero_temp(text, (recompiled, checks), cache);
+    let (text, recompiled, checks) = model.behavioral_zero_temp(text, (recompiled, checks), cache);
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
@@ -430,6 +442,25 @@ fn finish_finalize_lift(
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
+    // Final full-file compile + full-file verify check: unconditionally verify the exact emitted
+    // source via an end-to-end full build (even when only byte-checked polish/lint passes edited
+    // `text` after a prior full compile) and fail loudly instead of emitting uncompilable output.
+    drop(checks);
+    drop(recompiled);
+    let recompiled = model
+        .compile_full_unchecked(&text)
+        .map_err(|err| match err {
+            Failure::Budget => Error::new("trial build budget exhausted"),
+            Failure::V2 { line, message } => Error::new(format!(
+                "final full-file compile check failed{}: {message}",
+                line.map(|l| format!(" at line {l}")).unwrap_or_default()
+            )),
+            Failure::Air { tree, message } => Error::new(format!(
+                "final full-file .air compile check failed{}: {message}",
+                tree.map(|t| format!(" in tree {t}")).unwrap_or_default()
+            )),
+        })?;
+    let (mut checks, _) = model.check_all(&recompiled, cache);
     let source = format_v2_source(&text)?;
     let mut trees: Vec<DecompiledTree> = model
         .trees
@@ -466,7 +497,7 @@ fn finish_finalize_lift(
 fn finalize_lift(
     model: &Model,
     plan: &Plan,
-    cache: &mut BTreeMap<(u16, String, String), TreeCheck>,
+    cache: &mut TreeCheckCache,
     restored: Checked,
 ) -> Result<DecompileV2Report> {
     let core = finalize_core(model, plan, cache, restored)?;
@@ -482,7 +513,7 @@ fn finalize_lift(
 fn run_ladder(
     model: &mut Model,
     plan: &mut Plan,
-    cache: &mut BTreeMap<(u16, String, String), TreeCheck>,
+    cache: &mut TreeCheckCache,
     mut first_compiled: Option<&mut Option<(Vec<TreeModel>, Plan)>>,
 ) -> Result<Checked> {
     // Every round lowers at least one tree or statement (or swaps a tree's branch order, at
@@ -822,7 +853,7 @@ fn is_report_improvement(cand: &[DecompiledTree], best: &[DecompiledTree]) -> bo
 fn try_drop_callee_inherit(
     model: &mut Model,
     plan: &mut Plan,
-    cache: &mut BTreeMap<(u16, String, String), TreeCheck>,
+    cache: &mut TreeCheckCache,
     initial_trees: &[TreeModel],
     initial_plan: &Plan,
     best: Checked,
@@ -1184,7 +1215,7 @@ struct RestoreTry {
 fn restore_idioms(
     model: &Model,
     plan: &mut Plan,
-    cache: &mut BTreeMap<(u16, String, String), TreeCheck>,
+    cache: &mut TreeCheckCache,
     base: Checked,
 ) -> Checked {
     restore_idioms_for(model, plan, cache, base, None)
@@ -1193,7 +1224,7 @@ fn restore_idioms(
 fn restore_idioms_for(
     model: &Model,
     plan: &mut Plan,
-    cache: &mut BTreeMap<(u16, String, String), TreeCheck>,
+    cache: &mut TreeCheckCache,
     base: Checked,
     only: Option<&BTreeSet<u16>>,
 ) -> Checked {
@@ -1392,7 +1423,7 @@ fn restore_idioms_for(
 fn pads_for_identity(
     model: &Model,
     plan: &mut Plan,
-    cache: &mut BTreeMap<(u16, String, String), TreeCheck>,
+    cache: &mut TreeCheckCache,
     base: Checked,
 ) -> Checked {
     let tried: BTreeSet<u16> = base
@@ -1406,7 +1437,7 @@ fn pads_for_identity(
         return base;
     }
     let base_pads = plan.keep_pads.clone();
-    let build = |plan: &Plan, cache: &mut BTreeMap<(u16, String, String), TreeCheck>| {
+    let build = |plan: &Plan, cache: &mut TreeCheckCache| {
         let generated = model.generate(plan);
         let recompiled = model.compile(&generated.text).ok()?;
         let (checks, unproven) = model.check_all(&recompiled, cache);
@@ -1703,7 +1734,7 @@ struct LintSpelling {
 /// back as the rule's shape is left out. Empty when the text does not lint.
 fn lint_spellings(text: &str) -> Vec<LintSpelling> {
     use crate::v2::lint::{PREFER_METHOD_SYNTAX, PREFER_QUESTION_MARK, UNTYPED_ENGINE_CONSTANT};
-    let Ok(diags) = crate::v2::lint::lint_v2_source(text, "decompiled.antics") else {
+    let Ok(diags) = crate::v2::lint::lint_v2_spellings(text, "decompiled.antics") else {
         return Vec::new();
     };
     let mut line_starts = vec![0];
@@ -2032,9 +2063,9 @@ const LIFTED_SIZE_ALLOW: &str =
 ///   split nodes) gets its own `allow`, on a new line over its `fn`.
 fn loop_allows(text: String) -> String {
     use crate::v2::lint::{
-        FRAME_HEADROOM, STALE_LINT_ALLOW, UNBOUNDED_LOOP_WITHOUT_YIELD, lint_v2_source,
+        FRAME_HEADROOM, STALE_LINT_ALLOW, UNBOUNDED_LOOP_WITHOUT_YIELD, lint_v2_no_byte_trials,
     };
-    let Ok(found) = lint_v2_source(&text, "decompiled.antics") else {
+    let Ok(found) = lint_v2_no_byte_trials(&text, "decompiled.antics") else {
         return text;
     };
     let mut lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
@@ -6150,6 +6181,10 @@ struct TreeModel {
     label: String,
     ident: String,
     original: BhavChunk,
+    /// `without_unused_operands(&original, &ctx_original)`, precomputed once in `Model::build`.
+    original_without_unused: BhavChunk,
+    /// Sorted unique callee opcodes (`>= 256`) appearing in `original.instructions`.
+    original_callees: Vec<u16>,
     /// Lifted `.air` lines (the whole tree, header included).
     lifted: Vec<String>,
     /// Index of the header line in `lifted`, and of the closing `}`.
@@ -6366,6 +6401,8 @@ struct Model {
     /// Private BHAV IDs registered as `Callback::Main` (slot 1) in the original IFF, or
     /// `None` if an `OBJf` failed to parse (behavioral only).
     main_trees: Option<BTreeSet<u16>>,
+    /// Cached incremental compilation base for fast per-tree trial compiles.
+    inc_cache: std::cell::RefCell<Option<CachedCompileState>>,
 }
 
 impl Model {
@@ -6529,6 +6566,15 @@ impl Model {
             }
             let original = lift_bhav(c.id, &c.label, iff.data(c))?;
             let ident = unique_ident(&c.label, c.id, &mut used_idents);
+            let mut original_callees: Vec<u16> = original
+                .instructions
+                .iter()
+                .map(|ins| ins.opcode)
+                .filter(|&op| op >= 256)
+                .collect();
+            original_callees.sort_unstable();
+            original_callees.dedup();
+            let original_without_unused = original.clone();
             let mut tree = TreeModel {
                 id: c.id,
                 label: tree_label(&c.label),
@@ -6544,6 +6590,8 @@ impl Model {
                 lifecycle: lifecycle.get(&c.id).copied(),
                 omitted: None,
                 original,
+                original_without_unused,
+                original_callees,
             };
             if !(0x8000..=0x8002).contains(&tree.original.format) {
                 tree.omitted = Some(format!(
@@ -6827,6 +6875,10 @@ impl Model {
         });
 
         let ctx_original = live_context(iff, &options.library_arities);
+        for t in &mut trees {
+            t.original_without_unused =
+                without_unused_operands(&t.original, &ctx_original).into_owned();
+        }
         let library_temp_effects: BTreeMap<u16, (u8, u8)> = if behavioral {
             options
                 .library_temp_effects
@@ -6894,6 +6946,7 @@ impl Model {
             library_temp_effects,
             library_private_callers: options.library_private_callers.clone(),
             main_trees,
+            inc_cache: std::cell::RefCell::new(None),
         })
     }
 
@@ -6985,7 +7038,7 @@ impl Model {
         let mut expanded = expanded.remove(0);
         let (air, declared) = without_locals(&expanded.air_source);
         expanded.air_source = air;
-        let compiled = compile_expanded_v2_object(expanded).ok()?;
+        let compiled = compile_expanded_v2_object_for_check(expanded).ok()?;
         Some(
             declared
                 .into_iter()
@@ -7032,41 +7085,176 @@ impl Model {
         if !crate::v2::take_trial_build() {
             return Err(Failure::Budget);
         }
-        let mut expanded =
-            expand_v2_source_to_objects("decompiled.antics", text, &PackResolverConfig::default())
-                .map_err(|e| Failure::V2 {
-                    line: e.span.map(|s| s.line),
-                    message: e.message.clone(),
-                })?;
-        if expanded.len() != 1 {
-            return Err(Failure::V2 {
-                line: None,
-                message: format!("the source declares {} objects", expanded.len()),
+        if let Some(outcome) = self
+            .inc_cache
+            .borrow()
+            .as_ref()
+            .map(|st| st.base.try_compile(text, false))
+        {
+            match outcome {
+                crate::v2::lower::IncrementalOutcome::SameAsBase => {
+                    let borrow = self.inc_cache.borrow();
+                    let st = borrow.as_ref().expect("present");
+                    return Ok(RecompiledFile {
+                        iff_bytes: st.base.base_iff_bytes().to_vec(),
+                        trees: st.base.base_behaviors().clone(),
+                        ctx: st.base_ctx.clone(),
+                        sounds: st.sounds.clone(),
+                        resources: st.resources.clone(),
+                        definitions: st.definitions.clone(),
+                        strings: st.strings.clone(),
+                        attributes: st.attributes,
+                        lookup: st.lookup.clone(),
+                        callbacks: st.callbacks.clone(),
+                        beh_meta: std::cell::OnceCell::new(),
+                    });
+                }
+                crate::v2::lower::IncrementalOutcome::Recompiled {
+                    iff_bytes,
+                    behaviors,
+                    dirty_ids,
+                } => {
+                    let borrow = self.inc_cache.borrow();
+                    let st = borrow.as_ref().expect("present");
+                    let ctx =
+                        update_live_context_for_dirty_bhavs(&st.base_ctx, &behaviors, &dirty_ids);
+                    return Ok(RecompiledFile {
+                        iff_bytes,
+                        trees: behaviors,
+                        ctx,
+                        sounds: st.sounds.clone(),
+                        resources: st.resources.clone(),
+                        definitions: st.definitions.clone(),
+                        strings: st.strings.clone(),
+                        attributes: st.attributes,
+                        lookup: st.lookup.clone(),
+                        callbacks: st.callbacks.clone(),
+                        beh_meta: std::cell::OnceCell::new(),
+                    });
+                }
+                crate::v2::lower::IncrementalOutcome::V2Err { line, message } => {
+                    return Err(Failure::V2 { line, message });
+                }
+                crate::v2::lower::IncrementalOutcome::AirErr { tree, message } => {
+                    return Err(Failure::Air { tree, message });
+                }
+                crate::v2::lower::IncrementalOutcome::DifferentBytes => unreachable!(),
+                crate::v2::lower::IncrementalOutcome::Fallback => {}
+            }
+        }
+        self.compile_full_unchecked(text)
+    }
+
+    /// Byte-identity trial check: returns `true` iff `text` compiles to the exact bytes of
+    /// `expected_iff_bytes`. Uses the incremental base with `bytes_only = true` (zero IFF
+    /// re-encoding and zero `Iff::parse`) whenever the cached base matches `expected_iff_bytes`.
+    fn same_bytes(&self, text: &str, expected_iff_bytes: &[u8]) -> bool {
+        if !crate::v2::take_trial_build() {
+            return false;
+        }
+        let inc_outcome = self.inc_cache.borrow().as_ref().and_then(|st| {
+            (st.base.base_iff_bytes() == expected_iff_bytes)
+                .then(|| st.base.try_compile(text, true))
+        });
+        if let Some(outcome) = inc_outcome {
+            match outcome {
+                crate::v2::lower::IncrementalOutcome::SameAsBase => return true,
+                crate::v2::lower::IncrementalOutcome::DifferentBytes
+                | crate::v2::lower::IncrementalOutcome::V2Err { .. }
+                | crate::v2::lower::IncrementalOutcome::AirErr { .. } => return false,
+                crate::v2::lower::IncrementalOutcome::Recompiled { .. } => unreachable!(),
+                crate::v2::lower::IncrementalOutcome::Fallback => {}
+            }
+        }
+        self.compile_full_unchecked(text)
+            .is_ok_and(|r| r.iff_bytes == expected_iff_bytes)
+    }
+
+    /// Rebuilds the cached incremental base from `text` without charging `TrialBudgetGuard`
+    /// (called between major finalization passes so accepted edits start with zero dirty trees).
+    fn refresh_incremental_base(&self, text: &str, expected_iff_bytes: &[u8]) {
+        if self
+            .inc_cache
+            .borrow()
+            .as_ref()
+            .is_some_and(|st| st.base.base_text() == text)
+        {
+            return;
+        }
+        if let Ok(built) =
+            crate::v2::lower::IncrementalV2Base::build_with_compile("decompiled.antics", text)
+            && built.compiled.iff_bytes == expected_iff_bytes
+            && let Some(base) = built.base
+            && let Ok(iff) = Iff::parse(built.compiled.iff_bytes)
+        {
+            let ctx = live_context(&iff, &self.library_arities);
+            *self.inc_cache.borrow_mut() = Some(CachedCompileState {
+                base,
+                base_ctx: ctx,
+                sounds: fwav_sounds(&iff),
+                resources: resource_chunks(&iff),
+                definitions: definition_data(&iff),
+                strings: string_texts(&iff),
+                attributes: objd_attributes(&iff),
+                lookup: NameLookup::of(&iff),
+                callbacks: callback_slots(&iff),
             });
         }
-        let expanded = expanded.remove(0);
-        let air = expanded.air_source.clone();
-        let compiled = compile_expanded_v2_object(expanded).map_err(|e| Failure::Air {
-            tree: e.span.and_then(|s| air_tree_at_line(&air, s.line)),
-            message: e.message.clone(),
-        })?;
-        let iff_bytes = compiled.iff_bytes.clone();
-        let iff = Iff::parse(compiled.iff_bytes).map_err(|e| Failure::Air {
+    }
+
+    fn compile_full_unchecked(&self, text: &str) -> std::result::Result<RecompiledFile, Failure> {
+        let built =
+            crate::v2::lower::IncrementalV2Base::build_with_compile("decompiled.antics", text)
+                .map_err(|e| match e {
+                    crate::v2::lower::IncrementalBuildErr::V2 { line, message } => {
+                        Failure::V2 { line, message }
+                    }
+                    crate::v2::lower::IncrementalBuildErr::Air {
+                        air_source,
+                        line,
+                        message,
+                    } => Failure::Air {
+                        tree: line.and_then(|l| air_tree_at_line(&air_source, l)),
+                        message,
+                    },
+                })?;
+        let iff_bytes = built.compiled.iff_bytes.clone();
+        let iff = Iff::parse(built.compiled.iff_bytes).map_err(|e| Failure::Air {
             tree: None,
             message: format!("the compiled IFF does not parse: {e}"),
         })?;
         let ctx = live_context(&iff, &self.library_arities);
+        let sounds = fwav_sounds(&iff);
+        let resources = resource_chunks(&iff);
+        let definitions = definition_data(&iff);
+        let strings = string_texts(&iff);
+        let lookup = NameLookup::of(&iff);
+        let callbacks = callback_slots(&iff);
+        let attributes = objd_attributes(&iff);
+        if let Some(base) = built.base {
+            *self.inc_cache.borrow_mut() = Some(CachedCompileState {
+                base,
+                base_ctx: ctx.clone(),
+                sounds: sounds.clone(),
+                resources: resources.clone(),
+                definitions: definitions.clone(),
+                strings: strings.clone(),
+                attributes,
+                lookup: lookup.clone(),
+                callbacks: callbacks.clone(),
+            });
+        }
         Ok(RecompiledFile {
             iff_bytes,
-            trees: compiled.behaviors,
+            trees: built.compiled.behaviors,
             ctx,
-            sounds: fwav_sounds(&iff),
-            resources: resource_chunks(&iff),
-            definitions: definition_data(&iff),
-            strings: string_texts(&iff),
-            lookup: NameLookup::of(&iff),
-            callbacks: callback_slots(&iff),
-            attributes: objd_attributes(&iff),
+            sounds,
+            resources,
+            definitions,
+            strings,
+            lookup,
+            callbacks,
+            attributes,
             beh_meta: std::cell::OnceCell::new(),
         })
     }
@@ -7084,6 +7272,13 @@ impl Model {
                 .callee_arities
                 .as_ref()
                 .unwrap_or(&self.library_arities);
+            let callee_temp_effects =
+                compute_callee_temp_effects(&recompiled.trees, arities, &self.library_temp_effects);
+            let mut merged_callee_temp_effects =
+                common_callee_temp_effects(&self.callee_temp_effects, &callee_temp_effects);
+            for (&id, &e) in &self.library_temp_effects {
+                merged_callee_temp_effects.insert(id, e);
+            }
             RecompiledBehMeta {
                 live_out_temps: compute_live_out_temps(
                     &iff,
@@ -7093,11 +7288,7 @@ impl Model {
                     &self.library_private_callers,
                     recompiled.ctx.my_attribute_count,
                 ),
-                callee_temp_effects: compute_callee_temp_effects(
-                    &recompiled.trees,
-                    arities,
-                    &self.library_temp_effects,
-                ),
+                merged_callee_temp_effects,
                 main_trees: main_callback_trees(&iff),
             }
         })
@@ -7107,7 +7298,7 @@ impl Model {
         &self,
         t: &TreeModel,
         recompiled: &RecompiledFile,
-        cache: &mut BTreeMap<(u16, String, String), TreeCheck>,
+        cache: &mut TreeCheckCache,
     ) -> TreeCheck {
         let Some(b) = recompiled.trees.get(&t.id) else {
             return TreeCheck::Inconclusive(
@@ -7123,16 +7314,16 @@ impl Model {
         if same_context && same_tree_bytes(&t.original, b) {
             return TreeCheck::Identical;
         }
-        let original = without_unused_operands(&t.original, &self.ctx_original);
+        let original = &t.original_without_unused;
         let candidate = without_unused_operands(b, &recompiled.ctx);
         if same_context
-            && (same_tree_bytes(&original, &candidate)
-                || same_but_unreachable_tail(&original, &candidate, &self.ctx_original))
+            && (same_tree_bytes(original, &candidate)
+                || same_but_unreachable_tail(original, &candidate, &self.ctx_original))
         {
             return TreeCheck::Equivalent;
         }
         let mut live_opts = lift_live_options(self.behavioral);
-        let (ctx_a, ctx_b, cache_ctx) = if self.behavioral {
+        let (mask, allow_zero, merged_effects) = if self.behavioral {
             let meta = self.recompiled_beh_meta(recompiled);
             let mask = self.live_out_temps.get(&t.id).copied().unwrap_or(0xFF)
                 | meta.live_out_temps.get(&t.id).copied().unwrap_or(0xFF);
@@ -7142,30 +7333,43 @@ impl Model {
                 _ => false,
             };
             live_opts.allow_locals_from_zero = allow_zero;
-            let mut effects =
-                common_callee_temp_effects(&self.callee_temp_effects, &meta.callee_temp_effects);
-            for (&id, &e) in &self.library_temp_effects {
-                effects.insert(id, e);
-            }
+            (mask, allow_zero, Some(&meta.merged_callee_temp_effects))
+        } else {
+            (
+                live_opts.live_out_temps,
+                live_opts.allow_locals_from_zero,
+                None,
+            )
+        };
+        // Project `LiveContext` onto ONLY the callee opcodes (`>= 256`) appearing in `t`'s
+        // original or candidate instructions, plus the interned object-level context. Changes in
+        // unrelated trees never invalidate cached verdicts for untouched trees.
+        let key = cache.make_key(
+            t.id,
+            &t.original_callees,
+            b,
+            &recompiled.ctx,
+            merged_effects,
+            mask,
+            allow_zero,
+        );
+        if let Some(hit) = cache.get(&key) {
+            return hit.clone();
+        }
+        let (ctx_a, ctx_b) = if let Some(effects) = merged_effects {
             let mut ca = self.ctx_original.clone();
             let mut cb = recompiled.ctx.clone();
             ca.callee_temp_effects = Some(effects.clone());
             cb.callee_temp_effects = Some(effects.clone());
-            let key_ctx = format!("{:?}|{mask}|{allow_zero}|{effects:?}", recompiled.ctx);
-            (Cow::Owned(ca), Cow::Owned(cb), key_ctx)
+            (Cow::Owned(ca), Cow::Owned(cb))
         } else {
             (
                 Cow::Borrowed(&self.ctx_original),
                 Cow::Borrowed(&recompiled.ctx),
-                format!("{:?}", recompiled.ctx),
             )
         };
-        let key = (t.id, format!("{b:?}"), cache_ctx);
-        if let Some(hit) = cache.get(&key) {
-            return hit.clone();
-        }
         let (_, result) = check_bhav_equivalent_combined(
-            &original,
+            original,
             &ctx_a,
             &candidate,
             &ctx_b,
@@ -7185,7 +7389,7 @@ impl Model {
     fn check_all(
         &self,
         recompiled: &RecompiledFile,
-        cache: &mut BTreeMap<(u16, String, String), TreeCheck>,
+        cache: &mut TreeCheckCache,
     ) -> (BTreeMap<u16, TreeCheck>, Vec<u16>) {
         let mut checks = BTreeMap::new();
         let mut unproven = Vec::new();
@@ -7226,7 +7430,7 @@ impl Model {
         &self,
         text: &str,
         (recompiled, checks, unproven): (RecompiledFile, BTreeMap<u16, TreeCheck>, &[u16]),
-        cache: &mut BTreeMap<(u16, String, String), TreeCheck>,
+        cache: &mut TreeCheckCache,
     ) -> (String, RecompiledFile, BTreeMap<u16, TreeCheck>) {
         let fixes = engine_field_fixes(text);
         let typed = |fixes: &[EngineFieldFix]| {
@@ -7272,8 +7476,7 @@ impl Model {
                 break;
             }
             let same = |fixes: &[LintSpelling]| {
-                self.compile(&apply_lint_spellings(&text, fixes))
-                    .is_ok_and(|r| r.iff_bytes == recompiled.iff_bytes)
+                self.same_bytes(&apply_lint_spellings(&text, fixes), &recompiled.iff_bytes)
             };
             let kept = keep_joint(&fixes, &same, LINT_SPELLING_BUILDS);
             if kept.is_empty() {
@@ -7319,10 +7522,8 @@ impl Model {
             return text;
         }
         let groups: Vec<Vec<Rewrite>> = places.into_values().collect();
-        let ok = |g: &[Vec<Rewrite>]| {
-            self.compile(&apply_groups(&text, g))
-                .is_ok_and(|r| r.iff_bytes == recompiled.iff_bytes)
-        };
+        let ok =
+            |g: &[Vec<Rewrite>]| self.same_bytes(&apply_groups(&text, g), &recompiled.iff_bytes);
         let kept = keep_joint(&groups, &ok, POLISH_CELL_BUILDS);
         apply_groups(&text, &kept)
     }
@@ -7334,10 +7535,7 @@ impl Model {
         text: &str,
         recompiled: &RecompiledFile,
     ) -> (String, BTreeMap<u16, usize>) {
-        let same = |t: &str| {
-            self.compile(t)
-                .is_ok_and(|r| r.iff_bytes == recompiled.iff_bytes)
-        };
+        let same = |t: &str| self.same_bytes(t, &recompiled.iff_bytes);
         let mut raw_spelled: BTreeMap<u16, usize> = BTreeMap::new();
         let raws = raw_builtin_spellings(text, &self.guid_consts);
         if raws.is_empty() {
@@ -7376,10 +7574,8 @@ impl Model {
     }
 
     fn polish(&self, text: String, recompiled: &RecompiledFile) -> (String, BTreeMap<u16, usize>) {
-        let same = |t: &str| {
-            self.compile(t)
-                .is_ok_and(|r| r.iff_bytes == recompiled.iff_bytes)
-        };
+        self.refresh_incremental_base(&text, &recompiled.iff_bytes);
+        let same = |t: &str| self.same_bytes(t, &recompiled.iff_bytes);
         let mut text = text;
         // Engine cells lint `untyped_engine_field` names only once lint wave 3 typed what they
         // are used with (a flag test against an `ObjectFlags` constant), where the name keeps
@@ -7622,8 +7818,7 @@ impl Model {
         };
         let ok = |g: &[FrameGroup]| {
             let t = apply(g);
-            self.compile(&t)
-                .is_ok_and(|r| r.iff_bytes == recompiled.iff_bytes)
+            self.same_bytes(&t, &recompiled.iff_bytes)
                 && new_lines(&t).is_some_and(|l| l.is_empty())
         };
         let all = apply(&groups);
@@ -7662,28 +7857,39 @@ impl Model {
     fn polish_zero_temp(&self, mut text: String, recompiled: &RecompiledFile) -> String {
         use crate::v2::lint::lint_v2_source;
         use crate::v2::zero_temp::{
-            TextRewrite, builtin_temp_arg_rewrites, distance_and_if_expr_rewrites,
-            existing_param_call_arg_rewrites, extern_temp_param_groups, private_param_groups,
-            value_return_groups,
+            TextRewrite, ZeroTempCache, builtin_temp_arg_rewrites_with_cache,
+            distance_and_if_expr_rewrites_with_cache, existing_param_call_arg_rewrites_with_cache,
+            extern_temp_param_groups_with_cache, private_param_groups_with_cache,
+            value_return_groups_with_cache,
         };
         if !text.contains("temp[") {
             return text;
         }
+        self.refresh_incremental_base(&text, &recompiled.iff_bytes);
+        let mut zt_cache = ZeroTempCache::default();
         let std_globals: BTreeMap<&'static str, usize> = std_global_table()
             .values()
             .map(|g| (g.name, g.params))
             .collect();
-        let same = |t: &str| {
-            self.compile(t)
-                .is_ok_and(|r| r.iff_bytes == recompiled.iff_bytes)
-        };
+        let same = |t: &str| self.same_bytes(t, &recompiled.iff_bytes);
+        type LintCounts = Option<BTreeMap<&'static str, usize>>;
+        let last_lint: std::cell::RefCell<Option<(String, LintCounts)>> =
+            std::cell::RefCell::new(None);
         let lint_counts = |t: &str| -> Option<BTreeMap<&'static str, usize>> {
-            let diags = lint_v2_source(t, "decompiled.antics").ok()?;
-            let mut m = BTreeMap::new();
-            for d in diags {
-                *m.entry(d.rule).or_insert(0) += 1;
+            if let Some((prev, counts)) = last_lint.borrow().as_ref()
+                && prev == t
+            {
+                return counts.clone();
             }
-            Some(m)
+            let counts = lint_v2_source(t, "decompiled.antics").ok().map(|diags| {
+                let mut m = BTreeMap::new();
+                for d in diags {
+                    *m.entry(d.rule).or_insert(0) += 1;
+                }
+                m
+            });
+            *last_lint.borrow_mut() = Some((t.to_owned(), counts.clone()));
+            counts
         };
         let no_new_lints = |before: &Option<BTreeMap<&'static str, usize>>, t: &str| -> bool {
             let Some(before) = before else {
@@ -7880,7 +8086,7 @@ impl Model {
         if crate::v2::trial_exhausted() {
             return text;
         }
-        let rws: Vec<Rewrite> = distance_and_if_expr_rewrites(&text)
+        let rws: Vec<Rewrite> = distance_and_if_expr_rewrites_with_cache(&text, &mut zt_cache)
             .into_iter()
             .map(to_rw)
             .collect();
@@ -7890,7 +8096,7 @@ impl Model {
         if crate::v2::trial_exhausted() {
             return text;
         }
-        let rws: Vec<Rewrite> = builtin_temp_arg_rewrites(&text)
+        let rws: Vec<Rewrite> = builtin_temp_arg_rewrites_with_cache(&text, &mut zt_cache)
             .into_iter()
             .map(to_rw)
             .collect();
@@ -7900,10 +8106,11 @@ impl Model {
         if crate::v2::trial_exhausted() {
             return text;
         }
-        let rws: Vec<Rewrite> = existing_param_call_arg_rewrites(&text, &std_globals)
-            .into_iter()
-            .map(to_rw)
-            .collect();
+        let rws: Vec<Rewrite> =
+            existing_param_call_arg_rewrites_with_cache(&text, &std_globals, &mut zt_cache)
+                .into_iter()
+                .map(to_rw)
+                .collect();
         text = apply_rewrites_fast(text, rws);
 
         // 1B-ii: `extern` 0-param fns -> `#[temp(k)]` params + call-site folding
@@ -7912,10 +8119,11 @@ impl Model {
             if crate::v2::trial_exhausted() {
                 return text;
             }
-            let groups: Vec<Vec<Rewrite>> = extern_temp_param_groups(&text, atomic_only)
-                .into_iter()
-                .map(|g| g.into_iter().map(to_rw).collect())
-                .collect();
+            let groups: Vec<Vec<Rewrite>> =
+                extern_temp_param_groups_with_cache(&text, atomic_only, &mut zt_cache)
+                    .into_iter()
+                    .map(|g| g.into_iter().map(to_rw).collect())
+                    .collect();
             text = apply_groups_fast(text, groups);
         }
 
@@ -7925,10 +8133,11 @@ impl Model {
             if crate::v2::trial_exhausted() {
                 return text;
             }
-            let groups: Vec<Vec<Rewrite>> = private_param_groups(&text, atomic_only)
-                .into_iter()
-                .map(|g| g.into_iter().map(to_rw).collect())
-                .collect();
+            let groups: Vec<Vec<Rewrite>> =
+                private_param_groups_with_cache(&text, atomic_only, &mut zt_cache)
+                    .into_iter()
+                    .map(|g| g.into_iter().map(to_rw).collect())
+                    .collect();
             text = apply_groups_fast(text, groups);
         }
 
@@ -7936,7 +8145,7 @@ impl Model {
         if crate::v2::trial_exhausted() {
             return text;
         }
-        let groups: Vec<Vec<Rewrite>> = value_return_groups(&text)
+        let groups: Vec<Vec<Rewrite>> = value_return_groups_with_cache(&text, &mut zt_cache)
             .into_iter()
             .map(|g| g.into_iter().map(to_rw).collect())
             .collect();
@@ -7946,10 +8155,11 @@ impl Model {
         if crate::v2::trial_exhausted() {
             return text;
         }
-        let rws: Vec<Rewrite> = existing_param_call_arg_rewrites(&text, &std_globals)
-            .into_iter()
-            .map(to_rw)
-            .collect();
+        let rws: Vec<Rewrite> =
+            existing_param_call_arg_rewrites_with_cache(&text, &std_globals, &mut zt_cache)
+                .into_iter()
+                .map(to_rw)
+                .collect();
         text = apply_rewrites_fast(text, rws);
 
         text
@@ -7964,18 +8174,19 @@ impl Model {
         &self,
         mut text: String,
         (mut recompiled, mut checks): (RecompiledFile, BTreeMap<u16, TreeCheck>),
-        cache: &mut BTreeMap<(u16, String, String), TreeCheck>,
+        cache: &mut TreeCheckCache,
     ) -> (String, RecompiledFile, BTreeMap<u16, TreeCheck>) {
         if !self.behavioral || !text.contains("temp[") {
             return (text, recompiled, checks);
         }
+        let mut zt_cache = crate::v2::zero_temp::ZeroTempCache::default();
         // Up to 2 passes so newly dead/promoted temp ranges unlock cascading folds.
         for _ in 0..2 {
             if !text.contains("temp[") {
                 break;
             }
             let (next_text, next_recompiled, next_checks, changed) =
-                self.behavioral_zero_temp_pass(text, (recompiled, checks), cache);
+                self.behavioral_zero_temp_pass(text, (recompiled, checks), cache, &mut zt_cache);
             text = next_text;
             recompiled = next_recompiled;
             checks = next_checks;
@@ -7990,13 +8201,15 @@ impl Model {
         &self,
         text: String,
         (recompiled, checks): (RecompiledFile, BTreeMap<u16, TreeCheck>),
-        cache: &mut BTreeMap<(u16, String, String), TreeCheck>,
+        cache: &mut TreeCheckCache,
+        zt_cache: &mut crate::v2::zero_temp::ZeroTempCache,
     ) -> (String, RecompiledFile, BTreeMap<u16, TreeCheck>, bool) {
         use crate::v2::lint::lint_v2_source;
-        use crate::v2::zero_temp::{BehavioralTempEdit, behavioral_temp_edits};
+        use crate::v2::zero_temp::{BehavioralTempEdit, behavioral_temp_edits_with_cache};
         if !self.behavioral || !text.contains("temp[") {
             return (text, recompiled, checks, false);
         }
+        self.refresh_incremental_base(&text, &recompiled.iff_bytes);
         let mut eligible: BTreeSet<u16> = BTreeSet::new();
         for t in &self.trees {
             if t.omitted.is_some() || !checks.contains_key(&t.id) {
@@ -8029,11 +8242,6 @@ impl Model {
                 (id, m)
             })
             .collect();
-        let mut common_effects =
-            common_callee_temp_effects(&self.callee_temp_effects, &meta.callee_temp_effects);
-        for (&id, &e) in &self.library_temp_effects {
-            common_effects.insert(id, e);
-        }
         let allow_zero_trees: BTreeSet<u16> = match (&self.main_trees, &meta.main_trees) {
             (Some(ma), Some(mb)) => eligible
                 .iter()
@@ -8042,14 +8250,15 @@ impl Model {
                 .collect(),
             _ => BTreeSet::new(),
         };
-        let by_tree = behavioral_temp_edits(
+        let by_tree = behavioral_temp_edits_with_cache(
             &text,
             &eligible,
             &merged_live_out,
-            &common_effects,
+            &meta.merged_callee_temp_effects,
             &allow_zero_trees,
             &std_globals,
             &std_global_ids,
+            zt_cache,
         );
         if by_tree.is_empty() {
             return (text, recompiled, checks, false);
@@ -8239,11 +8448,12 @@ impl Model {
         &self,
         text: String,
         (recompiled, checks): (RecompiledFile, BTreeMap<u16, TreeCheck>),
-        cache: &mut BTreeMap<(u16, String, String), TreeCheck>,
+        cache: &mut TreeCheckCache,
     ) -> (String, RecompiledFile, BTreeMap<u16, TreeCheck>) {
         if !self.behavioral {
             return (text, recompiled, checks);
         }
+        self.refresh_incremental_base(&text, &recompiled.iff_bytes);
         let all_flips = negated_comparisons(&text);
         if all_flips.is_empty() {
             return (text, recompiled, checks);
@@ -8366,12 +8576,12 @@ impl Model {
     /// mode keeps every node's bytes, and behavioral mode flips one only where the tree's
     /// check proves it). Unchanged when the result does not lint cleaner.
     fn allow_kept_negations(&self, text: String) -> String {
-        use crate::v2::lint::{NEGATED_COMPARISON, lint_v2_source};
+        use crate::v2::lint::{NEGATED_COMPARISON, lint_v2_no_byte_trials};
         // Cheap first: a file with no negated test needs no lint run.
         if !text.contains("!(") {
             return text;
         }
-        let Ok(before) = lint_v2_source(&text, "decompiled.antics") else {
+        let Ok(before) = lint_v2_no_byte_trials(&text, "decompiled.antics") else {
             return text;
         };
         let lines: BTreeSet<usize> = before
@@ -8392,7 +8602,7 @@ impl Model {
             }
             out.push_str(line);
         }
-        match lint_v2_source(&out, "decompiled.antics") {
+        match lint_v2_no_byte_trials(&out, "decompiled.antics") {
             Ok(after)
                 if after.len() + lines.len() <= before.len()
                     && after.iter().all(|d| d.rule != NEGATED_COMPARISON) =>
@@ -9249,8 +9459,221 @@ fn definition_data(iff: &Iff) -> Option<Vec<(u16, u16, Vec<u8>)>> {
 #[derive(Default)]
 struct RecompiledBehMeta {
     live_out_temps: BTreeMap<u16, u8>,
-    callee_temp_effects: BTreeMap<u16, (u8, u8)>,
+    merged_callee_temp_effects: BTreeMap<u16, (u8, u8)>,
     main_trees: Option<BTreeSet<u16>>,
+}
+
+struct CachedCompileState {
+    base: crate::v2::lower::IncrementalV2Base,
+    base_ctx: LiveContext,
+    sounds: BTreeMap<u16, String>,
+    resources: BTreeMap<([u8; 4], u16), Vec<Vec<u8>>>,
+    definitions: Option<Vec<(u16, u16, Vec<u8>)>>,
+    strings: BTreeMap<([u8; 4], u16), StringTexts>,
+    attributes: Option<u16>,
+    lookup: NameLookup,
+    callbacks: Option<Callbacks>,
+}
+
+/// Updates `callee_arities` and `argless_callees` in `base_ctx` for `dirty_ids` using the exact
+/// same rules as [`live_context`].
+fn update_live_context_for_dirty_bhavs(
+    base_ctx: &LiveContext,
+    behaviors: &BTreeMap<u16, BhavChunk>,
+    dirty_ids: &[u16],
+) -> LiveContext {
+    let mut ctx = base_ctx.clone();
+    for &id in dirty_ids {
+        if !PRIVATE_TREES.contains(&id) {
+            continue;
+        }
+        let arity = behaviors.get(&id).and_then(|bhav| {
+            if sims_formats::behavior::instruction_refused(id) || bhav.instructions.is_empty() {
+                return None;
+            }
+            match bhav.format {
+                0x8000 => Some(4usize),
+                0x8001 => Some(usize::from(bhav.args.min(4))),
+                0x8002 => Some(usize::from(bhav.args)),
+                _ => None,
+            }
+        });
+        if let Some(arities) = ctx.callee_arities.as_mut() {
+            match arity {
+                Some(n) => {
+                    arities.insert(id, n);
+                }
+                None => {
+                    arities.remove(&id);
+                }
+            }
+        }
+        if let Some(argless) = ctx.argless_callees.as_mut() {
+            let is_argless = arity == Some(0) && behaviors.get(&id).is_some_and(|b| b.kind != 4);
+            if is_argless {
+                argless.insert(id);
+            } else {
+                argless.remove(&id);
+            }
+        }
+    }
+    ctx
+}
+
+/// Exact structural key for one candidate `BhavChunk` (excluding cosmetic label/revision).
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct BhavCheckKey {
+    format: u16,
+    kind: u8,
+    args: u8,
+    locals: u16,
+    instructions: Vec<(u16, u8, u8, [u8; 8])>,
+    trailing: Vec<u8>,
+}
+
+impl BhavCheckKey {
+    fn of(b: &BhavChunk) -> Self {
+        Self {
+            format: b.format,
+            kind: b.kind,
+            args: b.args,
+            locals: b.locals,
+            instructions: b
+                .instructions
+                .iter()
+                .map(|i| (i.opcode, i.on_true, i.on_false, i.operands))
+                .collect(),
+            trailing: b.trailing.clone(),
+        }
+    }
+}
+
+/// Projected per-callee `LiveContext` slice for one callee opcode (`>= 256`).
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct CalleeCtxKey {
+    opcode: u16,
+    arity: Option<usize>,
+    is_argless: bool,
+    is_overwriter: bool,
+    dead_args: Option<Vec<usize>>,
+    temp_effect: Option<(u8, u8)>,
+}
+
+/// Exact cache key for [`Model::check_tree`], projected onto only the callee opcodes that appear
+/// in the checked tree's original or candidate instructions so unrelated tree edits never evict
+/// proven verdicts for untouched trees.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct TreeCheckKey {
+    id: u16,
+    candidate: BhavCheckKey,
+    obj_ctx_id: usize,
+    callees: Vec<CalleeCtxKey>,
+    live_out_temps: u8,
+    allow_locals_from_zero: bool,
+}
+
+type ObjCtxEntry = (
+    usize,
+    Option<BTreeMap<u16, Vec<i16>>>,
+    Option<crate::verify::TextLocals>,
+);
+
+#[derive(Default)]
+struct TreeCheckCache {
+    /// Interned object-level context `(my_attribute_count, local_bcons, text_locals)`.
+    obj_ctxs: Vec<ObjCtxEntry>,
+    entries: BTreeMap<TreeCheckKey, TreeCheck>,
+    #[cfg(test)]
+    hits: usize,
+    #[cfg(test)]
+    misses: usize,
+}
+
+impl TreeCheckCache {
+    fn intern_obj_ctx(&mut self, ctx: &LiveContext) -> usize {
+        if let Some(pos) = self.obj_ctxs.iter().position(|(a, b, t)| {
+            *a == ctx.my_attribute_count && *b == ctx.local_bcons && *t == ctx.text_locals
+        }) {
+            return pos;
+        }
+        let id = self.obj_ctxs.len();
+        self.obj_ctxs.push((
+            ctx.my_attribute_count,
+            ctx.local_bcons.clone(),
+            ctx.text_locals.clone(),
+        ));
+        id
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn make_key(
+        &mut self,
+        id: u16,
+        original_callees: &[u16],
+        candidate: &BhavChunk,
+        ctx: &LiveContext,
+        merged_temp_effects: Option<&BTreeMap<u16, (u8, u8)>>,
+        live_out_temps: u8,
+        allow_locals_from_zero: bool,
+    ) -> TreeCheckKey {
+        let obj_ctx_id = self.intern_obj_ctx(ctx);
+        let mut opcodes: Vec<u16> = Vec::with_capacity(original_callees.len() + 4);
+        opcodes.extend_from_slice(original_callees);
+        for ins in &candidate.instructions {
+            if ins.opcode >= 256 {
+                opcodes.push(ins.opcode);
+            }
+        }
+        opcodes.sort_unstable();
+        opcodes.dedup();
+        let callees = opcodes
+            .into_iter()
+            .map(|opcode| CalleeCtxKey {
+                opcode,
+                arity: ctx
+                    .callee_arities
+                    .as_ref()
+                    .and_then(|m| m.get(&opcode).copied()),
+                is_argless: ctx
+                    .argless_callees
+                    .as_ref()
+                    .is_some_and(|s| s.contains(&opcode)),
+                is_overwriter: ctx
+                    .last_result_overwriters
+                    .as_ref()
+                    .is_some_and(|s| s.contains(&opcode)),
+                dead_args: ctx
+                    .dead_args
+                    .as_ref()
+                    .and_then(|m| m.get(&opcode))
+                    .map(|s| s.iter().copied().collect()),
+                temp_effect: merged_temp_effects.and_then(|m| m.get(&opcode).copied()),
+            })
+            .collect();
+        TreeCheckKey {
+            id,
+            candidate: BhavCheckKey::of(candidate),
+            obj_ctx_id,
+            callees,
+            live_out_temps,
+            allow_locals_from_zero,
+        }
+    }
+
+    fn get(&mut self, key: &TreeCheckKey) -> Option<&TreeCheck> {
+        let hit = self.entries.get(key);
+        #[cfg(test)]
+        if hit.is_some() {
+            self.hits += 1;
+        } else {
+            self.misses += 1;
+        }
+        hit
+    }
+
+    fn insert(&mut self, key: TreeCheckKey, check: TreeCheck) {
+        self.entries.insert(key, check);
+    }
 }
 
 struct RecompiledFile {
@@ -17822,10 +18245,19 @@ object "Fable Lamp" {
         );
         assert!(!gen0.wave3.contains(&4310) && !gen0.wave2.contains(&4310));
         let rec0 = model.compile(&gen0.text).ok().expect("compile round 0");
-        let mut cache: BTreeMap<(u16, String, String), TreeCheck> = BTreeMap::new();
+        let mut cache = TreeCheckCache::default();
         for id in [4300u16, 4310u16] {
+            let t = model.tree(id).expect("tree");
             let rebuilt = rec0.trees.get(&id).expect("rebuilt");
-            let key = (id, format!("{rebuilt:?}"), format!("{:?}", rec0.ctx));
+            let key = cache.make_key(
+                id,
+                &t.original_callees,
+                rebuilt,
+                &rec0.ctx,
+                None,
+                0xFF,
+                false,
+            );
             cache.insert(
                 key,
                 TreeCheck::Inconclusive("simulated inherit failure".into()),
@@ -18780,5 +19212,138 @@ object "Fable Lamp" {
         assert_eq!(split_bit_call("a.has_bit(1).has_bit(2)", "has_bit"), None);
         assert!(!is_plain_compare("a.has_bit(1) || (b.has_bit(2))"));
         assert!(!is_plain_compare("a.has_bit(1) && (x)"));
+    }
+
+    #[test]
+    fn tree_check_cache_hits_untouched_trees_and_invalidates_direct_callers() {
+        let base_src = r#"object "CacheFixture" {
+    guid: 0x0010_0002;
+    #[slot(0)] state val: i16;
+
+    #[bhav(id = 4096, args = 0, locals = 0, format = 0x8002, revision = 0)]
+    fn caller(&mut self) {
+        self.callee(1);
+        return;
+    }
+
+    #[bhav(id = 4097, args = 1, locals = 0, format = 0x8002, revision = 0)]
+    fn callee(&mut self, a: i16) {
+        self.val = a;
+        return;
+    }
+
+    #[bhav(id = 4098, args = 0, locals = 0, format = 0x8002, revision = 0)]
+    fn independent(&mut self) {
+        self.val = 9;
+        return;
+    }
+}
+"#;
+        let orig = compile_source(base_src);
+        let iff = Iff::parse(orig.bytes).expect("parse original iff");
+
+        for behavioral in [false, true] {
+            let opts = DecompileV2Options {
+                behavioral,
+                ..DecompileV2Options::default()
+            };
+            let model = Model::build(&iff, &opts).expect("model build");
+            let mut cache = TreeCheckCache::default();
+
+            let r1 = model
+                .compile(&base_src.replace("self.val = 9;", "self.val = 10;"))
+                .ok()
+                .expect("r1");
+            // Check all 3 trees: 4096 and 4097 are identical, 4098 differs (runs verify::live -> miss).
+            let _ = model.check_all(&r1, &mut cache);
+            let misses_after_r1 = cache.misses;
+            assert!(
+                misses_after_r1 >= 1,
+                "changed tree 4098 must record a cache miss"
+            );
+
+            // Now change ONLY tree 4098 again: trees 4096 and 4097 are untouched;
+            // re-checking an equivalent non-identical tree 4096 must hit cache when 4098 changes!
+            let r2_src = base_src.replace("self.val = 9;", "self.val = 11;").replace(
+                "self.callee(1);",
+                "if self.val == 0 { self.callee(1); } else { self.callee(1); }",
+            );
+            let r2 = model.compile(&r2_src).ok().expect("r2");
+            let _ = model.check_all(&r2, &mut cache);
+            let hits_before = cache.hits;
+            let misses_before = cache.misses;
+
+            // Change ONLY unrelated tree 4098 (`11 -> 12`): tree 4096 (non-identical, calls 4097)
+            // MUST hit `TreeCheckCache` because neither 4096 nor its direct callee 4097 changed!
+            let r3_src = r2_src.replace("self.val = 11;", "self.val = 12;");
+            let r3 = model.compile(&r3_src).ok().expect("r3");
+            let _ = model.check_tree(model.tree(4096).expect("4096"), &r3, &mut cache);
+            assert_eq!(
+                cache.hits,
+                hits_before + 1,
+                "tree 4096 must hit TreeCheckCache when unrelated tree 4098 changes (behavioral={behavioral})"
+            );
+            assert_eq!(cache.misses, misses_before);
+
+            // Now change direct callee 4097's arity (1 -> 2): tree 4096 MUST miss because its
+            // projected direct-callee context changed!
+            let r4_src = r3_src
+                .replace(
+                    "fn callee(&mut self, a: i16)",
+                    "fn callee(&mut self, a: i16, b: i16)",
+                )
+                .replace("args = 1", "args = 2")
+                .replace("self.callee(1);", "self.callee(1, 0);");
+            let r4 = model.compile(&r4_src).ok().expect("r4");
+            let misses_before_r4 = cache.misses;
+            let _ = model.check_tree(model.tree(4096).expect("4096"), &r4, &mut cache);
+            assert_eq!(
+                cache.misses,
+                misses_before_r4 + 1,
+                "tree 4096 must miss TreeCheckCache when its direct callee 4097 changes (behavioral={behavioral})"
+            );
+        }
+    }
+
+    #[test]
+    fn finish_finalize_lift_rejects_uncompilable_final_source() {
+        let src = r#"object "FinalCheckObj" {
+    guid: 0x0013_0001;
+    #[slot(0)] state val: i16;
+
+    #[bhav(id = 4096, args = 0, locals = 0, format = 0x8002, revision = 0)]
+    fn act(&mut self) {
+        self.val = 1;
+        return;
+    }
+}
+"#;
+        let compiled = compile_source(src);
+        let iff = Iff::parse(compiled.bytes).expect("iff");
+        let model = Model::build(&iff, &DecompileV2Options::default()).expect("model");
+        let plan = Plan::initial(&model);
+        let generated = model.generate(&plan);
+        let recompiled = model
+            .compile_full_unchecked(&generated.text)
+            .ok()
+            .expect("full compile");
+        let mut cache = TreeCheckCache::default();
+        let (checks, _) = model.check_all(&recompiled, &mut cache);
+        // Simulate a stale `RecompiledFile` paired with broken `text`: finalization must run a
+        // full compile unconditionally and return `Err` instead of emitting `compiled: true`.
+        let core = FinalizedCore {
+            final_plan: plan,
+            generated,
+            text: src.replace("self.val = 1;", "self.missing_state = 1;"),
+            recompiled,
+            checks,
+        };
+        let err = finish_finalize_lift(&model, core, &mut cache)
+            .expect_err("finish_finalize_lift must fail when final full compile fails");
+        assert!(
+            err.message.contains("final full-file compile check failed"),
+            "unexpected error: {}",
+            err.message
+        );
     }
 }

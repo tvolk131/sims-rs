@@ -529,7 +529,7 @@ pub struct SlotSpec {
 }
 
 /// Procedural sprite specification in `[sprite]`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SpriteSpec {
     pub shape: FurnitureShape,
     pub primary_rgb: [u8; 3],

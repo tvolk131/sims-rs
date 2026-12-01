@@ -40,6 +40,23 @@ impl DialogStringTable {
         self.by_text.insert(text.to_owned(), name.clone());
         Ok(name)
     }
+
+    /// Reconstructs the exact prefix of this table containing only its first `len` entries,
+    /// matching the state before a standalone tree at that point in lowering order.
+    pub(super) fn prefix(&self, len: usize) -> Self {
+        let mut tbl = Self {
+            label: self.label.clone(),
+            ..Self::default()
+        };
+        for (span, name, text) in self.entries.iter().take(len) {
+            tbl.entries.push((*span, name.clone(), text.clone()));
+            tbl.by_text
+                .entry(text.clone())
+                .or_insert_with(|| name.clone());
+            tbl.used_names.insert(name.clone());
+        }
+        tbl
+    }
 }
 
 /// `Height` (object data word 4), a prelude type declared in `std::flags`.

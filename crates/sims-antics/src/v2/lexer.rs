@@ -75,12 +75,18 @@ pub enum TokenKind {
 
 /// Tokenizes a `.antics` v2 source string into a `Vec<Token>` terminated by [`TokenKind::Eof`].
 pub fn tokenize(source: &str) -> Result<Vec<Token>> {
+    tokenize_at(source, 1, 1)
+}
+
+/// Tokenizes a `.antics` v2 source slice starting at 1-based `(start_line, start_col)` so spans
+/// match their exact coordinates in the enclosing file.
+pub(crate) fn tokenize_at(source: &str, start_line: usize, start_col: usize) -> Result<Vec<Token>> {
     let mut lexer = Lexer {
         src: source,
         bytes: source.as_bytes(),
         pos: 0,
-        line: 1,
-        col: 1,
+        line: start_line,
+        col: start_col,
     };
     let mut tokens = Vec::new();
     loop {

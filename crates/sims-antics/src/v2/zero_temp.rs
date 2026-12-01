@@ -45,9 +45,44 @@ pub(super) struct TextRewrite {
     pub(super) text: String,
 }
 
+/// Cached parsed AST and [`SourceIndex`] reused across consecutive zero-`temp` sub-passes.
+///
+/// Rebuilds only when the input source text actually changes, avoiding repeated lex/parse/index
+/// work across no-op passes.
+#[derive(Default)]
+pub(super) struct ZeroTempCache {
+    cached: Option<(V2File, SourceIndex)>,
+    #[cfg(test)]
+    builds: usize,
+}
+
+impl ZeroTempCache {
+    fn get(&mut self, text: &str) -> Option<(&V2File, &SourceIndex)> {
+        let hit = self
+            .cached
+            .as_ref()
+            .is_some_and(|(_, idx)| idx.text == text);
+        if !hit {
+            let file = parse_v2_file(text).ok()?;
+            let idx = SourceIndex::build(text)?;
+            self.cached = Some((file, idx));
+            #[cfg(test)]
+            {
+                self.builds += 1;
+            }
+        }
+        self.cached.as_ref().map(|(f, i)| (f, i))
+    }
+
+    #[cfg(test)]
+    pub(super) fn build_count(&self) -> usize {
+        self.builds
+    }
+}
+
 /// Precomputed token stream, line offsets, and matched delimiter pairs for one source file.
-struct SourceIndex<'a> {
-    text: &'a str,
+struct SourceIndex {
+    text: String,
     tokens: Vec<Token>,
     line_starts: Vec<usize>,
     pairs: BTreeMap<usize, usize>,
@@ -55,8 +90,8 @@ struct SourceIndex<'a> {
     words: BTreeSet<String>,
 }
 
-impl<'a> SourceIndex<'a> {
-    fn build(text: &'a str) -> Option<Self> {
+impl SourceIndex {
+    fn build(text: &str) -> Option<Self> {
         let tokens = tokenize(text).ok()?;
         let mut line_starts = vec![0usize];
         for (i, b) in text.bytes().enumerate() {
@@ -113,7 +148,7 @@ impl<'a> SourceIndex<'a> {
             }
         }
         Some(Self {
-            text,
+            text: text.to_owned(),
             tokens,
             line_starts,
             pairs,
@@ -1005,7 +1040,7 @@ fn eval_lit_i64(e: &V2Expr) -> Option<i64> {
 /// such that all temp indices are distinct and no later RHS reads an earlier-written temp in the
 /// prefix. Returned in statement order `(stmt_idx, temp_k, rhs_text, rhs_expr)`.
 fn trailing_temp_prefix<'a>(
-    idx: &SourceIndex<'_>,
+    idx: &SourceIndex,
     stmts: &'a [V2Stmt],
     call_idx: usize,
 ) -> Vec<(usize, u8, String, &'a V2Expr)> {
@@ -1060,15 +1095,20 @@ fn non_overlapping(mut rewrites: Vec<TextRewrite>) -> Vec<TextRewrite> {
 
 /// Finds byte-identical builtin temp-arg folding rewrites (`run_tree_by_name(..., args: [...])`,
 /// `generic_call(routine, args: [...])`, `manage_inventory(..., owner:/count:/index:/neighbor:)`).
+#[cfg(test)]
 pub(super) fn builtin_temp_arg_rewrites(text: &str) -> Vec<TextRewrite> {
-    let Ok(file) = parse_v2_file(text) else {
-        return Vec::new();
-    };
-    let Some(idx) = SourceIndex::build(text) else {
+    builtin_temp_arg_rewrites_with_cache(text, &mut ZeroTempCache::default())
+}
+
+pub(super) fn builtin_temp_arg_rewrites_with_cache(
+    text: &str,
+    cache: &mut ZeroTempCache,
+) -> Vec<TextRewrite> {
+    let Some((file, idx)) = cache.get(text) else {
         return Vec::new();
     };
     let mut out = Vec::new();
-    for_each_stmt_list(&file, |stmts| {
+    for_each_stmt_list(file, |stmts| {
         for call_idx in 1..stmts.len() {
             let Some(call_expr) = head_call_expr(&stmts[call_idx]) else {
                 continue;
@@ -1088,7 +1128,7 @@ pub(super) fn builtin_temp_arg_rewrites(text: &str) -> Vec<TextRewrite> {
             let V2Expr::Ident(_, fname) = callee.as_ref() else {
                 continue;
             };
-            let prefix = trailing_temp_prefix(&idx, stmts, call_idx);
+            let prefix = trailing_temp_prefix(idx, stmts, call_idx);
             if prefix.is_empty() {
                 continue;
             }
@@ -1416,24 +1456,22 @@ fn param_temp_slots(slots: &[AbiParamSlot]) -> Vec<u8> {
 
 /// Folds `temp[k0] = e0; ...; callee([sim,] temps)` into `callee([sim,] e0, ...)` for callables
 /// that ALREADY declare parameters, when lowering produces byte-identical temp staging.
-pub(super) fn existing_param_call_arg_rewrites(
+pub(super) fn existing_param_call_arg_rewrites_with_cache(
     text: &str,
     std_globals: &BTreeMap<&'static str, usize>,
+    cache: &mut ZeroTempCache,
 ) -> Vec<TextRewrite> {
-    let Ok(file) = parse_v2_file(text) else {
+    let Some((file, idx)) = cache.get(text) else {
         return Vec::new();
     };
-    let Some(idx) = SourceIndex::build(text) else {
-        return Vec::new();
-    };
-    let (consts, bcons) = collect_const_and_bcon_names(&file);
-    let private_names: BTreeSet<String> = collect_private_trees(&file)
+    let (consts, bcons) = collect_const_and_bcon_names(file);
+    let private_names: BTreeSet<String> = collect_private_trees(file)
         .into_iter()
         .map(|t| t.ident.clone())
         .collect();
-    let declared = collect_declared_params(&file, std_globals);
+    let declared = collect_declared_params(file, std_globals);
     let mut out = Vec::new();
-    for_each_stmt_list(&file, |stmts| {
+    for_each_stmt_list(file, |stmts| {
         for call_idx in 1..stmts.len() {
             let Some(call_expr) = head_call_expr(&stmts[call_idx]) else {
                 continue;
@@ -1452,7 +1490,7 @@ pub(super) fn existing_param_call_arg_rewrites(
             if expected.is_empty() {
                 continue;
             }
-            let prefix = trailing_temp_prefix(&idx, stmts, call_idx);
+            let prefix = trailing_temp_prefix(idx, stmts, call_idx);
             if prefix.len() < expected.len() {
                 continue;
             }
@@ -1540,14 +1578,15 @@ fn is_atomic_stage_expr(e: &V2Expr) -> bool {
 /// Infers `#[temp(k)]` parameters for 0-param `extern` functions (`semi_globals::*`,
 /// `more_globals::*`, local `globals::*`) and folds every matching call site (rewriting
 /// non-matching call sites to `(temps)`). One rewrite group per `extern fn`.
-pub(super) fn extern_temp_param_groups(text: &str, atomic_only: bool) -> Vec<Vec<TextRewrite>> {
-    let Ok(file) = parse_v2_file(text) else {
+pub(super) fn extern_temp_param_groups_with_cache(
+    text: &str,
+    atomic_only: bool,
+    cache: &mut ZeroTempCache,
+) -> Vec<Vec<TextRewrite>> {
+    let Some((file, idx)) = cache.get(text) else {
         return Vec::new();
     };
-    let Some(idx) = SourceIndex::build(text) else {
-        return Vec::new();
-    };
-    let private_names: BTreeSet<String> = collect_private_trees(&file)
+    let private_names: BTreeSet<String> = collect_private_trees(file)
         .into_iter()
         .map(|t| t.ident.clone())
         .collect();
@@ -1558,7 +1597,7 @@ pub(super) fn extern_temp_param_groups(text: &str, atomic_only: bool) -> Vec<Vec
     //   file uses `(temps)` (no inline-arg call sites), so converting them to `#[temp(k)]` folds
     //   all-literal, BCON, and subset-arity call sites byte-identically!
     let mut candidates: BTreeMap<CallKey, (Span, String, bool)> = BTreeMap::new();
-    for em in collect_extern_mods(&file) {
+    for em in collect_extern_mods(file) {
         for f in &em.fns {
             let has_pos_only =
                 !f.params.is_empty() && f.params.iter().all(|p| p.slot == AbiParamSlot::Positional);
@@ -1593,7 +1632,7 @@ pub(super) fn extern_temp_param_groups(text: &str, atomic_only: bool) -> Vec<Vec
 
     // First, walk statement lists to capture head calls with their trailing temp prefixes.
     let mut head_call_spans: BTreeSet<(usize, usize)> = BTreeSet::new();
-    for_each_stmt_list(&file, |stmts| {
+    for_each_stmt_list(file, |stmts| {
         for call_idx in 0..stmts.len() {
             let Some(call_expr) = head_call_expr(&stmts[call_idx]) else {
                 continue;
@@ -1612,7 +1651,7 @@ pub(super) fn extern_temp_param_groups(text: &str, atomic_only: bool) -> Vec<Vec
             };
             let call_stmt_start = idx.stmt_range(&stmts[call_idx]).map(|r| r.start);
             let prefix = if eligible_args && call_idx > 0 {
-                trailing_temp_prefix(&idx, stmts, call_idx)
+                trailing_temp_prefix(idx, stmts, call_idx)
                     .into_iter()
                     .filter_map(|(si, k, rhs, rhs_expr)| {
                         let start = idx.stmt_range(&stmts[si])?.start;
@@ -1713,7 +1752,7 @@ pub(super) fn extern_temp_param_groups(text: &str, atomic_only: bool) -> Vec<Vec
             _ => {}
         }
     }
-    for_each_stmt_list(&file, |stmts| {
+    for_each_stmt_list(file, |stmts| {
         for s in stmts {
             for e in stmt_direct_exprs(s) {
                 walk_expr_calls(e, &private_names, &candidates, &head_call_spans, &mut sites);
@@ -2186,15 +2225,16 @@ impl BodySlotUsage {
 /// When `atomic_only` is true, only folds call sites whose staged expressions are atomic
 /// (`is_atomic_stage_expr`), leaving compound expressions as `(temps)` for Stage 2 behavioral
 /// folding when callers use `copy_staging`.
-pub(super) fn private_param_groups(text: &str, atomic_only: bool) -> Vec<Vec<TextRewrite>> {
-    let Ok(file) = parse_v2_file(text) else {
+pub(super) fn private_param_groups_with_cache(
+    text: &str,
+    atomic_only: bool,
+    cache: &mut ZeroTempCache,
+) -> Vec<Vec<TextRewrite>> {
+    let Some((file, idx)) = cache.get(text) else {
         return Vec::new();
     };
-    let Some(idx) = SourceIndex::build(text) else {
-        return Vec::new();
-    };
-    let (consts, bcons) = collect_const_and_bcon_names(&file);
-    let trees = collect_private_trees(&file);
+    let (consts, bcons) = collect_const_and_bcon_names(file);
+    let trees = collect_private_trees(file);
     let private_names: BTreeSet<String> = trees.iter().map(|t| t.ident.clone()).collect();
 
     // Collect all call sites to private trees across the file.
@@ -2207,7 +2247,7 @@ pub(super) fn private_param_groups(text: &str, atomic_only: bool) -> Vec<Vec<Tex
     let mut sites: BTreeMap<String, Vec<PrivSite<'_>>> = BTreeMap::new();
     let mut head_spans: BTreeSet<(usize, usize)> = BTreeSet::new();
 
-    for_each_stmt_list(&file, |stmts| {
+    for_each_stmt_list(file, |stmts| {
         for call_idx in 0..stmts.len() {
             let Some(call_expr) = head_call_expr(&stmts[call_idx]) else {
                 continue;
@@ -2220,7 +2260,7 @@ pub(super) fn private_param_groups(text: &str, atomic_only: bool) -> Vec<Vec<Tex
             head_spans.insert((call_span.line, call_span.column));
             let call_stmt_start = idx.stmt_range(&stmts[call_idx]).map(|r| r.start);
             let prefix_items = if call_idx > 0 {
-                trailing_temp_prefix(&idx, stmts, call_idx)
+                trailing_temp_prefix(idx, stmts, call_idx)
                     .into_iter()
                     .filter_map(|(si, k, rhs, e)| {
                         let start = idx.stmt_range(&stmts[si])?.start;
@@ -2311,7 +2351,7 @@ pub(super) fn private_param_groups(text: &str, atomic_only: bool) -> Vec<Vec<Tex
             _ => {}
         }
     }
-    for_each_stmt_list(&file, |stmts| {
+    for_each_stmt_list(file, |stmts| {
         for s in stmts {
             for e in stmt_direct_exprs(s) {
                 walk_other_priv_calls(e, &private_names, &head_spans, &mut sites);
@@ -2824,7 +2864,7 @@ fn body_writes_temp_k(stmts: &[V2Stmt], ret_k: u8) -> bool {
 /// Checks whether a private tree's body returns a value in `temp[ret_k]` on EVERY `return true;`
 /// (and fallthrough if reachable). Returns `Some((has_return_false, body_rewrites))`.
 fn analyze_private_ret_temp_k(
-    idx: &SourceIndex<'_>,
+    idx: &SourceIndex,
     body: &[V2Stmt],
     ret_k: u8,
     as_option: bool,
@@ -2833,7 +2873,7 @@ fn analyze_private_ret_temp_k(
         return None;
     }
     struct RetWalk<'a> {
-        idx: &'a SourceIndex<'a>,
+        idx: &'a SourceIndex,
         ret_k: u8,
         as_option: bool,
         has_false: bool,
@@ -3033,14 +3073,14 @@ fn stmt_always_exits(s: &V2Stmt) -> bool {
 /// - `if f() { ... temp[ret_k] ... }` (when `is_option`) -> `if let Some(v) = f() { ... v ... }`
 /// - `if !f() { <diverge> } ... temp[ret_k] ...` (when `is_option`) -> `let Some(v) = f() else { <diverge> }; ... v ...`
 fn fold_value_call_site(
-    idx: &SourceIndex<'_>,
+    idx: &SourceIndex,
     stmts: &[V2Stmt],
     call_idx: usize,
     ret_k: u8,
     is_option: bool,
     val_name: &str,
 ) -> Option<Vec<TextRewrite>> {
-    let text = idx.text;
+    let text = idx.text.as_str();
     let stmt = &stmts[call_idx];
     let stmt_range = idx.stmt_range(stmt)?;
     let ret_bit = 1u8 << ret_k;
@@ -3215,7 +3255,7 @@ fn fold_value_call_site(
 /// Scans tokens `start..end` (within one block) for read-only `temp[ret_k]` occurrences up to
 /// the first call, raw block, or write to any temp (matching `if_let_spellings`).
 fn leading_temp_k_reads_in_tokens(
-    idx: &SourceIndex<'_>,
+    idx: &SourceIndex,
     mut k: usize,
     end: usize,
     ret_k: u8,
@@ -3276,21 +3316,21 @@ fn leading_temp_k_reads_in_tokens(
 
 /// Lifts value-returning `#[ret(temp = k)] -> Option<i16>` / `-> i16` (`k in 0..8`) on private
 /// standalone `#[bhav]` helpers and `extern` functions, folding call sites in the same group.
-pub(super) fn value_return_groups(text: &str) -> Vec<Vec<TextRewrite>> {
-    let Ok(file) = parse_v2_file(text) else {
+pub(super) fn value_return_groups_with_cache(
+    text: &str,
+    cache: &mut ZeroTempCache,
+) -> Vec<Vec<TextRewrite>> {
+    let Some((file, idx)) = cache.get(text) else {
         return Vec::new();
     };
-    let Some(idx) = SourceIndex::build(text) else {
-        return Vec::new();
-    };
-    let trees = collect_private_trees(&file);
+    let trees = collect_private_trees(file);
     let private_names: BTreeSet<String> = trees.iter().map(|t| t.ident.clone()).collect();
     let val_name = idx.fresh_name("val", &BTreeSet::new());
 
     // Track how each callable is used across the file (is it used in bool/try/return-bool position?).
     let mut used_as_bool_or_try: BTreeSet<CallKey> = BTreeSet::new();
     let mut used_in_return: BTreeSet<CallKey> = BTreeSet::new();
-    for_each_stmt_list(&file, |stmts| {
+    for_each_stmt_list(file, |stmts| {
         for s in stmts {
             match s {
                 V2Stmt::If { cond, .. } | V2Stmt::While { cond, .. } => {
@@ -3370,24 +3410,23 @@ pub(super) fn value_return_groups(text: &str) -> Vec<Vec<TextRewrite>> {
         for ret_k in 0u8..8 {
             // Try `-> i16` first if never used as bool/`?`, else `-> Option<i16>`.
             let try_option = used_as_bool_or_try.contains(&key)
-                || analyze_private_ret_temp_k(&idx, &t.body, ret_k, false).is_none();
-            let Some((_, body_rws)) = analyze_private_ret_temp_k(&idx, &t.body, ret_k, try_option)
+                || analyze_private_ret_temp_k(idx, &t.body, ret_k, false).is_none();
+            let Some((_, body_rws)) = analyze_private_ret_temp_k(idx, &t.body, ret_k, try_option)
             else {
                 continue;
             };
             // Only lift a private helper to `#[ret(temp = k)]` when at least one call site in the
             // file reads its `temp[k]` return value.
             let mut site_rws = Vec::new();
-            for_each_stmt_list(&file, |stmts| {
+            for_each_stmt_list(file, |stmts| {
                 for call_idx in 0..stmts.len() {
                     let Some(ce) = head_call_expr(&stmts[call_idx]) else {
                         continue;
                     };
                     if let Some((ck, _, _, _)) = classify_call(ce, &private_names)
                         && ck == key
-                        && let Some(rws) = fold_value_call_site(
-                            &idx, stmts, call_idx, ret_k, try_option, &val_name,
-                        )
+                        && let Some(rws) =
+                            fold_value_call_site(idx, stmts, call_idx, ret_k, try_option, &val_name)
                     {
                         site_rws.extend(rws);
                     }
@@ -3415,7 +3454,7 @@ pub(super) fn value_return_groups(text: &str) -> Vec<Vec<TextRewrite>> {
     }
 
     // Part 2: `extern` functions declared `-> bool;` whose call sites read `temp[k]`.
-    for em in collect_extern_mods(&file) {
+    for em in collect_extern_mods(file) {
         for f in &em.fns {
             if f.ret != ReturnAbi::Bool {
                 continue;
@@ -3444,7 +3483,7 @@ pub(super) fn value_return_groups(text: &str) -> Vec<Vec<TextRewrite>> {
             };
             for ret_k in 0u8..8 {
                 let mut site_rws = Vec::new();
-                for_each_stmt_list(&file, |stmts| {
+                for_each_stmt_list(file, |stmts| {
                     for call_idx in 0..stmts.len() {
                         let Some(ce) = head_call_expr(&stmts[call_idx]) else {
                             continue;
@@ -3452,7 +3491,7 @@ pub(super) fn value_return_groups(text: &str) -> Vec<Vec<TextRewrite>> {
                         if let Some((ck, _, _, _)) = classify_call(ce, &private_names)
                             && ck == key
                             && let Some(rws) =
-                                fold_value_call_site(&idx, stmts, call_idx, ret_k, true, &val_name)
+                                fold_value_call_site(idx, stmts, call_idx, ret_k, true, &val_name)
                         {
                             site_rws.extend(rws);
                         }
@@ -3488,15 +3527,20 @@ pub(super) fn value_return_groups(text: &str) -> Vec<Vec<TextRewrite>> {
 /// Folds:
 /// 1. `temp[N] = distance_to(...); if temp[N] <op> rhs {` -> `if distance_to(...) <op> rhs {`
 /// 2. `if cond { temp[k] = a; } else { temp[k] = b; }` -> `temp[k] = if cond { a } else { b };`
+#[cfg(test)]
 pub(super) fn distance_and_if_expr_rewrites(text: &str) -> Vec<TextRewrite> {
-    let Ok(file) = parse_v2_file(text) else {
-        return Vec::new();
-    };
-    let Some(idx) = SourceIndex::build(text) else {
+    distance_and_if_expr_rewrites_with_cache(text, &mut ZeroTempCache::default())
+}
+
+pub(super) fn distance_and_if_expr_rewrites_with_cache(
+    text: &str,
+    cache: &mut ZeroTempCache,
+) -> Vec<TextRewrite> {
+    let Some((file, idx)) = cache.get(text) else {
         return Vec::new();
     };
     let mut out = Vec::new();
-    for_each_stmt_list(&file, |stmts| {
+    for_each_stmt_list(file, |stmts| {
         for i in 0..stmts.len() {
             // 1E-i: `temp[N] = distance_to(...);` followed by `if temp[N] <op> rhs {`
             // (including `!(...)` and `&&`/`||`).
@@ -3631,13 +3675,13 @@ pub(super) fn distance_and_if_expr_rewrites(text: &str) -> Vec<TextRewrite> {
 
             // 1E-iii: `if c1 { temp[k] = a1; } else if c2 { temp[k] = a2; } else { temp[k] = a3; }`
             // -> `temp[k] = if c1 { a1 } else if c2 { a2 } else { a3 };`
-            if let Some(rw) = fold_if_else_temp_chain(&idx, &stmts[i]) {
+            if let Some(rw) = fold_if_else_temp_chain(idx, &stmts[i]) {
                 out.push(rw);
                 continue;
             }
             // 1E-iv: exhaustive `match x { p1 => { temp[k] = a1; } ... _ => { temp[k] = an; } }`
             // -> `temp[k] = match x { p1 => a1, ..., _ => an };`
-            if let Some(rw) = fold_match_temp_chain(&idx, &stmts[i]) {
+            if let Some(rw) = fold_match_temp_chain(idx, &stmts[i]) {
                 out.push(rw);
             }
         }
@@ -3647,7 +3691,7 @@ pub(super) fn distance_and_if_expr_rewrites(text: &str) -> Vec<TextRewrite> {
 
 /// Folds an arbitrary `if c1 { temp[k] = a1; } else if c2 { temp[k] = a2; } else { temp[k] = a3; }`
 /// chain (same `k` in every arm, no comments) into `temp[k] = if c1 { a1 } else if c2 { a2 } else { a3 };`.
-fn fold_if_else_temp_chain(idx: &SourceIndex<'_>, stmt: &V2Stmt) -> Option<TextRewrite> {
+fn fold_if_else_temp_chain(idx: &SourceIndex, stmt: &V2Stmt) -> Option<TextRewrite> {
     let if_range = idx.stmt_range(stmt)?;
     if has_comment(&idx.text[if_range.clone()]) {
         return None;
@@ -3712,7 +3756,7 @@ fn fold_if_else_temp_chain(idx: &SourceIndex<'_>, stmt: &V2Stmt) -> Option<TextR
 /// Folds an exhaustive `match scrut { p1 => { temp[k] = a1; }, ..., _ => { temp[k] = an; } }`
 /// (every arm assigns the same `temp[k]`, last arm is `_`, no comments) into
 /// `temp[k] = match scrut { p1 => a1, ..., _ => an };`.
-fn fold_match_temp_chain(idx: &SourceIndex<'_>, stmt: &V2Stmt) -> Option<TextRewrite> {
+fn fold_match_temp_chain(idx: &SourceIndex, stmt: &V2Stmt) -> Option<TextRewrite> {
     let V2Stmt::Match { span, arms, .. } = stmt else {
         return None;
     };
@@ -3794,7 +3838,7 @@ pub(super) struct BehavioralTempEdit {
 
 /// Checks if `stmt` is `random_into(temp[k], <range>)[?];` and returns `(k, range_expr, range_text, stmt_range)`.
 fn match_random_into_temp<'a>(
-    idx: &SourceIndex<'_>,
+    idx: &SourceIndex,
     stmt: &'a V2Stmt,
 ) -> Option<(u8, &'a V2Expr, String, Range<usize>)> {
     let V2Stmt::Expr { expr, .. } = stmt else {
@@ -4300,7 +4344,7 @@ fn stmt_temp_live_in_ctx(s: &V2Stmt, ctx: LiveCtx, env: &BehBlockEnv<'_>) -> u8 
 /// Checks if `stmt` is `stack_obj = <rhs>;` (not reading any temp in `mask`).
 fn is_pure_stack_obj_assign(
     stmt: &V2Stmt,
-    idx: &SourceIndex<'_>,
+    idx: &SourceIndex,
 ) -> Option<(Range<usize>, String, u8)> {
     let V2Stmt::Assign {
         target,
@@ -4435,7 +4479,7 @@ struct RelReadStmt {
 }
 
 /// Matches a statement `relationship(..., value: temp[k])[?];` in read mode (`flags & 4 == 0`).
-fn match_relationship_read_stmt(idx: &SourceIndex<'_>, stmt: &V2Stmt) -> Option<RelReadStmt> {
+fn match_relationship_read_stmt(idx: &SourceIndex, stmt: &V2Stmt) -> Option<RelReadStmt> {
     let V2Stmt::Expr { expr, .. } = stmt else {
         return None;
     };
@@ -4460,7 +4504,7 @@ fn match_relationship_read_stmt(idx: &SourceIndex<'_>, stmt: &V2Stmt) -> Option<
 /// Matches an expression `relationship(..., value: temp[k])` in read mode (`flags & 4 == 0`).
 /// Returns `(k, val_temp_range, fail_if_missing)`.
 fn match_relationship_read_expr(
-    idx: &SourceIndex<'_>,
+    idx: &SourceIndex,
     expr: &V2Expr,
 ) -> Option<(u8, Range<usize>, bool)> {
     let V2Expr::Call { callee, args, .. } = expr else {
@@ -4485,7 +4529,7 @@ fn match_relationship_read_expr(
 /// Matches a statement `relationship(..., flags: f, ..., value: temp[k])[?];` in write mode
 /// (`f & 4 != 0`). Returns `(k, val_temp_range, stmt_range)`.
 fn match_relationship_write_stmt(
-    idx: &SourceIndex<'_>,
+    idx: &SourceIndex,
     stmt: &V2Stmt,
 ) -> Option<(u8, Range<usize>, Range<usize>)> {
     let V2Stmt::Expr { expr, .. } = stmt else {
@@ -4550,7 +4594,7 @@ struct BehBlockEnv<'a> {
 /// Computes a rewrite removing `locals = N` from a tree's `#[bhav(...)]` / `#[frame(...)]`
 /// attribute so behavioral Stage 2 edits that introduce new locals (`let tmp_k`, `random(...)`,
 /// `distance_to(...)`) can allocate extra local slots cleanly.
-fn header_unpin_locals_edit(idx: &SourceIndex<'_>, decl_span: Span) -> Option<BehavioralTempEdit> {
+fn header_unpin_locals_edit(idx: &SourceIndex, decl_span: Span) -> Option<BehavioralTempEdit> {
     // `decl_span` starts at `fn`, AFTER the item's `#[...]` attributes: walk backwards across
     // every preceding `#[...]` attribute attached to this declaration.
     let fn_tok = idx.tok_at(decl_span)?;
@@ -4620,7 +4664,8 @@ fn header_unpin_locals_edit(idx: &SourceIndex<'_>, decl_span: Span) -> Option<Be
 
 /// Computes Stage 2 (behavioral equivalence) dead-temp and call-staging edits per eligible tree,
 /// paired with an optional header edit removing `, locals = N` when the tree can safely add locals.
-pub(super) fn behavioral_temp_edits(
+#[allow(clippy::too_many_arguments)]
+pub(super) fn behavioral_temp_edits_with_cache(
     text: &str,
     eligible_trees: &BTreeSet<u16>,
     live_out_temps: &BTreeMap<u16, u8>,
@@ -4628,26 +4673,24 @@ pub(super) fn behavioral_temp_edits(
     allow_zero_trees: &BTreeSet<u16>,
     std_globals: &BTreeMap<&'static str, usize>,
     std_global_ids: &BTreeMap<&'static str, u16>,
+    cache: &mut ZeroTempCache,
 ) -> BTreeMap<u16, (Option<BehavioralTempEdit>, Vec<BehavioralTempEdit>)> {
-    let Ok(file) = parse_v2_file(text) else {
+    let Some((file, idx)) = cache.get(text) else {
         return BTreeMap::new();
     };
-    let Some(idx) = SourceIndex::build(text) else {
-        return BTreeMap::new();
-    };
-    let priv_list = collect_private_trees(&file);
+    let priv_list = collect_private_trees(file);
     let private_names: BTreeSet<String> = priv_list.iter().map(|t| t.ident.clone()).collect();
     let private_ids: BTreeMap<String, u16> = priv_list
         .iter()
         .filter_map(|t| t.pinned_id.map(|id| (t.ident.clone(), id)))
         .collect();
     let mut extern_ids: BTreeMap<(String, String), u16> = BTreeMap::new();
-    for em in collect_extern_mods(&file) {
+    for em in collect_extern_mods(file) {
         for f in &em.fns {
             extern_ids.insert((em.name.clone(), f.name.clone()), f.id);
         }
     }
-    let declared = collect_declared_params(&file, std_globals);
+    let declared = collect_declared_params(file, std_globals);
 
     let mut per_tree: BTreeMap<u16, (Option<BehavioralTempEdit>, Vec<BehavioralTempEdit>)> =
         BTreeMap::new();
@@ -4738,7 +4781,7 @@ pub(super) fn behavioral_temp_edits(
         let mut edits = Vec::new();
         let mut used_tmp_names = BTreeSet::new();
         collect_behavioral_block_edits(
-            &idx,
+            idx,
             body,
             LiveCtx::for_tree(exit_live, ret_temp),
             &env,
@@ -4762,7 +4805,7 @@ pub(super) fn behavioral_temp_edits(
                 dedup.push(e);
             }
             let header_unpin = can_add_local
-                .then(|| header_unpin_locals_edit(&idx, decl_span))
+                .then(|| header_unpin_locals_edit(idx, decl_span))
                 .flatten();
             per_tree.insert(tree_id, (header_unpin, dedup));
         }
@@ -4772,14 +4815,14 @@ pub(super) fn behavioral_temp_edits(
 }
 
 fn collect_behavioral_block_edits(
-    idx: &SourceIndex<'_>,
+    idx: &SourceIndex,
     stmts: &[V2Stmt],
     ctx: LiveCtx,
     env: &BehBlockEnv<'_>,
     used_tmp_names: &mut BTreeSet<String>,
     edits: &mut Vec<BehavioralTempEdit>,
 ) {
-    let text = idx.text;
+    let text = idx.text.as_str();
     let (_, live_after) = backward_temp_liveness_ctx(stmts, ctx, env);
 
     for i in 0..stmts.len() {
@@ -5863,7 +5906,7 @@ fn collect_behavioral_block_edits(
 /// at most one interleaved `stack_obj = <rhs>;` assignment.
 #[allow(clippy::type_complexity)]
 fn trailing_temp_prefix_with_stack_obj<'a>(
-    idx: &SourceIndex<'_>,
+    idx: &SourceIndex,
     stmts: &'a [V2Stmt],
     call_idx: usize,
 ) -> (
@@ -6097,7 +6140,7 @@ fn stmt_blocks_temp_promo(s: &V2Stmt, k: u8, ctx: LiveCtx, env: &BehBlockEnv<'_>
 
 /// Finds all exact `temp[k]` token byte ranges within byte span `start..end`.
 fn temp_token_ranges_in_span(
-    idx: &SourceIndex<'_>,
+    idx: &SourceIndex,
     start: usize,
     end: usize,
     k: u8,
@@ -6130,4 +6173,45 @@ fn temp_token_ranges_in_span(
         i += 1;
     }
     out
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    #[test]
+    fn zero_temp_cache_reuses_parse_across_unchanged_passes_and_rebuilds_on_change() {
+        let src = r#"object "Widget" {
+    #[bhav(id = 4096, args = 0, locals = 0, format = 0x8002, revision = 0)]
+    fn act(&mut self) {
+        temp[0] = 5;
+        play_sound("beep");
+        return;
+    }
+}
+"#;
+        let mut cache = ZeroTempCache::default();
+        assert_eq!(cache.build_count(), 0);
+
+        let r1 = builtin_temp_arg_rewrites_with_cache(src, &mut cache);
+        assert_eq!(cache.build_count(), 1);
+        assert_eq!(r1, builtin_temp_arg_rewrites(src));
+
+        let r2 = distance_and_if_expr_rewrites_with_cache(src, &mut cache);
+        assert_eq!(
+            cache.build_count(),
+            1,
+            "second pass on identical source must reuse cached AST + SourceIndex"
+        );
+        assert_eq!(r2, distance_and_if_expr_rewrites(src));
+
+        let mutated = src.replace("temp[0] = 5;", "temp[0] = 6;");
+        let r3 = builtin_temp_arg_rewrites_with_cache(&mutated, &mut cache);
+        assert_eq!(
+            cache.build_count(),
+            2,
+            "mutated source must invalidate and rebuild cache"
+        );
+        assert_eq!(r3, builtin_temp_arg_rewrites(&mutated));
+    }
 }
