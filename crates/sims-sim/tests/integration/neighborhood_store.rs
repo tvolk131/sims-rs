@@ -634,6 +634,73 @@ fn multi_neighborhood_crud_and_active_switching_round_trip() {
 }
 
 #[test]
+fn write_back_world_persists_bit_3_clear_on_non_active_source_family() {
+    let mut stored = sample_neighborhood("UserData");
+    stored.families.get_mut(&5).unwrap().flags = FAMILY_FLAG_BIT_3 | FAMILY_FLAG_HAS_CATEGORY_1;
+    let mut fam7 = sample_family(7, 20_000, 0, vec![0xAAAA, 0xBBBB]);
+    fam7.flags = FAMILY_FLAG_BIT_3 | FAMILY_FLAG_HAS_CATEGORY_9;
+    stored.families.insert(7, fam7);
+    let mut fam8 = sample_family(8, 20_000, 0, vec![0xCCCC]);
+    fam8.flags = FAMILY_FLAG_BIT_3;
+    stored.families.insert(8, fam8);
+
+    let mut world = World::empty();
+    world.budget.funds = 5_000;
+    world.families = vec![
+        sims_sim::neighbors::Family {
+            id: 5,
+            house: 5,
+            members: vec![0x1111, 0x2222, 0xAAAA],
+            friends: 0,
+            stale: false,
+        },
+        sims_sim::neighbors::Family {
+            id: 7,
+            house: 7,
+            members: vec![0xBBBB],
+            friends: 0,
+            stale: false,
+        },
+        sims_sim::neighbors::Family {
+            id: 8,
+            house: 8,
+            members: vec![0xCCCC],
+            friends: 0,
+            stale: false,
+        },
+    ];
+    // Routine 4/6 cleared bit 3 on family 7 while leaving family 8 untouched.
+    world.family_flags.insert(5, FAMILY_FLAG_HAS_CATEGORY_1);
+    world.family_flags.insert(7, FAMILY_FLAG_HAS_CATEGORY_9);
+    world.family_flags.insert(8, FAMILY_FLAG_BIT_3);
+    world.neighbors.slots = [0x1111, 0x2222, 0xAAAA, 0xBBBB, 0xCCCC]
+        .into_iter()
+        .enumerate()
+        .map(|(idx, guid)| {
+            let mut data = vec![0; PERSON_WORDS];
+            data[61] = match guid {
+                0xBBBB => 7,
+                0xCCCC => 8,
+                _ => 5,
+            };
+            Some(Neighbor {
+                id: (idx + 1) as i16,
+                guid,
+                revision: 9,
+                data,
+                relationships: Vec::new(),
+                friends: 0,
+                stale: false,
+            })
+        })
+        .collect();
+
+    stored.write_back_world(&world, 5, 5, 0, None, 50);
+    assert_eq!(stored.families[&7].flags, FAMILY_FLAG_HAS_CATEGORY_9);
+    assert_eq!(stored.families[&8].flags, FAMILY_FLAG_BIT_3);
+}
+
+#[test]
 fn write_back_world_flushes_fami_nbrs_ngbh_tatt_and_characters() {
     let mut stored = sample_neighborhood("UserData");
     stored.families.get_mut(&5).unwrap().flags = FAMILY_FLAG_BIT_3 | FAMILY_FLAG_NEW_MOVE_IN;

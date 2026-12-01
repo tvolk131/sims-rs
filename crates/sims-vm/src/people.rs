@@ -14,10 +14,11 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 
+use crate::both_ways::{Cells, same_lot};
 use crate::fault::{Fault, Trap};
 use crate::interpreter::Interpreter;
 use crate::object_uses::no_action;
-use crate::placement::{capture, stands_on_lot};
+use crate::placement::{Kept, Rules, capture, stands_on_lot};
 use sims_content::{People, Profile, Skeleton};
 use sims_sim::World;
 use sims_sim::characters;
@@ -1274,13 +1275,21 @@ impl Interpreter<'_> {
             )));
         }
         // 0x45e95d to 0x45e971: the deletion mark skips the lot bounds test.
-        if !deleting && !stands_on_lot(world, id).map_err(fail)? {
-            return Err(fail(Trap::unsupported(
-                "resetting a person off the lot (0x45e977: take-off, place test, searches \
-                 and put, with an animator refresh (0x58da12) that can stay pending \
-                 beyond the scheduler pass), which is not ported"
-                    .into(),
-            )));
+        let off_lot_reset = !deleting && !stands_on_lot(world, id).map_err(fail)?;
+        if off_lot_reset {
+            let queued_in_drain = self.draining_removals && world.removals.contains(&id);
+            let carries = world
+                .objects
+                .get(&id)
+                .is_some_and(|o| o.slots.get(1).is_some_and(|s| s.object != 0));
+            if !queued_in_drain || carries {
+                return Err(fail(Trap::unsupported(
+                    "resetting a person off the lot (0x45e977: take-off, place test, searches \
+                     and put, with an animator refresh (0x58da12) that can stay pending \
+                     beyond the scheduler pass), which is not ported"
+                        .into(),
+                )));
+            }
         }
         let person = world
             .objects
@@ -1305,6 +1314,100 @@ impl Interpreter<'_> {
         }
         // Every headline is cleared (0x45e8af).
         world.headlines.remove(&id);
+        if off_lot_reset {
+            // 0x45e977..0x45ea50: off-lot person queued for deletion in the
+            // same removal drain (`0x442450`): take off (0x433125 with 1).
+            // Native `0x4332ed` may also refresh the animator (`0x58da12`) if
+            // the house view drew the person (byte `+0x109`, not kept), which
+            // can change person words 42/45 before placement and Reset run.
+            // Run the rest of the reset both ways (without and with
+            // `refresh_animator`) and accept only if both paths reach the
+            // exact same world (apart from this soon-deleted person's
+            // animator/base layer) and the exact same interpreter cells.
+            self.take_off_to_remove(world, id, true)?;
+            let cells_without = Cells::of(self);
+            let mut world_without = world.clone();
+            cells_without
+                .on(self)
+                .finish_reset_person(&mut world_without, id, true, letting_go)?;
+
+            let cells_with = Cells::of(self);
+            let mut world_with = world.clone();
+            crate::placement::head_slot_redraw(&world_with, id).map_err(fail)?;
+            let apart = Interpreter {
+                take_off_refresh: true,
+                ..cells_with.on(self)
+            };
+            apart.refresh_animator(&mut world_with, id).map_err(fail)?;
+            cells_with
+                .on(self)
+                .finish_reset_person(&mut world_with, id, true, letting_go)?;
+
+            Kept::of(&world_without, id).restore(&mut world_with, id);
+            if !same_lot(&world_without, &world_with) || !cells_without.same(&cells_with) {
+                return Err(fail(Trap::unsupported(format!(
+                    "resetting off-lot person {id} queued for deletion (0x45e977): the take-off \
+                     animator refresh (0x58da12, byte +0x109) changes observable state before \
+                     deletion"
+                ))));
+            }
+            cells_without.keep(self, world, world_without);
+            return Ok(());
+        }
+        self.finish_reset_person(world, id, false, letting_go)
+    }
+
+    fn finish_reset_person(
+        &self,
+        world: &mut World,
+        id: u16,
+        place_on_lot: bool,
+        letting_go: bool,
+    ) -> Result<(), Fault> {
+        let fail = |trap| Fault {
+            object: id,
+            at: None,
+            trap,
+        };
+        let unsupported = |what: &str| {
+            fail(Trap::unsupported(format!(
+                "resetting a person {what} (0x45e791), which is not ported"
+            )))
+        };
+        if place_on_lot {
+            let half = i32::from(world.size) / 2;
+            let level = world
+                .objects
+                .get(&id)
+                .ok_or_else(|| fail(Trap::native(10, "missing object")))?
+                .position[2];
+            let mut to = [(half << 4) | 8, (half << 4) | 8];
+            if !self.fits(world, id, to, level)? {
+                let same_room = Rules {
+                    same_room: true,
+                    empty: false,
+                    unmarked: false,
+                };
+                let found = match self.search(world, id, to, level, same_room)? {
+                    Some(found) => Some(found),
+                    None => self.search(
+                        world,
+                        id,
+                        to,
+                        level,
+                        Rules {
+                            same_room: false,
+                            ..same_room
+                        },
+                    )?,
+                };
+                if let Some(found) = found {
+                    to = found;
+                }
+            }
+            self.put_person(world, id, to, level).map_err(fail)?;
+            self.refresh_person(world, id).map_err(fail)?;
+        }
         self.machine(world, id, 0, false)
             .install_main()
             .map_err(fail)?;

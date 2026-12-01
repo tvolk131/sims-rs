@@ -613,6 +613,11 @@ impl NeighborhoodShell {
                 // to its records: the snapshot kept none, so each of its
                 // records that holds one reads an empty text.
                 spliced.forget_dialog_texts();
+                // Nor the open lot's pending deferred-joiner recovery record,
+                // which belongs to a specific home-lot return tail: importing
+                // a world-only snapshot must not pull an off-lot member to the
+                // curb or consume their kind-2 tokens on the next play tick.
+                spliced.forget_deferred_joiners();
                 let spliced = spliced.encode();
                 (spliced, Some(loaded.metadata.sim_tick))
             }

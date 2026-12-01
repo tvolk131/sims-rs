@@ -47,9 +47,10 @@ use std::path::{Path, PathBuf};
 const HOST_CLOCK_21: u32 = 7_787_115;
 /// The host clock reading lot 26's load seeds its streams from.
 const HOST_CLOCK_26: u32 = 8_846_399;
-/// The C runtime's stream when lot 21's load starts: after the home lot's
-/// last update and the map screen.
-const CRT_AT_DEPARTURE: u32 = 1_915_592_654;
+/// The C runtime's stream at the home lot's last update (`seg2k-lot5` end);
+/// saving the home lot on departure (`0x43fb1b -> 0x43fba4`) draws 64 more for
+/// the recreated indicator pair before lot 21's load starts.
+const CRT_AT_DEPARTURE: u32 = 3_441_510_286;
 /// The action serial the home lot had given when it left (0x6e4904): the
 /// game's, which no save holds. The kiss on lot 21 takes 134 from it.
 const ACTION_SERIAL: i32 = 122;

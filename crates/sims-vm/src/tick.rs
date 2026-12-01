@@ -1617,6 +1617,7 @@ impl Interpreter<'_> {
                     let deleted_before = deleted_log.borrow().len();
                     let remover = Interpreter {
                         deleted: Some(deleted_log),
+                        draining_removals: true,
                         ..*self
                     };
                     if let Err(fault) = remover.remove_now(world, id) {
@@ -1664,7 +1665,11 @@ impl Interpreter<'_> {
                         .records
                         .retain(|r| world.objects.contains_key(&r.caller));
                 } else {
-                    self.remove_now(world, id)?;
+                    let remover = Interpreter {
+                        draining_removals: true,
+                        ..*self
+                    };
+                    remover.remove_now(world, id)?;
                 }
                 update.removed.push(id);
             }
@@ -1758,26 +1763,29 @@ impl Interpreter<'_> {
     ///   Downtown map shown on lot 21 draws it
     ///   (`goth-downtown-date-outfit-20261127`, seg3g update 267).
     /// - The wardrobe (kind 6, `0x508f22`) shows the person in a preview
-    ///   (`0x509803` -> `0x56d3d9`): a copy of the person, created in the
-    ///   lot's registry from the person's type (`0x440b2d`), whose avatar
-    ///   builds its own copy of the person's skeleton (the avatar's method
-    ///   `0x584a0d`, vtable `0x671d70`, through `0x5a06d4` to `0x598da3`;
-    ///   [`crate::objects::build_skeleton`]). The copy's constructor
-    ///   (`0x45962b`) then makes default interests when the type's
-    ///   neighborhood record holds none, as any new person does
-    ///   ([`crate::objects::draws_default_interests`]); a type without a
-    ///   record makes none. Both wardrobes the recording
-    ///   opens on lot 26 (seg3p update 269, seg3t update 431) move the
-    ///   stream by one adult's copy, 1,392 draws, with nothing else drawing
-    ///   in the update. The copy takes the lowest unused object ID, as any
-    ///   creation does, and closing the panel deletes it (`0x56d231`): its
+    ///   (`0x509803` -> `0x56d3d9`) and Pet Adoption (kind 9, `0x521fd8` ->
+    ///   `0x56d3d9`) both show the target person/pet in a preview: a copy of
+    ///   the person, created in the lot's registry from the person's type
+    ///   (`0x440b2d`), whose avatar builds its own copy of the skeleton (the
+    ///   avatar's method `0x584a0d`, vtable `0x671d70`, through `0x5a06d4` to
+    ///   `0x598da3`; [`crate::objects::build_skeleton`]). The copy's
+    ///   constructor (`0x45962b`) and construction reset (`0x4598e8`) then
+    ///   each make default interests when the type's neighborhood record holds
+    ///   none or low interests (`0x459a9c`,
+    ///   [`crate::objects::draws_default_interests`]); a type without a
+    ///   record makes none. Both wardrobes the Scenario 2 recording opens on
+    ///   lot 26 (seg3p update 269, seg3t update 431) move the stream by one
+    ///   adult's copy, 1,392 draws, with nothing else drawing in the update;
+    ///   both Pet Adoption previews the Scenario 3B recording opens on lot 70
+    ///   (seg8k update 39: 1,776 + 31 + 32 = 1,839; seg8l update 401:
+    ///   1,776 + 33 + 33 = 1,842) move the stream by one pet's copy plus both
+    ///   default-trait passes. The copy takes the lowest unused object ID, as
+    ///   any creation does, and closing the panel deletes it (`0x56d231`): its
     ///   slot stays in the registry's table ([`World::free_slot`]), so the
     ///   scheduler's next pass reaches it. A person who is gone (a stale
     ///   panel slot) or whose skeleton the port cannot resolve (a type
     ///   `people` holds no skeleton for, which only a test fixture has) gets
-    ///   no preview and draws nothing. Pet Adoption shows its pet through
-    ///   the same preview (`0x521fd8`); that is not modeled (see the
-    ///   Scenario 2 ADR's residuals).
+    ///   no preview and draws nothing.
     fn draw_panel_open(
         &self,
         world: &mut World,
@@ -1791,7 +1799,8 @@ impl Interpreter<'_> {
             | SpecialPanelRequest::MagicTownLotPicker { .. } => {
                 world.crt_rng.next_u15();
             }
-            SpecialPanelRequest::WardrobeShop { person, .. } => {
+            SpecialPanelRequest::WardrobeShop { person, .. }
+            | SpecialPanelRequest::PetPicker { pet: person } => {
                 let fail = |trap| {
                     TickError::Fault(Fault {
                         object: person,
@@ -1812,7 +1821,11 @@ impl Interpreter<'_> {
                     world.free_slot(copy);
                 }
                 // A type without a neighborhood record makes no interests
-                // here (only a test fixture has one on a lot).
+                // here (only a test fixture has one on a lot). When the record
+                // has low interests, `0x440b2d` draws default traits twice:
+                // once in `0x45962b` (constructor) and once in `0x4598e8`
+                // (construction reset, which clears person data and re-attaches
+                // the same low-interest record before calling `0x459a9c`).
                 let defaults = crate::objects::draws_default_interests(guid, &world.neighbors)
                     .unwrap_or(false);
                 let World {
@@ -1827,6 +1840,7 @@ impl Interpreter<'_> {
                 crate::objects::build_skeleton(skeleton, &mut draws, skeleton_files)
                     .map_err(fail)?;
                 if defaults {
+                    draws.default_traits();
                     draws.default_traits();
                 }
             }

@@ -31,5 +31,6 @@ mod save;
 mod scenario1;
 mod scenario2;
 mod scenario3;
+mod scenario3b;
 mod scenario4;
 mod travel;

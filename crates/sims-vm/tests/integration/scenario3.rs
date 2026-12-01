@@ -340,16 +340,16 @@ fn give(lot: &mut Lot, pie: &mut Pie, input: Input) {
     }
 }
 
-fn capture() -> Option<PathBuf> {
+pub(crate) fn capture() -> Option<PathBuf> {
     std::env::var_os("SIMS_SCENARIO3_CAPTURE").map(PathBuf::from)
 }
 
 /// What one update left: tick, lot stream, C runtime stream.
-type Summary = (u64, u64, u64);
+pub(crate) type Summary = (u64, u64, u64);
 
 /// The recording's update rows, in order: what each left, its global
 /// stream, and the full dump taken after it, if one was.
-fn recorded(capture: &Path, segment: &str) -> Vec<(Summary, u64, Option<String>)> {
+pub(crate) fn recorded(capture: &Path, segment: &str) -> Vec<(Summary, u64, Option<String>)> {
     std::fs::read_to_string(capture.join(segment).join("updates.jsonl"))
         .unwrap()
         .lines()
@@ -371,7 +371,7 @@ fn recorded(capture: &Path, segment: &str) -> Vec<(Summary, u64, Option<String>)
         .collect()
 }
 
-fn summary(lot: &Lot) -> (Summary, u64) {
+pub(crate) fn summary(lot: &Lot) -> (Summary, u64) {
     let world = lot.world();
     (
         (
@@ -384,7 +384,7 @@ fn summary(lot: &Lot) -> (Summary, u64) {
 }
 
 /// A dump of the recording, read.
-fn state(capture: &Path, segment: &str, saved: &str) -> serde_json::Value {
+pub(crate) fn state(capture: &Path, segment: &str, saved: &str) -> serde_json::Value {
     use std::io::Read;
     let path = capture.join(segment).join(saved).join("state.json.gz");
     let file =
@@ -397,7 +397,7 @@ fn state(capture: &Path, segment: &str, saved: &str) -> serde_json::Value {
 }
 
 /// The frames the lot drew, counted in its updates since the load.
-fn frames(capture: &Path) -> Frames {
+fn frames(capture: &Path, more_frames: &[u32]) -> Frames {
     let mut after = Vec::new();
     let mut offset = 0;
     for &(segment, updates) in &SEGMENTS {
@@ -408,6 +408,7 @@ fn frames(capture: &Path) -> Frames {
         );
         offset += updates;
     }
+    after.extend(more_frames.iter().map(|&update| offset + update));
     Frames {
         after,
         every: Vec::new(),
@@ -442,7 +443,7 @@ fn words(value: &serde_json::Value, key: &str) -> Vec<i16> {
 /// What differs between the dump and the lot: globals (but the camera's
 /// zoom, 2, and the hovered object, 12), and each object's data, temps,
 /// attributes, frames (their tree words but bit 15) and person data.
-fn dump_differences(state: &serde_json::Value, lot: &Lot) -> Vec<String> {
+pub(crate) fn dump_differences(state: &serde_json::Value, lot: &Lot) -> Vec<String> {
     let world = lot.world();
     let mut differences = Vec::new();
     let globals = words(state, "globals");
@@ -553,22 +554,15 @@ fn listed(at: Vec<(usize, i16, i16)>, native: usize, ours: usize) -> Option<Stri
 /// had played Scenario 4's night first, and holds what that night left
 /// (`game`), from the first neighborhood as the game's saves left it
 /// (`store`: Scenario 2's departure and return wrote it; nothing since).
-fn load(capture: &Path, store: &NeighborhoodStore, game: HeldGame) -> Lot {
+fn load(capture: &Path, store: &NeighborhoodStore, game: HeldGame, more_frames: &[u32]) -> Lot {
     let root = install_root().expect("SIMS_SCENARIO3_CAPTURE is set, so SIMS_INSTALL must be too");
-    let house = root.join("UserData/Houses/House69.iff");
-    let snapshot = store.load_lot_snapshot("UserData", 69).unwrap().unwrap();
-    // No save has written House 69: the store holds the install's file.
-    assert!(snapshot.saved_lot.is_none());
-    assert_eq!(snapshot.base_house.unwrap(), std::fs::read(&house).unwrap());
-    let mut neighborhood = snapshot.neighborhood.to_content_neighborhood();
-    // The people's files are the install's.
-    neighborhood.directory = root.join("UserData");
-    Lot::load_in_game(
+    sims_vm::lifecycle::enter_lot_in_game(
         &root,
-        neighborhood,
-        &house,
+        store,
+        "UserData",
+        69,
         &[],
-        frames(capture),
+        frames(capture, more_frames),
         CrtRng::from_state(LOAD_CRT),
         &frame_tree_bits(capture),
         &Handoff {
@@ -580,19 +574,18 @@ fn load(capture: &Path, store: &NeighborhoodStore, game: HeldGame) -> Lot {
     .unwrap()
 }
 
-#[test]
-fn house_69_with_its_dog_matches_the_recording() {
-    let Some(capture) = capture() else {
-        return;
-    };
+/// Scenario 3 played through and checked: the trip home (holding the
+/// store), and lot 69 at seg6h's handoff. Scenario 3B's recording
+/// continues this lot.
+pub(crate) fn played(capture: &Path, more_frames: &[u32]) -> (scenario2::TripHome, Lot) {
     // The recording continues Scenario 4's game, so it needs that
     // recording (and Scenario 2's, which Scenario 4 starts from).
     let scenario4 = scenario4::capture()
         .expect("SIMS_SCENARIO3_CAPTURE is set, so SIMS_SCENARIO4_CAPTURE must be too");
     let (trip, replay) = scenario4::played(&scenario4);
     scenario4::matches_the_recording(&trip, &replay);
-    let mut lot = load(&capture, &trip.store, HeldGame::of(&trip.home));
-    let entry = state(&capture, SEGMENTS[0].0, "entry-0000");
+    let mut lot = load(capture, &trip.store, HeldGame::of(&trip.home), more_frames);
+    let entry = state(capture, SEGMENTS[0].0, "entry-0000");
     let at_entry = dump_differences(&entry, &lot);
     assert!(at_entry.is_empty(), "{at_entry:#?}");
     // The comparison leaves bit 15 of the frames' tree words out; at the
@@ -631,7 +624,7 @@ fn house_69_with_its_dog_matches_the_recording() {
     let mut paused = false;
     let mut pie = Pie::default();
     for (index, &(segment, updates)) in SEGMENTS.iter().enumerate() {
-        let native = recorded(&capture, segment);
+        let native = recorded(capture, segment);
         assert_eq!(native.len(), updates as usize, "{segment}");
         for update in 1..=updates {
             let hold = PAUSED
@@ -667,7 +660,7 @@ fn house_69_with_its_dog_matches_the_recording() {
             if let Some(saved) = saved {
                 dumps += 1;
                 taken.push((index, update));
-                let differences = dump_differences(&state(&capture, segment, saved), &lot);
+                let differences = dump_differences(&state(capture, segment, saved), &lot);
                 if !differences.is_empty() {
                     match residual(index, update, &differences) {
                         Some(known) => residuals[known].push((index, update)),
@@ -698,4 +691,13 @@ fn house_69_with_its_dog_matches_the_recording() {
         assert_eq!(run.last(), Some(&last), "residual {first:?}..={last:?}");
         assert_eq!(run.len(), dumps, "residual {first:?}..={last:?}");
     }
+    (trip, lot)
+}
+
+#[test]
+fn house_69_with_its_dog_matches_the_recording() {
+    let Some(capture) = capture() else {
+        return;
+    };
+    let _ = played(&capture, &[]);
 }

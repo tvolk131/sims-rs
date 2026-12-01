@@ -460,3 +460,167 @@ fn a_person_removed_other_than_by_itself_yielding_needs_the_lot() {
         assert!(removals.is_empty());
     }
 }
+
+#[test]
+fn off_lot_person_resets_only_when_queued_in_same_removal_drain() {
+    #[derive(Clone, Copy)]
+    enum ResetMode {
+        None,
+        WriteLampAttr,
+        RequestTripByHeadWord,
+    }
+    let setup =
+        |queue_sim: bool, head_countdown: i16, reset_mode: ResetMode, head_slot_group: bool| {
+            let (mut fx, file) = crate::find_location::placeable();
+            fx.world.globals = vec![0; 64];
+            fx.world.ticks = 1;
+            fx.add(
+                file,
+                4096,
+                tree(vec![ins(18, RETURN_TRUE, RETURN_FALSE, [0; 8])]),
+            );
+            let widget = {
+                let interpreter = Interpreter::new(&fx.program, &fx.catalog, fx.stream);
+                interpreter.create(&mut fx.world, WIDGET).unwrap()
+            };
+            // Put SIM off-lot with active.icon referencing `widget`, so removing
+            // `widget` calls `let_go` -> `reset_person_letting_go` on `SIM`.
+            fx.sim_mut().position = [-16, -16, 1];
+            fx.sim_mut().data[29] = -5;
+            fx.sim_mut().slots[1].object = 0;
+            if head_slot_group {
+                for slot in &mut fx.lamp_mut().slots {
+                    slot.object = 0;
+                }
+                fx.lamp_mut().position = [-16, -16, 1];
+                fx.lamp_mut().data[26] = SIM as i16;
+                fx.lamp_mut().data[14] = 2;
+                fx.lamp_mut().data[29] = -5;
+                fx.lamp_mut().multipart = Some(sims_formats::saved_objects::Multipart {
+                    offset: [0; 3],
+                    group: [0; 3],
+                    parent: 0,
+                });
+                fx.sim_mut().slots[2].object = LAMP as i16;
+            }
+            fx.sim_mut().selected = true;
+            let sim_person = fx.sim_mut().person.as_mut().unwrap();
+            sim_person.data.fill(0);
+            sim_person.data[29] = 1;
+            sim_person.data[32] = 1;
+            sim_person.data[45] = head_countdown;
+            sim_person.active.icon = widget as i16;
+            fx.add(SIM_FILE, 4096, sleeper());
+            match reset_mode {
+                ResetMode::None => {}
+                ResetMode::WriteLampAttr => {
+                    // Reset callback copies person.data[45] (HEAD_COUNTDOWN) into
+                    // surviving LAMP's attribute 0, observing the 0x58da12 refresh.
+                    fx.lamp_mut().attributes = vec![0; 4];
+                    fx.add(
+                        SIM_FILE,
+                        4097,
+                        tree(vec![
+                            assign(scope::STACK_OBJECT, 0, scope::LITERAL, LAMP as i16, 1),
+                            expression(scope::STACK_ATTRIBUTES, 0, 5, scope::MY_PERSON, 45),
+                        ]),
+                    );
+                }
+                ResetMode::RequestTripByHeadWord => {
+                    // Reset callback uses person.data[45] as the routine 17
+                    // destination house, then restores temp[0] = 0 so the ONLY
+                    // surviving difference between the two paths is `trip_request`.
+                    fx.add(
+                        SIM_FILE,
+                        4097,
+                        tree(vec![
+                            assign(scope::TEMPS, 0, scope::MY_PERSON, 45, 1),
+                            ins(1, 2, RETURN_FALSE, [17, 0, 0, 0, 0, 0, 0, 0]),
+                            expression(scope::TEMPS, 0, 5, scope::LITERAL, 0),
+                        ]),
+                    );
+                }
+            }
+            fx.program
+                .libraries
+                .get_mut(&SIM_FILE)
+                .unwrap()
+                .callbacks
+                .insert(
+                    128,
+                    vec![
+                        sims_formats::execution::ObjectFunction {
+                            condition: 0,
+                            action: 0,
+                        },
+                        sims_formats::execution::ObjectFunction {
+                            condition: 0,
+                            action: 4096,
+                        },
+                        sims_formats::execution::ObjectFunction {
+                            condition: 0,
+                            action: 0,
+                        },
+                        sims_formats::execution::ObjectFunction {
+                            condition: 0,
+                            action: if matches!(reset_mode, ResetMode::None) {
+                                0
+                            } else {
+                                4097
+                            },
+                        },
+                    ],
+                );
+            fx.program
+                .people
+                .profiles
+                .insert(SIM_GUID, Default::default());
+            fx.world.animators.insert(SIM, sims_sim::animator::LOADED);
+            fx.thread(SIM, 4096, &[100]);
+            fx.world.removals.push(widget);
+            if queue_sim {
+                fx.world.removals.push(SIM);
+            }
+            let mut world = fx.world.clone();
+            let tuning = crate::tick::tuning();
+            let mut answers = sims_vm::Answers::default();
+            let interpreter = Interpreter::new(&fx.program, &fx.catalog, fx.stream);
+            let res = interpreter.lot_update(&mut world, &tuning, &mut answers);
+            (res, world)
+        };
+    // A surviving off-lot person still traps loudly.
+    let (err, _) = setup(false, 0, ResetMode::None, false);
+    let err = err.unwrap_err();
+    assert!(
+        err.to_string().contains("resetting a person off the lot"),
+        "{err}"
+    );
+    // An off-lot person queued in the same removal drain resets and is deleted
+    // when both refresh paths produce identical observable state.
+    let (ok, world) = setup(true, 0, ResetMode::None, false);
+    assert!(ok.is_ok(), "{ok:?}");
+    assert!(!world.objects.contains_key(&SIM));
+    // When the take-off animator refresh (0x58da12) changes person word 45 and
+    // Reset observes it into surviving state (LAMP attr[0]), the drain must trap.
+    let (diff_err, _) = setup(true, 2, ResetMode::WriteLampAttr, false);
+    let diff_err = diff_err.unwrap_err();
+    assert!(
+        diff_err.to_string().contains("take-off animator refresh"),
+        "{diff_err}"
+    );
+    // When Reset attempts Generic Sims Call 17 on the queued-for-removal
+    // person, the unsettled-animator guard traps loudly instead of letting a
+    // refresh-dependent trip request sneak through.
+    let (trip_err, _) = setup(true, 2, ResetMode::RequestTripByHeadWord, false);
+    let trip_err = trip_err.unwrap_err();
+    assert!(
+        trip_err.to_string().contains("queued for removal")
+            || trip_err.to_string().contains("take-off animator refresh"),
+        "{trip_err}"
+    );
+    // When the person carries a group tile in its head slot (slot 2), the
+    // refresh path must honor the unmodeled head-slot redraw guard and trap.
+    let (head_err, _) = setup(true, 0, ResetMode::None, true);
+    let head_err = head_err.unwrap_err();
+    assert!(head_err.to_string().contains("head slot"), "{head_err}");
+}
