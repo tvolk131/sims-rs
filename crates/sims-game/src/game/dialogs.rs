@@ -111,6 +111,7 @@ impl Game {
         loaded.help = self.hud.controls.options.help;
         let free_will = loaded.play.free_will;
         self.hud.controls.options = loaded;
+        self.follow_character_detail();
         if self.lot.world().globals.get(30).copied().unwrap_or(1) != i16::from(free_will) {
             let _ = self.lot.set_free_will(free_will);
         }

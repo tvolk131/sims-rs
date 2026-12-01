@@ -390,6 +390,17 @@ impl People {
         self.character_detail = Some(level);
     }
 
+    /// The object `id` is gone ([`sims_people::People::object_removed`]).
+    pub fn object_removed(&mut self, id: u16) {
+        self.people.object_removed(id);
+    }
+
+    /// Every person's model is built anew, as when a co-op snapshot
+    /// replaces the world ([`sims_people::People::models_rebuilt`]).
+    pub fn models_rebuilt(&mut self) {
+        self.people.models_rebuilt();
+    }
+
     /// The detail new meshes take ([`sims_people::People::character_detail`]).
     pub fn character_detail(&self) -> sims_people::tint::MeshDetail {
         self.people.character_detail()

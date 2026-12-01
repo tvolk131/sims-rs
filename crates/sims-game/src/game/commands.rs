@@ -676,8 +676,12 @@ impl Game {
             | Command::InventoryPage(_)
             | Command::SelectInventoryItem(_)
             | Command::Help(_)
-            | Command::SetDetail { .. }
             | Command::SetVolume { .. } => Outcome::redraw(),
+            // The radio's setter runs as it is pressed (0x4e6085).
+            Command::SetDetail { .. } => {
+                self.follow_character_detail();
+                Outcome::redraw()
+            }
         }
     }
 

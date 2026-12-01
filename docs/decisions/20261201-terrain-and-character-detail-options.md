@@ -47,7 +47,7 @@ The scatter is `max(most × 4, 500)`. A tile's first blade is its variation modu
    1. `0x5a1a1c(L)` with `L = v`: if the renderable's stored tint flags `+0xac` (a) or `+0xae` (c) are set and `L` is 0, `L` becomes 1. Each of its meshes takes `L` (`+0x110`, through `0x5d1658`).
    2. `0x5a1a8f(a, b, c)` with the person's flags as they are now: `a = 0x4351ef()` (word 84 or bit 0 of word 68), `b` and `c` bits 0 and 1 of `+0x620`.
 2. `0x5d166b(v)` sets the global detail `[0x6d6390]` that a new mesh takes (constructor `0x5d0e4d`).
-3. `0x56f28c(v == 2 ? 2 : 0)` sets the roof mesh factory's (`[0x6f62cc]`, vtable `0x6714f0`) detail.
+3. `0x56f28c(v == 2 ? 2 : 0)` hands the level to the roof mesh factory (`[0x6f62cc]`, vtable `0x6714f0`): `0x570be2` walks the roofs it holds (`+4..+8`, `0x108` bytes each) and puts each one's mesh (`+0x104`) at that level through `0x5d1658`. It keeps no level of its own, so a roof built later takes the global, as any new mesh does.
 4. The house viewer's `vf+0x48` (`0x4a74dc`) invalidates and redraws (`0x4b0c00(2)`). No model is built again.
 
 **`0x5a1a8f`.**
@@ -71,17 +71,20 @@ Medium and High light a person alike. They differ only in the tint blend, and ro
 
 **Port.**
 
-- `Meshes` holds each person's detail, their material flags and the flags last drawn. `People` keeps a `Meshes` per loaded person and the global (`mesh_default`).
+- `Meshes` holds each person's detail, their material flags and the flags last drawn. Each loaded model keeps its own `Meshes`, and `People` keeps the global (`mesh_default`).
 - `Meshes::set` is steps 1.1 and 1.2.
 - `Meshes::draw` is the per-frame compare at `0x590f14`.
 - `Meshes::rebuild` runs when the port loads the person's model again. The port's model reload (its key changes) stands in for `0x5857d1`/`0x58d776`.
 - A Low mesh is drawn with every vertex shade 1, so each texel goes out as it is. The tint blend is taken only at High (`Meshes::blends`).
-- `People::set_character_detail` runs the setter. `People::open_at_character_detail` sets the global and builds every model at it; the shell calls it on the first frame, so a saved Low takes effect when a lot opens.
-- The shell follows the radio each frame (`Game::draw_frame` → `People::follow_character_detail`).
+- `People::set_character_detail` runs the setter. `People::open_at_character_detail` sets the global and builds every model at it; the shell calls it the first time, so a saved Low takes effect when a lot opens.
+- The shell runs the setter as the radio is pressed and as a preference file is read, so two changes between frames run it twice, as the original does. It also checks before anything draws people (a frame, the picture-in-picture).
+- A person deleted (`0x87`) and a co-op snapshot replacing the world give new models: their meshes take the global and are tinted again when drawn (`People::object_removed`, `People::models_rebuilt`), even when the port keeps the loaded body because its key still matches.
 - The pie menu's head (`0x46242e`) is the person's own meshes at their detail. A Low head is drawn with an ambient of 1, which is the unlit texel.
-- The roof preview is lit only at High (`RoofPreviewConfig::lit`): at Low and Medium the roof mesh factory is at 0, whose roofs are drawn unlit.
+- The roof preview is lit only at High (`RoofPreviewConfig::lit`): at Low and Medium the setter puts every roof at 0, which draws unlit.
 
 In full daylight a person's light level is 1 and the diffuse is 1, so the three levels draw the same pixels; the difference shows where the light is below 1 (at night, or in a dim room).
+
+**The picture-in-picture.** The setter redraws only the house viewer (`0x4a74dc`: `0x5cdf18`, then `0x4b0c00(2)`). A window that is not live keeps the picture it has (`0x5256b0` draws one only when it has none, or when live), so after a change it still shows the old detail until it draws again. The port does the same. Its next picture, and every live one, uses the current level of both radios.
 
 **Not affected.** The portrait renderer (`0x4e7c0e..0x4e7c3d`) sets detail 0, draws and restores it, under an ambient of 1, so nothing changes. The create-a-family preview also draws under an ambient of 1.
 
@@ -98,14 +101,16 @@ The radio's getter is `0x4e5ff2` (`mov al, [ecx+1]`) and its setter `0x4e5ff6`; 
 - `sims-game` (`terrain_and_character_detail.rs`, `SIMS_INSTALL`):
   - Terrain High → Medium → Low → High through `Options.iff`: each change redraws, the last High equals the first, and the world hash does not change.
   - Character Detail: a lot opened at Low (at night) draws people differently from High; untinted models keep Low after a change to High and tinted ones take High; the world hash does not change.
-  - Co-op: a peer at Low/Low and a host at High stay in step with equal world hashes.
+  - Pressing the radio Medium then Low with no frame between leaves every model at Medium: the setter ran twice.
+  - Co-op: a peer opened at Low and turned to High has untinted models at Low until the snapshot restore, then every model is at High. A peer at Low/Low and a host at High stay in step with equal world hashes.
+  - Each test sets High explicitly first, whatever the install's own preference file says.
 
 ## Residuals
 
 - **Blade bound growth.** `0x49d248` widens the blades' height bound only while blades are on. The port does not model the bound.
 - **The plumb bob at Low.** The bob is an untextured mesh; `SELECTARG1 TEXTURE` with no texture is undefined in Direct3D. The port leaves the bob lit at every level.
 - **When a model is built again.** The port rebuilds at its own model reload, which is taken as the moments `0x5857d1` and `0x58d776` run. A difference here would show only for untinted people after a change.
-- **Roofs.** A roof built while the factory is at 0 keeps 0 and one built at 2 keeps 2 in 1.91. The port's roof preview is its own and follows the radio as it stands.
+- **Roofs built after a change.** In 1.91 a roof built after the radio moves takes the global, so at Medium a new roof is at 1 (lit) while the roofs from before the change are at 0 (unlit). The port's roof preview is its own, rebuilt as it draws, and follows the radio: lit only at High.
 - **People not yet loaded** take the global when they load, as a new mesh does.
 - **HTML export renders** (`0x4b23be`, `0x4b29b5`) are not ported.
 - **Developer cheat** `0x4a57df` also reaches the detail and is out of scope.

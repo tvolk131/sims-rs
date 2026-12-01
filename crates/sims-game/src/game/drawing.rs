@@ -263,6 +263,17 @@ impl Game {
         }
     }
 
+    /// Runs the Character Detail setter (`0x4e6085`) when the radio is not
+    /// what the people were last given, or opens them at it the first
+    /// time. Called as the radio or a preference file changes it, so two
+    /// changes between frames each run the setter, and before anything
+    /// draws people (a frame, a picture-in-picture), so a lot opened with
+    /// a saved level never draws at another.
+    pub(super) fn follow_character_detail(&mut self) {
+        let level = self.hud.controls.options.graphics.character_detail;
+        self.people.follow_character_detail(self.lot.world(), level);
+    }
+
     /// Draws the frame, or with `photo` only the house view (the lot, its
     /// people and what they hold) without menus, panel or dialogs: what
     /// Camera Mode photographs.

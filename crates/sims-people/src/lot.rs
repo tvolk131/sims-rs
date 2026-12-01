@@ -124,6 +124,7 @@ use sims_render::Camera;
 use sims_render::depth::Depth;
 use sims_sim::World;
 use sims_sim::animator::{Animator, Base, Layer};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -1581,6 +1582,9 @@ struct Loaded {
     /// on `body.parts` for offscreen callers like `People::posed`.
     textures_565: Vec<Option<Texture>>,
     cached_pose: Option<CachedPose>,
+    /// The model's meshes: their detail and tint flags. Taken and put
+    /// back as the person is drawn (the draw holds the model shared).
+    meshes: Cell<Meshes>,
 }
 
 /// A person posed for this frame.
@@ -1643,8 +1647,6 @@ pub struct People {
     drawn_censor: Vec<sims_render::Censored>,
     /// The detail new meshes take (`[0x6d6390]`, [`MeshDetail`]).
     mesh_default: MeshDetail,
-    /// Each loaded person's model: its meshes' detail and tint flags.
-    meshes: BTreeMap<u16, Meshes>,
 }
 
 impl People {
@@ -1675,7 +1677,6 @@ impl People {
             censor_boxes: BTreeMap::new(),
             drawn_censor: Vec::new(),
             mesh_default: MeshDetail::High,
-            meshes: BTreeMap::new(),
         }
     }
 
@@ -1688,7 +1689,7 @@ impl People {
     /// The detail `person`'s meshes are at, or None before their model is
     /// loaded.
     pub fn mesh_detail(&self, person: u16) -> Option<MeshDetail> {
-        self.meshes.get(&person).map(|m| m.detail)
+        self.people.get(&person).map(|l| l.meshes.get().detail)
     }
 
     /// The Options panel's Character Detail set to `level` (`0x4e6085`):
@@ -1699,13 +1700,16 @@ impl People {
     /// ([`People::update`]) or tinted.
     pub fn set_character_detail(&mut self, world: &World, level: MeshDetail) {
         let default = self.mesh_default;
-        for (id, meshes) in &mut self.meshes {
+        for (id, loaded) in &mut self.people {
             let words = world
                 .objects
                 .get(id)
                 .and_then(|o| o.person.as_ref())
                 .map_or(&[][..], |p| &p.data[..]);
-            meshes.set(level, Tint::of_person(words), default);
+            loaded
+                .meshes
+                .get_mut()
+                .set(level, Tint::of_person(words), default);
         }
         self.mesh_default = level;
     }
@@ -1717,8 +1721,28 @@ impl People {
     /// ([`People::set_character_detail`]).
     pub fn open_at_character_detail(&mut self, level: MeshDetail) {
         self.mesh_default = level;
-        for meshes in self.meshes.values_mut() {
-            meshes.rebuild(level);
+        for loaded in self.people.values_mut() {
+            loaded.meshes.get_mut().rebuild(level);
+        }
+    }
+
+    /// The object `id` is gone (signal `0x87`). A person made later under
+    /// the same ID is a new model, built at the detail new meshes take,
+    /// even when the body this keeps for them is drawn again unchanged.
+    pub fn object_removed(&mut self, id: u16) {
+        let default = self.mesh_default;
+        if let Some(loaded) = self.people.get_mut(&id) {
+            *loaded.meshes.get_mut() = Meshes::new(default);
+        }
+    }
+
+    /// Every model is built again, as for a lot read again (a co-op
+    /// snapshot replacing the world): each takes the detail new meshes
+    /// take and is tinted when next drawn.
+    pub fn models_rebuilt(&mut self) {
+        let default = self.mesh_default;
+        for loaded in self.people.values_mut() {
+            *loaded.meshes.get_mut() = Meshes::new(default);
         }
     }
 
@@ -1788,7 +1812,6 @@ impl People {
         self.people
             .retain(|id, _| world.objects.get(id).is_some_and(|o| o.person.is_some()));
         let people = &self.people;
-        self.meshes.retain(|id, _| people.contains_key(id));
         // A level belongs to the person it faded on, not to their ID.
         self.levels.retain(|id, _| {
             let guid = world.objects.get(id).map(|o| o.guid);
@@ -1859,14 +1882,11 @@ impl People {
                     body,
                     textures_565,
                     cached_pose: None,
+                    // The model built (again): its meshes take the default
+                    // detail, and are tinted when next drawn.
+                    meshes: Cell::new(Meshes::new(self.mesh_default)),
                 },
             );
-            // The model built (again): its meshes take the default detail.
-            let default = self.mesh_default;
-            self.meshes
-                .entry(id)
-                .and_modify(|m| m.rebuild(default))
-                .or_insert_with(|| Meshes::new(default));
         }
         problems
     }
@@ -2276,7 +2296,6 @@ impl People {
             bobs,
             levels,
             drew_fading,
-            meshes: models,
             mesh_default,
             ..
         } = self;
@@ -2398,11 +2417,10 @@ impl People {
                 );
                 // The material their words tint them with (0x590c20..0x590c61),
                 // given again when the flags change (0x590ed1..0x590f14).
-                let meshes = models
-                    .entry(person_id)
-                    .or_insert_with(|| Meshes::new(mesh_default));
-                meshes.draw(Tint::of_person(words), mesh_default);
-                let meshes = *meshes;
+                let mut meshes = loaded.meshes.get();
+                if meshes.draw(Tint::of_person(words), mesh_default) {
+                    loaded.meshes.set(meshes);
+                }
                 for ((part, tex_565), skinned) in body
                     .parts
                     .iter()

@@ -8,7 +8,7 @@ use sims_game::Game;
 use sims_game::coop::{CoopStartOptions, CoopTransport};
 use sims_net::{ManifestDigest, MemoryMesh, SessionConfig, Transport};
 use sims_people::tint::MeshDetail;
-use sims_ui::command::DetailLevel;
+use sims_ui::command::{Command, DetailLevel, Mode, OptionsRadio, OptionsTab};
 use std::path::Path;
 
 /// The reference house opened at 800×600, not yet drawn.
@@ -33,6 +33,17 @@ fn set_detail(game: &mut Game, dir: &Path, terrain: DetailLevel, character: Deta
     assert_eq!(game.options().graphics.character_detail, character);
 }
 
+/// Presses the Options panel item that sends `command`.
+fn press(game: &mut Game, command: &Command) {
+    let item = game
+        .panel()
+        .iter()
+        .find(|i| i.command.as_ref() == Some(command))
+        .unwrap_or_else(|| panic!("no Options item for {command:?}"))
+        .rect;
+    game.press([item.x + item.width / 2, item.y + item.height / 2]);
+}
+
 fn frame(game: &mut Game) -> Vec<u32> {
     game.render();
     game.canvas().color.clone()
@@ -46,6 +57,8 @@ fn terrain_detail_high_medium_low_high_redraws_the_grass_and_comes_back() {
     };
     let dir = TempDir::new("sims-terrain-detail");
     let mut game = open(&install, false);
+    // High whatever the install's own preference file says.
+    set_detail(&mut game, &dir, DetailLevel::High, DetailLevel::High);
     let hash = game.lot().world().hash();
     let high = frame(&mut game);
     assert_eq!(frame(&mut game), high, "a steady High frame draws the same");
@@ -96,6 +109,7 @@ fn character_detail_is_taken_per_model_and_never_reaches_the_world() {
         }
     };
     let mut high = open(&install, false);
+    set_detail(&mut high, &dir, DetailLevel::High, DetailLevel::High);
     night(&mut high);
     let high_frame = frame(&mut high);
     assert_eq!(high.character_detail(), MeshDetail::High);
@@ -159,6 +173,49 @@ fn character_detail_is_taken_per_model_and_never_reaches_the_world() {
     );
 }
 
+/// Each press of the radio runs the setter at once (`0x4e6085`), not the
+/// next frame: High → Medium → Low with no frame between leaves an
+/// untinted model at Medium (the default the Low press found), and a
+/// tinted one at Medium (Low is Medium for it).
+#[test]
+fn each_character_detail_press_runs_the_setter_before_the_next_frame() {
+    let Some(install) = install_root() else {
+        eprintln!("skipping: SIMS_INSTALL not set");
+        return;
+    };
+    let dir = TempDir::new("sims-character-detail-press");
+    let mut game = open(&install, false);
+    set_detail(&mut game, &dir, DetailLevel::High, DetailLevel::High);
+    frame(&mut game);
+    let people: Vec<u16> = game
+        .lot()
+        .world()
+        .people
+        .iter()
+        .copied()
+        .filter(|&p| game.mesh_detail(p) == Some(MeshDetail::High))
+        .collect();
+    assert!(!people.is_empty(), "the reference house has people");
+
+    game.set_mode(Mode::Options);
+    press(&mut game, &Command::OpenOptionsTab(OptionsTab::Graphics));
+    let radio = |level| Command::SetDetail {
+        radio: OptionsRadio::CharacterDetail,
+        level,
+    };
+    press(&mut game, &radio(DetailLevel::Med));
+    press(&mut game, &radio(DetailLevel::Low));
+    assert_eq!(game.options().graphics.character_detail, DetailLevel::Low);
+    assert_eq!(game.character_detail(), MeshDetail::Low);
+    for &person in &people {
+        assert_eq!(
+            game.mesh_detail(person),
+            Some(MeshDetail::Medium),
+            "person {person}"
+        );
+    }
+}
+
 #[test]
 fn detail_options_are_local_to_each_coop_player() {
     let Some(install) = install_root() else {
@@ -168,8 +225,28 @@ fn detail_options_are_local_to_each_coop_player() {
     let dir = TempDir::new("sims-detail-coop");
     let mut host = open(&install, true);
     let mut peer = open(&install, true);
+    set_detail(&mut host, &dir, DetailLevel::High, DetailLevel::High);
     host.render();
+    // The peer opens at Low and goes to High before it joins: its
+    // untinted models stay at Low until the snapshot replaces the world.
+    set_detail(&mut peer, &dir, DetailLevel::High, DetailLevel::Low);
     peer.render();
+    set_detail(&mut peer, &dir, DetailLevel::High, DetailLevel::High);
+    peer.render();
+    let peer_people: Vec<u16> = peer
+        .lot()
+        .world()
+        .people
+        .iter()
+        .copied()
+        .filter(|&p| peer.mesh_detail(p).is_some())
+        .collect();
+    assert!(
+        peer_people
+            .iter()
+            .any(|&p| peer.mesh_detail(p) == Some(MeshDetail::Low)),
+        "an untinted model keeps Low"
+    );
 
     let mesh = MemoryMesh::new(7);
     let host_tx = mesh.add_node("mem://host");
@@ -212,6 +289,17 @@ fn detail_options_are_local_to_each_coop_player() {
         }
     }
     assert_eq!(peer.coop_controller().snapshot_restore_count(), 1);
+    // The restored world's people are new models, built at High.
+    peer.render();
+    for &person in &peer_people {
+        if let Some(detail) = peer.mesh_detail(person) {
+            assert_eq!(
+                detail,
+                MeshDetail::High,
+                "person {person} after the restore"
+            );
+        }
+    }
 
     // The peer turns both radios down; the host keeps High.
     set_detail(&mut peer, &dir, DetailLevel::Low, DetailLevel::Low);

@@ -246,12 +246,14 @@ impl Meshes {
 
     /// The person's draw with their flags `tint` (`0x590c20` to
     /// `0x590f14`): tints the model again only when the flags differ from
-    /// the ones it last passed.
-    pub fn draw(&mut self, tint: Tint, default: MeshDetail) {
-        if tint != self.drawn {
-            self.drawn = tint;
-            self.tint(tint, default);
+    /// the ones it last passed. Returns whether it did.
+    pub fn draw(&mut self, tint: Tint, default: MeshDetail) -> bool {
+        if tint == self.drawn {
+            return false;
         }
+        self.drawn = tint;
+        self.tint(tint, default);
+        true
     }
 
     /// The Character Detail setter's step for one person (`0x4e60f6` to

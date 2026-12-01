@@ -505,6 +505,7 @@ impl Game {
     /// rotation, on the target's floor, centred on its point (0x525756),
     /// raised for a person by the main view's rise (0x525931).
     fn pip_picture(&mut self, target: u16, zoom: Zoom, side: i32) -> Vec<u32> {
+        self.follow_character_detail();
         let size = usize::try_from(side).unwrap_or(0);
         let mut canvas = Canvas::new(size, size, [0, 0, 0]);
         let world = self.lot.world();
