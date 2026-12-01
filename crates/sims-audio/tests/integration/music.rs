@@ -194,18 +194,36 @@ fn music_volume_slider_follows_191_volume_steps_and_mixes() {
     player.set_crossfade_ms(0);
     player.set_mode(MusicMode::Buy);
 
-    // Step 10 = full volume (1024).
+    // Step 10 = full volume (1024 -> 0 dB -> 1.0x).
     assert_eq!(player.volume_step(), 10);
     assert_eq!(player.volume(), VOLUME_STEPS[10]);
     let full = player.render_stereo(16);
     assert_eq!(full[0], 10_000);
 
-    // Step 5 = 740 / 1024.
-    player.set_volume_step(5);
-    assert_eq!(player.volume(), VOLUME_STEPS[5]);
-    let mid = player.render_stereo(16);
-    let expected_mid = ((10_000i64 * i64::from(VOLUME_STEPS[5])) >> 10) as i16;
-    assert_eq!(mid[0], expected_mid);
+    // Every step 0..=10 matches 1.91's DirectSound logarithmic dB curve
+    // (`levels::attenuation` + `levels::gain`) monotonically.
+    let mut prev = -1i16;
+    for (step, &vol) in VOLUME_STEPS.iter().enumerate() {
+        player.set_volume_step(step);
+        assert_eq!(player.volume(), vol);
+        let sample = player.render_stereo(16)[0];
+        let expected = if step == 0 {
+            0i16
+        } else {
+            let att = sims_audio::levels::attenuation(i64::from(vol), 1024);
+            let gain = i64::from(sims_audio::levels::gain(att));
+            ((10_000i64 * gain) >> 16) as i16
+        };
+        assert_eq!(
+            sample, expected,
+            "step {step} must follow DirectSound dB curve"
+        );
+        assert!(
+            sample > prev,
+            "step {step} ({sample}) must exceed prior ({prev})"
+        );
+        prev = sample;
+    }
 
     // Step 0 = exact silence (0).
     player.set_volume_step(0);
@@ -218,6 +236,97 @@ fn music_volume_slider_follows_191_volume_steps_and_mixes() {
     let mut buf = vec![30_000i16; 8];
     player.mix_into_stereo(&mut buf);
     assert!(buf.iter().all(|&s| s == i16::MAX));
+}
+
+#[test]
+fn mode_reselection_and_mix_cancellation_match_191_rules() {
+    let mut catalog = ModeCatalog::empty();
+    catalog.insert(
+        MusicMode::Downtown,
+        vec!["dt_a.wav".into(), "dt_b.wav".into()],
+    );
+    catalog.insert(
+        MusicMode::MagicTownBuild,
+        vec!["mm_build_a.wav".into(), "mm_build_b.wav".into()],
+    );
+    catalog.insert(
+        MusicMode::MagicTownBuy,
+        vec!["mm_buy_a.wav".into(), "mm_buy_b.wav".into()],
+    );
+
+    let mut files = BTreeMap::new();
+    for name in [
+        "dt_a.wav",
+        "dt_b.wav",
+        "mm_build_a.wav",
+        "mm_build_b.wav",
+        "mm_buy_a.wav",
+        "mm_buy_b.wav",
+    ] {
+        files.insert(
+            name.to_owned(),
+            make_wav(RATE, 2, RATE as usize * 5, 25_000),
+        );
+    }
+
+    let mut player = ModeMusicPlayer::new(catalog, files, 13);
+    player.set_crossfade_ms(20);
+
+    // Downtown -> Options -> Downtown re-enters station selection (`0x57550d`),
+    // picking the other track from the 2-track non-repeating shuffle.
+    player.set_mode(MusicMode::Downtown);
+    let dt_first = player.current_track().unwrap().to_owned();
+    player.set_mode(MusicMode::Options);
+    assert_eq!(player.current_track(), Some(dt_first.as_str()));
+    player.set_mode(MusicMode::Downtown);
+    assert_ne!(player.current_track(), Some(dt_first.as_str()));
+
+    // MagicTownBuild -> Options -> MagicTownBuy re-enters Buy selection (`0x5754b4`),
+    // whereas direct MagicTownBuild -> MagicTownBuy preserves the deck (`0x575467`).
+    player.set_mode(MusicMode::MagicTownBuild);
+    let mm_build = player.current_track().unwrap().to_owned();
+    player.set_mode(MusicMode::MagicTownBuy);
+    assert_eq!(player.current_track(), Some(mm_build.as_str()));
+    player.set_mode(MusicMode::Options);
+    player.set_mode(MusicMode::MagicTownBuy);
+    assert!(
+        player
+            .current_track()
+            .is_some_and(|t| t.starts_with("mm_buy_")),
+        "MagicTownBuild -> Options -> MagicTownBuy must enter Buy selector"
+    );
+
+    // Overlapping decks summing above i16::MAX must cancel against a negative
+    // destination sample before clamping (no premature i16 clip).
+    let mut cat2 = ModeCatalog::empty();
+    cat2.insert(MusicMode::Buy, vec!["hi1.wav".into()]);
+    cat2.insert(MusicMode::Neighborhood, vec!["hi2.wav".into()]);
+    let mut f2 = BTreeMap::new();
+    f2.insert("hi1.wav".into(), make_wav(1000, 2, 1000, 20_000));
+    f2.insert("hi2.wav".into(), make_wav(1000, 2, 1000, 20_000));
+    let mut p2 = ModeMusicPlayer::with_rate(cat2, f2, 1000, 1);
+    // Start Buy at full gain, crossfade slowly (1000 ms) into Neighborhood,
+    // enter Live (marks Neighborhood stop_at_zero while Buy still fades slowly),
+    // then FamilyBin -> Neighborhood with a fast 10 ms fade-in so after 10
+    // frames Neighborhood (20_000) + fading Buy (~19_800) ≈ 39_800 > i16::MAX.
+    p2.set_crossfade_ms(0);
+    p2.set_mode(MusicMode::Buy);
+    p2.set_crossfade_ms(1000);
+    p2.set_mode(MusicMode::Neighborhood);
+    p2.set_mode(MusicMode::Live);
+    p2.set_mode(MusicMode::FamilyBin);
+    p2.set_crossfade_ms(10);
+    p2.set_mode(MusicMode::Neighborhood);
+    let _ = p2.render_stereo(10);
+    let mut dst = vec![-10_000i16; 2];
+    p2.mix_into_stereo(&mut dst);
+    // Premature i16 clamping of ~39_800 would yield 32_767 - 10_000 = 22_767;
+    // accumulating in i64 before clamping yields ~29_800.
+    assert!(
+        dst[0] > 28_000,
+        "overlapping decks summing > i16::MAX must cancel against -10_000 without premature clamp: got {}",
+        dst[0]
+    );
 }
 
 #[test]

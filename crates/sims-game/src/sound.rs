@@ -55,7 +55,7 @@ use sims_audio::levels;
 use sims_audio::module::Module;
 use sims_audio::music::{ALL_EXPANSIONS, ModeCatalog, ModeMusicPlayer, MusicMode};
 use sims_audio::placement::Projection;
-use sims_audio::player::{Player, RATE, VOLUME_STEPS};
+use sims_audio::player::{Player, RATE, SPL_NORMAL, VOLUME_STEPS};
 use sims_audio::radio::{BuiltinStation, RadioCatalog, RadioPlayer, SpatialAttenuation, StationId};
 use sims_audio::sources::{FIELDS, NO_ROOM, Snapshot};
 use sims_audio::stations::StationLists;
@@ -348,6 +348,21 @@ pub fn speed_register(speed: Speed) -> i32 {
     }
 }
 
+/// Maps a lot ID to Complete Collection 1.91's numeric `kAmbienceMode` index
+/// (`0x4f2419..0x4f2468`):
+/// - `28..=29 | 46..=48` -> `1` (beach; also arms the beach loop at `0x57492a`),
+/// - `21..=27 | 30 | 43..=45` -> `2` (park),
+/// - `90..=92` -> `3` (magic residential),
+/// - all other lots (including `93..=98`, `40..=42`, `81..=89`, residential) -> `0` (backyard).
+pub const fn ambience_mode_for_lot(lot_id: i16) -> u32 {
+    match lot_id {
+        28..=29 | 46..=48 => 1,
+        21..=27 | 30 | 43..=45 => 2,
+        90..=92 => 3,
+        _ => 0,
+    }
+}
+
 /// The sound events the window sends when opening a residential lot
 /// directly into live mode: neighbourhood mode (`bkground_nhood1`,
 /// unlocking music mode tracking as entering from the neighbourhood
@@ -442,9 +457,11 @@ pub struct Feed {
     volumes: [u8; 3],
     /// The last streaming mode-music station sent to the mixer.
     music_mode: Option<MusicMode>,
+    /// The last native 1.91 FSC ambience mode (`0..=3`) sent to the mixer.
+    ambience_mode: Option<u32>,
     /// The last lot environmental ambience zone sent to the mixer.
     ambience_zone: Option<AmbienceZone>,
-    /// The last zoom level (`0..=2`) sent to the mixer's ambience attenuator.
+    /// The last zoom level (`1..=3`) sent to the mixer's ambience attenuator.
     zoom: Option<u32>,
 }
 
@@ -465,19 +482,28 @@ impl Default for Feed {
             needs_pause_sync: false,
             volumes: [sims_ui::options::VOLUME_MAX; 3],
             music_mode: None,
+            ambience_mode: None,
             ambience_zone: None,
             zoom: None,
         }
     }
 }
 
-/// Maps a lot ID to its environmental [`AmbienceZone`].
+/// Maps a lot ID to its environmental [`AmbienceZone`], matching Complete
+/// Collection 1.91 (`0x4f2419..0x4f2468`) and lot terrain assignments:
+/// - `28..=29 | 46..=48` -> [`AmbienceZone::VacationBeach`] (Downtown & Vacation sand/beach)
+/// - `21..=27 | 30` -> [`AmbienceZone::Downtown`]
+/// - `40..=42` -> [`AmbienceZone::VacationSnow`] (snow mountain lots)
+/// - `43..=45` -> [`AmbienceZone::VacationForest`] (woodland/camping lots)
+/// - `81..=89` -> [`AmbienceZone::StudioTown`]
+/// - `90..=98` -> [`AmbienceZone::MagicTown`]
+/// - everything else -> [`AmbienceZone::Residential`]
 pub fn ambience_zone_for_lot(lot_id: i16) -> AmbienceZone {
     match lot_id {
-        21..=30 => AmbienceZone::Downtown,
-        40..=42 => AmbienceZone::VacationBeach,
+        28..=29 | 46..=48 => AmbienceZone::VacationBeach,
+        21..=27 | 30 => AmbienceZone::Downtown,
+        40..=42 => AmbienceZone::VacationSnow,
         43..=45 => AmbienceZone::VacationForest,
-        46..=48 => AmbienceZone::VacationSnow,
         81..=89 => AmbienceZone::StudioTown,
         90..=98 => AmbienceZone::MagicTown,
         _ => AmbienceZone::Residential,
@@ -549,27 +575,87 @@ pub fn station_for_sound_event(name: &str) -> Option<BuiltinStation> {
     }
 }
 
-/// Maps a live-lot control panel mode and lot ID to its 1.91 [`MusicMode`].
-pub fn lot_music_mode(mode: Mode, lot_id: i16) -> MusicMode {
-    let magic = (90..=98).contains(&lot_id);
-    match mode {
-        Mode::Live => MusicMode::Live,
-        Mode::Buy => {
-            if magic {
-                MusicMode::MagicTownBuy
-            } else {
-                MusicMode::Buy
-            }
-        }
-        Mode::Build => {
-            if magic {
-                MusicMode::MagicTownBuild
-            } else {
-                MusicMode::Build
-            }
-        }
-        Mode::Options => MusicMode::Options,
+/// Reads `game`'s active lot zoning code (`0x42b9e3`: `Some(1)` = residential,
+/// `Some(2)` = community, `None` = unzoned; lot `0` maps to `Some(1)`).
+pub fn lot_zoning_for_game(game: &crate::Game) -> Option<i32> {
+    let lot_id = game.lot().lot_id();
+    if lot_id == 0 {
+        Some(1)
+    } else {
+        game.lot().program().zoning.get(&lot_id).copied()
     }
+}
+
+/// Whether `lot_id` with `zoning` (`0x42b9e3`) is a community/destination lot
+/// (`[house + 0x50] == 1` at `0x4ce6ed` / `0x4ce77d`).
+fn is_community_lot(lot_id: i16, zoning: Option<i32>) -> bool {
+    zoning == Some(2) || matches!(lot_id, 21..=30 | 40..=49 | 81..=89 | 93..=98)
+}
+
+/// Maps a lot's control panel mode, lot ID, and zoning (`0x42b9e3`:
+/// `Some(1)` residential, `Some(2)` community, `None` unzoned) to its
+/// Complete Collection 1.91 [`MusicMode`] transition (`0x4ce6cc..0x4ce81b`):
+/// - `Mode::Live` -> `Some(MusicMode::Live)` (`0x4ce6cc`)
+/// - `Mode::Options` -> `Some(MusicMode::Options)` (`0x4ce7b5`)
+/// - Community / destination lots (`[house + 0x50] == 1`) in `Mode::Buy`:
+///   - `40..=49` (`0x4074c8`) -> `Some(MusicMode::Vacation)`
+///   - `zoning == Some(2)` outside `93..=98` (`0x4ce7e5` -> `0x40747c`) -> `Some(MusicMode::Unleashed)`
+///   - `81..=89` (`0x4074b1`) -> `Some(MusicMode::Superstar)`
+///   - `93..=98` (`0x428825`) -> `Some(MusicMode::MagicTown)`
+///   - remaining community lots (`21..=30`, `0x4ce752`) -> `Some(MusicMode::Downtown)`
+/// - Community / destination lots in `Mode::Build` (`0x4ce77d..0x4ce781`) ->
+///   `None` (1.91 exits without changing music).
+/// - Residential / unzoned lots (`[house + 0x50] == 0`):
+///   - `90..=92` (`0x4ce805`) -> `MagicTownBuy` / `MagicTownBuild`
+///   - all other lots -> `Buy` / `Build`
+pub fn lot_music_mode_for_lot(mode: Mode, lot_id: i16, zoning: Option<i32>) -> Option<MusicMode> {
+    let community = is_community_lot(lot_id, zoning);
+    match mode {
+        Mode::Live => Some(MusicMode::Live),
+        Mode::Options => Some(MusicMode::Options),
+        Mode::Buy if community => {
+            if (40..=49).contains(&lot_id) {
+                Some(MusicMode::Vacation)
+            } else if zoning == Some(2) && !(93..=98).contains(&lot_id) {
+                Some(MusicMode::Unleashed)
+            } else if (81..=89).contains(&lot_id) {
+                Some(MusicMode::Superstar)
+            } else if (93..=98).contains(&lot_id) {
+                Some(MusicMode::MagicTown)
+            } else {
+                Some(MusicMode::Downtown)
+            }
+        }
+        Mode::Buy => {
+            if (90..=92).contains(&lot_id) {
+                Some(MusicMode::MagicTownBuy)
+            } else {
+                Some(MusicMode::Buy)
+            }
+        }
+        Mode::Build if community => None,
+        Mode::Build => {
+            if (90..=92).contains(&lot_id) {
+                Some(MusicMode::MagicTownBuild)
+            } else {
+                Some(MusicMode::Build)
+            }
+        }
+    }
+}
+
+/// Maps a live-lot control panel mode and lot ID to its 1.91 [`MusicMode`],
+/// inferring destination zoning for fixed destination lot ranges (`21..=30`,
+/// `40..=49`, `81..=89`, `93..=98`). Prefer [`lot_music_mode_for_lot`] when
+/// live lot zoning is available (e.g. rezoned community lots `50..=80` and
+/// community Build's no-op exit at `0x4ce77d`).
+pub fn lot_music_mode(mode: Mode, lot_id: i16) -> MusicMode {
+    let zoning = if matches!(lot_id, 21..=30 | 40..=49 | 81..=89 | 93..=98) {
+        None
+    } else {
+        Some(1)
+    };
+    lot_music_mode_for_lot(mode, lot_id, zoning).unwrap_or(MusicMode::Options)
 }
 
 impl Feed {
@@ -588,6 +674,7 @@ impl Feed {
         self.paused_for_blur = false;
         self.needs_pause_sync = true;
         self.music_mode = None;
+        self.ambience_mode = None;
         self.ambience_zone = None;
         self.zoom = None;
     }
@@ -606,6 +693,25 @@ impl Feed {
         if volumes[2] != self.volumes[2] {
             send(Input::VoxVolume(volumes[2]));
             self.volumes[2] = volumes[2];
+        }
+    }
+
+    /// Mirrors volume and mode-music inputs emitted directly by the
+    /// neighborhood shell (`NeighborhoodShell::take_audio_inputs`) so `Feed`'s
+    /// cached volume steps and music mode stay aligned with the mixer and
+    /// never re-send redundant transitions on the first lot frame.
+    pub fn observe_shell_input(&mut self, input: &Input) {
+        match input {
+            Input::FxVolume(step) => self.volumes[0] = *step,
+            Input::MusicVolume(step) => self.volumes[1] = *step,
+            Input::VoxVolume(step) => self.volumes[2] = *step,
+            Input::MusicMode(mode) => self.music_mode = Some(*mode),
+            Input::Events(events) if events.iter().any(|e| matches!(e, SoundEvent::StopAll)) => {
+                self.music_mode = None;
+                self.ambience_mode = None;
+                self.ambience_zone = None;
+            }
+            _ => {}
         }
     }
 
@@ -758,6 +864,11 @@ impl Feed {
             self.sync_sources(game, &mut send);
             if first {
                 send(Input::Events(enter_live()));
+                let desired_ambience_mode = ambience_mode_for_lot(game.lot().lot_id());
+                if desired_ambience_mode != 0 {
+                    send(Input::AmbienceMode(desired_ambience_mode));
+                }
+                self.ambience_mode = Some(desired_ambience_mode);
             }
             if game.coop_active() {
                 // Always forward refocus to the co-op focus controller even
@@ -821,6 +932,11 @@ impl Feed {
         self.sync_sources(game, &mut send);
         if first {
             send(Input::Events(enter_live()));
+            let desired_ambience_mode = ambience_mode_for_lot(game.lot().lot_id());
+            if desired_ambience_mode != 0 {
+                send(Input::AmbienceMode(desired_ambience_mode));
+            }
+            self.ambience_mode = Some(desired_ambience_mode);
         }
         self.flush_pre_pause_audio(game, &mut send);
         // Keep post-boundary sounds queued when a deferred `Pause`/`Unpause`
@@ -844,6 +960,10 @@ impl Feed {
             self.heard = Some(now);
         }
         let shot = game.shot();
+        if self.zoom != Some(shot.zoom) {
+            send(Input::Zoom(shot.zoom));
+            self.zoom = Some(shot.zoom);
+        }
         if self.shot != Some(shot) {
             send(Input::Camera);
             self.shot = Some(shot);
@@ -919,9 +1039,18 @@ impl Feed {
         if first {
             send(Input::Events(enter_live()));
         }
+        let desired_ambience_mode = ambience_mode_for_lot(game.lot().lot_id());
+        if self.ambience_mode != Some(desired_ambience_mode) {
+            if !first || desired_ambience_mode != 0 {
+                send(Input::AmbienceMode(desired_ambience_mode));
+            }
+            self.ambience_mode = Some(desired_ambience_mode);
+        }
         self.sync_volumes(game, &mut send);
-        let desired_music = lot_music_mode(game.mode(), game.lot().lot_id());
-        if self.music_mode != Some(desired_music) {
+        if let Some(desired_music) =
+            lot_music_mode_for_lot(game.mode(), game.lot().lot_id(), lot_zoning_for_game(game))
+            && self.music_mode != Some(desired_music)
+        {
             send(Input::MusicMode(desired_music));
             self.music_mode = Some(desired_music);
         }
@@ -1078,11 +1207,13 @@ pub enum Input {
     VoxVolume(u8),
     /// Streaming mode music transition (`kSetMusicMode`, `0x575170`).
     MusicMode(MusicMode),
+    /// Native 1.91 FSC ambience score mode (`0..=3`, `kSetAmbienceMode` at `0x573f7a`).
+    AmbienceMode(u32),
     /// Environmental lot ambience zone (`Residential`, `Downtown`, `Vacation*`,
     /// `StudioTown`, `MagicTown`).
     AmbienceZone(AmbienceZone),
-    /// Camera zoom level (`0` = Far, `1` = Medium, `2` = Near) for environmental
-    /// ambience attenuation.
+    /// Camera zoom level (`1` = Far, `2` = Medium, `3` = Near, matching
+    /// [`sims_render::Zoom::level`]) for environmental ambience attenuation.
     Zoom(u32),
     /// Tunes an in-lot stereo or TV emitter (`object_id`) to `station`.
     RadioTune {
@@ -1381,17 +1512,9 @@ impl Mixer {
             if read == 0 || vox_step == 0 {
                 continue;
             }
-            let spatial = voice.object.map(|obj| {
-                let key = obj as i32;
-                self.sources
-                    .screen
-                    .get(&key)
-                    .and_then(|proj| {
-                        let level = self.sources.positions.get(&key).map_or(1, |pos| pos[2]);
-                        SpatialAttenuation::from_projection(20, level, proj).ok()
-                    })
-                    .unwrap_or(SpatialAttenuation::FULL)
-            });
+            let spatial = voice
+                .object
+                .map(|obj| spatial_for_object(&self.sources, obj));
             let [left_gain, right_gain] = voice_stereo_gains(vox_step, spatial);
             if left_gain <= 0.0 && right_gain <= 0.0 {
                 continue;
@@ -1426,14 +1549,7 @@ impl Mixer {
     }
 
     fn spatial_for_emitter(&self, emitter_id: u32) -> SpatialAttenuation {
-        let key = emitter_id as i32;
-        if let Some(proj) = self.sources.screen.get(&key) {
-            let level = self.sources.positions.get(&key).map_or(1, |pos| pos[2]);
-            if let Ok(spatial) = SpatialAttenuation::from_projection(20, level, proj) {
-                return spatial;
-            }
-        }
-        SpatialAttenuation::FULL
+        spatial_for_object(&self.sources, emitter_id)
     }
 
     fn refresh_radio_spatial(&mut self) {
@@ -1491,7 +1607,11 @@ impl Mixer {
                         SoundEvent::Play { object, name } => {
                             if let Some(bank) = &mut self.open_pack_bank {
                                 let obj = (*object != 0).then_some(*object);
-                                if bank.trigger(name, obj) {
+                                if !self.active {
+                                    if bank.clips.contains_key(&name.to_ascii_lowercase()) {
+                                        continue;
+                                    }
+                                } else if bank.trigger(name, obj) {
                                     continue;
                                 }
                             }
@@ -1506,17 +1626,27 @@ impl Mixer {
                                 && self.radio.skip_track(*object)
                             {
                                 continue;
-                            } else if let Some(clip) = self.voices.resolve_path(name)
-                                && let Ok(stream) =
+                            } else if let Some(clip) = self.voices.resolve_path(name) {
+                                // Match 1.91 kind 25 (`0x573c64`): skip one-shot voice
+                                // starts while window focus is inactive rather than
+                                // queueing a burst that plays on refocus.
+                                if !self.active {
+                                    continue;
+                                }
+                                if let Ok(stream) =
                                     self.voices.open_stream(clip, VoicePitch::NATIVE, RATE)
-                            {
-                                let obj = (*object != 0).then_some(*object);
-                                self.start_voice_stream(stream, obj);
-                                continue;
+                                {
+                                    let obj = (*object != 0).then_some(*object);
+                                    self.start_voice_stream(stream, obj);
+                                    continue;
+                                }
                             }
                         }
                     }
                     self.player.handle(event, &*self.sources);
+                }
+                if self.music.is_playing() {
+                    self.player.stop_main_music();
                 }
             }
             Input::Hour(hour) => {
@@ -1565,7 +1695,15 @@ impl Mixer {
             Input::Speed(speed) => self
                 .player
                 .set_global(SPEED_REGISTER, speed_register(speed)),
-            Input::MusicMode(mode) => self.music.set_mode(mode),
+            Input::MusicMode(mode) => {
+                self.music.set_mode(mode);
+                if self.music.is_playing() {
+                    self.player.stop_main_music();
+                }
+            }
+            Input::AmbienceMode(mode) => {
+                self.player.set_ambience_mode_id(mode, &*self.sources);
+            }
             Input::AmbienceZone(zone) => {
                 self.ambience_active = true;
                 self.ambience.set_zone(zone);
@@ -1598,6 +1736,9 @@ impl Mixer {
                 seed,
                 object,
             } => {
+                if !self.active {
+                    return;
+                }
                 let clip = self
                     .voices
                     .pick(voice, category.as_deref(), seed)
@@ -1671,7 +1812,15 @@ impl Mixer {
         self.player.render_stereo_into(frames, &*self.sources, out);
         self.music.mix_into_stereo(out);
         self.radio.mix_into_stereo(out);
-        self.ambience.mix_into_stereo(out);
+        // When HIT's native FSC ambience score is started, skip layering the
+        // fallback streaming bed so beach/outdoor loops never double up.
+        if !self
+            .player
+            .ambience()
+            .is_some_and(sims_audio::ambience::Fresh::is_started)
+        {
+            self.ambience.mix_into_stereo(out);
+        }
         self.mix_active_voices(out);
         self.mix_open_pack_clips(out);
     }
@@ -1684,28 +1833,32 @@ impl Mixer {
             return;
         }
         let fx_step = self.player.fx_volume_step();
-        let gain = if fx_step == 0 {
-            0.0f32
-        } else {
-            (VOLUME_STEPS[usize::from(fx_step.min(10))] as f32 / 1024.0).clamp(0.0, 1.0)
-        };
         let frames = out.len() / 2;
+        if frames == 0 {
+            return;
+        }
         for clip in &mut bank.active {
             if clip.object.is_some() && self.paused_by_game {
                 continue;
             }
             let remaining = clip.samples.len().saturating_sub(clip.cursor);
             let n = remaining.min(frames);
-            if gain > 0.0 {
+            let spatial = clip
+                .object
+                .map(|obj| spatial_for_object(&self.sources, obj));
+            let [left_gain, right_gain] = slider_stereo_gains(fx_step, spatial);
+            if left_gain > 0.0 || right_gain > 0.0 {
                 for i in 0..n {
-                    let s = (f32::from(clip.samples[clip.cursor + i]) * gain).round() as i32;
+                    let s = f32::from(clip.samples[clip.cursor + i]);
                     let li = i * 2;
                     let ri = li + 1;
-                    out[li] = (i32::from(out[li]) + s)
-                        .clamp(i32::from(i16::MIN), i32::from(i16::MAX))
+                    out[li] = (f32::from(out[li]) + s * left_gain)
+                        .round()
+                        .clamp(f32::from(i16::MIN), f32::from(i16::MAX))
                         as i16;
-                    out[ri] = (i32::from(out[ri]) + s)
-                        .clamp(i32::from(i16::MIN), i32::from(i16::MAX))
+                    out[ri] = (f32::from(out[ri]) + s * right_gain)
+                        .round()
+                        .clamp(f32::from(i16::MIN), f32::from(i16::MAX))
                         as i16;
                 }
             }
@@ -1740,25 +1893,50 @@ impl Mixer {
     }
 }
 
-/// Converts a 1.91 `vox_volume_step` (`0..=10`) and optional [`SpatialAttenuation`]
-/// (`volume: 0..=1024`, `pan: 0..=1024` with `512` at center) into linear `[left, right]`
-/// stereo gains using the exact same [`sims_audio::levels`] conversion as [`RadioPlayer`].
-pub fn voice_stereo_gains(vox_step: u8, spatial: Option<SpatialAttenuation>) -> [f32; 2] {
-    let vox_vol = VOLUME_STEPS[usize::from(vox_step.min(10))];
-    if vox_vol <= 0 {
+/// Computes 1.91 screen-space [`SpatialAttenuation`] for `object_id` from
+/// `sources` (`placement::project` with `SPL_NORMAL`), falling back to
+/// `SpatialAttenuation::FULL` when the object has no screen projection.
+fn spatial_for_object(sources: &Snapshot, object_id: u32) -> SpatialAttenuation {
+    let key = object_id as i32;
+    if let Some(proj) = sources.screen.get(&key) {
+        let level = sources
+            .positions
+            .get(&key)
+            .map_or(proj.shown_level, |pos| pos[2]);
+        if let Ok(spatial) = SpatialAttenuation::from_projection(SPL_NORMAL, level, proj) {
+            return spatial;
+        }
+    }
+    SpatialAttenuation::FULL
+}
+
+/// Converts a 1.91 slider step (`0..=10`, [`VOLUME_STEPS`] at `0x67156c`) and
+/// optional [`SpatialAttenuation`] (`volume: 0..=1024`, `pan: 0..=1024` with
+/// `512` at center) into linear `[left, right]` stereo gains using 1.91's exact
+/// DirectSound logarithmic dB curve ([`sims_audio::levels`]).
+pub fn slider_stereo_gains(step: u8, spatial: Option<SpatialAttenuation>) -> [f32; 2] {
+    let group_vol = VOLUME_STEPS[usize::from(step.min(10))];
+    if group_vol <= 0 {
         return [0.0, 0.0];
     }
     let spatial = spatial.unwrap_or(SpatialAttenuation::FULL);
     if spatial.volume <= 0 {
         return [0.0, 0.0];
     }
-    let eff_vol = (i64::from(spatial.volume) * i64::from(vox_vol)) / 1024;
+    let eff_vol = (i64::from(spatial.volume) * i64::from(group_vol)) / 1024;
     if eff_vol <= 0 {
         return [0.0, 0.0];
     }
     let att = levels::attenuation(eff_vol, 1024);
     let [gl, gr] = levels::gains(att, levels::pan(spatial.pan));
     [gl as f32 / 65536.0, gr as f32 / 65536.0]
+}
+
+/// Converts a 1.91 `vox_volume_step` (`0..=10`) and optional [`SpatialAttenuation`]
+/// (`volume: 0..=1024`, `pan: 0..=1024` with `512` at center) into linear `[left, right]`
+/// stereo gains using the exact same [`sims_audio::levels`] conversion as [`RadioPlayer`].
+pub fn voice_stereo_gains(vox_step: u8, spatial: Option<SpatialAttenuation>) -> [f32; 2] {
+    slider_stereo_gains(vox_step, spatial)
 }
 
 #[cfg(test)]
@@ -1979,5 +2157,274 @@ mod tests {
             [cl, cr],
             "UI/CAF preview must be centered at full volume"
         );
+    }
+
+    #[test]
+    fn ambience_zone_and_mode_match_191_lot_assignments() {
+        // 0x4f2419..0x4f2468: waterfront downtown (28..=29) & beach resort (46..=48) -> mode 1
+        for lot in [28, 29, 46, 47, 48] {
+            assert_eq!(ambience_zone_for_lot(lot), AmbienceZone::VacationBeach);
+            assert_eq!(ambience_mode_for_lot(lot), 1);
+        }
+        // Inland downtown (21..=27, 30) & forest resort (43..=45) -> mode 2
+        for lot in [21, 25, 27, 30] {
+            assert_eq!(ambience_zone_for_lot(lot), AmbienceZone::Downtown);
+            assert_eq!(ambience_mode_for_lot(lot), 2);
+        }
+        for lot in [43, 44, 45] {
+            assert_eq!(ambience_zone_for_lot(lot), AmbienceZone::VacationForest);
+            assert_eq!(ambience_mode_for_lot(lot), 2);
+        }
+        // Snow resort (40..=42) -> snow zone, backyard FSC mode 0
+        for lot in [40, 41, 42] {
+            assert_eq!(ambience_zone_for_lot(lot), AmbienceZone::VacationSnow);
+            assert_eq!(ambience_mode_for_lot(lot), 0);
+        }
+        // Studio district (81..=89) -> mode 0
+        assert_eq!(ambience_zone_for_lot(85), AmbienceZone::StudioTown);
+        assert_eq!(ambience_mode_for_lot(85), 0);
+        // Magic residential (90..=92) -> mode 3; community (93..=98) -> mode 0 (`0x4f244b`)
+        for lot in [90, 91, 92] {
+            assert_eq!(ambience_zone_for_lot(lot), AmbienceZone::MagicTown);
+            assert_eq!(ambience_mode_for_lot(lot), 3);
+        }
+        for lot in [93, 95, 98] {
+            assert_eq!(ambience_zone_for_lot(lot), AmbienceZone::MagicTown);
+            assert_eq!(ambience_mode_for_lot(lot), 0);
+        }
+        assert_eq!(ambience_zone_for_lot(5), AmbienceZone::Residential);
+        assert_eq!(ambience_mode_for_lot(5), 0);
+    }
+
+    #[test]
+    fn lot_music_mode_matches_191_residential_and_community_rules() {
+        // Residential lots (including magic residential 90..=92, 0x4ce805)
+        assert_eq!(
+            lot_music_mode_for_lot(Mode::Live, 5, Some(1)),
+            Some(MusicMode::Live)
+        );
+        assert_eq!(
+            lot_music_mode_for_lot(Mode::Buy, 5, Some(1)),
+            Some(MusicMode::Buy)
+        );
+        assert_eq!(
+            lot_music_mode_for_lot(Mode::Build, 5, Some(1)),
+            Some(MusicMode::Build)
+        );
+        assert_eq!(
+            lot_music_mode_for_lot(Mode::Options, 5, Some(1)),
+            Some(MusicMode::Options)
+        );
+        // Unzoned non-destination lots follow residential Buy/Build (not Unleashed).
+        assert_eq!(
+            lot_music_mode_for_lot(Mode::Buy, 69, None),
+            Some(MusicMode::Buy)
+        );
+        assert_eq!(
+            lot_music_mode_for_lot(Mode::Build, 69, None),
+            Some(MusicMode::Build)
+        );
+        for lot in 90..=92 {
+            assert_eq!(
+                lot_music_mode_for_lot(Mode::Buy, lot, Some(1)),
+                Some(MusicMode::MagicTownBuy)
+            );
+            assert_eq!(
+                lot_music_mode_for_lot(Mode::Build, lot, Some(1)),
+                Some(MusicMode::MagicTownBuild)
+            );
+        }
+
+        // Community / destination Buy (`0x4ce6ed..0x4ce758`):
+        assert_eq!(
+            lot_music_mode_for_lot(Mode::Buy, 25, None),
+            Some(MusicMode::Downtown)
+        );
+        assert_eq!(
+            lot_music_mode_for_lot(Mode::Buy, 42, None),
+            Some(MusicMode::Vacation)
+        );
+        assert_eq!(
+            lot_music_mode_for_lot(Mode::Buy, 69, Some(2)),
+            Some(MusicMode::Unleashed)
+        );
+        assert_eq!(
+            lot_music_mode_for_lot(Mode::Buy, 85, None),
+            Some(MusicMode::Superstar)
+        );
+        assert_eq!(
+            lot_music_mode_for_lot(Mode::Buy, 95, Some(2)),
+            Some(MusicMode::MagicTown)
+        );
+        assert_eq!(
+            lot_music_mode_for_lot(Mode::Buy, 95, None),
+            Some(MusicMode::MagicTown)
+        );
+
+        // Community / destination Build (`0x4ce77d..0x4ce781`): exits without changing music.
+        for (lot, zoning) in [
+            (25, None),
+            (42, None),
+            (69, Some(2)),
+            (85, None),
+            (95, Some(2)),
+        ] {
+            assert_eq!(
+                lot_music_mode_for_lot(Mode::Build, lot, zoning),
+                None,
+                "community Build on lot {lot} must leave music untouched"
+            );
+        }
+
+        // Rezoned residential lot 69 uses residential Buy/Build music.
+        assert_eq!(
+            lot_music_mode_for_lot(Mode::Buy, 69, Some(1)),
+            Some(MusicMode::Buy)
+        );
+        assert_eq!(
+            lot_music_mode_for_lot(Mode::Build, 69, Some(1)),
+            Some(MusicMode::Build)
+        );
+        // Lot-ID helper infers fixed destination zoning accurately.
+        assert_eq!(lot_music_mode(Mode::Buy, 25), MusicMode::Downtown);
+        assert_eq!(lot_music_mode(Mode::Buy, 46), MusicMode::Vacation);
+        assert_eq!(lot_music_mode(Mode::Buy, 82), MusicMode::Superstar);
+        assert_eq!(lot_music_mode(Mode::Buy, 95), MusicMode::MagicTown);
+        assert_eq!(lot_music_mode(Mode::Buy, 91), MusicMode::MagicTownBuy);
+    }
+
+    #[test]
+    fn open_pack_mixer_uses_directsound_db_curve_spatial_pan_and_focus_gating() {
+        let make_mono_wav = |sample: i16, frames: usize| -> Vec<u8> {
+            let data_bytes = (frames * 2) as u32;
+            let mut out = Vec::with_capacity(44 + data_bytes as usize);
+            out.extend_from_slice(b"RIFF");
+            out.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+            out.extend_from_slice(b"WAVEfmt ");
+            out.extend_from_slice(&16u32.to_le_bytes());
+            out.extend_from_slice(&1u16.to_le_bytes());
+            out.extend_from_slice(&1u16.to_le_bytes());
+            out.extend_from_slice(&RATE.to_le_bytes());
+            out.extend_from_slice(&(RATE * 2).to_le_bytes());
+            out.extend_from_slice(&2u16.to_le_bytes());
+            out.extend_from_slice(&16u16.to_le_bytes());
+            out.extend_from_slice(b"data");
+            out.extend_from_slice(&data_bytes.to_le_bytes());
+            for _ in 0..frames {
+                out.extend_from_slice(&sample.to_le_bytes());
+            }
+            out
+        };
+
+        let mut wavs = BTreeMap::new();
+        wavs.insert("beep".to_owned(), make_mono_wav(10_000, 128));
+        let mut mixer = Mixer::open_pack(&wavs);
+
+        // Place object 7 on the far left of the screen at Near zoom on floor 0.
+        let mut snap = Snapshot::default();
+        snap.positions.insert(7, [10, 10, 0]);
+        snap.screen.insert(
+            7,
+            Projection {
+                at: [0, 300],
+                screen: [800, 600],
+                zoom: 3,
+                shown_level: 0,
+            },
+        );
+        mixer.input(Input::Sources(Arc::new(snap)));
+        mixer.input(Input::FxVolume(5));
+        mixer.input(Input::Events(vec![SoundEvent::Play {
+            object: 7,
+            name: "beep".into(),
+        }]));
+        let pcm = mixer.render(16);
+        let [gl, gr] = slider_stereo_gains(
+            5,
+            Some(
+                SpatialAttenuation::from_projection(
+                    SPL_NORMAL,
+                    0,
+                    &Projection {
+                        at: [0, 300],
+                        screen: [800, 600],
+                        zoom: 3,
+                        shown_level: 0,
+                    },
+                )
+                .unwrap(),
+            ),
+        );
+        assert_eq!(pcm[0], (10_000.0 * gl).round() as i16);
+        assert_eq!(pcm[1], (10_000.0 * gr).round() as i16);
+        assert!(
+            pcm[0] > 0 && pcm[0] > pcm[1],
+            "left-of-center emitter must favor left channel: [{}, {}]",
+            pcm[0],
+            pcm[1]
+        );
+
+        // Moving to another floor (shown_level = 1 vs object level = 0) attenuates by 3/5.
+        let mut other_floor = Snapshot::default();
+        other_floor.positions.insert(7, [10, 10, 0]);
+        other_floor.screen.insert(
+            7,
+            Projection {
+                at: [400, 300],
+                screen: [800, 600],
+                zoom: 3,
+                shown_level: 0,
+            },
+        );
+        mixer.input(Input::Events(vec![SoundEvent::StopAll]));
+        mixer.input(Input::FxVolume(10));
+        mixer.input(Input::Sources(Arc::new(other_floor.clone())));
+        mixer.input(Input::Events(vec![SoundEvent::Play {
+            object: 7,
+            name: "beep".into(),
+        }]));
+        let same_floor_pcm = mixer.render(16);
+        other_floor.screen.get_mut(&7).unwrap().shown_level = 1;
+        mixer.input(Input::Sources(Arc::new(other_floor)));
+        let diff_floor_pcm = mixer.render(16);
+        assert!(
+            diff_floor_pcm[0] > 0 && diff_floor_pcm[0] < same_floor_pcm[0],
+            "other-floor attenuation must reduce amplitude: same={}, diff={}",
+            same_floor_pcm[0],
+            diff_floor_pcm[0]
+        );
+
+        // Unfocused (`Active(false)`) must drop new one-shot clips rather than
+        // queueing them to blast on refocus.
+        mixer.input(Input::Events(vec![SoundEvent::StopAll]));
+        mixer.input(Input::Active(false));
+        mixer.input(Input::Events(vec![SoundEvent::Play {
+            object: 7,
+            name: "beep".into(),
+        }]));
+        assert_eq!(mixer.active_open_pack_clips(), 0);
+        mixer.input(Input::Active(true));
+        assert!(mixer.render(16).iter().all(|&s| s == 0));
+    }
+
+    #[test]
+    fn feed_observe_shell_input_tracks_volumes_music_mode_and_stop_all() {
+        let mut feed = Feed::default();
+        feed.observe_shell_input(&Input::FxVolume(4));
+        feed.observe_shell_input(&Input::MusicVolume(6));
+        feed.observe_shell_input(&Input::VoxVolume(8));
+        feed.observe_shell_input(&Input::MusicMode(MusicMode::Neighborhood));
+        assert_eq!(feed.volumes, [4, 6, 8]);
+        assert_eq!(feed.music_mode, Some(MusicMode::Neighborhood));
+
+        let mut sent = Vec::new();
+        feed.sync_volume_steps([4, 6, 8], |input| sent.push(input));
+        assert!(
+            sent.is_empty(),
+            "already-synced shell volumes must not re-send"
+        );
+
+        feed.observe_shell_input(&Input::Events(vec![SoundEvent::StopAll]));
+        assert_eq!(feed.music_mode, None);
     }
 }

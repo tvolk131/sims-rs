@@ -578,7 +578,13 @@ impl NeighborhoodShell {
             ActiveScreen::Neighborhood => music_mode_for_kind(self.kind),
             ActiveScreen::FamilyBin | ActiveScreen::CreateFamily(_) => MusicMode::FamilyBin,
             ActiveScreen::Lot(session) => {
-                sound::lot_music_mode(session.game.mode(), session.game.lot().lot_id())
+                let lot_id = session.game.lot().lot_id();
+                let zoning = sound::lot_zoning_for_game(&session.game);
+                sound::lot_music_mode_for_lot(session.game.mode(), lot_id, zoning)
+                    .or_else(|| {
+                        sound::lot_music_mode_for_lot(sims_ui::command::Mode::Buy, lot_id, zoning)
+                    })
+                    .unwrap_or(MusicMode::None)
             }
         }
     }
