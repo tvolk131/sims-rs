@@ -181,8 +181,16 @@ fn bench_layout_sizes_and_world_clone() {
             .unwrap_or_else(|e| panic!("{} boots: {e}", house.display()));
         lot.wait_for_answers();
         while lot.ticks() < 3000 {
-            if let Err(StepError::Asking { .. }) = lot.step_play() {
-                answer_waiting(&mut lot);
+            match lot.step_play() {
+                Ok(_) => {}
+                Err(StepError::Asking { .. }) => {
+                    answer_waiting(&mut lot);
+                }
+                Err(error) => panic!(
+                    "{} halted at tick {}: {error}",
+                    house.display(),
+                    lot.ticks()
+                ),
             }
         }
         let world = lot.world();

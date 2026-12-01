@@ -247,7 +247,7 @@ impl Interpreter<'_> {
 
         // 6. The head (0x590768, 0x5904d2, 0x590b27).
         self.look(world, id, &mut a)?;
-        world.animators.insert(id, a);
+        world.animators.set(id, a);
         Ok(())
     }
 }

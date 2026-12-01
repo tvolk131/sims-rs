@@ -110,7 +110,7 @@ impl Machine<'_, '_> {
             .cloned()
             .unwrap_or(LOADED);
         let flow = self.animate(&mut animator, operands)?;
-        self.world.animators.insert(self.me, animator);
+        self.world.animators.set(self.me, animator);
         Ok(flow)
     }
 

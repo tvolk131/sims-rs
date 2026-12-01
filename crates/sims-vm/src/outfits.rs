@@ -1595,7 +1595,7 @@ pub(crate) fn dress_person(
         let mut outfit = world.person_outfits.remove(&person_id).unwrap_or_default();
         outfit.initialized = true;
         if outfit.last_dressed[0] == i32::from(raw_suit) {
-            world.person_outfits.insert(person_id, outfit);
+            world.person_outfits.set(person_id, outfit);
             return Ok(());
         }
         outfit.last_dressed[0] = i32::from(raw_suit);
@@ -1608,7 +1608,7 @@ pub(crate) fn dress_person(
             &suit,
             &tex,
         );
-        world.person_outfits.insert(person_id, outfit);
+        world.person_outfits.set(person_id, outfit);
         return Ok(());
     }
 
@@ -1641,7 +1641,7 @@ pub(crate) fn dress_person(
     // 0x58a2ed..0x58a333: when `force == false` and `[ebx + 0x1b0..0x1bc]`
     // match `(data[8], data[21], data[22], data[23])`, exit immediately.
     if !force && outfit.last_dressed == dress_key {
-        world.person_outfits.insert(person_id, outfit);
+        world.person_outfits.set(person_id, outfit);
         return Ok(());
     }
     outfit.last_dressed = dress_key;
@@ -2044,6 +2044,6 @@ pub(crate) fn dress_person(
         }
     }
 
-    world.person_outfits.insert(person_id, outfit);
+    world.person_outfits.set(person_id, outfit);
     Ok(())
 }

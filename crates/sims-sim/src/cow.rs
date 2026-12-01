@@ -1000,6 +1000,18 @@ impl<K: CowKey, V: Clone> CowMap<K, V> {
 
     #[inline]
     pub fn insert(&mut self, key: K, value: V) -> Option<V> {
+        self.insert_shared(key, value).map(Arc::unwrap_or_clone)
+    }
+
+    /// [`Self::insert`] without handing back the value it replaces. A
+    /// replaced value another snapshot still shares is dropped here rather
+    /// than copied out to be dropped by the caller.
+    #[inline]
+    pub fn set(&mut self, key: K, value: V) {
+        self.insert_shared(key, value);
+    }
+
+    fn insert_shared(&mut self, key: K, value: V) -> Option<Arc<V>> {
         let inner = Arc::make_mut(&mut self.0);
         if let Some(idx) = key.dense_index() {
             let p = idx >> PAGE_SHIFT;
@@ -1015,14 +1027,14 @@ impl<K: CowKey, V: Clone> CowMap<K, V> {
                 inner.len += 1;
                 inner.keys_version = next_keys_version();
             }
-            prev.map(Arc::unwrap_or_clone)
+            prev
         } else {
             let prev = inner.overflow.insert(key, Arc::new(value));
             if prev.is_none() {
                 inner.len += 1;
                 inner.keys_version = next_keys_version();
             }
-            prev.map(Arc::unwrap_or_clone)
+            prev
         }
     }
 

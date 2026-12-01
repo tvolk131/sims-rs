@@ -38,7 +38,7 @@ use sims_content::{People, Skeleton};
 use sims_core::CrtRng;
 use sims_formats::saved_objects::{Frame, Instance, Objects, Slot};
 use sims_sim::neighbors::Neighbors;
-use sims_sim::{Object, World};
+use sims_sim::{CowBox, Object, World};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What [`Interpreter::read_objects`] did.
@@ -283,10 +283,10 @@ impl Interpreter<'_> {
                 count: 0,
             },
             files: world.skeleton_files.clone(),
-            loaded_skeletons: BTreeMap::clone(&world.loaded_indexed_skeletons),
-            loaded_suits: BTreeMap::clone(&world.loaded_indexed_suits),
-            loaded_suit_bones: BTreeMap::clone(&world.loaded_indexed_suit_bones),
-            loaded_suit_catalogs: BTreeMap::clone(&world.loaded_indexed_suit_catalogs),
+            loaded_skeletons: world.loaded_indexed_skeletons.clone(),
+            loaded_suits: world.loaded_indexed_suits.clone(),
+            loaded_suit_bones: world.loaded_indexed_suit_bones.clone(),
+            loaded_suit_catalogs: world.loaded_indexed_suit_catalogs.clone(),
             runtime_added_suits: world.runtime_added_suits.clone(),
         };
         let expansions = world.globals.get(20).copied().unwrap_or(0);
@@ -499,10 +499,10 @@ impl Interpreter<'_> {
         let count = draws.count;
         world.crt_rng = crt;
         world.skeleton_files = files;
-        world.loaded_indexed_skeletons = loaded_skeletons.into();
-        world.loaded_indexed_suits = loaded_suits.into();
-        world.loaded_indexed_suit_bones = loaded_suit_bones.into();
-        world.loaded_indexed_suit_catalogs = loaded_suit_catalogs.into();
+        world.loaded_indexed_skeletons = loaded_skeletons;
+        world.loaded_indexed_suits = loaded_suits;
+        world.loaded_indexed_suit_bones = loaded_suit_bones;
+        world.loaded_indexed_suit_catalogs = loaded_suit_catalogs;
         world.runtime_added_suits = runtime_added_suits;
         world.person_outfits.extend(person_outfits);
         for guid in dirtied_portraits {
@@ -655,10 +655,10 @@ impl Interpreter<'_> {
 struct SavedPersonRegistry<'a> {
     draws: Draws<'a>,
     files: BTreeSet<String>,
-    loaded_skeletons: BTreeMap<String, Option<String>>,
-    loaded_suits: BTreeMap<String, Option<bool>>,
-    loaded_suit_bones: BTreeMap<String, Vec<Vec<String>>>,
-    loaded_suit_catalogs: BTreeMap<String, String>,
+    loaded_skeletons: CowBox<BTreeMap<String, Option<String>>>,
+    loaded_suits: CowBox<BTreeMap<String, Option<bool>>>,
+    loaded_suit_bones: CowBox<BTreeMap<String, Vec<Vec<String>>>>,
+    loaded_suit_catalogs: CowBox<BTreeMap<String, String>>,
     runtime_added_suits: Vec<String>,
 }
 

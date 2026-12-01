@@ -262,14 +262,23 @@ impl Machine<'_, '_> {
                 }
             }
         }
-        let objects = &self.world.objects;
-        let list = self.world.instances.entry(guid).or_insert_with(|| {
-            objects
+        // Look the list up before inserting: `entry` takes the shared map
+        // `&mut` and would copy it on every walk, even one that finds its list.
+        if !self.world.instances.contains_key(&guid) {
+            let list = self
+                .world
+                .objects
                 .iter()
                 .filter(|(_, o)| o.guid == guid)
                 .map(|(&id, _)| id)
-                .collect()
-        });
+                .collect();
+            self.world.instances.insert(guid, list);
+        }
+        let list = self
+            .world
+            .instances
+            .get(&guid)
+            .map_or(&[][..], Vec::as_slice);
         let start = match current {
             0 => Some(0),
             _ => list
