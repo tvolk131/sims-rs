@@ -1880,6 +1880,11 @@ impl App {
             if let Session::Shell(shell) = &mut self.session {
                 redraw |= shell.pump_coop_restage();
             }
+            // Reconcile any lot/restore generation change (e.g. a co-op
+            // snapshot restore or restage) BEFORE dispatching the new lot's
+            // audio so `StopAll` + `reset_for_lot()` precedes the new lot's
+            // pause/sound state rather than clearing it on the next frame.
+            self.drain_shell_audio();
             if let Some(game) = self.session.game_mut()
                 && (coop_was_active
                     || game.coop_active()

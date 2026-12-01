@@ -12597,10 +12597,11 @@ fn coop_focus_pause_r23_buffered_resume_snapshot_unpause_and_cap() {
 
     // 8. Disconnecting from co-op with an answered blocking dialog while a
     //    shell modal (`set_shell_modal(true)`, e.g. Photo Album / Save Manager)
-    //    is open must NOT replay the interrupted tick behind the shell modal;
-    //    once the modal closes, `advance_while` replays it cleanly even in
-    //    Options mode.
-    {
+    //    is open must NOT replay the interrupted tick behind the shell modal
+    //    (in either Live or Options mode); once the modal closes,
+    //    `advance_while` respects the caller's `keep_going(0)` budget before
+    //    replaying cleanly.
+    for test_mode in [Mode::Live, Mode::Options] {
         let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
         host.resize([800, 600]);
         assert_eq!(host.run(1), 1);
@@ -12635,7 +12636,7 @@ fn coop_focus_pause_r23_buffered_resume_snapshot_unpause_and_cap() {
             .restore(sims_vm::boot::save::Saved::decode(&rebuilt).expect("decode"))
             .expect("restore");
 
-        let mesh = MemoryMesh::new(235);
+        let mesh = MemoryMesh::new(235 + u64::from(test_mode == Mode::Options));
         let host_tx = mesh.add_node("mem://r28-c8-host");
         let manifest = ManifestDigest([0xCF; 32]);
         host.coop_start_host_with_transport(
@@ -12670,23 +12671,36 @@ fn coop_focus_pause_r23_buffered_resume_snapshot_unpause_and_cap() {
         let _ = host.coop_pump(true, true).expect("commit pause+answer");
         assert!(host.lot.has_answered_dialog());
 
-        host.set_mode(Mode::Options);
+        if test_mode != Mode::Live {
+            host.set_mode(test_mode);
+        }
         host.set_shell_modal(true);
         host.leave_coop();
         assert!(
             host.lot.has_answered_dialog(),
-            "disconnect under shell_modal(true) must defer answered-dialog replay"
+            "disconnect under shell_modal(true) in {test_mode:?} must defer answered-dialog replay"
         );
-        let (ran_under_modal, _) = host.advance_while(100_000, 16_000, |_| true);
-        assert_eq!(ran_under_modal, 0);
+        // Even with a large due step in Live mode, `advance_while` must not
+        // fall through to `run_while` and replay behind the shell modal.
+        let (ran_under_modal, capped_under_modal) = host.advance_while(100_000, 100_000, |_| true);
+        assert_eq!((ran_under_modal, capped_under_modal), (0, false));
         assert!(host.lot.has_answered_dialog());
 
         host.set_shell_modal(false);
-        let (ran_after_modal, _) = host.advance_while(116_000, 16_000, |_| true);
-        assert_eq!(ran_after_modal, 1);
+        // Caller declining the tick budget must keep the replay queued and
+        // report `capped = true`.
+        let (ran_declined, capped_declined) = host.advance_while(116_000, 16_000, |_| false);
+        assert_eq!((ran_declined, capped_declined), (0, true));
+        assert!(
+            host.lot.has_answered_dialog(),
+            "declining keep_going(0) must leave deferred replay queued"
+        );
+
+        let (ran_after_modal, capped_after_modal) = host.advance_while(132_000, 16_000, |_| true);
+        assert_eq!((ran_after_modal, capped_after_modal), (1, false));
         assert!(
             !host.lot.has_answered_dialog(),
-            "closing shell_modal must allow advance_while to replay the answered dialog even in Options"
+            "closing shell_modal must allow advance_while to replay the answered dialog in {test_mode:?}"
         );
     }
 }
