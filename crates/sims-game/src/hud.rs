@@ -1140,6 +1140,24 @@ impl Hud {
         self.labels.label(1)
     }
 
+    /// The global tuning the house panel and the Budget dialog read.
+    pub fn house_tuning(&self) -> &house::Tuning {
+        &self.house
+    }
+
+    /// The lot's values as its statistics would store them now
+    /// (0x444cb9, [`house::Values::read`]): the objects' worked out from
+    /// the lot as it is, reading the definitions of types not read yet,
+    /// and the architecture's as the simulation keeps it (its prices are
+    /// not loaded here). Nothing in the world changes.
+    pub fn lot_values(&mut self, world: &World, assets: &Assets) -> house::Values {
+        self.kinds.learn(world, assets.index(), assets.catalog());
+        house::Values {
+            objects: house::Values::read(world, &self.kinds, &house::Prices::default()).objects,
+            architecture: world.budget.architecture_value,
+        }
+    }
+
     /// Install handle owned by the HUD (used for lazy `RoofCatalog` and shop strings).
     pub fn install(&self) -> &Install {
         &self.install
@@ -2797,6 +2815,15 @@ impl Hud {
                 Some((message, _)) => message.presentation.modal,
                 None => self.dialog.is_some(),
             }
+    }
+
+    /// Whether the simulation dialog shown is anchored: its caller owns
+    /// interface events ([`dialog::Presentation::anchored`]), and the
+    /// event owner's icon gives way to it (0x436d71).
+    pub fn shows_anchored_dialog(&self) -> bool {
+        self.message
+            .as_ref()
+            .is_some_and(|(message, _)| message.presentation.anchored)
     }
 
     /// Whether a modal simulation dialog is currently cached in [`Hud::message`].
