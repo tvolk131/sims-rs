@@ -194,10 +194,11 @@ impl ArchivePool {
     /// Streams chunk headers of a FAR member IFF directly through the cached
     /// open descriptor, extracting only chunks whose tags are in `tags`.
     ///
-    /// Small members up to 32 KiB are read in a single `pread` into `scratch`
+    /// Small members up to 256 KiB are read in a single `pread` into `scratch`
     /// (avoiding per-chunk syscall overhead and per-file heap allocations);
-    /// larger members use [`sims_formats::iff::Iff::scan_types_indexed_from_reader`]
-    /// so large `SPR2` payloads are skipped without reading them.
+    /// larger members stream headers via [`sims_formats::iff::Iff::scan_types_from_reader`]
+    /// so megabytes of `SPR2` payloads are never copied while preserving exact
+    /// [`sims_formats::iff::Iff::parse`] validation.
     pub(crate) fn scan_iff_member(
         &self,
         path: &Path,
@@ -206,7 +207,7 @@ impl ArchivePool {
         tags: &[[u8; 4]],
         scratch: &mut Vec<u8>,
     ) -> Result<sims_formats::iff::ScannedIff> {
-        const SINGLE_READ_THRESHOLD: u64 = 32 * 1024;
+        const SINGLE_READ_THRESHOLD: u64 = 256 * 1024;
         let archive = self.get_or_open(path)?;
         let len = archive.file_len;
         let invalid = |message: String| {
@@ -242,7 +243,7 @@ impl ArchivePool {
             return sims_formats::iff::Iff::scan_types(scratch, tags)
                 .map_err(|e| Error::format(location, e));
         }
-        let scanned = sims_formats::iff::Iff::scan_types_indexed_from_reader(
+        let scanned = sims_formats::iff::Iff::scan_types_from_reader(
             member_size,
             |rel_offset, buf| {
                 archive

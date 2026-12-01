@@ -687,8 +687,8 @@ fn triangle<T: Target + ?Sized>(
     let tex_h = texture.height;
     let tex_w_f = tex_w as f32;
     let tex_h_f = tex_h as f32;
-    let tex_w_max = tex_w - 1;
-    let tex_h_max = tex_h - 1;
+    let tex_w_max = tex_w.saturating_sub(1);
+    let tex_h_max = tex_h.saturating_sub(1);
     let tex_pixels = texture.rgba.as_chunks::<4>().0;
     let sample_tex = |u: f32, v: f32| -> [u8; 4] {
         let tu = u - u.floor();
@@ -1359,5 +1359,36 @@ mod tests {
             .find(|&&(x, y, _, _)| x == 0 && y == 0)
             .expect("pixel (0, 0) must lie on owned edge");
         assert_eq!(sz_hit.2, (-0.0_f32).to_bits());
+
+        // 3. Zero-dimension texture must not panic when depth rejects all fragments.
+        struct RejectAll;
+        impl Target for RejectAll {
+            fn size(&self) -> (u32, u32) {
+                (4, 4)
+            }
+            fn passes(&self, _x: u32, _y: u32, _z: f32) -> bool {
+                false
+            }
+            fn write(&mut self, _x: u32, _y: u32, _z: f32, _texel: [u8; 4], _shade: f32) {
+                unreachable!()
+            }
+        }
+        let empty_tex = Texture {
+            width: 0,
+            height: 0,
+            rgba: Vec::new(),
+        };
+        triangle(
+            &mut RejectAll,
+            [
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(3.0, 0.0, 1.0),
+                Vec3::new(0.0, 3.0, 1.0),
+            ],
+            [[0.0, 0.0]; 3],
+            [Shade::Grey(1.0); 3],
+            &empty_tex,
+            false,
+        );
     }
 }

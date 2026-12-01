@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
 #[cfg(unix)]
 use std::os::unix::fs::FileExt;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// One registered object definition.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,7 +64,7 @@ fn scan_loose_iff(
     location: &str,
     scratch: &mut Vec<u8>,
 ) -> Result<ScannedIff> {
-    const SINGLE_READ_THRESHOLD: u64 = 32 * 1024;
+    const SINGLE_READ_THRESHOLD: u64 = 256 * 1024;
     let io = |e| Error::io(&resource.path, e);
     let invalid = |message: String| {
         Error::io(
@@ -99,7 +100,7 @@ fn scan_loose_iff(
         }
         return Iff::scan_types(scratch, &CATALOG_TAGS).map_err(|e| Error::format(location, e));
     }
-    let scanned = Iff::scan_types_indexed_from_reader(
+    let scanned = Iff::scan_types_from_reader(
         len as usize,
         |offset, buf| {
             #[cfg(unix)]
@@ -236,26 +237,44 @@ impl Catalog {
                 .map(|&number| scan_iff_resource(index, number, pool, &mut scratch))
                 .collect()
         } else {
-            let chunk_size = iff_indices.len().div_ceil(workers);
-            std::thread::scope(|scope| {
-                let handles: Vec<_> = iff_indices
-                    .chunks(chunk_size)
-                    .map(|chunk| {
+            const BATCH: usize = 4;
+            let next = AtomicUsize::new(0);
+            let total = iff_indices.len();
+            let mut out = std::thread::scope(|scope| {
+                let handles: Vec<_> = (0..workers)
+                    .map(|_| {
+                        let next = &next;
+                        let iff_indices = &iff_indices;
                         scope.spawn(move || {
                             let mut scratch = Vec::new();
-                            chunk
-                                .iter()
-                                .map(|&number| scan_iff_resource(index, number, pool, &mut scratch))
-                                .collect::<Vec<_>>()
+                            let mut local = Vec::new();
+                            loop {
+                                let start = next.fetch_add(BATCH, Ordering::Relaxed);
+                                if start >= total {
+                                    break;
+                                }
+                                let end = (start + BATCH).min(total);
+                                for &number in &iff_indices[start..end] {
+                                    local.push(scan_iff_resource(
+                                        index,
+                                        number,
+                                        pool,
+                                        &mut scratch,
+                                    ));
+                                }
+                            }
+                            local
                         })
                     })
                     .collect();
-                let mut out = Vec::with_capacity(iff_indices.len());
+                let mut out = Vec::with_capacity(total);
                 for handle in handles {
                     out.extend(handle.join().expect("catalog worker panicked"));
                 }
                 out
-            })
+            });
+            out.sort_unstable_by_key(|(number, _)| *number);
+            out
         };
         let first_by_name = index.first_iff_by_file_name();
         let mut catalog = Self {

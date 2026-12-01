@@ -162,6 +162,14 @@ impl GoalRegionIndex {
                 && id_u32 != EMPTY_NODE
             {
                 if needed > slots.len() {
+                    if needed > slots.capacity() {
+                        let target_cap = slots
+                            .capacity()
+                            .saturating_mul(2)
+                            .max(needed)
+                            .min(MAX_DENSE_SLOTS);
+                        slots.reserve_exact(target_cap - slots.len());
+                    }
                     slots.resize(needed, EMPTY_NODE);
                 }
                 let slot = region * *goal_slots + gslot;
@@ -754,5 +762,40 @@ mod tests {
         assert_eq!(found.goal, Some(0));
         assert_eq!(found.points.first(), Some(&[20, 20]));
         assert_eq!(found.points.last(), Some(&[24, 20]));
+    }
+
+    #[test]
+    fn goal_region_index_caps_capacity_and_preserves_first_insert_across_spillover() {
+        // 48 goals -> 49 goal slots; growing up to the boundary must never
+        // allocate past MAX_DENSE_SLOTS, and spilling over must preserve
+        // first-insertion semantics for both pre-existing and post-spill keys.
+        let mut idx = GoalRegionIndex::new(48);
+        let max_regions = MAX_DENSE_SLOTS / 49;
+        idx.insert_if_vacant(None, 0, 10);
+        idx.insert_if_vacant(None, 0, 99); // duplicate must not overwrite
+        idx.insert_if_vacant(Some(47), max_regions - 1, 20);
+        idx.insert_if_vacant(Some(47), max_regions - 1, 88);
+        match &idx {
+            GoalRegionIndex::Dense { slots, .. } => {
+                assert!(
+                    slots.capacity() <= MAX_DENSE_SLOTS,
+                    "dense capacity {} exceeded MAX_DENSE_SLOTS ({MAX_DENSE_SLOTS})",
+                    slots.capacity()
+                );
+            }
+            GoalRegionIndex::Sparse(_) => panic!("expected dense storage at boundary"),
+        }
+        assert_eq!(idx.get(None, 0), Some(10));
+        assert_eq!(idx.get(Some(47), max_regions - 1), Some(20));
+
+        // Next region crosses MAX_DENSE_SLOTS -> spills cleanly to Sparse.
+        idx.insert_if_vacant(Some(3), max_regions, 30);
+        idx.insert_if_vacant(Some(3), max_regions, 77);
+        idx.insert_if_vacant(None, 0, 66);
+        assert!(matches!(idx, GoalRegionIndex::Sparse(_)));
+        assert_eq!(idx.get(None, 0), Some(10));
+        assert_eq!(idx.get(Some(47), max_regions - 1), Some(20));
+        assert_eq!(idx.get(Some(3), max_regions), Some(30));
+        assert_eq!(idx.get(Some(1), 1), None);
     }
 }

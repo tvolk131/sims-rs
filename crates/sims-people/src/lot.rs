@@ -37,19 +37,19 @@
 //! 0x49f0ae, truncating `r >> 3`, `g >> 2`, `b >> 3`) with white materials
 //! (0x5d452b, 0x5a1b5c), default point filtering (0x49b090, 0x5d3a65),
 //! Gouraud shading (0x5ce935), `D3DTOP_MODULATE` (0x5d3a30), and dithering
-//! off (0x5ce99e). [`People::draw`] wraps textured parts' writes in
-//! `Packed565` to truncate texels to 5-6-5 and expand them back to 8-bit
-//! unorm by MSB bit-replication (`(r5 << 3) | (r5 >> 2)`,
-//! `(g6 << 2) | (g6 >> 4)`, `(b5 << 3) | (b5 >> 2)`) before modulation—a
-//! standard unorm5/unorm6 expansion chosen for the Direct3D 6 rasterizer
-//! (whose internal expansion is outside `Sims.exe`)—preserving the original
-//! 8-bit bitmaps in the shared `Body` cache read by [`People::posed`] (such
-//! as the pie-menu portrait renderer) and leaving untextured meshes (such as
-//! the plumb bob's `white` material at 0x5d452b, texture handle 0 at
-//! 0x5d48ce) at full 8-bit white—and `sims_render::Canvas`'s [`Target`]
-//! implementation modulates with half-up 8-bit rounding (an approximation
-//! that avoids truncating 1-ULP barycentric shortfalls below 1.0 by a full
-//! 5-6-5 step).
+//! off (0x5ce99e). [`People::draw`] pre-expands each loaded textured part's
+//! bitmap once via `Texture::expanded_565` (truncating texels to 5-6-5 and
+//! expanding them back to 8-bit unorm by MSB bit-replication,
+//! `(r5 << 3) | (r5 >> 2)`, `(g6 << 2) | (g6 >> 4)`, `(b5 << 3) | (b5 >> 2)`)
+//! before modulation—a standard unorm5/unorm6 expansion chosen for the
+//! Direct3D 6 rasterizer (whose internal expansion is outside `Sims.exe`)—
+//! preserving the original 8-bit bitmaps in the shared `Body` cache read by
+//! [`People::posed`] (such as the pie-menu portrait renderer) and leaving
+//! untextured meshes (such as the plumb bob's `white` material at 0x5d452b,
+//! texture handle 0 at 0x5d48ce) at full 8-bit white—and
+//! `sims_render::Canvas`'s [`Target`] implementation modulates with half-up
+//! 8-bit rounding (an approximation that avoids truncating 1-ULP barycentric
+//! shortfalls below 1.0 by a full 5-6-5 step).
 //!
 //! A person stands on the terrain under it (`sims_sim::head::ground_height`:
 //! the tile's altitude where its position falls, as the original finds it,
@@ -630,9 +630,9 @@ impl Target for sims_render::Canvas {
     fn write_coloured(&mut self, x: u32, y: u32, z: f32, texel: [u8; 4], shade: [f32; 3]) {
         // Half-up 8-bit rounding approximates Direct3D 6 modulation without
         // truncating a 1-ULP barycentric shortfall below 1.0 down by a full
-        // 5-6-5 step. Textured lot parts are wrapped in `Packed565` by
-        // `People::draw`, while untextured meshes (the plumb bob's `white`
-        // material at 0x5d452b) stay full 8-bit white.
+        // 5-6-5 step. Textured lot parts are pre-expanded to 5-6-5 once on
+        // load by `People::draw`, while untextured meshes (the plumb bob's
+        // `white` material at 0x5d452b) stay full 8-bit white.
         let lit = |c: u8, s: f32| (f32::from(c) * s + 0.5).clamp(0.0, 255.0) as u8;
         let [r, g, b, a] = texel;
         self.put(
