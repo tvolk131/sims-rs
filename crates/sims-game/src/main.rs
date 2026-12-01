@@ -2788,6 +2788,17 @@ impl ApplicationHandler for App {
                     && self.ctrl_or_cmd_held
                     && self.shift_held
                     && matches!(&event.logical_key, Key::Character(c) if c.eq_ignore_ascii_case("c"));
+                // The Travel Splash (`cWinPictureSplashDialog`, 0x525bd2) blocks
+                // gameplay hotkeys while a destination lot is loading; allow Escape
+                // as a manual dismissal escape hatch.
+                if let Some(game) = self.session.game_mut()
+                    && game.travel_splash().is_some()
+                {
+                    let changed = matches!(&event.logical_key, Key::Named(NamedKey::Escape) if !event.repeat)
+                        && game.dismiss_travel_splash();
+                    self.changed(changed, true);
+                    return;
+                }
                 // The Budget dialog takes every key while it is open; only
                 // Escape and Enter do anything (0x502cc6).
                 if let Some(game) = self.session.game_mut()
@@ -3517,7 +3528,13 @@ impl ApplicationHandler for App {
                     self.changed(redraw, true);
                     return;
                 }
-                if self.session.has_dialog() || self.session.coop_lobby_open() {
+                if self.session.has_dialog()
+                    || self.session.coop_lobby_open()
+                    || self
+                        .session
+                        .game_mut()
+                        .is_some_and(|game| game.travel_splash().is_some())
+                {
                     return;
                 }
                 if let Some(game) = self.session.game_mut() {

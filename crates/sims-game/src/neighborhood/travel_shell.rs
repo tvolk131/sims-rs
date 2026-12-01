@@ -554,11 +554,16 @@ impl NeighborhoodShell {
         // The lot pick the script asked with only says how the trip goes, and
         // only when the trip goes to the lot picked. The pick is dropped
         // either way, so a stale one never colours a later trip.
-        let transport = session
+        let picked = session
             .game
             .take_pending_travel_lot()
-            .filter(|&(_, lot)| lot == house)
-            .and_then(|(picker, _)| picker_transport(&picker));
+            .filter(|&(_, lot)| lot == house);
+        let transport = picked
+            .as_ref()
+            .and_then(|(picker, _)| picker_transport(picker));
+        let splash = picked
+            .as_ref()
+            .and_then(|(picker, _)| picker_splash_kind(picker));
         let home = session.active_trip.as_ref().map(|t| t.home_house);
         let refusal = if session.game.coop_active() {
             Some("Leave the co-op session before traveling to a destination.".to_owned())
@@ -582,11 +587,19 @@ impl NeighborhoodShell {
                 .err()
                 .map(|err| format!("Could not return home to lot {house}: {err}")),
             Some(_) => self
-                .depart(Departure::Onward { house, transport })
+                .depart(Departure::Onward {
+                    house,
+                    transport,
+                    splash,
+                })
                 .err()
                 .map(|err| format!("Could not travel to lot {house}: {err}")),
             None => self
-                .depart(Departure::Trip { house, transport })
+                .depart(Departure::Trip {
+                    house,
+                    transport,
+                    splash,
+                })
                 .err()
                 .map(|err| format!("Could not travel to lot {house}: {err}")),
         };
@@ -613,15 +626,22 @@ impl NeighborhoodShell {
     /// trip on ([`Departure`]), driving [`LoadingScreen`] audio cues and
     /// wrapping the booted destination lot into the active session.
     pub(super) fn depart(&mut self, source: Departure) -> Result<TravelSession, String> {
-        let (destination_house, transport) = match &source {
-            Departure::Request(request) => (request.destination_house, request.transport),
-            Departure::Trip { house, transport } | Departure::Onward { house, transport } => {
-                (*house, *transport)
+        let (destination_house, transport, explicit_splash) = match &source {
+            Departure::Request(request) => (request.destination_house, request.transport, None),
+            Departure::Trip {
+                house,
+                transport,
+                splash,
             }
+            | Departure::Onward {
+                house,
+                transport,
+                splash,
+            } => (*house, *transport, *splash),
         };
         self.note = None;
         self.flush_background_saves();
-        let (nh_id, leaving_trip) = match &self.screen {
+        let (nh_id, leaving_trip, origin_is_residential, star_limo) = match &self.screen {
             ActiveScreen::Lot(session) => {
                 if session.game.coop_active() {
                     return Err("Leave the co-op session before traveling to a destination.".into());
@@ -634,7 +654,30 @@ impl NeighborhoodShell {
                     }
                     _ => {}
                 }
-                (session.neighborhood_id.clone(), session.active_trip.clone())
+                let world = session.game.lot().world();
+                let leader_guid = match &source {
+                    Departure::Request(req) => Some(req.party.leader_guid()),
+                    _ => None,
+                };
+                let star_limo = leader_guid
+                    .and_then(|guid| {
+                        world
+                            .objects
+                            .values()
+                            .find(|o| o.guid == guid && o.person.is_some())
+                    })
+                    .or_else(|| world.selected().and_then(|id| world.objects.get(&id)))
+                    .and_then(|o| o.person.as_ref())
+                    .is_some_and(|p| {
+                        p.data.get(80).copied().unwrap_or(0) > 0
+                            && p.data.get(56).copied().unwrap_or(0) == 0
+                    });
+                (
+                    session.neighborhood_id.clone(),
+                    session.active_trip.clone(),
+                    session.game.lot().residential(),
+                    star_limo,
+                )
             }
             _ => return Err("no home lot is open for travel departure".into()),
         };
@@ -645,8 +688,16 @@ impl NeighborhoodShell {
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("neighborhood {nh_id:?} not found before departure"))?;
 
+        let splash_kind = explicit_splash.unwrap_or_else(|| {
+            travel_splash_kind_for_house(
+                destination_house,
+                origin_is_residential,
+                star_limo,
+                transport,
+            )
+        });
         self.start_load_audio();
-        let load_kind = loading_kind_for_travel(destination_house, transport);
+        let load_kind = splash_kind.to_loading_kind();
         self.present_loading_step(
             load_kind,
             Some(format!("Destination Lot {destination_house}")),
@@ -716,8 +767,16 @@ impl NeighborhoodShell {
                 }
             }
         };
+        let final_splash_kind = explicit_splash.unwrap_or_else(|| {
+            travel_splash_kind_for_house(
+                departure.session.destination_house,
+                origin_is_residential,
+                star_limo,
+                Some(departure.session.transport),
+            )
+        });
         self.present_loading_step(
-            loading_kind_for_travel(departure.session.destination_house, transport),
+            final_splash_kind.to_loading_kind(),
             Some(format!(
                 "Destination Lot {}",
                 departure.session.destination_house
@@ -785,6 +844,7 @@ impl NeighborhoodShell {
         game.set_special_lot_catalog(self.build_special_lot_catalog());
         game.set_debug(self.debug);
         game.resize(self.size);
+        game.show_travel_splash_with_art(final_splash_kind, self.loading_art.clone());
         let initial_days_played = game.lot().world().globals.get(28).copied().unwrap_or(0);
         let next_music = sound::lot_music_mode(game.mode(), game.lot().lot_id());
         self.stored = next_stored;
@@ -1081,6 +1141,27 @@ impl NeighborhoodShell {
         game.set_special_lot_catalog(self.build_special_lot_catalog());
         game.set_debug(self.debug);
         game.resize(self.size);
+        // `resume_active_trip_with_cache` always boots a fresh destination
+        // arrival from the persisted `TRVL` envelope (even when the destination
+        // lot's saved snapshot already has `saved.ticks > 0` from prior visits).
+        let star_limo = game
+            .lot()
+            .world()
+            .objects
+            .values()
+            .find(|o| o.guid == trip.leader_guid && o.person.is_some())
+            .and_then(|o| o.person.as_ref())
+            .is_some_and(|p| {
+                p.data.get(80).copied().unwrap_or(0) > 0
+                    && p.data.get(56).copied().unwrap_or(0) == 0
+            });
+        let splash_kind = travel_splash_kind_for_house(
+            dest_house,
+            resumed.origin_is_residential,
+            star_limo,
+            Some(trip.transport),
+        );
+        game.show_travel_splash_with_art(splash_kind, self.loading_art.clone());
         let initial_days_played = game.lot().world().globals.get(28).copied().unwrap_or(0);
         let next_music = sound::lot_music_mode(game.mode(), game.lot().lot_id());
         self.stored = snapshot.neighborhood;

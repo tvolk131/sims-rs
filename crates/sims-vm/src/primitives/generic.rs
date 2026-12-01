@@ -72,16 +72,18 @@
 //!   node 11) runs it for the arriving family's first member.
 //! - 3 (0x44fb41): take down the interface's travel picture, if it shows
 //!   one (0x4fc3ca on the interface, `[0x6f2a58]`). That picture is the
-//!   full-screen window 0x4fc416 opens: a bitmap picked by kind and screen
-//!   width (interface +0x78) in a window (+0x7c), with the game's
-//!   `[0x6e48bc]+0x2c` word +0x60 set to 15. Routine 3 removes the window
-//!   from the window manager (0x5da5ce), clears +0x7c and that word, and
-//!   frees the bitmap (0x5e369b), then takes the true branch. It is
-//!   presentation; the simulation keeps no such window, so here routine 3
-//!   only takes the true branch. The middle ped marker runs it once an
-//!   arriving family is placed (tree 0x100e, node 36). What else reads
-//!   +0x7c (the pause's refusal, `sims_sim::World::pause`; Dialog's
-//!   modal check, `dialog.rs`) is not modeled either.
+//!   full-screen window 0x4fc416 opens (`cWinPictureSplashDialog`, vtable
+//!   `0x66d074`): a bitmap picked by kind and screen width (interface +0x78)
+//!   in a window (+0x7c), with the game's `[0x6e48bc]+0x2c` word +0x60 set
+//!   to 15. Routine 3 removes the window from the window manager (0x5da5ce),
+//!   clears +0x7c and that word, and frees the bitmap (0x5e369b), then takes
+//!   the true branch. Here routine 3 emits
+//!   [`crate::UiEffectEvent::DismissTravelSplash`] into the presentation
+//!   effect sink (without mutating `World` or simulation hashes) and takes
+//!   the true branch. The middle ped marker runs it once an arriving family
+//!   is placed (tree 0x100e, node 36). What else reads +0x7c (the pause's
+//!   refusal, `sims_sim::World::pause`; Dialog's modal check, `dialog.rs`)
+//!   is not modeled here.
 //! - 17 (0x450660): ask for a trip. The running object must be a person
 //!   (error 0x1c). 0x45a22d(temp 0 house, temp 1 hour, temp 2 minute,
 //!   temp 3 mode) writes the travelers' saved state and the arrival clock
@@ -255,8 +257,16 @@ impl Machine<'_, '_> {
                 crate::people::save_to_record(self.world, self.me)?;
                 Ok(true)
             }
-            // Presentation only (see the module's notes).
-            3 => Ok(true),
+            // Presentation only (`0x44fb41` → `0x4fc3ca`): signal the shell to
+            // dismiss `cWinPictureSplashDialog` without mutating `World`.
+            3 => {
+                if let Some(effects) = self.ui_effects {
+                    effects
+                        .borrow_mut()
+                        .push(crate::UiEffectEvent::DismissTravelSplash);
+                }
+                Ok(true)
+            }
             35 => {
                 // `0x451142..0x4511a1`: casts caller to cXPerson (native error
                 // `0x1c` if not a person) and records it in registry `+0x10c`

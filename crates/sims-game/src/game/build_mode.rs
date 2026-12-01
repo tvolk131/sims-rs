@@ -282,6 +282,7 @@ impl Game {
     pub(super) fn layout_build(&mut self) {
         let can_undo = self.lot.can_undo();
         let can_redo = self.lot.can_redo();
+        let sell = self.buy_sell_info();
         self.hud.layout_build(
             self.view.size,
             self.lot.world(),
@@ -289,6 +290,7 @@ impl Game {
             can_undo,
             can_redo,
         );
+        self.hud.layout_dispose_popup(self.view.size, sell.as_ref());
     }
 
     /// Selects one of the 12 Build Mode tools (`cWinArch`, `0x501197`),

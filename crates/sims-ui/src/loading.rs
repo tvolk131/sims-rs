@@ -208,6 +208,203 @@ impl LoadingKind {
     }
 }
 
+/// Native `cWinPictureSplashDialog` (`0x66d074`, opened by `0x4fc40c` /
+/// `0x4fc416` and dismissed by Generic Sims Call 3 `0x44fb41` → `0x4fc3ca`)
+/// travel splash selector.
+///
+/// The eight variants `0..=7` mirror the jump table at `0x4fc57b` exactly:
+/// - `0`: `0x1530` (`5424`) / `0x1531` (`5425`) — destination lots `21..=30`
+/// - `1`: `0x157c` (`5500`) / `0x157d` (`5501`) — destination lots `40..=48` (inter-lot)
+/// - `2`: `0x157e` (`5502`) / `0x157f` (`5503`) — destination lots `40..=48` (from residential home)
+/// - `3`: `0x15e0` (`5600`) / `0x15e1` (`5601`) — zoned community lots `50..=79`
+/// - `4`: `0x1614` (`5652`) / `0x1615` (`5653`) — destination lots `81..=89` (standard shuttle)
+/// - `5`: `0x1612` (`5650`) / `0x1613` (`5651`) — destination lots `81..=89` (star transport)
+/// - `6`: `0x1616` (`5654`) / `0x1617` (`5655`) — destination lots `90..=98` (air transport, `global[34] != 0`)
+/// - `7`: `0x1618` (`5656`) / `0x1619` (`5657`) — destination lots `90..=98` (portal transport, `global[34] == 0`)
+/// - `> 7`: direct `UIGraphics` bitmap resource ID (`0x4fc493`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TravelSplashKind {
+    /// Switch case 0 (`0x4415e0`, `0x4fc433`): lots `21..=30`.
+    TaxiDistrict,
+    /// Switch case 1 (`0x441f50`, `0x4fc43f`): lots `40..=48` when already away.
+    ResortInterLot,
+    /// Switch case 2 (`0x441f41`, `0x4fc44b`): lots `40..=48` from a residential lot.
+    ResortFromHome,
+    /// Switch case 3 (`0x441791`, `0x4fc457`): community lots `50..=79` (`zoning == 2`).
+    CommunityBus,
+    /// Switch case 4 (`0x442132`, `0x4fc463`): lots `81..=89`, standard transport.
+    FameShuttle,
+    /// Switch case 5 (`0x442132`, `0x4fc46f`): lots `81..=89`, star transport (`data[80] > 0 && data[56] == 0`).
+    FameLimo,
+    /// Switch case 6 (`0x4422cb`, `0x4fc47b`): lots `90..=98`, `global[34] != 0`.
+    ArcaneAirship,
+    /// Switch case 7 (`0x4422cb`, `0x4fc487`): lots `90..=98`, `global[34] == 0`.
+    ArcanePortal,
+    /// Default branch (`0x4fc493`): raw `UIGraphics` bitmap ID (`> 7`).
+    Resource(i32),
+}
+
+impl TravelSplashKind {
+    /// Converts a raw 1.91 `0x4fc416` argument into a [`TravelSplashKind`].
+    pub const fn from_native_kind(kind: u32) -> Self {
+        match kind {
+            0 => Self::TaxiDistrict,
+            1 => Self::ResortInterLot,
+            2 => Self::ResortFromHome,
+            3 => Self::CommunityBus,
+            4 => Self::FameShuttle,
+            5 => Self::FameLimo,
+            6 => Self::ArcaneAirship,
+            7 => Self::ArcanePortal,
+            other => Self::Resource(other as i32),
+        }
+    }
+
+    /// Returns the native `0x4fc416` switch case (`0..=7`), or `None` for a
+    /// direct resource ID.
+    pub const fn native_kind(self) -> Option<u32> {
+        match self {
+            Self::TaxiDistrict => Some(0),
+            Self::ResortInterLot => Some(1),
+            Self::ResortFromHome => Some(2),
+            Self::CommunityBus => Some(3),
+            Self::FameShuttle => Some(4),
+            Self::FameLimo => Some(5),
+            Self::ArcaneAirship => Some(6),
+            Self::ArcanePortal => Some(7),
+            Self::Resource(_) => None,
+        }
+    }
+
+    /// Selects the 1.91 travel splash kind for a destination lot using the
+    /// exact caller rules in `0x4415c3..0x44230b`.
+    pub const fn for_destination(
+        destination_house: u32,
+        origin_is_residential: bool,
+        star_limo: bool,
+        via_blimp: bool,
+    ) -> Self {
+        match destination_house {
+            21..=30 => Self::TaxiDistrict,
+            40..=48 => {
+                if origin_is_residential {
+                    Self::ResortFromHome
+                } else {
+                    Self::ResortInterLot
+                }
+            }
+            81..=89 => {
+                if star_limo {
+                    Self::FameLimo
+                } else {
+                    Self::FameShuttle
+                }
+            }
+            90..=98 => {
+                if via_blimp {
+                    Self::ArcaneAirship
+                } else {
+                    Self::ArcanePortal
+                }
+            }
+            _ => Self::CommunityBus,
+        }
+    }
+
+    /// Returns `(width_le_800_id, width_gt_800_id)` in `UIGraphics`
+    /// (`0x4fc433..0x4fc496`).
+    pub const fn bitmap_ids(self) -> (i32, i32) {
+        match self {
+            Self::TaxiDistrict => (art_id::DOWNTOWN_800, art_id::DOWNTOWN_1024),
+            Self::ResortInterLot => (art_id::VACATION_800, art_id::VACATION_1024),
+            Self::ResortFromHome => (art_id::VACATION_ALT_800, art_id::VACATION_ALT_1024),
+            Self::CommunityBus => (art_id::NEIGHBORHOOD_BUS_800, art_id::NEIGHBORHOOD_BUS_1024),
+            Self::FameShuttle => (art_id::STUDIO_TOWN_FAN_800, art_id::STUDIO_TOWN_FAN_1024),
+            Self::FameLimo => (art_id::STUDIO_TOWN_800, art_id::STUDIO_TOWN_1024),
+            Self::ArcaneAirship => (art_id::MAGIC_TOWN_800, art_id::MAGIC_TOWN_1024),
+            Self::ArcanePortal => (art_id::MAGIC_TOWN_HOLE_800, art_id::MAGIC_TOWN_HOLE_1024),
+            Self::Resource(id) => (id, id),
+        }
+    }
+
+    /// Selects the available bitmap ID for a viewport of `width` pixels
+    /// (`0x4fc4aa`: `cmp edi, 0x320; jle std` -> `width > 800` prefers the
+    /// high-resolution bitmap, falling back to the alternate size if needed).
+    pub fn select_art_id(self, width: u32, art: &Art) -> Option<i32> {
+        let (std_id, big_id) = self.bitmap_ids();
+        let (primary, fallback) = if width > NATIVE_WIDTH as u32 {
+            (big_id, std_id)
+        } else {
+            (std_id, big_id)
+        };
+        if art.image(primary).is_some() {
+            Some(primary)
+        } else if fallback != primary && art.image(fallback).is_some() {
+            Some(fallback)
+        } else {
+            None
+        }
+    }
+
+    /// Converts this travel splash into the corresponding [`LoadingKind`] for
+    /// synchronous load-progress presentation.
+    pub const fn to_loading_kind(self) -> LoadingKind {
+        match self {
+            Self::TaxiDistrict => LoadingKind::Downtown,
+            Self::ResortInterLot => LoadingKind::Vacation { alternate: false },
+            Self::ResortFromHome => LoadingKind::Vacation { alternate: true },
+            Self::CommunityBus | Self::Resource(_) => LoadingKind::Lot,
+            Self::FameShuttle => LoadingKind::StudioTown { fan_bus: true },
+            Self::FameLimo => LoadingKind::StudioTown { fan_bus: false },
+            Self::ArcaneAirship => LoadingKind::MagicTown { via_hole: false },
+            Self::ArcanePortal => LoadingKind::MagicTown { via_hole: true },
+        }
+    }
+}
+
+/// Renders the full-screen native `cWinPictureSplashDialog` (`0x66d074`,
+/// `0x525b68..0x525bcf`) travel splash picture into `frame` and returns the
+/// rectangle where the splash image (or fallback panel) was drawn.
+///
+/// Unlike [`LoadingScreen::draw`], `cWinPictureSplashDialog` blits only the
+/// destination splash bitmap 1:1 (`0x525b89..0x525bbb`, same source and
+/// destination rect, no resampling) centered with signed offsets (`0x525b41` →
+/// `0x5dc247`) over an opaque full-screen backdrop with no progress bar or
+/// rotating caption strip.
+pub fn draw_travel_splash(frame: &mut Frame, kind: TravelSplashKind, art: &Art) -> Rect {
+    let fw = i32::try_from(frame.width()).unwrap_or(i32::MAX).max(0);
+    let fh = i32::try_from(frame.height()).unwrap_or(i32::MAX).max(0);
+    frame.fill(Rect::new(0, 0, fw, fh), BACKDROP_BG);
+    if fw == 0 || fh == 0 {
+        return Rect::new(0, 0, 0, 0);
+    }
+
+    if let Some(art_id) = kind.select_art_id(frame.width(), art)
+        && let Some(img) = art.image(art_id)
+    {
+        let iw = i32::try_from(img.width).unwrap_or(0);
+        let ih = i32::try_from(img.height).unwrap_or(0);
+        if iw > 0 && ih > 0 {
+            let ox = (fw - iw) / 2;
+            let oy = (fh - ih) / 2;
+            frame.draw_all(img, [ox, oy]);
+            let left = ox.max(0);
+            let top = oy.max(0);
+            let right = (ox + iw).min(fw);
+            let bottom = (oy + ih).min(fh);
+            return Rect::new(left, top, (right - left).max(0), (bottom - top).max(0));
+        }
+    }
+
+    // Fallback when UIGraphics art is unavailable (e.g. headless or open-pack).
+    let cw = fw.min(NATIVE_WIDTH);
+    let ch = fh.min(NATIVE_HEIGHT);
+    let rect = Rect::new((fw - cw) / 2, (fh - ch) / 2, cw, ch);
+    frame.fill(rect, FALLBACK_PANEL_BG);
+    draw_rect_border(frame, rect, CAPTION_BORDER);
+    rect
+}
+
 /// Audio lifecycle cue emitted by [`LoadingScreen`] so hosts can drive
 /// `sims_audio::music::ModeMusicPlayer` (`MusicMode::Load` / `loadloop.wav`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -703,4 +900,109 @@ fn truncate_to_width(font: &Font, text: &str, max_w: i32) -> String {
     }
     out.push_str(ellipsis);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn travel_splash_kind_matches_native_jump_table_and_width_threshold() {
+        let expected: [(u32, TravelSplashKind, i32, i32); 8] = [
+            (0, TravelSplashKind::TaxiDistrict, 0x1530, 0x1531),
+            (1, TravelSplashKind::ResortInterLot, 0x157c, 0x157d),
+            (2, TravelSplashKind::ResortFromHome, 0x157e, 0x157f),
+            (3, TravelSplashKind::CommunityBus, 0x15e0, 0x15e1),
+            (4, TravelSplashKind::FameShuttle, 0x1614, 0x1615),
+            (5, TravelSplashKind::FameLimo, 0x1612, 0x1613),
+            (6, TravelSplashKind::ArcaneAirship, 0x1616, 0x1617),
+            (7, TravelSplashKind::ArcanePortal, 0x1618, 0x1619),
+        ];
+        for (raw, kind, std_id, big_id) in expected {
+            assert_eq!(TravelSplashKind::from_native_kind(raw), kind);
+            assert_eq!(kind.native_kind(), Some(raw));
+            assert_eq!(kind.bitmap_ids(), (std_id, big_id));
+        }
+        assert_eq!(
+            TravelSplashKind::from_native_kind(0x2345),
+            TravelSplashKind::Resource(0x2345)
+        );
+        assert_eq!(
+            TravelSplashKind::Resource(0x2345).bitmap_ids(),
+            (0x2345, 0x2345)
+        );
+
+        // `0x4fc4aa`: `cmp width, 0x320; jle std` -> width <= 800 uses std, > 800 uses big.
+        let mut art = Art::default();
+        art.insert(
+            art_id::DOWNTOWN_800,
+            sims_formats::bitmap::Image {
+                width: 800,
+                height: 600,
+                rgba: vec![255; 800 * 600 * 4],
+            },
+        );
+        art.insert(
+            art_id::DOWNTOWN_1024,
+            sims_formats::bitmap::Image {
+                width: 1024,
+                height: 768,
+                rgba: vec![255; 1024 * 768 * 4],
+            },
+        );
+        assert_eq!(
+            TravelSplashKind::TaxiDistrict.select_art_id(800, &art),
+            Some(art_id::DOWNTOWN_800)
+        );
+        assert_eq!(
+            TravelSplashKind::TaxiDistrict.select_art_id(801, &art),
+            Some(art_id::DOWNTOWN_1024)
+        );
+        assert_eq!(
+            TravelSplashKind::TaxiDistrict.select_art_id(1024, &art),
+            Some(art_id::DOWNTOWN_1024)
+        );
+    }
+
+    #[test]
+    fn draw_travel_splash_renders_unscaled_centered_and_fallback_without_panicking() {
+        let mut art = Art::default();
+        let mut solid = vec![0u8; 8 * 6 * 4];
+        for (idx, px) in solid.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let x = (idx % 8) as u8;
+            let y = (idx / 8) as u8;
+            *px = [200 + x, 140 + y, 60, 255];
+        }
+        art.insert(
+            art_id::DOWNTOWN_800,
+            sims_formats::bitmap::Image {
+                width: 8,
+                height: 6,
+                rgba: solid,
+            },
+        );
+
+        let mut frame = Frame::new(800, 600, [0, 0, 0]);
+        let dst = draw_travel_splash(&mut frame, TravelSplashKind::TaxiDistrict, &art);
+        assert_eq!(dst, Rect::new(396, 297, 8, 6));
+        assert_eq!(frame.pixel(0, 0), Some(BACKDROP_BG));
+        assert_eq!(frame.pixel(398, 299), Some([202, 142, 60]));
+
+        // Oversized bitmap relative to viewport blits 1:1 centered with signed
+        // offsets (`0x525b41` -> `0x5dc247`) without resampling, clipped cleanly
+        // to the frame (`(4-8)/2 = -2`, `(4-6)/2 = -1` -> pixel `(0,0)` reads `(2,1)`).
+        let mut small = Frame::new(4, 4, [0, 0, 0]);
+        let small_dst = draw_travel_splash(&mut small, TravelSplashKind::TaxiDistrict, &art);
+        assert_eq!(small_dst, Rect::new(0, 0, 4, 4));
+        assert_eq!(small.pixel(0, 0), Some([202, 141, 60]));
+        assert_eq!(small.pixel(3, 2), Some([205, 143, 60]));
+
+        // Missing art renders fallback backdrop panel without panicking.
+        let empty = Art::default();
+        let mut fallback = Frame::new(320, 240, [0, 0, 0]);
+        let fb_dst = draw_travel_splash(&mut fallback, TravelSplashKind::CommunityBus, &empty);
+        assert_eq!(fb_dst, Rect::new(0, 0, 320, 240));
+        assert_eq!(fallback.pixel(0, 0), Some(CAPTION_BORDER));
+        assert_eq!(fallback.pixel(10, 10), Some(FALLBACK_PANEL_BG));
+    }
 }

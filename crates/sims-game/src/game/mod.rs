@@ -393,6 +393,26 @@ pub(crate) enum PrePauseAudio {
     Pause(bool),
 }
 
+/// Maximum simulation ticks a destination lot may keep `cWinPictureSplashDialog`
+/// (`0x66d074`) visible without running Generic Sims Call 3 (`0x44fb41`) before
+/// safe fallback dismissal reveals the lot.
+pub(crate) const TRAVEL_SPLASH_FALLBACK_TICKS: u32 = 90;
+
+/// Maximum presentation-clock duration (microseconds) a travel splash may stay
+/// visible without Generic Sims Call 3 firing (prevents paused or scriptless
+/// lots from ever stalling behind the splash).
+pub(crate) const TRAVEL_SPLASH_FALLBACK_US: u64 = 4_000_000;
+
+/// Active `cWinPictureSplashDialog` (`0x66d074`, `0x4fc416` → `0x4fc3ca`)
+/// presentation state shown while an arriving destination lot places the
+/// traveling family.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TravelSplashState {
+    kind: sims_ui::loading::TravelSplashKind,
+    opened_sim_ticks: u32,
+    opened_clock_us: u64,
+}
+
 pub struct Game {
     lot: Lot,
     outfit_store: Option<(
@@ -590,6 +610,12 @@ pub struct Game {
     /// Sims Call 17 ([`Game::trip_request`]), and the shell reads the picker
     /// for how the trip goes.
     pending_travel_lot: Option<(SpecialPanelRequest, u32)>,
+    /// Active full-screen `cWinPictureSplashDialog` (`0x66d074`, `0x4fc416`),
+    /// dismissed by Generic Sims Call 3 (`UiEffectEvent::DismissTravelSplash`,
+    /// `0x44fb41` → `0x4fc3ca`) or safe fallback guards.
+    travel_splash: Option<TravelSplashState>,
+    /// Dynamically loaded `UIGraphics` splash bitmap art for `travel_splash`.
+    travel_splash_art: Option<Art>,
     /// Neighborhood / destination lot metadata passed by `NeighborhoodShell`
     /// (populated lazily from `Install` on standalone launches).
     special_lot_catalog: Vec<SpecialLotEntry>,

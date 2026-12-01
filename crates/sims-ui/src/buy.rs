@@ -400,24 +400,40 @@ impl RatingLabels {
     }
 }
 
-/// Buy Mode sell/dispose prompt templates loaded from `GameData/UIText.iff STR# 136`
-/// (`0x50a343`).
+/// Buy/Build Mode sell/dispose prompt templates loaded from
+/// `GameData/UIText.iff STR# 136` (`0x50a343` → `0x50cb3d` → `0x50cd82`).
+///
+/// Entries `0..=2` (1-based `1..=3` in `0x50cddd..0x50cde6`) apply to Buy Mode
+/// objects (`OBJD + 0x8a == 0`); entries `3..=5` (1-based `4..=6` in
+/// `0x50cdf1..0x50ce04`) apply to Build Mode objects (`OBJD + 0x8a != 0`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SellLabels {
-    /// Entry 0: free disposal (`can_delete && refund == 0`).
+    /// Entry 0: Buy Mode free disposal (`can_delete && refund == 0`).
     pub dispose: String,
-    /// Entry 1: paid sale (`can_delete && refund > 0`).
+    /// Entry 1: Buy Mode paid sale (`can_delete && refund > 0`).
     pub sell: String,
-    /// Entry 2: non-deletable (`!can_delete`).
+    /// Entry 2: Buy Mode non-deletable (`!can_delete`).
     pub cannot_delete: String,
+    /// Entry 3: Build Mode free disposal (`can_delete && refund == 0`).
+    pub build_dispose: String,
+    /// Entry 4: Build Mode paid sale (`can_delete && refund > 0`).
+    pub build_sell: String,
+    /// Entry 5: Build Mode non-deletable (`!can_delete`).
+    pub build_cannot_delete: String,
 }
 
 impl Default for SellLabels {
     fn default() -> Self {
+        let dispose = "Press \"Delete\" or click here \r\nto dispose of %.".to_owned();
+        let sell = "Press \"Delete\" or click here \r\nto sell % for $.".to_owned();
+        let cannot_delete = "% cannot be deleted.".to_owned();
         Self {
-            dispose: "Press \"Delete\" or click here \r\nto dispose of %.".into(),
-            sell: "Press \"Delete\" or click here \r\nto sell % for $.".into(),
-            cannot_delete: "% cannot be deleted.".into(),
+            build_dispose: dispose.clone(),
+            build_sell: sell.clone(),
+            build_cannot_delete: cannot_delete.clone(),
+            dispose,
+            sell,
+            cannot_delete,
         }
     }
 }
@@ -426,22 +442,28 @@ impl SellLabels {
     /// Reads `STR# 136` (`0x88`) from `GameData/UIText.iff`, falling back to
     /// built-in US English templates for any missing entry.
     pub fn load(install: &Install) -> Self {
-        let mut out = Self::default();
         let Ok(path) = install.file("GameData/UIText.iff") else {
-            return out;
+            return Self::default();
         };
         let Ok(bytes) = std::fs::read(path) else {
-            return out;
+            return Self::default();
         };
         let Ok(iff) = Iff::parse(bytes) else {
-            return out;
+            return Self::default();
         };
         let Some(chunk) = iff.get(b"STR#", 136) else {
-            return out;
+            return Self::default();
         };
         let Ok(table) = StringTable::parse(iff.data(chunk)) else {
-            return out;
+            return Self::default();
         };
+        Self::from_table(&table)
+    }
+
+    /// Parses Buy (`0..=2`) and Build (`3..=5`) dispose templates from a
+    /// `STR# 136` table, falling back to Buy entries for missing Build entries.
+    pub fn from_table(table: &StringTable) -> Self {
+        let mut out = Self::default();
         let us: Vec<&str> = table
             .entries
             .iter()
@@ -452,41 +474,74 @@ impl SellLabels {
             && !text.is_empty()
         {
             out.dispose = text.to_owned();
+            out.build_dispose = text.to_owned();
         }
         if let Some(&text) = us.get(1)
             && !text.is_empty()
         {
             out.sell = text.to_owned();
+            out.build_sell = text.to_owned();
         }
         if let Some(&text) = us.get(2)
             && !text.is_empty()
         {
             out.cannot_delete = text.to_owned();
+            out.build_cannot_delete = text.to_owned();
+        }
+        if let Some(&text) = us.get(3)
+            && !text.is_empty()
+        {
+            out.build_dispose = text.to_owned();
+        }
+        if let Some(&text) = us.get(4)
+            && !text.is_empty()
+        {
+            out.build_sell = text.to_owned();
+        }
+        if let Some(&text) = us.get(5)
+            && !text.is_empty()
+        {
+            out.build_cannot_delete = text.to_owned();
         }
         out
     }
 
     /// Formats the sell/dispose/cannot-delete prompt lines for `info`
     /// (`0x50a343` → `0x50cb3d`), substituting `%` (`0x6cc78c`) with the
-    /// object name and `$` (`0x6c10a0`) with the refund as the interface
-    /// writes money: `0x50cec3..0x50ced4` asks the app (`[0x6fe90c]`,
-    /// vtable +4, its locale at +0x188) to format it through vtable +0x7c,
-    /// a thunk (`0x5fdc5c`) to the locale's currency formatter
-    /// (`0x6007df`, [`crate::currency::simoleons`]): `$1,250`. The Sims UI
-    /// font draws `$` as the Simoleon glyph.
+    /// object name (or `"<Unknown>"` when empty, `0x50ce80`) and `$`
+    /// (`0x6c10a0`) with the refund as the interface writes money:
+    /// `0x50cec3..0x50ced4` asks the app (`[0x6fe90c]`, vtable +4, its locale
+    /// at +0x188) to format it through vtable +0x7c, a thunk (`0x5fdc5c`) to
+    /// the locale's currency formatter (`0x6007df`,
+    /// [`crate::currency::simoleons`]): `$1,250`. The Sims UI font draws `$`
+    /// as the Simoleon glyph.
     pub fn format(&self, info: &SellInfo) -> Vec<String> {
-        let template = if !info.can_delete {
-            &self.cannot_delete
-        } else if info.refund > 0 {
-            &self.sell
+        let (dispose, sell, cannot_delete) = if info.is_build_object {
+            (
+                &self.build_dispose,
+                &self.build_sell,
+                &self.build_cannot_delete,
+            )
         } else {
-            &self.dispose
+            (&self.dispose, &self.sell, &self.cannot_delete)
+        };
+        let template = if !info.can_delete {
+            cannot_delete
+        } else if info.refund > 0 {
+            sell
+        } else {
+            dispose
+        };
+        let display_name = if info.name.is_empty() {
+            "<Unknown>"
+        } else {
+            info.name.as_str()
         };
         let price = crate::currency::simoleons(i64::from(info.refund));
-        let mut rendered = String::with_capacity(template.len() + info.name.len() + price.len());
+        let mut rendered = String::with_capacity(template.len() + display_name.len() + price.len());
         for ch in template.chars() {
             match ch {
-                '%' => rendered.push_str(&info.name),
+                '%' => rendered.push_str(display_name),
                 '$' => rendered.push_str(&price),
                 other => rendered.push(other),
             }
@@ -505,8 +560,139 @@ pub fn card_header(name: &str, price: i32) -> String {
     format!("{name}    {}", crate::currency::simoleons(i64::from(price)))
 }
 
-/// Information about a picked-up existing lot object needed to build the Buy
-/// Mode sell prompt (`0x487d7a` → `0x4cf90b` → `0x50a343`).
+/// Native `cWinDisposePopup` (`0x66b25c`, `0x50a104..0x50a134`) horizontal
+/// origin (`[0x6f3640] = 0xdc = 220`, flush with [`crate::hud::CLUSTER`]).
+pub const DISPOSE_POPUP_X: i32 = 220;
+
+/// Native `cWinDisposePopup` isometric thumbnail rectangle (`[0x6f3698] =
+/// (0, 0, 168, 100)`, `0xa8 × 0x64`) relative to the popup window origin.
+pub const DISPOSE_THUMB_RECT: Rect = Rect::new(0, 0, 168, 100);
+
+/// Native `cWinDisposePopup` text rectangle (`[0x6f3670] = (178, 12, 568, 52)`,
+/// `0xb2, 0x0c, 0x238, 0x34`) relative to the popup window origin.
+pub const DISPOSE_TEXT_X: i32 = 178;
+pub const DISPOSE_TEXT_Y: i32 = 12;
+
+/// Native `cWinDisposePopup` vertical slide-up duration in microseconds
+/// (`cWinDisposePopup + 0xe4` linear interpolator, `0x50cf8b..0x50cfc8`).
+pub const DISPOSE_SLIDE_DURATION_US: u64 = 150_000;
+
+/// Temporal vertical slide-up animation state for `cWinDisposePopup`
+/// (`0x50cf8b..0x50d031`).
+///
+/// At `clock_us == 0`, always snaps to `0` so headless and pixel-ratchet
+/// renders remain 100% bit-exact.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum DisposeSlidePhase {
+    #[default]
+    Idle,
+    Snapped,
+    Sliding {
+        start_us: u64,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DisposeSlideState {
+    phase: DisposeSlidePhase,
+}
+
+impl DisposeSlideState {
+    /// Resets the slide state (called when the dispose popup hides).
+    pub fn reset(&mut self) {
+        self.phase = DisposeSlidePhase::Idle;
+    }
+
+    /// Snaps the popup directly to its final resting position (`offset = 0`)
+    /// when `active` is true (e.g. `GraphicsOptions::interface_effects == false`,
+    /// `0x50a7b2`), or resets it when `active` is false.
+    pub fn snap(&mut self, active: bool) {
+        self.phase = if active {
+            DisposeSlidePhase::Snapped
+        } else {
+            DisposeSlidePhase::Idle
+        };
+    }
+
+    /// Whether the dispose popup slide-up animation is currently in flight at
+    /// `clock_us`. Always `false` when snapped or when `clock_us == 0`.
+    pub fn is_animating(&self, clock_us: u64) -> bool {
+        if clock_us == 0 {
+            return false;
+        }
+        matches!(
+            self.phase,
+            DisposeSlidePhase::Sliding { start_us }
+                if clock_us.saturating_sub(start_us) < DISPOSE_SLIDE_DURATION_US
+        )
+    }
+
+    /// Read-only view of the current downward pixel offset (`0..=height`) at
+    /// `clock_us` without mutating slide phase.
+    pub fn current_offset_y(&self, clock_us: u64, height: i32) -> i32 {
+        if height <= 0 {
+            return 0;
+        }
+        match self.phase {
+            DisposeSlidePhase::Idle | DisposeSlidePhase::Snapped => 0,
+            DisposeSlidePhase::Sliding { start_us } => {
+                let elapsed = clock_us.saturating_sub(start_us);
+                if elapsed >= DISPOSE_SLIDE_DURATION_US {
+                    0
+                } else {
+                    let remaining = DISPOSE_SLIDE_DURATION_US - elapsed;
+                    let frac = remaining as f64 / DISPOSE_SLIDE_DURATION_US as f64;
+                    ((f64::from(height) * frac) + 0.5)
+                        .floor()
+                        .clamp(0.0, f64::from(height)) as i32
+                }
+            }
+        }
+    }
+
+    /// Computes the current downward pixel offset (`0..=height`) for
+    /// `cWinDisposePopup` at presentation clock `clock_us`.
+    ///
+    /// A popup opened at `clock_us == 0` snaps directly to `Snapped` so
+    /// headless/pixel-ratchet frames draw fully and never jump out of view if
+    /// the clock advances to `1 µs` on the next frame.
+    pub fn offset_y(&mut self, active: bool, clock_us: u64, height: i32) -> i32 {
+        if !active || height <= 0 {
+            self.phase = DisposeSlidePhase::Idle;
+            return 0;
+        }
+        if clock_us == 0 {
+            if self.phase == DisposeSlidePhase::Idle {
+                self.phase = DisposeSlidePhase::Snapped;
+            }
+            return 0;
+        }
+        match self.phase {
+            DisposeSlidePhase::Idle => {
+                self.phase = DisposeSlidePhase::Sliding { start_us: clock_us };
+                height
+            }
+            DisposeSlidePhase::Snapped => 0,
+            DisposeSlidePhase::Sliding { start_us } => {
+                let elapsed = clock_us.saturating_sub(start_us);
+                if elapsed >= DISPOSE_SLIDE_DURATION_US {
+                    self.phase = DisposeSlidePhase::Snapped;
+                    0
+                } else {
+                    let remaining = DISPOSE_SLIDE_DURATION_US - elapsed;
+                    let frac = remaining as f64 / DISPOSE_SLIDE_DURATION_US as f64;
+                    ((f64::from(height) * frac) + 0.5)
+                        .floor()
+                        .clamp(0.0, f64::from(height)) as i32
+                }
+            }
+        }
+    }
+}
+
+/// Information about a picked-up existing lot object needed to build the
+/// `cWinDisposePopup` (`0x66b25c`, `0x487d7a` → `0x4cf90b` → `0x50a343`)
+/// sell/dispose prompt in Buy or Build Mode.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SellInfo {
     /// Catalog master GUID (or object GUID fallback) for the thumbnail icon.
@@ -517,6 +703,9 @@ pub struct SellInfo {
     pub refund: i32,
     /// Whether `CanDelete` (`0x435440` / `0x423135`) permits deleting/selling.
     pub can_delete: bool,
+    /// Whether the object has a nonzero Build Mode kind (`OBJD + 0x8a != 0`,
+    /// `0x50cdf1`), selecting `STR# 136` entries `3..=5` instead of `0..=2`.
+    pub is_build_object: bool,
 }
 
 /// All residential-buyable objects from an install, sorted by `(price, name)`
@@ -1119,8 +1308,26 @@ pub fn layout(
     layout_with_sell(size, catalog, state, art, available_funds, None)
 }
 
-/// Lays out the Buy Mode strip widgets, popup card, or active Hand Tool sell
-/// prompt (`0x487d7a` → `0x4cf90b` → `0x50a343`) for a canvas of `size`.
+/// Lays out `cWinDisposePopup` (`0x66b25c`, `0x50a104..0x50a134`) for a canvas
+/// of `size`, positioned at `([0x6f3640] = 220, height - 100)` spanning
+/// `(width - 220) × 100` for either Buy Mode or Build Mode.
+pub fn layout_dispose_popup(size: [i32; 2], labels: &SellLabels, info: &SellInfo) -> SellPrompt {
+    let [width, height] = size.map(|v| v.clamp(0, 1 << 15));
+    let strip_y = height - STRIP;
+    let prompt_x = DISPOSE_POPUP_X.min(width);
+    let prompt_w = (width - prompt_x).max(0);
+    SellPrompt {
+        rect: Rect::new(prompt_x, strip_y, prompt_w, STRIP),
+        guid: info.guid,
+        name: info.name.clone(),
+        refund: info.refund,
+        can_delete: info.can_delete,
+        lines: labels.format(info),
+    }
+}
+
+/// Lays out the Buy Mode strip widgets, popup card, or active Hand Tool
+/// `cWinDisposePopup` (`0x487d7a` → `0x4cf90b` → `0x50a343`) for `size`.
 pub fn layout_with_sell(
     size: [i32; 2],
     catalog: &BuyCatalog,
@@ -1132,19 +1339,10 @@ pub fn layout_with_sell(
     let [width, height] = size.map(|v| v.clamp(0, 1 << 15));
     let strip_y = height - STRIP;
     if let Some(info) = sell {
-        let prompt_x = 240.min(width);
-        let prompt_w = (width - prompt_x).max(0);
         return BuyLayout {
             widgets: Vec::new(),
             popup: None,
-            sell_prompt: Some(SellPrompt {
-                rect: Rect::new(prompt_x, strip_y, prompt_w, STRIP),
-                guid: info.guid,
-                name: info.name.clone(),
-                refund: info.refund,
-                can_delete: info.can_delete,
-                lines: catalog.sell_labels.format(info),
-            }),
+            sell_prompt: Some(layout_dispose_popup(size, &catalog.sell_labels, info)),
             page: state.page,
             total_pages: 0,
         };
@@ -1370,6 +1568,139 @@ pub fn layout_with_sell(
     }
 }
 
+/// Draws the authentic `cWinDisposePopup` (`0x66b25c`, `0x50cc85..0x50d040`)
+/// window into `frame` at vertical slide offset `slide_offset_y` (`0` = fully
+/// visible, `height` = hidden below the bottom edge).
+///
+/// Mirrors the 1.91 layout:
+/// - Own `kUniversalCPBkg` (`4910`, `hud::id::STRIP`) window surface across
+///   `prompt.rect` (`x = 220`, `y = height - 100`, `width = frame_w - 220`,
+///   `height = 100`), with a navy + bevel fallback when art is absent.
+/// - Isometric object preview (`0x4e52e4` → `0x4384c8`) centered inside
+///   [`DISPOSE_THUMB_RECT`] (`(0, 0, 168, 100)`, `[0x6f3698]`), falling back
+///   to the catalog icon/thumbnail.
+/// - Formatted `STR# 136` prompt text in 10pt font inside `[0x6f3670]`
+///   starting at `(prompt.rect.x + 178, prompt.rect.y + 12 + slide_offset_y)`.
+pub fn draw_dispose_popup(
+    frame: &mut Frame,
+    art: &Art,
+    thumbnails: &Thumbnails,
+    prompt: &SellPrompt,
+    slide_offset_y: i32,
+) {
+    let r = prompt.rect;
+    let y_off = slide_offset_y.clamp(0, r.height.max(0));
+    let vis_h = (r.height - y_off).max(0);
+    if r.width <= 0 || vis_h <= 0 {
+        return;
+    }
+    let dst_y = r.y + y_off;
+    let clip_bottom = r.y + r.height;
+
+    // 1. Own `cWinDisposePopup` window background (`0x50cc85..0x50ccdb`,
+    // `kUniversalCPBkg` / `hud::id::STRIP` `4910`).
+    if let Some(bg) = art.image(crate::hud::id::STRIP) {
+        let bw = i32::try_from(bg.width).unwrap_or(0);
+        let bh = i32::try_from(bg.height).unwrap_or(0);
+        let draw_h = bh.min(vis_h);
+        if bw > 0 && draw_h > 0 {
+            if r.width > bw && bw > 16 {
+                const RIGHT_BEZEL: i32 = 8;
+                let body_w = bw - RIGHT_BEZEL;
+                frame.draw(bg, Rect::new(0, 0, body_w, draw_h), [r.x, dst_y]);
+                let left = i64::from(r.x);
+                let fill_col = bw - 16;
+                let start = i64::from(body_w).max(-left);
+                let end = i64::from(r.width - RIGHT_BEZEL).min(i64::from(frame.width()) - left);
+                for x in start..end {
+                    frame.draw(
+                        bg,
+                        Rect::new(fill_col, 0, 1, draw_h),
+                        [(left + x) as i32, dst_y],
+                    );
+                }
+                frame.draw(
+                    bg,
+                    Rect::new(body_w, 0, RIGHT_BEZEL, draw_h),
+                    [r.x.saturating_add(r.width - RIGHT_BEZEL), dst_y],
+                );
+            } else {
+                frame.draw(bg, Rect::new(0, 0, bw.min(r.width), draw_h), [r.x, dst_y]);
+            }
+        }
+    } else {
+        // Headless / open-pack fallback window when UIGraphics art is absent.
+        let vis_rect = Rect::new(r.x, dst_y, r.width, vis_h);
+        frame.fill(vis_rect, [20, 32, 92]);
+        let border = [120, 148, 212];
+        frame.fill(Rect::new(r.x, dst_y, r.width, 2.min(vis_h)), border);
+        frame.fill(Rect::new(r.x, dst_y, 2.min(r.width), vis_h), border);
+        if r.width >= 2 {
+            frame.fill(Rect::new(r.x + r.width - 2, dst_y, 2, vis_h), border);
+        }
+    }
+
+    // 2. Isometric preview centered in `[0x6f3698]` `(0, 0, 168, 100)`.
+    let thumb_w = DISPOSE_THUMB_RECT.width.min(r.width).max(1);
+    let thumb_h = DISPOSE_THUMB_RECT.height.min(r.height).max(1);
+    let thumb_x = r.x + DISPOSE_THUMB_RECT.x;
+    let draw_clipped =
+        |frame: &mut Frame, img: &sims_formats::bitmap::Image, src: Rect, dx: i32, dy: i32| {
+            let max_h = (clip_bottom - dy).min(src.height);
+            if max_h > 0 && src.width > 0 {
+                frame.draw(img, Rect::new(src.x, src.y, src.width, max_h), [dx, dy]);
+            }
+        };
+    if let Some(pic) = thumbnails.balloon_picture(prompt.guid, None, thumb_w, thumb_h) {
+        let draw_w = (pic.width as i32).min(thumb_w);
+        let draw_h = (pic.height as i32).min(thumb_h);
+        let src_x = ((pic.width as i32 - draw_w) / 2).max(0);
+        let src_y = ((pic.height as i32 - draw_h) / 2).max(0);
+        let dx = thumb_x + (thumb_w - draw_w) / 2;
+        let dy = dst_y + (thumb_h - draw_h) / 2;
+        draw_clipped(frame, pic, Rect::new(src_x, src_y, draw_w, draw_h), dx, dy);
+    } else if let Some(icon) = thumbnails.icon(art, prompt.guid) {
+        let draw_w = (icon.width as i32).min(thumb_w);
+        let draw_h = (icon.height as i32).min(thumb_h);
+        let src_y = ((icon.height as i32 - draw_h) / 2).max(0);
+        let dx = thumb_x + (thumb_w - draw_w) / 2;
+        let dy = dst_y + ((thumb_h - draw_h) / 2).max(0);
+        draw_clipped(frame, &icon, Rect::new(0, src_y, draw_w, draw_h), dx, dy);
+    } else if let Some(thumb) = thumbnails
+        .item(prompt.guid)
+        .and_then(|i| i.thumbnail.as_ref())
+    {
+        let half = if thumb.width > CELL {
+            thumb.width / 2
+        } else {
+            thumb.width
+        };
+        let draw_w = (half as i32).min(thumb_w);
+        let draw_h = (thumb.height as i32).min(thumb_h);
+        let dx = thumb_x + (thumb_w - draw_w) / 2;
+        let dy = dst_y + ((thumb_h - draw_h) / 2).max(0);
+        draw_clipped(frame, thumb, Rect::new(0, 0, draw_w, draw_h), dx, dy);
+    }
+
+    // 3. Formatted `STR# 136` prompt text in `[0x6f3670]` `(178, 12, 568, 52)`.
+    if let Some(font) = art.font(10) {
+        let text_x = r.x + DISPOSE_TEXT_X;
+        let max_w = (r.width - DISPOSE_TEXT_X - 12).max(40);
+        let mut wrapped = Vec::new();
+        for line in &prompt.lines {
+            wrapped.extend(font.wrap(line, max_w));
+        }
+        let line_step = 19;
+        let mut y = dst_y + DISPOSE_TEXT_Y;
+        for line in wrapped {
+            if y + font.line_height <= clip_bottom {
+                font.draw(frame, &line, [text_x, y], [235, 240, 255]);
+            }
+            y += line_step;
+        }
+    }
+}
+
 /// Draws the Buy Mode strip widgets, active sell prompt, and selected item
 /// popup card into `frame`.
 pub fn draw(
@@ -1379,65 +1710,21 @@ pub fn draw(
     layout: &BuyLayout,
     pointer: Option<[i32; 2]>,
 ) {
+    draw_with_slide(frame, art, thumbnails, layout, pointer, 0);
+}
+
+/// Like [`draw`], passing a vertical `slide_offset_y` (`0..=STRIP`) for
+/// `cWinDisposePopup`'s slide-up animation (`0x50cf8b..0x50d031`).
+pub fn draw_with_slide(
+    frame: &mut Frame,
+    art: &Art,
+    thumbnails: &Thumbnails,
+    layout: &BuyLayout,
+    pointer: Option<[i32; 2]>,
+    slide_offset_y: i32,
+) {
     if let Some(prompt) = &layout.sell_prompt {
-        // Native `0x50a343`: draw the object's isometric preview (`0x4384c8`)
-        // centered in the left portrait box (`after-sell.png`: bench spans
-        // x=264..343, y=509..590 centered at (304, 550); text at x=399, y=517),
-        // falling back to the catalog icon/thumbnail when absent.
-        let box_x = prompt.rect.x + 8;
-        let box_w = 112;
-        let box_h = prompt.rect.height.max(1);
-        if let Some(pic) = thumbnails.balloon_picture(prompt.guid, None, box_w, box_h) {
-            let draw_w = (pic.width as i32).min(box_w);
-            let draw_h = (pic.height as i32).min(box_h);
-            let src_x = ((pic.width as i32 - draw_w) / 2).max(0);
-            let src_y = ((pic.height as i32 - draw_h) / 2).max(0);
-            let dst_x = box_x + (box_w - draw_w) / 2;
-            let dst_y = prompt.rect.y + (box_h - draw_h) / 2;
-            frame.draw(pic, Rect::new(src_x, src_y, draw_w, draw_h), [dst_x, dst_y]);
-        } else if let Some(icon) = thumbnails.icon(art, prompt.guid) {
-            let draw_h = (icon.height as i32).min(prompt.rect.height);
-            let src_y = ((icon.height as i32 - draw_h) / 2).max(0);
-            let dst_y = prompt.rect.y + ((prompt.rect.height - draw_h) / 2).max(0);
-            frame.draw(
-                &icon,
-                Rect::new(0, src_y, icon.width as i32, draw_h),
-                [box_x + (box_w - icon.width as i32) / 2, dst_y],
-            );
-        } else if let Some(thumb) = thumbnails
-            .item(prompt.guid)
-            .and_then(|i| i.thumbnail.as_ref())
-        {
-            let half = if thumb.width > CELL {
-                thumb.width / 2
-            } else {
-                thumb.width
-            };
-            let dst_y = prompt.rect.y + ((prompt.rect.height - thumb.height as i32) / 2).max(0);
-            frame.draw(
-                thumb,
-                Rect::new(0, 0, half as i32, thumb.height as i32),
-                [box_x + (box_w - half as i32) / 2, dst_y],
-            );
-        }
-        if let Some(font) = art.font(10) {
-            // Native `after-sell.png`: 10pt text starts at `(399, 517)`..`526`
-            // on line 1 and `(399, 536)`..`548` on line 2 (`19` px line step).
-            let text_x = prompt.rect.x + 158;
-            let max_w = (prompt.rect.width - 170).max(40);
-            let mut wrapped = Vec::new();
-            for line in &prompt.lines {
-                wrapped.extend(font.wrap(line, max_w));
-            }
-            let line_step = 19;
-            let mut y = prompt.rect.y + 12;
-            for line in wrapped {
-                if y + font.line_height <= prompt.rect.y + prompt.rect.height {
-                    font.draw(frame, &line, [text_x, y], [235, 240, 255]);
-                }
-                y += line_step;
-            }
-        }
+        draw_dispose_popup(frame, art, thumbnails, prompt, slide_offset_y);
         return;
     }
 
@@ -1849,27 +2136,94 @@ mod tests {
             dispose: "gone: %".into(),
             sell: "sell % for $.\r\nok".into(),
             cannot_delete: "keep %".into(),
+            build_dispose: "build-gone: %".into(),
+            build_sell: "build-sell % for $.".into(),
+            build_cannot_delete: "build-keep %".into(),
         };
-        let info = |refund, can_delete| SellInfo {
+        let info = |refund, can_delete, is_build_object| SellInfo {
             guid: 0,
             name: "Item".into(),
             refund,
             can_delete,
+            is_build_object,
         };
         assert_eq!(
-            labels.format(&info(6500, true)),
+            labels.format(&info(6500, true, false)),
             ["sell Item for $6,500.", "ok"]
         );
         assert_eq!(
-            labels.format(&info(250, true)),
+            labels.format(&info(250, true, false)),
             ["sell Item for $250.", "ok"]
         );
         assert_eq!(
-            labels.format(&info(1_234_567, true))[0],
+            labels.format(&info(1_234_567, true, false))[0],
             "sell Item for $1,234,567."
         );
-        assert_eq!(labels.format(&info(0, true)), ["gone: Item"]);
-        assert_eq!(labels.format(&info(6500, false)), ["keep Item"]);
+        assert_eq!(labels.format(&info(0, true, false)), ["gone: Item"]);
+        assert_eq!(labels.format(&info(6500, false, false)), ["keep Item"]);
+        // Build Mode items (`OBJD + 0x8a != 0`, `0x50cdf1`) use entries 3..=5.
+        assert_eq!(
+            labels.format(&info(320, true, true)),
+            ["build-sell Item for $320."]
+        );
+        assert_eq!(labels.format(&info(0, true, true)), ["build-gone: Item"]);
+        assert_eq!(labels.format(&info(320, false, true)), ["build-keep Item"]);
+        // Empty object name falls back to `<Unknown>` (`0x50ce80`).
+        assert_eq!(
+            labels.format(&SellInfo {
+                guid: 0,
+                name: String::new(),
+                refund: 0,
+                can_delete: false,
+                is_build_object: false,
+            }),
+            ["keep <Unknown>"]
+        );
+    }
+
+    #[test]
+    fn dispose_popup_layout_slide_and_fallback_window_rendering() {
+        let labels = SellLabels::default();
+        let info = SellInfo {
+            guid: 0x1234,
+            name: "Chair".into(),
+            refund: 120,
+            can_delete: true,
+            is_build_object: false,
+        };
+        // Native `0x50a104..0x50a134`: x = 220 (`[0x6f3640] = 0xdc`), y = 500,
+        // width = 580, height = 100 at 800×600.
+        let prompt = layout_dispose_popup([800, 600], &labels, &info);
+        assert_eq!(prompt.rect, Rect::new(DISPOSE_POPUP_X, 500, 580, STRIP));
+
+        // Slide interpolator: clock_us == 0 snaps immediately; live clock slides
+        // monotonically from `STRIP` (100) down to 0 over `DISPOSE_SLIDE_DURATION_US`.
+        let mut slide = DisposeSlideState::default();
+        assert_eq!(slide.offset_y(true, 0, STRIP), 0);
+        // Advancing from clock_us == 0 to 1 µs must stay snapped at 0 (no jump out of view).
+        assert_eq!(slide.offset_y(true, 1, STRIP), 0);
+        assert!(!slide.is_animating(1));
+        slide.reset();
+        assert_eq!(slide.offset_y(true, 1_000_000, STRIP), STRIP);
+        let mid = slide.offset_y(true, 1_000_000 + DISPOSE_SLIDE_DURATION_US / 2, STRIP);
+        assert!((45..=55).contains(&mid), "mid slide offset={mid}");
+        assert_eq!(
+            slide.offset_y(true, 1_000_000 + DISPOSE_SLIDE_DURATION_US, STRIP),
+            0
+        );
+        assert_eq!(slide.offset_y(false, 2_000_000, STRIP), 0);
+
+        // Fallback window rendering without UIGraphics art fills the popup rect
+        // and respects slide clipping (`slide_offset_y = 60` leaves y=500..559 untouched).
+        let art = Art::default();
+        let thumbs = Thumbnails::default();
+        let mut frame = Frame::new(800, 600, [0, 0, 0]);
+        draw_dispose_popup(&mut frame, &art, &thumbs, &prompt, 60);
+        assert_eq!(frame.pixel(250, 510), Some([0, 0, 0]));
+        assert_eq!(frame.pixel(250, 560), Some([120, 148, 212]));
+        assert_eq!(frame.pixel(250, 575), Some([20, 32, 92]));
+        // Left cluster x < 220 is untouched.
+        assert_eq!(frame.pixel(219, 575), Some([0, 0, 0]));
     }
 
     #[test]

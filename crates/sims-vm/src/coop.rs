@@ -2352,19 +2352,23 @@ impl Lot {
                     .get(&issuer)
                     .map(|p| p.mode)
                     .unwrap_or(PlayerMode::Live);
-                let required_mode = match edit {
-                    BuyBuildEdit::BuyObject { .. }
-                    | BuyBuildEdit::MoveObject { .. }
-                    | BuyBuildEdit::SellObject { .. } => PlayerMode::Buy,
+                let (mode_allowed, expected_mode_desc) = match edit {
+                    BuyBuildEdit::BuyObject { .. } => (issuer_mode == PlayerMode::Buy, "Buy"),
+                    BuyBuildEdit::MoveObject { .. } | BuyBuildEdit::SellObject { .. } => (
+                        matches!(issuer_mode, PlayerMode::Buy | PlayerMode::Build),
+                        "Buy or Build",
+                    ),
                     BuyBuildEdit::PlaceWall { .. }
                     | BuyBuildEdit::RemoveWall { .. }
                     | BuyBuildEdit::SetFloorTile { .. }
                     | BuyBuildEdit::SetWallpaper { .. }
-                    | BuyBuildEdit::SetTerrainHeight { .. } => PlayerMode::Build,
+                    | BuyBuildEdit::SetTerrainHeight { .. } => {
+                        (issuer_mode == PlayerMode::Build, "Build")
+                    }
                 };
-                if issuer_mode != required_mode {
+                if !mode_allowed {
                     return CoopCommandStatus::Refused(format!(
-                        "{issuer} must be in {required_mode:?} mode to execute this edit \
+                        "{issuer} must be in {expected_mode_desc} mode to execute this edit \
                          (currently {issuer_mode:?}, tick {tick})"
                     ));
                 }

@@ -35,26 +35,56 @@ impl Game {
         self.hud.buy_layout()
     }
 
+    /// The active `cWinDisposePopup` (`0x66b25c`) as last laid out in Buy or
+    /// Build Mode, if any.
+    pub fn dispose_popup(&self) -> Option<&sims_ui::buy::SellPrompt> {
+        self.hud.dispose_popup()
+    }
+
     /// Computes sell prompt info (`0x487d7a` → `0x4cf90b` → `0x50a343`) when
-    /// the Hand Tool is currently holding a picked-up existing lot object.
+    /// the Hand Tool is currently holding a picked-up existing lot object in
+    /// Buy or Build Mode (single-player or co-op).
     pub(super) fn buy_sell_info(&mut self) -> Option<sims_ui::buy::SellInfo> {
-        let cursor = self.buy_cursor.as_ref()?;
-        if !cursor.is_existing() {
-            return None;
-        }
-        let held = cursor.held;
-        let guid = cursor.guid;
+        let (held, guid) = if let Some(cursor) = self.buy_cursor.as_ref() {
+            if !cursor.is_existing() {
+                return None;
+            }
+            (cursor.held, cursor.guid)
+        } else {
+            let preview = self.coop_buy_preview.as_ref()?;
+            let held = preview.existing_object_id?;
+            (held, preview.guid)
+        };
         let (icon_guid, name) = self
             .hud
             .ensure_buy_catalog(&self.assets)
             .display_for_object(guid);
         let refund = self.lot.resale_value(held).unwrap_or(0);
         let can_delete = self.lot.can_delete(held).unwrap_or(false);
+        // `0x50cdf1`: read OBJD word `+0x8a` (`word[69]`) from the held tile's
+        // own world object definition (not the multi-tile lead/master) to select
+        // Build Mode `STR# 136` entries 3..=5 instead of Buy Mode entries 0..=2.
+        let held_tile_guid = self
+            .lot
+            .world()
+            .objects
+            .get(&held)
+            .map(|o| o.guid)
+            .unwrap_or(guid);
+        let is_build_object = self
+            .lot
+            .catalog()
+            .by_guid
+            .get(&held_tile_guid)
+            .and_then(|&idx| self.lot.catalog().objects.get(idx))
+            .and_then(|def| self.lot.program().definition(def.resource, def.chunk))
+            .is_some_and(|words| words.get(0x8a / 2).copied().unwrap_or(0) != 0);
         Some(sims_ui::buy::SellInfo {
             guid: icon_guid,
             name,
             refund,
             can_delete,
+            is_build_object,
         })
     }
 
@@ -113,27 +143,56 @@ impl Game {
             return false;
         }
         if self.coop.is_active() {
-            let Some(preview) = self.coop_buy_preview.take() else {
+            let Some(preview) = self.coop_buy_preview else {
                 return false;
             };
-            self.buy_dragging = None;
-            self.buy_commit_on_release = false;
-            self.buy_in_house = false;
-            self.buy_selected = None;
-            self.hud.buy_state.selected = None;
             if let Some(object_id) = preview.existing_object_id {
+                if !self.lot.can_delete(object_id).unwrap_or(false) {
+                    self.hud.play(crate::hud::ERROR);
+                    let sounds = self.hud.take_sounds();
+                    self.keep_sounds(sounds);
+                    return true;
+                }
+                let refund = self.lot.resale_value(object_id).unwrap_or(0);
                 if let Err(e) = self
                     .coop
                     .submit_command(NetCommand::BuyBuild(BuyBuildEdit::SellObject { object_id }))
                 {
                     self.note = Some(format!("Could not send Sell command: {e}"));
                     self.hud.play(crate::hud::ERROR);
-                } else {
-                    self.hud.play(crate::hud::MONEYBACK);
+                    let sounds = self.hud.take_sounds();
+                    self.keep_sounds(sounds);
+                    return true;
+                }
+                if refund != 0 {
+                    if self
+                        .buy_moneyback_us
+                        .is_none_or(|t| self.clock_us.saturating_sub(t) > 400_000)
+                    {
+                        self.hud.play(crate::hud::MONEYBACK);
+                        self.buy_moneyback_us = Some(self.clock_us);
+                    }
+                } else if self
+                    .buy_delete_us
+                    .is_none_or(|t| self.clock_us.saturating_sub(t) > 400_000)
+                {
+                    self.hud.play(crate::hud::ARCHTOOL_DELETE);
+                    self.buy_delete_us = Some(self.clock_us);
                 }
             }
+            self.coop_buy_preview = None;
+            self.buy_dragging = None;
+            self.buy_commit_on_release = false;
+            self.buy_in_house = false;
+            self.buy_selected = None;
+            self.hud.buy_state.selected = None;
             let sounds = self.hud.take_sounds();
             self.keep_sounds(sounds);
+            if self.hud.controls.mode == Mode::Build {
+                self.layout_build();
+            } else {
+                self.layout_buy();
+            }
             return true;
         }
         let Some(cursor) = self.buy_cursor.take() else {
@@ -176,7 +235,11 @@ impl Game {
                 self.buy_selected = None;
                 self.hud.buy_state.selected = None;
                 self.refresh_world();
-                self.layout_buy();
+                if self.hud.controls.mode == Mode::Build {
+                    self.layout_build();
+                } else {
+                    self.layout_buy();
+                }
             }
             Ok(false) => {
                 self.buy_cursor = Some(cursor);

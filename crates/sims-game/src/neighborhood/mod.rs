@@ -61,7 +61,9 @@ use sims_ui::family_bin::{
 };
 use sims_ui::frame::{Frame, Rect};
 use sims_ui::household::Faces;
-use sims_ui::loading::{LoadingAudioCue, LoadingKind, LoadingScreen, LoadingState, LoadingStrings};
+use sims_ui::loading::{
+    LoadingAudioCue, LoadingKind, LoadingScreen, LoadingState, LoadingStrings, TravelSplashKind,
+};
 use sims_ui::neighborhood::{
     LotInfo, LotKind, LotOccupant, MAX_NEIGHBORHOOD, MIN_NEIGHBORHOOD, NeighborhoodChrome,
     NeighborhoodCommand, NeighborhoodMode, NeighborhoodState, NeighborhoodStrings,
@@ -735,6 +737,7 @@ enum Departure {
     Trip {
         house: u32,
         transport: Option<vm_travel::TravelTransport>,
+        splash: Option<TravelSplashKind>,
     },
     /// The trip on to another destination, `house`, that a script on the
     /// open destination asked for with Generic Sims Call 17 (Go Somewhere
@@ -743,6 +746,7 @@ enum Departure {
     Onward {
         house: u32,
         transport: Option<vm_travel::TravelTransport>,
+        splash: Option<TravelSplashKind>,
     },
 }
 
@@ -775,6 +779,43 @@ fn report_travel_refusal(screen: &mut ActiveScreen, msg: String) {
     }
 }
 
+fn picker_splash_kind(picker: &sims_vm::SpecialPanelRequest) -> Option<TravelSplashKind> {
+    match picker {
+        sims_vm::SpecialPanelRequest::DowntownLotPicker => Some(TravelSplashKind::TaxiDistrict),
+        sims_vm::SpecialPanelRequest::OldTownLotPicker { .. } => {
+            Some(TravelSplashKind::CommunityBus)
+        }
+        sims_vm::SpecialPanelRequest::VacationLotPicker { on_residential } => {
+            Some(if *on_residential {
+                TravelSplashKind::ResortFromHome
+            } else {
+                TravelSplashKind::ResortInterLot
+            })
+        }
+        sims_vm::SpecialPanelRequest::StudioTownLotPicker { star_limo } => Some(if *star_limo {
+            TravelSplashKind::FameLimo
+        } else {
+            TravelSplashKind::FameShuttle
+        }),
+        sims_vm::SpecialPanelRequest::MagicTownLotPicker { via_blimp } => Some(if *via_blimp {
+            TravelSplashKind::ArcaneAirship
+        } else {
+            TravelSplashKind::ArcanePortal
+        }),
+        _ => None,
+    }
+}
+
+fn travel_splash_kind_for_house(
+    house: u32,
+    origin_is_residential: bool,
+    star_limo: bool,
+    transport: Option<vm_travel::TravelTransport>,
+) -> TravelSplashKind {
+    let via_blimp = !matches!(transport, Some(vm_travel::TravelTransport::MagicHole));
+    TravelSplashKind::for_destination(house, origin_is_residential, star_limo, via_blimp)
+}
+
 fn loading_kind_for_house(house: u32) -> LoadingKind {
     loading_kind_for_travel(house, None)
 }
@@ -786,7 +827,7 @@ fn loading_kind_for_travel(
     match house {
         21..=30 => LoadingKind::Downtown,
         40..=48 => LoadingKind::Vacation { alternate: false },
-        81..=89 => LoadingKind::StudioTown { fan_bus: false },
+        81..=89 => LoadingKind::StudioTown { fan_bus: true },
         90..=98 => LoadingKind::MagicTown {
             via_hole: matches!(transport, Some(vm_travel::TravelTransport::MagicHole)),
         },
