@@ -15,6 +15,8 @@ This change only moves code. Nothing changed in:
 - the skinning, projection or lighting math;
 - error messages or test assertions.
 
+`BUILD_ID` does change, as it does for every source change: `build.rs` hashes the source paths and contents, so builds from before and after this change reject each other's `Hello` with `BuildMismatch`. That is the intended guard, not a protocol change.
+
 ## Context
 
 Three files were each 3,400 to 4,100 lines long:
@@ -53,7 +55,7 @@ Each module holds one `impl LockstepNode` block. The inline unit tests moved to 
 
 ### `sims-net` `tests/integration/lockstep_memory.rs`
 
-The root keeps the mock lot world, the test peer and the manifest helper (184 lines). Its 31 tests moved, unchanged and in their original order within each file, into five files:
+The root keeps the mock lot world, the test peer and the manifest helper (184 lines). Its 32 tests moved, unchanged and in their original order within each file, into five files:
 
 - `core`: convergence, pauses, pacing, manifests, joins, drift, failover and faults (1,032 lines);
 - `wire_and_join`: transport identity, backpressure, join capacity, hello shapes and builds;
@@ -86,7 +88,7 @@ The code lives in these modules:
 
 `impl People` is split across `cast`, `posing` and `drawing`. The lamp module is `room_lamps`, not `lamps`, so that rustdoc links to the `lamps` function are not ambiguous.
 
-The inline tests moved to `lot/tests.rs` plus four files under `lot/tests/`: `levels_placement`, `canvas`, `lighting` and `caches`. Each test gains one path segment (`lot::tests::<file>::<name>`).
+The 24 inline tests moved to `lot/tests.rs` (which keeps the shared `camera` helper) plus four files under `lot/tests/`: `levels_placement`, `canvas`, `lighting` and `caches`. Each test gains one path segment (`lot::tests::<file>::<name>`).
 
 ### Shared rules
 
@@ -99,9 +101,9 @@ The roots publicly re-export every moved public item, so every path is unchanged
 
 ## How it was checked
 
-- **Token check.** Every original range was found again, token for token, in the new files. The comparison ignores whitespace, `pub(super)` and trailing commas before a closing bracket. Two differences are intended:
+- **Token check.** Every original range was found again, token for token, in the new files. The comparison ignores whitespace, `pub(super)` and trailing commas before a closing bracket. Besides what the split adds (module docs, `mod` lines, imports and re-exports, and impl-block boundaries), three differences are intended:
   - `People`'s `censor_boxes` field doc now links to `parts::censor_boxes`, so that the link still resolves;
-  - dedenting the inline tests changed the whitespace after one `\`-newline string continuation, which Rust skips, so the string is the same.
+  - dedenting the inline tests changed the whitespace after one `\`-newline string continuation, which Rust skips, so the string is the same;
   - the section banner "Failover, outbound pipeline & helper routines" in `lockstep.rs` was dropped, because its code now lives in modules with their own docs.
 - **Paths.** The `pub` and `pub(crate)` names at each root, and at `sims-net`'s `lib.rs` and `session/mod.rs` and `sims-people`'s `lib.rs`, are the same before and after.
 - **Docs.** `cargo doc`, with and without `--document-private-items`, gives the same warnings as on `main`.
