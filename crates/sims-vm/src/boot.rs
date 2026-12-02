@@ -3424,7 +3424,8 @@ impl Lot {
             floor_categories: Some(self.architecture_prices.floor_categories()),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
-            move_objects: self.move_objects,
+            // The lockstep interpreter never has the cheat on.
+            move_objects: self.coop.is_none() && self.move_objects,
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
@@ -3472,6 +3473,31 @@ impl Lot {
         };
         interpreter
             .resale_value(&self.world, id)
+            .map_err(OrderError::Refused)
+    }
+
+    /// The resale value of `id` ([`Self::resale_value`]) and how selling it
+    /// from the Hand Tool refunds that value ([`crate::buy::SellRefund`],
+    /// `0x487ae6`).
+    pub fn sell_refund(&self, id: u16) -> Result<(i32, crate::buy::SellRefund), OrderError> {
+        self.ready()?;
+        let interpreter = Interpreter::new(&self.program, &self.catalog, Stream::Global);
+        let value = interpreter
+            .resale_value(&self.world, id)
+            .map_err(OrderError::Refused)?;
+        let mode = interpreter
+            .sell_refund_mode(&self.world, id)
+            .map_err(OrderError::Refused)?;
+        Ok((value, mode))
+    }
+
+    /// The build-object list (`0x485870`) the catalog master of object `id`
+    /// is in: its build type 1..=7, or `None` for an ordinary Buy object
+    /// (`0x4878f3`'s tool state 2 when bought from the catalog).
+    pub fn build_list(&self, id: u16) -> Result<Option<i16>, OrderError> {
+        self.ready()?;
+        Interpreter::new(&self.program, &self.catalog, Stream::Global)
+            .build_list(&self.world, id)
             .map_err(OrderError::Refused)
     }
 
@@ -3778,6 +3804,53 @@ impl Lot {
         }
         *cursor = next;
         Ok(valid)
+    }
+
+    /// Moves the held object to the next surface slot that takes it (the
+    /// `/` and `?` keys, `0x486bd7`; [`Interpreter::buy_cycle_slot`]).
+    /// Returns whether the key did anything.
+    /// Refused while a co-op session is attached: the key changes the
+    /// shared world, and no co-op command carries it.
+    pub fn buy_cycle_slot(&mut self, cursor: &mut BuyCursor) -> Result<bool, OrderError> {
+        self.ready()?;
+        if self.coop.is_some() {
+            return Err(OrderError::Refused(crate::Fault {
+                object: 0,
+                at: None,
+                trap: crate::Trap::invalid(
+                    "cannot invoke local buy_cycle_slot while co-op session is attached".into(),
+                ),
+            }));
+        }
+        self.refuse_during_emergency("Buy mode")?;
+        if !self.is_live_buy_cursor(cursor) {
+            return Ok(false);
+        }
+        let sounds = RefCell::new(Vec::new());
+        let interpreter = Interpreter {
+            floor_categories: Some(self.architecture_prices.floor_categories()),
+            fast: Some(&self.fast),
+            sounds: Some(&sounds),
+            view_rotation: self.view_rotation,
+            view_centre: self.view_centre,
+            move_objects: self.move_objects,
+            nonzero_low_pointer_checks: (self.coop.is_none()
+                && !self.nonzero_low_pointer_checks.is_empty())
+            .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
+            ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
+        };
+        let mut world = self.world.clone();
+        let mut next = cursor.clone();
+        let cycled = interpreter
+            .buy_cycle_slot(&mut world, &mut next)
+            .map_err(OrderError::Refused)?;
+        self.world = world;
+        if let Some(active) = self.active_buy_cursor.as_mut() {
+            active.cursor = next.clone();
+        }
+        *cursor = next;
+        Ok(cycled)
     }
 
     pub fn buy_rotate(

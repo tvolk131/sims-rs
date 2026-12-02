@@ -44,6 +44,10 @@ const FACING_OFFSET: usize = 0x7a / 2;
 /// zero for Buy-mode objects (budget category 6, `0x4878f3`).
 const BUILD_MODE_TYPE: usize = 69;
 
+/// OBJD word 39 (`+0x4e`): room sort bits. The build-object refund lists
+/// (`0x485870`) take only catalog masters whose room word is 0.
+const ROOM_SORT: usize = 0x4e / 2;
+
 /// OBJD word 96 (`+0xc0`): `1` for objects that keep the Buy tool armed for
 /// repeat purchases after placement (`0x4878f3`).
 const KEEP_BUYING: usize = 0xc0 / 2;
@@ -56,12 +60,8 @@ const DATA_ALLOWED_HEIGHTS: usize = 4;
 const DATA_PLACEMENT_FLAGS: usize = 8;
 /// Object data word 13 (`+0x64`): wall-attachment rules (`0x43583e`).
 const DATA_WALL_RULES: usize = 13;
-/// Object data word 15 (`+0x68`): broken state; nonzero halves resale value (`0x43219a`).
-const DATA_BROKEN: usize = 15;
 /// Object data word 23: rotation step in eighths (`object + 0x78`).
 const DATA_TURN_STEP: usize = 23;
-/// Object data word 41 (`+0x9c`): current depreciated resale value (`0x43219a`).
-const DATA_VALUE: usize = 41;
 /// Object data word 42 (`+0x9e`): placement flags (`0x800` = pool tile, `0x43583e`).
 const DATA_PLACEMENT: usize = 42;
 /// Object data word 43 (`+0xa0`): Buy Mode permission bits (`0x02` = CanPickUp,
@@ -99,6 +99,62 @@ pub enum BuyActionKind {
     Move,
     /// Existing object sold/deleted (native kind `3`).
     Sell,
+}
+
+/// How selling a picked-up object refunds its depreciated value.
+///
+/// Pickup (`0x487ae6`) looks the held object's catalog master (`0x45728d`) up
+/// in the seven build-object lists `0x485870` fills from every catalog master
+/// whose room word (`+0x4e`) is 0, one list per build type (`+0x8a`, 1..=7),
+/// and sets `[tool + 0x77]` (scale) and `[tool + 0x78]` (refund at all):
+/// types 1, 2, 3, 5 and 6 refund 80 %, type 4 refunds nothing, and type 7 or
+/// any other object refunds in full. Selling (`0x487e88..0x487eac`) applies
+/// the flags; the Undo record keeps the unscaled value (`0x487e85`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SellRefund {
+    /// The whole value (`+0x77 == 0`, `+0x78 == 1`).
+    Full,
+    /// 80 % of the value, rounded half up toward zero (`+0x77 == 1`,
+    /// `+0x78 == 1`).
+    Scaled,
+    /// Nothing (`+0x78 == 0`): the object is disposed of.
+    Nothing,
+}
+
+impl SellRefund {
+    /// The scale `0x4cf90b` gives the sell prompt (`[prompt + 0x114]`), and
+    /// that `0x487e98` multiplies by (`0x667cc8`).
+    fn factor(self) -> f32 {
+        match self {
+            Self::Full => 1.0,
+            Self::Scaled => 0.8,
+            Self::Nothing => 0.0,
+        }
+    }
+
+    /// The money selling an object of resale value `raw` returns
+    /// (`0x487e88..0x487eac`): `raw` itself, `ftol(raw * 0.8f + 0.5f)`, or 0.
+    pub fn refund(self, raw: i32) -> i32 {
+        match self {
+            Self::Full => raw,
+            Self::Scaled => scale(raw, self.factor()),
+            Self::Nothing => 0,
+        }
+    }
+
+    /// The refund the sell prompt shows for resale value `raw`
+    /// (`0x50cd60..0x50cd6f`): `ftol(raw * factor + 0.5f)` for every mode,
+    /// which for a negative value of a fully refunded object is one closer to
+    /// zero than [`SellRefund::refund`].
+    pub fn shown(self, raw: i32) -> i32 {
+        scale(raw, self.factor())
+    }
+}
+
+/// `ftol(raw * factor + 0.5f)` (`0x636128` truncates toward zero). Every
+/// step is exact in `f64` for 16-bit values and a single-precision factor.
+fn scale(raw: i32, factor: f32) -> i32 {
+    (f64::from(raw) * f64::from(factor) + 0.5).trunc() as i32
 }
 
 /// Active Buy Mode placement cursor wrapping either a newly created catalog
@@ -923,32 +979,88 @@ impl Interpreter<'_> {
         Ok(true)
     }
 
-    /// Computes the resale/depreciation refund of `id` (`0x43219a`): reads the
-    /// lead tile's `data[41]` (`+0x9c`) and halves it with signed integer
-    /// division if any part in the group has `data[15] != 0` (`+0x68`, broken).
+    /// Computes the resale/depreciation value of `id` (`0x43219a`, the same
+    /// reading as the statistics' [`crate::daily::value`]): `data[41]`
+    /// (`+0x9c`) of the object, or of its lead for a multi-tile group, halved
+    /// toward zero when `data[15]` (`+0x68`, broken) is set on any tile of the
+    /// group. A grouped definition (word 10 != 0) on an object that is not a
+    /// multi-tile part is worth 0 (`0x4321c8`).
     pub fn resale_value(&self, world: &World, id: u16) -> Result<i32, Fault> {
-        let lead = self.lead_object(world, id);
-        let Some(lead_obj) = world.objects.get(&lead) else {
+        let Some(object) = world.objects.get(&id) else {
             return Ok(0);
         };
         let fail = |trap| Fault {
-            object: lead,
+            object: id,
             at: None,
             trap,
         };
-        let value = i32::from(lead_obj.data.get(DATA_VALUE).copied().unwrap_or(0));
-        let parts = if lead_obj.multipart.is_some() {
-            self.parts(world, lead).map_err(fail)?
-        } else {
-            vec![lead]
+        let definition = crate::interpreter::object_definition(self.catalog, world, object.guid)
+            .ok_or_else(|| Trap::invalid(format!("object {id} has no definition")))
+            .map_err(fail)?;
+        let words = self
+            .program
+            .definition(definition.resource, definition.chunk)
+            .ok_or_else(|| Trap::invalid(format!("object {id} has no definition words")))
+            .map_err(fail)?;
+        crate::daily::value(world, words, id)
+            .map(i32::from)
+            .map_err(fail)
+    }
+
+    /// The catalog master definition words of object `id` (`0x45728d`), or
+    /// `None` for a tile of a group without a master.
+    fn catalog_master_words(
+        &self,
+        world: &World,
+        id: u16,
+    ) -> Result<Option<&[i16; crate::program::DEFINITION_WORDS]>, Fault> {
+        let fail = |trap| Fault {
+            object: id,
+            at: None,
+            trap,
         };
-        let broken = parts.iter().any(|&p| {
-            world
-                .objects
-                .get(&p)
-                .is_some_and(|o| o.data.get(DATA_BROKEN).copied().unwrap_or(0) != 0)
-        });
-        Ok(if broken { value / 2 } else { value })
+        let guid = world
+            .objects
+            .get(&id)
+            .map(|o| o.guid)
+            .ok_or_else(|| Trap::invalid(format!("object {id} is gone")))
+            .map_err(fail)?;
+        let definition = crate::interpreter::object_definition(self.catalog, world, guid)
+            .ok_or_else(|| Trap::invalid(format!("object {id} has no definition")))
+            .map_err(fail)?;
+        self.program
+            .master_definition(definition.resource, definition.chunk)
+            .map_err(|e| fail(Trap::invalid(e)))
+    }
+
+    /// The build-object list (`0x485870`) the catalog master of object `id`
+    /// is in: its build type (`+0x8a`, 1..=7) when its room word (`+0x4e`) is
+    /// 0, else `None`. Arming (`0x4878f3`) and pickup (`0x487ae6`) choose the
+    /// tool's state from it; a tile without a catalog master is in no list.
+    pub fn build_list(&self, world: &World, id: u16) -> Result<Option<i16>, Fault> {
+        let Some(master) = self.catalog_master_words(world, id)? else {
+            return Ok(None);
+        };
+        let kind = master[BUILD_MODE_TYPE];
+        Ok((master[ROOM_SORT] == 0 && (1..=7).contains(&kind)).then_some(kind))
+    }
+
+    /// How selling the picked-up object `id` refunds its value
+    /// ([`SellRefund`], `0x487ae6` with the lists of `0x485870`).
+    pub fn sell_refund_mode(&self, world: &World, id: u16) -> Result<SellRefund, Fault> {
+        Ok(match self.build_list(world, id)? {
+            Some(1 | 2 | 3 | 5 | 6) => SellRefund::Scaled,
+            Some(4) => SellRefund::Nothing,
+            _ => SellRefund::Full,
+        })
+    }
+
+    /// The money selling the picked-up object `id` returns: its
+    /// [`Self::resale_value`] under its [`Self::sell_refund_mode`]
+    /// (`0x487e71..0x487eac`).
+    pub fn sell_refund(&self, world: &World, id: u16) -> Result<i32, Fault> {
+        let raw = self.resale_value(world, id)?;
+        Ok(self.sell_refund_mode(world, id)?.refund(raw))
     }
 
     /// Captures the placement snapshot of `id` and all recursively contained
@@ -1067,7 +1179,12 @@ impl Interpreter<'_> {
             .machine(world, lead, 0, false)
             .definition_words(guid)
             .map_err(fail)?;
-        let budget_category = if words[BUILD_MODE_TYPE] != 0 { 7 } else { 6 };
+        // `0x487b09`: the budget category follows the catalog master's build
+        // type (`0x45728d`, `+0x60`, `+0x8a`); no master is a Buy object.
+        let build_type = self
+            .catalog_master_words(world, lead)?
+            .map_or(0, |master| master[BUILD_MODE_TYPE]);
+        let budget_category = if build_type != 0 { 7 } else { 6 };
         let facing_offset = words[FACING_OFFSET];
         let cursor = self.create_tile_cursor(world, id)?;
         // Native `0x4215e6`: call `UserPickup(0)` (`OBJf 12` + `take_off`),
@@ -1476,6 +1593,92 @@ impl Interpreter<'_> {
         self.put_if_cursor_fits(world, cursor, retained, level, false)
     }
 
+    /// Moves the held object to the next slot of the surface it sits on
+    /// (the `/` and `?` keys, `0x486b9e` → `0x486bd7..0x486c9a`). Only when
+    /// the surface has at least two container slots (`0x486c0e`); the held
+    /// object comes off (`0x486c43`), and the slots after its own are tried
+    /// in order, wrapping to the first, until it fits one (`0x486c72`), where
+    /// it is put back with the cursor (`0x486c95`). The original loops for
+    /// ever when it fits none; here the search stops after one round, back at
+    /// its own slot. The container and slot are read from the held object
+    /// (`0x43265e`), not from the cursor, so a hidden object (off the lot)
+    /// does nothing. Unless the object ends up in the slot chosen (after its
+    /// placement callbacks), or on a fault, the world and cursor are left as
+    /// they were. Returns whether the key did anything.
+    pub fn buy_cycle_slot(&self, world: &mut World, cursor: &mut BuyCursor) -> Result<bool, Fault> {
+        if cursor.container.is_none() {
+            return Ok(false);
+        }
+        let saved_world = world.clone();
+        let saved_cursor = cursor.clone();
+        let result = self.cycle_slot(world, cursor);
+        if !matches!(result, Ok(true)) {
+            *world = saved_world;
+            *cursor = saved_cursor;
+        }
+        result
+    }
+
+    fn cycle_slot(&self, world: &mut World, cursor: &mut BuyCursor) -> Result<bool, Fault> {
+        let held = cursor.held;
+        let fail = |trap| Fault {
+            object: held,
+            at: None,
+            trap,
+        };
+        let place = capture(world, held).map_err(fail)?;
+        let Some(container) = place.container.filter(|_| place.on_lot) else {
+            return Ok(false);
+        };
+        let Ok(slot) = i16::try_from(place.slot) else {
+            return Ok(false);
+        };
+        if slot < 0 {
+            return Ok(false);
+        }
+        let count = world
+            .objects
+            .get(&container)
+            .map_or(0, |o| o.slots.len().saturating_sub(1));
+        let Ok(count) = i16::try_from(count) else {
+            return Ok(false);
+        };
+        if count < 2 {
+            return Ok(false);
+        }
+        let [x, y, level] = cursor.position;
+        let override_active = self.move_objects;
+        self.take_off_cursor_and_held_unconditional(world, cursor)?;
+        cursor.valid = false;
+        cursor.container = None;
+        let mut next = (slot + 1).rem_euclid(count);
+        for _ in 0..count {
+            let fit = self.user_fits_in(
+                world,
+                cursor.held,
+                container,
+                i32::from(next),
+                [x, y],
+                level,
+                override_active,
+            )?;
+            if fit != SurfaceFit::No {
+                break;
+            }
+            next = (next + 1).rem_euclid(count);
+        }
+        cursor.position = [x, y, level];
+        if !self.put_if_cursor_fits(world, cursor, Some((container, next)), level, false)? {
+            return Ok(false);
+        }
+        // A placement callback may have moved it on; read where it is.
+        let landed = capture(world, held).map_err(fail)?;
+        Ok(landed.on_lot
+            && landed.container == Some(container)
+            && landed.slot == i32::from(next)
+            && cursor.container == Some((container, next)))
+    }
+
     fn put_if_cursor_fits(
         &self,
         world: &mut World,
@@ -1788,8 +1991,12 @@ impl Interpreter<'_> {
             at: None,
             trap,
         };
+        // `0x487e71`: the value is read from the held object (`0x43219a`
+        // resolves a tile to its group's lead) and the refund mode from its
+        // catalog master before both leave the lot.
+        let value = self.resale_value(world, cursor.held)?;
+        let refund = self.sell_refund_mode(world, cursor.held)?.refund(value);
         self.remove_cursor_and_held(world, cursor)?;
-        let refund = self.resale_value(world, held_lead)?;
         spend(world, cursor.budget_category, -refund).map_err(fail)?;
         self.remove_now(world, self.lead_object(world, cursor.cursor))?;
         let mut origin = cursor.origin.clone().unwrap_or(BuyPlacement {
@@ -1816,7 +2023,9 @@ impl Interpreter<'_> {
             position: origin.position,
             facing: origin.facing,
             container: origin.container,
-            price: refund,
+            // `0x487e85`: the history record keeps the unscaled value, which
+            // Undo charges (`0x48bd45`) and Redo refunds (`0x48be4b`).
+            price: value,
             budget_category: cursor.budget_category,
             placed: false,
             before: Some(origin),
@@ -1918,7 +2127,8 @@ impl Interpreter<'_> {
     /// - **Move (`kind == Move`):** restores the on-lot object (and any surface
     ///   children) to `before` via `0x48bfab` with no funds change.
     /// - **Sell (`kind == Sell`):** restores the detached object to `before`
-    ///   via `0x48c053` → `0x48bfab` and re-deducts the refunded `price`.
+    ///   via `0x48c053` → `0x48bfab` and charges back `price`, the unscaled
+    ///   value the sale recorded (`0x487e85`), with no test of the funds.
     pub fn buy_undo_purchase(
         &self,
         world: &mut World,
@@ -1964,9 +2174,10 @@ impl Interpreter<'_> {
                 Ok(true)
             }
             BuyActionKind::Sell => {
-                if purchase.placed
-                    || (purchase.price > 0 && available_funds(world) < purchase.price)
-                {
+                // `0x48bd45` → `0x48bdbd` charges the value back with no test
+                // of the funds (`0x4929b8` is never called), so Undo may take
+                // the household below zero.
+                if purchase.placed {
                     return Ok(false);
                 }
                 let target = purchase.before.clone().unwrap_or(BuyPlacement {
@@ -1982,15 +2193,10 @@ impl Interpreter<'_> {
                 {
                     return Ok(false);
                 }
-                let before_restore = world.clone();
                 let Some(id) = self.restore_placement(world, &target, true, self.move_objects)?
                 else {
                     return Ok(false);
                 };
-                if purchase.price > 0 && available_funds(world) < purchase.price {
-                    *world = before_restore;
-                    return Ok(false);
-                }
                 spend(world, purchase.budget_category, purchase.price).map_err(fail)?;
                 purchase.object = id;
                 purchase.placed = true;
@@ -2020,9 +2226,9 @@ impl Interpreter<'_> {
         };
         match purchase.kind {
             BuyActionKind::Buy => {
-                if purchase.placed
-                    || (purchase.price > 0 && available_funds(world) < purchase.price)
-                {
+                // `0x48be6b` → `0x48bdbd` charges the price again with no
+                // test of the funds, so Redo may take the household below zero.
+                if purchase.placed {
                     return Ok(false);
                 }
                 let target = purchase.after.clone().unwrap_or(BuyPlacement {
@@ -2038,15 +2244,10 @@ impl Interpreter<'_> {
                 {
                     return Ok(false);
                 }
-                let before_restore = world.clone();
                 let Some(id) = self.restore_placement(world, &target, true, self.move_objects)?
                 else {
                     return Ok(false);
                 };
-                if purchase.price > 0 && available_funds(world) < purchase.price {
-                    *world = before_restore;
-                    return Ok(false);
-                }
                 spend(world, purchase.budget_category, purchase.price).map_err(fail)?;
                 purchase.object = id;
                 purchase.placed = true;
@@ -2824,4 +3025,26 @@ fn tile_blocks_person(world: &World, pos: [i32; 2], level: i32) -> Result<bool, 
             .filter(|&next| next != 0);
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SellRefund;
+
+    /// `0x487e88..0x487eac` and `0x50cd60..0x50cd6f`: `ftol(value * factor +
+    /// 0.5f)`, truncating toward zero, with the single-precision 0.8.
+    #[test]
+    fn sell_refunds_scale_and_round_like_the_original() {
+        assert_eq!(SellRefund::Full.refund(125), 125);
+        assert_eq!(SellRefund::Scaled.refund(125), 100);
+        assert_eq!(SellRefund::Scaled.refund(1), 1);
+        assert_eq!(SellRefund::Scaled.refund(3), 2);
+        assert_eq!(SellRefund::Scaled.refund(-5), -3);
+        assert_eq!(SellRefund::Nothing.refund(900), 0);
+        // The prompt rounds every mode, a fully refunded negative value too.
+        assert_eq!(SellRefund::Full.shown(125), 125);
+        assert_eq!(SellRefund::Full.shown(-5), -4);
+        assert_eq!(SellRefund::Scaled.shown(125), 100);
+        assert_eq!(SellRefund::Nothing.shown(900), 0);
+    }
 }

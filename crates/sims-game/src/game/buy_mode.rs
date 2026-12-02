@@ -62,7 +62,12 @@ impl Game {
             .hud
             .ensure_buy_catalog(&self.assets)
             .display_for_object(guid);
-        let refund = self.lot.resale_value(held).unwrap_or(0);
+        // `0x50cd55..0x50cd6f`: the prompt shows `ftol(value * factor + 0.5)`
+        // with the 0 / 0.8 / 1.0 factor pickup chose (`0x4cf90b`).
+        let refund = self
+            .lot
+            .sell_refund(held)
+            .map_or(0, |(value, mode)| mode.shown(value));
         let can_delete = self.lot.can_delete(held).unwrap_or(false);
         // `0x50cdf1`: read OBJD word `+0x8a` (`word[69]`) from the held tile's
         // own world object definition (not the multi-tile lead/master) to select
@@ -159,7 +164,10 @@ impl Game {
                     self.keep_sounds(sounds);
                     return true;
                 }
-                let refund = self.lot.resale_value(object_id).unwrap_or(0);
+                let refund = self
+                    .lot
+                    .sell_refund(object_id)
+                    .map_or(0, |(value, mode)| mode.refund(value));
                 if let Err(e) = self
                     .coop
                     .submit_command(NetCommand::BuyBuild(BuyBuildEdit::SellObject { object_id }))
@@ -209,7 +217,9 @@ impl Game {
         };
         let was_existing = cursor.is_existing();
         let refund = if was_existing {
-            self.lot.resale_value(cursor.held).unwrap_or(0)
+            self.lot
+                .sell_refund(cursor.held)
+                .map_or(0, |(value, mode)| mode.refund(value))
         } else {
             0
         };
@@ -219,7 +229,7 @@ impl Game {
                     self.dirty = true;
                     // Native `0x487e18` -> `0x492ad4` (`UI_moneyback`) /
                     // `0x492b05` (`UI_archtool_delete`) with 400 ms cooldown,
-                    // keyed off `resale_value` even when unlimited budget
+                    // keyed off the scaled refund (`0x487eb8`) even when unlimited budget
                     // (`global[32] != 0`) keeps household funds flat.
                     if refund != 0 {
                         if self
@@ -798,6 +808,30 @@ impl Game {
         true
     }
 
+    /// Moves the held Buy Mode object to the next slot of the surface it sits
+    /// on (`/` and `?`, `0x486b9e` → `0x486bd7`), returning `true` if the key
+    /// did anything. Co-op previews hold no surface slot to cycle.
+    pub fn cycle_held_slot(&mut self) -> bool {
+        if self.hud.camera_strip_open() || self.coop.is_active() {
+            return false;
+        }
+        let Some(mut cursor) = self.buy_cursor.take() else {
+            return false;
+        };
+        let cycled = match self.lot.buy_cycle_slot(&mut cursor) {
+            Ok(cycled) => cycled,
+            Err(e) => {
+                self.note = Some(format!("The object did not change slots: {e}"));
+                false
+            }
+        };
+        self.buy_cursor = Some(cursor);
+        if cycled {
+            self.refresh_world();
+        }
+        cycled
+    }
+
     /// Handles pointer movement over the house view in Buy Mode (`0x487d3d`,
     /// `0x485a2e`): on mouse entry (`!self.buy_in_house`), recreates the
     /// armed catalog preview at the tool's stored facing (`0x487d3d` →
@@ -837,11 +871,11 @@ impl Game {
                     .unwrap_or_else(|| sims_vm::default_buy_direction(self.view.camera.rotation));
                 match self.lot.buy_start(guid, self.view.camera.level, dir) {
                     Ok(Some(cursor)) => self.buy_cursor = Some(cursor),
+                    // `0x486fb6..0x486fc6`: an item the household cannot
+                    // afford creates no preview and leaves the tool armed,
+                    // silently.
                     Ok(None) => {
-                        self.hud.play(crate::hud::ERROR);
-                        self.buy_selected = None;
-                        self.hud.buy_state.selected = None;
-                        self.layout_buy();
+                        self.refresh_world();
                         return true;
                     }
                     Err(e) => {
@@ -967,8 +1001,26 @@ impl Game {
             .get(&cursor.held)
             .and_then(|o| o.data.get(1).copied())
             .unwrap_or_else(|| sims_vm::default_buy_direction(self.view.camera.rotation));
+        // `0x48652b..0x486548`: releasing with no placement error while the
+        // tool holds a new catalog object outside the build-object lists
+        // (tool state 2, `0x487a4a`) plays `UI_object_place` before the
+        // commit; picked-up objects and build objects stay silent.
+        if !cursor.is_existing() && matches!(self.lot.build_list(cursor.held), Ok(None)) {
+            self.hud.play(crate::hud::OBJECT_PLACE);
+        }
         match self.lot.buy_commit(&cursor) {
             Ok(_) => {
+                // `0x4867c2..0x4867dc`: a commit that moved money shows the
+                // price (`0x4863ba(0x1a, price)`) and plays
+                // `UI_buy_moneyback` at most every 400 ms (`0x492aa3`).
+                if cursor.price != 0
+                    && self
+                        .buy_purchase_us
+                        .is_none_or(|t| self.clock_us.saturating_sub(t) > 400_000)
+                {
+                    self.hud.play(crate::hud::BUY_MONEYBACK);
+                    self.buy_purchase_us = Some(self.clock_us);
+                }
                 self.buy_grab_offset = [0, 0];
                 self.buy_commit_on_release = false;
                 self.dirty = true;
