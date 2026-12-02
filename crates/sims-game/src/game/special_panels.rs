@@ -882,12 +882,8 @@ impl Game {
                 None
             }
         };
-        if let Some(raw) = self.person_body_string(world, obj.guid, 14)
-            && let Some(tone) = normalize(&raw)
-        {
-            return tone;
-        }
-        "lgt".into()
+        self.person_body_string_matching(world, obj.guid, 14, normalize)
+            .unwrap_or_else(|| "lgt".into())
     }
 
     pub(super) fn ensure_ordered_wardrobe(&mut self) -> Option<&sims_content::ImportWardrobe> {
@@ -1063,15 +1059,16 @@ impl Game {
         (items, responses, preview_targets)
     }
 
-    /// Resolves the pet skeleton name (`"dog"` / `"cat"`) for `pet`, checking
+    /// Resolves the pet skeleton name (`"dog"` / `"kat"`) for `pet`, checking
     /// `STR# 200` row 0 (including runtime-made characters cloned by `Make New
-    /// Character`) and falling back to the pet's species word when row 0 is absent.
+    /// Character`) and falling back to the native species skeleton (`"dog"` at
+    /// `0x40ce8a`, `"kat"` at `0x40ce61..0x40ce70`) when row 0 is absent or blank.
     pub(super) fn pet_preview_skeleton(&self, world: &sims_sim::World, pet: u16) -> Option<String> {
         let obj = world.objects.get(&pet)?;
-        if let Some(skel) = self
-            .person_body_string(world, obj.guid, 0)
-            .filter(|s| !s.trim().is_empty())
-        {
+        if let Some(skel) = self.person_body_string_matching(world, obj.guid, 0, |raw| {
+            let trimmed = raw.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        }) {
             return Some(skel);
         }
         let kind = obj
@@ -1081,24 +1078,30 @@ impl Game {
             .unwrap_or(0);
         match sims_ui::household::PetKind::from_kind(kind)? {
             sims_ui::household::PetKind::Dog => Some("dog".to_owned()),
-            sims_ui::household::PetKind::Cat => Some("cat".to_owned()),
+            sims_ui::household::PetKind::Cat => Some("kat".to_owned()),
         }
     }
 
-    /// Body string `index` (`STR# 200`) of the person type `guid`, preferring
-    /// strings Make New Character wrote, then runtime outfit rows, then the
-    /// resolved base definition's `STR# 200` (`world.characters.definition`).
-    pub(super) fn person_body_string(
+    /// Resolves `STR# 200` row `index` for `guid`, testing runtime overrides in
+    /// precedence order (`world.characters.string` -> `world.made_outfits` ->
+    /// resolved base definition `world.characters.definition(guid)`) and
+    /// continuing to the next source whenever `parse` rejects an unusable value.
+    pub(super) fn person_body_string_matching<T>(
         &self,
         world: &sims_sim::World,
         guid: u32,
         index: usize,
-    ) -> Option<String> {
-        if let Some(raw) = world.characters.string(guid, index) {
-            return Some(raw.trim().to_owned());
+        mut parse: impl FnMut(&str) -> Option<T>,
+    ) -> Option<T> {
+        if let Some(raw) = world.characters.string(guid, index)
+            && let Some(val) = parse(raw)
+        {
+            return Some(val);
         }
-        if let Some(raw) = world.made_outfits.get(&guid).and_then(|m| m.get(&index)) {
-            return Some(raw.trim().to_owned());
+        if let Some(raw) = world.made_outfits.get(&guid).and_then(|m| m.get(&index))
+            && let Some(val) = parse(raw)
+        {
+            return Some(val);
         }
         let def_guid = world.characters.definition(guid);
         let catalog = self.assets.catalog();
@@ -1116,10 +1119,22 @@ impl Game {
         let iff = sims_formats::iff::Iff::parse(bytes).ok()?;
         let chunk = iff.get(b"STR#", 200)?;
         let table = sims_formats::strings::StringTable::parse(iff.data(chunk)).ok()?;
-        table
+        let raw = table
             .get(index, US_ENGLISH)
-            .or_else(|| table.get(index, 1))
-            .map(|s| s.trim().to_owned())
+            .or_else(|| table.get(index, 1))?;
+        parse(raw)
+    }
+
+    /// Body string `index` (`STR# 200`) of the person type `guid`, preferring
+    /// strings Make New Character wrote, then runtime outfit rows, then the
+    /// resolved base definition's `STR# 200` (`world.characters.definition`).
+    pub(super) fn person_body_string(
+        &self,
+        world: &sims_sim::World,
+        guid: u32,
+        index: usize,
+    ) -> Option<String> {
+        self.person_body_string_matching(world, guid, index, |raw| Some(raw.trim().to_owned()))
     }
 
     /// `Dialog` kind 14 (`cWinCharmDlg`, `0x536a6b`): the Charm's eight

@@ -92,13 +92,15 @@ pub const PERSONALITY_BUDGET: u8 = 25;
 /// Maximum characters for a family last name (`cWinDesignFamily` `0x5488f4`: `0x18` = 24).
 pub const MAX_FAMILY_NAME_LEN: usize = 24;
 
-/// Maximum characters for a Sim first name (`cWinDesignCharacter` `0x5465f6`: `0x19` = 25).
+/// Maximum characters for a Sim first name (`cWinDesignCharacter` `0x5465f6`: `0x19` = 25;
+/// native also has a `0x10` = 16 branch at `0x5465f2` for language `0x0f`).
 pub const MAX_FIRST_NAME_LEN: usize = 25;
 
 /// Backwards-compatible alias for [`MAX_FAMILY_NAME_LEN`].
 pub const MAX_NAME_LEN: usize = MAX_FAMILY_NAME_LEN;
 
-/// Maximum characters for a family or Sim biography (`cWinDesignCharacter` `0x546773`: `0x800` = 2048).
+/// Maximum characters for a Sim biography (`cWinDesignCharacter` `0x546773`: `0x800` = 2048);
+/// also applied to the optional family biography for consistency.
 pub const MAX_BIO_LEN: usize = 2048;
 
 /// Default Complete Collection 1.91 language code (`1` = US English).

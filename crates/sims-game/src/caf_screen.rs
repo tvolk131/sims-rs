@@ -253,6 +253,14 @@ impl CafSession {
         self.handle_command(cmd, true)
     }
 
+    pub fn double_click(&mut self, point: [i32; 2], frame_size: [u32; 2]) -> CafOutcome {
+        self.note = None;
+        let cmd = self
+            .controller
+            .pointer_double_click(point[0], point[1], frame_size);
+        self.handle_command(cmd, true)
+    }
+
     pub fn pointer_up(&mut self) -> CafOutcome {
         self.controller.pointer_up();
         CafOutcome::redraw()
@@ -510,7 +518,7 @@ impl CafSession {
     fn build_sim_spec(&self, draft: &SimDraft) -> Result<SimSpec, String> {
         if draft.kind != ui_caf::MemberKind::Sim {
             return Err(format!(
-                "Create-a-Family only commits human Sims (got {:?}); pets are adopted in Old Town",
+                "Create-a-Family only commits human Sims (got {:?}); pets are adopted in-game",
                 draft.kind
             ));
         }

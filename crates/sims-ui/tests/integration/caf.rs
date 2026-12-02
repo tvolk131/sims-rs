@@ -480,30 +480,38 @@ fn family_screen_double_click_edit_and_delete_clears_selection() {
                 kind: MemberKind::Sim,
                 ..SimDraft::default()
             },
+            SimDraft {
+                first_name: "Rex".into(),
+                kind: MemberKind::Dog,
+                ..SimDraft::default()
+            },
         ],
     };
     let mut ctrl = CafController::with_family(CafTexts::default(), family);
     let size = [800, 600];
     let layout = CafLayout::compute(size[0], size[1]);
 
-    // Single click on slot 1 selects it; second click within 500 ms opens Edit Sim (`0x54921b`).
+    // Two distinct single clicks on slot 1 only select it (never accidentally
+    // enter Edit Sim); native `0x5491d6` dispatches a distinct double-click event.
     let (s1x, s1y) = center(layout.family_slots[1]);
-    ctrl.tick(1_000_000);
     assert_eq!(ctrl.pointer_down(s1x, s1y, size), None);
     ctrl.pointer_up();
     assert_eq!(ctrl.selected_member(), Some(1));
     assert_eq!(ctrl.screen(), CafScreen::Family);
-
-    // Wait past 500 ms -> second click is NOT a double-click.
-    ctrl.tick(1_600_000);
     assert_eq!(ctrl.pointer_down(s1x, s1y, size), None);
     ctrl.pointer_up();
     assert_eq!(ctrl.screen(), CafScreen::Family);
 
-    // Click again within 200 ms -> double-click opens Edit Sim for slot 1!
-    ctrl.tick(1_800_000);
+    // Explicit double-click on a pet slot selects it without opening human Edit Sim.
+    let (s2x, s2y) = center(layout.family_slots[2]);
+    assert_eq!(ctrl.pointer_double_click(s2x, s2y, size), None);
+    ctrl.pointer_up();
+    assert_eq!(ctrl.selected_member(), Some(2));
+    assert_eq!(ctrl.screen(), CafScreen::Family);
+
+    // Explicit double-click on human slot 1 opens Edit Sim (`0x5491d6` -> `0x54921b`).
     assert_eq!(
-        ctrl.pointer_down(s1x, s1y, size),
+        ctrl.pointer_double_click(s1x, s1y, size),
         Some(CafCommand::OpenSimEditor { index: Some(1) })
     );
     ctrl.pointer_up();
@@ -513,7 +521,6 @@ fn family_screen_double_click_edit_and_delete_clears_selection() {
     // Cancel back to Family screen, select slot 0, and delete it -> selection becomes None (`0x5494fe`).
     assert_eq!(ctrl.key_escape(), Some(CafCommand::CancelSim));
     let (s0x, s0y) = center(layout.family_slots[0]);
-    ctrl.tick(3_000_000);
     ctrl.pointer_down(s0x, s0y, size);
     ctrl.pointer_up();
     assert_eq!(ctrl.selected_member(), Some(0));
@@ -523,6 +530,6 @@ fn family_screen_double_click_edit_and_delete_clears_selection() {
     ctrl.pointer_up();
     assert_eq!(ctrl.confirm(), Some(ConfirmKind::DeleteSim(0)));
     assert_eq!(ctrl.key_enter(), Some(CafCommand::SimDeleted(0)));
-    assert_eq!(ctrl.family().members.len(), 1);
+    assert_eq!(ctrl.family().members.len(), 2);
     assert_eq!(ctrl.selected_member(), None);
 }

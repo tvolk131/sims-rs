@@ -536,6 +536,33 @@ fn wave2_panels_open_and_draw_with_native_art() {
             made_snap.preview_image.is_some(),
             "runtime-made pet must render a 3D preview"
         );
+
+        // Cat fallback branch: when STR# 200[0] is absent (unregistered GUID),
+        // `pet_preview_skeleton` must fall back to native `"kat"` (`0x40ce61`)
+        // and render a 3D cat breed preview when stepping to the first breed.
+        let mut cat_fallback_world = world.clone();
+        let cat_obj = cat_fallback_world.objects.get_mut(&sim).expect("slot");
+        cat_obj.guid = 0x9999_0002u32;
+        cat_obj.person.as_mut().expect("person").data[KIND] = 4;
+        preview(
+            &mut game,
+            "pet-picker-cat-fallback",
+            SpecialPanelRequest::PetPicker { pet: sim },
+            &cat_fallback_world,
+            &before,
+        );
+        let cat_snap = game.shop_snapshot().expect("cat picker");
+        assert!(
+            !cat_snap.items.is_empty() && cat_snap.items.iter().all(|item| item.supports_try_on),
+            "cat fallback must resolve native kat skeleton for 3D try-on"
+        );
+        assert!(game.shop_select_next(), "cat picker moves to first breed");
+        let cat_snap = game.shop_snapshot().expect("cat picker after next");
+        assert!(
+            cat_snap.preview_image.is_some(),
+            "cat fallback must render a 3D cat breed preview on the kat skeleton: {:?}",
+            cat_snap.preview_label
+        );
     } else {
         panic!("Complete Collection must define a dog person type");
     }

@@ -109,16 +109,14 @@ pub const PERSONALITY_BUDGET: u8 = 25;
 pub const TRAIT_MAX: u8 = 10;
 /// Maximum characters for a family last name (`cWinDesignFamily` `0x5488f4`: `0x18` = 24).
 pub const FAMILY_NAME_MAX: usize = 24;
-/// Maximum characters for a Sim first name (`cWinDesignCharacter` `0x5465f6`: `0x19` = 25).
+/// Maximum characters for a Sim first name (`cWinDesignCharacter` `0x5465f6`: `0x19` = 25;
+/// native also has a `0x10` = 16 branch at `0x5465f2` for language `0x0f`).
 pub const FIRST_NAME_MAX: usize = 25;
 /// Backwards-compatible alias for [`FAMILY_NAME_MAX`].
 pub const NAME_MAX: usize = FAMILY_NAME_MAX;
-/// Maximum characters for family and Sim bio fields (`cWinDesignCharacter` `0x546773`: `0x800` = 2048).
+/// Maximum characters for Sim bio (`cWinDesignCharacter` `0x546773`: `0x800` = 2048);
+/// also applied to the optional family bio field for consistency.
 pub const BIO_MAX: usize = 2048;
-
-/// Maximum interval between two clicks on a roster slot to trigger double-click
-/// edit (`cWinDesignFamily` `0x54921b..0x54924d`, matching Win32's 500 ms default).
-const DOUBLE_CLICK_US: u64 = 500_000;
 
 /// Native 1.91 zodiac preset personality profiles (`0x6c5bf8`, `0x48428a`) in
 /// `[Neat, Outgoing, Active, Playful, Nice]` order for Aries (1) through Pisces (12).
@@ -1053,9 +1051,6 @@ pub struct CafController {
     /// editing a Sim (`cWinDesignCharacter` `0x547513`/`0x54754c`, indexed by
     /// `age + 2 * gender`).
     saved_look_indices: [(usize, usize); 4],
-    /// `(slot_index, click_clock_us)` of the most recent roster slot click,
-    /// used to detect double-click edit (`cWinDesignFamily` `0x54921b..0x54924d`).
-    last_slot_click: Option<(usize, u64)>,
     confirm: Option<ConfirmKind>,
     focus: FocusField,
     text_state: TextFieldState,
@@ -1076,7 +1071,6 @@ impl CafController {
             selected_member: None,
             editing_sim: None,
             saved_look_indices: [(0, 0); 4],
-            last_slot_click: None,
             confirm: None,
             focus: FocusField::FamilyLastName,
             text_state: TextFieldState::default(),
@@ -1215,7 +1209,6 @@ impl CafController {
         }
         self.clear_pointer_capture();
         self.saved_look_indices = [(0, 0); 4];
-        self.last_slot_click = None;
         self.editing_sim = Some((None, SimDraft::default()));
         self.screen = CafScreen::EditSim;
         self.confirm = None;
@@ -1235,7 +1228,6 @@ impl CafController {
         let slot = look_slot(member.appearance.age, member.appearance.gender);
         self.saved_look_indices[slot] =
             (member.appearance.head_index, member.appearance.body_index);
-        self.last_slot_click = None;
         let name_len = member.first_name.chars().count();
         self.editing_sim = Some((Some(index), member));
         self.screen = CafScreen::EditSim;
@@ -1297,6 +1289,32 @@ impl CafController {
             CafScreen::Family => self.handle_family_click(x, y, hit, &layout),
             CafScreen::EditSim => self.handle_sim_click(x, y, hit, &layout),
         }
+    }
+
+    /// Handles a left double-click at `(x, y)` in frame coordinates, matching
+    /// `cWinDesignFamily`'s distinct double-click dispatch (`0x5491d6` ->
+    /// `0x54921b..0x54924d`): double-clicking a human household member portrait
+    /// selects it and opens Create-a-Sim for that member.
+    pub fn pointer_double_click(
+        &mut self,
+        x: i32,
+        y: i32,
+        frame_size: [u32; 2],
+    ) -> Option<CafCommand> {
+        let layout = CafLayout::compute(frame_size[0], frame_size[1]);
+        let hit = self.hit_test(x, y, &layout);
+        self.hovered = hit;
+        if self.confirm.is_some() {
+            return self.pointer_down(x, y, frame_size);
+        }
+        if self.screen == CafScreen::Family
+            && let Some(ControlId::MemberSlot(i)) = hit
+            && i < self.family.members.len()
+        {
+            self.selected_member = Some(i);
+            return self.begin_edit_sim(i);
+        }
+        self.pointer_down(x, y, frame_size)
     }
 
     /// Handles left mouse button release.
@@ -1485,12 +1503,10 @@ impl CafController {
         layout: &CafLayout,
     ) -> Option<CafCommand> {
         if layout.family_name_field.contains(x, y) {
-            self.last_slot_click = None;
             self.set_focus(FocusField::FamilyLastName);
             return None;
         }
         if layout.family_bio_field.contains(x, y) {
-            self.last_slot_click = None;
             self.set_focus(FocusField::FamilyBio);
             return None;
         }
@@ -1498,20 +1514,11 @@ impl CafController {
         match hit {
             Some(ControlId::MemberSlot(i)) => {
                 if i < self.family.members.len() {
-                    let is_double_click = self.last_slot_click.is_some_and(|(prev, prev_us)| {
-                        prev == i && self.clock_us.saturating_sub(prev_us) <= DOUBLE_CLICK_US
-                    });
                     self.selected_member = Some(i);
-                    if is_double_click && self.family.members[i].kind == MemberKind::Sim {
-                        self.last_slot_click = None;
-                        return self.begin_edit_sim(i);
-                    }
-                    self.last_slot_click = Some((i, self.clock_us));
                 }
                 None
             }
             Some(ControlId::FamilyAdd) => {
-                self.last_slot_click = None;
                 if self.can_click_add_sim() {
                     self.begin_add_sim()
                 } else {
@@ -1519,12 +1526,10 @@ impl CafController {
                 }
             }
             Some(ControlId::FamilyEdit) => {
-                self.last_slot_click = None;
                 let idx = self.selected_member?;
                 self.begin_edit_sim(idx)
             }
             Some(ControlId::FamilyDelete) => {
-                self.last_slot_click = None;
                 let idx = self.selected_member?;
                 if idx < self.family.members.len() {
                     self.confirm = Some(ConfirmKind::DeleteSim(idx));
@@ -1532,20 +1537,13 @@ impl CafController {
                 None
             }
             Some(ControlId::FamilyDone) => {
-                self.last_slot_click = None;
                 if self.family.can_finish() {
                     self.confirm = Some(ConfirmKind::FinishFamily);
                 }
                 None
             }
-            Some(ControlId::FamilyCancel) => {
-                self.last_slot_click = None;
-                self.request_cancel_family()
-            }
-            _ => {
-                self.last_slot_click = None;
-                None
-            }
+            Some(ControlId::FamilyCancel) => self.request_cancel_family(),
+            _ => None,
         }
     }
 
@@ -1793,7 +1791,6 @@ impl CafController {
                     self.family.members.remove(idx);
                     // `cWinDesignFamily` `0x5494fe`: clears selection to -1 on delete.
                     self.selected_member = None;
-                    self.last_slot_click = None;
                     return Some(CafCommand::SimDeleted(idx));
                 }
                 None

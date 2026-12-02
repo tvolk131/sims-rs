@@ -2,13 +2,13 @@
 
 - **Date:** 2026-12-01
 - **Status:** Accepted
-- **Scope:** `sims-ui` (`caf.rs`), `sims-vm` (`caf.rs`), `sims-game` (`caf_screen.rs`, `game/special_panels.rs`, `game/try_on.rs`)
+- **Scope:** `sims-ui` (`caf.rs`), `sims-vm` (`caf.rs`), `sims-game` (`caf_screen.rs`, `neighborhood/pointer.rs`, `game/special_panels.rs`, `game/try_on.rs`)
 
 ## Context
 
-Create-a-Family (`cWinDesignFamily`, vtable `0x66fd08`), Create-a-Sim (`cWinDesignCharacter`, vtable `0x66fb24`), and the Unleashed Pet Adoption choice dialog (`cWinPetSelectDlg`, vtable `0x66c990`, paired with `Make New Character` at `0x44b051..0x44b23c` and `cWinClothingChoiceView` at `0x56d03a..0x56d51f`) were audited directly against Complete Collection 1.91 (`Sims.exe`) to close remaining gameplay, layout, state-management, and runtime-made character preview gaps.
+Create-a-Family (`cWinDesignFamily`, vtable `0x66fd08`), Create-a-Sim (`cWinDesignCharacter`, vtable `0x66fb24`), and the pet adoption choice dialog (`cWinPetSelectDlg`, vtable `0x66c990`, paired with `Make New Character` at `0x44b051..0x44b23c` and `cWinClothingChoiceView` at `0x56d03a..0x56d51f`) were audited directly against Complete Collection 1.91 (`Sims.exe`) to close remaining gameplay, layout, state-management, and runtime-made character preview gaps.
 
-In Complete Collection 1.91, Create-a-Family creates human Sims only (up to 8 household members, with at least 1 adult human Sim required to finish); pets are created in-game via `cWinPetSelectDlg` (`Dialog` kind `9`) and `Make New Character` (`0x44b051`).
+In Complete Collection 1.91, Create-a-Family creates human Sims only (up to 8 household members, with at least 1 adult human Sim required to finish); pets are adopted in-game via `cWinPetSelectDlg` (`Dialog` kind `9`) and `Make New Character` (`0x44b051`).
 
 ## Disassembly-Backed Parity Fixes
 
@@ -26,20 +26,23 @@ In Complete Collection 1.91, Create-a-Family creates human Sims only (up to 8 ho
 - `cWinDesignCharacter` hides head or body cycling arrows when fewer than 2 entries exist (`0x547654..0x5476dd`), requires both non-empty head and body catalogs in addition to a non-empty first name to enable Done (`0x5476dd..0x54771a`), computes the remaining-points bar width as `min(remaining * 6, 149)` (`0x546dc6..0x546df4`), and formats `%s` in the unspent-points confirmation body with the Sim's first name (`0x546ef1`).
 - **Change:** Updated `preview_rect` to native `map_rect(618, 145, 100, 220)` with 1:1 blitting at `800×600`, hid and skipped hit-testing on arrows when count `< 2`, enforced `head_count > 0 && body_count > 0` on `SimDone`, implemented `draw_remaining_points_bar`, and formatted `%s` in `ConfirmKind::MorePersonality`.
 
-### 4. `cWinDesignFamily` Controls and Text Limits (`0x5488f4`, `0x5465f6`, `0x546773`, `0x54921b..0x54924d`, `0x5494fe`, `0x54976a..0x54979d`, `0x549ab9..0x549af4`)
-- Aligned text limits across `sims-ui::caf` and `sims-vm::caf` to native 1.91 caps: family last name `24` (`0x18` at `0x5488f4`), Sim first name `25` (`0x19` at `0x5465f6`), bio `2048` (`0x800` at `0x546773`).
+### 4. `cWinDesignFamily` Controls and Text Limits (`0x5488f4`, `0x5465f2..0x5465f6`, `0x546773`, `0x5491d6`, `0x54921b..0x54924d`, `0x5494fe`, `0x54976a..0x54979d`, `0x549ab9..0x549af4`)
+- Aligned text limits across `sims-ui::caf` and `sims-vm::caf`:
+  - Family last name: `24` (`0x18` at `0x5488f4`).
+  - Sim first name: `25` (`0x19` non-CJK branch at `0x5465f6`; native also has a `16`-character branch at `0x5465f2` for language `0x0f`).
+  - Sim bio: `2048` (`0x800` at `0x546773`); reused for the port's optional family bio field for consistency (`cWinDesignFamily` has no native family bio text box).
 - Gated `FamilyAdd` button enablement and click handling on `!last_name.trim().is_empty() && members.len() < 8` (`0x549ab9..0x549af4`).
-- Added double-click on a human member portrait slot (`<= 500 ms`) to open Edit Sim (`0x54921b..0x54924d`).
+- Added explicit `CafController::pointer_double_click` / `CafSession::double_click` routed from `NeighborhoodShell::double_click`, matching native `0x5491d6`'s distinct double-click dispatch to `0x54921b..0x54924d` without treating two ordinary single clicks as an edit trigger.
 - Cleared `selected_member` to `None` after deleting a household member (`0x5494fe`).
 - Updated `CancelFamily` confirmation to prompt only when the family has at least one member (`0x54976a`) and to display `OK` / `Cancel` buttons (`push 1` at `0x54978b`).
 
 ### 5. Live CAF Idle Animation and Non-Human Guard (`crates/sims-game/src/caf_screen.rs`)
-- Loaded `ADULT_IDLE_CLIPS[0]` and `CHILD_IDLE_CLIPS[0]` via `sims_people::animation::Library` when opening `CafSession`, rendering the 3D turntable through `render_turntable_clip` with live phase advancement (falling back cleanly to rest pose if clips are unavailable).
+- In 1.91, CAF spawns a Sim and invokes its `"design-a-person"` named tree (`0x4ea4b5..0x4ea514`) while `cWin3DView` sweeps yaw (`0x56cd1f..0x56cd5d`). Because `CafSession` renders via `sims-people::caf_preview` without booting a lot VM, `CafSession::open` loads `ADULT_IDLE_CLIPS[0]` and `CHILD_IDLE_CLIPS[0]` via `sims_people::animation::Library` and renders through `render_turntable_clip` with live phase advancement (falling back cleanly to rest pose if clips are unavailable).
 - Rejected non-human `MemberKind` entries cleanly in `CafSession::build_sim_spec` so pet drafts cannot be silently committed as human Sims.
 
 ### 6. Runtime-Made Pet & Sim `STR# 200` Resolution in Choice Dialogs (`crates/sims-game/src/game/special_panels.rs`, `try_on.rs`)
 - `person_body_string`, `person_skin_tone`, and `person_head_binding` previously looked up `obj.guid` directly in `catalog.by_guid`, missing characters cloned at runtime via `Make New Character` (`world.characters.made`), which broke skeleton and current-outfit resolution for runtime-made pets in `PetPicker` (`cWinPetSelectDlg`) and runtime-made Sims in `WardrobeShop`.
-- **Change:** Unified `person_body_string(world, guid, index)` to check `world.characters.string(guid, index)` -> `world.made_outfits` -> `catalog.by_guid[world.characters.definition(guid)]`, and added a species-based `"dog"` / `"cat"` skeleton fallback in `pet_preview_skeleton` when row `0` is absent.
+- **Change:** Added `person_body_string_matching(world, guid, index, parse)` checking `world.characters.string(guid, index)` -> `world.made_outfits` -> `catalog.by_guid[world.characters.definition(guid)]` while continuing past blank or unusable override values so valid base-definition head/skin/skeleton rows are never masked. Added a species-based fallback in `pet_preview_skeleton` using native skeleton names (`"dog"` at `0x40ce8a`, `"kat"` at `0x40ce61..0x40ce70`) when row `0` is absent or blank.
 
 ## Invariants Preserved
 - `Saved::FORMAT == 18`, `PROTOCOL_VERSION == 12`, zero changes to `crates/sims-game/tests/ratchet.txt`, zero overlap with protected files, and zero copyrighted game strings or identifiers committed.

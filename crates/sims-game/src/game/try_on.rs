@@ -170,9 +170,10 @@ impl Game {
         person: u16,
     ) -> Option<(String, String)> {
         let obj = world.objects.get(&person)?;
-        let raw = self.person_body_string(world, obj.guid, 2)?;
-        let (app, tex) = sims_people::appearance::body_string(&raw);
-        (!app.is_empty()).then_some((app, tex))
+        self.person_body_string_matching(world, obj.guid, 2, |raw| {
+            let (app, tex) = sims_people::appearance::body_string(raw);
+            (!app.is_empty()).then_some((app, tex))
+        })
     }
 
     pub(super) fn render_shop_try_on_image(
