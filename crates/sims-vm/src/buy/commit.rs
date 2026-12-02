@@ -438,8 +438,11 @@ impl Interpreter<'_> {
     ///   fallback), places it via `0x48bfab`, and re-deducts `price`.
     /// - **Move (`kind == Move`):** restores the on-lot object (and any surface
     ///   children) to `after` via `0x48bfab` with no funds change.
-    /// - **Sell (`kind == Sell`):** detaches the object off-lot (`USER_PICKUP`
-    ///   + `take_off`) and refunds `price`.
+    /// - **Sell (`kind == Sell`):** detaches the object off-lot
+    ///   (`USER_PICKUP`, then `take_off`) and refunds `price`. There is no
+    ///   `CanDelete`: an object put in its slots since the sale, which the
+    ///   record does not name, goes off the lot in its slot with it
+    ///   (`0x48c0ea` → `0x435751`).
     pub fn buy_redo_purchase(
         &self,
         world: &mut World,
@@ -560,9 +563,12 @@ impl Interpreter<'_> {
             }
         }
         for purchase in purchases {
-            // Native `0x48c20e` deletes only instances marked detached by
-            // `0x48c0ea` (`Buy` undone or `Sell` committed/redone). A `Move`
-            // record never owns a detached object for deletion.
+            // The port's rule: only `Buy` and `Sell` records own objects to
+            // delete. Native differs: `0x48c2ff` drops a per-object reference
+            // that Move records hold too, and on the last one `0x48c20e`
+            // deletes the object if it is off the lot (`0x432595`), with no
+            // detached marker read (see
+            // `docs/decisions/20261202-fix-buy-redo-sell-occupied-desk.md`).
             if purchase.kind == BuyActionKind::Move {
                 continue;
             }
