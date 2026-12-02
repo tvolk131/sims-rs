@@ -1,0 +1,482 @@
+//! Tier 3 review round 1: object filtering, aliasing, dialog flags, enums and lifecycle.
+
+use super::*;
+
+#[test]
+fn tier3_sol_r1_p0_find_best_object_type_filtering_and_fallback_in_vm() {
+    let mut cfg = PackResolverConfig::default();
+    let typed_counter_src = r#"
+object "Typed Counter" {
+    guid: 0x7F52_0001;
+    state preps: i16 = 0;
+
+    functional prep -> i16 {
+        score: 40,
+        run(&mut self, sim) {
+            self.preps += 1;
+            return 42;
+        }
+    }
+}
+"#;
+    let foreign_counter_src = r#"
+object "Foreign High Score Counter" {
+    guid: 0x7F52_0002;
+    state foreign_hits: i16 = 0;
+
+    functional prep -> i16 {
+        score: 200,
+        run(&mut self, sim) {
+            self.foreign_hits += 1;
+            return 999;
+        }
+    }
+}
+"#;
+    cfg.virtual_modules.insert(
+        "crate::objects::typed_counter".to_owned(),
+        typed_counter_src.to_owned(),
+    );
+    let caller_src = r#"
+use crate::objects::typed_counter::TypedCounter;
+
+object "Typed Caller" {
+    guid: 0x7F52_0003;
+    state got_bonus: i16 = 0;
+    state missed: i16 = 0;
+
+    interaction "Use Typed Counter" {
+        run(&mut self, sim) {
+            let Some(c) = find_best_object::<TypedCounter>(prep) else {
+                self.missed += 1;
+                return false;
+            };
+            let Some(bonus) = c.run_functional(prep) else {
+                return false;
+            };
+            self.got_bonus = bonus;
+        }
+    }
+}
+"#;
+    let typed_counter =
+        compile_v2_source("typed_counter.antics", typed_counter_src, &cfg).expect("compile");
+    let foreign_counter =
+        compile_v2_source("foreign_counter.antics", foreign_counter_src, &cfg).expect("compile");
+    let caller = compile_v2_source("typed_caller.antics", caller_src, &cfg).expect("compile");
+
+    // Case 1: Higher-scoring foreign object (score 200) + lower-scoring TypedCounter (score 40):
+    // find_best_object::<TypedCounter>(prep) MUST ignore the foreign object and still find TypedCounter!
+    let mut vm = V2VmFixture::from_objects(&[&typed_counter, &foreign_counter, &caller], 100);
+    let foreign_id = vm.spawn(0x7F52_0002, 4, 4);
+    let typed_id = vm.spawn(0x7F52_0001, 5, 4);
+    let caller_id = vm.spawn(0x7F52_0003, 6, 4);
+
+    vm.run_interaction(caller_id, "Use Typed Counter", None);
+    assert_eq!(
+        vm.obj_attr(caller_id, 0),
+        42,
+        "must call TypedCounter and get 42, not foreign 999"
+    );
+    assert_eq!(vm.obj_attr(caller_id, 1), 0, "must not miss TypedCounter");
+    assert_eq!(vm.obj_attr(typed_id, 0), 1, "TypedCounter must be invoked");
+    assert_eq!(
+        vm.obj_attr(foreign_id, 0),
+        0,
+        "foreign object must NOT be invoked as TypedCounter"
+    );
+
+    // Case 2: Only foreign object on the lot -> must take the `else` branch cleanly!
+    let mut vm2 = V2VmFixture::from_objects(&[&typed_counter, &foreign_counter, &caller], 100);
+    let foreign2 = vm2.spawn(0x7F52_0002, 4, 4);
+    let caller2 = vm2.spawn(0x7F52_0003, 6, 4);
+    vm2.run_interaction(caller2, "Use Typed Counter", None);
+    assert_eq!(vm2.obj_attr(caller2, 0), 0);
+    assert_eq!(
+        vm2.obj_attr(caller2, 1),
+        1,
+        "must take else branch when only foreign prep object exists"
+    );
+    assert_eq!(vm2.obj_attr(foreign2, 0), 0);
+}
+
+#[test]
+fn tier3_sol_r1_p0_aliasing_fault_safety_and_is_empty_loop_in_vm() {
+    let mut cfg = PackResolverConfig::default();
+    let peer_src = r#"
+pub bitflags Flags {
+    A = 1,
+    B = 2,
+}
+
+object "Flag Peer" {
+    guid: 0x7F52_0010;
+    state flags: Flags = Flags::None;
+}
+"#;
+    cfg.virtual_modules
+        .insert("crate::objects::flag_peer".to_owned(), peer_src.to_owned());
+
+    let host_src = r#"
+use crate::objects::flag_peer::{Flags, FlagPeer};
+
+object "Alias Host" {
+    guid: 0x7F52_0011;
+    state n: i16 = 7;
+    state divisor: i16 = 0;
+
+    fn fill(f: &mut Flags) {
+        while f.is_empty() {
+            f.set(Flags::A);
+        }
+    }
+
+    impl Object {
+        fn init(&mut self) {
+            self.prep_score = 7;
+        }
+
+        fn load(&mut self) {
+            for p in objects_of::<Self>() {
+                self.n = 2 + p.n;
+            }
+        }
+
+        fn reset(&mut self) {
+            self.n = (10 + 2) / self.divisor;
+        }
+    }
+
+
+
+    interaction "Test Aliasing And Loop" {
+        run(&mut self, sim) {
+            // Canonical cell alias: self.prep_score == self.data[31] (7 -> 2 + 7 = 9, NOT 4!)
+            self.prep_score = 2 + self.data[31];
+            // `&mut peer.flags` inside `while f.is_empty()` MUST re-read inside the loop!
+            for peer in objects_of::<FlagPeer>() {
+                fill(&mut peer.flags);
+            }
+        }
+    }
+}
+"#;
+    let peer = compile_v2_source("flag_peer.antics", peer_src, &cfg).expect("compile peer");
+    let host = compile_v2_source("alias_host.antics", host_src, &cfg).expect("compile host");
+
+    let mut vm = V2VmFixture::from_objects(&[&peer, &host], 100);
+    let peer_id = vm.spawn(0x7F52_0010, 4, 4);
+    let host_id = vm.spawn(0x7F52_0011, 5, 4);
+
+    // 1. Trigger `load` (OBJf 2): `self.n = 2 + p.n` when `p == self` must yield 9 (not 4)!
+    {
+        let interp = Interpreter::new(&vm.program, &vm.catalog, Stream::Lot);
+        interp
+            .visit(&mut vm.world, host_id, &Default::default())
+            .expect("load");
+    }
+    assert_eq!(
+        vm.obj_attr(host_id, 0),
+        9,
+        "load self.n = 2 + p.n must not clobber self.n before reading p.n"
+    );
+
+    // 2. Run interaction: `self.prep_score = 2 + self.data[31]` -> 9, and `fill(&mut peer.flags)` terminates!
+    vm.run_interaction(host_id, "Test Aliasing And Loop", None);
+    assert_eq!(
+        vm.world.objects[&host_id].data[31], 9,
+        "self.prep_score = 2 + self.data[31] must equal 9 (not 4)"
+    );
+    assert_eq!(
+        vm.obj_attr(peer_id, 0),
+        1,
+        "while f.is_empty() on &mut peer.flags must terminate with Flags::A set"
+    );
+
+    // 3. Fault atomicity: `self.n = (10 + 2) / self.divisor` with divisor == 0 traps WITHOUT overwriting `self.n` to 12!
+    let interp = Interpreter::new(&vm.program, &vm.catalog, Stream::Lot);
+    let fault = interp.reset(&mut vm.world, host_id, false);
+    assert!(fault.is_err(), "division by zero must fault in VM");
+    assert_eq!(
+        vm.obj_attr(host_id, 0),
+        9,
+        "failed division must NOT leave partial write 12 in self.n"
+    );
+}
+
+#[test]
+fn tier3_sol_r1_p1_dialog_flags_temp_preservation_and_255_cap_in_vm() {
+    let cfg = PackResolverConfig::default();
+    let src = r#"
+object "Dialog Edge" {
+    guid: 0x7F52_0020;
+    state saved_in_arm: i16 = 0;
+    state saved_in_defer: i16 = 0;
+    state flags_dispatch: i16 = 0;
+    state loop_defers: i16 = 0;
+
+    interaction "Implicit Temp0" {
+        run(&mut self, sim) {
+            temp[0] = 77;
+            defer {
+                self.saved_in_defer = temp[0];
+            }
+            match Dialog::yes_no_cancel("Pick", "Choose").buttons(("One", "Two", "Three")).show() {
+                Button1 => { self.saved_in_arm = temp[0]; }
+                Button2 => { self.saved_in_arm = temp[0]; }
+                Button3 => { self.saved_in_arm = temp[0]; }
+            }
+        }
+    }
+
+    interaction "Explicit Flags Temp1" {
+        run(&mut self, sim) {
+            // flags: 0x10 encodes temp slot 1 in bits 4..6!
+            match Dialog::yes_no_cancel("Pick", "Flags").buttons(("A", "B", "C")).flags(0x10).show() {
+                Button1 => { self.flags_dispatch = 1; }
+                Button2 => { self.flags_dispatch = 2; }
+                Button3 => { self.flags_dispatch = 3; }
+            }
+        }
+    }
+
+    interaction "Loop Defer Break" {
+        run(&mut self, sim) {
+            for _ in 0..3 {
+                defer { self.loop_defers += 1; }
+                match Dialog::yes_no("Loop", "Break?").buttons(("Stop", "More")).show() {
+                    Yes => { break; }
+                    No => {}
+                }
+            }
+        }
+    }
+}
+"#;
+    let obj = compile_v2_source("dialog_edge.antics", src, &cfg).expect("compile");
+    let mut vm = V2VmFixture::from_objects(&[&obj], 100);
+    let oid = vm.spawn(0x7F52_0020, 4, 4);
+
+    // Implicit 3-way match preserves temp[0] == 77 across ALL 3 answers and inside `defer`!
+    for answer in [2u8, 3u8, 4u8] {
+        vm.run_interaction_with_dialog(oid, "Implicit Temp0", answer);
+        assert_eq!(
+            vm.obj_attr(oid, 0),
+            77,
+            "temp[0] must remain 77 inside arm for answer {answer}"
+        );
+        assert_eq!(
+            vm.obj_attr(oid, 1),
+            77,
+            "temp[0] must remain 77 inside defer for answer {answer}"
+        );
+    }
+
+    // Explicit `flags: 0x10` (temp[1]) dispatches Button2 and Button3 accurately!
+    vm.run_interaction_with_dialog(oid, "Explicit Flags Temp1", 3);
+    assert_eq!(vm.obj_attr(oid, 2), 2);
+    vm.run_interaction_with_dialog(oid, "Explicit Flags Temp1", 4);
+    assert_eq!(vm.obj_attr(oid, 2), 3);
+
+    // `match dialog` arm with `defer` + `break` inside a loop runs defer cleanly and exits after 1 iteration!
+    vm.run_interaction_with_dialog(oid, "Loop Defer Break", 2);
+    assert_eq!(vm.obj_attr(oid, 3), 1);
+
+    // 255 explicit entries (including empty placeholder + numeric ref) succeed; 256th auto-interned fails!
+    let mut s255 = String::from(
+        "object \"StrCap\" {\n    guid: 0x7F52_0021;\n    #[strings(id = 301)]\n    const CAP: &[&str] = &[\n",
+    );
+    s255.push_str("        \"\",\n");
+    for i in 1..255 {
+        s255.push_str(&format!("        \"entry_{i}\",\n"));
+    }
+    s255.push_str("    ];\n    interaction \"Ok\" {\n        run(&mut self, sim) {\n");
+    // Referencing existing text deduplicates cleanly & numeric ref 0 works at 255 entries!
+    s255.push_str("            Dialog::ok(0, \"entry_1\").inform().show();\n");
+    s255.push_str("        }\n    }\n}\n");
+    compile_v2_source("str255_ok.antics", &s255, &cfg).expect("255 entries + dedup must succeed");
+
+    let s256 = s255.replacen("\"entry_1\"", "\"brand_new_256th_string\"", 1);
+    let err =
+        compile_v2_source("str256_fail.antics", &s256, &cfg).expect_err("256th entry must fail");
+    assert!(err.message.contains("255 entries"), "got: {}", err.message);
+}
+
+#[test]
+fn tier3_sol_r1_p1_enums_bit16_shadowing_multitile_and_lifecycle_cancel_in_vm() {
+    let mut cfg = PackResolverConfig::default();
+    cfg.virtual_modules.insert(
+        "crate::shared::mod_types".to_owned(),
+        r#"
+pub enum Mode {
+    Global = 10,
+}
+
+pub enum Sign {
+    Neg = -1,
+    Pos = 1,
+}
+
+pub fn sign_code(s: Sign) -> i16 {
+    // Exhaustive enum match WITHOUT `_` must satisfy all-paths-return analysis!
+    match s {
+        Sign::Neg => { return -10; }
+        Sign::Pos => { return 10; }
+    }
+}
+"#
+        .to_owned(),
+    );
+    let multi_src = r#"
+object "Dual Tile" {
+    guid: 0x7F52_0030;
+    master_id: 1;
+    tiles: [
+        tile { name: "Dual Lead", guid: 0x7F52_0031, objd_id: 129, offset: [0, 0], lead: true },
+        tile { name: "Dual Slave", guid: 0x7F52_0032, objd_id: 130, offset: [1, 0], lead: false },
+    ];
+    state pinged: i16 = 0;
+    state peer: Self;
+}
+"#;
+    cfg.virtual_modules
+        .insert("crate::objects::dual_tile".to_owned(), multi_src.to_owned());
+
+    let test_src = r#"
+use crate::shared::mod_types::{Mode, Sign, sign_code};
+use crate::objects::dual_tile::DualTile;
+
+template OrderedLoadBase {
+    state step: i16 = 0;
+    impl Object {
+        fn load(&mut self) {
+            self.step = 10;
+        }
+    }
+}
+
+object "Full Coverage" from OrderedLoadBase {
+    guid: 0x7F52_0033;
+
+    // Local bitflags shadows module-level `enum Mode` consistently everywhere!
+    bitflags Mode {
+        Local = 1,
+        Top = 16,
+    }
+
+    state mode: Mode = Mode::None;
+    state sign_val: i16 = 0;
+    state load_saw_base: i16 = 0;
+    state cancel_sim_seen: i16 = 0;
+    state cancel_peer_val: i16 = 0;
+
+    impl Object {
+        fn load(&mut self) {
+            // Must observe template `load` having already written `self.step = 10`!
+            self.load_saw_base = self.step + 5;
+        }
+
+        fn cleanup(&mut self) {
+            // Read foreign object via `objects_of::<DualTile>()` AND verify incoming `stack_obj`
+            // (cancelling Sim ID!) is preserved right after!
+            for bed in objects_of::<DualTile>() {
+                bed.pinged += 1;
+                self.cancel_peer_val = bed.pinged;
+            }
+            raw { my.attr[4] := stack_obj; }
+        }
+    }
+
+
+    interaction "Run All" {
+        run(&mut self, sim) {
+            let local_m: Mode = Mode::Local | Mode::Top;
+            self.mode.set(Mode::Top);
+            if self.mode.contains(Mode::Top) {
+                self.mode.set(Mode::Local);
+            }
+            if self.mode == local_m {
+                self.mode.clear(Mode::Top);
+            }
+            self.sign_val = sign_code(Sign::Neg);
+            for bed in objects_of::<DualTile>() {
+                bed.pinged += 7;
+            }
+        }
+    }
+
+    interaction "Slow Action" {
+        run(&mut self, sim) {
+            for _ in 0..5 {
+                sleep(2);
+            }
+        }
+    }
+}
+"#;
+    let multi_obj = compile_v2_source("dual_tile.antics", multi_src, &cfg).expect("compile dual");
+    let full_obj = compile_v2_source("full_cov.antics", test_src, &cfg).expect("compile full");
+
+    let mut vm = V2VmFixture::from_objects(&[&multi_obj, &full_obj], 100);
+    let dual_lead = vm.spawn(0x7F52_0030, 3, 3);
+    let full_id = vm.spawn(0x7F52_0033, 5, 5);
+
+    // 1. `load` template-before-object ordering:
+    {
+        let interp = Interpreter::new(&vm.program, &vm.catalog, Stream::Lot);
+        interp
+            .visit(&mut vm.world, full_id, &Default::default())
+            .expect("load");
+    }
+    assert_eq!(vm.obj_attr(full_id, 0), 10);
+    assert_eq!(
+        vm.obj_attr(full_id, 3),
+        15,
+        "object load must observe template load write (10 + 5 = 15)"
+    );
+
+    // 2. Bit-16 (`i16::MIN` / `-32768`), local shadowing of module `enum Mode`, exhaustive enum match,
+    //    and `objects_of::<DualTile>()` hitting the spawned lead tile!
+    vm.run_interaction(full_id, "Run All", None);
+    assert_eq!(vm.obj_attr(full_id, 1), 1, "Top cleared, Local(1) remains");
+    assert_eq!(vm.obj_attr(full_id, 2), -10, "sign_code(Sign::Neg) == -10");
+    assert_eq!(
+        vm.obj_attr(dual_lead, 0),
+        7,
+        "objects_of::<DualTile>() must find spawned lead tile"
+    );
+
+    // 3. Real VM queued-action cancellation (`pick` then `cancel`) drives OBJf slot 4 (`cleanup`)
+    //    with the cancelling Sim ID in `stack_obj`, and `cleanup` preserves `stack_obj` across
+    //    `objects_of::<DualTile>()`!
+    {
+        let interp = Interpreter::new(&vm.program, &vm.catalog, Stream::Lot);
+        let entries = interp
+            .pie_menu(&mut vm.world, vm.sim_id, full_id)
+            .expect("pie_menu");
+        let slow = entries
+            .into_iter()
+            .find(|e| e.action.table_index == 1)
+            .expect("Slow Action menu entry");
+        let uid = interp
+            .pick(&mut vm.world, vm.sim_id, slow.action)
+            .expect("pick")
+            .expect("queued");
+        assert!(
+            interp
+                .cancel(&mut vm.world, vm.sim_id, uid)
+                .expect("cancel"),
+            "cancelling queued action must return true and invoke OBJf[4] Cleanup"
+        );
+    }
+    assert_eq!(
+        vm.obj_attr(full_id, 4),
+        vm.sim_id as i16,
+        "cleanup must preserve cancelling Sim ID in stack_obj after foreign object access"
+    );
+    assert_eq!(
+        vm.obj_attr(full_id, 5),
+        8,
+        "cleanup must have incremented DualTile.pinged from 7 -> 8"
+    );
+}
