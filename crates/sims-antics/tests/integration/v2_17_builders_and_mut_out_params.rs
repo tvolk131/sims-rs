@@ -1343,21 +1343,22 @@ object "Range Continue Cursor" {
         "write in potentially 0-iteration for loop must not suppress post-loop uninitialized read"
     );
 
-    // R4-P2-3: Deeply nested alternating `&&`/`||` stays linear-time (60 levels would be 2^60
-    // if recomputed exponentially).
+    // R4-P2-3 / R5-P3: Deeply nested alternating `&&`/`||` with an uninitialized local AND a live
+    // stored flag stays strictly O(N) linear time (60 levels would blow up exponentially or
+    // quadratically without single-pass in-place flag propagation).
     let mut chain = String::from("ready");
     for i in 0..60 {
         let op = if i % 2 == 0 { "&&" } else { "||" };
         chain = format!("({chain} {op} ready)");
     }
     assert!(
-        !lint_has_uninit(
+        lint_has_uninit(
             "",
             &format!(
-                "        let x: i16 = 0;\n        if {chain} {{ return x > 0; }}\n        false"
+                "        let x: i16;\n        let ok = Rel::from_me().try_get(&mut x);\n        if {chain} {{ let _ = ok; return x > 0; }}\n        false"
             )
         ),
-        "deep alternating boolean chain should lint cleanly in linear time"
+        "deep alternating boolean chain with uninit x and live flag should warn in linear time"
     );
 
     // R4-P3: Dead short-circuit operands (`false && x > 0`, `true || x > 0`) do not warn.
@@ -1367,5 +1368,191 @@ object "Range Continue Cursor" {
             "        let x: i16;\n        while false && x > 0 {}\n        false"
         ),
         "dead RHS of `false && x > 0` must not trigger uninitialized_local_read"
+    );
+}
+
+#[test]
+fn round5_review_p1_and_p2_regressions() {
+    // R5-P1-1: Loop recheck preserves live jumps to nested labelled blocks created inside the
+    // recheck while still isolating enclosing scopes during `if false`.
+    let err_nested_break = compile_err(
+        r#"
+object "Recheck Nested Label Break" {
+    guid: 0x7E00_0480;
+    #[bhav(id = 4096)]
+    fn probe(&self, sim: Sim, cond: bool, flag: bool) {
+        stack_obj = sim;
+        while cond {
+            'inner: {
+                if flag {
+                    break 'inner;
+                }
+                stack_obj = sim;
+            }
+            stack_obj.attr[0] = 1;
+            if flag {
+                stack_obj = self;
+                continue;
+            }
+            stack_obj = sim;
+        }
+    }
+}
+"#,
+    );
+    assert!(
+        err_nested_break.contains("&self") || err_nested_break.contains("immutable"),
+        "expected &self rejection when recheck enters nested `break 'inner;` carrying `self`: {err_nested_break}"
+    );
+
+    // R5-P1-2: `for ... else` separates exhaustion (`else`) cursor state from `break` cursor state.
+    // Case A: `break` carrying `stack_obj = self` does NOT poison `else` (which only runs on exhaustion).
+    compile_ok(
+        r#"
+object "ForElse Break Safe Else" {
+    guid: 0x7E00_0481;
+    #[bhav(id = 4096)]
+    fn probe(&self, sim: Sim, cond: bool) {
+        stack_obj = sim;
+        for _o in lot.objects() {
+            if cond {
+                stack_obj = self;
+                break;
+            }
+        } else {
+            stack_obj.attr[0] = 1;
+        }
+    }
+}
+"#,
+    );
+    // Case B: `stack_obj = sim;` in `else` does NOT erase a `break` carrying `stack_obj = self`.
+    let err_forelse_after = compile_err(
+        r#"
+object "ForElse Break Unsafe After" {
+    guid: 0x7E00_0482;
+    #[bhav(id = 4096)]
+    fn probe(&self, sim: Sim, cond: bool) {
+        stack_obj = sim;
+        for _o in lot.objects() {
+            if cond {
+                stack_obj = self;
+                break;
+            }
+        } else {
+            stack_obj = sim;
+        }
+        stack_obj.attr[0] = 1;
+    }
+}
+"#,
+    );
+    assert!(
+        err_forelse_after.contains("&self") || err_forelse_after.contains("immutable"),
+        "expected &self rejection after `for ... else` whose `break` leaves `stack_obj = self`: {err_forelse_after}"
+    );
+
+    let lint_has_uninit = |extra: &str, body: &str| {
+        let src = format!(
+            "{extra}\nobject \"R5 Lint Probe\" {{\n    guid: 0x7E00_0483;\n    #[bhav(id = 4096)]\n    fn probe(&mut self, sim: Sim, ready: bool, n: i16) -> bool {{\n{body}\n    }}\n}}\n"
+        );
+        lint_v2_source(&src, "r5_lint.antics")
+            .expect("lint ok")
+            .iter()
+            .any(|d| d.rule == "uninitialized_local_read")
+    };
+
+    // R5-P2-1: `for ... else` invalidates flags mutated in the loop body before scanning `else`.
+    assert!(
+        lint_has_uninit(
+            "",
+            "        let x: i16;\n        let ok = Rel::from_me().try_get(&mut x);\n        for _o in lot.objects() {\n            ok = true;\n        } else {\n            if ok {\n                return x > 0;\n            }\n        }\n        false"
+        ),
+        "for-body mutation of ok must invalidate ok in else exhaustion block"
+    );
+
+    // R5-P2-2: Outward `break 'done;` inside `if`-expr, `match`-expr, and `match`-stmt does not
+    // suppress uninitialized read after `'done`.
+    assert!(
+        lint_has_uninit(
+            "",
+            "        let x: i16;\n        'done: {\n            let _ = if ready {\n                break 'done;\n            } else {\n                Rel::from_me().get(&mut x)\n            };\n        }\n        x > 0"
+        ),
+        "if-expr `break 'done` arm must not count as writing x after 'done"
+    );
+    assert!(
+        lint_has_uninit(
+            "",
+            "        let x: i16;\n        'done: {\n            let _ = match n {\n                0 => {\n                    break 'done;\n                }\n                _ => Rel::from_me().get(&mut x),\n            };\n        }\n        x > 0"
+        ),
+        "match-expr `break 'done` arm must not count as writing x after 'done"
+    );
+    assert!(
+        lint_has_uninit(
+            "",
+            "        let x: i16;\n        'done: {\n            match n {\n                0 => {\n                    break 'done;\n                }\n                _ => {\n                    x = 1;\n                }\n            }\n        }\n        x > 0"
+        ),
+        "match-stmt `break 'done` arm must not count as writing x after 'done"
+    );
+
+    // R5-P2-3: Conditional write (`if ready { x = 1; }`) inside a match arm is MayWrite, not
+    // definite Write, so post-match read still warns.
+    assert!(
+        lint_has_uninit(
+            "",
+            "        let x: i16;\n        match n {\n            0 => {\n                if ready {\n                    x = 1;\n                }\n            }\n            _ => {\n                x = 2;\n            }\n        }\n        x > 0"
+        ),
+        "conditional write in one match arm must not count as definite initialization"
+    );
+
+    // R5-P2-4a: Exhaustive closed enum match where every arm assigns `x` does not warn.
+    assert!(
+        !lint_has_uninit(
+            "enum Mode { Off = 0, On = 1 }",
+            "        let x: i16;\n        let m = if ready { Mode::On } else { Mode::Off };\n        match m {\n            Mode::Off => {\n                x = 1;\n            }\n            Mode::On => {\n                x = 2;\n            }\n        }\n        x > 0"
+        ),
+        "exhaustive enum match initializing x in all arms must not warn"
+    );
+
+    // R5-P2-4b: `for ... else` with no `break` whose `else` assigns `x` does not warn.
+    assert!(
+        !lint_has_uninit(
+            "",
+            "        let x: i16;\n        for _o in lot.objects() {\n        } else {\n            x = 1;\n        }\n        x > 0"
+        ),
+        "no-break for...else that definitely writes x in else must not warn"
+    );
+
+    // Labelled `break` out of a loop guard initializes `x` inside the loop after the guard,
+    // while still flagging an unassigned read after the target label.
+    assert!(
+        !lint_has_uninit(
+            "",
+            "        let x: i16;\n        'b1: {\n            while ready {\n                if Anim::new(1).step(&mut x) {\n                    break 'b1;\n                }\n                if x == 103 {\n                    return true;\n                }\n            }\n        }\n        false"
+        ),
+        "post-guard read inside loop after `if Anim::step(&mut x) {{ break 'b1; }}` is initialized"
+    );
+    assert!(
+        lint_has_uninit(
+            "",
+            "        let x: i16;\n        'b1: {\n            while ready {\n                if Anim::new(1).step(&mut x) {\n                    break 'b1;\n                }\n            }\n        }\n        x > 0"
+        ),
+        "read after 'b1 after `break 'b1` on unwritten edge must still warn"
+    );
+    assert!(
+        lint_has_uninit(
+            "",
+            "        let x: i16;\n        loop {\n            if !Rel::from_me().try_get(&mut x) {\n                break;\n            }\n            if x == 1 {\n                return true;\n            }\n        }\n        x > 0"
+        ),
+        "read after loop after `break` on unwritten edge must warn"
+    );
+
+    // Loop-carried `if first { best = ...; } else if best > 0 { ... }` does not falsely warn.
+    assert!(
+        !lint_has_uninit(
+            "",
+            "        let mut first = 0;\n        let best: i16;\n        while ready {\n            if first == 0 {\n                best = n;\n                first = 1;\n            } else if n < best {\n                best = n;\n            }\n        }\n        false"
+        ),
+        "loop-carried if/else accumulator must not trigger uninitialized_local_read"
     );
 }

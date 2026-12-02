@@ -895,10 +895,13 @@ impl<'a> TreeLowerer<'a> {
                 );
                 let pop_res = self.pop_scope_and_run_cleanups();
                 res.and(pop_res)?;
-                let backedge_stack_self =
-                    before_foreach_stack_self || self.stack_obj_may_be_self || cont_stack_self;
-                let backedge_cursor_moved =
-                    before_foreach_cursor_moved || self.cursor_moved_here || cont_cursor_moved;
+                let body_falls_through = !stmts_always_leave(body);
+                let backedge_stack_self = before_foreach_stack_self
+                    || (body_falls_through && self.stack_obj_may_be_self)
+                    || cont_stack_self;
+                let backedge_cursor_moved = before_foreach_cursor_moved
+                    || (body_falls_through && self.cursor_moved_here)
+                    || cont_cursor_moved;
                 let exit_stack_self = backedge_stack_self || break_stack_self;
                 let exit_cursor_moved = backedge_cursor_moved || break_cursor_moved;
                 if self.checking_discarded == 0
@@ -948,8 +951,6 @@ impl<'a> TreeLowerer<'a> {
                         r.and(p)
                     })?;
                 }
-                self.stack_obj_may_be_self = exit_stack_self;
-                self.cursor_moved_here = exit_cursor_moved;
                 // The exhaustion block sees the iterator's false result, which a restore store
                 // would replace: restore only if an iteration may leave the stack object moved
                 // (a field read through `item` moves it back itself).
@@ -980,6 +981,10 @@ impl<'a> TreeLowerer<'a> {
                     if restore_on_exhaustion {
                         self.emit_loop_stack_restore(loop_saved.as_deref());
                     }
+                    // Exhaustion enters `else` with the backedge/entry cursor state (never a
+                    // `break` edge); after the loop, join `else`'s fallthrough with `break`.
+                    self.stack_obj_may_be_self = backedge_stack_self;
+                    self.cursor_moved_here = backedge_cursor_moved;
                     // Inline returns and cancellation still use the emitted AIR loop to
                     // propagate outwards. Source loop exits here were rejected above.
                     self.push_scope(ScopeFrame {
@@ -990,6 +995,14 @@ impl<'a> TreeLowerer<'a> {
                     let pop_res = self.pop_scope_and_run_cleanups();
                     res.and(pop_res)?;
                     self.line("break;".to_owned());
+                    let else_falls = !else_diverges && !stmts_always_leave(else_body);
+                    self.stack_obj_may_be_self =
+                        (else_falls && self.stack_obj_may_be_self) || break_stack_self;
+                    self.cursor_moved_here =
+                        (else_falls && self.cursor_moved_here) || break_cursor_moved;
+                } else {
+                    self.stack_obj_may_be_self = exit_stack_self;
+                    self.cursor_moved_here = exit_cursor_moved;
                 }
                 self.em.dedent();
                 self.line("}".to_owned());
@@ -1049,8 +1062,9 @@ impl<'a> TreeLowerer<'a> {
                     self.push_scope(ScopeFrame::block());
                     let r1 = self.lower_stmts(then_body);
                     let p1 = self.pop_scope_and_run_cleanups();
-                    let after_then_stack_self = self.stack_obj_may_be_self;
-                    let after_then_cursor_moved = self.cursor_moved_here;
+                    let then_falls = !stmts_always_leave(then_body);
+                    let after_then_stack_self = then_falls && self.stack_obj_may_be_self;
+                    let after_then_cursor_moved = then_falls && self.cursor_moved_here;
                     self.em.dedent();
                     let mark = self.em.mark();
                     self.line("} else {".to_owned());
@@ -1063,8 +1077,9 @@ impl<'a> TreeLowerer<'a> {
                     self.push_scope(ScopeFrame::block());
                     let r2 = self.lower_stmts(else_body);
                     let p2 = self.pop_scope_and_run_cleanups();
-                    let after_else_stack_self = self.stack_obj_may_be_self;
-                    let after_else_cursor_moved = self.cursor_moved_here;
+                    let else_falls = !stmts_always_leave(else_body);
+                    let after_else_stack_self = else_falls && self.stack_obj_may_be_self;
+                    let after_else_cursor_moved = else_falls && self.cursor_moved_here;
                     self.em.dedent();
                     if else_body.is_empty() && !restored {
                         self.em.truncate(mark);
@@ -1104,8 +1119,9 @@ impl<'a> TreeLowerer<'a> {
                 self.push_scope(ScopeFrame::block());
                 let r1 = self.lower_stmts(then_body);
                 let p1 = self.pop_scope_and_run_cleanups();
-                let after_then_stack_self = self.stack_obj_may_be_self;
-                let after_then_cursor_moved = self.cursor_moved_here;
+                let then_falls = !stmts_always_leave(then_body);
+                let after_then_stack_self = then_falls && self.stack_obj_may_be_self;
+                let after_then_cursor_moved = then_falls && self.cursor_moved_here;
                 self.em.dedent();
                 if else_body.is_empty() {
                     self.stack_obj_may_be_self = before_stack_self || after_then_stack_self;
@@ -1120,8 +1136,9 @@ impl<'a> TreeLowerer<'a> {
                     self.push_scope(ScopeFrame::block());
                     let r2 = self.lower_stmts(else_body);
                     let p2 = self.pop_scope_and_run_cleanups();
-                    let after_else_stack_self = self.stack_obj_may_be_self;
-                    let after_else_cursor_moved = self.cursor_moved_here;
+                    let else_falls = !stmts_always_leave(else_body);
+                    let after_else_stack_self = else_falls && self.stack_obj_may_be_self;
+                    let after_else_cursor_moved = else_falls && self.cursor_moved_here;
                     self.em.dedent();
                     self.line("}".to_owned());
                     self.stack_obj_may_be_self = after_then_stack_self || after_else_stack_self;
@@ -3677,4 +3694,33 @@ fn air_assign_target(body: &str) -> Option<&str> {
         }
     }
     None
+}
+
+/// Conservatively returns `true` when every path through `stmts` leaves the enclosing block via
+/// `return`, `panic!()`, `break`, or `continue` without falling through to the statement after
+/// `stmts`. Any `raw { ... }` block returns `false`.
+fn stmts_always_leave(stmts: &[V2Stmt]) -> bool {
+    if stmts.iter().any(|s| matches!(s, V2Stmt::RawAir { .. })) {
+        return false;
+    }
+    stmts.iter().any(|s| match s {
+        V2Stmt::Return { .. }
+        | V2Stmt::ReturnError { .. }
+        | V2Stmt::Break { .. }
+        | V2Stmt::Continue { .. } => true,
+        V2Stmt::If {
+            then_body,
+            else_body,
+            ..
+        }
+        | V2Stmt::IfLetSome {
+            then_body,
+            else_body,
+            ..
+        } => {
+            !else_body.is_empty() && stmts_always_leave(then_body) && stmts_always_leave(else_body)
+        }
+        V2Stmt::WithLock { body, .. } => stmts_always_leave(body),
+        _ => false,
+    })
 }
