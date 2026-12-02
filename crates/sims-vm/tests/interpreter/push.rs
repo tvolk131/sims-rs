@@ -800,7 +800,7 @@ fn menu_lot(entries: Vec<Interaction>) -> Fixture {
     fx
 }
 
-fn with_test(menu: u32, flags: u32, test: u16) -> Interaction {
+pub(crate) fn with_test(menu: u32, flags: u32, test: u16) -> Interaction {
     Interaction {
         test,
         ..entry(menu, flags)
@@ -1264,7 +1264,7 @@ fn each_listed_action_reads_whether_i_am_a_visitor_after_the_checks_before_it() 
 
 /// Add/Change Action String's operands: string `index` (from 1) of the
 /// string table 300.
-fn action_string(index: u8) -> [u8; 8] {
+pub(crate) fn action_string(index: u8) -> [u8; 8] {
     let mut operands = [0; 8];
     operands[..2].copy_from_slice(&300u16.to_le_bytes());
     operands[4] = index;
@@ -1272,7 +1272,7 @@ fn action_string(index: u8) -> [u8; 8] {
 }
 
 /// A menu lot whose lamp's file has string table 300 with `strings`.
-fn named_menu_lot(entries: Vec<Interaction>, strings: &[&str]) -> Fixture {
+pub(crate) fn named_menu_lot(entries: Vec<Interaction>, strings: &[&str]) -> Fixture {
     let mut fx = menu_lot(entries);
     fx.program
         .libraries
@@ -1490,14 +1490,13 @@ fn an_entrys_string_formats_locals_and_catalog_names() {
 
 #[test]
 fn an_entrys_string_fails_loudly_on_unported_tokens_and_tables() {
-    // Exact-text pie labels reject career tokens on a person and other
-    // unported passes (`$Family`, `$Attrib`, `$CatalogLocal`, `$Grade`).
+    // Exact-text pie labels reject a career token on a person with no
+    // career table, and the fame and grade passes with their tables not
+    // known (dialog_tokens has the passes that write).
     for (text, needle) in [
         ("$Job", "0x44c966"),
-        ("$Family", "0x44c034"),
-        ("$Attrib:0", "`$Attrib`"),
-        ("$CatalogLocal:0", "`$CatalogLocal`"),
-        ("$Grade:0", "`$Grade`"),
+        ("$FameTitleLocal:0", "0x405241"),
+        ("$Grade:0", "0x4034ce"),
     ] {
         let mut fx = named_menu_lot(vec![with_test(4, 0, 4302)], &[text]);
         fx.add(

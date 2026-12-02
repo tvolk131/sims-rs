@@ -57,6 +57,7 @@
 
 use crate::fault::Trap;
 use crate::interpreter::{Flow, Machine};
+use crate::program::LoadedStrings;
 use sims_sim::Dialog;
 
 /// A definition's type word (+0x12), and its value for a person.
@@ -64,29 +65,13 @@ const TYPE: usize = 9;
 const PERSON_TYPE: i16 = 2;
 /// Definition word 41 (+0x52): the catalog string table (0x457d5f).
 const CATALOG_STRINGS: usize = 41;
-
-/// The tokens of the formatter's passes between `$Local`'s and
-/// `$NeighborLocal`'s (0x44bf1a), in the order they run: `$Attrib`
-/// (0x44c280), `$NameAttrib` (0x44c330), `$NameLocal` (0x44c3ff) and
-/// `$TokenNameLocal` (0x44c490). None is ported, and a text that holds one
-/// when they run fails loudly: they read the running tree's locals and
-/// the stack object's attributes, and fault or throw for some (0x44c2dd,
-/// 0x44c381, 0x44c4f6), and `$TokenNameLocal`'s may add an inventory
-/// (0x42a8a1).
-const BETWEEN: [&str; 4] = ["$Attrib", "$NameAttrib", "$NameLocal", "$TokenNameLocal"];
-
-/// The tokens of the formatter's passes after `$Neighbor`'s and before
-/// `$TimeLocal`'s, in the order they run: `$CatalogLocal` (0x6e4fa0, from
-/// 0x6c40f0; 0x44c6ea), `$FameTitleLocal` (0x6e4f90, from 0x6c4100;
-/// 0x44c797) and `$Grade` (0x6e5000; 0x44c861). None is ported, and a text
-/// that holds one when they run fails loudly: the text they write is not
-/// known to end their passes or to make no later token. `$CatalogLocal`
-/// writes a catalog name (0x4573de, 0x44c771), which may hold its token
-/// again, and `$FameTitleLocal` (0x405241, 0x44c83d) and `$Grade`
-/// (0x4034ce; empty for some numbers, 0x44c8ae) may join the text around
-/// them into a career token, which faults for an object that is not a
-/// person (0x44ca27).
-const AFTER: [&str; 3] = ["$CatalogLocal", "$FameTitleLocal", "$Grade"];
+/// Person data words the formatter reads: the family (61, +0x606, and
+/// +0xee of a neighbor record), the career and its level (56 and 57,
+/// +0x5fc and +0x5fe) and the gender (65, +0x60e, bit 0 for female).
+const PERSON_FAMILY: usize = 61;
+const JOB: usize = 56;
+const JOB_LEVEL: usize = 57;
+const GENDER: usize = 65;
 
 /// The career tokens, in the order their loop (0x44c966) runs them:
 /// `$JobOffer` (0x6e5010), `$JobDesc` (0x6e4ff0), `$Job` (0x6e5040).
@@ -176,20 +161,6 @@ fn name_pass(
     Ok(replace_each(&text, token, name))
 }
 
-/// Fails loudly, naming `token` and its pass, when `text` holds one of
-/// `tokens`, whose passes are not ported.
-fn not_ported(text: &str, tokens: &[&str], what: &str, passes: &str) -> Result<(), Trap> {
-    for token in tokens {
-        if text.contains(*token) {
-            return Err(Trap::unsupported(format!(
-                "{what} text holds `{token}` when its pass runs (0x44bf1a, {passes}): not ported \
-                 ({text:?})"
-            )));
-        }
-    }
-    Ok(())
-}
-
 /// The two numbers of a `$Local`, `$NeighborLocal`, `$TimeLocal`, or `$Job*`
 /// token and where it ends, read as 0x44caf6 reads it from `end`, just after
 /// the token's name: a `:` and digits, and an optional second `:` and digits.
@@ -233,6 +204,47 @@ fn local_token(
         end += digits;
     }
     Ok((numbers[0], numbers[1], end))
+}
+
+/// The place of local `n` when it is one of `count` (from 0, below the
+/// count the tree has, frame +6, compared signed).
+fn in_locals(n: i32, count: usize) -> Option<usize> {
+    usize::try_from(n).ok().filter(|&n| n < count)
+}
+
+/// `text` after one of the formatter's passes of a token read with its
+/// numbers (0x44caf6, [`local_token`]): from the start, each token found
+/// and its numbers are replaced by what `with` gives for them (0x4557c0,
+/// 0x455750), or stay when it gives None; the search goes on from one
+/// past the place found (`inc` before each 0x44caf6). A text that holds
+/// the token past its first character would be found again and might
+/// never end ([`never_ends`]): that fails loudly.
+fn local_pass(
+    mut text: String,
+    token: &str,
+    what: &str,
+    at: &str,
+    mut with: impl FnMut(i32, i32) -> Result<Option<String>, Trap>,
+) -> Result<String, Trap> {
+    let mut from = 0;
+    while let Some(place) = text
+        .get(from..)
+        .and_then(|t| t.find(token))
+        .map(|i| i + from)
+    {
+        let (first, second, end) = local_token(text.as_bytes(), place + token.len(), what, token)?;
+        if let Some(name) = with(first, second)? {
+            if never_ends(token, &name) {
+                return Err(Trap::unsupported(format!(
+                    "{what} `{token}` is replaced by {name:?}, which holds it past its first \
+                     character, so the pass never ends (0x44bf1a, {at})"
+                )));
+            }
+            text.replace_range(place..end, &name);
+        }
+        from = place + text[place..].chars().next().map_or(1, char::len_utf8);
+    }
+    Ok(text)
 }
 
 /// Formats an hour in `[0, 24)` as `0x4a6ab1` -> `0x5fe51e` does in US
@@ -1418,60 +1430,54 @@ impl Machine<'_, '_> {
         Ok(texts)
     }
 
-    /// The type a dialog of icon mode 0 shows (None for the other modes):
-    /// the type the formatter (0x44bf1a) finds in the record's strings
-    /// ([`Machine::dialog_strings`]), each formatted in turn with the same
-    /// place for it (`[ebp-0x24]`, cleared at 0x43620d), so the last one
-    /// found is kept; or, with none found, the type the stack object's
-    /// definition stands for ([`Machine::master_type`], 0x436308 to
-    /// 0x43634d). The passes run in this order:
+    /// Formats `text` through the original's string formatter (0x44bf1a),
+    /// returning the formatted text and the portrait type (`[ebp+0x14]`)
+    /// that `$Object` or `$Neighbor` wrote. The passes run in this order,
+    /// each over the text the one before left:
     ///
-    /// 1. `$FamilyAssets` (0x44bf66) and `$Family` (0x44c034): not ported,
-    ///    and a text that holds `$Family` fails loudly;
-    /// 2. `$Me` (0x6e5060; 0x44c0fc): the running object's name (the
+    /// 1. `$FamilyAssets:N` (0x6e5080; 0x44bf66 to 0x44c031): local N
+    ///    names a family (0x425d69), whose assets (0x410271) replace the
+    ///    token; otherwise it stays ([`Machine::family_assets`]);
+    /// 2. `$Family` (0x6e5070; 0x44c034 to 0x44c0f7): the family of the
+    ///    neighbor record the stack object names (record word 61,
+    ///    0x4256f4, 0x425d69) replaces it with its name (0x410241);
+    ///    otherwise it stays ([`Machine::family_name`]);
+    /// 3. `$Me` (0x6e5060; 0x44c0fc): the running object's name (the
     ///    formatter's `this` is the record's object, 0x436200);
-    /// 3. `$Object` (0x6e5050, from 0x6c407c; 0x44c155 to 0x44c1af): the
+    /// 4. `$Object` (0x6e5050, from 0x6c407c; 0x44c155 to 0x44c1af): the
     ///    name and type of the object the stack object names (frame +4),
     ///    when there is one; otherwise the token stays (0x44c183 to
     ///    0x44c1a6);
-    /// 4. `$Local` ([`Machine::locals_written`]);
-    /// 5. the passes of [`BETWEEN`]: not ported, and a text that holds one
-    ///    of their tokens fails loudly;
-    /// 6. `$NeighborLocal` ([`Machine::neighbor_locals`]);
-    /// 7. `$Neighbor` (0x6e5090, from 0x6c4054; 0x44c65f to 0x44c6e8): the
+    /// 5. `$Local` ([`Machine::locals_written`]);
+    /// 6. `$Attrib`, `$NameAttrib`, `$NameLocal` and `$TokenNameLocal`
+    ///    ([`Machine::object_passes`], 0x44c280 to 0x44c590);
+    /// 7. `$NeighborLocal` ([`Machine::neighbor_locals`]);
+    /// 8. `$Neighbor` (0x6e5090, from 0x6c4054; 0x44c65f to 0x44c6e8): the
     ///    name and type of the neighbor record the stack object names
     ///    (0x425afe), when there is one; otherwise the token stays. It
     ///    comes after `$Object`'s, so it wins in a string that holds both;
-    /// 8. the passes of [`AFTER`]: not ported, and a text that holds one
-    ///    of their tokens fails loudly;
-    /// 9. `$TimeLocal` (0x6e5020, 0x44c8c4): an hour local in [0, 24)
-    ///    written in one of fixed formats (0x4a6ab1), which hold no token;
-    /// 10. the career's: `$JobOffer`, `$JobDesc` and `$Job` ([`CAREER`];
-    ///     0x44c966). Each token found casts the running object to a
-    ///     person (0x44c9bc) and reads it (0x44ca27, also with the numbers
-    ///     not locals), which faults for an object that is not one: that
-    ///     fails loudly. For a person they write career texts, which end
-    ///     the passes only when they hold no career token past their first
-    ///     character: that fails loudly unless
-    ///     [`crate::Program::career_texts_end`].
+    /// 9. `$CatalogLocal`, `$FameTitleLocal` and `$Grade`
+    ///    ([`Machine::table_passes`], 0x44c6ea to 0x44c8c4);
+    /// 10. `$TimeLocal` ([`Machine::time_locals`]);
+    /// 11. the career's: `$JobOffer`, `$JobDesc` and `$Job` ([`CAREER`];
+    ///     [`Machine::career_passes`], 0x44c966).
     ///
-    /// The passes after `$Neighbor`'s write text and read the running
-    /// object, the locals and the career tables, and are taken to change
-    /// nothing else (**unverified**).
+    /// Every pass but `$Family`'s, `$Me`'s, `$Object`'s and `$Neighbor`'s
+    /// reads its token with numbers ([`local_token`]), and each searches
+    /// again from one past the place it last found (`inc` before each
+    /// 0x44caf6 or 0x4558a0). The passes write text and read the running
+    /// object, the locals, the lot's objects, inventories, families and
+    /// the career and fame tables, and are taken to change nothing else
+    /// (**unverified**); the one that would, `$TokenNameLocal`'s adding an
+    /// inventory, fails loudly.
     ///
     /// The names are the type's catalog name (0x4573d9, 0x4061e3,
     /// [`Machine::catalog_name`]), replaced as [`name_pass`] does it.
-    /// The checks run in every mode: the strings are formatted before
-    /// the mode is read.
-    ///
-    /// Formats `text` through the original string formatter (`0x44bf1a`),
-    /// returning the formatted text and the portrait type (`[ebp+0x14]`)
-    /// written by `$Object` or `$Neighbor`.
     ///
     /// When `exact_text` is true (as for an Add/Change Action String entry
-    /// added to a pie menu, whose formatted label is kept), tokens whose
-    /// substitution is not ported (`$Job*` on a person) fail loudly instead
-    /// of being treated as presentation.
+    /// added to a pie menu, whose formatted label is kept), a career token
+    /// whose text is not known fails loudly instead of being left for the
+    /// interface to present.
     pub(crate) fn format_text(
         &self,
         mut text: String,
@@ -1484,12 +1490,8 @@ impl Machine<'_, '_> {
             .and_then(|id| self.world.objects.get(&id))
             .map(|object| object.guid);
         let neighbor = self.world.neighbors.get(stack_object).map(|r| r.guid);
-        if text.contains("$Family") {
-            return Err(Trap::unsupported(format!(
-                "{what} text holds `$FamilyAssets` or `$Family`, whose passes (0x44bf1a, \
-                 0x44bf66, 0x44c034) are not ported"
-            )));
-        }
+        text = self.family_assets(text, what)?;
+        self.family_name(&text, what)?;
         if text.contains("$Me") {
             let name = self.catalog_name(self.me()?.guid)?;
             text = name_pass(text, "$Me", name.as_deref(), what, "0x44c13e")?;
@@ -1500,20 +1502,29 @@ impl Machine<'_, '_> {
             let name = self.catalog_name(guid)?;
             text = name_pass(text, "$Object", name.as_deref(), what, "0x44c1ca")?;
         }
-        text = self.locals_written(&text, what)?;
-        not_ported(&text, &BETWEEN, what, "0x44c280 to 0x44c590")?;
+        text = self.locals_written(text, what)?;
+        text = self.object_passes(text, what)?;
         self.neighbor_locals(&text, what)?;
         if let Some(guid) = neighbor.filter(|_| text.contains("$Neighbor")) {
             portrait = Some(guid);
             let name = self.catalog_name(guid)?;
             text = name_pass(text, "$Neighbor", name.as_deref(), what, "0x44c6ba")?;
         }
-        not_ported(&text, &AFTER, what, "0x44c6ea to 0x44c8c4")?;
-        text = self.time_locals(&text, what)?;
-        self.career_tokens(&text, what, exact_text)?;
+        text = self.table_passes(text, what)?;
+        text = self.time_locals(text, what)?;
+        text = self.career_passes(text, what, exact_text)?;
         Ok(Formatted { text, portrait })
     }
 
+    /// The type a dialog of icon mode 0 shows (None for the other modes):
+    /// the type the formatter ([`Machine::format_text`]) finds in the
+    /// record's strings ([`Machine::dialog_strings`]), each formatted in
+    /// turn with the same place for it (`[ebp-0x24]`, cleared at
+    /// 0x43620d), so the last one found is kept; or, with none found, the
+    /// type the stack object's definition stands for
+    /// ([`Machine::master_type`], 0x436308 to 0x43634d). The strings are
+    /// formatted in every mode, before the mode is read, so a pass that
+    /// fails, fails in every mode.
     pub(crate) fn dialog_text_type(
         &self,
         operands: &[u8; 8],
@@ -1590,6 +1601,51 @@ impl Machine<'_, '_> {
         {
             return Ok(Some(name.clone()));
         }
+        Ok(self
+            .catalog_entries(guid)?
+            .and_then(|loaded| loaded.into_iter().next())
+            .filter(|name| !name.is_empty()))
+    }
+
+    /// The catalog description `$CatalogLocal` writes for type `guid`
+    /// (0x4573de: 0x457d3b's string at +0xc, slot 2 of the table
+    /// 0x4061e3 loads, `0x471411(2, -1)`), or why it is not known: a
+    /// character Make New Character made, whose strings are not ported; a
+    /// table whose name ([`Machine::catalog_name`]) is not known, as the
+    /// fallbacks that would load it again are not ported; or a table with
+    /// no second entry. An empty description is written as it is.
+    fn catalog_description(&self, guid: u32) -> Result<Result<String, String>, Trap> {
+        if self.world.characters.made.contains_key(&guid)
+            || self
+                .character_names
+                .is_some_and(|names| names.borrow().contains_key(&guid))
+        {
+            return Ok(Err(format!(
+                "type 0x{guid:08X} is a character Make New Character made, whose catalog \
+                 strings are not ported"
+            )));
+        }
+        let Some(loaded) = self.catalog_entries(guid)? else {
+            return Ok(Err(format!(
+                "type 0x{guid:08X} has no catalog strings read as ported (a legacy CATS \
+                 table, or none, 0x4061e3)"
+            )));
+        };
+        if loaded.first().is_none_or(String::is_empty) {
+            return Ok(Err(format!(
+                "type 0x{guid:08X} has no catalog name, so the strings are loaded again in a \
+                 way not ported (0x4061e3, 0x470ca7)"
+            )));
+        }
+        Ok(loaded.into_iter().nth(1).ok_or_else(|| {
+            format!("type 0x{guid:08X}'s catalog strings have no description (0x471411)")
+        }))
+    }
+
+    /// The US English entries of type `guid`'s catalog string table, in
+    /// the loader's order (see [`Machine::catalog_name`]), or None for a
+    /// legacy `CATS` table or none.
+    fn catalog_entries(&self, guid: u32) -> Result<Option<Vec<String>>, Trap> {
         let table = self.definition_words(guid)?[CATALOG_STRINGS] as u16;
         let definition = self.definition(guid)?;
         let Some(library) = self.program.libraries.get(&definition.resource) else {
@@ -1606,7 +1662,7 @@ impl Machine<'_, '_> {
         let Some(entries) = library.catalog_strings.get(&table) else {
             return Ok(None);
         };
-        let mut loaded: Vec<&str> = Vec::new();
+        let mut loaded: Vec<String> = Vec::new();
         let mut run = None;
         let mut place = 0;
         for (language, text) in entries {
@@ -1616,14 +1672,49 @@ impl Machine<'_, '_> {
                 place = 0;
             }
             if lang == 1 {
-                loaded.insert(place.min(loaded.len()), text.as_str());
+                loaded.insert(place.min(loaded.len()), text.clone());
                 place += 1;
             }
         }
-        Ok(loaded
-            .first()
-            .filter(|name| !name.is_empty())
-            .map(|&name| name.to_owned()))
+        Ok(Some(loaded))
+    }
+
+    /// Local `n` of the running tree, read by the formatter at `at` for
+    /// `token`: fails loudly when it was never written
+    /// ([`Machine::check_local`]).
+    fn formatter_local(&self, n: usize, what: &str, token: &str, at: &str) -> Result<i16, Trap> {
+        self.check_local(n).map_err(|trap| {
+            Trap::unsupported(format!("{what} `{token}:{n}` (0x44bf1a, {at}): {trap}"))
+        })?;
+        Ok(self.frame()?.locals[n])
+    }
+
+    /// The catalog name of the lot object `id` names, as the formatter
+    /// finds it (0x44c3a8 to 0x44c3cb, 0x44c43f to 0x44c468): an ID above
+    /// 0 of an object there; None otherwise, and the token stays. A name
+    /// that is not known fails loudly.
+    fn object_name(
+        &self,
+        id: i16,
+        what: &str,
+        token: &str,
+        at: &str,
+    ) -> Result<Option<String>, Trap> {
+        let Some(object) = u16::try_from(id)
+            .ok()
+            .filter(|&id| id > 0)
+            .and_then(|id| self.world.objects.get(&id))
+        else {
+            return Ok(None);
+        };
+        match self.catalog_name(object.guid)? {
+            Some(name) => Ok(Some(name)),
+            None => Err(Trap::unsupported(format!(
+                "{what} `{token}` is replaced by the name of type 0x{:08X}, which is not known \
+                 (0x44bf1a, {at}, 0x4573d9): not ported",
+                object.guid
+            ))),
+        }
     }
 
     /// `text` after the formatter's `$Local` pass (0x44c1f2 to 0x44c27d).
@@ -1634,28 +1725,256 @@ impl Machine<'_, '_> {
     /// frame +6, compared signed), the token and what was read with it are
     /// replaced (0x4557c0) by the local's value in decimal (0x46f941,
     /// `%d` of the word sign-extended). Otherwise the token stays.
-    fn locals_written(&self, text: &str, what: &str) -> Result<String, Trap> {
-        const TOKEN: &str = "$Local";
-        let locals = &self.frame()?.locals;
-        let mut text = text.to_owned();
-        let mut from = 0;
-        while let Some(at) = text
-            .get(from..)
-            .and_then(|t| t.find(TOKEN))
-            .map(|i| i + from)
-        {
-            let (number, _, end) = local_token(text.as_bytes(), at + TOKEN.len(), what, TOKEN)?;
-            if let Ok(n) = usize::try_from(number)
-                && n < locals.len()
-            {
-                self.check_local(n).map_err(|trap| {
-                    Trap::unsupported(format!("{what} `$Local:{n}` (0x44bf1a, 0x44c240): {trap}"))
-                })?;
-                text.replace_range(at..end, &locals[n].to_string());
+    fn locals_written(&self, text: String, what: &str) -> Result<String, Trap> {
+        let count = self.frame()?.locals.len();
+        local_pass(text, "$Local", what, "0x44c1f2", |n, _| {
+            let Some(n) = in_locals(n, count) else {
+                return Ok(None);
+            };
+            let value = self.formatter_local(n, what, "$Local", "0x44c240")?;
+            Ok(Some(value.to_string()))
+        })
+    }
+
+    /// `text` after the formatter's `$FamilyAssets` pass (0x44bf66 to
+    /// 0x44c031). For each token (0x6e5080) whose number is one of the
+    /// locals, the family the local names (0x425d69, by +0x10c) has its
+    /// assets written in decimal (0x410271, 0x46f941, 0x4557c0): the funds
+    /// and the lot's value for the family of the lot being played, its
+    /// saved budget and architecture value for another (0x4272c5). Neither
+    /// is ported (the port's families keep no budget, and the lot does not
+    /// know its house number, neighborhood +0x164), so a token that names
+    /// a family fails loudly. One that names none stays.
+    fn family_assets(&self, text: String, what: &str) -> Result<String, Trap> {
+        const TOKEN: &str = "$FamilyAssets";
+        let count = self.frame()?.locals.len();
+        local_pass(text, TOKEN, what, "0x44bf66", |n, _| {
+            let Some(n) = in_locals(n, count) else {
+                return Ok(None);
+            };
+            let id = self.formatter_local(n, what, TOKEN, "0x44bfb2")?;
+            if self.world.families.iter().any(|f| f.id == i32::from(id)) {
+                return Err(Trap::unsupported(format!(
+                    "{what} `{TOKEN}:{n}` names family {id}, whose assets (0x44bf1a, 0x410271, \
+                     0x4272c5) are not ported"
+                )));
             }
-            from = at + 1;
+            Ok(None)
+        })
+    }
+
+    /// The formatter's `$Family` pass (0x44c034 to 0x44c0f7) on `text`.
+    /// Each token (0x6e5070, found with no numbers, 0x4558a0) is replaced
+    /// by the name (0x410241, 0x4557c0) of the family of the neighbor
+    /// record the stack object names (0x4256f4; its word 61, +0xee,
+    /// 0x425d69), which is also written to the formatter's out place +2
+    /// (0x44c0e3). The port's families keep no name, so a text that holds
+    /// the token fails loudly when there is such a family. Otherwise the
+    /// token stays. It also finds what is left of `$FamilyAssets`.
+    fn family_name(&self, text: &str, what: &str) -> Result<(), Trap> {
+        if !text.contains("$Family") {
+            return Ok(());
         }
-        Ok(text)
+        let stack_object = self.frame()?.stack_object;
+        let Some(record) = self.world.neighbors.get(stack_object) else {
+            return Ok(());
+        };
+        // A word the file did not save is 0 ([`sims_sim::neighbors::Neighbor::data`]).
+        let id = record.data.get(PERSON_FAMILY).copied().unwrap_or(0);
+        if self.world.families.iter().any(|f| f.id == i32::from(id)) {
+            return Err(Trap::unsupported(format!(
+                "{what} `$Family` is replaced by the name of family {id} (0x44bf1a, 0x410241, \
+                 0x44c0cf), which the port does not keep: not ported"
+            )));
+        }
+        Ok(())
+    }
+
+    /// `text` after the formatter's passes of the stack object's
+    /// attributes and the running tree's locals (0x44c280 to 0x44c590),
+    /// in their order. Each reads its token with a number ([`local_token`])
+    /// and searches again from one past the place it found:
+    ///
+    /// 1. `$Attrib:N` (0x6e4fb0; 0x44c280): for N of 0 and up, the stack
+    ///    object's attribute N (`+0x2c`, below the count `+0x30`, compared
+    ///    signed) in decimal (0x46f941, 0x4557c0). The object is the one
+    ///    the stack object names (above 0 and in the lot's list,
+    ///    0x44c2a8 to 0x44c2ca), and with none the count is read through a
+    ///    null (0x44c2dd): that faults;
+    /// 2. `$NameAttrib:N` (0x6e4fd0; 0x44c330): the same attribute, which
+    ///    faults the same way (0x44c381), names an object (0x44c3a8 to
+    ///    0x44c3c3) whose type's name replaces the token (0x4573d9,
+    ///    0x455750);
+    /// 3. `$NameLocal:N` (0x6e4fe0; 0x44c3ff): local N names the object
+    ///    (0x44c42d to 0x44c460) whose name replaces it;
+    /// 4. `$TokenNameLocal:N` (0x6e4f80; 0x44c490): for local N, the
+    ///    running object, cast to a person (0x44c4f6), or thrown error
+    ///    0x1c when it is not one (0x44c57b to 0x44c58b), has the inventory
+    ///    of its neighbor ID (data word 31, +0x5ca) looked up, and added
+    ///    empty when there is none (0x42a8a1): that is not ported and
+    ///    fails loudly. The token at the local's place (0x41f6fb: a word
+    ///    from 0 below the count) names a type by its GUID (the token's
+    ///    second dword, 0x43ac10), whose name replaces the token.
+    ///
+    /// Otherwise each token stays.
+    fn object_passes(&self, text: String, what: &str) -> Result<String, Trap> {
+        let frame = self.frame()?;
+        let count = frame.locals.len();
+        let stack = u16::try_from(frame.stack_object)
+            .ok()
+            .filter(|&id| id > 0)
+            .and_then(|id| self.world.objects.get(&id));
+        let attribute = |n: i32, token: &str, at: &str| -> Result<Option<i16>, Trap> {
+            let Ok(n) = usize::try_from(n) else {
+                return Ok(None);
+            };
+            let Some(object) = stack else {
+                return Err(Trap::invalid(format!(
+                    "{what} `{token}:{n}` reads the attribute count of the stack object, and \
+                     there is none, so the original reads through a null (0x44bf1a, {at})"
+                )));
+            };
+            Ok(object.attributes.get(n).copied())
+        };
+        let text = local_pass(text, "$Attrib", what, "0x44c280", |n, _| {
+            Ok(attribute(n, "$Attrib", "0x44c2dd")?.map(|value| value.to_string()))
+        })?;
+        let text = local_pass(
+            text,
+            "$NameAttrib",
+            what,
+            "0x44c330",
+            |n, _| match attribute(n, "$NameAttrib", "0x44c381")? {
+                Some(id) => self.object_name(id, what, "$NameAttrib", "0x44c3cb"),
+                None => Ok(None),
+            },
+        )?;
+        let text = local_pass(text, "$NameLocal", what, "0x44c3ff", |n, _| {
+            let Some(n) = in_locals(n, count) else {
+                return Ok(None);
+            };
+            let id = self.formatter_local(n, what, "$NameLocal", "0x44c438")?;
+            self.object_name(id, what, "$NameLocal", "0x44c468")
+        })?;
+        local_pass(text, "$TokenNameLocal", what, "0x44c490", |n, _| {
+            const TOKEN: &str = "$TokenNameLocal";
+            let Some(n) = in_locals(n, count) else {
+                return Ok(None);
+            };
+            let Some(person) = self.me()?.person.as_ref() else {
+                return Err(Trap::native(0x1c, "object is not a person"));
+            };
+            let neighbor = person.data.get(PERSON_NEIGHBOR).copied().unwrap_or(0);
+            let Some(inventory) = self
+                .world
+                .neighbors
+                .inventories
+                .iter()
+                .find(|inventory| inventory.neighbor == neighbor)
+            else {
+                return Err(Trap::unsupported(format!(
+                    "{what} `{TOKEN}:{n}` looks up the inventory of neighbor {neighbor}, and \
+                     there is none, so the original adds one (0x44bf1a, 0x42a8a1): not ported"
+                )));
+            };
+            let index = self.formatter_local(n, what, TOKEN, "0x44c529")?;
+            let guid = usize::try_from(index)
+                .ok()
+                .and_then(|index| inventory.items.get(index))
+                .map_or(0, |item| item.guid);
+            if crate::interpreter::object_definition(self.catalog, self.world, guid).is_none() {
+                return Ok(None);
+            }
+            match self.catalog_name(guid)? {
+                Some(name) => Ok(Some(name)),
+                None => Err(Trap::unsupported(format!(
+                    "{what} `{TOKEN}:{n}` is replaced by the name of type 0x{guid:08X}, which \
+                     is not known (0x44bf1a, 0x44c552, 0x4573d9): not ported"
+                ))),
+            }
+        })
+    }
+
+    /// `text` after the formatter's passes of the catalog, fame and grade
+    /// tables (0x44c6ea to 0x44c8c4), in their order. Each reads its token
+    /// with a number N that must be one of the running tree's locals, and
+    /// searches again from one past the place it found:
+    ///
+    /// 1. `$CatalogLocal:N` (0x6e4fa0; 0x44c6ea): local N names an object
+    ///    (0x44c72a to 0x44c75c) whose type's catalog description replaces
+    ///    the token (0x4573de, 0x455750;
+    ///    [`Machine::catalog_description`]);
+    /// 2. `$FameTitleLocal:N` (0x6e4f90; 0x44c797): the fame object
+    ///    (\[0x6de854\], which startup always makes, 0x40535e) gives the
+    ///    title of local N's value (0x405241): from 0 to 10, entry N + 1
+    ///    of the fame table ([`crate::Careers::fame`]); otherwise empty;
+    /// 3. `$Grade:N` (0x6e5000; 0x44c861): N itself, not the local's
+    ///    value, picks the grade name (0x4034ce): entry N of the grade
+    ///    table ([`crate::Careers::grades`]) when it has one, else empty.
+    ///
+    /// Otherwise each token stays. A table that is not known fails loudly
+    /// when a token needs it.
+    fn table_passes(&self, text: String, what: &str) -> Result<String, Trap> {
+        let count = self.frame()?.locals.len();
+        let text = local_pass(text, "$CatalogLocal", what, "0x44c6ea", |n, _| {
+            const TOKEN: &str = "$CatalogLocal";
+            let Some(n) = in_locals(n, count) else {
+                return Ok(None);
+            };
+            let id = self.formatter_local(n, what, TOKEN, "0x44c734")?;
+            let Some(object) = u16::try_from(id)
+                .ok()
+                .filter(|&id| id > 0)
+                .and_then(|id| self.world.objects.get(&id))
+            else {
+                return Ok(None);
+            };
+            match self.catalog_description(object.guid)? {
+                Ok(description) => Ok(Some(description)),
+                Err(why) => Err(Trap::unsupported(format!(
+                    "{what} `{TOKEN}:{n}`: {why} (0x44bf1a, 0x4573de): not ported"
+                ))),
+            }
+        })?;
+        let text = local_pass(text, "$FameTitleLocal", what, "0x44c797", |n, _| {
+            const TOKEN: &str = "$FameTitleLocal";
+            let Some(n) = in_locals(n, count) else {
+                return Ok(None);
+            };
+            let value = self.formatter_local(n, what, TOKEN, "0x44c7e6")?;
+            let Ok(place) = usize::try_from(value) else {
+                return Ok(Some(String::new()));
+            };
+            if place > 10 {
+                return Ok(Some(String::new()));
+            }
+            let fame = self.program.careers.as_ref().map(|careers| &careers.fame);
+            match fame {
+                Some(LoadedStrings::Loaded(titles)) if titles.len() > 11 => {
+                    Ok(Some(titles[place + 1].clone()))
+                }
+                _ => Err(Trap::unsupported(format!(
+                    "{what} `{TOKEN}:{n}` writes fame title {value}, and the fame table \
+                     (0x404e74, STR# 1 of the fame file, entries 1 to 11) is not known to hold \
+                     it (0x44bf1a, 0x405241): not ported"
+                ))),
+            }
+        })?;
+        local_pass(text, "$Grade", what, "0x44c861", |n, _| {
+            let Some(n) = in_locals(n, count) else {
+                return Ok(None);
+            };
+            match self.program.careers.as_ref().map(|careers| &careers.grades) {
+                Some(LoadedStrings::Loaded(grades)) => {
+                    Ok(Some(grades.get(n).cloned().unwrap_or_default()))
+                }
+                Some(LoadedStrings::Missing) => Ok(Some(String::new())),
+                _ => Err(Trap::unsupported(format!(
+                    "{what} `$Grade:{n}` writes a grade name, and the grade table (0x403f43, \
+                     STR# 4097 of the Work set) is not known (0x44bf1a, 0x4034ce): not ported"
+                ))),
+            }
+        })
     }
 
     /// The formatter's `$NeighborLocal` pass (0x44c590 to 0x44c65a) on
@@ -1712,95 +2031,270 @@ impl Machine<'_, '_> {
     /// the US English time string (`0x4a6ab1`, `0x5fe51e`) before the
     /// career pass runs, so `$Job*` sees the substituted text. Out-of-range
     /// indices and hours stay literal.
-    fn time_locals(&self, text: &str, what: &str) -> Result<String, Trap> {
-        const TOKEN: &str = "$TimeLocal";
-        let locals = &self.frame()?.locals;
-        let mut text = text.to_owned();
-        let mut from = 0;
-        while let Some(at) = text
-            .get(from..)
-            .and_then(|t| t.find(TOKEN))
-            .map(|i| i + from)
-        {
-            let (number, _, end) = local_token(text.as_bytes(), at + TOKEN.len(), what, TOKEN)?;
-            if let Ok(n) = usize::try_from(number)
-                && n < locals.len()
-            {
-                self.check_local(n).map_err(|trap| {
-                    Trap::unsupported(format!(
-                        "{what} `$TimeLocal:{n}` (0x44bf1a, 0x44c90b): {trap}"
-                    ))
-                })?;
-                if (0..24).contains(&locals[n]) {
-                    text.replace_range(at..end, &format_hour(locals[n]));
-                }
-            }
-            from = at + 1;
-        }
-        Ok(text)
+    fn time_locals(&self, text: String, what: &str) -> Result<String, Trap> {
+        let count = self.frame()?.locals.len();
+        local_pass(text, "$TimeLocal", what, "0x44c8c4", |n, _| {
+            let Some(n) = in_locals(n, count) else {
+                return Ok(None);
+            };
+            let hour = self.formatter_local(n, what, "$TimeLocal", "0x44c90b")?;
+            Ok((0..24).contains(&hour).then(|| format_hour(hour)))
+        })
     }
 
-    /// The formatter's career passes (`$JobOffer`, `$JobDesc`, `$Job`,
-    /// `0x44c966` to `0x44cae0`). When both parsed numbers are in range of
-    /// the frame's locals, both locals are read (`0x44c9fc`, `0x44ca0b`)
-    /// before `0x44ca27` unconditionally dereferences the running object as a
-    /// person (which faults on non-persons).
-    fn career_tokens(&self, text: &str, what: &str, exact_text: bool) -> Result<(), Trap> {
-        let locals = &self.frame()?.locals;
-        let is_person = self.me()?.person.is_some();
-        let mut matched = false;
-        for token in CAREER {
-            let mut from = 0;
-            while let Some(at) = text
-                .get(from..)
-                .and_then(|t| t.find(token))
-                .map(|i| i + from)
-            {
-                let (first, second, _) =
-                    local_token(text.as_bytes(), at + token.len(), what, token)?;
-                if let (Ok(n1), Ok(n2)) = (usize::try_from(first), usize::try_from(second))
-                    && n1 < locals.len()
-                    && n2 < locals.len()
-                {
-                    self.check_local(n1).map_err(|trap| {
-                        Trap::unsupported(format!(
-                            "{what} `{token}:{n1}:{n2}` (0x44bf1a, 0x44c9fc): {trap}"
-                        ))
-                    })?;
-                    self.check_local(n2).map_err(|trap| {
-                        Trap::unsupported(format!(
-                            "{what} `{token}:{n1}:{n2}` (0x44bf1a, 0x44ca0b): {trap}"
-                        ))
-                    })?;
+    /// `text` after the formatter's career passes (`$JobOffer`, `$JobDesc`
+    /// and `$Job`, in that order, 0x44c966 to 0x44cae0). Each token found
+    /// casts the running object to a person (0x44c9bc) and picks a career
+    /// and a level:
+    ///
+    /// - with both numbers read ([`local_token`]; -1 is none, 0x44c9c4,
+    ///   0x44c9cc) and both locals (0x44c9d9 to 0x44c9ef), the two locals'
+    ///   values (0x44c9fc, 0x44ca0b);
+    /// - with both read but not both locals, career 0 and the level last
+    ///   stored (0x44ca23) in the formatter's portrait argument
+    ///   (`[ebp+0x14]`): before any, the low word of the caller's pointer,
+    ///   which is not known, and fails loudly unless there is no career 0;
+    /// - with one missing, the person's career and level (data words 56
+    ///   and 57, +0x5fc and +0x5fe).
+    ///
+    /// It then reads the person's gender (word 65, +0x60e, bit 0, 0x44ca27)
+    /// whatever the numbers were, which faults for an object that is not
+    /// a person. A career (0x404cb3, by ID) with the level (from 0, below
+    /// its count, 0x44ca42 to 0x44ca65) writes its text
+    /// ([`Machine::career_text`]): the offer (0x4035d0, 0x4557c0), the
+    /// level's description (+0x3b4, 0x455750) or the level's title
+    /// (0x4033d2, 0x4557c0). Otherwise the token stays.
+    ///
+    /// A text that is not known, or that holds its token past its first
+    /// character (so the pass would never end, [`never_ends`]), fails
+    /// loudly when `exact_text`; otherwise the token is left for the
+    /// interface to present, which needs the texts to end their passes
+    /// ([`crate::Program::career_texts_end`]).
+    fn career_passes(
+        &self,
+        mut text: String,
+        what: &str,
+        exact_text: bool,
+    ) -> Result<String, Trap> {
+        let count = self.frame()?.locals.len();
+        let data = self.me()?.person.as_ref().map(|person| &person.data);
+        let word = |data: &Vec<i16>, word: usize| {
+            data.get(word)
+                .copied()
+                .ok_or_else(|| Trap::invalid(format!("a person has no data word {word}")))
+        };
+        let mut stored_level: Option<i16> = None;
+        let mut left = false;
+        for (kind, token) in CAREER.into_iter().enumerate() {
+            text = local_pass(text, token, what, "0x44c966", |first, second| {
+                let mut career = 0;
+                let mut level = stored_level;
+                if first != -1 && second != -1 {
+                    if let (Some(n1), Some(n2)) =
+                        (in_locals(first, count), in_locals(second, count))
+                    {
+                        career = self.formatter_local(n1, what, token, "0x44c9fc")?;
+                        level = Some(self.formatter_local(n2, what, token, "0x44ca0b")?);
+                    }
+                } else if let Some(data) = data {
+                    career = word(data, JOB)?;
+                    level = Some(word(data, JOB_LEVEL)?);
                 }
-                if !is_person {
+                let Some(data) = data else {
                     return Err(Trap::invalid(format!(
                         "{what} text holds a career token (`$JobOffer`, `$JobDesc`, `$Job`), \
                          whose pass casts the object running the tree to a person (0x44bf1a, \
                          0x44c9bc) and reads it (0x44ca27): it is not one, so the original \
-                         faults ({text:?})"
+                         faults ({token})"
+                    )));
+                };
+                if level.is_some() {
+                    stored_level = level;
+                }
+                let female = word(data, GENDER)? & 1 != 0;
+                let written = match level {
+                    Some(level) => self.career_text(kind, career, level, female),
+                    None => match self.program.careers.as_ref() {
+                        Some(careers) if !careers.iter().any(|c| c.id == i32::from(career)) => {
+                            Ok(None)
+                        }
+                        _ => Err(format!(
+                            "its level is the low word of the formatter's portrait argument \
+                             (0x44ca23), a pointer the caller passed, for career {career}"
+                        )),
+                    },
+                };
+                let why = match written {
+                    Ok(Some(name)) if !never_ends(token, &name) => return Ok(Some(name)),
+                    Ok(None) => return Ok(None),
+                    Ok(Some(name)) => format!(
+                        "it is replaced by {name:?}, which holds it past its first character, \
+                         so the pass never ends (0x44ca9f to 0x44cad3)"
+                    ),
+                    Err(why) => why,
+                };
+                if exact_text {
+                    return Err(Trap::unsupported(format!(
+                        "{what} text holds `{token}`, and {why} (0x44bf1a, 0x44c966): not ported"
                     )));
                 }
-                matched = true;
-                from = at + 1;
+                left = true;
+                Ok(None)
+            })?;
+        }
+        if left && !self.program.career_texts_end {
+            return Err(Trap::unsupported(format!(
+                "{what} text holds a career token, and the career texts are not known to hold \
+                 none past their first character, which would never end its pass (0x44bf1a, \
+                 0x44ca9f to 0x44cad3): not ported ({text:?})"
+            )));
+        }
+        Ok(text)
+    }
+
+    /// The text career token `kind` ([`CAREER`]'s order) writes for career
+    /// `id` at `level` (0x44ca32 to 0x44cab9), None when there is no such
+    /// career or level (the token stays), or why it is not known.
+    ///
+    /// The career loader (0x403d64) fills the texts of the first 11
+    /// careers of the list, 16 when the expansions word (+0x66, a signed
+    /// word) is above 0, and 5 more when it is at least 0x20 (0x403f53 to
+    /// 0x403f75), but not the one at place 10 (0x403f8f), from the string
+    /// table of the career's ID (0x403fe5; [`crate::Career::strings`]). A
+    /// career whose table loads takes, 0-based: entry 1 and 2 as the male
+    /// and female offers (+0x5c, +0x68, 0x4040b0 to 0x4040fb); and for
+    /// each of the first ten levels k (0x404347), entry 4 + 2k as the
+    /// description (+0x3b4, 0x404315), and as the male and female titles
+    /// (+0x54, +0xe0, through 128-byte copies, 0x40413b) entries 3 + 2k and
+    /// 23 + k of the table of the ID plus 1000 ([`crate::Career::titles`];
+    /// 0x40427a to 0x40430f), or entries 1003 + 2k and 1023 + k of the
+    /// career's own when that one does not load (0x4041c8 to 0x404269). A
+    /// level past the tenth, or of a career not loaded, keeps the CARR's
+    /// male title (+0x54, [`sims_formats::career::Level::strings`] 0, read
+    /// at 0x4035e7) and an empty female title, description and offers.
+    ///
+    /// `$JobOffer` writes the female offer for a woman when it is not
+    /// empty, else the male one (0x4035d0), from its start pointer: an
+    /// empty one is not known to have one (0x4557c0 would read a null).
+    /// `$JobDesc` writes the description. `$Job` writes the female title
+    /// for a woman when it is not empty, else the male one (0x4033d2).
+    /// Not known: a table that is not read as ported, an entry the table
+    /// does not have (the loader copies the null 0x4704fa gives), a loaded
+    /// career with fewer than ten levels (the loader writes past them),
+    /// and a title of 127 bytes or more, which the copies may cut.
+    fn career_text(
+        &self,
+        kind: usize,
+        id: i16,
+        level: i16,
+        female: bool,
+    ) -> Result<Option<String>, String> {
+        let careers = self.program.careers.as_ref().ok_or_else(|| {
+            "there is no career table: the install has no work.iff, or has a Careers.txt, \
+             whose loader (0x4036e8) is not ported"
+                .to_owned()
+        })?;
+        let Some((place, career)) = careers
+            .iter()
+            .enumerate()
+            .find(|(_, career)| career.id == i32::from(id))
+        else {
+            return Ok(None);
+        };
+        let Some((k, record)) = usize::try_from(level)
+            .ok()
+            .and_then(|k| Some((k, career.levels.get(k)?)))
+        else {
+            return Ok(None);
+        };
+        let expansions = self.program.expansions as i16;
+        let mut filled = if expansions > 0 { 16 } else { 11 };
+        if expansions >= 0x20 {
+            filled += 5;
+        }
+        let table = if place < filled && place != 10 {
+            match &career.strings {
+                LoadedStrings::Loaded(table) => Some(table),
+                LoadedStrings::Missing => None,
+                LoadedStrings::Unknown => {
+                    return Err(format!(
+                        "career {id}'s string table is not read as ported (0x403fe5)"
+                    ));
+                }
+            }
+        } else {
+            None
+        };
+        if table.is_some() && career.levels.len() < 10 {
+            return Err(format!(
+                "career {id} has {} levels, and the loader writes the texts of ten (0x404347)",
+                career.levels.len()
+            ));
+        }
+        let entry = |table: &[String], at: usize| {
+            table.get(at).cloned().ok_or_else(|| {
+                format!(
+                    "career {id}'s string table has no entry {at}, and the loader copies the \
+                     null it gets (0x4704fa)"
+                )
+            })
+        };
+        match kind {
+            0 => {
+                let (male, woman) = match table {
+                    Some(table) => (entry(table, 1)?, entry(table, 2)?),
+                    None => (String::new(), String::new()),
+                };
+                let offer = if female && !woman.is_empty() {
+                    woman
+                } else {
+                    male
+                };
+                if offer.is_empty() {
+                    return Err(format!(
+                        "career {id}'s offer is empty, and 0x4557c0 reads it from a start \
+                         pointer that is not known to be one (0x4035d0, 0x44cab0)"
+                    ));
+                }
+                Ok(Some(offer))
+            }
+            1 => match table {
+                Some(table) if k < 10 => entry(table, 4 + 2 * k).map(Some),
+                _ => Ok(Some(String::new())),
+            },
+            _ => {
+                let (male, woman) = match table {
+                    Some(table) if k < 10 => match &career.titles {
+                        LoadedStrings::Loaded(titles) => {
+                            (entry(titles, 3 + 2 * k)?, entry(titles, 23 + k)?)
+                        }
+                        LoadedStrings::Missing => {
+                            (entry(table, 1003 + 2 * k)?, entry(table, 1023 + k)?)
+                        }
+                        LoadedStrings::Unknown => {
+                            return Err(format!(
+                                "career {id}'s title table (its ID plus 1000) is not read as \
+                                 ported (0x40404a)"
+                            ));
+                        }
+                    },
+                    _ => (record.strings[0].clone(), String::new()),
+                };
+                for title in [&male, &woman] {
+                    if title.chars().count() >= 0x7f {
+                        return Err(format!(
+                            "career {id}'s title {title:?} is 127 bytes or more, which the \
+                             loader's copies may cut (0x46f748)"
+                        ));
+                    }
+                }
+                Ok(Some(if female && !woman.is_empty() {
+                    woman
+                } else {
+                    male
+                }))
             }
         }
-        if matched {
-            if exact_text {
-                return Err(Trap::unsupported(format!(
-                    "{what} text holds a career token (`$JobOffer`, `$JobDesc`, `$Job`), whose \
-                     text formatting (0x44bf1a, 0x44c966) is not ported ({text:?})"
-                )));
-            }
-            if !self.program.career_texts_end {
-                return Err(Trap::unsupported(format!(
-                    "{what} text holds a career token, and the career texts are not known to \
-                     hold none past their first character, which would never end its pass \
-                     (0x44bf1a, 0x44ca9f to 0x44cad3): not ported ({text:?})"
-                )));
-            }
-        }
-        Ok(())
     }
 
     fn set_temp(&mut self, temp: usize, value: i16) -> Result<(), Trap> {

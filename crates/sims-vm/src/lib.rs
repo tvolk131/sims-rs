@@ -127,8 +127,9 @@ pub use primitives::dialog::{
 pub use primitives::primitive_name;
 pub use primitives::ui_effect::{HeadlineIcon, SpecialEffect, UiEffectEvent};
 pub use program::{
-    Callback, Career, DEFINITION_WORDS, ICON_FILE, LABEL_FILE, Library, LibraryData, Program, Tree,
-    icon_frames, labels_hold_no_token, load_library, loaded_order, sprite_frames, unported_strings,
+    Callback, Career, Careers, DEFINITION_WORDS, FAME_FILE, ICON_FILE, LABEL_FILE, Library,
+    LibraryData, LoadedStrings, Program, Tree, fame_strings, icon_frames, labels_hold_no_token,
+    load_library, loaded_order, sprite_frames, unported_strings,
 };
 pub use selection::selected;
 pub use sounds::SoundEvent;

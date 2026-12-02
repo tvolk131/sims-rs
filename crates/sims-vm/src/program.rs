@@ -270,10 +270,12 @@ pub struct Program {
     /// Each object file's semi-global file, from the catalog.
     pub semi_globals: BTreeMap<usize, Option<usize>>,
     /// The careers in the original's order: one for each CARR chunk of
-    /// `work.iff`, in resource order (0x403e3f to 0x403f1f). None when the
-    /// install has no `work.iff`, or has a `Careers.txt`, which overrides
-    /// the table through a loader that is not ported (0x4036e8).
-    pub careers: Option<Vec<Career>>,
+    /// `work.iff`, in resource order (0x403e3f to 0x403f1f), with the
+    /// string tables the career loader (0x403d64) and the fame table
+    /// (0x404e74) read. None when the install has no `work.iff`, or has a
+    /// `Careers.txt`, which overrides the table through a loader that is
+    /// not ported (0x4036e8).
+    pub careers: Option<Careers>,
     /// Whether the texts a dialog's career tokens may write are known to
     /// hold no career token past their first character, so the career
     /// passes end ([`crate::primitives::dialog::may_hold_career_token`]):
@@ -1346,14 +1348,83 @@ impl Program {
 
 /// A career as the original holds it (a record of 0x74 bytes in the list
 /// at 0x6de848).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Career {
     /// The CARR chunk's ID, sign-extended (0x403eff).
     pub id: i32,
     /// Its levels, as the chunk holds them (0x4035e7; records of 0x3c0
     /// bytes, the 21 numbers first, then the strings from +0x54).
     pub levels: Vec<Level>,
+    /// The `Work` set's string table of the career's ID, which the career
+    /// loader reads its name, offers, level lists and descriptions from
+    /// (0x403fe5, 0x404057 to 0x404322).
+    pub strings: LoadedStrings,
+    /// The table of the ID plus 1000 (0x40404a), which the loader reads
+    /// the level titles from when it loads (0x40427a to 0x40430f).
+    pub titles: LoadedStrings,
 }
+
+/// A string table as the loader reads it (0x47028b), for the career and
+/// fame tables the dialog formatter's passes read.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum LoadedStrings {
+    /// Not known: the file is not read as ported (another component of
+    /// its resource set, or a table read in a way not ported,
+    /// [`unported_strings`]), or a fixture that did not say. A pass that
+    /// needs it fails loudly.
+    #[default]
+    Unknown,
+    /// The file has no such table, so the load fails (0x47028b returns
+    /// non-zero) and the table stays empty.
+    Missing,
+    /// The table's US English entries, in the loader's order
+    /// ([`loaded_order`]).
+    Loaded(Vec<String>),
+}
+
+/// The career list and the tables beside it the dialog formatter reads
+/// (0x44bf1a): `$Grade`'s (`work.iff` STR# 4097, loaded into 0x6de7d8 at
+/// 0x403f43 and read by 0x4034ce) and `$FameTitleLocal`'s (the fame
+/// table's titles, 0x404e74 and 0x405241). It derefs to the list.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Careers {
+    /// The careers, in the original's order ([`Program::careers`]).
+    pub list: Vec<Career>,
+    /// STR# 4097 of the `Work` set: the grade names.
+    pub grades: LoadedStrings,
+    /// STR# 1 of [`FAME_FILE`], all of it: the fame object's titles are
+    /// its entries 1 to 11 (0x4050b1 to 0x405159).
+    pub fame: LoadedStrings,
+}
+
+impl From<Vec<Career>> for Careers {
+    fn from(list: Vec<Career>) -> Self {
+        Self {
+            list,
+            ..Self::default()
+        }
+    }
+}
+
+impl std::ops::Deref for Careers {
+    type Target = Vec<Career>;
+    fn deref(&self) -> &Vec<Career> {
+        &self.list
+    }
+}
+
+impl std::ops::DerefMut for Careers {
+    fn deref_mut(&mut self) -> &mut Vec<Career> {
+        &mut self.list
+    }
+}
+
+/// The fame table's file (0x6c0e84, opened in the game data directory by
+/// 0x4fff1b through 0x415336 entry 0): its STR# 1 holds the fame titles.
+pub const FAME_FILE: &str = "GameData/fame.iff";
+
+/// The ID of the grade names' table in the `Work` set (0x403f43).
+const GRADE_STRINGS: u16 = 0x1001;
 
 /// The careers of `work.iff`, or None when the table cannot be had from
 /// it. See [`Program::careers`].
@@ -1479,7 +1550,7 @@ fn group_master<'a>(
         .find(|parent| parent[10] == words[10] && parent[11] == -1)
 }
 
-fn careers_with_pool(index: &Index, pool: &ArchivePool) -> Result<Option<Vec<Career>>> {
+fn careers_with_pool(index: &Index, pool: &ArchivePool) -> Result<Option<Careers>> {
     if index.named("Careers.txt").next().is_some() {
         return Ok(None);
     }
@@ -1492,7 +1563,10 @@ fn careers_with_pool(index: &Index, pool: &ArchivePool) -> Result<Option<Vec<Car
     let chunks = iff
         .resource_order(b"CARR")
         .map_err(|e| sims_content::Error::format(&location, e))?;
-    chunks
+    // The string tables come from the `Work` resource set, read as ported
+    // only when it is this file alone ([`sole_work_file`]).
+    let sole = sole_work_file(index, pool)?.map(|_| &iff);
+    let list = chunks
         .iter()
         .map(|chunk| {
             let levels = sims_formats::career::Career::parse(iff.data(chunk))
@@ -1500,13 +1574,75 @@ fn careers_with_pool(index: &Index, pool: &ArchivePool) -> Result<Option<Vec<Car
                     sims_content::Error::format(&format!("{location} CARR #{}", chunk.id), e)
                 })?
                 .levels;
+            // The loader names the tables by the record's ID cut to a
+            // word (0x403fda, 0x40403e).
+            let id = chunk.id;
             Ok(Career {
-                id: i32::from(chunk.id as i16),
+                id: i32::from(id as i16),
                 levels,
+                strings: loaded_strings(sole, id),
+                titles: loaded_strings(sole, id.wrapping_add(1000)),
             })
         })
-        .collect::<Result<_>>()
-        .map(Some)
+        .collect::<Result<_>>()?;
+    Ok(Some(Careers {
+        list,
+        grades: loaded_strings(sole, GRADE_STRINGS),
+        fame: fame_strings(&index.root),
+    }))
+}
+
+/// String table `id` of `iff` as the loader reads it (0x47028b, 0x46feac
+/// with argument 3 zero), or [`LoadedStrings::Unknown`] when `iff` is
+/// None or the table is read in a way not ported: a resource map that does
+/// not match the chunks, a layout [`unported_strings`] names, a table that
+/// does not parse or is read again for English ([`english_fallback`]), or
+/// no STR# but a CST, which the loader falls back to (0x4702c7).
+fn loaded_strings(iff: Option<&Iff>, id: u16) -> LoadedStrings {
+    let Some(iff) = iff else {
+        return LoadedStrings::Unknown;
+    };
+    if iff.map_error().is_some() {
+        return LoadedStrings::Unknown;
+    }
+    let Some(chunk) = iff.get(b"STR#", id) else {
+        return if iff.get(b"\0CST", id).is_some() {
+            LoadedStrings::Unknown
+        } else {
+            LoadedStrings::Missing
+        };
+    };
+    let data = iff.data(chunk);
+    if unported_strings(iff.resource_flags(chunk), data).is_some() {
+        return LoadedStrings::Unknown;
+    }
+    match sims_formats::strings::StringTable::parse(data) {
+        Ok(table) if !english_fallback(&table.entries) => {
+            LoadedStrings::Loaded(loaded_order(&table.entries))
+        }
+        _ => LoadedStrings::Unknown,
+    }
+}
+
+/// STR# 1 of the install's [`FAME_FILE`] at `root`, as the fame table's
+/// loader reads it (0x4fff1b: one file opened by its path, 0x46f61d, not
+/// a resource set). [`LoadedStrings::Missing`] when there is no such
+/// file; one that cannot be read or parsed is [`LoadedStrings::Unknown`],
+/// as nothing else of the link depends on it.
+pub fn fame_strings(root: &Path) -> LoadedStrings {
+    let Some(path) = find(root, FAME_FILE) else {
+        return LoadedStrings::Missing;
+    };
+    if !path.is_file() {
+        return LoadedStrings::Unknown;
+    }
+    let Ok(bytes) = std::fs::read(&path) else {
+        return LoadedStrings::Unknown;
+    };
+    match Iff::parse(bytes) {
+        Ok(iff) => loaded_strings(Some(&iff), 1),
+        Err(_) => LoadedStrings::Unknown,
+    }
 }
 
 /// Why the string loader (0x46feac, called with argument 3 zero) reads a
@@ -1608,36 +1744,9 @@ pub fn loaded_order(entries: &[sims_formats::strings::TextEntry]) -> Vec<String>
 /// hold `$`. A career that does not parse makes it false here, though
 /// [`careers_with_pool`] fails the link first.
 fn career_texts_end_with_pool(index: &Index, pool: &ArchivePool) -> Result<bool> {
-    if index.named("Careers.txt").next().is_some() {
-        return Ok(false);
-    }
-    let Some(directory) = find(&index.root, "ExpansionShared") else {
+    let Some(iff) = sole_work_file(index, pool)? else {
         return Ok(false);
     };
-    match resource_set(&directory, "work")? {
-        Some(set) if set.len() == 1 && set[0].eq_ignore_ascii_case("work.iff") => {}
-        _ => return Ok(false),
-    }
-    let mut works = index.named("work.iff");
-    let (Some((_, file)), None) = (works.next(), works.next()) else {
-        return Ok(false);
-    };
-    // A member whose name holds a path is in a subdirectory of its
-    // archive's (0x5b9dbc), whose path is `file.path`.
-    if file
-        .member
-        .as_ref()
-        .is_some_and(|member| member.name.contains(['\\', '/']))
-    {
-        return Ok(false);
-    }
-    let parent = file.path.parent().map(|parent| parent.to_string_lossy());
-    if !parent.is_some_and(|parent| parent.eq_ignore_ascii_case(&directory.to_string_lossy())) {
-        return Ok(false);
-    }
-    let location = file.location(&index.root);
-    let iff =
-        Iff::parse(file.read_with(pool)?).map_err(|e| sims_content::Error::format(&location, e))?;
     if !strings_read_as_ported(&iff, None) {
         return Ok(false);
     }
@@ -1667,6 +1776,44 @@ fn career_texts_end_with_pool(index: &Index, pool: &ArchivePool) -> Result<bool>
         }
     }
     Ok(true)
+}
+
+/// `work.iff`, parsed, when it is the whole of the `Work` resource set the
+/// career loader opens, the one component ported (see
+/// [`career_texts_end_with_pool`]). None when it is not, or when there is
+/// a `Careers.txt` (0x403e31).
+fn sole_work_file(index: &Index, pool: &ArchivePool) -> Result<Option<Iff>> {
+    if index.named("Careers.txt").next().is_some() {
+        return Ok(None);
+    }
+    let Some(directory) = find(&index.root, "ExpansionShared") else {
+        return Ok(None);
+    };
+    match resource_set(&directory, "work")? {
+        Some(set) if set.len() == 1 && set[0].eq_ignore_ascii_case("work.iff") => {}
+        _ => return Ok(None),
+    }
+    let mut works = index.named("work.iff");
+    let (Some((_, file)), None) = (works.next(), works.next()) else {
+        return Ok(None);
+    };
+    // A member whose name holds a path is in a subdirectory of its
+    // archive's (0x5b9dbc), whose path is `file.path`.
+    if file
+        .member
+        .as_ref()
+        .is_some_and(|member| member.name.contains(['\\', '/']))
+    {
+        return Ok(None);
+    }
+    let parent = file.path.parent().map(|parent| parent.to_string_lossy());
+    if !parent.is_some_and(|parent| parent.eq_ignore_ascii_case(&directory.to_string_lossy())) {
+        return Ok(None);
+    }
+    let location = file.location(&index.root);
+    let iff =
+        Iff::parse(file.read_with(pool)?).map_err(|e| sims_content::Error::format(&location, e))?;
+    Ok(Some(iff))
 }
 
 /// The file the default button labels come from (0x435fee, 0x43600a):
