@@ -2751,6 +2751,11 @@ impl Hud {
         &self.labels
     }
 
+    #[cfg(test)]
+    pub(crate) fn portrait_name(&self, guid: u32) -> Option<&str> {
+        self.faces.name(guid)
+    }
+
     pub(crate) fn portrait_bio(&self, guid: u32) -> Option<&str> {
         self.faces.bio(guid)
     }
@@ -3211,7 +3216,19 @@ impl Hud {
     /// or can be read now, so one whose caller's frame is gone does not
     /// hide the others.
     pub fn read_dialog(&mut self, world: &World, assets: &Assets) {
-        self.read_dialog_inner(world, assets, true);
+        self.read_dialog_inner(world, assets, true, None);
+    }
+
+    /// Like [`Hud::read_dialog`], passing runtime Make New Character names
+    /// captured alongside an `Asking` snapshot so same-tick creations format
+    /// immediately without mutating the committed `Faces` cache.
+    pub fn read_dialog_with_character_names(
+        &mut self,
+        world: &World,
+        assets: &Assets,
+        character_names: &std::collections::BTreeMap<u32, String>,
+    ) {
+        self.read_dialog_inner(world, assets, true, Some(character_names));
     }
 
     /// Reads only already-shown non-modal dialogs (`status == 1`, `operands[7]
@@ -3219,10 +3236,16 @@ impl Hud {
     /// so an un-promoted `status == 0` (`NEW`) record created mid-command while
     /// paused is never displayed as an un-answerable dialog.
     pub fn read_shown_dialogs(&mut self, world: &World, assets: &Assets) {
-        self.read_dialog_inner(world, assets, false);
+        self.read_dialog_inner(world, assets, false, None);
     }
 
-    fn read_dialog_inner(&mut self, world: &World, assets: &Assets, include_new: bool) {
+    fn read_dialog_inner(
+        &mut self,
+        world: &World,
+        assets: &Assets,
+        include_new: bool,
+        character_names: Option<&std::collections::BTreeMap<u32, String>>,
+    ) {
         // What was read of a dialog no longer shown is dropped.
         self.non_modal_read.retain(|(key, _)| {
             world.dialogs.records.iter().any(|r| {
@@ -3263,7 +3286,7 @@ impl Hud {
             }
             let read = match self.non_modal_read.iter().find(|(k, _)| *k == key) {
                 Some((_, m)) => Some(m.clone()),
-                None => self.read_message(world, assets, pending),
+                None => self.read_message(world, assets, pending, character_names),
             };
             if let Some(m) = read {
                 self.show_message(m, key);
@@ -3284,9 +3307,11 @@ impl Hud {
         world: &World,
         assets: &Assets,
         record: &sims_sim::Dialog,
+        character_names: Option<&std::collections::BTreeMap<u32, String>>,
     ) -> Option<Message> {
         let mut ctx = dialog::DialogContext {
             faces: Some(&self.faces),
+            character_names,
             thumbnails: Some(&mut self.thumbnails),
             art: Some(&self.art),
             careers: Some(&self.careers),
@@ -3342,7 +3367,7 @@ impl Hud {
                 continue;
             }
             let key = (record.caller, record.operands);
-            let Some(m) = self.read_message(world, assets, record) else {
+            let Some(m) = self.read_message(world, assets, record, None) else {
                 continue;
             };
             if self

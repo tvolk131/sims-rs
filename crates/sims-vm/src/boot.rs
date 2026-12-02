@@ -555,6 +555,11 @@ pub struct Asking {
     /// shown: its record ([`sims_sim::World::dialogs`]) and the object
     /// that asked, for drawing the dialog. Not the lot's state.
     pub world: World,
+    /// Runtime character names assigned by Make New Character up to the
+    /// point this dialog was shown (`0x44b0a8..0x44b0fc`), so the UI
+    /// presenter resolves `$Me` / `$Object` / `$Neighbor` / `$NameLocal`
+    /// even when creation and the modal dialog happen on the same tick.
+    pub character_names: BTreeMap<u32, String>,
 }
 
 /// The objects an interactive tick ([`Lot::wait_for_answers`]) goes back to
@@ -647,8 +652,15 @@ pub struct AskingSpecialPanel {
 /// waits for the player.
 enum Stop {
     Step(StepError),
-    Asks { tick: u32, shown: crate::Shown },
-    AsksSpecialPanel { tick: u32, shown: ShownSpecialPanel },
+    Asks {
+        tick: u32,
+        shown: crate::Shown,
+        character_names: BTreeMap<u32, String>,
+    },
+    AsksSpecialPanel {
+        tick: u32,
+        shown: ShownSpecialPanel,
+    },
 }
 
 impl From<StepError> for Stop {
@@ -2099,11 +2111,16 @@ impl Lot {
             partway
         };
         match result {
-            Err(Stop::Asks { tick, shown }) => {
+            Err(Stop::Asks {
+                tick,
+                shown,
+                character_names,
+            }) => {
                 let partway = go_back(self);
                 self.asking = Some(Box::new(Asking {
                     shown,
                     world: partway,
+                    character_names,
                 }));
                 Err(StepError::Asking { tick })
             }
@@ -2256,7 +2273,11 @@ impl Lot {
         if let Err(error) = result {
             return Err(match error {
                 // Nobody has answered: the player is asked.
-                TickError::Unanswered { shown, given: None } if asks => Stop::Asks { tick, shown },
+                TickError::Unanswered { shown, given: None } if asks => Stop::Asks {
+                    tick,
+                    shown,
+                    character_names: character_names.into_inner(),
+                },
                 TickError::UnansweredSpecialPanel { shown, given: None } if asks => {
                     Stop::AsksSpecialPanel { tick, shown }
                 }

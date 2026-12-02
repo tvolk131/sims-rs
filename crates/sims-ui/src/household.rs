@@ -1007,6 +1007,25 @@ pub fn money(amount: i32) -> String {
     crate::currency::simoleons(i64::from(amount))
 }
 
+/// US English (`language == 1`) entries of a string table in the original's
+/// loader order (`0x46ffcc`, `0x470482`), matching `sims_vm::loaded_order`.
+pub(crate) fn loaded_us_english(entries: &[sims_formats::strings::TextEntry]) -> Vec<String> {
+    let mut loaded = Vec::new();
+    let mut run = None;
+    let mut place = 0;
+    for entry in entries {
+        if run != Some(entry.language) {
+            run = Some(entry.language);
+            place = 0;
+        }
+        if entry.language == sims_content::ui_graphics::US_ENGLISH {
+            loaded.insert(place.min(loaded.len()), entry.text.clone());
+            place += 1;
+        }
+    }
+    loaded
+}
+
 /// The careers of `work.iff`, by the ID of their `CARR` resource, as
 /// the original looks a person's career up (0x404cb3), with the levels'
 /// titles and the Child Report Card grade strings (`STR# 4097`, `0x403f43`).
@@ -1021,8 +1040,9 @@ pub struct Careers {
     list_titles: BTreeMap<i16, Vec<[String; 2]>>,
     /// Each career's levels' descriptions (`STR#` entry `4 + 2*k`).
     descriptions: BTreeMap<i16, Vec<String>>,
-    /// Each career's track/offer name (`STR#` entry `0` / `1`).
-    offers: BTreeMap<i16, String>,
+    /// Each career's male and female offers (`STR#` entries `1` and `2`,
+    /// `+0x5c` and `+0x68`, read by `0x4035d0` for `$JobOffer`).
+    offers: BTreeMap<i16, [String; 2]>,
     /// School grade strings (`work.iff STR# 4097`, `"A+"` .. `"F (off to military school)"`).
     grades: Vec<String>,
 }
@@ -1067,14 +1087,9 @@ impl Careers {
         let iff =
             Iff::parse(file.read_with(pool).map_err(Error::Content)?).map_err(Error::Format)?;
         if let Some(chunk) = iff.get(b"STR#", GRADE_STRINGS) {
-            let table = StringTable::parse(iff.data(chunk)).map_err(Error::Format)?;
-            out.grades = (0..table.entries.len())
-                .map_while(|i| {
-                    table
-                        .get(i, sims_content::ui_graphics::US_ENGLISH)
-                        .map(str::to_owned)
-                })
-                .collect();
+            let table = StringTable::parse_chunk(iff.data(chunk), iff.resource_flags(chunk))
+                .map_err(Error::Format)?;
+            out.grades = loaded_us_english(&table.entries);
         }
         for (n, chunk) in iff
             .resource_order(b"CARR")
@@ -1087,43 +1102,64 @@ impl Careers {
             if n != UNTITLED
                 && let Some(strings) = iff.get(b"STR#", chunk.id)
             {
-                let table = StringTable::parse(iff.data(strings)).map_err(Error::Format)?;
-                let text = |i: usize| {
-                    table
-                        .get(i, sims_content::ui_graphics::US_ENGLISH)
-                        .unwrap_or_default()
-                        .to_owned()
-                };
+                let table =
+                    StringTable::parse_chunk(iff.data(strings), iff.resource_flags(strings))
+                        .map_err(Error::Format)?;
+                let loaded = loaded_us_english(&table.entries);
+                let text = |i: usize| loaded.get(i).cloned().unwrap_or_default();
                 let shown = match iff.get(b"STR#", chunk.id.wrapping_add(1000)) {
                     Some(chunk) => {
-                        Some(StringTable::parse(iff.data(chunk)).map_err(Error::Format)?)
+                        let table =
+                            StringTable::parse_chunk(iff.data(chunk), iff.resource_flags(chunk))
+                                .map_err(Error::Format)?;
+                        Some(loaded_us_english(&table.entries))
                     }
                     None => None,
                 };
                 let title = |i: usize| match &shown {
-                    Some(table) => table
-                        .get(i, sims_content::ui_graphics::US_ENGLISH)
-                        .unwrap_or_default()
-                        .to_owned(),
+                    Some(entries) => entries.get(i).cloned().unwrap_or_default(),
                     None => text(i + 1000),
                 };
-                let titles = (0..career.levels.len())
-                    .map(|k| [title(3 + 2 * k), title(23 + k)])
+                // 0x404347 fills only the first 10 levels from `STR#`; levels
+                // past the tenth keep `CARR`'s male title (`strings[0]`) and
+                // empty female title / description.
+                let titles = career
+                    .levels
+                    .iter()
+                    .enumerate()
+                    .map(|(k, level)| {
+                        if k < 10 {
+                            [title(3 + 2 * k), title(23 + k)]
+                        } else {
+                            [level.strings[0].clone(), String::new()]
+                        }
+                    })
                     .collect();
                 let list_titles = (0..career.levels.len())
-                    .map(|k| [text(3 + 2 * k), text(23 + k)])
+                    .map(|k| {
+                        if k < 10 {
+                            [text(3 + 2 * k), text(23 + k)]
+                        } else {
+                            [String::new(), String::new()]
+                        }
+                    })
                     .collect();
-                let descriptions = (0..career.levels.len()).map(|k| text(4 + 2 * k)).collect();
-                let offer = {
-                    let s1 = text(1);
-                    if !s1.is_empty() { s1 } else { text(0) }
-                };
+                let descriptions = (0..career.levels.len())
+                    .map(|k| {
+                        if k < 10 {
+                            text(4 + 2 * k)
+                        } else {
+                            String::new()
+                        }
+                    })
+                    .collect();
+                // 0x4040b0..0x4040fb: male offer is entry 1 (`+0x5c`), female
+                // offer is entry 2 (`+0x68`), never falling back to entry 0.
+                let offers = [text(1), text(2)];
                 out.titles.insert(id, titles);
                 out.list_titles.insert(id, list_titles);
                 out.descriptions.insert(id, descriptions);
-                if !offer.is_empty() {
-                    out.offers.insert(id, offer);
-                }
+                out.offers.insert(id, offers);
             }
             out.careers.insert(id, career.levels);
         }
@@ -1144,6 +1180,12 @@ impl Careers {
     /// Adds or replaces a career's levels' descriptions, as tests do.
     pub fn insert_descriptions(&mut self, id: i16, descriptions: Vec<String>) {
         self.descriptions.insert(id, descriptions);
+    }
+
+    /// Adds or replaces a career's male and female offers (`STR#` entries 1
+    /// and 2), as tests do.
+    pub fn insert_offers(&mut self, id: i16, offers: [String; 2]) {
+        self.offers.insert(id, offers);
     }
 
     /// Sets the school grade strings (`work.iff STR# 4097`), as tests do.
@@ -1192,10 +1234,55 @@ impl Careers {
             .filter(|s| !s.is_empty())
     }
 
-    /// The career offer/track title for `career` (`STR#` entry `1` / `0`),
-    /// used by `$JobOffer` (`0x44c966`).
-    pub fn offer(&self, career: i16) -> Option<&str> {
-        self.offers.get(&career).map(String::as_str)
+    /// The career offer text for `career` (`0x4035d0`: female offer entry 2
+    /// when `female` and non-empty, else male offer entry 1).
+    pub fn offer(&self, career: i16, female: bool) -> Option<&str> {
+        let [man, woman] = self.offers.get(&career)?;
+        let picked = if female && !woman.is_empty() {
+            woman
+        } else {
+            man
+        };
+        (!picked.is_empty()).then_some(picked.as_str())
+    }
+
+    /// Level `level` (from 0) of career `career` as `0x404cb3` + `0x44ca42`
+    /// look it up (matching any registered `CARR` ID, including `0`).
+    pub(crate) fn dialog_level(&self, career: i16, level: i32) -> Option<&Level> {
+        self.careers.get(&career)?.get(usize::try_from(level).ok()?)
+    }
+
+    /// `$JobOffer` replacement (`0x44ca42..0x44ca65`, `0x4035d0`): validates
+    /// that `career` and `level` exist first, then selects the female offer
+    /// when `female` and non-empty else the male offer (never falling back to
+    /// the level title).
+    pub fn dialog_offer(&self, career: i16, level: i32, female: bool) -> Option<&str> {
+        self.dialog_level(career, level)?;
+        self.offer(career, female)
+    }
+
+    /// `$JobDesc` replacement (`0x44ca42..0x44ca9f`): returns `Some(desc)`
+    /// (including `""`) whenever `career` and `level` exist.
+    pub fn dialog_description(&self, career: i16, level: i32) -> Option<&str> {
+        self.dialog_level(career, level)?;
+        let desc = self
+            .descriptions
+            .get(&career)
+            .and_then(|descs| descs.get(usize::try_from(level).ok()?))
+            .map_or("", String::as_str);
+        Some(desc)
+    }
+
+    /// `$Job` replacement (`0x44ca42..0x44ca8f`, `0x4033d2`): returns the
+    /// loaded title (female when `female` and non-empty, else male), or the
+    /// `CARR` level's `strings[0]` when the career's `STR#` was not loaded
+    /// (including `""`), whenever `career` and `level` exist.
+    pub fn dialog_title(&self, career: i16, level: i32, female: bool) -> Option<&str> {
+        let lvl = self.dialog_level(career, level)?;
+        Some(
+            pick_title(&self.titles, career, level, female)
+                .unwrap_or_else(|| lvl.strings[0].as_str()),
+        )
     }
 
     /// Level `level` (from 0) of career `career`, if both exist.
@@ -1240,13 +1327,9 @@ impl Fame {
             let Some(chunk) = iff.get(b"STR#", id) else {
                 return Ok(Vec::new());
             };
-            let st = StringTable::parse(iff.data(chunk)).map_err(Error::Format)?;
-            Ok((0..st.entries.len())
-                .map_while(|i| {
-                    st.get(i, sims_content::ui_graphics::US_ENGLISH)
-                        .map(str::to_owned)
-                })
-                .collect())
+            let st = StringTable::parse_chunk(iff.data(chunk), iff.resource_flags(chunk))
+                .map_err(Error::Format)?;
+            Ok(loaded_us_english(&st.entries))
         };
         let panel = table(1)?;
         let friend_needed = table(4)?;
@@ -1292,6 +1375,17 @@ impl Fame {
         let idx = usize::try_from(level).ok().filter(|&i| i < 11);
         idx.and_then(|i| self.level_titles.get(i))
             .or_else(|| self.level_titles.get(1))
+            .map_or("", String::as_str)
+    }
+
+    /// The fame rank title returned by `0x405241` for `$FameTitleLocal:N`
+    /// (`0x44c797`): entries `0..=10` map to `STR# 1[1..=11]`, and any value
+    /// outside `0..=10` (or absent from the table) returns `""`.
+    pub fn dialog_title(&self, level: i16) -> &str {
+        usize::try_from(level)
+            .ok()
+            .filter(|&i| i < 11)
+            .and_then(|i| self.level_titles.get(i))
             .map_or("", String::as_str)
     }
 
@@ -2736,5 +2830,50 @@ mod tests {
         assert!(Snapshot::read(&world, &[]).emergency_active);
         world.fires.clear();
         assert!(!Snapshot::read(&world, &[]).emergency_active);
+    }
+
+    #[test]
+    fn dialog_career_and_fame_helpers_match_191_rules() {
+        let mut lvl0 = Level {
+            values: [0; 21],
+            strings: ["", "", "", "", ""].map(str::to_owned),
+        };
+        lvl0.strings[0] = "Fallback Title".into();
+        let mut careers = Careers::default();
+        careers.insert(1, vec![lvl0.clone()]);
+        careers.insert_offers(1, ["Offer Male".into(), "Offer Female".into()]);
+        careers.insert_titles(1, vec![["Lead M".into(), "Lead F".into()]]);
+        careers.insert_descriptions(1, vec![String::new()]);
+        // Career 2 has only a male offer and no STR# titles (uses CARR strings[0]).
+        careers.insert(2, vec![lvl0]);
+        careers.insert_offers(2, ["Solo Offer".into(), String::new()]);
+
+        // `$JobOffer` (`0x4035d0`): female selects entry 2 if non-empty else entry 1;
+        // invalid level returns None.
+        assert_eq!(careers.dialog_offer(1, 0, false), Some("Offer Male"));
+        assert_eq!(careers.dialog_offer(1, 0, true), Some("Offer Female"));
+        assert_eq!(careers.dialog_offer(1, 1, false), None);
+        assert_eq!(careers.dialog_offer(2, 0, true), Some("Solo Offer"));
+        // `$JobDesc`: empty description returns `Some("")`, not `None`.
+        assert_eq!(careers.dialog_description(1, 0), Some(""));
+        assert_eq!(careers.dialog_description(2, 0), Some(""));
+        assert_eq!(careers.dialog_description(1, 1), None);
+        // `$Job`: falls back to CARR `strings[0]` when no STR# title table exists.
+        assert_eq!(careers.dialog_title(1, 0, true), Some("Lead F"));
+        assert_eq!(careers.dialog_title(2, 0, true), Some("Fallback Title"));
+        assert_eq!(careers.dialog_title(2, 1, false), None);
+
+        // `Fame::dialog_title` (`0x405241`): `0..=10` only, empty outside range.
+        let panel: Vec<String> = std::iter::once("Panel".to_owned())
+            .chain((0..=10).map(|i| format!("Tier {i}")))
+            .collect();
+        let fame = Fame::from_tables(&panel, &[], &[], &[]);
+        assert_eq!(fame.dialog_title(0), "Tier 0");
+        assert_eq!(fame.dialog_title(10), "Tier 10");
+        assert_eq!(fame.dialog_title(-1), "");
+        assert_eq!(fame.dialog_title(11), "");
+        // Panel button helper still falls back to level 1 (`0x52c014`).
+        assert_eq!(fame.level_title(-1), "Tier 1");
+        assert_eq!(fame.level_title(11), "Tier 1");
     }
 }
