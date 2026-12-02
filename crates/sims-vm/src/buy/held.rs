@@ -322,7 +322,9 @@ impl Interpreter<'_> {
     /// the first refusal (`0x422e82`):
     /// 1. Lot-interior bounds `1..size - 1` and level-1 tile flag `0x20` clear
     ///    (array `8`, `0x43553e..0x435597`).
-    /// 2. Base single-tile placement test (`self.test_tile`, `0x4355b5`).
+    /// 2. Base single-tile placement test (`self.test_tile`, `0x4355b5`);
+    ///    for a door's or window's tile, its group's whole test and then its
+    ///    wall test ([`Interpreter::portal_place_test`], `0x463314`).
     /// 3. Tile-centred coordinates `(x & 0xf) == 8 && (y & 0xf) == 8`
     ///    (`0x4355bc..0x4355cd`).
     pub(super) fn user_test_place_ground(
@@ -351,7 +353,19 @@ impl Interpreter<'_> {
             if (flags & 0x20) != 0 {
                 return Ok(Err(Refusal::OffLot));
             }
-            if let Err(refusal) = self.test_tile(world, part, at, part_level, None)? {
+            // A door's or window's tile asks its group's place test
+            // (0x4355b5 → vtable +0x54, 0x463314): the whole group's test
+            // first (0x46338f → 0x422abb), then its walls plain.
+            let portal = world
+                .objects
+                .get(&part)
+                .is_some_and(|o| o.multipart.is_some())
+                && self.is_portal_group(world, part).map_err(fail)?;
+            if portal {
+                if let Err(refusal) = self.place_test(world, part, at, part_level)? {
+                    return Ok(Err(refusal));
+                }
+            } else if let Err(refusal) = self.test_tile(world, part, at, part_level, None)? {
                 return Ok(Err(refusal));
             }
             if (at[0] & 0x0f) != 8 || (at[1] & 0x0f) != 8 {

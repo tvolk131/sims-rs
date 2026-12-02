@@ -15,26 +15,6 @@ impl Interpreter<'_> {
     /// original tile/container with `origin` saving the group lead's original
     /// placement.
     pub fn buy_pick_up(&self, world: &mut World, id: u16) -> Result<Option<BuyCursor>, Fault> {
-        self.pick_up(world, id, true)
-    }
-
-    /// [`Self::buy_pick_up`] for the wall tool's sale (`0x496f84`), which
-    /// takes a door or window off without asking whether Buy Mode may pick
-    /// it up.
-    pub(crate) fn wall_tool_pick_up(
-        &self,
-        world: &mut World,
-        id: u16,
-    ) -> Result<Option<BuyCursor>, Fault> {
-        self.pick_up(world, id, false)
-    }
-
-    fn pick_up(
-        &self,
-        world: &mut World,
-        id: u16,
-        checked: bool,
-    ) -> Result<Option<BuyCursor>, Fault> {
         let Some(picked_pos) = world.objects.get(&id).map(|o| o.position) else {
             return Ok(None);
         };
@@ -49,7 +29,7 @@ impl Interpreter<'_> {
         {
             return Ok(None);
         }
-        if checked && !self.can_pick_up(world, lead)? {
+        if !self.can_pick_up(world, lead)? {
             return Ok(None);
         }
         let fail = |trap| Fault {
@@ -63,12 +43,7 @@ impl Interpreter<'_> {
             .machine(world, lead, 0, false)
             .definition_words(guid)
             .map_err(fail)?;
-        // `0x487b09`: the budget category follows the catalog master's build
-        // type (`0x45728d`, `+0x60`, `+0x8a`); no master is a Buy object.
-        let build_type = self
-            .catalog_master_words(world, lead)?
-            .map_or(0, |master| master[BUILD_MODE_TYPE]);
-        let budget_category = if build_type != 0 { 7 } else { 6 };
+        let budget_category = self.budget_category(world, lead)?;
         let facing_offset = words[FACING_OFFSET];
         let cursor = self.create_tile_cursor(world, id)?;
         // Native `0x4215e6`: call `UserPickup(0)` (`OBJf 12` + `take_off`),
@@ -107,6 +82,16 @@ impl Interpreter<'_> {
             out.valid = false;
         }
         Ok(Some(out))
+    }
+
+    /// The budget category a held object is bought or sold under
+    /// (`0x487b09`): the catalog master's build type (`0x45728d`, `+0x60`,
+    /// `+0x8a`) makes it Build (7); no master is a Buy object (6).
+    pub(super) fn budget_category(&self, world: &World, lead: u16) -> Result<u8, Fault> {
+        let build_type = self
+            .catalog_master_words(world, lead)?
+            .map_or(0, |master| master[BUILD_MODE_TYPE]);
+        Ok(if build_type != 0 { 7 } else { 6 })
     }
 
     /// Moves a Buy Mode cursor and its held object to the tile containing

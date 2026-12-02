@@ -19,9 +19,15 @@
 //! to live mode does so (0x416534), and so does the lot's move by an
 //! offset (0x444991), which only a developer cheat (index 6 of the
 //! table at 0x6c68d0) reaches (0x4a557e → message 0x106 → 0x47be21).
-//! The port has no such move; a port of it must forget the routes first,
-//! as 0x444991 does. A route a person resumes after that starts again
-//! from what it has (`primitives/go_to_slot.rs`, 0x45aea5).
+//! That `push 0x106` is the image's only one: the cheat's handler
+//! (0x4a5325, registered with the table by 0x4a52f5 from 0x4f774c) sends
+//! it once each offset's absolute value (0x636cbf) is less than the
+//! lot's size less one (0x4a554c..0x4a556d), then 0x83 and 0x91. Besides
+//! the move, the house clears its rooms and its kept planner rectangles
+//! (0x4164ca → 0x46746d: 0x467352(0), 0x467436). The port has no such
+//! move; a port of it must forget the routes first, as 0x444991 does. A
+//! route a person resumes after that starts again from what it has
+//! (`primitives/go_to_slot.rs`, 0x45aea5).
 
 mod planner;
 pub(crate) mod portals;

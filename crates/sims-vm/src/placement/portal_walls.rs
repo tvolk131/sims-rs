@@ -8,14 +8,13 @@
 //! - its take-off (virtual function 0x50, 0x4634f2) gives the walls back
 //!   plain style 1 first and only then takes the group off (0x422d86);
 //!
-//! Its place test (virtual function 0x54, 0x463314), which wants a plain
-//! wall there and a place at a tile's centre, is not ported: Buy Mode
-//! tests a group's tiles through its own path ([`Interpreter::fits`] is
-//! not asked of a held group).
+//! - its place test (virtual function 0x54, 0x463314) is the group's
+//!   (0x422abb) and then wants each tile's wall plain and the group at a
+//!   tile's centre ([`Interpreter::portal_place_test`]).
 //!
 //! The style is the tile's own definition word 46 (+0x5c); a tile with
-//! none, or that stands against no wall ([`wall_side`], 0x4358c3), is
-//! skipped. Only a tile inside the lot's inner tiles counts (1 to the
+//! none (0x463564 in the take-off), or that stands against no wall
+//! ([`wall_side`], 0x4358c3), is skipped. Only a tile inside the lot's inner tiles counts (1 to the
 //! lot's size less 2 on both axes, as signed bytes). The wall cell is
 //! read and written through the lot's wall service (0x4795c5, 0x4797e2),
 //! the style set for the tile's side (0x46328d): a west or north side is
@@ -39,13 +38,96 @@ const WALL_CELL: usize = 14;
 
 impl Interpreter<'_> {
     /// Whether `id` is a tile of a group made as a portal (0x440a91).
-    pub(super) fn is_portal_group(&self, world: &World, id: u16) -> Result<bool, Trap> {
+    pub(crate) fn is_portal_group(&self, world: &World, id: u16) -> Result<bool, Trap> {
         Ok(world
             .objects
             .get(&id)
             .is_some_and(|object| object.multipart.is_some())
             && self.master_words(world, id, "the portal class test (0x440a91)")?[word::TYPE]
                 == DOOR)
+    }
+
+    /// What a door's or window's place test (0x463314) asks once the
+    /// group's own test (0x422abb) passed, for the tile `id` at `position`
+    /// and `level` (a tile other than the lead asks the lead's test at
+    /// the lead's place, 0x463326..0x46337b):
+    ///
+    /// 1. Each tile, from the lead along the list (0x4633b4, +0x18c), with
+    ///    a definition word 46 (0x4633e9..0x4633f5) and a wall side
+    ///    ([`wall_side`], 0x4633fd), on one of the lot's inner tiles
+    ///    (0x46343e..0x463460), wants the wall at that side at plain style
+    ///    1 (0x46346c, 0x463480: the side's lowest bit names the style),
+    ///    else it refuses with code 0x16 (0x4634d0).
+    /// 2. The place must be at a tile's centre, else code 3 (0x4634a9..
+    ///    0x4634c1).
+    ///
+    /// Its walls get the plain style back when it is taken off (0x4634f2),
+    /// so a portal tested where it stands refuses as the original's does.
+    pub(crate) fn portal_place_test(
+        &self,
+        world: &World,
+        id: u16,
+        position: [i32; 2],
+        level: i32,
+    ) -> Result<Result<(), Refusal>, Trap> {
+        for (tile, level, side) in self.portal_wall_sides(world, id, position, level)? {
+            let Some(cell) = wall_cell(world, tile, level)? else {
+                continue;
+            };
+            let slot = side.trailing_zeros() as usize;
+            if cell.styles.get(slot).copied().flatten() != Some(PLAIN) {
+                return Ok(Err(Refusal::SameWall));
+            }
+        }
+        if position.iter().any(|&n| n & 0x0f != 8) {
+            return Ok(Err(Refusal::Other));
+        }
+        Ok(Ok(()))
+    }
+
+    /// The tile, level and wall side of each tile of `id`'s group, from
+    /// the lead along the list, that gives its wall a style (definition
+    /// word 46, 0x4633e9..0x4633f5) and stands against one ([`wall_side`],
+    /// 0x4633fd), with the tile `id` at `position` and `level`
+    /// (0x46340d..0x463443: the lead's tile plus each tile's offset).
+    fn portal_wall_sides(
+        &self,
+        world: &World,
+        id: u16,
+        position: [i32; 2],
+        level: i32,
+    ) -> Result<Vec<([i32; 2], i32, u16)>, Trap> {
+        let offset = |part: u16| {
+            world
+                .objects
+                .get(&part)
+                .and_then(|o| o.multipart.as_ref())
+                .map(|m| m.offset)
+                .ok_or_else(missing)
+        };
+        let selected = offset(id)?;
+        let lead = [
+            (position[0] >> 4).wrapping_sub(selected[0]),
+            (position[1] >> 4).wrapping_sub(selected[1]),
+        ];
+        let lead_level = level.wrapping_sub(selected[2]);
+        let mut sides = Vec::new();
+        for part in self.parts(world, id)? {
+            if self.words(world, part)?[WALL_STYLE] == 0 {
+                continue;
+            }
+            let side = wall_side(world, part)?;
+            if side == 0 {
+                continue;
+            }
+            let at = offset(part)?;
+            sides.push((
+                [lead[0].wrapping_add(at[0]), lead[1].wrapping_add(at[1])],
+                lead_level.wrapping_add(at[2]),
+                side,
+            ));
+        }
+        Ok(sides)
     }
 
     /// 0x463159 (`put`) or 0x4634f2's first loop (not `put`): each tile of
@@ -73,10 +155,26 @@ impl Interpreter<'_> {
 /// sells the group led by `lead`, written into `cells`, a copy of level
 /// `level`'s wall array: each tile of the group, from the lead along the
 /// list, sets the side it stands against ([`wall_side`]) to plain style.
-/// A plan cannot read definitions, so a tile whose definition word 46 is
-/// 0, which the take-off skips, is reset too; and only tiles on `level`
-/// count.
+///
+/// Only a group made as a portal runs the loop (0x440a91, the class's
+/// take-off 0x4634f2 against a group's 0x422d86): a portal of one tile,
+/// in no group, has an object's take-off (0x433125, vtable 0x666d34) and
+/// gives no wall back. Only tiles on `level` count here; a
+/// tile on another level writes that level's walls, which a plan of
+/// `level` does not hold.
+///
+/// The take-off skips a tile whose definition word 46 is 0 (0x463564),
+/// which a plan cannot read: the plan resets it too, and the commit keeps
+/// what the live take-off left there instead
+/// ([`exact_portal_take_off`]).
 pub(crate) fn plan_portal_take_off(world: &World, cells: &mut [u8], level: u8, lead: u16) {
+    if world
+        .objects
+        .get(&lead)
+        .is_none_or(|object| object.multipart.is_none())
+    {
+        return;
+    }
     let mut parts = vec![lead];
     let mut last = lead;
     while let Some(&next) = world.next_parts.get(&last) {
@@ -109,6 +207,39 @@ pub(crate) fn plan_portal_take_off(world: &World, cells: &mut [u8], level: u8, l
             }
         }
         let _ = cell.put(cells, active, x, y);
+    }
+}
+
+/// The byte ranges of a wall cell holding the styles a portal's take-off
+/// writes: its west and north sides (an east or south side is the
+/// neighbour's west or north, 0x46328d).
+const SIDE_STYLES: [std::ops::Range<usize>; 2] = [2..4, 4..6];
+
+/// Makes a wall plan's changes keep what the live take-offs of the
+/// portals it sold left on its level's walls, where the plan's own
+/// take-off ([`plan_portal_take_off`]) could not know it: a tile whose
+/// definition word 46 is 0 keeps its wall's style (0x463564).
+///
+/// `planned` is the walls as they stood before the sales with the plan's
+/// take-offs written in; `live` the walls after the live sales. A side
+/// style the two disagree on, and that the plan's change left as its own
+/// take-off wrote it, becomes the live one.
+pub(crate) fn exact_portal_take_off(
+    planned: &[u8],
+    live: &[u8],
+    changes: &mut [(usize, [u8; WALL_CELL], [u8; WALL_CELL])],
+) {
+    for (idx, _, after) in changes {
+        let off = *idx * WALL_CELL;
+        for range in SIDE_STYLES {
+            let at = off + range.start..off + range.end;
+            let (Some(planned), Some(live)) = (planned.get(at.clone()), live.get(at)) else {
+                continue;
+            };
+            if planned != live && after[range.clone()] == *planned {
+                after[range].copy_from_slice(live);
+            }
+        }
     }
 }
 
