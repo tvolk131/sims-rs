@@ -651,16 +651,83 @@ fn an_offset_turns_with_the_objects_facing() {
 }
 
 #[test]
-fn what_snap_does_not_port_fails_loudly() {
-    let (mut fx, me) = snapper(SKIP_CHECKS);
+fn flag_0_records_distance_and_facing_offset_in_animator() {
+    // 0x454c7a..0x454ca4 + 0x454de2..0x454e01: flag bit 0 seeds
+    // `animator.offset` with `(me.pos - target_pos, me_raw_facing - raw_dir)`
+    // before `direction` is reduced mod 8, so `a.position + a.offset` stays at
+    // the pre-snap visual position and facing.
+    let (mut fx, me) = snapper(SKIP_CHECKS | TURNED | (1 << 6));
     fx.lamp_mut().position = [56, 24, 1];
-    set_slots(&mut fx, vec![slot(SKIP_CHECKS)]);
-    let start = unmoved(&fx, me);
-    let result = snap(&mut fx, me, LAMP as i16, 0, 3, 1);
-    assert!(
-        matches!(trap(result), sims_vm::TrapKind::Unsupported(ref m) if m.contains("0x454c7a"))
+    fx.lamp_mut().data[1] = 4; // raw_direction = 4 + 6 = 10 -> mod 8 = 2
+    fx.world.objects.get_mut(&me).unwrap().data[1] = 3;
+    assert_eq!(snap(&mut fx, me, LAMP as i16, 0, 3, 1), Ok(true));
+    assert_eq!(fx.world.objects[&me].position, [56, 24, 1]);
+    assert_eq!(fx.world.objects[&me].data[1], 2);
+    let anim = &fx.world.animators[&me];
+    assert_eq!(
+        anim.offset,
+        [40 - 56, 40 - 24, 3 - 10].map(|v| F32::from_f32(v as f32))
     );
-    assert_eq!(unmoved(&fx, me), start);
+    assert_eq!(anim.position, [56.0, 24.0, 2.0].map(F32::from_f32));
+
+    // Container snap with flag bit 0 adds the rotated truncated container-slot
+    // offset in integer arithmetic (0x454d54, 0x454d5e) to the distance delta.
+    let (mut fx, me) = container_snapper();
+    fx.lamp_mut().position = [56, 56, 1];
+    fx.lamp_mut().data[1] = 0;
+    let lamp_slots = fx
+        .program
+        .libraries
+        .get_mut(&LAMP_FILE)
+        .unwrap()
+        .slots
+        .get_mut(&SLOTS)
+        .unwrap();
+    lamp_slots
+        .iter_mut()
+        .find(|s| s.kind == 0)
+        .expect("container slot 0")
+        .offset = [5.75, -3.5, 0.0];
+    assert_eq!(snap(&mut fx, me, LAMP as i16, 0, 1, 1), Ok(true));
+    let anim = &fx.world.animators[&me];
+    assert_eq!(
+        anim.offset,
+        [(40 - 56) + 5, (40 - 56) - 3, 0].map(|v| F32::from_f32(v as f32))
+    );
+
+    // Refused snap with flag bit 0 leaves any existing animator offset intact
+    // (0x454dd8 skips 0x58933b on failure).
+    let (mut fx, me) = snapper(0);
+    fx.lamp_mut().position = [0, 0, 1]; // outside lot border -> may_stand refuses
+    let existing = [9.0, -4.0, 1.0].map(F32::from_f32);
+    fx.world
+        .animators
+        .entry(me)
+        .or_insert(sims_sim::animator::LOADED)
+        .offset = existing;
+    assert_eq!(snap(&mut fx, me, LAMP as i16, 0, 3, 1), Ok(false));
+    assert_eq!(fx.world.animators[&me].offset, existing);
+
+    // Non-person snap with flag bit 0 succeeds without creating an animator
+    // (0x454ddc skips 0x58933b when __RTDynamicCast to cXPerson is null).
+    let (mut fx, file) = crate::find_location::placeable();
+    let obj = crate::find_location::widget(&mut fx);
+    fx.words(LAMP_FILE)[20] = SLOTS as i16;
+    set_slots(&mut fx, vec![slot(SKIP_CHECKS)]);
+    fx.lamp_mut().position = [56, 24, 1];
+    fx.add(
+        file,
+        TREE,
+        tree(vec![ins(
+            SNAP,
+            RETURN_TRUE,
+            RETURN_FALSE,
+            [0, 0, 3, 0, 1, 0, 0, 0],
+        )]),
+    );
+    assert_eq!(fx.run_with(obj, TREE, LAMP as i16, &[], 100), Ok(true));
+    assert_eq!(fx.world.objects[&obj].position, [56, 24, 1]);
+    assert!(!fx.world.animators.contains_key(&obj));
 }
 
 #[test]
@@ -1332,11 +1399,24 @@ fn mode_1_puts_me_into_the_objects_first_container_slot() {
     fx.lamp_mut().position = [56, 56, 1];
     assert_eq!(snap(&mut fx, me, LAMP as i16, 0, 1, 4), Ok(true));
     assert_eq!(fx.world.objects[&me].position, [56, 56, 1]);
-    // An object with no container slot: mode 1 does not test for one
-    // (0x454b19 is not on its way), and what follows is not ported.
-    let (mut fx, me) = container_snapper();
-    fx.lamp_mut().position = [56, 56, 1];
-    fx.lamp_mut().slots.truncate(1);
-    let result = snap(&mut fx, me, LAMP as i16, 0, 1, 0);
-    assert!(matches!(trap(result), sims_vm::TrapKind::Unsupported(ref m) if m.contains("mode 1")));
+    // An object with no container slot: mode 1 skips 0x454b19, skips the
+    // container-slot offset (0x454cd1), refuses in `fits_container` with
+    // code 0xd (0x432dbd), clears words 52 and 54, and takes the false branch —
+    // both when the definition has no container SLOT entry and when only the
+    // live object lacks container records (live record count check).
+    for clear_definition_slots in [true, false] {
+        let (mut fx, me) = container_snapper();
+        fx.lamp_mut().position = [56, 56, 1];
+        if clear_definition_slots {
+            set_slots(&mut fx, vec![]);
+        }
+        fx.lamp_mut().slots.truncate(1);
+        fx.world.objects.get_mut(&me).unwrap().data[52] = 7;
+        fx.world.objects.get_mut(&me).unwrap().data[54] = 9;
+        assert_eq!(snap(&mut fx, me, LAMP as i16, 0, 1, 0), Ok(false));
+        assert_eq!(fx.world.objects[&me].position, [40, 40, 1]);
+        assert_eq!(fx.world.objects[&me].data[1], 3);
+        assert_eq!(fx.world.objects[&me].data[52], 0);
+        assert_eq!(fx.world.objects[&me].data[54], 0);
+    }
 }

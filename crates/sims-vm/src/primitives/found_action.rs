@@ -50,6 +50,13 @@ const ENTRY_FLAG: u32 = 0x100;
 
 impl Machine<'_, '_> {
     pub(crate) fn gosub_found_action(&mut self) -> Result<Flow, Trap> {
+        if self.me()?.person.is_none() {
+            return Err(Trap::native(
+                5,
+                "Gosub Found Action on an object that is not a person: the general primitive \
+                 table has no entry for it",
+            ));
+        }
         let me = self.me;
         let stack_object = self.frame()?.stack_object;
         if stack_object == 0 {
@@ -68,7 +75,7 @@ impl Machine<'_, '_> {
         let words = &object
             .person
             .as_ref()
-            .ok_or_else(|| Trap::unsupported("Gosub Found Action on a non-person".into()))?
+            .ok_or_else(|| Trap::native(5, "Gosub Found Action on an object that is not a person"))?
             .data;
         let visitor = words.get(person::VISITOR).is_some_and(|&w| w != 0);
         let menu = i32::from(object.data.get(data::CHOSEN).copied().unwrap_or(0));

@@ -113,7 +113,7 @@ fn only_some_motives_take_a_change() {
 }
 
 #[test]
-fn an_object_that_is_not_a_person_fails_loudly() {
+fn an_object_that_is_not_a_person_raises_native_error_5() {
     let mut fx = Fixture::new();
     fx.add(
         LAMP_FILE,
@@ -121,8 +121,5 @@ fn an_object_that_is_not_a_person_fails_loudly() {
         tree(vec![ins(29, RETURN_TRUE, RETURN_FALSE, change(5, 0, 1, 1))]),
     );
     let fault = fx.run_with(LAMP, 4096, SIM as i16, &[], 100).unwrap_err();
-    assert!(
-        matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(_)),
-        "{fault}"
-    );
+    assert_eq!(fault.trap.code(), Some(5), "{fault}");
 }

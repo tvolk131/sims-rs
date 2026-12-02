@@ -319,11 +319,15 @@ pub(crate) fn relative_slot(operands: &[u8; 8]) -> Result<RouteSlot, Trap> {
 
 impl Machine<'_, '_> {
     pub(crate) fn go_to_slot(&mut self, operands: &[u8; 8]) -> Result<Flow, Trap> {
+        if self.me()?.person.is_none() {
+            return Err(Trap::native(
+                5,
+                "Go To Routing Slot on an object that is not a person: the general primitive \
+                 table has no entry for it",
+            ));
+        }
         if self.frame()?.primitive_state != NEW {
             return self.route_steps(None);
-        }
-        if self.me()?.person.is_none() {
-            return Err(unsupported("0x45abce", "on an object that is not a person"));
         }
         let target = self.frame()?.stack_object;
         let target = u16::try_from(target)
@@ -419,11 +423,15 @@ impl Machine<'_, '_> {
     /// Go To Relative Position (opcode 27, 0x45c634): the route's steps
     /// with the slot record [`relative_slot`] makes, on the first run.
     pub(crate) fn go_to_relative(&mut self, operands: &[u8; 8]) -> Result<Flow, Trap> {
+        if self.me()?.person.is_none() {
+            return Err(Trap::native(
+                5,
+                "Go To Relative Position on an object that is not a person: the general primitive \
+                 table has no entry for it",
+            ));
+        }
         if self.frame()?.primitive_state != NEW {
             return self.route_steps(None);
-        }
-        if self.me()?.person.is_none() {
-            return Err(unsupported("0x45c634", "on an object that is not a person"));
         }
         let slot = relative_slot(operands)?;
         self.route_steps(Some(slot))

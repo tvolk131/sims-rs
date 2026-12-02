@@ -1143,10 +1143,8 @@ fn idle_for_input_needs_a_person_and_a_parameter() {
         4096,
         tree(vec![ins(17, RETURN_TRUE, RETURN_FALSE, [0; 8])]),
     );
-    assert!(matches!(
-        trap(fx.run_with(LAMP, 4096, 0, &[1], BUDGET)),
-        sims_vm::TrapKind::Unsupported(_)
-    ));
+    let fault = fx.run_with(LAMP, 4096, 0, &[1], BUDGET).unwrap_err();
+    assert_eq!(fault.trap.code(), Some(5), "{fault}");
 }
 
 /// The lamp measures from the object its data word 11 names, or with

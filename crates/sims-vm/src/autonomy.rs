@@ -429,10 +429,13 @@ impl Machine<'_, '_> {
     pub(crate) fn find_best_interaction(&mut self) -> Result<Flow, Trap> {
         let me = self.me;
         let object = self.me()?;
-        let person = object
-            .person
-            .as_ref()
-            .ok_or_else(|| Trap::unsupported("Find Best Interaction on a non-person".into()))?;
+        let person = object.person.as_ref().ok_or_else(|| {
+            Trap::native(
+                5,
+                "Find Best Interaction on an object that is not a person: the general primitive \
+                 table has no entry for it",
+            )
+        })?;
         let word = |index: usize| person.data.get(index).copied().unwrap_or(0);
         let kind = word(person::KIND);
         let (dog, cat) = (kind & 2 != 0, kind & 4 != 0);
