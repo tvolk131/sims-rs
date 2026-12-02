@@ -7080,8 +7080,132 @@ through their public interfaces only; the simulation never depends on it.
     Track 8 Builders + `&mut` Out-Params + Zero Named Args / Strictness /
     `std` Expansion, and the remaining interactive-tick rollback/index
     residuals).
+- **Done (Batch 51 — VM Primitive Edge-Case Parity Pass 1, Dialog Text Token Substitution Parity (`0x44bf1a`, VM + UI), Build Mode Tools & Refund Parity, Create-a-Family & Pet Creation Parity, and Buy Mode Catalog, Sell Refund & Placement Feedback Parity, #629, #630, #631, #632, #633, #634):**
+  - **VM Primitive Edge-Case Parity Pass 1 (#629, `2266cd498`,
+    `docs/decisions/20261201-vm-primitives-edge-case-parity.md`):**
+    - **`Remove Object Instance` (`0x442d70`, `0x442db5`, `0x442ddd`):**
+      `Machine::removed_for` distinguishes `GROUP == 0` (`Ok(Some(id))`) from
+      non-multipart `GROUP != 0` (`Ok(None)`), skipping take-off and queueing
+      without mutating the object or `World::removals` while still allowing
+      person record saves (`0x451c03`).
+    - **`Snap` (`0x454a1d`, `0x454c7a`, `0x4550a0`, `0x432dbd`):** removed
+      both remaining `Trap::Unsupported` guards in `snap.rs`, checked live
+      `slots.len()` before SLOT lookup so containerless mode-1 snaps refuse
+      with `0xd` (`Ok(false)`), and combined flag-bit-0 deltas with rotated
+      container-slot offsets in exact `i32` arithmetic
+      (`slot_animator_offset_i32` / `container_slot_animator_offset_i32`)
+      before writing `Animator::offset`.
+    - **`Find Location For` (`0x433bb3`, `0x584e03`):** lifted the non-person
+      `GRAPHICS & 1` `Trap::Unsupported` gate (presentation-only `-999.0` +
+      redraw dirty bit refresh) while keeping native crash/UB guards.
+    - **Non-person primitive dispatch (`0x452248`, `0x45246a`, `0x452455`) &
+      `Animate Sim` missing-clip fallback (`0x5893b3`, `0x58950b`, `0x452bed`,
+      `0x592625`):** aligned all 11/11 person-only opcodes to raise
+      `Trap::native(5)` before reading operands or saved `primitive_state`;
+      ported Base, Carry, and Foreground missing-clip fallbacks with
+      synchronous `"missing animation tree"` calls (`&temps`, `checking = true`,
+      silent empty/negative kind-4 decline, and forward stand-in clip `0x25`).
+    - **`Alter Budget` category 8 (`0x44eade`, `0x46d933`, `0x46ce0c`):**
+      proved `[cSimulator + 0x1a4]` is the simulator's async request-list
+      sentinel pointer; handled `category == 8 && amount == 0` cleanly
+      (refreshing globals 14 and 13) while keeping `Trap::Unsupported` on
+      nonzero category-8 writes that corrupt heap memory natively
+      (`Saved::FORMAT == 18`, `PROTOCOL_VERSION == 12`).
+  - **Dialog Text Token Substitution Parity (`0x44bf1a`, `sims-vm`, #630,
+    `41a286cfc`, `docs/decisions/20261201-vm-dialog-token-substitutions-parity.md`):**
+    - Ported all remaining `0x44bf1a` string-formatter passes in exact 1.91
+      order (`$FamilyAssets:N`, `$Family`, `$Me`, `$Object`, `$Local`,
+      `$Attrib:N`, `$NameAttrib:N`, `$NameLocal:N`, `$TokenNameLocal:N`,
+      `$NeighborLocal`, `$Neighbor`, `$CatalogLocal:N`, `$FameTitleLocal:N`,
+      `$Grade:N`, `$TimeLocal`, `$JobOffer`, `$JobDesc`, `$Job`) with native
+      search resumption, `never_ends` loop guard, null-stack-object
+      `Trap::invalid` faults, and non-person `$TokenNameLocal` native error
+      `0x1c`.
+    - Upgraded `Program::careers` to `Option<Careers>` with `LoadedStrings`
+      (`Loaded`/`Missing`/`Unknown`) tables for career strings/titles
+      (`0x403d64`), grade strings (`STR# 0x1001`, `0x4034ce`), and fame titles
+      (`STR# 1`, `0x405241`) without changing `Saved::FORMAT` (`18`) or
+      `PROTOCOL_VERSION` (`12`).
+  - **Build Mode Tools, Refund & Co-op 1.91 Parity Pass (#631, `9b1cd326e`,
+    `docs/decisions/20261201-build-mode-tools-and-refund-parity.md`):**
+    - Ported locked-tile and editable-neighbor bounds (`FLAG_LOCKED = 0x20`),
+      fence vs. standard wall support and level-2 adjacent-tile perimeter
+      support (`0x494efc..0x4954d7`), native `Cursor::on_tile` slot/back-link
+      traversal with multipart in-use and rotated `data[13]` forbid checks
+      (`0x43f331`, `0x495543..0x4957a7`), and cardinal wall demolition
+      object/portal `CanDelete` guards (`0x4950ee..0x495322`).
+    - Aligned floor lay/remove eligibility (`CanLayFloor`/`CanRemoveFloor`),
+      split-half `$0` removal refund vs. 80% full-tile refund (`0x488e2f`,
+      `0x488fb2`), exterior outdoor-room `Shift` wallpaper fill and diagonal
+      triangle mapping (`0x48a933..0x48ad67`), `$0` pond-water removal refund
+      with unconditional room rebuild (`0x497dd5`), pool-demolition swimmer
+      guard over `world.people` (`0x49000b`), and level-2 / emergency
+      ground-tool refusals.
+    - Hardened co-op `BuyBuildEdit` dispatch (`PROTOCOL_VERSION == 12`) with
+      horizontal-only wall segment emission, diagonal floor refusal, `Shift`
+      wallpaper `changed_faces` routing, and atomic `submit_command_batch`
+      headroom checks.
+  - **Create-a-Family (CAF) & Pet Creation 1.91 Parity Pass (#632,
+    `6a32d92a1`, `docs/decisions/20261201-caf-and-pet-creation-parity.md`):**
+    - Added clickable zodiac badge cycling (`(129, 290, 120×20)`, 25-point
+      presets at `0x6c5bf8`), per-`(Age, Gender)` 4-slot head/body index memory
+      with native clamping (`0x547513..0x547c35`), 1:1 `100×220` 3D preview
+      viewport at `(618, 145)`, conditional arrow visibility (`count >= 2`),
+      `head_count > 0 && body_count > 0` `SimDone` gate, remaining-points bar
+      (`min(remaining * 6, 149)`), and `%s` formatting in unspent-points
+      confirmation.
+    - Aligned `cWinDesignFamily` text limits (`24` family last name, `25` first
+      name / `16` language `0x0f`, `2048` bio), `FamilyAdd` gating, explicit
+      desktop double-click roster editing (`0x5491d6`), selection clear on
+      delete (`0x5494fe`), and member-gated `OK`/`Cancel` exit confirmation
+      (`0x54976a`); added live CAF idle clip animation and non-human rejection
+      in `CafSession`.
+    - Fixed runtime-made pet & Sim `STR# 200` resolution
+      (`world.characters.string` -> `world.made_outfits` -> base definition) in
+      `PetPicker` and `WardrobeShop` with native species skeleton fallbacks
+      (`0x40ce8a` / `0x40ce61..0x40ce70`).
+  - **UI Dialog Presenter Token Formatting Parity (`0x44bf1a`, `sims-ui` +
+    `sims-game`, #633, `33f03f084`,
+    `docs/decisions/20261201-ui-dialog-token-formatting-parity.md`):**
+    - Completed all 18 `0x44bf1a` passes in `sims-ui` (`dialog.rs`,
+      `household.rs`) matching `sims-vm` character-for-character (including
+      `$TokenNameLocal:N`, `$CatalogLocal:N`, `inc` resumption with `never_ends`
+      safety, `$NeighborLocal` surname/break parity without mutating
+      `portrait_guid`, unified `CatalogText::read` for `CATS`/`CTSS`,
+      `Fame::dialog_title`, gender-aware `Careers::dialog_offer` /
+      `dialog_description` / `dialog_title`, and `STR# 301` loader order +
+      legacy `\0CST` fallback).
+    - Added transient `Asking::character_names` (unserialized, preserving
+      `Saved::FORMAT == 18` and `PROTOCOL_VERSION == 12`),
+      `Hud::read_dialog_with_character_names`, and `Hud` cache-revision /
+      frame-snapshot tracking so same-tick `Make New Character` modals format
+      immediately without mutating committed `Faces` or losing typed input.
+  - **Buy Mode Catalog, Sell Refund, `/` `?` Slot Key & Placement Feedback
+    1.91 Parity Pass (#634, `a84b663c0`,
+    `docs/decisions/20261201-buy-mode-catalog-and-refund-parity.md`):**
+    - Implemented 7 build-list refund rules (`SellRefund::Full` / `Scaled` 80% /
+      `Nothing`, `0x485870`, `0x487ae6`, `0x487e71`, `0x50cd55`), master-based
+      `BuyCursor::budget_category`, native grouped-non-multipart
+      `resale_value == 0`, and removal of artificial Sell Undo / Buy Redo
+      affordability refusals (`0x48bd45`, `0x48be6b`, matching 1.91 overdraft).
+    - Ported `UI_object_place` on new-object release, 400 ms throttled
+      `UI_buy_moneyback`, silent refused pickup (`CanPickUp`, including co-op
+      preview gating via `Lot::can_pick_up`), silent unaffordable armed-item
+      entry, and `/` `?` held-object surface-slot cycling (`Lot::buy_cycle_slot`
+      / `Game::cycle_held_slot`, `0x486b9e`, refused in co-op).
+    - Aligned Buy catalog strip rules: residential by-function `room != 0`
+      filter (`0x5078a3`), commercial subcategory 7 bit check (`0x5078f4`),
+      no-op current-subcategory re-click, 64-slot `BuyPageMemory` cleared on
+      new lot / `F2` / Buy button, collapsed-panel expand before sort toggle
+      (`F2` and catalog modes `0..=2` Buy button), and residential fallback for
+      lots absent from the zoning table.
+  - **Follow-ups:** see Next and the ADRs' Residuals (#635 Co-op Hardening in
+    CI, Track B VM Primitive Edge-Case Parity Pass 2, Track 7 VM Primitive
+    Edge-Case Parity Pass 3, Track 8 `.antics` Noun Builders / `&mut`
+    Out-Params / Zero Named Args / `std::prelude`, and the remaining
+    interactive-tick rollback/index residuals).
 - **Next (in flight, in order of player impact):**
-  - **Closed parity waves (Batches 46–50):**
+  - **Closed parity waves (Batches 46–51):**
     - **1.91 VM→UI parity audit:** **100% complete** across all 79 `cWin*` /
       `cTSWin*` RTTI window classes (#601–#617) and all 16 `cTSOptions`
       controls (#618).
@@ -7093,14 +7217,25 @@ through their public interfaces only; the simulation never depends on it.
       & save-time orphan cleanup (#622)**, **Persistence Atomicity & Wire
       Golden Baseline (#625)**, and **Track 8 Structured `LintFix` / `lint
       --fix` (#624)**: all landed.
+    - **1.91 Dialog Text Token Substitution Parity (`0x44bf1a`, VM #630 + UI
+      #633)**, **1.91 Build Mode Tools & Refund Parity (#631)**, **1.91
+      Create-a-Family & Pet Creation Parity (#632)**, **1.91 Buy Mode Catalog,
+      Sell Refund & Placement Feedback Parity (#634)**, and **VM Primitive
+      Edge-Case Parity Pass 1 (#629)**: all landed.
   - **Active / queued waves:**
-    - **Track 7 — VM Dialog Token Substitutions (`0x44bf1a`):** complete
-      remaining 1.91 dialog formatter token substitutions and edge cases in
-      `sims-vm`.
-    - **Track A — VM Primitive Edge-Case Parity:** remaining 1.91 VM
-      primitive edge cases and fidelity gaps against disassembly/captures.
-    - **Track 8 — `.antics` v2 Builders + `&mut` Out-Params + Zero Named
-      Args / Strictness / `std` Expansion:** next language & library passes
+    - **Co-op Edge-Case, Desync & Reconnect Hardening (#635, in CI):**
+      lockstep/snapshot backpressure & failover rollback buffering, live-tick
+      catch-up serialization, priority peer control slots, VM failover
+      reconciliation, unified game-shell teardown, and remote-world save/travel
+      fencing.
+    - **Track B — VM Primitive Edge-Case Parity Pass 2:** next 1.91 VM
+      primitive edge cases and fidelity gaps against disassembly/captures
+      following Pass 1 (#629).
+    - **Track 7 — VM Primitive Edge-Case Parity Pass 3:** remaining 1.91 VM
+      primitive edge cases and `Trap::Unsupported` audits against
+      disassembly/captures.
+    - **Track 8 — `.antics` v2 Noun Builders, `&mut` Out-Params, Zero Named
+      Args & `std::prelude`:** next language & standard-library passes
       following Lifter Speed (#620) and Structured Autofix / `lint --fix`
       (#624).
     - **Interactive tick residual (#599, #614):** Batch 48 (#614) closed
