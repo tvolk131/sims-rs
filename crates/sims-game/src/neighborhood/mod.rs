@@ -171,9 +171,38 @@ enum ShellDialogKind {
     },
     ConfirmEvict {
         lot_id: u16,
+        built: bool,
+        fence: RezoneFence,
+    },
+    /// Chained `STR# 131[0..1]` / `[14..15]` confirmation shown immediately
+    /// after confirming Evict on a built lot (`0x5589bc..0x5589e1`,
+    /// `0x552bee..0x552c05`): Yes evicts and demolishes in one transaction;
+    /// No (or Escape) evicts only while keeping the house standing.
+    ConfirmEvictBulldoze {
+        lot_id: u16,
+        fence: RezoneFence,
     },
     ConfirmBulldoze {
         lot_id: u16,
+        fence: RezoneFence,
+    },
+    /// Vacation destination visitor eviction prompt (`0x56a317..0x56a329`,
+    /// `STR# 131[19]` title / `[18]` body) shown before returning a visiting
+    /// household home and optionally bulldozing the destination lot.
+    ConfirmVacationEvict {
+        lot_id: u16,
+        home_house: u32,
+        built: bool,
+        fence: RezoneFence,
+    },
+    /// Optional demolition prompt chained after `ConfirmVacationEvict` on a
+    /// built destination lot (`0x56a335..0x56a357`, `STR# 131[14..15]`): Yes
+    /// returns the family home and demolishes the lot; No/Escape returns the
+    /// family home while keeping the lot standing.
+    ConfirmVacationEvictBulldoze {
+        lot_id: u16,
+        home_house: u32,
+        fence: RezoneFence,
     },
     ConfirmDeleteFamily {
         family_id: u16,
@@ -213,6 +242,14 @@ struct RezoneFence {
     instance_id: u128,
     revision: u64,
     occupant: Option<u16>,
+}
+
+fn lot_fence(stored: &StoredNeighborhood, house: u32) -> RezoneFence {
+    RezoneFence {
+        instance_id: stored.instance_id,
+        revision: stored.revision,
+        occupant: stored.family_in(house).map(|(id, _)| id),
+    }
 }
 
 /// Discovered `.FAM` family archive eligible for importing into the Family Bin.
@@ -264,6 +301,9 @@ struct ShellDialog {
 struct LotMeta {
     house_cost: i32,
     has_house: bool,
+    /// Raw `SIMI` global 22 (`BUILT`) flag (`0x427f37`, lot record `+0x18`),
+    /// distinct from positive object/architecture value heuristics.
+    built_flag: bool,
     from_saved_lot: bool,
     lot_name: String,
     lot_description: String,
@@ -1629,6 +1669,20 @@ fn lot_built_flag(saved_lot: Option<&[u8]>, base_house: Option<&[u8]>) -> bool {
         .is_some_and(|sim| sim.globals.get(22).copied().unwrap_or(0) != 0)
 }
 
+fn lot_tutorial_flag(saved_lot: Option<&[u8]>, base_house: Option<&[u8]>) -> bool {
+    if let Some(saved) = saved_lot.and_then(|bytes| Saved::decode(bytes).ok()) {
+        return saved
+            .world()
+            .globals
+            .get(TUTORIAL_GLOBAL)
+            .is_some_and(|&v| v != 0);
+    }
+    base_house
+        .and_then(|bytes| Iff::find_first_physical(bytes, b"SIMI").ok().flatten())
+        .and_then(|simi| sims_formats::lot::Simulator::parse(&simi).ok())
+        .is_some_and(|sim| sim.globals.get(TUTORIAL_GLOBAL).is_some_and(|&v| v != 0))
+}
+
 fn build_lot_meta(
     store: &NeighborhoodStore,
     neighborhood_id: &str,
@@ -1670,6 +1724,7 @@ fn build_lot_meta(
                 LotMeta {
                     house_cost,
                     has_house,
+                    built_flag,
                     from_saved_lot: true,
                     lot_name,
                     lot_description,
@@ -1681,6 +1736,7 @@ fn build_lot_meta(
         }
         let mut house_cost = 0;
         let mut has_house = false;
+        let mut built_flag = false;
         let mut tutorial = false;
         if let Ok(Some(base_bytes)) = store.load_base_house(neighborhood_id, house)
             && let Ok(Some(simi_bytes)) = Iff::find_first_physical(&base_bytes, b"SIMI")
@@ -1692,7 +1748,7 @@ fn build_lot_meta(
                 sim.architecture_value,
                 arch_multiplier,
             );
-            let built_flag = sim.globals.get(22).copied().unwrap_or(0) != 0;
+            built_flag = sim.globals.get(22).copied().unwrap_or(0) != 0;
             has_house = built_flag || sim.architecture_value > 0 || sim.objects_value > 0;
             tutorial = sim.globals.get(TUTORIAL_GLOBAL).is_some_and(|&v| v != 0);
         }
@@ -1701,6 +1757,7 @@ fn build_lot_meta(
             LotMeta {
                 house_cost,
                 has_house,
+                built_flag,
                 from_saved_lot: false,
                 lot_name: default_name,
                 lot_description: default_desc,

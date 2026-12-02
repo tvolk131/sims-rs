@@ -7,15 +7,15 @@ impl<'a> TreeLowerer<'a> {
     pub(super) fn lower_match_dialog(
         &mut self,
         match_span: Span,
-        call_span: Span,
-        args: &[CallArg],
+        chain: &BuilderChain<'_>,
         arms: &[MatchArm],
     ) -> Result<()> {
-        let opts = self.parse_dialog_options(args, call_span, true)?;
+        let call_span = chain.terminal_span;
+        let (opts, _) = self.parse_dialog_builder_parts(chain, true)?;
         if (opts.effective_flags & 1) != 0 {
             return Err(Error::at(
                 call_span,
-                "'match dialog(...)' cannot set the inform bit ('inform: true' or 'flags' bit 0), because informational dialogs do not wait for a button choice",
+                "'match Dialog::...show()' cannot set the inform bit ('.inform()' or 'flags' bit 0), because informational dialogs do not wait for a button choice",
             ));
         }
 
@@ -161,34 +161,19 @@ impl<'a> TreeLowerer<'a> {
             }
         }
 
-        // Build effective dialog() args (injecting kind: and temp: 0 for 3-way dialogs if omitted).
-        let mut effective_args: Vec<CallArg> = args.to_vec();
-        if opts.kind_num.is_none() {
-            effective_args.insert(
-                0,
-                CallArg {
-                    span: call_span,
-                    name: Some("kind".to_owned()),
-                    value: V2Expr::Ident(
-                        call_span,
-                        if is_three_way {
-                            "yes_no_cancel".to_owned()
-                        } else {
-                            "yes_no".to_owned()
-                        },
-                    ),
-                },
-            );
-        }
+        // Build effective dialog() air string (injecting kind and temp for 3-way dialogs if omitted).
+        let override_kind = if opts.kind_num.is_none() {
+            Some(if is_three_way {
+                "yes_no_cancel"
+            } else {
+                "yes_no"
+            })
+        } else {
+            None
+        };
         let temp_slot = opts.effective_temp_slot;
         let save_implicit_temp = is_three_way && !opts.explicit_temp_specified;
-        if save_implicit_temp {
-            effective_args.push(CallArg {
-                span: call_span,
-                name: Some("temp".to_owned()),
-                value: V2Expr::Int(call_span, i64::from(temp_slot)),
-            });
-        }
+        let extra_temp = save_implicit_temp.then_some(temp_slot);
 
         let saved_temp_local = if save_implicit_temp {
             let s = self.fresh("dlg_t0");
@@ -198,7 +183,7 @@ impl<'a> TreeLowerer<'a> {
             None
         };
 
-        let dlg_air = self.format_dialog(&effective_args, call_span)?;
+        let dlg_air = self.format_dialog_builder_with_extra(chain, override_kind, extra_temp)?;
         let body0 = arm_bodies[0].unwrap();
         self.line(format!("if {dlg_air} {{"));
         self.em.indent();
@@ -362,225 +347,5 @@ impl<'a> TreeLowerer<'a> {
             V2Expr::Int(_, n) => Ok(format!("{field}: {n}")),
             _ => Err(Error::at(span, format!("invalid dialog {field}"))),
         }
-    }
-
-    pub(super) fn parse_dialog_options(
-        &self,
-        args: &[CallArg],
-        span: Span,
-        for_match: bool,
-    ) -> Result<ParsedDialogOptions> {
-        let mut kind_num: Option<u8> = None;
-        let mut effective_flags: u8 = 0;
-        let mut explicit_temp_specified = false;
-        let mut button_count: usize = 0;
-        let mut buttons_tuple_len: Option<usize> = None;
-        let mut saw_buttons_tuple = false;
-        let mut saw_explicit_button = false;
-
-        for arg in args {
-            let Some(k) = arg.name.as_deref() else {
-                return Err(Error::at(arg.span, "dialog() arguments must be named"));
-            };
-            match k {
-                "kind" => match &arg.value {
-                    V2Expr::Ident(_, s) => {
-                        kind_num = Some(match s.as_str() {
-                            "ok" | "message" => 0,
-                            "yes_no" => 1,
-                            "yes_no_cancel" | "three_choice" => 2,
-                            "text_entry" => 3,
-                            "icon" => 4,
-                            other => {
-                                return Err(Error::at(
-                                    arg.span,
-                                    format!("unknown dialog kind '{other}'"),
-                                ));
-                            }
-                        });
-                    }
-                    V2Expr::Int(_, n) => {
-                        let kn = u8::try_from(*n).map_err(|_| {
-                            Error::at(arg.span, format!("dialog kind {n} out of u8 range"))
-                        })?;
-                        kind_num = Some(kn);
-                    }
-                    _ => return Err(Error::at(arg.span, "invalid dialog kind")),
-                },
-                "title" | "message" | "text" | "mode4_str" => {}
-                "button1" | "button2" | "button3" => {
-                    if saw_buttons_tuple {
-                        return Err(Error::at(
-                            arg.span,
-                            "cannot combine 'buttons: (...)' with explicit 'button1'/'button2'/'button3'",
-                        ));
-                    }
-                    saw_explicit_button = true;
-                    let idx = match k {
-                        "button1" => 1,
-                        "button2" => 2,
-                        _ => 3,
-                    };
-                    button_count = button_count.max(idx);
-                }
-                "buttons" => {
-                    if saw_explicit_button || saw_buttons_tuple {
-                        return Err(Error::at(
-                            arg.span,
-                            "duplicate 'buttons:' or conflict with 'button1'/'button2'/'button3'",
-                        ));
-                    }
-                    saw_buttons_tuple = true;
-                    let V2Expr::Tuple(tspan, elems) = &arg.value else {
-                        return Err(Error::at(
-                            arg.span,
-                            "dialog 'buttons:' expects a tuple of 1 to 3 strings, e.g. buttons: (\"Yes\", \"No\")",
-                        ));
-                    };
-                    if elems.is_empty() || elems.len() > 3 {
-                        return Err(Error::at(
-                            *tspan,
-                            format!(
-                                "dialog 'buttons:' tuple must have 1 to 3 entries, found {}",
-                                elems.len()
-                            ),
-                        ));
-                    }
-                    buttons_tuple_len = Some(elems.len());
-                    button_count = elems.len();
-                }
-                "flags" => {
-                    let n = self.eval_const_i16(&arg.value)?;
-                    let raw = u8::try_from(n).map_err(|_| {
-                        Error::at(arg.span, format!("dialog flags {n} out of u8 range"))
-                    })?;
-                    effective_flags |= raw;
-                    if (raw & 0x70) != 0 {
-                        explicit_temp_specified = true;
-                    }
-                }
-                "inform" => {
-                    if self.eval_const_bool_required(&arg.value, arg.span)? {
-                        effective_flags |= 1;
-                    }
-                }
-                "non_modal" => {
-                    if self.eval_const_bool_required(&arg.value, arg.span)? {
-                        effective_flags |= 0x80;
-                    }
-                }
-                "icon_mode" => {
-                    let n = self.eval_const_i16(&arg.value)?;
-                    let mode = u8::try_from(n)
-                        .ok()
-                        .filter(|&m| m <= 7)
-                        .ok_or_else(|| Error::at(arg.span, "dialog icon_mode must be in 0..=7"))?;
-                    effective_flags = (effective_flags & !(7 << 1)) | (mode << 1);
-                }
-                "temp" => {
-                    let n = self.eval_const_i16(&arg.value)?;
-                    let t = u8::try_from(n)
-                        .ok()
-                        .filter(|&m| m <= 7)
-                        .ok_or_else(|| Error::at(arg.span, "dialog temp must be in 0..=7"))?;
-                    effective_flags = (effective_flags & !(7 << 4)) | (t << 4);
-                    explicit_temp_specified = true;
-                }
-                other => {
-                    return Err(Error::at(
-                        arg.span,
-                        format!("unknown dialog() argument '{other}'"),
-                    ));
-                }
-            }
-        }
-
-        if !for_match && let Some(tuple_len) = buttons_tuple_len {
-            let eff_kind = kind_num.unwrap_or(0) & 0x7f;
-            let expected = match eff_kind {
-                0 => Some((1, "'ok'")),
-                1 => Some((2, "'yes_no'")),
-                2 => Some((3, "'yes_no_cancel'")),
-                3 => Some((1, "'text_entry'")),
-                4 => Some((1, "'icon'")),
-                _ => None,
-            };
-            match expected {
-                Some((exp, label)) if tuple_len != exp => {
-                    return Err(Error::at(
-                        span,
-                        format!(
-                            "dialog 'buttons:' tuple has {tuple_len} entries, but {label} dialog requires exactly {exp}"
-                        ),
-                    ));
-                }
-                None => {
-                    return Err(Error::at(
-                        span,
-                        format!(
-                            "dialog kind {eff_kind} does not accept custom 'buttons:' tuple labels"
-                        ),
-                    ));
-                }
-                _ => {}
-            }
-        }
-
-        Ok(ParsedDialogOptions {
-            kind_num,
-            effective_flags,
-            effective_temp_slot: (effective_flags >> 4) & 7,
-            explicit_temp_specified,
-            button_count,
-            buttons_tuple_len,
-        })
-    }
-
-    pub(super) fn format_dialog(&self, args: &[CallArg], span: Span) -> Result<String> {
-        let _opts = self.parse_dialog_options(args, span, false)?;
-        let mut parts = Vec::new();
-        for arg in args {
-            let Some(k) = arg.name.as_deref() else {
-                return Err(Error::at(arg.span, "dialog() arguments must be named"));
-            };
-            match k {
-                "kind" => match &arg.value {
-                    V2Expr::Ident(_, s) => parts.push(format!("kind: {s}")),
-                    V2Expr::Int(_, n) => parts.push(format!("kind: {n}")),
-                    _ => return Err(Error::at(arg.span, "invalid dialog kind")),
-                },
-                "title" | "message" | "text" | "mode4_str" | "button1" | "button2" | "button3" => {
-                    parts.push(self.resolve_dialog_str_arg(&arg.value, k, arg.span)?);
-                }
-                "buttons" => {
-                    let V2Expr::Tuple(_, elems) = &arg.value else {
-                        unreachable!("validated in parse_dialog_options");
-                    };
-                    let btn_fields = ["button1", "button2", "button3"];
-                    for (idx, elem) in elems.iter().enumerate() {
-                        parts.push(self.resolve_dialog_str_arg(
-                            elem,
-                            btn_fields[idx],
-                            elem.span(),
-                        )?);
-                    }
-                }
-                "temp" | "icon_mode" | "flags" => {
-                    let n = self.eval_const_i16(&arg.value)?;
-                    parts.push(format!("{k}: {n}"));
-                }
-                "inform" | "non_modal" => {
-                    let b = self.eval_const_bool_required(&arg.value, arg.span)?;
-                    parts.push(format!("{k}: {b}"));
-                }
-                other => {
-                    return Err(Error::at(
-                        arg.span,
-                        format!("unknown dialog() argument '{other}'"),
-                    ));
-                }
-            }
-        }
-        Ok(format!("dialog({})", parts.join(", ")))
     }
 }

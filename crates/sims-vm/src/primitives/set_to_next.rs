@@ -182,11 +182,11 @@ impl Machine<'_, '_> {
                 return Ok(true);
             }
             11 => next_lot(NEARBY_LOTS, current),
-            _ => {
-                return Err(Trap::unsupported(format!(
-                    "Set To Next mode {mode} is not known"
-                )));
-            }
+            // 0x44ebf6..0x44ebfc: modes >= 13 fall through to 0x44f19a (the
+            // registration-order scan): if no next object exists, 0x44f1e7
+            // returns false (keeping the cursor); otherwise 0x44f205 throws
+            // native error 0x1e.
+            _ => self.next_in_order(mode, current)?,
         };
         let Some(next) = next else {
             return Ok(false);
@@ -298,12 +298,6 @@ impl Machine<'_, '_> {
     fn next_in_order(&mut self, mode: u8, current: i16) -> Result<Option<i16>, Trap> {
         let is_people = mode == 1;
         if is_people {
-            if let Some(id) = self.making_person {
-                return Err(Trap::unsupported(format!(
-                    "a walk of the person vector while the factory makes person {id}; when in \
-                     the making the original appends a person is not read"
-                )));
-            }
             // Validate every entry of the small person vector upfront (matching
             // `person_order`), without allocating a temporary `Vec`.
             for &raw_id in &self.world.people {
@@ -380,14 +374,28 @@ impl Machine<'_, '_> {
             },
         };
         let remaining = &ids[start_idx..];
-        // Mode 6 compares against the frame's first parameter, which it
-        // reads only when there is an object left to compare.
+        // Mode 6 compares against word 0 of the frame's storage (`0x47518b`,
+        // `frame + 0x10`: parameters followed by locals), read only when there
+        // is an object left to compare (`0x44f1e7` exits early when exhausted).
+        // Unknown modes >= 13 also exit early at `0x44f1e7` when exhausted and
+        // throw native error `0x1e` (`0x44f205`) once a candidate object exists.
+        if !matches!(mode, 0 | 1 | 2 | 6) && !remaining.is_empty() {
+            return Err(Trap::native(0x1e, "unknown Set To Next mode"));
+        }
         let category = if mode == 6 && !remaining.is_empty() {
-            Some(*self.frame()?.parameters.first().ok_or_else(|| {
-                // The old prototype failed here; what the original reads
-                // from a frame with no parameters is unverified.
-                Trap::unsupported("Set To Next mode 6 needs parameter 0".into())
-            })?)
+            let frame = self.frame()?;
+            if let Some(&param) = frame.parameters.first() {
+                Some(param)
+            } else if !frame.locals.is_empty() {
+                self.check_local(0)?;
+                Some(self.frame()?.locals[0])
+            } else {
+                return Err(Trap::unsupported(
+                    "Set To Next mode 6 on a frame with neither parameters nor locals (0x44f211 \
+                     reads past frame storage)"
+                        .into(),
+                ));
+            }
         } else {
             None
         };
@@ -501,12 +509,6 @@ impl Machine<'_, '_> {
     /// The native person vector ([`sims_sim::World::people`]), which
     /// Set To Next and the search for a person in a route's way walk.
     pub(super) fn person_order(&self) -> Result<Vec<(i16, &Object)>, Trap> {
-        if let Some(id) = self.making_person {
-            return Err(Trap::unsupported(format!(
-                "a walk of the person vector while the factory makes person {id}; when in \
-                 the making the original appends a person is not read"
-            )));
-        }
         self.world
             .people
             .iter()

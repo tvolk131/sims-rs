@@ -1,7 +1,7 @@
 //! `.antics` v2 lint, wave 4: in step with PR I-4 (#469). `std` glob imports bring in their
 //! modules' `pub fn`s, `untyped_engine_field` knows person word 81 (`fame`), and
 //! `manual_raw_has_builtin` knows #469's spellings: `padN:` bytes on `play_sound` /
-//! `clear_motive_changes`, `reach(.., slot:)`, and the scope 12 / 24 / 27 / 30 / 31 / 32 cells.
+//! `clear_motive_changes`, `Reach::new(..).slot().run()`, and the scope 12 / 24 / 27 / 30 / 31 / 32 cells.
 //!
 //! Each raw form the rule names is checked against its v2 spelling: the two builds come out
 //! byte for byte the same.
@@ -142,28 +142,28 @@ fn padded_sounds_have_a_builtin() {
     for (raw, help, v2) in [
         (
             "play_sound(0, stack_obj) pad(3: 0x01);",
-            "play_sound(.., stack_obj, padN: 0xNN)",
-            "play_sound(0, stack_obj, pad3: 0x01);",
+            "PlaySound::new(..).on(stack_obj).pad(..).play()",
+            "PlaySound::new(0).on(stack_obj).pad(3, 0x01).play();",
         ),
         (
             "play_sound(7, true) pad(6: 0xff, 7: 0xff);",
-            "play_sound(.., stack_obj, padN: 0xNN)",
-            "play_sound(7, stack_obj, pad7: 0xff, pad6: 0xff);",
+            "PlaySound::new(..).on(stack_obj).pad(..).play()",
+            "PlaySound::new(7).on(stack_obj).pad(6, 0xff).pad(7, 0xff).play();",
         ),
         (
             "play_sound(5) pad(2: 0x10);",
-            "play_sound(.., false, padN: 0xNN)",
-            "play_sound(5, false, pad2: 0x10);",
+            "PlaySound::new(..).on(false).pad(..).play()",
+            "PlaySound::new(5).on(false).pad(2, 0x10).play();",
         ),
         (
             "play_sound(5, stack_obj: false) pad(5: 0x01);",
-            "play_sound(.., false, padN: 0xNN)",
-            "play_sound(5, false, pad5: 0x01);",
+            "PlaySound::new(..).on(false).pad(..).play()",
+            "PlaySound::new(5).on(false).pad(5, 0x01).play();",
         ),
         (
             "clear_motive_changes() pad(2: 0x05);",
-            "clear_motive_changes(padN: 0xNN)",
-            "clear_motive_changes(pad2: 0x05);",
+            "clear_motive_changes([...])",
+            "clear_motive_changes([0, 0, 0x05, 0x01, 0, 0, 0, 0]);",
         ),
         (
             "clear_motive_changes();",
@@ -193,7 +193,7 @@ fn sounds_without_a_v2_spelling_stay_raw() {
         // Clear Motive Changes takes no arguments.
         "clear_motive_changes(1);",
         // A pad on any other primitive.
-        "refresh(target: 0, mode: 1) pad(3: 0x01);",
+        "refresh(0, 1) pad(3: 0x01);",
     ] {
         stays_raw(sim_tree, raw);
     }
@@ -206,23 +206,23 @@ fn reach_has_a_builtin() {
     for (raw, help, v2) in [
         (
             "reach(mode: 1, moves: true, param: 0);",
-            "reach(mode: 1, moves: .., slot: param[..])",
-            "reach(mode: 1, moves: true, slot: a);",
+            "Reach::new(1).slot(param[..]).run()",
+            "Reach::new(1).moves().slot(a).run();",
         ),
         (
             "reach(mode: 1, moves: false, param: param[0]);",
-            "reach(mode: 1, moves: .., slot: param[..])",
-            "reach(mode: 1, moves: false, slot: param[0]);",
+            "Reach::new(1).slot(param[..]).run()",
+            "Reach::new(1).slot(param[0]).run();",
         ),
         (
             "reach(mode: 0, moves: false);",
-            "reach(mode: .., moves: ..)",
-            "reach(mode: 0, moves: false);",
+            "Reach::new(..).run()",
+            "Reach::new(0).run();",
         ),
         (
             "reach(mode: 2, moves: true, param: 0);",
-            "reach(mode: .., moves: ..)",
-            "reach(mode: 2, moves: true);",
+            "Reach::new(..).run()",
+            "Reach::new(2).moves().run();",
         ),
     ] {
         same_as_raw(sim_tree, raw, help, v2);
@@ -237,7 +237,7 @@ fn reach_without_a_v2_spelling_stays_raw() {
         // Another mode with a slot parameter.
         "reach(mode: 0, moves: true, param: 1);",
         // A named key twice, and an unknown key.
-        "reach(mode: 0, mode: 1);",
+        "reach(mode: 1, mode: 1);",
         "reach(mode: 0, bogus: 1);",
     ] {
         stays_raw(sim_tree, raw);
@@ -389,7 +389,7 @@ fn make_new_character_stays_raw() {
     // v2 reads skin, age and sex from named locals; a raw block names frame words.
     stays_raw(
         sim_tree,
-        "make_new_character(skin: local[0], age: local[1], sex: local[2], species: 0);",
+        "make_new_character(local[0], local[1], local[2]);",
     );
 }
 
@@ -401,7 +401,9 @@ fn a_block_mixing_forms_lists_each_spelling_once() {
     let d = one(&source, RAW_RULE);
     assert_eq!(
         d.help.as_deref(),
-        Some("use stack_obj.sprite_flags[temp[..]], play_sound(.., stack_obj, padN: 0xNN)")
+        Some(
+            "use stack_obj.sprite_flags[temp[..]], PlaySound::new(..).on(stack_obj).pad(..).play()"
+        )
     );
     // One statement without a spelling keeps the whole block.
     stays_raw(sim_tree, "scope(27, 0) := 1; scope(12, 7) := local[1];");
@@ -419,12 +421,12 @@ fn a_template_member_names_no_builtin_call() {
         )
     };
     for raw in [
-        "reach(mode: 0, moves: false);",
+        "Reach::new(0).run();",
         "clear_motive_changes() pad(2: 0x05);",
         "play_sound(0, stack_obj) pad(3: 0x01);",
         "remove_object(stack_obj);",
         "temp[0] := scope(33, 1);",
-        "refresh(target: 0, mode: 1);",
+        "refresh(0, 1);",
     ] {
         none(&template(raw), RAW_RULE);
     }
@@ -485,8 +487,8 @@ fn pads_the_encoder_refuses_stay_raw() {
     same_as_raw(
         sim_tree,
         "clear_motive_changes() pad(5: 0x01);",
-        "clear_motive_changes(padN: 0xNN)",
-        "clear_motive_changes(pad5: 0x01);",
+        "clear_motive_changes([...])",
+        "clear_motive_changes([0, 0, 0, 0x01, 0, 0x01, 0, 0]);",
     );
 }
 
@@ -523,8 +525,8 @@ fn reach_defaults_its_mode_to_0() {
     same_as_raw(
         sim_tree,
         "reach(moves: true);",
-        "reach(mode: .., moves: ..)",
-        "reach(mode: 0, moves: true);",
+        "Reach::new(..).run()",
+        "Reach::new(0).moves().run();",
     );
 }
 
@@ -537,14 +539,14 @@ fn literals_read_as_the_air_lexer_reads_them() {
         "clear_motive_changes() pad(+5: 0x02);",
         "scope(12, +6) := 1;",
         "scope(12, 6) := 0x-1;",
-        "refresh(target: 0, mode: 0x+1);",
+        "refresh(0, 0x+1);",
     ] {
         stays_raw(sim_tree, raw);
     }
     same_as_raw(
         sim_tree,
         "clear_motive_changes() pad(5: 0x0_2);",
-        "clear_motive_changes(padN: 0xNN)",
-        "clear_motive_changes(pad5: 0x02);",
+        "clear_motive_changes([...])",
+        "clear_motive_changes([0, 0, 0, 0x01, 0, 0x02, 0, 0]);",
     );
 }

@@ -359,13 +359,13 @@ fn me_with_a_template_in_another_module_is_left_to_the_byte_check() {
 #[test]
 fn a_template_body_create_object_may_be_the_objects_own() {
     // An object in another file extending the template may declare `create_object`, which
-    // reads `mode`: no function of this file takes the name, yet the read counts.
-    let source = "template Base {\n    impl Object {\n        fn init(&mut self) {\n            let here: i16;\n            create_object(OTHER, mode: here);\n        }\n    }\n}\n\nconst OTHER = 0x7E00_0885;\n";
+    // reads its argument: no function of this file takes the name, yet the read counts.
+    let source = "template Base {\n    impl Object {\n        fn init(&mut self) {\n            let here: i16;\n            create_object(here);\n        }\n    }\n}\n";
     assert!(unused_locals(source).is_empty(), "{source}");
-    // Outside a template the builtin is sure, and the mode name reads nothing.
+    // Outside a template the builder is sure, and the mode name reads nothing.
     let source = tree_with(
         "    const OTHER = 0x7E00_0885;\n",
-        "        let here: i16;\n        create_object(OTHER, mode: here);",
+        "        let here: i16;\n        CreateObject::new(OTHER).at(here).spawn_into_stack();",
     );
     assert_eq!(unused_locals(&source).len(), 1, "{source}");
 }
@@ -439,7 +439,7 @@ fn generic_call_names_its_routine() {
         Some(import),
     );
     stands(
-        &tree("        generic_call(routine: 42);"),
+        &tree("        generic_call(42);"),
         CONSTANT,
         "42",
         "GenericRoutine::SelectPerson",
@@ -550,7 +550,9 @@ fn a_create_object_mode_name_reads_no_binding() {
         // A binding of the mode's name is neither read uninitialized nor used by the call.
         let source = tree_with(
             "    const OTHER = 0x7E00_0881;\n",
-            &format!("        let {mode}: i16;\n        create_object(OTHER, mode: {mode});"),
+            &format!(
+                "        let {mode}: i16;\n        CreateObject::new(OTHER).at({mode}).spawn_into_stack();"
+            ),
         );
         none(&source, UNINIT);
         let unused = of(&source, UNUSED);
@@ -578,7 +580,7 @@ fn a_create_object_an_import_may_bring_reads_its_mode() {
             ),
             (
                 "glob.antics",
-                "use crate::shared::base::*;\n\nobject \"Glob\" {\n    guid: 0x7E00_0883;\n    price: 1;\n    impl Object {\n        fn init(&mut self) {\n            let here: i16;\n            create_object(mode: here);\n        }\n    }\n}\n",
+                "use crate::shared::base::*;\n\nobject \"Glob\" {\n    guid: 0x7E00_0883;\n    price: 1;\n    impl Object {\n        fn init(&mut self) {\n            let here: i16;\n            create_object(here);\n        }\n    }\n}\n",
             ),
         ],
     );
@@ -588,7 +590,7 @@ fn a_create_object_an_import_may_bring_reads_its_mode() {
         .filter(|d| d.rule == UNINIT)
         .collect();
     assert_eq!(found.len(), 1, "{found:#?}");
-    assert_eq!((found[0].line, found[0].column), (9, 33), "{found:#?}");
+    assert_eq!((found[0].line, found[0].column), (9, 27), "{found:#?}");
 }
 
 #[test]
@@ -596,13 +598,13 @@ fn other_create_object_arguments_still_read() {
     // `local:` of `local_pos` reads its binding.
     let source = tree_with(
         "    const OTHER = 0x7E00_0881;\n",
-        "        let spot: i16;\n        create_object(OTHER, mode: local_pos, local: spot);",
+        "        let spot: i16;\n        CreateObject::new(OTHER).at(local_pos).local(spot).spawn_into_stack();",
     );
     let found = of(&source, UNINIT);
     assert_eq!(found.len(), 1, "{source}\n{found:#?}");
     assert_eq!(
         (found[0].line, found[0].column),
-        position(&source, "spot);")
+        position(&source, "spot).")
     );
 }
 

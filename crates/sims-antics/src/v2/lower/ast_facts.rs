@@ -4,9 +4,11 @@
 use super::specialize::init_blocks;
 use super::*;
 
-/// `obj.run_functional(..)` or `!obj.run_functional(..)` without type arguments, as
-/// `(negated, receiver, args, span)`.
-pub(super) fn run_functional_test(expr: &V2Expr) -> Option<(bool, &V2Expr, &[CallArg], Span)> {
+/// `obj.run_functional[_with_icon](..)` or `!obj.run_functional[_with_icon](..)` without type
+/// arguments, as `(negated, receiver, args, span, change_icon)`.
+pub(super) fn run_functional_test(
+    expr: &V2Expr,
+) -> Option<(bool, &V2Expr, &[CallArg], Span, bool)> {
     let (negated, inner) = match expr {
         V2Expr::Unary {
             op: V2UnaryOp::Not,
@@ -22,8 +24,18 @@ pub(super) fn run_functional_test(expr: &V2Expr) -> Option<(bool, &V2Expr, &[Cal
             method,
             type_args,
             args,
-        } if method == "run_functional" && type_args.is_empty() => {
-            Some((negated, receiver.as_ref(), args.as_slice(), *span))
+        } if matches!(
+            method.as_str(),
+            "run_functional" | "run_functional_with_icon"
+        ) && type_args.is_empty() =>
+        {
+            Some((
+                negated,
+                receiver.as_ref(),
+                args.as_slice(),
+                *span,
+                method == "run_functional_with_icon",
+            ))
         }
         _ => None,
     }
@@ -42,17 +54,10 @@ pub(super) fn is_int_literal_expr(e: &V2Expr) -> bool {
     }
 }
 
-/// The builtins whose arguments can name a local they write (see [`builtin_args_write_ident`]).
-pub(super) const LOCAL_WRITING_BUILTINS: &[&str] = &[
-    "random_into",
-    "animate",
-    "set_headline",
-    "push_interaction",
-    "relationship",
-    "create_object",
-    "find_location",
-    "set_to_next",
-];
+/// Legacy list of bare call builtins whose arguments can name a local without `&mut` (now empty;
+/// all out-parameters use `&mut var` and noun-builder local-slot modifiers are checked via
+/// [`extract_builder_chain`]).
+pub(super) const LOCAL_WRITING_BUILTINS: &[&str] = &[];
 
 pub(super) fn stmts_mutate_or_borrow_ident(stmts: &[V2Stmt], target_name: &str) -> bool {
     stmts_mutate_or_borrow_ident_in(stmts, target_name, LOCAL_WRITING_BUILTINS)
@@ -151,16 +156,6 @@ pub(super) fn stmts_mutate_or_borrow_ident_in(
             expr_borrows_ident_in(e, target_name, w)
         }
         V2Stmt::LetUninit { name, .. } => name == target_name,
-        V2Stmt::Animate {
-            args, event, body, ..
-        } => {
-            event.as_deref() == Some(target_name)
-                || builtin_args_write_ident("animate", args, target_name, w)
-                || args
-                    .iter()
-                    .any(|a| expr_borrows_ident_in(&a.value, target_name, w))
-                || stmts_mutate_or_borrow_ident_in(body, target_name, w)
-        }
         V2Stmt::Break { .. }
         | V2Stmt::Continue { .. }
         | V2Stmt::Return { value: None, .. }
@@ -169,36 +164,16 @@ pub(super) fn stmts_mutate_or_borrow_ident_in(
     })
 }
 
-/// Whether a call to the builtin `fname` names `target_name` as a local it may write (or, for the
-/// local-slot arguments of `set_headline`/`push_interaction`, hand to the VM by slot). Only
-/// names in `builtins` (the ones no user callable shadows) count.
+/// Whether a call to a builtin names `target_name` as a local it may write without `&mut`.
+/// (Now always `false`: all mutable out-parameters use `&mut var`, and builder local-slot
+/// modifiers are handled in `expr_borrows_ident_in`.)
 pub(super) fn builtin_args_write_ident(
-    fname: &str,
-    args: &[CallArg],
-    target_name: &str,
-    builtins: &[&str],
+    _fname: &str,
+    _args: &[CallArg],
+    _target_name: &str,
+    _builtins: &[&str],
 ) -> bool {
-    if !builtins.contains(&fname) {
-        return false;
-    }
-    let is_target = |e: &V2Expr| matches!(e, V2Expr::Ident(_, n) if n == target_name);
-    match fname {
-        "random_into" => args
-            .first()
-            .is_some_and(|a| a.name.is_none() && is_target(&a.value)),
-        "animate" | "set_headline" | "push_interaction" | "create_object" | "find_location" => args
-            .iter()
-            .any(|a| matches!(a.name.as_deref(), Some("local" | "icon")) && is_target(&a.value)),
-        // Without flag 4 the VM stores the number into `value:`.
-        "relationship" => args
-            .iter()
-            .any(|a| matches!(a.name.as_deref(), Some("value" | "local")) && is_target(&a.value)),
-        // Set To Next writes the next object into its destination.
-        "set_to_next" => args
-            .iter()
-            .any(|a| a.name.as_deref() == Some("dest") && is_target(&a.value)),
-        _ => false,
-    }
+    false
 }
 
 pub(super) fn expr_borrows_ident_in(expr: &V2Expr, target_name: &str, w: &[&str]) -> bool {
@@ -250,14 +225,26 @@ pub(super) fn expr_borrows_ident_in(expr: &V2Expr, target_name: &str, w: &[&str]
             args,
             ..
         } => {
-            (matches!(method.as_str(), "set" | "clear" | "set_all" | "clear_all")
-                && matches!(receiver.as_ref(), V2Expr::Ident(_, n) if n == target_name))
+            let builder_local_slot = extract_builder_chain(expr).is_some_and(|chain| {
+                chain.modifiers.iter().any(|&(m, margs, _, _)| {
+                    matches!(m, "local" | "icon")
+                        && margs
+                            .iter()
+                            .any(|a| matches!(&a.value, V2Expr::Ident(_, n) if n == target_name))
+                })
+            });
+            builder_local_slot
+                || (matches!(method.as_str(), "set" | "clear" | "set_all" | "clear_all")
+                    && matches!(receiver.as_ref(), V2Expr::Ident(_, n) if n == target_name))
                 || expr_borrows_ident_in(receiver, target_name, w)
                 || args
                     .iter()
                     .any(|a| expr_borrows_ident_in(&a.value, target_name, w))
         }
         V2Expr::Block { body, .. } => stmts_mutate_or_borrow_ident_in(body, target_name, w),
+        V2Expr::Closure { param, body, .. } => {
+            param == target_name || stmts_mutate_or_borrow_ident_in(body, target_name, w)
+        }
         V2Expr::Int(..)
         | V2Expr::Bool(..)
         | V2Expr::Str(..)
@@ -426,8 +413,10 @@ pub(super) fn stmts_have_return(stmts: &[V2Stmt]) -> bool {
         V2Stmt::WithLock { body, .. }
         | V2Stmt::Defer { body, .. }
         | V2Stmt::Block { body, .. }
-        | V2Stmt::While { body, .. }
-        | V2Stmt::Animate { body, .. } => stmts_have_return(body),
+        | V2Stmt::While { body, .. } => stmts_have_return(body),
+        V2Stmt::Expr { expr, .. } => super::specialize::closure_bodies(expr)
+            .into_iter()
+            .any(stmts_have_return),
         V2Stmt::ForEach {
             body, else_body, ..
         } => stmts_have_return(body) || else_body.as_deref().is_some_and(stmts_have_return),
@@ -443,7 +432,12 @@ pub(super) fn stmts_have_return(stmts: &[V2Stmt]) -> bool {
             ..
         } => stmts_have_return(then_body) || stmts_have_return(else_body),
         V2Stmt::Match { arms, .. } => arms.iter().any(|a| stmts_have_return(&a.body)),
-        V2Stmt::Let { init, .. } => init_blocks(init).into_iter().any(stmts_have_return),
+        V2Stmt::Let { init, .. } => {
+            init_blocks(init).into_iter().any(stmts_have_return)
+                || super::specialize::closure_bodies(init)
+                    .into_iter()
+                    .any(stmts_have_return)
+        }
         _ => false,
     })
 }
@@ -452,7 +446,10 @@ pub(super) fn stmts_have_return(stmts: &[V2Stmt]) -> bool {
 /// inside one of the helper's own loops, including the loop for animation events.
 pub(super) fn stmts_return_through_loop(stmts: &[V2Stmt]) -> bool {
     stmts.iter().any(|stmt| match stmt {
-        V2Stmt::While { body, .. } | V2Stmt::Animate { body, .. } => stmts_have_return(body),
+        V2Stmt::While { body, .. } => stmts_have_return(body),
+        V2Stmt::Expr { expr, .. } => super::specialize::closure_bodies(expr)
+            .into_iter()
+            .any(stmts_have_return),
         // The exhaustion block is lowered inside the iterator's loop, so a return there leaves
         // a loop too.
         V2Stmt::ForEach {
@@ -473,7 +470,12 @@ pub(super) fn stmts_return_through_loop(stmts: &[V2Stmt]) -> bool {
             stmts_return_through_loop(body)
         }
         V2Stmt::LetSome { else_body, .. } => stmts_return_through_loop(else_body),
-        V2Stmt::Let { init, .. } => init_blocks(init).into_iter().any(stmts_return_through_loop),
+        V2Stmt::Let { init, .. } => {
+            init_blocks(init).into_iter().any(stmts_return_through_loop)
+                || super::specialize::closure_bodies(init)
+                    .into_iter()
+                    .any(stmts_have_return)
+        }
         _ => false,
     })
 }
@@ -804,26 +806,6 @@ pub(super) fn stmts_may_clobber_stack_obj(
         }
         V2Stmt::ForEach { .. } => true,
         V2Stmt::RawAir { code, .. } => raw_air_may_clobber_stack_obj(code),
-        V2Stmt::Animate {
-            span, args, body, ..
-        } => {
-            // Analysed as a call, so a user `fn animate` that shadows the builtin is followed.
-            let call = V2Expr::Call {
-                span: *span,
-                callee: Box::new(V2Expr::Ident(*span, "animate".to_owned())),
-                type_args: Vec::new(),
-                args: args.clone(),
-            };
-            expr_may_clobber_stack_obj(&call, env, owner_mod, allow_local_fns, sim_name, depth)
-                || stmts_may_clobber_stack_obj(
-                    body,
-                    env,
-                    owner_mod,
-                    allow_local_fns,
-                    sim_name,
-                    depth,
-                )
-        }
         V2Stmt::If {
             cond,
             then_body,
@@ -903,20 +885,23 @@ pub(super) fn expr_may_clobber_stack_obj(
     match expr {
         V2Expr::Call { callee, args, .. } => {
             if let V2Expr::Ident(_, fname) = callee.as_ref() {
-                if matches!(fname.as_str(), "find_best_object" | "create_object")
-                    || (fname == "set_to_next" && set_to_next_steps_stack_obj(args))
-                {
+                if fname == "find_best_object" {
                     return true;
                 }
                 // `distance_to` points `stack_obj` at its target unless that already is it.
                 if fname == "distance_to"
                     && env.lookup_fn(owner_mod, fname, allow_local_fns).is_none()
-                    && !args.first().is_some_and(|a| {
-                        a.name.is_none()
-                            && matches!(&a.value, V2Expr::Ident(_, n) if n == "stack_obj")
-                    })
                 {
-                    return true;
+                    let target_arg = if args.len() == 2 {
+                        args.get(1)
+                    } else {
+                        args.first()
+                    };
+                    if !target_arg.is_some_and(
+                        |a| matches!(&a.value, V2Expr::Ident(_, n) if n == "stack_obj"),
+                    ) {
+                        return true;
+                    }
                 }
                 if matches!(
                     fname.as_str(),
@@ -976,7 +961,22 @@ pub(super) fn expr_may_clobber_stack_obj(
             args,
             ..
         } => {
-            if method == "run_functional" {
+            if matches!(
+                method.as_str(),
+                "run_functional" | "run_functional_with_icon"
+            ) {
+                return true;
+            }
+            if let Some(chain) = extract_builder_chain(expr)
+                && (chain.noun == "CreateObject"
+                    || (chain.noun == "SetToNext"
+                        && chain.terminal == "step"
+                        && set_to_next_builder_steps_stack_obj(&chain))
+                    || (chain.noun == "Distance"
+                        && !chain.ctor_args.first().is_some_and(
+                            |a| matches!(&a.value, V2Expr::Ident(_, n) if n == "stack_obj"),
+                        )))
+            {
                 return true;
             }
             if matches!(receiver.as_ref(), V2Expr::Ident(_, r) if r == "self")
@@ -1111,7 +1111,7 @@ pub(super) fn expr_may_clobber_stack_obj(
         } => [cond, then_value, else_value].iter().any(|e| {
             expr_may_clobber_stack_obj(e, env, owner_mod, allow_local_fns, sim_name, depth)
         }),
-        V2Expr::Block { body, .. } => {
+        V2Expr::Block { body, .. } | V2Expr::Closure { body, .. } => {
             stmts_may_clobber_stack_obj(body, env, owner_mod, allow_local_fns, sim_name, depth)
         }
         _ => false,
@@ -1183,7 +1183,6 @@ impl ExplicitStackOps {
             super::specialize::stmt_exprs(stmt)
                 .into_iter()
                 .any(|expr| self.in_expr(expr, env, owner, local))
-                || matches!(stmt, V2Stmt::Animate { .. } if self.in_call("animate", &[], env, owner, local))
                 || super::specialize::stmt_bodies(stmt)
                     .into_iter()
                     .any(|body| self.in_stmts(body, env, owner, local))
@@ -1209,6 +1208,14 @@ impl ExplicitStackOps {
                 && matches!(inner.as_ref(), V2Expr::Ident(_, n) if n == "stack_obj")
             {
                 found = true;
+            } else if let Some(chain) = extract_builder_chain(expr) {
+                if (chain.noun == "SetToNext"
+                    && chain.terminal == "step"
+                    && set_to_next_builder_steps_stack_obj(&chain))
+                    || (chain.noun == "CreateObject" && chain.terminal == "spawn_into_stack")
+                {
+                    found = true;
+                }
             } else if let V2Expr::Call { callee, args, .. } = expr
                 && let V2Expr::Ident(_, name) = callee.as_ref()
             {
@@ -1231,7 +1238,7 @@ impl ExplicitStackOps {
     pub(super) fn in_call(
         &mut self,
         name: &str,
-        args: &[CallArg],
+        _args: &[CallArg],
         env: &ObjectEnv<'_>,
         owner: &str,
         local: bool,
@@ -1255,21 +1262,20 @@ impl ExplicitStackOps {
             name == "find_best_object"
                 || (self.assignments && name == "find_best_interaction")
                 || name == "make_new_character"
-                || (name == "set_to_next" && set_to_next_steps_stack_obj(args))
-                || (name == "create_object" && has_create_dest(args))
         }
     }
 }
 
-/// Whether a `set_to_next` call steps `stack_obj`: it does unless its `dest:` names another
-/// cell (a local, `param[N]` or `temp[N]`), which is then the only cell it writes (`sims-vm`
-/// `primitives/set_to_next.rs`).
-pub(super) fn set_to_next_steps_stack_obj(args: &[CallArg]) -> bool {
-    args.iter()
-        .find(|a| a.name.as_deref() == Some("dest"))
-        .is_none_or(|a| matches!(&a.value, V2Expr::Ident(_, n) if n == "stack_obj"))
-}
-
-pub(super) fn has_create_dest(args: &[CallArg]) -> bool {
-    args.iter().any(|arg| arg.name.as_deref() == Some("dest"))
+/// Whether a `SetToNext::...step(...)` builder chain steps `stack_obj`: it does when `.step()`
+/// takes no argument (implicit `stack_obj`) or takes `&mut stack_obj`.
+pub(super) fn set_to_next_builder_steps_stack_obj(chain: &BuilderChain<'_>) -> bool {
+    match chain.terminal_args {
+        [] => true,
+        [a] => matches!(
+            &a.value,
+            V2Expr::MutRef { inner, .. }
+                if matches!(inner.as_ref(), V2Expr::Ident(_, n) if n == "stack_obj")
+        ),
+        _ => false,
+    }
 }

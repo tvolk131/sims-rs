@@ -267,8 +267,8 @@ mod discard_let {
             "sleep(1)",
             "stack_obj.play_sound(3)",
             // Builtins whose statement differs from their condition: the statement wins.
-            "animate(clip: 3)",
-            "create_object(0x7F40_0280, mode: 0)",
+            "Anim::new(3).play()",
+            "CreateObject::new(0x7F40_0280).at(0).spawn_into_stack()",
             "find_best_interaction()",
         ] {
             same_iff(
@@ -370,11 +370,11 @@ mod discard_let {
     #[test]
     fn call_discards_are_specialized_like_statements() {
         same_iff(
-            "create_object(if ..)",
+            "CreateObject::new(if ..).spawn_into_stack()",
             "",
             "",
-            "let _ = create_object(if temp[0] == 0 { 0x7F40_0280 } else { 0x7F40_0281 }, mode: 0);",
-            "create_object(if temp[0] == 0 { 0x7F40_0280 } else { 0x7F40_0281 }, mode: 0);",
+            "let _ = CreateObject::new(if temp[0] == 0 { 0x7F40_0280 } else { 0x7F40_0281 }).at(0).spawn_into_stack();",
+            "CreateObject::new(if temp[0] == 0 { 0x7F40_0280 } else { 0x7F40_0281 }).at(0).spawn_into_stack();",
         );
     }
 
@@ -389,7 +389,7 @@ mod discard_let {
         const K = if temp[0] == 0 { 1 } else { 2 };
         let _ = 0;
         temp[1] = K;
-        dialog(kind: ok, title: "T", message: "Value: $Local:0");
+        Dialog::ok("T", "Value: $Local:0").show();
     }
 }
 "#;
@@ -493,17 +493,24 @@ mod discard_let {
             "animate",
             "",
             "",
-            "let _ = animate(clip: 3); temp[0] = 9;",
-            "animate(clip: 3); temp[0] = 9;",
+            "let _ = Anim::new(3).play(); temp[0] = 9;",
+            "Anim::new(3).play(); temp[0] = 9;",
+        );
+        same_iff(
+            "prelude animate",
+            "",
+            "",
+            "let _ = animate(3); temp[0] = 9;",
+            "animate(3); temp[0] = 9;",
         );
         same_iff(
             "(animate)",
             "",
             "",
-            "let _ = (animate(clip: 3)); temp[0] = 9;",
-            "(animate(clip: 3)); temp[0] = 9;",
+            "let _ = (Anim::new(3).step()); temp[0] = 9;",
+            "(Anim::new(3).step()); temp[0] = 9;",
         );
-        let waits = air("w.antics", &sim_obj("", "", "let _ = animate(clip: 3);"));
+        let waits = air("w.antics", &sim_obj("", "", "let _ = Anim::new(3).play();"));
         assert!(tree_t(&waits).contains("while !animate("), "{waits}");
     }
 

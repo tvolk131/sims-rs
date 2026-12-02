@@ -70,7 +70,7 @@ fn another_objects_thread_changes_nothing() {
 }
 
 #[test]
-fn a_missing_string_or_a_run_at_once_fails_loudly() {
+fn a_missing_string_faults_and_a_run_at_once_drops_the_name() {
     // A string the file lacks faults (`0x4704fa` returns null, passed to
     // `strlen` at `0x5b882d`): a script fault, not something unported.
     let mut fx = named(SIM, SIM_FILE, 2);
@@ -78,11 +78,15 @@ fn a_missing_string_or_a_run_at_once_fails_loudly() {
     assert!(fault.to_string().contains("0x4704fa"), "{fault}");
     assert!(!fault.trap.unported(), "{fault}");
     assert_eq!(active_flags(&fx), 0x41);
-    // A tree run at once that is not a check tree.
+    // Any synchronous run (`0x4749b5`) clears `0x6c4d6c` (`0x474a37`) and
+    // restores it at `0x474ad0`, so outside a pie-menu listing the formatted
+    // string is dropped and the primitive takes the true branch without
+    // setting flag 0x80.
     let mut fx = named(SIM, LAMP_FILE, 1);
-    let fault = fx.run_with(LAMP, TREE, SIM as i16, &[], 100).unwrap_err();
-    assert!(fault.to_string().contains("0x474a37"), "{fault}");
-    assert!(fault.trap.unported(), "{fault}");
+    assert_eq!(fx.run_with(LAMP, TREE, SIM as i16, &[], 100), Ok(true));
+    assert_eq!(active_flags(&fx), 0x41);
+    let mut fx = named(SIM, SIM_FILE, 1);
+    assert_eq!(fx.run_with(SIM, TREE, LAMP as i16, &[], 100), Ok(true));
     assert_eq!(active_flags(&fx), 0x41);
 }
 

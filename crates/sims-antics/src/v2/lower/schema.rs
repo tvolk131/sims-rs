@@ -157,7 +157,10 @@ pub(super) fn resolve_tree_sigs(
         }
         if let Some(m) = std::iter::once(&t.owner_module)
             .chain(member_modules)
-            .find(|m| env.lookup_fn(m, &d.ident, true).is_some())
+            .find(|m| {
+                env.lookup_fn(m, &d.ident, true)
+                    .is_some_and(|(src_mod, _, is_local)| is_local || src_mod != "std::prelude")
+            })
         {
             return Err(Error::at(
                 d.span,

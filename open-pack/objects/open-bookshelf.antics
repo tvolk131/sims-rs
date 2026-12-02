@@ -7,7 +7,7 @@ object "Open Timber Bookshelf" {
     price: 340;
     category: misc;
     description: "A clean-room hardwood bookcase for reading novels (Fun) and studying Cooking or Mechanical skills.";
-    sprite: Sprite::procedural("bookshelf", primary: #845A38, accent: #AE5848, trim: #4A3422);
+    sprite: Sprite::procedural("bookshelf", #845A38, #AE5848, #4A3422);
 
     const read_ticks: i16 = 2;
     const read_cycles: i16 = 3;
@@ -20,8 +20,8 @@ object "Open Timber Bookshelf" {
     state occupied: bool = false;
     state sessions: i16 = 0;
 
-    const page_turn: Sound = Sound::preset("ui_click", wav: "open_book_turn");
-    const skill_chime: Sound = Sound::preset("chime", wav: "open_skill_chime");
+    const page_turn: Sound = Sound::preset("ui_click", "open_book_turn");
+    const skill_chime: Sound = Sound::preset("chime", "open_skill_chime");
 
     const front: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
@@ -30,7 +30,7 @@ object "Open Timber Bookshelf" {
         let mut cycles: i16 = 0;
         for _ in 0..study_cycles cancel_on_abort {
             sleep(read_ticks);
-            gain_skill(sim, skill, study_skill_step, max: max_skill);
+            gain_skill(sim, skill, study_skill_step, max_skill);
             sim.motive.fun += study_fun_step;
             cycles += 1;
         }
@@ -46,7 +46,7 @@ object "Open Timber Bookshelf" {
         lock: self.occupied,
         run(&mut self, sim) {
             play_sound(page_turn);
-            restore_motive_loop(sim, Motive::Fun, cycles: read_cycles, step: novel_fun_step, ticks: read_ticks);
+            restore_motive_loop(sim, Motive::Fun, read_cycles, novel_fun_step, read_ticks);
             self.sessions += 1;
         }
     }

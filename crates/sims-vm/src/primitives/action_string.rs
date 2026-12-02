@@ -57,12 +57,13 @@
 //! only to the name. Another object's thread does nothing more than the
 //! lookup.
 //!
-//! Any other tree run at once fails loudly: the original drops the string
-//! there too, but which of the port's runs at once are the original's
-//! synchronous run has not been checked one by one. A string the file
-//! lacks faults as [`crate::TrapKind::Invalid`]: `0x4704fa` returns null, which
-//! `0x44cc07` passes to `0x5b882d` (`strlen`), whereas a present empty
-//! string is valid. The old prototype's `change_action_string`
+//! In any tree run synchronously (`0x4749b5`, which clears `0x6c4d6c` at
+//! `0x474a37` and restores it at `0x474ad0`), outside a pie-menu listing
+//! (`self.menu.is_none()`), the formatted string is dropped and the primitive
+//! takes the true branch. A string the file lacks faults as
+//! [`crate::TrapKind::Invalid`]: `0x4704fa` returns null, which `0x44cc07`
+//! passes to `0x5b882d` (`strlen`), whereas a present empty string is valid.
+//! The old prototype's `change_action_string`
 //! (legacy/crates/sims-vm/src/person.rs) reads the code the same way.
 
 use crate::autonomy::checked;
@@ -101,16 +102,11 @@ impl Machine<'_, '_> {
             });
             return Ok(true);
         }
-        if self.checking {
+        if self.checking || self.synchronous {
+            // Every synchronous run (`Interpreter::call_as`, 0x4749b5) clears
+            // `0x6c4d6c` (0x474a37) for the duration of the call, so outside a
+            // pie-menu listing the formatted string is dropped cleanly.
             return Ok(true);
-        }
-        if self.synchronous {
-            return Err(Trap::unsupported(
-                "Add/Change Action String in a tree run at once other than an entry's check \
-                 tree or an action run at once; the synchronous run clears 0x6c4d6c (0x474a37), but which of these \
-                 runs are the original's 0x4749b5 is not checked"
-                    .into(),
-            ));
         }
         // A thread's run, with 0x6c4d6c set: the string names the
         // person's running interaction, which sets its flag 0x80.

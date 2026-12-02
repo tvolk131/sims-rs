@@ -14,7 +14,13 @@
 //! semi-global file and the global file ([`crate::Program::named_tree`]).
 //! No name, or no tree with it, is the false branch.
 //!
-//! The handler is 0x44ba26. Byte 5 picks how the tree runs:
+//! The handler is 0x44ba26. It loads `STR#` table `word 0` through `0x47028b`
+//! (argument 3 zero) from the global file when `byte 2 bit 0` is set
+//! (`0x44ba57`–`0x44ba65`), from the running code owner's own file (`0x416920`,
+//! `[module + 8]`) when `byte 2 bit 0` is clear and the running frame's tree ID
+//! is private (`0x1000..=0x1fff`, `0x44ba6a`–`0x44ba86`), or from the code
+//! owner's semi-global file (`vtable[0](0x2000)`, `[module + 0xc]`) otherwise
+//! (`0x44ba88`–`0x44baa3`). Byte 5 picks how the tree runs:
 //!
 //! - Mode 2: the tree is pushed on the running thread as a frame of the
 //!   stack object's type, with the running object's temps as its
@@ -45,8 +51,6 @@
 //! The advertisements a check tree may change are one global record
 //! (0x6c437c, [`sims_sim::World::advertisement_record`]), the same through
 //! any run.
-//!
-//! A string table other than 303 fails loudly.
 
 use crate::factory::TURN_BUDGET;
 use crate::fault::Trap;
@@ -58,26 +62,54 @@ impl Machine<'_, '_> {
         let frame = self.frame()?;
         let target = frame.stack_object;
         let table = word(operands, 0) as u16;
-        if table != TREE_NAMES {
-            return Err(Trap::unsupported(format!(
-                "Run Tree By Name from string table {table}"
-            )));
-        }
+        // 0x44ba57..0x44baa3: global when bit 0 of byte 2 is set; otherwise
+        // the code owner's private file ([module + 8], 0x416920) when the
+        // running frame's tree is private (0x1000..=0x1fff, 0x4021ab == 2),
+        // or the code owner's semi-global file (vtable[0](0x2000), [module + 0xc]).
         let strings = if operands[2] & 1 != 0 {
-            self.program.global
+            Some(self.program.global)
         } else {
-            self.owner(frame)?
+            let owner = self.owner(frame)?;
+            if matches!(frame.tree, 0x1000..=0x1fff) {
+                Some(owner)
+            } else {
+                self.fast.map_or_else(
+                    || self.program.semi_globals.get(&owner).copied().flatten(),
+                    |fast| fast.semi_global(owner),
+                )
+            }
         };
-        let name = self
-            .program
-            .libraries
-            .get(&strings)
-            .and_then(|library| {
-                usize::from(operands[4])
-                    .checked_sub(1)
-                    .and_then(|i| library.tree_names.get(i))
-            })
-            .filter(|name| !name.is_empty());
+        let name = match strings.and_then(|res| self.program.libraries.get(&res)) {
+            None => None,
+            Some(library) => {
+                if let Some(why) = library.unported_strings.get(&table) {
+                    return Err(Trap::unsupported(format!(
+                        "Run Tree By Name's STR# {table} {why}: not ported"
+                    )));
+                }
+                let entries = match library.loaded_strings.get(&table) {
+                    Some(loaded) => loaded.as_deref(),
+                    None => library.strings.get(&table).map(Vec::as_slice).or_else(|| {
+                        (table == TREE_NAMES && !library.tree_names.is_empty())
+                            .then_some(library.tree_names.as_slice())
+                    }),
+                };
+                if entries.is_none() && library.legacy_strings.contains(&table) {
+                    return Err(Trap::unsupported(format!(
+                        "Run Tree By Name's file has no STR# {table} but a legacy CST {table}, \
+                         which the original's loader reads instead (0x4702c7, 0x47018e to \
+                         0x4701e6): not ported"
+                    )));
+                }
+                entries
+                    .and_then(|entries| {
+                        usize::from(operands[4])
+                            .checked_sub(1)
+                            .and_then(|i| entries.get(i))
+                    })
+                    .filter(|name| !name.is_empty())
+            }
+        };
         let Some(name) = name else {
             return Ok(Flow::Branch(false));
         };
@@ -101,6 +133,22 @@ impl Machine<'_, '_> {
             // Mode 0 runs on my thread and mode 1 on the stack object's.
             let thread = if operands[5] == 0 { self.me } else { target };
             let temps = self.world.objects[&thread].temps.clone();
+            // 0x4749b5 -> 0x47484a -> 0x474ada..0x474ae8: if PushTree rejects
+            // the tree (missing, primitive/out-of-range, empty BHAV, or kind-4
+            // with negative entry arg), 0x4749b5 still writes its synchronous
+            // mark on `thread`, pops the stop frame, and returns false cleanly.
+            let pushable = match self.program.tree(owner, tree) {
+                crate::program::Tree::Behavior(_, behavior) => {
+                    crate::interpreter::can_push_behavior(behavior, &temps)
+                }
+                crate::program::Tree::Missing | crate::program::Tree::Primitive(_) => false,
+            };
+            if !pushable {
+                self.interpreter()
+                    .machine(self.world, thread, 0, true)
+                    .write_mark()?;
+                return Ok(Flow::Branch(false));
+            }
             let result = self.interpreter().call_as(
                 self.world,
                 thread,
@@ -121,10 +169,15 @@ impl Machine<'_, '_> {
             })?;
             return Ok(Flow::Branch(result));
         }
+        // 0x44bc30..0x44bc47: wake me, then call vtable[0x34] (PushTree). If
+        // PushTree returns false (0x47484a: missing, primitive/out-of-range,
+        // empty, or kind-4 negative entry), 0x44bc3b branches false without
+        // writing RAN_TREE or counting a use.
         let temps = self.me()?.temps.clone();
         self.wake(self.me)?;
-        self.frame_mut()?.primitive_state = RAN_TREE;
-        self.enter_on(target, tree, &temps)?;
+        if !self.try_enter_on_with_state(target, tree, &temps, Some(RAN_TREE))? {
+            return Ok(Flow::Branch(false));
+        }
         if self.me()?.person.is_some() {
             self.count_use(target, false)?;
         }

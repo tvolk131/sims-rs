@@ -189,6 +189,9 @@ pub const UNTYPED_ENGINE_CONSTANT: &str = "untyped_engine_constant";
 pub const PREFER_QUESTION_MARK: &str = "prefer_question_mark";
 pub const PREFER_IF_LET: &str = "prefer_if_let";
 pub const PREFER_METHOD_SYNTAX: &str = "prefer_method_syntax";
+pub const PREFER_ANIMATE_SHORTHAND: &str = "prefer_animate_shorthand";
+pub const PREFER_ROUTE_TO_SHORTHAND: &str = "prefer_route_to_shorthand";
+pub const PREFER_SNAP_SHORTHAND: &str = "prefer_snap_shorthand";
 pub const UNUSED_LABEL: &str = "unused_label";
 
 /// Every rule `lint` knows.
@@ -296,6 +299,18 @@ pub const LINT_RULES: &[LintRule] = &[
     warn(
         PREFER_METHOD_SYNTAX,
         "a builtin call whose target has a method form (`x.play_sound(s)`), or a flag operator on a typed flag word (`x.flags.set(F)`)",
+    ),
+    warn(
+        PREFER_ANIMATE_SHORTHAND,
+        "`Anim::new(clip).play()` with no modifiers can use the `animate(clip)` prelude shorthand",
+    ),
+    warn(
+        PREFER_ROUTE_TO_SHORTHAND,
+        "`Route::to(slot).run()` with no modifiers can use the `route_to(slot)` prelude shorthand",
+    ),
+    warn(
+        PREFER_SNAP_SHORTHAND,
+        "`Snap::to(slot).run()` with no modifiers can use the `snap(slot)` prelude shorthand",
     ),
     LintRule {
         name: RAW_SYNTAX,
@@ -1631,9 +1646,19 @@ fn declares(list: &[V2Stmt], name: &str) -> bool {
             | V2Stmt::IfLetSome { name: n, .. }
             | V2Stmt::LetUninit { name: n, .. }
             | V2Stmt::ForEach { binding: n, .. } => n == name,
-            V2Stmt::Animate { event: Some(n), .. } => n == name,
             _ => false,
         };
+        if !found {
+            for e in stmt_exprs(s) {
+                walk_expr(e, &mut |x| {
+                    if let V2Expr::Closure { param, .. } = x
+                        && param == name
+                    {
+                        found = true;
+                    }
+                });
+            }
+        }
     });
     found
 }
@@ -1658,7 +1683,6 @@ fn value_reads(list: &[V2Stmt], temp: u8) -> Vec<&V2Expr> {
                 | V2Stmt::While { .. }
                 | V2Stmt::ForEach { .. }
                 | V2Stmt::Block { .. }
-                | V2Stmt::Animate { .. }
                 | V2Stmt::WithLock { .. }
                 | V2Stmt::Defer { .. }
                 | V2Stmt::LetSome { .. }
@@ -1737,7 +1761,6 @@ fn stmt_exprs(s: &V2Stmt) -> Vec<&V2Expr> {
         V2Stmt::Match { scrutinee, .. } => vec![scrutinee],
         V2Stmt::Return { value: Some(v), .. } => vec![v],
         V2Stmt::Expr { expr, .. } => vec![expr],
-        V2Stmt::Animate { args, .. } => args.iter().map(|a| &a.value).collect(),
         _ => Vec::new(),
     }
 }
@@ -1754,8 +1777,7 @@ fn stmt_blocks(s: &V2Stmt) -> Vec<&[V2Stmt]> {
         V2Stmt::WithLock { body, .. }
         | V2Stmt::Defer { body, .. }
         | V2Stmt::While { body, .. }
-        | V2Stmt::Block { body, .. }
-        | V2Stmt::Animate { body, .. } => vec![body],
+        | V2Stmt::Block { body, .. } => vec![body],
         V2Stmt::ForEach {
             body, else_body, ..
         } => std::iter::once(body.as_slice())
@@ -1767,8 +1789,14 @@ fn stmt_blocks(s: &V2Stmt) -> Vec<&[V2Stmt]> {
             ..
         } => vec![then_body, else_body],
         V2Stmt::Match { arms, .. } => arms.iter().map(|a| a.body.as_slice()).collect(),
-        // The diverging `{ ..; return ..; }` branches of `let x = if .. / match ..`.
-        V2Stmt::Let { init, .. } => crate::v2::specialize::init_blocks(init),
+        // The diverging `{ ..; return ..; }` branches of `let x = if .. / match ..`, plus any
+        // closure bodies in `let _ = Anim::...play_events(|ev| { ... });`.
+        V2Stmt::Let { init, .. } => {
+            let mut out = crate::v2::specialize::init_blocks(init);
+            out.extend(crate::v2::specialize::closure_bodies(init));
+            out
+        }
+        V2Stmt::Expr { expr, .. } => crate::v2::specialize::closure_bodies(expr),
         _ => Vec::new(),
     }
 }
@@ -1900,11 +1928,7 @@ fn print_expr(e: &V2Expr) -> Option<String> {
     let args = |args: &[CallArg]| -> Option<String> {
         let mut out = Vec::new();
         for a in args {
-            let v = print_expr(&a.value)?;
-            out.push(match &a.name {
-                Some(n) => format!("{n}: {v}"),
-                None => v,
-            });
+            out.push(print_expr(&a.value)?);
         }
         Some(out.join(", "))
     };
@@ -2060,7 +2084,6 @@ fn pattern_text(e: &V2Expr) -> Option<String> {
 /// Calls inside a `loop` that never yield (and are not shadowed by a user definition).
 const NON_YIELDING_CALLS: &[&str] = &[
     "random",
-    "random_into",
     "can_afford",
     "debit_funds",
     "credit_funds",
@@ -2076,10 +2099,8 @@ const NON_YIELDING_CALLS: &[&str] = &[
     "dec_gt",
     "breakpoint",
     "show_string",
-    "set_headline",
-    "special_effect",
     "Some",
-    // `expr(a > b, pad4: 0xNN)`: one comparison node.
+    // `expr(a > b, 0xNN)`: one comparison node.
     "expr",
 ];
 
@@ -2113,14 +2134,14 @@ const NON_YIELDING_METHODS: &[&str] = &[
 /// `play_sound` with `pad(..)` bytes, `clear_motive_changes` and `reach` are judged operand by
 /// operand in `FileLinter::raw_native_form`.
 const RAW_BUILTINS: &[(&str, &str)] = &[
-    ("action_string", "action_label(...)"),
-    ("refresh", "refresh(target: .., mode: ..)"),
-    ("go_to_relative", "go_to_relative(...)"),
-    ("run_tree_by_name", "run_tree_by_name(...)"),
-    ("manage_inventory", "manage_inventory(...)"),
-    ("show_string", "show_string(...)"),
-    ("set_headline", "set_headline(...)"),
-    ("special_effect", "special_effect(...)"),
+    ("action_string", "action_label(table, index)"),
+    ("refresh", "refresh(target, mode)"),
+    ("go_to_relative", "GoToRelative::at(...).run()"),
+    ("run_tree_by_name", "RunTreeByName::new(...).run()"),
+    ("manage_inventory", "Inventory::...run()"),
+    ("show_string", "show_string(table, index)"),
+    ("set_headline", "Headline::...show()"),
+    ("special_effect", "SpecialEffect::...play()"),
     ("breakpoint", "breakpoint(...)"),
     ("notify_idle", "notify_out_of_idle()"),
 ];
@@ -4397,9 +4418,6 @@ impl FileLinter<'_> {
             // Strings reach a primitive as call arguments: a literal, a `strings`
             // entry's name, or (for a dialog) its 1-based number in `STR#` 301.
             let mut args: Vec<(&str, &V2Expr)> = Vec::new();
-            if let V2Stmt::Animate { args: a, .. } = s {
-                args.extend(a.iter().map(|a| ("animate", &a.value)));
-            }
             for e in stmt_exprs(s) {
                 walk_expr(e, &mut |x| match x {
                     V2Expr::Call {
@@ -4415,16 +4433,18 @@ impl FileLinter<'_> {
                         }
                         // Set Action String formats string `index` (from 1) of `table`.
                         if matches!(name, "action_label" | "action_string") {
-                            let int = |key: &str| {
-                                a.iter().find_map(|a| match (a.name.as_deref(), &a.value) {
-                                    (Some(k), V2Expr::Int(_, n)) if k == key => Some(*n),
+                            let text = match a.as_slice() {
+                                [t, i] => match (&t.value, &i.value) {
+                                    (V2Expr::Int(_, t), V2Expr::Int(_, i)) => {
+                                        usize::try_from(*i - 1)
+                                            .ok()
+                                            .and_then(|idx| tables.get(t)?.get(idx))
+                                            .map(|text| (*t, *i, text))
+                                    }
                                     _ => None,
-                                })
+                                },
+                                _ => None,
                             };
-                            let text = int("table").zip(int("index")).and_then(|(t, i)| {
-                                let text = tables.get(&t)?.get(usize::try_from(i - 1).ok()?)?;
-                                Some((t, i, text))
-                            });
                             match text {
                                 Some((t, i, text)) => {
                                     note(x.span(), text, format!("string {i} of table {t}"));
@@ -4434,29 +4454,53 @@ impl FileLinter<'_> {
                             }
                             return;
                         }
-                        if name != "dialog" {
-                            args.extend(a.iter().map(|a| (name, &a.value)));
+                        if matches!(callee.as_ref(), V2Expr::Path(_, segs) if segs.first().map(String::as_str) == Some("Dialog"))
+                        {
                             return;
                         }
-                        // A dialog's strings: the text arguments and the `buttons` tuple
-                        // (`kind:`, `flags:` and the like are numbers, not strings).
-                        for a in a {
-                            match (a.name.as_deref(), &a.value) {
-                                (Some("buttons"), V2Expr::Tuple(_, items)) => {
-                                    args.extend(items.iter().map(|v| ("dialog", v)));
-                                }
-                                (
-                                    Some(
-                                        "title" | "message" | "text" | "mode4_str" | "button1"
-                                        | "button2" | "button3",
-                                    ),
-                                    v,
-                                ) => args.push(("dialog", v)),
-                                _ => {}
-                            }
-                        }
+                        args.extend(a.iter().map(|a| (name, &a.value)));
                     }
                     V2Expr::MethodCall { args: a, .. } => {
+                        if let Some(chain) = crate::v2::lower::extract_builder_chain(x)
+                            && chain.noun == "Dialog"
+                            && chain.terminal == "show"
+                        {
+                            match chain.ctor {
+                                "ok" | "message" | "yes_no" | "yes_no_cancel" | "three_choice"
+                                | "text_entry" | "icon" => {
+                                    for a in chain.ctor_args {
+                                        args.push(("dialog", &a.value));
+                                    }
+                                }
+                                "custom" => {
+                                    for a in chain.ctor_args.iter().skip(1) {
+                                        args.push(("dialog", &a.value));
+                                    }
+                                }
+                                _ => {}
+                            }
+                            for &(m, margs, _, _) in &chain.modifiers {
+                                match (m, margs) {
+                                    ("buttons", [a]) => {
+                                        if let V2Expr::Tuple(_, items) = &a.value {
+                                            args.extend(items.iter().map(|v| ("dialog", v)));
+                                        }
+                                    }
+                                    (
+                                        "title" | "message" | "text" | "mode4_str" | "button1"
+                                        | "button2" | "button3",
+                                        [a],
+                                    ) => args.push(("dialog", &a.value)),
+                                    _ => {}
+                                }
+                            }
+                            return;
+                        }
+                        if crate::v2::lower::extract_builder_chain(x)
+                            .is_some_and(|c| c.noun == "Dialog")
+                        {
+                            return;
+                        }
                         args.extend(a.iter().map(|a| ("", &a.value)));
                     }
                     _ => {}
@@ -4722,10 +4766,13 @@ impl FileLinter<'_> {
                 other => {
                     // A loop body goes back to its test.
                     let looped = matches!(other, V2Stmt::While { .. } | V2Stmt::ForEach { .. });
-                    let block = matches!(
+                    let has_closure = matches!(
                         other,
-                        V2Stmt::WithLock { .. } | V2Stmt::Defer { .. } | V2Stmt::Animate { .. }
+                        V2Stmt::Expr { expr, .. } | V2Stmt::Let { init: expr, .. }
+                            if !crate::v2::specialize::closure_bodies(expr).is_empty()
                     );
+                    let block = matches!(other, V2Stmt::WithLock { .. } | V2Stmt::Defer { .. })
+                        || has_closure;
                     let cancel_loop = matches!(
                         other,
                         V2Stmt::While {
@@ -4735,13 +4782,17 @@ impl FileLinter<'_> {
                     );
                     self.in_block += usize::from(block);
                     self.in_cancel_loop += usize::from(cancel_loop);
-                    // An animation's event binding names the event in its handler.
                     let before = self.scope();
-                    if let V2Stmt::Animate {
-                        event: Some(event), ..
-                    } = other
-                    {
-                        self.bind_name(event, false);
+                    if let V2Stmt::Expr { expr, .. } | V2Stmt::Let { init: expr, .. } = other {
+                        let mut params = Vec::new();
+                        walk_expr(expr, &mut |x| {
+                            if let V2Expr::Closure { param, .. } = x {
+                                params.push(param.as_str());
+                            }
+                        });
+                        for p in params {
+                            self.bind_name(p, false);
+                        }
                     }
                     for b in stmt_blocks(other) {
                         self.lint_list(b, false, after || looped);
@@ -4884,6 +4935,7 @@ impl FileLinter<'_> {
             let parent = parents.get(&addr(x)).copied();
             self.untyped_engine_field(x, parent);
             self.object_tree_me_field(x, parent);
+            self.prefer_prelude_shorthand(x);
             match x {
                 V2Expr::Binary {
                     lhs,
@@ -5498,18 +5550,44 @@ impl FileLinter<'_> {
                         self.symbols.user_defined(n) && (self.in_template || self.user_fn(n));
                     user || !NON_YIELDING_CALLS.contains(&n.as_str())
                 }
+                V2Expr::Path(_, segs)
+                    if segs.len() == 2 && crate::v2::lower::is_builder_noun(&segs[0]) =>
+                {
+                    matches!(
+                        segs[0].as_str(),
+                        "Anim"
+                            | "Route"
+                            | "Snap"
+                            | "GoToRelative"
+                            | "Dialog"
+                            | "CreateObject"
+                            | "RunTreeByName"
+                    )
+                }
                 _ => true,
             },
-            V2Expr::MethodCall { method, .. } => !NON_YIELDING_METHODS.contains(&method.as_str()),
+            V2Expr::MethodCall { method, .. } => {
+                if let Some(chain) = crate::v2::lower::extract_builder_chain(e) {
+                    matches!(
+                        chain.noun,
+                        "Anim"
+                            | "Route"
+                            | "Snap"
+                            | "GoToRelative"
+                            | "Dialog"
+                            | "CreateObject"
+                            | "RunTreeByName"
+                    )
+                } else {
+                    !NON_YIELDING_METHODS.contains(&method.as_str())
+                }
+            }
             _ => false,
         };
         live.into_iter().any(|s| {
             let mut found = matches!(
                 s,
-                V2Stmt::Return { .. }
-                    | V2Stmt::ReturnError { .. }
-                    | V2Stmt::RawAir { .. }
-                    | V2Stmt::Animate { .. }
+                V2Stmt::Return { .. } | V2Stmt::ReturnError { .. } | V2Stmt::RawAir { .. }
             );
             for e in stmt_exprs(s) {
                 walk_expr(e, &mut |x| found |= yields(x));
@@ -6666,7 +6744,7 @@ impl FileLinter<'_> {
                 let v2 = if flags == 0 {
                     format!("remove_object({target})")
                 } else {
-                    format!("remove_object({target}, flags: {flags})")
+                    format!("remove_object({target}, {flags})")
                 };
                 let exact = format!("{v2};");
                 Some((v2, Some(exact)))
@@ -6739,31 +6817,52 @@ impl FileLinter<'_> {
                     });
                 (ok && dest).then(|| {
                     if local_dest {
-                        // `.air` reads `into:` as `dest:`, the only key v2 takes; a GUID
-                        // takes the name of a constant of its value in scope.
-                        let args: Vec<String> = args
-                            .iter()
-                            .enumerate()
-                            .map(|(i, a)| match a.split_once(':') {
-                                Some((k, v)) if k.trim() == "into" => {
-                                    format!("dest: {}", v.trim())
+                        let mut dest_expr = String::new();
+                        let mut guid_expr: Option<String> = None;
+                        for (i, a) in args.iter().enumerate().skip(1) {
+                            match a.split_once(':') {
+                                Some((k, v)) if matches!(k.trim(), "dest" | "into") => {
+                                    dest_expr = v.trim().to_owned();
                                 }
                                 Some((k, v)) if k.trim() == "guid" => {
-                                    match self.guid_const(v.trim()) {
-                                        Some(name) => format!("guid: {name}"),
-                                        None => (*a).to_owned(),
-                                    }
+                                    guid_expr = Some(
+                                        self.guid_const(v.trim())
+                                            .unwrap_or_else(|| v.trim().to_owned()),
+                                    );
                                 }
                                 None if i > 0 => {
-                                    self.guid_const(a).unwrap_or_else(|| (*a).to_owned())
+                                    guid_expr =
+                                        Some(self.guid_const(a).unwrap_or_else(|| (*a).to_owned()));
                                 }
-                                _ => (*a).to_owned(),
-                            })
-                            .collect();
-                        let call = format!("set_to_next({})", args.join(", "));
+                                _ => {}
+                            }
+                        }
+                        let (ctor, used_guid) = match (*mode, guid_expr.as_deref()) {
+                            ("guid" | "4", Some(g)) => (format!("SetToNext::guid({g})"), true),
+                            ("neighbor_guid" | "7", Some(g)) => {
+                                (format!("SetToNext::neighbor_guid({g})"), true)
+                            }
+                            ("all" | "0", _) => ("SetToNext::all()".to_owned(), false),
+                            ("person" | "1", _) => ("SetToNext::person()".to_owned(), false),
+                            ("non_person" | "2", _) => {
+                                ("SetToNext::non_person()".to_owned(), false)
+                            }
+                            ("part" | "tile" | "3", _) => ("SetToNext::part()".to_owned(), false),
+                            ("neighbor" | "5", _) => ("SetToNext::neighbor()".to_owned(), false),
+                            ("category" | "6", _) => ("SetToNext::category()".to_owned(), false),
+                            ("on_tile" | "8", _) => ("SetToNext::on_tile()".to_owned(), false),
+                            ("career" | "10", _) => ("SetToNext::career()".to_owned(), false),
+                            ("family" | "12", _) => ("SetToNext::family()".to_owned(), false),
+                            (other, _) => (format!("SetToNext::mode({other})"), false),
+                        };
+                        let guid_mod = match guid_expr {
+                            Some(g) if !used_guid => format!(".guid({g})"),
+                            _ => String::new(),
+                        };
+                        let call = format!("{ctor}{guid_mod}.step(&mut {dest_expr})");
                         (format!("`{call}`"), Some(format!("{call};")))
                     } else {
-                        ("set_to_next(.., dest: ..)".to_owned(), None)
+                        ("SetToNext::...step(&mut ..)".to_owned(), None)
                     }
                 })
             }
@@ -6835,21 +6934,49 @@ impl FileLinter<'_> {
                 {
                     return None;
                 }
-                let pad = if pads.is_empty() { "" } else { "padN: 0xNN" };
-                let exact_pads = pads
-                    .iter()
-                    .map(|(i, v)| format!("pad{i}: 0x{v:02x}"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
                 Some(match target {
-                    None => (
-                        format!("clear_motive_changes({pad})"),
-                        Some(format!("clear_motive_changes({exact_pads});")),
-                    ),
-                    Some((sound, target)) => (
-                        format!("play_sound(.., {target}, {pad})"),
-                        Some(format!("play_sound({sound}, {target}, {exact_pads});")),
-                    ),
+                    None => {
+                        if pads.is_empty() {
+                            (
+                                "clear_motive_changes()".to_owned(),
+                                Some("clear_motive_changes();".to_owned()),
+                            )
+                        } else {
+                            let mut arr = [0u8, 0, 0, 1, 0, 0, 0, 0];
+                            for &(i, v) in &pads {
+                                if usize::from(i) < 8 {
+                                    arr[usize::from(i)] = v;
+                                }
+                            }
+                            let bytes = arr
+                                .iter()
+                                .map(|b| {
+                                    if *b == 0 {
+                                        "0".to_owned()
+                                    } else {
+                                        format!("0x{b:02x}")
+                                    }
+                                })
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            (
+                                "clear_motive_changes([...])".to_owned(),
+                                Some(format!("clear_motive_changes([{bytes}]);")),
+                            )
+                        }
+                    }
+                    Some((sound, target)) => {
+                        let pad_chain = pads
+                            .iter()
+                            .map(|(i, v)| format!(".pad({i}, 0x{v:02x})"))
+                            .collect::<String>();
+                        (
+                            format!("PlaySound::new(..).on({target}).pad(..).play()"),
+                            Some(format!(
+                                "PlaySound::new({sound}).on({target}){pad_chain}.play();"
+                            )),
+                        )
+                    }
                 })
             }
             "reach" if free_call("reach") => {
@@ -6884,14 +7011,10 @@ impl FileLinter<'_> {
                     },
                 };
                 if mode == 1 {
-                    param(&format!("param[{p}]")).then(|| {
-                        (
-                            "reach(mode: 1, moves: .., slot: param[..])".to_owned(),
-                            None,
-                        )
-                    })
+                    param(&format!("param[{p}]"))
+                        .then(|| ("Reach::new(1).slot(param[..]).run()".to_owned(), None))
                 } else {
-                    (p == 0).then(|| ("reach(mode: .., moves: ..)".to_owned(), None))
+                    (p == 0).then(|| ("Reach::new(..).run()".to_owned(), None))
                 }
             }
             "remove_object"
@@ -7254,30 +7377,27 @@ impl FileLinter<'_> {
                 {
                     continue;
                 }
-                // `animate(.., local: x)` only writes `x`, unless its handler reads the
-                // event binding, which is the same frame word.
-                if let V2Stmt::Animate {
-                    args, event, body, ..
-                } = s
-                    && !self.user_fn("animate")
-                    && args
-                        .get(k)
-                        .is_some_and(|a| a.name.as_deref() == Some("local"))
-                    && is_ident(e, name)
+                // `Anim::...play_events(&mut x, |ev| { ... })` only writes `x`, unless its
+                // closure reads `ev`, which shares the same frame word.
+                if let Some(chain) = crate::v2::lower::extract_builder_chain(e)
+                    && chain.noun == "Anim"
+                    && chain.terminal == "play_events"
+                    && let [out_arg, closure_arg] = chain.terminal_args
+                    && let V2Expr::MutRef { inner, .. } = &out_arg.value
+                    && is_ident(inner, name)
+                    && let V2Expr::Closure { param, body, .. } = &closure_arg.value
                 {
-                    if let Some(event) = event {
-                        walk_stmts(body, &mut |t| {
-                            if let V2Stmt::RawAir { code, .. } = t {
-                                read |= raw_names(code, event);
-                            }
-                            for e in stmt_exprs(t) {
-                                read |= reads_ident(e, event, &|f| self.local_user_fn(f));
-                            }
-                        });
-                    }
+                    walk_stmts(body, &mut |t| {
+                        if let V2Stmt::RawAir { code, .. } = t {
+                            read |= raw_names(code, param);
+                        }
+                        for e in stmt_exprs(t) {
+                            read |= reads_ident(e, param, &|f| self.local_user_fn(f));
+                        }
+                    });
                     continue;
                 }
-                // `set_to_next(.., dest: x)` reads `x`; `random_into(x, ..)` only writes it.
+                // `SetToNext::...step(&mut x)` reads `x`; `random(&mut x, ..)` only writes it.
                 read |= reads_ident(e, name, &|f| self.local_user_fn(f));
             }
         });
@@ -7326,6 +7446,7 @@ impl FileLinter<'_> {
                         }
                     },
                     self.raw_edges,
+                    &self.enums,
                 )
         {
             // The initialized `let` keeps the declared type (`let c: ObjectId = 0;`).
@@ -8620,11 +8741,15 @@ fn is_simple_logic_leaf(e: &V2Expr) -> bool {
             op: V2BinOp::And | V2BinOp::Or,
             ..
         } => false,
-        V2Expr::If { .. } | V2Expr::Match { .. } | V2Expr::Block { .. } => false,
-        V2Expr::MethodCall { method, .. } if method == "run_functional" => false,
-        V2Expr::Call { callee, args, .. }
-            if matches!(callee.as_ref(), V2Expr::Ident(_, f) if f == "create_object")
-                && !args.iter().any(|a| a.name.as_deref() == Some("dest")) =>
+        V2Expr::If { .. }
+        | V2Expr::Match { .. }
+        | V2Expr::Block { .. }
+        | V2Expr::Closure { .. } => false,
+        V2Expr::MethodCall { method, .. }
+            if matches!(
+                method.as_str(),
+                "run_functional" | "run_functional_with_icon"
+            ) =>
         {
             false
         }
@@ -9408,31 +9533,27 @@ impl FileLinter<'_> {
             V2Expr::MethodCall { method, args, .. } => (method.as_str(), args, true),
             _ => return,
         };
-        let named = |key: &str| args.iter().find(|a| a.name.as_deref() == Some(key));
-        let positional = |k: usize| args.iter().filter(|a| a.name.is_none()).nth(k);
         match name {
             "can_afford" | "debit_funds" | "credit_funds" if !method || name != "can_afford" => {
-                if let Some(a) = named("category") {
+                if let Some(a) = args.get(1) {
                     self.engine_constant(&a.value, "engine", "BudgetCategory");
                 }
             }
             "generic_call" if !method => {
-                if let Some(a) = named("routine").or_else(|| positional(0)) {
+                if let Some(a) = args.first() {
                     self.engine_constant(&a.value, "engine", "GenericRoutine");
                 }
             }
             "refresh" if method => {
-                if let Some(a) = named("mode").or_else(|| positional(0)) {
+                if let Some(a) = args.first() {
                     self.engine_constant(&a.value, "engine", "RefreshMode");
                 }
             }
             "refresh" => {
-                if let Some(a) = named("target").or_else(|| positional(0)) {
+                if let Some(a) = args.first() {
                     self.engine_constant(&a.value, "engine", "RefreshTarget");
                 }
-                let mode =
-                    named("mode").or_else(|| positional(usize::from(named("target").is_none())));
-                if let Some(a) = mode {
+                if let Some(a) = args.get(1) {
                     self.engine_constant(&a.value, "engine", "RefreshMode");
                 }
             }
@@ -9847,14 +9968,6 @@ impl FileLinter<'_> {
         if parts.len() != args.len() {
             return;
         }
-        let named = |key: &str| args.iter().position(|a| a.name.as_deref() == Some(key));
-        let nth_positional = |k: usize| {
-            args.iter()
-                .enumerate()
-                .filter(|(_, a)| a.name.is_none())
-                .nth(k)
-                .map(|(i, _)| i)
-        };
         let ident = |i: usize| match &args[i].value {
             V2Expr::Ident(_, n) => Some(n.clone()),
             _ => None,
@@ -9862,39 +9975,28 @@ impl FileLinter<'_> {
         // The receiver, the method, and the argument texts it keeps.
         let (receiver, method, kept): (String, &str, Vec<String>) = match name.as_str() {
             "play_sound" => {
-                let Some(t) = named("target").or_else(|| nth_positional(1)) else {
+                if args.len() != 2 {
+                    return;
+                }
+                let Some(receiver) = ident(1) else {
                     return;
                 };
-                let Some(receiver) = ident(t) else {
-                    return;
-                };
-                let kept = (0..args.len())
-                    .filter(|&i| i != t)
-                    .map(|i| parts[i].to_owned());
-                (receiver, "play_sound", kept.collect())
+                (receiver, "play_sound", vec![parts[0].to_owned()])
             }
             "stop_all_sounds" => {
-                let Some(t) = named("target").or_else(|| nth_positional(0)) else {
-                    return;
-                };
                 if args.len() != 1 {
                     return;
                 }
-                let Some(receiver) = ident(t) else {
+                let Some(receiver) = ident(0) else {
                     return;
                 };
                 (receiver, "stop_all_sounds", Vec::new())
             }
             "refresh" => {
-                let Some(t) = named("target").or_else(|| nth_positional(0)) else {
+                if args.len() != 2 {
                     return;
-                };
-                let m = named("mode")
-                    .or_else(|| nth_positional(usize::from(named("target").is_none())));
-                let Some(m) = m.filter(|_| args.len() == 2) else {
-                    return;
-                };
-                let target = match &args[t].value {
+                }
+                let target = match &args[0].value {
                     V2Expr::Path(_, segs) if segs.len() == 2 && segs[0] == "RefreshTarget" => {
                         match segs[1].as_str() {
                             "Me" => Some(true),
@@ -9908,7 +10010,7 @@ impl FileLinter<'_> {
                     _ => return,
                 };
                 let receiver = match target {
-                    None => ident(t).unwrap_or_default(),
+                    None => ident(0).unwrap_or_default(),
                     Some(false) => "stack_obj".to_owned(),
                     // `me` of the tree: the object in its own tree, the Sim in a Sim's
                     // body, else (an inline helper runs in its caller's frame) `me`.
@@ -9918,28 +10020,10 @@ impl FileLinter<'_> {
                         _ => "me".to_owned(),
                     },
                 };
-                let mode_text = parts[m]
-                    .strip_prefix("mode:")
-                    .map_or(parts[m], str::trim_start);
-                (receiver, "refresh", vec![mode_text.to_owned()])
-            }
-            "push_interaction" => {
-                let Some(t) = named("object") else {
-                    return;
-                };
-                if args.iter().any(|a| a.name.is_none()) {
-                    return;
-                }
-                let Some(receiver) = ident(t) else {
-                    return;
-                };
-                let kept = (0..args.len())
-                    .filter(|&i| i != t)
-                    .map(|i| parts[i].to_owned());
-                (receiver, "push_interaction", kept.collect())
+                (receiver, "refresh", vec![parts[1].to_owned()])
             }
             "remove_object" => {
-                if args.first().is_none_or(|a| a.name.is_some()) {
+                if args.is_empty() || args.len() > 2 {
                     return;
                 }
                 let Some(receiver) = ident(0) else {
@@ -9955,6 +10039,101 @@ impl FileLinter<'_> {
         };
         let text = format!("{receiver}.{method}({})", kept.join(", "));
         self.propose_method(name, *name_at, start, end, text);
+    }
+
+    /// Proposes the 1-arg `std::prelude` convenience verb (`animate(clip)`, `route_to(slot)`,
+    /// `snap(slot)`) for zero-option builder chains (`Anim::new(clip).play()`,
+    /// `Route::to(slot).run()`, `Snap::to(slot).run()`) when the prelude verb is not shadowed.
+    fn prefer_prelude_shorthand(&mut self, expr: &V2Expr) {
+        if self.in_template {
+            return;
+        }
+        let V2Expr::MethodCall {
+            span: term_span,
+            receiver,
+            method,
+            type_args: term_targs,
+            args: term_args,
+        } = expr
+        else {
+            return;
+        };
+        if !term_targs.is_empty() || !term_args.is_empty() {
+            return;
+        }
+        let V2Expr::Call {
+            span: ctor_open,
+            callee,
+            type_args: ctor_targs,
+            args: ctor_args,
+        } = receiver.as_ref()
+        else {
+            return;
+        };
+        if !ctor_targs.is_empty() || ctor_args.len() != 1 {
+            return;
+        }
+        let V2Expr::Path(noun_span, segs) = callee.as_ref() else {
+            return;
+        };
+        if segs.len() != 2 {
+            return;
+        }
+        let (rule_name, verb) = match (segs[0].as_str(), segs[1].as_str(), method.as_str()) {
+            ("Anim", "new", "play") => {
+                // `std::prelude::animate(clip: i16)` accepts signed i16 (<= 32767).
+                if matches!(ctor_args[0].value, V2Expr::Int(_, v) if v > 32767) {
+                    return;
+                }
+                (PREFER_ANIMATE_SHORTHAND, "animate")
+            }
+            ("Route", "to", "run") => (PREFER_ROUTE_TO_SHORTHAND, "route_to"),
+            ("Snap", "to", "run") => (PREFER_SNAP_SHORTHAND, "snap"),
+            _ => return,
+        };
+        if self.user_fn(verb)
+            || self.bound.contains(verb)
+            || self.sim_bindings.contains(verb)
+            || self.const_names.contains(verb)
+        {
+            return;
+        }
+        let src = self.source;
+        let (Some(start), Some(ctor_lparen), Some(term_at)) = (
+            self.offset(*noun_span),
+            self.offset(*ctor_open),
+            self.offset(*term_span),
+        ) else {
+            return;
+        };
+        let Some(ctor_end) = group_end(src, ctor_lparen) else {
+            return;
+        };
+        // Find the `(` of `.play()` / `.run()` starting at `term_at`.
+        let Some(rel_open) = src[term_at..].find('(') else {
+            return;
+        };
+        let Some(end) = group_end(src, term_at + rel_open) else {
+            return;
+        };
+        let arg_text = src[ctor_lparen + 1..ctor_end - 1].trim();
+        let replacement = format!("{verb}({arg_text})");
+        self.propose(
+            rule_name,
+            *noun_span,
+            format!(
+                "`{}::{}({arg_text}).{method}()` can be written as `{replacement}`",
+                segs[0], segs[1]
+            ),
+            format!("write `{replacement}`; `std::prelude::{verb}` builds the same primitive"),
+            replacement.clone(),
+            vec![TextEdit {
+                start,
+                end,
+                replacement,
+            }],
+            None,
+        );
     }
 
     fn propose_method(&mut self, name: &str, at: Span, start: usize, end: usize, text: String) {
@@ -9984,7 +10163,12 @@ fn jumps_out(list: &[V2Stmt]) -> bool {
                 None => loops == 0,
                 Some(l) => !labels.contains(l),
             },
-            V2Stmt::Defer { .. } | V2Stmt::Animate { .. } => false,
+            V2Stmt::Defer { .. } => false,
+            V2Stmt::Expr { expr, .. } | V2Stmt::Let { init: expr, .. }
+                if !crate::v2::specialize::closure_bodies(expr).is_empty() =>
+            {
+                false
+            }
             _ => {
                 let (is_loop, label) = match s {
                     V2Stmt::While { label, .. } | V2Stmt::ForEach { label, .. } => {
@@ -10020,14 +10204,14 @@ fn keeps_entry_object(body: &[V2Stmt]) -> bool {
         for e in stmt_exprs(s) {
             walk_expr(e, &mut |x| {
                 found |= match x {
-                    V2Expr::Call { callee, .. } => [
-                        "find_best_object",
-                        "make_new_character",
-                        "set_to_next",
-                        "create_object",
-                    ]
-                    .iter()
-                    .any(|n| is_ident(callee, n)),
+                    V2Expr::Call { callee, .. } => ["find_best_object", "make_new_character"]
+                        .iter()
+                        .any(|n| is_ident(callee, n)),
+                    V2Expr::MethodCall { .. } => crate::v2::lower::extract_builder_chain(x)
+                        .is_some_and(|c| {
+                            (c.noun == "SetToNext" && c.terminal == "step")
+                                || (c.noun == "CreateObject" && c.terminal == "spawn_into_stack")
+                        }),
                     V2Expr::MutRef { inner, .. } => is_ident(inner, "stack_obj"),
                     _ => false,
                 };
@@ -10045,82 +10229,796 @@ fn first_unassigned_read(
     name: &str,
     user: &dyn Fn(&str) -> bool,
     raw_edges: bool,
+    enums: &BTreeMap<String, Option<Vec<String>>>,
 ) -> Option<Span> {
+    #[derive(Clone, Copy)]
     enum Event {
         Read(Span),
+        /// Definite assignment on every normal-exit path (via an actual assignment / out-write).
         Write,
+        /// Definite assignment on normal fallthrough ONLY because an alternative branch exited
+        /// early (e.g. `if !try_get(&mut x) { break 'done; }`, or a `match` arm that `break`s).
+        /// Counts as initialized for subsequent statements in the same block, but is dropped at a
+        /// block/loop boundary when an unassigned `break` targets that boundary.
+        GuardWrite,
+        /// Assignment on some (not all) paths (e.g. `if c { x = 1; }` without `else`),
+        /// kept separate from definite `Write` so outer `match` / `for` joins do not treat it
+        /// as guaranteed initialization.
+        MayWrite,
         /// A new binding of the name: what follows reads that one.
         Shadow,
     }
-    /// A builtin call whose arguments may name a local it writes.
-    fn call_events(
-        callee: &str,
-        args: &[CallArg],
-        name: &str,
-        user: &dyn Fn(&str) -> bool,
-        out: &mut Vec<Event>,
-    ) {
-        let mut writes = false;
-        for (k, a) in args.iter().enumerate() {
-            if writes_arg(callee, args, k) && is_ident(&a.value, name) {
-                writes = true;
-                // `set_to_next(.., dest: x)` starts from the cursor in `x`.
-                if reads_written_arg(callee, args, k) {
-                    out.push(Event::Read(a.value.span()));
+    type FlagWrites = BTreeMap<String, (bool, bool)>;
+    /// Labels of `break` statements executed while `name` is still unassigned (`None` = unlabelled
+    /// `break` targeting the innermost enclosing loop).
+    type UnwrittenBreaks = BTreeSet<Option<String>>;
+
+    /// Summarizes a sub-block/branch/arm's event stream before any `Shadow`: returns the first
+    /// `Read` if no write preceded it, otherwise the strongest write guarantee (`Write` >
+    /// `GuardWrite` > `MayWrite`), so e.g. `[MayWrite, Write]` summarizes as definite `Write`.
+    fn summarize_events(ev: &[Event]) -> Option<Event> {
+        let mut best: Option<Event> = None;
+        for &e in ev {
+            match e {
+                Event::Shadow => break,
+                Event::Read(at) => {
+                    if best.is_none() {
+                        return Some(Event::Read(at));
+                    }
                 }
-            } else {
-                expr_events(&a.value, name, user, out);
+                Event::Write => best = Some(Event::Write),
+                Event::GuardWrite => {
+                    if !matches!(best, Some(Event::Write)) {
+                        best = Some(Event::GuardWrite);
+                    }
+                }
+                Event::MayWrite => {
+                    if best.is_none() {
+                        best = Some(Event::MayWrite);
+                    }
+                }
             }
         }
-        if writes {
-            out.push(Event::Write);
+        best
+    }
+
+    #[derive(Clone, Copy)]
+    struct Cx<'a> {
+        name: &'a str,
+        user: &'a dyn Fn(&str) -> bool,
+        raw_edges: bool,
+        enums: &'a BTreeMap<String, Option<Vec<String>>>,
+        in_loop: bool,
+    }
+
+    fn is_exhaustive_match(
+        scrutinee: &V2Expr,
+        arms: &[crate::v2::ast::MatchArm],
+        enums: &BTreeMap<String, Option<Vec<String>>>,
+    ) -> bool {
+        if arms
+            .iter()
+            .any(|a| matches!(a.pattern, MatchPattern::Wildcard(_)))
+            || crate::v2::lower::extract_builder_chain(scrutinee)
+                .is_some_and(|c| c.noun == "Dialog" && c.terminal == "show")
+        {
+            return true;
+        }
+        fn collect_enum_variants<'a>(
+            pat: &'a MatchPattern,
+            enum_name: &mut Option<&'a str>,
+            seen: &mut BTreeSet<&'a str>,
+        ) -> bool {
+            match pat {
+                MatchPattern::Path(_, segs) if segs.len() == 2 => {
+                    match *enum_name {
+                        Some(prev) if prev != segs[0].as_str() => return false,
+                        None => *enum_name = Some(segs[0].as_str()),
+                        _ => {}
+                    }
+                    seen.insert(segs[1].as_str());
+                    true
+                }
+                MatchPattern::Or(_, alts) => alts
+                    .iter()
+                    .all(|p| collect_enum_variants(p, enum_name, seen)),
+                _ => false,
+            }
+        }
+        let mut enum_name: Option<&str> = None;
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        if arms
+            .iter()
+            .all(|arm| collect_enum_variants(&arm.pattern, &mut enum_name, &mut seen))
+            && let Some(en) = enum_name
+            && let Some(Some(variants)) = enums.get(en)
+            && !variants.is_empty()
+            && variants.iter().all(|v| seen.contains(v.as_str()))
+        {
+            return true;
+        }
+        fn collect_i16_ranges(pat: &MatchPattern, out: &mut Vec<(i32, i32)>) {
+            match pat {
+                MatchPattern::Int(_, n) => out.push((i32::from(*n), i32::from(*n))),
+                MatchPattern::Range(_, lo, hi) => out.push((i32::from(*lo), i32::from(*hi))),
+                MatchPattern::Or(_, alts) => {
+                    for p in alts {
+                        collect_i16_ranges(p, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut ranges = Vec::new();
+        for arm in arms {
+            collect_i16_ranges(&arm.pattern, &mut ranges);
+        }
+        if !ranges.is_empty() {
+            ranges.sort_unstable();
+            let mut next = i32::from(i16::MIN);
+            for (lo, hi) in ranges {
+                if lo > next {
+                    break;
+                }
+                next = next.max(hi + 1);
+            }
+            if next > i32::from(i16::MAX) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether every path through `s` leaves the current statement list (`return`, `panic!()`,
+    /// any `break`, or any `continue`), using [`is_exhaustive_match`] so closed enum matches are
+    /// recognized alongside wildcard and dialog matches.
+    fn stmt_leaves_any(s: &V2Stmt, enums: &BTreeMap<String, Option<Vec<String>>>) -> bool {
+        let all_leave = |list: &[V2Stmt]| list.iter().any(|st| stmt_leaves_any(st, enums));
+        match s {
+            V2Stmt::Return { .. }
+            | V2Stmt::ReturnError { .. }
+            | V2Stmt::Break { .. }
+            | V2Stmt::Continue { .. } => true,
+            V2Stmt::If {
+                then_body,
+                else_body,
+                ..
+            }
+            | V2Stmt::IfLetSome {
+                then_body,
+                else_body,
+                ..
+            } => !else_body.is_empty() && all_leave(then_body) && all_leave(else_body),
+            V2Stmt::Match {
+                scrutinee, arms, ..
+            } => {
+                !arms.is_empty()
+                    && is_exhaustive_match(scrutinee, arms, enums)
+                    && arms.iter().all(|a| all_leave(&a.body))
+            }
+            V2Stmt::Block { label, body, .. } => all_leave(body) && !jumps_to(body, label),
+            V2Stmt::WithLock { body, .. } => all_leave(body),
+            _ => false,
         }
     }
-    fn expr_events(e: &V2Expr, name: &str, user: &dyn Fn(&str) -> bool, out: &mut Vec<Event>) {
-        if let V2Expr::MutRef { inner, .. } = e
-            && is_ident(inner, name)
-        {
-            out.push(Event::Write);
-            return;
-        }
-        // A `mode:` name is not a read of a binding of that name.
-        if let Some(args) = create_object_args(e, user) {
-            for a in args.iter().filter(|a| !is_create_mode_name(a)) {
-                expr_events(&a.value, name, user, out);
+
+    fn builder_has_mut_out(chain: &crate::v2::lower::BuilderChain<'_>, name: &str) -> bool {
+        chain
+            .terminal_args
+            .iter()
+            .any(|a| matches!(&a.value, V2Expr::MutRef { inner, .. } if is_ident(inner, name)))
+    }
+
+    /// Outcome of a condition edge for definite-initialization analysis of `name`.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum CondWrite {
+        /// This boolean outcome cannot be reached (e.g., `false` evaluating to `true`, or a
+        /// diverging `if`/`match` arm). Acts as the identity element for path merges without
+        /// pretending an unreachable edge actually wrote `name`.
+        Unreachable,
+        /// Every reachable path yielding this outcome definitely wrote `name`.
+        Written,
+        /// Some reachable path yielding this outcome may leave `name` unwritten.
+        Unknown,
+    }
+
+    impl CondWrite {
+        /// Sequential conjunction along one execution path (`a` then `b`).
+        fn seq(self, other: Self) -> Self {
+            match (self, other) {
+                (Self::Unreachable, _) | (_, Self::Unreachable) => Self::Unreachable,
+                (Self::Written, _) | (_, Self::Written) => Self::Written,
+                (Self::Unknown, Self::Unknown) => Self::Unknown,
             }
+        }
+
+        /// Merge across two alternative paths reaching the same boolean outcome.
+        fn merge(self, other: Self) -> Self {
+            match (self, other) {
+                (Self::Unreachable, x) | (x, Self::Unreachable) => x,
+                (Self::Written, Self::Written) => Self::Written,
+                _ => Self::Unknown,
+            }
+        }
+    }
+
+    fn scan_builder_non_out_args(
+        chain: &crate::v2::lower::BuilderChain<'_>,
+        cx: &Cx<'_>,
+        flags: &mut FlagWrites,
+        out: &mut Vec<Event>,
+        breaks: &mut UnwrittenBreaks,
+    ) {
+        let name = cx.name;
+        for a in chain.ctor_args {
+            expr_events(&a.value, cx, flags, out, breaks);
+        }
+        for &(_, margs, _, _) in &chain.modifiers {
+            for a in margs {
+                expr_events(&a.value, cx, flags, out, breaks);
+            }
+        }
+        for a in chain.terminal_args {
+            if let V2Expr::MutRef { inner, .. } = &a.value
+                && is_ident(inner, name)
+            {
+                flags.remove(name);
+            } else {
+                expr_events(&a.value, cx, flags, out, breaks);
+            }
+        }
+    }
+
+    fn invalidate_mutated_expr_flags(e: &V2Expr, flags: &mut FlagWrites) {
+        if flags.is_empty() {
             return;
         }
+        walk_expr(e, &mut |x| match x {
+            V2Expr::MutRef { inner, .. } => {
+                if let V2Expr::Ident(_, k) = inner.as_ref() {
+                    flags.remove(k.as_str());
+                }
+            }
+            V2Expr::Closure { body, .. } | V2Expr::Block { body, .. } => {
+                for s in body {
+                    invalidate_mutated_flags(s, flags);
+                }
+            }
+            _ => {}
+        });
+    }
+
+    fn invalidate_mutated_flags(s: &V2Stmt, flags: &mut FlagWrites) {
+        if flags.is_empty() {
+            return;
+        }
+        match s {
+            V2Stmt::RawAir { .. } => {
+                flags.clear();
+                return;
+            }
+            V2Stmt::Assign {
+                target: V2Expr::Ident(_, k),
+                ..
+            } => {
+                flags.remove(k.as_str());
+            }
+            V2Stmt::Let { name, .. }
+            | V2Stmt::LetSome { name, .. }
+            | V2Stmt::LetUninit { name, .. } => {
+                flags.remove(name.as_str());
+            }
+            V2Stmt::WithLock {
+                lock_expr: V2Expr::Ident(_, k),
+                ..
+            } => {
+                flags.remove(k.as_str());
+            }
+            _ => {}
+        }
+        for e in stmt_exprs(s) {
+            invalidate_mutated_expr_flags(e, flags);
+        }
+        for b in nested_lists(s) {
+            for inner in b {
+                invalidate_mutated_flags(inner, flags);
+            }
+        }
+    }
+
+    /// Scans `e` in a single linear bottom-up pass, mutating `flags` in-place to reflect any
+    /// flag invalidations caused by evaluating `e`, recording read/write events for `cx.name`
+    /// into `out` and any unassigned `break` targets into `breaks`, and returning
+    /// `(on_true, on_false)` write guarantees for `e`'s boolean exits.
+    fn expr_events(
+        e: &V2Expr,
+        cx: &Cx<'_>,
+        flags: &mut FlagWrites,
+        out: &mut Vec<Event>,
+        breaks: &mut UnwrittenBreaks,
+    ) -> (CondWrite, CondWrite) {
+        let (name, user) = (cx.name, cx.user);
+        match e {
+            V2Expr::Bool(_, true) => return (CondWrite::Unknown, CondWrite::Unreachable),
+            V2Expr::Bool(_, false) => return (CondWrite::Unreachable, CondWrite::Unknown),
+            V2Expr::Block { body, .. } => {
+                stmt_events(body, true, cx, flags, out, breaks);
+                let leaves = !cx.raw_edges && body.iter().any(|s| stmt_leaves_any(s, cx.enums));
+                return if leaves {
+                    (CondWrite::Unreachable, CondWrite::Unreachable)
+                } else {
+                    (CondWrite::Unknown, CondWrite::Unknown)
+                };
+            }
+            V2Expr::Closure { .. } => return (CondWrite::Unknown, CondWrite::Unknown),
+            V2Expr::Unary {
+                op: V2UnaryOp::Not,
+                inner,
+                ..
+            } => {
+                let (t, f) = expr_events(inner, cx, flags, out, breaks);
+                return (f, t);
+            }
+            // Short-circuit `&&` / `||`: `rhs` runs only when `lhs` takes its continuing edge, so
+            // dead (`Unreachable`) or already-written (`Written`) edges skip `rhs` read reporting,
+            // and `rhs` sees `flags` already updated in-place by `lhs` in O(1) extra work.
+            V2Expr::Binary {
+                lhs,
+                op: op @ (V2BinOp::And | V2BinOp::Or),
+                rhs,
+                ..
+            } => {
+                let (lt, lf) = expr_events(lhs, cx, flags, out, breaks);
+                let mut rhs_flags = flags.clone();
+                let mut rhs_ev = Vec::new();
+                let rhs_entry = if matches!(op, V2BinOp::And) { lt } else { lf };
+                let mut rhs_breaks = UnwrittenBreaks::new();
+                let (rt, rf) = expr_events(rhs, cx, &mut rhs_flags, &mut rhs_ev, &mut rhs_breaks);
+                if rhs_entry == CondWrite::Unknown {
+                    breaks.extend(rhs_breaks);
+                }
+                flags.retain(|k, _| rhs_flags.contains_key(k));
+                if rhs_entry == CondWrite::Unknown
+                    && let Some(Event::Read(at)) = rhs_ev.first()
+                {
+                    out.push(Event::Read(*at));
+                }
+                let res = if matches!(op, V2BinOp::And) {
+                    (lt.seq(rt), lf.merge(lt.seq(rf)))
+                } else {
+                    (lt.merge(lf.seq(rt)), lf.seq(rf))
+                };
+                if res.0.merge(res.1) == CondWrite::Written {
+                    out.push(Event::Write);
+                }
+                return res;
+            }
+            // `expr?` exits on false, so any write guaranteed on `expr == true` holds on fallthrough.
+            V2Expr::Try { inner, .. } => {
+                let (t, _) = expr_events(inner, cx, flags, out, breaks);
+                if t == CondWrite::Written {
+                    out.push(Event::Write);
+                }
+                return (t, t);
+            }
+            // Expression `if c { a } else { b }`: each arm sees the condition edge that enters it
+            // and `flags` already updated by `cond`.
+            V2Expr::If {
+                cond,
+                then_value,
+                else_value,
+                ..
+            } => {
+                let (ct, cf) = expr_events(cond, cx, flags, out, breaks);
+                let mut t_flags = flags.clone();
+                let mut t_ev = Vec::new();
+                let mut t_breaks = UnwrittenBreaks::new();
+                let (tt, tf) = expr_events(then_value, cx, &mut t_flags, &mut t_ev, &mut t_breaks);
+                if ct == CondWrite::Unknown {
+                    breaks.extend(t_breaks);
+                    if let Some(Event::Read(at)) = t_ev.first() {
+                        out.push(Event::Read(*at));
+                    }
+                }
+                let mut e_flags = flags.clone();
+                let mut e_ev = Vec::new();
+                let mut e_breaks = UnwrittenBreaks::new();
+                let (et, ef) = expr_events(else_value, cx, &mut e_flags, &mut e_ev, &mut e_breaks);
+                if cf == CondWrite::Unknown {
+                    breaks.extend(e_breaks);
+                    if let Some(Event::Read(at)) = e_ev.first() {
+                        out.push(Event::Read(*at));
+                    }
+                }
+                flags.retain(|k, _| t_flags.contains_key(k) && e_flags.contains_key(k));
+                let t_sum = summarize_events(&t_ev);
+                let e_sum = summarize_events(&e_ev);
+                let arm_write = |entry: CondWrite, arm: &V2Expr, sum: Option<Event>| match entry {
+                    CondWrite::Unreachable => CondWrite::Unreachable,
+                    CondWrite::Written => CondWrite::Written,
+                    CondWrite::Unknown => {
+                        if matches!(sum, Some(Event::Write | Event::GuardWrite)) {
+                            CondWrite::Written
+                        } else if let V2Expr::Block { body, .. } = arm
+                            && !cx.raw_edges
+                            && body.iter().any(|s| stmt_leaves_any(s, cx.enums))
+                        {
+                            CondWrite::Unreachable
+                        } else {
+                            CondWrite::Unknown
+                        }
+                    }
+                };
+                let then_w = arm_write(ct, then_value, t_sum);
+                let else_w = arm_write(cf, else_value, e_sum);
+                if then_w.merge(else_w) == CondWrite::Written {
+                    let used_guard = then_w == CondWrite::Unreachable
+                        || else_w == CondWrite::Unreachable
+                        || matches!(t_sum, Some(Event::GuardWrite))
+                        || matches!(e_sum, Some(Event::GuardWrite));
+                    out.push(if used_guard {
+                        Event::GuardWrite
+                    } else {
+                        Event::Write
+                    });
+                }
+                return (ct.seq(tt).merge(cf.seq(et)), ct.seq(tf).merge(cf.seq(ef)));
+            }
+            // Expression `match scrutinee { ... }`: `flags` already updated by `scrutinee`;
+            // isolate each arm's events so one arm's write cannot mask another, while propagating
+            // unassigned `break` targets to the enclosing block/loop.
+            V2Expr::Match {
+                scrutinee, arms, ..
+            } => {
+                let (st, sf) = expr_events(scrutinee, cx, flags, out, breaks);
+                let scrut_wrote = st.merge(sf) == CondWrite::Written;
+                if arms.is_empty() {
+                    return if scrut_wrote {
+                        (CondWrite::Written, CondWrite::Written)
+                    } else {
+                        (CondWrite::Unknown, CondWrite::Unknown)
+                    };
+                }
+                let mut res_t = CondWrite::Unreachable;
+                let mut res_f = CondWrite::Unreachable;
+                let mut all_w = CondWrite::Unreachable;
+                let mut any_guard = false;
+                let mut merged_flags = flags.clone();
+                for arm in arms {
+                    let mut a_flags = flags.clone();
+                    let mut a_ev = Vec::new();
+                    let mut a_breaks = UnwrittenBreaks::new();
+                    let (at, af) =
+                        expr_events(&arm.value, cx, &mut a_flags, &mut a_ev, &mut a_breaks);
+                    let a_sum = summarize_events(&a_ev);
+                    merged_flags.retain(|k, _| a_flags.contains_key(k));
+                    if !scrut_wrote {
+                        breaks.extend(a_breaks);
+                        if let Some(Event::Read(pos)) = a_sum {
+                            out.push(Event::Read(pos));
+                        }
+                    }
+                    let arm_w =
+                        if scrut_wrote || matches!(a_sum, Some(Event::Write | Event::GuardWrite)) {
+                            if !scrut_wrote && matches!(a_sum, Some(Event::GuardWrite)) {
+                                any_guard = true;
+                            }
+                            CondWrite::Written
+                        } else if let V2Expr::Block { body, .. } = &arm.value
+                            && !cx.raw_edges
+                            && body.iter().any(|s| stmt_leaves_any(s, cx.enums))
+                        {
+                            any_guard = true;
+                            CondWrite::Unreachable
+                        } else {
+                            CondWrite::Unknown
+                        };
+                    all_w = all_w.merge(arm_w);
+                    res_t = res_t.merge(if scrut_wrote {
+                        CondWrite::Written.seq(at)
+                    } else {
+                        at
+                    });
+                    res_f = res_f.merge(if scrut_wrote {
+                        CondWrite::Written.seq(af)
+                    } else {
+                        af
+                    });
+                }
+                *flags = merged_flags;
+                if all_w == CondWrite::Written {
+                    out.push(if any_guard {
+                        Event::GuardWrite
+                    } else {
+                        Event::Write
+                    });
+                }
+                return (res_t, res_f);
+            }
+            _ => {}
+        }
+        if let Some(chain) = crate::v2::lower::extract_builder_chain(e) {
+            // `SetToNext::...step(&mut cursor)` reads `cursor` before writing it.
+            if chain.noun == "SetToNext" && chain.terminal == "step" {
+                let mut writes_name = false;
+                for a in chain.ctor_args {
+                    expr_events(&a.value, cx, flags, out, breaks);
+                }
+                for &(_, margs, _, _) in &chain.modifiers {
+                    for a in margs {
+                        expr_events(&a.value, cx, flags, out, breaks);
+                    }
+                }
+                for a in chain.terminal_args {
+                    if let V2Expr::MutRef { inner, .. } = &a.value
+                        && is_ident(inner, name)
+                    {
+                        flags.remove(name);
+                        out.push(Event::Read(inner.span()));
+                        out.push(Event::Write);
+                        writes_name = true;
+                    } else {
+                        expr_events(&a.value, cx, flags, out, breaks);
+                    }
+                }
+                return if writes_name {
+                    (CondWrite::Written, CondWrite::Written)
+                } else {
+                    (CondWrite::Unknown, CondWrite::Unknown)
+                };
+            }
+            // `CreateObject::...at(here)` is a mode name, not a variable read.
+            if chain.noun == "CreateObject" {
+                for a in chain.ctor_args {
+                    expr_events(&a.value, cx, flags, out, breaks);
+                }
+                for &(m, margs, _, _) in &chain.modifiers {
+                    if matches!(m, "at" | "mode")
+                        && matches!(margs, [a] if matches!(a.value, V2Expr::Ident(..)))
+                    {
+                        continue;
+                    }
+                    for a in margs {
+                        expr_events(&a.value, cx, flags, out, breaks);
+                    }
+                }
+                for a in chain.terminal_args {
+                    expr_events(&a.value, cx, flags, out, breaks);
+                }
+                return (CondWrite::Unknown, CondWrite::Unknown);
+            }
+            // `Rel::...try_get(&mut x)` writes `x` only when it returns true.
+            if chain.noun == "Rel"
+                && chain.terminal == "try_get"
+                && builder_has_mut_out(&chain, name)
+            {
+                scan_builder_non_out_args(&chain, cx, flags, out, breaks);
+                return (CondWrite::Written, CondWrite::Unknown);
+            }
+            // `Anim::...step(&mut x)` writes `x` only on the event (`false`) edge;
+            // `Anim::...play(&mut x)` / `.play_events(&mut x, ..)` can complete without writing
+            // `x` (e.g., clip 0, `events(0)`, or resuming an already-playing clip).
+            if chain.noun == "Anim"
+                && matches!(chain.terminal, "step" | "play" | "play_events")
+                && builder_has_mut_out(&chain, name)
+            {
+                scan_builder_non_out_args(&chain, cx, flags, out, breaks);
+                return if chain.terminal == "step" {
+                    (CondWrite::Unknown, CondWrite::Written)
+                } else {
+                    (CondWrite::Unknown, CondWrite::Unknown)
+                };
+            }
+            // Any other builder chain with `&mut name`: scan arguments before recording the write.
+            if builder_has_mut_out(&chain, name) {
+                scan_builder_non_out_args(&chain, cx, flags, out, breaks);
+                out.push(Event::Write);
+                return (CondWrite::Written, CondWrite::Written);
+            }
+        }
+        // `inc_lt(&mut x, n)` / `dec_gt(&mut x, n)` reads `x` before writing it.
         if let V2Expr::Call { callee, args, .. } = e
             && let V2Expr::Ident(_, f) = callee.as_ref()
-            && LOCAL_WRITING_BUILTINS.contains(&f.as_str())
+            && matches!(f.as_str(), "inc_lt" | "dec_gt")
             && !user(f)
         {
-            call_events(f, args, name, user, out);
-            return;
+            let mut writes_name = false;
+            for (k, a) in args.iter().enumerate() {
+                if k == 0
+                    && let V2Expr::MutRef { inner, .. } = &a.value
+                    && is_ident(inner, name)
+                {
+                    flags.remove(name);
+                    out.push(Event::Read(inner.span()));
+                    out.push(Event::Write);
+                    writes_name = true;
+                } else {
+                    expr_events(&a.value, cx, flags, out, breaks);
+                }
+            }
+            return if writes_name {
+                (CondWrite::Written, CondWrite::Written)
+            } else {
+                (CondWrite::Unknown, CondWrite::Unknown)
+            };
         }
-        if is_ident(e, name) {
-            out.push(Event::Read(e.span()));
-            return;
+        // Call arguments are evaluated before the call writes any `&mut name` out-parameter.
+        if let V2Expr::Call { callee, args, .. } = e {
+            expr_events(callee, cx, flags, out, breaks);
+            let mut writes_name = false;
+            for a in args {
+                if let V2Expr::MutRef { inner, .. } = &a.value {
+                    if let V2Expr::Ident(_, k) = inner.as_ref() {
+                        flags.remove(k.as_str());
+                    }
+                    if is_ident(inner, name) {
+                        writes_name = true;
+                    } else {
+                        expr_events(inner, cx, flags, out, breaks);
+                    }
+                } else {
+                    expr_events(&a.value, cx, flags, out, breaks);
+                }
+            }
+            if writes_name {
+                out.push(Event::Write);
+                return (CondWrite::Written, CondWrite::Written);
+            }
+            return (CondWrite::Unknown, CondWrite::Unknown);
         }
+        if let V2Expr::MutRef { inner, .. } = e {
+            if let V2Expr::Ident(_, k) = inner.as_ref() {
+                flags.remove(k.as_str());
+            }
+            if is_ident(inner, name) {
+                out.push(Event::Write);
+                return (CondWrite::Written, CondWrite::Written);
+            }
+            return expr_events(inner, cx, flags, out, breaks);
+        }
+        if let V2Expr::Ident(_, id) = e {
+            if id == name {
+                out.push(Event::Read(e.span()));
+                return (CondWrite::Unknown, CondWrite::Unknown);
+            }
+            let (t, f) = flags.get(id.as_str()).copied().unwrap_or((false, false));
+            return (
+                if t {
+                    CondWrite::Written
+                } else {
+                    CondWrite::Unknown
+                },
+                if f {
+                    CondWrite::Written
+                } else {
+                    CondWrite::Unknown
+                },
+            );
+        }
+        let mut any_wrote = false;
         for c in subexprs(e) {
-            expr_events(c, name, user, out);
+            let (ct, cf) = expr_events(c, cx, flags, out, breaks);
+            any_wrote |= ct.merge(cf) == CondWrite::Written;
+        }
+        if any_wrote {
+            (CondWrite::Written, CondWrite::Written)
+        } else {
+            (CondWrite::Unknown, CondWrite::Unknown)
         }
     }
+
+    fn scan_expr_closures(
+        expr: &V2Expr,
+        cx: &Cx<'_>,
+        flags: &FlagWrites,
+        out: &mut Vec<Event>,
+        breaks: &mut UnwrittenBreaks,
+    ) {
+        let name = cx.name;
+        // If this expression is `Anim::...play_events(&mut name, |ev| { body })`, an event just
+        // fired before `body` runs, so `name` is already initialized inside `body`.
+        let anim_writes_name_on_entry =
+            crate::v2::lower::extract_builder_chain(expr).is_some_and(|c| {
+                c.noun == "Anim" && c.terminal == "play_events" && builder_has_mut_out(&c, name)
+            });
+        let mut closures = Vec::new();
+        walk_expr(expr, &mut |x| {
+            if let V2Expr::Closure { param, body, .. } = x {
+                closures.push((param.as_str(), body.as_slice()));
+            }
+        });
+        let cx_loop = Cx {
+            in_loop: true,
+            ..*cx
+        };
+        for (param, body) in closures {
+            if param != name && !anim_writes_name_on_entry {
+                // An animation handler may run zero or multiple times: invalidate flags mutated
+                // anywhere in the handler before scanning, and forward only an unassigned read
+                // (never a guaranteed post-call write).
+                let mut body_ev = Vec::new();
+                let mut sub_flags = flags.clone();
+                for bs in body {
+                    invalidate_mutated_flags(bs, &mut sub_flags);
+                }
+                let mut body_breaks = UnwrittenBreaks::new();
+                stmt_events(
+                    body,
+                    true,
+                    &cx_loop,
+                    &mut sub_flags,
+                    &mut body_ev,
+                    &mut body_breaks,
+                );
+                body_breaks.remove(&None);
+                breaks.extend(body_breaks);
+                if let Some(Event::Read(at)) = body_ev.first() {
+                    out.push(Event::Read(*at));
+                }
+            }
+        }
+    }
+
     /// `nested`: `list` is inside the one the binding is read in, so a `defer` of `list` runs
     /// at the end of a scope that statements after `list` follow.
-    fn stmt_events(list: &[V2Stmt], nested: bool, cx: &Cx<'_>, out: &mut Vec<Event>) {
-        let (name, user) = (cx.name, cx.user);
-        let mut deferred_write = false;
+    fn stmt_events(
+        list: &[V2Stmt],
+        nested: bool,
+        cx: &Cx<'_>,
+        flags: &mut FlagWrites,
+        out: &mut Vec<Event>,
+        breaks: &mut UnwrittenBreaks,
+    ) {
+        let name = cx.name;
+        let is_definitely_written = |ev: &[Event]| {
+            for e in ev {
+                match e {
+                    Event::Write | Event::GuardWrite => return true,
+                    Event::Shadow => return false,
+                    _ => {}
+                }
+            }
+            false
+        };
+        let mut deferred_def_write = false;
+        let mut deferred_may_write = false;
+        let mut scratch_breaks = UnwrittenBreaks::new();
         for (i, s) in list.iter().enumerate() {
+            let covered = deferred_def_write || is_definitely_written(out);
+            let active_breaks = if covered {
+                scratch_breaks.clear();
+                &mut scratch_breaks
+            } else {
+                &mut *breaks
+            };
             match s {
+                V2Stmt::Break { label, .. } => {
+                    if !covered {
+                        active_breaks.insert(label.clone());
+                    }
+                }
                 V2Stmt::Assign {
                     target,
                     op: V2AssignOp::Set,
                     value,
                     ..
                 } if is_ident(target, name) => {
-                    expr_events(value, name, user, out);
+                    expr_events(value, cx, flags, out, active_breaks);
                     out.push(Event::Write);
+                    invalidate_mutated_flags(s, flags);
+                }
+                V2Stmt::Assign {
+                    target: V2Expr::Ident(_, dst),
+                    op: V2AssignOp::Set,
+                    value,
+                    ..
+                } => {
+                    let (wt, wf) = expr_events(value, cx, flags, out, active_breaks);
+                    let (on_t, on_f) = (wt == CondWrite::Written, wf == CondWrite::Written);
+                    invalidate_mutated_flags(s, flags);
+                    if on_t || on_f {
+                        flags.insert(dst.clone(), (on_t, on_f));
+                    }
                 }
                 V2Stmt::RawAir { code, .. }
                     if code
@@ -10128,92 +11026,528 @@ fn first_unassigned_read(
                         .any(|w| w == name) =>
                 {
                     out.push(Event::Write);
+                    flags.clear();
                 }
                 // A new binding of the name ends this one's scope for what follows.
                 // Its initializer, and the diverging branches in it, run first and see this
                 // binding.
-                V2Stmt::Let { name: n, init, .. } | V2Stmt::LetSome { name: n, init, .. }
-                    if n == name =>
-                {
-                    expr_events(init, name, user, out);
-                    for b in stmt_blocks(s) {
-                        stmt_events(b, true, cx, out);
+                V2Stmt::Let { name: n, init, .. } if n == name => {
+                    let mut init_ev = Vec::new();
+                    let mut init_flags = flags.clone();
+                    expr_events(init, cx, &mut init_flags, &mut init_ev, active_breaks);
+                    scan_expr_closures(init, cx, &init_flags, &mut init_ev, active_breaks);
+                    let wrote_in_diverging = init_ev.is_empty()
+                        && crate::v2::specialize::init_blocks(init)
+                            .into_iter()
+                            .any(|b| {
+                                let mut b_ev = Vec::new();
+                                let mut sub_flags = init_flags.clone();
+                                let mut ignored_breaks = UnwrittenBreaks::new();
+                                stmt_events(
+                                    b,
+                                    true,
+                                    cx,
+                                    &mut sub_flags,
+                                    &mut b_ev,
+                                    &mut ignored_breaks,
+                                );
+                                matches!(
+                                    b_ev.first(),
+                                    Some(Event::Write | Event::GuardWrite | Event::MayWrite)
+                                )
+                            });
+                    out.extend(init_ev);
+                    if wrote_in_diverging {
+                        out.push(Event::Write);
                     }
                     out.push(Event::Shadow);
+                    *flags = init_flags;
+                    invalidate_mutated_flags(s, flags);
                 }
-                V2Stmt::LetUninit { name: n, .. } if n == name => out.push(Event::Shadow),
-                // `with lock(x)` sets `x` before its body runs, without reading it.
-                V2Stmt::WithLock {
-                    lock_expr, body, ..
-                } if is_ident(lock_expr, name) => {
-                    out.push(Event::Write);
-                    stmt_events(body, true, cx, out);
-                }
-                // `if let Some(x)` binds a new `x` in its `then` block alone: its test and
-                // its `else` block see this one.
-                V2Stmt::IfLetSome {
+                V2Stmt::LetSome {
                     name: n,
                     init,
                     else_body,
                     ..
                 } if n == name => {
-                    expr_events(init, name, user, out);
-                    stmt_events(else_body, true, cx, out);
+                    expr_events(init, cx, flags, out, active_breaks);
+                    let mut sub_flags = flags.clone();
+                    stmt_events(else_body, true, cx, &mut sub_flags, out, active_breaks);
+                    out.push(Event::Shadow);
+                    invalidate_mutated_flags(s, flags);
+                }
+                V2Stmt::Let { name: n, init, .. } => {
+                    let (wt, wf) = expr_events(init, cx, flags, out, active_breaks);
+                    scan_expr_closures(init, cx, flags, out, active_breaks);
+                    let (on_t, on_f) = (wt == CondWrite::Written, wf == CondWrite::Written);
+                    invalidate_mutated_flags(s, flags);
+                    if n != "_" && (on_t || on_f) {
+                        flags.insert(n.clone(), (on_t, on_f));
+                    }
+                }
+                V2Stmt::LetUninit { name: n, .. } if n == name => {
+                    out.push(Event::Shadow);
+                    flags.remove(n.as_str());
+                }
+                // `with lock(x)` sets `x` before its body runs, without reading it.
+                V2Stmt::WithLock {
+                    lock_expr, body, ..
+                } if is_ident(lock_expr, name) => {
+                    out.push(Event::Write);
+                    let mut sub_flags = flags.clone();
+                    let mut ignored_breaks = UnwrittenBreaks::new();
+                    stmt_events(body, true, cx, &mut sub_flags, out, &mut ignored_breaks);
+                    invalidate_mutated_flags(s, flags);
+                }
+                // `if let Some(n) = init { then_body } else { else_body }`: `n` shadows `name`
+                // inside `then_body` alone; isolate `then_body` and `else_body` so a one-branch
+                // assignment emits `MayWrite` rather than pretending `name` is definitely written.
+                V2Stmt::IfLetSome {
+                    name: n,
+                    init,
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    expr_events(init, cx, flags, out, active_breaks);
+                    let mut t_ev = Vec::new();
+                    if n != name {
+                        let mut t_flags = flags.clone();
+                        stmt_events(then_body, true, cx, &mut t_flags, &mut t_ev, active_breaks);
+                    }
+                    let mut e_flags = flags.clone();
+                    let mut e_ev = Vec::new();
+                    stmt_events(else_body, true, cx, &mut e_flags, &mut e_ev, active_breaks);
+                    let t_sum = summarize_events(&t_ev);
+                    let e_sum = summarize_events(&e_ev);
+                    if let Some(Event::Read(at)) = t_sum {
+                        out.push(Event::Read(at));
+                    }
+                    if let Some(Event::Read(at)) = e_sum {
+                        out.push(Event::Read(at));
+                    }
+                    let t_leaves = !then_body.is_empty()
+                        && !cx.raw_edges
+                        && then_body.iter().any(|st| stmt_leaves_any(st, cx.enums));
+                    let e_leaves = !else_body.is_empty()
+                        && !cx.raw_edges
+                        && else_body.iter().any(|st| stmt_leaves_any(st, cx.enums));
+                    let t_write = matches!(t_sum, Some(Event::Write));
+                    let e_write = matches!(e_sum, Some(Event::Write));
+                    let t_def = t_write || matches!(t_sum, Some(Event::GuardWrite)) || t_leaves;
+                    let e_def = e_write || matches!(e_sum, Some(Event::GuardWrite)) || e_leaves;
+                    if t_write && e_write {
+                        out.push(Event::Write);
+                    } else if t_def && e_def {
+                        out.push(Event::GuardWrite);
+                    } else if matches!(
+                        t_sum,
+                        Some(Event::Write | Event::GuardWrite | Event::MayWrite)
+                    ) || matches!(
+                        e_sum,
+                        Some(Event::Write | Event::GuardWrite | Event::MayWrite)
+                    ) {
+                        out.push(Event::MayWrite);
+                    }
+                    invalidate_mutated_flags(s, flags);
                 }
                 // A `defer` body runs when its scope ends, after everything that follows it
                 // in its list: its reads are not ordered against them, so they are not
                 // scanned. In a nested list (a labelled block, a loop body) the scope may end
-                // before a read after the list, by its `}` or a jump out of it: a write in the
-                // body counts at the list's end (or where a statement leaves it).
+                // before a read after the list, by its `}` or a jump out of it: only a definite
+                // `Write` in the body marks subsequent `break`s as covered; a conditional write
+                // records `MayWrite` at scope exit without pretending `break` is initialized.
                 V2Stmt::Defer { body, .. } => {
                     let mut events = Vec::new();
-                    stmt_events(body, true, cx, &mut events);
-                    deferred_write |= nested && events.iter().any(|e| matches!(e, Event::Write));
-                }
-                // `relationship` writes its `value:` local only when it returns true (a
-                // missing row returns false first), and a call statement goes on either
-                // way: no write. As `relationship(..)?` or a test it is one.
-                // `let _ = relationship(..);` builds the same as the call statement.
-                V2Stmt::Expr {
-                    expr: V2Expr::Call { callee, args, .. },
-                    ..
-                }
-                | V2Stmt::Let {
-                    init: V2Expr::Call { callee, args, .. },
-                    ..
-                } if matches!(callee.as_ref(), V2Expr::Ident(_, f) if f == "relationship")
-                    && !user("relationship")
-                    && !matches!(s, V2Stmt::Let { name: n, .. } if n != "_") =>
-                {
-                    for (k, a) in args.iter().enumerate() {
-                        if !(writes_arg("relationship", args, k) && is_ident(&a.value, name)) {
-                            expr_events(&a.value, name, user, out);
+                    let mut sub_flags = flags.clone();
+                    let mut defer_breaks = UnwrittenBreaks::new();
+                    stmt_events(
+                        body,
+                        true,
+                        cx,
+                        &mut sub_flags,
+                        &mut events,
+                        &mut defer_breaks,
+                    );
+                    if nested {
+                        // A `defer`'s reads are not ordered against the enclosing list, so ignore
+                        // any deferred `Read` before an unconditional `Write` when checking
+                        // whether the cleanup definitely assigns `name` on scope exit.
+                        let has_def_write = events
+                            .iter()
+                            .take_while(|e| !matches!(e, Event::Shadow))
+                            .any(|e| matches!(e, Event::Write));
+                        if has_def_write {
+                            deferred_def_write = true;
+                        } else if events
+                            .iter()
+                            .take_while(|e| !matches!(e, Event::Shadow))
+                            .any(|e| {
+                                matches!(e, Event::Write | Event::GuardWrite | Event::MayWrite)
+                            })
+                        {
+                            deferred_may_write = true;
                         }
                     }
+                    invalidate_mutated_flags(s, flags);
                 }
-                V2Stmt::Animate {
-                    args, event, body, ..
+                // Labelled block `'label: { body }`: isolate `body` so an unassigned `break 'label`
+                // drops a post-guard write (`GuardWrite`) at the `'label` boundary and downgrades
+                // an inner `Write` to `MayWrite` (matching `uninitialized_local_read`'s may-init
+                // contract for partial-path assignments while blocking definite-init joins in
+                // outer `match`/`for ... else`), and propagates unassigned breaks to outer labels.
+                V2Stmt::Block { label, body, .. } => {
+                    let mut b_ev = Vec::new();
+                    let mut sub_flags = flags.clone();
+                    let mut b_breaks = UnwrittenBreaks::new();
+                    stmt_events(body, true, cx, &mut sub_flags, &mut b_ev, &mut b_breaks);
+                    let had_unwritten_break = b_breaks.remove(&Some(label.clone()));
+                    if !covered {
+                        active_breaks.extend(b_breaks);
+                    }
+                    let b_sum = summarize_events(&b_ev);
+                    if let Some(Event::Read(at)) = b_sum {
+                        out.push(Event::Read(at));
+                    }
+                    match (had_unwritten_break, b_sum) {
+                        (
+                            false,
+                            Some(ev @ (Event::Write | Event::GuardWrite | Event::MayWrite)),
+                        ) => {
+                            out.push(ev);
+                        }
+                        (true, Some(Event::Write | Event::MayWrite)) => {
+                            out.push(Event::MayWrite);
+                        }
+                        _ => {}
+                    }
+                    invalidate_mutated_flags(s, flags);
+                }
+                // `if cond { then } else { else }`: track separate boolean-exit write facts so
+                // short-circuit `&&`/`||`, stored flags, `Rel::try_get`, and `Anim::step` only
+                // treat `name` as initialized on the branch(es) where a write is guaranteed.
+                V2Stmt::If {
+                    cond,
+                    then_body,
+                    else_body,
+                    ..
                 } => {
-                    if user("animate") {
-                        // A user tree named `animate` takes the call: its arguments are reads.
-                        for a in args {
-                            expr_events(&a.value, name, user, out);
+                    let (wt, wf) = expr_events(cond, cx, flags, out, active_breaks);
+                    let (on_t, on_f) = (wt == CondWrite::Written, wf == CondWrite::Written);
+                    match (on_t, on_f) {
+                        (true, true) => {
+                            out.push(Event::Write);
+                        }
+                        (true, false) | (false, true) => {
+                            let unwritten_branch = if on_t { else_body } else { then_body };
+                            let mut branch_events = Vec::new();
+                            let mut sub_flags = flags.clone();
+                            stmt_events(
+                                unwritten_branch,
+                                true,
+                                cx,
+                                &mut sub_flags,
+                                &mut branch_events,
+                                active_breaks,
+                            );
+                            let b_sum = summarize_events(&branch_events);
+                            if let Some(Event::Read(at)) = b_sum {
+                                out.push(Event::Read(at));
+                            }
+                            let branch_leaves = !unwritten_branch.is_empty()
+                                && !cx.raw_edges
+                                && unwritten_branch
+                                    .iter()
+                                    .any(|st| stmt_leaves_any(st, cx.enums));
+                            if matches!(b_sum, Some(Event::Write)) {
+                                out.push(Event::Write);
+                            } else if branch_leaves || matches!(b_sum, Some(Event::GuardWrite)) {
+                                out.push(Event::GuardWrite);
+                            }
+                        }
+                        (false, false) => {
+                            let mut t_flags = flags.clone();
+                            let mut t_ev = Vec::new();
+                            stmt_events(
+                                then_body,
+                                true,
+                                cx,
+                                &mut t_flags,
+                                &mut t_ev,
+                                active_breaks,
+                            );
+                            let mut e_flags = flags.clone();
+                            let mut e_ev = Vec::new();
+                            stmt_events(
+                                else_body,
+                                true,
+                                cx,
+                                &mut e_flags,
+                                &mut e_ev,
+                                active_breaks,
+                            );
+                            let t_sum = summarize_events(&t_ev);
+                            let e_sum = summarize_events(&e_ev);
+                            let t_wrote_any = matches!(
+                                t_sum,
+                                Some(Event::Write | Event::GuardWrite | Event::MayWrite)
+                            );
+                            let e_wrote_any = matches!(
+                                e_sum,
+                                Some(Event::Write | Event::GuardWrite | Event::MayWrite)
+                            );
+                            // Always report a read in `then_body`. For `else_body` inside a loop,
+                            // allow classic `if first { best = d; } else if d < best { ... }`
+                            // loop-carried accumulators where `then_body` initializes on the first
+                            // iteration and `else_body` reads on later iterations.
+                            if let Some(Event::Read(at)) = t_sum {
+                                out.push(Event::Read(at));
+                            }
+                            if !(cx.in_loop && t_wrote_any)
+                                && let Some(Event::Read(at)) = e_sum
+                            {
+                                out.push(Event::Read(at));
+                            }
+                            let t_leaves = !then_body.is_empty()
+                                && !cx.raw_edges
+                                && then_body.iter().any(|st| stmt_leaves_any(st, cx.enums));
+                            let e_leaves = !else_body.is_empty()
+                                && !cx.raw_edges
+                                && else_body.iter().any(|st| stmt_leaves_any(st, cx.enums));
+                            let t_write = matches!(t_sum, Some(Event::Write));
+                            let e_write = matches!(e_sum, Some(Event::Write));
+                            let t_def =
+                                t_write || matches!(t_sum, Some(Event::GuardWrite)) || t_leaves;
+                            let e_def =
+                                e_write || matches!(e_sum, Some(Event::GuardWrite)) || e_leaves;
+                            if t_write && e_write {
+                                out.push(Event::Write);
+                            } else if t_def && e_def {
+                                out.push(Event::GuardWrite);
+                            } else if t_wrote_any || e_wrote_any {
+                                out.push(Event::MayWrite);
+                            }
+                        }
+                    }
+                    invalidate_mutated_flags(s, flags);
+                }
+                // `match scrutinee { arms }`: `flags` already updated by `scrutinee`; isolate
+                // each arm's writes so a partial-arm or conditional write cannot escape, and emit
+                // a definite post-match write when exhaustive and every arm definitely writes or
+                // leaves (any unassigned `break` target is tracked in `active_breaks`).
+                V2Stmt::Match {
+                    scrutinee, arms, ..
+                } => {
+                    let (st, sf) = expr_events(scrutinee, cx, flags, out, active_breaks);
+                    let scrut_wrote = st.merge(sf) == CondWrite::Written;
+                    let exhaustive = is_exhaustive_match(scrutinee, arms, cx.enums);
+                    let mut all_arms_write_or_leave = exhaustive && !arms.is_empty();
+                    let mut any_guard = false;
+                    let mut ignored_breaks = UnwrittenBreaks::new();
+                    for arm in arms {
+                        let mut a_ev = Vec::new();
+                        let mut f = flags.clone();
+                        let arm_breaks = if scrut_wrote {
+                            ignored_breaks.clear();
+                            &mut ignored_breaks
+                        } else {
+                            &mut *active_breaks
+                        };
+                        stmt_events(&arm.body, true, cx, &mut f, &mut a_ev, arm_breaks);
+                        let a_sum = summarize_events(&a_ev);
+                        if !scrut_wrote && let Some(Event::Read(at)) = a_sum {
+                            out.push(Event::Read(at));
+                        }
+                        let arm_leaves = !arm.body.is_empty()
+                            && !cx.raw_edges
+                            && arm.body.iter().any(|st| stmt_leaves_any(st, cx.enums));
+                        if matches!(a_sum, Some(Event::Write)) {
+                            // Direct definite write in this arm.
+                        } else if arm_leaves || matches!(a_sum, Some(Event::GuardWrite)) {
+                            any_guard = true;
+                        } else {
+                            all_arms_write_or_leave = false;
+                        }
+                    }
+                    if !scrut_wrote && all_arms_write_or_leave {
+                        out.push(if any_guard {
+                            Event::GuardWrite
+                        } else {
+                            Event::Write
+                        });
+                    }
+                    invalidate_mutated_flags(s, flags);
+                }
+                // `while cond { body }` / `loop { body }`: `body` sees writes guaranteed on
+                // `cond == true`; after the loop, `name` is initialized only when `cond == false`
+                // guarantees a write (or `loop` / `while true` writes before every `break`) and
+                // no unassigned `break` can skip that exit.
+                V2Stmt::While {
+                    cond, body, label, ..
+                } => {
+                    let mut loop_flags = flags.clone();
+                    invalidate_mutated_expr_flags(cond, &mut loop_flags);
+                    for bs in body {
+                        invalidate_mutated_flags(bs, &mut loop_flags);
+                    }
+                    let (wt, wf) = expr_events(cond, cx, &mut loop_flags, out, active_breaks);
+                    let (on_t, on_f) = (wt == CondWrite::Written, wf == CondWrite::Written);
+                    let cx_loop = Cx {
+                        in_loop: true,
+                        ..*cx
+                    };
+                    if on_t || on_f {
+                        let mut had_unwritten_break = false;
+                        if !on_t {
+                            let mut body_ev = Vec::new();
+                            let mut sub_flags = loop_flags.clone();
+                            let mut b_breaks = UnwrittenBreaks::new();
+                            stmt_events(
+                                body,
+                                true,
+                                &cx_loop,
+                                &mut sub_flags,
+                                &mut body_ev,
+                                &mut b_breaks,
+                            );
+                            had_unwritten_break = b_breaks.remove(&None)
+                                | label
+                                    .as_ref()
+                                    .is_some_and(|l| b_breaks.remove(&Some(l.clone())));
+                            if !covered {
+                                active_breaks.extend(b_breaks);
+                            }
+                            if let Some(Event::Read(at)) = summarize_events(&body_ev) {
+                                out.push(Event::Read(at));
+                            }
+                        }
+                        let exit_safe = on_t
+                            || (!had_unwritten_break && !cx.raw_edges)
+                            || !jumps_out_of_loop(body, label.as_deref(), cx.raw_edges);
+                        if on_f && exit_safe {
+                            out.push(Event::Write);
                         }
                     } else {
-                        call_events("animate", args, name, user, out);
+                        let mut sub_flags = loop_flags;
+                        let mut body_ev = Vec::new();
+                        let mut b_breaks = UnwrittenBreaks::new();
+                        stmt_events(
+                            body,
+                            true,
+                            &cx_loop,
+                            &mut sub_flags,
+                            &mut body_ev,
+                            &mut b_breaks,
+                        );
+                        let had_unwritten_break = b_breaks.remove(&None)
+                            | label
+                                .as_ref()
+                                .is_some_and(|l| b_breaks.remove(&Some(l.clone())));
+                        if !covered {
+                            active_breaks.extend(b_breaks);
+                        }
+                        let b_sum = summarize_events(&body_ev);
+                        if let Some(Event::Read(at)) = b_sum {
+                            out.push(Event::Read(at));
+                        }
+                        match (had_unwritten_break, b_sum) {
+                            (false, Some(ev @ (Event::Write | Event::GuardWrite)))
+                                if wf == CondWrite::Unreachable =>
+                            {
+                                out.push(ev);
+                            }
+                            (_, Some(Event::Write | Event::MayWrite)) => {
+                                out.push(Event::MayWrite);
+                            }
+                            _ => {}
+                        }
                     }
-                    // The handler's `|event|` binding shadows the name inside it.
-                    if event.as_deref() != Some(name) {
-                        stmt_events(body, true, cx, out);
+                    invalidate_mutated_flags(s, flags);
+                }
+                V2Stmt::ForEach {
+                    body,
+                    else_body,
+                    label,
+                    ..
+                } => {
+                    let mut loop_flags = flags.clone();
+                    for e in stmt_exprs(s) {
+                        expr_events(e, cx, &mut loop_flags, out, active_breaks);
                     }
+                    for bs in body {
+                        invalidate_mutated_flags(bs, &mut loop_flags);
+                    }
+                    // Exhaustion (`else`) runs after zero or more iterations of `body`, so it
+                    // sees flags after `body`'s mutations too.
+                    let mut else_flags = loop_flags.clone();
+                    let cx_loop = Cx {
+                        in_loop: true,
+                        ..*cx
+                    };
+                    // A `for` loop may run zero times: forward an unassigned read, never let a
+                    // conditional body write escape as guaranteed post-loop initialization.
+                    let mut body_ev = Vec::new();
+                    let mut b_breaks = UnwrittenBreaks::new();
+                    stmt_events(
+                        body,
+                        true,
+                        &cx_loop,
+                        &mut loop_flags,
+                        &mut body_ev,
+                        &mut b_breaks,
+                    );
+                    let had_unwritten_break = b_breaks.remove(&None)
+                        | label
+                            .as_ref()
+                            .is_some_and(|l| b_breaks.remove(&Some(l.clone())));
+                    if !covered {
+                        active_breaks.extend(b_breaks);
+                    }
+                    if let Some(Event::Read(at)) = summarize_events(&body_ev) {
+                        out.push(Event::Read(at));
+                    }
+                    if let Some(eb) = else_body {
+                        let mut else_ev = Vec::new();
+                        stmt_events(eb, true, cx, &mut else_flags, &mut else_ev, active_breaks);
+                        let e_sum = summarize_events(&else_ev);
+                        if let Some(Event::Read(at)) = e_sum {
+                            out.push(Event::Read(at));
+                        }
+                        // When no unassigned `break` can leave the loop early, exhaustion (or a
+                        // post-write `break`) always initializes `name`.
+                        let break_safe = if cx.raw_edges {
+                            !jumps_out_of_loop(body, label.as_deref(), cx.raw_edges)
+                        } else {
+                            !had_unwritten_break
+                        };
+                        if break_safe {
+                            if matches!(e_sum, Some(Event::Write)) {
+                                out.push(Event::Write);
+                            } else if matches!(e_sum, Some(Event::GuardWrite))
+                                || (!eb.is_empty()
+                                    && !cx.raw_edges
+                                    && eb.iter().any(|st| stmt_leaves_any(st, cx.enums)))
+                            {
+                                out.push(Event::GuardWrite);
+                            }
+                        }
+                    }
+                    invalidate_mutated_flags(s, flags);
                 }
                 other => {
+                    let mut block_flags = flags.clone();
                     for e in stmt_exprs(other) {
-                        expr_events(e, name, user, out);
+                        expr_events(e, cx, &mut block_flags, out, active_breaks);
                     }
-                    for b in stmt_blocks(other) {
-                        stmt_events(b, true, cx, out);
+                    if let V2Stmt::Expr { expr, .. } = other {
+                        scan_expr_closures(expr, cx, &block_flags, out, active_breaks);
+                    } else {
+                        for b in stmt_blocks(other) {
+                            let mut sub_flags = block_flags.clone();
+                            stmt_events(b, true, cx, &mut sub_flags, out, active_breaks);
+                        }
                     }
+                    invalidate_mutated_flags(other, flags);
                 }
             }
             // What follows a statement that always leaves runs only by a raw jump.
@@ -10222,30 +11556,32 @@ fn first_unassigned_read(
                 // that ends it) leaves by `return` (or never): the cleanups run as the tree ends, and
                 // nothing reads after them.
                 if !jumps_out(&list[..=i]) {
-                    deferred_write = false;
+                    deferred_def_write = false;
+                    deferred_may_write = false;
                 }
                 break;
             }
         }
-        if deferred_write {
+        if deferred_def_write {
             out.push(Event::Write);
+        } else if deferred_may_write {
+            out.push(Event::MayWrite);
         }
     }
-    struct Cx<'a> {
-        name: &'a str,
-        user: &'a dyn Fn(&str) -> bool,
-        raw_edges: bool,
-    }
     let mut events = Vec::new();
+    let mut flags = FlagWrites::new();
+    let mut breaks = UnwrittenBreaks::new();
     let cx = Cx {
         name,
         user,
         raw_edges,
+        enums,
+        in_loop: false,
     };
-    stmt_events(list, false, &cx, &mut events);
+    stmt_events(list, false, &cx, &mut flags, &mut events, &mut breaks);
     match events.first()? {
         Event::Read(at) => Some(*at),
-        Event::Write | Event::Shadow => None,
+        Event::Write | Event::GuardWrite | Event::MayWrite | Event::Shadow => None,
     }
 }
 
@@ -10271,14 +11607,15 @@ fn stmt_leaves(s: &V2Stmt) -> bool {
             else_body,
             ..
         } => !else_body.is_empty() && leaves(then_body) && leaves(else_body),
-        // `match dialog(..)` is checked exhaustive by lowering, as one with `_` is.
+        // `match Dialog::...show()` is checked exhaustive by lowering, as one with `_` is.
         V2Stmt::Match {
             scrutinee, arms, ..
         } => {
             (arms
                 .iter()
                 .any(|a| matches!(a.pattern, MatchPattern::Wildcard(_)))
-                || matches!(scrutinee, V2Expr::Call { callee, .. } if is_ident(callee, "dialog")))
+                || crate::v2::lower::extract_builder_chain(scrutinee)
+                    .is_some_and(|c| c.noun == "Dialog" && c.terminal == "show"))
                 && arms.iter().all(|a| leaves(&a.body))
         }
         // `'b: { .. }` goes on past its `}` when its body does, or by a `break 'b;` in it
@@ -10322,7 +11659,12 @@ fn jumps_to(list: &[V2Stmt], label: &str) -> bool {
         V2Stmt::Break { label: Some(l), .. } | V2Stmt::Continue { label: Some(l), .. } => {
             l == label
         }
-        V2Stmt::Defer { .. } | V2Stmt::Animate { .. } => false,
+        V2Stmt::Defer { .. } => false,
+        V2Stmt::Expr { expr, .. } | V2Stmt::Let { init: expr, .. }
+            if !crate::v2::specialize::closure_bodies(expr).is_empty() =>
+        {
+            false
+        }
         V2Stmt::Block { label: l, .. } if l == label => false,
         V2Stmt::While { label: Some(l), .. } | V2Stmt::ForEach { label: Some(l), .. }
             if l == label =>
@@ -10373,9 +11715,12 @@ fn jumps_out_of_loop(body: &[V2Stmt], own: Option<&str>, raw_edges: bool) -> boo
                 V2Stmt::Break { label: None, .. } => !nested,
                 V2Stmt::Break { label: Some(l), .. } => !inside(l),
                 V2Stmt::Continue { label: Some(l), .. } => !inside(l) && own != Some(l.as_str()),
-                V2Stmt::Continue { label: None, .. }
-                | V2Stmt::Defer { .. }
-                | V2Stmt::Animate { .. } => false,
+                V2Stmt::Continue { label: None, .. } | V2Stmt::Defer { .. } => false,
+                V2Stmt::Expr { expr, .. } | V2Stmt::Let { init: expr, .. }
+                    if !crate::v2::specialize::closure_bodies(expr).is_empty() =>
+                {
+                    false
+                }
                 V2Stmt::While { label, body, .. } => {
                     inner.extend(label.iter().cloned());
                     let out = walk(body, own, true, raw_edges, inner);
@@ -11060,8 +12405,7 @@ fn stmt_span(s: &V2Stmt) -> Span {
             | V2Stmt::ReturnError { span, .. }
             | V2Stmt::Expr { span, .. }
             | V2Stmt::RawAir { span, .. }
-            | V2Stmt::LetUninit { span, .. }
-            | V2Stmt::Animate { span, .. } => *span,
+            | V2Stmt::LetUninit { span, .. } => *span,
         }
     }
 }
@@ -11070,56 +12414,73 @@ fn hex_guid(v: i64) -> String {
     format!("0x{:04X}_{:04X}", (v >> 16) & 0xFFFF, v & 0xFFFF)
 }
 
-/// The builtins with an argument naming a local the VM writes.
-const LOCAL_WRITING_BUILTINS: &[&str] = &["random_into", "animate", "relationship", "set_to_next"];
-
-/// Whether argument `k` of a call to the builtin `callee` is a local the VM writes:
-/// `random_into`'s first positional argument, `animate`'s event `local:`, and
-/// `relationship`'s `value:` unless its `flags:` are a literal with flag 4 (which
-/// writes the relationship from the local instead). Flags that are not a literal
-/// count as a write, so no read is reported that may not happen.
-/// (`set_headline(local:)` and `push_interaction(icon:)` read theirs.)
-fn writes_arg(callee: &str, args: &[CallArg], k: usize) -> bool {
-    match callee {
-        "random_into" => args.iter().position(|a| a.name.is_none()) == Some(k),
-        "animate" => args[k].name.as_deref() == Some("local"),
-        // Set To Next reads the cursor in `dest:` and writes the next object back
-        // (`reads_written_arg`).
-        "set_to_next" => args[k].name.as_deref() == Some("dest"),
-        "relationship" => {
-            args[k].name.as_deref() == Some("value")
-                && !args.iter().any(|a| {
-                    a.name.as_deref() == Some("flags")
-                        && matches!(a.value, V2Expr::Int(_, f) if f & 4 != 0)
-                })
-        }
-        _ => false,
-    }
+/// Legacy bare-call local-writing check (all out-parameters now use `&mut var`).
+fn writes_arg(_callee: &str, _args: &[CallArg], _k: usize) -> bool {
+    false
 }
 
-/// Whether the `k`th argument of `callee`, which [`writes_arg`], is read first: the cell
-/// `set_to_next(.., dest: x)` steps holds the cursor it starts from.
-fn reads_written_arg(callee: &str, args: &[CallArg], k: usize) -> bool {
-    callee == "set_to_next" && args[k].name.as_deref() == Some("dest")
-}
-
-/// Whether `e` reads `name`: a mention that is not only an argument a builtin (not a user
-/// function of that name: `user`) writes without reading it first (`random_into(x, ..)`,
-/// `relationship(.., value: x)` with literal flags).
+/// Whether `e` reads `name`: a mention that is not only a write-only `&mut name` out-parameter
+/// (`random(&mut x, n)`, `distance_to(&mut x, t)`, `Distance::...into(&mut x)`,
+/// `Rel::...get(&mut x)`, `Anim::...play(&mut x)`) or a `CreateObject::...at(mode_ident)` name.
 fn reads_ident(e: &V2Expr, name: &str, user: &dyn Fn(&str) -> bool) -> bool {
-    if let Some(args) = create_object_args(e, user) {
-        return args
-            .iter()
-            .any(|a| !is_create_mode_name(a) && reads_ident(&a.value, name, user));
+    if let Some(chain) = crate::v2::lower::extract_builder_chain(e) {
+        if chain.noun == "CreateObject" {
+            let ctor_reads = chain
+                .ctor_args
+                .iter()
+                .any(|a| reads_ident(&a.value, name, user));
+            let mod_reads = chain.modifiers.iter().any(|&(m, margs, _, _)| {
+                !(matches!(m, "at" | "mode")
+                    && matches!(margs, [a] if matches!(a.value, V2Expr::Ident(..))))
+                    && margs.iter().any(|a| reads_ident(&a.value, name, user))
+            });
+            let term_reads = chain
+                .terminal_args
+                .iter()
+                .any(|a| reads_ident(&a.value, name, user));
+            return ctor_reads || mod_reads || term_reads;
+        }
+        // Write-only `&mut name` terminals: `Anim::play(&mut x)` / `.step(&mut x)`,
+        // `Rel::get(&mut x)` / `.try_get(&mut x)`, `Distance::into(&mut x)`.
+        // (`SetToNext::step(&mut x)` reads `x` first, so it falls through!)
+        if matches!(
+            (chain.noun, chain.terminal),
+            ("Anim", "play" | "step" | "play_events")
+                | ("Rel", "get" | "try_get")
+                | ("Distance", "into")
+        ) {
+            let ctor_reads = chain
+                .ctor_args
+                .iter()
+                .any(|a| reads_ident(&a.value, name, user));
+            let mod_reads = chain
+                .modifiers
+                .iter()
+                .any(|&(_, margs, _, _)| margs.iter().any(|a| reads_ident(&a.value, name, user)));
+            let term_reads = chain.terminal_args.iter().any(|a| {
+                if let V2Expr::MutRef { inner, .. } = &a.value
+                    && is_ident(inner, name)
+                {
+                    false
+                } else {
+                    reads_ident(&a.value, name, user)
+                }
+            });
+            return ctor_reads || mod_reads || term_reads;
+        }
     }
     if let V2Expr::Call { callee, args, .. } = e
         && let V2Expr::Ident(_, f) = callee.as_ref()
-        && LOCAL_WRITING_BUILTINS.contains(&f.as_str())
+        && matches!(f.as_str(), "random" | "distance_to")
+        && args.len() == 2
         && !user(f)
     {
         return args.iter().enumerate().any(|(k, a)| {
-            if writes_arg(f, args, k) && is_ident(&a.value, name) {
-                reads_written_arg(f, args, k) || !write_only_known(f, args)
+            if k == 0
+                && let V2Expr::MutRef { inner, .. } = &a.value
+                && is_ident(inner, name)
+            {
+                false
             } else {
                 reads_ident(&a.value, name, user)
             }
@@ -11129,36 +12490,6 @@ fn reads_ident(e: &V2Expr, name: &str, user: &dyn Fn(&str) -> bool) -> bool {
         return true;
     }
     subexprs(e).into_iter().any(|c| reads_ident(c, name, user))
-}
-
-/// The arguments of `e` when it calls the builtin `create_object` (not a user function of
-/// that name: `user`).
-fn create_object_args<'a>(e: &'a V2Expr, user: &dyn Fn(&str) -> bool) -> Option<&'a [CallArg]> {
-    match e {
-        V2Expr::Call { callee, args, .. }
-            if matches!(callee.as_ref(), V2Expr::Ident(_, f) if f == "create_object")
-                && !user("create_object") =>
-        {
-            Some(args)
-        }
-        _ => None,
-    }
-}
-
-/// Whether a `create_object` argument is a `mode:` name (`here`, `stack_slot_2`): lowering
-/// passes it to `.air` as written, which reads it as the mode's number, never as a binding.
-fn is_create_mode_name(a: &CallArg) -> bool {
-    a.name.as_deref() == Some("mode") && matches!(a.value, V2Expr::Ident(..))
-}
-
-/// Whether the call's write-only argument surely is one: `relationship` reads its
-/// `value:` local instead when flag 4 is set, which a non-literal `flags:` may hold.
-fn write_only_known(callee: &str, args: &[CallArg]) -> bool {
-    callee != "relationship"
-        || args
-            .iter()
-            .filter(|a| a.name.as_deref() == Some("flags"))
-            .all(|a| matches!(a.value, V2Expr::Int(..)))
 }
 
 /// Whether a statement is a store that lowers to one expression node which cannot

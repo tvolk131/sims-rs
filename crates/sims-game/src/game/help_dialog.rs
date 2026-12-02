@@ -10,7 +10,11 @@ impl Game {
     }
 
     pub(super) fn open_help(&mut self) -> Outcome {
-        if self.has_dialog() || self.coop_lobby.is_open() {
+        if self.has_dialog()
+            || self.coop_lobby.is_open()
+            || self.buy_dragging.is_some()
+            || self.build_drag.is_some()
+        {
             return Outcome::default();
         }
         let dialog = self.help_dialog.get_or_insert_with(|| {
@@ -22,6 +26,9 @@ impl Game {
             HelpDialog::new(topics, self.hud.ok_label(), &self.hud.art)
         });
         dialog.open();
+        let _ = self.release_background_captures();
+        self.close_menu();
+        self.hud.close_camera_strip();
         self.hud.dismiss_help();
         self.camera_pan = None;
         self.edge_scroll_rem = None;
@@ -34,6 +41,7 @@ impl Game {
         if let Some(dialog) = &mut self.help_dialog {
             dialog.close();
         }
+        self.pace.restart();
         self.sync_do_modal();
         Outcome::redraw()
     }

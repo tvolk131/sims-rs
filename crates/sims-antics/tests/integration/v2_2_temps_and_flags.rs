@@ -271,7 +271,7 @@ fn flag_list_misuse_is_refused() {
     bad(
         "stray_list",
         "self.flags.set([ObjectFlags::Hidden]);",
-        "expected expression",
+        "array literals '[...]' are only supported",
     );
 }
 
@@ -327,7 +327,6 @@ fn arguments_already_in_their_temps_need_no_copy() {
     for (body, last) in [
         ("if g::two(temp[0], temp[1]) { self.n = 1; }", 1),
         ("if g::pinned(temp[0], temp[1]) { self.n = 1; }", 1),
-        ("if g::pinned(b: temp[1], a: temp[0]) { self.n = 1; }", 1),
         ("if g::high(temp[3]) { self.n = 1; }", 3),
     ] {
         let (text, nodes, locals) = staged(body);
@@ -873,7 +872,7 @@ fn frames_whose_words_are_observable_stage_in_the_copying_form() {
             r#"#[bhav] fn t(&mut self, x: i16) {
         self.sink(temp[0], temp[1]);
         let shown = 7;
-        dialog(kind: ok, title: "T", message: "Value: $Local:0");
+        Dialog::ok("T", "Value: $Local:0").show();
         temp[2] = shown;
     }"#,
         ),

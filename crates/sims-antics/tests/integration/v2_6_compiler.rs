@@ -188,7 +188,7 @@ mod local_writes {
 
     #[test]
     fn set_to_next_writes_a_local_word() {
-        let body = "local[1] = 0; if set_to_next(person, dest: local[1]) { self.n = 1; }";
+        let body = "local[1] = 0; if SetToNext::person().step(&mut local[1]) { self.n = 1; }";
         compile(&obj("", "", body));
     }
 
@@ -220,7 +220,7 @@ mod local_writes {
         local[0] = 1;
         let o = stack_obj;
         stack_obj = sim;
-        push_interaction(object: o, menu: 0, priority: 2, icon: o);
+        PushInteraction::new(0, o).priority(2).icon(o).run();
     }
 }
 "#;

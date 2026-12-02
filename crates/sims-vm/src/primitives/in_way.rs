@@ -732,27 +732,36 @@ impl Machine<'_, '_> {
         action: &mut Interaction,
     ) -> Result<(), Trap> {
         let tree = action.action;
+        let [a, b, c, d] = action.args;
+        let priority = action.priority as u32;
+        let args = [
+            a,
+            b,
+            c,
+            d,
+            priority as u16 as i16,
+            (priority >> 16) as u16 as i16,
+            tree as i16,
+        ];
         match self.program.tree(resource, tree) {
-            crate::program::Tree::Missing => {
-                self.write_mark()?;
+            // 0x4749b5 -> 0x47484a -> 0x401ffb -> 0x402154 / 0x4748f8..0x474921:
+            // missing, primitive/out-of-range, empty, signed-overflowing, or
+            // kind-4 negative-entry BHAVs cause PushTree to return false; the
+            // synchronous runner writes and pops its stop mark on `id`'s thread
+            // and returns false (ignored by the run-at-once caller).
+            crate::program::Tree::Missing | crate::program::Tree::Primitive(_) => {
+                self.interpreter()
+                    .machine(self.world, id, 0, true)
+                    .write_mark()?;
             }
-            crate::program::Tree::Primitive(id) => {
-                return Err(Trap::unsupported(format!(
-                    "an action run at once whose tree {id:#06x} names a primitive"
-                )));
+            crate::program::Tree::Behavior(_, behavior)
+                if !crate::interpreter::can_push_behavior(behavior, &args) =>
+            {
+                self.interpreter()
+                    .machine(self.world, id, 0, true)
+                    .write_mark()?;
             }
             crate::program::Tree::Behavior(..) => {
-                let [a, b, c, d] = action.args;
-                let priority = action.priority as u32;
-                let args = [
-                    a,
-                    b,
-                    c,
-                    d,
-                    priority as u16 as i16,
-                    (priority >> 16) as u16 as i16,
-                    tree as i16,
-                ];
                 let running = std::cell::RefCell::new(action.clone());
                 let interpreter = crate::Interpreter {
                     running_at_once: Some(crate::interpreter::AtOnce {

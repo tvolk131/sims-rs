@@ -7,7 +7,7 @@ object "Open Privacy Shower" from PlumbingFixture {
     guid: 0x7F00_0040;
     price: 520;
     description: "A clean-room tiled shower stall with privacy occupancy guards, wear-to-broken state transitions, and Mechanic-scaled repair.";
-    sprite: Sprite::procedural("shower", primary: #DEE8EE, accent: #A4CEE0, trim: #84909A);
+    sprite: Sprite::procedural("shower", #DEE8EE, #A4CEE0, #84909A);
 
     const repair_goal: i16 = 100;
     const base_repair_step: i16 = 20;
@@ -16,9 +16,9 @@ object "Open Privacy Shower" from PlumbingFixture {
     state reserved: i16 = 0; // antics-lint: allow(unused_decl) keeps the attribute layout of saved lots
     state last_repair_cycles: i16 = 0;
 
-    const spray: Sound = Sound::preset("shower_spray", wav: "open_shower_spray");
-    const wrench: Sound = Sound::preset("wrench_clank", wav: "open_shower_wrench");
-    const fixed: Sound = Sound::preset("chime", wav: "open_shower_fixed");
+    const spray: Sound = Sound::preset("shower_spray", "open_shower_spray");
+    const wrench: Sound = Sound::preset("wrench_clank", "open_shower_wrench");
+    const fixed: Sound = Sound::preset("chime", "open_shower_fixed");
 
     interaction "Take Shower" {
         autonomy: 55,
@@ -30,9 +30,9 @@ object "Open Privacy Shower" from PlumbingFixture {
             let cycles = restore_motive_loop(
                 sim,
                 Motive::Hygiene,
-                cycles: max_use_cycles,
-                step: motive_step,
-                ticks: use_ticks,
+                max_use_cycles,
+                motive_step,
+                use_ticks,
             );
             if cycles > 0 && record_fixture_wear(&mut self.wear, &mut self.broken, break_threshold) {
                 play_sound(wrench);
@@ -48,11 +48,11 @@ object "Open Privacy Shower" from PlumbingFixture {
             play_sound(wrench);
             if repair_by_progress(
                 sim,
-                goal: repair_goal,
-                base_step: base_repair_step,
-                mechanic_divisor: mechanic_divisor,
-                cycles_out: &mut self.last_repair_cycles,
-                ticks: repair_ticks,
+                repair_goal,
+                base_repair_step,
+                mechanic_divisor,
+                &mut self.last_repair_cycles,
+                repair_ticks,
             ) {
                 self.complete_fixture_repair(sim, fixed);
             }

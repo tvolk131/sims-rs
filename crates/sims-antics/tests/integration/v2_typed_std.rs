@@ -320,18 +320,18 @@ fn primitives_take_engine_constants_as_their_numbers() {
         "prims_typed.antics",
         &sim_tree(
             "use std::engine::*;",
-            "refresh(target: RefreshTarget::StackObject, mode: RefreshMode::RecountRoom); \
-             if can_afford(100, category: BudgetCategory::Build) { self.n = 1; } \
-             debit_funds(5, category: BudgetCategory::Buy);",
+            "refresh(RefreshTarget::StackObject, RefreshMode::RecountRoom); \
+             if can_afford(100, BudgetCategory::Build) { self.n = 1; } \
+             debit_funds(5, BudgetCategory::Buy);",
         ),
     );
     let numbers = iff(
         "prims_numbers.antics",
         &sim_tree(
             "",
-            "refresh(target: 1, mode: 2); \
-             if can_afford(100, category: 7) { self.n = 1; } \
-             debit_funds(5, category: 6);",
+            "refresh(1, 2); \
+             if can_afford(100, 7) { self.n = 1; } \
+             debit_funds(5, 6);",
         ),
     );
     assert_eq!(typed, numbers);
@@ -467,11 +467,11 @@ fn engine_words_compare_and_convert_like_i16() {
         &sim_tree(
             "use std::engine::Direction;",
             "if self.wall_placement > 0 { temp[0] = 1; } \
-             random_into(self.wall_placement, 6); \
+             random(&mut self.wall_placement, 6); \
              if self.flags2 > 0 { temp[0] = 2; } \
              if temp[0] == Direction::East as i16 { temp[1] = 7; } \
              if self.facing == Direction::from_raw(2) { temp[1] = 8; } \
-             refresh(target: true as i16, mode: 0);",
+             refresh(true as i16, 0);",
         ),
     );
     expect_lines(
@@ -498,7 +498,7 @@ fn engine_words_compare_and_convert_like_i16() {
         "skill_named.antics",
         &sim_tree(
             "use std::globals::*;",
-            "if !globals::display_skill_level(skill: 250) { panic!(); }",
+            "if !globals::display_skill_level(250) { panic!(); }",
         ),
     );
     expect_lines("skill_named", &air, &["call 286(250)"]);
@@ -546,7 +546,7 @@ fn casts_and_raw_conversions_stay_sound() {
     expect_lines("shadowed", &air, &["call 280(1)"]);
     expect_err(
         "bool_short_circuit.antics",
-        &sim_tree("", "refresh(target: (true || missing) as i16, mode: 0);"),
+        &sim_tree("", "refresh((true || missing) as i16, 0);"),
         "must be a compile-time constant",
     );
     expect_err(
@@ -572,8 +572,8 @@ fn casts_and_raw_conversions_stay_sound() {
         "const_casts.antics",
         &sim_tree(
             "use std::engine::Direction;",
-            "drop_onto(src: -32768 as i16, dst: 2); \
-             refresh(target: Direction::from_raw(1) as i16, mode: 0); \
+            "drop_onto(-32768 as i16, 2); \
+             refresh(Direction::from_raw(1) as i16, 0); \
              temp[0].set_bit(sim.id);",
         ),
     );
@@ -625,19 +625,19 @@ fn constant_casts_follow_the_value_rules() {
     );
     expect_err(
         "wide_operand.antics",
-        &sim_tree("", "generic_call(routine: 32768 as i16);"),
+        &sim_tree("", "generic_call(32768 as i16);"),
         "integer 32768 out of i16 range",
     );
     expect_err(
         "runtime_operand.antics",
-        &sim_tree("", "refresh(target: temp[0] as i16, mode: 0);"),
+        &sim_tree("", "refresh(temp[0] as i16, 0);"),
         "refresh target must be a compile-time constant",
     );
     expect_err(
         "foreign_raw.antics",
         &sim_tree(
             "use std::engine::*;",
-            "refresh(target: Direction::from_raw(RefreshMode::RecountRoom) as i16, mode: 0);",
+            "refresh(Direction::from_raw(RefreshMode::RecountRoom) as i16, 0);",
         ),
         "'Direction::from_raw' expects an i16, found 'RefreshMode'",
     );
@@ -647,12 +647,12 @@ object "Typed Std" {
     state n: i16;
     const enabled: bool = true;
     #[bhav] fn t(&mut self, sim: Sim) {
-        refresh(target: Direction::from_raw(Direction::NorthEast) as i16, mode: 0);
-        drop_onto(src: Direction::from_raw(-32768) as i16, dst: 2);
+        refresh(Direction::from_raw(Direction::NorthEast) as i16, 0);
+        drop_onto(Direction::from_raw(-32768) as i16, 2);
         temp[0] = (!false) as i16;
-        refresh(target: (!false) as i16, mode: 0);
+        refresh((!false) as i16, 0);
         temp[1] = enabled as i16;
-        refresh(target: enabled as i16, mode: 0);
+        refresh(enabled as i16, 0);
         self.n = (temp[0] + temp[1]) as i16;
     }
 }

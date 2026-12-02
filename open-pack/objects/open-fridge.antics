@@ -9,7 +9,7 @@ object "Open Frost Fridge" {
     price: 550;
     category: appliances;
     description: "A clean-room kitchen refrigerator that checks funds and stock, then coordinates Counter prep and Stove cooking.";
-    sprite: Sprite::procedural("fridge", primary: #E4EAEE, accent: #B0BCC6, trim: #5C6670);
+    sprite: Sprite::procedural("fridge", #E4EAEE, #B0BCC6, #5C6670);
 
     const initial_stock: i16 = 5;
     const meal_cost: i16 = 15;
@@ -20,7 +20,7 @@ object "Open Frost Fridge" {
     state meals_cooked: i16 = 0;
     state last_plate: ObjectId = 0;
 
-    const door: Sound = Sound::preset("soft_thud", wav: "open_fridge_door");
+    const door: Sound = Sound::preset("soft_thud", "open_fridge_door");
 
     const front: Slot = Slot::routing([0.0, -0.75, 0.0]);
 

@@ -37,9 +37,9 @@ fn sound_and_slot_const_forms_compile_format_lift_and_override() {
     const step: i16 = 5;
 
     const click: Sound = Sound::preset("ui_click");
-    const chime: Sound = Sound::fwav(7, wav: "base_chime");
+    const chime: Sound = Sound::fwav(7, "base_chime");
 
-    const front: Slot = Slot::routing([0.0, -0.75, 0.0], facing: north);
+    const front: Slot = Slot::routing([0.0, -0.75, 0.0]).facing(north);
     const surface: Slot = Slot::container([0.0, 0.0, 0.64]);
 }
 
@@ -47,7 +47,7 @@ object "Demo" from Base {
     guid: 0x7F90_0001;
     price: 50;
 
-    const click: Sound = Sound::preset("chime", wav: "demo_click");
+    const click: Sound = Sound::preset("chime", "demo_click");
     const side: Slot = Slot {
         kind: routing,
         offset: [0.5, 0.0, 0.0],
@@ -66,9 +66,9 @@ object "Demo" from Base {
             self.count += k;
             play_sound(click);
             play_sound(chime);
-            route_to(slot: front, source: 0, flags: 0);
-            route_to(slot: side, source: 0, flags: 0);
-            snap(slot: front, mode: 0, flags: 0);
+            Route::to_param(front).run();
+            Route::to_param(side).run();
+            Snap::to_param(front).run();
         }
     }
 }
@@ -81,8 +81,7 @@ object "Demo" from Base {
     // Blank line separation between `const ...: Sound` and `const ...: Slot` groups is preserved.
     assert!(
         formatted.contains(
-            "    const click: Sound = Sound::preset(\"ui_click\");\n    const chime: Sound = Sound::fwav(7, wav: \"base_chime\");\n\n    const front: Slot = Slot::routing([0.0, -0.75, 0.0], facing: north);\n    const surface: Slot = Slot::container([0.0, 0.0, 0.64]);"
-        ),
+            "    const click: Sound = Sound::preset(\"ui_click\");\n    const chime: Sound = Sound::fwav(7, \"base_chime\");\n\n    const front: Slot = Slot::routing([0.0, -0.75, 0.0]).facing(north);\n    const surface: Slot = Slot::container([0.0, 0.0, 0.64]);"),
         "unexpected grouping:\n{formatted}"
     );
     let lints = lint_v2_source(src, "sound_slot.antics").expect("lint sound_slot");
@@ -91,7 +90,7 @@ object "Demo" from Base {
         "expected 0 lint warnings, got: {lints:#?}"
     );
 
-    // Decompiler emits `const <ident>: Sound = Sound::fwav(<id>, wav: "<wav>");`.
+    // Decompiler emits `const <ident>: Sound = Sound::fwav(<id>, "<wav>");`.
     let iff = Iff::parse(iff_bytes).expect("parse demo IFF");
     assert!(
         iff.get(b"SLOT", 128).is_some(),
@@ -99,11 +98,11 @@ object "Demo" from Base {
     );
     let lifted = decompile_iff_to_v2(&iff, &DecompileV2Options::default()).expect("decompile demo");
     assert!(
-        lifted.contains("const demo_click: Sound = Sound::fwav(1, wav: \"demo_click\");"),
+        lifted.contains("const demo_click: Sound = Sound::fwav(1, \"demo_click\");"),
         "expected Sound::fwav const in lifted source:\n{lifted}"
     );
     assert!(
-        lifted.contains("const base_chime: Sound = Sound::fwav(7, wav: \"base_chime\");"),
+        lifted.contains("const base_chime: Sound = Sound::fwav(7, \"base_chime\");"),
         "expected Sound::fwav const for chime in lifted source:\n{lifted}"
     );
     assert_eq!(

@@ -1068,18 +1068,20 @@ impl Program {
     }
 
     /// Resolves a tree ID for code running on behalf of the object whose
-    /// file is `owner`: 256..4096 are global, 4096..8192 the object's own,
-    /// and 8192 up its semi-global file's. Calls made from inside a global
-    /// or semi-global tree still resolve from the object's file.
+    /// file is `owner`: 256..=4095 are global, 4096..=8191 the object's own,
+    /// and 8192..=9000 (`0x2000..=0x2328`) its semi-global file's (`0x402154`
+    /// returns null above `0x2328`). Calls made from inside a global or
+    /// semi-global tree still resolve from the object's file.
     pub fn tree(&self, owner: usize, id: u16) -> Tree<'_> {
         let resource = match id {
             0..=255 => return Tree::Primitive(id),
             256..=4095 => self.global,
             4096..=8191 => owner,
-            _ => match self.semi_globals.get(&owner).copied().flatten() {
+            8192..=9000 => match self.semi_globals.get(&owner).copied().flatten() {
                 Some(resource) => resource,
                 None => return Tree::Missing,
             },
+            _ => return Tree::Missing,
         };
         match self
             .libraries
@@ -1300,7 +1302,7 @@ impl Program {
                     if found.next().is_some() {
                         return Err(format!("two trees are named {name:?} in one file"));
                     }
-                    return Ok(Some(id));
+                    return Ok((id != 0).then_some(id));
                 }
             }
         }

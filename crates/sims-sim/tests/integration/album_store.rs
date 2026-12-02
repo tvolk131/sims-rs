@@ -1094,3 +1094,88 @@ fn album_v2_rejects_trailing_and_corrupt_deflate_in_both_get_and_list_summaries(
         drop(store);
     }
 }
+
+#[test]
+fn caption_supports_native_4096_chars_including_multibyte_utf8_and_rejects_4097() {
+    let db = TempDb::new("album_caption_4096");
+    let store = NeighborhoodStore::open(&db.0).unwrap();
+    store
+        .save_neighborhood("UserData", &sample_neighborhood("UserData", &[1]))
+        .unwrap();
+    let albums = store.albums();
+    let tok = albums.family_token("UserData", 1).unwrap().unwrap();
+
+    // 4096 4-byte UTF-8 characters (16 KiB UTF-8) + image must persist and reload cleanly
+    // (`cWinScrapbook` `0x52a9b1`: `SetMaxLength(0x1000)`).
+    let max_caption: String = std::iter::repeat_n('\u{1F3E0}', MAX_ALBUM_CAPTION_CHARS).collect();
+    assert_eq!(max_caption.chars().count(), 4096);
+    let img = AlbumImage::new(32, 24, vec![0x07e0; 32 * 24]).unwrap();
+    let added = albums
+        .add(
+            "UserData",
+            tok,
+            NewAlbumPhoto::with_image("Long caption", max_caption.clone(), img.clone()),
+        )
+        .expect("4096-char multibyte caption must persist");
+    let reloaded = albums
+        .get("UserData", 1, added.id)
+        .unwrap()
+        .expect("reloaded photo");
+    assert_eq!(reloaded.caption, max_caption);
+    assert_eq!(reloaded.image, Some(img));
+
+    // 4097 characters must be rejected both on add and on update_text.
+    let too_long: String = std::iter::repeat_n('a', MAX_ALBUM_CAPTION_CHARS + 1).collect();
+    assert!(matches!(
+        albums.add(
+            "UserData",
+            tok,
+            NewAlbumPhoto::blank("Too long", too_long.clone()),
+        ),
+        Err(AlbumError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        albums.update_text("UserData", tok, added.id, "Long caption", &too_long),
+        Err(AlbumError::InvalidInput(_))
+    ));
+}
+
+#[test]
+fn deleting_family_via_save_neighborhood_checked_purges_album_and_invalidates_token() {
+    let db = TempDb::new("album_purge_on_delete");
+    let store = NeighborhoodStore::open(&db.0).unwrap();
+    let nh = sample_neighborhood("UserData", &[1, 2]);
+    store.save_neighborhood("UserData", &nh).unwrap();
+    let albums = store.albums();
+    let tok1 = albums.family_token("UserData", 1).unwrap().unwrap();
+    let tok2 = albums.family_token("UserData", 2).unwrap().unwrap();
+    albums
+        .add("UserData", tok1, NewAlbumPhoto::blank("F1", "body 1"))
+        .unwrap();
+    albums
+        .add("UserData", tok2, NewAlbumPhoto::blank("F2", "body 2"))
+        .unwrap();
+
+    // Remove family 1 via checked neighborhood save (as CAF Delete Family does).
+    let mut updated = store.load_neighborhood("UserData").unwrap().unwrap();
+    let (inst, rev) = (updated.instance_id, updated.revision);
+    updated.families.remove(&1);
+    updated.revision = updated.revision.saturating_add(1);
+    store
+        .save_neighborhood_checked("UserData", inst, rev, &updated)
+        .unwrap()
+        .expect("commit family deletion");
+
+    assert!(albums.family_token("UserData", 1).unwrap().is_none());
+    assert!(albums.list("UserData", 1).unwrap().is_empty());
+    assert!(matches!(
+        albums.add("UserData", tok1, NewAlbumPhoto::blank("Stale", "")),
+        Err(AlbumError::StaleFamilyToken {
+            family_id: 1,
+            current_epoch: None,
+            ..
+        })
+    ));
+    // Family 2's album remains intact.
+    assert_eq!(albums.list("UserData", 2).unwrap().len(), 1);
+}

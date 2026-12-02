@@ -710,9 +710,14 @@ pub(crate) fn same_library(a: &Option<String>, b: &Option<String>) -> bool {
 /// The built-in module that declares the prelude types (`Height`, `Placement`).
 pub(crate) const STD_PRELUDE_MODULE: &str = "std::flags";
 
+/// The built-in module that declares prelude helper verbs (`animate`, `route_to`, `snap`),
+/// automatically imported into every module unless shadowed by a local or explicit binding.
+pub(crate) const STD_PRELUDE_FNS_MODULE: &str = "std::prelude";
+
 /// The built-in `std` modules, in the order an unknown-module error lists them.
-pub(crate) const STD_MODULES: [&str; 6] =
-    ["globals", "flags", "engine", "math", "motives", "budget"];
+pub(crate) const STD_MODULES: [&str; 7] = [
+    "globals", "flags", "engine", "math", "motives", "budget", "prelude",
+];
 
 /// The source of a built-in `std::<module>` (`use std::globals::*;`), if there is one.
 pub(crate) fn std_module_source(segs: &[String]) -> Option<&'static str> {
@@ -723,6 +728,7 @@ pub(crate) fn std_module_source(segs: &[String]) -> Option<&'static str> {
         [m] if m == "math" => Some(include_str!("std/math.antics")),
         [m] if m == "motives" => Some(include_str!("std/motives.antics")),
         [m] if m == "budget" => Some(include_str!("std/budget.antics")),
+        [m] if m == "prelude" => Some(include_str!("std/prelude.antics")),
         _ => None,
     }
 }
@@ -1043,6 +1049,27 @@ impl<'a> ModuleLoader<'a> {
                         item.span,
                         format!("module '{}' has no item named '{}'", target_key, item.name),
                     ));
+                }
+            }
+        }
+
+        // 3. Auto-import `std::prelude` convenience verbs unless already bound here.
+        if module_id != STD_PRELUDE_FNS_MODULE && !module_id.starts_with("std::") {
+            let prelude_path = vec!["std".to_owned(), "prelude".to_owned()];
+            let prelude_key = self.load_module_path(&prelude_path, Span::default())?;
+            if let Some(prelude) = self.loaded.get(&prelude_key) {
+                for (name, fn_decl) in &prelude.pub_functions {
+                    let taken = functions.contains_key(name)
+                        || templates.contains_key(name)
+                        || enums.contains_key(name)
+                        || bitflags.contains_key(name)
+                        || imported_objects.contains_key(name)
+                        || extern_mods.contains_key(name)
+                        || extern_bcons.contains_key(name)
+                        || consts.contains_key(name);
+                    if !taken {
+                        functions.insert(name.clone(), (prelude_key.clone(), fn_decl.clone()));
+                    }
                 }
             }
         }

@@ -6,11 +6,11 @@ object "Open Dining Chair" from SeatBase {
     guid: 0x7F00_0061;
     price: 95;
     description: "A clean-room timber dining chair with cancel-safe Comfort seating.";
-    sprite: Sprite::procedural("chair", primary: #AC7C4E, accent: #D0AE84, trim: #583C24);
+    sprite: Sprite::procedural("chair", #AC7C4E, #D0AE84, #583C24);
 
-    const creak: Sound = Sound::preset("wood_creak", wav: "open_chair_creak");
+    const creak: Sound = Sound::preset("wood_creak", "open_chair_creak");
 
-    const seat_entry: Slot = Slot::routing([0.0, -0.65, 0.0], sitting: true);
+    const seat_entry: Slot = Slot::routing([0.0, -0.65, 0.0]).sitting();
 
     interaction "Sit" {
         autonomy: 45,

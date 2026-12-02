@@ -64,8 +64,8 @@ const PADS: &str = r#"object "V2.8 Step1 Pads" {
     }
     #[bhav(id = 4301, locals = 0)]
     fn plain(&mut self) {
-        play_sound(7, pad3: 0x01);
-        clear_motive_changes(pad2: 0x05);
+        PlaySound::new(7).pad(3, 0x01).play();
+        clear_motive_changes([0, 0, 0x05, 0x01, 0, 0, 0, 0]);
     }
 }"#;
 
@@ -94,8 +94,8 @@ fn behavioral_mode_keeps_pad_bytes_that_make_a_tree_identical() {
         report.source
     );
     let plain = function(&report.source, "plain");
-    assert!(plain.contains("pad3: 0x01"), "{plain}");
-    assert!(plain.contains("pad2: 0x05"), "{plain}");
+    assert!(plain.contains(".pad(3, 0x01)"), "{plain}");
+    assert!(plain.contains("0x05, 0x01"), "{plain}");
 }
 
 #[test]
@@ -112,7 +112,7 @@ fn strict_mode_keeps_every_pad_byte() {
             report.source
         );
         let text = function(&report.source, name);
-        assert!(text.contains("pad3: 0x01"), "{text}");
+        assert!(text.contains(".pad(3, 0x01)"), "{text}");
     }
 }
 
@@ -146,7 +146,7 @@ fn an_invalid_scope_breakpoint_leaves_out_its_pad_bytes_and_stays_proven() {
     );
     assert!(!split.contains("raw {"), "{split}");
     assert!(
-        split.contains("breakpoint(invalid_scope: 0xffff, index: -1);"),
+        split.contains("Breakpoint::invalid_scope(0xffff, -1).run();"),
         "{split}"
     );
     assert!(!split.contains("pad"), "{split}");
@@ -166,11 +166,11 @@ fn a_spelling_given_after_the_lift_converges_keeps_an_identical_trees_pad_bytes(
         #[slot(8)] let slot_8: i16;
         slot_8 = 0;
         slot_7 = stack_obj;
-        if !push_interaction(menu: 28, object: local[7], priority: 1, flags: 0, icon: slot_8) {
+        if !PushInteraction::new(28, local[7]).priority(1).icon(slot_8).run() {
             return false;
         }
         stack_obj = slot_7;
-        if push_interaction(menu: 59, object: local[7], priority: 1, flags: 0, pad4: 8) {
+        if PushInteraction::new(59, local[7]).priority(1).pad(4, 8).run() {
             return true;
         }
         return false;
@@ -186,8 +186,8 @@ fn a_spelling_given_after_the_lift_converges_keeps_an_identical_trees_pad_bytes(
     let tree = report.trees.iter().find(|t| t.id == 4300).expect("tree");
     assert_eq!(tree.raw_statements, 0, "{}", report.source);
     let late = function(&report.source, "late");
-    assert!(late.contains("icon: slot_8"), "{late}");
-    assert!(late.contains("pad4: 8"), "{late}");
+    assert!(late.contains(".icon(slot_8)"), "{late}");
+    assert!(late.contains(".pad(4, 8)"), "{late}");
 }
 
 /// A split tree (never identical) that left a `play_sound` pad out when the lift
@@ -224,9 +224,12 @@ fn a_spelling_given_after_the_lift_converges_keeps_its_pad_bytes_beside_ones_lef
     let tree = report.trees.iter().find(|t| t.id == 4300).expect("tree");
     assert_eq!(tree.raw_statements, 0, "{}", report.source);
     let settled = function(&report.source, "settled");
-    assert!(settled.contains("object: local[7]"), "{settled}");
-    assert!(settled.contains("pad4: 8"), "{settled}");
-    assert!(!settled.contains("pad3"), "{settled}");
+    assert!(
+        settled.contains("PushInteraction::new(59, local[7])"),
+        "{settled}"
+    );
+    assert!(settled.contains(".pad(4, 8)"), "{settled}");
+    assert!(!settled.contains(".pad(3"), "{settled}");
 }
 
 /// The `push_interaction` (raw until its local is read in place) continues the outer
@@ -264,6 +267,9 @@ fn a_construct_written_raw_forgets_the_pads_its_discarded_text_left_out() {
     let tree = report.trees.iter().find(|t| t.id == 4300).expect("tree");
     assert_eq!(tree.raw_statements, 0, "{}", report.source);
     let discarded = function(&report.source, "discarded");
-    assert!(discarded.contains("object: local[7]"), "{discarded}");
-    assert!(discarded.contains("pad3: 0x01"), "{discarded}");
+    assert!(
+        discarded.contains("PushInteraction::new(59, local[7])"),
+        "{discarded}"
+    );
+    assert!(discarded.contains(".pad(3, 0x01)"), "{discarded}");
 }

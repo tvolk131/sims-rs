@@ -451,6 +451,7 @@ impl Game {
         }
         self.close_budget_for_coop();
         self.close_edit_bio_for_coop();
+        self.close_cheat_console_for_coop();
         let install = self.hud.install().clone();
         let frames = self.frames.clone();
         let audio_paused_before = self.audio_paused();

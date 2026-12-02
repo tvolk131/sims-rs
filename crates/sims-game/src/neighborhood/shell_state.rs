@@ -433,16 +433,61 @@ impl NeighborhoodShell {
     /// yellow highlight outline (`RenderOptions::highlight_hovered`).
     ///
     /// Disabled during plain idle residential/destination browsing (matching
-    /// Complete Collection 1.91, which lifts the roof on hover without a yellow
-    /// outline), and enabled only during Move-In, Bulldoze, or active Community
-    /// Filter modes.
+    /// 1.91, which lifts the roof on hover without a yellow outline), and
+    /// enabled during Move-In, Bulldoze, Rezone, or active Community Filter
+    /// modes. When a specific lot is hovered, enforces 1.91's per-lot
+    /// eligibility (`0x55c6df..0x55c7c6`, `0x555ff1..0x5560c2`):
+    /// - Move-In: residential (and lots `90..=92` on `NeighborhoodKind::MagicTown`),
+    ///   vacant, non-tutorial, and affordable in Simoleons (`0x555ff1..0x556080`
+    ///   omits secondary-currency checks on hover).
+    /// - Bulldoze: non-tutorial and either occupied or built (`SIMI` global 22 != 0).
+    /// - Rezone: rezonable, non-tutorial, and either occupied or built
+    ///   (`0x55c792 -> 0x55c775`).
+    /// - Community Filter: hovered lot matches the active filter.
     pub fn should_highlight_hovered_lot(&self) -> bool {
+        let has_active_filter =
+            destination_for_kind(self.kind).is_some() && self.travel_state.active_filter.is_some();
+        if let Some(lot_id) = self.hovered_lot_id {
+            let meta = self.lot_meta.get(&lot_id);
+            let is_tutorial = meta.is_some_and(|m| m.tutorial);
+            let built_flag = meta.is_some_and(|m| m.built_flag);
+            match &self.nbhd_state.mode {
+                NeighborhoodMode::MoveIn { family_funds, .. } => {
+                    if self.kind == NeighborhoodKind::MagicTown && !(90..=92).contains(&lot_id) {
+                        return false;
+                    }
+                    let house = u32::from(lot_id);
+                    let cost = meta.map_or(0, |m| m.house_cost);
+                    return !is_tutorial
+                        && self.stored.is_residential(house)
+                        && self.stored.family_in(house).is_none()
+                        && *family_funds >= cost;
+                }
+                NeighborhoodMode::Bulldoze => {
+                    let house = u32::from(lot_id);
+                    let occupied = self.stored.family_in(house).is_some();
+                    return !is_tutorial && (occupied || built_flag);
+                }
+                NeighborhoodMode::Rezone => {
+                    let house = u32::from(lot_id);
+                    let occupied = self.stored.family_in(house).is_some();
+                    return !is_tutorial
+                        && self.is_lot_rezonable(lot_id)
+                        && (occupied || built_flag);
+                }
+                _ => {}
+            }
+            if self.travel_state.mode == TravelBarMode::Bulldoze {
+                let house = u32::from(lot_id);
+                let occupied = self.stored.family_in(house).is_some();
+                return !is_tutorial && (occupied || built_flag);
+            }
+            return has_active_filter && self.travel_filtered_lot_ids().contains(&lot_id);
+        }
         let in_action_mode = matches!(
             self.nbhd_state.mode,
             NeighborhoodMode::MoveIn { .. } | NeighborhoodMode::Bulldoze | NeighborhoodMode::Rezone
         ) || self.travel_state.mode == TravelBarMode::Bulldoze;
-        let has_active_filter =
-            destination_for_kind(self.kind).is_some() && self.travel_state.active_filter.is_some();
         in_action_mode || has_active_filter
     }
 

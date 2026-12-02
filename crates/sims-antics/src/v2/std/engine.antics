@@ -117,3 +117,123 @@ pub enum GenericRoutine {
     // Raises the magic controller's attributes to the selected family's magic history.
     RestoreMagicHistory = 43,
 }
+
+// Animate Sim (opcode 44, `sims-vm` `primitives/animate.rs`) clip table source (byte 4).
+pub enum AnimTable {
+    Object = 0,
+    Global = 1,
+    Person = 2,
+    Misc = 3,
+}
+
+// Go To Relative Position (opcode 48, `sims-vm` `primitives/go_to_slot.rs`) location (byte 2, i8).
+pub enum RelLocation {
+    None = -2,
+    AnywhereNear = -1,
+    InFront = 0,
+    FrontRight = 1,
+    Right = 2,
+    BackRight = 3,
+    Behind = 4,
+    BackLeft = 5,
+    Left = 6,
+    FrontLeft = 7,
+}
+
+// Go To Relative Position (opcode 48, `sims-vm` `primitives/go_to_slot.rs`) facing (byte 3, u8).
+pub enum RelFacing {
+    SameDirection = 0,
+    Turn45 = 1,
+    Turn90 = 2,
+    Turn135 = 3,
+    Opposite = 4,
+    Turn225 = 5,
+    Turn270 = 6,
+    Turn315 = 7,
+    Any = 254,
+    FaceTarget = 255,
+}
+
+// Relationship (opcode 26, `sims-vm` `primitives/relationship.rs`) column index (byte 0).
+pub enum RelColumn {
+    Daily = 0,
+    Lifetime = 1,
+    Flags = 2,
+}
+
+// Create New Object Instance (opcode 42, `sims-vm` `primitives/create.rs`) placement mode (byte 4).
+pub enum CreateMode {
+    Ahead = 0,
+    MySlot = 1,
+    StackAhead = 3,
+    StackSlot = 4,
+    Here = 5,
+    OffLot = 6,
+    ParamPos = 7,
+    LocalPos = 8,
+    Turned = 9,
+    MySlot2 = 10,
+    MySlot3 = 11,
+    StackSlot2 = 12,
+    StackSlot3 = 13,
+    StackSlot4 = 14,
+}
+
+// Look Towards (opcode 22, `sims-vm` `primitives/look_towards.rs`) mode (word 0).
+pub enum LookMode {
+    Head = 0,
+    Camera = 1,
+    StackObject = 2,
+    Away = 3,
+}
+
+// Burn (opcode 33, `sims-vm` `primitives/burn.rs`) placement mode (byte 0).
+pub enum BurnMode {
+    Here = 0,
+    InFront = 1,
+}
+
+// Make New Character (opcode 19, `sims-vm` `primitives/make_character.rs`) template species (byte 3).
+pub enum Species {
+    Person = 0,
+    Dog = 1,
+    Cat = 2,
+}
+
+// Dialog (opcode 36, `sims-vm` `primitives/dialog.rs`) dialog kind (byte 5 low 7 bits).
+pub enum DialogKind {
+    Ok = 0,
+    YesNo = 1,
+    YesNoCancel = 2,
+    TextEntry = 3,
+    Icon = 4,
+    DowntownLot = 5,
+    Wardrobe = 6,
+    VacationLot = 7,
+    OldTownLot = 8,
+    PetAdoption = 9,
+    CallNeighbor = 10,
+    StudioTownLot = 11,
+    Spellbook = 12,
+    MagicTownLot = 13,
+    CharmTransform = 14,
+    Cookbook = 15,
+}
+
+// Run Tree By Name (opcode 28, `sims-vm` `primitives/named_tree.rs`) execution mode (byte 5).
+pub enum NamedTreeMode {
+    SameThread = 0,
+    StackThread = 1,
+    PushFrame = 2,
+}
+
+// Manage Inventory (opcode 51, `sims-vm` `primitives/inventory.rs`) operation (byte 0).
+pub enum InventoryOp {
+    Add = 0,
+    Remove = 1,
+    RemoveAt = 2,
+    Find = 3,
+    Next = 4,
+    ReplaceKind1 = 5,
+    ReplaceKind3 = 6,
+}

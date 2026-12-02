@@ -71,7 +71,8 @@ impl PhoneBookStrings {
         let mut strings = Self::default();
         let read = |id: u16, index: usize| -> Option<String> {
             let chunk = iff.get(b"STR#", id)?;
-            let table = StringTable::parse(iff.data(chunk)).ok()?;
+            let table =
+                StringTable::parse_chunk(iff.data(chunk), iff.resource_flags(chunk)).ok()?;
             table
                 .get(index, language)
                 .or_else(|| table.get(index, 1))
@@ -200,6 +201,10 @@ impl PhoneBookLayout {
     }
 }
 
+/// Native `cWinPhoneBook` list page-size step (`0x522679`, `0x522755`: writes
+/// `10` to `[list + 0xe8]`, used by `cRZListBox::OnKeyDown` at `0x5f5bf7`).
+pub const NATIVE_PAGE_STEP: usize = 10;
+
 /// Interactive native Phonebook / Call Neighbor modal controller (`cWinPhoneBook`).
 #[derive(Debug, Clone, Default)]
 pub struct PhoneBookDialog {
@@ -232,6 +237,15 @@ impl PhoneBookDialog {
         self.open = true;
         self.page = 0;
         self.selected_index = Some(0);
+        self.hovered = None;
+        self.pressed = None;
+    }
+
+    /// Re-opens the Phonebook modal without resetting the current page or
+    /// selected entry (used when a co-op submission fails so the player keeps
+    /// their place).
+    pub fn reopen_preserving_state(&mut self) {
+        self.open = true;
         self.hovered = None;
         self.pressed = None;
     }
@@ -355,6 +369,80 @@ impl PhoneBookDialog {
         self.selected_index = Some(next);
         let (_, cols, rows) = Self::effective_per_page(frame_size);
         self.page = next / (cols * rows).max(1);
+        true
+    }
+
+    /// Moves selection upward by the native list page step (`10`, `0x522679` /
+    /// `0x5f5cfc`), clamping at index `0`.
+    pub fn select_page_up(&mut self, frame_size: [u32; 2], snapshot: &PhoneBookSnapshot) -> bool {
+        if !self.open || snapshot.entries.is_empty() {
+            return false;
+        }
+        let cur = self
+            .selected_index
+            .unwrap_or(0)
+            .min(snapshot.entries.len() - 1);
+        if cur == 0 {
+            return false;
+        }
+        let (_, cols, rows) = Self::effective_per_page(frame_size);
+        let per_page = (cols * rows).max(1);
+        let next = cur.saturating_sub(NATIVE_PAGE_STEP);
+        self.selected_index = Some(next);
+        self.page = next / per_page;
+        true
+    }
+
+    /// Moves selection downward by the native list page step (`10`, `0x522679` /
+    /// `0x5f5cb4`), clamping at the last entry.
+    pub fn select_page_down(&mut self, frame_size: [u32; 2], snapshot: &PhoneBookSnapshot) -> bool {
+        if !self.open || snapshot.entries.is_empty() {
+            return false;
+        }
+        let last = snapshot.entries.len() - 1;
+        let cur = self.selected_index.unwrap_or(0).min(last);
+        if cur >= last {
+            return false;
+        }
+        let (_, cols, rows) = Self::effective_per_page(frame_size);
+        let per_page = (cols * rows).max(1);
+        let next = cur.saturating_add(NATIVE_PAGE_STEP).min(last);
+        self.selected_index = Some(next);
+        self.page = next / per_page;
+        true
+    }
+
+    /// Moves selection to the first entry (`Home`, `0x5f5c70`).
+    pub fn select_home(&mut self, _frame_size: [u32; 2], snapshot: &PhoneBookSnapshot) -> bool {
+        if !self.open || snapshot.entries.is_empty() {
+            return false;
+        }
+        let cur = self
+            .selected_index
+            .unwrap_or(0)
+            .min(snapshot.entries.len() - 1);
+        if cur == 0 {
+            return false;
+        }
+        self.selected_index = Some(0);
+        self.page = 0;
+        true
+    }
+
+    /// Moves selection to the last entry (`End`, `0x5f5c92`).
+    pub fn select_end(&mut self, frame_size: [u32; 2], snapshot: &PhoneBookSnapshot) -> bool {
+        if !self.open || snapshot.entries.is_empty() {
+            return false;
+        }
+        let last = snapshot.entries.len() - 1;
+        let cur = self.selected_index.unwrap_or(0).min(last);
+        if cur == last {
+            return false;
+        }
+        let (_, cols, rows) = Self::effective_per_page(frame_size);
+        let per_page = (cols * rows).max(1);
+        self.selected_index = Some(last);
+        self.page = last / per_page;
         true
     }
 

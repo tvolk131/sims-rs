@@ -233,12 +233,16 @@ impl Machine<'_, '_> {
             13 => lhs & rhs,
             18 => lhs | rhs,
             19 => lhs ^ rhs,
-            20 if rhs >= 0 => (rhs as u32).isqrt() as i32,
+            // 0x453096..0x4530c8: checks writable (error 0x13) before fsqrt;
+            // default Win32 x87 control word masks invalid-op, so fsqrt on a
+            // negative input yields QNaN indefinite and __ftol (0x636128,
+            // `fistp qword`) returns 0x8000_0000_0000_0000 -> ax = 0.
             20 => {
-                return Err(Trap::unsupported(
-                    "square root of a negative number needs the original's x87 exception policy"
-                        .into(),
-                ));
+                if rhs >= 0 {
+                    (rhs as u32).isqrt() as i32
+                } else {
+                    0
+                }
             }
             _ => return Err(Trap::native(0x01, "unknown expression operator")),
         } as i16;

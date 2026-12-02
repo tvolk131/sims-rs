@@ -220,7 +220,7 @@ fn a_cell_is_reported_only_as_text_the_lift_can_replace() {
 #[test]
 fn a_wide_string_before_a_flag_operator_has_no_method_finding() {
     // The lift places the fix by a byte column; after `"ééé"` the column is not one.
-    let wide = "        dialog(kind: ok, title: \"ééé\", message: \"M\"); ";
+    let wide = "        Dialog::ok(\"ééé\", \"M\").show(); ";
     for stmt in [
         "self.wall_placement.set_bit(WallPlacement::NoCorner);",
         "world.expansions.set_bit(Expansions::Pets);",

@@ -619,6 +619,9 @@ fn paginated_spellbook_and_cookbook_load_installed_catalog_and_highlight_held_it
             game.asking_special_panel().map(|a| &a.shown.request)
         );
         assert!(game.book_open(), "{label} must open ReferenceBookDialog");
+        assert!(game.book_next_page(), "{label} must advance to page 1");
+        assert!(game.book_next_page(), "{label} must advance to page 2");
+        assert_eq!(game.book_dialog().page(), 2);
         game.render();
         let close_pt = {
             let snap = game.book_snapshot().expect("snapshot").clone();

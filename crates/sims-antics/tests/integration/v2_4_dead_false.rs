@@ -367,7 +367,7 @@ mod staging_text_guard {
         // A sibling tree's dialog shows `$Local:0`, a word of its own frame that holds what the
         // last frame left there: `produce`'s staging must leave what the copying form does.
         let shown = staging_object(&format!(
-            "{PRODUCE}\n    #[bhav(id = 4201)] fn show(&mut self, x: i16) {{ dialog(kind: ok, title: \"T\", message: \"Value: $Local:0\"); }}"
+            "{PRODUCE}\n    #[bhav(id = 4201)] fn show(&mut self, x: i16) {{ Dialog::ok(\"T\", \"Value: $Local:0\").show(); }}"
         ));
         let text = air(&shown);
         let c = compile(&shown);

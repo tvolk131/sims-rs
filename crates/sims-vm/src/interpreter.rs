@@ -117,10 +117,6 @@ pub struct Interpreter<'a> {
     /// the end of the update (0x466c3c, at 0x466ef6), at the zoom of the
     /// moment, so the view reads it ([`crate::tick::Update::masks_rebuilt`]).
     pub masks_rebuilt: Option<&'a Cell<u8>>,
-    /// The person the factory is making, while its scripts run. When in
-    /// the making the original appends a person to the person vector is
-    /// not read, so a walk of the vector meanwhile is refused.
-    pub(crate) making_person: Option<u16>,
     /// How many creations this run is nested in: factories running a new
     /// object's Init or first turn, and the scripts a creation runs after
     /// its factory returns ([`crate::factory::MAX_CREATION_DEPTH`]). 0 for
@@ -289,7 +285,6 @@ impl<'a> Interpreter<'a> {
             sounds: None,
             ui_effects: None,
             masks_rebuilt: None,
-            making_person: None,
             creation_depth: 0,
             menu: None,
             running_at_once: None,
@@ -475,7 +470,6 @@ impl<'a> Interpreter<'a> {
             masks_rebuilt: self.masks_rebuilt,
             base,
             synchronous,
-            making_person: self.making_person,
             creation_depth: self.creation_depth,
             menu: self.menu,
             running_at_once: self.running_at_once,
@@ -543,6 +537,20 @@ struct ThreadPlace {
     depth: usize,
     top: Option<(u16, u16)>,
     restarts: u32,
+}
+
+/// Whether `PushTree` (`0x47484a`, `0x4748f8`–`0x474921`) accepts `behavior`
+/// with `args`: the signed 16-bit instruction count (`word ptr [bhav + 2]`)
+/// must be strictly positive (`0x47491d`–`0x474921`), and for kind 4
+/// (`0x4748f8`–`0x474917`) the first argument must be non-negative.
+pub(crate) fn can_push_behavior(behavior: &Behavior, args: &[i16]) -> bool {
+    let Ok(count) = i16::try_from(behavior.instructions.len()) else {
+        return false;
+    };
+    if count <= 0 {
+        return false;
+    }
+    !(behavior.kind == 4 && args.first().copied().unwrap_or(0) < 0)
 }
 
 /// Runs a tree synchronously for [`Interpreter::call_as`].
@@ -626,8 +634,6 @@ pub(crate) struct Machine<'a, 'w> {
     /// 0x458319 for a queued or picked action), an action's tree run at
     /// once (0x45d2d3, 0x474afb), and any tree these run by name.
     pub checking: bool,
-    /// See [`Interpreter::making_person`].
-    pub making_person: Option<u16>,
     /// See [`Interpreter::creation_depth`].
     pub creation_depth: u16,
     /// See [`Interpreter::menu`].
@@ -702,7 +708,6 @@ impl<'a> Machine<'a, '_> {
             sounds: self.sounds,
             ui_effects: self.ui_effects,
             masks_rebuilt: self.masks_rebuilt,
-            making_person: self.making_person,
             creation_depth: self.creation_depth,
             menu: self.menu,
             running_at_once: self.running_at_once,
@@ -792,7 +797,9 @@ impl<'a> Machine<'a, '_> {
             }
             Some(TreeScope::Global) => self.global_lib,
             Some(TreeScope::Private) => owner.owner_lib,
-            Some(TreeScope::SemiGlobal) => owner.semi_lib.map(|(_, l)| l),
+            // 0x40215f..0x402180: GetFile returns null above 0x2328 (9000).
+            Some(TreeScope::SemiGlobal) if id <= 9000 => owner.semi_lib.map(|(_, l)| l),
+            Some(TreeScope::SemiGlobal) => return Err(Trap::missing_tree(id)),
         };
         lib.and_then(|l| l.behaviors.get(&id))
             .ok_or_else(|| Trap::missing_tree(id))
@@ -1083,6 +1090,21 @@ impl<'a> Machine<'a, '_> {
         tree: u16,
         args: &[i16],
     ) -> Result<bool, Trap> {
+        self.try_enter_on_with_state(target, tree, args, None)
+    }
+
+    /// Like [`Self::try_enter_on`], optionally updating the caller frame's
+    /// `primitive_state` right before [`Self::push_frame`] (only when the push
+    /// is accepted and validated), so `push_frame`'s `sync_top_frame` flushes
+    /// the new state into `frame_storage` immediately while a declined push
+    /// leaves the caller frame untouched.
+    pub(crate) fn try_enter_on_with_state(
+        &mut self,
+        target: u16,
+        tree: u16,
+        args: &[i16],
+        caller_state: Option<i32>,
+    ) -> Result<bool, Trap> {
         let guid = self
             .world
             .objects
@@ -1092,25 +1114,31 @@ impl<'a> Machine<'a, '_> {
         let owner = self.definition(guid)?.resource;
         let behavior = match self.program.tree(owner, tree) {
             Tree::Behavior(_, behavior) => behavior,
-            Tree::Missing => return Ok(false),
-            Tree::Primitive(_) => {
-                return Err(Trap::invalid(format!(
-                    "tree ID {tree} names a primitive, not a BHAV"
-                )));
-            }
+            // 0x47484a -> 0x401ffb -> 0x402154: IDs below 0x100 return null
+            // from GetFile, so PushTree returns false identically to a missing
+            // BHAV.
+            Tree::Missing | Tree::Primitive(_) => return Ok(false),
         };
-        if behavior.instructions.is_empty()
-            || (behavior.kind == 4 && args.first().copied().unwrap_or(0) < 0)
-        {
+        if !can_push_behavior(behavior, args) {
             return Ok(false);
         }
-        self.enter_on(target, tree, args)?;
+        self.enter_on_with_state(target, tree, args, caller_state)?;
         Ok(true)
     }
 
     /// Pushes a frame that runs a tree of another object's type, with
     /// that object as its stack object (Run Tree By Name, 0x44e9d2).
     pub(crate) fn enter_on(&mut self, target: u16, tree: u16, args: &[i16]) -> Result<(), Trap> {
+        self.enter_on_with_state(target, tree, args, None)
+    }
+
+    fn enter_on_with_state(
+        &mut self,
+        target: u16,
+        tree: u16,
+        args: &[i16],
+        caller_state: Option<i32>,
+    ) -> Result<(), Trap> {
         let guid = self
             .world
             .objects
@@ -1124,11 +1152,18 @@ impl<'a> Machine<'a, '_> {
         let behavior = self.behavior(owner, tree)?;
         let (argc, locals) = dimensions(behavior)?;
         let parameters = InlineWords::from(args.get(..argc).ok_or_else(|| {
-            Trap::unsupported("a named tree with more than eight arguments".into())
+            Trap::unsupported(format!(
+                "tree {tree:#06x} of object {target} takes {argc} arguments, more than the {} \
+                 supplied (0x47484a reads past the caller's argument buffer)",
+                args.len()
+            ))
         })?);
         let node = entry_node(behavior, args.first().copied().unwrap_or(0))?;
         if self.me()?.stack.len() >= MAX_STACK {
             return Err(Trap::stack_overflow());
+        }
+        if let Some(state) = caller_state {
+            self.frame_mut()?.primitive_state = state;
         }
         self.push_frame(
             Frame {

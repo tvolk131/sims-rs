@@ -159,12 +159,10 @@ impl Machine<'_, '_> {
         }
         let flags = operands[6];
         let origin = if flags & 8 != 0 {
-            let scope = u8::try_from(word(operands, 4)).map_err(|_| {
-                Trap::unsupported(format!(
-                    "Find Best Object for Function scope {}",
-                    word(operands, 4)
-                ))
-            })?;
+            // 0x44f3fa..0x44f401 passes word 4 to 0x453141 (resolve), where
+            // any value outside 0..=0x26 throws native error 9.
+            let scope = u8::try_from(word(operands, 4))
+                .map_err(|_| Trap::native(9, "invalid memory scope"))?;
             let id = self.read(scope, word(operands, 2))?;
             u16::try_from(id)
                 .ok()
@@ -312,22 +310,25 @@ impl Machine<'_, '_> {
     /// Runs `object`'s check tree `tree` (of the type file `resource`) at
     /// once on my stack, as the walk does.
     fn check(&mut self, object: u16, resource: usize, tree: u16) -> Result<bool, Trap> {
+        let temps = self.me()?.temps.clone();
         match self.program.tree(resource, tree) {
-            Tree::Missing => {
-                // The original finds the tree missing only after it has
-                // written its mark above the top frame.
+            // 0x4749b5 -> 0x47484a -> 0x401ffb -> 0x402154 / 0x4748f8..0x474921:
+            // missing, primitive/out-of-range, empty, signed-overflowing, or
+            // kind-4 negative-entry BHAVs cause PushTree to return false; the
+            // synchronous runner writes and pops its stop mark and returns false.
+            Tree::Missing | Tree::Primitive(_) => {
                 self.write_mark()?;
                 return Ok(false);
             }
-            Tree::Primitive(id) => {
-                return Err(Trap::unsupported(format!(
-                    "check tree {id:#06x} of object {object}, which names a primitive"
-                )));
+            Tree::Behavior(_, behavior)
+                if !crate::interpreter::can_push_behavior(behavior, &temps) =>
+            {
+                self.write_mark()?;
+                return Ok(false);
             }
             Tree::Behavior(..) => {}
         }
         let me = self.me;
-        let temps = self.me()?.temps.clone();
         self.interpreter()
             .call_as(
                 self.world,

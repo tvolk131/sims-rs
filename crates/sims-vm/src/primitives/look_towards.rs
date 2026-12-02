@@ -135,27 +135,22 @@ impl Machine<'_, '_> {
     fn turn_result(&mut self) -> Result<Flow, Trap> {
         let me = self.me;
         let interpreter = self.interpreter();
-        let mut result = interpreter.route_result(self.world, me)?;
-        if result == 0 {
-            result = 1;
+        let mut moving = matches!(
+            interpreter.route_result(self.world, me)?,
+            crate::animator::RouteResult::Moving
+        );
+        if !moving && !ask_stop(self.world, me)? {
+            moving = true;
         }
-        if result != 2 && !ask_stop(self.world, me)? {
-            result = 2;
+        if !moving {
+            return Ok(Flow::Branch(true));
         }
-        match result {
-            1 => Ok(Flow::Branch(true)),
-            2 => {
-                if self.synchronous {
-                    return Err(Trap::native(
-                        0x44f,
-                        "a synchronous tree yielded in Look Towards",
-                    ));
-                }
-                Ok(Flow::Yield)
-            }
-            other => Err(Trap::unsupported(format!(
-                "Look Towards with the animator's route result {other}"
-            ))),
+        if self.synchronous {
+            return Err(Trap::native(
+                0x44f,
+                "a synchronous tree yielded in Look Towards",
+            ));
         }
+        Ok(Flow::Yield)
     }
 }

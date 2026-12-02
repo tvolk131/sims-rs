@@ -2315,37 +2315,34 @@ impl Parser {
         let (ctor, cspan) = self.expect_ident("'preset' or 'fwav'")?;
         match ctor.as_str() {
             "fwav" => {
-                // `Sound::fwav(N[, wav: "name"])`: the FWAV with ID N (the default preset's samples).
+                // `Sound::fwav(N)` or `Sound::fwav(N, "name")`: the FWAV with ID N.
                 self.expect(&TokenKind::LParen, "'('")?;
                 explicit_id = Some(self.expect_u16("FWAV sound id")?);
                 if self.eat(&TokenKind::Comma) && self.peek().kind != TokenKind::RParen {
-                    let (opt, ospan) = self.expect_ident("sound option ('wav')")?;
-                    if opt != "wav" && opt != "name" {
-                        return Err(Error::at(
-                            ospan,
-                            format!("unknown fwav option '{opt}' (expected 'wav')"),
-                        ));
-                    }
-                    self.expect(&TokenKind::Colon, "':'")?;
                     wav_name = Some(self.expect_string("sound WAV name")?.0);
                     self.eat(&TokenKind::Comma);
                 }
                 self.expect(&TokenKind::RParen, "')'")?;
             }
             "preset" => {
+                // `Sound::preset("preset" [, "wav" [, id]])` plus optional `.wav("...")` / `.id(N)`.
                 self.expect(&TokenKind::LParen, "'('")?;
                 let (pname, pspan) = self.expect_string("sound preset name")?;
                 preset = parse_sound_preset(&pname, pspan)?;
-                while self.eat(&TokenKind::Comma) {
-                    if self.peek().kind == TokenKind::RParen {
-                        break;
+                if self.eat(&TokenKind::Comma) && self.peek().kind != TokenKind::RParen {
+                    wav_name = Some(self.expect_string("sound WAV name")?.0);
+                    if self.eat(&TokenKind::Comma) && self.peek().kind != TokenKind::RParen {
+                        explicit_id = Some(self.expect_u16("FWAV sound id")?);
+                        self.eat(&TokenKind::Comma);
                     }
-                    let (opt, ospan) = self.expect_ident("sound option ('wav', 'name', 'id')")?;
-                    self.expect(&TokenKind::Colon, "':'")?;
+                }
+                self.expect(&TokenKind::RParen, "')'")?;
+                while self.eat(&TokenKind::Dot) {
+                    let (opt, ospan) = self.expect_ident("sound builder method ('wav' or 'id')")?;
+                    self.expect(&TokenKind::LParen, "'('")?;
                     match opt.as_str() {
                         "wav" | "name" => {
-                            let (wn, _) = self.expect_string("sound WAV name")?;
-                            wav_name = Some(wn);
+                            wav_name = Some(self.expect_string("sound WAV name")?.0);
                         }
                         "id" => {
                             explicit_id = Some(self.expect_u16("FWAV sound id")?);
@@ -2353,12 +2350,15 @@ impl Parser {
                         other => {
                             return Err(Error::at(
                                 ospan,
-                                format!("unknown sound option '{other}'"),
+                                format!(
+                                    "unknown Sound builder method '.{other}()' (expected '.wav(...)' or '.id(...)')"
+                                ),
                             ));
                         }
                     }
+                    self.eat(&TokenKind::Comma);
+                    self.expect(&TokenKind::RParen, "')'")?;
                 }
-                self.expect(&TokenKind::RParen, "')'")?;
             }
             other => {
                 return Err(Error::at(
@@ -2404,15 +2404,26 @@ impl Parser {
             };
             self.expect(&TokenKind::LParen, "'('")?;
             slot.offset = self.parse_f32_3()?;
-            while self.eat(&TokenKind::Comma) {
-                if self.peek().kind == TokenKind::RParen {
-                    break;
-                }
-                let (key, kspan) = self.expect_ident("slot option name")?;
-                self.expect(&TokenKind::Colon, "':'")?;
-                self.parse_slot_field(&mut slot, &key, kspan, false)?;
-            }
+            self.eat(&TokenKind::Comma);
             self.expect(&TokenKind::RParen, "')'")?;
+            while self.eat(&TokenKind::Dot) {
+                let (key, kspan) = self.expect_ident("slot builder method")?;
+                self.expect(&TokenKind::LParen, "'('")?;
+                if matches!(key.as_str(), "sitting" | "standing" | "ground")
+                    && self.eat(&TokenKind::RParen)
+                {
+                    match key.as_str() {
+                        "sitting" => slot.sitting = 1,
+                        "standing" => slot.standing = 1,
+                        "ground" => slot.ground = 1,
+                        _ => unreachable!(),
+                    }
+                    continue;
+                }
+                self.parse_slot_field(&mut slot, &key, kspan, false)?;
+                self.eat(&TokenKind::Comma);
+                self.expect(&TokenKind::RParen, "')'")?;
+            }
             return Ok(slot);
         }
         if !self.eat(&TokenKind::LBrace) {
@@ -2541,8 +2552,11 @@ impl Parser {
     fn parse_facing(&mut self) -> Result<i32> {
         match &self.peek().kind {
             TokenKind::Ident(_) => {
-                let (dir, span) = self.expect_ident("slot facing direction")?;
-                match dir.as_str() {
+                let (mut dir, mut span) = self.expect_ident("slot facing direction")?;
+                if dir == "Direction" && self.eat(&TokenKind::ColonColon) {
+                    (dir, span) = self.expect_ident("Direction variant")?;
+                }
+                match dir.to_ascii_lowercase().as_str() {
                     "north" | "n" => Ok(0),
                     "ne" | "northeast" => Ok(1),
                     "east" | "e" => Ok(2),
@@ -2555,7 +2569,7 @@ impl Parser {
                     other => Err(Error::at(
                         span,
                         format!(
-                            "unknown slot facing '{other}' (expected north/ne/east/se/south/sw/west/nw/any or integer)"
+                            "unknown slot facing '{other}' (expected north/ne/east/se/south/sw/west/nw/any, Direction::*, or integer)"
                         ),
                     )),
                 }
@@ -2900,14 +2914,24 @@ impl Parser {
         let mut primary_rgb = [152u8, 112, 76];
         let mut accent_rgb = [204u8, 172, 132];
         let mut trim_rgb = [84u8, 58, 38];
-        while self.eat(&TokenKind::Comma) {
-            if self.peek().kind == TokenKind::RParen {
-                break;
+        if self.eat(&TokenKind::Comma) && self.peek().kind != TokenKind::RParen {
+            primary_rgb = self.parse_color_value()?;
+            if self.eat(&TokenKind::Comma) && self.peek().kind != TokenKind::RParen {
+                accent_rgb = self.parse_color_value()?;
+                if self.eat(&TokenKind::Comma) && self.peek().kind != TokenKind::RParen {
+                    trim_rgb = self.parse_color_value()?;
+                    self.eat(&TokenKind::Comma);
+                }
             }
+        }
+        self.expect(&TokenKind::RParen, "')'")?;
+        while self.eat(&TokenKind::Dot) {
             let (field, fspan) =
-                self.expect_ident("sprite color field ('primary', 'accent', 'trim')")?;
-            self.expect(&TokenKind::Colon, "':'")?;
+                self.expect_ident("sprite color method ('primary', 'accent', 'trim')")?;
+            self.expect(&TokenKind::LParen, "'('")?;
             let rgb = self.parse_color_value()?;
+            self.eat(&TokenKind::Comma);
+            self.expect(&TokenKind::RParen, "')'")?;
             match field.as_str() {
                 "primary" | "primary_rgb" => primary_rgb = rgb,
                 "accent" | "accent_rgb" => accent_rgb = rgb,
@@ -2915,12 +2939,11 @@ impl Parser {
                 other => {
                     return Err(Error::at(
                         fspan,
-                        format!("unknown Sprite::procedural field '{other}'"),
+                        format!("unknown Sprite::procedural method '.{other}()'"),
                     ));
                 }
             }
         }
-        self.expect(&TokenKind::RParen, "')'")?;
         Ok(SpriteDecl {
             span,
             shape,
@@ -3776,9 +3799,6 @@ impl Parser {
                 "loop" if self.peek_at(1).kind == TokenKind::LBrace => {
                     return self.parse_loop_stmt(span);
                 }
-                "animate" if self.peek_at(1).kind == TokenKind::LParen => {
-                    return self.parse_animate_stmt(span);
-                }
                 "for" => return self.parse_for_stmt(span),
                 "if" => return self.parse_if_stmt(span),
                 "match" => return self.parse_match_stmt(span),
@@ -3858,44 +3878,6 @@ impl Parser {
         Ok(V2Stmt::Expr { span, expr: lhs })
     }
 
-    /// `animate(...);` or `animate(...) |event| { ... }`.
-    fn parse_animate_stmt(&mut self, span: Span) -> Result<V2Stmt> {
-        let call = self.parse_postfix_expr()?;
-        let V2Expr::Call {
-            args, type_args, ..
-        } = call
-        else {
-            // `animate(...)?;` or another postfix form: an ordinary expression statement (only
-            // meaningful when a user function named `animate` exists).
-            self.expect(&TokenKind::Semicolon, "';'")?;
-            return Ok(V2Stmt::Expr { span, expr: call });
-        };
-        if !type_args.is_empty() {
-            return Err(Error::at(span, "'animate' does not take type arguments"));
-        }
-        if self.eat(&TokenKind::Pipe) {
-            let (event, _) = self.expect_binding_ident("animation event binding name")?;
-            self.expect(&TokenKind::Pipe, "'|'")?;
-            let body = self.parse_block()?;
-            return Ok(V2Stmt::Animate {
-                span,
-                args,
-                event: Some(event),
-                body,
-            });
-        }
-        self.expect(
-            &TokenKind::Semicolon,
-            "';' or an event handler '|event| { ... }' after 'animate(...)'",
-        )?;
-        Ok(V2Stmt::Animate {
-            span,
-            args,
-            event: None,
-            body: Vec::new(),
-        })
-    }
-
     /// Converts `target.set_bit(bit)` / `target.clear_bit(bit)` in statement position into
     /// `V2Stmt::Assign { op: FlagSet | FlagClear }`.
     fn try_bit_assign_stmt(span: Span, expr: &V2Expr) -> Result<Option<V2Stmt>> {
@@ -3924,12 +3906,6 @@ impl Parser {
                 format!("'.{method}(bit)' takes exactly 1 positional argument"),
             ));
         };
-        if arg.name.is_some() {
-            return Err(Error::at(
-                arg.span,
-                format!("'.{method}(bit)' takes a positional bit argument, not a named argument"),
-            ));
-        }
         let op = if method == "set_bit" {
             V2AssignOp::FlagSet
         } else {
@@ -4016,11 +3992,6 @@ impl Parser {
                 ));
             }
             self.bump();
-            // `let _ = animate(..);` is the statement `animate(..);` (which waits for the
-            // clip), as `let _ = f();` is `f();`; a parenthesized `(animate(..))` stays a value.
-            if self.is_ident("animate") && self.peek_at(1).kind == TokenKind::LParen {
-                return self.parse_animate_stmt(span);
-            }
             let init = self.parse_expr()?;
             self.expect(&TokenKind::Semicolon, "';'")?;
             return Ok(V2Stmt::Let {
@@ -5517,12 +5488,6 @@ impl Parser {
                                     "'.has_bit(bit)' takes exactly 1 positional argument",
                                 ));
                             };
-                            if arg.name.is_some() {
-                                return Err(Error::at(
-                                    arg.span,
-                                    "'.has_bit(bit)' takes a positional bit argument, not a named argument",
-                                ));
-                            }
                             expr = V2Expr::Binary {
                                 span,
                                 lhs: Box::new(expr),
@@ -5667,11 +5632,7 @@ impl Parser {
                 ));
             }
             match self.parse_expr() {
-                Ok(value) => args.push(CallArg {
-                    span: aspan,
-                    name: None,
-                    value,
-                }),
+                Ok(value) => args.push(CallArg { span: aspan, value }),
                 Err(e) => break Err(e),
             }
             if !self.eat(&TokenKind::Comma) {
@@ -5702,30 +5663,38 @@ impl Parser {
             let parsed = if matches!(&self.peek().kind, TokenKind::Ident(_))
                 && self.peek_at(1).kind == TokenKind::Colon
             {
-                match self.expect_ident("argument name") {
-                    Ok((n, _)) => {
-                        self.bump(); // ':'
-                        if n == "args" && self.peek().kind == TokenKind::LBracket {
-                            let bspan = self.bump().span;
-                            self.enter_nesting(bspan)?;
-                            let arr = self.parse_array_expr(bspan);
-                            self.leave_nesting();
-                            arr.map(|v| (Some(n), v))
-                        } else {
-                            self.parse_expr().map(|v| (Some(n), v))
-                        }
-                    }
-                    Err(e) => Err(e),
-                }
+                let name = match &self.peek().kind {
+                    TokenKind::Ident(n) => n.clone(),
+                    _ => unreachable!(),
+                };
+                Err(Error::at(
+                    aspan,
+                    format!(
+                        "named call argument '{name}: ...' is not supported in .antics v2; use positional arguments or a builder method"
+                    ),
+                ))
+            } else if self.peek().kind == TokenKind::LBracket {
+                let bspan = self.bump().span;
+                self.enter_nesting(bspan)?;
+                let arr = self.parse_array_expr(bspan);
+                self.leave_nesting();
+                arr
+            } else if self.eat(&TokenKind::Pipe) {
+                (|| -> Result<V2Expr> {
+                    let (param, _) = self.expect_binding_ident("closure parameter name")?;
+                    self.expect(&TokenKind::Pipe, "'|'")?;
+                    let body = self.parse_block()?;
+                    Ok(V2Expr::Closure {
+                        span: aspan,
+                        param,
+                        body,
+                    })
+                })()
             } else {
-                self.parse_expr().map(|v| (None, v))
+                self.parse_expr()
             };
             match parsed {
-                Ok((name, value)) => args.push(CallArg {
-                    span: aspan,
-                    name,
-                    value,
-                }),
+                Ok(value) => args.push(CallArg { span: aspan, value }),
                 Err(e) => break Err(e),
             }
             if !self.eat(&TokenKind::Comma) {

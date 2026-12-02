@@ -988,7 +988,7 @@ mod harness_tests {
     const PROBE: &str = r#"object "Runner Probe" {
     guid: 0x7E00_7E02;
     price: 1;
-    sprite: Sprite::procedural("floor_lamp", primary: #101010, accent: #202020, trim: #303030);
+    sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
 
     extern mod g {
         #[id(300)] fn probe() -> bool;
@@ -1006,7 +1006,7 @@ mod harness_tests {
         }
     }
 
-    const beep: Sound = Sound::preset("chime", wav: "runner_beep");
+    const beep: Sound = Sound::preset("chime", "runner_beep");
 
     #[bhav(id = 4400, label = "Bump")]
     fn bump(&mut self) {
@@ -1053,7 +1053,7 @@ mod harness_tests {
         guard(&self, sim) => self.count < 5,
         run(&mut self, sim) {
             sim.motive.social += 10;
-            dialog(kind: yes_no, title: "Probe", message: "Hello?", buttons: ("Yes", "No"));
+            Dialog::yes_no("Probe", "Hello?").buttons(("Yes", "No")).show();
             self.seen = 1;
         }
     }
@@ -1504,7 +1504,7 @@ guard = "Wave"
 object "Runner Roomy" {
     guid: 0x7E00_7E10;
     price: 1;
-    sprite: Sprite::procedural("floor_lamp", primary: #101010, accent: #202020, trim: #303030);
+    sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
 
     state level: i16 = 2;
 
@@ -1544,7 +1544,7 @@ object "Runner Roomy" {
     const OTHER: &str = r#"object "Runner Other" {
     guid: 0x7E00_7E11;
     price: 1;
-    sprite: Sprite::procedural("floor_lamp", primary: #101010, accent: #202020, trim: #303030);
+    sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
 
     state charge: i16 = 9;
 
@@ -1762,7 +1762,7 @@ expect = { objects = { other = { attrs = { charge = 1, 0 = 1 } } } }
     const FLOW: &str = r#"object "Runner Flow" {
     guid: 0x7E00_7E03;
     price: 1;
-    sprite: Sprite::procedural("floor_lamp", primary: #101010, accent: #202020, trim: #303030);
+    sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
 
     state count: i16 = 0;
     state seen: i16 = 0;
@@ -1787,7 +1787,7 @@ expect = { objects = { other = { attrs = { charge = 1, 0 = 1 } } } }
             self.seen += 1;
             let target = self;
             stack_obj = sim;
-            push_interaction(menu: 2, object: target, priority: 3, flags: 4);
+            PushInteraction::new(2, target).priority(3).flags(4).run();
         }
     }
 
@@ -1799,7 +1799,7 @@ expect = { objects = { other = { attrs = { charge = 1, 0 = 1 } } } }
 
     interaction "Ask" {
         run(&mut self, sim) {
-            dialog(kind: text_entry, title: "Flow", message: "Name?", buttons: ("Save",));
+            Dialog::text_entry("Flow", "Name?").buttons(("Save",)).show();
             self.seen = 7;
         }
     }
@@ -1998,7 +1998,7 @@ expect = { attrs = { count = 13 }, sim = { person = { 27 = 0 } } }
     const GAPS: &str = r#"object "Runner Gaps" {
     guid: 0x7E00_7E06;
     price: 1;
-    sprite: Sprite::procedural("floor_lamp", primary: #101010, accent: #202020, trim: #303030);
+    sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
 
     state seen: i16 = 0;
     state fault: i16 = 0;
@@ -2041,7 +2041,7 @@ expect = { attrs = { count = 13 }, sim = { person = { 27 = 0 } } }
 
     #[bhav(id = 4410, label = "Remove Self")]
     fn remove_self(&mut self) {
-        destroy_self(no_yield: true);
+        destroy_self(1);
         sleep(1);
         return true;
     }
@@ -2247,7 +2247,7 @@ expect = { result = "unavailable" }
     const REVIEW: &str = r#"object "Runner Review" {
     guid: 0x7E00_7E04;
     price: 1;
-    sprite: Sprite::procedural("floor_lamp", primary: #101010, accent: #202020, trim: #303030);
+    sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
 
     #[strings(id = 301, label = "Runner names")]
     const RUNNER_NAMES: &[&str] = &["Displayed Only"];
@@ -2268,7 +2268,7 @@ expect = { result = "unavailable" }
             self.count += 100;
             let target = self;
             stack_obj = sim;
-            push_interaction(menu: 1, object: target, priority: 3, flags: 0);
+            PushInteraction::new(1, target).priority(3).run();
         }
     }
 
@@ -2280,7 +2280,7 @@ expect = { result = "unavailable" }
 
     interaction "Labeled" {
         guard(&self, sim) {
-            action_label(table: 301, index: 1);
+            action_label(301, 1);
             return true;
         }
         run(&mut self, sim) {
@@ -2303,7 +2303,7 @@ expect = { result = "unavailable" }
     const REFUSING: &str = r#"object "Runner Refusing" {
     guid: 0x7E00_7E05;
     price: 1;
-    sprite: Sprite::procedural("floor_lamp", primary: #101010, accent: #202020, trim: #303030);
+    sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
 
     state count: i16 = 0;
 
@@ -2317,7 +2317,7 @@ expect = { result = "unavailable" }
 
     interaction "No Entry" {
         guard(&self, sim) {
-            dialog(kind: yes_no, title: "Review", message: "Continue?", buttons: ("Yes", "No"), inform: true);
+            Dialog::yes_no("Review", "Continue?").buttons(("Yes", "No")).inform().show();
             return false;
         }
         run(&mut self, sim) {
@@ -2582,7 +2582,7 @@ expect = { attrs = { count = 4, 0 = 9 } }
             r#"object "Runner Alpha" {{
     guid: 0x7E00_7E10;
     price: 1;
-    sprite: Sprite::procedural("floor_lamp", primary: #101010, accent: #202020, trim: #303030);
+    sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
     state n: i16 = 0;
     {main}
     interaction "Alpha" {{
@@ -2949,7 +2949,7 @@ expect = { result = "yield" }
     const RETURNING: &str = r#"object "Runner Returning" {
     guid: 0x7E00_7E21;
     price: 1;
-    sprite: Sprite::procedural("floor_lamp", primary: #101010, accent: #202020, trim: #303030);
+    sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
 
     state count: i16 = 0;
 
@@ -2971,7 +2971,7 @@ expect = { result = "yield" }
     const RETURNING_TOO: &str = r#"object "Runner Returning Too" {
     guid: 0x7E00_7E22;
     price: 1;
-    sprite: Sprite::procedural("floor_lamp", primary: #101010, accent: #202020, trim: #303030);
+    sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
 
     state count: i16 = 0;
 
@@ -3104,7 +3104,7 @@ expect = { result = true, turns = 0 }
     const CALLS_MISSING: &str = r#"object "Runner Calls Missing" {
     guid: 0x7E00_7E23;
     price: 1;
-    sprite: Sprite::procedural("floor_lamp", primary: #101010, accent: #202020, trim: #303030);
+    sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
     impl Object {
         fn run(&mut self) { return true; }
     }
@@ -3167,7 +3167,7 @@ expect = { result = "yield" }
     const DECAY: &str = r#"object "Runner Decay" {
     guid: 0x7E00_7E24;
     price: 1;
-    sprite: Sprite::procedural("floor_lamp", primary: #101010, accent: #202020, trim: #303030);
+    sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
     impl Object {
         fn run(&mut self) { loop { sleep(1); } }
     }
@@ -3251,7 +3251,7 @@ expect = { result = "ok", sim = { motives = { fun = 50 } } }
     const SELECTION_FAULT: &str = r#"object "Runner Selection Fault" {
     guid: 0x7E00_7E25;
     price: 1;
-    sprite: Sprite::procedural("floor_lamp", primary: #101010, accent: #202020, trim: #303030);
+    sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
     impl Object {
         fn run(&mut self) { loop { sleep(1); } }
     }
@@ -3304,9 +3304,9 @@ expect = { error = "tree 0x012c is missing", attrs = { checked = 2 } }
                 r#"object "Runner Recursive" {
     guid: 0x7E00_7E26;
     price: 1;
-    sprite: Sprite::procedural("floor_lamp", primary: #101010, accent: #202020, trim: #303030);
+    sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
     impl Object {
-        fn run(&mut self) { create_object(0x7E007E26, mode: 6); }
+        fn run(&mut self) { let Some(_) = CreateObject::new(0x7E007E26).at(6).spawn() else { return false; }; }
     }
 }
 "#,
@@ -3321,7 +3321,7 @@ expect = { error = "tree 0x012c is missing", attrs = { checked = 2 } }
             f.len() == 1
                 && f[0].starts_with("setup: creating the subject: faulted: object 1,")
                 && f[0].contains(&format!(
-                    "object {limit}, tree 0x1001 node 1: unsupported: creating an object of type \
+                    "object {limit}, tree 0x1001 node 0: unsupported: creating an object of type \
                      0x7E007E26: object 0: unsupported: creating an object of type 0x7E007E26 \
                      inside {limit} nested creations"
                 ))

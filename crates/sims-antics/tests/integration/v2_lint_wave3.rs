@@ -500,31 +500,28 @@ fn an_aliased_import_spells_the_alias_and_a_clashing_name_is_left_alone() {
 fn budget_categories_and_refresh_operands() {
     let source = tree(
         "",
-        "        if !can_afford(10, category: 6) {\n            return;\n        }",
+        "        if !can_afford(10, 6) {\n            return;\n        }",
     );
     rewrites_in(
         &source,
         "untyped_engine_constant",
-        "category: 6",
+        "can_afford(10, 6)",
         "6",
         "BudgetCategory::Buy",
     );
     let source = tree(
         "use std::engine::*;\n",
-        "        if debit_funds(10, category: 7) {\n            temp[0] = 1;\n        }",
+        "        if debit_funds(10, 7) {\n            temp[0] = 1;\n        }",
     );
     rewrites_in(
         &source,
         "untyped_engine_constant",
-        "category: 7",
+        "debit_funds(10, 7)",
         "7",
         "BudgetCategory::Build",
     );
-    // `refresh(target:, mode:)`: both operands.
-    let source = tree(
-        "use std::engine::*;\n",
-        "        refresh(target: 1, mode: 2);",
-    );
+    // `refresh(, )`: both operands.
+    let source = tree("use std::engine::*;\n", "        refresh(1, 2);");
     let found = of(&source, "untyped_engine_constant");
     let wants: Vec<_> = found
         .iter()
@@ -535,8 +532,8 @@ fn budget_categories_and_refresh_operands() {
         ["RefreshTarget::StackObject", "RefreshMode::RecountRoom"]
     );
     let fixed = source.replacen(
-        "refresh(target: 1, mode: 2)",
-        "refresh(target: RefreshTarget::StackObject, mode: RefreshMode::RecountRoom)",
+        "refresh(1, 2)",
+        "refresh(RefreshTarget::StackObject, RefreshMode::RecountRoom)",
         1,
     );
     assert_eq!(iff(&source), iff(&fixed));
@@ -662,13 +659,6 @@ fn sound_calls_take_their_target_as_receiver() {
         "play_sound(5, stack_obj)",
         "stack_obj.play_sound(5)",
     );
-    let source = tree("", "        play_sound(5, target: stack_obj);");
-    rewrites(
-        &source,
-        "prefer_method_syntax",
-        "play_sound(5, target: stack_obj)",
-        "stack_obj.play_sound(5)",
-    );
     let source = tree("", "        stop_all_sounds(stack_obj);");
     rewrites(
         &source,
@@ -680,55 +670,52 @@ fn sound_calls_take_their_target_as_receiver() {
 
 #[test]
 fn refresh_takes_me_or_the_stack_object_as_receiver() {
-    let source = tree("", "        refresh(target: 0, mode: 2);");
+    let source = tree("", "        refresh(0, 2);");
     let d = of(&source, "prefer_method_syntax");
     assert_eq!(d.len(), 1);
     rewrites(
         &source,
         "prefer_method_syntax",
-        "refresh(target: 0, mode: 2)",
+        "refresh(0, 2)",
         "self.refresh(2)",
     );
-    let source = sim_tree("", "        refresh(target: 0, mode: 2);");
+    let source = sim_tree("", "        refresh(0, 2);");
     rewrites(
         &source,
         "prefer_method_syntax",
-        "refresh(target: 0, mode: 2)",
+        "refresh(0, 2)",
         "sim.refresh(2)",
     );
-    let source = tree("", "        refresh(target: 1, mode: 0);");
+    let source = tree("", "        refresh(1, 0);");
     rewrites(
         &source,
         "prefer_method_syntax",
-        "refresh(target: 1, mode: 0)",
+        "refresh(1, 0)",
         "stack_obj.refresh(0)",
     );
     // An inline helper is not built as itself (see `no_rewrite_in_code_built_elsewhere`).
     let source = obj(
         "",
-        "    fn helper() {\n        refresh(target: 0, mode: 2);\n    }\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        helper();\n    }",
+        "    fn helper() {\n        refresh(0, 2);\n    }\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        helper();\n    }",
     );
     none(&source, "prefer_method_syntax");
 }
 
 #[test]
 fn push_interaction_and_remove_object_take_their_object_as_receiver() {
-    let source = tree(
-        "",
-        "        push_interaction(object: stack_obj, menu: 0, priority: 1);",
-    );
-    rewrites(
-        &source,
-        "prefer_method_syntax",
-        "push_interaction(object: stack_obj, menu: 0, priority: 1)",
-        "stack_obj.push_interaction(menu: 0, priority: 1)",
-    );
     let source = tree("", "        remove_object(stack_obj);");
     rewrites(
         &source,
         "prefer_method_syntax",
         "remove_object(stack_obj)",
         "stack_obj.remove()",
+    );
+    let source = tree("", "        remove_object(stack_obj, 3);");
+    rewrites(
+        &source,
+        "prefer_method_syntax",
+        "remove_object(stack_obj, 3)",
+        "stack_obj.remove(3)",
     );
 }
 
@@ -772,7 +759,7 @@ fn wide_strings_before_a_rewrite_on_its_line() {
     // The lexer counts a string's characters: the rewrite still lands on the `if`.
     let source = tree(
         "",
-        "        dialog(kind: ok, title: \"ééé\", message: \"M\"); /*é*/if !lib::must() { panic!(); }",
+        "        Dialog::ok(\"ééé\", \"M\").show(); /*é*/if !lib::must() { panic!(); }",
     );
     rewrites(
         &source,
@@ -784,7 +771,7 @@ fn wide_strings_before_a_rewrite_on_its_line() {
     none(
         &tree(
             "",
-            "        dialog(kind: ok, title: \"ééé\", message: \"M\"); temp[0] = stack_obj.data[41];",
+            "        Dialog::ok(\"ééé\", \"M\").show(); temp[0] = stack_obj.data[41];",
         ),
         "untyped_engine_field",
     );

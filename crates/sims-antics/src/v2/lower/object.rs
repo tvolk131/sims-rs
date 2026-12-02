@@ -2471,6 +2471,9 @@ pub(super) fn validate_helper_self_usage(fn_decl: &FnDecl, in_object_scope: bool
                 items.iter().find_map(|e| find_self_in_expr(e, shadowed))
             }
             V2Expr::Block { body, .. } => find_self_in_stmts(body, shadowed),
+            V2Expr::Closure { param, body, .. } => {
+                find_self_in_stmts(body, shadowed || param == "self")
+            }
         }
     }
     fn find_self_in_stmts(stmts: &[V2Stmt], mut shadowed: bool) -> Option<Span> {
@@ -2603,18 +2606,6 @@ pub(super) fn validate_helper_self_usage(fn_decl: &FnDecl, in_object_scope: bool
                 }
                 V2Stmt::Defer { body, .. } | V2Stmt::Block { body, .. } => {
                     if let Some(s) = find_self_in_stmts(body, shadowed) {
-                        return Some(s);
-                    }
-                }
-                V2Stmt::Animate {
-                    args, event, body, ..
-                } => {
-                    let bound_self = event.as_deref() == Some("self");
-                    if let Some(s) = args
-                        .iter()
-                        .find_map(|a| find_self_in_expr(&a.value, shadowed))
-                        .or_else(|| find_self_in_stmts(body, shadowed || bound_self))
-                    {
                         return Some(s);
                     }
                 }

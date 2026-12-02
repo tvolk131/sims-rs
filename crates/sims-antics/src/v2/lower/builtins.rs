@@ -125,11 +125,11 @@ impl<'a> TreeLowerer<'a> {
                 return Ok(tmp);
             }
         }
-        self.builtin_local_arg(icon, "push_interaction(icon:)")
+        self.builtin_local_arg(icon, "PushInteraction::icon()")
             .map_err(|_| {
                 Error::at(
                     icon.span(),
-                    "push_interaction(icon:) must name an i16 local, an object-handle local, 'self', the 'object:' handle, or 'local[N]'",
+                    "PushInteraction::icon() must name an i16 local, an object-handle local, 'self', the object handle, or 'local[N]'",
                 )
             })
     }
@@ -238,276 +238,13 @@ impl<'a> TreeLowerer<'a> {
             .and_then(|d| d.parse().ok()))
     }
 
-    /// Binds a builtin's arguments to its parameter names. Positional arguments fill
-    /// `positional` in order; a named argument must name one of `positional` or `named_only`.
-    /// Unknown names, a parameter given twice, too many positional arguments, and a
-    /// positional argument after a named one are errors.
-    pub(super) fn bind_builtin_args<'e>(
-        &self,
-        prim: &str,
-        args: &'e [CallArg],
-        positional: &[&str],
-        named_only: &[&str],
-    ) -> Result<BTreeMap<String, &'e CallArg>> {
-        let mut out = BTreeMap::new();
-        let mut next = 0usize;
-        let mut saw_named = false;
-        for a in args {
-            let key = match &a.name {
-                Some(key) => {
-                    saw_named = true;
-                    if !positional.contains(&key.as_str()) && !named_only.contains(&key.as_str()) {
-                        return Err(Error::at(
-                            a.span,
-                            format!(
-                                "unknown {prim}() argument '{key}' (expected one of: {})",
-                                positional
-                                    .iter()
-                                    .chain(named_only)
-                                    .copied()
-                                    .collect::<Vec<_>>()
-                                    .join(", ")
-                            ),
-                        ));
-                    }
-                    key.clone()
-                }
-                None if saw_named => {
-                    return Err(Error::at(
-                        a.span,
-                        format!("positional argument cannot follow a named argument in {prim}()"),
-                    ));
-                }
-                None => {
-                    let Some(&key) = positional.get(next) else {
-                        return Err(Error::at(
-                            a.span,
-                            format!(
-                                "too many positional arguments to {prim}() (it takes at most {})",
-                                positional.len()
-                            ),
-                        ));
-                    };
-                    next += 1;
-                    key.to_owned()
-                }
-            };
-            if out.insert(key.clone(), a).is_some() {
-                return Err(Error::at(
-                    a.span,
-                    format!("duplicate {prim}() argument '{key}'"),
-                ));
-            }
-        }
-        Ok(out)
-    }
-
-    /// Collects `name: value` arguments, rejecting positional, unknown, and repeated keys.
-    pub(super) fn builtin_named_args<'e>(
-        &self,
-        prim: &str,
-        args: &'e [CallArg],
-        allowed: &[&str],
-    ) -> Result<BTreeMap<String, &'e CallArg>> {
-        let mut out = BTreeMap::new();
-        for a in args {
-            let Some(key) = &a.name else {
-                return Err(Error::at(
-                    a.span,
-                    format!(
-                        "{prim}() only takes named arguments ({})",
-                        allowed
-                            .iter()
-                            .map(|k| format!("'{k}:'"))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ),
-                ));
-            };
-            if !allowed.contains(&key.as_str()) {
-                return Err(Error::at(
-                    a.span,
-                    format!(
-                        "unknown {prim}() argument '{key}' (expected one of: {})",
-                        allowed.join(", ")
-                    ),
-                ));
-            }
-            if out.insert(key.clone(), a).is_some() {
-                return Err(Error::at(
-                    a.span,
-                    format!("duplicate {prim}() argument '{key}'"),
-                ));
-            }
-        }
-        Ok(out)
-    }
-
-    /// Formats `animate(clip:, table:, flags:, events:, local:)` and returns the `.air` primitive
-    /// text plus the event local's `.air` name (`local:` sets flag `0x20`).
-    pub(super) fn format_animate(&mut self, args: &[CallArg]) -> Result<(String, Option<String>)> {
-        let named = self.builtin_named_args(
-            "animate",
-            args,
-            &["clip", "table", "flags", "events", "local", "event_local"],
-        )?;
-        let int = |key: &str, lo: i64, hi: i64| -> Result<i64> {
-            match named.get(key) {
-                Some(a) => self.eval_builtin_int(&a.value, &format!("animate {key}"), lo, hi),
-                None => Ok(0),
-            }
-        };
-        let clip = int("clip", 0, 65535)?;
-        let table = int("table", 0, 255)?;
-        let mut flags = int("flags", 0, 255)?;
-        let events = int("events", -128, 127)?;
-        // `event_local: N`: events go to slot N outside the frame, unbound. `.air`'s
-        // `animate(local: N)` would grow the frame to N + 1, so this is the primitive's raw form.
-        if let Some(a) = named.get("event_local") {
-            if let Some(l) = named.get("local") {
-                return Err(Error::at(
-                    l.span,
-                    "animate takes 'local:' or 'event_local:', not both",
-                ));
-            }
-            let slot = self.eval_builtin_int(&a.value, "animate event_local", 0, 255)?;
-            let Some(locals) = self.frame_locals else {
-                return Err(Error::at(
-                    a.span,
-                    "animate(event_local:) needs the tree's frame size: add #[frame(locals = K)] with K <= the slot",
-                ));
-            };
-            if slot < i64::from(locals) {
-                return Err(Error::at(
-                    a.span,
-                    format!(
-                        "animate(event_local: {slot}) is inside the frame (#[frame(locals = {locals})]); use 'local:' with a variable instead"
-                    ),
-                ));
-            }
-            let slot = slot as u8;
-            self.event_local.get_or_insert((a.span, slot));
-            flags |= 0x20;
-            let [c0, c1] = (clip as u16).to_le_bytes();
-            let text = format!(
-                "op 0x002c ({c0:#04x}, {c1:#04x}, {slot:#04x}, 0x00, {table:#04x}, {flags:#04x}, {:#04x}, 0x00)",
-                events as u8
-            );
-            return Ok((text, None));
-        }
-        let local = match named.get("local") {
-            Some(a) => {
-                flags |= 0x20;
-                Some(self.builtin_local_arg_typed(&a.value, "animate(local:)", false)?)
-            }
-            None if flags & 0x20 != 0 => {
-                let a = named.get("flags").expect("flags were given");
-                return Err(Error::at(
-                    a.span,
-                    "animate flags 0x20 store events in a local; name it with 'local:' instead",
-                ));
-            }
-            None => None,
-        };
-        let mut text =
-            format!("animate(clip: {clip}, table: {table}, flags: {flags:#04x}, events: {events}");
-        if let Some(l) = &local {
-            text.push_str(&format!(", local: {l}"));
-        }
-        text.push(')');
-        Ok((text, local))
-    }
-
-    /// `animate(...)` as a statement (runs to completion) or `animate(...) |event| { ... }`
-    /// (runs the body once per event). Both lower to `while !animate(...) { ... }`.
-    pub(super) fn lower_animate_stmt(
-        &mut self,
-        span: Span,
-        args: &[CallArg],
-        event: Option<&str>,
-        body: &[V2Stmt],
-    ) -> Result<()> {
-        self.note_loop_raw_cursor(None, body);
-        if let Some(name) = event
-            && self.stmts_write_ident(body, name)?
-        {
-            return Err(Error::at(
-                span,
-                format!("the animation event '{name}' is read-only"),
-            ));
-        }
-        if let Some(a) = args
-            .iter()
-            .find(|a| a.name.as_deref() == Some("event_local"))
-            && (event.is_some() || !body.is_empty())
-        {
-            return Err(Error::at(
-                a.span,
-                "animate(event_local:) leaves events unbound: it takes no '|event|' body",
-            ));
-        }
-        let (prim, local) = self.format_animate(args)?;
-        self.line(format!("while !{prim} {{"));
-        self.em.indent();
-        self.push_scope(ScopeFrame {
-            cleanups: Vec::new(),
-            is_loop_body: true,
-            is_fn_root: false,
-            is_air_while: true,
-            owner_defer_id: self.current_defer_id,
-            cancel_flag: None,
-            restore_stack_on_break: false,
-            continue_step: None,
-            is_handler: true,
-            ..ScopeFrame::block()
-        });
-        if let Some(name) = event {
-            let binding = match local {
-                Some(air_name) => Binding::Local {
-                    air_name,
-                    ty: ValueType::I16,
-                },
-                None => Binding::BhavParam {
-                    index: 0,
-                    ty: ValueType::I16,
-                },
-            };
-            self.bind_var(name.to_owned(), binding);
-        }
-        let prev_next = self.next_ignores_last_result;
-        self.next_ignores_last_result = false;
-        let res = self.lower_stmts(body);
-        self.next_ignores_last_result = prev_next;
-        let pop_res = self.pop_scope_and_run_cleanups();
-        self.em.dedent();
-        self.line("}".to_owned());
-        res.and(pop_res)?;
-        self.emit_inline_fn_return_propagation(None)?;
-        self.emit_cancel_propagation(None)?;
-        Ok(())
-    }
-
-    /// `set_dynamic_sprite(index: i, value: v)`: `self.sprite_flags[i] = v`.
+    /// `set_dynamic_sprite(index, value)`: `self.sprite_flags[index] = value`.
     pub(super) fn lower_set_dynamic_sprite(&mut self, args: &[CallArg], span: Span) -> Result<()> {
         self.check_self_mutable(span, "call 'set_dynamic_sprite()'")?;
-        let mut index = None;
-        let mut value = None;
-        for a in args {
-            match a.name.as_deref() {
-                Some("index") if index.is_none() => index = Some(&a.value),
-                Some("value") if value.is_none() => value = Some(&a.value),
-                _ => {
-                    return Err(Error::at(
-                        a.span,
-                        "set_dynamic_sprite takes exactly 'index:' and 'value:'",
-                    ));
-                }
-            }
-        }
-        let (Some(index), Some(value)) = (index, value) else {
+        let [index, value] = args else {
             return Err(Error::at(
                 span,
-                "set_dynamic_sprite takes exactly 'index:' and 'value:'",
+                "set_dynamic_sprite(index, value) expects 2 positional arguments",
             ));
         };
         let target = V2Expr::Index {
@@ -517,12 +254,12 @@ impl<'a> TreeLowerer<'a> {
                 base: Box::new(V2Expr::Ident(span, "self".to_owned())),
                 field: "sprite_flags".to_owned(),
             }),
-            index: Box::new(index.clone()),
+            index: Box::new(index.value.clone()),
         };
-        let (rhs, rty) = self.lower_value_expr(value)?;
+        let (rhs, rty) = self.lower_value_expr(&value.value)?;
         if !(i16_like(&rty) || rty == ValueType::Bool) {
             return Err(Error::at(
-                value.span(),
+                value.span,
                 format!(
                     "set_dynamic_sprite value must be i16 or bool (found '{}')",
                     self.env.display_value_type(&rty)
@@ -533,9 +270,10 @@ impl<'a> TreeLowerer<'a> {
         self.emit_lvalue_assign(&lval, V2AssignOp::Set, &rhs)
     }
 
-    /// Formats a primitive builtin (`PRIM_BUILTINS`, `OP_BUILTINS`, `animate`, `breakpoint`,
-    /// `random_into`) as `.air` primitive text usable as a statement or a condition. Returns
-    /// `None` for other names. Callers resolve user callables and helpers first.
+    /// Formats a positional primitive builtin (`OP_BUILTINS`, `breakpoint`, `random(&mut dst, n)`,
+    /// `inc_lt`/`dec_gt`, `remove_object`, `generic_call`, `refresh`, `action_label`, `show_string`,
+    /// `burn`, `look_towards`, `drop_onto`, `make_new_character`) as `.air` primitive text usable
+    /// as a statement or a condition. Returns `None` for other names.
     pub(super) fn format_prim_builtin(
         &mut self,
         fname: &str,
@@ -550,20 +288,13 @@ impl<'a> TreeLowerer<'a> {
             if fname == "find_best_interaction" {
                 self.cursor_moved_here = true;
             }
-            // The VM ignores Notify Stack Object out of Idle's operand; the original fills it
-            // with 0xFF, and a faulting primitive's operand bytes are observable.
             if opcode == 0x0031 {
                 return Ok(Some("notify_idle() pad 0xff".to_owned()));
             }
             return Ok(Some(format!("op {opcode:#06x} (0, 0, 0, 0, 0, 0, 0, 0)")));
         }
         match fname {
-            "animate" => return Ok(Some(self.format_animate(args)?.0)),
-            "set_to_next" => return Ok(Some(self.format_set_to_next(args, span)?)),
-            "remove_object" => return Ok(Some(self.format_remove_object_call(args, span)?)),
-            // `inc_lt(&mut x, n)` / `dec_gt(&mut x, n)`: the VM's increment-and-compare
-            // operators (`x = x ± 1` wrapping at i16, then compare with `n` as read before the
-            // store). A condition; as a statement it is an empty `if`.
+            "remove_object" => Ok(Some(self.format_remove_object_call(args, span)?)),
             "inc_lt" | "dec_gt" => {
                 let [place, bound] = args else {
                     return Err(Error::at(
@@ -571,18 +302,7 @@ impl<'a> TreeLowerer<'a> {
                         format!("{fname}(&mut x, n) expects 2 positional arguments"),
                     ));
                 };
-                if place.name.is_some() || bound.name.is_some() {
-                    return Err(Error::at(
-                        span,
-                        format!("{fname}(&mut x, n) expects 2 positional arguments"),
-                    ));
-                }
-                let V2Expr::MutRef { inner, .. } = &place.value else {
-                    return Err(Error::at(
-                        place.span,
-                        format!("{fname}() steps its first argument in place; pass it as '&mut x'"),
-                    ));
-                };
+                let inner = require_mut_ref(place, &format!("{fname}()"))?;
                 self.reject_read_only_sim_slot(inner)?;
                 let lval = self.resolve_borrowed_lvalue(inner)?;
                 let LValue::Direct { air, ty } = lval else {
@@ -603,8 +323,6 @@ impl<'a> TreeLowerer<'a> {
                         ),
                     ));
                 }
-                // The step runs after `n` is lowered: a cell of the stack object must still name
-                // the object the cursor held when it was borrowed.
                 if air != "stack_obj"
                     && reads_stack_obj(&air)
                     && self.expr_may_move_cursor(&bound.value)
@@ -623,96 +341,53 @@ impl<'a> TreeLowerer<'a> {
                         format!("{fname}(&mut x, n): 'n' must be an i16"),
                     ));
                 }
-                return Ok(Some(format!("{air} {fname} {n}")));
+                Ok(Some(format!("{air} {fname} {n}")))
             }
-            // `breakpoint(invalid_scope: W, index: I)`: a scope word above 255, which the VM
-            // refuses (native error 9) before it reads anything; `padN:` fills operand bytes
-            // 4 to 7, which the instruction otherwise leaves 0.
-            "breakpoint" if args.iter().any(|a| a.name.is_some()) => {
-                let (rest, pad) = self.split_pad_args("breakpoint", args, &[0, 1, 2, 3])?;
-                if rest.is_empty() {
-                    return Ok(Some(format!("breakpoint(){pad}")));
+            "breakpoint" => match args {
+                [] => Ok(Some("breakpoint()".to_owned())),
+                [a] => {
+                    let (v, _) = self.lower_value_expr(&a.value)?;
+                    Ok(Some(format!("breakpoint({v})")))
                 }
-                let bound =
-                    self.bind_builtin_args("breakpoint", &rest, &[], &["invalid_scope", "index"])?;
-                let (Some(scope), Some(index)) = (bound.get("invalid_scope"), bound.get("index"))
-                else {
-                    return Err(Error::at(
-                        span,
-                        "breakpoint(invalid_scope: W, index: I) takes both a scope word (256 to 65535) and an index",
-                    ));
-                };
-                let scope =
-                    self.eval_builtin_int(&scope.value, "breakpoint invalid_scope", 256, 65535)?;
-                let index =
-                    self.eval_builtin_int(&index.value, "breakpoint index", -32768, 32767)?;
-                return Ok(Some(format!(
-                    "breakpoint(invalid_scope: {scope:#06x}, index: {index}){pad}"
-                )));
-            }
-            "breakpoint" => {
-                return match args {
-                    [] => Ok(Some("breakpoint()".to_owned())),
-                    [a] if a.name.is_none() => {
-                        let (v, _) = self.lower_value_expr(&a.value)?;
-                        Ok(Some(format!("breakpoint({v})")))
-                    }
-                    _ => Err(Error::at(
-                        span,
-                        "breakpoint() takes at most one positional argument",
-                    )),
-                };
-            }
-            "random_into" => {
+                _ => Err(Error::at(
+                    span,
+                    "breakpoint() takes at most 1 positional argument (use Breakpoint::invalid_scope() / .pad() for raw forms)",
+                )),
+            },
+            "random" if args.len() == 2 => {
                 let [dst, range] = args else {
-                    return Err(Error::at(
-                        span,
-                        "random_into(x, n) expects 2 positional arguments",
-                    ));
+                    unreachable!();
                 };
-                if dst.name.is_some() || range.name.is_some() {
-                    return Err(Error::at(
-                        span,
-                        "random_into(x, n) expects 2 positional arguments",
-                    ));
-                }
-                // `x` comes first: a cell of the stack object names the object the cursor holds
-                // before `n` runs, so a range that may move the cursor is refused.
+                let dst_inner = require_mut_ref(dst, "random(&mut x, n)")?;
                 if self.expr_may_move_cursor(&range.value)
-                    && let Ok(lval) = self.resolve_lvalue(&dst.value)
+                    && let Ok(lval) = self.resolve_lvalue(dst_inner)
                     && Self::stack_cell_store(&lval).is_some()
                 {
                     return Err(Error::at(
                         range.span,
-                        "random_into(x, n): 'n' may move 'stack_obj', which 'x' is a cell of (compute 'n' into a local first)",
+                        "random(&mut x, n): 'n' may move 'stack_obj', which 'x' is a cell of (compute 'n' into a local first)",
                     ));
                 }
                 let (mut range_air, range_ty) = self.lower_value_expr(&range.value)?;
                 if !i16_like(&range_ty) {
                     return Err(Error::at(
                         range.span,
-                        "random_into(x, n): 'n' must be an i16",
+                        "random(&mut x, n): 'n' must be an i16",
                     ));
                 }
-                // The VM's Random Number writes the draw into a global range operand (the
-                // original's pointer aliasing on global 34), so a global range is copied first.
                 if range_air.starts_with("global[") {
                     let tmp = self.fresh("rnd_range");
                     self.emit_let(&tmp, &range_air);
                     range_air = tmp;
                 }
-                self.reject_read_only_sim_slot(&dst.value)?;
-                self.check_place_mutable(
-                    &dst.value,
-                    dst.span,
-                    "mutate 'self' via 'random_into()'",
-                )?;
-                let lval = self.resolve_lvalue(&dst.value)?;
+                self.reject_read_only_sim_slot(dst_inner)?;
+                self.check_place_mutable(dst_inner, dst.span, "mutate 'self' via 'random()'")?;
+                let lval = self.resolve_borrowed_lvalue(dst_inner)?;
                 let LValue::Direct { air, ty } = lval else {
                     return Err(Error::at(
                         dst.span,
                         format!(
-                            "random_into(x, n): 'x' must be a local, attribute, or other direct i16 slot of this object{}",
+                            "random(&mut x, n): 'x' must be a local, attribute, or other direct i16 slot of this object{}",
                             self.rebased_stack_cell_note(&lval)
                         ),
                     ));
@@ -721,458 +396,228 @@ impl<'a> TreeLowerer<'a> {
                     return Err(Error::at(
                         dst.span,
                         format!(
-                            "random_into(x, n): 'x' must be an i16, found '{}'",
+                            "random(&mut x, n): 'x' must be an i16, found '{}'",
                             self.env.display_value_type(&ty)
                         ),
                     ));
                 }
-                return Ok(Some(format!("random({air}, {range_air})")));
+                Ok(Some(format!("random({air}, {range_air})")))
             }
-            _ => {}
-        }
-        if fname == "generic_call" {
-            // Generic Sims Call: the routine number is the whole operand; optional `args: [...]`
-            // stages `temp[0..k]` immediately before the primitive.
-            let bound = self.bind_builtin_args(fname, args, &["routine"], &["args"])?;
-            let Some(r) = bound.get("routine") else {
-                return Err(Error::at(
-                    span,
-                    "generic_call(routine) requires a routine number",
-                ));
-            };
-            let routine = self.eval_builtin_int(&r.value, "generic_call routine", 0, 65535)?;
-            if let Some(targs) = bound.get("args") {
-                self.stage_builtin_array_temps(fname, targs)?;
-            }
-            return Ok(Some(format!("generic_call({routine})")));
-        }
-        let Some(spec) = PRIM_BUILTINS.iter().find(|b| b.v2 == fname) else {
-            return Ok(None);
-        };
-        // `push_interaction(.., padN: V)` fills an operand byte no argument spells: byte 4
-        // (the icon local) when no `icon:` is given and the read flag is clear.
-        // `run_tree_by_name(.., args: [...])` and `manage_inventory(.., owner:, count:, index:,
-        // neighbor:)` stage temp-register inputs immediately before the primitive.
-        let padded;
-        let mut temp_arg_list: Option<&CallArg> = None;
-        let mut inv_temp_args: Vec<(&str, &CallArg)> = Vec::new();
-        let filtered_args: Vec<CallArg>;
-        let (args, pad) = if fname == "push_interaction" {
-            let icon = args.iter().any(|a| a.name.as_deref() == Some("icon"));
-            let spelled: &[u8] = if icon {
-                &[0, 1, 2, 3, 4]
-            } else {
-                &[0, 1, 2, 3]
-            };
-            padded = self.split_pad_args(fname, args, spelled)?;
-            (padded.0.as_slice(), padded.1.as_str())
-        } else if fname == "run_tree_by_name" {
-            let mut rest = Vec::with_capacity(args.len());
-            for a in args {
-                if a.name.as_deref() == Some("args") {
-                    if temp_arg_list.is_some() {
+            "generic_call" => {
+                let (r, targs) = match args {
+                    [r] => (r, None),
+                    [r, a] => (r, Some(a)),
+                    _ => {
                         return Err(Error::at(
-                            a.span,
-                            "duplicate 'args:' argument in 'run_tree_by_name()'",
+                            span,
+                            "generic_call(routine [, [a0, ...]]) expects 1 or 2 positional arguments",
                         ));
                     }
-                    temp_arg_list = Some(a);
-                } else {
-                    rest.push(a.clone());
+                };
+                let routine = self.eval_builtin_int(&r.value, "generic_call routine", 0, 65535)?;
+                if let Some(targs) = targs {
+                    self.stage_builtin_array_temps(fname, targs)?;
                 }
+                Ok(Some(format!("generic_call({routine})")))
             }
-            filtered_args = rest;
-            (filtered_args.as_slice(), "")
-        } else if fname == "manage_inventory" {
-            let mut rest = Vec::with_capacity(args.len());
-            for a in args {
-                match a.name.as_deref() {
-                    Some(k @ ("owner" | "count" | "index" | "neighbor")) => {
-                        if inv_temp_args.iter().any(|(prev, _)| *prev == k) {
-                            return Err(Error::at(
-                                a.span,
-                                format!("duplicate '{k}:' argument in 'manage_inventory()'"),
-                            ));
-                        }
-                        inv_temp_args.push((k, a));
+            "refresh" => {
+                let (target_arg, mode_arg) = match args {
+                    [] => (None, None),
+                    [t] => (Some(t), None),
+                    [t, m] => (Some(t), Some(m)),
+                    _ => {
+                        return Err(Error::at(
+                            span,
+                            "refresh([target [, mode]]) expects 0 to 2 positional arguments",
+                        ));
                     }
-                    _ => rest.push(a.clone()),
+                };
+                let mut parts = Vec::new();
+                if let Some(a) = target_arg {
+                    let target_text = match (&a.value, &self.tree_ctx) {
+                        (V2Expr::Ident(_, n), TreeContext::ObjectSelf) if self.is_self_ident(n) => {
+                            self.check_object_mutable(&a.value, a.span, "refresh 'self'")?;
+                            "me".to_owned()
+                        }
+                        (V2Expr::Ident(_, n), TreeContext::SimOnObject { .. })
+                            if self.is_self_ident(n) =>
+                        {
+                            self.check_object_mutable(&a.value, a.span, "refresh 'self'")?;
+                            if self.explicit_stack_obj {
+                                return Err(Error::at(
+                                    a.span,
+                                    "'refresh(self)' cannot temporarily select self in a Sim tree using an explicit stack_obj cursor",
+                                ));
+                            }
+                            "stack_obj".to_owned()
+                        }
+                        (V2Expr::Ident(_, n), TreeContext::SimOnObject { .. })
+                            if self.is_my_ident(n) =>
+                        {
+                            "me".to_owned()
+                        }
+                        (V2Expr::Ident(_, n), _) if self.is_frame_me(n) => {
+                            self.check_object_mutable(&a.value, a.span, "refresh 'self'")?;
+                            "me".to_owned()
+                        }
+                        (V2Expr::Ident(_, n), _) if n == "stack_obj" => {
+                            self.check_object_mutable(&a.value, a.span, "refresh 'self'")?;
+                            "stack_obj".to_owned()
+                        }
+                        (other, _) => {
+                            let sel = self.eval_builtin_int(other, "refresh target", 0, 1)?;
+                            let eff = if sel == 0 {
+                                PrimSelfEffect::MutatesMe
+                            } else {
+                                PrimSelfEffect::MutatesStackObj
+                            };
+                            self.check_prim_self_effect("refresh", eff, a.span)?;
+                            sel.to_string()
+                        }
+                    };
+                    parts.push(format!("target: {target_text}"));
+                } else {
+                    self.check_prim_self_effect("refresh", PrimSelfEffect::MutatesMe, span)?;
                 }
+                if let Some(m) = mode_arg {
+                    let mode = self.eval_builtin_int(&m.value, "refresh mode", 0, 65535)?;
+                    parts.push(format!("mode: {mode}"));
+                }
+                Ok(Some(format!("refresh({})", parts.join(", "))))
             }
-            filtered_args = rest;
-            (filtered_args.as_slice(), "")
-        } else {
-            (args, "")
-        };
-        let mut allowed: Vec<&str> = spec.keys.iter().map(|(k, _, _)| *k).collect();
-        if fname == "run_tree_by_name" {
-            allowed.push("args");
-        } else if fname == "manage_inventory" {
-            allowed.extend(["owner", "count", "index", "neighbor"]);
-        }
-        let named = self.builtin_named_args(fname, args, &allowed)?;
-        let required: &[&str] = match fname {
-            "relationship" => &["value"],
-            // An omitted local would encode as local slot 0, whichever variable lives there.
-            "make_new_character" => &["skin", "age", "sex"],
-            _ => &[],
-        };
-        if fname == "make_new_character" {
-            self.cursor_moved_here = true;
-        }
-        if let Some(missing) = required.iter().find(|k| !named.contains_key(**k)) {
-            return Err(Error::at(span, format!("{fname}() requires '{missing}:'")));
-        }
-        // `reach(mode: 1, slot: p)` reads the slot from parameter `p`; other modes read no
-        // parameter, and an omitted `slot:` would encode as parameter 0.
-        if fname == "reach" {
-            let mode = match named.get("mode") {
-                Some(m) => self.eval_builtin_int(&m.value, "reach mode", -32768, 32767)?,
-                None => 0,
-            };
-            match (mode == 1, named.get("slot")) {
-                (true, None) => {
+            "action_label" => {
+                let [table_arg, index_arg] = args else {
                     return Err(Error::at(
                         span,
-                        "reach(mode: 1) reads the slot from a parameter; name it with 'slot:'",
+                        "action_label(table, index) expects 2 positional arguments",
                     ));
-                }
-                (false, Some(a)) => {
-                    return Err(Error::at(a.span, "reach reads 'slot:' only in mode 1"));
-                }
-                _ => {}
-            }
-        }
-        // `push_interaction(object: <#[slot(N)] handle>)`: the handle already lives in frame word
-        // N, which `#[slot]` fixes, so the VM reads it from there (flag 0x02) with no copy.
-        // `object: local[N]` names frame word N itself: the VM reads the object from it, with
-        // the tree's layout kept as every `local[N]` keeps it.
-        let slot_object = match named.get("object") {
-            Some(CallArg {
-                value: V2Expr::Ident(_, name),
-                ..
-            }) if fname == "push_interaction" => match self.lookup_var(name) {
-                Some(Binding::Local { air_name, ty }) if ty.is_object_handle() => {
-                    slot_word(air_name)
-                }
-                _ => None,
-            },
-            Some(CallArg {
-                value: V2Expr::Index { span, base, index },
-                ..
-            }) if fname == "push_interaction"
-                && matches!(base.as_ref(), V2Expr::Ident(_, n) if n == "local")
-                && self.lookup_var("local").is_none() =>
-            {
-                let (air, _) = self.read_frame_local_slot(*span, index)?;
-                air.strip_prefix("local[")
-                    .and_then(|r| r.strip_suffix(']'))
-                    .and_then(|d| d.parse::<u8>().ok())
-            }
-            _ => None,
-        };
-        if slot_object.is_some()
-            && let Some(f) = named.get("flags")
-            && self.eval_builtin_int(&f.value, "push_interaction flags", 0, 255)? & 0x02 != 0
-        {
-            return Err(Error::at(
-                f.span,
-                "push_interaction flags 0x02 is implied by an object handle or 'local[N]'; leave it out",
-            ));
-        }
-        // `push_interaction(object: <handle>)`: the VM reads the object from a local slot
-        // (flag 0x02), so the handle is copied into the tree's pinned slot first.
-        let pinned_object = match named.get("object") {
-            Some(a)
-                if fname == "push_interaction"
-                    && slot_object.is_none()
-                    && self
-                        .eval_builtin_int(&a.value, "push_interaction object", 0, 255)
-                        .is_err() =>
-            {
-                if self.checking_discarded == 0 {
-                    self.pin_span.get_or_insert(a.span);
-                    if self.raw_span.is_some() {
-                        return Err(Error::at(a.span, RAW_WITH_PIN));
-                    }
-                    if self.slot_span.is_some() {
-                        return Err(Error::at(a.span, SLOT_WITH_PIN));
-                    }
-                }
-                let (obj, ty) = self.lower_value_expr(&a.value)?;
-                if !ty.is_object_handle() {
-                    return Err(Error::at(
-                        a.span,
-                        format!(
-                            "push_interaction object: expects an object handle or a constant parameter index, found '{}'",
-                            self.env.display_value_type(&ty)
-                        ),
-                    ));
-                }
-                if let Some(f) = named.get("flags") {
-                    let flags =
-                        self.eval_builtin_int(&f.value, "push_interaction flags", 0, 255)?;
-                    if flags & 0x02 != 0 {
-                        return Err(Error::at(
-                            f.span,
-                            "push_interaction flags 0x02 is implied by an object handle; leave it out",
-                        ));
-                    }
-                }
-                self.line(format!("local[{PIN_SLOT}] := {obj};"));
-                true
-            }
-            _ => false,
-        };
-        // Flag bits that make the VM read an operand as a local slot index. `icon:` names its
-        // local by variable and sets its bit; operand forms v2 cannot spell by name are rejected.
-        let (local_bits, implied_bits): (&[(i64, &str)], i64) = match fname {
-            "push_interaction" => (
-                &[
-                    (
-                        0x01,
-                        "reads the icon from a local; name it with 'icon:' instead",
-                    ),
-                    (
-                        0x02,
-                        "reads the object from a local slot: name it with 'object: local[N]' (a bare number is a parameter index)",
-                    ),
-                ],
-                (if named.contains_key("icon") { 0x01 } else { 0 })
-                    | (if pinned_object || slot_object.is_some() {
-                        0x02
-                    } else {
-                        0
-                    }),
-            ),
-            "special_effect" => (
-                &[(
-                    0x20,
-                    "reads the duration from a local slot, which v2 cannot name",
-                )],
-                0,
-            ),
-            _ => (&[], 0),
-        };
-        if let Some(a) = named.get("flags") {
-            let flags = self.eval_builtin_int(&a.value, &format!("{fname} flags"), 0, 65535)?;
-            for &(bit, why) in local_bits {
-                if flags & bit != 0 && implied_bits & bit == 0 {
-                    return Err(Error::at(a.span, format!("{fname} flags {bit:#04x} {why}")));
-                }
-            }
-        }
-        self.check_prim_self_effect(fname, prim_self_effect(fname), span)?;
-        if fname == "set_headline" {
-            let targets_stack = match named.get("stack_obj") {
-                Some(a) => self.eval_const_bool_required(&a.value, a.span)?,
-                None => false,
-            };
-            let eff = if targets_stack {
-                PrimSelfEffect::MutatesStackObj
-            } else {
-                PrimSelfEffect::MutatesMe
-            };
-            self.check_prim_self_effect(fname, eff, span)?;
-        }
-        if fname == "refresh" && !named.contains_key("target") {
-            self.check_prim_self_effect("refresh", PrimSelfEffect::MutatesMe, span)?;
-        }
-        let mut parts = Vec::new();
-        for &(key, air_key, kind) in spec.keys {
-            let Some(a) = named.get(key) else {
-                if key == "flags" && implied_bits != 0 {
-                    parts.push(format!("{air_key}: {implied_bits}"));
-                }
-                continue;
-            };
-            let what = format!("{fname} {key}");
-            if key == "object" && pinned_object {
-                parts.push(format!("{air_key}: {PIN_SLOT}"));
-                continue;
-            }
-            if key == "object"
-                && let Some(n) = slot_object
-            {
-                parts.push(format!("{air_key}: {n}"));
-                continue;
-            }
-            let text = match kind {
-                PrimArg::Int(lo, hi) if key == "flags" && implied_bits != 0 => {
-                    (self.eval_builtin_int(&a.value, &what, lo, hi)? | implied_bits).to_string()
-                }
-                PrimArg::Int(lo, hi) => self.eval_builtin_int(&a.value, &what, lo, hi)?.to_string(),
-                PrimArg::Bool => self.eval_const_bool_required(&a.value, a.span)?.to_string(),
-                PrimArg::Guid => format!("{:#010x}", self.resolve_guid_expr(&a.value)?),
-                PrimArg::Local if fname == "push_interaction" && key == "icon" => {
-                    self.push_icon_local(&a.value, named.get("object").copied(), pinned_object)?
-                }
-                // Make New Character's skin, age and sex locals hold codes the VM reads whole,
-                // with no enum range, so only a plain `i16` names them.
-                PrimArg::Local if fname == "make_new_character" => self.builtin_local_arg_typed(
-                    &a.value,
-                    &format!("{fname}({key}:)"),
-                    false,
-                )?,
-                PrimArg::Local => self.builtin_local_arg(&a.value, &format!("{fname}({key}:)"))?,
-                PrimArg::SlotOrParam => match self.builtin_param_index(&a.value)? {
-                    Some(index) => format!("param[{index}]"),
-                    None => self
-                        .eval_builtin_int(&a.value, &what, -32768, 32767)
-                        .map_err(|_| {
-                            Error::at(
-                                a.span,
-                                format!(
-                                    "{fname}({key}:) expects a constant slot number or a tree parameter (the VM reads the slot from the operand or from a parameter)"
-                                ),
-                            )
-                        })?
-                        .to_string(),
-                },
-                PrimArg::ParamIndex => match self.builtin_param_index(&a.value)? {
-                    Some(index) => index.to_string(),
-                    None => {
-                        return Err(Error::at(
-                            a.span,
-                            format!(
-                                "{fname}({key}:) expects a tree parameter (a parameter variable or 'param[N]'); the VM reads it from the parameter"
-                            ),
-                        ));
-                    }
-                },
-                PrimArg::RelValue => {
-                    let flags = match named.get("flags") {
-                        Some(f) => self.eval_builtin_int(&f.value, "relationship flags", 0, 255)?,
-                        None => 0,
-                    };
-                    self.relationship_value_arg(&a.value, flags & 4 != 0)?
-                }
-                // `refresh` names the running frame's object (`me`) or its stack object. In a
-                // Sim-on-object tree `me` is the Sim and the object is the stack object.
-                PrimArg::RefreshTarget => match (&a.value, &self.tree_ctx) {
-                    (V2Expr::Ident(_, n), TreeContext::ObjectSelf) if self.is_self_ident(n) => {
-                        self.check_object_mutable(&a.value, a.span, "refresh 'self'")?;
-                        "me".to_owned()
-                    }
-                    (V2Expr::Ident(_, n), TreeContext::SimOnObject { .. })
-                        if self.is_self_ident(n) =>
-                    {
-                        self.check_object_mutable(&a.value, a.span, "refresh 'self'")?;
-                        if self.explicit_stack_obj {
-                            return Err(Error::at(
-                                a.span,
-                                "'refresh(target: self)' cannot temporarily select self in a Sim tree using an explicit stack_obj cursor",
-                            ));
-                        }
-                        "stack_obj".to_owned()
-                    }
-                    (V2Expr::Ident(_, n), TreeContext::SimOnObject { .. })
-                        if self.is_my_ident(n) =>
-                    {
-                        "me".to_owned()
-                    }
-                    (V2Expr::Ident(_, n), _) if self.is_frame_me(n) => {
-                        self.check_object_mutable(&a.value, a.span, "refresh 'self'")?;
-                        "me".to_owned()
-                    }
-                    (V2Expr::Ident(_, n), _) if n == "stack_obj" => {
-                        self.check_object_mutable(&a.value, a.span, "refresh 'self'")?;
-                        "stack_obj".to_owned()
-                    }
-                    (other, _) => {
-                        let sel = self.eval_builtin_int(other, &what, 0, 1)?;
-                        let eff = if sel == 0 {
-                            PrimSelfEffect::MutatesMe
-                        } else {
-                            PrimSelfEffect::MutatesStackObj
-                        };
-                        self.check_prim_self_effect("refresh", eff, a.span)?;
-                        sel.to_string()
-                    }
-                },
-            };
-            parts.push(format!("{air_key}: {text}"));
-        }
-        if let Some(targs) = temp_arg_list {
-            self.stage_builtin_array_temps(fname, targs)?;
-        }
-        if !inv_temp_args.is_empty() {
-            let op = match named.get("op") {
-                Some(a) => self.eval_builtin_int(&a.value, "manage_inventory op", 0, 255)?,
-                None => 0,
-            };
-            let flags = match named.get("flags") {
-                Some(a) => self.eval_builtin_int(&a.value, "manage_inventory flags", 0, 65535)?,
-                None => 0,
-            };
-            let mut pairs: Vec<(usize, &V2Expr, Span)> = Vec::with_capacity(inv_temp_args.len());
-            for &(key, arg) in &inv_temp_args {
-                let dst: usize = match key {
-                    "owner" => {
-                        if flags & 0x2000 == 0 {
-                            return Err(Error::at(
-                                arg.span,
-                                "manage_inventory(owner:) requires flags bit 0x2000 (OWNER_IN_TEMP_4)",
-                            ));
-                        }
-                        4
-                    }
-                    "count" => {
-                        if op > 2 || flags & 0x0002 == 0 {
-                            return Err(Error::at(
-                                arg.span,
-                                "manage_inventory(count:) requires op 0..=2 and flags bit 0x0002 (COUNT_IN_TEMP)",
-                            ));
-                        }
-                        usize::try_from((flags >> 2) & 3).unwrap_or(0)
-                    }
-                    "index" => {
-                        if op != 2 && op != 4 {
-                            return Err(Error::at(
-                                arg.span,
-                                "manage_inventory(index:) is only read by op 2 (remove at index) and op 4 (next token)",
-                            ));
-                        }
-                        usize::try_from((flags >> 8) & 3).unwrap_or(0)
-                    }
-                    "neighbor" => {
-                        if op != 5 && op != 6 {
-                            return Err(Error::at(
-                                arg.span,
-                                "manage_inventory(neighbor:) is only read by op 5 and op 6",
-                            ));
-                        }
-                        0
-                    }
-                    _ => unreachable!(),
                 };
-                if pairs.iter().any(|(prev, _, _)| *prev == dst) {
-                    return Err(Error::at(
-                        arg.span,
-                        format!(
-                            "manage_inventory({key}:) writes temp[{dst}], which is already targeted by another argument"
-                        ),
-                    ));
-                }
-                pairs.push((dst, &arg.value, arg.span));
+                let table =
+                    self.eval_builtin_int(&table_arg.value, "action_label table", 0, 65535)?;
+                let index =
+                    self.eval_builtin_int(&index_arg.value, "action_label index", 0, 255)?;
+                Ok(Some(format!(
+                    "action_string(table: {table}, index: {index})"
+                )))
             }
-            self.stage_builtin_temp_pairs(fname, &pairs)?;
+            "show_string" => {
+                let [table_arg, index_arg] = args else {
+                    return Err(Error::at(
+                        span,
+                        "show_string(table, index) expects 2 positional arguments",
+                    ));
+                };
+                let table =
+                    self.eval_builtin_int(&table_arg.value, "show_string table", 0, 65535)?;
+                let index =
+                    self.eval_builtin_int(&index_arg.value, "show_string index", 0, 65535)?;
+                Ok(Some(format!("show_string(table: {table}, index: {index})")))
+            }
+            "burn" => {
+                let (mode_arg, flags_arg) = match args {
+                    [m] => (m, None),
+                    [m, f] => (m, Some(f)),
+                    _ => {
+                        return Err(Error::at(
+                            span,
+                            "burn(mode [, flags]) expects 1 or 2 positional arguments",
+                        ));
+                    }
+                };
+                self.check_prim_self_effect("burn", PrimSelfEffect::MutatesBoth, span)?;
+                let mode = self.eval_builtin_int(&mode_arg.value, "burn mode", 0, 255)?;
+                let flags = match flags_arg {
+                    Some(f) => self.eval_builtin_int(&f.value, "burn flags", 0, 255)?,
+                    None => 0,
+                };
+                Ok(Some(format!("burn(mode: {mode}, flags: {flags})")))
+            }
+            "look_towards" => {
+                let [mode_arg] = args else {
+                    return Err(Error::at(
+                        span,
+                        "look_towards(mode) expects 1 positional argument",
+                    ));
+                };
+                let mode =
+                    self.eval_builtin_int(&mode_arg.value, "look_towards mode", -32768, 32767)?;
+                Ok(Some(format!("look_towards(mode: {mode})")))
+            }
+            "drop_onto" => {
+                let [src_arg, dst_arg] = args else {
+                    return Err(Error::at(
+                        span,
+                        "drop_onto(src, dst) expects 2 positional arguments",
+                    ));
+                };
+                self.check_prim_self_effect("drop_onto", PrimSelfEffect::MutatesBoth, span)?;
+                let mut slot_or_param = |a: &CallArg, key: &str| -> Result<String> {
+                    match self.builtin_param_index(&a.value)? {
+                        Some(index) => Ok(format!("param[{index}]")),
+                        None => Ok(self
+                            .eval_builtin_int(&a.value, &format!("drop_onto {key}"), -32768, 32767)
+                            .map_err(|_| {
+                                Error::at(
+                                    a.span,
+                                    format!(
+                                        "drop_onto {key} expects a constant slot number or a tree parameter"
+                                    ),
+                                )
+                            })?
+                            .to_string()),
+                    }
+                };
+                let src = slot_or_param(src_arg, "src")?;
+                let dst = slot_or_param(dst_arg, "dst")?;
+                Ok(Some(format!("drop_onto(src: {src}, dst: {dst})")))
+            }
+            "make_new_character" => {
+                let (skin_arg, age_arg, sex_arg, species_arg) = match args {
+                    [sk, ag, sx] => (sk, ag, sx, None),
+                    [sk, ag, sx, sp] => (sk, ag, sx, Some(sp)),
+                    _ => {
+                        return Err(Error::at(
+                            span,
+                            "make_new_character(skin, age, sex [, species]) expects 3 or 4 positional arguments",
+                        ));
+                    }
+                };
+                self.cursor_moved_here = true;
+                let skin = self.builtin_local_arg_typed(
+                    &skin_arg.value,
+                    "make_new_character skin",
+                    false,
+                )?;
+                let age =
+                    self.builtin_local_arg_typed(&age_arg.value, "make_new_character age", false)?;
+                let sex =
+                    self.builtin_local_arg_typed(&sex_arg.value, "make_new_character sex", false)?;
+                let species = match species_arg {
+                    Some(sp) => {
+                        self.eval_builtin_int(&sp.value, "make_new_character species", 0, 2)?
+                    }
+                    None => 0,
+                };
+                Ok(Some(format!(
+                    "make_new_character(skin: {skin}, age: {age}, sex: {sex}, species: {species})"
+                )))
+            }
+            _ => Ok(None),
         }
-        Ok(Some(format!("{}({}){pad}", spec.air, parts.join(", "))))
     }
 
-    fn stage_builtin_array_temps(&mut self, fname: &str, arg: &CallArg) -> Result<()> {
+    pub(super) fn stage_builtin_array_temps(&mut self, fname: &str, arg: &CallArg) -> Result<()> {
         let V2Expr::Array(_, elems) = &arg.value else {
             return Err(Error::at(
                 arg.span,
-                format!("{fname}(args:) expects a bracketed list '[e0, e1, ...]'"),
+                format!("{fname} expects a bracketed list '[e0, e1, ...]'"),
             ));
         };
         if elems.is_empty() || elems.len() > 8 {
             return Err(Error::at(
                 arg.span,
                 format!(
-                    "{fname}(args:) expects 1 to 8 arguments (temp[0]..temp[7]), found {}",
+                    "{fname} expects 1 to 8 arguments (temp[0]..temp[7]), found {}",
                     elems.len()
                 ),
             ));
@@ -1185,7 +630,7 @@ impl<'a> TreeLowerer<'a> {
         self.stage_builtin_temp_pairs(fname, &pairs)
     }
 
-    fn stage_builtin_temp_pairs(
+    pub(super) fn stage_builtin_temp_pairs(
         &mut self,
         fname: &str,
         pairs: &[(usize, &V2Expr, Span)],
@@ -1321,12 +766,6 @@ impl<'a> TreeLowerer<'a> {
                 "'.is_type(GUID)' expects exactly 1 argument",
             ));
         };
-        if a.name.is_some() {
-            return Err(Error::at(
-                a.span,
-                "'.is_type(GUID)' takes a positional GUID",
-            ));
-        }
         let guid = self.resolve_guid_expr(&a.value)?;
         let (obj, ty) = self.lower_value_expr(receiver)?;
         if !ty.is_object_handle() {
@@ -1342,7 +781,7 @@ impl<'a> TreeLowerer<'a> {
     }
 
     pub(super) fn emit_sleep(&mut self, args: &[CallArg], span: Span) -> Result<()> {
-        if args.len() != 1 || args[0].name.is_some() {
+        if args.len() != 1 {
             return Err(Error::at(
                 span,
                 "sleep(ticks) expects 1 positional argument",

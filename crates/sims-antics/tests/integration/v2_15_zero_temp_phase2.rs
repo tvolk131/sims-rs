@@ -1642,7 +1642,7 @@ fn symbolic_relationship_soundness() {
 
 #[test]
 fn lifter_phase2_dead_temp_random_and_locals_from_zero() {
-    // Non-Main private helper (args = 0, locals = 0) uses `random_into(temp[0], 5)` and dead
+    // Non-Main private helper (args = 0, locals = 0) uses `random(&mut temp[0], 5)` and dead
     // temp[1] scratch; Main calls it and overwrites temp[0..2] before returning.
     let src = r#"object "Synth Random Widget" {
     guid: 0x55AA_1501;
@@ -1664,7 +1664,7 @@ fn lifter_phase2_dead_temp_random_and_locals_from_zero() {
 
     #[bhav(id = 4097, label = "roll and store", args = 0, locals = 0)]
     fn roll_and_store(&mut self) -> bool {
-        random_into(temp[0], 5)?;
+        random(&mut temp[0], 5)?;
         self.attr_0 = temp[0];
         temp[1] = self.attr_0 + 2;
         temp[1] *= 3;
@@ -1696,8 +1696,8 @@ fn lifter_phase2_dead_temp_random_and_locals_from_zero() {
     }
     check_fmt_and_lint("synth_random_widget_beh", &beh_report.source);
     assert!(
-        !beh_report.source.contains("random_into(temp["),
-        "expected dead random_into(temp[0], 5) to be eliminated in behavioral mode:\n{}",
+        !beh_report.source.contains("random(&mut temp["),
+        "expected dead random(&mut temp[0], 5) to be eliminated in behavioral mode:\n{}",
         beh_report.source
     );
     assert!(
@@ -1766,7 +1766,7 @@ fn lifter_phase2_lever3_passthrough_and_multiexit_ret_temp_k() {
 
     #[bhav(id = 4098, label = "forward event", args = 0, locals = 0)]
     fn forward_event(&mut self) -> bool {
-        run_tree_by_name(table: 303, index: 0)?;
+        RunTreeByName::new(303, 0).run()?;
         return true;
     }
 

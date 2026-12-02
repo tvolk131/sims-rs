@@ -391,9 +391,10 @@ fn generic_call_31_counts_without_committing() {
 }
 
 #[test]
-fn generic_call_31_counts_a_null_body_list_as_none() {
-    // A gender code the editor does not know leaves the body list null
-    // (0x408bf5), which the count accessor answers with 0.
+fn generic_call_31_reads_a_cats_bodies_for_an_unnamed_gender() {
+    // A gender row of none of the five names is code 5 (0x40ce27..
+    // 0x40ce3c), whose body list is a cat's (0x408bf5): the man's bodies
+    // are not in it.
     let mut fx = dressed_sim();
     fx.program
         .people
@@ -403,18 +404,15 @@ fn generic_call_31_counts_a_null_body_list_as_none() {
         .gender = Some("robot".into());
     assert_eq!(on_sim(&mut fx, 31, 0, 9), Ok(true));
     assert_eq!(fx.lamp().temps[..2], [0, 0]);
-    // Routine 30 would read through it.
-    assert!(matches!(
-        trap(on_sim(&mut fx, 30, 0, 9)),
-        sims_vm::TrapKind::Unsupported(_)
-    ));
+    // Routine 30 then finds nothing worn.
+    assert_eq!(on_sim(&mut fx, 30, 0, 9), Ok(true));
+    assert_eq!(fx.lamp().temps[..2], [0, -1]);
 }
 
 #[test]
-fn generic_call_31_counts_clothing_for_an_unknown_gender() {
-    // The clothing lists are not null for an unknown gender code: the fill
-    // (0x4098f1) leaves out the sex step, as for a pet. Routines 24, 29
-    // and 30 still commit through the null body list (0x40d0a4).
+fn generic_call_31_counts_clothing_for_an_unnamed_gender() {
+    // Code 5's clothing lists leave out the sex step (0x4098f1), as for
+    // a pet, and routines 29 and 30 read them as for any pet.
     let mut fx = dressed_dog();
     fx.program
         .people
@@ -426,14 +424,100 @@ fn generic_call_31_counts_clothing_for_an_unknown_gender() {
     assert_eq!(fx.lamp().temps[..2], [1, 2]);
     assert_eq!(on_sim(&mut fx, 31, 0, 9), Ok(true));
     assert_eq!(fx.lamp().temps[..2], [0, 0]);
-    for routine in [29, 30] {
-        assert!(
-            matches!(
-                trap(on_sim(&mut fx, routine, 1, 0)),
-                sims_vm::TrapKind::Unsupported(_)
-            ),
-            "routine {routine}"
+    let mut dog = dressed_dog();
+    assert_eq!(on_sim(&mut fx, 30, 1, 0), Ok(true));
+    assert_eq!(on_sim(&mut dog, 30, 1, 0), Ok(true));
+    assert_eq!(fx.lamp().temps[..2], dog.lamp().temps[..2]);
+    assert_eq!(on_sim(&mut fx, 29, 1, 1), Ok(true));
+    assert_eq!(on_sim(&mut dog, 29, 1, 1), Ok(true));
+    assert_eq!(fx.lamp().temps[..2], dog.lamp().temps[..2]);
+    // Both commit (0x40a588); the dog's body is no cat's, so the rows
+    // differ from the dog's.
+    assert!(!fx.world.made_outfits.is_empty());
+}
+
+#[test]
+fn generic_call_16_puts_on_the_next_body_and_wraps() {
+    // 0x44fea8: the body after the one worn (0x40d0a4 + 1, modulo the
+    // count 0x40d077) goes into row 1 (0x40d10b), then the commit.
+    let mut fx = dressed_sim();
+    fx.world.portraits.insert(SIM_GUID);
+    assert_eq!(generic(&mut fx, 16, SIM, 0, 7, 7), Ok(true));
+    assert_eq!(row(&fx, 1), Some(BODY_1));
+    // 0x44ff3d: 0x45810c(1) drops the type's portrait and marks it dirty.
+    assert!(!fx.world.portraits.contains(&SIM_GUID));
+    assert!(fx.world.dirty_portraits.contains(&SIM_GUID));
+    // The temps are not touched.
+    assert_eq!(fx.sim().temps[..2], [7, 7]);
+    assert_eq!(generic(&mut fx, 16, SIM, 0, 7, 7), Ok(true));
+    assert_eq!(row(&fx, 1), Some(BODY_0));
+    // A body in no place of the list counts as -1: the first is next.
+    let mut fx = dressed_sim();
+    fx.program.people.profiles.get_mut(&SIM_GUID).unwrap().body =
+        Some("b100mafit_x,BODY=b100mafitlgt_gone".into());
+    assert_eq!(generic(&mut fx, 16, SIM, 0, 0, 0), Ok(true));
+    assert_eq!(row(&fx, 1), Some(BODY_0));
+}
+
+#[test]
+fn generic_call_16_with_no_bodies_commits_nothing() {
+    // An empty body list counts 0: the commit with 0 changes nothing
+    // (0x44ff2c).
+    let mut fx = dressed_sim();
+    fx.program.people.textures.retain(|t| !t.starts_with('b'));
+    assert_eq!(generic(&mut fx, 16, SIM, 0, 0, 0), Ok(true));
+    assert_eq!(row(&fx, 1), None);
+    // The portrait is reset all the same (0x44ff3d).
+    assert!(fx.world.dirty_portraits.contains(&SIM_GUID));
+}
+
+#[test]
+fn generic_call_16_dresses_an_unnamed_gender_from_the_cat_bodies() {
+    // An empty gender row is code 5 (the null row reads as empty at
+    // 0x46f754, which 0x40ccac answers with 5), so the bodies are a
+    // cat's (0x408bf5) and the cycle wraps through them.
+    let mut fx = Fixture::new();
+    fx.program.people.eager_suits.insert("b100cat_x".into());
+    fx.program.people.textures = ["b100cat_one", "b100cat_two"].map(String::from).to_vec();
+    fx.program.people.profiles.insert(
+        SIM_GUID,
+        sims_content::Profile {
+            body: Some("b100cat_x,BODY=b100cat_one".into()),
+            age: Some("5".into()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(generic(&mut fx, 16, SIM, 0, 0, 0), Ok(true));
+    assert_eq!(row(&fx, 1), Some("b100cat_x,BODY=b100cat_two"));
+    assert_eq!(generic(&mut fx, 16, SIM, 0, 0, 0), Ok(true));
+    assert_eq!(row(&fx, 1), Some("b100cat_x,BODY=b100cat_one"));
+}
+
+#[test]
+fn generic_call_16_needs_a_running_person() {
+    let mut fx = dressed_sim();
+    assert_eq!(
+        trap(generic(&mut fx, 16, LAMP, SIM as i16, 0, 0)).code(),
+        Some(0x1c)
+    );
+    assert!(fx.world.made_outfits.is_empty());
+}
+
+#[test]
+fn generic_call_37_only_checks_the_stack_object_is_a_person() {
+    // 0x4511a2: the cast, then the true branch.
+    let mut fx = dressed_sim();
+    let lamp = fx.world.objects.get_mut(&LAMP).unwrap();
+    (lamp.temps[0], lamp.temps[1]) = (3, 4);
+    let mut expected = fx.world.clone();
+    expected.objects.get_mut(&LAMP).unwrap().last_result = true;
+    assert_eq!(generic(&mut fx, 37, LAMP, SIM as i16, 3, 4), Ok(true));
+    assert_eq!(hash_without_frames(&fx.world), expected.hash());
+    for stack in [LAMP as i16, 0, -3, 999] {
+        assert_eq!(
+            trap(generic(&mut fx, 37, SIM, stack, 0, 0)).code(),
+            Some(0x1c),
+            "{stack}"
         );
     }
-    assert!(fx.world.made_outfits.is_empty());
 }

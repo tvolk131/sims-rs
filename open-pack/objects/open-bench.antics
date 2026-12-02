@@ -7,12 +7,12 @@ object "Open Pine Bench" from SeatBase {
     price: 120;
     attributes: 1;
     description: "A clean-room pine wood bench that restores Comfort.";
-    sprite: Sprite::procedural("bench", primary: #9C6A3E, accent: #CEA26E, trim: #4C3420);
+    sprite: Sprite::procedural("bench", #9C6A3E, #CEA26E, #4C3420);
 
     const sit_cycles: i16 = 4;
     const comfort_step: i16 = 10;
 
-    const creak: Sound = Sound::preset("wood_creak", wav: "open_bench_creak");
+    const creak: Sound = Sound::preset("wood_creak", "open_bench_creak");
 
     interaction "Sit and Rest" {
         autonomy: 55,

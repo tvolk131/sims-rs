@@ -58,6 +58,7 @@ impl Game {
             self.destination_picker = None;
             self.hud.close_special_book_dialog();
         }
+        self.sync_do_modal();
     }
 
     /// Synchronizes local modal UI with `Lot::asking_special_panel()` so all
@@ -112,6 +113,7 @@ impl Game {
         preview: bool,
     ) {
         self.close_menu();
+        let _ = self.release_background_captures();
         self.hud.close_camera_strip();
         self.hud.close_special_book_dialog();
         self.book_dialog.close();
@@ -282,6 +284,7 @@ impl Game {
                 );
             }
         }
+        self.sync_do_modal();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -641,18 +644,21 @@ impl Game {
         // `magic.iff STR# 1[0..1]` is `"%s Family Spellbook"` / `"%s Family
         // Cookbook"`: the subject is the caller's family surname (`FAMs` of the
         // family `person.data[61]` names), e.g. `"Goth Family Spellbook"`.
-        let surname = caller
+        let caller_person = caller
             .and_then(|id| world.objects.get(&id))
-            .and_then(|o| o.person.as_ref())
+            .and_then(|o| o.person.as_ref());
+        let caller_family = caller_person
             .and_then(|p| p.data.get(sims_sim::neighbors::FAMILY).copied())
-            .filter(|&fam| fam > 0)
+            .filter(|&fam| fam > 0);
+        // `0x5109bb`: person data word 58 (`+0x600`) selects Kid Charm Book
+        // when nonzero and `< 18` (`!is_cookbook`).
+        let caller_age = caller_person.and_then(|p| p.data.get(58).copied());
+        let surname = caller_family
             .and_then(|fam| self.hud.family_surname(i32::from(fam)))
             .map(str::to_owned);
         let title = strings.format_title(is_cookbook, surname.as_deref());
 
-        let neighbor_id = caller
-            .and_then(|id| world.objects.get(&id))
-            .and_then(|o| o.person.as_ref())
+        let neighbor_id = caller_person
             .and_then(|p| p.data.get(31).copied())
             .filter(|&nid| nid > 0);
         let mut held_tokens: Vec<(String, u16)> = Vec::new();
@@ -695,29 +701,63 @@ impl Game {
             })
             .collect();
 
-        let catalog =
-            sims_ui::book::load_magic_book_entries(self.hud.install(), is_cookbook, US_ENGLISH)
-                .unwrap_or_default();
+        let mode = sims_ui::book::MagicBookMode::for_caller(is_cookbook, caller_age);
+        // `0x511775` -> Global BHAV `#0x01f0` -> `MagicMasterSpells.iff` BHAV
+        // `#0x1005`: read unlocks from the live Magic Controller's current
+        // attributes and verify lot book-object presence in `world`. Fall back
+        // to `World::magic_history` only when `MagicMasterSpells.iff` is absent.
+        let magic_history = if let Some(schema) =
+            sims_ui::book::load_magic_controller_schema(self.hud.install())
+        {
+            schema.effective_magic_history(
+                world
+                    .order
+                    .iter()
+                    .filter_map(|id| world.objects.get(id))
+                    .chain(world.objects.values())
+                    .map(|obj| (obj.guid, obj.attributes.as_slice())),
+            )
+        } else {
+            match (&world.magic_history, caller_family) {
+                (Some(history), Some(fam)) if history.family == i32::from(fam) => history.values,
+                (Some(history), None) => history.values,
+                _ => [0; 6],
+            }
+        };
+        let options = sims_ui::book::MagicBookOptions {
+            expansions_mask: self.hud.install().expansions.0,
+            magic_history,
+            mask_locked: true,
+        };
+        let catalog = sims_ui::book::load_magic_book_entries_for(
+            self.hud.install(),
+            mode,
+            options,
+            US_ENGLISH,
+        )
+        .unwrap_or_default();
 
         let mut pages: Vec<BookPage> = Vec::new();
         for entry in catalog {
-            let haystack = format!(
-                "{} {}",
-                entry.title.to_ascii_lowercase(),
-                entry.description.to_ascii_lowercase()
-            );
             let mut matched_badges = Vec::new();
-            for (token_name, count) in &held_tokens {
-                let needle = token_name.to_ascii_lowercase();
-                if needle.len() >= 3 && haystack.contains(&needle) {
-                    matched_badges.push(BookBadge {
-                        label: if *count > 1 {
-                            format!("{token_name} (x{count})")
-                        } else {
-                            token_name.clone()
-                        },
-                        owned: true,
-                    });
+            if !entry.locked {
+                let haystack = format!(
+                    "{} {}",
+                    entry.title.to_ascii_lowercase(),
+                    entry.description.to_ascii_lowercase()
+                );
+                for (token_name, count) in &held_tokens {
+                    let needle = token_name.to_ascii_lowercase();
+                    if needle.len() >= 3 && haystack.contains(&needle) {
+                        matched_badges.push(BookBadge {
+                            label: if *count > 1 {
+                                format!("{token_name} (x{count})")
+                            } else {
+                                token_name.clone()
+                            },
+                            owned: true,
+                        });
+                    }
                 }
             }
             let highlight = !matched_badges.is_empty();
@@ -1230,6 +1270,7 @@ impl Game {
         let caller_family = caller
             .and_then(|r| r.data.get(sims_sim::neighbors::FAMILY).copied())
             .unwrap_or(0);
+        let friendship = self.lot.program().autonomy_constants().friendship_threshold;
         let mut seen = BTreeSet::new();
         let entries = caller
             .map(|c| c.relationships.as_slice())
@@ -1266,13 +1307,16 @@ impl Game {
                     let daily = row.values.first().copied().unwrap_or(0);
                     let lifetime = row.values.get(1).copied().unwrap_or(0);
                     let clamp = |v: i32| v.clamp(-100, 100) as i16;
+                    let is_friend = caller.is_some_and(|viewer| {
+                        sims_sim::neighbors::mutual_friends(viewer, record, friendship)
+                    });
                     PhoneBookEntry {
                         neighbor_id: id,
                         name,
                         daily: clamp(daily),
                         lifetime: clamp(lifetime),
                         portrait: self.hud.face(record.guid).cloned(),
-                        is_friend: daily >= 50 || lifetime >= 50,
+                        is_friend,
                     }
                 })
             })
@@ -1376,12 +1420,126 @@ impl Game {
         self.canvas.color = frame.into_packed();
     }
 
+    /// Whether the Phonebook (`Dialog` kind 10) modal is currently open.
+    pub fn phonebook_open(&self) -> bool {
+        self.phonebook_dialog.is_open()
+    }
+
+    /// Active [`PhoneBookDialog`] controller.
+    pub fn phonebook_dialog(&self) -> &PhoneBookDialog {
+        &self.phonebook_dialog
+    }
+
     /// The open Phonebook's view-model, if any (for tests and the harness).
     pub fn phonebook_snapshot(&self) -> Option<&PhoneBookSnapshot> {
         self.phonebook_dialog
             .is_open()
             .then_some(self.phonebook_snapshot.as_ref())
             .flatten()
+    }
+
+    /// Selects the previous neighbor card in the open Phonebook (`ArrowUp`).
+    pub fn phonebook_select_prev(&mut self) -> bool {
+        let size = [
+            self.view.size[0].max(1) as u32,
+            self.view.size[1].max(1) as u32,
+        ];
+        let changed = self
+            .phonebook_snapshot
+            .as_ref()
+            .is_some_and(|snap| self.phonebook_dialog.select_prev(size, snap));
+        if changed {
+            self.hud.play(crate::hud::CLICK);
+            self.flush_hud_sounds();
+        }
+        changed
+    }
+
+    /// Selects the next neighbor card in the open Phonebook (`ArrowDown`).
+    pub fn phonebook_select_next(&mut self) -> bool {
+        let size = [
+            self.view.size[0].max(1) as u32,
+            self.view.size[1].max(1) as u32,
+        ];
+        let changed = self
+            .phonebook_snapshot
+            .as_ref()
+            .is_some_and(|snap| self.phonebook_dialog.select_next(size, snap));
+        if changed {
+            self.hud.play(crate::hud::CLICK);
+            self.flush_hud_sounds();
+        }
+        changed
+    }
+
+    /// Moves selection upward by one page (`PageUp`, `0x5f5cfc`), preserving
+    /// relative position within the page and clamping at the first entry.
+    pub fn phonebook_page_up(&mut self) -> bool {
+        let size = [
+            self.view.size[0].max(1) as u32,
+            self.view.size[1].max(1) as u32,
+        ];
+        let changed = self
+            .phonebook_snapshot
+            .as_ref()
+            .is_some_and(|snap| self.phonebook_dialog.select_page_up(size, snap));
+        if changed {
+            self.hud.play(crate::hud::CLICK);
+            self.flush_hud_sounds();
+        }
+        changed
+    }
+
+    /// Moves selection downward by one page (`PageDown`, `0x5f5cb4`),
+    /// preserving relative position within the page and clamping at the end.
+    pub fn phonebook_page_down(&mut self) -> bool {
+        let size = [
+            self.view.size[0].max(1) as u32,
+            self.view.size[1].max(1) as u32,
+        ];
+        let changed = self
+            .phonebook_snapshot
+            .as_ref()
+            .is_some_and(|snap| self.phonebook_dialog.select_page_down(size, snap));
+        if changed {
+            self.hud.play(crate::hud::CLICK);
+            self.flush_hud_sounds();
+        }
+        changed
+    }
+
+    /// Moves selection to the first contact in the open Phonebook (`Home`, `0x5f5c70`).
+    pub fn phonebook_home(&mut self) -> bool {
+        let size = [
+            self.view.size[0].max(1) as u32,
+            self.view.size[1].max(1) as u32,
+        ];
+        let changed = self
+            .phonebook_snapshot
+            .as_ref()
+            .is_some_and(|snap| self.phonebook_dialog.select_home(size, snap));
+        if changed {
+            self.hud.play(crate::hud::CLICK);
+            self.flush_hud_sounds();
+        }
+        changed
+    }
+
+    /// Moves selection to the last contact in the open Phonebook (`End`, `0x5f5c92`).
+    pub fn phonebook_end(&mut self) -> bool {
+        let size = [
+            self.view.size[0].max(1) as u32,
+            self.view.size[1].max(1) as u32,
+        ];
+        let changed = self
+            .phonebook_snapshot
+            .as_ref()
+            .is_some_and(|snap| self.phonebook_dialog.select_end(size, snap));
+        if changed {
+            self.hud.play(crate::hud::CLICK);
+            self.flush_hud_sounds();
+        }
+        changed
     }
 
     /// Calls the Phonebook's selected neighbor (`Enter`).
@@ -1412,17 +1570,18 @@ impl Game {
             PhoneBookCommand::Call(id) => SpecialPanelResponse::Neighbor(Some(id)),
             PhoneBookCommand::Cancel => SpecialPanelResponse::Neighbor(None),
         };
-        self.phonebook_dialog.close();
         if self.answer_special_panel(response) {
             self.hud.play(crate::hud::CLICK);
         } else {
             self.hud.play(crate::hud::ERROR);
             if self.phonebook_snapshot.is_some() && self.active_special_panel.is_some() {
-                self.phonebook_dialog.open();
+                self.phonebook_dialog.reopen_preserving_state();
             } else {
+                self.phonebook_dialog.close();
                 self.phonebook_snapshot = None;
             }
         }
+        self.sync_do_modal();
         let sounds = self.hud.take_sounds();
         self.keep_sounds(sounds);
         Outcome::redraw()

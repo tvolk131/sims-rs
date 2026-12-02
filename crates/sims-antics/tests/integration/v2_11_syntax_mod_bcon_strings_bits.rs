@@ -155,9 +155,9 @@ object "Synth Strings" {
 
     #[bhav(id = 4300)]
     fn run(&mut self) {
-        show_string(table: 300, index: 1);
-        dialog(kind: ok, title: DIALOGS[0], message: DIALOGS[1]);
-        action_label(table: 302, index: 1);
+        show_string(300, 1);
+        Dialog::ok(DIALOGS[0], DIALOGS[1]).show();
+        action_label(302, 1);
     }
 }
 "#;
@@ -185,9 +185,9 @@ object "Synth Strings" {
 
     #[bhav(id = 4300)]
     fn run(&mut self) {
-        show_string(table: 300, index: 1);
-        dialog(kind: ok, title: DIALOGS[0], message: DIALOGS[1]);
-        action_label(table: 302, index: 1);
+        show_string(300, 1);
+        Dialog::ok(DIALOGS[0], DIALOGS[1]).show();
+        action_label(302, 1);
     }
 }
 "#;
@@ -230,9 +230,9 @@ object "Synth Bit Ops" {
     fn work(&mut self) -> bool {
         #[pad4(0xff)] self.n.set_bit(Tuning::bit_idx);
         self.n.clear_bit(2);
-        if !self.n.has_bit(1) && expr(self.n.has_bit(3), pad4: 0x06) {
+        if !self.n.has_bit(1) && expr(self.n.has_bit(3), 0x06) {
             temp[0] = library_consts::g257_2;
-            dialog(kind: ok, message: 1, title: 0);
+            Dialog::ok(0, 1).show();
         }
         return self.flags.has_bit(ObjectFlags::InUse);
     }
@@ -285,7 +285,7 @@ object "Synth Bit Ops" {
         "\"Done\",",
         "#[pad4(0xff)] self.attr_0.set_bit(Tuning::e0);",
         "self.attr_0.clear_bit(2);",
-        "expr(self.attr_0.has_bit(3), pad4: 0x06)",
+        "expr(self.attr_0.has_bit(3), 0x06)",
         "self.flags.contains(ObjectFlags::InUse)",
     ] {
         assert!(
@@ -488,7 +488,7 @@ object "Bad Extern Attr" { guid: 0x7E00_0B47; }"#,
     #[strings(id = 300)]
     const OTHER: &[&str] = &["Hi"];
     impl Object {
-        fn init(&mut self) { dialog(kind: ok, message: OTHER[0]); }
+        fn init(&mut self) { Dialog::new().message(OTHER[0]).show(); }
     }
 }"#,
         "must reference table 301",
@@ -499,7 +499,7 @@ object "Bad Extern Attr" { guid: 0x7E00_0B47; }"#,
     #[strings(id = 301)]
     const DLG: &[&str] = &["Hi"];
     impl Object {
-        fn init(&mut self) { dialog(kind: ok, message: DLG[1]); }
+        fn init(&mut self) { Dialog::new().message(DLG[1]).show(); }
     }
 }"#,
         "out of bounds",
@@ -553,7 +553,7 @@ object "Bad Extern Attr" { guid: 0x7E00_0B47; }"#,
         fn init(&mut self) { self.n.set_bit(bit: 1); }
     }
 }"#,
-        "takes a positional bit argument, not a named argument",
+        "named call argument 'bit: ...' is not supported",
     );
     expect_err(
         r#"#[bcon]
@@ -622,7 +622,7 @@ template SynthBase {
     #[bhav(id = 4300)]
     fn show_in_tpl(&mut self) {
         let count: i16 = 5;
-        dialog(kind: ok, message: DIALOG[0]);
+        Dialog::new().message(DIALOG[0]).show();
     }
 }
 
@@ -632,7 +632,7 @@ object "Synth Child" from SynthBase {
     #[bhav(id = 4301)]
     fn show_in_obj(&mut self) {
         let count2: i16 = 7;
-        dialog(kind: ok, message: DIALOG[0]);
+        Dialog::new().message(DIALOG[0]).show();
     }
 }
 "#;
@@ -693,8 +693,8 @@ object "Synth Const Collision" {
     }
     #[bhav(id = 4300)]
     fn run(&mut self) {
-        dialog(kind: ok, message: DIALOG[0]);
-        show_string(table: 302, index: 1);
+        Dialog::new().message(DIALOG[0]).show();
+        show_string(302, 1);
     }
 }
 "#;

@@ -202,7 +202,7 @@ fn an_inherit_tree_measures_from_me() {
     let report = lift(source, false);
     let gauge = body(&report.source, "gauge");
     assert!(
-        gauge.contains("distance_to(stack_obj, from: me.id)"),
+        gauge.contains("Distance::to(stack_obj).from(me.id).get()"),
         "{}",
         report.source
     );
@@ -265,7 +265,7 @@ fn a_raw_local_store_the_locals_pass_left_is_written_native() {
     let t = body(&report.source, "t");
     assert!(t.contains("local[0] += 2;"), "{}", report.source);
     assert!(
-        t.contains("set_to_next(guid, guid: GUID_7E0001EA, dest: local[0]);"),
+        t.contains("SetToNext::guid(GUID_7E0001EA).step(&mut local[0]);"),
         "{}",
         report.source
     );

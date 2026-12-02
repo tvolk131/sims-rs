@@ -10,5 +10,5 @@ use std::engine::BudgetCategory;
 ///
 /// `category` is a compile-time operand. A number is written `BudgetCategory::from_raw(n)`.
 pub fn try_charge(sim: Sim, price: i16, category: BudgetCategory) -> bool {
-    sim.debit_funds(price, category: category)
+    sim.debit_funds(price, category)
 }

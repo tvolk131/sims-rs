@@ -23,10 +23,18 @@ impl NeighborhoodShell {
         match &self.screen {
             ActiveScreen::Lot(session) => {
                 if let Some(trip) = &session.active_trip {
-                    Some(trip.home_family)
+                    Some(trip.home_family).filter(|&id| {
+                        id != 0
+                            && self
+                                .stored
+                                .families
+                                .get(&id)
+                                .is_some_and(|f| !f.members.is_empty())
+                    })
                 } else {
                     self.stored
                         .family_in(session.house)
+                        .filter(|&(id, fam)| id != 0 && !fam.members.is_empty())
                         .map(|(id, _)| id)
                         .or_else(|| {
                             u16::try_from(
@@ -40,14 +48,32 @@ impl NeighborhoodShell {
                                     .unwrap_or(0),
                             )
                             .ok()
-                            .filter(|&id| id != 0)
+                            .filter(|&id| {
+                                id != 0
+                                    && self
+                                        .stored
+                                        .families
+                                        .get(&id)
+                                        .is_some_and(|f| !f.members.is_empty())
+                            })
                         })
                 }
             }
             _ => self
                 .hovered_lot_id
-                .and_then(|lot| self.stored.family_in(u32::from(lot)).map(|(id, _)| id))
-                .or_else(|| self.stored.families.keys().next().copied()),
+                .and_then(|lot| {
+                    self.stored
+                        .family_in(u32::from(lot))
+                        .filter(|&(id, fam)| id != 0 && !fam.members.is_empty())
+                        .map(|(id, _)| id)
+                })
+                .or_else(|| {
+                    self.stored
+                        .families
+                        .iter()
+                        .find(|&(&id, fam)| id != 0 && !fam.members.is_empty())
+                        .map(|(&id, _)| id)
+                }),
         }
     }
 

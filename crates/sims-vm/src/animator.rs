@@ -123,6 +123,17 @@ const SCALE_BELOW: F32 = F32::from_bits(0x3ecc_cccd);
 /// Eight eighths of a turn (0x66f3c0, a double; 8 in either width).
 const TURN: i32 = 8;
 
+/// Outcome of [`Interpreter::route_result`] (`0x589d47`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RouteResult {
+    /// `0`: stopped short of the path's end (or did not fit on arrival).
+    Stopped,
+    /// `1`: arrived at the path's end and was placed there.
+    Arrived,
+    /// `2`: still walking (`arrival` is `-1` or `1`).
+    Moving,
+}
+
 impl Interpreter<'_> {
     /// Person `id`'s animator tick (0x58dc72), at the lot's tick count.
     /// See the module documentation.
@@ -2496,15 +2507,15 @@ impl Interpreter<'_> {
     ///    not fit has the animator's position unset (virtual function 0x20
     ///    with 1, 0x589361; byte +0xd9, which it also sets, is not kept)
     ///    and is put back on its own tile (0x589dee), and the result is 0.
-    pub(crate) fn route_result(&self, world: &mut World, id: u16) -> Result<i32, Trap> {
+    pub(crate) fn route_result(&self, world: &mut World, id: u16) -> Result<RouteResult, Trap> {
         let a = world
             .animators
             .get(&id)
             .ok_or_else(|| Trap::invalid(format!("person {id} has no animator")))?;
         match a.arrival {
-            -1 | 1 => return Ok(2),
+            -1 | 1 => return Ok(RouteResult::Moving),
             2 => {}
-            _ => return Ok(0),
+            _ => return Ok(RouteResult::Stopped),
         }
         let [x, y, direction] = a.position;
         set_datum(world, id, DIRECTION, direction_word(direction))?;
@@ -2536,10 +2547,10 @@ impl Interpreter<'_> {
                 .ok_or_else(|| Trap::native(10, "missing object"))?
                 .position;
             self.put_person(world, id, [own[0], own[1]], level)?;
-            return Ok(0);
+            return Ok(RouteResult::Stopped);
         }
         self.put_person(world, id, to, level)?;
-        Ok(1)
+        Ok(RouteResult::Arrived)
     }
 
     /// A person's virtual function 0x74 (0x45e519), which the end of a
