@@ -350,8 +350,15 @@ impl Catalog {
             }
             Ok(Some(name)) => {
                 let file = format!("{name}.iff");
-                // The first file of that name in load order. Whether the
-                // original picks the first is unverified.
+                // The original opens `GameData/Global/<name>.iff`,
+                // lowercased, and searches nowhere else (0x43bbe4..0x43bc68
+                // appends the name to the folder 0x415336(0x18) that
+                // 0x43af03 keeps at +0x34; 0x43e44b opens it). The index
+                // mounts `GameData/Global` first, so the first file of that
+                // name in load order is that one whenever it is there (and
+                // no subfolder of `GameData/Global` holds the name before
+                // it). A name `GameData/Global` lacks is looked for further
+                // here, where the original finds nothing.
                 let found = if file.contains(['\\', '/']) {
                     index.named(&file).next().map(|(target, _)| target)
                 } else {

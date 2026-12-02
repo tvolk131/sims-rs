@@ -13,80 +13,84 @@
 //! The simulation decides which clip plays and at which phase
 //! (`sims_sim::animator::Layer`); this module only draws it.
 
-use crate::assets::Assets;
+use crate::assets::{Assets, Search};
 use crate::rig::{self, Pose};
 use sims_content::ArchivePool;
 use sims_formats::animation::{Animation, Samples, read_bcf, read_cfp};
 use sims_formats::avatar::Skeleton;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Every clip of an install's animation files, by lowercase name.
 #[derive(Debug, Clone, Default)]
 pub struct Library {
-    clips: BTreeMap<String, Animation>,
+    /// Each clip, with the search path of the file it was read from, on
+    /// which its sample file is looked up.
+    clips: BTreeMap<String, (Animation, Search)>,
 }
 
 impl Library {
     /// Reads every animation file (`.bcf` files whose skeleton and
     /// appearance counts are 0). A file that does not decode is skipped.
-    /// A name that two files define takes the first file in name order.
-    /// The original keeps the first clip of a name it loads (0x59f087
-    /// releases a later one), loading `GameData/Animation` before the
-    /// expansions' folders. No clip name is defined by two files in the
-    /// Complete Collection, so the two orders never disagree there. Each
-    /// file's bytes are the first source's ([`Assets::read`]); which copy
-    /// the original reads when two sources differ is **unverified**.
+    ///
+    /// The files are read in the original's order, and a clip of a name
+    /// already read is dropped: the avatar registry keeps the first
+    /// definition of a name (0x59f087 releases a later one, 0x5954a5,
+    /// unless the entry is a placeholder, 0x5a23a8).
+    ///
+    /// - First the registry's search path ([`Search::Skins`], 0x59f844):
+    ///   its folders in order, each file name once, from the first folder
+    ///   holding it (0x5c11d6 skips a name the list already has), and in
+    ///   one folder in name order.
+    /// - Then the animation index ([`Search::Index`], 0x5a0212, 0x59fc48):
+    ///   `GameData/Animation`, whose clips are added only under names the
+    ///   registry does not hold yet (0x59fd07, 0x59fe4e). So of two
+    ///   definitions of a clip, an expansion's wins over the base game's
+    ///   archive.
+    /// - Any other folder last.
     pub fn scan(assets: &Assets) -> Result<Self, String> {
         Self::scan_with_pool(assets, &ArchivePool::new())
     }
 
     /// Like [`Library::scan`], reusing open archive handles from `pool` and
     /// decoding animation `.bcf` files in parallel while inserting clips in
-    /// exact sorted file-name order.
+    /// the original's order.
     pub fn scan_with_pool(assets: &Assets, pool: &ArchivePool) -> Result<Self, String> {
-        let names: Vec<&str> = assets.names().filter(|n| n.ends_with(".bcf")).collect();
-        let decode_one = |name: &str| -> Result<Vec<Animation>, String> {
-            let resource = assets
-                .find(name)
-                .ok_or_else(|| format!("no person file is named {name:?}"))?;
-            let head = resource
-                .read_head_with(pool, 8)
-                .map_err(|e| e.to_string())?;
-            if head.len() < 8 || head != [0; 8] {
-                return Ok(Vec::new());
-            }
-            let bytes = resource.read_with(pool).map_err(|e| e.to_string())?;
-            let Ok(animations) = read_bcf(&bytes) else {
-                return Ok(Vec::new());
+        let files = Self::load_order(assets);
+        let decode_one =
+            |(resource, _, _): &(&sims_content::Resource, Search, bool)| -> Result<Vec<Animation>, String> {
+                let head = resource
+                    .read_head_with(pool, 8)
+                    .map_err(|e| e.to_string())?;
+                if head.len() < 8 || head != [0; 8] {
+                    return Ok(Vec::new());
+                }
+                let bytes = resource.read_with(pool).map_err(|e| e.to_string())?;
+                let Ok(animations) = read_bcf(&bytes) else {
+                    return Ok(Vec::new());
+                };
+                Ok(animations)
             };
-            Ok(animations)
-        };
-        let workers = if names.len() <= 1 {
+        let workers = if files.len() <= 1 {
             1
         } else {
             std::thread::available_parallelism()
                 .map(usize::from)
                 .unwrap_or(1)
                 .clamp(1, 8)
-                .min(names.len())
+                .min(files.len())
         };
         let decoded: Vec<Result<Vec<Animation>, String>> = if workers <= 1 {
-            names.iter().map(|&name| decode_one(name)).collect()
+            files.iter().map(decode_one).collect()
         } else {
-            let chunk_size = names.len().div_ceil(workers);
+            let chunk_size = files.len().div_ceil(workers);
             std::thread::scope(|scope| {
-                let handles: Vec<_> = names
+                let handles: Vec<_> = files
                     .chunks(chunk_size)
                     .map(|chunk| {
-                        scope.spawn(move || {
-                            chunk
-                                .iter()
-                                .map(|&name| decode_one(name))
-                                .collect::<Vec<_>>()
-                        })
+                        scope.spawn(move || chunk.iter().map(decode_one).collect::<Vec<_>>())
                     })
                     .collect();
-                let mut out = Vec::with_capacity(names.len());
+                let mut out = Vec::with_capacity(files.len());
                 for handle in handles {
                     out.extend(handle.join().expect("people animation worker panicked"));
                 }
@@ -94,15 +98,49 @@ impl Library {
             })
         };
         let mut library = Self::default();
-        for batch in decoded {
-            for animation in batch? {
+        for ((_, search, first), batch) in files.iter().zip(decoded) {
+            // A later copy of a name that cannot be read is skipped, as a
+            // file that does not decode is; the first copy's error stands.
+            let batch = match batch {
+                Ok(batch) => batch,
+                Err(error) if *first => return Err(error),
+                Err(_) => continue,
+            };
+            for animation in batch {
                 library
                     .clips
                     .entry(animation.name.to_ascii_lowercase())
-                    .or_insert(animation);
+                    .or_insert((animation, *search));
             }
         }
         Ok(library)
+    }
+
+    /// The animation files ([`Library::scan`]) in the order they are read,
+    /// each with the search path it is read from and whether it is its
+    /// name's first source ([`Assets::sources`]).
+    fn load_order(assets: &Assets) -> Vec<(&sims_content::Resource, Search, bool)> {
+        let registry = Search::Skins.rank("downloads");
+        let mut files = Vec::new();
+        for name in assets.names().filter(|n| n.ends_with(".bcf")) {
+            for (place, resource) in assets.sources(name).iter().enumerate() {
+                let folder = assets.folder(resource);
+                let search = if Search::Index.rank(&folder) == 0 {
+                    Search::Index
+                } else {
+                    Search::Skins
+                };
+                let rank = Search::Skins.rank(&folder);
+                files.push((rank, name, resource, search, place == 0));
+            }
+        }
+        files.sort_by_key(|&(rank, name, _, _, _)| (rank, name));
+        let mut listed = BTreeSet::new();
+        files
+            .into_iter()
+            .filter(|&(rank, name, _, _, _)| rank > registry || listed.insert(name))
+            .map(|(_, _, resource, search, first)| (resource, search, first))
+            .collect()
     }
 
     /// How many clips are known.
@@ -122,14 +160,16 @@ impl Library {
 
     /// The clip named `name`, ignoring ASCII case, with its samples.
     pub fn load(&self, assets: &Assets, name: &str) -> Result<Clip, String> {
-        let animation = self
+        let (animation, search) = self
             .clips
             .get(&name.to_ascii_lowercase())
             .ok_or_else(|| format!("no animation file defines the clip {name:?}"))?
             .clone();
+        // 0x5972a2 looks the samples up on the search path the clip was
+        // read from (clip +0x58), the first folder holding them winning.
         let file = format!("{}.cfp", animation.skill);
         let samples = read_cfp(
-            &assets.read(&file)?,
+            &assets.read_in(&file, search)?,
             animation.translation_count,
             animation.rotation_count,
         )
@@ -685,5 +725,57 @@ mod tests {
             Vec3::new(0.0, 3.0, 0.0)
         );
         assert_eq!(clamped_interp.local[1].rotation, rig::rotation(q1));
+    }
+
+    /// A later copy of an animation file that cannot be read once scanned
+    /// is skipped; the first copy's error stands.
+    #[test]
+    fn an_unreadable_later_copy_is_skipped() {
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Scratch(std::env::temp_dir().join(format!(
+            "sims-people-animation-later-copy-{}",
+            std::process::id()
+        )));
+        let write = |rel: &str, bytes: &[u8]| {
+            let path = dir.0.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        };
+        // No clips, but a valid animation file, loose and in an archive.
+        let empty = [0u8; 12];
+        let mut far = b"FAR!byAZ".to_vec();
+        far.extend_from_slice(&1u32.to_le_bytes());
+        far.extend_from_slice(&(16 + empty.len() as u32).to_le_bytes());
+        far.extend_from_slice(&empty);
+        far.extend_from_slice(&1u32.to_le_bytes());
+        let name = "x.cmx.bcf";
+        for word in [
+            empty.len() as u32,
+            empty.len() as u32,
+            16,
+            name.len() as u32,
+        ] {
+            far.extend_from_slice(&word.to_le_bytes());
+        }
+        far.extend_from_slice(name.as_bytes());
+        write("GameData/Skins/x.cmx.bcf", &empty);
+        write("GameData/Animation/animation.far", &far);
+        let assets = Assets::scan(&dir.0).unwrap();
+        assert_eq!(assets.sources(name).len(), 2);
+        // The archive's entry cannot be read once scanned.
+        write("GameData/Animation/animation.far", &far[..16]);
+        assert_eq!(Library::scan(&assets).map(|l| l.len()), Ok(0));
+        // When the unreadable copy is the first, its error stands.
+        write("GameData/Animation/animation.far", &far);
+        let _ = std::fs::remove_file(dir.0.join("GameData/Skins/x.cmx.bcf"));
+        let assets = Assets::scan(&dir.0).unwrap();
+        assert_eq!(assets.sources(name).len(), 1);
+        write("GameData/Animation/animation.far", &far[..16]);
+        assert!(Library::scan(&assets).is_err());
     }
 }

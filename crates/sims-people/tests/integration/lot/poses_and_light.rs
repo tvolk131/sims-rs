@@ -107,7 +107,7 @@ fn each_person_is_lit_at_their_rooms_light() {
         lot.step().unwrap();
     }
     let world = lot.world();
-    let level = |id| sims_people::lot::level(world, id);
+    let level = |id| sims_people::lot::level(world, id, 0);
     let room = |id: u16| world.room_at(world.objects[&id].position).unwrap();
     assert_eq!((room(21), level(21)), (0, 1.0));
     let kitchen = sims_render::lot::room_light(&world.rooms.rooms[&room(16)]);

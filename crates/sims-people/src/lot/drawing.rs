@@ -323,7 +323,7 @@ impl People {
                 let stands_in = if pointed == Some(person_id) {
                     1.0
                 } else {
-                    level(world, person_id)
+                    level(world, person_id, camera.rotation)
                 };
                 let fade = levels
                     .entry(person_id)

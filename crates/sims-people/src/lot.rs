@@ -69,8 +69,12 @@
 //! view position, elevation and level, in the original's depth space),
 //! which the rasterizer interpolates linearly across each triangle.
 //! [`People::draw`] takes any depth function of that shape and any
-//! [`Target`]. How the original gives a person's mesh its depth is
-//! **unverified**.
+//! [`Target`]. The original draws the mesh through Direct3D with the
+//! house camera's orthographic matrix (0x49b0de: turned (45 − 90 ×
+//! rotation) degrees, tilted down 30, its eye 12.5 short of the far
+//! plane, 0x6682f4, as [`View::eye`] places it); how the rasterizer's
+//! depth for that matrix compares with the lot's depth buffer is
+//! **unverified** (decisions entry "Content and people 1.91 parity").
 //!
 //! **The plumb bob** ([`crate::bob`]), or any object whose type has its
 //! own 3D graphic, is drawn over the person who holds it in their head

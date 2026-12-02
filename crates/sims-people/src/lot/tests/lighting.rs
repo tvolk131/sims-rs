@@ -219,12 +219,12 @@ fn a_lamp_adds_its_warm_light_facing_it() {
 /// is at full light.
 #[test]
 fn the_level_sets_the_ambient_grey_and_the_lights_strength() {
-    assert_eq!(level(&World::empty(), 7), 1.0);
+    assert_eq!(level(&World::empty(), 7, 0), 1.0);
     // After dark nothing is lit above 0.8.
     let mut night = World::empty();
     night.globals = vec![0; 32];
     night.globals[4] = 2;
-    assert_eq!(level(&night, 7), f32::from_bits(0x3f4c_cccd));
+    assert_eq!(level(&night, 7, 0), f32::from_bits(0x3f4c_cccd));
     let towards = STANDARD_LIGHT.normalize();
     let full = Lighting::standard(STANDARD_LIGHT, 1.0);
     assert_eq!(full.shade(-towards), 1.0);
@@ -376,4 +376,99 @@ fn indexed_lit_lamps_match_reference_scan_with_duplicates_and_cap() {
         "same-tile lamps must have distinct light vectors to pin ordering"
     );
     assert_eq!(bits(&got), bits(&want));
+}
+
+/// On a tile a diagonal wall splits, a person takes the light of the
+/// triangle they stand in as the camera sees it, unrounded
+/// (0x467515..0x46767f): a point on the diagonal is in the view's
+/// triangle 1 or 4 (`ja` at 0x4675f1 and 0x46762c), the position turned
+/// about 1023 (0x47bc1f) and each triangle with the camera (0x467586).
+#[test]
+fn a_person_on_a_split_tile_takes_their_triangles_light() {
+    use sims_sim::rooms::{Half, NO_ROOM, Room};
+    let mut world = World::empty();
+    world.size = 64;
+    let full = sims_sim::FULL_SIZE as usize;
+    let mut map = vec![0i16; full * full];
+    map[2 * full + 2] = NO_ROOM;
+    map[5 * full + 5] = NO_ROOM;
+    map[8 * full + 8] = 3;
+    world.rooms.map = [map, Vec::new()];
+    let room = |light: f32| Room {
+        half_tiles: 2,
+        light: sims_core::F32::from_f32(light),
+        ..Room::default()
+    };
+    world.rooms.rooms.insert(1, room(0.6));
+    world.rooms.rooms.insert(2, room(0.7));
+    world.rooms.rooms.insert(3, room(0.8));
+    let half = |triangle: u8, room: i16| Half { triangle, room };
+    // The stored order puts the other triangle first, so a point on the
+    // diagonal is not settled by falling back to the first half.
+    world
+        .rooms
+        .halves
+        .insert([1, 2, 2], [half(2, 2), half(4, 1)]);
+    world
+        .rooms
+        .halves
+        .insert([1, 5, 5], [half(3, 2), half(1, 1)]);
+    let at = |world: &mut World, position: [i32; 3], rotation: u8| {
+        world.objects.insert(
+            7,
+            sims_sim::Object {
+                id: 7,
+                guid: 0,
+                footprint: [0; 4],
+                position,
+                unknown_short: 0,
+                attributes: Vec::new(),
+                temps: Default::default(),
+                data: Vec::new(),
+                obsolete_word: 0,
+                stack_capacity_bytes: 0,
+                stack: Vec::new(),
+                relationship_flag: 0,
+                relationships: Vec::new(),
+                slots: Vec::new(),
+                dynamic_sprites: Vec::new(),
+                multipart: None,
+                portal: None,
+                person: None,
+                registry_word: None,
+                last_result: false,
+                removal_skips_resets: false,
+                selected: false,
+            },
+        );
+        level(world, 7, rotation)
+    };
+    // Descending wall: 4 holds (0, 0), 2 holds (1, 1). Away from the
+    // diagonal the triangle is the same at every rotation; on it, only the
+    // unturned view puts the point in 4.
+    for rotation in 0..4 {
+        assert_eq!(at(&mut world, [32 + 3, 32 + 3, 1], rotation), 0.6);
+        assert_eq!(at(&mut world, [32 + 12, 32 + 12, 1], rotation), 0.7);
+        // Ascending wall: 1 holds (0, 1), 3 holds (1, 0).
+        assert_eq!(at(&mut world, [80 + 2, 80 + 12, 1], rotation), 0.6);
+        assert_eq!(at(&mut world, [80 + 12, 80 + 2, 1], rotation), 0.7);
+        // A whole tile takes its room's light byte over 255.
+        assert_eq!(
+            at(&mut world, [128 + 8, 128 + 8, 1], rotation),
+            204.0 / 255.0
+        );
+    }
+    let on_diagonal = |world: &mut World, position| {
+        (0..4)
+            .map(|rotation| at(world, position, rotation))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        on_diagonal(&mut world, [32 + 8, 32 + 8, 1]),
+        [0.6, 0.7, 0.7, 0.7]
+    );
+    assert_eq!(
+        on_diagonal(&mut world, [80 + 6, 80 + 6, 1]),
+        [0.6, 0.6, 0.7, 0.7]
+    );
 }
