@@ -2233,7 +2233,11 @@ impl App {
                             return self.handle_standalone_outcome_inner(out);
                         }
                         Session::Shell(shell) => {
-                            let out = if is_double && shell.screen() == ScreenKind::FamilyBin {
+                            let out = if is_double
+                                && matches!(
+                                    shell.screen(),
+                                    ScreenKind::FamilyBin | ScreenKind::CreateFamily
+                                ) {
                                 shell.double_click(point)
                             } else {
                                 // Only this press, if it reaches the

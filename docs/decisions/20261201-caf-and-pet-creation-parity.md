@@ -29,7 +29,7 @@ In Complete Collection 1.91, Create-a-Family creates human Sims only (up to 8 ho
 ### 4. `cWinDesignFamily` Controls and Text Limits (`0x5488f4`, `0x5465f2..0x5465f6`, `0x546773`, `0x5491d6`, `0x54921b..0x54924d`, `0x5494fe`, `0x54976a..0x54979d`, `0x549ab9..0x549af4`)
 - Aligned text limits across `sims-ui::caf` and `sims-vm::caf`:
   - Family last name: `24` (`0x18` at `0x5488f4`).
-  - Sim first name: `25` (`0x19` non-CJK branch at `0x5465f6`; native also has a `16`-character branch at `0x5465f2` for language `0x0f`).
+  - Sim first name: `25` (`0x19` at `0x5465f6` for all languages other than `0x0f`; language `0x0f` takes `16` at `0x5465f2`).
   - Sim bio: `2048` (`0x800` at `0x546773`); reused for the port's optional family bio field for consistency (`cWinDesignFamily` has no native family bio text box).
 - Gated `FamilyAdd` button enablement and click handling on `!last_name.trim().is_empty() && members.len() < 8` (`0x549ab9..0x549af4`).
 - Added explicit `CafController::pointer_double_click` / `CafSession::double_click` routed from `NeighborhoodShell::double_click`, matching native `0x5491d6`'s distinct double-click dispatch to `0x54921b..0x54924d` without treating two ordinary single clicks as an edit trigger.

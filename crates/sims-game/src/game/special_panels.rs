@@ -391,7 +391,10 @@ impl Game {
         pet_skeleton: Option<String>,
     ) -> Option<ShopPreviewTarget> {
         let guid = world.objects.get(&person)?.guid;
-        let raw = self.person_body_string(world, guid, row)?;
+        let raw = self.person_body_string_matching(world, guid, row, |raw| {
+            let trimmed = raw.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        })?;
         let (suit, _) = outfit_key(&raw);
         Some(ShopPreviewTarget {
             person,
@@ -1061,13 +1064,25 @@ impl Game {
 
     /// Resolves the pet skeleton name (`"dog"` / `"kat"`) for `pet`, checking
     /// `STR# 200` row 0 (including runtime-made characters cloned by `Make New
-    /// Character`) and falling back to the native species skeleton (`"dog"` at
-    /// `0x40ce8a`, `"kat"` at `0x40ce61..0x40ce70`) when row 0 is absent or blank.
-    pub(super) fn pet_preview_skeleton(&self, world: &sims_sim::World, pet: u16) -> Option<String> {
+    /// Character`) and validating that the skeleton loads when people assets are
+    /// available, falling back to the native species skeleton (`"dog"` at
+    /// `0x40ce8a`, `"kat"` at `0x40ce61..0x40ce70`) when row 0 is absent, blank,
+    /// or unloadable.
+    pub(super) fn pet_preview_skeleton(
+        &mut self,
+        world: &sims_sim::World,
+        pet: u16,
+    ) -> Option<String> {
+        let _ = self.ensure_shop_preview_assets();
+        let assets = self.shop_preview_assets.as_ref();
         let obj = world.objects.get(&pet)?;
+        let valid_skeleton = |name: &str| {
+            !name.is_empty()
+                && assets.is_none_or(|a| sims_people::appearance::load_skeleton(a, name).is_ok())
+        };
         if let Some(skel) = self.person_body_string_matching(world, obj.guid, 0, |raw| {
             let trimmed = raw.trim();
-            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+            valid_skeleton(trimmed).then(|| trimmed.to_owned())
         }) {
             return Some(skel);
         }
@@ -1076,10 +1091,11 @@ impl Game {
             .as_ref()
             .and_then(|p| p.data.get(sims_sim::neighbors::KIND).copied())
             .unwrap_or(0);
-        match sims_ui::household::PetKind::from_kind(kind)? {
-            sims_ui::household::PetKind::Dog => Some("dog".to_owned()),
-            sims_ui::household::PetKind::Cat => Some("kat".to_owned()),
-        }
+        let fallback = match sims_ui::household::PetKind::from_kind(kind)? {
+            sims_ui::household::PetKind::Dog => "dog",
+            sims_ui::household::PetKind::Cat => "kat",
+        };
+        valid_skeleton(fallback).then(|| fallback.to_owned())
     }
 
     /// Resolves `STR# 200` row `index` for `guid`, testing runtime overrides in
@@ -1123,18 +1139,6 @@ impl Game {
             .get(index, US_ENGLISH)
             .or_else(|| table.get(index, 1))?;
         parse(raw)
-    }
-
-    /// Body string `index` (`STR# 200`) of the person type `guid`, preferring
-    /// strings Make New Character wrote, then runtime outfit rows, then the
-    /// resolved base definition's `STR# 200` (`world.characters.definition`).
-    pub(super) fn person_body_string(
-        &self,
-        world: &sims_sim::World,
-        guid: u32,
-        index: usize,
-    ) -> Option<String> {
-        self.person_body_string_matching(world, guid, index, |raw| Some(raw.trim().to_owned()))
     }
 
     /// `Dialog` kind 14 (`cWinCharmDlg`, `0x536a6b`): the Charm's eight

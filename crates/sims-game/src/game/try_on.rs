@@ -168,11 +168,13 @@ impl Game {
         &self,
         world: &sims_sim::World,
         person: u16,
+        assets: &sims_people::Assets,
     ) -> Option<(String, String)> {
         let obj = world.objects.get(&person)?;
         self.person_body_string_matching(world, obj.guid, 2, |raw| {
             let (app, tex) = sims_people::appearance::body_string(raw);
-            (!app.is_empty()).then_some((app, tex))
+            (!app.is_empty() && sims_people::appearance::load_appearance(assets, &app).is_ok())
+                .then_some((app, tex))
         })
     }
 
@@ -184,6 +186,13 @@ impl Game {
         let target = target?;
         if let Some(skeleton) = target.pet_skeleton.clone() {
             return self.render_pet_try_on_image(item_id, target, &skeleton);
+        }
+        let needs_load = self
+            .shop_preview_body
+            .as_ref()
+            .is_none_or(|(id, _)| id != item_id);
+        if needs_load {
+            let _ = self.ensure_shop_preview_assets();
         }
         let world = self
             .lot
@@ -202,7 +211,6 @@ impl Game {
             })
             .unwrap_or((false, false));
         let skin_code = self.person_skin_tone(world, person);
-        let head_override = self.person_head_binding(world, person);
         let p_age = if child {
             sims_people::caf_preview::Age::Child
         } else {
@@ -219,18 +227,14 @@ impl Game {
             _ => sims_people::caf_preview::SkinTone::Light,
         };
 
-        if self
-            .shop_preview_body
-            .as_ref()
-            .is_none_or(|(id, _)| id != item_id)
-        {
-            let assets = self.ensure_shop_preview_assets()?;
+        if needs_load {
+            let assets = self.shop_preview_assets.as_ref()?;
             let wardrobe = sims_people::suit::Wardrobe::of(assets);
             let catalog = sims_people::caf_preview::enumerate_catalog_from_wardrobe(
                 &wardrobe, p_age, p_gender, p_skin,
             );
-            let head = head_override
-                .filter(|(app, _)| sims_people::appearance::load_appearance(assets, app).is_ok())
+            let head = self
+                .person_head_binding(world, person, assets)
                 .or_else(|| {
                     catalog
                         .heads

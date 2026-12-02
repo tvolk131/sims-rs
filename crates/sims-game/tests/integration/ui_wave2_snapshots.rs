@@ -537,12 +537,21 @@ fn wave2_panels_open_and_draw_with_native_art() {
             "runtime-made pet must render a 3D preview"
         );
 
-        // Cat fallback branch: when STR# 200[0] is absent (unregistered GUID),
-        // `pet_preview_skeleton` must fall back to native `"kat"` (`0x40ce61`)
-        // and render a 3D cat breed preview when stepping to the first breed.
+        // Cat fallback branch: when STR# 200[0] has an unknown skeleton override,
+        // `pet_preview_skeleton` must reject the unloadable name, fall back to
+        // native `"kat"` (`0x40ce61`), and render a 3D cat breed preview.
         let mut cat_fallback_world = world.clone();
+        let cat_guid = 0x9999_0002u32;
+        cat_fallback_world.characters.made.insert(
+            cat_guid,
+            sims_sim::characters::Character {
+                template: cat_guid,
+                file: 998,
+                strings: std::collections::BTreeMap::from([(0, "no_such_skeleton".to_owned())]),
+            },
+        );
         let cat_obj = cat_fallback_world.objects.get_mut(&sim).expect("slot");
-        cat_obj.guid = 0x9999_0002u32;
+        cat_obj.guid = cat_guid;
         cat_obj.person.as_mut().expect("person").data[KIND] = 4;
         preview(
             &mut game,
