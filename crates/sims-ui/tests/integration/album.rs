@@ -328,19 +328,83 @@ fn loads_complete_collection_art_and_uitext_strings() {
         );
     }
     let strings = AlbumStrings::load_from_install(&install, 1).expect("load UIText.iff strings");
+    let uitext_bytes = std::fs::read(install.file("GameData/UIText.iff").expect("UIText.iff"))
+        .expect("read UIText.iff");
+    let uitext_iff = sims_formats::iff::Iff::parse(uitext_bytes).expect("parse UIText.iff");
+    let scrap_chunk = uitext_iff
+        .get(b"STR#", sims_ui::album::SCRAPBOOK_STRINGS)
+        .expect("STR# 144");
+    let scrap_table = sims_formats::strings::StringTable::parse_chunk(
+        uitext_iff.data(scrap_chunk),
+        uitext_iff.resource_flags(scrap_chunk),
+    )
+    .expect("parse STR# 144");
 
     assert!(!strings.title.is_empty());
     assert!(!strings.done.is_empty());
     assert!(!strings.delete.is_empty());
     assert!(!strings.empty_caption.is_empty());
+    assert_eq!(
+        strings.delete_confirm_title,
+        scrap_table.get(20, 1).expect("STR# 144[20]").trim()
+    );
+    assert_eq!(
+        strings.delete_confirm_body,
+        scrap_table.get(21, 1).expect("STR# 144[21]").trim()
+    );
+    assert_eq!(
+        strings.empty_album,
+        scrap_table.get(22, 1).expect("STR# 144[22]").trim()
+    );
     assert!(!strings.done.starts_with('&'));
     assert!(!strings.delete.starts_with('*'));
 
     let mut dialog = PhotoAlbumDialog::new(strings);
     let snapshot = sample_snapshot();
     dialog.open(&snapshot);
+    let layout = dialog.layout(800, 600);
     let mut frame = Frame::new(800, 600, [20, 40, 60]);
     dialog.draw(&mut frame, &snapshot, &art);
+
+    // Enter delete confirmation and verify both title and full body fit without
+    // clipping in both native (800×600) and fallback (640×480) layouts (`0x52b07a..0x52b091`).
+    assert!(click(&mut dialog, layout.btn_delete, [800, 600], &snapshot).is_empty());
+    assert_eq!(dialog.pending_delete(), Some(PhotoId(10)));
+    let body_text = scrap_table.get(21, 1).expect("STR# 144[21]").trim();
+    let title_text = scrap_table.get(20, 1).expect("STR# 144[20]").trim();
+    let body_w = art.font(9).map_or_else(
+        || body_text.chars().count() as i32 * 6,
+        |f| f.width(body_text),
+    );
+    let title_w = art.font(10).map_or_else(
+        || title_text.chars().count() as i32 * 6,
+        |f| f.width(title_text),
+    );
+    let native_text_w = layout.btn_confirm_yes.x - layout.confirm_bar.x - 12;
+    assert!(
+        title_w <= native_text_w && body_w <= native_text_w,
+        "native confirm_bar text width ({native_text_w}px) must fit title ({title_w}px) and body ({body_w}px)"
+    );
+    let fallback_layout = dialog.layout(640, 480);
+    assert!(!fallback_layout.native_scrap);
+    let fallback_text_w = fallback_layout.btn_confirm_yes.x - fallback_layout.confirm_bar.x - 12;
+    assert!(
+        title_w <= fallback_text_w && body_w <= fallback_text_w,
+        "fallback 640x480 confirm_bar text width ({fallback_text_w}px) must fit title ({title_w}px) and body ({body_w}px)"
+    );
+    let mut confirm_frame = Frame::new(800, 600, [20, 40, 60]);
+    dialog.draw(&mut confirm_frame, &snapshot, &art);
+    let confirm_bg = confirm_frame.pixel(layout.confirm_bar.x + 2, layout.confirm_bar.y + 2);
+    let body_has_glyphs = (layout.confirm_bar.y + 20
+        ..layout.confirm_bar.y + layout.confirm_bar.height - 2)
+        .any(|y| {
+            (layout.confirm_bar.x + 8..layout.btn_confirm_yes.x - 4)
+                .any(|x| confirm_frame.pixel(x, y) != confirm_bg)
+        });
+    assert!(
+        body_has_glyphs,
+        "delete confirmation bar must render STR# 144[21] body text below the title"
+    );
 }
 
 /// The modal-relative rect of `rect` in the 800×600 native layout.
@@ -397,4 +461,49 @@ fn str_144_holds_the_positions_the_layout_uses() {
     let well = native_rel(layout.caption_box, screen);
     assert_eq!(pair(14), (well.2, well.3), "the well's size");
     assert_eq!(pair(15), (well.0, well.1), "the well's origin");
+}
+
+#[test]
+fn caption_accepts_4096_chars_and_empty_album_clears_focus() {
+    assert_eq!(sims_ui::album::MAX_CAPTION_LEN, 4096);
+    let screen = [800, 600];
+    let art = Art::default();
+    let snapshot = sample_snapshot();
+    let mut dialog = PhotoAlbumDialog::default();
+    dialog.open(&snapshot);
+    let layout = dialog.layout(screen[0], screen[1]);
+
+    // Focus the caption editor and type 4200 chars; it must clamp at 4096.
+    click(&mut dialog, layout.caption_box, screen, &snapshot);
+    assert_eq!(dialog.focus(), Some(EditFocus::Caption));
+    for _ in 0..4200 {
+        dialog.handle_key(AlbumKey::Char('x'), screen, &snapshot, &art);
+    }
+    assert_eq!(
+        dialog.draft_caption().chars().count(),
+        sims_ui::album::MAX_CAPTION_LEN
+    );
+    // Navigating to Next flushes the 4096-char caption update.
+    let save_cmds = click(&mut dialog, layout.btn_next, screen, &snapshot);
+    let updated_caption = save_cmds
+        .into_iter()
+        .find_map(|c| match c {
+            AlbumCommand::UpdateEntryText { caption, .. } => Some(caption),
+            _ => None,
+        })
+        .expect("navigating away commits UpdateEntryText");
+    assert_eq!(
+        updated_caption.chars().count(),
+        sims_ui::album::MAX_CAPTION_LEN
+    );
+
+    // Transitioning to an empty album clears text focus (`0x52b119..0x52b280`)
+    // and draws cleanly using the empty-album message.
+    click(&mut dialog, layout.caption_box, screen, &snapshot);
+    assert_eq!(dialog.focus(), Some(EditFocus::Caption));
+    let empty = AlbumSnapshot::default();
+    dialog.sync_snapshot(&empty);
+    assert_eq!(dialog.focus(), None);
+    let mut frame = Frame::new(800, 600, [16, 24, 32]);
+    dialog.draw(&mut frame, &empty, &art);
 }

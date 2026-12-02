@@ -77,8 +77,9 @@ pub const ALBUM_FORMAT: u32 = 2;
 /// Maximum character length of a photo title (matching `sims-ui::album::MAX_TITLE_LEN`).
 pub const MAX_ALBUM_TITLE_CHARS: usize = 80;
 
-/// Maximum character length of a photo caption (matching `sims-ui::album::MAX_CAPTION_LEN`).
-pub const MAX_ALBUM_CAPTION_CHARS: usize = 512;
+/// Maximum character length of a photo caption (matching `sims-ui::album::MAX_CAPTION_LEN`
+/// and `Sims.exe` 1.91 `cWinScrapbook` `0x52a9b1`: `cTSWinTextEdit2::SetMaxLength(0x1000)`).
+pub const MAX_ALBUM_CAPTION_CHARS: usize = 4096;
 
 /// Maximum width or height (in pixels) of a stored photo bitmap.
 pub const MAX_ALBUM_PHOTO_DIM: u32 = 1024;
@@ -101,9 +102,11 @@ pub const MAX_BULK_ALBUM_PIXEL_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_ALBUM_INDEX_ENCODED_BYTES: usize = 16 * 1024;
 
 /// Base encoded byte ceiling for an `ALBUM_PHOTOS` row before hashing or
-/// deserializing (header + text/metadata + up to `MAX_ALBUM_PHOTO_PIXELS`
-/// varint-encoded `u16`s at <= 3 bytes each); callers add `neighborhood_id.len()`.
-pub const MAX_ALBUM_PHOTO_ENCODED_BYTES: usize = HEADER_LEN + 8 * 1024 + 3 * MAX_ALBUM_PHOTO_PIXELS;
+/// deserializing (header + text/metadata up to 4096 UTF-8 chars + up to
+/// `MAX_ALBUM_PHOTO_PIXELS` varint-encoded `u16`s at <= 3 bytes each); callers
+/// add `neighborhood_id.len()`.
+pub const MAX_ALBUM_PHOTO_ENCODED_BYTES: usize =
+    HEADER_LEN + 24 * 1024 + 3 * MAX_ALBUM_PHOTO_PIXELS;
 
 /// Per-household album index (`next_photo_id` + ordered `photo_id` list) keyed
 /// by `(neighborhood_id, family_id)`.

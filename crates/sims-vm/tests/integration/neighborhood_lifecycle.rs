@@ -1468,3 +1468,241 @@ fn benchmark_enter_lot_uncached_vs_vm_install_cache() {
         saved_uncached[2]
     );
 }
+
+fn synthetic_tutorial_house_iff(
+    lot_value: i32,
+    objects_value: i32,
+    architecture_value: i32,
+    tutorial_flag: i16,
+) -> Vec<u8> {
+    let mut simi = Vec::new();
+    simi.extend_from_slice(&0u32.to_le_bytes());
+    simi.extend_from_slice(&0x41u32.to_le_bytes()); // version 65 (64 globals)
+    simi.extend_from_slice(b"IMIS");
+    let mut globals = [0i16; 64];
+    globals[26] = tutorial_flag; // SIMI global 26 = tutorial active
+    for g in globals {
+        simi.extend_from_slice(&g.to_le_bytes());
+    }
+    simi.extend_from_slice(&0u32.to_le_bytes());
+    simi.extend_from_slice(&0i16.to_le_bytes());
+    simi.extend_from_slice(&0i32.to_le_bytes());
+    simi.extend_from_slice(&0u32.to_le_bytes());
+    simi.extend_from_slice(&0u32.to_le_bytes());
+    simi.extend_from_slice(&0i32.to_le_bytes());
+    simi.extend_from_slice(&lot_value.to_le_bytes());
+    simi.extend_from_slice(&objects_value.to_le_bytes());
+    simi.extend_from_slice(&architecture_value.to_le_bytes());
+    for _ in 0..6 {
+        simi.extend_from_slice(&0i32.to_le_bytes());
+    }
+
+    let mut iff = Vec::new();
+    let header = b"IFF FILE 2.5:TYPE FOLLOWED BY SIZE\0 JAMIE DOORNBOS & MAXIS 1\0\0\0\0";
+    iff.extend_from_slice(header);
+    let chunk_size = (76 + simi.len()) as u32;
+    iff.extend_from_slice(b"SIMI");
+    iff.extend_from_slice(&chunk_size.to_be_bytes());
+    iff.extend_from_slice(&1u16.to_be_bytes());
+    iff.extend_from_slice(&0u16.to_be_bytes());
+    iff.extend(std::iter::repeat_n(0u8, 64));
+    iff.extend_from_slice(&simi);
+    iff
+}
+
+#[test]
+fn move_in_rejects_active_tutorial_lot_before_occupancy_and_funds() {
+    let db = TempDb::new("movein-tutorial");
+    let store = NeighborhoodStore::open(&db.0).unwrap();
+
+    let mut families = BTreeMap::new();
+    families.insert(
+        2,
+        synthetic_family(0, 100, 0, vec![0xBBB1], FAMILY_FLAG_BIT_3),
+    );
+    families.insert(3, synthetic_family(1, 5_000, 1_000, vec![0xBBB2], 0));
+    let mut zoning = BTreeMap::new();
+    zoning.insert(1, 1);
+    zoning.insert(4, 1);
+
+    let nh = StoredNeighborhood {
+        name: "TutNH".into(),
+        families,
+        family_surnames: BTreeMap::new(),
+        neighbors: synthetic_records(&[0xBBB1, 0xBBB2]),
+        inventories: Vec::new(),
+        data: [0; 16],
+        options: None,
+        type_attributes: None,
+        zoning,
+        lot_rows: vec![1, 4],
+        made_characters: Characters::default(),
+        deleted_characters: BTreeSet::new(),
+        deletion_epoch: 0,
+        deleted_at_epoch: BTreeMap::new(),
+        instance_id: 1,
+        revision: 0,
+    };
+    store.save_neighborhood("TutNH", &nh).unwrap();
+    // Both occupied lot 1 and vacant unaffordable lot 4 are active tutorial lots.
+    store
+        .save_base_house("TutNH", 1, &synthetic_tutorial_house_iff(5_000, 0, 0, 1))
+        .unwrap();
+    store
+        .save_base_house("TutNH", 4, &synthetic_tutorial_house_iff(25_000, 0, 0, 1))
+        .unwrap();
+
+    // Active tutorial flag must reject with `LotIsTutorial` before `LotOccupied`
+    // and before `InsufficientFunds` (`0x558614`, `0x556128`).
+    assert!(matches!(
+        move_in_with_multiplier(&store, "TutNH", 2, 1, DEFAULT_ARCH_VALUE_MULTIPLIER),
+        Err(LifecycleError::LotIsTutorial { house: 1 })
+    ));
+    assert!(matches!(
+        move_in_with_multiplier(&store, "TutNH", 2, 4, DEFAULT_ARCH_VALUE_MULTIPLIER),
+        Err(LifecycleError::LotIsTutorial { house: 4 })
+    ));
+}
+
+#[test]
+fn evict_preserves_skills_career_relationships_and_magic_coins() {
+    let Some(root) = install() else {
+        return;
+    };
+    let db = TempDb::new("evict-preserve-state");
+    let store = NeighborhoodStore::open(&db.0).unwrap();
+    store
+        .import_directory("UserData", &root.join("UserData"), 0xff)
+        .unwrap();
+
+    // Seed distinctive skills, career, relationships, and MagiCoins on House 5's family.
+    let mut nh = store.load_neighborhood("UserData").unwrap().unwrap();
+    let (fam_id, fam) = nh.family_in(5).expect("occupied lot 5");
+    let first_guid = fam.members[0];
+    let second_guid = fam.members[1];
+    let first_nid = nh
+        .neighbors
+        .iter()
+        .flatten()
+        .find(|n| n.guid == first_guid)
+        .expect("first member record")
+        .id;
+    let second_nid = nh
+        .neighbors
+        .iter()
+        .flatten()
+        .find(|n| n.guid == second_guid)
+        .expect("second member record")
+        .id;
+    let first_rec = nh
+        .neighbors
+        .iter_mut()
+        .flatten()
+        .find(|n| n.id == first_nid)
+        .unwrap();
+    assert!(
+        first_rec.person_data.len() > 57,
+        "neighbor person_data must include skill and career words"
+    );
+    first_rec.person_data[10] = 750; // cooking skill
+    first_rec.person_data[12] = 600; // mechanical skill
+    first_rec.person_data[56] = 3; // job type
+    first_rec.person_data[57] = 5; // job level
+    let expected_pd = first_rec.person_data.clone();
+    first_rec.relationships = vec![sims_formats::neighborhood::Relationship {
+        target: i32::from(second_nid),
+        values: vec![88, 64],
+    }];
+    if let Some(inv) = nh
+        .inventories
+        .iter_mut()
+        .flatten()
+        .find(|inv| inv.neighbor == first_nid)
+    {
+        inv.items.push(sims_formats::neighborhood::InventoryItem {
+            kind: sims_vm::lifecycle::MAGIC_COIN_TOKEN_KIND,
+            guid: sims_vm::lifecycle::MAGIC_COIN_TOKEN_GUID,
+            count: 345,
+        });
+    } else {
+        nh.inventories
+            .push(Some(sims_formats::neighborhood::Inventory {
+                neighbor: first_nid,
+                items: vec![sims_formats::neighborhood::InventoryItem {
+                    kind: sims_vm::lifecycle::MAGIC_COIN_TOKEN_KIND,
+                    guid: sims_vm::lifecycle::MAGIC_COIN_TOKEN_GUID,
+                    count: 345,
+                }],
+            }));
+    }
+    store.save_neighborhood("UserData", &nh).unwrap();
+    let live_nh = store.load_neighborhood("UserData").unwrap().unwrap();
+
+    // Fenced evict/bulldoze must reject stale revisions without mutating the store.
+    assert!(matches!(
+        sims_vm::lifecycle::evict_fenced(
+            &root,
+            &store,
+            "UserData",
+            5,
+            Some((live_nh.instance_id, live_nh.revision.wrapping_add(1))),
+        ),
+        Err(LifecycleError::StaleNeighborhood { .. })
+    ));
+    assert!(matches!(
+        sims_vm::lifecycle::bulldoze_fenced(
+            &root,
+            &store,
+            "UserData",
+            5,
+            Some((live_nh.instance_id, live_nh.revision.wrapping_add(1))),
+        ),
+        Err(LifecycleError::StaleNeighborhood { .. })
+    ));
+
+    let report = sims_vm::lifecycle::evict_fenced(
+        &root,
+        &store,
+        "UserData",
+        5,
+        Some((live_nh.instance_id, live_nh.revision)),
+    )
+    .expect("fenced evict lot 5 succeeds with matching origin");
+    assert_eq!(report.family, fam_id);
+    assert!(report.refund > 0, "eviction must refund lot equity");
+
+    let after = store.load_neighborhood("UserData").unwrap().unwrap();
+    let evicted_fam = after.families.get(&fam_id).expect("family stays in bin");
+    assert_eq!(evicted_fam.house, 0);
+    assert_eq!(evicted_fam.architecture_value, 0);
+    let after_rec = after
+        .neighbors
+        .iter()
+        .flatten()
+        .find(|n| n.id == first_nid)
+        .expect("neighbor record preserved");
+    assert_eq!(after_rec.person_data[10], expected_pd[10]);
+    assert_eq!(after_rec.person_data[12], expected_pd[12]);
+    assert_eq!(after_rec.person_data[56], expected_pd[56]);
+    assert_eq!(after_rec.person_data[57], expected_pd[57]);
+    assert!(
+        after_rec
+            .relationships
+            .iter()
+            .any(|rel| rel.target == i32::from(second_nid) && rel.values.first() == Some(&88)),
+        "relationships must survive eviction"
+    );
+    let coins: u32 = after
+        .inventories
+        .iter()
+        .flatten()
+        .filter(|inv| inv.neighbor == first_nid)
+        .flat_map(|inv| inv.items.iter())
+        .filter(|i| {
+            i.kind == sims_vm::lifecycle::MAGIC_COIN_TOKEN_KIND
+                && i.guid == sims_vm::lifecycle::MAGIC_COIN_TOKEN_GUID
+        })
+        .map(|i| u32::from(i.count))
+        .sum();
+    assert_eq!(coins, 345, "MagiCoins inventory must survive eviction");
+}
