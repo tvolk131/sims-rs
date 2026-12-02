@@ -6950,23 +6950,159 @@ through their public interfaces only; the simulation never depends on it.
     parity cleanups, Track 8 Structured Autofix / `lint --fix` + Builders
     / Stdlib passes, and the remaining interactive-tick rollback/index
     residuals).
+- **Done (Batch 50 — GSC 39/40 auto-save senders & orphan cleanup, 1.91 Audio & Music Parity, `sims-antics` Structured `LintFix` & `lint --fix`, Persistence Atomicity & Wire Golden Baseline, 1.91 Input/Hotkey Parity, and Visual Parity Pass 5, #622, #623, #624, #625, #626, #627):**
+  - **Generic Sims Call 39/40 request queue & save-time orphan character
+    cleanup (#622, `53c44a518`,
+    `docs/decisions/20261201-gsc-autosave-senders-and-travel-parity.md`):**
+    - **GSC 39/40 (`0x4512ff` → `0x46db56` / `0x46dbec` / `0x46dbab`):**
+      ported the transient `#[serde(skip)]` `World::neighborhood_requests`
+      queue, yield/resume handling in the interpreter, per-update aging
+      (drop at age 100) unless global 11 is set, native failure paths for
+      `0x42db51`/`0x42debe` (strict stop / play-mode error on unsupported
+      character creation), and `auto_save_requested` feed into `#615`'s
+      `pump_auto_save`.
+    - **Orphan character cleanup (`0x428687` → `0x426fcd`):** deletes
+      unlisted residential-lot characters whose words 61 and 67 are both 0
+      (lot people, neighbor record, and loose character file) atomically
+      inside the single checked lot-save commit with deletion tombstones,
+      shared-GUID safety checks, post-commit live-world swap, and fences
+      skipping co-op hosts (`save_and_leave_shared_lot`) and staged saves.
+    - **Travel audit residuals:** documented `0x58da12` leave-lot animator
+      refresh and `0x4f1c87` familyless trip-on as residuals (`Saved::FORMAT
+      == 18`, `PROTOCOL_VERSION == 12`, `World::hash()` unchanged).
+  - **1.91 Audio & Music Parity Pass (#623, `4006665af`,
+    `docs/decisions/20261201-audio-panning-volume-and-ambient-parity.md`):**
+    - **DirectSound dB volume curves & `i64` mixing (`0x57408f`, `0x5740f9`,
+      `0x57410d`, `0x67156c`, `0x57f759`):** routed `ModeMusicPlayer`,
+      `AmbienceMixer`, and standalone pack clips (`slider_stereo_gains`)
+      through 1.91's DirectSound logarithmic attenuation/gain curve with
+      full-width `i64` mix accumulation before clamping once to `i16`.
+    - **Spatial panning & focus gating (`0x5730b6..0x57328c`, `0x573c64`):**
+      unified `spatial_for_object` (`SPL_NORMAL`, fallback floor
+      `proj.shown_level`), synced pending `Input::Zoom` in
+      `Feed::flush_before_blur`, and dropped unfocused one-shot voice/pack
+      triggers while retaining kind-30 radio/TV tunes paused until refocus.
+    - **Lot ambience & mode-music transitions (`0x4f2419..0x4f2468`,
+      `0x57492a`, `0x4ce6cc..0x4ce81b`, `0x575170..0x575620`):** mapped
+      lot ambience zones and numeric FSC modes (`0..=3`,
+      `Input::AmbienceMode`, `Player::set_ambience_mode_id`) while
+      suppressing duplicate streaming ambience when HIT's native FSC score
+      is active; wired zoning-aware Buy/Build/community music routing,
+      `Player::stop_main_music` killing HIT tracks `515..=519` so queued
+      launchers cannot overlap streaming music, and `SoundEvent::StopAll`
+      on lot exit.
+  - **`sims-antics` Structured `LintFix`, `lint --fix`, & Unified Decompile
+    Fix Engine (Track 8, #624, `b8b82a2e5`,
+    `docs/decisions/20261201-antics-structured-autofix-and-lint-fix.md`):**
+    - Added public `TextEdit`, `Applicability`, `LintFix`,
+      `AppliedFixPlan`, `LintFixOutcome`, `LintDiagnostic.fix`, and JSON
+      `"fix"` payloads across all **13 mechanical lint rules** (`11`
+      byte-preserving Phase A rules + `2` semantic Phase B rules), backed by
+      two-phase fixed-point verification (`SameBytes` with bisection
+      rollback + `Compiles`).
+    - Added `sims-antics lint --fix [--dry-run]` with canonical-path
+      deduplication, symlink/hard-link/concurrent-edit preflight, and
+      atomic permission-preserving writes; unified `v2/decompile.rs` onto
+      the shared `LintFix` engine (deleting **491 lines** of ad-hoc text
+      fixers, net `-284` lines).
+    - **1,191-object corpus (`--batch --jobs 12`, `--release`):** relift
+      wall time accelerated further to **`120.5s`** behavioral (from
+      `204.5s`) / **`140.6s`** strict (from `223.0s`), cutting lint
+      warnings **`1,076 -> 909`** (`-167`, `-15.5%`) behavioral and
+      **`1,071 -> 985`** (`-86`, `-8.0%`) strict with `0` errors, `0`
+      `Different`, and `65 / 65` `open-pack/` files SHA-256 identical.
+  - **Persistence Atomicity, Wire Golden Baseline, & Community-Lot Funds
+    Trace (#625, `7e6df665e`,
+    `docs/decisions/20261201-persistence-atomicity-and-wire-hardening.md`):**
+    - **Rezone fences (`#617` residuals):** threaded `RezoneFence`
+      (neighborhood instance, revision, occupant) through picker and direct
+      Rezone (`rezone_lot_to`, `execute_rezone_checked`), reading built
+      state (`lot_built_flag`, house global 22) from the same snapshot and
+      failing cleanly on stale revisions.
+    - **Atomic bulldoze thumbnail & capture fence:** moved map thumbnail
+      removal into the same REDB write transaction
+      (`save_lot_and_neighborhood_removing_thumbnail_checked`) for both
+      bulldoze and rezone-with-bulldoze, and revision-fenced post-save
+      thumbnail writes (`save_lot_thumbnail_at_revision_checked`).
+    - **Wire golden baseline & binary traces:** added
+      `crates/sims-vm/src/coop/tests/wire_golden.rs` pinning byte lengths,
+      SHA-256 digests, and round-trips for `World`, `Saved` (`FORMAT 18`),
+      co-op snapshot v3, and `SnapshotEnvelope` (`PROTOCOL 12`); documented
+      Save Card empty-field residual and traced `0x4f26cf`'s full
+      community-lot funds-only selector (`[sim + 0x50]` = global 32 == 0).
+  - **1.91 Input Hotkeys, Camera/Build Controls, & Modal/Co-op Guards
+    (#626, `69ab09f05`,
+    `docs/decisions/20261201-input-hotkeys-and-camera-controls-parity.md`):**
+    - Grounded in `cTSLotView::OnChar`/`OnKeyDown`, `cWinLive::OnKeyDown`,
+      `cHandTool`, `cWinOptions`, `cWinControlPanel`, and
+      `cUIGame::SetPaused`: added `F4` Camera Mode (`Game::open_camera_strip`,
+      Live-mode gated, stays open on repeat press), `PageUp`/`PageDown`
+      floor stepping with boundary error cues (`Game::step_floor`),
+      `Shift+Left/Right` camera rotation (`Shift+Up/Down` suppressed),
+      Live-only `Enter` follow & `Space` next-Sim cycling outside Camera
+      Mode, `Alt` chord suppression, focus-loss modifier reset, and
+      `!event.synthetic` focus-regain filtering.
+    - Fixed `1`/`2`/`3` speed unpause gating (`Mode::Live &&
+      !camera_strip_open()`) and co-op `SetSpeed`-before-`SetPaused(false)`
+      queue ordering (`expected_explicit_pause()`), fenced local shops and
+      `return_home` in co-op, isolated Buy/Build hotkeys in Camera Mode,
+      implemented safe `Game::escape_lot` / `Game::cancel_build_tool` (never
+      quitting the desktop window on a lot while preserving 1.91 commit-only
+      `buy_facing` and direct `cancel_buy()` Build drag cancellation), and
+      unified shell dialog `canvas()`/pointer/keyboard z-order over active
+      lots.
+  - **Visual Parity Pass 5 (#627, `9a041e5b6`,
+    `docs/decisions/20261201-visual-parity-pass5-dogs-bus-and-remaining-floors.md`):**
+    - **Terrain/floor/water interleaving & unconditional grass writes
+      (`0x4ad4bd`, `0x4aee4c`, `0x49da21`, `0x49d902`):** removed Z-testing
+      from `plot_grass_span`/`plot_grass_blade` and switched level-1
+      `Painter::floors` to view back-to-front `(vx + vy, vx)` per-tile
+      interleaving of terrain, grid, floor, and water before pool/shadow.
+    - **Diagonal-wall dual-half split floors & per-half room lamp filtering
+      (`0x4af4e7`–`0x4aff8d`, `0x467297`–`0x4672cb`, `0x4aec34`, `0x4899d5`,
+      `0x4aeca9`):** split floored diagonal-wall tiles into two triangular
+      halves with missing-room aliasing and per-half `Painter::lamps_at_filtered`,
+      eliminating lamp bleed across diagonal walls.
+    - **Unified moving-object deferral (`0x4aacb9`, `0x457588`, `0x4aa1d7`)
+      & full-view censor shadow depth:** deferred animated roots with
+      graphics, unheld holders of animated slot children, and transient
+      moving roots into the post-3D moving pass (excluding Buy Mode
+      multipart preview groups) and tracked depth-winning moving sprites
+      during full-view censoring (`begin_censor_depth_tracking`).
+    - **Ratchet (28/28 `ratchet: ok`, 27 raised floors across 12 scenes, 0
+      lowered — closing the 5-pass Visual Parity wave):** highlights include
+      `pet-kneel` surface `99.90% -> 100.00%`, `night-interior-1` objects
+      `99.90% -> 99.98%`, and `lot96-vendor-1046` objects `99.87% ->
+      99.96%`; proved every remaining lowest-floor residual across all 28
+      scenes is non-render (`Saved::FORMAT == 18`, `PROTOCOL_VERSION == 12`).
+  - **Follow-ups:** see Next and the ADRs' Residuals (Track 7 VM Dialog
+    Token Substitutions `0x44bf1a`, Track A VM Primitive Edge-Case Parity,
+    Track 8 Builders + `&mut` Out-Params + Zero Named Args / Strictness /
+    `std` Expansion, and the remaining interactive-tick rollback/index
+    residuals).
 - **Next (in flight, in order of player impact):**
-  - **1.91 VM→UI parity audit closure:** **100% complete** across all 79
-    `cWin*` / `cTSWin*` RTTI window classes (P0/P1 closed in Batches
-    46–47; P2 closed in #609, #610, #615, #617) and all 16 `cTSOptions`
-    controls (#618).
+  - **Closed parity waves (Batches 46–50):**
+    - **1.91 VM→UI parity audit:** **100% complete** across all 79 `cWin*` /
+      `cTSWin*` RTTI window classes (#601–#617) and all 16 `cTSOptions`
+      controls (#618).
+    - **5-pass Visual Parity wave:** **complete** (#605, #611, #613, #619,
+      #627) — all remaining lowest-floor residuals across the 28 ratchet
+      scenes are proven non-render.
+    - **1.91 Audio & Music Parity (#623)**, **1.91 Input/Hotkey &
+      Camera/Build Controls Parity (#626)**, **GSC 39/40 auto-save senders
+      & save-time orphan cleanup (#622)**, **Persistence Atomicity & Wire
+      Golden Baseline (#625)**, and **Track 8 Structured `LintFix` / `lint
+      --fix` (#624)**: all landed.
   - **Active / queued waves:**
-    - **Visual Parity Pass 5 (Track A):** translucent 2D sprite layering
-      and remaining capture-backed visual / animation / sub-pixel ratchet
-      residuals (following Pass 4 in #619).
-    - **1.91 Audio & Music Parity:** remaining native audio/music playback,
-      spatial/channel routing, and sound-event parity against Complete
-      Collection 1.91.
-    - **GSC 39/40 auto-save senders & travel parity cleanups:** unported
-      GSC 39/40 senders targeting `cSimulator + 0xe0` (#615) and remaining
-      travel-parity edge cases below.
-    - **Track 8 `.antics` v2 follow-ups (after Lifter Speed in #620):**
-      Structured Autofix / `lint --fix` and Builders / Stdlib passes.
+    - **Track 7 — VM Dialog Token Substitutions (`0x44bf1a`):** complete
+      remaining 1.91 dialog formatter token substitutions and edge cases in
+      `sims-vm`.
+    - **Track A — VM Primitive Edge-Case Parity:** remaining 1.91 VM
+      primitive edge cases and fidelity gaps against disassembly/captures.
+    - **Track 8 — `.antics` v2 Builders + `&mut` Out-Params + Zero Named
+      Args / Strictness / `std` Expansion:** next language & library passes
+      following Lifter Speed (#620) and Structured Autofix / `lint --fix`
+      (#624).
     - **Interactive tick residual (#599, #614):** Batch 48 (#614) closed
       the `World` deep-copy and small-buffer allocation overhead (`World`
       clone `< 0.7 µs`); remaining interactive vs. headless gap is
@@ -6983,9 +7119,14 @@ through their public interfaces only; the simulation never depends on it.
       from scratch. A port of the cache would have to outlive a lot.
     - From #519:
       - `0x428687` deletes neighborhood characters that no family lists
-        and whose words 61 and 67 are both 0; this is not ported;
+        and whose words 61 and 67 are both 0 — **ported in Batch 50 (#622)**
+        inside the residential lot save's single checked commit (fenced
+        against co-op hosts and staged saves);
       - saving a live community lot gives its funds to the selected Sim's
-        family natively, and to the household in the port;
+        family natively (`0x4f26cf`, full selector `[sim + 0x50]` = global
+        32 == 0 traced in Batch 50, #625; intentionally not ported because
+        direct trip saves are refused and the trip merge fences the
+        budget);
       - a trip on led by a Sim of no family arrives alone with family 0
         natively (`0x4f1c87`); the port refuses it;
       - the open's portraits (`0x4e8c5d`);
