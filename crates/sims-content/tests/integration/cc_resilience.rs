@@ -637,3 +637,81 @@ fn permission_denied_directory_propagates_io_error_instead_of_missing() {
         assert!(Assets::scan(&tree.0).is_err());
     }
 }
+
+/// 0x5c1f62 opens `dir\name.ext` before `dir\_<id>_name.ext`: a numbered
+/// catalog whose plain twin shares its directory reads the plain file, and
+/// a numbered catalog alone still reads itself.
+#[test]
+fn numbered_catalog_reads_its_plain_twin_first() {
+    let suits = |tree: &Tree| {
+        let install = Install::detect(&tree.0).unwrap();
+        let (wardrobe, errors) = ImportWardrobe::load_lenient(&install).unwrap();
+        assert!(errors.is_empty(), "{errors:?}");
+        let has = |name: &[u8]| {
+            wardrobe
+                .suits()
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case(name))
+        };
+        (has(b"plain_suit"), has(b"numbered_suit"))
+    };
+
+    let both = Tree::new("cc-numbered-plain-twin");
+    base_install(&both);
+    both.file("GameData/Skins/rig.bcf", &minimal_skeleton_bcf("adult", 7))
+        .file("GameData/Skins/Twin.cmx", &minimal_cmx("plain_suit"))
+        .file("GameData/Skins/_17_twin.cmx", &minimal_cmx("numbered_suit"));
+    assert_eq!(suits(&both), (true, false));
+
+    let alone = Tree::new("cc-numbered-alone");
+    base_install(&alone);
+    alone
+        .file("GameData/Skins/rig.bcf", &minimal_skeleton_bcf("adult", 7))
+        .file("GameData/Skins/_17_twin.cmx", &minimal_cmx("numbered_suit"));
+    assert_eq!(suits(&alone), (false, true));
+
+    // A numbered ID spelled with zeros: the formatted `_17_` file wins over
+    // `_00017_`, which the listing reaches first.
+    let padded = Tree::new("cc-numbered-padded");
+    base_install(&padded);
+    padded
+        .file("GameData/Skins/rig.bcf", &minimal_skeleton_bcf("adult", 7))
+        .file("GameData/Skins/_00017_twin.cmx", &minimal_cmx("plain_suit"))
+        .file("GameData/Skins/_17_twin.cmx", &minimal_cmx("numbered_suit"));
+    assert_eq!(suits(&padded), (false, true));
+}
+
+/// A plain twin that cannot be opened leaves the numbered file to be read,
+/// as 0x5c1f62 opens `_<id>_name.ext` after the plain open fails.
+#[test]
+fn numbered_catalog_reads_itself_when_its_plain_twin_cannot_be_opened() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct ChmodGuard(std::path::PathBuf);
+    impl Drop for ChmodGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o644));
+        }
+    }
+
+    let tree = Tree::new("cc-numbered-unreadable-twin");
+    base_install(&tree);
+    tree.file("GameData/Skins/rig.bcf", &minimal_skeleton_bcf("adult", 7))
+        .file("GameData/Skins/twin.cmx", &minimal_cmx("plain_suit"))
+        .file("GameData/Skins/_17_twin.cmx", &minimal_cmx("numbered_suit"));
+    let plain = tree.0.join("GameData/Skins/twin.cmx");
+    let _guard = ChmodGuard(plain.clone());
+    std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Only assert when not running as root (root bypasses 000 permissions).
+    if std::fs::read(&plain).is_ok() {
+        return;
+    }
+    let install = Install::detect(&tree.0).unwrap();
+    let (wardrobe, _errors) = ImportWardrobe::load_lenient(&install).unwrap();
+    assert!(
+        wardrobe
+            .suits()
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case(b"numbered_suit"))
+    );
+}

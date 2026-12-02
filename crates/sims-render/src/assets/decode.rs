@@ -236,25 +236,32 @@ pub(super) fn load_group_cached(
     let Ok(dgrp) = DrawGroup::parse(iff.data(chunk)) else {
         return Vec::new();
     };
+    // 0x407847: the first view whose direction mask holds the asked
+    // direction's bit (`test [view+0xc], dir`) at the asked zoom.
     let Some(view) = dgrp
         .views
         .iter()
-        .find(|v| v.direction == direction && v.zoom == zoom)
+        .find(|v| v.direction & direction != 0 && v.zoom == zoom)
     else {
         return Vec::new();
     };
+    view_parts(iff, view, palettes)
+}
+
+/// Decodes every sprite of one DGRP view into parts.
+pub(super) fn view_parts(
+    iff: &Iff,
+    view: &DrawView,
+    palettes: &mut BTreeMap<u16, Option<Arc<Palette>>>,
+) -> Vec<Part> {
     let mut parts = Vec::new();
     for s in &view.sprites {
         let Ok(id) = u16::try_from(s.id) else {
             continue;
         };
-        let (frame, left, legacy_no_depth) = if let Some(chunk) = iff.get(b"SPR2", id) {
-            let Some(f) = decode_spr2_with_cache(iff.data(chunk), s.frame as usize, iff, palettes)
-            else {
-                continue;
-            };
-            (f, 0, false)
-        } else if let Some(chunk) = iff.get(b"SPR#", id) {
+        // 0x4c8e0d looks for the id's SPR# (0x4c8e64) before its SPR2
+        // (0x4c8ed4); an SPR# that is there but unreadable draws nothing.
+        let (frame, left, legacy_no_depth) = if let Some(chunk) = iff.get(b"SPR#", id) {
             let data = iff.data(chunk);
             let Ok(set) = LegacySpriteSet::parse(data) else {
                 continue;
@@ -272,6 +279,12 @@ pub(super) fn load_group_cached(
                 continue;
             };
             (f, left, true)
+        } else if let Some(chunk) = iff.get(b"SPR2", id) {
+            let Some(f) = decode_spr2_with_cache(iff.data(chunk), s.frame as usize, iff, palettes)
+            else {
+                continue;
+            };
+            (f, 0, false)
         } else {
             continue;
         };

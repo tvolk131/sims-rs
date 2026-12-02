@@ -837,7 +837,10 @@ fn is_numeric_id_prefix(text: &[u8]) -> bool {
 
 /// 0x5c1a7d walks the file map of each path in precedence order. Within
 /// each type the first occurrence of the same counted name and ID wins
-/// (0x5c11d6); the extension remains part of equality across types.
+/// (0x5c11d6); the extension remains part of equality across types. A
+/// numbered entry (`_17_name.ext`) is read from its plain twin
+/// (`name.ext`) in the same directory when one exists (0x5c1f62, see
+/// [`numbered_source`]).
 pub(crate) fn resources_with_dir(
     files: &MountedFiles,
     paths: &[MountedDir],
@@ -874,11 +877,39 @@ pub(crate) fn resources_with_dir(
                 }
             }
             if seen.insert((name.to_vec(), identity)) {
+                let source = if identity == 0x8000_0000 {
+                    source
+                } else {
+                    numbered_source(files, &dir.key, name, identity, extension, source)
+                };
                 result.push((dir.clone(), name.to_vec(), source));
             }
         }
     }
     Ok(result)
+}
+
+/// The file a numbered entry (`_<id>_name.ext`) reads. 0x5c1f62 opens
+/// `dir\name.ext` first (0x5c1fbc); only when that fails does it format
+/// the identity in decimal as `dir\_<id>_name.ext` (0x5c200f..0x5c2049)
+/// and open that (0x5c2074). The port tries the same two in order, skipping
+/// one that is listed but cannot be read, and falls back to the file the
+/// listing found (which differs from the formatted name only when the ID
+/// is spelled differently, such as `_007_`).
+fn numbered_source(
+    files: &MountedFiles,
+    dir_key: &[u8],
+    name: &[u8],
+    identity: u32,
+    extension: &[u8],
+    listed: Resource,
+) -> Resource {
+    let canonical = [format!("_{}_", identity as i32).as_bytes(), name, extension].concat();
+    [[name, extension].concat(), canonical]
+        .iter()
+        .filter_map(|relative| files.lookup_by_key(dir_key, relative))
+        .find(|candidate| *candidate == listed || candidate.read().is_ok())
+        .unwrap_or(listed)
 }
 
 fn resources(

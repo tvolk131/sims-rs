@@ -3,6 +3,7 @@
 use super::decode::SHADOW;
 use super::headlines::{
     BASE_GRAPHIC, CATALOG_STRINGS, DEFAULT_DIRECTION, GRAPHICS_COUNT, headline_picture_from_iff,
+    render_dgrp_headline_fallback,
 };
 use super::*;
 
@@ -275,6 +276,134 @@ fn dgrp_luminous_flag_sets_part_luminous_for_both_spr2_and_legacy_spr() {
         parts[3].offset[0], 7,
         "legacy SPR# DGRP part must include frame left origin (s.x + 5)"
     );
+}
+
+/// A DGRP v20003 chunk: each view is (direction mask, zoom, sprite ids),
+/// every sprite at frame 0 and x = its view's index.
+fn synthetic_dgrp(views: &[(u32, u32, &[u32])]) -> Vec<u8> {
+    let mut dgrp = Vec::new();
+    dgrp.extend(20003u16.to_le_bytes());
+    dgrp.extend((views.len() as u32).to_le_bytes());
+    for (n, &(direction, zoom, ids)) in views.iter().enumerate() {
+        dgrp.extend(direction.to_le_bytes());
+        dgrp.extend(zoom.to_le_bytes());
+        dgrp.extend((ids.len() as u32).to_le_bytes());
+        for &id in ids {
+            dgrp.extend(id.to_le_bytes());
+            dgrp.extend(0u32.to_le_bytes()); // frame
+            dgrp.extend((n as i32).to_le_bytes()); // x
+            dgrp.extend(0i32.to_le_bytes()); // y
+            dgrp.extend(0.0f32.to_le_bytes()); // z
+            dgrp.extend(0u32.to_le_bytes()); // flags
+        }
+    }
+    dgrp
+}
+
+#[test]
+fn dgrp_view_matches_the_direction_bit_and_the_first_match_wins() {
+    let mut bytes = iff_header();
+    add_iff_chunk(
+        &mut bytes,
+        b"PALT",
+        1,
+        &synthetic_palt(&[[0, 0, 0], [9, 9, 9]]),
+    );
+    add_iff_chunk(&mut bytes, b"SPR2", 10, &synthetic_spr2_1x1(1));
+    // 0x407847: one view for directions 1, 4, 16 and 64 at zoom 2; then a
+    // view for 1 and 4 ahead of one for 4 alone at zoom 3.
+    add_iff_chunk(
+        &mut bytes,
+        b"DGRP",
+        100,
+        &synthetic_dgrp(&[(0x55, 2, &[10]), (0x05, 3, &[10]), (0x04, 3, &[10])]),
+    );
+    let iff = Iff::parse(bytes).expect("synthetic object iff");
+    let mut palettes = BTreeMap::new();
+    for direction in [1, 4, 16, 64] {
+        let parts = load_group_cached(&iff, 100, direction, 2, &mut palettes);
+        assert_eq!(parts.len(), 1, "direction {direction} at zoom 2");
+        assert_eq!(parts[0].offset[0], 0);
+    }
+    assert!(load_group_cached(&iff, 100, 2, 2, &mut palettes).is_empty());
+    let parts = load_group_cached(&iff, 100, 4, 3, &mut palettes);
+    assert_eq!(parts.len(), 1);
+    assert_eq!(parts[0].offset[0], 1, "the first view holding the bit");
+    assert!(load_group_cached(&iff, 100, 16, 3, &mut palettes).is_empty());
+}
+
+#[test]
+fn headline_fallback_draws_the_view_it_selects() {
+    let colors = [[0, 0, 0], [10, 20, 30], [200, 100, 50]];
+    let drawn = |views: &[(u32, u32, &[u32])], dir: i16| {
+        let mut bytes = iff_header();
+        add_iff_chunk(&mut bytes, b"PALT", 1, &synthetic_palt(&colors));
+        add_iff_chunk(&mut bytes, b"SPR2", 10, &synthetic_spr2_1x1(1));
+        add_iff_chunk(&mut bytes, b"SPR2", 11, &synthetic_spr2_1x1(2));
+        add_iff_chunk(&mut bytes, b"DGRP", 100, &synthetic_dgrp(views));
+        let iff = Iff::parse(bytes).expect("synthetic object iff");
+        render_dgrp_headline_fallback(&iff, 100, dir, Zoom::Near, 4)
+            .map(|image| [image.rgba[0], image.rgba[1], image.rgba[2]])
+    };
+    // Facing 2 asks for bit 4: the 0x05 view holds it, ahead of the
+    // fallback to the zoom's first view (0x01).
+    let second = crate::canvas::quantize565(colors[2]);
+    assert_eq!(
+        drawn(&[(0x01, 3, &[10]), (0x05, 3, &[11])], 2),
+        Some(second)
+    );
+    // A view with no direction bits is still drawn when it is the fallback.
+    assert_eq!(drawn(&[(0, 3, &[11])], 2), Some(second));
+}
+
+#[test]
+fn headline_fallback_draws_a_sprite_at_the_edge_of_the_coordinates() {
+    let mut bytes = iff_header();
+    add_iff_chunk(
+        &mut bytes,
+        b"PALT",
+        1,
+        &synthetic_palt(&[[0, 0, 0], [1, 2, 3]]),
+    );
+    add_iff_chunk(&mut bytes, b"SPR2", 10, &synthetic_spr2_1x1(1));
+    let mut dgrp = synthetic_dgrp(&[(0x05, 3, &[10]), (0x04, 3, &[10])]);
+    // The first view's sprite sits at y = i32::MIN (version 2 + count 4,
+    // view header 12, then id, frame and x).
+    dgrp[30..34].copy_from_slice(&i32::MIN.to_le_bytes());
+    add_iff_chunk(&mut bytes, b"DGRP", 100, &dgrp);
+    let iff = Iff::parse(bytes).expect("synthetic object iff");
+    assert!(render_dgrp_headline_fallback(&iff, 100, 2, Zoom::Near, 4).is_some());
+}
+
+#[test]
+fn dgrp_sprite_prefers_spr_legacy_over_spr2_of_the_same_id() {
+    let mut bytes = iff_header();
+    add_iff_chunk(
+        &mut bytes,
+        b"PALT",
+        1,
+        &synthetic_palt(&[[0, 0, 0], [200, 100, 50]]),
+    );
+    // Id 10 has both kinds; id 11 has an unreadable SPR# and a good SPR2.
+    add_iff_chunk(&mut bytes, b"SPR2", 10, &synthetic_spr2_1x1(1));
+    add_iff_chunk(&mut bytes, b"SPR#", 10, &synthetic_spr_legacy(1, &[1]));
+    add_iff_chunk(&mut bytes, b"SPR2", 11, &synthetic_spr2_1x1(1));
+    add_iff_chunk(&mut bytes, b"SPR#", 11, &[0u8; 3]);
+    add_iff_chunk(
+        &mut bytes,
+        b"DGRP",
+        100,
+        &synthetic_dgrp(&[(1, 3, &[10, 11])]),
+    );
+    let iff = Iff::parse(bytes).expect("synthetic object iff");
+    let mut palettes = BTreeMap::new();
+    let parts = load_group_cached(&iff, 100, 1, 3, &mut palettes);
+    // 0x4c8e0d: the SPR# (2x2, no depth) wins; the unreadable SPR# draws
+    // nothing rather than falling back to the SPR2.
+    assert_eq!(parts.len(), 1);
+    assert_eq!(parts[0].sprite, 10);
+    assert!(parts[0].legacy_no_depth);
+    assert_eq!((parts[0].image.width, parts[0].image.height), (2, 2));
 }
 
 #[test]
