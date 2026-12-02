@@ -75,19 +75,30 @@ Every source, name, GUID and string in the tests and in this document is synthet
 | `try_daily_to_me(&mut v)` | `Rel::to_me().try_get(&mut *v)` |
 | `try_lifetime_to_me(&mut v)` | `Rel::to_me().column(RelColumn::Lifetime).try_get(&mut *v)` |
 
-Each is one Relationship node with flag 1, the same bytes as the chain.
+Each is one Relationship node with flag 1, the same bytes as the chain, for any out place the
+helper can borrow. An out place the chain writes but a `&mut` parameter cannot borrow
+(`&mut stack_obj.type_attr[0]`) keeps the chain. The lint's byte trial refuses it.
 
 - **Definite init:** A call to the `std` helper writes its `&mut` argument only on the true
   branch and never reads it, as `try_get` does. So `if try_daily(&mut v) { use(v) }` checks,
   and a read of `v` after an unguarded call is an error. Anything else is an ordinary call,
   whose `&mut` argument must be set first.
   - **Compiler:** It resolves the call as lowering does. It is the helper only when it
-    resolves to that `std::rel` function and the name at the call is the function's own.
-  - **`lint`:** It cannot resolve modules, so it asks the same of the file's imports. The
-    name must be imported from `std::rel` by name, unaliased, or by a `std::rel` glob. No
-    declaration and no other named import may bring the same name. A user module's glob
-    drops only the names the `std::rel` glob brought, since a named import wins over a glob
-    in the compiler's scopes too.
+    resolves to the built-in declaration itself and the name at the call is that function's
+    own. A module named `std::rel` that a resolver supplies in its place, or a root source of
+    that name, declares ordinary functions.
+  - **`lint`:** It cannot resolve modules, so it asks the same of the file's imports and of
+    the body's scope.
+    - The name must be imported from `std::rel` by name, unaliased, or by a `std::rel`
+      glob, and no other named import may bring it.
+    - A user module's glob drops only the names the `std::rel` glob brought, since a named
+      import wins over a glob in the compiler's scopes too.
+    - No function or tree in the body's scope may take the name first: the file's
+      functions, the object's members, and the members of the template it extends (another
+      file's, in a pack). A template the linted files do not declare may bring any name.
+- **`RelColumn`:** The lint reads `RelColumn::Daily` and `::Lifetime` as columns only when
+  `RelColumn` is surely `std::engine`'s. A file's own `RelColumn` names other columns, so its
+  chains are no candidates, and they cannot use up the file's trial builds.
   - **Aliases:** An alias is an ordinary call to both: `use std::rel::try_daily as td`, and
     `use std::rel::try_lifetime as try_daily`, whose call names another helper.
   - **`unused_decl`:** A local only a helper writes is unused, as it is under the chain.
@@ -161,17 +172,18 @@ travel (`travel/eligibility.rs`, 0x459d23). The trees' own compares treat 0 as a
 
 ## 7. Metrics: v47 compared with v46 (1,191 objects)
 
-All lifts use the `cd-complete-collection` install. Lint counts compare each version's linter
-on its own output, with the purity rules excluded.
+All lifts use the `cd-complete-collection` install. The figures are from the final binary, after
+both review rounds. Lint counts leave the purity rules out.
 
 | | v46 | v47 |
 | --- | --- | --- |
 | Strict lift | 1191/1191, 0 failed: 4807 identical, 2739 equivalent, 18659 inconclusive, 1 omitted, 0 different | the same |
 | Behavioral lift | 1191/1191, 0 failed: 1153 identical, 6393 equivalent, 18659 inconclusive, 1 omitted, 0 different | the same |
 | `raw { }` blocks (strict / beh) | 13190 / 2687 | 13190 / 2687, no file up |
-| Lint, strict (existing rules) | 287 | 286 (`prefer_if_let` 5 → 4), 0 errors, no file up |
-| Lint, beh (existing rules) | 65 | 65, no per-rule change, 0 errors, no file up |
-| Pending on today's linter | `prefer_std_rel` 402 strict / 496 beh, `prefer_std_sim` 24 / 29 | 0 / 0 |
+| Lint, strict (existing rules, each version's linter) | 287 | 287, no per-rule change, 0 errors, no file up |
+| Lint, beh (existing rules, each version's linter) | 65 | 65, no per-rule change, 0 errors, no file up |
+| Pending on today's linter (strict / beh) | `prefer_std_rel` 371 / 411, `prefer_std_sim` 24 / 29 | 0 / 0 |
+| `lint --fix --dry-run` fixes (strict / beh) | 616 / 72 | 616 / 74 |
 | `fmt --check` / standalone `check` | 1191 / 1191 | 1191 / 1191 |
 
 Purity counts are the same in v46 and v47. Lifts keep every temp and cursor move they found.
@@ -183,34 +195,38 @@ Purity counts are the same in v46 and v47. Lifts keep every temp and cursor move
 
 `std` call sites in v47:
 
-- **Strict:** 610 → 1,036.
-  - `std::rel`, imported by 194 files: `try_daily` 136, `try_daily_to_me` 189, `try_lifetime`
-    30, `try_lifetime_to_me` 47.
+- **Strict:** 610 → 1,025.
+  - `std::rel`, imported by 190 files: `try_daily` 130, `try_daily_to_me` 189, `try_lifetime`
+    27, `try_lifetime_to_me` 45.
   - `std::sim`, imported by 260 files: `is_child` 193 → 217 (24 neighbor sites); the others
     are unchanged.
-- **Behavioral:** 700 → 1,226.
-  - `std::rel`, imported by 207 files: `try_daily` 150, `try_daily_to_me` 201, `try_lifetime`
-    98, `try_lifetime_to_me` 47.
+- **Behavioral:** 700 → 1,181.
+  - `std::rel`, imported by 203 files: `try_daily` 147, `try_daily_to_me` 178, `try_lifetime`
+    89, `try_lifetime_to_me` 37.
   - `std::sim`, imported by 267 files: `is_child` 231 → 260 (29 neighbor sites); the others
     are unchanged.
   - `std::math`: `chance_percent` 0 → 1. One file's `random(100) < 20` is now
     `chance_percent(20)`. The built bytes are identical (same SHA-256).
-- **Files changed:** 207 strict and 219 behavioral.
+- **Files changed:** 205 strict and 218 behavioral.
 
 Notes on the comparison:
 
-- **Strict `prefer_if_let`, 5 → 4:** Today's linter reports 4 on the v46 files too, so the
-  difference comes from the linter, not the lift.
+- **Behavioral `collapsible_guard_chain`, 16 → 17 on today's linter:** The v46 linter reports the
+  17th on the v46 file as well. Today's linter misses it there only because that file's
+  pending `prefer_std_rel` findings use up the per-file trial budget first.
+- **`lint --fix --dry-run`, beh 72 → 74:** One file has a condition with two `Rel` chains.
+  `lint` does not report them in its single run, because the per-file budget ends first.
+  `lint --fix` reaches them in a later pass. Every other fix the dry run finds is one that
+  v46 has too.
 - **Left as written:**
-  - **Behavioral:** 7 `p.age < 18` and 2 `p.kind > 1` sit in compound `&&` loop conditions,
-    where the byte trial refuses the rewrite. One `sim.age >= 18` and one `sim.age < 18` are
-    also left.
-  - **Strict:** 5 `stack_obj.neighbor.age < 18`, 4 `sim.age < 18` and 1 `stack_obj.age >= 18`
-    are left.
-  - The compound conditions are byte-trial refusals; the rest are left where the lifter's
-    trial or check did not keep the rewrite.
-- **Corpus `lint --fix --dry-run`:** On v47 it is idempotent apart from one
-  `collapsible_else_if` that v46 also has with the v46 binary.
+  - **Both modes:** 7 `p.age < 18` and 2 `p.kind > 1` sit in compound `&&` loop conditions,
+    where the byte trial refuses the rewrite.
+  - **Behavioral:** One `sim.age >= 18` and one `sim.age < 18`.
+  - **Strict:** 5 `stack_obj.neighbor.age < 18`, 4 `sim.age < 18` and 1 `stack_obj.age >= 18`.
+  - **`Rel` chains of the matched shape:** 59 in beh and 21 in strict. `lint` reports none of
+    them, apart from the two above. Either the byte trial refuses them (an out place a
+    helper cannot borrow, such as `&mut stack_obj.type_attr[0]`), or the file's budget ends
+    first.
 - **open-pack:** 7/7. `build` gives 65/65 files SHA-256-identical to
   `cache/track8/v41/pack-final`, and `check`, `fmt --check`, `lint --deny-warnings` (0),
   `lint --fix --dry-run` (0), `verify` and `test` (156/156) all pass. open-pack has no temp,
@@ -242,10 +258,27 @@ Notes on the comparison:
   - **P3:** A local only a try helper writes escaped `unused_decl`.
   - **P2:** This record overstated `prefer_std_rng` as a `lint` suggestion (section 5), and
     named the wrong VM spec ages; the spec now covers 0, 1, 17, 18 and 40.
-- **Found while measuring:** In one strict file, `prefer_std_rel`'s byte trials used the
-  per-file budget before `untyped_engine_constant`'s. The file lost two `GenericRoutine`
-  names (`lint --fix --dry-run` showed 2 more fixes). `prefer_std_rel` is now a secondary
-  proposal: its builds come after every other rule's, like the other restating spellings.
+- **Round 2 (GPT-6.2 Sol, high effort):** One P0 and two P1s, all fixed, plus a P2. Each has a
+  regression test.
+  - **P0:** The compiler trusted the module name. A resolver's virtual `std::rel`, or a root
+    source named `std::rel`, gave an ordinary function the out semantics, and an unset local
+    was read. The out semantics now need the built-in declaration itself.
+  - **P1:** A file's own `RelColumn` made chains look like candidates. Each one failed its
+    byte trial and used up the budget, so `lint --fix` was not idempotent (40 fixes, then 20
+    more).
+  - **P1:** `lint` judged try-helper names file-wide. An extended template's helper was
+    missed, and an unrelated template's was counted. The check now uses the body's scope.
+  - **P2:** A body binding `temp` hid `temp[N]` from `direct_temp_access`, though lowering
+    still reads the register. A Sim parameter named `temp` was reported. Both are fixed.
+  - **P2:** Section 3 claimed byte identity for every out place. It now names the borrow
+    limit.
+- **Found while measuring:** In one strict file, `prefer_std_rel`'s byte trials used up the
+  per-file budget before `untyped_engine_constant`'s. That file lost two `GenericRoutine`
+  names, and `lint --fix --dry-run` showed 2 more fixes.
+  - **Secondary proposal:** `prefer_std_rel` is now secondary, so its builds come after every
+    other rule's, like the other restating spellings.
+  - **Lifter passes:** The lifter gives the rule spelling passes of its own once the other
+    spellings are written (`lint_spellings`), so it is not starved in return.
 - **Open (P3):**
   - The purity lints label a compound assignment (`temp[0] += 1`) and a `&mut stack_obj`
     argument "written" only, though both also read.
