@@ -126,6 +126,12 @@ impl Definition {
     pub fn lit_at_brightest(&self) -> bool {
         self.master_word_69 == 7
     }
+
+    /// Whether the object definition has any sprite graphics (`0x457588`:
+    /// `OBJD` word 10 `graphics != 0` or word 4 `dynamic_base != 0`).
+    pub(crate) fn has_graphics(&self) -> bool {
+        self.graphics != 0 || self.dynamic_base != 0
+    }
 }
 
 /// Install-level static lot art (`floors.iff`, `walls.iff`, `Sprites.iff`,
@@ -443,6 +449,32 @@ impl Assets {
             (resource, group, direction, zoom.index()),
             CachedGroup { parts, spans },
         );
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_object_animated(&mut self, guid: u32, animated: bool) {
+        if let Some(Some(def)) = self.definitions.get_mut(&guid) {
+            def.animated = animated;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_object_graphics(&mut self, guid: u32, graphics: u16, dynamic_base: i16) {
+        if let Some(Some(def)) = self.definitions.get_mut(&guid) {
+            def.graphics = graphics;
+            def.dynamic_base = dynamic_base;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_test_floor(&mut self, id: u16, zoom: Zoom, image: Image) {
+        self.floor_images
+            .insert((id, zoom.index()), Some(CachedImage::from_sprite(image)));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_pools(&mut self, pools: Pools) {
+        self.pools = Some(pools);
     }
 
     /// One frame of a headline sprite from the headline sprite archive

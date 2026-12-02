@@ -45,8 +45,8 @@ pub use scene::{
     draw_held_except_highlighted, draw_held_with_attach, draw_held_with_options, draw_lot,
     draw_lot_in_viewport, draw_lot_in_viewport_with_options, draw_lot_with_preview,
     draw_lot_with_preview_and_highlights, draw_lot_with_preview_and_options,
-    draw_moving_pass_highlighted, draw_person_headline, draw_with, held_by, holds_person,
-    multi_tile_group, object_screen,
+    draw_moving_pass_for_objects, draw_moving_pass_highlighted, draw_person_headline, draw_with,
+    held_by, holds_person, moving_pass_objects, multi_tile_group, object_screen,
 };
 
 /// An error with a message saying what failed.

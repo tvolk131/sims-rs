@@ -26,7 +26,7 @@ use crate::grass::{Grass, TerrainDetail};
 use crate::lot::{Lot, WallCell};
 use crate::scene::{
     Edge, Highlights, RenderOptions, Stats, TilePlaces, background, hidden_people, holds_person,
-    moving_roots, paint_lot_from_env, paint_lot_with_env_hook, shadow_of_chain,
+    moving_roots_classified, paint_lot_from_env, paint_lot_with_env_hook, shadow_of_chain,
     wall_objects_on_level,
 };
 use sims_sim::{Object, World};
@@ -165,8 +165,10 @@ impl Order {
     fn new(world: &World, assets: &mut Assets) -> Self {
         Self {
             places: TilePlaces::new(&world.objects),
-            moving: moving_roots(&world.objects, |guid| {
-                assets.definition_ref(guid).is_some_and(|d| d.animated)
+            moving: moving_roots_classified(&world.objects, |guid| {
+                assets
+                    .definition_ref(guid)
+                    .map_or((false, false), |d| (d.animated, d.has_graphics()))
             }),
         }
     }
@@ -564,6 +566,53 @@ impl LotCache {
         dirty: Option<DirtyRestore<'_>>,
         canvas: &mut Canvas,
     ) -> Stats {
+        let held = holds_person(world);
+        self.draw_lot_excluding(
+            world, lot, assets, camera, viewport, preview, options, highlights, held, dirty, canvas,
+        )
+    }
+
+    /// Like [`LotCache::draw_lot_with_preview_options_highlights_and_dirty`],
+    /// excluding an explicit `deferred` set of non-person moving objects (such
+    /// as [`crate::moving_pass_objects`]) from the static lot pass so they can
+    /// be drawn after 3D people in [`crate::draw_moving_pass_for_objects`]
+    /// (`0x4aacb9` -> `0x4a9458` -> `0x4aa1d7`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_static_lot_with_preview_options_highlights_and_dirty(
+        &mut self,
+        world: &World,
+        lot: &Lot,
+        assets: &mut Assets,
+        camera: &Camera,
+        viewport: (u32, u32),
+        preview: Option<(u16, u16)>,
+        options: RenderOptions,
+        highlights: &Highlights,
+        deferred: BTreeSet<u16>,
+        dirty: Option<DirtyRestore<'_>>,
+        canvas: &mut Canvas,
+    ) -> Stats {
+        self.draw_lot_excluding(
+            world, lot, assets, camera, viewport, preview, options, highlights, deferred, dirty,
+            canvas,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_lot_excluding(
+        &mut self,
+        world: &World,
+        lot: &Lot,
+        assets: &mut Assets,
+        camera: &Camera,
+        viewport: (u32, u32),
+        preview: Option<(u16, u16)>,
+        options: RenderOptions,
+        highlights: &Highlights,
+        held: BTreeSet<u16>,
+        dirty: Option<DirtyRestore<'_>>,
+        canvas: &mut Canvas,
+    ) -> Stats {
         let assets_id = assets.instance_id();
         self.last_restore_was_partial = false;
         let width = canvas.width;
@@ -581,10 +630,6 @@ impl LotCache {
         // and padded `color` buffers; bypass caching for zero-area or
         // undersized backing stores.
         let can_cache = width > 0 && height > 0 && canvas.has_pixel_storage();
-
-        // Compute `holds_person` once (cheap: only climbs from the few Sims) so
-        // both the cache check and any miss reuse it.
-        let held = holds_person(world);
 
         // Track an already-computed cutaway mask so a miss never builds it twice.
         let mut computed_mask: Option<Mask> = None;
