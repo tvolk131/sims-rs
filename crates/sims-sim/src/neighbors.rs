@@ -333,9 +333,20 @@ impl World {
     /// IDs, houses, members and order, and every friend count but the
     /// Goth family's, which the load counts again (load step 20). That
     /// neighborhood has a record for every registered definition, so step
-    /// 4 makes none there; the records it makes for a neighborhood that
-    /// lacks them are **unverified** against the original, the order of
-    /// the registry most of all.
+    /// 4 makes none there.
+    ///
+    /// Step 4 was then checked against the 1.91 code:
+    /// - 0x424d40 asks the registry for entry 0, 1, 2 and so on (0x43ac3a,
+    ///   the vector at +0x20) until it gives none.
+    /// - It skips a definition whose OBJD type (+0x12 of +0x60) is not in
+    ///   [`RECORDED_KINDS`], or that a record already links to (record +8).
+    /// - For each other one it calls 0x4257a5 with slot -1. That picks the
+    ///   last empty slot of the record vector (0x425821 to 0x42584b), or
+    ///   appends one (0x425851). The record is built at that slot's place
+    ///   plus one (0x4237a1).
+    ///
+    /// The registry's order itself is [`registry`]'s, which was compared
+    /// with a capture.
     pub fn read_neighbors(
         &mut self,
         neighborhood: &Neighborhood,

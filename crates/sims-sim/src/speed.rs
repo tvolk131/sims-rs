@@ -156,10 +156,20 @@ impl World {
     }
 
     /// Pauses the game (`0x46d813`): global 17 becomes 1 if it was 0.
-    /// The original first checks a field of the interface
-    /// (`[0x6f2a58]+0x7c`), which refuses the pause while it is not 0;
-    /// what that field is was not looked for, so here it never refuses
-    /// (**unverified**). Returns whether the game was paused by it.
+    /// Returns whether the game was paused by it.
+    ///
+    /// The original first refuses while the interface's `[0x6f2a58]+0x7c`
+    /// is not 0. That field is not a counter: it points to the full-screen
+    /// travel picture (`cWinPictureSplashDialog`). The interface's
+    /// constructor clears it (0x4eebcc). 0x4fc40c stores the picture it
+    /// opens there (0x4fc4e9, called from 0x441799, 0x442147 and others
+    /// with `ecx = [0x6f2a58]`). 0x4fc3ca clears it as the picture closes
+    /// (0x4fc3e2, from Generic Sims Call 3 at 0x44fb47). No other
+    /// instruction writes +0x7c of that object. The picture is
+    /// presentation: the host keeps it (`sims_game`'s travel splash), and
+    /// the host must not call this while the picture is up. A successful
+    /// pause also posts interface event 0xc2 (`0x40760d`), which is
+    /// presentation too and is not kept.
     pub fn pause(&mut self) -> bool {
         match self.globals.get_mut(PAUSED) {
             Some(slot) if *slot == 0 => {
