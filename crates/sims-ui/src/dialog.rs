@@ -1373,7 +1373,9 @@ fn load_dialog_strings(iff: &Iff) -> Result<Option<Vec<String>>> {
         for (i, &b) in data.iter().enumerate() {
             if b == b'^' {
                 if let Some(s) = start.take() {
-                    entries.push(sims_formats::strings::decode(&data[s..i], US_ENGLISH));
+                    let raw = &data[s..i];
+                    let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+                    entries.push(sims_formats::strings::decode(&raw[..end], US_ENGLISH));
                 } else {
                     start = Some(i + 1);
                 }
@@ -6479,7 +6481,7 @@ mod tests {
                 *b"\0CST",
                 STRINGS,
                 "",
-                b"^OK $Local:0^^Title $Me^^Body $Object^^gz 17^".to_vec(),
+                b"^OK $Local:0\0tail^^Title $Me^^Body $Object^^gz 17\0padding^".to_vec(),
             ),
         ]);
         let (cst_index, cst_catalog) = synthetic_catalog(&[

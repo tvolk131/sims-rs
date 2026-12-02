@@ -16841,12 +16841,15 @@ fn hud_read_dialog_with_character_names_formats_same_tick_creation_without_mutat
         "reading an Asking dialog must not pollute committed HUD faces"
     );
 
-    // Co-op modal open sequence: `read_dialog` first caches the message before
-    // `Asking.character_names` is passed on the next draw; the subsequent
-    // `read_dialog_with_character_names` must re-format the same-key dialog in
-    // place rather than returning early with the pre-name title!
+    // Co-op modal open sequence on a kind-3 text prompt: `read_dialog` first
+    // caches the message before `Asking.character_names` is passed on the next
+    // draw, and the player may already have typed a reply into `Message::entry`.
+    // The subsequent `read_dialog_with_character_names` must re-format the
+    // same-key title in place while preserving the player's typed entry!
+    let mut prompt_world = world.clone();
+    prompt_world.dialogs.records[0].operands[5] = 3; // kind 3 text prompt
     game.hud.clear_vm_dialog();
-    game.hud.read_dialog(&world, &game.assets);
+    game.hud.read_dialog(&prompt_world, &game.assets);
     let pre_title = game
         .hud
         .active_message()
@@ -16854,16 +16857,27 @@ fn hud_read_dialog_with_character_names_formats_same_tick_creation_without_mutat
         .title
         .clone();
     assert_ne!(pre_title, "Birch");
-    game.hud
-        .read_dialog_with_character_names(&world, &game.assets, &asking_names);
+    assert!(game.hud.type_dialog_char('Z'));
     assert_eq!(
-        game.hud.active_message().expect("refreshed modal").title,
-        "Birch",
+        game.hud.active_message().and_then(|m| m.entry.as_deref()),
+        Some("Z"),
+        "typing into kind-3 prompt replaces initial selection"
+    );
+    game.hud
+        .read_dialog_with_character_names(&prompt_world, &game.assets, &asking_names);
+    let refreshed = game.hud.active_message().expect("refreshed modal");
+    assert_eq!(
+        refreshed.title, "Birch",
         "same-key modal must refresh when Asking.character_names arrives"
     );
+    assert_eq!(
+        refreshed.entry.as_deref(),
+        Some("Z"),
+        "same-key modal refresh must preserve the player's typed entry"
+    );
 
-    // Co-op non-modal capture before `sync_character_names`, plus world
-    // replacement dropping a previously synced runtime character name.
+    // Co-op non-modal capture before `sync_character_names`:
+    // (a) When the caller is still in the exact same stack frame, syncing names refreshes it.
     game.hud.clear_vm_dialog();
     game.hud.forget_non_modal_text();
     let mut non_modal_world = world.clone();
@@ -16886,7 +16900,38 @@ fn hud_read_dialog_with_character_names_formats_same_tick_creation_without_mutat
             .expect("post-sync non-modal")
             .title,
         "Birch",
-        "non-modal dialog must refresh once committed character names sync"
+        "non-modal dialog must refresh once committed character names sync in the same frame"
+    );
+    // (b) When the caller has already exited into a different frame (e.g. an
+    //     informing dialog moved on), a later name sync must RETAIN the captured
+    //     message instead of re-reading from the unrelated parent/later frame.
+    let captured_title = game
+        .hud
+        .active_message()
+        .expect("captured non-modal")
+        .title
+        .clone();
+    let mut moved_frame_world = non_modal_world.clone();
+    moved_frame_world
+        .objects
+        .get_mut(&CALLER_ID)
+        .unwrap()
+        .stack
+        .last_mut()
+        .unwrap()
+        .node = 99;
+    let mut renamed_map = std::collections::BTreeMap::new();
+    renamed_map.insert(MADE_GUID, "Maple".to_owned());
+    game.hud.sync_character_names(&renamed_map);
+    game.hud
+        .read_shown_dialogs(&moved_frame_world, &game.assets);
+    assert_eq!(
+        game.hud
+            .active_message()
+            .expect("retained non-modal after frame change")
+            .title,
+        captured_title,
+        "non-modal refresh must not re-read from a different stack frame"
     );
     // World replacement (snapshot restore) with empty character_names drops stale names.
     game.hud
