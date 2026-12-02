@@ -997,6 +997,27 @@ fn a_picked_action_whose_entry_is_gone_is_not_queued() {
     assert_eq!(fx.world.action_serial, 0);
 }
 
+/// An action without a target has no entry: the queue's lookup finds
+/// none for a null target (0x41f10a), so nothing is queued, no number is
+/// used and the lot is left as it was (0x45d22c), rather than a fault.
+#[test]
+fn a_picked_action_without_a_target_is_not_queued() {
+    let mut fx = menu_lot(vec![entry(3, 0x100)]);
+    let interpreter = sims_vm::Interpreter::new(&fx.program, &fx.catalog, fx.stream);
+    let listed = interpreter.pie_menu(&mut fx.world, SIM, LAMP).unwrap();
+    let mut targetless = listed[0].action.clone();
+    targetless.target = 0;
+    let before = format!("{:?}", fx.world.objects);
+    assert_eq!(interpreter.pick(&mut fx.world, SIM, targetless), Ok(None));
+    assert_eq!(format!("{:?}", fx.world.objects), before);
+    assert_eq!(fx.world.action_serial, 0);
+    // The listed action itself still queues.
+    assert_eq!(
+        interpreter.pick(&mut fx.world, SIM, listed[0].action.clone()),
+        Ok(Some(1))
+    );
+}
+
 /// The other person in the join tests.
 const OTHER: u16 = 7;
 
