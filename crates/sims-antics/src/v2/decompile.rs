@@ -7441,7 +7441,7 @@ impl Model {
             PREFER_ROUTE_TO_SHORTHAND, PREFER_SNAP_SHORTHAND, PREFER_STD_REL, PREFER_STD_SIM,
             PREFER_STD_TIME, SEPARATE_LET_INIT, UNTYPED_ENGINE_CONSTANT,
         };
-        self.apply_verified_lint_fixes(
+        let text = self.apply_verified_lint_fixes(
             text,
             recompiled,
             |t| {
@@ -7463,6 +7463,25 @@ impl Model {
                                 | SEPARATE_LET_INIT
                         )
                     })
+                    .collect()
+            },
+            LINT_SPELLING_PASSES,
+            LINT_SPELLING_BUILDS,
+        );
+        // `prefer_std_rel` is a secondary proposal (its trials come after every other rule's),
+        // so a file with many spellings may run out of passes before its turn: it gets passes
+        // of its own once the others are written.
+        if !text.contains(".try_get(") {
+            return text;
+        }
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                crate::v2::lint::lint_v2_spellings(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == PREFER_STD_REL)
                     .collect()
             },
             LINT_SPELLING_PASSES,
