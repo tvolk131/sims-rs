@@ -80,8 +80,9 @@ pub const RESOURCES: [i32; 3] = [BACKGROUND, BUTTON, POPUP_TILER];
 
 /// Maximum character length of a photo title.
 pub const MAX_TITLE_LEN: usize = 80;
-/// Maximum character length of a photo storybook caption.
-pub const MAX_CAPTION_LEN: usize = 512;
+/// Maximum character length of a photo storybook caption (`Sims.exe` 1.91
+/// `cWinScrapbook` `0x52a9b1`: `cTSWinTextEdit2::SetMaxLength(0x1000)`).
+pub const MAX_CAPTION_LEN: usize = 4096;
 
 /// Native 1.91 UI text colors (`0x6f2a94..0x6f2aa4`).
 const TEXT_NORMAL: [u8; 3] = [195, 205, 205];
@@ -142,12 +143,18 @@ pub struct AlbumStrings {
     pub done_tooltip: String,
     pub delete: String,
     pub delete_tooltip: String,
+    /// `STR# 144[20]` (`0x52abf4..0x52ac0e`): delete confirmation title.
+    pub delete_confirm_title: String,
+    /// `STR# 144[21]` (`0x52ac24..0x52ac3e`): delete confirmation body.
+    pub delete_confirm_body: String,
     pub confirm_yes: String,
     pub confirm_no: String,
     pub first_tooltip: String,
     pub prev_tooltip: String,
     pub next_tooltip: String,
     pub last_tooltip: String,
+    /// `STR# 144[22]` (`0x52ac54..0x52ac6e`): empty photo album message.
+    pub empty_album: String,
     pub empty_caption: String,
     pub move_earlier: String,
     pub move_later: String,
@@ -164,12 +171,15 @@ impl Default for AlbumStrings {
             done_tooltip: "Close".to_owned(),
             delete: "Delete".to_owned(),
             delete_tooltip: "Delete".to_owned(),
+            delete_confirm_title: "Delete?".to_owned(),
+            delete_confirm_body: "Delete this photo?".to_owned(),
             confirm_yes: "Yes".to_owned(),
             confirm_no: "No".to_owned(),
             first_tooltip: "First".to_owned(),
             prev_tooltip: "Previous".to_owned(),
             next_tooltip: "Next".to_owned(),
             last_tooltip: "Last".to_owned(),
+            empty_album: "Empty Album".to_owned(),
             empty_caption: "(empty)".to_owned(),
             move_earlier: "Move <".to_owned(),
             move_later: "Move >".to_owned(),
@@ -182,7 +192,7 @@ impl Default for AlbumStrings {
 
 impl AlbumStrings {
     /// Loads localized Photo Album strings from `GameData/UIText.iff`
-    /// (`STR# 140`, `141`, `142`, and `154`). Missing entries keep their
+    /// (`STR# 140`, `144`, `142`, and `154`). Missing entries keep their
     /// concise default fallback labels.
     pub fn load_from_install(install: &Install, language: u8) -> Result<Self> {
         let path = install
@@ -202,9 +212,10 @@ impl AlbumStrings {
         {
             strings.title = s;
         }
-        // `STR# 144`: each button's position, label and tooltip in turn
-        // (Done 0-2, Delete 3-5, Previous 6-7, Next 8-9, First 10-11, Last
-        // 12-13).
+        // `STR# 144` (`0x52a689..0x52ac7a`): each button's position, label and
+        // tooltip in turn (Done 0-2, Delete 3-5, Previous 6-7, Next 8-9, First
+        // 10-11, Last 12-13), followed by delete confirmation title/body
+        // (20-21) and empty-album text (22).
         if let Some(table) = read_table(SCRAPBOOK_STRINGS) {
             if let Some(s) = lookup_clean(&table, 1, language) {
                 strings.done = s;
@@ -229,6 +240,15 @@ impl AlbumStrings {
             }
             if let Some(s) = lookup_clean(&table, 13, language) {
                 strings.last_tooltip = s;
+            }
+            if let Some(s) = lookup_clean(&table, 20, language) {
+                strings.delete_confirm_title = s;
+            }
+            if let Some(s) = lookup_clean(&table, 21, language) {
+                strings.delete_confirm_body = s;
+            }
+            if let Some(s) = lookup_clean(&table, 22, language) {
+                strings.empty_album = s;
             }
         }
         if let Some(table) = read_table(DIALOG_BUTTON_STRINGS) {
@@ -541,6 +561,7 @@ impl PhotoAlbumDialog {
     pub fn sync_snapshot(&mut self, snapshot: &AlbumSnapshot) {
         if snapshot.entries.is_empty() {
             self.selected_id = None;
+            self.focus = None;
             self.draft_title.clear();
             self.draft_caption.clear();
             self.title_cursor = 0;
@@ -727,20 +748,22 @@ impl PhotoAlbumDialog {
             let btn_done = Rect::new(mx + 129, my + 512, 130, 41);
             let btn_delete = Rect::new(mx + 442, my + 511, 130, 41);
 
-            // Inline delete confirmation replaces `btn_delete` cleanly without overlapping `btn_done`.
-            let confirm_bar = Rect::new(mx + 392, my + 514, 230, 36);
-            let confirm_btn_w = 54;
+            // Inline delete confirmation replaces `btn_delete` cleanly without overlapping `btn_done`,
+            // sized wide enough (`300 px` text area) to display both `STR# 144[20]` title and the full
+            // shipped `STR# 144[21]` body without clipping (`0x52b07a..0x52b091`).
+            let confirm_bar = Rect::new(mx + 266, my + 511, 424, 41);
+            let confirm_btn_w = 50;
             let btn_confirm_no = Rect::new(
                 confirm_bar.x + confirm_bar.width - confirm_btn_w - 4,
-                confirm_bar.y + 4,
+                confirm_bar.y + 6,
                 confirm_btn_w,
-                confirm_bar.height - 8,
+                confirm_bar.height - 12,
             );
             let btn_confirm_yes = Rect::new(
                 btn_confirm_no.x - confirm_btn_w - 4,
-                confirm_bar.y + 4,
+                confirm_bar.y + 6,
                 confirm_btn_w,
-                confirm_bar.height - 8,
+                confirm_bar.height - 12,
             );
 
             return AlbumLayout {
@@ -888,24 +911,27 @@ impl PhotoAlbumDialog {
             height: action_row_h,
         };
 
+        // Span full modal width inside padding so both `STR# 144[20]` title and
+        // `STR# 144[21]` body fit on two lines without clipping even at 640×480.
+        let confirm_bar_h = 40;
         let confirm_bar = Rect {
-            x: right_x,
-            y: row2_y,
-            width: right_w,
-            height: action_row_h,
+            x: mx + pad,
+            y: content_bottom - confirm_bar_h,
+            width: modal_w - pad * 2,
+            height: confirm_bar_h,
         };
         let confirm_btn_w = 50;
         let btn_confirm_no = Rect {
-            x: confirm_bar.x + confirm_bar.width - confirm_btn_w - 3,
-            y: confirm_bar.y + 2,
+            x: confirm_bar.x + confirm_bar.width - confirm_btn_w - 4,
+            y: confirm_bar.y + 6,
             width: confirm_btn_w,
-            height: confirm_bar.height - 4,
+            height: confirm_bar.height - 12,
         };
         let btn_confirm_yes = Rect {
             x: btn_confirm_no.x - confirm_btn_w - 4,
-            y: confirm_bar.y + 2,
+            y: confirm_bar.y + 6,
             width: confirm_btn_w,
-            height: confirm_bar.height - 4,
+            height: confirm_bar.height - 12,
         };
 
         AlbumLayout {
@@ -939,6 +965,17 @@ impl PhotoAlbumDialog {
         }
         if layout.btn_done.contains(pos[0], pos[1]) {
             return Some(ControlId::Done);
+        }
+        if let Some(pending) = self.pending_delete {
+            if layout.btn_confirm_yes.contains(pos[0], pos[1]) {
+                return Some(ControlId::ConfirmDeleteYes(pending));
+            }
+            if layout.btn_confirm_no.contains(pos[0], pos[1]) {
+                return Some(ControlId::ConfirmDeleteNo);
+            }
+            if layout.confirm_bar.contains(pos[0], pos[1]) {
+                return None;
+            }
         }
         if layout.btn_first.contains(pos[0], pos[1]) {
             return Some(ControlId::First);
@@ -1558,7 +1595,7 @@ impl PhotoAlbumDialog {
                 frame,
                 art.font(10),
                 layout.photo_viewport,
-                &self.strings.empty_caption,
+                &self.strings.empty_album,
                 TEXT_MUTED,
             );
         }
@@ -1683,14 +1720,24 @@ impl PhotoAlbumDialog {
             if let Some(pending) = self.pending_delete {
                 frame.fill(layout.confirm_bar, CONFIRM_BG);
                 draw_outline(frame, layout.confirm_bar, CONFIRM_BORDER);
+                let text_w = (layout.btn_confirm_yes.x - layout.confirm_bar.x - 12).max(20);
                 draw_text_clipped(
                     frame,
                     art.font(10),
                     layout.confirm_bar.x + 8,
-                    layout.confirm_bar.y + 10,
-                    (layout.btn_confirm_yes.x - layout.confirm_bar.x - 12).max(20),
-                    &format!("{}?", self.strings.delete),
+                    layout.confirm_bar.y + 5,
+                    text_w,
+                    &self.strings.delete_confirm_title,
                     TEXT_WARNING,
+                );
+                draw_text_clipped(
+                    frame,
+                    art.font(9),
+                    layout.confirm_bar.x + 8,
+                    layout.confirm_bar.y + 21,
+                    text_w,
+                    &self.strings.delete_confirm_body,
+                    TEXT_NORMAL,
                 );
                 self.draw_button(
                     frame,
@@ -1722,14 +1769,24 @@ impl PhotoAlbumDialog {
         } else if let Some(pending) = self.pending_delete {
             frame.fill(layout.confirm_bar, CONFIRM_BG);
             draw_outline(frame, layout.confirm_bar, CONFIRM_BORDER);
+            let text_w = (layout.btn_confirm_yes.x - layout.confirm_bar.x - 12).max(20);
             draw_text_clipped(
                 frame,
                 art.font(10),
-                layout.confirm_bar.x + 6,
-                layout.confirm_bar.y + 6,
-                (layout.btn_confirm_yes.x - layout.confirm_bar.x - 10).max(20),
-                &format!("{}?", self.strings.delete),
+                layout.confirm_bar.x + 8,
+                layout.confirm_bar.y + 5,
+                text_w,
+                &self.strings.delete_confirm_title,
                 TEXT_WARNING,
+            );
+            draw_text_clipped(
+                frame,
+                art.font(9),
+                layout.confirm_bar.x + 8,
+                layout.confirm_bar.y + 21,
+                text_w,
+                &self.strings.delete_confirm_body,
+                TEXT_NORMAL,
             );
             self.draw_button(
                 frame,
@@ -1942,6 +1999,9 @@ impl PhotoAlbumDialog {
         let max_w = (rect.width - 12).max(24);
         let visible = caption_visible_lines(&rect, font);
 
+        if !enabled {
+            return;
+        }
         if self.draft_caption.is_empty() && !focused {
             draw_text_clipped(
                 frame,

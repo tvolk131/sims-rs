@@ -159,6 +159,11 @@ pub enum LifecycleError {
         house: u32,
         zoning: Option<i32>,
     },
+    /// Active tutorial house (`SIMI` global 26 != 0); families may not move in
+    /// (`0x558614`, `0x556128`).
+    LotIsTutorial {
+        house: u32,
+    },
     LotOccupied {
         house: u32,
         family: u16,
@@ -219,6 +224,10 @@ impl fmt::Display for LifecycleError {
             Self::LotNotResidential { house, zoning } => write!(
                 f,
                 "house {house} is not zoned residential (zoning: {zoning:?})"
+            ),
+            Self::LotIsTutorial { house } => write!(
+                f,
+                "house {house} is a tutorial lot; families may not move into it"
             ),
             Self::LotOccupied { house, family } => {
                 write!(f, "house {house} is already occupied by family {family}")
@@ -1478,6 +1487,15 @@ pub fn lot_price(
     house: u32,
     arch_multiplier: f32,
 ) -> Result<i32, LifecycleError> {
+    Ok(lot_price_and_tutorial(store, neighborhood_id, house, arch_multiplier)?.0)
+}
+
+fn lot_price_and_tutorial(
+    store: &NeighborhoodStore,
+    neighborhood_id: &str,
+    house: u32,
+    arch_multiplier: f32,
+) -> Result<(i32, bool), LifecycleError> {
     let snapshot = store
         .load_lot_snapshot(neighborhood_id, house)?
         .ok_or_else(|| LifecycleError::NeighborhoodNotFound(neighborhood_id.to_owned()))?;
@@ -1485,11 +1503,15 @@ pub fn lot_price(
         let saved = Saved::decode(&saved_bytes)
             .map_err(|e| LifecycleError::Lot(format!("decoding saved house {house}: {e}")))?;
         let budget = &saved.world.budget;
-        return Ok(lot_total_value(
-            budget.lot_value,
-            budget.objects_value,
-            budget.architecture_value,
-            arch_multiplier,
+        let tutorial = saved.world.globals.get(GLOBAL_26).copied().unwrap_or(0) != 0;
+        return Ok((
+            lot_total_value(
+                budget.lot_value,
+                budget.objects_value,
+                budget.architecture_value,
+                arch_multiplier,
+            ),
+            tutorial,
         ));
     }
     let Some(base_bytes) = snapshot.base_house else {
@@ -1511,11 +1533,15 @@ pub fn lot_price(
         })?;
     let sim = sims_formats::lot::Simulator::parse(iff.data(chunk))
         .map_err(|e| LifecycleError::Lot(format!("{neighborhood_id} House{house:02} SIMI: {e}")))?;
-    Ok(lot_total_value(
-        sim.lot_value,
-        sim.objects_value,
-        sim.architecture_value,
-        arch_multiplier,
+    let tutorial = sim.globals.get(GLOBAL_26).copied().unwrap_or(0) != 0;
+    Ok((
+        lot_total_value(
+            sim.lot_value,
+            sim.objects_value,
+            sim.architecture_value,
+            arch_multiplier,
+        ),
+        tutorial,
     ))
 }
 
@@ -1749,13 +1775,17 @@ fn move_in_inner(
     if house == 0 || zoning != Some(1) {
         return Err(LifecycleError::LotNotResidential { house, zoning });
     }
+    let (required, is_tutorial) =
+        lot_price_and_tutorial(store, neighborhood_id, house, arch_multiplier)?;
+    if is_tutorial {
+        return Err(LifecycleError::LotIsTutorial { house });
+    }
     if let Some((occupant, _)) = stored.family_in(house) {
         return Err(LifecycleError::LotOccupied {
             house,
             family: occupant,
         });
     }
-    let required = lot_price(store, neighborhood_id, house, arch_multiplier)?;
     let budget_before = family.budget;
     if budget_before < required {
         return Err(LifecycleError::InsufficientFunds {
@@ -3379,11 +3409,59 @@ fn boot_from_base_house(
         world
             .apply_context(context)
             .map_err(|e| LifecycleError::Lot(e.to_string()))?;
-        load.created = interpreter
-            .resize(&mut world)
-            .map_err(|e| LifecycleError::Lot(e.to_string()))?
-            .created
-            .len();
+        // Match `boot.rs:1721..1766`: Vacation lots (40..=48) run `Find Location For`
+        // inside controller init during resize, which reads the bare-lot room map and
+        // architecture arrays (`0, 1/101, 2/102, 3/103, 8/108`) that 1.91 holds from startup.
+        let requested = match world.globals.get(23).copied().unwrap_or(0) {
+            0 => sims_sim::FULL_SIZE,
+            size => size,
+        };
+        if requested >= 4 && requested < world.size {
+            let full = usize::from(sims_sim::FULL_SIZE as u16);
+            let bare = |stride, fill| sims_formats::lot::Array {
+                width: full,
+                height: full,
+                stride,
+                encoding: 0,
+                data: vec![fill; full * full * stride],
+            };
+            for (id, stride, fill) in [
+                (0u16, 4usize, 0u8),
+                (1, 2, 0),
+                (2, 14, 0),
+                (3, 2, 0),
+                (4, 1, 0),
+                (6, 1, 0),
+                (7, 1, 0),
+                (8, 1, 0),
+                (9, 1, 0xff),
+                (10, 1, 0xff),
+                (101, 2, 0),
+                (102, 14, 0),
+                (103, 2, 0),
+                (108, 1, 0),
+            ] {
+                world.arrays.insert(id, bare(stride, fill));
+            }
+            world.size = requested;
+            world
+                .rebuild_rooms()
+                .map_err(|e| LifecycleError::Lot(e.to_string()))?;
+            if let Some(slot) = world.globals.get_mut(27) {
+                *slot = 0;
+            }
+            load.created = interpreter
+                .reconcile_controllers(&mut world)
+                .map_err(|e| LifecycleError::Lot(e.to_string()))?
+                .created
+                .len();
+        } else {
+            load.created = interpreter
+                .resize(&mut world)
+                .map_err(|e| LifecycleError::Lot(e.to_string()))?
+                .created
+                .len();
+        }
         world
             .clear_family()
             .map_err(|e| LifecycleError::Lot(e.to_string()))?;
@@ -3392,6 +3470,7 @@ fn boot_from_base_house(
             .clear(&mut world)
             .map_err(|e| LifecycleError::Lot(e.to_string()))?
             .len();
+        world.arrays.clear();
         let version = file
             .version()
             .ok_or_else(|| LifecycleError::Lot("house has no HOUS 1 version".into()))?;
@@ -4255,8 +4334,27 @@ pub fn evict(
     neighborhood_id: &str,
     house: u32,
 ) -> Result<EvictReport, LifecycleError> {
-    let (report, budget_after) =
-        evict_or_bulldoze(install_root, store, neighborhood_id, house, false)?;
+    evict_fenced(install_root, store, neighborhood_id, house, None)
+}
+
+/// Evicts the household occupying `house` only if the store's neighborhood
+/// still matches `expected_origin` `(instance_id, revision)` when provided.
+pub fn evict_fenced(
+    install_root: &Path,
+    store: &NeighborhoodStore,
+    neighborhood_id: &str,
+    house: u32,
+    expected_origin: Option<(u128, u64)>,
+) -> Result<EvictReport, LifecycleError> {
+    let (report, budget_after) = evict_or_bulldoze(
+        install_root,
+        store,
+        neighborhood_id,
+        house,
+        false,
+        expected_origin,
+        false,
+    )?;
     let family = report
         .evicted_family
         .ok_or(LifecycleError::LotUnoccupied { house })?;
@@ -4271,6 +4369,29 @@ pub fn evict(
     })
 }
 
+/// Runs destination eviction cleanup (`"evict lot"` + valued object cleanup
+/// without demolishing architecture) on `house`, succeeding even if the
+/// visiting household's `secondary_house` was already cleared by an earlier
+/// fenced `abort_active_trip_fenced` step.
+pub fn clean_destination_fenced(
+    install_root: &Path,
+    store: &NeighborhoodStore,
+    neighborhood_id: &str,
+    house: u32,
+    expected_origin: Option<(u128, u64)>,
+) -> Result<BulldozeReport, LifecycleError> {
+    Ok(evict_or_bulldoze(
+        install_root,
+        store,
+        neighborhood_id,
+        house,
+        false,
+        expected_origin,
+        true,
+    )?
+    .0)
+}
+
 /// Bulldozes `house` (`0x42737e` with `bulldoze = true`), evicting any
 /// occupying household first (with the exact same refund as [`evict`]), then
 /// removing all remaining non-locked build objects, clearing all non-`0x20`
@@ -4282,7 +4403,28 @@ pub fn bulldoze(
     neighborhood_id: &str,
     house: u32,
 ) -> Result<BulldozeReport, LifecycleError> {
-    Ok(evict_or_bulldoze(install_root, store, neighborhood_id, house, true)?.0)
+    bulldoze_fenced(install_root, store, neighborhood_id, house, None)
+}
+
+/// Bulldozes `house` only if the store's neighborhood still matches
+/// `expected_origin` `(instance_id, revision)` when provided.
+pub fn bulldoze_fenced(
+    install_root: &Path,
+    store: &NeighborhoodStore,
+    neighborhood_id: &str,
+    house: u32,
+    expected_origin: Option<(u128, u64)>,
+) -> Result<BulldozeReport, LifecycleError> {
+    Ok(evict_or_bulldoze(
+        install_root,
+        store,
+        neighborhood_id,
+        house,
+        true,
+        expected_origin,
+        true,
+    )?
+    .0)
 }
 
 fn evict_or_bulldoze(
@@ -4291,10 +4433,22 @@ fn evict_or_bulldoze(
     neighborhood_id: &str,
     house: u32,
     bulldoze: bool,
+    expected_origin: Option<(u128, u64)>,
+    allow_unoccupied: bool,
 ) -> Result<(BulldozeReport, i32), LifecycleError> {
     let snapshot = store
         .load_lot_snapshot(neighborhood_id, house)?
         .ok_or_else(|| LifecycleError::NeighborhoodNotFound(neighborhood_id.to_owned()))?;
+    if let Some((expected_instance_id, expected_revision)) = expected_origin
+        && (snapshot.neighborhood.instance_id != expected_instance_id
+            || snapshot.neighborhood.revision != expected_revision)
+    {
+        return Err(LifecycleError::StaleNeighborhood {
+            neighborhood: neighborhood_id.to_owned(),
+            expected_revision,
+            current_revision: snapshot.neighborhood.revision,
+        });
+    }
     if snapshot.saved_lot.is_none() && snapshot.base_house.is_none() {
         return Err(LifecycleError::HouseNotFound {
             neighborhood: neighborhood_id.to_owned(),
@@ -4312,7 +4466,7 @@ fn evict_or_bulldoze(
         .stored
         .family_in(house)
         .map(|(id, f)| (id, f.clone()));
-    if evicted.is_none() && !bulldoze {
+    if evicted.is_none() && !bulldoze && !allow_unoccupied {
         return Err(LifecycleError::LotUnoccupied { house });
     }
     let saved_lot = snapshot.saved_lot;
@@ -4618,13 +4772,23 @@ fn evict_or_bulldoze(
         }
         if let Some(stored_fam) = stored.families.get_mut(&family_id) {
             if cleared_secondary {
+                // `0x427920..0x427932`: returning a destination visitor clears both
+                // `secondary_house` and family flag bit 3 (`0x8`) in both `stored`
+                // and `lot.world.family_flags` so `write_back_world` preserves it.
                 stored_fam.set_secondary_house(0);
+                stored_fam.flags &= !FAMILY_FLAG_BIT_3;
+                if let Some(wf) = lot.world.family_flags.get_mut(&i32::from(family_id)) {
+                    *wf &= !FAMILY_FLAG_BIT_3;
+                }
             } else {
                 refund = stored_fam.architecture_value;
                 stored_fam.budget = funds_after_evict.wrapping_add(refund);
                 stored_fam.architecture_value = 0;
                 stored_fam.house = 0;
                 stored_fam.flags &= !(FAMILY_FLAG_BIT_3 | FAMILY_FLAG_NEW_MOVE_IN);
+                if let Some(wf) = lot.world.family_flags.get_mut(&i32::from(family_id)) {
+                    *wf &= !(FAMILY_FLAG_BIT_3 | FAMILY_FLAG_NEW_MOVE_IN);
+                }
             }
             evicted_budget_after = stored_fam.budget;
         }

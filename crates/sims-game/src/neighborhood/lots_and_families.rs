@@ -68,6 +68,7 @@ impl NeighborhoodShell {
         self.save_manager.close();
         self.save_manager_snapshot = None;
         self.save_manager_target_lot = None;
+        self.coop_lobby.close();
         self.close_import_family_picker();
         self.drop_credits_modal();
         self.nbhd_state.show_credits_button = destination_for_kind(kind).is_none();
@@ -105,6 +106,15 @@ impl NeighborhoodShell {
         self.nbhd_state.mode = NeighborhoodMode::Normal;
         self.nbhd_state.show_credits_button = destination_for_kind(kind).is_none();
         self.nbhd_state.hovered_lot = None;
+        self.dialog = None;
+        self.dialog_fade = DialogFadeState::hidden();
+        self.dialog_fade_was_animating = false;
+        self.close_photo_album();
+        self.close_travel_dialog();
+        self.save_manager.close();
+        self.save_manager_snapshot = None;
+        self.save_manager_target_lot = None;
+        self.coop_lobby.close();
         self.close_import_family_picker();
         self.drop_credits_modal();
         self.hovered_lot_id = None;
@@ -516,11 +526,20 @@ impl NeighborhoodShell {
     /// Executes Evict for the household occupying `house`, returning them to
     /// the Family Bin and refreshing map occupancy and Family Bin immediately.
     pub fn execute_evict(&mut self, house: u32) -> Result<EvictReport, String> {
-        let report = lifecycle::evict(
+        self.execute_evict_fenced(house, None)
+    }
+
+    pub(super) fn execute_evict_fenced(
+        &mut self,
+        house: u32,
+        expected_origin: Option<(u128, u64)>,
+    ) -> Result<EvictReport, String> {
+        let report = lifecycle::evict_fenced(
             &self.install_root,
             &self.store,
             &self.neighborhood_id,
             house,
+            expected_origin,
         )
         .map_err(|e| e.to_string())?;
         self.refresh_from_store()?;
@@ -533,11 +552,20 @@ impl NeighborhoodShell {
     /// REDB map thumbnail goes in the bulldoze's own transaction
     /// ([`lifecycle::bulldoze`]); only the cached copy is dropped here.
     pub fn execute_bulldoze(&mut self, house: u32) -> Result<BulldozeReport, String> {
-        let report = lifecycle::bulldoze(
+        self.execute_bulldoze_fenced(house, None)
+    }
+
+    pub(super) fn execute_bulldoze_fenced(
+        &mut self,
+        house: u32,
+        expected_origin: Option<(u128, u64)>,
+    ) -> Result<BulldozeReport, String> {
+        let report = lifecycle::bulldoze_fenced(
             &self.install_root,
             &self.store,
             &self.neighborhood_id,
             house,
+            expected_origin,
         )
         .map_err(|e| e.to_string())?;
         if let Ok(lot_id) = u16::try_from(house) {
@@ -545,7 +573,136 @@ impl NeighborhoodShell {
                 .remove(&(self.neighborhood_id.clone(), lot_id));
         }
         self.refresh_from_store()?;
+        // `0x4e29c8 -> 0x4e18b5`: evicting via bulldoze also triggers option-gated HTML export.
+        if let Some(evicted_family) = report.evicted_family {
+            self.export_html_after_evict(evicted_family);
+        }
         Ok(report)
+    }
+
+    /// Returns a household visiting destination `lot_id` back to `home_house`
+    /// (`0x56a3a6 -> 0x4e29db -> 0x4278a0`), verifying `fence` against the
+    /// Returns a household visiting destination `lot_id` back to `home_house`
+    /// (`0x56a3a6 -> 0x4e29db -> 0x4278a0`), verifying `fence` against every
+    /// write via the original dialog fence or the exact `(instance_id, revision)`
+    /// returned by the prior checked commit, clearing both `secondary_house`
+    /// and family flag bit 3 (`0x427920..0x427932`), and running destination
+    /// eviction cleanup with optional demolition (`0x4279d3`).
+    pub(super) fn execute_vacation_return_and_optional_bulldoze(
+        &mut self,
+        lot_id: u16,
+        home_house: u32,
+        fence: RezoneFence,
+        bulldoze: bool,
+    ) -> Result<(), String> {
+        let house = u32::from(lot_id);
+        let house_i32 = i32::from(lot_id);
+        let snapshot = self
+            .store
+            .load_lot_snapshot(&self.neighborhood_id, house)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("neighborhood {:?} not found", self.neighborhood_id))?;
+        let live = lot_fence(&snapshot.neighborhood, house);
+        if live != fence {
+            return Err("neighborhood changed while confirmation was open".to_owned());
+        }
+        let mut origin = (fence.instance_id, fence.revision);
+        let had_trvl =
+            vm_travel::inspect_active_trip(&self.store, &self.neighborhood_id, home_house)
+                .map_err(|e| e.to_string())?
+                .is_some();
+        if had_trvl {
+            // Unwrap the frozen `TRVL` home lot under the exact dialog fence,
+            // then advance `origin` strictly from the commit's returned version.
+            let (_ret, committed) = vm_travel::abort_active_trip_fenced(
+                &self.install_root,
+                &self.store,
+                &self.neighborhood_id,
+                home_house,
+                &[],
+                Frames::default(),
+                Some(origin),
+            )
+            .map_err(|e| e.to_string())?;
+            if committed.0 != fence.instance_id {
+                return Err("neighborhood instance changed while aborting active trip".to_owned());
+            }
+            origin = committed;
+
+            // Clear `FAMILY_FLAG_BIT_3` (`0x427920..0x427932`) and any remaining
+            // `secondary_house == lot_id` link under the exact post-abort `origin`.
+            let mut nh = self
+                .store
+                .load_neighborhood(&self.neighborhood_id)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("neighborhood {:?} not found", self.neighborhood_id))?;
+            if (nh.instance_id, nh.revision) != origin {
+                return Err("neighborhood changed while returning visiting household".to_owned());
+            }
+            let mut changed = false;
+            for fam in nh.families.values_mut() {
+                if (fam.house == i32::try_from(home_house).unwrap_or(-1)
+                    || fam.secondary_house() == house_i32)
+                    && (fam.secondary_house() == house_i32
+                        || (fam.flags & sims_sim::neighborhood_store::FAMILY_FLAG_BIT_3) != 0)
+                {
+                    if fam.secondary_house() == house_i32 && fam.house != house_i32 {
+                        fam.set_secondary_house(0);
+                    }
+                    fam.flags &= !sims_sim::neighborhood_store::FAMILY_FLAG_BIT_3;
+                    changed = true;
+                }
+            }
+            if changed {
+                nh.revision = nh.revision.saturating_add(1);
+                origin = match self
+                    .store
+                    .save_neighborhood_checked(&self.neighborhood_id, origin.0, origin.1, &nh)
+                    .map_err(|e| e.to_string())?
+                {
+                    Ok(committed_ver) => committed_ver,
+                    Err(_) => {
+                        return Err(
+                            "neighborhood changed while clearing visiting household flags"
+                                .to_owned(),
+                        );
+                    }
+                };
+            }
+            if bulldoze {
+                self.execute_bulldoze_fenced(house, Some(origin))?;
+            } else {
+                lifecycle::clean_destination_fenced(
+                    &self.install_root,
+                    &self.store,
+                    &self.neighborhood_id,
+                    house,
+                    Some(origin),
+                )
+                .map_err(|e| e.to_string())?;
+                self.refresh_from_store()?;
+            }
+            return Ok(());
+        }
+
+        // Single atomic fenced transaction when no `TRVL` envelope is active:
+        // `evict_fenced` / `bulldoze_fenced` validates `origin` (`fence`), clears
+        // both `secondary_house` and `FAMILY_FLAG_BIT_3` (`0x427920..0x427932`),
+        // runs destination `"evict lot"` cleanup, and optionally demolishes.
+        if bulldoze {
+            self.execute_bulldoze_fenced(house, Some(origin))?;
+        } else {
+            lifecycle::evict_fenced(
+                &self.install_root,
+                &self.store,
+                &self.neighborhood_id,
+                house,
+                Some(origin),
+            )
+            .map_err(|e| e.to_string())?;
+            self.refresh_from_store()?;
+        }
+        Ok(())
     }
 
     /// Permanently removes a Family Bin household from the active neighborhood

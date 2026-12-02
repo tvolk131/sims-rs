@@ -3236,7 +3236,39 @@ pub fn abort_active_trip(
         home_house,
         answers,
         frames,
+        None,
     )
+}
+
+/// [`abort_active_trip`] fenced against an expected `(instance_id, revision)`
+/// origin so a stale confirmation cannot abort a trip in a replaced or mutated
+/// neighborhood, returning the restored home lot along with the exact committed
+/// `(instance_id, revision)` written by the checked store transaction.
+pub fn abort_active_trip_fenced(
+    install_root: &Path,
+    store: &NeighborhoodStore,
+    neighborhood_id: &str,
+    home_house: u32,
+    answers: &[u8],
+    frames: Frames,
+    expected_origin: Option<(u128, u64)>,
+) -> Result<(ReturnResult, (u128, u64)), TravelError> {
+    let ret = abort_active_trip_in(
+        Base::Root(install_root),
+        store,
+        neighborhood_id,
+        home_house,
+        answers,
+        frames,
+        expected_origin,
+    )?;
+    let origin = ret
+        .home_lot
+        .neighborhood_origin
+        .as_ref()
+        .map(|o| (o.instance_id, o.revision))
+        .ok_or_else(|| TravelError::Lot("aborted trip missing committed origin".to_owned()))?;
+    Ok((ret, origin))
 }
 
 /// [`abort_active_trip`] with the install read from `cache`, warm in memory, rather
@@ -3257,6 +3289,7 @@ pub fn abort_active_trip_with_cache(
         home_house,
         answers,
         frames,
+        None,
     )
 }
 
@@ -3267,10 +3300,29 @@ fn abort_active_trip_in(
     home_house: u32,
     answers: &[u8],
     frames: Frames,
+    expected_origin: Option<(u128, u64)>,
 ) -> Result<ReturnResult, TravelError> {
     let home_snapshot = store
         .load_lot_snapshot(neighborhood_id, home_house)?
         .ok_or_else(|| TravelError::NeighborhoodNotFound(neighborhood_id.to_owned()))?;
+    if let Some((expected_instance_id, expected_revision)) = expected_origin {
+        if home_snapshot.neighborhood.instance_id != expected_instance_id {
+            return Err(TravelError::NeighborhoodMismatch {
+                expected: format!("{neighborhood_id}#{expected_instance_id:032x}"),
+                actual: format!(
+                    "{neighborhood_id}#{:032x}",
+                    home_snapshot.neighborhood.instance_id
+                ),
+            });
+        }
+        if home_snapshot.neighborhood.revision != expected_revision {
+            return Err(TravelError::StaleNeighborhood {
+                neighborhood: neighborhood_id.to_owned(),
+                expected_revision,
+                current_revision: home_snapshot.neighborhood.revision,
+            });
+        }
+    }
     let Some(bytes) = home_snapshot.saved_lot.as_deref() else {
         return Err(TravelError::SessionMismatch(format!(
             "house {home_house} has no active away-from-home trip"

@@ -221,6 +221,32 @@ impl NeighborhoodShell {
                     self.nbhd_state.mode = NeighborhoodMode::Normal;
                     return ShellOutcome::redraw();
                 };
+                // `cWinMagicTown::MoveInClick` (`0x5560d7..0x5560e5 -> 0x5562d9`):
+                // non-residential lots outside `90..=92` on `NeighborhoodKind::MagicTown`
+                // show the dedicated `STR# 132[22..23]` notice before other checks.
+                if self.kind == NeighborhoodKind::MagicTown && !(90..=92).contains(&lot_id) {
+                    let title = DialogStrings::get(&self.dialogs.move_in, 22, "Community");
+                    let body = DialogStrings::get(&self.dialogs.move_in, 23, "Not residential.");
+                    self.open_dialog(
+                        ShellDialogKind::Notice,
+                        Message::notice(title, body, self.dialogs.ok())
+                            .with_frame(FrameStyle::Generic),
+                    );
+                    return ShellOutcome::redraw();
+                }
+                let meta = self.lot_meta.get(&lot_id);
+                // `0x558614..0x558627`, `0x556128..0x556143`: tutorial lots
+                // refuse Move-In with `STR# 132[16..17]` before zoning/occupancy/funds.
+                if meta.is_some_and(|m| m.tutorial) {
+                    let title = DialogStrings::get(&self.dialogs.move_in, 16, "Tutorial");
+                    let body = DialogStrings::get(&self.dialogs.move_in, 17, "Tutorial lot.");
+                    self.open_dialog(
+                        ShellDialogKind::Notice,
+                        Message::notice(title, body, self.dialogs.ok())
+                            .with_frame(FrameStyle::Generic),
+                    );
+                    return ShellOutcome::redraw();
+                }
                 let is_res = self.stored.is_residential(u32::from(lot_id));
                 if !is_res {
                     let title = DialogStrings::get(&self.dialogs.move_in, 12, "Community");
@@ -242,12 +268,19 @@ impl NeighborhoodShell {
                     );
                     return ShellOutcome::redraw();
                 }
-                let meta = self.lot_meta.get(&lot_id);
                 let cost = meta.map_or(0, |m| m.house_cost);
                 let magic_cost = self.magic_cost_for_lot(lot_id);
                 let has_house = meta.is_some_and(|m| m.has_house);
+                // `0x5586ab -> 0x558686`, `0x55618b..0x5561bc -> 0x55623a`:
+                // insufficient funds or secondary currency opens `STR# 132[2..3]`.
                 if family_funds < cost || (magic_cost > 0 && family_magic_coins < magic_cost) {
-                    // Hover card already explains insufficient Simoleons or MagiCoins.
+                    let title = DialogStrings::get(&self.dialogs.move_in, 2, "Refused");
+                    let body = DialogStrings::get(&self.dialogs.move_in, 3, "Cannot afford.");
+                    self.open_dialog(
+                        ShellDialogKind::Notice,
+                        Message::notice(title, body, self.dialogs.ok())
+                            .with_frame(FrameStyle::Generic),
+                    );
                     return ShellOutcome::redraw();
                 }
                 let (title_idx, body_idx) = if has_house { (0, 1) } else { (6, 7) };
@@ -261,7 +294,125 @@ impl NeighborhoodShell {
                 ShellOutcome::redraw()
             }
             NeighborhoodMode::Bulldoze => {
-                if let Some((fam_id, fam)) = self.stored.family_in(u32::from(lot_id)) {
+                let house = u32::from(lot_id);
+                let house_i32 = i32::from(lot_id);
+                let _ = self.refresh_from_store();
+                let snapshot = match self.store.load_lot_snapshot(&self.neighborhood_id, house) {
+                    Ok(Some(snapshot)) => snapshot,
+                    Ok(None) => {
+                        self.note =
+                            Some(format!("neighborhood {:?} not found", self.neighborhood_id));
+                        let title = DialogStrings::get(&self.dialogs.bulldoze, 10, "Error");
+                        let body =
+                            DialogStrings::get(&self.dialogs.bulldoze, 11, "Operation failed.");
+                        self.open_dialog(
+                            ShellDialogKind::Notice,
+                            Message::notice(title, body, self.dialogs.ok())
+                                .with_frame(FrameStyle::Generic),
+                        );
+                        return ShellOutcome::redraw();
+                    }
+                    Err(e) => {
+                        self.note = Some(format!("Bulldoze failed: {e}"));
+                        let title = DialogStrings::get(&self.dialogs.bulldoze, 10, "Error");
+                        let body =
+                            DialogStrings::get(&self.dialogs.bulldoze, 11, "Operation failed.");
+                        self.open_dialog(
+                            ShellDialogKind::Notice,
+                            Message::notice(title, body, self.dialogs.ok())
+                                .with_frame(FrameStyle::Generic),
+                        );
+                        return ShellOutcome::redraw();
+                    }
+                };
+                let fence = lot_fence(&snapshot.neighborhood, house);
+                let is_tutorial = lot_tutorial_flag(
+                    snapshot.saved_lot.as_deref(),
+                    snapshot.base_house.as_deref(),
+                );
+                // `0x55c787..0x55c790`, `STR# 131[12..13]`: refuse bulldozing
+                // or evicting an active tutorial lot.
+                if is_tutorial {
+                    let title = DialogStrings::get(&self.dialogs.bulldoze, 12, "Refused");
+                    let body =
+                        DialogStrings::get(&self.dialogs.bulldoze, 13, "Cannot bulldoze tutorial.");
+                    self.open_dialog(
+                        ShellDialogKind::Notice,
+                        Message::notice(title, body, self.dialogs.ok())
+                            .with_frame(FrameStyle::Generic),
+                    );
+                    return ShellOutcome::redraw();
+                }
+                // `0x5589bc`, `0x552be6`: the built check follows `SIMI` global 22
+                // (`+0x18` on the lot record), not positive value heuristics.
+                let built = lot_built_flag(
+                    snapshot.saved_lot.as_deref(),
+                    snapshot.base_house.as_deref(),
+                );
+                // `0x558817..0x55885b`, `0x552a20..0x552abe`: refuse eviction/bulldoze
+                // while a household living on `lot_id` is away on a trip (`STR# 131[17]`/`[16]`).
+                let resident_away = snapshot
+                    .neighborhood
+                    .families
+                    .values()
+                    .any(|f| f.house == house_i32 && f.secondary_house() != 0)
+                    || snapshot
+                        .saved_lot
+                        .as_deref()
+                        .is_some_and(|bytes| bytes.len() >= 4 && &bytes[0..4] == b"TRVL");
+                if resident_away {
+                    let title = DialogStrings::get(&self.dialogs.bulldoze, 17, "Away");
+                    let body = DialogStrings::get(&self.dialogs.bulldoze, 16, "Family is away.");
+                    self.open_dialog(
+                        ShellDialogKind::Notice,
+                        Message::notice(title, body, self.dialogs.ok())
+                            .with_frame(FrameStyle::Generic),
+                    );
+                    return ShellOutcome::redraw();
+                }
+                // Destination visitor check:
+                // - `NeighborhoodKind::Vacation` (`0x56a317..0x56a329`): Yes/No confirmation
+                //   using `STR# 131[19]` (title) and `[18]` (body), chaining into optional
+                //   `STR# 131[14..15]` demolition and returning the family home (`0x56a3a6`).
+                // - Other destination maps (`0x5602e1..0x560379`): 1-button refusal
+                //   `STR# 131[19]` / `[20]`.
+                if let Some(visiting_fam) = snapshot
+                    .neighborhood
+                    .families
+                    .values()
+                    .find(|f| f.secondary_house() == house_i32 && f.house != house_i32)
+                {
+                    if self.kind == NeighborhoodKind::Vacation && visiting_fam.house > 0 {
+                        let title = DialogStrings::get(&self.dialogs.bulldoze, 19, "Visiting");
+                        let body =
+                            DialogStrings::get(&self.dialogs.bulldoze, 18, "Return family home?");
+                        self.open_dialog(
+                            ShellDialogKind::ConfirmVacationEvict {
+                                lot_id,
+                                home_house: visiting_fam.house as u32,
+                                built,
+                                fence,
+                            },
+                            Message::confirm(
+                                title,
+                                body,
+                                vec![self.dialogs.yes(), self.dialogs.no()],
+                            )
+                            .with_frame(FrameStyle::Generic),
+                        );
+                    } else {
+                        let title = DialogStrings::get(&self.dialogs.bulldoze, 19, "Visiting");
+                        let body =
+                            DialogStrings::get(&self.dialogs.bulldoze, 20, "Family is visiting.");
+                        self.open_dialog(
+                            ShellDialogKind::Notice,
+                            Message::notice(title, body, self.dialogs.ok())
+                                .with_frame(FrameStyle::Generic),
+                        );
+                    }
+                    return ShellOutcome::redraw();
+                }
+                if let Some((fam_id, fam)) = snapshot.neighborhood.family_in(house) {
                     let name = self
                         .family_names
                         .get(&fam_id)
@@ -272,16 +423,41 @@ impl NeighborhoodShell {
                     let tmpl = DialogStrings::get(&self.dialogs.bulldoze, 3, "%s (%s)");
                     let body = format_template(tmpl, &[&name, &worth]);
                     self.open_dialog(
-                        ShellDialogKind::ConfirmEvict { lot_id },
+                        ShellDialogKind::ConfirmEvict {
+                            lot_id,
+                            built,
+                            fence,
+                        },
                         Message::confirm(title, body, vec![self.dialogs.yes(), self.dialogs.no()])
                             .with_frame(FrameStyle::Generic),
                     );
                     return ShellOutcome::redraw();
                 }
-                let has_house = self.lot_meta.get(&lot_id).is_some_and(|m| m.has_house);
-                if !has_house {
-                    let title = DialogStrings::get(&self.dialogs.bulldoze, 4, "Bulldoze");
-                    let body = DialogStrings::get(&self.dialogs.bulldoze, 5, "Empty lot.");
+                let is_destination_map = destination_for_kind(self.kind).is_some();
+                if !built {
+                    // `0x56a1ab..0x56a1e2`: vacant unbuilt Vacation destination lots
+                    // exit without opening a modal dialog.
+                    if self.kind == NeighborhoodKind::Vacation {
+                        return ShellOutcome::redraw();
+                    }
+                    // Main map (`0x55888b..0x558897`, regardless of zoning) and
+                    // `NeighborhoodKind::MagicTown` residential lots `90..=92` (`0x552a7a`)
+                    // use `STR# 132[4..5]`; other destination lots (`0x54b688`, `0x565a12`)
+                    // use `STR# 131[4..5]`.
+                    let use_str_132 = !is_destination_map
+                        || (self.kind == NeighborhoodKind::MagicTown
+                            && (90..=92).contains(&lot_id));
+                    let (title, body) = if use_str_132 {
+                        (
+                            DialogStrings::get(&self.dialogs.move_in, 4, "Bulldoze"),
+                            DialogStrings::get(&self.dialogs.move_in, 5, "Empty lot."),
+                        )
+                    } else {
+                        (
+                            DialogStrings::get(&self.dialogs.bulldoze, 4, "Bulldoze"),
+                            DialogStrings::get(&self.dialogs.bulldoze, 5, "Empty lot."),
+                        )
+                    };
                     self.open_dialog(
                         ShellDialogKind::Notice,
                         Message::notice(title, body, self.dialogs.ok())
@@ -289,10 +465,14 @@ impl NeighborhoodShell {
                     );
                     return ShellOutcome::redraw();
                 }
-                let title = DialogStrings::get(&self.dialogs.bulldoze, 0, "Bulldoze");
-                let body = DialogStrings::get(&self.dialogs.bulldoze, 1, "Bulldoze?");
+                // Main map (`0x5588be`, regardless of zoning) uses `STR# 131[0..1]`;
+                // destination maps (`0x54b6bc`, `0x554943..0x55496a`, `0x565a46`)
+                // use `STR# 131[14..15]`.
+                let (title_idx, body_idx) = if is_destination_map { (14, 15) } else { (0, 1) };
+                let title = DialogStrings::get(&self.dialogs.bulldoze, title_idx, "Bulldoze");
+                let body = DialogStrings::get(&self.dialogs.bulldoze, body_idx, "Bulldoze?");
                 self.open_dialog(
-                    ShellDialogKind::ConfirmBulldoze { lot_id },
+                    ShellDialogKind::ConfirmBulldoze { lot_id, fence },
                     Message::confirm(title, body, vec![self.dialogs.yes(), self.dialogs.no()])
                         .with_frame(FrameStyle::Generic),
                 );
@@ -385,6 +565,58 @@ impl NeighborhoodShell {
             }
             return ShellOutcome::redraw();
         }
+        // `0x5589c4..0x558a65`, `0x552bee..0x552c96`: after confirming Evict on
+        // a built lot, answering Yes to the chained `STR# 131` prompt evicts AND
+        // bulldozes under `fence`; answering No (or Escape) still evicts the
+        // household while keeping the house standing.
+        if let ShellDialogKind::ConfirmEvictBulldoze { lot_id, fence } = dlg.kind {
+            let expected = Some((fence.instance_id, fence.revision));
+            let res = if button == 0 {
+                self.execute_bulldoze_fenced(u32::from(lot_id), expected)
+                    .map(|_| ())
+            } else {
+                self.execute_evict_fenced(u32::from(lot_id), expected)
+                    .map(|_| ())
+            };
+            if let Err(e) = res {
+                self.note = Some(format!(
+                    "{} failed: {e}",
+                    if button == 0 { "Bulldoze" } else { "Evict" }
+                ));
+                let title = DialogStrings::get(&self.dialogs.bulldoze, 10, "Error");
+                let body = DialogStrings::get(&self.dialogs.bulldoze, 11, "Operation failed.");
+                self.open_dialog(
+                    ShellDialogKind::Notice,
+                    Message::notice(title, body, self.dialogs.ok()).with_frame(FrameStyle::Generic),
+                );
+            }
+            return ShellOutcome::redraw();
+        }
+        // `0x56a335..0x56a3a6`: after confirming Vacation visitor eviction on a
+        // built lot, Yes returns the family home and demolishes the lot; No or
+        // Escape returns the family home while keeping the lot standing.
+        if let ShellDialogKind::ConfirmVacationEvictBulldoze {
+            lot_id,
+            home_house,
+            fence,
+        } = dlg.kind
+        {
+            if let Err(e) = self.execute_vacation_return_and_optional_bulldoze(
+                lot_id,
+                home_house,
+                fence,
+                button == 0,
+            ) {
+                self.note = Some(format!("Vacation eviction failed: {e}"));
+                let title = DialogStrings::get(&self.dialogs.bulldoze, 10, "Error");
+                let body = DialogStrings::get(&self.dialogs.bulldoze, 11, "Operation failed.");
+                self.open_dialog(
+                    ShellDialogKind::Notice,
+                    Message::notice(title, body, self.dialogs.ok()).with_frame(FrameStyle::Generic),
+                );
+            }
+            return ShellOutcome::redraw();
+        }
         if button != 0 {
             return ShellOutcome::redraw();
         }
@@ -397,24 +629,120 @@ impl NeighborhoodShell {
             ShellDialogKind::ConfirmMoveIn { family_id, lot_id } => {
                 if let Err(e) = self.execute_move_in(family_id, u32::from(lot_id)) {
                     self.note = Some(format!("Move-In failed: {e}"));
+                    let title = DialogStrings::get(&self.dialogs.move_in, 18, "Error");
+                    let body = DialogStrings::get(&self.dialogs.move_in, 19, "Could not move in.");
+                    self.open_dialog(
+                        ShellDialogKind::Notice,
+                        Message::notice(title, body, self.dialogs.ok())
+                            .with_frame(FrameStyle::Generic),
+                    );
                 }
                 ShellOutcome::redraw()
             }
-            ShellDialogKind::ConfirmEvict { lot_id } => {
-                if let Err(e) = self.execute_evict(u32::from(lot_id)) {
+            ShellDialogKind::ConfirmEvict {
+                lot_id,
+                built,
+                fence,
+            } => {
+                // `0x5589bc..0x5589e1`, `0x552bee..0x552c05`, `0x554943..0x55496a`:
+                // if the lot's built flag (`SIMI` global 22) is set, chain into
+                // `STR# 131[0..1]` on the main map or `STR# 131[14..15]` on
+                // destination maps before running `0x4e2991(lot, bulldoze)`.
+                if built {
+                    let (title_idx, body_idx) = if destination_for_kind(self.kind).is_some() {
+                        (14, 15)
+                    } else {
+                        (0, 1)
+                    };
+                    let title = DialogStrings::get(&self.dialogs.bulldoze, title_idx, "Bulldoze");
+                    let body = DialogStrings::get(&self.dialogs.bulldoze, body_idx, "Bulldoze?");
+                    self.open_dialog(
+                        ShellDialogKind::ConfirmEvictBulldoze { lot_id, fence },
+                        Message::confirm(title, body, vec![self.dialogs.yes(), self.dialogs.no()])
+                            .with_frame(FrameStyle::Generic),
+                    );
+                    return ShellOutcome::redraw();
+                }
+                if let Err(e) = self.execute_evict_fenced(
+                    u32::from(lot_id),
+                    Some((fence.instance_id, fence.revision)),
+                ) {
                     self.note = Some(format!("Evict failed: {e}"));
+                    let title = DialogStrings::get(&self.dialogs.bulldoze, 10, "Error");
+                    let body = DialogStrings::get(&self.dialogs.bulldoze, 11, "Operation failed.");
+                    self.open_dialog(
+                        ShellDialogKind::Notice,
+                        Message::notice(title, body, self.dialogs.ok())
+                            .with_frame(FrameStyle::Generic),
+                    );
                 }
                 ShellOutcome::redraw()
             }
-            ShellDialogKind::ConfirmBulldoze { lot_id } => {
-                if let Err(e) = self.execute_bulldoze(u32::from(lot_id)) {
+            ShellDialogKind::ConfirmEvictBulldoze { .. } => unreachable!(),
+            ShellDialogKind::ConfirmVacationEvict {
+                lot_id,
+                home_house,
+                built,
+                fence,
+            } => {
+                if built {
+                    let title = DialogStrings::get(&self.dialogs.bulldoze, 14, "Bulldoze");
+                    let body = DialogStrings::get(&self.dialogs.bulldoze, 15, "Bulldoze?");
+                    self.open_dialog(
+                        ShellDialogKind::ConfirmVacationEvictBulldoze {
+                            lot_id,
+                            home_house,
+                            fence,
+                        },
+                        Message::confirm(title, body, vec![self.dialogs.yes(), self.dialogs.no()])
+                            .with_frame(FrameStyle::Generic),
+                    );
+                    return ShellOutcome::redraw();
+                }
+                if let Err(e) = self
+                    .execute_vacation_return_and_optional_bulldoze(lot_id, home_house, fence, false)
+                {
+                    self.note = Some(format!("Vacation eviction failed: {e}"));
+                    let title = DialogStrings::get(&self.dialogs.bulldoze, 10, "Error");
+                    let body = DialogStrings::get(&self.dialogs.bulldoze, 11, "Operation failed.");
+                    self.open_dialog(
+                        ShellDialogKind::Notice,
+                        Message::notice(title, body, self.dialogs.ok())
+                            .with_frame(FrameStyle::Generic),
+                    );
+                }
+                ShellOutcome::redraw()
+            }
+            ShellDialogKind::ConfirmVacationEvictBulldoze { .. } => unreachable!(),
+            ShellDialogKind::ConfirmBulldoze { lot_id, fence } => {
+                if let Err(e) = self.execute_bulldoze_fenced(
+                    u32::from(lot_id),
+                    Some((fence.instance_id, fence.revision)),
+                ) {
                     self.note = Some(format!("Bulldoze failed: {e}"));
+                    let title = DialogStrings::get(&self.dialogs.bulldoze, 10, "Error");
+                    let body = DialogStrings::get(&self.dialogs.bulldoze, 11, "Operation failed.");
+                    self.open_dialog(
+                        ShellDialogKind::Notice,
+                        Message::notice(title, body, self.dialogs.ok())
+                            .with_frame(FrameStyle::Generic),
+                    );
                 }
                 ShellOutcome::redraw()
             }
             ShellDialogKind::ConfirmDeleteFamily { family_id } => {
                 if let Err(e) = self.execute_delete_family(family_id) {
                     self.note = Some(format!("Delete family failed: {e}"));
+                    let title = DialogStrings::get(&self.dialogs.bulldoze, 10, "Error");
+                    self.open_dialog(
+                        ShellDialogKind::Notice,
+                        Message::notice(
+                            title,
+                            format!("Delete family failed: {e}"),
+                            self.dialogs.ok(),
+                        )
+                        .with_frame(FrameStyle::Generic),
+                    );
                 }
                 ShellOutcome::redraw()
             }
