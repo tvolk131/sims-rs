@@ -56,7 +56,7 @@ pub fn abs(x: i16) -> i16 {
 /// and `p >= 100` always is. Two nodes as a condition: the draw (into a local nothing reads
 /// before it) and the compare.
 pub fn chance_percent(p: i16) -> bool {
-    let r: i16;
-    random_into(r, 100);
+    let mut r: i16;
+    random(&mut r, 100);
     r < p
 }

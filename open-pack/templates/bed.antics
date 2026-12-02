@@ -21,9 +21,9 @@ pub template BedBase {
             energy_step,
             Motive::Comfort,
             comfort_step,
-            cycles: sleep_cycles,
-            ticks: sleep_ticks,
-            primary_cap: wake_energy,
+            sleep_cycles,
+            sleep_ticks,
+            wake_energy,
         )
     }
 
@@ -34,10 +34,10 @@ pub template BedBase {
             energy_step,
             Motive::Comfort,
             comfort_step,
-            cycles: sleep_cycles,
-            completed: completed,
-            ticks: sleep_ticks,
-            primary_cap: wake_energy,
+            sleep_cycles,
+            completed,
+            sleep_ticks,
+            wake_energy,
         );
     }
 }

@@ -8,7 +8,7 @@ object "Open Hearth Stove" {
     price: 490;
     category: appliances;
     description: "A clean-room kitchen range that scales meal nutrition with Cooking skill and spawns an Open Meal Plate.";
-    sprite: Sprite::procedural("stove", primary: #DADEE4, accent: #949CA6, trim: #2E343C);
+    sprite: Sprite::procedural("stove", #DADEE4, #949CA6, #2E343C);
 
     const cook_score: i16 = 60;
     const cook_ticks: i16 = 2;
@@ -19,7 +19,7 @@ object "Open Hearth Stove" {
     state meals_cooked: i16 = 0;
     state occupied: bool = false;
 
-    const sizzle: Sound = Sound::preset("sizzle", wav: "open_stove_sizzle");
+    const sizzle: Sound = Sound::preset("sizzle", "open_stove_sizzle");
 
     const front: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
@@ -39,7 +39,7 @@ object "Open Hearth Stove" {
 
                 let nutrition = min(cooking_skill / skill_divisor + base_hunger_value + prep_bonus, max_nutrition);
 
-                let Some(plate) = create_object::<OpenMealPlate>(mode: stack_ahead, flags: 0x40) else {
+                let Some(plate) = CreateObject::typed::<OpenMealPlate>().at(stack_ahead).flags(0x40).spawn() else {
                     return false;
                 };
                 plate.nutrition = nutrition;

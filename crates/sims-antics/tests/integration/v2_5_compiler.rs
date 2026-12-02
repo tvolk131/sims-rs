@@ -102,15 +102,9 @@ mod keep_layout {
             "",
             ", keep_layout",
             "()",
-            &format!("{BODY} remove_object(me, flags: 3);"),
+            &format!("{BODY} remove_object(me, 3);"),
         );
-        let unpinned = obj(
-            "",
-            "",
-            "",
-            "()",
-            &format!("{BODY} remove_object(me, flags: 3);"),
-        );
+        let unpinned = obj("", "", "", "()", &format!("{BODY} remove_object(me, 3);"));
         let (a, p, u) = (compile(&anchored), compile(&pinned), compile(&unpinned));
         assert_eq!(nodes(&a, 4200), nodes(&p, 4200));
         assert_ne!(nodes(&p, 4200), nodes(&u, 4200), "the pin keeps `a`'s copy");
@@ -134,10 +128,7 @@ mod keep_layout {
                 .expect("main")
                 .0
         };
-        let pinned = compile(&src(
-            "#[frame(keep_layout)]",
-            "remove_object(me, flags: 3);",
-        ));
+        let pinned = compile(&src("#[frame(keep_layout)]", "remove_object(me, 3);"));
         let anchored = compile(&src("", "raw { remove_object(0, flags: 3); }"));
         assert_eq!(
             nodes(&pinned, label(&pinned)),
@@ -471,7 +462,7 @@ mod fixed_frame_option_alias {
             "{GLOBALS}\n{}",
             obj(
                 "",
-                "#[bhav(id = 4201)] fn show(&mut self, x: i16) { dialog(kind: ok, title: \"T\", message: \"Value: $Local:0\"); }",
+                "#[bhav(id = 4201)] fn show(&mut self, x: i16) { Dialog::ok(\"T\", \"Value: $Local:0\").show(); }",
                 attrs,
                 "(sim: Sim)",
                 body,
@@ -558,9 +549,7 @@ mod fixed_frame_option_alias {
         expect_err(
             &with_text(
                 FIXED,
-                &format!(
-                    "dialog(kind: ok, title: \"T\", message: \"Value: $Local:0\"); {LET_ELSE}"
-                ),
+                &format!("Dialog::ok(\"T\", \"Value: $Local:0\").show(); {LET_ELSE}"),
             ),
             "declares 0 locals but requires at least 1",
         );
@@ -577,7 +566,7 @@ mod fixed_frame_option_alias {
                 "{GLOBALS}\n{}",
                 obj(
                     "",
-                    "#[bhav(id = 4201)] fn show(&mut self, x: i16) { dialog(kind: ok, title: \"T\", message: \"Value: $Local:0\"); }",
+                    "#[bhav(id = 4201)] fn show(&mut self, x: i16) { Dialog::ok(\"T\", \"Value: $Local:0\").show(); }",
                     fixed,
                     "(sim: Sim, x: i16)",
                     &body(tail),

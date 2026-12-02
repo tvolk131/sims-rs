@@ -892,14 +892,6 @@ pub enum V2Stmt {
         /// `#[slot(N)] let ..`: the frame word (`local[N]`) the variable lives in.
         slot: Option<u8>,
     },
-    /// `animate(...);` (play to completion) or `animate(...) |event| { ... }` (run the body
-    /// once per animation event, with `event` bound to the event number).
-    Animate {
-        span: Span,
-        args: Vec<CallArg>,
-        event: Option<String>,
-        body: Vec<V2Stmt>,
-    },
 }
 
 /// One arm of a `match` statement (`Pattern => { ... }`).
@@ -958,11 +950,10 @@ pub enum ForEachIter {
     LotObjects,
 }
 
-/// Named or positional call argument.
+/// Positional call argument (named call arguments are not supported in `.antics` v2).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CallArg {
     pub span: Span,
-    pub name: Option<String>,
     pub value: V2Expr,
 }
 
@@ -1046,6 +1037,12 @@ pub enum V2Expr {
         span: Span,
         body: Vec<V2Stmt>,
     },
+    /// Event callback closure `|event| { ... }` passed to `Anim::...play_events(...)`.
+    Closure {
+        span: Span,
+        param: String,
+        body: Vec<V2Stmt>,
+    },
 }
 
 impl V2Expr {
@@ -1070,7 +1067,8 @@ impl V2Expr {
             | Self::Try { span: s, .. }
             | Self::Match { span: s, .. }
             | Self::If { span: s, .. }
-            | Self::Block { span: s, .. } => *s,
+            | Self::Block { span: s, .. }
+            | Self::Closure { span: s, .. } => *s,
         }
     }
 }

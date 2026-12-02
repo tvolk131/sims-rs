@@ -1,0 +1,18 @@
+// Built-in `std::prelude`: zero-option convenience verbs, automatically in scope in every module
+// unless shadowed by a local declaration or explicit import. Each wrapper is normal `.antics`
+// code that inlines directly into its single underlying builder primitive.
+
+/// Runs animation `clip` on the default table with no options to completion.
+pub fn animate(clip: i16) {
+    Anim::new(clip).play();
+}
+
+/// Routes the Sim to routing slot `slot` with default options.
+pub fn route_to(slot: Slot) -> bool {
+    Route::to(slot).run()
+}
+
+/// Snaps to routing slot `slot` with default options.
+pub fn snap(slot: Slot) -> bool {
+    Snap::to(slot).run()
+}

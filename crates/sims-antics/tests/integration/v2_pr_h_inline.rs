@@ -236,7 +236,7 @@ fn argument_snapshots_survive_effects_and_mutable_aliases() {
             "temp[1]",
         ),
         (
-            "fn inner(v: i16) { random_into(temp[1], 1); temp[2] = v; temp[3] = v; }",
+            "fn inner(v: i16) { random(&mut temp[1], 1); temp[2] = v; temp[3] = v; }",
             "",
             "inner(temp[1]);",
             "temp[1]",
@@ -416,12 +416,12 @@ fn loop_exits_and_raw_arms_use_ordinary_if_lowering() {
 #[test]
 fn guid_parameters_forward_literals_and_default_consts() {
     assert_inlined(
-        r#"fn inner(g: Guid) { manage_inventory(op: 0, kind: 0, flags: 0, guid: g); }
+        r#"fn inner(g: Guid) { Inventory::new(0, 0, g).run(); }
         fn outer(g: Guid = TEST_GUID) { inner(g); }"#,
         "",
         "outer(); outer(0x7F40_0503); return true;",
-        r#"manage_inventory(op: 0, kind: 0, flags: 0, guid: 0x7F40_0502);
-        manage_inventory(op: 0, kind: 0, flags: 0, guid: 0x7F40_0503);
+        r#"Inventory::new(0, 0, 0x7F40_0502).run();
+        Inventory::new(0, 0, 0x7F40_0503).run();
         return true;"#,
         0,
     );

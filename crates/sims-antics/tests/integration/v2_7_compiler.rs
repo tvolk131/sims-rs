@@ -336,7 +336,7 @@ expect = { attrs = { k = 2, busy = 0 } }
         expect_err(
             &obj(
                 "",
-                "'a: while self.n < 4 { animate(clip: 3, table: 1) |event| { if event == 2 { break 'a; } } }",
+                "'a: while self.n < 4 { Anim::new(3).table(1).play_events(|event| { if event == 2 { break 'a; } }); }",
             ),
             "cannot leave an 'animate' event handler",
         );
@@ -383,7 +383,7 @@ expect = { attrs = { k = 2, busy = 0 } }
         let lines = tree_lines(
             &air(&obj(
                 "",
-                "animate(clip: 3, table: 1) |event| { 'h: loop { if event == 2 { break 'h; } self.n += 1; } }",
+                "Anim::new(3).table(1).play_events(|event| { 'h: loop { if event == 2 { break 'h; } self.n += 1; } });",
             )),
             "t",
         );
@@ -567,28 +567,32 @@ mod spellings {
         same_as_raw(&[
             (
                 "",
-                "breakpoint(invalid_scope: 0xffff, index: -1, pad4: 0xff, pad5: 0xff, pad6: 0xff, pad7: 0xff);",
+                "Breakpoint::invalid_scope(0xffff, -1).pad(4, 0xff).pad(5, 0xff).pad(6, 0xff).pad(7, 0xff).run();",
                 "breakpoint(invalid_scope: 0xffff, index: -1) pad 0xff;",
             ),
             (
                 "",
-                "breakpoint(invalid_scope: 0x0100, index: 7);",
+                "Breakpoint::invalid_scope(0x0100, 7).run();",
                 "breakpoint(invalid_scope: 0x0100, index: 7);",
             ),
-            ("", "breakpoint(pad4: 2);", "breakpoint() pad(4: 0x02);"),
+            (
+                "",
+                "Breakpoint::new().pad(4, 2).run();",
+                "breakpoint() pad(4: 0x02);",
+            ),
             ("", "breakpoint();", "breakpoint();"),
         ]);
         // The fixed operand bytes: scope word 0xffff, index -1, then the pads.
         let c = compile(&obj(
             "",
-            "breakpoint(invalid_scope: 0xffff, index: -1, pad4: 0xff, pad5: 0xff, pad6: 0xff, pad7: 0xff);",
+            "Breakpoint::invalid_scope(0xffff, -1).pad(4, 0xff).pad(5, 0xff).pad(6, 0xff).pad(7, 0xff).run();",
         ));
         assert_eq!(nodes(&c)[0].3, [0xff; 8]);
         expect_err(
-            &obj("", "breakpoint(invalid_scope: 255, index: 0);"),
+            &obj("", "Breakpoint::invalid_scope(255, 0).run();"),
             "invalid_scope",
         );
-        expect_err(&obj("", "breakpoint(index: 1, pad1: 2);"), "pad");
+        expect_err(&obj("", "Breakpoint::new().pad(1, 2).run();"), "pad");
     }
 
     #[test]
@@ -596,36 +600,36 @@ mod spellings {
         same_as_raw(&[
             (
                 ", locals = 4",
-                "push_interaction(menu: 7, object: local[3], priority: 2, flags: 0);",
+                "PushInteraction::new(7, local[3]).priority(2).run();",
                 "push_interaction(menu: 7, object: 3, priority: 2, flags: 2);",
             ),
             (
                 ", locals = 4",
-                "if !push_interaction(menu: 7, object: local[3], priority: 2, flags: 8, icon: local[2]) { return false; }",
+                "if !PushInteraction::new(7, local[3]).priority(2).flags(8).icon(local[2]).run() { return false; }",
                 "if !push_interaction(menu: 7, object: 3, priority: 2, flags: 11, icon: local[2]) { return false; }",
             ),
             (
                 ", locals = 1",
-                "push_interaction(menu: 7, object: local[0], priority: 2, flags: 0, icon: local[0]);",
+                "PushInteraction::new(7, local[0]).priority(2).icon(local[0]).run();",
                 "push_interaction(menu: 7, object: 0, priority: 2, flags: 3);",
             ),
             // An icon byte the read flag leaves unread is a pad.
             (
                 ", locals = 4",
-                "push_interaction(menu: 7, object: local[3], priority: 2, flags: 0, pad4: 2);",
+                "PushInteraction::new(7, local[3]).priority(2).pad(4, 2).run();",
                 "push_interaction(menu: 7, object: 3, priority: 2, flags: 2) pad(4: 0x02);",
             ),
         ]);
         let c = compile(&obj(
             "",
-            "push_interaction(menu: 7, object: local[3], priority: 2, flags: 8, icon: local[2]);",
+            "PushInteraction::new(7, local[3]).priority(2).flags(8).icon(local[2]).run();",
         ));
         assert_eq!(nodes(&c)[0].3[..5], [7, 3, 2, 11, 2]);
         // An explicit local cannot also be set by number, and a pad cannot overwrite the icon.
         expect_err(
             &obj(
                 "",
-                "push_interaction(menu: 7, object: local[3], priority: 2, flags: 0, icon: local[1], pad4: 2);",
+                "PushInteraction::new(7, local[3]).priority(2).icon(local[1]).pad(4, 2).run();",
             ),
             "pad",
         );

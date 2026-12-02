@@ -175,15 +175,15 @@ fn an_anchor_s_native_form_takes_keep_layout() {
     for (raw, native) in [
         (
             "raw { remove_object(0, flags: 3); }",
-            "remove_object(me, flags: 3);",
+            "remove_object(me, 3);",
         ),
         (
             "raw { play_sound(7, stack_obj) pad(6: 0xff, 7: 0xff); }",
-            "play_sound(7, stack_obj, pad6: 0xff, pad7: 0xff);",
+            "PlaySound::new(7).on(stack_obj).pad(6, 0xff).pad(7, 0xff).play();",
         ),
         (
             "raw { clear_motive_changes() pad(2: 0x05, 6: 0x64); }",
-            "clear_motive_changes(pad2: 0x05, pad6: 0x64);",
+            "clear_motive_changes([0, 0, 0x05, 0x01, 0, 0, 0x64, 0]);",
         ),
         (
             "raw { temp[0] := scope(24, 9); }",
@@ -202,7 +202,7 @@ fn an_anchor_s_native_form_takes_keep_layout() {
 #[test]
 fn the_pin_goes_in_any_bhav_attribute() {
     let raw = "raw { remove_object(0, flags: 3); }";
-    let native = "remove_object(me, flags: 3);";
+    let native = "remove_object(me, 3);";
     for (attr, pinned) in [
         ("#[bhav]", "#[bhav(keep_layout)]"),
         ("#[bhav()]", "#[bhav(keep_layout)]"),
@@ -229,8 +229,8 @@ fn a_native_form_that_builds_alike_needs_no_pin() {
     let source = tree("", PROBE, "", &format!("        {raw}"));
     let d = one(&source, "manual_raw_has_builtin");
     let help = d.help.as_deref().unwrap_or_default();
-    assert_eq!(help, "use remove_object(me, flags: 3)");
-    let plain = source.replacen(raw, "remove_object(me, flags: 3);", 1);
+    assert_eq!(help, "use remove_object(me, 3)");
+    let plain = source.replacen(raw, "remove_object(me, 3);", 1);
     assert_eq!(iff(&plain), iff(&source));
 }
 
@@ -273,7 +273,7 @@ fn no_pin_is_offered_where_it_cannot_be_written_or_tried() {
     let d = one(&source, "manual_raw_has_builtin");
     assert_eq!(
         d.help.as_deref(),
-        Some("use set_to_next(.., dest: ..)"),
+        Some("use SetToNext::...step(&mut ..)"),
         "{d:#?}"
     );
 }
@@ -301,7 +301,7 @@ fn fixed(header: &str, body: &str) -> String {
     obj(
         "use std::globals::*;\n",
         &format!(
-            "    #[bhav(id = 4201)] fn show(&mut self, x: i16) {{\n        dialog(kind: ok, title: \"T\", message: \"Value: $Local:0\");\n    }}\n    #[bhav(label = \"Probe\"{header})] fn probe(&mut self, sim: Sim) {{\n{body}\n    }}"
+            "    #[bhav(id = 4201)] fn show(&mut self, x: i16) {{\n        Dialog::ok(\"T\", \"Value: $Local:0\").show();\n    }}\n    #[bhav(label = \"Probe\"{header})] fn probe(&mut self, sim: Sim) {{\n{body}\n    }}"
         ),
     )
 }
@@ -382,9 +382,7 @@ fn a_fixed_frame_that_must_keep_the_copy_has_no_finding() {
         // The tree's own text may show the word the copy fills.
         fixed(
             LOCALS_0,
-            &format!(
-                "        dialog(kind: ok, title: \"T\", message: \"Value: $Local:0\");\n{manual}"
-            ),
+            &format!("        Dialog::ok(\"T\", \"Value: $Local:0\").show();\n{manual}"),
         ),
     ] {
         iff(&source);
@@ -439,13 +437,7 @@ fn a_pack_file_is_checked_against_the_text_the_linter_read() {
         "",
         &format!("{BODY}\n        if false {{\n            {raw}\n        }}"),
     );
-    let pinned = rewrite(
-        &source,
-        raw,
-        "remove_object(me, flags: 3);",
-        PROBE,
-        PROBE_PINNED,
-    );
+    let pinned = rewrite(&source, raw, "remove_object(me, 3);", PROBE, PROBE_PINNED);
     assert_ne!(iff(&source), iff(&pinned), "the pin must change the build");
     // On disk the file is already the pinned rewrite; the linter was handed the original.
     let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
@@ -473,7 +465,7 @@ fn a_pack_file_is_checked_against_the_text_the_linter_read() {
     assert_eq!(found.len(), 1, "{found:#?}");
     assert_eq!(
         found[0].help.as_deref(),
-        Some("use remove_object(me, flags: 3)"),
+        Some("use remove_object(me, 3)"),
         "{found:#?}"
     );
 }

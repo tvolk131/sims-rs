@@ -410,7 +410,7 @@ object "V2.10 Transactional Short Circuit" {
             }
             temp[3] = 1;
         }
-        dialog(title: "Info", message: "Value: $Local:0");
+        Dialog::ok("Info", "Value: $Local:0").show();
         shown = 1;
         temp[4] = shown;
         return true;
@@ -422,7 +422,7 @@ object "V2.10 Transactional Short Circuit" {
         if some_test() || !(temp[1] == 2 && temp[2] == 3) {
             return false;
         }
-        dialog(title: "Info", message: "Value: $Local:0");
+        Dialog::ok("Info", "Value: $Local:0").show();
         shown = 1;
         temp[4] = shown;
         return true;

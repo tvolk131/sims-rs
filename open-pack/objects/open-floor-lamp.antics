@@ -12,8 +12,8 @@ object "Open Floor Lamp" from ToggleablePower {
     category: lighting;
     description: "A clean-room standing floor lamp with toggleable warm light that boosts Room mood.";
     graphics: [
-        Sprite::procedural("floor_lamp", primary: #F2E0AE, accent: #FCF0CE, trim: #745E3E),
-        Sprite::procedural("floor_lamp", primary: #988C74, accent: #B4A890, trim: #604E34),
+        Sprite::procedural("floor_lamp", #F2E0AE, #FCF0CE, #745E3E),
+        Sprite::procedural("floor_lamp", #988C74, #B4A890, #604E34),
     ];
 
     const initial_power: bool = true;
@@ -23,7 +23,7 @@ object "Open Floor Lamp" from ToggleablePower {
     /// light.
     const lit_light: i16 = 50;
 
-    const switch_click: Sound = Sound::preset("ui_click", wav: "open_lamp_switch");
+    const switch_click: Sound = Sound::preset("ui_click", "open_lamp_switch");
 
     const front: Slot = Slot::routing([0.0, -0.65, 0.0]);
 

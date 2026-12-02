@@ -1061,11 +1061,6 @@ impl<'a> TreeLowerer<'a> {
                 binding: name,
                 ..
             } => (*span, name.as_str()),
-            V2Stmt::Animate {
-                span,
-                event: Some(name),
-                ..
-            } => (*span, name.as_str()),
             _ => return,
         };
         // `let _ = ..` declares only when it falls back to a hidden local

@@ -14,7 +14,7 @@ fn obj(members: &str) -> String {
     format!(
         "enum Mode {{ Off, Low, High }}\n\
          object \"Synth Probe\" {{\n    guid: 0x7E00_0100;\n    price: 1;\n    \
-         sprite: Sprite::procedural(\"floor_lamp\", primary: #101010, accent: #202020, trim: #303030);\n    \
+         sprite: Sprite::procedural(\"floor_lamp\", #101010, #202020, #303030);\n    \
          #[slot(2)] state level: i16;\n    state mode: Mode;\n{members}\n}}\n"
     )
 }
@@ -108,16 +108,16 @@ fn the_rule_table_lists_the_wave_2_rules() {
 fn set_to_next_dest_reads_the_cursor_it_steps() {
     // Set To Next starts from the cursor in `dest:`: an unassigned local there reads 0.
     let source = tree(
-        "        let c: ObjectId;\n        while set_to_next(person, dest: c) {\n            self.level += 1;\n        }",
+        "        let c: ObjectId;\n        while SetToNext::person().step(&mut c) {\n            self.level += 1;\n        }",
     );
     assert!(compiles(&source));
     let d = one(&source, "uninitialized_local_read");
-    assert_eq!(d.line, line_of(&source, "dest: c"));
+    assert_eq!(d.line, line_of(&source, "&mut c"));
     // Read by the step itself, so never unused, even with no other read.
     none(&source, "unused_decl");
 
     let source = tree(
-        "        let c: ObjectId = 0;\n        while set_to_next(person, dest: c) {\n            self.level += 1;\n        }",
+        "        let c: ObjectId = 0;\n        while SetToNext::person().step(&mut c) {\n            self.level += 1;\n        }",
     );
     assert!(compiles(&source));
     clean(&source);
@@ -127,19 +127,19 @@ fn set_to_next_dest_reads_the_cursor_it_steps() {
 fn set_to_next_dest_writes_the_next_cursor() {
     // Assigned first, stepped, then read: nothing to report.
     let source = tree(
-        "        let c: i16;\n        c = 0;\n        set_to_next(person, dest: c);\n        self.level = c;",
+        "        let c: i16;\n        c = 0;\n        SetToNext::person().step(&mut c);\n        self.level = c;",
     );
     assert!(compiles(&source));
     clean(&source);
     // A read in another argument of the step is still a read of the unassigned local.
     let source = tree(
-        "        let c: i16;\n        let g: i16;\n        set_to_next(person, dest: c);\n        self.level = c + g;",
+        "        let c: i16;\n        let g: i16;\n        SetToNext::person().step(&mut c);\n        self.level = c + g;",
     );
     let found = of(&source, "uninitialized_local_read");
     let lines: Vec<usize> = found.iter().map(|d| d.line).collect();
     assert_eq!(
         lines,
-        [line_of(&source, "dest: c"), line_of(&source, "c + g")],
+        [line_of(&source, "&mut c"), line_of(&source, "c + g")],
         "{found:#?}"
     );
 }
@@ -147,7 +147,7 @@ fn set_to_next_dest_writes_the_next_cursor() {
 #[test]
 fn set_to_next_dest_into_param_and_temp_is_no_local() {
     let source = obj(
-        "    #[bhav(label = \"Probe\", args = 2)] fn probe(&mut self) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        if set_to_next(part, dest: param[1]) {\n            self.level = 1;\n        }\n        set_to_next(neighbor, dest: temp[2]);\n    }",
+        "    #[bhav(label = \"Probe\", args = 2)] fn probe(&mut self) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        if SetToNext::part().step(&mut param[1]) {\n            self.level = 1;\n        }\n        SetToNext::neighbor().step(&mut temp[2]);\n    }",
     );
     assert!(compiles(&source));
     clean(&source);
@@ -155,44 +155,39 @@ fn set_to_next_dest_into_param_and_temp_is_no_local() {
 
 #[test]
 fn a_local_only_written_by_a_builtin_is_unused() {
-    // `random_into(x, ..)` only writes `x`: with no read after, the local is unused.
+    // `random(&mut x, ..)` only writes `x`: with no read after, the local is unused.
     let d = one(
-        &tree("        let roll: i16 = 0;\n        random_into(roll, 5)?;"),
+        &tree("        let roll: i16 = 0;\n        random(&mut roll, 5)?;"),
         "unused_decl",
     );
     assert_eq!(d.message, "local `roll` is never read");
     // `set_to_next(.., dest: x)` reads `x` before it writes it.
     none(
-        &tree("        let c: ObjectId = 0;\n        set_to_next(person, dest: c);"),
+        &tree("        let c: ObjectId = 0;\n        SetToNext::person().step(&mut c);"),
         "unused_decl",
     );
     // A read in another argument counts.
     none(
-        &tree("        let roll: i16 = 3;\n        random_into(roll, roll)?;"),
+        &tree("        let roll: i16 = 3;\n        random(&mut roll, roll)?;"),
         "unused_decl",
     );
 }
 
 #[test]
 fn a_write_the_lint_cannot_tell_from_a_read_counts_as_read() {
-    // A user tree named `random_into` takes the call: its arguments are plain reads.
+    // A user tree named `random` takes the call: its arguments are plain reads.
     let source = obj(
-        "    #[bhav(label = \"Roll\")] fn random_into(&mut self, x: i16, n: i16) { self.level = x + n; }\n    \
+        "    #[bhav(label = \"Roll\")] fn random(&mut self, x: i16, n: i16) { self.level = x + n; }\n    \
          #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        \
-         let roll: i16 = 2;\n        random_into(roll, 5);\n    }",
+         let roll: i16 = 2;\n        random(roll, 5);\n    }",
     );
     none(&source, "unused_decl");
-    // `relationship` with named flags may carry flag 4, which reads `value:`.
-    let source = sim_tree(
-        "        let n: i16 = 3;\n        relationship(column: 0, dir: 0, flags: SOME_FLAGS, local: 0, value: n);",
-    )
-    .replace("object \"", "const SOME_FLAGS = 4;\nobject \"");
+    // `Rel::...set(n)` reads `n`.
+    let source = sim_tree("        let n: i16 = 3;\n        Rel::from_me().local(0).set(n);");
     none(&source, "unused_decl");
-    // With literal flags, no flag 4: a pure write.
+    // `Rel::...get(&mut n)` is a pure write.
     one(
-        &sim_tree(
-            "        let n: i16 = 3;\n        relationship(column: 0, dir: 0, flags: 0, local: 0, value: n);",
-        ),
+        &sim_tree("        let n: i16 = 3;\n        Rel::from_me().local(0).get(&mut n);"),
         "unused_decl",
     );
 }
@@ -200,13 +195,13 @@ fn a_write_the_lint_cannot_tell_from_a_read_counts_as_read() {
 #[test]
 fn an_animate_statement_local_is_only_written() {
     let source = sim_tree(
-        "        let event: i16 = 0;\n        animate(clip: 1, table: 0, events: 2, local: event) |_e| {\n            sim.person[1] = 1;\n        }",
+        "        let event: i16 = 0;\n        Anim::new(1).events(2).play_events(&mut event, |_e| {\n            sim.person[1] = 1;\n        });",
     );
     let d = one(&source, "unused_decl");
     assert_eq!(d.message, "local `event` is never read");
     // Read in the event handler: used.
     let source = sim_tree(
-        "        let event: i16 = 0;\n        animate(clip: 1, table: 0, events: 2, local: event) |_e| {\n            if event == 0 { sim.person[1] = 1; }\n        }",
+        "        let event: i16 = 0;\n        Anim::new(1).events(2).play_events(&mut event, |_e| {\n            if event == 0 { sim.person[1] = 1; }\n        });",
     );
     none(&source, "unused_decl");
 }
@@ -256,29 +251,26 @@ fn raw_remove_object_has_a_builtin() {
         ("remove_object(stack_obj);", "use remove_object(stack_obj)"),
         (
             "remove_object(1, flags: 2);",
-            "use remove_object(stack_obj, flags: 2)",
+            "use remove_object(stack_obj, 2)",
         ),
         ("remove_object(0, flags: 0);", "use remove_object(me)"),
         ("remove_object(self);", "use remove_object(me)"),
         ("remove_object(0x0);", "use remove_object(me)"),
         (
             "remove_object(0x1, flags: 0x2);",
-            "use remove_object(stack_obj, flags: 2)",
+            "use remove_object(stack_obj, 2)",
         ),
-        (
-            "remove_object(me, no_yield: true, skip_resets: false);",
-            "use remove_object(me, flags: 1)",
-        ),
+        ("remove_object(me, flags: 1);", "use remove_object(me, 1)"),
         (
             "remove_object(1, flags: 1, skip_resets: true);",
-            "use remove_object(stack_obj, flags: 3)",
+            "use remove_object(stack_obj, 3)",
         ),
     ] {
         assert_eq!(raw_help(&format!("        raw {{ {stmt} }}")), v2, "{stmt}");
     }
     // The v2 spelling compiles where the raw one did.
     let raw = sim_tree("        raw { remove_object(1, flags: 2); }");
-    let v2 = sim_tree("        remove_object(stack_obj, flags: 2);");
+    let v2 = sim_tree("        remove_object(stack_obj, 2);");
     assert!(compiles(&raw) && compiles(&v2));
 }
 
@@ -303,9 +295,9 @@ fn raw_remove_object_without_a_v2_spelling_stays_raw() {
         // Mode 2 has no v2 spelling.
         "remove_object(2);",
         // Maxis's pad bytes.
-        "remove_object(0, flags: 2) pad 0xff;",
+        "remove_object(0, 2) pad 0xff;",
         // A flags byte out of range, an unknown option.
-        "remove_object(1, flags: 300);",
+        "remove_object(1, 300);",
         "remove_object(1, now: true);",
         // Its own edges.
         "remove_object(1) -> true: true, false: false;",
@@ -322,10 +314,10 @@ fn raw_remove_object_without_a_v2_spelling_stays_raw() {
 fn raw_find_best_object_has_a_builtin() {
     for stmt in [
         "find_best_object(cook);",
-        "find_best_object(clean, flags: 4);",
+        "find_best_object(clean, 4);",
         "find_best_object(repair, 4);",
         // Function 14 is `repair`.
-        "find_best_object(14, flags: 0);",
+        "find_best_object(14, 0);",
     ] {
         // In an object's own tree, where `self` is the object.
         let help = one(
@@ -376,11 +368,11 @@ fn raw_set_to_next_dest_has_a_builtin() {
         let help = raw_help(&format!(
             "        raw {{ {stmt} }}\n        self.level = 1;"
         ));
-        assert_eq!(help, "use set_to_next(.., dest: ..)", "{stmt}");
+        assert_eq!(help, "use SetToNext::...step(&mut ..)", "{stmt}");
     }
     // A parameter below the tree's argument count.
     for stmt in [
-        "set_to_next(3, guid: 0x7E00_0101, dest: param[0]);",
+        "set_to_next(part, guid: 0x7E00_0101, dest: param[0]);",
         "set_to_next(all, dest: param[1]);",
     ] {
         let source = sim_tree_with_args(&format!(
@@ -389,7 +381,7 @@ fn raw_set_to_next_dest_has_a_builtin() {
         let d = one(&source, "manual_raw_has_builtin");
         assert_eq!(
             d.help.as_deref(),
-            Some("use set_to_next(.., dest: ..)"),
+            Some("use SetToNext::...step(&mut ..)"),
             "{stmt}"
         );
     }
@@ -416,33 +408,36 @@ fn raw_set_to_next_into_a_missing_param_or_shadowed_temp_stays_raw() {
 fn raw_set_to_next_without_a_v2_spelling_stays_raw() {
     for (lets, stmt) in [
         // There are 8 temps.
-        ("", "set_to_next(person, dest: temp[8]);"),
+        ("", "SetToNext::person().step(&mut temp[8]);"),
         // No `dest:`, or the stack object (out of this rule's scope).
-        ("", "set_to_next(person);"),
-        ("", "set_to_next(person, dest: stack_obj);"),
+        ("", "SetToNext::person().step();"),
+        ("", "SetToNext::person().step(&mut stack_obj);"),
         // `beside` takes `local:`.
-        ("", "set_to_next(beside, dest: temp[0], local: 1);"),
+        ("", "SetToNext::beside(1).step(&mut temp[0]);"),
         ("", "set_to_next(9, dest: temp[0]);"),
         // A v2 local: raw code cannot name it.
         (
             "let c: ObjectId = 0;\n        ",
-            "set_to_next(all, dest: c);",
+            "SetToNext::all().step(&mut c);",
         ),
-        ("let n = 0;\n        ", "set_to_next(neighbor, dest: n);"),
+        (
+            "let n = 0;\n        ",
+            "SetToNext::neighbor().step(&mut n);",
+        ),
         // A typed handle, a bool, a parameter, a raw block's own local.
         (
             "let o: Object = stack_obj;\n        ",
-            "set_to_next(all, dest: o);",
+            "SetToNext::all().step(&mut o);",
         ),
-        ("let b = true;\n        ", "set_to_next(all, dest: b);"),
-        ("", "set_to_next(all, dest: sim);"),
+        ("let b = true;\n        ", "SetToNext::all().step(&mut b);"),
+        ("", "SetToNext::all().step(&mut sim);"),
         (
             "raw { let mine = 0; }\n        ",
-            "set_to_next(all, dest: mine);",
+            "SetToNext::all().step(&mut mine);",
         ),
         // A GUID by name, two destinations.
-        ("", "set_to_next(guid, SOME_GUID, dest: temp[0]);"),
-        ("", "set_to_next(all, dest: temp[0], dest: temp[1]);"),
+        ("", "SetToNext::guid(SOME_GUID).step(&mut temp[0]);"),
+        ("", "SetToNext::all().step(&mut temp[1]);"),
     ] {
         no_raw_builtin(&format!(
             "        {lets}raw {{ {stmt} }}\n        self.level = 1;"
@@ -486,7 +481,7 @@ fn raw_job_and_search_forms_under_a_user_function_stay_raw() {
         ),
         (
             "    #[bhav(label = \"Step\")] fn set_to_next(&mut self, n: i16) -> bool { return n == 1; }\n    ",
-            "set_to_next(person, dest: temp[3]);",
+            "SetToNext::person().step(&mut temp[3]);",
         ),
     ] {
         let source = obj(&format!(
@@ -734,7 +729,7 @@ fn code_that_may_run_is_not_unreachable() {
         // No `_` arm: a value no arm names goes on.
         "        match self.mode {\n            Mode::Off => return,\n            Mode::Low => return,\n            Mode::High => return,\n        }\n        self.level = 1;",
         // `?` returns only on failure.
-        "        random_into(self.level, 5)?;\n        self.level += 1;",
+        "        random(&mut self.level, 5)?;\n        self.level += 1;",
         // A loop's `break` leaves the loop, not the block after it.
         "        loop {\n            sleep(1);\n            break;\n        }\n        self.level = 1;",
         // A `return` that is the last statement.
@@ -801,15 +796,15 @@ fn sim_parameters_and_event_bindings_shadow_builtin_names() {
     none(&source, "manual_raw_has_builtin");
     // An animation's `|me|` / `|param|` event binding owns the name in its handler.
     no_raw_builtin(
-        "        animate(clip: 1, table: 0, events: 2) |me| {\n            raw { remove_object(0); }\n        }",
+        "        Anim::new(1).events(2).play_events(|me| {\n            raw { remove_object(0); }\n        });",
     );
     let source = sim_tree_with_args(
-        "        animate(clip: 1, table: 0, events: 2) |param| {\n            raw { set_to_next(person, dest: param[0]); }\n        }",
+        "        Anim::new(1).events(2).play_events(|param| {\n            raw { set_to_next(person, dest: param[0]); }\n        });",
     );
     none(&source, "manual_raw_has_builtin");
     // Outside the handler, the builtin name is free again.
     let source = sim_tree(
-        "        animate(clip: 1, table: 0, events: 2) |me| {\n            sim.person[1] = 1;\n        }\n        raw { remove_object(0); }",
+        "        Anim::new(1).events(2).play_events(|me| {\n            sim.person[1] = 1;\n        });\n        raw { remove_object(0); }",
     );
     one(&source, "manual_raw_has_builtin");
 }
@@ -825,9 +820,9 @@ fn a_tree_label_cannot_supply_the_argument_count() {
 #[test]
 fn imported_helpers_take_a_builtin_name() {
     let source = format!(
-        "use crate::shared::helpers::{{wipe as remove_object, draw as random_into}};\n{}",
+        "use crate::shared::helpers::{{wipe as remove_object, draw as random}};\n{}",
         obj(
-            "    impl Object {\n        fn init(&mut self) {\n            raw { remove_object(0); }\n            let x = 3;\n            random_into(x, 10);\n        }\n    }"
+            "    impl Object {\n        fn init(&mut self) {\n            raw { remove_object(0); }\n            let x = 3;\n            random(&mut x, 10);\n        }\n    }"
         )
     );
     none(&source, "manual_raw_has_builtin");
@@ -848,7 +843,7 @@ fn another_files_methods_do_not_take_a_builtin_name() {
     };
     let definer = "object \"Definer\" {\n    guid: 0x7E00_0121;\n    #[bhav(label = \"Gone\")] fn remove_object(&mut self, which: i16) { temp[0] = which; }\n    #[bhav(label = \"Roll\")] fn random_into(&mut self, a: i16, b: i16) { temp[2] = a + b; }\n    impl Object { fn init(&mut self) { self.remove_object(7); self.random_into(3, 4); } }\n}\n";
     let caller = obj(
-        "    impl Object {\n        fn init(&mut self) {\n            raw { remove_object(0); }\n            let x = 3;\n            random_into(x, 10);\n        }\n    }",
+        "    impl Object {\n        fn init(&mut self) {\n            raw { remove_object(0); }\n            let x = 3;\n            random(&mut x, 10);\n        }\n    }",
     );
     let found = lint_v2_sources(&[
         input("caller.antics", caller),
@@ -870,20 +865,20 @@ fn another_files_methods_do_not_take_a_builtin_name() {
 #[test]
 fn a_user_tree_named_animate_reads_its_arguments() {
     let source = obj(
-        "    #[bhav(label = \"Anim\")] fn animate(&mut self, local: i16) { self.level = local; }\n    impl Object {\n        fn init(&mut self) {\n            self.mode = Mode::Off;\n            let x = 2;\n            self.animate(local: x);\n        }\n    }",
+        "    #[bhav(label = \"Anim\")] fn animate(&mut self, local: i16) { self.level = local; }\n    impl Object {\n        fn init(&mut self) {\n            self.mode = Mode::Off;\n            let x = 2;\n            self.animate(x);\n        }\n    }",
     );
     none(&source, "unused_decl");
     let source = obj(
-        "    #[bhav(label = \"Anim\")] fn animate(&mut self, local: i16) { self.level = local; }\n    impl Object {\n        fn init(&mut self) {\n            self.mode = Mode::Off;\n            let x: i16;\n            self.animate(local: x);\n            self.level = x;\n        }\n    }",
+        "    #[bhav(label = \"Anim\")] fn animate(&mut self, local: i16) { self.level = local; }\n    impl Object {\n        fn init(&mut self) {\n            self.mode = Mode::Off;\n            let x: i16;\n            self.animate(x);\n            self.level = x;\n        }\n    }",
     );
     one(&source, "uninitialized_local_read");
 }
 
 #[test]
 fn an_animation_event_read_reads_its_local() {
-    // `e` is the frame word `local: x` names.
+    // `e` is the frame word `&mut x` names.
     let source = sim_tree(
-        "        let x = 0;\n        animate(clip: 1, table: 0, events: 2, local: x) |e| {\n            self.level = e;\n        }",
+        "        let x = 0;\n        Anim::new(1).events(2).play_events(&mut x, |e| {\n            self.level = e;\n        });",
     );
     none(&source, "unused_decl");
 }
@@ -893,14 +888,14 @@ fn an_animation_event_read_reads_its_local() {
 #[test]
 fn a_template_outside_the_linted_files_may_take_any_builtin_name() {
     // `Base` is not among the linted files: its members are unknown.
-    let source = "use crate::shared::base::Base;\nobject \"Probe\" from Base {\n    guid: 0x7E00_1003;\n    impl Object {\n        fn init(&mut self) {\n            raw { remove_object(1); }\n            let x = 12;\n            animate(local: x);\n        }\n    }\n}\n";
+    let source = "use crate::shared::base::Base;\nobject \"Probe\" from Base {\n    guid: 0x7E00_1003;\n    impl Object {\n        fn init(&mut self) {\n            raw { remove_object(1); }\n            let x = 12;\n            animate(x);\n        }\n    }\n}\n";
     none(source, "manual_raw_has_builtin");
     none(source, "unused_decl");
 }
 
 #[test]
 fn a_glob_import_does_not_turn_a_builtin_write_into_a_read() {
-    let source = "use crate::shared::base::*;\nobject \"Glob Probe\" {\n    guid: 0x7E00_1104;\n    impl Object {\n        fn init(&mut self) {\n            let x: i16;\n            random_into(x, 10);\n            temp[1] = x;\n        }\n    }\n}\n";
+    let source = "use crate::shared::base::*;\nobject \"Glob Probe\" {\n    guid: 0x7E00_1104;\n    impl Object {\n        fn init(&mut self) {\n            let x: i16;\n            random(&mut x, 10);\n            temp[1] = x;\n        }\n    }\n}\n";
     none(source, "uninitialized_local_read");
 }
 
@@ -921,7 +916,7 @@ fn escaped_labels_find_their_own_frame() {
 #[test]
 fn a_defer_body_runs_after_the_assignments_that_follow_it() {
     let source = tree(
-        "        let x: ObjectId;\n        defer { set_to_next(person, dest: x); }\n        x = 0;",
+        "        let x: ObjectId;\n        defer { SetToNext::person().step(&mut x); }\n        x = 0;",
     );
     none(&source, "uninitialized_local_read");
 }
@@ -929,7 +924,7 @@ fn a_defer_body_runs_after_the_assignments_that_follow_it() {
 #[test]
 fn the_initialization_help_keeps_the_declared_type() {
     let source = tree(
-        "        let x: ObjectId;\n        set_to_next(person, dest: x);\n        self.level = x.room;",
+        "        let x: ObjectId;\n        SetToNext::person().step(&mut x);\n        self.level = x.room;",
     );
     let d = one(&source, "uninitialized_local_read");
     assert_eq!(

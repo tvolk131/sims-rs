@@ -489,7 +489,7 @@ object "Fable Cascade" {
     #[bhav(id = 4300, args = 0, locals = 0, format = 0x8002)]
     fn cascade(&mut self) {
         if self.data[8].has_bit(3) {
-            refresh(target: 0, mode: 2);
+            refresh(0, 2);
         }
         if !globals::set_up_object() {
             panic!();

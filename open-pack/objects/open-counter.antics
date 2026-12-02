@@ -5,7 +5,7 @@ object "Open Oak Counter" {
     price: 260;
     category: surfaces;
     description: "A clean-room kitchen prep counter providing a food-preparation surface callback for the cooking chain.";
-    sprite: Sprite::procedural("counter", primary: #A67A4E, accent: #E8E4DA, trim: #583E2A);
+    sprite: Sprite::procedural("counter", #A67A4E, #E8E4DA, #583E2A);
 
     const prep_score: i16 = 50;
     const prep_nutrition_bonus: i16 = 10;
@@ -13,7 +13,7 @@ object "Open Oak Counter" {
     state meals_prepped: i16 = 0;
     state occupied: bool = false;
 
-    const chop: Sound = Sound::preset("wood_creak", wav: "open_counter_chop");
+    const chop: Sound = Sound::preset("wood_creak", "open_counter_chop");
 
     const top_surface: Slot = Slot::container([0.0, 0.0, 0.64]);
     const front: Slot = Slot::routing([0.0, -0.75, 0.0]);

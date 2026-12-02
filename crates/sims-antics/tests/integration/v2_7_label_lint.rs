@@ -391,7 +391,7 @@ fn unused_label_takes_an_allow_and_a_needless_one_is_stale() {
 #[test]
 fn a_bool_return_inside_a_labelled_block_folds_to_the_same_bytes() {
     // `return` inside `'b: { .. }` lowers as it does outside: the block holds no `defer`.
-    let flagged = "if stack_obj.run_functional(4, change_icon: true) {
+    let flagged = "if stack_obj.run_functional_with_icon(4) {
                 return true;
             }
             return false;";
@@ -716,7 +716,7 @@ fn a_match_on_a_dialog_needs_no_wildcard_to_leave() {
     let source = tree(
         "        let x: i16;
         'b: {
-            match dialog(kind: yes_no, title: \"T\", message: \"M\") {
+            match Dialog::yes_no(\"T\", \"M\").show() {
                 Button1 => {
                     break 'b;
                 }

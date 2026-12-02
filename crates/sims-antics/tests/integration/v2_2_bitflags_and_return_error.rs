@@ -163,7 +163,7 @@ mod wall_placement {
             format!(
                 "{w}.set_bit(12); if {w} == 0 {{ self.n = 1; }} {w} = 5; {w} += 1; \
                  self.n = {w}; self.n = {w} * 2 + 1; let x: i16 = {w}; self.n = x; \
-                 random_into({w}, 6); if {w} > 3 {{ self.n = 2; }} \
+                 random(&mut {w}, 6); if {w} > 3 {{ self.n = 2; }} \
                  match {w} {{ 1 | 2 => {{ self.n = 9; }} _ => {{}} }} \
                  for i in 0..{w} {{ self.n += i; }} temp[0] = {w}; \
                  {w} = self.n & 4;"
@@ -267,7 +267,7 @@ object "Step Two" {{
         if world.expansions > 3 {{ self.n = 2; }}
         self.n = world.expansions + 1;
         self.n = self.g(world.expansions);
-        random_into(self.n, world.expansions);
+        random(&mut self.n, world.expansions);
         world.expansions = temp[0];
         global[20] = 7;
         temp[1] = world.expansions;
@@ -376,16 +376,16 @@ mod former_i16_uses {
     fn mut_i16_parameters_and_builtins() {
         same_as_untyped("&mut field", "bump(&mut W);");
         same_as_untyped("&mut local", "let w = W; bump(&mut w); self.n = w;");
-        same_as_untyped("sprite value", "set_dynamic_sprite(index: 2, value: W);");
-        same_as_untyped("cursor local", "let w = W; set_to_next(person, dest: w);");
-        same_as_untyped("helper argument", "self.n = pass(W);");
+        same_as_untyped("sprite value", "set_dynamic_sprite(2, W);");
         same_as_untyped(
-            "relationship cell",
-            "relationship(column: 0, dir: 0, flags: 0, value: W);",
+            "cursor local",
+            "let w = W; SetToNext::person().step(&mut w);",
         );
+        same_as_untyped("helper argument", "self.n = pass(W);");
+        same_as_untyped("relationship cell", "Rel::from_me().get(&mut W);");
         same_as_untyped(
             "relationship local",
-            "let w = W; relationship(column: 0, dir: 0, flags: 0, value: w); self.n = w;",
+            "let w = W; Rel::from_me().get(&mut w); self.n = w;",
         );
     }
 

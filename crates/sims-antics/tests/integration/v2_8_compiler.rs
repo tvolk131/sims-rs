@@ -485,7 +485,7 @@ mod spellings {
                 &[(
                     "",
                     &format!(
-                        "let Some(o) = create_object(0x7F40_0830, mode: {name}) else {{ return false; }}; self.n = 1;"
+                        "let Some(o) = CreateObject::new(0x7F40_0830).at({name}).spawn() else {{ return false; }}; self.n = 1;"
                     ),
                     &format!(
                         "if !create_object(0x7F40_0830, mode: {n}, flags: 0x00) {{ return false; }} my.attr[0] := 1;"

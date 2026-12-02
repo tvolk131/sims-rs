@@ -136,3 +136,95 @@ pub bitflags RouteSide {
     Left = 7,
     FrontLeft = 8,
 }
+
+// Animate Sim (opcode 44, `sims-vm` `primitives/animate.rs`) operand byte 5.
+// Bit 6 (`0x20`, store events in a local) is implied by `&mut` or `.event_local(...)`.
+pub bitflags AnimFlags {
+    // Base animation slot (with `Carry`: foreground with pickup).
+    Base = 1,
+    // Play the clip backward.
+    Backward = 2,
+    // Read the clip index from the parameter named in word 0.
+    ParamClip = 3,
+    // Allow an interaction interrupt to end the clip early.
+    Interruptible = 4,
+    // Carry animation slot (with `Base`: foreground with pickup).
+    Carry = 5,
+    // Follow the animator's speed.
+    FollowSpeed = 7,
+    // Slow the animator's clock.
+    SlowClock = 8,
+}
+
+// Go To Routing Slot (opcode 45, `sims-vm` `primitives/go_to_slot.rs`) operand byte 4.
+pub bitflags RouteFlags {
+    // Require exact slot arrival (clears the `NEAR` 0x4000 slot flag).
+    Exact = 1,
+}
+
+// Snap (opcode 46, `sims-vm` `primitives/snap.rs`) operand byte 4.
+pub bitflags SnapFlags {
+    // Keep animator offset as distance from the place.
+    KeepOffset = 1,
+    // Ask a blocking person to make way when the spot does not fit.
+    AskToMove = 2,
+    // Test walls when snapping inside an object.
+    CheckWalls = 3,
+}
+
+// Go To Relative Position (opcode 48, `sims-vm` `primitives/go_to_slot.rs`) operand byte 6.
+pub bitflags GoToRelFlags {
+    // Require exact relative arrival (clears `NEAR` 0x4000).
+    Exact = 2,
+    // Set slot flag 0x8000 (no slots).
+    NoSlots = 3,
+}
+
+// Find Best Object for Function (opcode 14, `sims-vm` `primitives/find_best_object.rs`) byte 6.
+pub bitflags FindBestFlags {
+    Indoors = 1,
+    Outdoors = 2,
+    SameRoom = 3,
+    CustomOrigin = 4,
+}
+
+// Find Location For (opcode 16, `sims-vm` `primitives/find_location.rs`) operand byte 2.
+pub bitflags FindLocationFlags {
+    // Start search from the position and level of the object named in `local`.
+    NearLocal = 1,
+    // Allow occupied tiles (clears the empty-tile requirement).
+    AllowOccupied = 2,
+    // Require unmarked tiles.
+    Unmarked = 3,
+}
+
+// Create New Object Instance (opcode 42, `sims-vm` `primitives/create.rs`) operand byte 5.
+pub bitflags CreateFlags {
+    NotBesideType = 1,
+    PassMeAndStack = 2,
+    FromRecord = 3,
+    OnFreeTile = 4,
+    Temp0ToNew = 5,
+    FaceAsStack = 6,
+    IgnoreRoomAndWall = 7,
+}
+
+// Remove Object Instance (opcode 18, `sims-vm` `primitives/remove.rs`) flags.
+pub bitflags RemoveFlags {
+    NoYield = 1,
+    SkipResets = 2,
+}
+
+// Burn (opcode 33, `sims-vm` `primitives/burn.rs`) operand byte 1.
+pub bitflags BurnFlags {
+    AnyState = 1,
+}
+
+// Special Effect (opcode 49, `sims-vm` `primitives/special_effect.rs`) operand byte 4.
+pub bitflags SpecialEffectFlags {
+    Show = 1,
+    Repeat = 3,
+    Centre = 4,
+    Snapshot = 5,
+    KeepSpeed = 7,
+}

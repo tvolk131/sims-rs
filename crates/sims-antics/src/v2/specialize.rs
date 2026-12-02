@@ -379,8 +379,7 @@ pub(super) fn stmt_span(s: &V2Stmt) -> Span {
         | V2Stmt::ReturnError { span, .. }
         | V2Stmt::Expr { span, .. }
         | V2Stmt::RawAir { span, .. }
-        | V2Stmt::LetUninit { span, .. }
-        | V2Stmt::Animate { span, .. } => *span,
+        | V2Stmt::LetUninit { span, .. } => *span,
     }
 }
 
@@ -408,7 +407,6 @@ pub(super) fn stmt_exprs(s: &V2Stmt) -> Vec<&V2Expr> {
         V2Stmt::Match { scrutinee, .. } => vec![scrutinee],
         V2Stmt::Return { value, .. } => value.iter().collect(),
         V2Stmt::Expr { expr, .. } => vec![expr],
-        V2Stmt::Animate { args, .. } => args.iter().map(|a| &a.value).collect(),
         V2Stmt::Defer { .. }
         | V2Stmt::Block { .. }
         | V2Stmt::Break { .. }
@@ -417,6 +415,72 @@ pub(super) fn stmt_exprs(s: &V2Stmt) -> Vec<&V2Expr> {
         | V2Stmt::RawAir { .. }
         | V2Stmt::LetUninit { .. } => vec![],
     }
+}
+
+/// The bodies of any `|param| { ... }` closures nested in `expr` (e.g. `Anim::...play_events`).
+pub(super) fn closure_bodies(expr: &V2Expr) -> Vec<&[V2Stmt]> {
+    fn walk<'e>(e: &'e V2Expr, out: &mut Vec<&'e [V2Stmt]>) {
+        match e {
+            V2Expr::Closure { body, .. } => out.push(body),
+            V2Expr::MethodCall { receiver, args, .. } => {
+                walk(receiver, out);
+                for a in args {
+                    walk(&a.value, out);
+                }
+            }
+            V2Expr::Call { callee, args, .. } => {
+                walk(callee, out);
+                for a in args {
+                    walk(&a.value, out);
+                }
+            }
+            V2Expr::Try { inner, .. }
+            | V2Expr::Unary { inner, .. }
+            | V2Expr::Deref { inner, .. }
+            | V2Expr::MutRef { inner, .. } => walk(inner, out),
+            V2Expr::Binary { lhs, rhs, .. } => {
+                walk(lhs, out);
+                walk(rhs, out);
+            }
+            V2Expr::Field { base, .. } => walk(base, out),
+            V2Expr::Index { base, index, .. } => {
+                walk(base, out);
+                walk(index, out);
+            }
+            V2Expr::Tuple(_, items) | V2Expr::Array(_, items) => {
+                for i in items {
+                    walk(i, out);
+                }
+            }
+            V2Expr::If {
+                cond,
+                then_value,
+                else_value,
+                ..
+            } => {
+                walk(cond, out);
+                walk(then_value, out);
+                walk(else_value, out);
+            }
+            V2Expr::Match {
+                scrutinee, arms, ..
+            } => {
+                walk(scrutinee, out);
+                for a in arms {
+                    walk(&a.value, out);
+                }
+            }
+            V2Expr::Block { .. }
+            | V2Expr::Int(..)
+            | V2Expr::Bool(..)
+            | V2Expr::Str(..)
+            | V2Expr::Ident(..)
+            | V2Expr::Path(..) => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(expr, &mut out);
+    out
 }
 
 /// The statement lists nested in a statement.
@@ -431,8 +495,7 @@ pub(super) fn stmt_bodies(s: &V2Stmt) -> Vec<&[V2Stmt]> {
         V2Stmt::WithLock { body, .. }
         | V2Stmt::Defer { body, .. }
         | V2Stmt::Block { body, .. }
-        | V2Stmt::While { body, .. }
-        | V2Stmt::Animate { body, .. } => vec![body],
+        | V2Stmt::While { body, .. } => vec![body],
         V2Stmt::If {
             then_body,
             else_body,
@@ -445,6 +508,7 @@ pub(super) fn stmt_bodies(s: &V2Stmt) -> Vec<&[V2Stmt]> {
         } => vec![then_body, else_body],
         V2Stmt::Match { arms, .. } => arms.iter().map(|a| a.body.as_slice()).collect(),
         V2Stmt::Let { init, .. } => init_blocks(init),
+        V2Stmt::Expr { expr, .. } => closure_bodies(expr),
         _ => vec![],
     }
 }
@@ -528,6 +592,7 @@ pub(super) fn visit_expr(e: &V2Expr, f: &mut dyn FnMut(&V2Expr)) {
     f(e);
     match e {
         V2Expr::Block { .. }
+        | V2Expr::Closure { .. }
         | V2Expr::Int(..)
         | V2Expr::Bool(..)
         | V2Expr::Str(..)
@@ -607,12 +672,22 @@ fn find_raw_mention(stmts: &[V2Stmt], name: &str) -> Option<Span> {
 /// A declaration of `name` anywhere in `stmts` (a `let`, a loop binding, an animation event).
 fn find_binding_of(stmts: &[V2Stmt], name: &str) -> Option<Span> {
     for s in stmts {
-        let binds = match s {
+        let mut binds = match s {
             V2Stmt::ForEach { binding, .. } => binding == name,
-            V2Stmt::Animate { event, .. } => event.as_deref() == Some(name),
             V2Stmt::IfLetSome { name: n, .. } => n == name,
             other => declared_name(other) == Some(name),
         };
+        if !binds {
+            for e in stmt_exprs(s) {
+                visit_expr(e, &mut |x| {
+                    if let V2Expr::Closure { param, .. } = x
+                        && param == name
+                    {
+                        binds = true;
+                    }
+                });
+            }
+        }
         if binds {
             return Some(stmt_span(s));
         }
@@ -644,7 +719,6 @@ fn find_write(stmts: &[V2Stmt], name: &str) -> Option<Span> {
     for s in stmts {
         let assigns =
             matches!(s, V2Stmt::Assign { target, .. } if root_ident(target) == Some(name));
-        let animate_arg = matches!(s, V2Stmt::Animate { args, .. } if args_bare(args, name));
         let mut passes = false;
         for e in stmt_exprs(s) {
             visit_expr(e, &mut |x| match x {
@@ -657,7 +731,7 @@ fn find_write(stmts: &[V2Stmt], name: &str) -> Option<Span> {
                 _ => {}
             });
         }
-        if assigns || animate_arg || passes {
+        if assigns || passes {
             return Some(stmt_span(s));
         }
         for b in stmt_bodies(s) {
@@ -817,12 +891,6 @@ fn subst_stmt(s: &mut V2Stmt, pairs: &[(String, V2Expr)]) -> Result<()> {
             }
         }
         V2Stmt::Expr { expr, .. } => subst_expr(expr, pairs)?,
-        V2Stmt::Animate { args, body, .. } => {
-            for a in args {
-                subst_expr(&mut a.value, pairs)?;
-            }
-            subst_stmts(body, pairs)?;
-        }
         V2Stmt::Break { .. }
         | V2Stmt::Continue { .. }
         | V2Stmt::ReturnError { .. }
@@ -939,7 +1007,7 @@ fn subst_expr(e: &mut V2Expr, pairs: &[(String, V2Expr)]) -> Result<()> {
             subst_expr(then_value, pairs)?;
             subst_expr(else_value, pairs)?;
         }
-        V2Expr::Block { body, .. } => subst_stmts(body, pairs)?,
+        V2Expr::Block { body, .. } | V2Expr::Closure { body, .. } => subst_stmts(body, pairs)?,
     }
     Ok(())
 }
@@ -960,10 +1028,15 @@ pub(crate) fn split_inline_operand(
     rebuild: &dyn Fn(Vec<CallArg>) -> V2Stmt,
 ) -> Option<V2Stmt> {
     let at = args.iter().position(|a| inline_selector(&a.value))?;
-    let others_pure = args
-        .iter()
-        .enumerate()
-        .all(|(i, a)| i == at || !makes_call(&a.value));
+    let others_pure = args.iter().enumerate().all(|(i, a)| {
+        i == at
+            || match &a.value {
+                // An `&mut place` out-parameter only names the builtin's destination cell;
+                // it evaluates nothing before the call unless its place itself calls.
+                V2Expr::MutRef { inner, .. } => !makes_call(inner),
+                other => !makes_call(other),
+            }
+    });
     if !others_pure || !selector_tests_pure(&args[at].value) {
         return None;
     }

@@ -55,9 +55,9 @@ fn lifts_dialog_action_label_destroy_and_animation() {
     guid: 0x7E00_00A0;
     #[bhav(id = 4300)]
     fn confirm(&mut self) {
-        dialog(kind: yes_no, message: 3, title: 2)?;
-        action_label(table: 431, index: 4);
-        destroy_self(no_yield: true);
+        Dialog::yes_no(2, 3).show()?;
+        action_label(431, 4);
+        destroy_self(1);
     }
     #[bhav(id = 4301, locals = 2)]
     fn spin(&mut self) {
@@ -77,13 +77,13 @@ fn lifts_dialog_action_label_destroy_and_animation() {
     );
     let lifted = round_trip(&iff, &DecompileV2Options::default());
     for spelling in [
-        "dialog(kind: 1, message: 3, title: 2)?;",
-        "action_label(table: 431, index: 4);",
-        "destroy_self(no_yield: true);",
-        "animate(clip: 11, table: 2, flags: 0, events: 1, local: slot_1);",
+        "Dialog::yes_no(2, 3).show()?;",
+        "action_label(431, 4);",
+        "destroy_self(1);",
+        "Anim::new(11).table(2).events(1).play(&mut slot_1);",
         "temp[3] = slot_1;",
-        "animate(clip: 0, table: 0, flags: 0, events: 0);",
-        "action_label(table: 432, index: 5);",
+        "animate(0);",
+        "action_label(432, 5);",
     ] {
         assert!(lifted.contains(spelling), "missing {spelling}\n{lifted}");
     }
@@ -174,8 +174,8 @@ fn bcon_and_sound_identifiers_follow_resource_labels() {
     mod Dial { const first: i16 = 2; const second: i16 = 5; const third: i16 = 8; }
     #[bcon(id = 4101, label = "Range")]
     mod Range { const chosen: i16 = 13; }
-    const original: Sound = Sound::preset("ui_click", wav: "Fable-Ping", id: 6);
-    const other: Sound = Sound::preset("ui_click", wav: "Fable_Ping", id: 8);
+    const original: Sound = Sound::preset("ui_click", "Fable-Ping", 6);
+    const other: Sound = Sound::preset("ui_click", "Fable_Ping", 8);
     #[bhav(id = 4300)]
     fn ring(&mut self) {
         temp[0] = Dial.first;
@@ -219,8 +219,8 @@ fn bcon_and_sound_identifiers_follow_resource_labels() {
         "temp[1] = Dial::e1;",
         "temp[2] = Dial::e2;",
         "temp[3] = Range::upper_band;",
-        "const fable_ping: Sound = Sound::fwav(6, wav: \"Fable-Ping\");",
-        "const fable_ping_8: Sound = Sound::fwav(8, wav: \"Fable_Ping\");",
+        "const fable_ping: Sound = Sound::fwav(6, \"Fable-Ping\");",
+        "const fable_ping_8: Sound = Sound::fwav(8, \"Fable_Ping\");",
         "play_sound(fable_ping);",
         "play_sound(fable_ping_8);",
     ] {
@@ -339,11 +339,11 @@ fn trees_showing_text_prove_through_lifted_strings() {
     const LABELS: &[&str] = &["Read", "Wave"];
     #[bhav(id = 4300)]
     fn confirm(&mut self) {
-        dialog(kind: yes_no, message: DLG[0], title: DLG[1], icon_mode: 1)?;
+        Dialog::yes_no(DLG[1], DLG[0]).icon_mode(1).show()?;
     }
     #[bhav(id = 4301)]
     fn label(&mut self) {
-        action_label(table: 431, index: 2);
+        action_label(431, 2);
     }
     #[bhav(id = 4302)]
     fn plain(&mut self) {
@@ -423,7 +423,7 @@ fn tables_the_vm_reads_another_way_are_not_written() {
     const DLG: &[&str] = &["Alpha"];
     #[bhav(id = 4300)]
     fn confirm(&mut self) {
-        dialog(kind: 0, message: 1, title: 1)?;
+        Dialog::ok(1, 1).show()?;
     }
 }"#;
     // A version -3 entry: language, text, comment.
@@ -524,7 +524,7 @@ fn fallback_text_tables_and_tableless_dialogs() {
     const NOTES: &[&str] = &["Read"];
     #[bhav(id = 4300)]
     fn confirm(&mut self) {
-        dialog(kind: yes_no, message: DLG[0])?;
+        Dialog::kind(1).message(DLG[0]).show()?;
     }
     #[bhav(id = 4301)]
     fn note(&mut self) {
@@ -532,7 +532,7 @@ fn fallback_text_tables_and_tableless_dialogs() {
     }
     #[bhav(id = 4302)]
     fn pick(&mut self) {
-        dialog(kind: 5)?;
+        Dialog::kind(5).show()?;
     }
 }"#,
     );
@@ -588,8 +588,8 @@ fn lifts_suit_burn_and_look_primitives() {
     guid: 0x7E00_00B0;
     #[bhav(id = 4300)]
     fn adjust(&mut self) {
-        change_suit(index: 3, scope: 1, remove: true);
-        if burn(mode: 1, flags: 2) { look_towards(mode: -1); }
+        ChangeSuit::remove(3, 1).run();
+        if burn(1, 2) { look_towards(-1); }
     }
     #[bhav(id = 4301)]
     fn trim(&mut self) {
@@ -599,10 +599,10 @@ fn lifts_suit_burn_and_look_primitives() {
     );
     let lifted = round_trip(&iff, &DecompileV2Options::default());
     for spelling in [
-        "change_suit(index: 3, scope: 1, remove: true);",
+        "ChangeSuit::remove(3, 1).run();",
         "change_suit(index: 4, scope: 1) pad(7: 0xff);",
-        "burn(mode: 1, flags: 2)",
-        "look_towards(mode: -1);",
+        "burn(1, 2)",
+        "look_towards(-1);",
     ] {
         assert!(lifted.contains(spelling), "missing {spelling}\n{lifted}");
     }
@@ -616,8 +616,8 @@ fn lifts_literal_drop_slots_and_supported_routing_modes() {
     guid: 0x7E00_00B1;
     #[bhav(id = 4300, args = 1)]
     fn place(&mut self) {
-        if route_to(0, flags: 1, source: 0) { snap(3, mode: 4); }
-        drop_onto(src: -1, dst: 2);
+        if Route::to_param(0).flags(1).run() { Snap::to_global(3).run(); }
+        drop_onto(-1, 2);
     }
     #[bhav(id = 4301, args = 1)]
     fn parameter_slot(&mut self) {
@@ -627,10 +627,10 @@ fn lifts_literal_drop_slots_and_supported_routing_modes() {
     );
     let lifted = round_trip(&iff, &DecompileV2Options::default());
     for spelling in [
-        "if route_to(0, flags: 1, source: 0) {",
-        "snap(3, mode: 4);",
-        "drop_onto(src: -1, dst: 2);",
-        "drop_onto(src: param[0], dst: 2);",
+        "if Route::to_param(0).flags(1).run() {",
+        "Snap::to_global(3).run();",
+        "drop_onto(-1, 2);",
+        "drop_onto(param[0], 2);",
     ] {
         assert!(lifted.contains(spelling), "missing {spelling}\n{lifted}");
     }
@@ -666,11 +666,11 @@ fn lifts_location_local_and_generic_calls() {
     let lifted = round_trip(&iff, &DecompileV2Options::default());
     for spelling in [
         "slot_1 = 12;",
-        "if find_location(mode: 3, flags: 1, local: slot_1) {",
+        "if FindLocation::new(3).flags(1).local(slot_1).run() {",
         "generic_call(41);",
-        "find_location(mode: 1, flags: 0);",
+        "FindLocation::new(1).run();",
         // `#[slot]` keeps slot 1 where the primitive reads it.
-        "find_location(mode: 1, flags: 1, local: slot_1);",
+        "FindLocation::new(1).flags(1).local(slot_1).run();",
         "temp[4] = 2;",
     ] {
         assert!(lifted.contains(spelling), "missing {spelling}\n{lifted}");
@@ -705,12 +705,12 @@ fn lifts_relationship_locals_and_other_value_operands() {
     );
     let lifted = round_trip(&iff, &DecompileV2Options::default());
     for spelling in [
-        "relationship(column: 1, dir: 2, flags: 0, local: slot_0, value: slot_1);",
+        "Rel::between(stack_obj, slot_0).column(1).get(&mut slot_1);",
         "temp[3] = slot_1;",
-        "old_relationship(write: false, column: 2, param: 0, dir: 0, flags: 1)",
-        "value: 12);",
-        "value: temp[0]);",
-        "value: param[0]);",
+        "Rel::from_me().column(2).legacy().try_get(&mut param[0])",
+        ".set(12);",
+        ".set(temp[0]);",
+        ".set(param[0]);",
     ] {
         assert!(lifted.contains(spelling), "missing {spelling}\n{lifted}");
     }
@@ -725,11 +725,11 @@ fn lifts_flagged_sound_and_keeps_the_reserved_flags_byte_raw() {
     let iff = compile(
         r#"object "Fable Bell Cabinet" {
     guid: 0x7E00_00B4;
-    const trill: Sound = Sound::preset("ui_click", wav: "Fable-Trill", id: 6);
+    const trill: Sound = Sound::preset("ui_click", "Fable-Trill", 6);
     #[bhav(id = 4300)]
     fn ring(&mut self) {
-        play_sound(trill, stack_obj, flags: 5);
-        play_sound(99, flags: 8);
+        PlaySound::new(trill).on(stack_obj).flags(5).play();
+        PlaySound::new(99).flags(8).play();
         stop_all_sounds(stack_obj);
     }
     #[bhav(id = 4301)]
@@ -740,8 +740,8 @@ fn lifts_flagged_sound_and_keeps_the_reserved_flags_byte_raw() {
     );
     let lifted = round_trip(&iff, &DecompileV2Options::default());
     for spelling in [
-        "stack_obj.play_sound(fable_trill, flags: 5);",
-        "play_sound(99, flags: 8);",
+        "PlaySound::new(fable_trill).on(stack_obj).flags(5).play();",
+        "PlaySound::new(99).flags(8).play();",
         "stack_obj.stop_all_sounds();",
         "play_sound(6, flags: 255);",
     ] {
@@ -779,11 +779,11 @@ fn lifts_distance_with_and_without_a_stack_object_move() {
     guid: 0x7E00_00B6;
     #[bhav(id = 4300)]
     fn measure(&mut self) {
-        temp[7] = distance_to(stack_obj, from: self, temp: 3);
+        temp[7] = Distance::to(stack_obj).from(self).temp(3).get();
     }
     #[bhav(id = 4301)]
     fn measure_self(&mut self) {
-        temp[7] = distance_to(self, temp: 2);
+        temp[7] = Distance::to(self).temp(2).get();
         temp[6] = stack_obj;
     }
     #[bhav(id = 4302)]
@@ -795,8 +795,8 @@ fn lifts_distance_with_and_without_a_stack_object_move() {
     );
     let lifted = round_trip(&iff, &DecompileV2Options::default());
     for spelling in [
-        "temp[7] = distance_to(stack_obj, from: self.id, temp: 3);",
-        "temp[7] = distance_to(self.id, temp: 2);",
+        "temp[7] = Distance::to(stack_obj).from(self.id).temp(3).get();",
+        "temp[7] = Distance::to(self.id).temp(2).get();",
         "temp[0] = distance_to(stack_obj);",
     ] {
         assert!(lifted.contains(spelling), "missing {spelling}\n{lifted}");
@@ -877,9 +877,9 @@ fn comparisons_returned_whole_lift_as_return() {
     #[bhav(id = 4302, label = "Low")]
     fn low(&mut self) { if self.level > 3 { return false; } else { return true; } }
     #[bhav(id = 4303, label = "Rich")]
-    fn rich(&mut self) { return can_afford(5, category: 0); }
+    fn rich(&mut self) { return can_afford(5); }
     #[bhav(id = 4304, label = "Poor")]
-    fn poor(&mut self) { if can_afford(5, category: 0) { return false; } return true; }
+    fn poor(&mut self) { if can_afford(5) { return false; } return true; }
 }"#,
     );
     let lifted = round_trip(&iff, &DecompileV2Options::default());
@@ -888,7 +888,7 @@ fn comparisons_returned_whole_lift_as_return() {
         "return self.attr_2 > 3;",
         "return !(self.attr_2 == 0);",
         "return !(self.attr_2 > 3);",
-        "return can_afford(5, category: 0);",
+        "return can_afford(5);",
     ] {
         assert!(lifted.contains(spelling), "missing {spelling}\n{lifted}");
     }
@@ -906,7 +906,7 @@ fn redundant_bool_return_suggestions_prove_equivalent() {
         )
     };
     let flagged = object(
-        "        if stack_obj.run_functional(4, change_icon: true) { return true; }\n        return false;",
+        "        if stack_obj.run_functional_with_icon(4) { return true; }\n        return false;",
     );
     let diags = lint_v2_source(&flagged, "pantry.antics").expect("lint");
     let d = diags
@@ -933,7 +933,7 @@ fn an_empty_string_table_lifts_empty() {
     #[strings(id = 431, label = "Empty")]
     const EMPTY: &[&str] = &[];
     #[bhav(id = 4300)]
-    fn label(&mut self) { action_label(table: 431, index: 1); }
+    fn label(&mut self) { action_label(431, 1); }
 }"#,
     );
     let lifted = round_trip(&iff, &DecompileV2Options::default());
@@ -953,7 +953,7 @@ fn picker_dialogs_read_no_strings() {
     #[strings(id = 301, label = "Dialog prim string set")]
     const DLG: &[&str] = &["Alpha"];
     #[bhav(id = 4300)]
-    fn pick(&mut self) { dialog(kind: 5, message: 1)?; }
+    fn pick(&mut self) { Dialog::kind(5).message(1).show()?; }
 }"#;
     let mut table = vec![0xFD, 0xFF, 2, 0];
     for (language, text) in [(1u8, "Alpha"), (2, "Alphe")] {

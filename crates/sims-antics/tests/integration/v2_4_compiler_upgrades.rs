@@ -340,7 +340,7 @@ mod option_alias_observability {
         // A sibling tree's dialog may show a word this tree's frame left behind.
         let members = |produce: &str| {
             format!(
-                "    #[bhav(id = 4200)] fn produce(&mut self, x: i16) {{ {produce} }}\n    #[bhav(id = 4201)] fn show(&mut self, x: i16) {{ dialog(kind: ok, title: \"T\", message: \"Value: $Local:0\"); }}"
+                "    #[bhav(id = 4200)] fn produce(&mut self, x: i16) {{ {produce} }}\n    #[bhav(id = 4201)] fn show(&mut self, x: i16) {{ Dialog::ok(\"T\", \"Value: $Local:0\").show(); }}"
             )
         };
         let a = compile(&object(&members(BODY)));

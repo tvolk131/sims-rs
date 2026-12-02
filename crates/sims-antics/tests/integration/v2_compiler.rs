@@ -761,7 +761,7 @@ fn v2_span_error_diagnostics() {
         r#"
 object "Bad Color" {
     guid: 0x7F10_0001;
-    sprite: Sprite::procedural("cot", primary: #12345, accent: #AABBCC, trim: #112233);
+    sprite: Sprite::procedural("cot", #12345, #AABBCC, #112233);
 }
 "#,
         &empty_cfg,
@@ -1049,7 +1049,7 @@ object "Semantics Probe" {
     guid: 0x7F10_0100;
     price: 50;
     description: "Exercises LIFO defer, short-circuit &&/||, and &mut helpers.";
-    sprite: Sprite::procedural("box", primary: #6688AA, accent: #99BBDD, trim: #334455);
+    sprite: Sprite::procedural("box", #6688AA, #99BBDD, #334455);
 
     const enable_bonus: bool = true;
     const skip_branch: bool = false;
@@ -1249,7 +1249,7 @@ object "Open Camp Cot V2" from RestFurniture {
     price: 210;
     category: seating;
     description: "A v2 clean-room folding camp cot instantiated from RestFurniture.";
-    sprite: Sprite::procedural("cot", primary: #587C60, accent: #E4E0D2, trim: #404844);
+    sprite: Sprite::procedural("cot", #587C60, #E4E0D2, #404844);
 
     const energy_step: i16 = 20;
 
@@ -1282,7 +1282,7 @@ object "Open Retro Television V2" {
     price: 380;
     category: electronics;
     description: "A v2 cabinet television with power state, helper watch loop, and cancel-safe lock.";
-    sprite: Sprite::procedural("television", primary: #765438, accent: #364856, trim: #423022);
+    sprite: Sprite::procedural("television", #765438, #364856, #423022);
 
     const watch_ticks: i16 = 2;
     const max_cycles: i16 = 4;
@@ -1364,8 +1364,8 @@ object "Open Floor Lamp V2" {
     category: lighting;
     description: "A v2 floor lamp with multi-graphic off/on states and Room score boost.";
     graphics: [
-        Sprite::procedural("floor_lamp", primary: #988C74, accent: #B4A890, trim: #604E34),
-        Sprite::procedural("floor_lamp", primary: #F2E0AE, accent: #FCF0CE, trim: #745E3E),
+        Sprite::procedural("floor_lamp", #988C74, #B4A890, #604E34),
+        Sprite::procedural("floor_lamp", #F2E0AE, #FCF0CE, #745E3E),
     ];
 
     const room_boost: i16 = 35;
@@ -1439,7 +1439,7 @@ object "Open Oak Counter V2" {
     price: 260;
     category: surfaces;
     description: "A v2 kitchen prep counter advertising functional prep.";
-    sprite: Sprite::procedural("counter", primary: #A67A4E, accent: #E8E4DA, trim: #583E2A);
+    sprite: Sprite::procedural("counter", #A67A4E, #E8E4DA, #583E2A);
 
     const prep_score: i16 = 50;
     const prep_nutrition_bonus: i16 = 10;
@@ -1486,7 +1486,7 @@ object "Open Hearth Stove V2" {
     price: 490;
     category: appliances;
     description: "A v2 kitchen range scaling nutrition with Cooking skill and spawning Meal Plate.";
-    sprite: Sprite::procedural("stove", primary: #DADEE4, accent: #949CA6, trim: #2E343C);
+    sprite: Sprite::procedural("stove", #DADEE4, #949CA6, #2E343C);
 
     const cook_score: i16 = 60;
     const cook_ticks: i16 = 2;
@@ -1524,7 +1524,7 @@ object "Open Hearth Stove V2" {
                 nutrition = max_nutrition;
             }
 
-            let Some(plate) = create_object(0x7F20_0023, mode: stack_ahead, flags: 0x40) else {
+            let Some(plate) = CreateObject::new(0x7F20_0023).at(stack_ahead).flags(0x40).spawn() else {
                 return false;
             };
             plate.attr[0] = nutrition;
@@ -1542,7 +1542,7 @@ object "Open Meal Plate V2" {
     guid: 0x7F20_0023;
     price: 0;
     description: "A v2 cooked meal plate spawned on-lot by the stove.";
-    sprite: Sprite::procedural("meal_plate", primary: #F2F0EA, accent: #C48044, trim: #58924C);
+    sprite: Sprite::procedural("meal_plate", #F2F0EA, #C48044, #58924C);
 
     const default_nutrition: i16 = 40;
     const bite_ticks: i16 = 1;
@@ -1599,7 +1599,7 @@ object "Open Frost Fridge V2" {
     price: 550;
     category: appliances;
     description: "A v2 fridge coordinating Counter + Stove with defer rollback and auto stack_obj safety.";
-    sprite: Sprite::procedural("fridge", primary: #E4EAEE, accent: #B0BCC6, trim: #5C6670);
+    sprite: Sprite::procedural("fridge", #E4EAEE, #B0BCC6, #5C6670);
 
     const initial_stock: i16 = 5;
     const meal_cost: i16 = 15;
@@ -1882,7 +1882,7 @@ object "Open Double Bed V2" {
     guid: 0x7F20_0012;
     price: 680;
     description: "A v2 two-tile double bed.";
-    sprite: Sprite::procedural("double_bed", primary: #4C6C92, accent: #ECE8DC, trim: #5E3E2A);
+    sprite: Sprite::procedural("double_bed", #4C6C92, #ECE8DC, #5E3E2A);
     master_id: 1;
     tiles: [
         tile {
@@ -2175,7 +2175,7 @@ object "R1 Target" {
     guid: 0x7F30_0002;
     price: 10;
     description: "Target object for foreign attr & functional header tests.";
-    sprite: Sprite::procedural("box", primary: #888888, accent: #AAAAAA, trim: #444444);
+    sprite: Sprite::procedural("box", #888888, #AAAAAA, #444444);
     state val: i16 = 5;
     state remaining: i16 = 2;
 
@@ -2200,7 +2200,7 @@ object "R1 Probe" from InitBase {
     guid: 0x7F30_0001;
     price: 100;
     description: "Exercises Sol R1 lowering fixes in live sims-vm.";
-    sprite: Sprite::procedural("box", primary: #446688, accent: #6688AA, trim: #223344);
+    sprite: Sprite::procedural("box", #446688, #6688AA, #223344);
 
     // Local helper with the SAME name as `r1_pack::mods::private_tag` (P1-8)!
     fn private_tag(out: &mut i16) {
@@ -2639,8 +2639,8 @@ object "Multi Gfx Tile" {
     guid: 0x7F31_000C;
     master_id: 1;
     graphics: [
-        Sprite::procedural("floor_lamp", primary: #988C74, accent: #B4A890, trim: #604E34),
-        Sprite::procedural("floor_lamp", primary: #F2E0AE, accent: #FCF0CE, trim: #745E3E),
+        Sprite::procedural("floor_lamp", #988C74, #B4A890, #604E34),
+        Sprite::procedural("floor_lamp", #F2E0AE, #FCF0CE, #745E3E),
     ];
     tiles: [
         tile { name: "Left", guid: 0x7F31_000D, objd_id: 129, offset: [0, 0], lead: true, interaction_group: -1, shape: "cot" },
@@ -2663,7 +2663,7 @@ object "Multi Gfx Tile" {
         r#"
 object "Bad Wav" {
     guid: 0x7F31_000F;
-    const evil: Sound = Sound::preset("ui_click", wav: "../escape");
+    const evil: Sound = Sound::preset("ui_click", "../escape");
 }
 "#,
         &empty_cfg,
@@ -3005,8 +3005,8 @@ object "Mixed Tile DGRP" {
     guid: 0x7F32_000B;
     master_id: 1;
     graphics: [
-        Sprite::procedural("floor_lamp", primary: #988C74, accent: #B4A890, trim: #604E34),
-        Sprite::procedural("floor_lamp", primary: #F2E0AE, accent: #FCF0CE, trim: #745E3E),
+        Sprite::procedural("floor_lamp", #988C74, #B4A890, #604E34),
+        Sprite::procedural("floor_lamp", #F2E0AE, #FCF0CE, #745E3E),
     ];
     tiles: [
         tile { name: "Explicit", guid: 0x7F32_000C, objd_id: 129, offset: [0, 0], lead: true, interaction_group: -1, dgrp_id: 103, shape: "cot" },
@@ -3751,7 +3751,7 @@ object "Dead Branch Diagnostic" {
     // Sol R2 P2-1: Helpers can forward constant bool args into built-in compile-time options (`inform:`, `change_icon:`).
     let fwd_opt_src = r#"
 fn show_notice(is_inform: bool) {
-    dialog(kind: ok, title: PROBE_STR[0], message: PROBE_STR[1], inform: is_inform);
+    Dialog::ok(PROBE_STR[0], PROBE_STR[1]).inform(is_inform).show();
 }
 
 object "Forward Option Probe" {
@@ -3824,15 +3824,15 @@ object "Compact Defaults Probe" {
     price: 150;
     category: misc;
     description: "Tests compact slot syntax, interaction defaults, auto-sized attributes, and play_sound default target.";
-    sprite: Sprite::procedural("cot", primary: #556677, accent: #8899AA, trim: #223344);
+    sprite: Sprite::procedural("cot", #556677, #8899AA, #223344);
 
     state uses: i16 = 0;
     state flag: bool = false;
 
-    const ding: Sound = Sound::preset("chime", wav: "compact_ding");
+    const ding: Sound = Sound::preset("chime", "compact_ding");
 
     const front: Slot = Slot::routing([0.0, -0.75, 0.0]);
-    const side: Slot = Slot::routing([0.5, 0.25, 0.0], facing: east, sitting: true, standing: false, ground: false, min_dist: 16, max_dist: 48, optimal_dist: 32);
+    const side: Slot = Slot::routing([0.5, 0.25, 0.0]).facing(east).sitting().standing(false).ground(false).min_dist(16).max_dist(48).optimal_dist(32);
     const top: Slot = Slot::container([0.0, 0.0, 0.64]);
 
     interaction "Ping" {
@@ -4169,7 +4169,7 @@ object "Custom Lamp" from SmartGadget {
     // Minimal overrides: omit `initial_power` (defaults false) and `unused_default` (defaults 99)!
     const boost: i16 = 25;
 
-    const click: Sound = Sound::preset("chime", wav: "custom_lamp_click");
+    const click: Sound = Sound::preset("chime", "custom_lamp_click");
 
     // Override inherited hook (calling local module helper + reading overridden param `boost`)!
     fn on_power_changed(&mut self, sim: Sim, on: bool) {
@@ -4292,15 +4292,15 @@ object "Fn I16 And Named Args Probe" {
             // Positional + defaults: 5 + 10 * 2 = 25
             self.r0 = add_scaled(5);
             // Named out-of-order: 5 + 4 * 3 = 17
-            self.r1 = add_scaled(5, mult: 3, step: 4);
-            // Partial named + default step=10: 5 + 10 * 4 = 45
-            self.r2 = add_scaled(5, mult: 4);
-            // All named out-of-order + default mult=2: 1 + 7 * 2 = 15
-            self.r3 = add_scaled(step: 7, base: 1);
+            self.r1 = add_scaled(5, 4, 3);
+            // Positional + default: 5 + 10 * 4 = 45
+            self.r2 = add_scaled(5, 10, 4);
+            // Positional + default mult=2: 1 + 7 * 2 = 15
+            self.r3 = add_scaled(1, 7);
             // Discarded i16 return value as statement + expression composition
             add_scaled(100);
             if add_scaled(5) > 20 {
-                self.r4 = add_scaled(1, step: 2, mult: 3) + add_scaled(2, mult: 1);
+                self.r4 = add_scaled(1, 2, 3) + add_scaled(2, 10, 1);
             }
             // Hygiene: caller local named `default_step` must NOT hijack callee's default param `default_step = 7`!
             let default_step: i16 = 500;
@@ -4312,7 +4312,7 @@ object "Fn I16 And Named Args Probe" {
 
     interaction "Test Cancel Count" {
         run(&mut self, sim) {
-            self.r0 = count_cycles(4, ticks: 2);
+            self.r0 = count_cycles(4, 2);
         }
     }
 }
@@ -4361,12 +4361,12 @@ object "Skill Trainer" {
 
     interaction "Train All" {
         run(&mut self, sim) {
-            train_skill(sim, Skill::Cooking, gain: 10);
-            train_skill(sim, Skill::Charisma, gain: 20);
-            train_skill(sim, Skill::Mechanical, gain: 30);
-            train_skill(sim, Skill::Creativity, gain: 40);
-            train_skill(sim, Skill::Body, gain: 50);
-            self.last_level = train_skill(sim, Skill::Logic, gain: 60);
+            train_skill(sim, Skill::Cooking, 10);
+            train_skill(sim, Skill::Charisma, 20);
+            train_skill(sim, Skill::Mechanical, 30);
+            train_skill(sim, Skill::Creativity, 40);
+            train_skill(sim, Skill::Body, 50);
+            self.last_level = train_skill(sim, Skill::Logic, 60);
         }
     }
 }
@@ -4445,7 +4445,7 @@ object "Dup Named" {
     interaction "Go" { run(&mut self, sim) { let x = f(1, a: 2); } }
 }
 "#,
-            "duplicate argument for parameter 'a'",
+            "named call argument 'a: ...' is not supported",
         ),
         (
             "pos_after_named",
@@ -4456,7 +4456,7 @@ object "Pos After Named" {
     interaction "Go" { run(&mut self, sim) { let x = f(a: 1, 2); } }
 }
 "#,
-            "positional argument cannot follow a named argument",
+            "named call argument 'a: ...' is not supported",
         ),
         (
             "unknown_named_arg",
@@ -4467,7 +4467,7 @@ object "Unknown Named" {
     interaction "Go" { run(&mut self, sim) { let x = f(bogus: 1); } }
 }
 "#,
-            "has no parameter named 'bogus'",
+            "named call argument 'bogus: ...' is not supported",
         ),
         (
             "missing_required_arg",
@@ -4475,7 +4475,7 @@ object "Unknown Named" {
 fn f(a: i16, b: i16 = 2) -> i16 { return a + b; }
 object "Missing Req" {
     guid: 0x7F41_0008;
-    interaction "Go" { run(&mut self, sim) { let x = f(b: 5); } }
+    interaction "Go" { run(&mut self, sim) { let x = f(); } }
 }
 "#,
             "missing required argument 'a'",
@@ -4899,9 +4899,9 @@ object "Order And Foreign Default" {
 
     interaction "Run" {
         run(&mut self, sim) {
-            // `b` is listed BEFORE `a` at the call site, so `log` must record `2` then `1` (= 21)!
+            // Left-to-right positional evaluation: `log` records `1` then `2` (= 12)!
             // Omitted `bonus` calls `sum_peers()` which clobbers `stack_obj`, then restores `__self_obj`!
-            self.result = combine(b: push_digit(&mut self.log, 2), a: push_digit(&mut self.log, 1));
+            self.result = combine(push_digit(&mut self.log, 1), push_digit(&mut self.log, 2));
             self.after_self_write = 77;
         }
     }
@@ -4917,8 +4917,8 @@ object "Order And Foreign Default" {
     vm_ord.run_interaction(ord_id, "Run", None);
     assert_eq!(
         vm_ord.obj_attr(ord_id, 0),
-        21,
-        "named args must evaluate in call-site order (b then a => 21)"
+        12,
+        "positional args must evaluate left-to-right (a then b => 12)"
     );
     assert_eq!(
         vm_ord.obj_attr(ord_id, 1),
@@ -5150,13 +5150,7 @@ object "Dialog Tester" {
 
     interaction "Three Way" {
         run(&mut self, sim) {
-            match dialog(
-                kind: yes_no_cancel,
-                title: "Dialog Tester",
-                message: "Pick an option",
-                buttons: ("Alpha", "Beta", "Gamma"),
-                icon_mode: 1,
-            ) {
+            match Dialog::yes_no_cancel("Dialog Tester", "Pick an option").buttons(("Alpha", "Beta", "Gamma")).icon_mode(1).show() {
                 Button1 => { self.choice = 11; }
                 Button2 => { self.choice = 22; }
                 Button3 => { self.choice = 33; }
@@ -5166,13 +5160,7 @@ object "Dialog Tester" {
 
     interaction "Two Way" {
         run(&mut self, sim) {
-            match dialog(
-                kind: yes_no,
-                title: "Dialog Tester",
-                message: "Confirm action?",
-                buttons: ("Confirm", "Abort"),
-                icon_mode: 1,
-            ) {
+            match Dialog::yes_no("Dialog Tester", "Confirm action?").buttons(("Confirm", "Abort")).icon_mode(1).show() {
                 Yes => { self.choice = 44; }
                 No => { self.choice = 55; }
             }
@@ -5410,7 +5398,7 @@ object "Open Hub" {
             };
             self.last_charge = total;
 
-            let Some(spawned) = create_object::<OpenWidget>(mode: stack_ahead, flags: 0x40) else {
+            let Some(spawned) = CreateObject::typed::<OpenWidget>().at(stack_ahead).flags(0x40).spawn() else {
                 return false;
             };
             spawned.charge = total;
@@ -5806,7 +5794,7 @@ object "D1" {
     guid: 0x7F51_0006;
     interaction "Go" {
         run(&mut self, sim) {
-            match dialog(kind: yes_no, title: "T", message: "M") {
+            match Dialog::yes_no("T", "M").show() {
                 Button1 => {}
                 Button2 => {}
                 Button3 => {}
@@ -5824,7 +5812,7 @@ object "D2" {
     guid: 0x7F51_0007;
     interaction "Go" {
         run(&mut self, sim) {
-            match dialog(kind: yes_no_cancel, title: "T", message: "M") {
+            match Dialog::yes_no_cancel("T", "M").show() {
                 Button1 => {}
                 Button2 => {}
             }
@@ -6093,12 +6081,7 @@ object "Dialog Edge" {
             defer {
                 self.saved_in_defer = temp[0];
             }
-            match dialog(
-                kind: yes_no_cancel,
-                title: "Pick",
-                message: "Choose",
-                buttons: ("One", "Two", "Three"),
-            ) {
+            match Dialog::yes_no_cancel("Pick", "Choose").buttons(("One", "Two", "Three")).show() {
                 Button1 => { self.saved_in_arm = temp[0]; }
                 Button2 => { self.saved_in_arm = temp[0]; }
                 Button3 => { self.saved_in_arm = temp[0]; }
@@ -6109,13 +6092,7 @@ object "Dialog Edge" {
     interaction "Explicit Flags Temp1" {
         run(&mut self, sim) {
             // flags: 0x10 encodes temp slot 1 in bits 4..6!
-            match dialog(
-                kind: yes_no_cancel,
-                flags: 0x10,
-                title: "Pick",
-                message: "Flags",
-                buttons: ("A", "B", "C"),
-            ) {
+            match Dialog::yes_no_cancel("Pick", "Flags").buttons(("A", "B", "C")).flags(0x10).show() {
                 Button1 => { self.flags_dispatch = 1; }
                 Button2 => { self.flags_dispatch = 2; }
                 Button3 => { self.flags_dispatch = 3; }
@@ -6127,12 +6104,7 @@ object "Dialog Edge" {
         run(&mut self, sim) {
             for _ in 0..3 {
                 defer { self.loop_defers += 1; }
-                match dialog(
-                    kind: yes_no,
-                    title: "Loop",
-                    message: "Break?",
-                    buttons: ("Stop", "More"),
-                ) {
+                match Dialog::yes_no("Loop", "Break?").buttons(("Stop", "More")).show() {
                     Yes => { break; }
                     No => {}
                 }
@@ -6180,15 +6152,11 @@ object "Dialog Edge" {
     }
     s255.push_str("    ];\n    interaction \"Ok\" {\n        run(&mut self, sim) {\n");
     // Referencing existing text deduplicates cleanly & numeric ref 0 works at 255 entries!
-    s255.push_str("            dialog(kind: ok, title: 0, message: \"entry_1\", inform: true);\n");
+    s255.push_str("            Dialog::ok(0, \"entry_1\").inform().show();\n");
     s255.push_str("        }\n    }\n}\n");
     compile_v2_source("str255_ok.antics", &s255, &cfg).expect("255 entries + dedup must succeed");
 
-    let s256 = s255.replacen(
-        "message: \"entry_1\"",
-        "message: \"brand_new_256th_string\"",
-        1,
-    );
+    let s256 = s255.replacen("\"entry_1\"", "\"brand_new_256th_string\"", 1);
     let err =
         compile_v2_source("str256_fail.antics", &s256, &cfg).expect_err("256th entry must fail");
     assert!(err.message.contains("255 entries"), "got: {}", err.message);
@@ -6413,7 +6381,7 @@ object "T1" {
     guid: 0x7F52_0050;
     interaction "Go" {
         run(&mut self, sim) {
-            let Some(w) = create_object::<Widget>(flags: 0x04) else { return false; };
+            let Some(w) = CreateObject::typed::<Widget>().flags(0x04).spawn() else { return false; };
             w.x = 1;
         }
     }
@@ -6445,7 +6413,7 @@ object "T3" {
     guid: 0x7F52_0052;
     interaction "Go" {
         run(&mut self, sim) {
-            match dialog(kind: yes_no, flags: 1, title: "T", message: "M") {
+            match Dialog::yes_no("T", "M").flags(1).show() {
                 Yes => {}
                 No => {}
             }
@@ -6462,7 +6430,7 @@ object "T4" {
     guid: 0x7F52_0053;
     interaction "Go" {
         run(&mut self, sim) {
-            dialog(kind: yes_no, title: "T", message: "M", buttons: ("A", "B", "C"));
+            Dialog::yes_no("T", "M").buttons(("A", "B", "C")).show();
         }
     }
 }
@@ -6476,7 +6444,7 @@ object "T5" {
     guid: 0x7F52_0054;
     interaction "Go" {
         run(&mut self, sim) {
-            match dialog(kind: yes_no, title: "T", message: "M") {
+            match Dialog::yes_no("T", "M").show() {
                 _ => {}
                 Yes => {}
             }
@@ -6816,7 +6784,7 @@ object "D4" {
     guid: 0x7F53_0034;
     interaction "Go" {
         run(&mut self, sim) {
-            dialog(kind: text_entry, title: "T", message: "M", buttons: ("Save", "Cancel"));
+            Dialog::text_entry("T", "M").buttons(("Save", "Cancel")).show();
         }
     }
 }
@@ -6830,7 +6798,7 @@ object "D5" {
     guid: 0x7F53_0035;
     interaction "Go" {
         run(&mut self, sim) {
-            dialog(kind: icon, title: "T", message: "M", buttons: ("A", "B"));
+            Dialog::icon("T", "M").buttons(("A", "B")).show();
         }
     }
 }
@@ -6913,7 +6881,7 @@ object "Interop Lamp" {
             self.sum_lit = light_globals::add(2, LampTuning.cheap);
             let q = self.quality;
             self.sum_tmp = light_globals::add(q, lamp_tuning.bright);
-            if light_globals::is_dark(level: 4) {
+            if light_globals::is_dark(4) {
                 self.dark = true;
             }
             self.flag = light_consts.table_height_flag;
@@ -7166,9 +7134,9 @@ object "Sparse Holes" {
     }
     impl Object {
         fn run(&mut self) {
-            self.a = self.sum(self.c, y: 3);
-            self.c = self.sum(7, y: self.a);
-            destroy_self(no_yield: true, skip_resets: true);
+            self.a = self.sum(self.c, 3);
+            self.c = self.sum(7, self.a);
+            destroy_self(3);
         }
     }
 }
@@ -7281,8 +7249,8 @@ object "Interop Review" {
         fn init(&mut self) {
             let v = self.none_val()?;
             self.nv = v;
-            // Named arguments evaluate left to right in source order.
-            self.seen = self.take(b: self.n, a: self.change());
+            // Positional arguments evaluate left to right in source order.
+            self.seen = self.take(self.change(), self.n);
             if self.chk() {
                 self.r = 1;
             } else {
@@ -7305,7 +7273,7 @@ fn maxis_interop_review_regressions_run_live() {
     let mut vm = V2VmFixture::from_objects(&[&obj], 5000);
     let o = vm.spawn(0x7F30_0030, 4, 4);
     assert_eq!(vm.obj_attr(o, 0), 5, "change() ran");
-    assert_eq!(vm.obj_attr(o, 1), 1, "b: self.n read before a: change()");
+    assert_eq!(vm.obj_attr(o, 1), 5, "a: change() ran before b: self.n");
     assert_eq!(
         vm.obj_attr(o, 2),
         2,
@@ -7354,11 +7322,11 @@ object "Rebind" {
     #[bcon]
     extern mod ext { #[bcon(257, 0)] const first: i16; #[bcon(257, 1)] const second: i16; }
     #[bhav(label = "Take")]
-    fn take(&mut self, #[temp(0)] a: i16, #[temp(1)] b: i16) {
+    fn take(&mut self, #[temp(1)] b: i16, #[temp(0)] a: i16) {
     }
     impl Object {
         fn run(&mut self) {
-            self.take(b: ext.second, a: 11);
+            self.take(ext.second, 11);
         }
     }
 }
@@ -7414,7 +7382,7 @@ fn maxis_interop_negative_diagnostics() {
     expect_err(
         "pos_temp.antics",
         &obj(
-            "    extern mod m { #[id(256)] fn f(a: i16, #[temp(0)] b: i16); }\n    impl Object { fn init(&mut self) { m::f(1, b: 2); } }",
+            "    extern mod m { #[id(256)] fn f(a: i16, #[temp(0)] b: i16); }\n    impl Object { fn init(&mut self) { m::f(1, 2); } }",
         ),
         "collides with positional parameter #0",
     );
@@ -7623,7 +7591,7 @@ object "Counting Frame" {
                 self.flagged = 2;
             }
             self.rnd = 5;
-            random_into(self.rnd, 1);
+            random(&mut self.rnd, 1);
         }
     }
 
@@ -7685,7 +7653,7 @@ fn readability_loops_ranges_consts_fields_and_builtins_run_live() {
         1,
         "self.flags set/contains/clear with any bitflags"
     );
-    assert_eq!(attr(&vm, 14), 0, "random_into(x, 1) writes 0");
+    assert_eq!(attr(&vm, 14), 0, "random(&mut x, 1) writes 0");
     assert_eq!(attr(&vm, 16), 4);
 
     assert!(vm.try_run_tree(o, 4300, 0).expect("probe runs"));
@@ -7769,30 +7737,30 @@ object "Shape Probe" {
     fn builtins(&mut self, sim: Sim) {
         let icon: i16 = 0;
         let ev: i16;
-        push_interaction(menu: 2, object: 1, priority: 50, flags: 4, icon: icon);
-        run_tree_by_name(table: TABLE, index: 3, mode: 1, global: true);
-        go_to_relative(location: -1, facing: 2, options: 1);
-        manage_inventory(op: 1, kind: 2, flags: 3, guid: KIND);
-        refresh(target: self, mode: 2);
-        action_label(table: TABLE, index: 4);
-        show_string(table: TABLE, index: 5);
-        set_headline(kind: 1, index: 2, duration: -1, options: 0, stack_obj: true, local: icon);
-        special_effect(duration: 10, kind: 1, size: 2, flags: 0, str_index: 3);
+        PushInteraction::new(2, 1).priority(50).flags(4).icon(icon).run();
+        RunTreeByName::new(TABLE, 3).mode(1).global().run();
+        GoToRelative::at(-1).facing(2).options(1).run();
+        Inventory::new(1, 2, KIND).flags(3).run();
+        refresh(stack_obj, 2);
+        action_label(TABLE, 4);
+        show_string(TABLE, 5);
+        Headline::new(1, 2).duration(-1).on_stack_obj().local(icon).run();
+        SpecialEffect::new(1).duration(10).size(2).str_index(3).run();
         breakpoint();
         breakpoint(self.n);
-        if !go_to_relative(location: 0, facing: 1) {
+        if !GoToRelative::at(0).facing(1).run() {
             return false;
         }
-        animate(clip: 7, table: 0, flags: 0x10, events: 1);
-        animate(clip: 8, table: 0, events: 2) |event| {
+        Anim::new(7).flags(0x10).events(1).play();
+        Anim::new(8).events(2).play_events(|event| {
             self.got = event;
-        }
-        animate(clip: 9, table: 0, events: 1, local: ev) |e| {
+        });
+        Anim::new(9).events(1).play_events(&mut ev, |e| {
             if e == 3 {
                 break;
             }
-        }
-        if animate(clip: 10, table: 0) {
+        });
+        if Anim::new(10).step() {
             self.n = 4;
         }
         grab();
@@ -7801,17 +7769,25 @@ object "Shape Probe" {
         if find_best_interaction() {
             gosub_found_action();
         }
-        if create_object(KIND, mode: 0) {
-            self.n = 5;
-        }
-        create_object(KIND, mode: 0);
+        let Some(_o) = CreateObject::new(KIND).at(0).spawn() else {
+            return false;
+        };
+        self.n = 5;
         self.pick(Mode::Loud);
         advert.delta[2] = 10;
         advert.personality[3] = -5;
         advert.minimum[Motive::Energy] = 1;
         sim.person[40] = 3;
-        refresh(target: sim, mode: 0);
-        random_into(self.n, global[3]);
+        refresh(sim, 0);
+        random(&mut self.n, global[3]);
+    }
+
+    #[bhav(id = 4204, label = "Spawn Stack")]
+    fn spawn_stack(&mut self, sim: Sim) {
+        if CreateObject::new(KIND).at(0).spawn_into_stack() {
+            self.n = 5;
+        }
+        CreateObject::new(KIND).at(0).spawn_into_stack();
     }
 
     impl Object {
@@ -7876,7 +7852,7 @@ fn readability_builtins_animate_frame_and_raw_lower_exactly() {
         "set_headline(kind: 1, index: 2, duration: -1, options: 0, stack_obj: true, local: __v_icon_0);",
         "special_effect(duration: 10, kind: 1, size: 2, flags: 0, str_index: 3);",
         "breakpoint();\n    breakpoint(stack.attr[0]);",
-        "if !go_to_relative(location: 0, facing: 1) {\n        return false;",
+        "if !go_to_relative(location: 0, facing: 1, options: 0) {\n        return false;",
         "while !animate(clip: 7, table: 0, flags: 0x10, events: 1) {\n    }",
         "while !animate(clip: 8, table: 0, flags: 0x00, events: 2) {\n        stack.attr[1] := param[0];",
         "while !animate(clip: 9, table: 0, flags: 0x20, events: 1, local: __v_ev_1) {\n        if __v_ev_1 == 3 {\n            break;",
@@ -7885,9 +7861,9 @@ fn readability_builtins_animate_frame_and_raw_lower_exactly() {
         "op 0x0004 (0, 0, 0, 0, 0, 0, 0, 0);\n    op 0x0005 (0, 0, 0, 0, 0, 0, 0, 0);\n    notify_idle() pad 0xff;",
         // `find_best_interaction()` leaves its pick in stack_obj for `gosub_found_action()`.
         "if op 0x0003 (0, 0, 0, 0, 0, 0, 0, 0) {\n        op 0x001e (0, 0, 0, 0, 0, 0, 0, 0);\n    }",
-        // `create_object` puts back the stack object it found, on both edges.
-        "= stack_obj;\n    if create_object(0x7f400011, mode: 0, flags: 0x00) {",
-        ":= stack_obj;\n    create_object(0x7f400011, mode: 0, flags: 0x00);\n    stack_obj := __cond_2;",
+        // `create_object` via `spawn_into_stack` leaves the new object in stack_obj.
+        "if create_object(0x7f400011, mode: 0, flags: 0x00) {",
+        "create_object(0x7f400011, mode: 0, flags: 0x00);",
         // `pick(Mode::Loud)`: the literal enum compare folds away.
         ";\n    stack.attr[0] := 1;\n    scope(12, 2) := 10;",
         "scope(28, 3) := -5;\n    scope(29, 5) := 1;",
@@ -8025,39 +8001,34 @@ fn readability_negative_diagnostics() {
 
     // Builtins.
     expect_err(
-        "builtin_positional.antics",
-        &sim_tree("show_string(301, 2);"),
-        "show_string() only takes named arguments",
-    );
-    expect_err(
-        "builtin_unknown_key.antics",
+        "builtin_named.antics",
         &sim_tree("show_string(table: 301, line: 2);"),
-        "unknown show_string() argument 'line'",
+        "named call argument 'table: ...' is not supported",
     );
     expect_err(
-        "builtin_dup_key.antics",
-        &sim_tree("show_string(table: 301, table: 302);"),
-        "duplicate show_string() argument 'table'",
+        "builtin_arity.antics",
+        &sim_tree("show_string(301);"),
+        "expects 2 positional arguments",
     );
     expect_err(
         "builtin_range.antics",
-        &sim_tree("action_label(table: 301, index: 300);"),
+        &sim_tree("action_label(301, 300);"),
         "action_label index 300 out of range 0..=255",
     );
     expect_err(
         "builtin_runtime.antics",
-        &sim_tree("action_label(table: self.n, index: 1);"),
+        &sim_tree("action_label(self.n, 1);"),
         "action_label table must be a compile-time constant",
     );
     expect_err(
         "builtin_local.antics",
-        &sim_tree("push_interaction(menu: 1, icon: self.n);"),
-        "push_interaction(icon:) must name an i16 local, an object-handle local",
+        &sim_tree("PushInteraction::new(1, 0).icon(self.n).run();"),
+        "PushInteraction::icon() must name an i16 local",
     );
     expect_err(
         "animate_local.antics",
-        &sim_tree("animate(clip: 1, local: 4);"),
-        "animate(local:) must name an i16 local variable",
+        &sim_tree("Anim::new(1).play(&mut 4);"),
+        "must name an i16 local variable",
     );
     expect_err(
         "op_args.antics",
@@ -8066,7 +8037,7 @@ fn readability_negative_diagnostics() {
     );
     expect_err(
         "random_into_target.antics",
-        &sim_tree("random_into(3, 4);"),
+        &sim_tree("random(&mut 3, 4);"),
         "not a valid assignment target",
     );
     expect_err(
@@ -8081,56 +8052,49 @@ fn readability_negative_diagnostics() {
     );
     expect_err(
         "event_readonly.antics",
-        &sim_tree("animate(clip: 1, events: 1) |e| { e = 2; }"),
+        &sim_tree("Anim::new(1).events(1).play_events(|e| { e = 2; });"),
         "the animation event 'e' is read-only",
     );
     expect_err(
         "event_local_readonly.antics",
-        &sim_tree("let x: i16;\nanimate(clip: 1, local: x) |e| { e = 2; }"),
+        &sim_tree("let x: i16;\nAnim::new(1).play_events(&mut x, |e| { e = 2; });"),
         "the animation event 'e' is read-only",
     );
     expect_err(
         "animate_flag_local.antics",
-        &sim_tree("animate(clip: 1, flags: 0x20);"),
-        "store events in a local; name it with 'local:'",
-    );
-    expect_err(
-        "animate_shadowed_handler.antics",
-        &obj(
-            "    fn animate(x: i16) { temp[0] = x; }\n    impl Object { fn init(&mut self) { animate(1) |e| { } } }",
-        ),
-        "a user function named 'animate' shadows it",
+        &sim_tree("Anim::new(1).flags(0x20).play();"),
+        "store events in a local",
     );
     expect_err(
         "push_object_local.antics",
-        &sim_tree("push_interaction(menu: 1, flags: 2);"),
+        &sim_tree("PushInteraction::new(1, 0).flags(2).run();"),
         "reads the object from a local slot",
     );
     expect_err(
         "push_icon_flag.antics",
-        &sim_tree("push_interaction(menu: 1, flags: 1);"),
-        "name it with 'icon:' instead",
+        &sim_tree("PushInteraction::new(1, 0).flags(1).run();"),
+        "icon",
     );
     expect_err(
         "effect_local.antics",
-        &sim_tree("special_effect(duration: 1, flags: 0x20);"),
+        &sim_tree("SpecialEffect::new(0).duration(1).flags(0x20).run();"),
         "reads the duration from a local slot",
     );
     expect_err(
         "builtin_guid_const.antics",
         &obj(
-            "    const KIND = 0x7F40_0021;\n    #[bhav] fn t(&mut self, sim: Sim) { action_label(table: KIND, index: 1); }",
+            "    const KIND = 0x7F40_0021;\n    #[bhav] fn t(&mut self, sim: Sim) { action_label(KIND, 1); }",
         ),
         "const 'KIND' (0x7f400021) does not fit in i16",
     );
     expect_err(
         "range_random_into.antics",
-        &init("for i in 0..3 { random_into(i, 2); }"),
+        &init("for i in 0..3 { random(&mut i, 2); }"),
         "range loop variable 'i' is read-only",
     );
     expect_err(
         "range_animate_local.antics",
-        &sim_tree("for i in 0..3 { animate(clip: 1, local: i); }"),
+        &sim_tree("for i in 0..3 { Anim::new(1).play(&mut i); }"),
         "range loop variable 'i' is read-only",
     );
     expect_err(
@@ -8455,7 +8419,7 @@ fn shadowed_builtins_folded_checks_and_local_slots() {
     expand(
         "shadow_local.antics",
         &obj(
-            "    fn animate(&mut self, local: i16) { self.n = local; }\n    impl Object { fn init(&mut self) { for i in 0..3 { self.animate(local: i); } } }",
+            "    fn animate(&mut self, local: i16) { self.n = local; }\n    impl Object { fn init(&mut self) { for i in 0..3 { self.animate(i); } } }",
         ),
     );
 
@@ -8480,7 +8444,7 @@ fn shadowed_builtins_folded_checks_and_local_slots() {
     let air = expand(
         "create_local.antics",
         &obj(
-            "    #[bhav] fn t(&mut self, sim: Sim) { let o: i16 = 0; create_object(0x7F40_0041, mode: local_pos, local: o); }",
+            "    #[bhav] fn t(&mut self, sim: Sim) { let o: i16 = 0; CreateObject::new(0x7F40_0041).at(local_pos).local(o).spawn_into_stack(); }",
         ),
     );
     assert!(
@@ -8490,26 +8454,26 @@ fn shadowed_builtins_folded_checks_and_local_slots() {
     expect_err(
         "create_local_missing.antics",
         &obj(
-            "    #[bhav] fn t(&mut self, sim: Sim) { create_object(0x7F40_0041, mode: local_pos); }",
+            "    #[bhav] fn t(&mut self, sim: Sim) { CreateObject::new(0x7F40_0041).at(local_pos).spawn_into_stack(); }",
         ),
-        "reads a local; name it with 'local:'",
+        "reads a local; pass '.local(var)'",
     );
     expect_err(
         "create_local_unused.antics",
         &obj(
-            "    #[bhav] fn t(&mut self, sim: Sim) { let o: i16 = 0; create_object(0x7F40_0041, mode: here, local: o); }",
+            "    #[bhav] fn t(&mut self, sim: Sim) { let o: i16 = 0; CreateObject::new(0x7F40_0041).local(o).spawn_into_stack(); }",
         ),
-        "does not read 'local:'",
+        "does not read '.local()'",
     );
     expect_err(
         "animate_enum_local.antics",
         &format!(
             "enum Ev {{ Z = 0 }}\n{}",
             obj(
-                "    #[bhav] fn t(&mut self, sim: Sim) { let e: Ev = Ev::Z; animate(clip: 1, local: e); }"
+                "    #[bhav] fn t(&mut self, sim: Sim) { let e: Ev = Ev::Z; Anim::new(1).play(&mut e); }"
             )
         ),
-        "animate(local:) must name an i16 local variable",
+        "Anim event local must name an i16 local variable",
     );
 
     // Folded conditions and bodies are still fully checked.
@@ -8687,7 +8651,7 @@ object "Gap Probe" {
 
     #[bhav(id = 4301, label = "Sprites")]
     fn sprites(&mut self, sim: Sim) {
-        set_dynamic_sprite(index: 2, value: 1);
+        set_dynamic_sprite(2, 1);
         self.sprite_flags[3] = 1;
         self.flag2 = self.sprite_flags[2] + self.sprite_flags[3] * 10;
         self.sprite_flags[3] = 0;
@@ -8704,7 +8668,7 @@ object "Gap Probe" {
     fn pusher(&mut self, sim: Sim) {
         let target = stack_obj;
         stack_obj = sim;
-        target.push_interaction(menu: 0, priority: 2);
+        PushInteraction::new(0, target).priority(2).run();
     }
 
     #[bhav(id = 4303, label = "Counters")]
@@ -9027,7 +8991,7 @@ fn pr_e_negative_diagnostics() {
     // push_interaction from a handle sets the local flag itself.
     expect_err(
         "push_flag.antics",
-        &sim_tree("let o = stack_obj; o.push_interaction(menu: 0, flags: 2);"),
+        &sim_tree("let o = stack_obj; PushInteraction::new(0, o).flags(2).run();"),
         "implied by an object handle",
     );
     // param[n] needs a frame that has it.
@@ -9041,7 +9005,7 @@ fn pr_e_negative_diagnostics() {
     expect_err(
         "inc_lt_value.antics",
         &init("if inc_lt(3, 4) { }"),
-        "'&mut x'",
+        "'&mut var'",
     );
 
     // Variants.
@@ -9115,7 +9079,7 @@ object "Pr E Review" {
     fn pinned(&mut self, sim: Sim) {
         let o = stack_obj;
         stack_obj = sim;
-        o.push_interaction(menu: 0, priority: 2);
+        PushInteraction::new(0, o).priority(2).run();
     }
 
     functional prep(a: i16) {
@@ -9266,14 +9230,14 @@ fn pr_e_review_negative_diagnostics() {
     expect_err(
         "pin_then_raw.antics",
         &obj(
-            "    #[bhav] fn t(&mut self, sim: Sim) { let o = stack_obj; o.push_interaction(menu: 0); raw { my.attr[0] := 1; } }",
+            "    #[bhav] fn t(&mut self, sim: Sim) { let o = stack_obj; PushInteraction::new(0, o).run(); raw { my.attr[0] := 1; } }",
         ),
         "cannot share a tree",
     );
     expect_err(
         "raw_then_pin.antics",
         &obj(
-            "    #[bhav] fn t(&mut self, sim: Sim) { raw { my.attr[0] := 1; } let o = stack_obj; o.push_interaction(menu: 0); }",
+            "    #[bhav] fn t(&mut self, sim: Sim) { raw { my.attr[0] := 1; } let o = stack_obj; PushInteraction::new(0, o).run(); }",
         ),
         "cannot share a tree",
     );
@@ -9301,7 +9265,7 @@ fn pr_e_review_negative_diagnostics() {
     // A raw block in folded-away code emits nothing, so it does not conflict with the pin.
     compile_v2_source(
         "pin_discarded_raw.antics",
-        &obj("    #[bhav] fn t(&mut self, sim: Sim) { match 0 { 1 => { raw { my.attr[0] := 1; } } _ => { } } let o = stack_obj; o.push_interaction(menu: 0); }"),
+        &obj("    #[bhav] fn t(&mut self, sim: Sim) { match 0 { 1 => { raw { my.attr[0] := 1; } } _ => { } } let o = stack_obj; PushInteraction::new(0, o).run(); }"),
         &cfg,
     )
     .expect("discarded raw and a pinned push may share a tree");
@@ -9431,8 +9395,8 @@ object "Shelf F" {
 const PR_F_GAPS_V2: &str = r#"
 object "Gap Probe F" {
     guid: 0x7F40_0220;
-    const tick: Sound = Sound::preset("ui_click", id: 0, wav: "probe_tick");
-    const tock: Sound = Sound::preset("ui_click", id: 7, wav: "probe_tick");
+    const tick: Sound = Sound::preset("ui_click", "probe_tick", 0);
+    const tock: Sound = Sound::preset("ui_click", "probe_tick", 7);
     const bell: Sound = Sound::preset("chime");
     state shelves: i16;
     state vk: i16;
@@ -9493,7 +9457,7 @@ object "Gap Probe F" {
     fn pusher(&mut self, sim: Sim) {
         let o = stack_obj;
         stack_obj = sim;
-        push_interaction(object: o, menu: 0, priority: 2, icon: o);
+        PushInteraction::new(0, o).priority(2).icon(o).run();
     }
 
     #[bhav(id = 4304, label = "Banner")]
@@ -9504,7 +9468,7 @@ object "Gap Probe F" {
 
     #[bhav(id = 4305, label = "Waves", locals = 0, kind = 3)]
     fn waves(&mut self, sim: Sim) {
-        animate(clip: 3, event_local: 21);
+        Anim::new(3).event_local(21).play();
         return true;
     }
 }
@@ -9735,12 +9699,12 @@ fn pr_f_negative_diagnostics() {
     );
     expect_err(
         "or_dialog_dup.antics",
-        &sim_tree("match dialog(message: \"Go?\") { Yes | 0 => { } No => { } }"),
+        &sim_tree("match Dialog::new().message(\"Go?\").show() { Yes | 0 => { } No => { } }"),
         "duplicate arm for button 1",
     );
     compile_v2_source(
         "or_dialog.antics",
-        &sim_tree("match dialog(message: \"Go?\") { Yes | No => { self.n = 1; } }"),
+        &sim_tree("match Dialog::new().message(\"Go?\").show() { Yes | No => { self.n = 1; } }"),
         &cfg,
     )
     .expect("dialog buttons may share an arm");
@@ -9748,36 +9712,36 @@ fn pr_f_negative_diagnostics() {
     // `animate(event_local:)` sits outside a declared frame.
     expect_err(
         "event_local_no_frame.antics",
-        &sim_tree("animate(clip: 3, event_local: 5);"),
+        &sim_tree("Anim::new(3).event_local(5).play();"),
         "add #[frame(locals = K)]",
     );
     expect_err(
         "event_local_inside.antics",
         &obj(
-            "    #[frame(locals = 4)]\n    #[bhav] fn t(&mut self, sim: Sim) { animate(clip: 3, event_local: 2); }",
+            "    #[frame(locals = 4)]\n    #[bhav] fn t(&mut self, sim: Sim) { Anim::new(3).event_local(2).play(); }",
         ),
         "is inside the frame",
     );
     expect_err(
         "event_local_needed.antics",
         &obj(
-            "    #[frame(locals = 1)]\n    #[bhav] fn t(&mut self, sim: Sim) { let a = self.n; let b = a + 1; self.n = b; animate(clip: 3, event_local: 1); }",
+            "    #[frame(locals = 1)]\n    #[bhav] fn t(&mut self, sim: Sim) { let a = self.n; let b = a + 1; self.n = b; Anim::new(3).event_local(1).play(); }",
         ),
         "must lie outside the frame",
     );
     expect_err(
         "event_local_both.antics",
         &obj(
-            "    #[frame(locals = 1)]\n    #[bhav] fn t(&mut self, sim: Sim) { let e = 0; animate(clip: 3, local: e, event_local: 4); }",
+            "    #[frame(locals = 1)]\n    #[bhav] fn t(&mut self, sim: Sim) { let e = 0; Anim::new(3).event_local(4).play(&mut e); }",
         ),
         "not both",
     );
     expect_err(
         "event_local_body.antics",
         &obj(
-            "    #[frame(locals = 0)]\n    #[bhav] fn t(&mut self, sim: Sim) { animate(clip: 3, event_local: 4) |ev| { } }",
+            "    #[frame(locals = 0)]\n    #[bhav] fn t(&mut self, sim: Sim) { Anim::new(3).event_local(4).play_events(|ev| { }); }",
         ),
-        "takes no '|event|' body",
+        "cannot be used with '.play_events()'",
     );
     expect_err(
         "frame_kind.antics",
@@ -9789,21 +9753,21 @@ fn pr_f_negative_diagnostics() {
     expect_err(
         "sound_no_id.antics",
         &obj(
-            "    const a: Sound = Sound::preset(\"ui_click\", wav: \"same\");\n    const b: Sound = Sound::preset(\"ui_click\", wav: \"same\");",
+            "    const a: Sound = Sound::preset(\"ui_click\", \"same\");\n    const b: Sound = Sound::preset(\"ui_click\", \"same\");",
         ),
-        "give it an explicit 'id:'",
+        "give it an explicit",
     );
     expect_err(
         "sound_preset.antics",
         &obj(
-            "    const a: Sound = Sound::preset(\"ui_click\", id: 1, wav: \"same\");\n    const b: Sound = Sound::preset(\"chime\", id: 2, wav: \"same\");",
+            "    const a: Sound = Sound::preset(\"ui_click\", \"same\", 1);\n    const b: Sound = Sound::preset(\"chime\", \"same\", 2);",
         ),
         "has a different preset",
     );
     expect_err(
         "sound_reserved.antics",
         &obj(
-            "    const a: Sound = Sound::preset(\"ui_click\", id: 1, wav: \"same\");\n    const b: Sound = Sound::preset(\"ui_click\", id: 2, wav: \"same\");\n    const c: Sound = Sound::preset(\"chime\", id: 3, wav: \"v2-shared-sound-2\");",
+            "    const a: Sound = Sound::preset(\"ui_click\", \"same\", 1);\n    const b: Sound = Sound::preset(\"ui_click\", \"same\", 2);\n    const c: Sound = Sound::preset(\"chime\", \"v2-shared-sound-2\", 3);",
         ),
         "reserved for shared sound names",
     );
@@ -9811,8 +9775,8 @@ fn pr_f_negative_diagnostics() {
     // `icon:` from a handle other than `object:` must be a plain local.
     expect_err(
         "icon_foreign.antics",
-        &sim_tree("let o = stack_obj; push_interaction(object: o, menu: 0, icon: sim.hand);"),
-        "push_interaction(icon:) must name",
+        &sim_tree("let o = stack_obj; PushInteraction::new(0, o).icon(sim.hand).run();"),
+        "PushInteraction::icon() must name",
     );
 }
 
@@ -9880,7 +9844,7 @@ fn pr_f_review_regressions_lower_soundly() {
     let t = tree_of(
         "pin_uninit.antics",
         &obj(
-            "    #[bhav(id = 4300)] fn t(&mut self, sim: Sim) { let o: ObjectId; push_interaction(object: o, menu: 0, priority: 2, icon: o); }",
+            "    #[bhav(id = 4300)] fn t(&mut self, sim: Sim) { let o: ObjectId; PushInteraction::new(0, o).priority(2).icon(o).run(); }",
         ),
         4300,
     );
@@ -9890,7 +9854,7 @@ fn pr_f_review_regressions_lower_soundly() {
     let t = tree_of(
         "icon_forward.antics",
         &obj(
-            "    #[bhav(id = 4300)] fn t(&mut self, sim: Sim) { push_interaction(object: 0, menu: 0, priority: 2, icon: self); stack_obj = sim; return true; }",
+            "    #[bhav(id = 4300)] fn t(&mut self, sim: Sim) { PushInteraction::new(0, 0).priority(2).icon(self).run(); stack_obj = sim; return true; }",
         ),
         4300,
     );
@@ -9900,7 +9864,7 @@ fn pr_f_review_regressions_lower_soundly() {
     tree_of(
         "frame_comment.antics",
         &obj(
-            "    #[bhav(id = 4300, locals = 0)] fn t(&mut self) {\n        raw { /* local[0] is unused */ }\n        animate(clip: 3, event_local: 1);\n        return true;\n    }",
+            "    #[bhav(id = 4300, locals = 0)] fn t(&mut self) {\n        raw { /* local[0] is unused */ }\n        Anim::new(3).event_local(1).play();\n        return true;\n    }",
         ),
         4300,
     );
@@ -9909,7 +9873,7 @@ fn pr_f_review_regressions_lower_soundly() {
     let t = tree_of(
         "icon_self_object.antics",
         &obj(
-            "    #[bhav(id = 4300)] fn t(&mut self) { let o = stack_obj; push_interaction(object: o, menu: 0, priority: 2, icon: self); }",
+            "    #[bhav(id = 4300)] fn t(&mut self) { let o = stack_obj; PushInteraction::new(0, o).priority(2).icon(self).run(); }",
         ),
         4300,
     );
@@ -9919,7 +9883,7 @@ fn pr_f_review_regressions_lower_soundly() {
     let err = compile_v2_source(
         "event_local_sleep.antics",
         &obj(
-            "    #[bhav(id = 4300, locals = 0)] fn t(&mut self, sim: Sim) { animate(clip: 3, event_local: 1); sleep(1); return true; }",
+            "    #[bhav(id = 4300, locals = 0)] fn t(&mut self, sim: Sim) { Anim::new(3).event_local(1).play(); sleep(1); return true; }",
         ),
         &cfg,
     )
@@ -9931,8 +9895,8 @@ fn pr_f_review_regressions_lower_soundly() {
     );
     // Folded-away code takes no part in that check.
     for body in [
-        "if false { sleep(1); } animate(clip: 3, event_local: 1); return true;",
-        "if false { animate(clip: 3, event_local: 1); } sleep(1); return true;",
+        "if false { sleep(1); } Anim::new(3).event_local(1).play(); return true;",
+        "if false { Anim::new(3).event_local(1).play(); } sleep(1); return true;",
     ] {
         tree_of(
             "event_local_dead.antics",
@@ -9946,7 +9910,7 @@ fn pr_f_review_regressions_lower_soundly() {
     let err = compile_v2_source(
         "event_local_decl.antics",
         &obj(
-            "    #[bhav(id = 4300, locals = 0)] fn t(&mut self) { raw { local scratch; } animate(clip: 3, event_local: 0); return true; }",
+            "    #[bhav(id = 4300, locals = 0)] fn t(&mut self) { raw { local scratch; } Anim::new(3).event_local(0).play(); return true; }",
         ),
         &cfg,
     )

@@ -39,7 +39,8 @@ impl<'a> TreeLowerer<'a> {
             | V2Expr::Try { .. }
             | V2Expr::Match { .. }
             | V2Expr::If { .. }
-            | V2Expr::Block { .. } => true,
+            | V2Expr::Block { .. }
+            | V2Expr::Closure { .. } => true,
             V2Expr::Int(..)
             | V2Expr::Bool(..)
             | V2Expr::Str(..)
@@ -415,7 +416,8 @@ impl<'a> TreeLowerer<'a> {
             | V2Expr::Try { .. }
             | V2Expr::Match { .. }
             | V2Expr::If { .. }
-            | V2Expr::Block { .. } => true,
+            | V2Expr::Block { .. }
+            | V2Expr::Closure { .. } => true,
         }
     }
 
@@ -553,6 +555,11 @@ impl<'a> TreeLowerer<'a> {
 
     /// Lowers a value-producing expression into an `.air` operand string + its [`ValueType`].
     pub(super) fn lower_value_expr(&mut self, expr: &V2Expr) -> Result<(String, ValueType)> {
+        if matches!(expr, V2Expr::MethodCall { .. })
+            && let Some(res) = self.try_lower_builder_value_expr(expr)?
+        {
+            return Ok(res);
+        }
         match expr {
             V2Expr::Int(span, v) => {
                 let n = i16::try_from(*v)
@@ -1001,19 +1008,10 @@ impl<'a> TreeLowerer<'a> {
                 if let Some(target) = self.raw_conversion_target(callee) {
                     return self.lower_from_raw(*span, target, type_args, args);
                 }
-                if matches!(callee.as_ref(), V2Expr::Ident(_, name) if name == "create_object")
-                    && has_create_dest(args)
-                    && !self.user_callable_named(callee, *span)?
-                {
-                    let temp = self.fresh("call");
-                    self.line(format!("let {temp} = 0;"));
-                    self.emit_bool_into_local(expr, &temp)?;
-                    return Ok((temp, ValueType::Bool));
-                }
                 if !type_args.is_empty() {
                     return Err(Error::at(
                         *span,
-                        "type arguments are only supported on 'create_object::<T>', 'find_best_object::<T>', and 'objects_of::<T>'",
+                        "type arguments are only supported on 'CreateObject::typed::<T>', 'find_best_object::<T>', and 'objects_of::<T>'",
                     ));
                 }
                 if let Some(sig) = self.resolve_callable(callee, *span)? {
@@ -1029,10 +1027,12 @@ impl<'a> TreeLowerer<'a> {
                             .lookup_fn(&self.owner_module, fname, self.in_object_scope)
                             .is_none()
                     {
-                        let bound = self.bind_builtin_args("job_field", args, &["field"], &[])?;
-                        let field = bound.get("field").ok_or_else(|| {
-                            Error::at(*span, "job_field(field) requires a field number")
-                        })?;
+                        let [field] = args.as_slice() else {
+                            return Err(Error::at(
+                                *span,
+                                "job_field(field) expects exactly 1 argument",
+                            ));
+                        };
                         let f = self.eval_builtin_int(&field.value, "job_field field", 0, 32767)?;
                         return Ok((format!("scope(33, {f})"), ValueType::I16));
                     }
@@ -1063,16 +1063,9 @@ impl<'a> TreeLowerer<'a> {
                     }
                     if matches!(
                         fname.as_str(),
-                        "can_afford"
-                            | "debit_funds"
-                            | "credit_funds"
-                            | "dialog"
-                            | "route_to"
-                            | "snap"
-                    ) || (matches!(
-                        fname.as_str(),
-                        "create_object" | "find_best_object" | "expr"
-                    ) && !self.user_callable_named(callee, *span)?)
+                        "can_afford" | "debit_funds" | "credit_funds"
+                    ) || (matches!(fname.as_str(), "find_best_object" | "expr")
+                        && !self.user_callable_named(callee, *span)?)
                     {
                         let tmp = self.fresh("call");
                         self.line(format!("let {tmp} = 0;"));
@@ -1118,16 +1111,23 @@ impl<'a> TreeLowerer<'a> {
                 method,
                 type_args,
                 args,
-            } if method == "run_functional" => {
+            } if matches!(
+                method.as_str(),
+                "run_functional" | "run_functional_with_icon"
+            ) =>
+            {
                 if !type_args.is_empty() {
                     return Err(Error::at(
                         *span,
-                        "type arguments on run_functional are only valid inside 'let Some(x) = obj.run_functional::<T>(...)'",
+                        format!(
+                            "type arguments on {method} are only valid inside 'let Some(x) = obj.{method}::<T>(...)'"
+                        ),
                     ));
                 }
+                let change_icon = method == "run_functional_with_icon";
                 let tmp = self.fresh("rf");
                 self.line(format!("let {tmp} = 0;"));
-                self.emit_run_functional(receiver, args, *span, Some(&tmp))?;
+                self.emit_run_functional(receiver, args, *span, Some(&tmp), change_icon)?;
                 Ok((tmp, ValueType::Bool))
             }
             V2Expr::MethodCall { method, .. } if is_bitflag_predicate(method) => {
@@ -1217,7 +1217,7 @@ impl<'a> TreeLowerer<'a> {
             }
             V2Expr::Array(span, _) => Err(Error::at(
                 *span,
-                "array literals '[...]' are only supported in 'args: [...]' on 'run_tree_by_name' and 'generic_call'",
+                "array literals '[...]' are only supported in 'RunTreeByName::...args([...])' and 'generic_call(..., [...])'",
             )),
             other => Err(Error::at(
                 other.span(),
@@ -1233,33 +1233,17 @@ impl<'a> TreeLowerer<'a> {
         args: &[CallArg],
         span: Span,
     ) -> Result<(String, ValueType)> {
-        let bound = self.bind_builtin_args("job_data", args, &["career", "level", "field"], &[])?;
-        let get = |key: &str| {
-            bound
-                .get(key)
-                .copied()
-                .ok_or_else(|| Error::at(span, format!("job_data() requires '{key}'")))
+        let [career_arg, level_arg, field_arg] = args else {
+            return Err(Error::at(
+                span,
+                "job_data(career, level, field) expects exactly 3 arguments",
+            ));
         };
-        let (career_arg, level_arg, field_arg) = (get("career")?, get("level")?, get("field")?);
-        // Operands are evaluated in source order (named arguments may be reordered), as for a
-        // call. Each is read when it is staged, so one is copied first when an operand evaluated
-        // after it may write anything (a call, a nested `job_data`), or when it is the level and
-        // reads `temp[0]`, which the career's staging overwrites.
-        let level_first = args.iter().position(|a| std::ptr::eq(a, level_arg))
-            < args.iter().position(|a| std::ptr::eq(a, career_arg));
-        let (first, second) = if level_first {
-            (level_arg, career_arg)
-        } else {
-            (career_arg, level_arg)
-        };
-        let first_key = if level_first { "level" } else { "career" };
-        let second_key = if level_first { "career" } else { "level" };
-        let mut a = self.lower_job_operand(first_key, first)?;
-        if !self.is_pure_single_operand(&second.value) {
-            a = self.snapshot_operand(a, &format!("job_{first_key}"));
+        let mut career = self.lower_job_operand("career", career_arg)?;
+        if !self.is_pure_single_operand(&level_arg.value) {
+            career = self.snapshot_operand(career, "job_career");
         }
-        let b = self.lower_job_operand(second_key, second)?;
-        let (career, mut level) = if level_first { (b, a) } else { (a, b) };
+        let mut level = self.lower_job_operand("level", level_arg)?;
         let field = self.eval_builtin_int(&field_arg.value, "job_data field", 0, 32767)?;
         // The career's staging writes `temp[0]` first: a level that reads it (job data reads
         // both temps) is copied before.
@@ -1415,19 +1399,68 @@ impl<'a> TreeLowerer<'a> {
         copy
     }
 
-    /// `distance_to(target, from: obj, temp: n)`: Get Distance To measures from `from` (the
-    /// running object by default) to the stack object, so `stack_obj` points at `target` around
-    /// it. The result lands in `temp[n]` (0 by default).
+    /// `distance_to(target)`: Get Distance To measures from the running object to `target`,
+    /// returning the distance in a fresh local. For `.from(...)` / `.temp(...)`, use
+    /// `Distance::to(target)...get()`.
     pub(super) fn lower_distance_to(
         &mut self,
         args: &[CallArg],
         span: Span,
     ) -> Result<(String, ValueType)> {
-        let bound = self.bind_builtin_args("distance_to", args, &["target"], &["from", "temp"])?;
-        let target_arg = *bound
-            .get("target")
-            .ok_or_else(|| Error::at(span, "distance_to() requires a target object"))?;
-        let from_arg = bound.get("from").copied();
+        let [target_arg] = args else {
+            return Err(Error::at(
+                span,
+                "distance_to(target) expects 1 argument in value position (use 'distance_to(&mut out, target);' as a statement, or 'Distance::to(target).from(...).temp(...).get()')",
+            ));
+        };
+        self.lower_distance_core(target_arg, None, None)
+    }
+
+    pub(super) fn lower_distance_core(
+        &mut self,
+        target_arg: &CallArg,
+        from_arg: Option<&CallArg>,
+        temp_arg: Option<&CallArg>,
+    ) -> Result<(String, ValueType)> {
+        let temp = self.emit_get_distance_to(target_arg, from_arg, temp_arg)?;
+        let tmp = self.fresh("dist");
+        self.line(format!("let {tmp} = temp[{temp}];"));
+        self.record_option_alias(&tmp);
+        Ok((tmp, ValueType::I16))
+    }
+
+    /// `distance_to(&mut out, target);` / `Distance::to(target)...into(&mut out);`: measures into
+    /// `temp[n]` and stores directly into `out` without allocating an extra local.
+    pub(super) fn lower_distance_into_place(
+        &mut self,
+        out_arg: &CallArg,
+        target_arg: &CallArg,
+        from_arg: Option<&CallArg>,
+        temp_arg: Option<&CallArg>,
+    ) -> Result<()> {
+        let place = require_mut_ref(out_arg, "distance_to / Distance::into")?;
+        self.reject_read_only_sim_slot(place)?;
+        self.check_place_mutable(place, out_arg.span, "write distance into 'self'")?;
+        let lval = self.resolve_lvalue(place)?;
+        if !i16_like(lval.value_type()) {
+            return Err(Error::at(
+                out_arg.span,
+                format!(
+                    "distance_to(&mut out, ...) requires an i16 target, found '{}'",
+                    self.env.display_value_type(lval.value_type())
+                ),
+            ));
+        }
+        let temp = self.emit_get_distance_to(target_arg, from_arg, temp_arg)?;
+        self.emit_lvalue_assign(&lval, V2AssignOp::Set, &format!("temp[{temp}]"))
+    }
+
+    fn emit_get_distance_to(
+        &mut self,
+        target_arg: &CallArg,
+        from_arg: Option<&CallArg>,
+        temp_arg: Option<&CallArg>,
+    ) -> Result<i64> {
         let mut target = self.lower_distance_handle("target", target_arg)?;
         // The target is read when `stack_obj` moves, after `from` is lowered: a `from` that may
         // write anything gets a copy of the target first.
@@ -1440,7 +1473,7 @@ impl<'a> TreeLowerer<'a> {
             Some(arg) => Some(self.lower_distance_handle("from", arg)?),
             None => None,
         };
-        let temp = match bound.get("temp") {
+        let temp = match temp_arg {
             Some(arg) => self.eval_builtin_int(&arg.value, "distance_to temp", 0, 7)?,
             None => 0,
         };
@@ -1469,10 +1502,7 @@ impl<'a> TreeLowerer<'a> {
         if moves {
             self.emit_restore_stack_obj(saved.as_deref());
         }
-        let tmp = self.fresh("dist");
-        self.line(format!("let {tmp} = temp[{temp}];"));
-        self.record_option_alias(&tmp);
-        Ok((tmp, ValueType::I16))
+        Ok(temp)
     }
 
     /// `random(n)`: draws a uniform integer in `0..n` into a fresh local (`random(tmp, n)`).
@@ -1484,15 +1514,9 @@ impl<'a> TreeLowerer<'a> {
         let [range] = args else {
             return Err(Error::at(
                 span,
-                "random(n) expects exactly 1 positional argument",
+                "random(n) expects 1 argument in value position (use 'random(&mut dst, n);' as a statement)",
             ));
         };
-        if range.name.is_some() {
-            return Err(Error::at(
-                range.span,
-                "random(n) expects 1 positional argument",
-            ));
-        }
         let (mut range_air, range_ty) = self.lower_value_expr(&range.value)?;
         if !i16_like(&range_ty) {
             return Err(Error::at(range.span, "random(n): 'n' must be an i16"));
@@ -1582,7 +1606,7 @@ impl<'a> TreeLowerer<'a> {
         args: &[CallArg],
     ) -> Result<()> {
         let name = self.env.display_value_type(target);
-        if !type_args.is_empty() || args.len() != 1 || args[0].name.is_some() {
+        if !type_args.is_empty() || args.len() != 1 {
             return Err(Error::at(
                 span,
                 format!("'{name}::from_raw' takes exactly one positional i16 argument"),

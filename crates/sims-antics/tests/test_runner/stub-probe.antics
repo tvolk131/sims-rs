@@ -5,7 +5,7 @@
 object "Stub Probe" {
     guid: 0x7E00_7E01;
     price: 1;
-    sprite: Sprite::procedural("floor_lamp", primary: #101010, accent: #202020, trim: #303030);
+    sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
 
     extern mod g {
         #[id(300)] fn probe() -> bool;
@@ -44,7 +44,7 @@ object "Stub Probe" {
 
     #[bhav(id = 4402, label = "Nudge")]
     fn nudge(&self) {
-        push_interaction(menu: 0, object: self, priority: 3, flags: 0);
+        PushInteraction::new(0, self).priority(3).run();
     }
 
     interaction "Poke" {

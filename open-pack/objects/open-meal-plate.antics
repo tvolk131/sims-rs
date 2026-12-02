@@ -4,7 +4,7 @@ object "Open Meal Plate" {
     guid: 0x7F00_0023;
     price: 0;
     description: "A clean-room plated meal spawned by the stove that restores Hunger and cleans itself up after eating.";
-    sprite: Sprite::procedural("meal_plate", primary: #F2F0EA, accent: #C48044, trim: #58924C);
+    sprite: Sprite::procedural("meal_plate", #F2F0EA, #C48044, #58924C);
 
     const default_nutrition: i16 = 40;
     const bite_ticks: i16 = 1;
@@ -14,10 +14,10 @@ object "Open Meal Plate" {
     state is_full: bool = true;
     state occupied: bool = false;
 
-    const eat_sfx: Sound = Sound::preset("chime", wav: "open_plate_eat");
-    const dispose_sfx: Sound = Sound::preset("ui_click", wav: "open_plate_dispose");
+    const eat_sfx: Sound = Sound::preset("chime", "open_plate_eat");
+    const dispose_sfx: Sound = Sound::preset("ui_click", "open_plate_dispose");
 
-    const front: Slot = Slot::routing([0.0, -0.55, 0.0], sitting: true);
+    const front: Slot = Slot::routing([0.0, -0.55, 0.0]).sitting();
 
     impl Object {
         fn init(&mut self) {

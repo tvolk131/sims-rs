@@ -2004,14 +2004,14 @@ object "TestLamp" {
 
     #[bhav(id = 4096, args = 0, locals = 0, format = 0x8002, revision = 0)]
     fn early(&mut self) {
-        dialog(kind: ok, message: 2);
+        Dialog::new().message(2).show();
         return;
     }
 
     #[bhav(id = 4097, args = 0, locals = 0, format = 0x8002, revision = 0)]
     fn late(&mut self) {
-        dialog(kind: ok, message: "alpha");
-        dialog(kind: ok, message: "beta");
+        Dialog::new().message("alpha").show();
+        Dialog::new().message("beta").show();
         return;
     }
 }
@@ -2020,7 +2020,7 @@ object "TestLamp" {
             IncrementalV2Base::build_with_compile("test.antics", src).expect("base compiles");
         let base = built.base.expect("incremental base built");
 
-        let edited = src.replace("message: 2", "message: \"beta\"");
+        let edited = src.replace(".message(2)", ".message(\"beta\")");
         let full = compile_v2_object_source("test.antics", &edited, None).expect("full compiles");
         assert_ne!(
             full.iff_bytes, built.compiled.iff_bytes,

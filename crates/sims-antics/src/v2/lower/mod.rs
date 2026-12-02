@@ -33,6 +33,7 @@ use std::rc::Rc;
 mod actions;
 mod air_text;
 mod ast_facts;
+pub(crate) mod builders;
 mod builtins;
 mod callable;
 mod cond;
@@ -58,6 +59,8 @@ mod trees;
 
 use self::air_text::*;
 use self::ast_facts::*;
+use self::builders::require_mut_ref;
+pub(crate) use self::builders::{BuilderChain, extract_builder_chain, is_builder_noun};
 use self::env::*;
 pub(crate) use self::incremental::{IncrementalBuildErr, IncrementalOutcome, IncrementalV2Base};
 use self::matching::*;
@@ -527,38 +530,6 @@ struct ObjectEnv<'a> {
     lifecycle_trees: BTreeMap<&'static str, std::result::Result<CallableSig, String>>,
 }
 
-/// How a primitive builtin argument is checked and spelled in `.air`.
-#[derive(Clone, Copy)]
-enum PrimArg {
-    /// Compile-time integer in `lo..=hi`.
-    Int(i64, i64),
-    /// Compile-time `bool`.
-    Bool,
-    /// 32-bit GUID literal or `const`.
-    Guid,
-    /// A v2 `i16` local variable (spelled by its `.air` local name).
-    Local,
-    /// `self` / `stack_obj` (or `0` / `1`).
-    RefreshTarget,
-    /// Relationship's `value:`. With flag 4 the VM reads it, so any `i16` value (a constant, a
-    /// local, a parameter, a cell); otherwise the VM writes the number into it, so a writable
-    /// direct `i16` cell (a local, `temp[i]`, an attribute, a `&mut` parameter's cell).
-    RelValue,
-    /// A slot number the VM reads from the operand or from a parameter: a constant `i16`, or a
-    /// tree parameter (a parameter variable or `param[N]`, spelled `param[N]`).
-    SlotOrParam,
-    /// A tree parameter the VM reads (a parameter variable or `param[N]`), spelled by its index.
-    ParamIndex,
-}
-
-/// A v2 builtin that lowers one-to-one onto a named-argument `.air` primitive.
-struct PrimBuiltin {
-    v2: &'static str,
-    air: &'static str,
-    /// `(v2 key, .air key, kind)`, in `.air` emission order.
-    keys: &'static [(&'static str, &'static str, PrimArg)],
-}
-
 #[derive(Debug, Clone)]
 enum TreeContext {
     ObjectSelf,
@@ -956,12 +927,12 @@ pub(super) fn is_self_builtin_method(method: &str) -> bool {
     matches!(
         method,
         "run_functional"
+            | "run_functional_with_icon"
             | "play_sound"
             | "stop_all_sounds"
             | "refresh"
             | "debit_funds"
             | "credit_funds"
-            | "push_interaction"
             | "remove"
             | "is_type"
             | "set"

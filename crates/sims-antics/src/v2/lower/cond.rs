@@ -34,7 +34,7 @@ impl<'a> TreeLowerer<'a> {
                 args,
                 ..
             } if type_args.is_empty()
-                && matches!(args.as_slice(), [a] if a.name.is_none())
+                && args.len() == 1
                 && self.raw_conversion_target(callee).is_some() =>
             {
                 self.is_pure_single_operand(&args[0].value)
@@ -169,19 +169,20 @@ impl<'a> TreeLowerer<'a> {
                 args,
                 ..
             } if method == "is_empty" && args.is_empty() => self.is_pure_single_operand(receiver),
-            // These cursor operations are a single condition node with no hoisted setup.
-            V2Expr::Call {
-                span,
-                callee,
-                type_args,
-                args,
-            } if matches!(callee.as_ref(), V2Expr::Ident(_, name)
-                    if (name == "set_to_next" && type_args.is_empty())
-                        || (name == "create_object" && has_create_dest(args))) =>
+            // These cursor/animation operations are a single condition node with no hoisted setup.
+            V2Expr::MethodCall { .. }
+                if self.extract_unshadowed_builder(expr).is_some_and(|chain| {
+                    matches!(
+                        (chain.noun, chain.terminal),
+                        ("SetToNext", "step")
+                            | ("CreateObject", "spawn_into_stack")
+                            | ("Anim", "step")
+                    )
+                }) =>
             {
-                !self.user_callable_named(callee, *span).unwrap_or(true)
+                true
             }
-            // `expr(a > b, pad4: ..)` is the comparison's own node.
+            // `expr(a > b, 0xNN)` is the comparison's own node.
             V2Expr::Call {
                 span,
                 callee,
@@ -191,9 +192,8 @@ impl<'a> TreeLowerer<'a> {
                 && matches!(callee.as_ref(), V2Expr::Ident(_, f) if f == "expr")
                 && !self.user_callable_named(callee, *span).unwrap_or(true) =>
             {
-                let mut positional = args.iter().filter(|a| a.name.is_none());
-                match (positional.next(), positional.next()) {
-                    (Some(cmp), None) => {
+                match args.as_slice() {
+                    [cmp, _pad4] => {
                         matches!(
                             &cmp.value,
                             V2Expr::Binary {
@@ -223,9 +223,7 @@ impl<'a> TreeLowerer<'a> {
             {
                 matches!(
                     args.as_slice(),
-                    [place, bound] if place.name.is_none()
-                        && bound.name.is_none()
-                        && matches!(&place.value, V2Expr::MutRef { inner, .. } if self.is_pure_single_operand(inner))
+                    [place, bound] if matches!(&place.value, V2Expr::MutRef { inner, .. } if self.is_pure_single_operand(inner))
                         && self.is_pure_single_operand(&bound.value)
                 )
             }
@@ -365,7 +363,7 @@ impl<'a> TreeLowerer<'a> {
                 format!("{lhs_air} == 0")
             });
         }
-        if args.len() != 1 || args[0].name.is_some() {
+        if args.len() != 1 {
             return Err(Error::at(
                 span,
                 format!("'.{method}(flag)' expects exactly 1 positional argument"),
@@ -435,7 +433,7 @@ impl<'a> TreeLowerer<'a> {
         })
     }
 
-    /// `expr(a > b, pad4: 0xNN)`: the comparison `a > b` as one Expression node whose operand
+    /// `expr(a > b, 0xNN)`: the comparison `a > b` as one Expression node whose operand
     /// byte 4 holds `0xNN`. No primitive reads that byte (`canonicalize_primitive_operands`),
     /// so it changes nothing the comparison does; a tree lifted from a shipped object keeps it to
     /// encode byte for byte. Both operands must be plain (one operand each, no node before the
@@ -452,17 +450,12 @@ impl<'a> TreeLowerer<'a> {
         span: Span,
         negate: bool,
     ) -> Result<String> {
-        const USAGE: &str = "expr(<a> <op> <b>, pad4: 0xNN) takes one comparison of two plain \
+        const USAGE: &str = "expr(<a> <op> <b>, 0xNN) takes one comparison of two plain \
                              operands ('==', '!=', '<', '<=', '>', '>=' or '.has_bit(...)') and its \
                              operand byte 4";
-        // Bytes 0-3 and 5-7 hold the operands and the operator: only byte 4 is free.
-        let (rest, pad) = self.split_pad_args("expr", args, &[0, 1, 2, 3, 5, 6, 7])?;
-        let [arg] = rest.as_slice() else {
+        let [arg, pad_arg] = args else {
             return Err(Error::at(span, USAGE));
         };
-        if arg.name.is_some() {
-            return Err(Error::at(arg.span, USAGE));
-        }
         let V2Expr::Binary {
             span: cmp_span,
             lhs,
@@ -479,12 +472,8 @@ impl<'a> TreeLowerer<'a> {
         else {
             return Err(Error::at(arg.span, USAGE));
         };
-        if pad.is_empty() {
-            return Err(Error::at(
-                span,
-                "expr(..) without 'pad4:' is the comparison itself: write it without 'expr'",
-            ));
-        }
+        let byte = self.eval_builtin_int(&pad_arg.value, "expr pad4", 0, 255)? as u8;
+        let pad = format!(" pad(4: {byte:#04x})");
         // An operand that writes a node before the comparison (a call, a sum) would put it
         // between the comparison and what reads it.
         let mark = self.em.mark();
@@ -505,6 +494,11 @@ impl<'a> TreeLowerer<'a> {
 
     /// Tries to lower a boolean condition into a single `.air` `Condition` string (no `&&`/`||`).
     pub(super) fn try_lower_simple_air_cond(&mut self, expr: &V2Expr) -> Result<Option<String>> {
+        if matches!(expr, V2Expr::MethodCall { .. })
+            && let Some(prim) = self.format_builder_prim(expr)?
+        {
+            return Ok(Some(prim));
+        }
         match expr {
             V2Expr::Bool(_, true) => Ok(Some("1 == 1".to_owned())),
             V2Expr::Bool(_, false) => Ok(Some("1 == 0".to_owned())),
@@ -580,14 +574,6 @@ impl<'a> TreeLowerer<'a> {
                 type_args,
                 args,
             } => {
-                if matches!(callee.as_ref(), V2Expr::Ident(_, name) if name == "create_object")
-                    && has_create_dest(args)
-                    && !self.user_callable_named(callee, *span)?
-                {
-                    let prim = self.format_create_object(type_args, args, *span)?.0;
-                    self.cursor_moved_here = true;
-                    return Ok(Some(prim));
-                }
                 if !type_args.is_empty() {
                     return Ok(None);
                 }
@@ -619,7 +605,6 @@ impl<'a> TreeLowerer<'a> {
                         "credit_funds" => {
                             return Ok(Some(self.format_alter_budget(args, *span, false, true)?));
                         }
-                        "dialog" => return Ok(Some(self.format_dialog(args, *span)?)),
                         "expr"
                             if self
                                 .env
@@ -628,10 +613,6 @@ impl<'a> TreeLowerer<'a> {
                         {
                             return Ok(Some(self.format_padded_compare(args, *span)?));
                         }
-                        "route_to" => {
-                            return Ok(Some(self.format_slot_prim("route_to", args, *span)?));
-                        }
-                        "snap" => return Ok(Some(self.format_slot_prim("snap", args, *span)?)),
                         // Find Best Object's own node: true leaves the found object in
                         // `stack_obj`, false leaves `stack_obj` as it was (`sims-vm`
                         // `primitives/find_best_object.rs`). The tree keeps its cursor through
@@ -679,7 +660,14 @@ impl<'a> TreeLowerer<'a> {
                 }
                 Ok(None)
             }
-            V2Expr::MethodCall { method, .. } if method == "run_functional" => Ok(None),
+            V2Expr::MethodCall { method, .. }
+                if matches!(
+                    method.as_str(),
+                    "run_functional" | "run_functional_with_icon"
+                ) =>
+            {
+                Ok(None)
+            }
             V2Expr::MethodCall {
                 span,
                 receiver,
@@ -813,6 +801,11 @@ impl<'a> TreeLowerer<'a> {
         &mut self,
         expr: &V2Expr,
     ) -> Result<Option<String>> {
+        if matches!(expr, V2Expr::MethodCall { .. })
+            && let Some(prim) = self.format_builder_prim(expr)?
+        {
+            return Ok(Some(format!("!{prim}")));
+        }
         match expr {
             V2Expr::Bool(_, true) => Ok(Some("1 == 0".to_owned())),
             V2Expr::Bool(_, false) => Ok(Some("1 == 1".to_owned())),
@@ -878,7 +871,14 @@ impl<'a> TreeLowerer<'a> {
                 }
                 Ok(None)
             }
-            V2Expr::MethodCall { method, .. } if method == "run_functional" => Ok(None),
+            V2Expr::MethodCall { method, .. }
+                if matches!(
+                    method.as_str(),
+                    "run_functional" | "run_functional_with_icon"
+                ) =>
+            {
+                Ok(None)
+            }
             V2Expr::MethodCall {
                 span,
                 receiver,
@@ -1030,14 +1030,21 @@ impl<'a> TreeLowerer<'a> {
                 method,
                 type_args,
                 args,
-            } if method == "run_functional" => {
+            } if matches!(
+                method.as_str(),
+                "run_functional" | "run_functional_with_icon"
+            ) =>
+            {
                 if !type_args.is_empty() {
                     return Err(Error::at(
                         *span,
-                        "type arguments on run_functional are only valid inside 'let Some(x) = obj.run_functional::<T>(...)'",
+                        format!(
+                            "type arguments on {method} are only valid inside 'let Some(x) = obj.{method}::<T>(...)'"
+                        ),
                     ));
                 }
-                self.emit_run_functional(receiver, args, *span, Some(dst_local))
+                let change_icon = method == "run_functional_with_icon";
+                self.emit_run_functional(receiver, args, *span, Some(dst_local), change_icon)
             }
             V2Expr::MethodCall {
                 span,
@@ -1094,36 +1101,6 @@ impl<'a> TreeLowerer<'a> {
                 type_args,
                 args,
             } => {
-                if let V2Expr::Ident(_, fname) = callee.as_ref()
-                    && fname == "create_object"
-                    && !self.user_callable_named(callee, *span)?
-                {
-                    // `if create_object(...)`: success flag only; `stack_obj` gets back its
-                    // pre-call value on both edges (bind the new object with
-                    // `let Some(x) = create_object(...)`).
-                    let (prim, _) = self.format_create_object(type_args, args, *span)?;
-                    let saved = if has_create_dest(args) {
-                        self.cursor_moved_here = true;
-                        None
-                    } else {
-                        let pre = self.fresh("pre_stack_obj");
-                        self.stack_op(mir::StackObjOp::Save(&pre));
-                        Some(pre)
-                    };
-                    self.line(format!("if {prim} {{"));
-                    self.em.indent();
-                    self.emit_store(dst_local, ":=", "1");
-                    self.em.dedent();
-                    self.line("} else {".to_owned());
-                    self.em.indent();
-                    self.emit_store(dst_local, ":=", "0");
-                    self.em.dedent();
-                    self.line("}".to_owned());
-                    if let Some(saved) = saved {
-                        self.stack_op(mir::StackObjOp::Set(&saved));
-                    }
-                    return Ok(());
-                }
                 if !type_args.is_empty() {
                     if matches!(callee.as_ref(), V2Expr::Ident(_, n) if n == "find_best_object") {
                         return Err(Error::at(
@@ -1133,7 +1110,7 @@ impl<'a> TreeLowerer<'a> {
                     }
                     return Err(Error::at(
                         *span,
-                        "type arguments are only supported on 'create_object::<T>', 'find_best_object::<T>', and 'objects_of::<T>'",
+                        "type arguments are only supported on 'CreateObject::typed::<T>', 'find_best_object::<T>', and 'objects_of::<T>'",
                     ));
                 }
                 if let Some(simple) = self.try_lower_simple_air_cond(expr)? {
@@ -1792,21 +1769,22 @@ impl<'a> TreeLowerer<'a> {
 
         // `Some(saved)` after a `run_functional` test: each edge first restores the stack object
         // (to `saved`, or to the entry object when `saved` is `None`).
-        let (test, restore) = if let Some((_, receiver, args, span)) = run_functional_test(expr) {
-            let PreparedFunctional {
-                prim,
-                saved_stack_obj,
-                ..
-            } = self.prepare_run_functional(receiver, args, span)?;
-            (prim, Some(saved_stack_obj))
-        } else if let Some(test) = self.try_lower_simple_air_cond(expr)? {
-            (test, None)
-        } else {
-            let local = self.fresh("cond");
-            self.line(format!("let {local};"));
-            self.emit_bool_into_local(expr, &local)?;
-            (format!("{local} != 0"), None)
-        };
+        let (test, restore) =
+            if let Some((_, receiver, args, span, change_icon)) = run_functional_test(expr) {
+                let PreparedFunctional {
+                    prim,
+                    saved_stack_obj,
+                    ..
+                } = self.prepare_run_functional(receiver, args, span, change_icon)?;
+                (prim, Some(saved_stack_obj))
+            } else if let Some(test) = self.try_lower_simple_air_cond(expr)? {
+                (test, None)
+            } else {
+                let local = self.fresh("cond");
+                self.line(format!("let {local};"));
+                self.emit_bool_into_local(expr, &local)?;
+                (format!("{local} != 0"), None)
+            };
         self.emit_test_edges(&test, restore.as_ref(), terminal, edge)
     }
 
@@ -2027,12 +2005,14 @@ impl<'a> TreeLowerer<'a> {
                 }
             }
             _ => {
-                if let Some((negated, receiver, args, rspan)) = run_functional_test(expr) {
+                if let Some((negated, receiver, args, rspan, change_icon)) =
+                    run_functional_test(expr)
+                {
                     let PreparedFunctional {
                         prim,
                         saved_stack_obj,
                         ..
-                    } = self.prepare_run_functional(receiver, args, rspan)?;
+                    } = self.prepare_run_functional(receiver, args, rspan, change_icon)?;
                     let bang = if negated { "!" } else { "" };
                     self.line(format!("if {bang}{prim} {{"));
                     self.em.indent();

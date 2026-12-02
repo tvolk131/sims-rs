@@ -7,7 +7,7 @@ object "Open Porcelain Toilet" from PlumbingFixture {
     guid: 0x7F00_0050;
     price: 300;
     description: "A clean-room porcelain toilet with flush audio, clog/unclog state guards, and Mechanic-skill repair.";
-    sprite: Sprite::procedural("toilet", primary: #EAEEF0, accent: #C6D4DC, trim: #949CA4);
+    sprite: Sprite::procedural("toilet", #EAEEF0, #C6D4DC, #949CA4);
 
     const break_threshold: i16 = 4;
     const max_use_cycles: i16 = 2;
@@ -17,10 +17,10 @@ object "Open Porcelain Toilet" from PlumbingFixture {
 
     const unclog_cycles: i16 = 3;
 
-    const flush: Sound = Sound::preset("water_flush", wav: "open_toilet_flush");
-    const plunge: Sound = Sound::preset("wrench_clank", wav: "open_toilet_plunge");
+    const flush: Sound = Sound::preset("water_flush", "open_toilet_flush");
+    const plunge: Sound = Sound::preset("wrench_clank", "open_toilet_plunge");
 
-    const front: Slot = Slot::routing([0.0, -0.70, 0.0], sitting: true);
+    const front: Slot = Slot::routing([0.0, -0.70, 0.0]).sitting();
 
     interaction "Use Toilet" {
         autonomy: 55,
@@ -31,9 +31,9 @@ object "Open Porcelain Toilet" from PlumbingFixture {
             let cycles = restore_motive_loop(
                 sim,
                 Motive::Bladder,
-                cycles: max_use_cycles,
-                step: motive_step,
-                ticks: use_ticks,
+                max_use_cycles,
+                motive_step,
+                use_ticks,
             );
             if cycles > 0 {
                 play_sound(flush);
@@ -48,7 +48,7 @@ object "Open Porcelain Toilet" from PlumbingFixture {
         guard(&self, sim) => self.broken,
         run(&mut self, sim) {
             play_sound(plunge);
-            if run_timed_cycles(unclog_cycles, ticks: repair_ticks) {
+            if run_timed_cycles(unclog_cycles, repair_ticks) {
                 self.complete_fixture_repair(sim, flush);
             }
         }
