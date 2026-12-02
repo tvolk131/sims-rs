@@ -21,7 +21,11 @@ what the original reads, or where the behaviour is not verified.
 `Saved::FORMAT` stays 18 and `PROTOCOL_VERSION` stays 12. No saved or wire
 type changes. Every closed path used to fail loudly, so no recorded run
 reaches it, and strict recordings, Scenarios 1–4 / 3B, `wire_golden` and the
-ratchet are unchanged.
+ratchet are unchanged. One answer that used to succeed changes: routine 31
+for an unnamed gender now counts cat entries (code 5) where it used to count
+none, so custom content that calls it with cat bodies present sees a
+different temp 1. The stock install makes no routine 31 call (see the
+2026-11-27 outfit editor ADR's install scan).
 
 ## Make New Character
 
@@ -254,3 +258,35 @@ Tests:
 - Routine 13's after-the-broadcast action check has no synthetic test: no
   fixture makes another object's cancel end the running person's action
   without also tripping the check made before the broadcast.
+
+### Review round 2 (cap reached): P2/P3 left as residuals
+
+Sol's second and last review found no P0 or P1. These were not fixed in
+this pass:
+
+- **P2, UI Effect trials and character names.** Every tile's trial now runs
+  even after the first faults. A PLACED callback that makes a character
+  writes the live `character_names` cell, which `Cells` does not copy,
+  compare or commit, so a discarded trial can leave a name behind. Fix:
+  carry `character_names` in the trial's cells.
+- **P2, routine 33 order.** With temp 0 and global 9 both 0 and no family
+  0 in `world.families`, `hold_family_zero` fails loudly before the
+  missing-family false branch (`0x450fd3`) could answer. The loader always
+  adds family 0, so this needs a hand-built world. Fix: look up the family
+  first, then check the held family.
+- **P2, routine 16 with unread wardrobe data.** When the native-ordered
+  wardrobe did not load and the fallback texture list is empty, the routine
+  counts no bodies and resets the portrait instead of failing loudly. Fix:
+  pass on the load error when the fallback cannot build the list.
+- **P2, routine 13 re-entry.** The check before the broadcast ignores the
+  broadcast's re-entry guard (`letting_go`, `forget.rs`). A Cancel callback
+  that calls routine 13 again for the same object, while the outer
+  broadcast is still letting go, fails loudly where the nested broadcast
+  would skip that person. Fix: honour `letting_go` in the check.
+- **P3, routine 13 NaN.** `Interaction` equality treats a NaN attenuation
+  as unequal to itself, so a broadcast that changes nothing can trip the
+  after-check. Fix: use the VM's bitwise interaction comparison.
+- **P3, UI Effect fault location.** When every tile faults the same way,
+  the fault passed on keeps only the trap, so its reported place is the
+  opcode 34 caller, not the callback's node. Fix: pass on the nested
+  fault whole and assert its location in the test.
