@@ -382,3 +382,135 @@ fn lifter_spells_std_idioms_in_both_modes_and_rng_only_behaviorally() {
         );
     }
 }
+
+/// The `.air` text of tree `id` in `air`.
+fn tree_air(air: &str, id: u16) -> &str {
+    let start = air
+        .find(&format!("tree {id} "))
+        .unwrap_or_else(|| panic!("tree {id}:\n{air}"));
+    let rest = &air[start..];
+    &rest[..rest.find("\n}\n").map_or(rest.len(), |e| e + 3)]
+}
+
+#[test]
+fn std_sim_predicates_read_engine_words_whatever_the_object_names_its_state() {
+    // `self` with states named like the person and definition words: the predicates read the
+    // engine's words, never `my.attr`.
+    let src = r#"use std::sim::{is_child, is_person, is_pet};
+
+object "Synth State Clash" {
+    guid: 0x7E19_0003;
+    price: 10;
+    state object_type: i16 = 2;
+    state age: i16 = 3;
+    state kind: i16 = 4;
+
+    #[bhav(id = 4300)]
+    fn probe(&self) -> bool {
+        return is_person(self) || is_child(self) || is_pet(self) || self.age == 3;
+    }
+
+    #[bhav(id = 4301)]
+    fn uses(&mut self) {
+        self.object_type = self.kind;
+    }
+}
+"#;
+    let text = air(src);
+    let probe = tree_air(&text, 4300);
+    // Only `self.age == 3` reads a state.
+    assert_eq!(probe.matches("attr[").count(), 1, "{probe}");
+    let _ = compile(src);
+
+    // On a Sim handle, the words a Sim does not name (`kind`, `object_type`) read through a
+    // copy of the handle, as before, and a user helper of the same shape still builds.
+    let sims = object(
+        "use std::sim::*;\n\n",
+        "    fn def(who: Object) -> i16 {\n        return who.object_type;\n    }\n\n    #[bhav(id = 4300)]\n    fn probe(&mut self, sim: Sim) -> bool {\n        self.n = def(sim) + def(stack_obj);\n        return is_person(sim) || is_pet(sim) || is_hidden(sim) || is_resident(sim);\n    }",
+    );
+    let _ = compile(&sims);
+}
+
+#[test]
+fn std_rel_is_friend_reads_without_making_rows() {
+    let src = object(
+        "use std::rel::is_friend;\n\n",
+        "    #[bhav(id = 4300)]\n    fn probe(&mut self, sim: Sim) -> bool {\n        return is_friend(50);\n    }",
+    );
+    let text = air(&src);
+    let probe = tree_air(&text, 4300);
+    // Two fail-if-missing reads (flag 1), `me`'s direction first.
+    assert_eq!(probe.matches("relationship(").count(), 2, "{probe}");
+    assert_eq!(probe.matches("flags: 1").count(), 2, "{probe}");
+    let _ = compile(&src);
+}
+
+#[test]
+fn prefer_std_rng_needs_a_dead_draw_and_an_unshadowed_helper() {
+    let offered = |members: &str, uses: &str| {
+        let src = object(uses, members);
+        let _ = compile(&src);
+        of_rule(
+            &lint_v2_behavioral_idioms(&src, "rng.antics").expect("idioms"),
+            PREFER_STD_RNG,
+        )
+        .len()
+    };
+    // Read after the test on the path that skips the overwrite.
+    assert_eq!(
+        offered(
+            "    #[bhav(id = 4300)]\n    fn roll(&mut self) {\n        let r: i16;\n        random(&mut r, 3);\n        if r == 0 {\n            r = 1;\n        }\n        self.n = r;\n    }",
+            ""
+        ),
+        0
+    );
+    // A pinned local read by its frame word.
+    assert_eq!(
+        offered(
+            "    #[bhav(id = 4300)]\n    fn roll(&mut self) {\n        #[slot(0)] let mut r: i16;\n        r = 9;\n        random(&mut r, 3);\n        if r == 0 {\n            self.n = 1;\n        }\n        self.m = local[0];\n        r = 7;\n    }",
+            ""
+        ),
+        0
+    );
+    // A member named like the helper takes the bare call, imported or not.
+    let member = "    fn one_in(n: i16) -> bool {\n        return n == 0;\n    }\n\n    #[bhav(id = 4300)]\n    fn roll(&mut self) {\n        let r: i16;\n        random(&mut r, 3);\n        if r == 0 {\n            if one_in(1) {\n                self.n = 2;\n            }\n        }\n    }";
+    assert_eq!(offered(member, ""), 0);
+    assert_eq!(offered(member, "use std::rng::one_in;\n\n"), 0);
+    // Only overwritten elsewhere: offered, and the `let` stays.
+    let src = object(
+        "",
+        "    #[bhav(id = 4300)]\n    fn roll(&mut self) {\n        let mut r: i16;\n        random(&mut r, 3);\n        if r == 0 {\n            self.n = 1;\n        }\n        r = 4;\n        r = 5;\n    }",
+    );
+    let found = lint_v2_behavioral_idioms(&src, "rng.antics").expect("idioms");
+    let fixes: Vec<_> = of_rule(&found, PREFER_STD_RNG)
+        .into_iter()
+        .filter_map(|d| d.fix.as_ref())
+        .collect();
+    assert_eq!(fixes.len(), 1, "{found:#?}");
+    let out = apply_fix_plan(&src, &fixes).expect("apply").source;
+    assert!(
+        out.contains("if one_in(3) {") && out.contains("let mut r: i16;"),
+        "{out}"
+    );
+}
+
+#[test]
+fn std_imports_keep_their_order() {
+    // The loader binds imports in order: an alias before a glob that names the same function
+    // keeps it; moving the glob up would make the alias a duplicate.
+    let src = object(
+        "use std::time::is_night as min;\nuse std::math::*;\n\n",
+        "    #[bhav(id = 4300)]\n    fn probe(&mut self, sim: Sim) -> bool {\n        self.m = max(1, 2);\n        return sim.age < 18 && min();\n    }",
+    );
+    let _ = compile(&src);
+    let fixed = fix_v2_input(&input("order.antics", &src)).expect("fix");
+    let out = &fixed.fixed_source;
+    assert!(out.contains("is_child(sim) && min()"), "{out}");
+    assert!(
+        out.contains(
+            "use std::time::is_night as min;\nuse std::math::*;\nuse std::sim::is_child;\n"
+        ),
+        "{out}"
+    );
+    assert_eq!(compile(&src), compile(out));
+}

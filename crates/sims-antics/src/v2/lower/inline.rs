@@ -737,13 +737,24 @@ impl<'a> TreeLowerer<'a> {
                 Binding::SimHandle
             }
             V2Type::Object => {
+                let fields = param_field_reads(&fn_decl.body, &param.name);
+                // A `std` helper reads the engine's words through its handle: on `self`, a state
+                // of the same name (`state age: i16`) would take the read, so it reads a copy.
+                let std_state_clash = fn_mod.starts_with("std::")
+                    && fields
+                        .as_ref()
+                        .is_none_or(|f| f.iter().any(|f| self.env.states.contains_key(f)));
                 if let V2Expr::Ident(ispan, ident) = arg_expr
                     && self.is_self_ident(ident)
+                    && !std_state_clash
                 {
                     self.check_self_readable(ident, *ispan)?;
                     Binding::SelfHandle
                 } else if let V2Expr::Ident(_, ident) = arg_expr
                     && self.is_my_ident(ident)
+                    && fields
+                        .as_ref()
+                        .is_some_and(|f| f.iter().all(|f| sim_reads_like_object(f)))
                     && !stmts_mutate_or_borrow_ident_in(
                         &fn_decl.body,
                         &param.name,
@@ -751,7 +762,8 @@ impl<'a> TreeLowerer<'a> {
                     )
                 {
                     // The running Sim (`me` where it is one, or a Sim handle): one object for
-                    // the whole frame, so the helper names it as the caller does (`my.` cells).
+                    // the whole frame, so the helper names it as the caller does (`my.` cells),
+                    // where every field the body reads means on a Sim what it means on an object.
                     Binding::SimHandle
                 } else {
                     let (air, ty) = self.lower_value_expr(arg_expr)?;
@@ -1587,4 +1599,55 @@ fn rebuild_builder_args(expr: &V2Expr, iter: &mut std::vec::IntoIter<CallArg>) -
         }
         other => other.clone(),
     }
+}
+
+/// The fields `body` reads through `name` (`name.<field>`), or `None` where it names `name` any
+/// other way (passes it on, compares it, rebinds it).
+fn param_field_reads(body: &[V2Stmt], name: &str) -> Option<BTreeSet<String>> {
+    use std::cell::{Cell, RefCell};
+    let fields = RefCell::new(BTreeSet::new());
+    let other = Cell::new(false);
+    crate::v2::specialize::stmts_any(body, &|s| {
+        match s {
+            V2Stmt::LetUninit { name: n, .. }
+            | V2Stmt::LetSome { name: n, .. }
+            | V2Stmt::IfLetSome { name: n, .. }
+                if n == name =>
+            {
+                other.set(true);
+            }
+            V2Stmt::ForEach { binding, .. } if binding == name => other.set(true),
+            V2Stmt::RawAir { .. } => other.set(true),
+            _ => {}
+        }
+        for e in crate::v2::specialize::stmt_exprs(s) {
+            let (mut bare, mut via) = (0usize, 0usize);
+            crate::v2::specialize::visit_expr(e, &mut |x| match x {
+                V2Expr::Ident(_, n) if n == name => bare += 1,
+                V2Expr::Field { base, field, .. } if matches!(base.as_ref(), V2Expr::Ident(_, n) if n == name) =>
+                {
+                    via += 1;
+                    fields.borrow_mut().insert(field.clone());
+                }
+                V2Expr::Closure { .. } | V2Expr::Block { .. } => other.set(true),
+                _ => {}
+            });
+            if bare != via {
+                other.set(true);
+            }
+        }
+        false
+    });
+    (!other.get()).then(|| fields.into_inner())
+}
+
+/// Whether `<sim>.<field>` reads the cell `<object>.<field>` does: the words every handle shares
+/// and the person words. Not `kind`, `is_visitor` or a definition word (`object_type`), which a
+/// Sim handle does not name.
+fn sim_reads_like_object(field: &str) -> bool {
+    matches!(
+        field,
+        "id" | "room" | "hand" | "age" | "priority" | "visitor_kind"
+    ) || super::tree::object_data_word(field).is_some()
+        || super::tree::sim_person_word(field).is_some()
 }

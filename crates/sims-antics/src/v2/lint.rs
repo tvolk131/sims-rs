@@ -637,6 +637,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
             lines: input.source.lines().collect(),
             symbols: &symbols,
             callables: file_callables(ast, &symbols, None),
+            own_callables: file_callables_with(ast, &symbols, None, false),
             sure_callables: file_sure_callables(ast),
             enums: file_enums(input, ast),
             states: file_states(ast),
@@ -2221,6 +2222,9 @@ struct FileLinter<'a> {
     /// The bare names a call in this file may resolve to a user function or tree by (see
     /// [`file_callables`]); `None` when a glob import may bring in any name.
     callables: Option<BTreeSet<String>>,
+    /// [`Self::callables`] without the imports: the file's own functions and trees and its
+    /// templates' members, which take a bare call before any import (`None` when unknown).
+    own_callables: Option<BTreeSet<String>>,
     /// The bare names a call in this file surely resolves to a user function or tree by:
     /// the file's own functions and trees, and the names it imports by name.
     sure_callables: BTreeSet<String>,
@@ -2460,6 +2464,18 @@ fn file_callables(
     symbols: &Symbols,
     only: Option<&ObjectDecl>,
 ) -> Option<BTreeSet<String>> {
+    file_callables_with(file, symbols, only, true)
+}
+
+/// [`file_callables`], with the names the file's imports bring in or not (`uses`): without
+/// them, the names its own functions, trees and templates' members take, which a call resolves
+/// to before any import.
+fn file_callables_with(
+    file: &V2File,
+    symbols: &Symbols,
+    only: Option<&ObjectDecl>,
+    uses: bool,
+) -> Option<BTreeSet<String>> {
     let unknown_template = file.items.iter().any(|item| {
         matches!(item, V2Item::Object(o)
             if only.is_none_or(|only| std::ptr::eq(o, only))
@@ -2479,7 +2495,7 @@ fn file_callables(
             .unwrap_or_default(),
         None => symbols.template_fns.values().flatten().cloned().collect(),
     };
-    for u in &file.uses {
+    for u in file.uses.iter().filter(|_| uses) {
         for item in &u.items {
             if item.name == "*" {
                 if u.module_path.first().map(String::as_str) != Some("std") {
@@ -3336,6 +3352,10 @@ impl FileLinter<'_> {
                         &mut self.callables,
                         file_callables(file, self.symbols, Some(o)),
                     );
+                    let own_file_wide = std::mem::replace(
+                        &mut self.own_callables,
+                        file_callables_with(file, self.symbols, Some(o), false),
+                    );
                     // A template from another module may declare a BCON table `me`.
                     self.me_bcon |= o
                         .from_template
@@ -3378,6 +3398,7 @@ impl FileLinter<'_> {
                     self.lint_members(&o.members, false);
                     self.template_lifecycle_hooks.clear();
                     self.callables = file_wide;
+                    self.own_callables = own_file_wide;
                     self.object = None;
                     self.object_template = None;
                     self.object_template_params = None;
@@ -8596,10 +8617,9 @@ fn apply_fixes<'p>(source: &str, pending: impl Iterator<Item = &'p Pending>) -> 
         source.get(f.start..f.end)?;
         out.replace_range(f.start..f.end, &f.replacement);
     }
-    // A `use` goes before every item; the lines it adds change no built byte.
-    let mut head: String = imports.into_iter().map(|i| format!("{i}\n")).collect();
-    head.push_str(&out);
-    Some(head)
+    // The imports go in as the exported fix puts them (`apply_fix_plan_raw`), so the trial
+    // builds the text a fix writes.
+    Some(insert_imports_dedup(&out, &imports).0)
 }
 
 /// Where an expression's text starts (a call's, field's or index's span is its `(`, `.` or `[`).
@@ -10337,6 +10357,10 @@ impl FileLinter<'_> {
             || self.sim_bindings.contains(name)
             || self.const_names.contains(name)
             || self.item_names.contains(name)
+            || self
+                .own_callables
+                .as_ref()
+                .is_none_or(|own| own.contains(name))
         {
             return None;
         }
@@ -10525,12 +10549,12 @@ impl FileLinter<'_> {
     /// `if one_in(3) {` (`coin_flip()` for a range of 2, `chance_percent(p)` for `r < p` on a
     /// range of 100; `!(..)`, `r != 0` and `r >= p` as the negations). The helper draws into a
     /// local of its own and the `?` goes (a draw never fails: it returns true or faults), so
-    /// the rewrite builds other bytes. The local is declared once (`let r: i16;`), and the next
-    /// place the body names it after the test writes it, or there is none; a local named
-    /// nowhere else loses its `let` too, but a `#[slot(N)]` one keeps its frame word and is
-    /// rewritten only where the body names it elsewhere. A body with a `raw { }` block is
-    /// skipped. A read back around a loop is left to the lift's equivalence check, which keeps
-    /// the rewrite only where it proves the tree unchanged.
+    /// the rewrite builds other bytes. The local is declared once (`let r: i16;`), and nothing
+    /// else in the body reads it (every other place that names it writes it), so the drawn
+    /// value is dead after the test on every path. A local named nowhere else loses its `let`
+    /// too, but a `#[slot(N)]` one keeps its frame word and is rewritten only where the body
+    /// names it elsewhere. A body with a `raw { }` block or a `local[N]` is skipped. The lift
+    /// keeps the rewrite only where its equivalence check proves the tree unchanged.
     fn prefer_std_rng(&mut self, list: &[V2Stmt], i: usize) {
         if self.unbuilt
             || self.in_template
@@ -10598,15 +10622,17 @@ impl FileLinter<'_> {
         if if_at.line != draw_at.line + 1 {
             return;
         }
-        // The test reads the cell once, and the next place the body names it (in source
-        // order) writes it, or there is none: the drawn value is dead after the test. A read
-        // back around a loop, or by a caller, is left to the lift's equivalence check.
+        // The test reads the cell once, and nothing else in the body reads it: every other
+        // place that names it writes it (`c = ..`), so the drawn value is dead after the test
+        // on every path, around any loop, and no `local[N]` names its frame word.
         let on = |line: usize| sites.iter().filter(move |(l, _, _)| *l == line);
-        if on(draw_at.line).count() != 1 || on(if_at.line).count() != 1 {
-            return;
-        }
-        let next = sites.iter().find(|(l, _, _)| *l > if_at.line);
-        if next.is_some_and(|(_, _, write)| !write) {
+        if on(draw_at.line).count() != 1
+            || on(if_at.line).count() != 1
+            || self.draw_sites.contains_key("local")
+            || sites
+                .iter()
+                .any(|(l, _, write)| *l != draw_at.line && *l != if_at.line && !write)
+        {
             return;
         }
         // A local named nowhere else goes with its `let`; a `#[slot(N)]` one keeps its frame
@@ -14269,11 +14295,14 @@ fn draw_sites(body: &[V2Stmt]) -> (DrawSites, bool) {
     (sites, opaque)
 }
 
-/// `lines` (whole `use` lines) with each added single-name import of a module folded into
-/// that module's other plain imports (`use std::sim::is_child;` and `use std::sim::{is_adult,
-/// is_pet};` read `use std::sim::{is_adult, is_child, is_pet};`), names sorted. Lines with an
-/// alias, a glob or a nested group, and modules no added line imports from, are kept as written.
-fn merge_use_lines(lines: &BTreeSet<&str>, added: &BTreeSet<&str>) -> BTreeSet<String> {
+/// The `use` block after adding `added` to `existing` (whole `use` lines, in file order). The
+/// existing lines keep their order, since the loader binds imports in order (a glob skips a name
+/// an earlier line bound, and a later explicit import of a name a glob bound is a duplicate).
+/// Each added single-name import of a module is folded into that module's first plain import
+/// (`use std::sim::is_child;` into `use std::sim::{is_adult, is_pet};` reads `use
+/// std::sim::{is_adult, is_child, is_pet};`, names sorted). The other added lines follow, sorted,
+/// one line per module. Lines with an alias, a glob or a nested group are kept as written.
+fn merge_use_lines(existing: &[&str], added: &BTreeSet<&str>) -> Vec<String> {
     let plain = |n: &str| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     let parse = |l: &str| -> Option<(String, Vec<String>)> {
         let path = l.strip_prefix("use ")?.strip_suffix(';')?.trim();
@@ -14294,32 +14323,55 @@ fn merge_use_lines(lines: &BTreeSet<&str>, added: &BTreeSet<&str>) -> BTreeSet<S
             && names.iter().all(|n| plain(n)))
         .then(|| (module.to_owned(), names))
     };
-    let merging: BTreeSet<String> = added
-        .iter()
-        .filter_map(|l| parse(l))
-        .filter(|(_, names)| names.len() == 1)
-        .map(|(m, _)| m)
-        .collect();
-    let mut groups: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut out = BTreeSet::new();
-    for l in lines {
-        match parse(l) {
-            Some((module, names)) if merging.contains(&module) => {
-                groups.entry(module).or_default().extend(names);
-            }
-            _ => {
-                out.insert((*l).to_owned());
-            }
-        }
-    }
-    for (module, names) in groups {
-        let names: Vec<String> = names.into_iter().collect();
-        out.insert(if names.len() == 1 {
+    let render = |module: &str, names: &BTreeSet<String>| -> String {
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        if names.len() == 1 {
             format!("use {module}::{};", names[0])
         } else {
             format!("use {module}::{{{}}};", names.join(", "))
-        });
+        }
+    };
+    let mut lines: Vec<(String, Option<(String, BTreeSet<String>)>)> = existing
+        .iter()
+        .map(|l| {
+            let parsed = parse(l).map(|(m, names)| (m, names.into_iter().collect()));
+            ((*l).to_owned(), parsed)
+        })
+        .collect();
+    let mut merged = vec![false; lines.len()];
+    let mut new_groups: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut new_other: BTreeSet<String> = BTreeSet::new();
+    for l in added {
+        match parse(l) {
+            Some((module, names)) if names.len() == 1 => {
+                if let Some(i) = lines
+                    .iter()
+                    .position(|(_, p)| p.as_ref().is_some_and(|(m, _)| *m == module))
+                {
+                    if let Some((_, set)) = lines[i].1.as_mut() {
+                        set.extend(names);
+                    }
+                    merged[i] = true;
+                } else {
+                    new_groups.entry(module).or_default().extend(names);
+                }
+            }
+            _ => {
+                new_other.insert((*l).to_owned());
+            }
+        }
     }
+    let mut out: Vec<String> = lines
+        .iter_mut()
+        .zip(&merged)
+        .map(|((line, parsed), &m)| match (m, parsed) {
+            (true, Some((module, names))) => render(module, names),
+            _ => std::mem::take(line),
+        })
+        .collect();
+    let mut tail: BTreeSet<String> = new_other;
+    tail.extend(new_groups.iter().map(|(m, names)| render(m, names)));
+    out.extend(tail);
     out
 }
 
@@ -14366,7 +14418,7 @@ fn insert_imports_dedup(text: &str, imports: &BTreeSet<&str>) -> (String, usize)
     let rest = &text[header..];
     let block = header + skip_blank_lines(rest);
     let added_lines: BTreeSet<&str> = missing.iter().copied().collect();
-    let mut uses: BTreeSet<&str> = missing.into_iter().collect();
+    let mut existing: Vec<&str> = Vec::new();
     let mut end = block;
     if has_use_block {
         for line in text[block..].split_inclusive('\n') {
@@ -14374,11 +14426,13 @@ fn insert_imports_dedup(text: &str, imports: &BTreeSet<&str>) -> (String, usize)
             if !(l.starts_with("use ") && l.ends_with(';')) {
                 break;
             }
-            uses.insert(l);
+            if !existing.contains(&l) {
+                existing.push(l);
+            }
             end += line.len();
         }
     }
-    let uses = merge_use_lines(&uses, &added_lines);
+    let uses = merge_use_lines(&existing, &added_lines);
     let mut out = text[..header].to_owned();
     if header > 0 {
         if !out.ends_with('\n') {

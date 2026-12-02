@@ -3,7 +3,8 @@
 //
 // The Relationship primitive (opcode 26, `crates/sims-vm` `primitives/relationship.rs`) keeps a
 // row per pair and direction: column 0 is the daily value, column 1 the lifetime value
-// (`std::engine::RelColumn`). A read of a missing row reads 0 and a write makes the row. Values
+// (`std::engine::RelColumn`). A read or write of a missing row makes it (zeros) first, so the
+// readers here read 0 there; only a `try_get` (flag 1) fails on a missing row instead. Values
 // are stored as written: nothing clamps them, so an adjustment wraps as an `i16`.
 
 use std::engine::RelColumn;
@@ -45,9 +46,18 @@ pub fn adjust_mutual_lifetime(delta: i16) {
         .set(Rel::to_me().column(RelColumn::Lifetime).get() + delta);
 }
 
-/// Whether `me` and `stack_obj` are friends: the daily relationship each way is at least
-/// `threshold`. The engine's own friend count (a family's friends) uses its tuned friendship
-/// threshold the same way, on both directions' daily values.
+/// Whether `me` and `stack_obj` are friends: each direction has a relationship row and its daily
+/// value is at least `threshold`, as the engine's own friend count (a family's friends) tests
+/// both directions' daily values against its tuned friendship threshold, with a missing row no
+/// friend. Reads `me`'s direction first and stops at the first miss; reads make no row.
 pub fn is_friend(threshold: i16) -> bool {
-    Rel::from_me().get() >= threshold && Rel::to_me().get() >= threshold
+    let mine: i16;
+    if !Rel::from_me().try_get(&mut mine) || mine < threshold {
+        return false;
+    }
+    let theirs: i16;
+    if !Rel::to_me().try_get(&mut theirs) {
+        return false;
+    }
+    theirs >= threshold
 }
