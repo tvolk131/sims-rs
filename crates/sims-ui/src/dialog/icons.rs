@@ -136,6 +136,32 @@ pub(super) fn master_guid_opt(
 
 /// Resolves the master GUID for a multi-tile object, falling back to `guid`
 /// when reading an object thumbnail directly.
+/// Whether `guid`'s own definition is a tile of a multi-tile object other
+/// than its lead (master ID not 0, sub-index not -1, 0x4575b8), read from
+/// its OBJD rather than through the catalog's lead lookup.
+fn is_non_lead_tile(guid: u32, index: &Index, catalog: &Catalog) -> bool {
+    let Some(obj) = catalog.object(guid) else {
+        return false;
+    };
+    let Some(Ok(bytes)) = index.resources.get(obj.resource).map(|res| res.read()) else {
+        return false;
+    };
+    let Ok(iff) = Iff::parse(bytes) else {
+        return false;
+    };
+    let Some(data) = iff.get(b"OBJD", obj.chunk).map(|chunk| iff.data(chunk)) else {
+        return false;
+    };
+    let word = |at: usize| {
+        data.get(at..at + 2)
+            .map(|b| i16::from_le_bytes([b[0], b[1]]))
+    };
+    matches!(
+        (word(OBJD_MASTER_OFFSET), word(OBJD_SUB_INDEX_OFFSET)),
+        (Some(master), Some(sub)) if master != 0 && sub != -1
+    )
+}
+
 fn master_guid_for(guid: u32, index: &Index, catalog: &Catalog) -> u32 {
     let Some(obj) = catalog.object(guid) else {
         return guid;
@@ -318,7 +344,33 @@ fn resolve_object_icon(
     }
 }
 
-/// Resolves either a 45×45 person portrait or a catalog object icon for `guid`.
+/// The 120×120 dialog picture of non-person object `guid`
+/// ([`Thumbnails::dialog_picture`], 0x436408..0x436533), or None when its
+/// definition has no catalog item (+0x84): that includes a tile of a
+/// multi-tile object other than its lead, as a `$Object` token can name
+/// (0x44c1af), since only a lead keeps one.
+fn resolve_object_picture(
+    guid: u32,
+    index: &Index,
+    catalog: &Catalog,
+    thumbnails: Option<&mut Thumbnails>,
+) -> Option<Image> {
+    if is_non_lead_tile(guid, index, catalog) {
+        return None;
+    }
+    let picture = |thumbs: &mut Thumbnails| {
+        let _ = thumbs.read(index, catalog, guid);
+        let _ = thumbs.read_dialog_preview(index, catalog, guid);
+        thumbs.dialog_picture(guid)
+    };
+    match thumbnails {
+        Some(thumbs) => picture(thumbs),
+        None => picture(&mut Thumbnails::default()),
+    }
+}
+
+/// Resolves a dialog's icon for `guid` (0x4363b9..0x436533): a person's
+/// 45×45 portrait (0x4e9753), or an object's 120×120 picture.
 pub(super) fn resolve_guid_icon(
     guid: u32,
     world: &World,
@@ -326,14 +378,13 @@ pub(super) fn resolve_guid_icon(
     catalog: &Catalog,
     faces: Option<&Faces>,
     thumbnails: Option<&mut Thumbnails>,
-    art: Option<&Art>,
 ) -> Option<Image> {
     if is_person_guid(guid, world, catalog)
         && let Some(portrait) = resolve_person_portrait(guid, world, index, catalog, faces)
     {
         return Some(portrait);
     }
-    resolve_object_icon(guid, index, catalog, thumbnails, art)
+    resolve_object_picture(guid, index, catalog, thumbnails)
 }
 
 /// What a named dialog icon asks for: icon mode 4's formatted string

@@ -741,10 +741,33 @@ fn ordinary_dialogs_format_tokens_resolve_icon_modes_and_caller_title_fallback()
             msg.text
         );
         match mode {
-            0 => assert!(
-                msg.icon.is_some(),
-                "icon mode 0 with valid stack object must resolve an icon"
-            ),
+            0 => {
+                let icon = msg
+                    .icon
+                    .as_ref()
+                    .expect("icon mode 0 with valid stack object must resolve an icon");
+                // 0x4363e8 / 0x436408..0x436533: a person's 45×45 portrait,
+                // an object's 120×120 picture. With no `$Object`/`$Neighbor`
+                // token the stack object, not a person, is shown.
+                let size = (icon.width, icon.height);
+                if raw_template.contains("$Object") || raw_template.contains("$Neighbor") {
+                    assert!(
+                        matches!(size, (45, 45) | (120, 120)),
+                        "mode 0 icon {size:?}"
+                    );
+                } else {
+                    assert_eq!(size, (120, 120), "mode 0 object picture");
+                }
+                if size == (120, 120) {
+                    // The navy fill (0x6f2aa4) with the object drawn over it.
+                    let fill = sims_ui::thumbnail::DIALOG_PICTURE_FILL;
+                    assert_eq!(icon.pixel(0, 0).map(|p| [p[0], p[1], p[2]]), Some(fill));
+                    assert!(
+                        icon.rgba.chunks(4).any(|p| p[..3] != fill),
+                        "the object is drawn on the picture"
+                    );
+                }
+            }
             1 | 4 => assert!(
                 msg.icon.is_none(),
                 "native 1.91 icon mode {mode} leaves icon None (0x436279)"
