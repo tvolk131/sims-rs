@@ -56,6 +56,21 @@ fn synthetic_world(size: i16, funds: i32, base_height: u8) -> World {
 }
 
 fn place_dummy_object(world: &mut World, id: u16, tile: [i32; 2], level: i32) {
+    let grid_id = if level <= 1 { 3u16 } else { 103u16 };
+    let off = cell(tile[0] as usize, tile[1] as usize) * 2;
+    let prev_head = world
+        .arrays
+        .get(&grid_id)
+        .and_then(|a| a.data.get(off..off + 2))
+        .map(|b| u16::from_le_bytes([b[0], b[1]]))
+        .unwrap_or(0);
+    let mut data = vec![0i16; 64];
+    data[14] = 0; // SLOT
+    data[26] = 0; // BEFORE
+    let slots = vec![sims_formats::saved_objects::Slot {
+        unknown: 0,
+        object: prev_head as i16,
+    }];
     world.objects.insert(
         id,
         sims_sim::Object {
@@ -66,13 +81,13 @@ fn place_dummy_object(world: &mut World, id: u16, tile: [i32; 2], level: i32) {
             unknown_short: 0,
             attributes: Vec::new(),
             temps: Default::default(),
-            data: vec![0; 64],
+            data,
             obsolete_word: 0,
             stack_capacity_bytes: 0,
             stack: Vec::new(),
             relationship_flag: 0,
             relationships: Vec::new(),
-            slots: Vec::new(),
+            slots,
             dynamic_sprites: Vec::new(),
             multipart: None,
             portal: None,
@@ -83,6 +98,99 @@ fn place_dummy_object(world: &mut World, id: u16, tile: [i32; 2], level: i32) {
             selected: false,
         },
     );
+    if prev_head != 0
+        && let Some(old) = world.objects.get_mut(&prev_head)
+    {
+        old.data[26] = id as i16;
+        old.data[14] = 0;
+    }
+    if let Some(arr) = world.arrays.get_mut(&grid_id)
+        && let Some(dst) = arr.data.get_mut(off..off + 2)
+    {
+        dst.copy_from_slice(&id.to_le_bytes());
+    }
+}
+
+fn place_slot_child_object(
+    world: &mut World,
+    id: u16,
+    parent_id: u16,
+    position_tile: [i32; 2],
+    level: i32,
+) {
+    let mut data = vec![0i16; 64];
+    data[2] = parent_id as i16; // CONTAINER
+    data[14] = 1; // SLOT = 1 (surface slot)
+    data[26] = parent_id as i16; // BEFORE = parent
+    world.objects.insert(
+        id,
+        sims_sim::Object {
+            id,
+            guid: 0x1234_5678,
+            footprint: [0; 4],
+            position: [position_tile[0] * 16 + 8, position_tile[1] * 16 + 8, level],
+            unknown_short: 0,
+            attributes: Vec::new(),
+            temps: Default::default(),
+            data,
+            obsolete_word: 0,
+            stack_capacity_bytes: 0,
+            stack: Vec::new(),
+            relationship_flag: 0,
+            relationships: Vec::new(),
+            slots: vec![sims_formats::saved_objects::Slot {
+                unknown: 0,
+                object: 0,
+            }],
+            dynamic_sprites: Vec::new(),
+            multipart: None,
+            portal: None,
+            person: None,
+            registry_word: None,
+            last_result: false,
+            removal_skips_resets: false,
+            selected: false,
+        },
+    );
+    let parent = world.objects.get_mut(&parent_id).unwrap();
+    while parent.slots.len() < 2 {
+        parent.slots.push(sims_formats::saved_objects::Slot {
+            unknown: 0,
+            object: 0,
+        });
+    }
+    parent.slots[1].object = id as i16;
+}
+
+fn remove_dummy_object(world: &mut World, id: u16) {
+    let Some(obj) = world.objects.remove(&id) else {
+        return;
+    };
+    let next_id = obj.slots.first().map(|s| s.object as u16).unwrap_or(0);
+    let before_id = obj.data.get(26).copied().unwrap_or(0) as u16;
+    let slot_idx = obj.data.get(14).copied().unwrap_or(0) as usize;
+    if before_id != 0 {
+        if let Some(prev) = world.objects.get_mut(&before_id)
+            && let Some(slot) = prev.slots.get_mut(slot_idx)
+        {
+            slot.object = next_id as i16;
+        }
+    } else {
+        let grid_id = if obj.position[2] <= 1 { 3u16 } else { 103u16 };
+        let tx = (obj.position[0] >> 4) as usize;
+        let ty = (obj.position[1] >> 4) as usize;
+        let off = cell(tx, ty) * 2;
+        if let Some(arr) = world.arrays.get_mut(&grid_id)
+            && let Some(dst) = arr.data.get_mut(off..off + 2)
+        {
+            dst.copy_from_slice(&next_id.to_le_bytes());
+        }
+    }
+    if next_id != 0
+        && let Some(next) = world.objects.get_mut(&next_id)
+    {
+        next.data[26] = before_id as i16;
+    }
 }
 
 fn cell(x: usize, y: usize) -> usize {
@@ -91,9 +199,19 @@ fn cell(x: usize, y: usize) -> usize {
 
 fn empty_interpreter() -> (sims_vm::Program, sims_content::Catalog) {
     use std::collections::BTreeMap;
+    let mut lib = sims_vm::LibraryData::default();
+    let mut normal_words = [0i16; sims_vm::DEFINITION_WORDS];
+    normal_words[9] = 4; // object_type = Normal
+    let mut portal_words = [0i16; sims_vm::DEFINITION_WORDS];
+    portal_words[9] = 8; // object_type = Portal
+    lib.definitions.insert(1, normal_words);
+    lib.definitions.insert(2, portal_words);
+    lib.definition_order = vec![1, 2];
+    let mut libraries = BTreeMap::new();
+    libraries.insert(1, sims_vm::Library::from(lib));
     let program = sims_vm::Program {
         global: 0,
-        libraries: BTreeMap::new(),
+        libraries,
         semi_globals: BTreeMap::new(),
         careers: None,
         career_texts_end: true,
@@ -108,10 +226,29 @@ fn empty_interpreter() -> (sims_vm::Program, sims_content::Catalog) {
         expansions: 0,
         characters: Default::default(),
     };
+    let objects = vec![
+        sims_content::Object {
+            guid: 0x1234_5678,
+            resource: 1,
+            chunk: 1,
+            kind: 4,
+            master: 0,
+        },
+        sims_content::Object {
+            guid: 0x1234_5679,
+            resource: 1,
+            chunk: 2,
+            kind: 8,
+            master: 0,
+        },
+    ];
+    let mut by_guid = BTreeMap::new();
+    by_guid.insert(0x1234_5678, 0);
+    by_guid.insert(0x1234_5679, 1);
     let catalog = sims_content::Catalog {
         global: 0,
-        objects: Vec::new(),
-        by_guid: BTreeMap::new(),
+        objects,
+        by_guid,
         semi_globals: BTreeMap::new(),
         diagnostics: Vec::new(),
     };
@@ -548,7 +685,7 @@ fn swimming_pool_dig_expand_demolish_rooms_guards_and_undo_redo() {
         !plan_pool_edit(&world, [10, 8], [10, 9], PoolMode::Demolish, &prices).valid,
         "object/Sim inside pool tile must block demolition"
     );
-    world.objects.remove(&88);
+    remove_dummy_object(&mut world, 88);
 
     // Ctrl-demolish the 2 expanded tiles -> 80% refund (-$120).
     let funds_before_demolish = world.budget.funds;
@@ -965,7 +1102,7 @@ fn undo_and_redo_enforce_live_terrain_pond_and_pool_guards() {
     assert_eq!(world.arrays[&9].data, snapshot_with_sim.arrays[&9].data);
 
     // Removing the occupant allows Undo to succeed.
-    world.objects.remove(&50);
+    remove_dummy_object(&mut world, 50);
     assert!(interp.build_undo_entry(&mut world, &mut demo_hist).unwrap());
     assert!(is_pool_tile(&world, 6, 6));
 
@@ -1005,7 +1142,7 @@ fn undo_and_redo_enforce_live_terrain_pond_and_pool_guards() {
         "undoing terrain raise under an object must be refused"
     );
     assert_eq!(terrain_vertex_height(&world, 12, 12), Some(4));
-    world.objects.remove(&51);
+    remove_dummy_object(&mut world, 51);
     assert!(
         interp
             .build_undo_entry(&mut world, &mut raise_hist)
@@ -1904,6 +2041,60 @@ fn build_parity_locked_tiles_sloped_fences_upper_perimeter_and_wall_object_block
         "live build_commit_wall must reject stale demolition after tile becomes locked"
     );
     world.arrays.get_mut(&8).unwrap().data[cell(14, 6)] &= !FLAG_LOCKED;
+
+    // 10. Portal demolition CanDelete preflight (`0x49511f..0x49512d` -> `0x435457`):
+    //     An idle, undeletable portal (`data[43] & 0x08 == 0`) on the owning tile
+    //     refuses demolition even if it is attached to a perpendicular edge, AND
+    //     a stale demolition plan whose planned portal moved to another wall is
+    //     rejected on live commit (`live_removed != planned_removed`).
+    place_dummy_object(&mut world, 104, [14, 6], 1);
+    world.objects.get_mut(&104).unwrap().guid = 0x1234_5679;
+    world.objects.get_mut(&104).unwrap().portal = Some(Vec::new());
+    world.objects.get_mut(&104).unwrap().data[13] = 0x0008; // requires WEST, not NORTH
+    world.objects.get_mut(&104).unwrap().data[43] = 0; // NOT deletable!
+    assert!(
+        !plan_wall_drag(
+            &world,
+            [14, 6],
+            [15, 6],
+            1,
+            WallStyle::Standard,
+            WallDragMode::Demolish,
+            &prices
+        )
+        .valid,
+        "idle undeletable portal on owning tile must block cardinal wall demolition (`0x49511f`)"
+    );
+    // Make portal 104 deletable and require NORTH (`0x0001`), plan demolition
+    // (putting 104 in `removed_objects`), then move 104 to a different tile!
+    world.objects.get_mut(&104).unwrap().data[43] = 0x0008;
+    world.objects.get_mut(&104).unwrap().data[13] = 0x0001;
+    let portal_demo = plan_wall_drag(
+        &world,
+        [14, 6],
+        [15, 6],
+        1,
+        WallStyle::Standard,
+        WallDragMode::Demolish,
+        &prices,
+    );
+    assert!(portal_demo.valid && portal_demo.removed_objects == vec![104]);
+    remove_dummy_object(&mut world, 104);
+    place_dummy_object(&mut world, 104, [16, 16], 1);
+    world.objects.get_mut(&104).unwrap().guid = 0x1234_5679;
+    world.objects.get_mut(&104).unwrap().portal = Some(Vec::new());
+    world.objects.get_mut(&104).unwrap().data[43] = 0x0008;
+    assert!(
+        interp
+            .build_commit_wall(&mut world, &portal_demo)
+            .unwrap()
+            .is_none(),
+        "stale demolition plan must be rejected when a planned portal has since moved"
+    );
+    assert!(
+        world.objects.contains_key(&104),
+        "rejected stale demolition must not sell moved portal 104"
+    );
 }
 
 #[test]
@@ -1936,9 +2127,10 @@ fn build_parity_floor_object_flags_split_removal_exterior_wallpaper_and_pool_swi
     );
     // Allow floor lay (`0x0001`), forbid floor remove (`!0x0002`).
     world.objects.get_mut(&201).unwrap().data[42] = 0x0001;
-    // A contained surface child with `data[42] == 0` MUST block (`0x43f379` walks slots).
-    place_dummy_object(&mut world, 202, [5, 5], 1);
-    world.objects.get_mut(&202).unwrap().data[2] = 201;
+    // A slot-linked surface child with `data[42] == 0` MUST block (`Cursor::on_tile`
+    // follows `parent.slots[1]`, `0x43f379`), even when its own position is on
+    // another tile!
+    place_slot_child_object(&mut world, 202, 201, [9, 9], 1);
     world.objects.get_mut(&202).unwrap().data[42] = 0;
     assert!(
         !plan_floor_edit(
@@ -2118,7 +2310,7 @@ fn build_parity_floor_object_flags_split_removal_exterior_wallpaper_and_pool_swi
             .unwrap()
             .is_some()
     );
-    world.objects.remove(&204);
+    remove_dummy_object(&mut world, 204);
 
     // 3. Exterior `Shift` room-fill wallpaper (`0x48a933..0x48ad67`) paints ALL
     //    exterior faces of the 2x2 room (8 faces) plus both faces of the
@@ -2141,6 +2333,63 @@ fn build_parity_floor_object_flags_split_removal_exterior_wallpaper_and_pool_swi
         ext_fill.net_cost,
         10 * 10,
         "Shift-clicking an exterior wall must wallpaper all exterior room faces"
+    );
+
+    // 3A. Shift floor room-fill on a room containing a freestanding diagonal
+    //     (both triangles in the same room -> no `rooms.halves` entry) MUST emit
+    //     split-half `wall_changes` (`SPLIT_FLOOR_ID = 255`) rather than a raw
+    //     whole-tile floor diff!
+    let free_room = plan_wall_drag(
+        &world,
+        [14, 4],
+        [17, 7],
+        1,
+        WallStyle::Standard,
+        WallDragMode::RoomBox,
+        &prices,
+    );
+    interp
+        .build_commit_wall(&mut world, &free_room)
+        .unwrap()
+        .unwrap();
+    let free_diag = plan_wall_drag(
+        &world,
+        [15, 5],
+        [16, 6],
+        1,
+        WallStyle::Standard,
+        WallDragMode::Build,
+        &prices,
+    );
+    interp
+        .build_commit_wall(&mut world, &free_diag)
+        .unwrap()
+        .unwrap();
+    assert!(
+        !world.rooms.halves.contains_key(&[1, 15, 5]),
+        "freestanding diagonal inside one room has no split record in rooms.halves"
+    );
+    let free_shift_floor = plan_floor_edit(
+        &world,
+        [14, 4],
+        [14, 4],
+        1,
+        1,
+        FloorDragMode::RoomFillLay,
+        &prices,
+        None,
+    );
+    assert!(free_shift_floor.valid);
+    assert!(
+        !free_shift_floor.wall_changes.is_empty(),
+        "Shift floor fill over freestanding diagonal must record split-half wall_changes"
+    );
+    assert!(
+        free_shift_floor
+            .floor_changes
+            .iter()
+            .any(|&(idx, _, after)| idx == cell(15, 5) && after == sims_vm::SPLIT_FLOOR_ID),
+        "freestanding diagonal tile must receive SPLIT_FLOOR_ID (255)"
     );
 
     // 3B. Enclosing diagonal wall (`0x48ab9c..0x48ac42`): construct a chamfered

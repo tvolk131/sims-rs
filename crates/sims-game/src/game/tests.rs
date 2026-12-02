@@ -16662,4 +16662,82 @@ fn coop_build_commit_enforces_horizontal_walls_split_floors_and_shift_wallpaper(
     );
     assert_eq!(host_wall_cell.patterns[pidx], wp_id);
     assert_eq!(peer_wall_cell.patterns[pidx], wp_id);
+
+    // 5. Co-op floor edit touching a diagonal tile via `floor_changes` (even if
+    //    `wall_changes` were empty) is refused before sending ANY commands, and
+    //    queue backpressure refuses a whole batch atomically without a partial prefix!
+    host.note = None;
+    let _ = host.take_sounds();
+    let funds_before_diag_floor = host.lot.world().budget.funds;
+    let _ = host.commit_build_coop(BuildDrag::Floor {
+        start_tile: [4, 11],
+        end_tile: [5, 11],
+        floor_id: flr_id,
+        mode: FloorDragMode::RoomFillLay,
+        split_half: None,
+        plan: Some(sims_vm::FloorPlan {
+            level: 1,
+            floor_changes: vec![(4 * 64 + 11, 0, flr_id), (5 * 64 + 11, 0, flr_id)],
+            wall_changes: Vec::new(),
+            net_cost: 20,
+            valid: true,
+            affordable: true,
+        }),
+    });
+    assert!(
+        host.note
+            .as_deref()
+            .is_some_and(|n| n.contains("split diagonal")),
+        "co-op floor edit touching diagonal tile must be refused cleanly"
+    );
+    assert!(played(&mut host, crate::hud::ERROR));
+    for _ in 0..10 {
+        let _ = mesh.step_n(4);
+        host.coop_pump(true, true).expect("host pump");
+        let _ = mesh.step_n(4);
+        peer.coop_pump(false, true).expect("peer pump");
+    }
+    assert_eq!(host.lot.world().budget.funds, funds_before_diag_floor);
+    assert_eq!(peer.lot.world().budget.funds, funds_before_diag_floor);
+
+    // Backpressure: fill local host command queue leaving only 3 slots, then
+    // attempt an 8-face Shift wallpaper fill -> must refuse atomically (0 new commands)!
+    let headroom = host.coop.local_command_queue_headroom();
+    assert!(headroom >= 8);
+    for _ in 0..(headroom - 3) {
+        host.coop
+            .submit_command(sims_net::Command::SetPaused { paused: true })
+            .expect("fill queue");
+    }
+    assert_eq!(host.coop.local_command_queue_headroom(), 3);
+    let strip_plan = sims_vm::plan_wallpaper_edit(
+        host.lot.world(),
+        &[shift_face],
+        1,
+        0,
+        WallpaperDragMode::RoomFillStrip,
+        &prices,
+    );
+    assert!(strip_plan.valid && strip_plan.changed_faces.len() == 8);
+    host.note = None;
+    let _ = host.take_sounds();
+    let _ = host.commit_build_coop(BuildDrag::Wallpaper {
+        faces: vec![shift_face],
+        pattern_id: 0,
+        mode: WallpaperDragMode::RoomFillStrip,
+        plan: Some(strip_plan),
+    });
+    assert!(
+        host.note
+            .as_deref()
+            .is_some_and(|n| n.contains("queue busy")),
+        "backpressure must refuse multi-command fill atomically, got {:?}",
+        host.note
+    );
+    assert!(played(&mut host, crate::hud::ERROR));
+    assert_eq!(
+        host.coop.local_command_queue_headroom(),
+        3,
+        "refused batch must leave queue headroom untouched (zero partial prefix)"
+    );
 }

@@ -9898,9 +9898,27 @@ fn build_mode_walls_floors_wallpaper_doors_windows_and_undo_redo() {
                 !between_pool_wall.valid,
                 "cardinal wall between two pool tiles must be rejected (`0x4957ad`)"
             );
-            // Pond-only tile (`Arry 10 = 0`, `Arry 9 = 0xff`) still rejects floor lay.
+            // Pond-only tile (`Arry 10 = 0`, `Arry 9 = 0xff`) that is flat and
+            // buildable (`Arry 8 & 1 != 0`) IS allowed by 1.91 `CanLayFloor`
+            // (`0x4891c3` checks `IsPoolTile` `0x478f76`, not `IsWaterTile`
+            // `0x478f4a`), while depressing its corner makes it sloped and fails!
             let mut pond_world = rlot.world().clone();
             pond_world.arrays.get_mut(&10).unwrap().data[cell] = 0;
+            assert!(
+                plan_floor_edit(
+                    &pond_world,
+                    [24, 38],
+                    [24, 38],
+                    1,
+                    1,
+                    FloorDragMode::Lay,
+                    &prices,
+                    None,
+                )
+                .valid,
+                "flat buildable pond-only tile passes 1.91 CanLayFloor (`0x4891c3` checks IsPoolTile)"
+            );
+            pond_world.arrays.get_mut(&0).unwrap().data[cell * 4] = 1;
             assert!(
                 !plan_floor_edit(
                     &pond_world,
@@ -9913,7 +9931,7 @@ fn build_mode_walls_floors_wallpaper_doors_windows_and_undo_redo() {
                     None,
                 )
                 .valid,
-                "floor planner must reject pond water tile"
+                "sloped pond tile must fail CanLayFloor (`0x4891d0..0x4891f8`)"
             );
         }
 

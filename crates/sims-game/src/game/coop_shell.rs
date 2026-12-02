@@ -1535,23 +1535,26 @@ impl Game {
                             changed_north_segments.len()
                         ));
                     } else {
-                        for (x, y) in changed_north_segments {
-                            let edit = if mode.is_demolish() {
-                                BuyBuildEdit::RemoveWall { x, y, level }
-                            } else {
-                                BuyBuildEdit::PlaceWall {
-                                    x,
-                                    y,
-                                    level,
-                                    style: style.style_id(),
-                                    pattern: style.default_pattern(),
-                                }
-                            };
-                            if let Err(e) = self.coop.submit_command(NetCommand::BuyBuild(edit)) {
-                                err_msg = Some(e);
-                                break;
-                            }
-                            sent += 1;
+                        let commands: Vec<NetCommand> = changed_north_segments
+                            .into_iter()
+                            .map(|(x, y)| {
+                                let edit = if mode.is_demolish() {
+                                    BuyBuildEdit::RemoveWall { x, y, level }
+                                } else {
+                                    BuyBuildEdit::PlaceWall {
+                                        x,
+                                        y,
+                                        level,
+                                        style: style.style_id(),
+                                        pattern: style.default_pattern(),
+                                    }
+                                };
+                                NetCommand::BuyBuild(edit)
+                            })
+                            .collect();
+                        match self.coop.submit_command_batch(commands) {
+                            Ok(n) => sent += n,
+                            Err(e) => err_msg = Some(e),
                         }
                     }
                 }
@@ -1566,7 +1569,22 @@ impl Game {
                     && plan.valid
                     && plan.affordable
                 {
-                    if !plan.wall_changes.is_empty() {
+                    let level_idx = usize::from(level.saturating_sub(1)).min(1);
+                    let walls_arr = self
+                        .lot
+                        .world()
+                        .arrays
+                        .get(&sims_sim::load::WALLS[level_idx]);
+                    let touches_diagonal = !plan.wall_changes.is_empty()
+                        || plan.floor_changes.iter().any(|&(idx, _, _)| {
+                            walls_arr
+                                .and_then(|w| w.data.get(idx * 14))
+                                .is_some_and(|&segs| {
+                                    (segs & (sims_vm::WALL_DESCENDING | sims_vm::WALL_ASCENDING))
+                                        != 0
+                                })
+                        });
+                    if touches_diagonal {
                         err_msg = Some(
                             "Co-op floor edits do not yet support split diagonal tiles.".into(),
                         );
@@ -1577,20 +1595,23 @@ impl Game {
                         ));
                     } else {
                         let pattern = if mode.is_remove() { 0 } else { floor_id };
-                        for &(idx, _before, _after) in &plan.floor_changes {
-                            let x = (idx / FULL_GRID_STRIDE) as i16;
-                            let y = (idx % FULL_GRID_STRIDE) as i16;
-                            let edit = BuyBuildEdit::SetFloorTile {
-                                x,
-                                y,
-                                level,
-                                pattern,
-                            };
-                            if let Err(e) = self.coop.submit_command(NetCommand::BuyBuild(edit)) {
-                                err_msg = Some(e);
-                                break;
-                            }
-                            sent += 1;
+                        let commands: Vec<NetCommand> = plan
+                            .floor_changes
+                            .iter()
+                            .map(|&(idx, _before, _after)| {
+                                let x = (idx / FULL_GRID_STRIDE) as i16;
+                                let y = (idx % FULL_GRID_STRIDE) as i16;
+                                NetCommand::BuyBuild(BuyBuildEdit::SetFloorTile {
+                                    x,
+                                    y,
+                                    level,
+                                    pattern,
+                                })
+                            })
+                            .collect();
+                        match self.coop.submit_command_batch(commands) {
+                            Ok(n) => sent += n,
+                            Err(e) => err_msg = Some(e),
                         }
                     }
                 }
@@ -1618,26 +1639,29 @@ impl Game {
                         ));
                     } else {
                         let pattern = if mode.is_strip() { 0 } else { pattern_id };
-                        for face in plan.changed_faces {
-                            let side = match face.bit {
-                                WALL_NORTH => 0,
-                                WALL_EAST => 1,
-                                WALL_SOUTH => 2,
-                                WALL_WEST => 3,
-                                _ => continue,
-                            };
-                            let edit = BuyBuildEdit::SetWallpaper {
-                                x: i16::from(face.tile[0]),
-                                y: i16::from(face.tile[1]),
-                                level,
-                                side,
-                                pattern,
-                            };
-                            if let Err(e) = self.coop.submit_command(NetCommand::BuyBuild(edit)) {
-                                err_msg = Some(e);
-                                break;
-                            }
-                            sent += 1;
+                        let commands: Vec<NetCommand> = plan
+                            .changed_faces
+                            .into_iter()
+                            .filter_map(|face| {
+                                let side = match face.bit {
+                                    WALL_NORTH => 0,
+                                    WALL_EAST => 1,
+                                    WALL_SOUTH => 2,
+                                    WALL_WEST => 3,
+                                    _ => return None,
+                                };
+                                Some(NetCommand::BuyBuild(BuyBuildEdit::SetWallpaper {
+                                    x: i16::from(face.tile[0]),
+                                    y: i16::from(face.tile[1]),
+                                    level,
+                                    side,
+                                    pattern,
+                                }))
+                            })
+                            .collect();
+                        match self.coop.submit_command_batch(commands) {
+                            Ok(n) => sent += n,
+                            Err(e) => err_msg = Some(e),
                         }
                     }
                 }
