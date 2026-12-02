@@ -177,25 +177,118 @@ impl View {
 /// light shines from the viewer's side, and lamps light people").
 pub const STANDARD_LIGHT: Vec3 = Vec3::new(0.644_362_6, 0.417_676, 0.640_580_7);
 
-/// The level a person is lit at, 0.5 to 1: the light byte of the room
-/// at their position as the lot renderer draws it
-/// ([`sims_render::lot::room_light`]; full light off the lot and outside
-/// every room), over 255, held between 0.5 and the brightest a lit tile
-/// may be, 1 by day and 0.8 otherwise ([`sims_render::light::brightest`]).
-/// The original reads the level from the drawing's lighting record
-/// (0x4b4499), whose only setter holds it so (0x4b4525); the lot's objects set it from the tile's light byte over
-/// 255 (0x467482). That a person's record is set the same way, from the
-/// tile they stand on, is **unverified**.
-pub fn level(world: &World, person: u16) -> f32 {
-    let byte = world
+/// The level a person is lit at, 0.5 to 1: the light the lot renderer
+/// gives the tile they stand on, held between 0.5 and the brightest a lit
+/// tile may be, 1 by day and 0.8 otherwise
+/// ([`sims_render::light::brightest`]).
+///
+/// The original sets every drawn object's lighting record the same way,
+/// a person's included (0x4ab56d; the cast to a person at 0x4ab605 only
+/// lets a person on the level above the top one be drawn): from its fine
+/// position (+0xf4, +0xf8) and level (+0xfe), 0x467482 reads the light
+/// byte of the tile it is on over 255 (0x667664), and the setter 0x4b4525
+/// holds it (0x4ab662..0x4ab66e). The person's draw reads it back
+/// (0x4b4499 at 0x590ddb). A tile's light byte is its room's
+/// ([`sims_render::lot::room_light`]); off the lot and outside every room
+/// it is full light. On a tile a diagonal wall splits, 0x467482 instead
+/// takes the triangle the position is in (0x4671f8) and the light its
+/// room shows, unrounded ([`sims_render::lot::room_fraction`],
+/// 0x467642..0x46767f), or full light for a triangle without a room
+/// (0x666748); which triangle depends on the camera's `rotation`
+/// ([`split_light`]).
+pub fn level(world: &World, person: u16, rotation: u8) -> f32 {
+    let fraction = world
         .objects
         .get(&person)
-        .and_then(|o| world.room_at(o.position).ok())
+        .map_or(1.0, |o| stands_in(world, o.position, rotation));
+    let brightest = sims_render::light::brightest(world.globals.get(4).copied().unwrap_or(0));
+    fraction.clamp(0.5, brightest)
+}
+
+/// The light at `position` as 0x467482 reads it, as a fraction ([`level`]).
+fn stands_in(world: &World, position: [i32; 3], rotation: u8) -> f32 {
+    if let Some(light) = split_light(world, position, rotation) {
+        return light;
+    }
+    let byte = world
+        .room_at(position)
+        .ok()
         .filter(|&room| room >= 0)
         .and_then(|room| world.rooms.rooms.get(&room))
         .map_or(255, sims_render::lot::room_light);
-    let brightest = sims_render::light::brightest(world.globals.get(4).copied().unwrap_or(0));
-    (f32::from(byte) / 255.0).clamp(0.5, brightest)
+    f32::from(byte) / 255.0
+}
+
+/// On a tile a diagonal wall splits, the light of the triangle `position`
+/// is in as seen at camera `rotation` (0x467515..0x46767f); None on any
+/// other tile.
+///
+/// The original takes the triangle in the view's frame: the draw turns the
+/// fine position with the camera (0x47bc1f at 0x4ab652, about 1023, so a
+/// point `f` sixteenths into a tile is `15 - f` into it turned half round)
+/// and 0x467482 turns the tile back (0x434f58) but each triangle forward,
+/// to `((t - rotation - 1) & 3) + 1` (0x467586..0x4675a8). A point on or
+/// next to the diagonal can so fall in a different triangle at another
+/// rotation; a whole tile's light does not change.
+fn split_light(world: &World, position: [i32; 3], rotation: u8) -> Option<f32> {
+    let level = usize::try_from(position[2] - 1).ok().filter(|&l| l < 2)?;
+    let full = sims_sim::FULL_SIZE as i32;
+    let [x, y] = [position[0] >> 4, position[1] >> 4];
+    let size = i32::from(world.size);
+    let inside = |n: i32| n > 0 && n < size - 1 && n < full;
+    if !inside(x) || !inside(y) {
+        return None;
+    }
+    let map = world.rooms.map.get(level)?;
+    if map.get((x * full + y) as usize) != Some(&sims_sim::rooms::NO_ROOM) {
+        return None;
+    }
+    let halves = world
+        .rooms
+        .halves
+        .get(&[level as u8 + 1, x as u8, y as u8])?;
+    let [fx, fy] = [position[0] & 15, position[1] & 15];
+    let rotation = rotation & 3;
+    // The fine position's place in its tile in the view (0x47bc1f with
+    // the original's first word our y and its second our x).
+    let [fx, fy] = match rotation {
+        1 => [15 - fy, fx],
+        2 => [15 - fx, 15 - fy],
+        3 => [fy, 15 - fx],
+        _ => [fx, fy],
+    };
+    let turned = |triangle: u8| {
+        if triangle == 0 {
+            0
+        } else {
+            (triangle.wrapping_sub(rotation).wrapping_sub(1) & 3) + 1
+        }
+    };
+    let [first, second] = [&halves[0], &halves[1]];
+    let first_triangle = turned(first.triangle);
+    // The corner each triangle holds, as `sims_render::lot::Lot::room_at`
+    // reads it: 1 is (0, 1), 2 is (1, 1), 3 is (1, 0) and 4 is (0, 0). A
+    // descending wall parts 2 from 4 and an ascending one 1 from 3. A
+    // point on the diagonal is in triangle 1 or 4: 0x467482 takes the
+    // other triangle only when the point is strictly past the diagonal
+    // (`ja` at 0x4675f1 and 0x46762c). The first half is taken when its
+    // triangle is that one or none, else the second (0x467636..0x467642).
+    let wanted = if first_triangle % 2 == 0 {
+        if fx + fy > 16 { 2 } else { 4 }
+    } else if fx > fy {
+        3
+    } else {
+        1
+    };
+    let half = if first_triangle == wanted || first_triangle == 0 {
+        first
+    } else {
+        second
+    };
+    let room = (half.room >= 0)
+        .then_some(half.room)
+        .and_then(|room| world.rooms.rooms.get(&room));
+    Some(room.map_or(1.0, sims_render::lot::room_fraction))
 }
 
 /// How long a person's level takes to reach a new one, in milliseconds

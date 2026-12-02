@@ -10,16 +10,25 @@
 //!   search path (0x40895a, the path built at 0x414633 to 0x415056).
 //!
 //! Both are read here from every appearance catalog and `.bmp` and `.tga`
-//! file of [`Assets`], whose sources cover both search paths. That these
-//! are exactly the original's names is **unverified**:
+//! file of [`Assets`], whose sources cover both search paths. Against
+//! the original's lists:
 //!
-//! - `Assets` keeps one name for a file two folders hold, where the
-//!   original may list it twice (in the Complete Collection, six texture
-//!   names).
-//! - `Assets` lists whole folders the search paths name only parts of (an
-//!   expansion's folder, where the texture path names its `Skins` and
-//!   `Accessories`), so a texture or suit outside the original's paths
-//!   counts here. In the Complete Collection, that changes no count.
+//! - **One name per file name**, as the original's. Its glob (0x5c1af4,
+//!   0x5c11d6) keeps the first folder's entry of each lowercase name and
+//!   number. 0x5c17a3 ends the name at its extension's dot, but the
+//!   comparison 0x431726 compares the whole buffer (length, then
+//!   `memcmp`), extension included. So 0x40895a's `.bmp` glob and then
+//!   its `.tga` glob into the same list keep a `.bmp` and a `.tga` of one
+//!   name both, as `Assets` does.
+//! - **Folders.** `Assets` lists whole folders the search paths name only
+//!   parts of (an expansion's folder, where the texture path names its
+//!   `Skins` and `Accessories`), so a texture or suit outside the
+//!   original's paths counts here. In the Complete Collection, that
+//!   changes no count.
+//! - **Suits.** 0x409255 walks the registry's suit map (map begin
+//!   0x5807c2) and skips a key that starts with "suit-", as this does. A
+//!   suit two catalogs define is held once there (the first read wins,
+//!   0x59f087) and once here.
 //!
 //! Only whether a count is 0 changes the simulation: the draws are taken
 //! either way, and which body and head they pick is presentation. The

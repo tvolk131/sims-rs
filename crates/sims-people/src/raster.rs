@@ -128,8 +128,14 @@ pub struct Camera {
 impl Camera {
     /// The original's house view: turned an eighth of a turn and tilted
     /// down 30 degrees, so a tile is drawn twice as wide as it is deep.
-    /// That the 3D people are drawn with this exact angle is
-    /// **unverified**.
+    /// The house camera 0x49b0de builds its matrix from the same two
+    /// turns (0x5c3a20, sine and cosine by the x87's `fsin` and `fcos`):
+    /// (45 − 90 × rotation) degrees about the vertical (0x667430, 90 at
+    /// 0x6682f0, π/180 at 0x66742c), then π × −1/6 about the horizontal
+    /// (0x6682ec). Built from square roots here, a sine or cosine may
+    /// differ from the original's in its last bit. On the lot, people
+    /// are placed through the lot renderer's projection
+    /// ([`crate::lot::View`]), not this camera.
     pub fn house_view(scale: f32, center: Vec3) -> Self {
         let half = 0.5f32.sqrt();
         Self {

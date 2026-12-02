@@ -287,7 +287,7 @@ fn the_pointed_person_fades_to_full_light_and_back() {
     // Cassandra, in room 4 at its light, below full.
     let mut solo = lot.world().clone();
     solo.animators.retain(|&id, _| id == 16);
-    assert!(sims_people::lot::level(&solo, 16) < 1.0);
+    assert!(sims_people::lot::level(&solo, 16, 0) < 1.0);
     let mut camera = LotCamera {
         zoom: Zoom::Near,
         rotation: 0,

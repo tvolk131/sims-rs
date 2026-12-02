@@ -2,22 +2,36 @@
 //! (`.cmx.bcf`, `.cmx`), meshes (`.bmf`, `.skn`), skin textures (`.bmp`)
 //! and animation samples (`.cfp`).
 //!
-//! The original resolves these names through its avatar registry, which
-//! mounts the game's directories and archives in an order the old
-//! prototype traced (legacy/crates/sims-sim/src/pose/clothing/catalog_paths.rs)
-//! but which is not ported. Here every file is known by its own name,
-//! ignoring ASCII case and any directory an archive member's name holds,
-//! and the sources are searched in a fixed order ([`SOURCES`]): the base
-//! game first, then the expansions in the order the original mounts their
-//! object directories, then `Downloads`. A name two sources hold with
-//! different bytes takes the first, and [`Assets::conflicts`] lists it.
-//! That this order picks what the original draws is **unverified**: the
-//! original's texture search puts the expansions before the base game
-//! (0x413ccc), the reverse of this order. The Complete Collection has 47
-//! such names (accessory textures, a few animation and mesh files); on the
-//! Goth family every file it reads either has one source or identical
-//! copies (see the gated tests). Appearance catalogs are loaded in the
-//! original's own order instead (see sims-people's `load_appearance`).
+//! Every file is known by its own name, ignoring ASCII case and any
+//! directory an archive member's name holds. The directories listed are
+//! [`SOURCES`]; a name several of them hold is searched in the order the
+//! original searches for a file of its kind ([`Search`]), and
+//! [`Assets::sources`] lists them in that order:
+//!
+//! - **Skeletons, appearances, animations, meshes and samples**
+//!   ([`Search::Skins`]). The avatar registry's search path (built by
+//!   0x5835ed, loaded by 0x59f844): the base game's person folders, then
+//!   `ExpansionShared`'s and `TemplateNPCs`, then each expansion's `Skins`,
+//!   `Animations` and `Accessories`, the latest expansion first
+//!   ([`SKIN_FOLDERS`]), then `Downloads`. A mesh (0x59e32a) or sample file
+//!   (0x5972a2) is looked up through 0x5c1c65 on the search path its suit
+//!   or clip was read from, the first folder holding the name winning; the
+//!   archives of `GameData/Animation` are read last, through their index
+//!   ([`Search::Index`], 0x5843cb..0x584562).
+//! - **Textures** ([`Search::Textures`]). The texture search path built at
+//!   0x414633..0x415056 and searched by 0x5c9a3c: the expansions' texture
+//!   folders, the latest first, then the base game's `Skins`, `Textures2`
+//!   and `Textures`, then `Downloads` ([`TEXTURE_FOLDERS`]).
+//!
+//! The Complete Collection has 47 names that two sources hold with
+//! different bytes ([`Assets::conflicts`]): accessory and skin textures,
+//! and some animation, sample and mesh files. Two things stay
+//! approximate. A folder neither search path names (an expansion's
+//! object folder) is searched after all those they name. And the
+//! `Downloads` folders keep this crate's name order, where the original
+//! takes its object files' order (0x43bdc5). Appearance catalogs are
+//! loaded in the registry's order too (see sims-people's
+//! `load_appearance`).
 
 use crate::pool::worker_count;
 use crate::{Member, Resource};
@@ -60,6 +74,157 @@ pub const SOURCES: &[&str] = &[
     "TemplateNPCs",
     "Downloads",
 ];
+
+/// The folders of the avatar registry's search path ([`Search::Skins`]),
+/// in order, as [`Assets::folder`] names them: 0x5835ed adds `Skins/` and
+/// the base game's numbered person folders under `GameData/`, then (with
+/// any expansion past the third installed) path IDs 0x45, 0x46, 0x48,
+/// 0x49, 0x52 and 0x44, then each installed expansion's `Skins`,
+/// `Animations` and `Accessories` (0x5d, 0x5f, 0x5c down to 0x21, 0x23,
+/// 0x20), then 0x1b and 0x1d (named by 0x415336). The `Downloads` folders
+/// without an index follow (0x58413b..0x5842b4).
+pub const SKIN_FOLDERS: &[&str] = &[
+    "gamedata/skins",
+    "gamedata/cmx",
+    "gamedata/cmx2",
+    "gamedata/cmx3",
+    "gamedata/cmx4",
+    "gamedata/cmx5",
+    "gamedata/cmx6",
+    "gamedata/cmx7",
+    "gamedata/cmx8",
+    "gamedata/cmx9",
+    "gamedata/cmx10",
+    "gamedata/cmxpreview",
+    "gamedata/people1",
+    "gamedata/people2",
+    "gamedata/accessories1",
+    "gamedata/accessories2",
+    "expansionshared/skins",
+    "expansionshared/skinsbuy",
+    "expansionshared/animations",
+    "expansionshared/skeletons",
+    "templatenpcs",
+    "expansionshared/accessories",
+    "expansionpack7/skins",
+    "expansionpack7/animations",
+    "expansionpack7/accessories",
+    "expansionpack6/skins",
+    "expansionpack6/animations",
+    "expansionpack6/accessories",
+    "expansionpack5/skins",
+    "expansionpack5/animations",
+    "expansionpack5/accessories",
+    "deluxe/skins",
+    "deluxe/animations",
+    "deluxe/accessories",
+    "expansionpack4/skins",
+    "expansionpack4/animations",
+    "expansionpack4/accessories",
+    "expansionpack3/skins",
+    "expansionpack3/animations",
+    "expansionpack3/accessories",
+    "expansionpack2/skins",
+    "expansionpack2/animations",
+    "expansionpack2/accessories",
+    "expansionpack",
+    "expansionpack/expansionpackassets",
+];
+
+/// The folders of the texture search path ([`Search::Textures`]), in
+/// order, as [`Assets::folder`] names them: 0x414633..0x415056 adds path
+/// IDs 0x44, 0x45, 0x46 and 0x52 (with any expansion past the third
+/// installed), each installed expansion's `Accessories` and `Skins` (0x5c,
+/// 0x5d down to 0x20, 0x21), 0x1d, then `GameData/` joined with 0x16, 0x15
+/// and 0x14. The folders of the downloaded objects follow (0x414ff8).
+pub const TEXTURE_FOLDERS: &[&str] = &[
+    "expansionshared/accessories",
+    "expansionshared/skins",
+    "expansionshared/skinsbuy",
+    "templatenpcs",
+    "expansionpack7/accessories",
+    "expansionpack7/skins",
+    "expansionpack6/accessories",
+    "expansionpack6/skins",
+    "expansionpack5/accessories",
+    "expansionpack5/skins",
+    "deluxe/accessories",
+    "deluxe/skins",
+    "expansionpack4/accessories",
+    "expansionpack4/skins",
+    "expansionpack3/accessories",
+    "expansionpack3/skins",
+    "expansionpack2/accessories",
+    "expansionpack2/skins",
+    "expansionpack/expansionpackassets",
+    "gamedata/skins",
+    "gamedata/textures2",
+    "gamedata/textures",
+];
+
+/// One of the original's search paths for person files. Each is searched
+/// folder by folder, and the first folder holding a name gives its file
+/// (0x5c1c65 stops at the first folder whose lookup, 0x5c1ec8, finds it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Search {
+    /// The avatar registry's path ([`SKIN_FOLDERS`], then `Downloads`):
+    /// skeletons, appearances and animation files, and the meshes and
+    /// sample files of the suits and clips read from it.
+    Skins,
+    /// The animation index's path: `GameData/Animation` and the
+    /// `Downloads` folders that hold an index (0x5843cb..0x584556,
+    /// loaded by 0x5a0212 after the registry's path), and the sample
+    /// files and meshes of the clips and suits read from it.
+    Index,
+    /// The texture search path ([`TEXTURE_FOLDERS`], then `Downloads`).
+    Textures,
+}
+
+impl Search {
+    /// The search path the original looks a file named `name` up on when
+    /// nothing else decides it: the texture path for a `.bmp` or `.tga`
+    /// (0x6c0f80, 0x6c0f7c), the registry's for every other kind.
+    pub fn for_name(name: &str) -> Self {
+        let name = name.to_ascii_lowercase();
+        if name.ends_with(".bmp") || name.ends_with(".tga") {
+            Self::Textures
+        } else {
+            Self::Skins
+        }
+    }
+
+    /// Where `folder` ([`Assets::folder`], lowercase) comes on this path:
+    /// smaller is searched first. A folder the path does not name comes
+    /// after every folder it does, in [`SOURCES`] order.
+    pub fn rank(self, folder: &str) -> usize {
+        let downloads = folder == "downloads" || folder.starts_with("downloads/");
+        let animation = folder == "gamedata/animation";
+        let place = |folders: &[&str]| folders.iter().position(|f| *f == folder);
+        match self {
+            Self::Skins => place(SKIN_FOLDERS).unwrap_or(if downloads {
+                SKIN_FOLDERS.len()
+            } else if animation {
+                SKIN_FOLDERS.len() + 1
+            } else {
+                SKIN_FOLDERS.len() + 2
+            }),
+            Self::Index => {
+                if animation {
+                    0
+                } else if downloads {
+                    1
+                } else {
+                    2 + Self::Skins.rank(folder)
+                }
+            }
+            Self::Textures => place(TEXTURE_FOLDERS).unwrap_or(if downloads {
+                TEXTURE_FOLDERS.len()
+            } else {
+                TEXTURE_FOLDERS.len() + 1
+            }),
+        }
+    }
+}
 
 /// The extensions of the files a person is drawn from.
 /// `.tga` names a texture only Make New Character's lists read
@@ -163,12 +328,26 @@ impl Assets {
                 assets.add(resource);
             }
         }
+        assets.order_sources();
         Ok(assets)
     }
 
     /// Non-fatal diagnostics collected during [`Assets::scan`].
     pub fn diagnostics(&self) -> &[String] {
         &self.diagnostics
+    }
+
+    /// Puts each name's sources in the order its kind's search path takes
+    /// them ([`Search::for_name`]), keeping [`SOURCES`] order within a
+    /// folder of the same place.
+    fn order_sources(&mut self) {
+        let root = &self.root;
+        for (name, all) in &mut self.files {
+            if all.len() > 1 {
+                let search = Search::for_name(name);
+                all.sort_by_cached_key(|resource| search.rank(&folder(root, resource)));
+            }
+        }
     }
 
     fn add(&mut self, resource: Resource) {
@@ -198,9 +377,27 @@ impl Assets {
         self.files.contains_key(&key(name))
     }
 
-    /// The file chosen for `name`: the first source's.
+    /// The file chosen for `name`: the first source on its kind's search
+    /// path ([`Search::for_name`]).
     pub fn find(&self, name: &str) -> Option<&Resource> {
         self.files.get(&key(name)).and_then(|all| all.first())
+    }
+
+    /// The file chosen for `name` on the search path `search`: the source
+    /// in the folder that comes first there ([`Search::rank`]).
+    pub fn find_in(&self, name: &str, search: Search) -> Option<&Resource> {
+        self.sources(name)
+            .iter()
+            .min_by_key(|resource| search.rank(&self.folder(resource)))
+    }
+
+    /// Reads the file chosen for `name` on the search path `search`
+    /// ([`Assets::find_in`]).
+    pub fn read_in(&self, name: &str, search: Search) -> Result<Vec<u8>, String> {
+        let resource = self
+            .find_in(name, search)
+            .ok_or_else(|| format!("no person file is named {name:?}"))?;
+        resource.read().map_err(|e| e.to_string())
     }
 
     /// Reads the file chosen for `name`.
@@ -211,7 +408,8 @@ impl Assets {
         resource.read().map_err(|e| e.to_string())
     }
 
-    /// Every source of `name`, in search order.
+    /// Every source of `name`, in its kind's search order
+    /// ([`Search::for_name`]).
     pub fn sources(&self, name: &str) -> &[Resource] {
         self.files.get(&key(name)).map_or(&[], Vec::as_slice)
     }
@@ -292,23 +490,7 @@ impl Assets {
     /// the parts: `gamedata/skins` for `GameData/Skins/b.cmx`,
     /// `deluxe/skins` for `Deluxe/Deluxe.far`'s `Skins\b.cmx.bcf`.
     pub fn folder(&self, resource: &Resource) -> String {
-        let directory = resource
-            .path
-            .parent()
-            .and_then(|p| p.strip_prefix(&self.root).ok())
-            .map(|p| p.to_string_lossy().replace('\\', "/"))
-            .unwrap_or_default();
-        let inner = resource
-            .member
-            .as_ref()
-            .and_then(|m| m.name.rsplit_once(['\\', '/']))
-            .map(|(dir, _)| dir.replace('\\', "/"));
-        let folder = match inner {
-            Some(inner) if directory.is_empty() => inner,
-            Some(inner) => format!("{directory}/{inner}"),
-            None => directory,
-        };
-        folder.to_ascii_lowercase()
+        folder(&self.root, resource)
     }
 
     /// The appearance index, built by `build` the first time it is asked
@@ -334,6 +516,27 @@ impl Assets {
         }
         Ok(false)
     }
+}
+
+/// [`Assets::folder`] for an install at `root`.
+fn folder(root: &Path, resource: &Resource) -> String {
+    let directory = resource
+        .path
+        .parent()
+        .and_then(|p| p.strip_prefix(root).ok())
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_default();
+    let inner = resource
+        .member
+        .as_ref()
+        .and_then(|m| m.name.rsplit_once(['\\', '/']))
+        .map(|(dir, _)| dir.replace('\\', "/"));
+    let folder = match inner {
+        Some(inner) if directory.is_empty() => inner,
+        Some(inner) => format!("{directory}/{inner}"),
+        None => directory,
+    };
+    folder.to_ascii_lowercase()
 }
 
 /// A file's key: its own name, without any directory an archive member's
@@ -415,6 +618,121 @@ mod tests {
         assert_eq!(folder("/install/x.far", Some("A/B\\c.bmp")), "a/b");
         // A file outside the install has no folder but its own.
         assert_eq!(folder("/elsewhere/x.far", Some("Skins\\c.bmp")), "skins");
+    }
+
+    /// An index of `name` held by each of `folders` (install-relative
+    /// directories), in the order given, sorted as [`Assets::scan`] sorts.
+    fn held_in(name: &str, folders: &[&str]) -> Assets {
+        let mut assets = Assets {
+            root: PathBuf::from("/install"),
+            ..Assets::default()
+        };
+        for folder in folders {
+            assets.add(Resource {
+                mount: 0,
+                path: PathBuf::from(format!("/install/{folder}/{name}")),
+                member: None,
+                inline: None,
+            });
+        }
+        assets.order_sources();
+        assets
+    }
+
+    fn folders(assets: &Assets, name: &str) -> Vec<String> {
+        let sources = assets.sources(name).iter();
+        sources.map(|r| assets.folder(r)).collect()
+    }
+
+    #[test]
+    fn a_texture_is_found_on_the_texture_path_in_its_order() {
+        // 0x414633..0x415056: the shared folders, the expansions newest
+        // first, then the base game's Skins, Textures2 and Textures;
+        // download folders last.
+        let assets = held_in(
+            "wall.bmp",
+            &[
+                "Downloads/Mine",
+                "GameData/Textures",
+                "GameData/Skins",
+                "ExpansionPack3/Skins",
+                "ExpansionPack7/Accessories",
+                "ExpansionShared/SkinsBuy",
+            ],
+        );
+        assert_eq!(
+            folders(&assets, "wall.bmp"),
+            [
+                "expansionshared/skinsbuy",
+                "expansionpack7/accessories",
+                "expansionpack3/skins",
+                "gamedata/skins",
+                "gamedata/textures",
+                "downloads/mine",
+            ]
+        );
+        assert_eq!(
+            assets.folder(assets.find("WALL.BMP").unwrap()),
+            "expansionshared/skinsbuy"
+        );
+    }
+
+    #[test]
+    fn a_person_file_is_found_on_the_registry_path_in_its_order() {
+        // 0x5835ed: the base game's skin folders, the shared folders, the
+        // expansions newest first (Deluxe between 5 and 4), the first
+        // expansion, then downloads; the animation index after it all.
+        let assets = held_in(
+            "walk.cfp",
+            &[
+                "GameData/Animation",
+                "Downloads",
+                "ExpansionPack/ExpansionPackAssets",
+                "ExpansionPack4/Animations",
+                "Deluxe/Animations",
+                "ExpansionPack3/Skins",
+                "ExpansionShared/Skins",
+                "GameData/Skins",
+            ],
+        );
+        assert_eq!(
+            folders(&assets, "walk.cfp"),
+            [
+                "gamedata/skins",
+                "expansionshared/skins",
+                "deluxe/animations",
+                "expansionpack4/animations",
+                "expansionpack3/skins",
+                "expansionpack/expansionpackassets",
+                "downloads",
+                "gamedata/animation",
+            ]
+        );
+        assert_eq!(
+            assets.folder(assets.find("walk.cfp").unwrap()),
+            "gamedata/skins"
+        );
+        // A clip the index read looks on the index's path: its own folder,
+        // then downloads with an index, before the registry's folders.
+        let index = assets.find_in("walk.cfp", Search::Index).unwrap();
+        assert_eq!(assets.folder(index), "gamedata/animation");
+        let without = held_in("walk.cfp", &["ExpansionPack3/Skins", "Downloads"]);
+        let index = without.find_in("walk.cfp", Search::Index).unwrap();
+        assert_eq!(without.folder(index), "downloads");
+    }
+
+    #[test]
+    fn a_folder_off_both_paths_comes_last_in_scan_order() {
+        let assets = held_in(
+            "a.skn",
+            &["Other", "GameData/Animation", "ExpansionPack2/Skins"],
+        );
+        assert_eq!(
+            folders(&assets, "a.skn"),
+            ["expansionpack2/skins", "gamedata/animation", "other"]
+        );
+        assert_eq!(Search::for_name("A.TGA"), Search::Textures);
+        assert_eq!(Search::for_name("a.bcf"), Search::Skins);
     }
 
     /// A FAR 1a archive with the directory right after the header.

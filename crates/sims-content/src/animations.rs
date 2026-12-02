@@ -16,7 +16,7 @@ use crate::index::{all_far_members, sorted_entries};
 use crate::install::{is_directory, is_regular_file, resolve};
 use crate::people::{Bone, Skeleton};
 use crate::pool::{ArchivePool, worker_count};
-use crate::{Error, Index, Install, Resource, Result};
+use crate::{Error, Index, Install, Resource, Result, Search};
 use sims_formats::animation::{Samples, read_bcf, read_cfp};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -228,43 +228,6 @@ fn with_ascii_lowercase<R>(s: &str, f: impl FnOnce(&str) -> R) -> R {
     }
 }
 
-/// The expansion directories of the animation library's search path, in
-/// the order 0x583800 adds them after the base game's (path IDs 0x45,
-/// 0x46, 0x48, 0x49, 0x52, 0x44, 0x5d, 0x5f, 0x5c, 0x3f, 0x41, 0x3e,
-/// 0x39, 0x3b, 0x38, 0x33, 0x35, 0x32, 0x2d, 0x2f, 0x2c, 0x27, 0x29,
-/// 0x26, 0x21, 0x23, 0x20, 0x1b and 0x1d, named by 0x415336).
-const SEARCH_PATH: [&str; 29] = [
-    "ExpansionShared/Skins",
-    "ExpansionShared/SkinsBuy",
-    "ExpansionShared/Animations",
-    "ExpansionShared/Skeletons",
-    "TemplateNPCs",
-    "ExpansionShared/Accessories",
-    "ExpansionPack7/Skins",
-    "ExpansionPack7/Animations",
-    "ExpansionPack7/Accessories",
-    "ExpansionPack6/Skins",
-    "ExpansionPack6/Animations",
-    "ExpansionPack6/Accessories",
-    "ExpansionPack5/Skins",
-    "ExpansionPack5/Animations",
-    "ExpansionPack5/Accessories",
-    "Deluxe/Skins",
-    "Deluxe/Animations",
-    "Deluxe/Accessories",
-    "ExpansionPack4/Skins",
-    "ExpansionPack4/Animations",
-    "ExpansionPack4/Accessories",
-    "ExpansionPack3/Skins",
-    "ExpansionPack3/Animations",
-    "ExpansionPack3/Accessories",
-    "ExpansionPack2/Skins",
-    "ExpansionPack2/Animations",
-    "ExpansionPack2/Accessories",
-    "ExpansionPack",
-    "ExpansionPack/ExpansionPackAssets",
-];
-
 impl Animations {
     /// Reads every animation file (`.bcf` members whose skeleton and
     /// appearance counts are 0) of the archives in `GameData/Animation`
@@ -272,9 +235,14 @@ impl Animations {
     /// (`.cfp`) there. A file that does not decode as an animation file is
     /// skipped, as [`crate::People`] skips skeleton files.
     ///
-    /// That these are the files the original's library holds, and that it
-    /// holds every clip in them, is **unverified**; the library's loader is
-    /// not ported.
+    /// The original's library reads the `.cmx` and then the `.bcf` files
+    /// of the registry's path (0x5835ed, 0x59f844; a name two folders
+    /// hold is read from the first, 0x5c11d6), then the animation index
+    /// (0x5a0212, 0x59fc48), and keeps the first clip of each name
+    /// ([`Self::search_path_rank`]). Here every file is read and a name is
+    /// settled when it is asked for, by the same order. A directory on
+    /// neither path still contributes clips the original would not hold;
+    /// one whose definition differs from another's is refused.
     pub fn load(install: &Install, index: &Index) -> Result<Self> {
         Self::load_with_pool(install, index, &ArchivePool::new())
     }
@@ -431,13 +399,7 @@ impl Animations {
                     skill,
                     location,
                     bytes,
-                } => {
-                    Arc::make_mut(&mut animations.samples)
-                        .entry(skill)
-                        .or_default()
-                        .entry(bytes)
-                        .or_insert(location);
-                }
+                } => animations.add_sample_copy(skill, bytes, location),
                 Decoded::Bcf { location, clips } => {
                     for clip in clips {
                         animations.index_clip_name(&clip.name);
@@ -572,6 +534,21 @@ impl Animations {
         self.invalidate_caches();
     }
 
+    /// Adds a sample file of `skill` (lowercase) read at `location`. Copies
+    /// with the same bytes are one file, at the location read first on the
+    /// path, which [`Animations::samples`] ranks.
+    fn add_sample_copy(&mut self, skill: String, bytes: Vec<u8>, location: String) {
+        let held = Arc::make_mut(&mut self.samples)
+            .entry(skill)
+            .or_default()
+            .entry(bytes)
+            .or_insert_with(|| location.clone());
+        let rank = |l: &str| Self::search_path_rank(l).unwrap_or(usize::MAX);
+        if rank(&location) < rank(held) {
+            *held = location;
+        }
+    }
+
     /// Adds a sample file's content, by its name without the extension.
     /// For tests.
     pub fn insert_sample_file(&mut self, skill: &str, bytes: Vec<u8>) {
@@ -590,9 +567,19 @@ impl Animations {
     /// validated against `self.revision` so repeated clip starts avoid
     /// re-decoding immutable `.cfp` RLE streams. Errors are never cached.
     ///
+    /// Of several valid sample files that differ, the one in the
+    /// directory the library reads first wins ([`Self::search_path_rank`]),
+    /// as 0x5972a2 looks the skill up on the clip's search path (clip
+    /// +0x58) and takes the first hit (0x5c1c65). That path is the
+    /// registry's for every clip here; a clip the index pass reads looks
+    /// on the index's path instead. The sample files the Complete
+    /// Collection holds twice with different bytes are all in registry
+    /// folders.
+    ///
     /// Fails when no sample file has the clip's skill as its name, when
-    /// two valid such files differ (which one the original would read is not
-    /// known), and when no candidate file decodes cleanly. A corrupt custom
+    /// two valid such files differ at the same rank or where one is in a
+    /// directory the library does not read, and when no candidate file
+    /// decodes cleanly. A corrupt custom
     /// `.cfp` sharing a skill name with a valid sample file is ignored rather
     /// than poisoning the valid clip.
     pub fn samples(&self, clip: &Clip) -> std::result::Result<Arc<Samples>, Error> {
@@ -619,32 +606,55 @@ impl Animations {
                 clip.skill
             ));
         };
-        let mut valid: Option<(Samples, &str)> = None;
+        // 0x5972a2 reads the first sample file on the search path: of
+        // several that differ, the one in the directory read first
+        // ([`Self::search_path_rank`]). Only the best decoded file so far is
+        // kept, as one can be large.
+        let mut best: Option<(Samples, &str, Option<usize>)> = None;
+        let mut valid_locations: Vec<&str> = Vec::new();
+        // Two at the best rank so far, or any file off the checked path.
+        let (mut tied, mut off_path) = (false, false);
         let mut first_error: Option<(&str, sims_formats::Error)> = None;
         for (bytes, location) in candidates {
-            match read_cfp(bytes, clip.samples[0], clip.samples[1]) {
-                Ok(decoded) => {
-                    if let Some((_, first_loc)) = &valid {
-                        let detail = if first_loc.is_empty() && location.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" ({first_loc} vs {location})")
-                        };
-                        return unsupported(format!(
-                            "there is not exactly one sample file for the skill {:?}{detail}",
-                            clip.skill
-                        ));
-                    }
-                    valid = Some((decoded, location.as_str()));
-                }
+            let decoded = match read_cfp(bytes, clip.samples[0], clip.samples[1]) {
+                Ok(decoded) => decoded,
                 Err(error) => {
                     if first_error.is_none() {
                         first_error = Some((location.as_str(), error));
                     }
+                    continue;
                 }
+            };
+            if valid_locations.len() < 2 {
+                valid_locations.push(location.as_str());
+            }
+            let rank = Self::search_path_rank(location);
+            off_path |= rank.is_none();
+            match &best {
+                None => best = Some((decoded, location.as_str(), rank)),
+                Some((_, _, held)) => match (rank, *held) {
+                    (Some(rank), Some(held)) if rank < held => {
+                        best = Some((decoded, location.as_str(), Some(rank)));
+                        tied = false;
+                    }
+                    (Some(rank), Some(held)) if rank == held => tied = true,
+                    _ => {}
+                },
             }
         }
-        let Some((decoded, _)) = valid else {
+        if tied || (off_path && valid_locations.len() > 1) {
+            let detail = match valid_locations[..] {
+                [first, second] if !(first.is_empty() && second.is_empty()) => {
+                    format!(" ({first} vs {second})")
+                }
+                _ => String::new(),
+            };
+            return unsupported(format!(
+                "there is not exactly one sample file for the skill {:?}{detail}",
+                clip.skill
+            ));
+        }
+        let Some((decoded, _, _)) = best else {
             let (location, error) = first_error.expect("candidates is non-empty");
             let loc = if location.is_empty() {
                 String::new()
@@ -690,18 +700,17 @@ impl Animations {
     /// a name it already holds is destroyed (0x59e8c0..0x59e8da), unless
     /// the entry there is a placeholder with no clip yet (entry byte
     /// +0x2c clear, 0x5a2207), and every entry a file's clip makes has it
-    /// set (0x5a2171). It reads the directories in the order of the
-    /// search path 0x583800 builds ([`SEARCH_PATH`]), so of two
-    /// directories that define a clip differently, the one earlier on
-    /// that path wins. A recording agrees: lot 96 of Magic Town plays
-    /// "a2o-golf-putt-place", which ExpansionPack4 and ExpansionPack7
-    /// define, and object 76 there holds 302 in a local, an event only
-    /// ExpansionPack7's definition has.
+    /// set (0x5a2171). It reads the directories in the order
+    /// [`Self::search_path_rank`] gives, so of two directories that define
+    /// a clip differently, the one read first wins. A recording agrees:
+    /// a community lot of Scenario 1 plays a clip that packs 4 and 7 both
+    /// define, and an object there holds, in a local, an event only pack
+    /// 7's definition has.
     ///
-    /// Definitions that differ where one is outside the checked part of
-    /// the path (the base game's directories, which come first, and any
-    /// directory not on it), or two that differ in one directory, are
-    /// still refused.
+    /// Definitions that differ where one is in a directory the library
+    /// does not read, or two that differ at the same rank (in one
+    /// directory, or in two `Downloads` folders, whose order is the
+    /// file system's), are still refused.
     fn first_on_search_path(
         definitions: &BTreeMap<String, Arc<Clip>>,
     ) -> std::result::Result<Option<&Arc<Clip>>, (&String, &String)> {
@@ -732,17 +741,25 @@ impl Animations {
         Ok(Some(winner.1))
     }
 
-    /// Where a file's directory stands on the library's search path
-    /// ([`SEARCH_PATH`]), or None for a directory not on the checked part
-    /// of it. An archive is read as part of the directory it is in, so a
-    /// member's directory is the archive's directory followed by the
-    /// directory in the member's name: "ExpansionPack7.far" in
-    /// "ExpansionPack7" holds "Animations\…", which is
-    /// "ExpansionPack7/Animations".
+    /// Where a file's directory stands in the order the library reads
+    /// clips ([`Search::Skins`]'s rank of the directory), or None for a
+    /// directory the library does not read. An archive is read as part of
+    /// the directory it is in, so a member's directory is the archive's
+    /// directory followed by the directory in the member's name:
+    /// "ExpansionPack7.far" in "ExpansionPack7" holds "Animations\…",
+    /// which is "ExpansionPack7/Animations".
+    ///
+    /// The registry reads the files of its path first (0x5835ed: the base
+    /// game's skin folders, the expansions in the order 0x583800 adds
+    /// them, then the `Downloads` folders without an index), and the
+    /// index pass after it (0x5a0212: `GameData/Animation`, then the
+    /// `Downloads` folders with an index) only adds clips not yet held
+    /// (0x59fd07, 0x59fe4e). So `Downloads` comes after every expansion
+    /// and `GameData/Animation` last.
     fn search_path_rank(file: &str) -> Option<usize> {
         let mut parts: Vec<&str> = file.split(['/', '\\']).collect();
         parts.pop();
-        let directory: Vec<&str> = parts
+        let directory = parts
             .into_iter()
             .filter(|part| {
                 !part.is_empty()
@@ -750,15 +767,11 @@ impl Animations {
                         .rsplit_once('.')
                         .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("far"))
             })
-            .collect();
-        SEARCH_PATH.iter().position(|entry| {
-            let entry: Vec<&str> = entry.split('/').collect();
-            entry.len() == directory.len()
-                && entry
-                    .iter()
-                    .zip(&directory)
-                    .all(|(a, b)| a.eq_ignore_ascii_case(b))
-        })
+            .collect::<Vec<_>>()
+            .join("/")
+            .to_ascii_lowercase();
+        let rank = Search::Skins.rank(&directory);
+        (rank <= Search::Skins.rank("gamedata/animation")).then_some(rank)
     }
 
     /// The clip named `name`, or why it cannot be told.
@@ -903,11 +916,27 @@ mod tests {
     }
 
     #[test]
+    fn the_registry_path_wins_over_downloads_and_the_animation_index() {
+        // 0x5835ed reads the registry's path, downloads without an index
+        // last; 0x5a0212's index pass then adds only clips not held.
+        let pack7 = "ExpansionPack7/ExpansionPack7.far/Animations\\a2o-clip.cmx.bcf";
+        let base = "GameData/Animation/animation.far/a2o-clip.cmx.bcf";
+        let download = "Downloads/Mine/a2o-clip.cmx.bcf";
+        let skins = "GameData/Skins/a2o-clip.cmx.bcf";
+        assert_eq!(duration(&library(&[(base, 1), (pack7, 7)])), Ok(7));
+        assert_eq!(duration(&library(&[(download, 2), (pack7, 7)])), Ok(7));
+        assert_eq!(duration(&library(&[(base, 1), (download, 2)])), Ok(2));
+        assert_eq!(duration(&library(&[(pack7, 7), (skins, 4)])), Ok(4));
+        // Two download folders are read in the file system's order.
+        let other = "Downloads/Other/a2o-clip.cmx.bcf";
+        let refused = duration(&library(&[(download, 2), (other, 3)])).unwrap_err();
+        assert!(refused.contains("defined differently"), "{refused}");
+    }
+
+    #[test]
     fn differing_definitions_off_the_checked_path_are_refused() {
         let pack7 = "ExpansionPack7/ExpansionPack7.far/Animations\\a2o-clip.cmx.bcf";
         let base = "GameData/Animation/animation.far/a2o-clip.cmx.bcf";
-        let refused = duration(&library(&[(base, 1), (pack7, 7)])).unwrap_err();
-        assert!(refused.contains("defined differently"), "{refused}");
         // The same definition in both is no choice to make.
         assert_eq!(duration(&library(&[(base, 7), (pack7, 7)])), Ok(7));
         // A directory of the pack that is not on the path is not ranked
@@ -989,6 +1018,82 @@ mod tests {
         // Adding a second *valid* conflicting sample blob bumps revision and
         // must invalidate the cached entry rather than returning stale samples.
         animations.insert_sample_file("xskill-a2o-clip", vec![0u8, 0, 0]);
+        assert!(animations.samples(&c).is_err());
+    }
+
+    #[test]
+    fn differing_sample_files_are_read_from_the_first_on_the_path() {
+        let literal = |values: [f32; 3]| {
+            let mut cfp = Vec::new();
+            for value in values {
+                cfp.push(255u8);
+                cfp.extend_from_slice(&value.to_le_bytes());
+            }
+            cfp
+        };
+        let mut c = clip(10);
+        c.samples = [1, 0];
+        let with = |files: &[(&str, [f32; 3])]| {
+            let mut animations = Animations::default();
+            let skill = Arc::make_mut(&mut animations.samples)
+                .entry("xskill-a2o-clip".into())
+                .or_default();
+            for &(location, values) in files {
+                skill.insert(literal(values), location.into());
+            }
+            animations.samples(&c).map(|s| s.translations[0])
+        };
+        let shared = "ExpansionShared/ExpansionShared.far/Skins\\xskill-a2o-clip.cfp";
+        let pack3 = "ExpansionPack3/ExpansionPack3.far/Skins\\xskill-a2o-clip.cfp";
+        let base = "GameData/Animation/animation.far/xskill-a2o-clip.cfp";
+        // 0x5972a2 -> 0x5c1c65: the first hit on the clip's path.
+        assert_eq!(
+            with(&[(pack3, [3.0; 3]), (shared, [1.0; 3])]).unwrap(),
+            [1.0; 3]
+        );
+        assert_eq!(
+            with(&[(base, [5.0; 3]), (pack3, [3.0; 3])]).unwrap(),
+            [3.0; 3]
+        );
+        // Off the path, or tied, they are still refused.
+        assert!(with(&[("Other/x.cfp", [5.0; 3]), (pack3, [3.0; 3])]).is_err());
+        let twin = "ExpansionPack3/Skins/xskill-a2o-clip.cfp";
+        assert!(with(&[(twin, [5.0; 3]), (pack3, [3.0; 3])]).is_err());
+    }
+
+    #[test]
+    fn identical_sample_files_keep_the_location_read_first() {
+        let literal = |value: f32| {
+            let mut cfp = Vec::new();
+            for _ in 0..3 {
+                cfp.push(255u8);
+                cfp.extend_from_slice(&value.to_le_bytes());
+            }
+            cfp
+        };
+        let mut c = clip(10);
+        c.samples = [1, 0];
+        let shared = "ExpansionShared/ExpansionShared.far/Skins\\xskill-a2o-clip.cfp";
+        let pack3 = "ExpansionPack3/ExpansionPack3.far/Skins\\xskill-a2o-clip.cfp";
+        let base = "GameData/Animation/animation.far/xskill-a2o-clip.cfp";
+        let mut animations = Animations::default();
+        // The same bytes last and first on the path, other bytes between:
+        // the copy read first wins over the one between.
+        for (location, value) in [(base, 1.0), (pack3, 3.0), (shared, 1.0)] {
+            animations.add_sample_copy("xskill-a2o-clip".into(), literal(value), location.into());
+        }
+        assert_eq!(animations.samples(&c).unwrap().translations[0], [1.0; 3]);
+        // Read the other way round, the same.
+        let mut animations = Animations::default();
+        for (location, value) in [(shared, 1.0), (pack3, 3.0), (base, 1.0)] {
+            animations.add_sample_copy("xskill-a2o-clip".into(), literal(value), location.into());
+        }
+        assert_eq!(animations.samples(&c).unwrap().translations[0], [1.0; 3]);
+        // An off-path copy among several is refused even after a better one.
+        let mut animations = Animations::default();
+        for (location, value) in [("Other/x.cfp", 5.0), (pack3, 3.0), (shared, 1.0)] {
+            animations.add_sample_copy("xskill-a2o-clip".into(), literal(value), location.into());
+        }
         assert!(animations.samples(&c).is_err());
     }
 

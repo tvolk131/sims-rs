@@ -87,6 +87,27 @@ fn resolves_semi_global_links_by_file_name() {
 }
 
 #[test]
+fn a_semi_global_is_read_from_the_global_folder_before_any_other() {
+    // 0x43bbe4..0x43bc68: the link names a file of GameData/Global only.
+    let tree = Tree::new("links-global-first");
+    let sofa_globals = iff(&[]);
+    base(&tree, &[("SofaGlobals.iff", &sofa_globals)]);
+    let shadow = iff(&[(b"OBJD", 128, &objd(9))]);
+    let sofa = iff(&[(b"OBJD", 128, &objd(1)), (b"GLOB", 128, b"\x0bSofaGlobals")]);
+    tree.file("Downloads/Sofa.iff", &sofa)
+        .file("Downloads/SofaGlobals.iff", &shadow)
+        .file("GameData/Objects/SofaGlobals.iff", &shadow);
+    let (index, catalog) = catalog(&tree);
+    let (sofa, _) = index.named("Sofa.iff").next().unwrap();
+    let target = catalog.semi_globals[&sofa].unwrap();
+    assert_eq!(
+        index.resources[target].canonical_location(&tree.0),
+        "gamedata/global/global.far/sofaglobals.iff"
+    );
+    assert_eq!(index.named("SofaGlobals.iff").count(), 3);
+}
+
+#[test]
 fn a_semi_global_inside_an_archive_directory_is_found_by_file_name() {
     let tree = Tree::new("links-subdirectory");
     let sofa_globals = iff(&[]);

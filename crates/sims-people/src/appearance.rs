@@ -22,7 +22,7 @@
 //! old prototype's reading of the original's 0x599e87
 //! (legacy/crates/sims-content/src/saved_avatar.rs, `texture_override`).
 
-use crate::assets::Assets;
+use crate::assets::{Assets, Search};
 use crate::rig;
 use crate::texture::{Texture, read_bmp};
 use sims_formats::avatar::catalog::{Asset, Binary};
@@ -559,66 +559,19 @@ fn skeleton_files(name: &str) -> [String; 2] {
     ]
 }
 
-/// The folders the original loads appearance catalogs from, in its order
-/// (0x5835ed, as the old prototype traced it:
-/// legacy/crates/sims-sim/src/pose/clothing/catalog_paths.rs). The game's
-/// own skins come first, then the shared expansion folders, then each
-/// expansion's from the newest back, then the first expansion's.
-const APPEARANCE_FOLDERS: &[&str] = &[
-    "gamedata/skins",
-    "gamedata/cmx",
-    "gamedata/cmx2",
-    "gamedata/cmx3",
-    "gamedata/cmx4",
-    "gamedata/cmx5",
-    "gamedata/cmx6",
-    "gamedata/cmx7",
-    "gamedata/cmx8",
-    "gamedata/cmx9",
-    "gamedata/cmx10",
-    "gamedata/cmxpreview",
-    "gamedata/people1",
-    "gamedata/people2",
-    "gamedata/accessories1",
-    "gamedata/accessories2",
-    "expansionshared/skins",
-    "expansionshared/skinsbuy",
-    "expansionshared/animations",
-    "expansionshared/skeletons",
-    "templatenpcs",
-    "expansionshared/accessories",
-    "expansionpack7/skins",
-    "expansionpack7/animations",
-    "expansionpack7/accessories",
-    "expansionpack6/skins",
-    "expansionpack6/animations",
-    "expansionpack6/accessories",
-    "expansionpack5/skins",
-    "expansionpack5/animations",
-    "expansionpack5/accessories",
-    "deluxe/skins",
-    "deluxe/animations",
-    "deluxe/accessories",
-    "expansionpack4/skins",
-    "expansionpack4/animations",
-    "expansionpack4/accessories",
-    "expansionpack3/skins",
-    "expansionpack3/animations",
-    "expansionpack3/accessories",
-    "expansionpack2/skins",
-    "expansionpack2/animations",
-    "expansionpack2/accessories",
-    "expansionpack",
-    "expansionpack/expansionpackassets",
-];
-
-/// Where a folder comes in the original's appearance search: its place in
-/// [`APPEARANCE_FOLDERS`], or after all of them for any other folder.
-fn appearance_rank(folder: &str) -> usize {
-    APPEARANCE_FOLDERS
-        .iter()
-        .position(|f| *f == folder)
-        .unwrap_or(APPEARANCE_FOLDERS.len())
+/// Where a catalog's folder comes in the original's appearance search:
+/// the avatar registry's search path ([`Search::Skins`]), whose folders
+/// are the base game's person folders, then the shared expansion folders,
+/// then each expansion's from the newest back, then the first
+/// expansion's ([`sims_content::assets::SKIN_FOLDERS`]), then `Downloads`.
+/// The archives of `GameData/Animation` are read after all of those,
+/// through their index (0x5843cb..0x584562, 0x5a0212 after 0x59f844), and
+/// any folder neither names comes last.
+fn appearance_rank(folder: &str) -> (bool, usize) {
+    (
+        Search::Skins.rank(folder) > Search::Skins.rank("downloads"),
+        Search::Skins.rank(folder),
+    )
 }
 
 /// The appearance named `name`, from the catalog the original takes it
@@ -627,14 +580,16 @@ fn appearance_rank(folder: &str) -> usize {
 /// The original loads every catalog in its search folders at startup and
 /// keeps the first appearance of each name: a later record of a name
 /// already loaded is released (0x59f087, the records' loop, and 0x5954a5).
-/// Its file list (0x5c1a7d, as the old prototype ported it:
-/// legacy/crates/sims-sim/src/pose/clothing/catalog_files.rs) takes every
-/// text catalog (`.cmx`) in every folder before any binary one (`.bcf`),
-/// the folders in `APPEARANCE_FOLDERS` order, and skips a file name
-/// already listed from an earlier folder. `load_order` puts the
-/// install's catalogs in that order and `index` keeps the first of each
-/// name, so `B629MAFitlgt_labtech` is found in `b629ma_labtech.cmx` and
-/// `b200mafit_ctb` in `GameData/Skins`, as in the original.
+/// Its file list takes the folders in the registry's order
+/// ([`Search::Skins`]) and in each folder both kinds of catalog, text
+/// (`.cmx`) and binary (`.bcf`): 0x59f844 lists them in one call
+/// (0x5c1a7d, folder by folder through 0x5c1ab3 and 0x5c1af4) for one
+/// file group, whose extensions are both kinds (0x59e139..0x59e15b), and
+/// skips a file name already listed from an earlier folder (0x5c11d6).
+/// `load_order` puts the install's catalogs in that order and `index`
+/// keeps the first of each name, so an appearance the base game's skins
+/// and an expansion both give is found in `GameData/Skins`, whichever
+/// kind of catalog each holds it in, as in the original.
 ///
 /// Two things are approximated. Files in one folder are taken in name
 /// order; the original's order there is its file map's, which is not
@@ -870,13 +825,13 @@ fn is_catalog(name: &str) -> bool {
 }
 
 /// Catalog files, each with its lowercase file name and folder
-/// ([`Assets::folder`]), in the order the original loads them: every text
-/// catalog before any binary one, each kind by folder
-/// ([`APPEARANCE_FOLDERS`], other folders last), and in one folder by the
-/// order given. A file name already taken from an earlier folder is
-/// dropped.
+/// ([`Assets::folder`]), in the order the original loads them: by folder
+/// ([`appearance_rank`]: the registry's path, then the animation index,
+/// then other folders), both kinds of catalog together, and in one folder
+/// by the order given. A file name already taken from an earlier folder
+/// is dropped.
 fn load_order<T>(mut files: Vec<(String, String, T)>) -> Vec<(String, T)> {
-    files.sort_by_key(|(file, folder, _)| (file.ends_with(".bcf"), appearance_rank(folder)));
+    files.sort_by_key(|(_, folder, _)| appearance_rank(folder));
     let mut seen = std::collections::BTreeSet::new();
     files
         .into_iter()
@@ -1026,7 +981,7 @@ mod tests {
     }
 
     #[test]
-    fn catalogs_load_text_first_then_by_folder() {
+    fn catalogs_load_by_folder_both_kinds_together() {
         let file = |name: &str, folder: &str, id: u32| (name.to_owned(), folder.to_owned(), id);
         let order = load_order(vec![
             file("a.cmx.bcf", "gamedata/skins", 1),
@@ -1038,11 +993,11 @@ mod tests {
             file("d.cmx.bcf", "expansionshared/skins", 7),
         ]);
         let ids: Vec<u32> = order.iter().map(|(_, id)| *id).collect();
-        // Text before binary, however early the binary's folder; by folder
-        // within each; a name already taken from an earlier folder is
+        // By folder, a binary catalog in an earlier folder before a text one
+        // in a later folder; a name already taken from an earlier folder is
         // dropped (3 and 4 lose to 6); one folder keeps the order given.
-        assert_eq!(ids, [5, 6, 2, 1, 7]);
-        assert_eq!(order[0].0, "c.cmx");
+        assert_eq!(ids, [1, 5, 6, 7, 2]);
+        assert_eq!(order[0].0, "a.cmx.bcf");
     }
 
     #[test]
