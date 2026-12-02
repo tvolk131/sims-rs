@@ -1,0 +1,74 @@
+//! The window shell's tests and the fixtures they share.
+
+use super::cli::parse_launch_args;
+use super::pacing::{INTERACTIVE_HOLD, PASSIVE_FPS_INTERVAL, refresh_interval_from_millihertz};
+use super::redraw::blit_canvas_rect;
+use super::window::{INITIAL_WINDOW_SIZE, MIN_WINDOW_SIZE};
+use super::*;
+use std::ffi::OsString;
+use winit::dpi::PhysicalSize;
+
+mod hotkeys;
+mod pacing_and_cli;
+mod pointer_drag;
+mod window_and_blit;
+
+fn test_app(session: Session) -> App {
+    let last_screen = session.screen_kind();
+    let last_lot_generation = match &session {
+        Session::Starting(_) => (0, 0),
+        Session::Standalone { game, .. } => (0, game.restore_generation()),
+        Session::Shell(shell) => (
+            shell.lot_generation(),
+            shell.game().map_or(0, Game::restore_generation),
+        ),
+    };
+    App {
+        session,
+        last_screen,
+        last_lot_generation,
+        window: None,
+        surface: Rc::new(RefCell::new(None)),
+        surface_size: Rc::new(Cell::new(None)),
+        last_present_sig: Rc::new(Cell::new(None)),
+        title_throttle: TitleThrottle::default(),
+        redraw_pacer: RedrawPacer::new(None),
+        scale: Rc::new(Cell::new(1)),
+        cursor: None,
+        last_cursor: None,
+        drag: None,
+        left_pressed: false,
+        last_left_press: None,
+        wake_clock: WakeClock::new(Instant::now()),
+        dirty: true,
+        photos: 0,
+        reported: false,
+        printed: 0,
+        sound: Rc::new(RefCell::new(Sound::empty())),
+        sound_feed: sound::Feed::default(),
+        focus_filter: FocusFilter::default(),
+        saves: PathBuf::new(),
+        ctrl_or_cmd_held: false,
+        shift_held: false,
+        alt_held: false,
+        startup_error: None,
+        pending_coop: CoopCliConfig::default(),
+    }
+}
+
+fn open_pack_standalone_app() -> (App, PhysicalSize<u32>) {
+    let pack = sims_game::open_pack::discover_open_pack_dir()
+        .expect("the workspace's clean-room open-pack/");
+    let mut game =
+        Game::open_open_pack(&pack, &[], true, sims_game::Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    game.render();
+    let saved_optn = game.options().to_optn();
+    let app = test_app(Session::Standalone {
+        game: Box::new(game),
+        slot: "test-open-pack".to_owned(),
+        options_file: PathBuf::new(),
+        saved_optn,
+    });
+    (app, PhysicalSize::new(800, 600))
+}
