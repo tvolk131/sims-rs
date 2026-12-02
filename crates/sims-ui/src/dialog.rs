@@ -416,11 +416,7 @@ const FACE_SIZE: u32 = 45;
 /// `0x457d3b` / `0x4061e3` rules (`CATS` `description\0name\0`, `CTSS` in
 /// loader order, person multi-language fallback, `*<OBJD label>` fallback).
 fn catalog_text(guid: u32, world: &World, index: &Index, catalog: &Catalog) -> Option<CatalogText> {
-    let resolved_guid = world
-        .characters
-        .made
-        .get(&guid)
-        .map_or(guid, |made| made.template);
+    let resolved_guid = world.characters.definition(guid);
     let obj = catalog.object(resolved_guid)?;
     let res = index.resources.get(obj.resource)?;
     let bytes = res.read().ok()?;
@@ -846,7 +842,7 @@ fn resolve_named_icon(
         }
         NamedIcon::Mine(id) => {
             let id = u16::try_from(id).ok()?;
-            let object = catalog.object(caller_guid)?;
+            let object = catalog.object(world.characters.definition(caller_guid))?;
             let iff = Iff::parse(index.resources.get(object.resource)?.read().ok()?).ok()?;
             let mut image = bitmap::bmp(iff.data(iff.get(b"BMP_", id)?)).ok()?;
             image.key(KEY);
@@ -1188,9 +1184,11 @@ fn format_dialog_text(
         }
     });
 
-    // Pass 10: `$NeighborLocal:N` (`0x44c590..0x44c65a`). Does NOT write
-    // `portrait_guid` (`[ebp+0x14]`), and terminates the pass (`0x44c616`)
-    // when a resolved neighbor's type is not in the person-type table.
+    // Pass 10: `$NeighborLocal:N` (`0x44c590..0x44c65a` -> `0x4e9c46`). Does
+    // NOT write `portrait_guid` (`[ebp+0x14]`), terminates the pass (`0x44c616`)
+    // when a resolved neighbor's type is not in the person-type table, and
+    // joins the person's catalog name with their family surname (`0x4ea662`
+    // word 61 -> `0x425d69` -> `" " + family.name` at `0x4e9cd0..0x4e9d40`).
     text = local_pass(text, "$NeighborLocal", |n, _| {
         let Some(idx) = in_locals(n, locals.len()) else {
             return LocalAction::Keep;
@@ -1201,10 +1199,19 @@ fn format_dialog_text(
         if !is_listed_person(rec.guid, world, catalog) {
             return LocalAction::Stop;
         }
-        match display_name(rec.guid) {
-            Some(name) => LocalAction::Replace(name),
-            None => LocalAction::Keep,
+        let Some(mut full_name) = display_name(rec.guid) else {
+            return LocalAction::Keep;
+        };
+        let fam_id = i32::from(
+            crate::household::person_data_for_guid(world, rec.guid)
+                .and_then(|d| d.get(61).copied())
+                .unwrap_or(0),
+        );
+        if let Some(fam) = families.and_then(|f| f.get(&fam_id)) {
+            full_name.push(' ');
+            full_name.push_str(&fam.name);
         }
+        LocalAction::Replace(full_name)
     });
 
     // Pass 11: `$Neighbor` (`0x44c65f`). Runs after `$Object` and
@@ -1348,6 +1355,33 @@ pub fn format_text(
         ctx.families,
         &mut ignored,
     )
+}
+
+/// Loads `STR# 301` in 1.91 US English loader order (`0x47028b`, `0x46ffcc`),
+/// falling back to legacy `\0CST 301` (`^...^`-delimited strings at
+/// `0x4702c7`, `0x470178..0x470209`) when `STR# 301` is absent.
+fn load_dialog_strings(iff: &Iff) -> Result<Option<Vec<String>>> {
+    if let Some(chunk) = iff.get(b"STR#", STRINGS) {
+        let table = StringTable::parse_chunk(iff.data(chunk), iff.resource_flags(chunk))
+            .map_err(Error::Format)?;
+        return Ok(Some(loaded_us_english(&table.entries)));
+    }
+    if let Some(chunk) = iff.get(b"\0CST", STRINGS) {
+        let data = iff.data(chunk);
+        let mut entries = Vec::new();
+        let mut start: Option<usize> = None;
+        for (i, &b) in data.iter().enumerate() {
+            if b == b'^' {
+                if let Some(s) = start.take() {
+                    entries.push(sims_formats::strings::decode(&data[s..i], US_ENGLISH));
+                } else {
+                    start = Some(i + 1);
+                }
+            }
+        }
+        return Ok(Some(entries));
+    }
+    Ok(None)
 }
 
 impl Message {
@@ -1529,7 +1563,8 @@ impl Message {
             .last()
             .and_then(|f| u16::try_from(f.code_owner_type).ok())
             .and_then(|t| world.types.get(&t))
-            .and_then(|&guid| catalog.object(guid))
+            .map(|&guid| world.characters.definition(guid))
+            .and_then(|guid| catalog.object(guid))
             .and_then(|o| index.resources.get(o.resource))
         else {
             return Ok(None);
@@ -1640,41 +1675,36 @@ impl Message {
                         .and_then(|g| resolve_person_portrait(g, world, index, catalog, ctx.faces));
                 }
                 4 => {
-                    if let Some(chunk) = iff.get(b"STR#", STRINGS)
-                        && let Ok(table) =
-                            StringTable::parse_chunk(iff.data(chunk), iff.resource_flags(chunk))
-                    {
-                        let entries = loaded_us_english(&table.entries);
-                        if let Some(op1_str) = usize::from(dialog.operands[1])
+                    if let Ok(Some(entries)) = load_dialog_strings(&iff)
+                        && let Some(op1_str) = usize::from(dialog.operands[1])
                             .checked_sub(1)
                             .and_then(|i| entries.get(i))
                             .filter(|s| !s.is_empty())
-                        {
-                            let mut ignored = None;
-                            let named = format_dialog_text(
-                                op1_str,
-                                dialog.caller,
+                    {
+                        let mut ignored = None;
+                        let named = format_dialog_text(
+                            op1_str,
+                            dialog.caller,
+                            world,
+                            index,
+                            catalog,
+                            ctx.faces,
+                            ctx.character_names,
+                            ctx.careers,
+                            ctx.fame,
+                            ctx.families,
+                            &mut ignored,
+                        );
+                        msg.icon = named_icon(&named).and_then(|named| {
+                            resolve_named_icon(
+                                named,
+                                caller_obj.guid,
                                 world,
                                 index,
                                 catalog,
-                                ctx.faces,
-                                ctx.character_names,
-                                ctx.careers,
-                                ctx.fame,
-                                ctx.families,
-                                &mut ignored,
-                            );
-                            msg.icon = named_icon(&named).and_then(|named| {
-                                resolve_named_icon(
-                                    named,
-                                    caller_obj.guid,
-                                    world,
-                                    index,
-                                    catalog,
-                                    &mut *ctx,
-                                )
-                            });
-                        }
+                                &mut *ctx,
+                            )
+                        });
                     }
                 }
                 _ => {}
@@ -1699,14 +1729,7 @@ impl Message {
         caller: u16,
         operands: &[u8; 8],
     ) -> Result<Option<Self>> {
-        let entries = match iff.get(b"STR#", STRINGS) {
-            Some(chunk) => {
-                let table = StringTable::parse_chunk(iff.data(chunk), iff.resource_flags(chunk))
-                    .map_err(Error::Format)?;
-                Some(loaded_us_english(&table.entries))
-            }
-            None => None,
-        };
+        let entries = load_dialog_strings(iff)?;
         let entry = |n: u8| {
             usize::from(n)
                 .checked_sub(1)
@@ -6194,10 +6217,10 @@ mod tests {
             ),
             "off=Offer F off2=Male Only Offer desc=Sort forms. job=Lead F job2=Carr Fallback reuse=Zero L0"
         );
-        // Career with empty offer leaves `$JobOffer` intact in Pass 16 (never
-        // falling back to job title); Pass 18 (`$Job`) then matches the `$Job`
-        // prefix when the caller has a valid career (`0x44c966`), or leaves it
-        // intact when the caller has no valid career.
+        // Career with empty offer replaces `$JobOffer` with `""` on a valid
+        // career/level (`0x4035d0`, `0x44cab9`), never leaking into `$Job`;
+        // an invalid career/level leaves `$JobOffer` / `$JobDesc` intact for
+        // Pass 18 (`$Job`) to match when the caller has a valid career.
         let mut no_offer_careers = careers.clone();
         no_offer_careers.insert_offers(1, [String::new(), String::new()]);
         let no_offer_ctx = DialogContext {
@@ -6206,14 +6229,14 @@ mod tests {
         };
         assert_eq!(
             format_text(
-                "$JobOffer|$JobDesc:1:1",
+                "[$JobOffer]|$JobOffer:1:1|$JobDesc:1:1",
                 10,
                 &world,
                 &index,
                 &catalog,
                 &no_offer_ctx
             ),
-            "Lead FOffer|Lead FDesc:1:1"
+            "[]|Lead FOffer:1:1|Lead FDesc:1:1"
         );
         let mut unemployed_world = world.clone();
         unemployed_world
@@ -6235,7 +6258,7 @@ mod tests {
             ),
             "Male Only Offer|Zero L0Desc:1:1"
         );
-        // With no career 0 and unemployed caller, empty `$JobOffer` and invalid `$JobDesc` stay literal.
+        // With no career 0 and unemployed caller, invalid `$JobOffer` and `$JobDesc` stay literal.
         let mut no_zero_careers = no_offer_careers.clone();
         no_zero_careers.insert(0, Vec::new());
         let no_zero_ctx = DialogContext {
@@ -6275,8 +6298,10 @@ mod tests {
             "[][Chief F]"
         );
 
-        // 4. `$NeighborLocal` does NOT write `portrait_guid`, breaks on unlisted person (`0x44c616`),
-        //    and leaves later `$NeighborLocal` tokens intact (where `$Neighbor` can match if stack_object is a neighbor).
+        // 4. `$NeighborLocal` joins catalog name + `" " + family.name` (`0x4e9c46`),
+        //    does NOT write `portrait_guid`, breaks on unlisted person (`0x44c616`),
+        //    and leaves later `$NeighborLocal` tokens intact (where `$Neighbor` can
+        //    match if stack_object is a neighbor).
         let mut portrait = None;
         let out = format_dialog_text(
             "$NeighborLocal:4|$NeighborLocal:5|$NeighborLocal:6",
@@ -6291,10 +6316,31 @@ mod tests {
             Some(&families),
             &mut portrait,
         );
-        assert_eq!(out, "Sage|$NeighborLocal:5|$NeighborLocal:6");
+        assert_eq!(out, "Sage Cedar|$NeighborLocal:5|$NeighborLocal:6");
         assert_eq!(
             portrait, None,
             "$NeighborLocal must NOT write portrait_guid (0x44c590)"
+        );
+        // Without a matching family in `families`, `$NeighborLocal` omits the surname;
+        // with an empty surname in `families` (`fam 8`), `0x4e9d26` still appends `' '`.
+        let no_fam_ctx = DialogContext {
+            character_names: Some(&char_names),
+            ..Default::default()
+        };
+        assert_eq!(
+            format_text(
+                "$NeighborLocal:4",
+                10,
+                &world,
+                &index,
+                &catalog,
+                &no_fam_ctx
+            ),
+            "Sage"
+        );
+        assert_eq!(
+            format_text("[$NeighborLocal:6]", 10, &world, &index, &catalog, &ctx),
+            "[Pine ]"
         );
 
         // `$Object` writes portrait_guid, and `$Neighbor` overwrites it when stack_object is a neighbor.
@@ -6395,12 +6441,103 @@ mod tests {
         assert_eq!(msg.title, "Title:Warm glow on dusk paths.|Tier 1|");
         assert_eq!(
             msg.text,
-            "Body:Stone Lantern/Sage/Offer F/Sort forms./Lead F"
+            "Body:Stone Lantern/Sage Cedar/Offer F/Sort forms./Lead F"
         );
         assert_eq!(
             msg.icon.as_ref().map(|i| (i.width, i.height)),
             Some((4, 4)),
             "mode 4 `gz 17` crops first quarter of 16x4 strip"
+        );
+
+        // 7. Runtime-made character as frame `code_owner_type` resolves through
+        //    `world.characters.definition(guid)` (`Message::read_with_context` does
+        //    not drop the dialog while the VM waits on it).
+        let mut made_owner_world = world.clone();
+        made_owner_world.types.insert(2, GUID_MADE);
+        made_owner_world.objects.get_mut(&10).unwrap().stack[0].code_owner_type = 2;
+        let made_msg = Message::read_with_context(
+            &made_owner_world,
+            &index,
+            &catalog,
+            &labels,
+            &record,
+            &mut msg_ctx,
+        )
+        .expect("read_with_context for made code owner")
+        .expect("modal owned by runtime-made character must still render");
+        assert_eq!(made_msg.buttons, vec!["Btn:Pocket Compass"]);
+        assert_eq!(
+            made_msg.text,
+            "Body:Stone Lantern/Sage Cedar/Offer F/Sort forms./Lead F"
+        );
+
+        // 8. Legacy `\0CST 301` fallback (`0x4702c7`, `0x470178..0x470209`) works
+        //    for buttons, title, body, AND icon mode 4.
+        let cst_iff = make_iff(&[
+            chunk(*b"OBJD", 108, "cst_obj", synthetic_objd(0x1100_0009, 4, 0)),
+            chunk(
+                *b"\0CST",
+                STRINGS,
+                "",
+                b"^OK $Local:0^^Title $Me^^Body $Object^^gz 17^".to_vec(),
+            ),
+        ]);
+        let (cst_index, cst_catalog) = synthetic_catalog(&[
+            ("cst.iff", cst_iff),
+            (
+                "prop.iff",
+                make_iff(&[
+                    chunk(*b"OBJD", 101, "prop_obj", synthetic_objd(GUID_PROP, 4, 201)),
+                    chunk(
+                        *b"CTSS",
+                        201,
+                        "",
+                        synthetic_str_table(&[(1, "Stone Lantern"), (1, "Warm glow.")]),
+                    ),
+                ]),
+            ),
+        ]);
+        let mut cst_world = World::empty();
+        cst_world.types.insert(1, 0x1100_0009);
+        cst_world
+            .objects
+            .insert(20, crate::house::tests::object(20, GUID_PROP, 0, 0));
+        let mut cst_caller = crate::house::tests::object(10, GUID_PROP, 0, 0);
+        cst_caller.stack.push(sims_formats::saved_objects::Frame {
+            stack_object: 20,
+            tree: 4096,
+            node: 0,
+            parameters: Default::default(),
+            locals: vec![42].into(),
+            primitive_state: 0,
+            code_owner_type: 1,
+        });
+        cst_world.objects.insert(10, cst_caller);
+        let cst_rec = Dialog {
+            caller: 10,
+            operands: [0, 4, 3, 1, 0, 0, 2, 4 << 1],
+            status: 0,
+        };
+        let mut cst_ctx = DialogContext {
+            art: Some(&art),
+            ..Default::default()
+        };
+        let cst_msg = Message::read_with_context(
+            &cst_world,
+            &cst_index,
+            &cst_catalog,
+            &labels,
+            &cst_rec,
+            &mut cst_ctx,
+        )
+        .expect("read_with_context on legacy CST")
+        .expect("legacy CST dialog");
+        assert_eq!(cst_msg.buttons, vec!["OK 42"]);
+        assert_eq!(cst_msg.title, "Title Stone Lantern");
+        assert_eq!(cst_msg.text, "Body Stone Lantern");
+        assert_eq!(
+            cst_msg.icon.as_ref().map(|i| (i.width, i.height)),
+            Some((4, 4))
         );
     }
 }

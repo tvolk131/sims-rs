@@ -16840,4 +16840,59 @@ fn hud_read_dialog_with_character_names_formats_same_tick_creation_without_mutat
         game.hud.portrait_name(MADE_GUID).is_none(),
         "reading an Asking dialog must not pollute committed HUD faces"
     );
+
+    // Co-op modal open sequence: `read_dialog` first caches the message before
+    // `Asking.character_names` is passed on the next draw; the subsequent
+    // `read_dialog_with_character_names` must re-format the same-key dialog in
+    // place rather than returning early with the pre-name title!
+    game.hud.clear_vm_dialog();
+    game.hud.read_dialog(&world, &game.assets);
+    let pre_title = game
+        .hud
+        .active_message()
+        .expect("pre-name modal dialog")
+        .title
+        .clone();
+    assert_ne!(pre_title, "Birch");
+    game.hud
+        .read_dialog_with_character_names(&world, &game.assets, &asking_names);
+    assert_eq!(
+        game.hud.active_message().expect("refreshed modal").title,
+        "Birch",
+        "same-key modal must refresh when Asking.character_names arrives"
+    );
+
+    // Co-op non-modal capture before `sync_character_names`, plus world
+    // replacement dropping a previously synced runtime character name.
+    game.hud.clear_vm_dialog();
+    game.hud.forget_non_modal_text();
+    let mut non_modal_world = world.clone();
+    non_modal_world.dialogs.records = vec![sims_sim::Dialog {
+        caller: CALLER_ID,
+        operands: [0, 0, str_id, 0, 0, 0, 0, 0x80 | (1 << 1)],
+        status: 1,
+    }];
+    game.hud
+        .read_non_modal_shown(&non_modal_world, &game.assets, &[CALLER_ID]);
+    assert_ne!(
+        game.hud.active_message().expect("pre-sync non-modal").title,
+        "Birch"
+    );
+    game.hud.sync_character_names(&asking_names);
+    game.hud.read_shown_dialogs(&non_modal_world, &game.assets);
+    assert_eq!(
+        game.hud
+            .active_message()
+            .expect("post-sync non-modal")
+            .title,
+        "Birch",
+        "non-modal dialog must refresh once committed character names sync"
+    );
+    // World replacement (snapshot restore) with empty character_names drops stale names.
+    game.hud
+        .sync_character_names(&std::collections::BTreeMap::new());
+    assert!(
+        game.hud.portrait_name(MADE_GUID).is_none(),
+        "syncing a smaller character_names map must drop removed runtime names"
+    );
 }
