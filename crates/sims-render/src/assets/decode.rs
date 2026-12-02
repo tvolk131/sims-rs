@@ -1,0 +1,293 @@
+//! Reading definition words and floor masks, decoding palettes, SPR2
+//! sprites and legacy SPR# origins, and loading draw groups.
+
+use super::*;
+
+/// The height a SLOT entry holds its object at, in height units: set by
+/// the entry's height category (low table 2.5, table and end table 4,
+/// counter 4.05), or the entry's own z for the categories that keep it.
+/// This is the original's conversion as the old prototype read it and
+/// checked against the original's values
+/// (`legacy/crates/sims-vm/src/routing.rs`, `containment_height`).
+pub fn slot_height(category: i32, z: f32) -> f32 {
+    match category {
+        1 => 0.0,
+        2 => 2.5,
+        3 | 8 => 4.0,
+        4 => f32::from_bits(0x4081_999a),
+        _ => z,
+    }
+}
+
+/// Definition words of the floor shadow: the tile's place in its group
+/// (high byte x, low byte y), the word that keeps a tile out of its
+/// neighbours' shadow, the shadow word and the strength.
+pub(super) const GROUP: usize = 10;
+pub(super) const GROUP_PLACE: usize = 11;
+const SHADOW_SKIP: usize = 56;
+pub(super) const SHADOW: usize = 57;
+pub(super) const SHADOW_STRENGTH: usize = 0x9e / 2;
+/// The master's word that, at 7, lights the object at the brightest
+/// (byte 0x8a, 0x437adb).
+pub(super) const LIT_AT_BRIGHTEST: usize = 0x8a / 2;
+/// The word whose bit 0 has an object drawn with what moves (byte 0xca).
+pub(super) const ANIMATED: usize = 0xca / 2;
+
+/// Word `n` of the master of the definition whose words `word` gives
+/// (0x45728d): the definition itself unless it is a tile of a group (its
+/// group word not 0), else the first definition in the file, in resource
+/// order, of the same group and place -1 (`sims-vm` `group_master`). 0 if
+/// the group has none; the original would read through a null pointer.
+pub(super) fn master_word(iff: &Iff, word: &impl Fn(usize) -> i16, n: usize) -> i16 {
+    let group = word(GROUP);
+    if group == 0 {
+        return word(n);
+    }
+    let words = |chunk| {
+        let data = iff.data(chunk);
+        move |n: usize| {
+            data.get(n * 2..n * 2 + 2)
+                .map_or(0, |b| i16::from_le_bytes([b[0], b[1]]))
+        }
+    };
+    iff.resource_order(b"OBJD")
+        .ok()
+        .and_then(|order| {
+            order
+                .into_iter()
+                .map(words)
+                .find(|w| w(GROUP) == group && w(GROUP_PLACE) == -1)
+        })
+        .map_or(0, |w| w(n))
+}
+
+/// The shadow code of a definition whose words `word` gives, among the
+/// definitions of its file (0x4573e7, see [`crate::shadows`]).
+pub(super) fn shadow_code(iff: &Iff, word: &impl Fn(usize) -> i16) -> Option<u8> {
+    if word(SHADOW) == -1 {
+        return None;
+    }
+    let group = word(GROUP);
+    if group == 0 {
+        return Some(word(SHADOW) as u8);
+    }
+    let places: Vec<u16> = iff
+        .all(b"OBJD")
+        .filter_map(|chunk| {
+            let data = iff.data(chunk);
+            let w = |n: usize| {
+                data.get(n * 2..n * 2 + 2)
+                    .map_or(0, |b| i16::from_le_bytes([b[0], b[1]]))
+            };
+            (w(GROUP) == group && w(SHADOW_SKIP) == 0 && w(SHADOW) != -1)
+                .then(|| w(GROUP_PLACE) as u16)
+        })
+        .collect();
+    let place = word(GROUP_PLACE);
+    // The original refuses a negative place, then packs the rest as a
+    // word with only `y`'s low byte (0x43ac5c, 0x43185a), so a `y` of 256
+    // wraps to 0.
+    let shaded =
+        |x: i32, y: i32| x >= 0 && y >= 0 && places.contains(&(((x << 8) | (y & 0xff)) as u16));
+    Some(shadows::group_code(
+        i32::from(place >> 8),
+        i32::from(place & 0xff),
+        shaded,
+    ))
+}
+
+/// One SPR2 frame of `floors.iff` as palette indices: its width, height,
+/// transparent index and, for each pixel, the index or None where the
+/// frame draws nothing.
+fn indices(floors: &Iff, id: u16) -> Option<(usize, usize, u8, Vec<Option<u8>>)> {
+    let data = floors.data(floors.get(b"SPR2", id)?);
+    let set = SpriteSet::parse(data).ok()?;
+    let frame = data.get(set.frames.first()?.clone())?;
+    let transparent = *frame.get(10)?;
+    let identity = Palette((0..=255u8).map(|i| [i; 3]).collect());
+    let decoded = sims_formats::sprite::Frame::decode(frame, &identity).ok()?;
+    let pixels = decoded
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| (p[3] != 0).then_some(p[0]))
+        .collect();
+    Some((
+        decoded.width as usize,
+        decoded.height as usize,
+        transparent,
+        pixels,
+    ))
+}
+
+/// A floor tile's shape for working out shadow masks: its indices, 255
+/// where it draws nothing or its transparent index (0x4a3cd3 and its
+/// decoder).
+pub(super) fn tile_mask(floors: &Iff, id: u16) -> Option<Mask> {
+    let (width, height, transparent, pixels) = indices(floors, id)?;
+    let values = pixels
+        .into_iter()
+        .map(|p| p.filter(|&i| i != transparent).unwrap_or(255))
+        .collect();
+    Some(Mask {
+        width,
+        height,
+        values,
+    })
+}
+
+/// A hand-drawn shadow mask: its indices, with the transparent index
+/// where it draws nothing, and the runs of the transparent index at each
+/// row's two ends made 255 (0x4c90c1, 0x4c92af).
+pub(super) fn drawn_mask(floors: &Iff, id: u16) -> Option<Mask> {
+    let (width, height, transparent, pixels) = indices(floors, id)?;
+    let mut values: Vec<u8> = pixels
+        .into_iter()
+        .map(|p| p.unwrap_or(transparent))
+        .collect();
+    for row in values.chunks_mut(width.max(1)) {
+        for v in row.iter_mut().take_while(|v| **v == transparent) {
+            *v = 255;
+        }
+        for v in row.iter_mut().rev().take_while(|v| **v == transparent) {
+            *v = 255;
+        }
+    }
+    Some(Mask {
+        width,
+        height,
+        values,
+    })
+}
+
+pub(super) fn four(mut frame: impl FnMut(usize) -> Option<Image>) -> Option<[Image; 4]> {
+    Some([frame(0)?, frame(1)?, frame(2)?, frame(3)?])
+}
+
+pub(super) fn cached_iff_palette(
+    iff: &Iff,
+    palt_id: u16,
+    cache: &mut BTreeMap<u16, Option<Arc<Palette>>>,
+) -> Option<Arc<Palette>> {
+    cache
+        .entry(palt_id)
+        .or_insert_with(|| {
+            let chunk = iff.get(b"PALT", palt_id)?;
+            Palette::parse(iff.data(chunk)).ok().map(Arc::new)
+        })
+        .clone()
+}
+
+fn spr2_palette_id(set: &SpriteSet, frame: &[u8]) -> Option<u16> {
+    let stored = u16::from_le_bytes([*frame.get(8)?, *frame.get(9)?]);
+    let palette = if set.version == 1000 || stored == 0 || stored == 0xA3A3 {
+        set.default_palette
+    } else {
+        u32::from(stored)
+    };
+    u16::try_from(palette).ok()
+}
+
+pub(super) fn decode_spr2_with_cache(
+    data: &[u8],
+    index: usize,
+    iff: &Iff,
+    cache: &mut BTreeMap<u16, Option<Arc<Palette>>>,
+) -> Option<SpriteFrame> {
+    let set = SpriteSet::parse(data).ok()?;
+    let range = set.frames.get(index)?;
+    let frame = data.get(range.clone())?;
+    let palt_id = spr2_palette_id(&set, frame)?;
+    let palette = cached_iff_palette(iff, palt_id, cache)?;
+    SpriteFrame::decode(frame, &palette).ok()
+}
+
+/// Reads a legacy `SPR#` frame's signed horizontal `left` origin (`0x4c19b1`).
+pub(super) fn legacy_spr_frame_left(
+    data: &[u8],
+    set: &LegacySpriteSet,
+    frame: usize,
+) -> Option<i32> {
+    let raw_version = u32::from_le_bytes(data.get(0..4)?.try_into().ok()?);
+    let big_endian = !matches!(raw_version, 502..=505);
+    let range = set.frames.get(frame)?;
+    let left_bytes: [u8; 2] = data
+        .get(range.start + 2..range.start + 4)?
+        .try_into()
+        .ok()?;
+    Some(i32::from(if big_endian {
+        i16::from_be_bytes(left_bytes)
+    } else {
+        i16::from_le_bytes(left_bytes)
+    }))
+}
+
+pub(super) fn load_group_cached(
+    iff: &Iff,
+    group: u16,
+    direction: u32,
+    zoom: u32,
+    palettes: &mut BTreeMap<u16, Option<Arc<Palette>>>,
+) -> Vec<Part> {
+    let Some(chunk) = iff.get(b"DGRP", group) else {
+        return Vec::new();
+    };
+    let Ok(dgrp) = DrawGroup::parse(iff.data(chunk)) else {
+        return Vec::new();
+    };
+    let Some(view) = dgrp
+        .views
+        .iter()
+        .find(|v| v.direction == direction && v.zoom == zoom)
+    else {
+        return Vec::new();
+    };
+    let mut parts = Vec::new();
+    for s in &view.sprites {
+        let Ok(id) = u16::try_from(s.id) else {
+            continue;
+        };
+        let (frame, left, legacy_no_depth) = if let Some(chunk) = iff.get(b"SPR2", id) {
+            let Some(f) = decode_spr2_with_cache(iff.data(chunk), s.frame as usize, iff, palettes)
+            else {
+                continue;
+            };
+            (f, 0, false)
+        } else if let Some(chunk) = iff.get(b"SPR#", id) {
+            let data = iff.data(chunk);
+            let Ok(set) = LegacySpriteSet::parse(data) else {
+                continue;
+            };
+            let Some(left) = legacy_spr_frame_left(data, &set, s.frame as usize) else {
+                continue;
+            };
+            let Some(palt_id) = set.palette_id() else {
+                continue;
+            };
+            let Some(palette) = cached_iff_palette(iff, palt_id, palettes) else {
+                continue;
+            };
+            let Ok(f) = set.decode_with_palette(data, s.frame as usize, &palette) else {
+                continue;
+            };
+            (f, left, true)
+        } else {
+            continue;
+        };
+        if frame.width == 0 || frame.height == 0 {
+            continue;
+        }
+        let image = Image::from(frame);
+        parts.push(Part {
+            offset: [s.x.saturating_add(left), s.y],
+            flip: s.flags & 1 != 0,
+            luminous: s.flags & 4 != 0,
+            legacy_no_depth,
+            object: s.object,
+            sprite: id,
+            image,
+        });
+    }
+    parts
+}
