@@ -138,16 +138,21 @@ impl<'a> TreeLowerer<'a> {
             if let Some(step) = self.cleanup_scopes[loop_idx].continue_step.clone() {
                 self.emit_continue_step(&step, None);
             }
-            self.cleanup_scopes[loop_idx].continue_stack_obj_may_be_self |=
-                self.stack_obj_may_be_self;
-            self.cleanup_scopes[loop_idx].continue_cursor_moved_here |= self.cursor_moved_here;
+            if self.checking_discarded == 0 {
+                self.cleanup_scopes[loop_idx].continue_stack_obj_may_be_self |=
+                    self.stack_obj_may_be_self;
+                self.cleanup_scopes[loop_idx].continue_cursor_moved_here |= self.cursor_moved_here;
+            }
         } else {
             if self.cleanup_scopes[loop_idx].restore_stack_on_break {
                 let saved = self.cleanup_scopes[loop_idx].loop_saved_cursor.clone();
                 self.emit_loop_stack_restore(saved.as_deref());
             }
-            self.cleanup_scopes[loop_idx].break_stack_obj_may_be_self |= self.stack_obj_may_be_self;
-            self.cleanup_scopes[loop_idx].break_cursor_moved_here |= self.cursor_moved_here;
+            if self.checking_discarded == 0 {
+                self.cleanup_scopes[loop_idx].break_stack_obj_may_be_self |=
+                    self.stack_obj_may_be_self;
+                self.cleanup_scopes[loop_idx].break_cursor_moved_here |= self.cursor_moved_here;
+            }
         }
         Ok(())
     }
@@ -262,16 +267,21 @@ impl<'a> TreeLowerer<'a> {
             if let Some(step) = self.cleanup_scopes[target].continue_step.clone() {
                 self.emit_continue_step(&step, Some(&air));
             }
-            self.cleanup_scopes[target].continue_stack_obj_may_be_self |=
-                self.stack_obj_may_be_self;
-            self.cleanup_scopes[target].continue_cursor_moved_here |= self.cursor_moved_here;
+            if self.checking_discarded == 0 {
+                self.cleanup_scopes[target].continue_stack_obj_may_be_self |=
+                    self.stack_obj_may_be_self;
+                self.cleanup_scopes[target].continue_cursor_moved_here |= self.cursor_moved_here;
+            }
         } else {
             if self.cleanup_scopes[target].restore_stack_on_break {
                 let saved = self.cleanup_scopes[target].loop_saved_cursor.clone();
                 self.emit_loop_stack_restore(saved.as_deref());
             }
-            self.cleanup_scopes[target].break_stack_obj_may_be_self |= self.stack_obj_may_be_self;
-            self.cleanup_scopes[target].break_cursor_moved_here |= self.cursor_moved_here;
+            if self.checking_discarded == 0 {
+                self.cleanup_scopes[target].break_stack_obj_may_be_self |=
+                    self.stack_obj_may_be_self;
+                self.cleanup_scopes[target].break_cursor_moved_here |= self.cursor_moved_here;
+            }
         }
         self.line(format!("{what} '{air};"));
         Ok(())

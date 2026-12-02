@@ -10237,6 +10237,12 @@ fn first_unassigned_read(
     }
     type FlagWrites = BTreeMap<String, (bool, bool)>;
 
+    struct Cx<'a> {
+        name: &'a str,
+        user: &'a dyn Fn(&str) -> bool,
+        raw_edges: bool,
+    }
+
     fn builder_has_mut_out(chain: &crate::v2::lower::BuilderChain<'_>, name: &str) -> bool {
         chain
             .terminal_args
@@ -10277,158 +10283,24 @@ fn first_unassigned_read(
         }
     }
 
-    fn cond_write_on(cond: &V2Expr, name: &str, on_true: bool, flags: &FlagWrites) -> CondWrite {
-        match cond {
-            V2Expr::Bool(_, b) => {
-                if *b == on_true {
-                    CondWrite::Unknown
-                } else {
-                    CondWrite::Unreachable
-                }
-            }
-            // A diverging branch of an `if` / `match` expression never yields `on_true`.
-            V2Expr::Block { .. } => CondWrite::Unreachable,
-            V2Expr::Ident(_, id) => {
-                if flags
-                    .get(id.as_str())
-                    .is_some_and(|&(on_t, on_f)| if on_true { on_t } else { on_f })
-                {
-                    CondWrite::Written
-                } else {
-                    CondWrite::Unknown
-                }
-            }
-            V2Expr::Unary {
-                op: V2UnaryOp::Not,
-                inner,
-                ..
-            } => cond_write_on(inner, name, !on_true, flags),
-            V2Expr::Binary {
-                lhs,
-                op: V2BinOp::And,
-                rhs,
-                ..
-            } => {
-                let mut rhs_flags = flags.clone();
-                invalidate_mutated_expr_flags(lhs, &mut rhs_flags);
-                if on_true {
-                    cond_write_on(lhs, name, true, flags)
-                        .seq(cond_write_on(rhs, name, true, &rhs_flags))
-                } else {
-                    let short_circuit = cond_write_on(lhs, name, false, flags);
-                    let fallthrough = cond_write_on(lhs, name, true, flags)
-                        .seq(cond_write_on(rhs, name, false, &rhs_flags));
-                    short_circuit.merge(fallthrough)
-                }
-            }
-            V2Expr::Binary {
-                lhs,
-                op: V2BinOp::Or,
-                rhs,
-                ..
-            } => {
-                let mut rhs_flags = flags.clone();
-                invalidate_mutated_expr_flags(lhs, &mut rhs_flags);
-                if on_true {
-                    let short_circuit = cond_write_on(lhs, name, true, flags);
-                    let fallthrough = cond_write_on(lhs, name, false, flags)
-                        .seq(cond_write_on(rhs, name, true, &rhs_flags));
-                    short_circuit.merge(fallthrough)
-                } else {
-                    cond_write_on(lhs, name, false, flags)
-                        .seq(cond_write_on(rhs, name, false, &rhs_flags))
-                }
-            }
-            V2Expr::If {
-                cond: inner_cond,
-                then_value,
-                else_value,
-                ..
-            } => {
-                let mut arm_flags = flags.clone();
-                invalidate_mutated_expr_flags(inner_cond, &mut arm_flags);
-                let then_path = cond_write_on(inner_cond, name, true, flags)
-                    .seq(cond_write_on(then_value, name, on_true, &arm_flags));
-                let else_path = cond_write_on(inner_cond, name, false, flags)
-                    .seq(cond_write_on(else_value, name, on_true, &arm_flags));
-                then_path.merge(else_path)
-            }
-            V2Expr::Match {
-                scrutinee, arms, ..
-            } => {
-                let mut arm_flags = flags.clone();
-                invalidate_mutated_expr_flags(scrutinee, &mut arm_flags);
-                if arms.is_empty() {
-                    return CondWrite::Unknown;
-                }
-                let mut acc = CondWrite::Unreachable;
-                for a in arms {
-                    acc = acc.merge(cond_write_on(&a.value, name, on_true, &arm_flags));
-                }
-                acc
-            }
-            V2Expr::Try { inner, .. } => cond_write_on(inner, name, true, flags),
-            V2Expr::MutRef { inner, .. } if is_ident(inner, name) => CondWrite::Written,
-            V2Expr::Call { args, .. }
-                if args.iter().any(
-                    |a| matches!(&a.value, V2Expr::MutRef { inner, .. } if is_ident(inner, name)),
-                ) =>
-            {
-                CondWrite::Written
-            }
-            other => {
-                if let Some(chain) = crate::v2::lower::extract_builder_chain(other)
-                    && builder_has_mut_out(&chain, name)
-                {
-                    let writes = match (chain.noun, chain.terminal) {
-                        ("Rel", "try_get") => on_true,
-                        ("Rel", "get") => true,
-                        // `Anim::step(&mut x)` writes `x` only when an event fires (`false` edge);
-                        // `Anim::play` / `play_events` can complete without firing an event (e.g.,
-                        // clip 0 or resuming an already-playing clip whose events were consumed).
-                        ("Anim", "step") => !on_true,
-                        ("Anim", "play" | "play_events") => false,
-                        _ => true,
-                    };
-                    return if writes {
-                        CondWrite::Written
-                    } else {
-                        CondWrite::Unknown
-                    };
-                }
-                CondWrite::Unknown
-            }
-        }
-    }
-
-    /// Whether evaluating `cond` to `on_true` guarantees that `name` has been written.
-    fn cond_guarantees_write_on(
-        cond: &V2Expr,
-        name: &str,
-        on_true: bool,
-        flags: &FlagWrites,
-    ) -> bool {
-        cond_write_on(cond, name, on_true, flags) == CondWrite::Written
-    }
-
     fn scan_builder_non_out_args(
         chain: &crate::v2::lower::BuilderChain<'_>,
-        name: &str,
-        user: &dyn Fn(&str) -> bool,
+        cx: &Cx<'_>,
         flags: &FlagWrites,
         out: &mut Vec<Event>,
     ) {
+        let name = cx.name;
         for a in chain.ctor_args {
-            expr_events(&a.value, name, user, flags, out);
+            expr_events(&a.value, cx, flags, out);
         }
         for &(_, margs, _, _) in &chain.modifiers {
             for a in margs {
-                expr_events(&a.value, name, user, flags, out);
+                expr_events(&a.value, cx, flags, out);
             }
         }
         for a in chain.terminal_args {
             if !matches!(&a.value, V2Expr::MutRef { inner, .. } if is_ident(inner, name)) {
-                expr_events(&a.value, name, user, flags, out);
+                expr_events(&a.value, cx, flags, out);
             }
         }
     }
@@ -10490,99 +10362,188 @@ fn first_unassigned_read(
         }
     }
 
+    /// Scans `e` in a single bottom-up pass, recording read/write events for `cx.name` into `out`
+    /// and returning `(on_true, on_false)` write guarantees for `e`'s boolean outcomes.
     fn expr_events(
         e: &V2Expr,
-        name: &str,
-        user: &dyn Fn(&str) -> bool,
+        cx: &Cx<'_>,
         flags: &FlagWrites,
         out: &mut Vec<Event>,
-    ) {
-        // Short-circuit `&&` / `||`: `rhs` runs only when `lhs` takes its continuing edge, so
-        // writes on `rhs` are not unconditional unless BOTH boolean exits of the whole expression
-        // guarantee a write, and `rhs` sees flags after `lhs`'s mutations.
-        if let V2Expr::Binary {
-            lhs,
-            op: op @ (V2BinOp::And | V2BinOp::Or),
-            rhs,
-            ..
-        } = e
-        {
-            expr_events(lhs, name, user, flags, out);
-            let rhs_runs_when = matches!(op, V2BinOp::And);
-            if !cond_guarantees_write_on(lhs, name, rhs_runs_when, flags) {
+    ) -> (CondWrite, CondWrite) {
+        let (name, user) = (cx.name, cx.user);
+        match e {
+            V2Expr::Bool(_, true) => return (CondWrite::Unknown, CondWrite::Unreachable),
+            V2Expr::Bool(_, false) => return (CondWrite::Unreachable, CondWrite::Unknown),
+            V2Expr::Block { body, .. } => {
+                let mut sub_flags = flags.clone();
+                stmt_events(body, true, cx, &mut sub_flags, out);
+                return (CondWrite::Unreachable, CondWrite::Unreachable);
+            }
+            V2Expr::Closure { .. } => return (CondWrite::Unknown, CondWrite::Unknown),
+            V2Expr::Unary {
+                op: V2UnaryOp::Not,
+                inner,
+                ..
+            } => {
+                let (t, f) = expr_events(inner, cx, flags, out);
+                return (f, t);
+            }
+            // Short-circuit `&&` / `||`: `rhs` runs only when `lhs` takes its continuing edge, so
+            // dead (`Unreachable`) or already-written (`Written`) edges skip `rhs` read reporting,
+            // and `rhs` sees flags invalidated by `lhs`.
+            V2Expr::Binary {
+                lhs,
+                op: op @ (V2BinOp::And | V2BinOp::Or),
+                rhs,
+                ..
+            } => {
+                let (lt, lf) = expr_events(lhs, cx, flags, out);
                 let mut rhs_flags = flags.clone();
                 invalidate_mutated_expr_flags(lhs, &mut rhs_flags);
                 let mut rhs_ev = Vec::new();
-                expr_events(rhs, name, user, &rhs_flags, &mut rhs_ev);
-                if let Some(Event::Read(at)) = rhs_ev.first() {
+                let (rt, rf) = expr_events(rhs, cx, &rhs_flags, &mut rhs_ev);
+                let rhs_entry = if matches!(op, V2BinOp::And) { lt } else { lf };
+                if rhs_entry == CondWrite::Unknown
+                    && let Some(Event::Read(at)) = rhs_ev.first()
+                {
                     out.push(Event::Read(*at));
                 }
+                let res = if matches!(op, V2BinOp::And) {
+                    (lt.seq(rt), lf.merge(lt.seq(rf)))
+                } else {
+                    (lt.merge(lf.seq(rt)), lf.seq(rf))
+                };
+                if res.0.merge(res.1) == CondWrite::Written {
+                    out.push(Event::Write);
+                }
+                return res;
             }
-            if cond_write_on(e, name, true, flags).merge(cond_write_on(e, name, false, flags))
-                == CondWrite::Written
-            {
-                out.push(Event::Write);
+            // `expr?` exits on false, so any write guaranteed on `expr == true` holds on fallthrough.
+            V2Expr::Try { inner, .. } => {
+                let (t, _) = expr_events(inner, cx, flags, out);
+                if t == CondWrite::Written {
+                    out.push(Event::Write);
+                }
+                return (t, t);
             }
-            return;
-        }
-        // `expr?` exits on false, so any write guaranteed on `expr == true` holds on fallthrough.
-        if let V2Expr::Try { inner, .. } = e {
-            expr_events(inner, name, user, flags, out);
-            if cond_guarantees_write_on(inner, name, true, flags) {
-                out.push(Event::Write);
-            }
-            return;
-        }
-        // Expression `if c { a } else { b }`: each arm sees the condition edge that enters it
-        // and flags after `cond`'s mutations.
-        if let V2Expr::If {
-            cond,
-            then_value,
-            else_value,
-            ..
-        } = e
-        {
-            expr_events(cond, name, user, flags, out);
-            let mut arm_flags = flags.clone();
-            invalidate_mutated_expr_flags(cond, &mut arm_flags);
-            let then_w = if cond_guarantees_write_on(cond, name, true, flags) {
-                true
-            } else {
-                let mut ev = Vec::new();
-                expr_events(then_value, name, user, &arm_flags, &mut ev);
-                if let Some(Event::Read(at)) = ev.first() {
+            // Expression `if c { a } else { b }`: each arm sees the condition edge that enters it
+            // and flags invalidated by `cond`.
+            V2Expr::If {
+                cond,
+                then_value,
+                else_value,
+                ..
+            } => {
+                let (ct, cf) = expr_events(cond, cx, flags, out);
+                let mut arm_flags = flags.clone();
+                invalidate_mutated_expr_flags(cond, &mut arm_flags);
+                let mut t_ev = Vec::new();
+                let (tt, tf) = expr_events(then_value, cx, &arm_flags, &mut t_ev);
+                if ct == CondWrite::Unknown
+                    && let Some(Event::Read(at)) = t_ev.first()
+                {
                     out.push(Event::Read(*at));
                 }
-                matches!(ev.first(), Some(Event::Write))
-            };
-            let else_w = if cond_guarantees_write_on(cond, name, false, flags) {
-                true
-            } else {
-                let mut ev = Vec::new();
-                expr_events(else_value, name, user, &arm_flags, &mut ev);
-                if let Some(Event::Read(at)) = ev.first() {
+                let mut e_ev = Vec::new();
+                let (et, ef) = expr_events(else_value, cx, &arm_flags, &mut e_ev);
+                if cf == CondWrite::Unknown
+                    && let Some(Event::Read(at)) = e_ev.first()
+                {
                     out.push(Event::Read(*at));
                 }
-                matches!(ev.first(), Some(Event::Write))
-            };
-            if then_w && else_w {
-                out.push(Event::Write);
+                let then_w = match ct {
+                    CondWrite::Unreachable => CondWrite::Unreachable,
+                    CondWrite::Written => CondWrite::Written,
+                    CondWrite::Unknown => {
+                        if matches!(t_ev.first(), Some(Event::Write)) {
+                            CondWrite::Written
+                        } else if matches!(then_value.as_ref(), V2Expr::Block { .. }) {
+                            CondWrite::Unreachable
+                        } else {
+                            CondWrite::Unknown
+                        }
+                    }
+                };
+                let else_w = match cf {
+                    CondWrite::Unreachable => CondWrite::Unreachable,
+                    CondWrite::Written => CondWrite::Written,
+                    CondWrite::Unknown => {
+                        if matches!(e_ev.first(), Some(Event::Write)) {
+                            CondWrite::Written
+                        } else if matches!(else_value.as_ref(), V2Expr::Block { .. }) {
+                            CondWrite::Unreachable
+                        } else {
+                            CondWrite::Unknown
+                        }
+                    }
+                };
+                if then_w.merge(else_w) == CondWrite::Written {
+                    out.push(Event::Write);
+                }
+                return (ct.seq(tt).merge(cf.seq(et)), ct.seq(tf).merge(cf.seq(ef)));
             }
-            return;
-        }
-        // Closure bodies run conditionally per event and are scanned by `stmt_events`.
-        if matches!(e, V2Expr::Closure { .. }) {
-            return;
+            // Expression `match scrutinee { ... }`: invalidate flags mutated by `scrutinee`,
+            // isolate each arm's events so one arm's write cannot escape to the enclosing scan,
+            // and join write guarantees across all arms.
+            V2Expr::Match {
+                scrutinee, arms, ..
+            } => {
+                let (st, sf) = expr_events(scrutinee, cx, flags, out);
+                let scrut_wrote = st.merge(sf) == CondWrite::Written;
+                let mut arm_flags = flags.clone();
+                invalidate_mutated_expr_flags(scrutinee, &mut arm_flags);
+                if arms.is_empty() {
+                    return if scrut_wrote {
+                        (CondWrite::Written, CondWrite::Written)
+                    } else {
+                        (CondWrite::Unknown, CondWrite::Unknown)
+                    };
+                }
+                let mut res_t = CondWrite::Unreachable;
+                let mut res_f = CondWrite::Unreachable;
+                let mut all_w = CondWrite::Unreachable;
+                for arm in arms {
+                    let mut a_ev = Vec::new();
+                    let (at, af) = expr_events(&arm.value, cx, &arm_flags, &mut a_ev);
+                    if !scrut_wrote && let Some(Event::Read(pos)) = a_ev.first() {
+                        out.push(Event::Read(*pos));
+                    }
+                    let arm_w = if scrut_wrote || matches!(a_ev.first(), Some(Event::Write)) {
+                        CondWrite::Written
+                    } else if matches!(arm.value, V2Expr::Block { .. }) {
+                        CondWrite::Unreachable
+                    } else {
+                        CondWrite::Unknown
+                    };
+                    all_w = all_w.merge(arm_w);
+                    res_t = res_t.merge(if scrut_wrote {
+                        CondWrite::Written.seq(at)
+                    } else {
+                        at
+                    });
+                    res_f = res_f.merge(if scrut_wrote {
+                        CondWrite::Written.seq(af)
+                    } else {
+                        af
+                    });
+                }
+                if all_w == CondWrite::Written {
+                    out.push(Event::Write);
+                }
+                return (res_t, res_f);
+            }
+            _ => {}
         }
         if let Some(chain) = crate::v2::lower::extract_builder_chain(e) {
             // `SetToNext::...step(&mut cursor)` reads `cursor` before writing it.
             if chain.noun == "SetToNext" && chain.terminal == "step" {
+                let mut writes_name = false;
                 for a in chain.ctor_args {
-                    expr_events(&a.value, name, user, flags, out);
+                    expr_events(&a.value, cx, flags, out);
                 }
                 for &(_, margs, _, _) in &chain.modifiers {
                     for a in margs {
-                        expr_events(&a.value, name, user, flags, out);
+                        expr_events(&a.value, cx, flags, out);
                     }
                 }
                 for a in chain.terminal_args {
@@ -10591,16 +10552,21 @@ fn first_unassigned_read(
                     {
                         out.push(Event::Read(inner.span()));
                         out.push(Event::Write);
+                        writes_name = true;
                     } else {
-                        expr_events(&a.value, name, user, flags, out);
+                        expr_events(&a.value, cx, flags, out);
                     }
                 }
-                return;
+                return if writes_name {
+                    (CondWrite::Written, CondWrite::Written)
+                } else {
+                    (CondWrite::Unknown, CondWrite::Unknown)
+                };
             }
             // `CreateObject::...at(here)` is a mode name, not a variable read.
             if chain.noun == "CreateObject" {
                 for a in chain.ctor_args {
-                    expr_events(&a.value, name, user, flags, out);
+                    expr_events(&a.value, cx, flags, out);
                 }
                 for &(m, margs, _, _) in &chain.modifiers {
                     if matches!(m, "at" | "mode")
@@ -10609,37 +10575,41 @@ fn first_unassigned_read(
                         continue;
                     }
                     for a in margs {
-                        expr_events(&a.value, name, user, flags, out);
+                        expr_events(&a.value, cx, flags, out);
                     }
                 }
                 for a in chain.terminal_args {
-                    expr_events(&a.value, name, user, flags, out);
+                    expr_events(&a.value, cx, flags, out);
                 }
-                return;
+                return (CondWrite::Unknown, CondWrite::Unknown);
             }
             // `Rel::...try_get(&mut x)` writes `x` only when it returns true.
             if chain.noun == "Rel"
                 && chain.terminal == "try_get"
                 && builder_has_mut_out(&chain, name)
             {
-                scan_builder_non_out_args(&chain, name, user, flags, out);
-                return;
+                scan_builder_non_out_args(&chain, cx, flags, out);
+                return (CondWrite::Written, CondWrite::Unknown);
             }
-            // `Anim::...step(&mut x)` / `.play(&mut x)` / `.play_events(&mut x, ..)` only write
-            // `x` when an event actually fires; completion can occur without writing `x` (e.g.,
-            // clip 0, `events(0)`, or resuming an already-playing clip whose events were consumed).
+            // `Anim::...step(&mut x)` writes `x` only on the event (`false`) edge;
+            // `Anim::...play(&mut x)` / `.play_events(&mut x, ..)` can complete without writing
+            // `x` (e.g., clip 0, `events(0)`, or resuming an already-playing clip).
             if chain.noun == "Anim"
                 && matches!(chain.terminal, "step" | "play" | "play_events")
                 && builder_has_mut_out(&chain, name)
             {
-                scan_builder_non_out_args(&chain, name, user, flags, out);
-                return;
+                scan_builder_non_out_args(&chain, cx, flags, out);
+                return if chain.terminal == "step" {
+                    (CondWrite::Unknown, CondWrite::Written)
+                } else {
+                    (CondWrite::Unknown, CondWrite::Unknown)
+                };
             }
             // Any other builder chain with `&mut name`: scan arguments before recording the write.
             if builder_has_mut_out(&chain, name) {
-                scan_builder_non_out_args(&chain, name, user, flags, out);
+                scan_builder_non_out_args(&chain, cx, flags, out);
                 out.push(Event::Write);
-                return;
+                return (CondWrite::Written, CondWrite::Written);
             }
         }
         // `inc_lt(&mut x, n)` / `dec_gt(&mut x, n)` reads `x` before writing it.
@@ -10648,6 +10618,7 @@ fn first_unassigned_read(
             && matches!(f.as_str(), "inc_lt" | "dec_gt")
             && !user(f)
         {
+            let mut writes_name = false;
             for (k, a) in args.iter().enumerate() {
                 if k == 0
                     && let V2Expr::MutRef { inner, .. } = &a.value
@@ -10655,15 +10626,20 @@ fn first_unassigned_read(
                 {
                     out.push(Event::Read(inner.span()));
                     out.push(Event::Write);
+                    writes_name = true;
                 } else {
-                    expr_events(&a.value, name, user, flags, out);
+                    expr_events(&a.value, cx, flags, out);
                 }
             }
-            return;
+            return if writes_name {
+                (CondWrite::Written, CondWrite::Written)
+            } else {
+                (CondWrite::Unknown, CondWrite::Unknown)
+            };
         }
         // Call arguments are evaluated before the call writes any `&mut name` out-parameter.
         if let V2Expr::Call { callee, args, .. } = e {
-            expr_events(callee, name, user, flags, out);
+            expr_events(callee, cx, flags, out);
             let mut writes_name = false;
             for a in args {
                 if let V2Expr::MutRef { inner, .. } = &a.value
@@ -10671,26 +10647,49 @@ fn first_unassigned_read(
                 {
                     writes_name = true;
                 } else {
-                    expr_events(&a.value, name, user, flags, out);
+                    expr_events(&a.value, cx, flags, out);
                 }
             }
             if writes_name {
                 out.push(Event::Write);
+                return (CondWrite::Written, CondWrite::Written);
             }
-            return;
+            return (CondWrite::Unknown, CondWrite::Unknown);
         }
         if let V2Expr::MutRef { inner, .. } = e
             && is_ident(inner, name)
         {
             out.push(Event::Write);
-            return;
+            return (CondWrite::Written, CondWrite::Written);
         }
-        if is_ident(e, name) {
-            out.push(Event::Read(e.span()));
-            return;
+        if let V2Expr::Ident(_, id) = e {
+            if id == name {
+                out.push(Event::Read(e.span()));
+                return (CondWrite::Unknown, CondWrite::Unknown);
+            }
+            let (t, f) = flags.get(id.as_str()).copied().unwrap_or((false, false));
+            return (
+                if t {
+                    CondWrite::Written
+                } else {
+                    CondWrite::Unknown
+                },
+                if f {
+                    CondWrite::Written
+                } else {
+                    CondWrite::Unknown
+                },
+            );
         }
+        let mut any_wrote = false;
         for c in subexprs(e) {
-            expr_events(c, name, user, flags, out);
+            let (ct, cf) = expr_events(c, cx, flags, out);
+            any_wrote |= ct.merge(cf) == CondWrite::Written;
+        }
+        if any_wrote {
+            (CondWrite::Written, CondWrite::Written)
+        } else {
+            (CondWrite::Unknown, CondWrite::Unknown)
         }
     }
 
@@ -10735,7 +10734,7 @@ fn first_unassigned_read(
         flags: &mut FlagWrites,
         out: &mut Vec<Event>,
     ) {
-        let (name, user) = (cx.name, cx.user);
+        let name = cx.name;
         let mut deferred_write = false;
         for (i, s) in list.iter().enumerate() {
             match s {
@@ -10745,7 +10744,7 @@ fn first_unassigned_read(
                     value,
                     ..
                 } if is_ident(target, name) => {
-                    expr_events(value, name, user, flags, out);
+                    expr_events(value, cx, flags, out);
                     out.push(Event::Write);
                     invalidate_mutated_flags(s, flags);
                 }
@@ -10755,9 +10754,8 @@ fn first_unassigned_read(
                     value,
                     ..
                 } => {
-                    expr_events(value, name, user, flags, out);
-                    let on_t = cond_guarantees_write_on(value, name, true, flags);
-                    let on_f = cond_guarantees_write_on(value, name, false, flags);
+                    let (wt, wf) = expr_events(value, cx, flags, out);
+                    let (on_t, on_f) = (wt == CondWrite::Written, wf == CondWrite::Written);
                     invalidate_mutated_flags(s, flags);
                     if on_t || on_f {
                         flags.insert(dst.clone(), (on_t, on_f));
@@ -10774,26 +10772,44 @@ fn first_unassigned_read(
                 // A new binding of the name ends this one's scope for what follows.
                 // Its initializer, and the diverging branches in it, run first and see this
                 // binding.
-                V2Stmt::Let { name: n, init, .. } | V2Stmt::LetSome { name: n, init, .. }
-                    if n == name =>
-                {
-                    expr_events(init, name, user, flags, out);
-                    for b in stmt_blocks(s) {
-                        let mut sub_flags = flags.clone();
-                        stmt_events(b, true, cx, &mut sub_flags, out);
+                V2Stmt::Let { name: n, init, .. } if n == name => {
+                    let mut init_ev = Vec::new();
+                    expr_events(init, cx, flags, &mut init_ev);
+                    scan_expr_closures(init, cx, flags, &mut init_ev);
+                    let wrote_in_diverging = init_ev.is_empty()
+                        && crate::v2::specialize::init_blocks(init)
+                            .into_iter()
+                            .any(|b| {
+                                let mut b_ev = Vec::new();
+                                let mut sub_flags = flags.clone();
+                                invalidate_mutated_expr_flags(init, &mut sub_flags);
+                                stmt_events(b, true, cx, &mut sub_flags, &mut b_ev);
+                                matches!(b_ev.first(), Some(Event::Write))
+                            });
+                    out.extend(init_ev);
+                    if wrote_in_diverging {
+                        out.push(Event::Write);
                     }
                     out.push(Event::Shadow);
                     invalidate_mutated_flags(s, flags);
                 }
+                V2Stmt::LetSome {
+                    name: n,
+                    init,
+                    else_body,
+                    ..
+                } if n == name => {
+                    expr_events(init, cx, flags, out);
+                    let mut sub_flags = flags.clone();
+                    invalidate_mutated_expr_flags(init, &mut sub_flags);
+                    stmt_events(else_body, true, cx, &mut sub_flags, out);
+                    out.push(Event::Shadow);
+                    invalidate_mutated_flags(s, flags);
+                }
                 V2Stmt::Let { name: n, init, .. } => {
-                    expr_events(init, name, user, flags, out);
+                    let (wt, wf) = expr_events(init, cx, flags, out);
                     scan_expr_closures(init, cx, flags, out);
-                    for b in crate::v2::specialize::init_blocks(init) {
-                        let mut sub_flags = flags.clone();
-                        stmt_events(b, true, cx, &mut sub_flags, out);
-                    }
-                    let on_t = cond_guarantees_write_on(init, name, true, flags);
-                    let on_f = cond_guarantees_write_on(init, name, false, flags);
+                    let (on_t, on_f) = (wt == CondWrite::Written, wf == CondWrite::Written);
                     invalidate_mutated_flags(s, flags);
                     if n != "_" && (on_t || on_f) {
                         flags.insert(n.clone(), (on_t, on_f));
@@ -10820,8 +10836,9 @@ fn first_unassigned_read(
                     else_body,
                     ..
                 } if n == name => {
-                    expr_events(init, name, user, flags, out);
+                    expr_events(init, cx, flags, out);
                     let mut sub_flags = flags.clone();
+                    invalidate_mutated_expr_flags(init, &mut sub_flags);
                     stmt_events(else_body, true, cx, &mut sub_flags, out);
                     invalidate_mutated_flags(s, flags);
                 }
@@ -10846,9 +10863,8 @@ fn first_unassigned_read(
                     else_body,
                     ..
                 } => {
-                    expr_events(cond, name, user, flags, out);
-                    let on_t = cond_guarantees_write_on(cond, name, true, flags);
-                    let on_f = cond_guarantees_write_on(cond, name, false, flags);
+                    let (wt, wf) = expr_events(cond, cx, flags, out);
+                    let (on_t, on_f) = (wt == CondWrite::Written, wf == CondWrite::Written);
                     let mut branch_flags = flags.clone();
                     invalidate_mutated_expr_flags(cond, &mut branch_flags);
                     match (on_t, on_f) {
@@ -10886,6 +10902,40 @@ fn first_unassigned_read(
                     }
                     invalidate_mutated_flags(s, flags);
                 }
+                // `match scrutinee { arms }`: invalidate flags mutated by `scrutinee`, isolate
+                // each arm's writes so a partial-arm write cannot escape, and only emit a
+                // post-match `Write` when exhaustive and every arm writes or leaves.
+                V2Stmt::Match {
+                    scrutinee, arms, ..
+                } => {
+                    let (st, sf) = expr_events(scrutinee, cx, flags, out);
+                    let scrut_wrote = st.merge(sf) == CondWrite::Written;
+                    let mut arm_flags = flags.clone();
+                    invalidate_mutated_expr_flags(scrutinee, &mut arm_flags);
+                    let exhaustive = arms
+                        .iter()
+                        .any(|a| matches!(a.pattern, MatchPattern::Wildcard(_)))
+                        || crate::v2::lower::extract_builder_chain(scrutinee)
+                            .is_some_and(|c| c.noun == "Dialog" && c.terminal == "show");
+                    let mut all_arms_write_or_leave = exhaustive && !arms.is_empty();
+                    for arm in arms {
+                        let mut a_ev = Vec::new();
+                        let mut f = arm_flags.clone();
+                        stmt_events(&arm.body, true, cx, &mut f, &mut a_ev);
+                        if !scrut_wrote && let Some(Event::Read(at)) = a_ev.first() {
+                            out.push(Event::Read(*at));
+                        }
+                        let arm_leaves = !arm.body.is_empty()
+                            && !cx.raw_edges
+                            && arm.body.iter().any(stmt_leaves);
+                        all_arms_write_or_leave &=
+                            arm_leaves || matches!(a_ev.first(), Some(Event::Write));
+                    }
+                    if !scrut_wrote && all_arms_write_or_leave {
+                        out.push(Event::Write);
+                    }
+                    invalidate_mutated_flags(s, flags);
+                }
                 // `while cond { body }`: `body` sees writes guaranteed on `cond == true`; after
                 // the loop, `name` is initialized only when `cond == false` guarantees a write
                 // and no `break` can skip that exit without writing `name`.
@@ -10897,9 +10947,8 @@ fn first_unassigned_read(
                     for bs in body {
                         invalidate_mutated_flags(bs, &mut loop_flags);
                     }
-                    expr_events(cond, name, user, &loop_flags, out);
-                    let on_t = cond_guarantees_write_on(cond, name, true, &loop_flags);
-                    let on_f = cond_guarantees_write_on(cond, name, false, &loop_flags);
+                    let (wt, wf) = expr_events(cond, cx, &loop_flags, out);
+                    let (on_t, on_f) = (wt == CondWrite::Written, wf == CondWrite::Written);
                     if on_t || on_f {
                         if !on_t {
                             let mut body_ev = Vec::new();
@@ -10923,29 +10972,42 @@ fn first_unassigned_read(
                 V2Stmt::ForEach {
                     body, else_body, ..
                 } => {
-                    for e in stmt_exprs(s) {
-                        expr_events(e, name, user, flags, out);
-                    }
                     let mut loop_flags = flags.clone();
+                    for e in stmt_exprs(s) {
+                        expr_events(e, cx, &loop_flags, out);
+                        invalidate_mutated_expr_flags(e, &mut loop_flags);
+                    }
+                    let mut else_flags = loop_flags.clone();
                     for bs in body {
                         invalidate_mutated_flags(bs, &mut loop_flags);
                     }
-                    stmt_events(body, true, cx, &mut loop_flags, out);
+                    // A `for` loop may run zero times: forward an unassigned read, never let a
+                    // conditional body write escape as guaranteed post-loop initialization.
+                    let mut body_ev = Vec::new();
+                    stmt_events(body, true, cx, &mut loop_flags, &mut body_ev);
+                    if let Some(Event::Read(at)) = body_ev.first() {
+                        out.push(Event::Read(*at));
+                    }
                     if let Some(eb) = else_body {
-                        let mut else_flags = flags.clone();
-                        stmt_events(eb, true, cx, &mut else_flags, out);
+                        let mut else_ev = Vec::new();
+                        stmt_events(eb, true, cx, &mut else_flags, &mut else_ev);
+                        if let Some(Event::Read(at)) = else_ev.first() {
+                            out.push(Event::Read(*at));
+                        }
                     }
                     invalidate_mutated_flags(s, flags);
                 }
                 other => {
+                    let mut block_flags = flags.clone();
                     for e in stmt_exprs(other) {
-                        expr_events(e, name, user, flags, out);
+                        expr_events(e, cx, &block_flags, out);
+                        invalidate_mutated_expr_flags(e, &mut block_flags);
                     }
                     if let V2Stmt::Expr { expr, .. } = other {
-                        scan_expr_closures(expr, cx, flags, out);
+                        scan_expr_closures(expr, cx, &block_flags, out);
                     } else {
                         for b in stmt_blocks(other) {
-                            let mut sub_flags = flags.clone();
+                            let mut sub_flags = block_flags.clone();
                             stmt_events(b, true, cx, &mut sub_flags, out);
                         }
                     }
@@ -10966,11 +11028,6 @@ fn first_unassigned_read(
         if deferred_write {
             out.push(Event::Write);
         }
-    }
-    struct Cx<'a> {
-        name: &'a str,
-        user: &'a dyn Fn(&str) -> bool,
-        raw_edges: bool,
     }
     let mut events = Vec::new();
     let mut flags = FlagWrites::new();

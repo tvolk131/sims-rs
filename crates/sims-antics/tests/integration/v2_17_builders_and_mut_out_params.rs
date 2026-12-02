@@ -1190,3 +1190,182 @@ object "Anim Continue Cursor" {
         "reading x after Anim::play_events(&mut x, ..) must warn"
     );
 }
+
+#[test]
+fn round4_review_p1_p2_and_p3_regressions() {
+    // R4-P1-1: Discarded jumps (`if false { stack_obj = self; break/continue; }`) do not leak
+    // cursor facts into enclosing anim handlers, labelled blocks, or `while` loops.
+    compile_ok(
+        r#"
+object "Discarded Jumps Clean" {
+    guid: 0x7E00_0475;
+    #[bhav(id = 4096)]
+    fn probe(&self, sim: Sim, cond: bool) {
+        stack_obj = sim;
+        Anim::new(1).events(2).play_events(|_ev| {
+            if false {
+                stack_obj = self;
+                break;
+            }
+        });
+        stack_obj.attr[0] = 1;
+        'b: {
+            if false {
+                stack_obj = self;
+                break 'b;
+            }
+        }
+        stack_obj.attr[0] = 2;
+        while cond {
+            stack_obj.attr[0] = 3;
+            if false {
+                stack_obj = self;
+                continue;
+            }
+            break;
+        }
+        stack_obj.attr[0] = 4;
+    }
+}
+"#,
+    );
+
+    // R4-P1-2: Range loops propagate live `break` and `continue` cursor facts.
+    let err_range_break = compile_err(
+        r#"
+object "Range Break Cursor" {
+    guid: 0x7E00_0476;
+    #[bhav(id = 4096)]
+    fn probe(&self, sim: Sim, cond: bool) {
+        stack_obj = sim;
+        for _i in 0..3 {
+            if cond {
+                stack_obj = self;
+                break;
+            }
+            stack_obj = sim;
+        }
+        stack_obj.attr[0] = 1;
+    }
+}
+"#,
+    );
+    assert!(
+        err_range_break.contains("&self") || err_range_break.contains("immutable"),
+        "expected &self rejection after range loop `break` with `stack_obj = self`: {err_range_break}"
+    );
+
+    let err_range_continue = compile_err(
+        r#"
+object "Range Continue Cursor" {
+    guid: 0x7E00_0477;
+    #[bhav(id = 4096)]
+    fn probe(&self, sim: Sim, cond: bool) {
+        stack_obj = sim;
+        for _i in 0..3 {
+            stack_obj.attr[0] = 1;
+            if cond {
+                stack_obj = self;
+                continue;
+            }
+            stack_obj = sim;
+        }
+    }
+}
+"#,
+    );
+    assert!(
+        err_range_continue.contains("&self") || err_range_continue.contains("immutable"),
+        "expected &self rejection on next iteration after range loop `continue`: {err_range_continue}"
+    );
+
+    let lint_has_uninit = |extra: &str, body: &str| {
+        let src = format!(
+            "{extra}\nobject \"R4 Lint Probe\" {{\n    guid: 0x7E00_0478;\n    #[bhav(id = 4096)]\n    fn probe(&mut self, sim: Sim, ready: bool, n: i16) -> bool {{\n{body}\n    }}\n}}\n"
+        );
+        lint_v2_source(&src, "r4_lint.antics")
+            .expect("lint ok")
+            .iter()
+            .any(|d| d.rule == "uninitialized_local_read")
+    };
+
+    // R4-P2-1: Scrutinee / `for` bound / `if` initializer mutations invalidate stored flags.
+    assert!(
+        lint_has_uninit(
+            "fn bump(v: &mut bool) -> i16 { *v = true; 0 }",
+            "        let x: i16;\n        let ok = Rel::from_me().try_get(&mut x);\n        match bump(&mut ok) {\n            0 => {\n                if ok {\n                    return x > 0;\n                }\n            }\n            _ => {}\n        }\n        false"
+        ),
+        "match stmt scrutinee mutating ok must invalidate ok in arms"
+    );
+    assert!(
+        lint_has_uninit(
+            "fn bump(v: &mut bool) -> i16 { *v = true; 0 }",
+            "        let x: i16;\n        let ok = Rel::from_me().try_get(&mut x);\n        let _v = match bump(&mut ok) {\n            0 => if ok { x } else { 0 },\n            _ => 0,\n        };\n        false"
+        ),
+        "match expr scrutinee mutating ok must invalidate ok in arms"
+    );
+    assert!(
+        lint_has_uninit(
+            "fn bump(v: &mut bool) -> i16 { *v = true; 2 }",
+            "        let x: i16;\n        let ok = Rel::from_me().try_get(&mut x);\n        for _i in 0..bump(&mut ok) {\n            if ok {\n                return x > 0;\n            }\n        }\n        false"
+        ),
+        "for bound mutating ok must invalidate ok in loop body"
+    );
+    assert!(
+        lint_has_uninit(
+            "fn flip(v: &mut bool) -> bool { *v = true; true }",
+            "        let x: i16;\n        let ok = Rel::from_me().try_get(&mut x);\n        let _v = if flip(&mut ok) {\n            if ok {\n                return x > 0;\n            }\n            return false;\n        } else {\n            0\n        };\n        false"
+        ),
+        "if-expr cond mutating ok must invalidate ok in diverging arm"
+    );
+
+    // R4-P2-2: Conditional short-circuit writes inside one match arm or a 0-iteration `for` body
+    // must not escape to suppress a later uninitialized read.
+    assert!(
+        lint_has_uninit(
+            "",
+            "        let x: i16;\n        match n {\n            0 => {\n                let _ = true && Rel::from_me().get(&mut x);\n            }\n            _ => {}\n        }\n        x > 0"
+        ),
+        "write in one match stmt arm must not suppress post-match uninitialized read"
+    );
+    assert!(
+        lint_has_uninit(
+            "",
+            "        let x: i16;\n        let _v = match n {\n            0 => true && Rel::from_me().get(&mut x),\n            _ => false,\n        };\n        x > 0"
+        ),
+        "write in one match expr arm must not suppress post-match uninitialized read"
+    );
+    assert!(
+        lint_has_uninit(
+            "",
+            "        let x: i16;\n        for _i in 0..n {\n            let _ = true && Rel::from_me().get(&mut x);\n        }\n        x > 0"
+        ),
+        "write in potentially 0-iteration for loop must not suppress post-loop uninitialized read"
+    );
+
+    // R4-P2-3: Deeply nested alternating `&&`/`||` stays linear-time (60 levels would be 2^60
+    // if recomputed exponentially).
+    let mut chain = String::from("ready");
+    for i in 0..60 {
+        let op = if i % 2 == 0 { "&&" } else { "||" };
+        chain = format!("({chain} {op} ready)");
+    }
+    assert!(
+        !lint_has_uninit(
+            "",
+            &format!(
+                "        let x: i16 = 0;\n        if {chain} {{ return x > 0; }}\n        false"
+            )
+        ),
+        "deep alternating boolean chain should lint cleanly in linear time"
+    );
+
+    // R4-P3: Dead short-circuit operands (`false && x > 0`, `true || x > 0`) do not warn.
+    assert!(
+        !lint_has_uninit(
+            "",
+            "        let x: i16;\n        while false && x > 0 {}\n        false"
+        ),
+        "dead RHS of `false && x > 0` must not trigger uninitialized_local_read"
+    );
+}

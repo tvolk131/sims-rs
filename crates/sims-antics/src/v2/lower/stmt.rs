@@ -886,14 +886,27 @@ impl<'a> TreeLowerer<'a> {
                 self.next_ignores_last_result = continue_ignores;
                 let res = self.lower_stmts(body);
                 self.next_ignores_last_result = after_loop;
+                let jf = self.cleanup_scopes.last().expect("foreach scope balanced");
+                let (break_stack_self, break_cursor_moved, cont_stack_self, cont_cursor_moved) = (
+                    jf.break_stack_obj_may_be_self,
+                    jf.break_cursor_moved_here,
+                    jf.continue_stack_obj_may_be_self,
+                    jf.continue_cursor_moved_here,
+                );
                 let pop_res = self.pop_scope_and_run_cleanups();
                 res.and(pop_res)?;
-                self.stack_obj_may_be_self |= before_foreach_stack_self;
-                self.cursor_moved_here |= before_foreach_cursor_moved;
+                let backedge_stack_self =
+                    before_foreach_stack_self || self.stack_obj_may_be_self || cont_stack_self;
+                let backedge_cursor_moved =
+                    before_foreach_cursor_moved || self.cursor_moved_here || cont_cursor_moved;
+                let exit_stack_self = backedge_stack_self || break_stack_self;
+                let exit_cursor_moved = backedge_cursor_moved || break_cursor_moved;
                 if self.checking_discarded == 0
-                    && ((!before_foreach_stack_self && self.stack_obj_may_be_self)
-                        || (!before_foreach_cursor_moved && self.cursor_moved_here))
+                    && ((!before_foreach_stack_self && backedge_stack_self)
+                        || (!before_foreach_cursor_moved && backedge_cursor_moved))
                 {
+                    self.stack_obj_may_be_self = backedge_stack_self;
+                    self.cursor_moved_here = backedge_cursor_moved;
                     self.check_discarded(|this| {
                         this.push_scope(ScopeFrame {
                             is_loop_body: true,
@@ -935,6 +948,8 @@ impl<'a> TreeLowerer<'a> {
                         r.and(p)
                     })?;
                 }
+                self.stack_obj_may_be_self = exit_stack_self;
+                self.cursor_moved_here = exit_cursor_moved;
                 // The exhaustion block sees the iterator's false result, which a restore store
                 // would replace: restore only if an iteration may leave the stack object moved
                 // (a field read through `item` moves it back itself).
@@ -1746,17 +1761,30 @@ impl<'a> TreeLowerer<'a> {
         self.next_ignores_last_result = true;
         let res = self.lower_stmts(body);
         self.next_ignores_last_result = after_loop;
+        let jf = self.cleanup_scopes.last().expect("repeat scope balanced");
+        let (break_stack_self, break_cursor_moved, cont_stack_self, cont_cursor_moved) = (
+            jf.break_stack_obj_may_be_self,
+            jf.break_cursor_moved_here,
+            jf.continue_stack_obj_may_be_self,
+            jf.continue_cursor_moved_here,
+        );
         let pop_res = self.pop_scope_and_run_cleanups();
         self.line(format!("{counter} += 1;"));
         self.em.dedent();
         self.line("}".to_owned());
         res.and(pop_res)?;
-        self.stack_obj_may_be_self |= before_loop_stack_self;
-        self.cursor_moved_here |= before_loop_cursor_moved;
+        let backedge_stack_self =
+            before_loop_stack_self || self.stack_obj_may_be_self || cont_stack_self;
+        let backedge_cursor_moved =
+            before_loop_cursor_moved || self.cursor_moved_here || cont_cursor_moved;
+        let exit_stack_self = backedge_stack_self || break_stack_self;
+        let exit_cursor_moved = backedge_cursor_moved || break_cursor_moved;
         if self.checking_discarded == 0
-            && ((!before_loop_stack_self && self.stack_obj_may_be_self)
-                || (!before_loop_cursor_moved && self.cursor_moved_here))
+            && ((!before_loop_stack_self && backedge_stack_self)
+                || (!before_loop_cursor_moved && backedge_cursor_moved))
         {
+            self.stack_obj_may_be_self = backedge_stack_self;
+            self.cursor_moved_here = backedge_cursor_moved;
             self.check_discarded(|this| {
                 this.push_scope(ScopeFrame {
                     is_loop_body: true,
@@ -1770,6 +1798,8 @@ impl<'a> TreeLowerer<'a> {
                 r.and(p)
             })?;
         }
+        self.stack_obj_may_be_self = exit_stack_self;
+        self.cursor_moved_here = exit_cursor_moved;
         if let Some(inner_flag) = &cancel_flag
             && let Some((_, outer_flag)) = self.enclosing_cancel_flag()
         {
@@ -1989,6 +2019,13 @@ impl<'a> TreeLowerer<'a> {
         self.next_ignores_last_result = true;
         let res = self.lower_stmts(body);
         self.next_ignores_last_result = after_loop;
+        let jf = self.cleanup_scopes.last().expect("range scope balanced");
+        let (break_stack_self, break_cursor_moved, cont_stack_self, cont_cursor_moved) = (
+            jf.break_stack_obj_may_be_self,
+            jf.break_cursor_moved_here,
+            jf.continue_stack_obj_may_be_self,
+            jf.continue_cursor_moved_here,
+        );
         let pop_res = self.pop_scope_and_run_cleanups();
         self.temp_loops -= in_temp_loop;
         if let Some(step) = &edge_step {
@@ -2001,12 +2038,18 @@ impl<'a> TreeLowerer<'a> {
             self.line("}".to_owned());
         }
         res.and(pop_res)?;
-        self.stack_obj_may_be_self |= before_loop_stack_self;
-        self.cursor_moved_here |= before_loop_cursor_moved;
+        let backedge_stack_self =
+            before_loop_stack_self || self.stack_obj_may_be_self || cont_stack_self;
+        let backedge_cursor_moved =
+            before_loop_cursor_moved || self.cursor_moved_here || cont_cursor_moved;
+        let exit_stack_self = backedge_stack_self || break_stack_self;
+        let exit_cursor_moved = backedge_cursor_moved || break_cursor_moved;
         if self.checking_discarded == 0
-            && ((!before_loop_stack_self && self.stack_obj_may_be_self)
-                || (!before_loop_cursor_moved && self.cursor_moved_here))
+            && ((!before_loop_stack_self && backedge_stack_self)
+                || (!before_loop_cursor_moved && backedge_cursor_moved))
         {
+            self.stack_obj_may_be_self = backedge_stack_self;
+            self.cursor_moved_here = backedge_cursor_moved;
             self.check_discarded(|this| {
                 this.push_scope(ScopeFrame {
                     is_loop_body: true,
@@ -2030,6 +2073,8 @@ impl<'a> TreeLowerer<'a> {
                 r.and(p)
             })?;
         }
+        self.stack_obj_may_be_self = exit_stack_self;
+        self.cursor_moved_here = exit_cursor_moved;
         if temp.is_some() {
             self.check_temp_counter_untouched(start.span(), &iter_var, body_mark, raw_before)?;
         }
