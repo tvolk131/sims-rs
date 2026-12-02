@@ -698,20 +698,20 @@ impl LockstepNode {
         self.last_snapshot_stamped_focus_acquire_seq = self
             .local_player_id
             .and_then(|id| self.applied_peer_focus_acquire_seqs.get(&id).copied());
-        let stamped = self.last_snapshot_stamped_seq;
-        self.peer_in_flight_seqs.retain(|&seq, sent_tick| {
-            if let Some(s) = stamped
-                && seq <= s
-            {
-                return false;
-            }
-            // Any command already sent to transport at or before `at_tick`
-            // without being stamped into the snapshot was either already
-            // processed, dropped while syncing, or lost on a partitioned link.
-            !sent_tick.is_some_and(|st| st <= at_tick)
-        });
+        // Only retire commands explicitly stamped into this snapshot. Any
+        // newer submitted commands may still be sitting in host ingress
+        // (`host_pending_commands`) waiting to be stamped on a post-snapshot
+        // tick; silently lost commands still age out via `step_next_tick`.
+        if let Some(stamped) = self.last_snapshot_stamped_seq {
+            self.peer_in_flight_seqs.retain(|&seq, _| seq > stamped);
+        }
         // Drop buffered batches at or before `at_tick`; keep strictly newer batches.
         self.pending_batches.retain(|&t, _| t > at_tick);
+        // Drop any pre-snapshot `TickAck` still queued in `peer_outbound` so
+        // it cannot flush behind the priority `SnapshotAck(complete=true)` and
+        // trigger a spurious second drift resync on the host.
+        self.peer_outbound
+            .retain(|msg| !matches!(msg, WireMessage::TickAck { .. }));
         self.local_fingerprints.clear();
         self.pending_host_fingerprints.clear();
         self.awaiting_snapshot_id = None;
@@ -1089,8 +1089,31 @@ impl LockstepNode {
         self.pending_batches.insert(tick, batch.clone());
 
         // Queue batch onto every tracked peer's ordered outbound pipeline.
+        // While a peer has an active snapshot transfer (header, chunks, or
+        // catch-up batches still draining), append newly scheduled live ticks
+        // behind `tx.catchup_batches` so live ticks can never overtake the
+        // snapshot or earlier catch-up ticks under backpressure and strand
+        // the syncing peer.
+        let max_catchup = self
+            .session
+            .config
+            .max_buffered_batches()
+            .max(MAX_PEER_OUTBOUND_QUEUE);
         let recipients: Vec<PeerAddress> = self.host_peers_by_addr.keys().cloned().collect();
         for addr in recipients {
+            if let Some(tx) = self
+                .active_snapshot_txs
+                .values_mut()
+                .find(|tx| tx.peer == addr)
+            {
+                if tx.catchup_batches.len() >= max_catchup {
+                    let _ = transport.disconnect(&addr);
+                    self.remove_host_peer(addr, LeaveReason::Disconnected);
+                } else {
+                    tx.catchup_batches.push_back(batch.clone());
+                }
+                continue;
+            }
             if let Some(track) = self.host_peers_by_addr.get_mut(&addr) {
                 track.last_sent_tick = tick;
             }
@@ -1377,6 +1400,7 @@ impl LockstepNode {
             .filter(|(_, b)| b.epoch == self.session.epoch)
             .map(|(_, b)| b.clone())
             .collect();
+        self.active_snapshot_txs.retain(|_, tx| tx.peer != req.peer);
         self.active_snapshot_txs.insert(
             snapshot_id,
             ActiveSnapshotTx {
@@ -2944,6 +2968,8 @@ impl LockstepNode {
     }
 
     fn queue_host_resync(&mut self, peer: PeerAddress, player_id: PlayerId, reason: ResyncReason) {
+        self.active_snapshot_txs.retain(|_, tx| tx.peer != peer);
+        self.pending_snapshots.retain(|_, req| req.peer != peer);
         let sid = self.allocate_snapshot_id();
         if let Some(track) = self.host_peers_by_addr.get_mut(&peer) {
             track.status = PeerStatus::Syncing {
