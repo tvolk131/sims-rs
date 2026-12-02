@@ -203,9 +203,15 @@ pub fn parse_cheat_line_partial(
     let mut last: Option<CheatCommand> = previous.cloned();
 
     for raw_segment in trimmed.split(';') {
+        // `strtok(buf, ";")` (`0x5e65f6`) skips consecutive `;` separators,
+        // whereas a non-empty whitespace-only segment (`"rosebud; ;rosebud"`)
+        // yields zero tokens and stops execution at `0x5e66b3`.
+        if raw_segment.is_empty() {
+            continue;
+        }
         let segment = raw_segment.trim();
         if segment.is_empty() {
-            continue;
+            return (commands, Some(CheatParseError::Empty));
         }
         let mut parts = segment.split_whitespace();
         let Some(head) = parts.next() else {
@@ -682,17 +688,33 @@ impl CheatConsole {
         }
     }
 
-    /// Parses and submits the current input line (`Enter`), updating command
-    /// history, `last_command`, and the feedback line. Returns all valid prefix
-    /// commands parsed before any error (`0x5e65ba..0x5e695a`), plus the first
-    /// [`CheatParseError`] if any segment failed.
-    pub fn submit_partial(&mut self) -> (Vec<CheatCommand>, Option<CheatParseError>) {
+    /// Parses the current input line without mutating `last_command`, history,
+    /// or the input buffer, so the host can execute each command sequentially
+    /// and then commit only the successfully executed prefix via
+    /// [`CheatConsole::commit_submit`] (`0x5e67f4..0x5e6805`).
+    pub fn prepare_submit(
+        &self,
+    ) -> std::result::Result<(String, Vec<CheatCommand>, Option<CheatParseError>), CheatParseError>
+    {
         if !self.open {
-            return (Vec::new(), Some(CheatParseError::Closed));
+            return Err(CheatParseError::Closed);
         }
         let raw = self.input.trim().to_owned();
         let (commands, error) = parse_cheat_line_partial(&raw, self.last_command.as_ref());
+        Ok((raw, commands, error))
+    }
 
+    /// Commits the outcome of a prepared submission: records non-empty `raw`
+    /// in history, advances `last_command` ONLY to the last command in
+    /// `succeeded` (`0x5e6805`), clears the input buffer only when `error` is
+    /// `None`, and sets the feedback line.
+    pub fn commit_submit(
+        &mut self,
+        raw: String,
+        succeeded: &[CheatCommand],
+        error: Option<String>,
+        ok_feedback: Option<ConsoleFeedback>,
+    ) {
         if !raw.is_empty() && self.history.last().map(String::as_str) != Some(raw.as_str()) {
             self.history.push(raw);
             if self.history.len() > MAX_HISTORY {
@@ -702,27 +724,39 @@ impl CheatConsole {
         self.history_index = None;
         self.draft_backup.clear();
 
-        if let Some(last) = commands.last() {
+        if let Some(last) = succeeded.last() {
             self.last_command = Some(last.clone());
         }
 
         match error {
             None => {
-                self.feedback = Some(summarize_commands(&commands));
+                self.feedback = ok_feedback.or_else(|| Some(summarize_commands(succeeded)));
                 self.input.clear();
                 self.cursor = 0;
                 self.reset_blink();
-                (commands, None)
             }
-            Some(err) => {
+            Some(message) => {
                 self.feedback = Some(ConsoleFeedback {
                     kind: FeedbackKind::Error,
-                    message: err.to_string(),
+                    message,
                 });
                 self.reset_blink();
-                (commands, Some(err))
             }
         }
+    }
+
+    /// Parses and submits the current input line (`Enter`), updating command
+    /// history, `last_command`, and the feedback line. Returns all valid prefix
+    /// commands parsed before any error (`0x5e65ba..0x5e695a`), plus the first
+    /// [`CheatParseError`] if any segment failed.
+    pub fn submit_partial(&mut self) -> (Vec<CheatCommand>, Option<CheatParseError>) {
+        let (raw, commands, error) = match self.prepare_submit() {
+            Ok(prepared) => prepared,
+            Err(err) => return (Vec::new(), Some(err)),
+        };
+        let err_msg = error.as_ref().map(ToString::to_string);
+        self.commit_submit(raw, &commands, err_msg, None);
+        (commands, error)
     }
 
     /// Parses and submits the current input line (`Enter`), updating command

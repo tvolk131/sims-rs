@@ -702,10 +702,27 @@ impl Game {
             .collect();
 
         let mode = sims_ui::book::MagicBookMode::for_caller(is_cookbook, caller_age);
-        let magic_history = match (&world.magic_history, caller_family) {
-            (Some(history), Some(fam)) if history.family == i32::from(fam) => history.values,
-            (Some(history), None) => history.values,
-            _ => [0; 6],
+        // `0x511775` -> Global BHAV `#0x01f0` -> `MagicMasterSpells.iff` BHAV
+        // `#0x1005`: read unlocks from the live Magic Controller's current
+        // attributes and verify lot book-object presence in `world`. Fall back
+        // to `World::magic_history` only when `MagicMasterSpells.iff` is absent.
+        let magic_history = if let Some(schema) =
+            sims_ui::book::load_magic_controller_schema(self.hud.install())
+        {
+            schema.effective_magic_history(
+                world
+                    .order
+                    .iter()
+                    .filter_map(|id| world.objects.get(id))
+                    .chain(world.objects.values())
+                    .map(|obj| (obj.guid, obj.attributes.as_slice())),
+            )
+        } else {
+            match (&world.magic_history, caller_family) {
+                (Some(history), Some(fam)) if history.family == i32::from(fam) => history.values,
+                (Some(history), None) => history.values,
+                _ => [0; 6],
+            }
         };
         let options = sims_ui::book::MagicBookOptions {
             expansions_mask: self.hud.install().expansions.0,
@@ -1455,8 +1472,9 @@ impl Game {
         changed
     }
 
-    /// Navigates to the previous page of the open Phonebook (`ArrowLeft`/`PageUp`).
-    pub fn phonebook_prev_page(&mut self) -> bool {
+    /// Moves selection upward by one page (`PageUp`, `0x5f5cfc`), preserving
+    /// relative position within the page and clamping at the first entry.
+    pub fn phonebook_page_up(&mut self) -> bool {
         let size = [
             self.view.size[0].max(1) as u32,
             self.view.size[1].max(1) as u32,
@@ -1464,7 +1482,7 @@ impl Game {
         let changed = self
             .phonebook_snapshot
             .as_ref()
-            .is_some_and(|snap| self.phonebook_dialog.prev_page(size, snap));
+            .is_some_and(|snap| self.phonebook_dialog.select_page_up(size, snap));
         if changed {
             self.hud.play(crate::hud::CLICK);
             self.flush_hud_sounds();
@@ -1472,8 +1490,9 @@ impl Game {
         changed
     }
 
-    /// Navigates to the next page of the open Phonebook (`ArrowRight`/`PageDown`).
-    pub fn phonebook_next_page(&mut self) -> bool {
+    /// Moves selection downward by one page (`PageDown`, `0x5f5cb4`),
+    /// preserving relative position within the page and clamping at the end.
+    pub fn phonebook_page_down(&mut self) -> bool {
         let size = [
             self.view.size[0].max(1) as u32,
             self.view.size[1].max(1) as u32,
@@ -1481,7 +1500,7 @@ impl Game {
         let changed = self
             .phonebook_snapshot
             .as_ref()
-            .is_some_and(|snap| self.phonebook_dialog.next_page(size, snap));
+            .is_some_and(|snap| self.phonebook_dialog.select_page_down(size, snap));
         if changed {
             self.hud.play(crate::hud::CLICK);
             self.flush_hud_sounds();
@@ -1489,16 +1508,38 @@ impl Game {
         changed
     }
 
-    /// Pages the open Phonebook with the mouse wheel (swallowing wheel input so
-    /// the camera underneath does not zoom).
-    pub fn phonebook_wheel(&mut self, delta_y: f64) -> bool {
-        if delta_y > 0.0 {
-            self.phonebook_prev_page()
-        } else if delta_y < 0.0 {
-            self.phonebook_next_page()
-        } else {
-            false
+    /// Moves selection to the first contact in the open Phonebook (`Home`, `0x5f5c70`).
+    pub fn phonebook_home(&mut self) -> bool {
+        let size = [
+            self.view.size[0].max(1) as u32,
+            self.view.size[1].max(1) as u32,
+        ];
+        let changed = self
+            .phonebook_snapshot
+            .as_ref()
+            .is_some_and(|snap| self.phonebook_dialog.select_home(size, snap));
+        if changed {
+            self.hud.play(crate::hud::CLICK);
+            self.flush_hud_sounds();
         }
+        changed
+    }
+
+    /// Moves selection to the last contact in the open Phonebook (`End`, `0x5f5c92`).
+    pub fn phonebook_end(&mut self) -> bool {
+        let size = [
+            self.view.size[0].max(1) as u32,
+            self.view.size[1].max(1) as u32,
+        ];
+        let changed = self
+            .phonebook_snapshot
+            .as_ref()
+            .is_some_and(|snap| self.phonebook_dialog.select_end(size, snap));
+        if changed {
+            self.hud.play(crate::hud::CLICK);
+            self.flush_hud_sounds();
+        }
+        changed
     }
 
     /// Calls the Phonebook's selected neighbor (`Enter`).

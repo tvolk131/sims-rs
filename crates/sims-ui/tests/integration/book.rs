@@ -231,6 +231,11 @@ fn reference_book_renders_across_viewports_and_live_install() {
         "expected real spellbook catalog entries"
     );
     assert!(recipes.len() >= 6, "expected real cookbook catalog entries");
+    let schema = sims_ui::book::load_magic_controller_schema(&install)
+        .expect("Complete Collection must expose MagicMasterSpells controller schema");
+    assert_ne!(schema.controller_guid, 0);
+    assert_eq!(schema.spellbook_guids.len(), 2);
+    assert_eq!(schema.cookbook_guids.len(), 1);
     // Render native 620x400 Magic Book chrome with category art (`90..=94`).
     let mut magic_snap = sample_snapshot();
     magic_snap.use_magic_book_chrome = true;
@@ -533,4 +538,89 @@ fn magic_book_modes_ordering_filtering_and_locked_masking_match_191() {
     dlg.reopen_preserving_state();
     assert!(dlg.is_open());
     assert_eq!(dlg.page(), 1);
+
+    // Live controller schema & BHAV #0x1005 object-presence gating (`0x511775` -> `#0x01f0`).
+    let mut objd_body = vec![0u8; 0x40];
+    let ctrl_guid = 0x1111_0001u32;
+    let spell_guid_a = 0x2222_0001u32;
+    let spell_guid_b = 0x2222_0002u32;
+    let cook_guid = 0x3333_0001u32;
+    objd_body[0x1c..0x20].copy_from_slice(&ctrl_guid.to_le_bytes());
+    let mut objd_chunk = Vec::with_capacity(76 + objd_body.len());
+    objd_chunk.extend_from_slice(b"OBJD");
+    objd_chunk.extend_from_slice(&((76 + objd_body.len()) as u32).to_be_bytes());
+    objd_chunk.extend_from_slice(&0x41a7u16.to_be_bytes());
+    objd_chunk.extend_from_slice(&0x0010u16.to_be_bytes());
+    objd_chunk.resize(76, 0);
+    objd_chunk.extend_from_slice(&objd_body);
+
+    let mut bhav_body = Vec::new();
+    bhav_body.extend_from_slice(&0x8002u16.to_le_bytes());
+    bhav_body.extend_from_slice(&4u16.to_le_bytes());
+    bhav_body.resize(12, 0);
+    let push_inst = |buf: &mut Vec<u8>, op: u16, tt: u8, ft: u8, data: [u8; 8]| {
+        buf.extend_from_slice(&op.to_le_bytes());
+        buf.push(tt);
+        buf.push(ft);
+        buf.extend_from_slice(&data);
+    };
+    let set_next_data = |guid: u32| -> [u8; 8] {
+        let g = guid.to_le_bytes();
+        [g[0], g[1], g[2], g[3], 0x84, 0x0a, 0x00, 0x00]
+    };
+    // 0: Local 0 <= 2 -> true: 1 (spellbook chain), false: 3 (cookbook chain)
+    push_inst(
+        &mut bhav_body,
+        0x0002,
+        1,
+        3,
+        [0x00, 0x00, 0x02, 0x00, 0x00, 0x0f, 0x19, 0x07],
+    );
+    push_inst(&mut bhav_body, 0x001f, 254, 2, set_next_data(spell_guid_a));
+    push_inst(
+        &mut bhav_body,
+        0x001f,
+        254,
+        255,
+        set_next_data(spell_guid_b),
+    );
+    push_inst(&mut bhav_body, 0x001f, 254, 255, set_next_data(cook_guid));
+    let mut bhav_chunk = Vec::with_capacity(76 + bhav_body.len());
+    bhav_chunk.extend_from_slice(b"BHAV");
+    bhav_chunk.extend_from_slice(&((76 + bhav_body.len()) as u32).to_be_bytes());
+    bhav_chunk.extend_from_slice(&0x1005u16.to_be_bytes());
+    bhav_chunk.extend_from_slice(&0x0010u16.to_be_bytes());
+    bhav_chunk.resize(76, 0);
+    bhav_chunk.extend_from_slice(&bhav_body);
+
+    let schema_iff = synthetic_iff(&[objd_chunk, bhav_chunk]);
+    let schema = sims_ui::book::parse_magic_controller_schema(&schema_iff).expect("parse schema");
+    assert_eq!(schema.controller_guid, ctrl_guid);
+    assert_eq!(schema.spellbook_guids, vec![spell_guid_a, spell_guid_b]);
+    assert_eq!(schema.cookbook_guids, vec![cook_guid]);
+
+    let live_attrs = [0x0001i16, 0x0002, 0x0004, 0x0008, 0x0010, 0x0020];
+    // No controller on lot -> all words 0.
+    assert_eq!(
+        schema.effective_magic_history([(spell_guid_a, &[][..]), (cook_guid, &[][..])]),
+        [0; 6]
+    );
+    // Controller without book objects -> gated to 0.
+    assert_eq!(
+        schema.effective_magic_history([(ctrl_guid, live_attrs.as_slice())]),
+        [0; 6]
+    );
+    // Controller + second spellbook object -> words 0..4 active, 4..6 zeroed.
+    assert_eq!(
+        schema
+            .effective_magic_history(
+                [(ctrl_guid, live_attrs.as_slice()), (spell_guid_b, &[][..]),]
+            ),
+        [0x0001, 0x0002, 0x0004, 0x0008, 0, 0]
+    );
+    // Controller + cookbook object -> words 4..6 active, 0..4 zeroed.
+    assert_eq!(
+        schema.effective_magic_history([(ctrl_guid, live_attrs.as_slice()), (cook_guid, &[][..])]),
+        [0, 0, 0, 0, 0x0010, 0x0020]
+    );
 }

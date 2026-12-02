@@ -254,16 +254,18 @@ impl Game {
     /// [`sims_ui::cheat_console::CheatCommand`] against the active lot.
     ///
     /// Matches Complete Collection 1.91 (`0x5e65ba..0x5e695a`): in a
-    /// `;`-separated chain that ends with an invalid segment (e.g.
-    /// `rosebud;!;!;1`), every valid prefix command executes in order before
-    /// the error is reported, and the input stays populated for editing or
-    /// re-submission. During co-op multiplayer, submission is rejected without
-    /// mutating console history, `last_command`, or the input buffer.
+    /// `;`-separated chain, each command executes individually in order; repeat
+    /// state (`!`) advances only for commands whose execution succeeded
+    /// (`0x5e67f4..0x5e6805`); any runtime execution error or trailing parse
+    /// error preserves the input for editing or re-submission without letting a
+    /// later parse error overwrite an earlier execution error. During co-op
+    /// multiplayer, submission is rejected without mutating console history,
+    /// `last_command`, or the input buffer.
     pub fn cheat_console_submit(
         &mut self,
     ) -> Result<Vec<sims_ui::cheat_console::CheatCommand>, sims_ui::cheat_console::CheatParseError>
     {
-        use sims_ui::cheat_console::{CheatParseError, FeedbackKind};
+        use sims_ui::cheat_console::{CheatParseError, ConsoleFeedback, FeedbackKind};
 
         if !self.hud.cheat_console.is_open() {
             return Err(CheatParseError::Closed);
@@ -275,23 +277,45 @@ impl Game {
             );
             return Ok(Vec::new());
         }
-        let (commands, error) = self.hud.cheat_console.submit_partial();
-        if !commands.is_empty() {
-            self.execute_cheat_commands(&commands);
-        }
-        if let Some(err) = error {
+        let (raw, commands, parse_error) = self.hud.cheat_console.prepare_submit()?;
+        let (executed, exec_error, messages, saw_help) =
+            self.execute_cheat_commands_checked(&commands);
+        let succeeded = &commands[..executed];
+        if let Some(err_msg) = exec_error {
             self.hud
                 .cheat_console
-                .set_feedback(FeedbackKind::Error, err.to_string());
+                .commit_submit(raw, succeeded, Some(err_msg), None);
+            return Ok(succeeded.to_vec());
+        }
+        if let Some(err) = parse_error {
+            self.hud
+                .cheat_console
+                .commit_submit(raw, succeeded, Some(err.to_string()), None);
             return Err(err);
         }
+        let ok_feedback = if !messages.is_empty() {
+            Some(ConsoleFeedback {
+                kind: FeedbackKind::Ok,
+                message: messages.join("; "),
+            })
+        } else if saw_help {
+            None
+        } else {
+            Some(ConsoleFeedback {
+                kind: FeedbackKind::Info,
+                message: "Done.".into(),
+            })
+        };
+        self.hud
+            .cheat_console
+            .commit_submit(raw, succeeded, None, ok_feedback);
         Ok(commands)
     }
 
     /// Executes a batch of parsed [`sims_ui::cheat_console::CheatCommand`]s
     /// sequentially against `self` and updates console feedback.
     pub fn execute_cheat_commands(&mut self, commands: &[sims_ui::cheat_console::CheatCommand]) {
-        use sims_ui::cheat_console::{CheatCommand, FeedbackKind};
+        use sims_ui::cheat_console::FeedbackKind;
 
         if self.coop.is_active_or_starting() {
             self.hud.cheat_console.set_feedback(
@@ -300,23 +324,38 @@ impl Game {
             );
             return;
         }
+        let (_, exec_error, messages, saw_help) = self.execute_cheat_commands_checked(commands);
+        if let Some(err_msg) = exec_error {
+            self.hud
+                .cheat_console
+                .set_feedback(FeedbackKind::Error, err_msg);
+        } else if !messages.is_empty() {
+            self.hud
+                .cheat_console
+                .set_feedback(FeedbackKind::Ok, messages.join("; "));
+        } else if !saw_help {
+            self.hud
+                .cheat_console
+                .set_feedback(FeedbackKind::Info, "Done.");
+        }
+    }
+
+    /// Executes each [`sims_ui::cheat_console::CheatCommand`] individually in
+    /// order (`0x5e67f4`), stopping on the first runtime execution error and
+    /// returning `(executed_count, first_exec_error, messages, saw_help)`.
+    fn execute_cheat_commands_checked(
+        &mut self,
+        commands: &[sims_ui::cheat_console::CheatCommand],
+    ) -> (usize, Option<String>, Vec<String>, bool) {
+        use sims_ui::cheat_console::CheatCommand;
 
         let mut messages: Vec<String> = Vec::new();
         let mut saw_help = false;
-        let mut i = 0;
+        let mut executed = 0usize;
 
-        while i < commands.len() {
-            match commands[i] {
-                CheatCommand::AddFunds(first) => {
-                    // Combine immediately adjacent `AddFunds` commands (such as
-                    // `rosebud;!;!`) into one atomic fund delta while keeping
-                    // strict sequential order relative to intervening commands
-                    // like `map_edit on|off`.
-                    let mut delta = first;
-                    while let Some(&CheatCommand::AddFunds(next)) = commands.get(i + 1) {
-                        delta = delta.saturating_add(next);
-                        i += 1;
-                    }
+        for cmd in commands {
+            match *cmd {
+                CheatCommand::AddFunds(delta) => {
                     if delta != 0 {
                         let edit_budget =
                             self.lot.world().globals.get(32).copied().unwrap_or(0) != 0;
@@ -331,11 +370,12 @@ impl Game {
                                 }
                             }
                             Err(err) => {
-                                self.hud.cheat_console.set_feedback(
-                                    FeedbackKind::Error,
-                                    format!("Cheat failed: {err}"),
+                                return (
+                                    executed,
+                                    Some(format!("Cheat failed: {err}")),
+                                    messages,
+                                    saw_help,
                                 );
-                                return;
                             }
                         }
                     }
@@ -353,10 +393,12 @@ impl Game {
                         messages.push(format!("Hour set to {hour:02}:00"));
                     }
                     Err(err) => {
-                        self.hud
-                            .cheat_console
-                            .set_feedback(FeedbackKind::Error, format!("Cheat failed: {err}"));
-                        return;
+                        return (
+                            executed,
+                            Some(format!("Cheat failed: {err}")),
+                            messages,
+                            saw_help,
+                        );
                     }
                 },
                 CheatCommand::MoveObjects(on) => {
@@ -416,18 +458,10 @@ impl Game {
                     saw_help = true;
                 }
             }
-            i += 1;
+            executed += 1;
         }
 
-        if !messages.is_empty() {
-            self.hud
-                .cheat_console
-                .set_feedback(FeedbackKind::Ok, messages.join("; "));
-        } else if !saw_help {
-            self.hud
-                .cheat_console
-                .set_feedback(FeedbackKind::Info, "Done.");
-        }
+        (executed, None, messages, saw_help)
     }
 
     /// Releases any active Buy/Build preview cursors or drags so a subsequent

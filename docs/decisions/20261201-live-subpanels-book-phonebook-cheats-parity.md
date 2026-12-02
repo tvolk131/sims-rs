@@ -22,17 +22,19 @@ Verified from `0x510870..0x511f20`, `0x4ec57b..0x4ecf60`, and `MagicMasterSpells
 3. **Expansion & secret-recipe filtering (`0x4ec76a..0x4ec7c3`, `0x510f71..0x510fa0`):**
    - Adult mode skips slot `12`, skips `entry_id == 22` when Unleashed (`0x20`) is absent, and skips `entry_id == 10` when Superstar (`0x40`) is absent.
    - Cookbook mode skips `entry_id == 7` when Unleashed (`0x20`) is absent, skips `entry_id == 9` unless `magic_history_has_made(words, 3, 5)` is true, and skips `entry_id == 4` unless `magic_history_has_made(words, 4, 4)` is true.
-4. **Locked vs. unlocked display (`0x511775..0x511b40`):**
-   - `magic_history_has_made` evaluates the 6-word family magic-history bitfield (`World::magic_history`, matching BHAV `#0x1005`): category `0` (`1..=15` in `word[0]`, `16..=31` in `word[1]`), category `1` in `word[2]`, category `2` in `word[3]`, category `3` in `word[5]`, category `4` in `word[4]`.
+4. **Locked vs. unlocked display & live controller checks (`0x511775..0x511b40`, Global `#0x01f0`, `MagicMasterSpells.iff` BHAV `#0x1005`):**
+   - `MagicControllerSchema` parses the Magic Controller's `OBJD` GUID and BHAV `#0x1005`'s `Set to Next` (`0x001f`) spellbook/cookbook object-presence GUIDs directly from `MagicMasterSpells.iff` at runtime (zero hardcoded content GUIDs).
+   - `build_reference_book_snapshot` evaluates unlocks from the live Magic Controller's current `attributes[0..6]` in the asking tick's `World` and enforces BHAV `#0x1005`'s lot object-presence checks (categories `0..=2` require a spellbook object on the lot; categories `3..=4` require a cookbook object on the lot; missing controller returns all locked). Falls back to `World::magic_history` only when `MagicMasterSpells.iff` is absent.
+   - `magic_history_has_made` evaluates the 6-word bitfield matching BHAV `#0x1005`: category `0` (`1..=15` in `word[0]`, `16..=31` in `word[1]`), category `1` in `word[2]`, category `2` in `word[3]`, category `3` in `word[5]`, category `4` in `word[4]`.
    - Locked Adult charms (`entry_id <= 11`) substitute 0-based index `0` of `STR# 12`/`8`; locked Adult spells (`entry_id >= 12`) substitute 0-based index `24` (`0x511867`, 1-based `0x19`); locked Kid charms substitute 0-based index `0` of `STR# 13`/`9`. Held-token badge matching is suppressed on locked placeholder text.
-   - *Note:* Live in-lot reading consults `World::magic_history` (loaded from `FAMI v9` and merged on save). Newly crafted spells/recipes on a residential lot before save/reload will reflect once `World::magic_history` is updated by save/VM sync.
 5. **Modal lifecycle:** `open_reference_book` and `book_close` call `sync_do_modal()` and release background captures; co-op close failures use `reopen_preserving_state()` so the player does not lose their current page or scroll offset. `BookStrings::load` and `collect_magic_book_entries` use `StringTable::parse_chunk` with chunk resource flags.
 
 ### 2. Phonebook (`cWinPhoneBook`)
 
-1. **Keyboard & mouse-wheel modal capture (`0x522cf0`):**
+1. **Keyboard & mouse-wheel modal capture (`0x522cf0`, `0x5f5bf7`):**
    - Added `phonebook_open` to `KeyboardFocus` in `sims-game/src/main.rs`, blocking lot hotkeys, `F6`/`Ctrl+M`, and `Ctrl+Shift+C` while Phonebook is open.
-   - Wired `ArrowUp`/`ArrowDown` (selection), `ArrowLeft`/`ArrowRight`/`PageUp`/`PageDown` (paging), `Enter` (call selected neighbor), `Escape` (cancel), and `MouseWheel` (paging without zooming the lot camera underneath) in both standalone and shell sessions.
+   - Wired `ArrowUp`/`ArrowDown` (single-row selection), `PageUp`/`PageDown` (relative page-size movement clamping at ends, `0x5f5cb4` / `0x5f5cfc`), `Home`/`End` (`0x5f5c70` / `0x5f5c92`), `Enter` (call selected neighbor), and `Escape` (cancel) in both standalone and shell sessions.
+   - Swallows `MouseWheel` events while Phonebook is open without altering selection or zooming the lot camera underneath.
 2. **Friendship threshold & string parsing:**
    - `build_phonebook_snapshot` computes `PhoneBookEntry::is_friend` using `sims_sim::neighbors::mutual_friends` and `autonomy_constants().friendship_threshold` (matching the Relationships panel instead of a one-way hardcoded `50`).
    - `PhoneBookStrings::load` uses `StringTable::parse_chunk` with resource flags.
@@ -42,9 +44,10 @@ Verified from `0x510870..0x511f20`, `0x4ec57b..0x4ecf60`, and `MagicMasterSpells
 
 1. **Repeat with replacement arguments (`0x5e6706..0x5e672a`):**
    - Bare `!` repeats the previous command verbatim; `! <args>` substitutes the previous command's canonical verb (`CheatCommand::verb()`) and parses `<args>`.
-2. **Sequential `;` execution up to first error (`0x5e65ba..0x5e695a`):**
-   - Added `parse_cheat_line_partial` and `CheatConsole::submit_partial`. When a `;`-separated chain contains a later parse error, all preceding valid commands execute in order, `last_command` advances to the last valid prefix command, the console reports the error, and the input line stays intact for editing or re-submission.
-   - `Game::execute_cheat_commands` executes `AddFunds` and `SetHour` sequentially relative to intervening commands (such as `map_edit on|off`) rather than deferring fund/hour updates to the end of the batch, while still coalescing immediately adjacent `AddFunds` commands.
+2. **Sequential `;` execution, whitespace segments & per-command commit (`0x5e65ba..0x5e695a`):**
+   - Added `parse_cheat_line_partial`, `CheatConsole::prepare_submit`, and `CheatConsole::commit_submit`. Consecutive `;` delimiters skip cleanly (`strtok`, `0x5e65f6`), while a non-empty whitespace-only segment (`"rosebud; ;rosebud"`) stops execution at `0x5e66b3`.
+   - `Game::execute_cheat_commands_checked` executes every command individually in order (including per-command `AddFunds` clamping at `0x5e67f4`), stopping on the first execution error.
+   - `last_command` advances only to the last command whose execution succeeded (`0x5e6805`); any runtime execution error or trailing parse error preserves the input line for editing/re-submission, and an earlier execution error is never overwritten by a later parse error.
 3. **Co-op fencing & clipboard paste:**
    - `toggle_cheat_console` refuses to open during active or starting co-op sessions; `close_cheat_console_for_coop` closes any open cheat console in `coop_poll` and `advance_while` (matching `close_budget_for_coop`).
    - `cheat_console_submit` rejects co-op sessions before calling `submit_partial()`, preventing mutations to command history, `last_command`, or the input buffer.

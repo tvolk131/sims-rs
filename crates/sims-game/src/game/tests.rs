@@ -17364,6 +17364,82 @@ fn cheat_console_partial_chains_repeat_args_sequential_order_paste_and_coop_fenc
         Some(FeedbackKind::Error)
     );
 
+    // 3b. Whitespace-only middle segment (`0x5e66b3`) stops after the first command.
+    while game.cheat_console_backspace() {}
+    let before_ws = game.lot().world().budget.funds;
+    assert!(game.cheat_console_paste(Some("rosebud; ;rosebud")));
+    let ws_err = game
+        .cheat_console_submit()
+        .expect_err("whitespace-only segment must error");
+    assert_eq!(ws_err, CheatParseError::Empty);
+    assert_eq!(
+        game.lot().world().budget.funds,
+        before_ws + 1_000,
+        "only the command before the whitespace-only segment executes"
+    );
+
+    // 3c. Per-command fund clamping (`0x5e67f4`): at the 327_679_999 balance cap,
+    //     `AddFunds(1000)` followed by `AddFunds(-1000)` must clamp first and
+    //     leave funds 1,000 below the cap (327_678_999), not coalesced to 0.
+    let _ = game.mutate_world_via_saved(|w| {
+        w.set_funds(327_679_999).expect("set max cheat funds");
+    });
+    game.execute_cheat_commands(&[
+        CheatCommand::AddFunds(1_000),
+        CheatCommand::AddFunds(-1_000),
+    ]);
+    assert_eq!(
+        game.lot().world().budget.funds,
+        327_678_999,
+        "adjacent AddFunds commands must execute and clamp individually"
+    );
+
+    // 3d. Runtime execution failure stops repeat-state advancement, preserves
+    //     input, and is NOT overwritten by a later parse error (`0x5e67f4..0x5e6805`).
+    //     Trigger `OrderError::Asking` on `set_hour` by opening a blocking dialog.
+    let caller_id = *game.lot().world().objects.keys().next().expect("an object");
+    let _ = game.mutate_world_via_saved(|w| {
+        w.dialogs.records.push(sims_sim::Dialog {
+            caller: caller_id,
+            operands: [0, 0, 2, 0, 0, 1, 0, 0],
+            status: 0,
+        });
+    });
+    let _ = game.run(1);
+    assert!(
+        game.lot().asking().is_some(),
+        "blocking dialog must be asking"
+    );
+    while game.cheat_console_backspace() {}
+    assert!(game.cheat_console_paste(Some("move_objects on; set_hour 12; bad_tail")));
+    let succeeded = game
+        .cheat_console_submit()
+        .expect("runtime execution error returns executed prefix");
+    assert_eq!(succeeded, vec![CheatCommand::MoveObjects(true)]);
+    assert_eq!(
+        game.cheat_console().input(),
+        "move_objects on; set_hour 12; bad_tail",
+        "runtime execution failure must preserve input"
+    );
+    let fb = game.cheat_console().feedback().expect("error feedback");
+    assert_eq!(fb.kind, FeedbackKind::Error);
+    assert!(
+        fb.message.contains("Cheat failed:"),
+        "execution error must not be overwritten by later parse error: {}",
+        fb.message
+    );
+    // Repeat `!` must reuse `move_objects` (last succeeded), NOT `set_hour` (failed)!
+    while game.cheat_console_backspace() {}
+    assert!(game.cheat_console_paste(Some("! off")));
+    let rep = game
+        .cheat_console_submit()
+        .expect("! off reuses last succeeded verb move_objects");
+    assert_eq!(rep, vec![CheatCommand::MoveObjects(false)]);
+    assert!(!game.cheat_move_objects());
+    // Dismiss the injected blocking dialog before co-op start.
+    game.answer(caller_id, 0);
+    let _ = game.run(1);
+
     // 4. Co-op fencing: starting co-op closes an open cheat console, blocks
     //    re-opening, and blocks submission without mutating history/input.
     let mesh = MemoryMesh::new(901);
@@ -17393,6 +17469,7 @@ fn cheat_console_partial_chains_repeat_args_sequential_order_paste_and_coop_fenc
     // Force-open internally to confirm `cheat_console_submit` rejects before
     // mutating history or input.
     game.hud.cheat_console.open();
+    assert!(game.cheat_console_paste(Some("rosebud;!;invalid_tok")));
     let history_before = game.cheat_console().history().to_vec();
     let funds_before_coop = game.lot().world().budget.funds;
     let res = game
@@ -17500,7 +17577,8 @@ fn phonebook_keyboard_wheel_mutual_friends_and_state_preserving_retry() {
         "mutual high relationship must be marked as a friend"
     );
 
-    // 2. Keyboard & wheel navigation on a 10-entry phonebook (8 per page at 800x600).
+    // 2. Relative keyboard navigation (`0x5f5bf7`) on a 10-entry phonebook
+    //    (8 per page at 800x600): PageDown/PageUp preserve relative row offset.
     let entries: Vec<PhoneBookEntry> = (0..10)
         .map(|i| PhoneBookEntry {
             neighbor_id: 20 + i as i16,
@@ -17525,19 +17603,37 @@ fn phonebook_keyboard_wheel_mutual_friends_and_state_preserving_retry() {
     assert_eq!(game.phonebook_dialog().selected_index(), Some(0));
     assert!(game.phonebook_select_next());
     assert_eq!(game.phonebook_dialog().selected_index(), Some(1));
-    assert!(game.phonebook_select_prev());
-    assert_eq!(game.phonebook_dialog().selected_index(), Some(0));
-    assert!(game.phonebook_next_page());
+    // PageDown from 1 moves by +8 -> 9 (keeps relative offset on page 1!).
+    assert!(game.phonebook_page_down());
     assert_eq!(game.phonebook_dialog().page(), 1);
-    assert_eq!(game.phonebook_dialog().selected_index(), Some(8));
-    assert!(game.phonebook_wheel(1.0));
+    assert_eq!(game.phonebook_dialog().selected_index(), Some(9));
+    // PageUp from 9 moves by -8 -> 1 (page 0).
+    assert!(game.phonebook_page_up());
     assert_eq!(game.phonebook_dialog().page(), 0);
-    assert!(game.phonebook_wheel(-1.0));
+    assert_eq!(game.phonebook_dialog().selected_index(), Some(1));
+    // PageUp from 1 clamps to 0.
+    assert!(game.phonebook_page_up());
+    assert_eq!(game.phonebook_dialog().selected_index(), Some(0));
+    // End jumps to 9 (page 1), Home returns to 0 (page 0).
+    assert!(game.phonebook_end());
+    assert_eq!(game.phonebook_dialog().selected_index(), Some(9));
     assert_eq!(game.phonebook_dialog().page(), 1);
+    assert!(game.phonebook_home());
+    assert_eq!(game.phonebook_dialog().selected_index(), Some(0));
+    assert_eq!(game.phonebook_dialog().page(), 0);
 
-    // 3. State-preserving reopen on transient submission failure (active special
-    //    panel still present, `answer_special_panel` returns false when no VM
-    //    request is waiting).
+    // 3. Stale-request cleanup closes Phonebook cleanly when no VM panel waits,
+    //    while `reopen_preserving_state` preserves page & selection across retries.
+    game.phonebook_dialog.open();
+    assert!(game.phonebook_end());
+    assert_eq!(game.phonebook_dialog().page(), 1);
+    assert_eq!(game.phonebook_dialog().selected_index(), Some(9));
+    let _ = game.phonebook_dialog.escape();
+    assert!(!game.phonebook_open());
+    game.phonebook_dialog.reopen_preserving_state();
+    assert!(game.phonebook_open());
+    assert_eq!(game.phonebook_dialog().page(), 1);
+    assert_eq!(game.phonebook_dialog().selected_index(), Some(9));
     game.active_special_panel = Some(ActiveSpecialPanel {
         tick: 1,
         request: SpecialPanelRequest::CallNeighbor { caller_neighbor: 1 },
@@ -17546,8 +17642,6 @@ fn phonebook_keyboard_wheel_mutual_friends_and_state_preserving_retry() {
         preview_targets: std::collections::BTreeMap::new(),
         preview: false,
     });
-    // `answer_special_panel` fails because `lot.asking_special_panel()` is None
-    // and closes the stale panel cleanly.
     let _ = game.execute_phonebook_command(PhoneBookCommand::Cancel);
     assert!(!game.phonebook_open());
 }

@@ -306,11 +306,168 @@ pub fn magic_history_has_made(words: [i16; 6], category: u8, entry_id: usize) ->
 /// (`0x4ec71c`: `STR# 15` adult order, `0x4ec72b`: `STR# 16` kid order).
 const ADULT_ORDER_STR: u16 = 15;
 const KID_ORDER_STR: u16 = 16;
+/// `MagicMasterSpells.iff` BHAV `#0x1005` (`Has Made Spell/Recipe?`, called by
+/// `0x511775` -> `Global.iff` BHAV `#0x01f0`).
+const HAS_MADE_BHAV: u16 = 0x1005;
 const EP_UNLEASHED_BIT: u8 = 0x20;
 const EP_SUPERSTAR_BIT: u8 = 0x40;
 /// 0-based placeholder index for locked Adult Spells in `magic.iff` `STR# 12`
 /// and `STR# 8` (`0x511867`: 1-based `0x19` = 25 -> 0-based 24).
 const ADULT_LOCKED_SPELL_IDX: usize = 24;
+
+/// Runtime schema extracted from `MagicMasterSpells.iff` (`OBJD` GUID +
+/// BHAV `#0x1005` `Set to Next` object-presence GUIDs) so live lot unlock
+/// checks match `0x511775` -> `Global` `#0x01f0` -> `#0x1005` without
+/// hardcoding content GUIDs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MagicControllerSchema {
+    /// GUID of the lot's Magic Controller object (`MagicMasterSpells.iff` `OBJD`).
+    pub controller_guid: u32,
+    /// Spellbook object GUIDs required on the lot for categories `0..=2`
+    /// (`Local 0 <= 2` branch of BHAV `#0x1005`).
+    pub spellbook_guids: Vec<u32>,
+    /// Cookbook object GUIDs required on the lot for categories `3..=4`
+    /// (`Local 0 > 2` branch of BHAV `#0x1005`).
+    pub cookbook_guids: Vec<u32>,
+}
+
+impl MagicControllerSchema {
+    /// Evaluates the six effective magic-history bitfield words from the live
+    /// lot's objects, matching `Global.iff` BHAV `#0x01f0` and
+    /// `MagicMasterSpells.iff` BHAV `#0x1005`:
+    /// - If no live Magic Controller exists on the lot, returns `[0; 6]`.
+    /// - Otherwise reads the controller's live `attributes[0..6]`.
+    /// - Categories `0..=2` (`words[0..4]`) require a matching spellbook object
+    ///   on the lot when `spellbook_guids` is non-empty.
+    /// - Categories `3..=4` (`words[4..6]`) require a matching cookbook object
+    ///   on the lot when `cookbook_guids` is non-empty.
+    pub fn effective_magic_history<'a>(
+        &self,
+        objects: impl IntoIterator<Item = (u32, &'a [i16])>,
+    ) -> [i16; 6] {
+        let mut controller_attrs: Option<[i16; 6]> = None;
+        let mut has_spellbook = self.spellbook_guids.is_empty();
+        let mut has_cookbook = self.cookbook_guids.is_empty();
+        for (guid, attrs) in objects {
+            if controller_attrs.is_none() && guid == self.controller_guid {
+                let mut words = [0i16; 6];
+                for (slot, word) in words.iter_mut().enumerate() {
+                    if let Some(&v) = attrs.get(slot) {
+                        *word = v;
+                    }
+                }
+                controller_attrs = Some(words);
+            }
+            if !has_spellbook && self.spellbook_guids.contains(&guid) {
+                has_spellbook = true;
+            }
+            if !has_cookbook && self.cookbook_guids.contains(&guid) {
+                has_cookbook = true;
+            }
+        }
+        let Some(mut words) = controller_attrs else {
+            return [0; 6];
+        };
+        if !has_spellbook {
+            words[0..4].fill(0);
+        }
+        if !has_cookbook {
+            words[4..6].fill(0);
+        }
+        words
+    }
+}
+
+/// Loads the live Magic Controller & book object-presence schema from the
+/// install's `MagicMasterSpells.iff` (`OBJD` + BHAV `#0x1005`).
+pub fn load_magic_controller_schema(install: &Install) -> Option<MagicControllerSchema> {
+    let iff = load_master_spells_iff(install)?;
+    parse_magic_controller_schema(&iff)
+}
+
+/// Parses [`MagicControllerSchema`] from raw `MagicMasterSpells.iff` chunks.
+pub fn parse_magic_controller_schema(iff: &Iff) -> Option<MagicControllerSchema> {
+    let objd = iff.chunks.iter().find(|c| c.kind() == "OBJD")?;
+    let data = iff.data(objd);
+    if data.len() < 0x20 {
+        return None;
+    }
+    let controller_guid = u32::from_le_bytes(data[0x1c..0x20].try_into().ok()?);
+
+    let mut spellbook_guids = Vec::new();
+    let mut cookbook_guids = Vec::new();
+    if let Some(bhav) = iff.get(b"BHAV", HAS_MADE_BHAV) {
+        let body = iff.data(bhav);
+        if let Some(insts) = parse_bhav_instructions(body) {
+            // Find the category guard `Local 0 <= Literal 2` (`op == 0x0002`,
+            // lhs = Local 0 [0,0], rhs = Literal 2 [2,0], op = 0x0f <=,
+            // lhs_scope = 0x19 local, rhs_scope = 0x07 literal).
+            if let Some((_, true_target, false_target, _)) = insts.iter().find(|&&(op, _, _, d)| {
+                op == 0x0002 && d == [0x00, 0x00, 0x02, 0x00, 0x00, 0x0f, 0x19, 0x07]
+            }) {
+                collect_set_to_next_guids(&insts, *true_target, &mut spellbook_guids);
+                collect_set_to_next_guids(&insts, *false_target, &mut cookbook_guids);
+            }
+        }
+    }
+
+    Some(MagicControllerSchema {
+        controller_guid,
+        spellbook_guids,
+        cookbook_guids,
+    })
+}
+
+type BhavInst = (u16, u8, u8, [u8; 8]);
+
+fn parse_bhav_instructions(body: &[u8]) -> Option<Vec<BhavInst>> {
+    if body.len() < 12 {
+        return None;
+    }
+    let format = u16::from_le_bytes([body[0], body[1]]);
+    let (count, mut pos) = match format {
+        0x8000 => (u16::from_le_bytes([body[2], body[3]]) as usize, 12usize),
+        0x8001 | 0x8002 => (u16::from_le_bytes([body[2], body[3]]) as usize, 12usize),
+        0x8003 if body.len() >= 13 => (
+            u32::from_le_bytes(body[8..12].try_into().ok()?) as usize,
+            13usize,
+        ),
+        _ => return None,
+    };
+    let mut out = Vec::with_capacity(count.min(256));
+    for _ in 0..count {
+        if pos + 12 > body.len() {
+            break;
+        }
+        let op = u16::from_le_bytes([body[pos], body[pos + 1]]);
+        let tt = body[pos + 2];
+        let ft = body[pos + 3];
+        let mut data = [0u8; 8];
+        data.copy_from_slice(&body[pos + 4..pos + 12]);
+        out.push((op, tt, ft, data));
+        pos += 12;
+    }
+    Some(out)
+}
+
+fn collect_set_to_next_guids(insts: &[BhavInst], start: u8, out: &mut Vec<u32>) {
+    let mut cur = start;
+    let mut steps = 0usize;
+    while (cur as usize) < insts.len() && steps < 16 {
+        steps += 1;
+        let (op, _, ft, data) = insts[cur as usize];
+        // `op == 0x001f` (`Set to Next`) with mode `0x84` (object of GUID in `data[0..4]`).
+        if op == 0x001f && (data[4] & 0x7f) == 0x04 {
+            let guid = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+            if !out.contains(&guid) {
+                out.push(guid);
+            }
+            cur = ft;
+        } else {
+            break;
+        }
+    }
+}
 
 /// One spell, charm, or recipe loaded from `GameData/magic.iff`.
 #[derive(Debug, Clone, PartialEq, Eq)]

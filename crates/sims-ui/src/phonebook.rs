@@ -368,6 +368,80 @@ impl PhoneBookDialog {
         true
     }
 
+    /// Moves selection upward by one page (`PageUp`, `0x5f5cfc`), clamping at
+    /// index `0` while keeping relative position within the page.
+    pub fn select_page_up(&mut self, frame_size: [u32; 2], snapshot: &PhoneBookSnapshot) -> bool {
+        if !self.open || snapshot.entries.is_empty() {
+            return false;
+        }
+        let cur = self
+            .selected_index
+            .unwrap_or(0)
+            .min(snapshot.entries.len() - 1);
+        if cur == 0 {
+            return false;
+        }
+        let (_, cols, rows) = Self::effective_per_page(frame_size);
+        let per_page = (cols * rows).max(1);
+        let next = cur.saturating_sub(per_page);
+        self.selected_index = Some(next);
+        self.page = next / per_page;
+        true
+    }
+
+    /// Moves selection downward by one page (`PageDown`, `0x5f5cb4`), clamping
+    /// at the last entry while keeping relative position within the page.
+    pub fn select_page_down(&mut self, frame_size: [u32; 2], snapshot: &PhoneBookSnapshot) -> bool {
+        if !self.open || snapshot.entries.is_empty() {
+            return false;
+        }
+        let last = snapshot.entries.len() - 1;
+        let cur = self.selected_index.unwrap_or(0).min(last);
+        if cur >= last {
+            return false;
+        }
+        let (_, cols, rows) = Self::effective_per_page(frame_size);
+        let per_page = (cols * rows).max(1);
+        let next = cur.saturating_add(per_page).min(last);
+        self.selected_index = Some(next);
+        self.page = next / per_page;
+        true
+    }
+
+    /// Moves selection to the first entry (`Home`, `0x5f5c70`).
+    pub fn select_home(&mut self, _frame_size: [u32; 2], snapshot: &PhoneBookSnapshot) -> bool {
+        if !self.open || snapshot.entries.is_empty() {
+            return false;
+        }
+        let cur = self
+            .selected_index
+            .unwrap_or(0)
+            .min(snapshot.entries.len() - 1);
+        if cur == 0 {
+            return false;
+        }
+        self.selected_index = Some(0);
+        self.page = 0;
+        true
+    }
+
+    /// Moves selection to the last entry (`End`, `0x5f5c92`).
+    pub fn select_end(&mut self, frame_size: [u32; 2], snapshot: &PhoneBookSnapshot) -> bool {
+        if !self.open || snapshot.entries.is_empty() {
+            return false;
+        }
+        let last = snapshot.entries.len() - 1;
+        let cur = self.selected_index.unwrap_or(0).min(last);
+        if cur == last {
+            return false;
+        }
+        let (_, cols, rows) = Self::effective_per_page(frame_size);
+        let per_page = (cols * rows).max(1);
+        self.selected_index = Some(last);
+        self.page = last / per_page;
+        true
+    }
+
     /// Submits the currently selected neighbor (`Enter`).
     pub fn submit(&self, snapshot: &PhoneBookSnapshot) -> Option<PhoneBookCommand> {
         if !self.open || snapshot.entries.is_empty() {

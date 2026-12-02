@@ -170,4 +170,28 @@ fn resize_keeps_the_selected_contact_on_screen() {
     assert!(dlg.is_open());
     assert_eq!(dlg.page(), 1);
     assert_eq!(dlg.selected_index(), Some(8));
+
+    // Relative PageUp / PageDown / Home / End navigation (`0x5f5bf7`).
+    assert!(dlg.select_home([800, 600], &snapshot));
+    assert_eq!(dlg.selected_index(), Some(0));
+    assert!(dlg.select_next([800, 600], &snapshot));
+    assert!(dlg.select_next([800, 600], &snapshot));
+    assert_eq!(dlg.selected_index(), Some(2));
+    // PageDown from 2 moves by +8 -> 10 (keeping relative slot 2 on page 1!).
+    assert!(dlg.select_page_down([800, 600], &snapshot));
+    assert_eq!(dlg.selected_index(), Some(10));
+    assert_eq!(dlg.page(), 1);
+    // PageDown again clamps at last entry (11).
+    assert!(dlg.select_page_down([800, 600], &snapshot));
+    assert_eq!(dlg.selected_index(), Some(11));
+    assert!(!dlg.select_page_down([800, 600], &snapshot));
+    // PageUp from 11 moves by -8 -> 3 (page 0).
+    assert!(dlg.select_page_up([800, 600], &snapshot));
+    assert_eq!(dlg.selected_index(), Some(3));
+    assert_eq!(dlg.page(), 0);
+    // PageUp from 3 clamps to 0.
+    assert!(dlg.select_page_up([800, 600], &snapshot));
+    assert_eq!(dlg.selected_index(), Some(0));
+    assert!(dlg.select_end([800, 600], &snapshot));
+    assert_eq!(dlg.selected_index(), Some(11));
 }

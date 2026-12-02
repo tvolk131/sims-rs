@@ -3264,6 +3264,9 @@ impl ApplicationHandler for App {
                     return;
                 }
                 if phonebook_open {
+                    // `0x522cf0` + `0x5f5bf7`: Enter calls, Escape cancels, and
+                    // Up/Down/PageUp/PageDown/Home/End move selection relatively
+                    // in the list without resetting to slot 0 of the new page.
                     let route_phonebook = |game: &mut Game| match &event.logical_key {
                         Key::Named(NamedKey::ArrowUp) => sims_game::Outcome {
                             redraw: game.phonebook_select_prev(),
@@ -3273,16 +3276,22 @@ impl ApplicationHandler for App {
                             redraw: game.phonebook_select_next(),
                             ..sims_game::Outcome::default()
                         },
-                        Key::Named(NamedKey::ArrowLeft | NamedKey::PageUp) => sims_game::Outcome {
-                            redraw: game.phonebook_prev_page(),
+                        Key::Named(NamedKey::PageUp) => sims_game::Outcome {
+                            redraw: game.phonebook_page_up(),
                             ..sims_game::Outcome::default()
                         },
-                        Key::Named(NamedKey::ArrowRight | NamedKey::PageDown) => {
-                            sims_game::Outcome {
-                                redraw: game.phonebook_next_page(),
-                                ..sims_game::Outcome::default()
-                            }
-                        }
+                        Key::Named(NamedKey::PageDown) => sims_game::Outcome {
+                            redraw: game.phonebook_page_down(),
+                            ..sims_game::Outcome::default()
+                        },
+                        Key::Named(NamedKey::Home) => sims_game::Outcome {
+                            redraw: game.phonebook_home(),
+                            ..sims_game::Outcome::default()
+                        },
+                        Key::Named(NamedKey::End) => sims_game::Outcome {
+                            redraw: game.phonebook_end(),
+                            ..sims_game::Outcome::default()
+                        },
                         Key::Named(NamedKey::Enter) if !event.repeat => game.phonebook_submit(),
                         Key::Named(NamedKey::Escape) if !event.repeat => game.phonebook_escape(),
                         _ => sims_game::Outcome::default(),
@@ -3772,11 +3781,9 @@ impl ApplicationHandler for App {
                 if self.session.game().is_some_and(Game::budget_open) {
                     return;
                 }
-                if let Some(game) = self.session.game_mut()
-                    && game.phonebook_open()
-                {
-                    let redraw = game.phonebook_wheel(y);
-                    self.changed(redraw, true);
+                // `cWinPhoneBook` has no mouse-wheel selection handler; swallow
+                // wheel input so it never zooms the lot behind the modal.
+                if self.session.game().is_some_and(Game::phonebook_open) {
                     return;
                 }
                 if let Some(game) = self.session.game_mut()

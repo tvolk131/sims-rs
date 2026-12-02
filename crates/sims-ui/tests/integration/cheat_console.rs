@@ -343,4 +343,49 @@ fn repeat_with_new_arguments_and_partial_chain_execution_match_191() {
     while console.backspace() {}
     assert!(console.paste_text("! off"));
     assert_eq!(console.submit(), Ok(vec![CheatCommand::MoveObjects(false)]));
+
+    // Consecutive `;;` delimiters skip cleanly (`strtok`), while a whitespace-only
+    // segment (`"rosebud; ;rosebud"`) stops at the empty token (`0x5e66b3`).
+    assert_eq!(
+        parse_cheat_line("rosebud;;rosebud"),
+        Ok(vec![
+            CheatCommand::AddFunds(ROSEBUD_AMOUNT),
+            CheatCommand::AddFunds(ROSEBUD_AMOUNT),
+        ])
+    );
+    let (ws_cmds, ws_err) = parse_cheat_line_partial("rosebud; ;rosebud", None);
+    assert_eq!(ws_cmds, vec![CheatCommand::AddFunds(ROSEBUD_AMOUNT)]);
+    assert_eq!(ws_err, Some(CheatParseError::Empty));
+
+    // `prepare_submit` + `commit_submit` advances `!` ONLY to the executed prefix
+    // and preserves input when a runtime execution error interrupts the chain.
+    assert!(console.paste_text("set_hour 6; set_hour 18; unknown_tail"));
+    let (raw, parsed, parse_err) = console.prepare_submit().expect("prepare succeeds");
+    assert_eq!(
+        parsed,
+        vec![CheatCommand::SetHour(6), CheatCommand::SetHour(18)]
+    );
+    assert_eq!(
+        parse_err,
+        Some(CheatParseError::UnknownCommand("unknown_tail".into()))
+    );
+    // Suppose command 1 (`set_hour 18`) fails at runtime after command 0 succeeded:
+    console.commit_submit(
+        raw,
+        &parsed[..1],
+        Some("Cheat failed: runtime error".into()),
+        None,
+    );
+    assert_eq!(console.input(), "set_hour 6; set_hour 18; unknown_tail");
+    assert_eq!(
+        console.feedback().map(|f| (f.kind, f.message.as_str())),
+        Some((FeedbackKind::Error, "Cheat failed: runtime error"))
+    );
+    while console.backspace() {}
+    assert!(console.paste_text("!"));
+    assert_eq!(
+        console.submit(),
+        Ok(vec![CheatCommand::SetHour(6)]),
+        "repeat state must stay on the last command that actually succeeded"
+    );
 }
