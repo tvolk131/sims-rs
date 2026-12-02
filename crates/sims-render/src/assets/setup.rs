@@ -68,6 +68,7 @@ impl Assets {
             sprite_palettes: BTreeMap::new(),
             headline_sprites: BTreeMap::new(),
             headline_pictures: BTreeMap::new(),
+            headline_misses: BTreeSet::new(),
             gray_palette: Palette(vec![[255, 255, 255]; 256]),
             definitions: BTreeMap::new(),
             floor_images: BTreeMap::new(),
@@ -129,6 +130,7 @@ impl Assets {
     /// Inserts a synthetic kind-7 headline picture for `(guid, zoom)`, for tests.
     #[doc(hidden)]
     pub fn set_headline_picture(&mut self, guid: u32, zoom: Zoom, image: Image) {
+        self.headline_misses.remove(&(guid, zoom));
         self.headline_pictures.insert((guid, zoom), image);
     }
 

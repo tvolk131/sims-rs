@@ -39,11 +39,18 @@
 
 use crate::art::Art;
 use crate::{Error, Result};
-use sims_content::{Catalog, Index};
+use sims_content::{Catalog, Index, Install};
 use sims_formats::bitmap::{self, Image};
 use sims_formats::iff::Iff;
-use sims_formats::sprite::{DrawGroup, DrawView, Frame, LegacySpriteSet, SpriteSet};
-use std::collections::BTreeMap;
+use sims_formats::sprite::{DrawGroup, DrawView, Frame, LegacySpriteSet, Palette, SpriteSet};
+use sims_render::Light;
+use sims_render::assets::{definition_shadow_code, shadow_mask_in};
+use sims_render::canvas::{FAINT, blend565, tint_pointed};
+use sims_render::depth::{sprite_byte_depths, sprite_rise};
+use sims_render::shadows::{self, Mask};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::sync::Arc;
 
 /// `kCatalogTemplate` (`UIGraphics/Res_CPanel.h`).
 pub const TEMPLATE: i32 = 4300;
@@ -76,12 +83,22 @@ const MASTER: usize = 0x14;
 const SUB_INDEX: usize = 0x16;
 const CATALOG_STRINGS: usize = 0x52;
 const DEFAULT_DIRECTION: usize = 0x7a;
-/// The shadow word (OBJD word 57): -1 is no shadow (0x4573e7).
+/// The shadow word (OBJD word 57): -1 is no shadow (0x4573e7), which
+/// [`definition_shadow_code`] reads.
+#[cfg(test)]
 const SHADOW: usize = 0x72;
 /// The graphic a preview draws (OBJD word 75, 0x457569).
 const PREVIEW_GRAPHIC: usize = 0x96;
 /// The byte whose bit 0 keeps a rendered thumbnail's shadow off (0x457574).
 const PREVIEW_FLAGS: usize = 0x98;
+/// What a rendered thumbnail's floor shadow adds to each mask byte
+/// (0x438a5b pushes 0x28), and the sum it must stay below to darken a
+/// pixel (0x438d9a: 0xff, where the lot's tile draw stops at 0xf8).
+const SHADOW_STRENGTH: i32 = 0x28;
+const SHADOW_UNSHADED: i32 = 0xff;
+/// The depth word of a pixel nothing is drawn on (0x438cf8 shades only
+/// these).
+const EMPTY_DEPTH: u16 = 0xffff;
 /// A person's type.
 const PERSON: i16 = 2;
 /// Maximum isometric balloon picture side to guard against malformed sprites.
@@ -115,6 +132,59 @@ pub struct Thumbnails {
     /// The same for dialog pictures (`0x4e52e4`), which draw the preview
     /// graphic where a balloon draws graphic 0.
     dialog_previews: BTreeMap<u32, Option<[Option<Image>; 3]>>,
+    /// The floor shadow masks rendered thumbnails draw.
+    shadows: FloorShadows,
+    /// The types whose kept item was rendered asking for a mask, read
+    /// again when [`Thumbnails::set_floors`] changes the masks.
+    shadowed: BTreeSet<u32>,
+}
+
+/// The floor shadow masks a rendered thumbnail draws (0x438a1c..0x438a48):
+/// the lot's ([`shadow_mask_in`]), from `GameData/floors.iff`, which is
+/// read from the index's install the first time a thumbnail casts a
+/// shadow. Without the file the shadow is measured but not drawn.
+#[derive(Debug, Clone, Default)]
+struct FloorShadows {
+    /// None until looked for; then the file, if it was found and parsed.
+    floors: Option<Option<Iff>>,
+    /// Masks by zoom (1 far to 3 near) and code, once worked out.
+    masks: BTreeMap<(u32, u8), Option<Arc<Mask>>>,
+    /// How many masks were asked for, so a reader can tell whether a
+    /// picture drew with them.
+    asked: u64,
+}
+
+impl FloorShadows {
+    /// Reads `GameData/floors.iff` under `root` if it was not looked for.
+    fn load(&mut self, root: &Path) {
+        if self.floors.is_none() {
+            let floors = Install::detect(root)
+                .and_then(|install| install.file("GameData/floors.iff"))
+                .ok()
+                .and_then(|path| std::fs::read(path).ok())
+                .and_then(|bytes| Iff::parse(bytes).ok());
+            self.floors = Some(floors);
+        }
+    }
+
+    /// The mask of `code` at `zoom` (1 far to 3 near), if the file has it
+    /// and it fits the zoom's floor diamond (`16 << zoom` by `8 << zoom`),
+    /// as the shipped tiles do. 0x438cf8 does not clip, so a larger one
+    /// would write past the preview's surface.
+    fn mask(&mut self, zoom: u32, code: u8) -> Option<Arc<Mask>> {
+        self.asked = self.asked.wrapping_add(1);
+        let floors = self.floors.as_ref()?.as_ref()?;
+        self.masks
+            .entry((zoom, code))
+            .or_insert_with(|| {
+                let step = usize::try_from(zoom.checked_sub(1)?).ok()?;
+                let (width, height) = (16usize.checked_shl(zoom)?, 8usize.checked_shl(zoom)?);
+                shadow_mask_in(floors, step, code)
+                    .filter(|mask| mask.width <= width && mask.height <= height)
+                    .map(Arc::new)
+            })
+            .clone()
+    }
 }
 
 impl Thumbnails {
@@ -143,8 +213,12 @@ impl Thumbnails {
         if self.items.contains_key(&guid) {
             return Ok(());
         }
-        match item(index, catalog, guid, self.backgrounds) {
+        let asked = self.shadows.asked;
+        match item(index, catalog, guid, self.backgrounds, &mut self.shadows) {
             Ok((item, problem)) => {
+                if self.shadows.asked != asked {
+                    self.shadowed.insert(guid);
+                }
                 self.items.insert(guid, item);
                 problem.map_or(Ok(()), Err)
             }
@@ -181,8 +255,23 @@ impl Thumbnails {
         )
     }
 
+    /// Sets the `GameData/floors.iff` rendered thumbnails take their floor
+    /// shadow masks from, as tests and hosts with their own art do, in
+    /// place of the index's install's. Items already rendered with masks
+    /// are read again.
+    pub fn set_floors(&mut self, floors: Iff) {
+        self.shadows = FloorShadows {
+            floors: Some(Some(floors)),
+            ..FloorShadows::default()
+        };
+        for guid in std::mem::take(&mut self.shadowed) {
+            self.items.remove(&guid);
+        }
+    }
+
     /// Sets `guid`'s item, as tests and hosts with their own art do.
     pub fn insert(&mut self, guid: u32, item: Option<Item>) {
+        self.shadowed.remove(&guid);
         self.items.insert(guid, item);
     }
 
@@ -387,6 +476,7 @@ fn item(
     catalog: &Catalog,
     guid: u32,
     backgrounds: [[u8; 4]; 2],
+    shadows: &mut FloorShadows,
 ) -> Result<(Option<Item>, Option<Error>)> {
     let Some(object) = catalog.object(guid) else {
         return Ok((None, None));
@@ -434,7 +524,10 @@ fn item(
     }
     let (mut thumbnail, problem) = thumbnail(&iff, lead, graphics);
     if thumbnail.is_none() && graphics {
-        thumbnail = rendered(&iff, lead, backgrounds);
+        if casts_shadow(lead) {
+            shadows.load(&index.root);
+        }
+        thumbnail = rendered(&iff, lead, backgrounds, shadows);
     }
     Ok((Some(Item { thumbnail }), problem))
 }
@@ -463,10 +556,22 @@ const SURFACE: i64 = 200;
 /// - 0x4e58c4, 0x4e589b: the object's preview graphic (OBJD word 75,
 ///   [`preview_graphic`]) with the shadow flag on unless bit 0 of the
 ///   definition's byte 0x98 is set ([`casts_shadow`]), which grows each
-///   shadowed tile's measured rectangle by its floor diamond.
+///   shadowed tile's measured rectangle by its floor diamond and draws
+///   its floor shadow there ([`render_object_zoom`]).
+/// - 0x4e5886..0x4e5896: the second cell (the loop's index 1) passes mode
+///   1, which 0x438509 stores at the draw context's +0x35 (`[ebp-0x67]`
+///   of the context at `ebp-0x9c`), so its sprites draw through the
+///   pointer's palette (`+0x620`; 0x4c1b82, 0x4c7763, 0x4c8279), as an
+///   object under the pointer does ([`tint_pointed`]). Its shadow is the
+///   first cell's: the shadow tile reads the light tables, not the
+///   palette.
+/// - 0x4e5813..0x4e5844: each cell's surface is filled with its colour
+///   and its depth with `0xffff` before the draw, so each cell's picture
+///   is drawn on its own colour.
 /// - 0x438660..0x438702: the object at the nearest zoom whose picture
 ///   leaves at least 3 pixels each side in the 200 by 200 surface, else
-///   the far zoom, centred (halves rounding toward zero).
+///   the far zoom, centred (halves rounding toward zero). The mode
+///   changes no measure, so the second cell takes the first's zoom.
 /// - 0x4e5aee: the picture's rectangle grown to the cell's size where it
 ///   is smaller, then squared by growing its short side about its centre
 ///   (an odd extra pixel to the right or bottom), clipped to the surface
@@ -476,31 +581,43 @@ const SURFACE: i64 = 200;
 ///   width.
 ///
 /// **Unverified:** 0x4ba778's filter, taken here as an exact area
-/// average ([`area_sample`]); its output size, taken as the nearest whole
-/// pixel (it floors through 0x636b98 and adds 0.5); and the flag 0x4e5886 passes for the second
-/// cell (0x4384c8 `[ebp-0x67]`), taken as changing nothing but the
-/// background. The shadow tile 0x4389ec..0x438a76 draws into the
-/// diamond (a floor mask through the lighting's tables) is not drawn: the
-/// diamond stays transparent here.
-fn rendered(iff: &Iff, definition: &[u8], backgrounds: [[u8; 4]; 2]) -> Option<Image> {
+/// average ([`area_sample`]); and its output size, taken as the nearest
+/// whole pixel (it floors through 0x636b98 and adds 0.5).
+fn rendered(
+    iff: &Iff,
+    definition: &[u8],
+    backgrounds: [[u8; 4]; 2],
+    shadows: &mut FloorShadows,
+) -> Option<Image> {
     let fits = |image: &Image| {
         (SURFACE - i64::from(image.width)) / 2 >= 3 && (SURFACE - i64::from(image.height)) / 2 >= 3
     };
     let graphic = preview_graphic(definition);
     let shadow = casts_shadow(definition);
-    let render = |zoom| render_object_zoom(iff, definition, zoom, graphic, shadow);
-    let picture = [3, 2]
-        .into_iter()
-        .filter_map(render)
-        .find(fits)
-        .or_else(|| render(1))?;
-    let (w, h) = (i64::from(picture.width), i64::from(picture.height));
+    let mut render = |zoom, cell: usize| {
+        let shadows = if shadow { Some(&mut *shadows) } else { None };
+        let (pointed, background) = (cell == 1, backgrounds[cell]);
+        render_object_zoom(iff, definition, zoom, graphic, shadows, pointed, background)
+    };
+    let mut first = None;
+    for zoom in [3, 2] {
+        if let Some(picture) = render(zoom, 0).filter(|p| fits(p)) {
+            first = Some((zoom, picture));
+            break;
+        }
+    }
+    let (zoom, first) = match first {
+        Some(found) => found,
+        None => (1, render(1, 0)?),
+    };
+    let second = render(zoom, 1)?;
+    let (w, h) = (i64::from(first.width), i64::from(first.height));
     let (x, y) = ((SURFACE - w) / 2, (SURFACE - h) / 2);
     let (rect, [out_w, out_h]) = fit(x, y, w, h)?;
     let width = usize::try_from(out_w * 2).ok()?;
     let cell_w = usize::try_from(out_w).ok()? * 4;
     let mut rgba = vec![0u8; width * usize::try_from(out_h).ok()? * 4];
-    for (i, background) in backgrounds.into_iter().enumerate() {
+    for (i, (background, picture)) in backgrounds.into_iter().zip([first, second]).enumerate() {
         let surface = draw_on_surface(&picture, x, y, background);
         let cell = area_sample(&surface, SURFACE, rect, [out_w, out_h]);
         for (row, line) in cell.chunks_exact(cell_w).enumerate() {
@@ -617,21 +734,24 @@ fn fit(x: i64, y: i64, w: i64, h: i64) -> Option<([i64; 4], [i64; 2])> {
     Some(([left, top, right, bottom], [out(width), out(bottom - top)]))
 }
 
-/// The 200 by 200 surface filled with `background`, `picture` drawn over
-/// it at `(x, y)`.
-fn draw_on_surface(picture: &Image, x: i64, y: i64, background: [u8; 4]) -> Vec<u8> {
+/// The 200 by 200 surface filled with `background`, with `image` (drawn
+/// on the same background, its shadows included) over it at `(x, y)`.
+fn draw_on_surface(image: &Image, x: i64, y: i64, background: [u8; 4]) -> Vec<u8> {
     let side = SURFACE as usize;
     let mut surface = background.repeat(side * side);
-    for py in 0..i64::from(picture.height) {
-        for px in 0..i64::from(picture.width) {
-            let (sx, sy) = (x + px, y + py);
-            if !(0..SURFACE).contains(&sx) || !(0..SURFACE).contains(&sy) {
-                continue;
-            }
-            let Some(src) = picture.pixel(px as u32, py as u32) else {
+    let at = |px: i64, py: i64| {
+        let (sx, sy) = (x + px, y + py);
+        ((0..SURFACE).contains(&sx) && (0..SURFACE).contains(&sy))
+            .then(|| ((sy * SURFACE + sx) * 4) as usize)
+    };
+    for py in 0..i64::from(image.height) {
+        for px in 0..i64::from(image.width) {
+            let Some(at) = at(px, py) else {
                 continue;
             };
-            let at = ((sy * SURFACE + sx) * 4) as usize;
+            let Some(src) = image.pixel(px as u32, py as u32) else {
+                continue;
+            };
             let a = u32::from(src[3]);
             let da = u32::from(surface[at + 3]);
             let alpha = a + da * (255 - a) / 255;
@@ -712,9 +832,11 @@ fn object_pictures(
     let Some(definition) = iff.get(b"OBJD", object.chunk).map(|c| iff.data(c)) else {
         return Ok(None);
     };
-    // 0x4e5306 passes no mode to 0x4384c8, so no shadow.
+    // 0x4e5306 passes no mode to 0x4384c8, so no shadow and no pointer
+    // palette.
     let graphic = graphic(definition);
-    let zooms = [1, 2, 3].map(|zoom| render_object_zoom(&iff, definition, zoom, graphic, false));
+    let zooms = [1, 2, 3]
+        .map(|zoom| render_object_zoom(&iff, definition, zoom, graphic, None, false, [0; 4]));
     if zooms.iter().all(Option::is_none) {
         return Ok(None);
     }
@@ -781,20 +903,49 @@ fn view_directions(group: &DrawGroup, view: &DrawView) -> u32 {
 /// does not decode draws nothing. With it, the frame's left edge: 0x438b4c
 /// offsets the frame's rectangle, whose left is an `SPR#` frame's stored
 /// signed left and 0 for an `SPR2`'s.
-fn preview_sprite(iff: &Iff, id: u16, frame: usize) -> Option<(Frame, i32)> {
+///
+/// An `SPR#` frame is drawn as the lot draws it: 0x438b63..0x438b78 calls
+/// 0x4c7213 with a forced depth of 0 (`[ebp+0x24]`), so a 501, 503 or 506
+/// colour frame with a depth companion (0x4c154e, 0x4c19c8) goes through
+/// the depth blitter 0x4ca62e (0x4c73ce), which draws nothing where the
+/// companion's byte is 255 and tests the rest at the tile's depth plus
+/// the byte's ([`LegacySpriteSet::decode_drawn`]). A frame without one
+/// goes through the colour-only blitter 0x4c27c6, which neither tests nor
+/// writes depth; the third value says so. An `SPR#` naming no palette
+/// (version 501) draws nothing, as on the lot.
+fn preview_sprite(iff: &Iff, id: u16, frame: usize) -> Option<(Frame, i32, bool)> {
     if let Some(c) = iff.get(b"SPR#", id) {
         let raw = iff.data(c);
-        let frame = LegacySpriteSet::parse(raw)
-            .and_then(|set| set.decode(raw, frame, iff))
-            .ok()?;
+        let set = LegacySpriteSet::parse(raw).ok()?;
+        let palette = iff.get(b"PALT", set.palette_id()?)?;
+        let palette = Palette::parse(iff.data(palette)).ok()?;
+        let colour_only = set.depth_frame(frame).is_none();
+        let frame = set.decode_drawn(raw, frame, &palette).ok()?;
         let left = frame.x;
-        return Some((frame, left));
+        return Some((frame, left, colour_only));
     }
     let raw = iff.data(iff.get(b"SPR2", id)?);
     let frame = SpriteSet::parse(raw)
         .and_then(|set| set.decode(raw, frame, iff))
         .ok()?;
-    Some((frame, 0))
+    Some((frame, 0, false))
+}
+
+/// What a preview draws, in order.
+enum Draw {
+    Sprite {
+        flip: bool,
+        colour_only: bool,
+        frame: Frame,
+        left: i64,
+        top: i64,
+        anchor: i32,
+    },
+    Shadow {
+        mask: Arc<Mask>,
+        left: i64,
+        top: i64,
+    },
 }
 
 /// Renders `definition` (single-tile or multi-tile lead) at `zoom` (`1..=3`)
@@ -809,19 +960,46 @@ fn preview_sprite(iff: &Iff, id: u16, frame: usize) -> Option<(Frame, i32)> {
 ///   (`0x407847`: bit `1 << (facing & 31)` and `zoom`, first match), takes
 ///   each sprite by [`preview_sprite`], places it at
 ///   `(tile_x + sprite.x, tile_y + sprite.y - frame.height - rise)` (`0x438ae4`),
-///   and composites with straight alpha and the original's isometric depth space;
-/// - with `shadow`, grows the measured rectangle of each drawn tile whose
-///   shadow word is not -1 by its floor diamond, `8 << zoom` across and
-///   `4 << zoom` down each way from the tile (`0x43898b..0x4389e7`).
+///   and draws it into the original's isometric depth space;
+/// - reads each group as the game loads it ([`DrawGroup::load`], 0x407875:
+///   a 16-bit group keeps only its type -3 sprites, and 20002's carry z);
+/// - with `shadow`, grows the measured rectangle of each drawn tile with a
+///   floor shadow code (`0x4389a0`, 0x4573e7: [`definition_shadow_code`])
+///   by its floor diamond, `8 << zoom` across and `4 << zoom` down each
+///   way from the tile (`0x43898b..0x4389e7`), and before the tile's
+///   sprites draws its shadow there (`0x4389ec..0x438a76`): the code turned
+///   by the facing halved toward zero when that is above 0 (table
+///   0x6efcbc, [`shadows::rotate`]), its mask at the zoom from the lot's
+///   store (0x4a3bc3, [`FloorShadows`]), at `(tile_x - (8 << zoom),
+///   tile_y - (4 << zoom))` with strength 0x28 (0x438cf8): each pixel
+///   nothing is drawn on yet (depth `0xffff`) whose mask byte plus 0x28 is
+///   below 0xff goes under that light ([`Light::from_sum`]), with no
+///   clipping and no depth written;
+/// - with `pointed`, draws the sprites through the pointer's palette
+///   ([`tint_pointed`], see [`rendered`]).
 ///
-/// A picture with no sprite is none, even where the shadow alone would
-/// measure something.
+/// The picture starts filled with `background`, as the original's
+/// surface does (0x4e5813..0x4e5821 fill it with the cell's colour, and
+/// 0x4e5839..0x4e5844 its depth with `0xffff`), so a shadow
+/// darkens it in place and a translucent pixel blends with whatever is
+/// under it. With a transparent `background` (a balloon or dialog, or no
+/// template) a translucent pixel over nothing keeps its alpha instead.
+/// The depth plane is 16 bits, as the original's is: it starts at
+/// `0xffff`, a pixel deeper than the word there is not drawn (0x4bbbd9,
+/// 0x4ca70a: a signed compare against the zero-extended word), and the
+/// word written is the depth's low 16 bits (0x4bbbf6, 0x4ca726).
+///
+/// A picture with no sprite and no shadowed tile is none, and so is one
+/// past the budget: [`MAX_LAYERS`] tiles and sprites together, and
+/// [`MAX_DECODED_PIXELS`] of sprite and mask pixels together.
 fn render_object_zoom(
     iff: &Iff,
     definition: &[u8],
     zoom: u32,
     graphic: i32,
-    shadow: bool,
+    mut shadow: Option<&mut FloorShadows>,
+    pointed: bool,
+    background: [u8; 4],
 ) -> Option<Image> {
     let master = word(definition, MASTER).unwrap_or(0);
     let sub_index = word(definition, SUB_INDEX).unwrap_or(0);
@@ -862,26 +1040,20 @@ fn render_object_zoom(
         collected.sort_by_key(|&(_, tx, ty)| (ty, tx));
         collected
     };
-    if tiles.is_empty() {
+    if tiles.is_empty() || tiles.len() > MAX_LAYERS {
         return None;
     }
 
-    // Original's sprite depth byte table (0x4ca5af) and ground row step (0x4ca2f8).
+    // The sprite depth byte table (0x4ca5af) and ground row step (0x4ca2f8).
     let scale = f32::from_bits(0x43AD_9D3F);
-    let r = 1.0 / f64::from(scale);
-    let a = f64::from((r * 12.0) as f32);
-    let root2 = f64::from(2f64.sqrt() as f32);
-    let root3 = f64::from(3f64.sqrt() as f32);
-    let d = (3.0 * root2 * r * root3 + a) * 16383.75;
-    let step = f64::from((d * f64::from((1.0f64 / 127.0) as f32)) as f32);
-    let base = a * -16383.75 - d;
-    let depth_bytes: [i32; 255] =
-        std::array::from_fn(|i| (step * (i as f64) + base + 0.5).trunc() as i32);
+    let depth_bytes = sprite_byte_depths();
     let row_step =
         3f64.sqrt() * f64::from((2f64.sqrt() * 3.0 / f64::from(8i32 << zoom)) as f32) * 0.5;
     let top_depth = f64::from(scale - 12.5);
 
-    let mut layers = Vec::new();
+    let mut draws = Vec::new();
+    let mut sprites = 0usize;
+    let mut layers = 0usize;
     let mut diamonds = Vec::new();
     let mut decoded = 0u64;
     for (tile_def, tile_x, tile_y) in tiles.drain(..) {
@@ -891,7 +1063,7 @@ fn render_object_zoom(
         let Some(chunk) = iff.get(b"DGRP", dgrp_id) else {
             continue;
         };
-        let Ok(dgrp) = DrawGroup::parse(iff.data(chunk)) else {
+        let Ok(dgrp) = DrawGroup::load(iff.data(chunk)) else {
             continue;
         };
         let Some(view) = dgrp
@@ -901,21 +1073,44 @@ fn render_object_zoom(
         else {
             continue;
         };
-        if shadow && word(tile_def, SHADOW).unwrap_or(0) != -1 {
+        if let Some(shadows) = shadow.as_deref_mut()
+            && let Some(code) = definition_shadow_code(iff, tile_def)
+        {
             let (half_w, half_h) = (8i64 << zoom, 4i64 << zoom);
             let (x, y) = (i64::from(tile_x), i64::from(tile_y));
             diamonds.push([x - half_w, y - half_h, x + half_w, y + half_h]);
+            // 0x438a07..0x438a1a: cdq, sub, sar halves toward zero.
+            let turns = dir / 2;
+            let code = if turns > 0 {
+                shadows::rotate(code, turns as u8)
+            } else {
+                code
+            };
+            if let Some(mask) = shadows.mask(zoom, code) {
+                layers += 1;
+                decoded += (mask.width as u64) * (mask.height as u64);
+                if layers > MAX_LAYERS || decoded > MAX_DECODED_PIXELS {
+                    return None;
+                }
+                draws.push(Draw::Shadow {
+                    mask,
+                    left: x - half_w,
+                    top: y - half_h,
+                });
+            }
         }
         let anchor = ((top_depth - f64::from(tile_y) * row_step) * 65535.0 / f64::from(scale))
             .trunc() as i32;
         for sprite in &view.sprites {
-            if layers.len() >= MAX_LAYERS {
+            if layers >= MAX_LAYERS {
                 return None;
             }
             let Ok(id) = u16::try_from(sprite.id) else {
                 continue;
             };
-            let Some((frame, frame_left)) = preview_sprite(iff, id, sprite.frame as usize) else {
+            let Some((frame, frame_left, colour_only)) =
+                preview_sprite(iff, id, sprite.frame as usize)
+            else {
                 continue;
             };
             if frame.width == 0 || frame.height == 0 {
@@ -925,31 +1120,41 @@ fn render_object_zoom(
             if decoded > MAX_DECODED_PIXELS {
                 return None;
             }
-            let z = sprite.object[2];
-            let rise = if z != 0.0 && z.is_finite() {
-                (z * (2i32 << zoom) as f32 + 0.5).trunc() as i32
-            } else {
-                0
-            };
+            let rise = sprite_rise(sprite.object[2], zoom)?;
             let left = i64::from(tile_x) + i64::from(sprite.x) + i64::from(frame_left);
             let top =
                 i64::from(tile_y) + i64::from(sprite.y) - i64::from(frame.height) - i64::from(rise);
-            layers.push((sprite.flags & 1 != 0, frame, left, top, anchor));
+            sprites += 1;
+            layers += 1;
+            draws.push(Draw::Sprite {
+                flip: sprite.flags & 1 != 0,
+                colour_only,
+                frame,
+                left,
+                top,
+                anchor,
+            });
         }
     }
-    if layers.is_empty() {
+    // 0x438a71 draws a tile's shadow before 0x438a89 looks at its sprites,
+    // so a shadowed tile with none still draws (and measures) its shadow.
+    if sprites == 0 && diamonds.is_empty() {
         return None;
     }
-    // 0x422665: the union of every sprite's rectangle and every diamond.
-    let rects = layers
+    // 0x422665: the union of every sprite's rectangle and every diamond
+    // (each shadow lies inside its diamond).
+    let rects = draws
         .iter()
-        .map(|l| {
-            [
-                l.2,
-                l.3,
-                l.2 + i64::from(l.1.width),
-                l.3 + i64::from(l.1.height),
-            ]
+        .filter_map(|draw| match draw {
+            Draw::Sprite {
+                frame, left, top, ..
+            } => Some([
+                *left,
+                *top,
+                left + i64::from(frame.width),
+                top + i64::from(frame.height),
+            ]),
+            Draw::Shadow { .. } => None,
         })
         .chain(diamonds);
     let [min_x, min_y, max_x, max_y] = rects.reduce(|a, b| {
@@ -967,9 +1172,43 @@ fn render_object_zoom(
     }
     let width = w as usize;
     let height = h as usize;
-    let mut rgba = vec![0u8; width * height * 4];
-    let mut depth = vec![i32::MAX; width * height];
-    for (flip, frame, left, top, anchor) in layers {
+    let mut rgba = background.repeat(width * height);
+    let mut depth = vec![EMPTY_DEPTH; width * height];
+    for draw in draws {
+        let (flip, colour_only, frame, left, top, anchor) = match draw {
+            Draw::Shadow { mask, left, top } => {
+                for my in 0..mask.height {
+                    for mx in 0..mask.width {
+                        let s = i32::from(mask.at(mx, my)) + SHADOW_STRENGTH;
+                        if s >= SHADOW_UNSHADED {
+                            continue;
+                        }
+                        let px = left - min_x + mx as i64;
+                        let py = top - min_y + my as i64;
+                        if !(0..w).contains(&px) || !(0..h).contains(&py) {
+                            continue;
+                        }
+                        // Only where the depth word is still 0xffff: the
+                        // background, or a colour-only SPR# pixel.
+                        let at = py as usize * width + px as usize;
+                        if depth[at] == EMPTY_DEPTH {
+                            let rgb = [rgba[at * 4], rgba[at * 4 + 1], rgba[at * 4 + 2]];
+                            let light = Light::from_sum(s as u32);
+                            rgba[at * 4..at * 4 + 3].copy_from_slice(&light.apply(rgb));
+                        }
+                    }
+                }
+                continue;
+            }
+            Draw::Sprite {
+                flip,
+                colour_only,
+                frame,
+                left,
+                top,
+                anchor,
+            } => (flip, colour_only, frame, left, top, anchor),
+        };
         let ox = (left - min_x) as usize;
         let oy = (top - min_y) as usize;
         let fw = frame.width as usize;
@@ -979,36 +1218,53 @@ fn render_object_zoom(
             for fx in 0..fw {
                 let sx = if flip { fw - 1 - fx } else { fx };
                 let src = fy * fw + sx;
+                // 0x4bbbe4: a pixel whose 5-bit alpha is 7 or less draws
+                // nothing and writes no depth (an SPR# pixel is 0 or 255).
                 let a = u32::from(frame.rgba[src * 4 + 3]);
-                if a == 0 {
+                if a < u32::from(FAINT) {
                     continue;
                 }
                 let dst = (oy + fy) * width + ox + fx;
-                let px_depth = if has_depth {
-                    let b = frame.depth[src];
-                    if b < 255 {
-                        anchor.saturating_add(depth_bytes[usize::from(b)])
-                    } else {
-                        i32::MAX - 1
-                    }
+                // 0x4c27c6 draws a colour-only SPR# frame with no depth. The
+                // depth blitters keep the nearer pixel, a tie going to the
+                // later one. An SPR# companion's byte 255 is already
+                // transparent (0x4ca6f2); an SPR2's reads entry 255 past the
+                // table (0x4bbbc9), which is 0, so it lies at the anchor.
+                let px_depth = if colour_only {
+                    None
+                } else if has_depth {
+                    let b = usize::from(frame.depth[src]);
+                    Some(anchor.wrapping_add(depth_bytes.get(b).copied().unwrap_or(0)))
                 } else {
-                    anchor
+                    Some(anchor)
                 };
-                if px_depth > depth[dst] {
+                if px_depth.is_some_and(|d| d > i32::from(depth[dst])) {
                     continue;
+                }
+                let mut rgb = [0; 3];
+                rgb.copy_from_slice(&frame.rgba[src * 4..src * 4 + 3]);
+                if pointed {
+                    rgb = tint_pointed(rgb);
                 }
                 let da = u32::from(rgba[dst * 4 + 3]);
-                let alpha = a + da * (255 - a) / 255;
-                if alpha == 0 {
-                    continue;
+                if a < 255 && da == 255 {
+                    // Over a drawn pixel or the cell's colour, the 5-6-5
+                    // blend table (0x4bbc04).
+                    let under = [rgba[dst * 4], rgba[dst * 4 + 1], rgba[dst * 4 + 2]];
+                    rgba[dst * 4..dst * 4 + 3].copy_from_slice(&blend565(rgb, under, a as u8));
+                } else {
+                    // Over a transparent background, straight alpha.
+                    let alpha = a + da * (255 - a) / 255;
+                    for c in 0..3 {
+                        rgba[dst * 4 + c] = ((u32::from(rgb[c]) * a
+                            + u32::from(rgba[dst * 4 + c]) * da * (255 - a) / 255)
+                            / alpha) as u8;
+                    }
+                    rgba[dst * 4 + 3] = alpha as u8;
                 }
-                for c in 0..3 {
-                    rgba[dst * 4 + c] = ((u32::from(frame.rgba[src * 4 + c]) * a
-                        + u32::from(rgba[dst * 4 + c]) * da * (255 - a) / 255)
-                        / alpha) as u8;
+                if let Some(d) = px_depth {
+                    depth[dst] = d as u16;
                 }
-                rgba[dst * 4 + 3] = alpha as u8;
-                depth[dst] = px_depth;
             }
         }
     }
@@ -1323,8 +1579,139 @@ mod tests {
         bytes
     }
 
+    /// An SPR2 (version 1000, palette 1) of one 1 by 1 frame of depth
+    /// byte `z`, palette index `color` and 5-bit alpha `alpha`.
+    fn spr2_pixel(z: u8, color: u8, alpha: u8) -> Vec<u8> {
+        let mut frame = Vec::new();
+        frame.extend(1u16.to_le_bytes());
+        frame.extend(1u16.to_le_bytes());
+        frame.extend(7u32.to_le_bytes());
+        frame.extend([0u8; 8]);
+        frame.extend(8u16.to_le_bytes());
+        frame.extend(0x4001u16.to_le_bytes());
+        frame.extend([z, color, alpha, 0]);
+        frame.extend(0xA000u16.to_le_bytes());
+        let mut spr2 = Vec::new();
+        for v in [1000u32, 1, 1, 16] {
+            spr2.extend(v.to_le_bytes());
+        }
+        spr2.extend(frame);
+        spr2
+    }
+
+    /// A rendered preview's image, drawn with no shadow and no mode.
+    fn zoomed(iff: &Iff, definition: &[u8], zoom: u32, graphic: i32) -> Option<Image> {
+        render_object_zoom(iff, definition, zoom, graphic, None, false, [0; 4])
+    }
+
+    /// A version 20002 DGRP of one zoom-1 view with direction byte
+    /// `direction` and `sprites`, each `(type, id, y, z)` at frame 0.
+    fn legacy_dgrp(direction: u8, sprites: &[(i16, u16, i16, f32)]) -> Vec<u8> {
+        let mut dgrp = Vec::new();
+        dgrp.extend(20002u16.to_le_bytes());
+        dgrp.extend(1u16.to_le_bytes());
+        dgrp.extend((sprites.len() as u16).to_le_bytes());
+        dgrp.extend([direction, 1]);
+        for &(kind, id, y, z) in sprites {
+            for word in [kind, id as i16, 0, 0, 0, y] {
+                dgrp.extend(word.to_le_bytes());
+            }
+            dgrp.extend(z.to_le_bytes());
+        }
+        dgrp
+    }
+
+    /// A big-endian SPR# of `version` (palette 1 from 502 on) holding
+    /// `frames`.
+    fn legacy_set(version: u32, frames: &[Vec<u8>]) -> Vec<u8> {
+        let mut words = vec![version, frames.len() as u32];
+        if version >= 502 {
+            words.push(1);
+        }
+        let mut at = 4 * (words.len() + frames.len());
+        for frame in frames {
+            words.push(at as u32);
+            at += frame.len();
+        }
+        let mut out: Vec<u8> = words.iter().flat_map(|w| w.to_be_bytes()).collect();
+        for frame in frames {
+            out.extend(frame);
+        }
+        out
+    }
+
+    /// A big-endian SPR# frame `rows.len()` square at left 0, each row
+    /// filled with its byte.
+    fn legacy_frame(rows: &[u8]) -> Vec<u8> {
+        let side = rows.len() as i16;
+        let mut frame = Vec::new();
+        for v in [0i16, 0, side, side, 0] {
+            frame.extend(v.to_be_bytes());
+        }
+        for &byte in rows {
+            frame.extend([4, 6, 2, side as u8, byte, 0]);
+        }
+        frame.extend([5, 0]);
+        frame
+    }
+
+    /// A floors file SPR2 (version 1000) of one colour-only frame of
+    /// `rows`, its transparent index `transparent`.
+    fn floor_sprite(rows: &[Vec<u8>], transparent: u8) -> Vec<u8> {
+        let mut frame = Vec::new();
+        frame.extend((rows[0].len() as u16).to_le_bytes());
+        frame.extend((rows.len() as u16).to_le_bytes());
+        frame.extend(1u32.to_le_bytes());
+        frame.extend(1u16.to_le_bytes());
+        frame.extend(u16::from(transparent).to_le_bytes());
+        frame.extend([0u8; 4]);
+        for row in rows {
+            let mut run = Vec::new();
+            run.extend((0xC000u16 | row.len() as u16).to_le_bytes());
+            run.extend(row);
+            if row.len() % 2 == 1 {
+                run.push(0);
+            }
+            frame.extend((run.len() as u16 + 2).to_le_bytes());
+            frame.extend(run);
+        }
+        frame.extend(0xA000u16.to_le_bytes());
+        let mut spr2 = Vec::new();
+        for v in [1000u32, 1, 1, 16] {
+            spr2.extend(v.to_le_bytes());
+        }
+        spr2.extend(frame);
+        spr2
+    }
+
+    /// A floors file whose zoom-1 drawn mask for code 0 (`SPR2` 0x300) is
+    /// `rows`, and whose zoom-1 floor tile (`SPR2` 0) is a full 32 by 16.
+    fn floors(rows: &[Vec<u8>]) -> Iff {
+        iff(&[
+            (b"SPR2", 0, floor_sprite(&vec![vec![0; 32]; 16], 255)),
+            (b"SPR2", 0x300, floor_sprite(rows, 254)),
+        ])
+    }
+
+    /// The opaque cell colour the shadow tests draw on.
+    const NAVY: [u8; 4] = [0, 0, 90, 255];
+
+    /// `image`'s colour at `(x, y)`.
+    fn rgb_at(image: &Image, x: u32, y: u32) -> [u8; 3] {
+        let p = image.pixel(x, y).unwrap();
+        [p[0], p[1], p[2]]
+    }
+
+    /// The navy cell colour under `lights`, applied in order.
+    fn navy_under(lights: &[Light]) -> [u8; 3] {
+        lights
+            .iter()
+            .fold([NAVY[0], NAVY[1], NAVY[2]], |rgb, light| light.apply(rgb))
+    }
+
     const RED: [u8; 3] = [200, 0, 0];
     const GREEN: [u8; 3] = [0, 200, 0];
+    const BLUE: [u8; 3] = [0, 0, 200];
 
     /// The colour of a preview's top-left pixel.
     fn first_pixel(image: &Image) -> [u8; 3] {
@@ -1351,9 +1738,9 @@ mod tests {
                 dgrp(&[(1 << 7, 1, &[10]), (1 << 31, 1, &[11])]),
             ),
         ]);
-        let picture = render_object_zoom(&file, &drawn(100, 1, 0, -5), 1, 0, false).unwrap();
+        let picture = zoomed(&file, &drawn(100, 1, 0, -5), 1, 0).unwrap();
         assert_eq!(first_pixel(&picture), GREEN);
-        let picture = render_object_zoom(&file, &drawn(100, 1, 0, 3), 1, 0, false).unwrap();
+        let picture = zoomed(&file, &drawn(100, 1, 0, 3), 1, 0).unwrap();
         assert_eq!(first_pixel(&picture), RED);
     }
 
@@ -1369,7 +1756,7 @@ mod tests {
         let picture = |graphic: i16| {
             let definition = drawn(100, 2, graphic, 0);
             assert_eq!(preview_graphic(&definition), i32::from(graphic));
-            render_object_zoom(&file, &definition, 1, preview_graphic(&definition), false)
+            zoomed(&file, &definition, 1, preview_graphic(&definition))
                 .map(|image| first_pixel(&image))
         };
         // OBJD word 75 picks the group; at or past the count it wraps to 0
@@ -1399,11 +1786,11 @@ mod tests {
             (b"DGRP", 101, dgrp(&[(0xff, 1, &[11])])),
         ]);
         // 0x4c8e0d: the 2 by 2 SPR# of ID 10, not its 1 by 1 SPR2.
-        let picture = render_object_zoom(&file, &drawn(100, 2, 0, 0), 1, 0, false).unwrap();
+        let picture = zoomed(&file, &drawn(100, 2, 0, 0), 1, 0).unwrap();
         assert_eq!([picture.width, picture.height], [2, 2]);
         assert_eq!(first_pixel(&picture), RED);
         // An SPR# that does not decode draws nothing, not the SPR2.
-        assert!(render_object_zoom(&file, &drawn(100, 2, 1, 0), 1, 1, false).is_none());
+        assert!(zoomed(&file, &drawn(100, 2, 1, 0), 1, 1).is_none());
         // 0x438b4c offsets the SPR# frame's own rectangle, so its stored
         // left edge of 8 moves it right of the SPR2 beside it at (0, 0).
         let mixed = iff(&[
@@ -1412,7 +1799,7 @@ mod tests {
             (b"SPR2", 12, spr2(2)),
             (b"DGRP", 100, dgrp(&[(0xff, 1, &[12, 10])])),
         ]);
-        let picture = render_object_zoom(&mixed, &drawn(100, 1, 0, 0), 1, 0, false).unwrap();
+        let picture = zoomed(&mixed, &drawn(100, 1, 0, 0), 1, 0).unwrap();
         assert_eq!([picture.width, picture.height], [10, 2]);
         assert_eq!(picture.pixel(0, 1).map(|p| [p[0], p[1], p[2]]), Some(GREEN));
         assert_eq!(picture.pixel(8, 0).map(|p| [p[0], p[1], p[2]]), Some(RED));
@@ -1435,7 +1822,7 @@ mod tests {
             (b"DGRP", 102, dgrp(&[(0xff, 1, &many[..])])),
             (b"DGRP", 103, dgrp(&[(0xff, 1, &many[..MAX_LAYERS])])),
         ]);
-        let picture = |graphic| render_object_zoom(&file, &drawn(100, 4, 0, 0), 1, graphic, false);
+        let picture = |graphic| zoomed(&file, &drawn(100, 4, 0, 0), 1, graphic);
         assert!(picture(0).is_none());
         assert!(picture(1).is_some());
         assert!(picture(2).is_none());
@@ -1447,17 +1834,7 @@ mod tests {
         // 0x40794e: a version 20002 view's direction byte 0x80 reads as
         // 0xffff_ff80, which facing -1's bit 31 matches; a version 20003
         // view's 0x80 does not.
-        let legacy = |direction: u8| {
-            let mut dgrp = Vec::new();
-            dgrp.extend(20002u16.to_le_bytes());
-            dgrp.extend(1u16.to_le_bytes());
-            dgrp.extend(1u16.to_le_bytes());
-            dgrp.extend([direction, 1]);
-            for word in [0u16, 10, 0, 0, 0, 0] {
-                dgrp.extend(word.to_le_bytes());
-            }
-            dgrp
-        };
+        let legacy = |direction: u8| legacy_dgrp(direction, &[(-3, 10, 0, 0.0)]);
         let file = iff(&[
             (b"PALT", 1, palt(&[[0, 0, 0], RED])),
             (b"SPR2", 10, spr2(1)),
@@ -1465,7 +1842,7 @@ mod tests {
             (b"DGRP", 101, legacy(0x7f)),
             (b"DGRP", 102, dgrp(&[(0x80, 1, &[10])])),
         ]);
-        let picture = |graphic| render_object_zoom(&file, &drawn(100, 3, 0, -5), 1, graphic, false);
+        let picture = |graphic| zoomed(&file, &drawn(100, 3, 0, -5), 1, graphic);
         assert!(picture(0).is_some());
         assert!(picture(1).is_none());
         assert!(picture(2).is_none());
@@ -1484,9 +1861,11 @@ mod tests {
         definition[PREVIEW_FLAGS] = 1;
         assert!(!casts_shadow(&definition));
         definition[PREVIEW_FLAGS] = 0;
-        let size = |definition: &[u8], zoom, shadow| {
-            render_object_zoom(&file, definition, zoom, 0, shadow)
-                .map(|image| [image.width, image.height])
+        let size = |definition: &[u8], zoom, shadow: bool| {
+            let mut measured = FloorShadows::default();
+            let shadows = if shadow { Some(&mut measured) } else { None };
+            render_object_zoom(&file, definition, zoom, 0, shadows, false, [0; 4])
+                .map(|p| [p.width, p.height])
         };
         // 0x4389b3..0x4389e7: the 1 by 1 sprite at (0, -1) grows to the
         // diamond (-(8 << zoom), -(4 << zoom)) to (8 << zoom, 4 << zoom).
@@ -1505,7 +1884,9 @@ mod tests {
             (b"DGRP", 100, dgrp(&[(0xff, 1, &[10])])),
         ]);
         let red = |definition: &[u8]| {
-            let thumbnail = rendered(&far, definition, [[0, 0, 90, 255]; 2]).unwrap();
+            let backgrounds = [[0, 0, 90, 255]; 2];
+            let thumbnail =
+                rendered(&far, definition, backgrounds, &mut FloorShadows::default()).unwrap();
             (0..37u32)
                 .flat_map(|y| (0..37u32).map(move |x| (x, y)))
                 .find(|&(x, y)| thumbnail.pixel(x, y).is_some_and(|p| p[..3] == RED))
@@ -1553,5 +1934,494 @@ mod tests {
         thumbnails.insert(9, None);
         thumbnails.insert_dialog_preview(9, Some([None, Some(image(4, 4, |_, _| red)), None]));
         assert!(thumbnails.dialog_picture(9).is_none());
+    }
+
+    #[test]
+    fn a_preview_loads_its_draw_groups_as_the_game_does() {
+        // 0x4079d9: a 16-bit group keeps only its type -3 sprites; 0x4079c2:
+        // version 20002 carries z, which 0x438ae4 raises by `2 << zoom` a
+        // unit.
+        let file = iff(&[
+            (b"PALT", 1, palt(&[[0, 0, 0], RED, GREEN])),
+            (b"SPR2", 10, spr2(1)),
+            (b"SPR2", 11, spr2(2)),
+            (
+                b"DGRP",
+                100,
+                legacy_dgrp(0xff, &[(0, 11, 3, 0.0), (-3, 10, 0, 0.0)]),
+            ),
+            (
+                b"DGRP",
+                101,
+                legacy_dgrp(0xff, &[(-3, 10, 0, 0.0), (-3, 11, 0, 1.0)]),
+            ),
+        ]);
+        let picture = zoomed(&file, &drawn(100, 2, 0, 0), 1, 0).unwrap();
+        assert_eq!([picture.width, picture.height], [1, 1]);
+        assert_eq!(first_pixel(&picture), RED);
+        // The z of 1.0 lifts the green sprite 4 rows above the red one.
+        let picture = zoomed(&file, &drawn(100, 2, 1, 0), 1, 1).unwrap();
+        assert_eq!([picture.width, picture.height], [1, 5]);
+        assert_eq!(first_pixel(&picture), GREEN);
+        assert_eq!(picture.pixel(0, 4).map(|p| [p[0], p[1], p[2]]), Some(RED));
+    }
+
+    #[test]
+    fn a_previews_spr_hash_depth_companion_hides_and_orders_its_pixels() {
+        // 503: the second half of the frames are the first half's depth
+        // companions (0x4c154e, 0x4c19c8). Byte 255 draws nothing
+        // (0x4ca62e); the rest test at the tile's depth plus the byte's
+        // and keep the nearer pixel.
+        let companion = |colour: u8, rows: &[u8]| {
+            legacy_set(503, &[legacy_frame(&[colour, colour]), legacy_frame(rows)])
+        };
+        let file = iff(&[
+            (b"PALT", 1, palt(&[[0, 0, 0], RED, GREEN, BLUE])),
+            (b"SPR#", 10, companion(1, &[255, 0])),
+            (b"SPR#", 11, companion(1, &[0, 254])),
+            (b"SPR#", 12, companion(3, &[100, 100])),
+            (b"SPR#", 13, legacy_set(502, &[legacy_frame(&[2, 2])])),
+            (
+                b"SPR#",
+                14,
+                legacy_set(501, &[legacy_frame(&[1, 1]), legacy_frame(&[0, 0])]),
+            ),
+            (b"DGRP", 100, dgrp(&[(0xff, 1, &[10])])),
+            (b"DGRP", 101, dgrp(&[(0xff, 1, &[11, 12])])),
+            (b"DGRP", 102, dgrp(&[(0xff, 1, &[11, 13, 12])])),
+            (b"DGRP", 103, dgrp(&[(0xff, 1, &[14])])),
+        ]);
+        let rgb = |picture: &Image, x, y| picture.pixel(x, y).map(|p| [p[0], p[1], p[2]]);
+        let picture = zoomed(&file, &drawn(100, 4, 0, 0), 1, 0).unwrap();
+        assert_eq!(picture.pixel(0, 0).map(|p| p[3]), Some(0));
+        assert_eq!(picture.pixel(1, 1), Some([200, 0, 0, 255]));
+        // The blue part drawn second shows only where the red one's
+        // companion is deeper than its own.
+        let picture = zoomed(&file, &drawn(100, 4, 1, 0), 1, 1).unwrap();
+        assert_eq!(rgb(&picture, 0, 0), Some(RED));
+        assert_eq!(rgb(&picture, 0, 1), Some(BLUE));
+        // A colour-only SPR# (0x4c27c6) covers everything and writes no
+        // depth, so the blue part after it still tests against the red
+        // one's depth.
+        let picture = zoomed(&file, &drawn(100, 4, 2, 0), 1, 2).unwrap();
+        assert_eq!(rgb(&picture, 0, 0), Some(GREEN));
+        assert_eq!(rgb(&picture, 0, 1), Some(BLUE));
+        // 501 names no palette, so it draws nothing, as on the lot.
+        assert!(zoomed(&file, &drawn(100, 4, 3, 0), 1, 3).is_none());
+    }
+
+    #[test]
+    fn a_rendered_thumbnails_second_cell_draws_through_the_pointers_palette() {
+        // 0x4e5886: the loop's index 1 passes mode 1, which 0x438509
+        // stores at the context's +0x35, the pointer's palette.
+        let file = iff(&[
+            (b"PALT", 1, palt(&[[0, 0, 0], RED])),
+            (b"SPR2", 10, spr2(1)),
+            (b"DGRP", 100, dgrp(&[(0xff, 1, &[10])])),
+        ]);
+        let mut definition = drawn(100, 1, 0, 0);
+        definition[PREVIEW_FLAGS] = 1;
+        let pointed = render_object_zoom(&file, &definition, 1, 0, None, true, [0; 4]).unwrap();
+        assert_eq!(first_pixel(&pointed), tint_pointed(RED));
+        assert_ne!(tint_pointed(RED), RED);
+        let thumbnail = rendered(
+            &file,
+            &definition,
+            [[0, 0, 90, 255]; 2],
+            &mut FloorShadows::default(),
+        )
+        .unwrap();
+        let rgb = |x, y| thumbnail.pixel(x, y).map(|p| [p[0], p[1], p[2]]);
+        assert_eq!(rgb(18, 18), Some(RED));
+        assert_eq!(rgb(37 + 18, 18), Some(tint_pointed(RED)));
+    }
+
+    #[test]
+    fn a_rendered_thumbnails_shadow_tile_darkens_only_the_empty_surface() {
+        // Mask bytes 0 and 214 shade (plus 0x28, below 0xff, 0x438d9a);
+        // 215 and the transparent ends (255) do not. The lot's tile draw
+        // would stop at 0xf8 (0x4b11f5), so 214 shows the preview's limit.
+        let mut rows = vec![vec![0u8; 32]; 16];
+        rows[0][..4].copy_from_slice(&[254, 214, 215, 0]);
+        let mut shadows = FloorShadows {
+            floors: Some(Some(floors(&rows))),
+            ..FloorShadows::default()
+        };
+        let file = iff(&[
+            (b"PALT", 1, palt(&[[0, 0, 0], RED])),
+            (b"SPR2", 10, spr2(1)),
+            (b"DGRP", 100, dgrp(&[(0xff, 1, &[10])])),
+        ]);
+        let definition = drawn(100, 1, 0, 0);
+        let picture =
+            render_object_zoom(&file, &definition, 1, 0, Some(&mut shadows), false, NAVY).unwrap();
+        assert_eq!([picture.width, picture.height], [32, 16]);
+        assert_eq!(rgb_at(&picture, 0, 0), navy_under(&[]));
+        assert_eq!(rgb_at(&picture, 1, 0), navy_under(&[Light::from_sum(254)]));
+        assert_eq!(rgb_at(&picture, 2, 0), navy_under(&[]));
+        assert_eq!(rgb_at(&picture, 3, 0), navy_under(&[Light::from_sum(40)]));
+        // The sprite at (0, -1) is drawn after its own tile's shadow, over
+        // it.
+        assert_eq!(rgb_at(&picture, 16, 7), RED);
+        // On the surface, the shadow darkens the background through the
+        // light tables and the sprite covers it.
+        let navy = NAVY;
+        let surface = draw_on_surface(&picture, 10, 20, navy);
+        let rgb = |x: i64, y: i64| {
+            let at = ((y * SURFACE + x) * 4) as usize;
+            [surface[at], surface[at + 1], surface[at + 2]]
+        };
+        assert_eq!(rgb(10, 20), [0, 0, 90]);
+        assert_eq!(rgb(13, 20), Light::from_sum(40).apply([0, 0, 90]));
+        assert_ne!(rgb(13, 20), [0, 0, 90]);
+        assert_eq!(rgb(26, 27), RED);
+        // The cells show it: the first and second cell's corners agree,
+        // darker than the background.
+        let thumbnail = rendered(&file, &definition, [navy; 2], &mut shadows).unwrap();
+        let darker = Light::from_sum(40).apply([0, 0, 90]);
+        assert_eq!(
+            thumbnail.pixel(18, 22).map(|p| [p[0], p[1], p[2]]),
+            Some(darker)
+        );
+        assert_eq!(
+            thumbnail.pixel(37 + 18, 22).map(|p| [p[0], p[1], p[2]]),
+            Some(darker)
+        );
+        // No file, no shadow drawn, but the diamond is still measured.
+        let mut missing = FloorShadows::default();
+        missing.load(Path::new("/nonexistent-install"));
+        let picture =
+            render_object_zoom(&file, &definition, 1, 0, Some(&mut missing), false, NAVY).unwrap();
+        assert_eq!([picture.width, picture.height], [32, 16]);
+        let drawn = picture.rgba.chunks(4).filter(|p| p != &NAVY).count();
+        assert_eq!(drawn, 1);
+    }
+
+    #[test]
+    fn a_rendered_thumbnails_shadow_turns_with_the_facing_and_compounds_between_tiles() {
+        // 0x438a07..0x438a1a: the code turns by the facing halved toward
+        // zero, only when that is above 0. A valid code whose turn differs.
+        let code = (1..=255u8)
+            .find(|&c| shadows::valid(c) && shadows::rotate(c, 1) != c && c != 16)
+            .unwrap();
+        let floor = floors(&vec![vec![0u8; 32]; 16]);
+        // The single tile's picture is its 32 by 16 diamond, so its pixels
+        // are the mask's, but for the sprite at (16, 7).
+        let expected = |code| {
+            let mask = shadow_mask_in(&floor, 0, code).unwrap();
+            let mut pixels = Vec::new();
+            for y in 0..mask.height {
+                for x in 0..mask.width {
+                    let s = i32::from(mask.at(x, y)) + SHADOW_STRENGTH;
+                    pixels.push(if (x, y) == (16, 7) {
+                        RED
+                    } else if s < SHADOW_UNSHADED {
+                        navy_under(&[Light::from_sum(s as u32)])
+                    } else {
+                        navy_under(&[])
+                    });
+                }
+            }
+            pixels
+        };
+        assert_ne!(expected(code), expected(shadows::rotate(code, 1)));
+        let file = iff(&[
+            (b"PALT", 1, palt(&[[0, 0, 0], RED])),
+            (b"SPR2", 10, spr2(1)),
+            (b"DGRP", 100, dgrp(&[(!0, 1, &[10])])),
+        ]);
+        let shades = |direction: i16| {
+            let mut definition = drawn(100, 1, 0, direction);
+            definition[SHADOW..SHADOW + 2].copy_from_slice(&i16::from(code).to_le_bytes());
+            let mut shadows = FloorShadows {
+                floors: Some(Some(floor.clone())),
+                ..FloorShadows::default()
+            };
+            let picture =
+                render_object_zoom(&file, &definition, 1, 0, Some(&mut shadows), false, NAVY)
+                    .unwrap();
+            assert_eq!([picture.width, picture.height], [32, 16]);
+            picture
+                .rgba
+                .chunks(4)
+                .map(|p| [p[0], p[1], p[2]])
+                .collect::<Vec<_>>()
+        };
+        // Facing 2 (direction -2) turns once; facing 1 and -1 do not.
+        assert_eq!(shades(-2), expected(shadows::rotate(code, 1)));
+        assert_eq!(shades(-3), expected(code));
+        assert_eq!(shades(-5), expected(code));
+
+        // Two tiles of a multi-tile object at facing 0: tile (0, 0) draws
+        // first, its sprite 4 rows down at (0, 3), then tile (1, 0) at
+        // (16, 8), whose shadow (0, 0) to (32, 16) overlaps the first's.
+        let lead = |master: i16, sub: i16| {
+            let mut definition = drawn(100, 1, 0, 4);
+            definition[MASTER..MASTER + 2].copy_from_slice(&master.to_le_bytes());
+            definition[SUB_INDEX..SUB_INDEX + 2].copy_from_slice(&sub.to_le_bytes());
+            // Word 56 set leaves each tile out of its group's neighbours
+            // (0x4573fb), so each keeps code 0, the drawn mask.
+            definition[0x70] = 1;
+            definition
+        };
+        let mut low = dgrp(&[(!0, 1, &[10])]);
+        // The 20003 sprite's y (after the 6-byte header, 12-byte view
+        // header, and its id, frame and x) moves it down.
+        low[18 + 12..18 + 16].copy_from_slice(&4i32.to_le_bytes());
+        let file = iff(&[
+            (b"PALT", 1, palt(&[[0, 0, 0], RED])),
+            (b"SPR2", 10, spr2(1)),
+            (b"DGRP", 100, low),
+            (b"OBJD", 1, lead(1, -1)),
+            (b"OBJD", 2, lead(1, 0x0000)),
+            (b"OBJD", 3, lead(1, 0x0100)),
+        ]);
+        let mut shadows = FloorShadows {
+            floors: Some(Some(floors(&vec![vec![0u8; 32]; 16]))),
+            ..FloorShadows::default()
+        };
+        let picture =
+            render_object_zoom(&file, &lead(1, -1), 1, 0, Some(&mut shadows), false, NAVY).unwrap();
+        // Picture origin (-16, -8): the first sprite at (16, 11), the
+        // overlap's corner at (16, 8).
+        let one = Light::from_sum(40);
+        assert_eq!(rgb_at(&picture, 20, 11), navy_under(&[one, one]));
+        assert_eq!(rgb_at(&picture, 2, 2), navy_under(&[one]));
+        // The first tile's sprite keeps its depth, so the second tile's
+        // shadow does not darken it; the second tile's sprite at (32, 19)
+        // is drawn over its own tile's shadow.
+        assert_eq!(rgb_at(&picture, 16, 11), RED);
+        assert_eq!(rgb_at(&picture, 32, 19), RED);
+    }
+
+    #[test]
+    fn floor_shadows_read_the_install_once_and_balloons_and_dialogs_have_none() {
+        let mut shadows = FloorShadows::default();
+        shadows.load(Path::new("/nonexistent-install"));
+        assert!(matches!(shadows.floors, Some(None)));
+        assert!(shadows.mask(1, 0).is_none());
+        let mut thumbnails = Thumbnails::default();
+        thumbnails.set_floors(floors(&vec![vec![0u8; 32]; 16]));
+        assert!(thumbnails.shadows.mask(1, 0).is_some());
+        assert!(thumbnails.shadows.mask(0, 0).is_none());
+        // A set file is kept: loading does not look again.
+        thumbnails.shadows.load(Path::new("/nonexistent-install"));
+        assert!(thumbnails.shadows.mask(1, 0).is_some());
+    }
+
+    #[test]
+    fn a_previews_spr2_pixels_follow_the_depth_blitters_alpha_and_byte_255() {
+        // 0x4bbbe4: 5-bit alpha 7 or less draws nothing and writes no depth;
+        // 0x4bbc04: a translucent pixel over a drawn one blends through the
+        // 5-6-5 table; 0x4bbbc9: byte 255 reads the table's entry past its
+        // end, 0, so it lies at the anchor.
+        let file = iff(&[
+            (b"PALT", 1, palt(&[[0, 0, 0], RED, GREEN])),
+            (b"SPR2", 10, spr2_pixel(0, 2, 7)),
+            (b"SPR2", 11, spr2_pixel(200, 1, 31)),
+            (b"SPR2", 12, spr2_pixel(0, 2, 16)),
+            (b"SPR2", 13, spr2_pixel(255, 1, 31)),
+            (b"SPR2", 14, spr2_pixel(254, 2, 31)),
+            (b"SPR2", 15, spr2_pixel(0, 2, 31)),
+            (b"DGRP", 100, dgrp(&[(0xff, 1, &[10, 11])])),
+            (b"DGRP", 101, dgrp(&[(0xff, 1, &[11, 12])])),
+            (b"DGRP", 102, dgrp(&[(0xff, 1, &[13, 14])])),
+            (b"DGRP", 103, dgrp(&[(0xff, 1, &[13, 15])])),
+        ]);
+        let pixel = |graphic: i16| {
+            let definition = drawn(100, 4, graphic, 0);
+            let picture = zoomed(&file, &definition, 1, i32::from(graphic)).unwrap();
+            picture.pixel(0, 0).unwrap()
+        };
+        // The faint near pixel leaves no depth, so the far red one draws.
+        assert_eq!(pixel(0), [200, 0, 0, 255]);
+        let blended = blend565(GREEN, RED, (16 * 255 / 31) as u8);
+        assert_eq!(pixel(1), [blended[0], blended[1], blended[2], 255]);
+        // Byte 255 draws on nothing at the anchor, nearer than byte 254 and
+        // farther than byte 0.
+        assert_eq!(pixel(2), [200, 0, 0, 255]);
+        assert_eq!(pixel(3), [0, 200, 0, 255]);
+    }
+
+    #[test]
+    fn a_shadowed_tile_with_no_sprite_still_draws_its_shadow() {
+        // 0x438a71 draws the shadow before 0x438a89 looks at the sprites:
+        // a view whose 16-bit group keeps none (type 0, 0x4079d9).
+        let file = iff(&[
+            (b"PALT", 1, palt(&[[0, 0, 0], RED])),
+            (b"SPR2", 10, spr2(1)),
+            (b"DGRP", 100, legacy_dgrp(0xff, &[(0, 10, 0, 0.0)])),
+        ]);
+        let definition = drawn(100, 1, 0, 0);
+        assert!(render_object_zoom(&file, &definition, 1, 0, None, false, NAVY).is_none());
+        let mut shadows = FloorShadows {
+            floors: Some(Some(floors(&vec![vec![0u8; 32]; 16]))),
+            ..FloorShadows::default()
+        };
+        let picture =
+            render_object_zoom(&file, &definition, 1, 0, Some(&mut shadows), false, NAVY).unwrap();
+        assert_eq!([picture.width, picture.height], [32, 16]);
+        let darker = navy_under(&[Light::from_sum(40)]);
+        assert!(
+            picture
+                .rgba
+                .chunks(4)
+                .all(|p| p == [darker[0], darker[1], darker[2], 255])
+        );
+    }
+
+    #[test]
+    fn a_floor_mask_larger_than_its_diamond_is_not_drawn() {
+        // 0x438cf8 does not clip; the shipped masks fit the diamond, and a
+        // larger one is refused rather than written past the picture.
+        let mut shadows = FloorShadows {
+            floors: Some(Some(floors(&vec![vec![0u8; 33]; 16]))),
+            ..FloorShadows::default()
+        };
+        assert!(shadows.mask(1, 0).is_none());
+        let mut shadows = FloorShadows {
+            floors: Some(Some(floors(&vec![vec![0u8; 32]; 17]))),
+            ..FloorShadows::default()
+        };
+        assert!(shadows.mask(1, 0).is_none());
+        let mut shadows = FloorShadows {
+            floors: Some(Some(floors(&vec![vec![0u8; 32]; 16]))),
+            ..FloorShadows::default()
+        };
+        assert!(shadows.mask(1, 0).is_some());
+    }
+
+    #[test]
+    fn a_preview_blends_each_translucent_pixel_with_the_cells_colour() {
+        // 0x4e5813..0x4e5821 fill the surface with the cell's colour first,
+        // so every translucent pixel blends through the 5-6-5 table
+        // (0x4bbc04), one draw at a time; with no colour (a balloon) it
+        // keeps its alpha.
+        let file = iff(&[
+            (b"PALT", 1, palt(&[[0, 0, 0], RED, GREEN])),
+            (b"SPR2", 12, spr2_pixel(0, 2, 16)),
+            (b"DGRP", 100, dgrp(&[(0xff, 1, &[12])])),
+            (b"DGRP", 101, dgrp(&[(0xff, 1, &[12, 12])])),
+        ]);
+        let a = (16 * 255 / 31) as u8;
+        let cell = [181, 0, 0, 255];
+        let render = |graphic: i16, background| {
+            let definition = drawn(100, 2, graphic, 0);
+            render_object_zoom(
+                &file,
+                &definition,
+                1,
+                i32::from(graphic),
+                None,
+                false,
+                background,
+            )
+            .unwrap()
+            .pixel(0, 0)
+            .unwrap()
+        };
+        let once = blend565(GREEN, [181, 0, 0], a);
+        assert_eq!(render(0, cell), [once[0], once[1], once[2], 255]);
+        let twice = blend565(GREEN, once, a);
+        assert_eq!(render(1, cell), [twice[0], twice[1], twice[2], 255]);
+        assert_eq!(render(0, [0; 4]), [0, 200, 0, a]);
+    }
+
+    #[test]
+    fn a_previews_depth_plane_is_16_bits() {
+        // 0x4e5839..0x4e5844 fill the depth with 0xffff, and 0x4bbbd9
+        // compares a pixel's 32-bit depth with the zero-extended word: a
+        // piece seven tiles back puts byte 255 (the anchor) past 0xffff, so
+        // it draws nothing, while six tiles back it draws.
+        let piece = |sub: i16| {
+            let mut definition = drawn(100, 1, 0, 4);
+            definition[MASTER..MASTER + 2].copy_from_slice(&1i16.to_le_bytes());
+            definition[SUB_INDEX..SUB_INDEX + 2].copy_from_slice(&sub.to_le_bytes());
+            definition
+        };
+        let alpha = |back: i16| {
+            let file = iff(&[
+                (b"PALT", 1, palt(&[[0, 0, 0], RED])),
+                (b"SPR2", 10, spr2_pixel(255, 1, 31)),
+                (b"DGRP", 100, dgrp(&[(0xff, 1, &[10])])),
+                (b"OBJD", 1, piece(-1)),
+                (b"OBJD", 2, piece(-back << 8)),
+            ]);
+            let picture = render_object_zoom(&file, &piece(-1), 1, 0, None, false, [0; 4]).unwrap();
+            picture.pixel(0, 0).unwrap()[3]
+        };
+        assert_eq!(alpha(7), 0);
+        assert_eq!(alpha(6), 255);
+    }
+
+    #[test]
+    fn a_preview_with_a_wild_z_or_too_many_tiles_has_no_picture() {
+        let file = |z: f32| {
+            iff(&[
+                (b"PALT", 1, palt(&[[0, 0, 0], RED])),
+                (b"SPR2", 10, spr2(1)),
+                (b"DGRP", 100, legacy_dgrp(0xff, &[(-3, 10, 0, z)])),
+            ])
+        };
+        let definition = drawn(100, 1, 0, 0);
+        assert!(zoomed(&file(1.0), &definition, 1, 0).is_some());
+        assert!(zoomed(&file(1e30), &definition, 1, 0).is_none());
+        assert!(zoomed(&file(f32::NAN), &definition, 1, 0).is_none());
+        assert_eq!(sprite_rise(1.0, 1), Some(4));
+        assert_eq!(sprite_rise(-1e30, 1), None);
+
+        // Past MAX_LAYERS tiles, before any shadow is looked up.
+        let piece = |sub: i16| {
+            let mut definition = drawn(100, 1, 0, 4);
+            definition[MASTER..MASTER + 2].copy_from_slice(&1i16.to_le_bytes());
+            definition[SUB_INDEX..SUB_INDEX + 2].copy_from_slice(&sub.to_le_bytes());
+            definition
+        };
+        let many = |count: usize| {
+            let mut chunks: Vec<(&[u8; 4], u16, Vec<u8>)> = vec![
+                (b"PALT", 1, palt(&[[0, 0, 0], RED])),
+                (b"SPR2", 10, spr2(1)),
+                (b"DGRP", 100, dgrp(&[(0xff, 1, &[])])),
+                (b"OBJD", 0, piece(-1)),
+            ];
+            for i in 0..count {
+                chunks.push((b"OBJD", i as u16 + 1, piece(0)));
+            }
+            let mut shadows = FloorShadows {
+                floors: Some(Some(floors(&vec![vec![0u8; 32]; 16]))),
+                ..FloorShadows::default()
+            };
+            render_object_zoom(
+                &iff(&chunks),
+                &piece(-1),
+                1,
+                0,
+                Some(&mut shadows),
+                false,
+                NAVY,
+            )
+        };
+        assert!(many(2).is_some());
+        assert!(many(MAX_LAYERS + 1).is_none());
+    }
+
+    #[test]
+    fn new_floors_read_shadowed_items_again() {
+        let mut thumbnails = Thumbnails::default();
+        thumbnails.insert(1, Some(Item { thumbnail: None }));
+        thumbnails.items.insert(2, Some(Item { thumbnail: None }));
+        thumbnails.shadowed.insert(2);
+        let asked = thumbnails.shadows.asked;
+        let _ = thumbnails.shadows.mask(1, 0);
+        assert_ne!(thumbnails.shadows.asked, asked);
+        thumbnails.set_floors(floors(&vec![vec![0u8; 32]; 16]));
+        assert!(thumbnails.item(1).is_some());
+        assert!(!thumbnails.items.contains_key(&2));
+        assert!(thumbnails.shadowed.is_empty());
+        // Only zooms 0 to 2 have masks; no other wraps onto one.
+        let floor = floors(&vec![vec![0u8; 32]; 16]);
+        assert!(shadow_mask_in(&floor, 0, 0).is_some());
+        assert!(shadow_mask_in(&floor, 3, 0).is_none());
+        assert!(shadow_mask_in(&floor, 256, 0).is_none());
     }
 }

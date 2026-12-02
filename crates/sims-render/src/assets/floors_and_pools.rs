@@ -179,15 +179,27 @@ impl Assets {
         let floors = &self.floors;
         self.shadow_masks
             .entry((zoom, code))
-            .or_insert_with(|| {
-                let step = u16::try_from(zoom).ok()?;
-                if let Some(drawn) = shadows::DRAWN.iter().position(|&c| c == code) {
-                    let id = 0x300 + 0x10 * drawn as u16 + 0x20 * step;
-                    return drawn_mask(floors, id);
-                }
-                let tile = tile_mask(floors, 0x100 * step)?;
-                shadows::generate(&tile, code)
-            })
+            .or_insert_with(|| shadow_mask_in(floors, zoom, code))
             .as_ref()
     }
+}
+
+/// The floor shadow mask of a shadow code at a zoom (0 far to 2 near),
+/// read from `floors` (`GameData/floors.iff`), or None if the code has
+/// none or the file lacks its sprites (see [`crate::shadows`]). The lot's
+/// tile draw (0x4ae8eb..0x4ae916) and a rendered catalog thumbnail
+/// (0x438a1c..0x438a48) both ask the same per-zoom store (global
+/// 0x6efcb4, 0x4a142c) through 0x4a3bc3, so both draw these masks.
+pub fn shadow_mask_in(floors: &Iff, zoom: usize, code: u8) -> Option<Mask> {
+    // Zooms 0 (far) to 2 (near) only, so no other wraps onto a tile.
+    if zoom > 2 {
+        return None;
+    }
+    let step = zoom as u16;
+    if let Some(drawn) = shadows::DRAWN.iter().position(|&c| c == code) {
+        let id = 0x300 + 0x10 * drawn as u16 + 0x20 * step;
+        return drawn_mask(floors, id);
+    }
+    let tile = tile_mask(floors, 0x100 * step)?;
+    shadows::generate(&tile, code)
 }

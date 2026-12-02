@@ -28,7 +28,7 @@ use sims_formats::iff::Iff;
 use sims_formats::sprite::{
     DrawGroup, DrawView, Frame as SpriteFrame, LegacySpriteSet, Palette, SpriteSet,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -41,12 +41,13 @@ mod setup;
 pub(crate) mod tests;
 mod walls;
 
-pub use decode::slot_height;
 use decode::{
     ANIMATED, GROUP, GROUP_PLACE, LIT_AT_BRIGHTEST, SHADOW_STRENGTH, cached_iff_palette,
     decode_spr2_with_cache, drawn_mask, four, legacy_spr_frame_left, load_group_cached,
     master_word, shadow_code, tile_mask, view_parts,
 };
+pub use decode::{definition_shadow_code, slot_height};
+pub use floors_and_pools::shadow_mask_in;
 
 /// Maximum number of raw object `Iff` byte buffers retained simultaneously in
 /// [`Assets::files`]. Active lot objects typically span 30–60 IFFs, so a cap of
@@ -253,6 +254,8 @@ pub struct Assets {
     sprite_palettes: BTreeMap<u16, Option<Arc<Palette>>>,
     headline_sprites: BTreeMap<(u16, usize), Option<HeadlineSprite>>,
     headline_pictures: BTreeMap<(u32, Zoom), Image>,
+    /// Headline pictures looked for and not found.
+    headline_misses: BTreeSet<(u32, Zoom)>,
     gray_palette: Palette,
     definitions: BTreeMap<u32, Option<Definition>>,
     floor_images: BTreeMap<(u16, usize), Option<CachedImage>>,
