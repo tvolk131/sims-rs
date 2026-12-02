@@ -66,7 +66,7 @@ fn check_fmt_and_lint(name: &str, src: &str) {
         "{name} formatting not idempotent"
     );
     let diags = lint_v2_source(&formatted, name).unwrap_or_else(|e| panic!("{name} lint: {e}"));
-    let diags = crate::common::without_purity(diags);
+    let diags = crate::common::without_advisory(diags);
     assert!(
         diags.is_empty(),
         "{name}: expected 0 lint warnings, got: {diags:#?}\n{formatted}"

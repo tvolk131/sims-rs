@@ -40,6 +40,7 @@ mod v2_17_builders_and_mut_out_params;
 mod v2_18_explicit_bool_and_init_strictness;
 mod v2_19_std_expansion_and_idiom_lints;
 mod v2_20_purity_pass_and_std_followups;
+mod v2_21_ergonomics_lints_and_if_expr;
 mod v2_2_bitflags_and_return_error;
 mod v2_2_lift_polish;
 mod v2_2_lint_polish;

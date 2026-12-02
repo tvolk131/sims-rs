@@ -36,7 +36,7 @@ impl Model {
             let counts = lint_v2_source(t, "decompiled.antics").ok().map(|diags| {
                 let mut m = BTreeMap::new();
                 for d in diags {
-                    if !crate::v2::lint::is_purity_rule(d.rule) {
+                    if !crate::v2::lint::is_advisory_rule(d.rule) {
                         *m.entry(d.rule).or_insert(0) += 1;
                     }
                 }
@@ -421,7 +421,7 @@ impl Model {
             let diags = lint_v2_source(t, "decompiled.antics").ok()?;
             let mut m = BTreeMap::new();
             for d in diags {
-                if !crate::v2::lint::is_purity_rule(d.rule) {
+                if !crate::v2::lint::is_advisory_rule(d.rule) {
                     *m.entry(d.rule).or_insert(0) += 1;
                 }
             }

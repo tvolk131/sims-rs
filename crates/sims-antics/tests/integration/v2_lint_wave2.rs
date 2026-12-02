@@ -65,7 +65,7 @@ fn none(source: &str, rule: &str) {
 /// No finding at all.
 fn clean(source: &str) {
     let found = lint(source);
-    let found = crate::common::without_purity(found);
+    let found = crate::common::without_advisory(found);
     assert!(
         found.is_empty(),
         "unexpected findings in\n{source}\n{found:#?}"

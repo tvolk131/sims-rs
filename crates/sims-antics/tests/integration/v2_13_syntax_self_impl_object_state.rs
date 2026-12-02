@@ -729,7 +729,7 @@ fn numbered_state_attr_n_lifting_preserves_objd_num_attributes_and_lints_clean()
     );
     assert!(is_v2_formatted(&report.source).expect("lifted formatted"));
     let diags = lint_v2_source(&report.source, "lifted_zero_attrs.antics").expect("lint");
-    let diags = crate::common::without_purity(diags);
+    let diags = crate::common::without_advisory(diags);
     assert!(
         diags.is_empty(),
         "expected 0 lint warnings on lifted output, got: {diags:#?}"

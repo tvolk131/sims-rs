@@ -262,6 +262,12 @@ pub(super) struct Model {
     /// Private BHAV IDs registered as `Callback::Main` (slot 1) in the original IFF, or
     /// `None` if an `OBJf` failed to parse (behavioral only).
     pub(super) main_trees: Option<BTreeSet<u16>>,
+    /// Trees something other than this object's own code may run, by ID: TTAB actions and
+    /// guards, `OBJf` conditions and actions, every definition callback, the init and main
+    /// trees (variants' too), trees `STR#` 303 (the object's or `Global.iff`'s) names, and
+    /// private trees an audited library tree calls. `None` where an `OBJf` or a library was
+    /// not read (behavioral only). [`Model::void_const_helpers`] never rewrites one.
+    pub(super) entry_trees: Option<BTreeSet<u16>>,
     /// Cached incremental compilation base for fast per-tree trial compiles.
     pub(super) inc_cache: std::cell::RefCell<Option<CachedCompileState>>,
 }
@@ -796,6 +802,17 @@ impl Model {
             (BTreeMap::new(), BTreeMap::new(), None)
         };
         let strings = strings_models(iff, &trees);
+        let entry_trees = if behavioral {
+            entry_trees(
+                iff,
+                &trees,
+                (primary_init, primary_main),
+                &variants,
+                &options.library_private_callers,
+            )
+        } else {
+            None
+        };
         Ok(Self {
             name: objd_chunk.label.trim().to_owned(),
             guid: objd.guid,
@@ -835,7 +852,63 @@ impl Model {
             library_temp_effects,
             library_private_callers: options.library_private_callers.clone(),
             main_trees,
+            entry_trees,
             inc_cache: std::cell::RefCell::new(None),
         })
     }
+}
+
+/// [`Model::entry_trees`]: `None` unless every `TTAB` and `OBJf` parses and both libraries
+/// were audited, completely, for the private trees they call.
+fn entry_trees(
+    iff: &Iff,
+    trees: &[TreeModel],
+    (init, main): (u16, u16),
+    variants: &[VariantModel],
+    library: &LibraryPrivateCallers,
+) -> Option<BTreeSet<u16>> {
+    if !library.globals_audited || !library.semiglobal_audited || library.incomplete {
+        return None;
+    }
+    let mut out: BTreeSet<u16> = BTreeSet::from([init, main]);
+    for v in variants {
+        out.extend([v.init, v.main]);
+    }
+    for c in iff.all(b"TTAB") {
+        let table = InteractionTable::parse(iff.data(c)).ok()?;
+        for it in &table.interactions {
+            out.extend([it.action, it.test]);
+        }
+    }
+    for c in iff.all(b"OBJf") {
+        let parsed = sims_formats::execution::ObjectFunctions::parse(iff.data(c)).ok()?;
+        for e in &parsed.entries {
+            out.extend([e.condition, e.action]);
+        }
+    }
+    out.extend(callback_slots(iff)?.by_tree.keys());
+    out.extend(&library.called_private_ids);
+    let mut named: BTreeSet<String> = library
+        .global_named_trees
+        .iter()
+        .map(|n| n.trim().to_lowercase())
+        .collect();
+    // Run Tree By Name reads whichever `STR#` table its caller names (0x44ba26), not only
+    // 303, so every table in the file counts. Another object's tables are not visible here;
+    // a tree they name stays proven on its own, so its result at exit is unchanged.
+    for c in iff.all(b"STR#") {
+        let table = StringTable::parse_chunk(iff.data(c), c.flags).ok()?;
+        named.extend(table.entries.iter().map(|e| e.text.trim().to_lowercase()));
+    }
+    out.extend(
+        trees
+            .iter()
+            .filter(|t| {
+                named.contains(&t.label.trim().to_lowercase())
+                    || named.contains(&t.original.label.trim().to_lowercase())
+            })
+            .map(|t| t.id),
+    );
+    out.remove(&0);
+    Some(out)
 }

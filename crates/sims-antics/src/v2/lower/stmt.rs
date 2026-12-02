@@ -206,6 +206,52 @@ impl<'a> TreeLowerer<'a> {
                         return Ok(());
                     }
                 }
+                // `place op= if c { a } else { b };`: each branch assigns the place itself,
+                // `if c { place op= a; } else { place op= b; }`, with no `__ifv` scratch local.
+                // A trial lowering of the whole `if` value, discarded, first gives every
+                // diagnostic the scratch form gives (branch types, diverging branches) in the
+                // same order. Only where nothing could tell the two apart
+                // ([`in_place_if_store`]): an `i16` that neither aliases nor restores `self`
+                // (the cursor tracking would see each branch's store, the last one winning),
+                // and where the scratch copy is not observable (`copy_staging`: a fixed frame,
+                // a `#[temp]` loop, a Global 34 read whose Expression pointer would retarget
+                // the store, and so on). It counts as a staging, so where the layout turns out
+                // observable (a numbered branch target, say) `finish` lowers the object again
+                // without it.
+                if let V2Expr::If {
+                    span: ispan,
+                    cond,
+                    then_value,
+                    else_value,
+                } = value
+                    && let LValue::Direct { ref air, .. } = lval
+                    && target_ty == ValueType::I16
+                    && !value_aliases_self
+                    && !value_restores_self
+                    && in_place_if_store(air, *op, [&**cond, &**then_value, &**else_value])
+                    && !self.copy_staging()
+                {
+                    self.check_discarded(|c| {
+                        c.lower_if_expr(*ispan, cond, then_value, else_value, None, false)
+                            .map(|_| ())
+                    })?;
+                    self.staged_in_place = true;
+                    let branch = |v: &V2Expr| {
+                        vec![V2Stmt::Assign {
+                            span: *span,
+                            target: target.clone(),
+                            op: *op,
+                            value: v.clone(),
+                            pad4: None,
+                        }]
+                    };
+                    return self.lower_stmt(&V2Stmt::If {
+                        span: *ispan,
+                        cond: (**cond).clone(),
+                        then_body: branch(then_value),
+                        else_body: branch(else_value),
+                    });
+                }
                 // Compact in-place compound arithmetic lowering when target is Direct, alias-free,
                 // side-effect-free, and cannot trap partway through! An `as i16` around the
                 // arithmetic adds no node.
@@ -4006,4 +4052,52 @@ impl TreeLowerer<'_> {
             _ => false,
         })
     }
+}
+
+/// Whether `place op= value;` may be written in each branch of an `if` (`parts`: its
+/// condition and values) instead of through a scratch copy, with nothing to tell the two
+/// apart:
+/// - a store that cannot trap or fault, which would leave a different last result: a local,
+///   `temp[N]`, `local[N]`, `param[N]` or `my.attr[N]`, and no `/=` or `%=` (nor a flag op);
+/// - nothing in the parts that calls or holds a block, which may move the cursor or set the
+///   index of a place the compiler tracks, as an inlined helper may.
+fn in_place_if_store<const N: usize>(air: &str, op: V2AssignOp, parts: [&V2Expr; N]) -> bool {
+    if !matches!(
+        op,
+        V2AssignOp::Set
+            | V2AssignOp::Add
+            | V2AssignOp::Sub
+            | V2AssignOp::Mul
+            | V2AssignOp::BitAnd
+            | V2AssignOp::BitOr
+            | V2AssignOp::BitXor
+    ) {
+        return false;
+    }
+    let cell = match air.split_once('[') {
+        None => !air.contains('.') && !air.contains('('),
+        Some((base, rest)) => {
+            matches!(base, "temp" | "local" | "param" | "my.attr")
+                && rest.strip_suffix(']').is_some_and(|index| {
+                    !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit())
+                })
+        }
+    };
+    if !cell || air == "stack_obj" {
+        return false;
+    }
+    let mut calls = false;
+    for part in parts {
+        crate::v2::specialize::visit_expr(part, &mut |e| {
+            calls |= matches!(
+                e,
+                V2Expr::Call { .. }
+                    | V2Expr::MethodCall { .. }
+                    | V2Expr::Try { .. }
+                    | V2Expr::Block { .. }
+                    | V2Expr::Closure { .. }
+            );
+        });
+    }
+    !calls
 }

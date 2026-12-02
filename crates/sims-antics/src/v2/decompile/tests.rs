@@ -80,12 +80,12 @@ fn lift_source_with(source: &str, options: &DecompileV2Options) -> String {
         report.source
     );
     compile(&report.source);
-    // The purity rules report what the lift keeps naming (`temp[N]`, `stack_obj`); they are
-    // tracked, not gated.
+    // The purity rules report what the lift keeps naming (`temp[N]`, `stack_obj`), and the
+    // advisory rules what it cannot prove it may rewrite; they are tracked, not gated.
     let lints: Vec<_> = crate::v2::lint_v2_source(&report.source, "lifted.antics")
         .expect("lint")
         .into_iter()
-        .filter(|d| !crate::v2::lint::is_purity_rule(d.rule))
+        .filter(|d| !crate::v2::lint::is_advisory_rule(d.rule))
         .collect();
     assert!(lints.is_empty(), "{lints:?}\n{}", report.source);
     report.source

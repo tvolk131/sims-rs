@@ -37,7 +37,7 @@ fn lift(source: &str, behavioral: bool) -> String {
     );
     compile(&report.source);
     let lints = lint_v2_source(&report.source, "lifted.antics").expect("lint");
-    let lints = crate::common::without_purity(lints);
+    let lints = crate::common::without_advisory(lints);
     assert!(lints.is_empty(), "{lints:?}\n{}", report.source);
     report.source
 }
@@ -91,10 +91,11 @@ fn failed_calls_returning_error_lift_as_try() {
         let work = tree(&lifted, 4301);
         assert_eq!(work.matches("()?;").count(), 2, "{work}");
         lacks(work, &["panic!();"]);
-        // With a plain return on the other arm, the return follows the `?`.
+        // With a plain return on the other arm, the return follows the `?`, and as the
+        // body's last statement it goes (`needless_return`, v2.21).
         let finish = tree(&lifted, 4302);
-        has(finish, &["()?;\n        return;"]);
-        lacks(finish, &["panic!();"]);
+        has(finish, &["()?;\n    }"]);
+        lacks(finish, &["panic!();", "return;"]);
     }
 }
 
