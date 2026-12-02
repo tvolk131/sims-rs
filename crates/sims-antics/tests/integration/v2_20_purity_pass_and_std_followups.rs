@@ -335,15 +335,17 @@ fn run_spec(name: &str, subject: &str, spec: &str) -> String {
 }
 
 /// The trees' `is_child` / `is_adult` and the engine's `is_child_native` / `is_adult_native`
-/// on the VM, for a Sim of age 0 (the word never set), 10 and 30: they part only at age 0, where
-/// the trees' test calls the Sim a child and the engine's code an adult.
+/// on the VM, for a Sim of age 0 (the word never set), 1, 17, 18 and 40: they part only at age
+/// 0, where the trees' test calls the Sim a child and the engine's code an adult.
 #[test]
 fn age_zero_parts_the_trees_test_from_the_engines() {
     let subject = "use std::sim::{is_adult, is_adult_native, is_child, is_child_native};\n\nobject \"Synth Age Probe\" {\n    guid: 0x7E20_0002;\n    price: 10;\n\n    #[bhav(id = 4300)]\n    fn child(&mut self) -> bool {\n        return is_child(stack_obj);\n    }\n\n    #[bhav(id = 4301)]\n    fn child_native(&mut self) -> bool {\n        return is_child_native(stack_obj);\n    }\n\n    #[bhav(id = 4302)]\n    fn adult(&mut self) -> bool {\n        return is_adult(stack_obj);\n    }\n\n    #[bhav(id = 4303)]\n    fn adult_native(&mut self) -> bool {\n        return is_adult_native(stack_obj);\n    }\n}\n";
     let table = [
         (0, [true, false, false, true]),
-        (10, [true, true, false, false]),
-        (30, [false, false, true, true]),
+        (1, [true, true, false, false]),
+        (17, [true, true, false, false]),
+        (18, [false, false, true, true]),
+        (40, [false, false, true, true]),
     ];
     let mut spec = "[subject]\nantics = \"subject.antics\"\n".to_owned();
     for (age, expect) in table {
@@ -354,7 +356,7 @@ fn age_zero_parts_the_trees_test_from_the_engines() {
         }
     }
     let text = run_spec("age", subject, &spec);
-    assert_eq!(text.lines().last(), Some("12 passed, 0 failed"), "{text}");
+    assert_eq!(text.lines().last(), Some("20 passed, 0 failed"), "{text}");
 }
 
 #[test]
@@ -453,4 +455,106 @@ fn prefer_std_rel_names_the_plain_reads_and_leaves_the_rest() {
     let _ = compile(&shadowed);
     let diags = lint(&shadowed);
     assert!(of_rule(&diags, PREFER_STD_REL).is_empty(), "{diags:#?}");
+}
+
+/// `lint` and the compiler tell `std::rel`'s try helpers apart by the same rule: the name at
+/// the call is the helper's own, imported from `std::rel` by name or glob. An alias is an
+/// ordinary call to both (`try_lifetime as try_daily` included), and a written-only local is
+/// `unused_decl` whichever spelling reads the row.
+#[test]
+fn std_rel_try_aliases_and_unused_locals_agree_with_the_compiler() {
+    let guarded = sim_tree(
+        "        let x: i16;\n        if try_daily(&mut x) {\n            self.n = x;\n        }\n",
+    );
+    for uses in [
+        "use std::rel::try_lifetime as try_daily;\n\n",
+        "use std::rel::try_daily as try_daily_alias;\nuse std::rel::try_lifetime as try_daily;\n\n",
+    ] {
+        let src = object(uses, &guarded);
+        let err = compile_err(&src);
+        assert!(
+            err.contains("may be read before it is initialized"),
+            "{err}"
+        );
+        assert_eq!(
+            of_rule(&lint(&src), "uninitialized_local_read").len(),
+            1,
+            "{uses}"
+        );
+    }
+    let aliased = object(
+        "use std::rel::try_daily as td;\n\n",
+        &sim_tree(
+            "        let x: i16;\n        if td(&mut x) {\n            self.n = x;\n        }\n",
+        ),
+    );
+    assert!(compile_err(&aliased).contains("may be read before it is initialized"));
+    assert_eq!(
+        of_rule(&lint(&aliased), "uninitialized_local_read").len(),
+        1
+    );
+    // Written and never read: the chain and the helper both leave `x` unused.
+    for (uses, call) in [
+        ("", "Rel::from_me().try_get"),
+        ("use std::rel::try_daily;\n\n", "try_daily"),
+    ] {
+        let src = object(
+            uses,
+            &sim_tree(&format!(
+                "        let x: i16;\n        if {call}(&mut x) {{\n            self.n = 1;\n        }}\n"
+            )),
+        );
+        compile(&src);
+        let diags = lint(&src);
+        assert_eq!(of_rule(&diags, "unused_decl").len(), 1, "{call}: {diags:?}");
+        assert!(
+            of_rule(&diags, "uninitialized_local_read").is_empty(),
+            "{call}"
+        );
+    }
+}
+
+/// A `std::rel` helper imported by name wins over a user module's glob that brings the same
+/// name, in the compiler's scopes and in `lint`'s definite-init check alike.
+#[test]
+fn a_named_std_rel_import_wins_over_a_user_glob_for_lint_too() {
+    let dir: PathBuf = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("v2-20-{}-rel-glob", std::process::id()));
+    std::fs::create_dir_all(dir.join("objects")).expect("objects dir");
+    std::fs::create_dir_all(dir.join("common")).expect("common dir");
+    std::fs::write(
+        dir.join("pack.toml"),
+        "[pack]\nname = \"Synth Rel Glob\"\nversion = \"0.1.0\"\nauthor = \"x\"\nlicense = \"MIT\"\narchive = \"synth.far\"\nobjects = [\"probe\"]\n",
+    )
+    .expect("pack.toml");
+    std::fs::write(
+        dir.join("common/helpers.antics"),
+        "pub fn try_daily(v: &mut i16) -> bool {\n    if *v > 3 {\n        return true;\n    }\n    return false;\n}\n",
+    )
+    .expect("helpers");
+    let probe = object(
+        "use std::rel::try_daily;\nuse crate::common::helpers::*;\n\n",
+        &sim_tree(
+            "        let x: i16;\n        if try_daily(&mut x) {\n            self.n = x;\n        }\n",
+        ),
+    );
+    std::fs::write(dir.join("objects/probe.antics"), probe).expect("probe");
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_sims-antics"))
+            .args(args)
+            .arg(&dir)
+            .output()
+            .expect("run sims-antics");
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        (out.status.success(), text)
+    };
+    let (ok, text) = run(&["check"]);
+    assert!(ok, "{text}");
+    let (ok, text) = run(&["lint", "--deny-warnings"]);
+    assert!(ok, "{text}");
+    assert!(!text.contains("uninitialized_local_read"), "{text}");
 }

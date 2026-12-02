@@ -212,10 +212,12 @@ pub(crate) const REL_TRY_HELPERS: [&str; 4] = [
     "try_lifetime_to_me",
 ];
 
-/// Whether a call to `name`, resolved to a function of `module` (`local`: one an object
-/// declares), is `std::rel`'s own [`REL_TRY_HELPERS`] one, under its own name.
-pub(crate) fn is_std_rel_try(module: &str, name: &str, local: bool) -> bool {
-    !local && module == "std::rel" && REL_TRY_HELPERS.contains(&name)
+/// Whether a bare call to `name`, resolved to the function `decl_name` of `module` (`local`:
+/// one an object declares), is `std::rel`'s own [`REL_TRY_HELPERS`] one under its own name.
+/// An alias (`use std::rel::try_lifetime as try_daily`) is not: the definite-init check tells
+/// the helpers apart by the name at the call, so an aliased one is an ordinary call there.
+pub(crate) fn is_std_rel_try(module: &str, decl_name: &str, name: &str, local: bool) -> bool {
+    !local && module == "std::rel" && decl_name == name && REL_TRY_HELPERS.contains(&name)
 }
 
 /// The purity lints: each names a raw VM register the typed surface covers (`temp[N]`, the
@@ -2584,17 +2586,24 @@ fn file_callables_with(
     Some(out)
 }
 
-/// The bare names a call in `file` surely resolves to a user function or tree by: its own
-/// functions and trees, the names it imports by name (by alias when it has one), and the
-/// `pub fn`s a `use std::<module>::*;` brings in.
+/// The [`REL_TRY_HELPERS`] a bare call in `file` surely resolves to in `std::rel` under its
+/// own name: imported by name (unaliased) or by a `use std::rel::*;`, and brought by no other
+/// import or declaration. A name imported by name wins over a glob's, as in the compiler's
+/// scopes, so a glob of a user module (which may bring any name) drops only the names the
+/// `std::rel` glob brought.
 fn file_std_rel_try(file: &V2File) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
+    let mut named = BTreeSet::new();
+    let mut globbed = BTreeSet::new();
+    let mut renamed = BTreeSet::new();
     for u in file.uses.iter().filter(|u| u.module_path == ["std", "rel"]) {
         for item in &u.items {
             if item.name == "*" {
-                out.extend(REL_TRY_HELPERS.iter().map(|&h| h.to_owned()));
-            } else if item.alias.is_none() && REL_TRY_HELPERS.contains(&item.name.as_str()) {
-                out.insert(item.name.clone());
+                globbed.extend(REL_TRY_HELPERS.iter().map(|&h| h.to_owned()));
+            } else if let Some(alias) = item.alias.as_ref().filter(|a| **a != item.name) {
+                // `use std::rel::try_lifetime as try_daily`: the call names another helper.
+                renamed.insert(alias.clone());
+            } else if REL_TRY_HELPERS.contains(&item.name.as_str()) {
+                named.insert(item.name.clone());
             }
         }
     }
@@ -2605,18 +2614,22 @@ fn file_std_rel_try(file: &V2File) -> BTreeSet<String> {
             if item.name == "*" {
                 if u.module_path.first().is_some_and(|m| m == "std") {
                     let fns = std_glob_fns(&u.module_path);
-                    out.retain(|h| !fns.contains(h));
+                    named.retain(|h| !fns.contains(h));
+                    globbed.retain(|h| !fns.contains(h));
                 } else {
-                    out.clear();
+                    globbed.clear();
                 }
             } else {
-                out.remove(item.alias.as_ref().unwrap_or(&item.name));
+                renamed.insert(item.alias.clone().unwrap_or_else(|| item.name.clone()));
             }
         }
     }
     let declared = declared_callables(&file.items);
-    out.retain(|h| !declared.contains(h));
-    out
+    named
+        .into_iter()
+        .chain(globbed)
+        .filter(|h| !renamed.contains(h) && !declared.contains(h))
+        .collect()
 }
 
 fn file_sure_callables(file: &V2File) -> BTreeSet<String> {
@@ -6429,10 +6442,14 @@ impl FileLinter<'_> {
     }
 
     /// [`Self::user_fn`] for a local's reads: a `create_object` counts as a user's unless the
-    /// call surely is the builtin ([`Self::call_free`]), whose `mode:` name reads nothing.
+    /// call surely is the builtin ([`Self::call_free`]), whose `mode:` name reads nothing, and
+    /// a [`REL_TRY_HELPERS`] name unless it surely is `std::rel`'s.
     fn local_user_fn(&self, name: &str) -> bool {
         if name == "create_object" {
             !self.call_free(name)
+        } else if REL_TRY_HELPERS.contains(&name) {
+            // `std::rel`'s `try_daily(&mut x)` and its kin only write `x`.
+            !self.std_rel_try.contains(name)
         } else {
             self.user_fn(name)
         }
@@ -10781,6 +10798,9 @@ impl FileLinter<'_> {
             ),
             None => format!("write `{replacement}`; `std::rel::{name}` builds the same read"),
         };
+        // Secondary: a nicer spelling of a read that is already typed, so its builds never
+        // crowd another rule's finding out of the file's trial budget.
+        self.secondary = true;
         self.propose(
             PREFER_STD_REL,
             callee.span(),
@@ -10794,6 +10814,7 @@ impl FileLinter<'_> {
             }],
             import,
         );
+        self.secondary = false;
     }
 
     /// `direct_temp_access` and `raw_stack_obj`: a `temp[N]` (or bare `temp`) or `stack_obj`
@@ -10850,9 +10871,10 @@ impl FileLinter<'_> {
     /// value is dead after the test on every path. A local named nowhere else loses its `let`
     /// too, but a `#[slot(N)]` one keeps its frame word and is rewritten only where the body
     /// names it elsewhere. A body with a `raw { }` block or a `local[N]` is skipped. A draw into
-    /// a temp (`temp[0]` to `temp[7]`) is a candidate where the code in view leaves the drawn
-    /// value unread; whether callers, callees and primitives do is the checker's to prove. The
-    /// lift keeps the rewrite only where its equivalence check proves the tree unchanged.
+    /// a temp (`temp[0]` to `temp[7]`) is a candidate where the statements after the test in
+    /// its own block write the temp before any reads it (or none names it); enclosing blocks,
+    /// loop back edges, callers, callees and primitives are the checker's to prove. The lift
+    /// keeps the rewrite only where its equivalence check proves the tree unchanged.
     fn prefer_std_rng(&mut self, list: &[V2Stmt], i: usize) {
         if self.unbuilt
             || self.in_template

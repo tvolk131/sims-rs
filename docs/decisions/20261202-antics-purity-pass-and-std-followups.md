@@ -77,12 +77,20 @@ Every source, name, GUID and string in the tests and in this document is synthet
 
 Each is one Relationship node with flag 1, the same bytes as the chain.
 
-- **Definite init:** A call that surely names the `std` helper writes its `&mut` argument
-  only on the true branch and never reads it, as `try_get` does. A call surely names the
-  helper when it is imported from `std::rel` unaliased (or by a `std::rel` glob) and no
-  declaration, user-module glob or other import provides the same name. So
-  `if try_daily(&mut v) { use(v) }` checks, and a read of `v` after an unguarded call is an
-  error. A user function of the same name gets no such treatment: it is an ordinary call.
+- **Definite init:** A call to the `std` helper writes its `&mut` argument only on the true
+  branch and never reads it, as `try_get` does. So `if try_daily(&mut v) { use(v) }` checks,
+  and a read of `v` after an unguarded call is an error. Anything else is an ordinary call,
+  whose `&mut` argument must be set first.
+  - **Compiler:** It resolves the call as lowering does. It is the helper only when it
+    resolves to that `std::rel` function and the name at the call is the function's own.
+  - **`lint`:** It cannot resolve modules, so it asks the same of the file's imports. The
+    name must be imported from `std::rel` by name, unaliased, or by a `std::rel` glob. No
+    declaration and no other named import may bring the same name. A user module's glob
+    drops only the names the `std::rel` glob brought, since a named import wins over a glob
+    in the compiler's scopes too.
+  - **Aliases:** An alias is an ordinary call to both: `use std::rel::try_daily as td`, and
+    `use std::rel::try_lifetime as try_daily`, whose call names another helper.
+  - **`unused_decl`:** A local only a helper writes is unused, as it is under the chain.
 - **The lint:** `prefer_std_rel` matches `Rel::from_me()` / `Rel::to_me()`, optionally with
   `.column(0 | 1 | RelColumn::Daily | RelColumn::Lifetime)`, ending in `.try_get(&mut X)`.
   It rewrites the chain to the helper call with the argument text unchanged, and adds or
@@ -108,18 +116,21 @@ build the bytes of the hand-written test.
   - `is_hidden(stack_obj.neighbor)` has no neighbor word, so it is a build error, not a cursor
     copy.
   - The lint matches only an unbound `stack_obj`.
-- **Local, loop and Sim-binding handles:** `for o in ..` and `if let Some(o) = ..` handles are
-  matched. Their predicate already builds the same cursor copy the hand-written test builds.
+- **Local, loop and Sim-binding handles:** `let`, `for o in ..` and `if let Some(o) = ..`
+  handles are matched. Their predicate already builds the same cursor copy the hand-written test builds.
 
 ## 5. `prefer_std_rng` on temps
 
-A draw into `temp[N]` that the code in view leaves unread after the test is now a candidate.
-As before, the lifter keeps a rewrite only where the tree's check proves it.
+A draw into `temp[N]` is now a candidate when the statements after the test, in its own block,
+write the temp before any statement reads it. Enclosing blocks, loop back edges, callers,
+callees and primitives are left to the checker. As before, the lifter keeps a rewrite only where
+the tree's check proves it.
 
 - **Corpus:** There are 1,001 temp draw-then-test shapes in 294 behavioral files.
   - In a 42-file sample, the rule proposed 104 temp candidates, and the checker kept none.
-  - The reasons were 99 checker path or loop limits, 15 temps observed at final live-out (TTAB
-    and callback trees pin every temp), and 1 temp read by a callee.
+  - The logged blockers (a candidate can log more than one) were 99 checker path or loop
+    limits, 15 temps observed at final live-out (TTAB and callback trees pin every temp) and
+    1 temp read by a callee.
   - The full v47 lift keeps no temp rewrite.
 - **Why the checker cannot prove these:** The behavioral verifier observes temps at faults (all
   8), at primitives with temp read masks, at calls, and at the tree's live-out. That model is
@@ -127,8 +138,9 @@ As before, the lifter keeps a rewrite only where the tree's check proves it.
   - TTAB and callback trees have unknown readers;
   - faults expose every temp;
   - the cut-point bisimulation runs out of budget on the loop bodies most draws sit in.
-- **Outcome:** The rule stays a `MaybeIncorrect` suggestion for hand-written code, where an
-  author knows the temp is dead.
+- **Outcome:** The rule stays as in #663: offered only to behavioral lifts, through
+  `lint_v2_behavioral_idioms`, and never reported by `lint`. The temp candidates are kept so
+  that a checker able to prove them (see section 8) takes them without a lint change.
 
 ## 6. Age 0
 
@@ -217,4 +229,27 @@ Notes on the comparison:
 
 ## 9. Review notes
 
-Pending.
+- **Round 1:** GPT-6.2 Sol stopped on a content filter, so the round ran on Claude Opus 5.5
+  (high effort), per the fallback rule. It found no P0 or P1. Every unsoundness probe was
+  rejected by the compiler. Fixed anyway, with regression tests in
+  `v2_20_purity_pass_and_std_followups.rs`:
+  - **P2:** `lint` and the compiler disagreed on a named `std::rel` import beside a user
+    module's glob. `lint` warned on valid code and broke `--deny-warnings`.
+  - **P2/P3:** An alias swapping two helpers (`try_lifetime as try_daily`) was accepted by the
+    compiler as the helper its name spells. It was sound only because every try helper has
+    the same out semantics. The compiler now requires the call's name to be the function's
+    own.
+  - **P3:** A local only a try helper writes escaped `unused_decl`.
+  - **P2:** This record overstated `prefer_std_rng` as a `lint` suggestion (section 5), and
+    named the wrong VM spec ages; the spec now covers 0, 1, 17, 18 and 40.
+- **Found while measuring:** In one strict file, `prefer_std_rel`'s byte trials used the
+  per-file budget before `untyped_engine_constant`'s. The file lost two `GenericRoutine`
+  names (`lint --fix --dry-run` showed 2 more fixes). `prefer_std_rel` is now a secondary
+  proposal: its builds come after every other rule's, like the other restating spellings.
+- **Open (P3):**
+  - The purity lints label a compound assignment (`temp[0] += 1`) and a `&mut stack_obj`
+    argument "written" only, though both also read.
+  - `is_pet(stack_obj.neighbor)` fails with "unknown field 'stack_obj.neighbor' on an object
+    handle", where the hand-written test says "unknown neighbor field".
+  - Beside an aliased import of the same helper (`use std::rel::try_daily as td`),
+    `prefer_std_rel` adds a second, unaliased import of it.

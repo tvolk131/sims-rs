@@ -137,7 +137,7 @@ fn lower_resolved_module_on_stack(resolved: &ResolvedModule) -> Result<Vec<Expan
                 scope
                     .functions
                     .get(f)
-                    .is_some_and(|(m, _)| !crate::v2::lint::is_std_rel_try(m, f, false))
+                    .is_some_and(|(m, d)| !crate::v2::lint::is_std_rel_try(m, &d.name, f, false))
             })?;
         }
         for (_, tpl) in scope.templates.values() {
