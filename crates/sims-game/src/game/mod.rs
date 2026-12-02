@@ -124,6 +124,7 @@ use panels::{
     TutorialMarker, build_default_shop_items, marker_target_rect, panel_mode_for,
     special_panel_cancel_response, ui_mode,
 };
+pub use pointer::PieKey;
 #[cfg(test)]
 use step_report::describe;
 use step_report::{Errors, in_order, sync_speed_after_step};
@@ -344,6 +345,9 @@ pub struct Game {
     /// The entry of the open pie menu the pointer last highlighted
     /// ([`Game::highlight`]).
     highlighted: Option<usize>,
+    /// The press Space on an open pie dispatches again once the next Sim's
+    /// selection is applied (co-op, where selecting is a lockstep command).
+    pie_repress: Option<pointer::PieRepress>,
     /// The Buy Mode catalog item currently armed for placement (`0x486f5a`).
     buy_selected: Option<u32>,
     /// The active Buy Mode `"Tile Cursor"` and held catalog object, once the

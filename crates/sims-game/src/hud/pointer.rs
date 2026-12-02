@@ -816,6 +816,18 @@ impl Hud {
     /// Like [`Hud::release_menu`], driving submenu transitions on
     /// [`sims_people::pie_head::PieAnimState`] at `now_ms`.
     pub fn release_menu_at(&mut self, point: [i32; 2], now_ms: u32) -> (Release, Option<Command>) {
+        self.release_menu_keeping(point, now_ms, false)
+    }
+
+    /// Like [`Hud::release_menu_at`]; a choice with `keep_open` (Shift held,
+    /// `0x48dd67`) leaves the menu open, settled where it is
+    /// ([`crate::menu::Menu::keep_open_after_pick`]), instead of closing it.
+    pub fn release_menu_keeping(
+        &mut self,
+        point: [i32; 2],
+        now_ms: u32,
+        keep_open: bool,
+    ) -> (Release, Option<Command>) {
         let Some(mut menu) = self.menu.take() else {
             return (Release::Closed, None);
         };
@@ -830,6 +842,10 @@ impl Hud {
                             object: menu.object,
                             interaction,
                         });
+                if keep_open {
+                    menu.keep_open_after_pick();
+                    self.menu = Some(menu);
+                }
                 (release, command)
             }
             Release::Settled => {

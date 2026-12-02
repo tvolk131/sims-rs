@@ -675,24 +675,118 @@ impl Menu {
                             anim.open_submenu(sub_center, now_ms);
                         }
                     }
-                    Pressed::Back => {
-                        self.submenu_look = None;
-                        if let Some(anim) = &mut self.anim {
-                            anim.close_submenu(now_ms);
-                        }
-                        // Backing out restores the parent at its requested
-                        // position (0x48db38) and re-runs placement
-                        // (0x5ebab2), which warps the pointer back to the
-                        // parent's middle if the parent had to move to stay
-                        // on screen.
-                        self.pointer = self.layouts.first().filter(|l| l.moved).map(|l| l.center);
-                    }
+                    Pressed::Back => self.went_back(now_ms),
                     _ => unreachable!(),
                 }
                 Release::Stays
             }
             Pressed::Closed => Release::Closed,
         }
+    }
+
+    /// After the pie went back from its submenu to the first menu (already
+    /// laid out again): the head stops reading the frozen parent look and
+    /// the backdrop glides back (`0x46213e`). Backing out restores the
+    /// parent at its requested position (0x48db38) and re-runs placement
+    /// (0x5ebab2), which warps the pointer back to the parent's middle if
+    /// the parent had to move to stay on screen.
+    fn went_back(&mut self, now_ms: u32) {
+        self.submenu_look = None;
+        if let Some(anim) = &mut self.anim {
+            anim.close_submenu(now_ms);
+        }
+        self.pointer = self.layouts.first().filter(|l| l.moved).map(|l| l.center);
+    }
+
+    /// Tab on the open pie: the people panel answers -3 to the visible menu
+    /// (`cWinLive` key handler `0x51ba1c`, the submenu `+0xe0` before the
+    /// first menu `+0xdc`), and the picker pages the open menu's list
+    /// (`0x48dac2`, [`Pie::next_page`]) before refilling it and running it
+    /// again from its loop head (`0x48d8d0`). The menus are laid out again
+    /// at once, so the next hover, press or draw sees the new page; as
+    /// with backing out, placement warps the pointer to the open menu's
+    /// middle only if it had to move to stay on screen (0x5ebab2), and
+    /// the menu runs again from the button's state ([`Menu::rerun`]).
+    pub fn next_page(&mut self, art: &Art) {
+        self.pie.next_page();
+        // The new page's labels can move a clamped menu; the backdrop
+        // follows it as for a resize.
+        self.layout_inner(art, self.size, true);
+        if let Some(center) = self.layouts.last().filter(|l| l.moved).map(|l| l.center) {
+            self.pointer = Some(center);
+        }
+        self.rerun(self.held);
+    }
+
+    /// The picker running the menu again from its loop head (`0x48d8d0`),
+    /// as after Tab, an Escape back out of a submenu, or Space's press
+    /// again: it reads the left button (`0x48d992`,
+    /// `GetAsyncKeyState(VK_LBUTTON)`) and placement (`0x5ebab2`,
+    /// `0x5ebadd`..) settles the menu into click-to-choose mode (`+0x14e`)
+    /// only if the button is up, and marks it moved (`+0x154`) as its
+    /// placement on screen did. With the button still down from the
+    /// opening press, its release settles the menu, or chooses on a drag
+    /// past the dead zone, as for a newly opened menu. `button_down` is
+    /// that button: the host's mouse state, which [`Menu::held`] follows.
+    pub fn rerun(&mut self, button_down: bool) {
+        self.held = button_down;
+        self.sticky = !button_down;
+        self.moved = self.layouts.last().is_some_and(|l| l.moved);
+    }
+
+    /// Escape on the open pie (answer -1, `0x51ba1c` → `0x48daf4`): with a
+    /// submenu open and the pointer within the dead zone of its middle
+    /// (`[+0x160]` dead zone ≥ `[+0x164]` pointer distance, `0x48dafb`..
+    /// `0x48db38`), the pie goes back to the first menu and stays open
+    /// (true); otherwise the picker closes it (`0x48dc2a` → `0x48dce2(0)`)
+    /// and this returns false, leaving the closing to the caller. A pointer
+    /// outside the window counts as past the dead zone.
+    pub fn escape(&mut self, art: &Art, pointer: Option<[i32; 2]>, now_ms: u32) -> bool {
+        let within_dead_zone = self.layouts.len() > 1
+            && pointer.is_some_and(|p| {
+                self.layouts
+                    .last()
+                    .is_some_and(|top| distance(top, p) <= pie::DEAD_ZONE as f32)
+            });
+        if !within_dead_zone || !self.pie.back() {
+            return false;
+        }
+        self.layout_inner(art, self.size, false);
+        self.went_back(now_ms);
+        self.rerun(self.held);
+        true
+    }
+
+    /// Keeps the pie open after the player chose an entry with Shift held
+    /// (`0x48dd67`: `GetKeyState(VK_SHIFT) < 0` skips the close `vf+0x26c`
+    /// on both a queued and a refused pick). The menu stays on the level
+    /// and page it is on, with the same entries (it is not listed again).
+    /// The pick is the menu's notice to its owner from inside the still
+    /// running modal loop (`0x5eb47f` → `vf+0x1ac` → `0x51bb6b` →
+    /// `0x48dd67`), so the menu is not run again: the choosing release
+    /// leaves click-to-choose mode (`+0x14e`) as it was and only clears
+    /// moved (`+0x154`, `0x5eb4b3`), and a pick dragged off the opening
+    /// press keeps waiting for a settling release in the dead zone.
+    pub fn keep_open_after_pick(&mut self) {
+        self.moved = false;
+        self.held = false;
+    }
+
+    /// Where the player pressed to open the pie (the picker's press event,
+    /// which Space re-dispatches after answering -2: `0x48d0c4`..`0x48d103`).
+    pub fn opened_at(&self) -> [i32; 2] {
+        self.pie.at
+    }
+
+    /// The first entry the open menu shows ([`Pie::page`], the picker's
+    /// `+0x64`).
+    pub fn page(&self) -> usize {
+        self.pie.page
+    }
+
+    /// Whether a submenu is open over the first menu.
+    pub fn in_submenu(&self) -> bool {
+        self.pie.submenu.is_some()
     }
 
     /// A left release while the pointer is outside the window (no entry
@@ -1006,6 +1100,77 @@ mod tests {
         assert_eq!(menu.release_outside(), Release::Settled);
         assert!(!menu.held());
         assert_eq!(menu.release_outside(), Release::Closed);
+    }
+
+    #[test]
+    fn escape_backs_out_only_from_a_submenu_with_the_pointer_in_its_dead_zone() {
+        let art = art();
+        let mut menu = Menu::new(1, 2, named(&STUDIES), [400, 300], &art, [800, 600]);
+        assert_eq!(menu.release(&art, [400, 300]), Release::Settled);
+        // On the first menu Escape always closes (answer -1, 0x48dc2a).
+        assert!(!menu.escape(&art, Some([400, 300]), 0));
+        let study = centre(menu.layouts[0].labels[1].rect);
+        assert_eq!(menu.release(&art, study), Release::Stays);
+        let middle = menu.take_pointer().expect("the submenu's middle");
+        assert!(menu.in_submenu());
+        // Past the dead zone, or with the pointer outside the window, it
+        // closes the pie too.
+        assert!(!menu.escape(&art, Some([middle[0] + 80, middle[1]]), 0));
+        assert!(!menu.escape(&art, None, 0));
+        assert!(
+            menu.in_submenu(),
+            "a closing Escape leaves closing to the host"
+        );
+        // Within it, back to the first menu's first page (0x48db38).
+        assert!(menu.escape(&art, Some(middle), 0));
+        assert!(!menu.in_submenu());
+        assert_eq!((menu.page(), menu.layouts.len()), (0, 1));
+    }
+
+    #[test]
+    fn a_kept_pick_leaves_the_menu_as_the_choosing_release_left_it() {
+        let art = art();
+        let mut menu = Menu::new(1, 2, named(&STUDIES), [400, 300], &art, [800, 600]);
+        // Dragged straight onto the book from the opening press: a choice.
+        let book = centre(menu.layouts[0].labels[0].rect);
+        assert_eq!(menu.release(&art, book), Release::Chose(0));
+        menu.keep_open_after_pick();
+        assert!(!menu.held());
+        // Still on the opening press (0x5eb47f leaves `+0x14e` clear): a
+        // release past the dead zone chooses, one in it settles.
+        assert!(menu.will_choose(book));
+        assert!(!menu.will_choose([400, 300]));
+        assert_eq!(menu.release(&art, [400, 300]), Release::Settled);
+        // Settled, a click chooses wherever it lands.
+        assert_eq!(menu.release(&art, book), Release::Chose(0));
+        menu.keep_open_after_pick();
+        assert!(menu.will_choose([400, 300]));
+    }
+
+    #[test]
+    fn a_rerun_takes_its_mode_from_the_button() {
+        let art = art();
+        let mut menu = Menu::new(1, 2, named(&STUDIES), [400, 300], &art, [800, 600]);
+        assert_eq!(menu.release(&art, [400, 300]), Release::Settled);
+        let study = centre(menu.layouts[0].labels[1].rect);
+        assert_eq!(menu.release(&art, study), Release::Stays);
+        let middle = menu.take_pointer().expect("the submenu's middle");
+        // Escape with the button down (pressed over the pie): back out,
+        // then the button's release in the dead zone settles the menu
+        // rather than choosing (0x48d992 → 0x5ebadd).
+        menu.press();
+        assert!(menu.escape(&art, Some(middle), 0));
+        assert!(menu.held());
+        assert!(!menu.will_choose([400, 300]));
+        assert_eq!(menu.release(&art, [400, 300]), Release::Settled);
+        // Button up: Tab runs it again settled.
+        menu.next_page(&art);
+        assert!(!menu.held());
+        assert!(menu.will_choose([400, 300]));
+        // And down again: on its opening press once more.
+        menu.press();
+        menu.next_page(&art);
+        assert!(!menu.will_choose([400, 300]));
     }
 
     #[test]

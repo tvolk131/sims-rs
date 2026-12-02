@@ -18,6 +18,7 @@ mod edits_and_catalog;
 mod hotkeys;
 mod interface_pass;
 mod pause_refresh;
+mod pie_keys;
 mod pip;
 mod relationships_card;
 mod relationships_regressions;

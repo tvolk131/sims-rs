@@ -5,9 +5,13 @@ use super::*;
 mod answers;
 mod camera;
 mod hover;
+mod pie_keys;
 mod pie_menu;
 mod press;
 mod release;
+
+pub use pie_keys::PieKey;
+pub(in crate::game) use pie_keys::PieRepress;
 
 /// The camera origin that brings screen point `at` (drawn with
 /// `camera`) to the middle of `view_size`, clamped to the original's

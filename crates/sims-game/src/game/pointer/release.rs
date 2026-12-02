@@ -11,6 +11,7 @@ impl Game {
     ///   it only when `point` is still inside that button.
     /// - Commits a Buy Mode drag or updates/chooses an open pie menu entry.
     pub fn release(&mut self, point: [i32; 2]) -> Outcome {
+        self.lift_pie_repress_button();
         if self.travel_splash.is_some() {
             return Outcome::default();
         }
@@ -315,13 +316,22 @@ impl Game {
         // A failed check's note stays in front of what the choice says.
         let failed = self.note.take();
         let menu = self.hud.menu.clone();
-        let (release, command) = self.hud.release_menu_at(point, now_ms);
+        // A choice made with Shift held keeps the pie open, whether the
+        // action is queued or refused (0x48dd67: `GetKeyState(VK_SHIFT) < 0`
+        // skips the close `vf+0x26c` on both paths). It is the local
+        // interface's alone: in co-op the pick is still only sent.
+        let keep_open = self.shift_held;
+        let (release, command) = self.hud.release_menu_keeping(point, now_ms, keep_open);
         if release == menu::Release::Stays
             && let Some(warped) = self.hud.menu.as_ref().and_then(Menu::pending_pointer)
         {
             self.pointer = Some(warped);
         }
-        self.highlighted = None;
+        // The kept menu's highlighted entry stays as it was (`[+0xd4]`), so
+        // no new hover check runs for it.
+        if !(keep_open && matches!(release, menu::Release::Chose(_))) {
+            self.highlighted = None;
+        }
         let outcome = match command {
             Some(command) => {
                 if let Command::ChooseInteraction { sim, .. } = &command {
@@ -348,6 +358,7 @@ impl Game {
     /// a Buy Mode drag, settles an opening press on a moved menu, or closes the
     /// pie without checking or choosing any entry.
     pub fn release_outside(&mut self) -> Outcome {
+        self.lift_pie_repress_button();
         if let Some(dialog) = self.help_dialog.as_mut().filter(|dialog| dialog.is_open()) {
             dialog.release(None, self.view.size);
             return Outcome::redraw();
