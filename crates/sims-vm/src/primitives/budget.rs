@@ -83,18 +83,24 @@ impl Machine<'_, '_> {
 /// for redrawing and redraws them (0x4ce81c, 0x4cecf5). That is
 /// presentation, so it is not modeled.
 ///
-/// Fails loudly, changing nothing, on what is not ported: category 8,
-/// which the primitive allows but which is past today's eight words (the
-/// original adds the amount to the simulator's word at +0x1a4, the head
-/// of a list, 0x46d933); a lot whose days were not read from a save; and
-/// a today the save marked with flag 0, for which the original reads only
-/// seven words (0x46d270) and the parser none.
+/// Fails loudly, changing nothing, on what is not ported or unsafe:
+/// - nonzero spending in category 8, which the primitive allows
+///   (`category > 8` off-by-one at `0x44eade`) but which is past today's eight
+///   words: `0x46d933` adds `amount` to `[cSimulator + 0x1a4]`, a heap-allocated
+///   `std::list` sentinel pointer (`0x46ce0c`) dereferenced each tick at
+///   `0x46dbf6`, corrupting the pointer and crashing 1.91 whenever `amount != 0`
+///   (spending `amount == 0` in category 8 leaves `+0x1a4` untouched and only
+///   refreshes globals 14 and 13 from `funds`, so it succeeds);
+/// - a lot whose globals do not cover `FUNDS_HIGH`;
+/// - a lot whose days were not read from a save; and
+/// - a today the save marked with flag 0, for which the original reads only
+///   seven words (0x46d270) and the parser none.
 pub(crate) fn spend(world: &mut World, category: u8, amount: i32) -> Result<(), Trap> {
     if world.globals.get(BUDGET_MODE).copied().unwrap_or(0) == 1 {
         return Ok(());
     }
     let category = usize::from(category);
-    if category >= CATEGORIES {
+    if category >= CATEGORIES && amount != 0 {
         return Err(Trap::unsupported(format!(
             "spending {amount} in budget category {category}, past today's eight entries: the \
              original adds it to the simulator's word at +0x1a4, the head of a list (0x46d933)"
@@ -106,6 +112,12 @@ pub(crate) fn spend(world: &mut World, category: u8, amount: i32) -> Result<(), 
              (0x46d91c)",
             world.globals.len()
         )));
+    }
+    if category >= CATEGORIES {
+        let funds = world.budget.funds;
+        world.globals[FUNDS_HIGH] = (funds / 10000) as i16;
+        world.globals[FUNDS_LOW] = (funds % 10000) as i16;
+        return Ok(());
     }
     let today = match world.budget.days.first_mut() {
         Some(Some(today)) => today,

@@ -1,9 +1,10 @@
 //! Animate Sim (opcode 44, 0x58950b): a person plays a clip and the
 //! script follows its events.
 //!
-//! The person's own dispatcher runs this opcode on the person's animator
-//! (person +0xadc, virtual function 0x28); anything that is not a person
-//! fails loudly here, since the general table's version is not ported.
+//! The person's own dispatcher (0x45cbb3) runs this opcode on the person's
+//! animator (person +0xadc, virtual function 0x28); for an object that is not
+//! a person the general table (0x452248, jump table 0x45246a) has no entry
+//! for 44 and raises native error 5 (0x452455).
 //!
 //! Operands: word 0 the clip's number, byte 4 where its name is listed,
 //! byte 5 flags, byte 6 how many numbered events the clip sends (signed),
@@ -52,10 +53,27 @@
 //! alone) play their clips on their own, as `Machine::animate_carry` and
 //! `Machine::animate_base` describe.
 //!
-//! **Not ported**, failing loudly: clip source numbers outside 0..=3, a
-//! clip that is missing, and the timed events `clip_events.rs` does not
-//! port. The original also notes an unexpected
-//! event in its log when logging is on (0x6f2a44); that is not modeled.
+//! **Missing clips and out-of-range sources (0x58944b, 0x4f6e5b, 0x452bed,
+//! 0x592625):** when the source is outside 0..=3, the string table entry is
+//! missing/empty, or no animation file defines the clip, `0x5893b3` returns
+//! null and `0x592726` fails without starting a layer:
+//! - all three slots set `a.slow` and run the person's `"missing animation
+//!   tree"` tree synchronously with `stack_object = 0` and no arguments
+//!   (`0x452bed`), if the person's definition file has one;
+//! - the carry and base slots keep any existing layer in place (re-applying
+//!   repeat/priority and `carry_mode = 6` / `carry_selection = -1` when a
+//!   layer is already present) and take the true branch;
+//! - the foreground slot clears events and the foreground slot, then starts
+//!   stand-in clip `0x25` (`0x592625(0x25)` -> `0x59db2f`, forward). If
+//!   stand-in clip `0x25` is also unavailable (where 1.91 dereferences null
+//!   at `0x5898e0`), the port fails with `Trap::Unsupported`.
+//!
+//! **Not ported**, failing loudly: content-integrity errors (missing `.cfp`
+//! samples, conflicting clip definitions across files, case-only ambiguity),
+//! an absent stand-in clip `0x25` on a missing foreground clip, and the timed
+//! events `clip_events.rs` does not port. The original also notes a missing
+//! clip or unexpected event in its log when logging is on (`0x6f2a44`,
+//! `0x6f2a45`); that is not modeled.
 
 use super::reach::start_foreground;
 use crate::animator::clear_base;
@@ -94,13 +112,40 @@ const OWN_CHILD_CLIPS_WITH_ADULT: u16 = 132;
 /// The type of a person (definition +0x12).
 const PERSON_TYPE: i16 = 2;
 
+/// Named tree run synchronously on the person when `0x592726` cannot start a
+/// clip (`0x6d0568`, called through `0x452bed` at `0x58965f`, `0x589763`, and
+/// `0x5898b6`).
+const MISSING_ANIMATION_TREE: &str = "missing animation tree";
+
+/// Posture/global clip table index (`0x5898bd`: `0x25`, passed to
+/// `0x592625` -> `0x59db2f`) played forward as the foreground stand-in when
+/// `0x592726` fails to start a foreground clip.
+const STAND_IN_CLIP: usize = 0x25;
+
+/// Resolved animation clip metadata for starting a [`Layer`].
+struct ClipInfo {
+    name: String,
+    duration: sims_core::F32,
+    frames: u32,
+    bound: bool,
+    tracks: usize,
+}
+
+/// Result of `0x5893b3` clip resolution: either a resolved clip or a native
+/// null return (`Missing`) carrying a diagnostic message for the case where
+/// stand-in clip `0x25` is also unavailable.
+enum ClipLookup {
+    Found(ClipInfo),
+    Missing(String),
+}
+
 impl Machine<'_, '_> {
     pub(crate) fn animate_sim(&mut self, operands: &[u8; 8]) -> Result<Flow, Trap> {
         if self.me()?.person.is_none() {
-            return Err(Trap::unsupported(
-                "Animate Sim on an object that is not a person: the general primitive table \
-                 handles it, which is not ported"
-                    .into(),
+            return Err(Trap::native(
+                5,
+                "Animate Sim on an object that is not a person: the general primitive table has \
+                 no entry for it",
             ));
         }
         let mut animator = self
@@ -157,12 +202,35 @@ impl Machine<'_, '_> {
                 self.me,
                 &mut a.profile_stale,
             )?;
-            let (name, duration, frames, bound, tracks) = self.clip(operands, id)?;
+            let lookup = self.clip(operands, id)?;
             a.events.clear();
             a.clear_foreground();
             a.slow = flags & 0x80 != 0;
+            let (clip, play_reverse) = match lookup {
+                ClipLookup::Found(clip) => (clip, reverse),
+                ClipLookup::Missing(reason) => {
+                    // 0x58989e..0x5898cf: run `"missing animation tree"` on the
+                    // person (`0x452bed`), then start stand-in clip `0x25`
+                    // (`0x592625(0x25)` -> `0x59db2f`) forward.
+                    self.run_missing_animation_tree(a)?;
+                    let Some(stand_in) = self.stand_in_clip(a)? else {
+                        return Err(Trap::unsupported(format!(
+                            "{reason}, and stand-in clip 0x25 (0x592625) is not available"
+                        )));
+                    };
+                    (stand_in, false)
+                }
+            };
             let now = a.clock_at(self.world.ticks as i32);
-            let mut layer = Layer::start(&name, duration, frames, bound, tracks, reverse, now);
+            let mut layer = Layer::start(
+                &clip.name,
+                clip.duration,
+                clip.frames,
+                clip.bound,
+                clip.tracks,
+                play_reverse,
+                now,
+            );
             layer.interruptible = i32::from(flags & 0x08 != 0);
             start_foreground(a, layer);
             a.slow = flags & 0x80 != 0;
@@ -351,39 +419,58 @@ impl Machine<'_, '_> {
                 a.skin_dirty = true;
             }
             a.carry_mode = 0;
-        } else {
-            read_appearance_if_stale(
-                self.catalog,
-                self.world,
-                self.program,
-                self.me,
-                &mut a.profile_stale,
-            )?;
-            let (name, duration, frames, bound, tracks) = self.clip(operands, id)?;
-            a.slow = flags & 0x80 != 0;
-            if a.carry.take().is_some() {
-                a.skin_dirty = true;
-            }
-            let now = a.clock_at(self.world.ticks as i32);
-            let mut layer = Layer::start(
-                &name,
-                duration,
-                frames,
-                bound,
-                tracks,
-                flags & 0x02 != 0,
-                now,
-            );
-            // Made at priority 1, the layer goes in before the first layer
-            // whose priority is above that (0x599128).
-            a.carry_first = a.foreground.as_ref().is_some_and(|l| l.priority > 1);
-            layer.mode = 1;
-            layer.priority = 10;
-            a.skin_dirty = true;
-            a.carry = Some(layer);
-            a.carry_mode = 6;
+            a.carry_selection = -1;
+            return Ok(Flow::Branch(true));
         }
-        a.carry_selection = -1;
+        read_appearance_if_stale(
+            self.catalog,
+            self.world,
+            self.program,
+            self.me,
+            &mut a.profile_stale,
+        )?;
+        let lookup = self.clip(operands, id)?;
+        a.slow = flags & 0x80 != 0;
+        match lookup {
+            ClipLookup::Found(clip) => {
+                if a.carry.take().is_some() {
+                    a.skin_dirty = true;
+                }
+                let now = a.clock_at(self.world.ticks as i32);
+                let mut layer = Layer::start(
+                    &clip.name,
+                    clip.duration,
+                    clip.frames,
+                    clip.bound,
+                    clip.tracks,
+                    flags & 0x02 != 0,
+                    now,
+                );
+                // Made at priority 1, the layer goes in before the first layer
+                // whose priority is above that (0x599128).
+                a.carry_first = a.foreground.as_ref().is_some_and(|l| l.priority > 1);
+                layer.mode = 1;
+                layer.priority = 10;
+                a.skin_dirty = true;
+                a.carry = Some(layer);
+                a.carry_mode = 6;
+                a.carry_selection = -1;
+            }
+            ClipLookup::Missing(_) => {
+                // 0x5896e1..0x589793: `0x592726` returns 0 without clearing any
+                // existing carry layer; `0x452bed` runs `"missing animation tree"`;
+                // if a carry layer is still present, carry_mode/mode/priority/
+                // carry_selection are still updated, otherwise branch true at once.
+                self.run_missing_animation_tree(a)?;
+                if let Some(layer) = a.carry.as_mut() {
+                    a.carry_mode = 6;
+                    layer.mode = 1;
+                    layer.priority = 10;
+                    a.skin_dirty = true;
+                    a.carry_selection = -1;
+                }
+            }
+        }
         Ok(Flow::Branch(true))
     }
 
@@ -432,25 +519,119 @@ impl Machine<'_, '_> {
             self.me,
             &mut a.profile_stale,
         )?;
-        let (name, _, _, _, _) = self.clip(operands, id)?;
+        let lookup = self.clip(operands, id)?;
         a.slow = flags & 0x80 != 0;
-        let reverse = flags & 0x02 != 0;
-        let start = a.clock_at(self.world.ticks as i32);
-        self.interpreter()
-            .start_base(self.world, self.me, a, &name, reverse, start)?;
-        a.base = Base::Script {
-            clip: name,
-            reverse,
-            start,
-        };
+        match lookup {
+            ClipLookup::Found(clip) => {
+                let reverse = flags & 0x02 != 0;
+                let start = a.clock_at(self.world.ticks as i32);
+                self.interpreter()
+                    .start_base(self.world, self.me, a, &clip.name, reverse, start)?;
+                a.base = Base::Script {
+                    clip: clip.name,
+                    reverse,
+                    start,
+                };
+            }
+            ClipLookup::Missing(_) => {
+                // 0x5895db..0x58967e: `0x592726` returns 0 without clearing any
+                // existing base layer; `0x452bed` runs `"missing animation tree"`;
+                // if a base layer is still present, its repeat mode and -10
+                // priority are re-applied and the skin marked dirty.
+                self.run_missing_animation_tree(a)?;
+                if let Some(layer) = self.world.base_layers.get_mut(&self.me) {
+                    layer.mode = 1;
+                    layer.priority = -10;
+                    a.skin_dirty = true;
+                } else if a.base.is_filled() {
+                    a.skin_dirty = true;
+                }
+            }
+        }
         Ok(Flow::Branch(true))
     }
 
-    fn clip(
-        &self,
-        operands: &[u8; 8],
-        id: i16,
-    ) -> Result<(String, sims_core::F32, u32, bool, usize), Trap> {
+    /// Runs the person's `"missing animation tree"` named tree synchronously
+    /// with `stack_object = 0` and no arguments (`0x452bed`, called from
+    /// `0x58965f`, `0x589763`, and `0x5898b6`), syncing `a` with
+    /// `world.animators` around the synchronous call.
+    fn run_missing_animation_tree(&mut self, a: &mut Animator) -> Result<(), Trap> {
+        let me = self.me;
+        let guid = self.me()?.guid;
+        let owner = self.definition(guid)?.resource;
+        let Some(tree) = self
+            .program
+            .named_tree(owner, MISSING_ANIMATION_TREE)
+            .map_err(Trap::unsupported)?
+        else {
+            return Ok(());
+        };
+        self.world.animators.set(me, a.clone());
+        self.interpreter()
+            .call_as(
+                self.world,
+                me,
+                me,
+                tree,
+                0,
+                &[],
+                0,
+                crate::TURN_BUDGET,
+                self.checking,
+            )
+            .map_err(|fault: crate::fault::Fault| {
+                fault.unsupported_in(format!(
+                    "Animate Sim: the {MISSING_ANIMATION_TREE:?} tree {tree:#06x} of person {me}"
+                ))
+            })?;
+        *a = self.world.animators.get(&me).cloned().unwrap_or(LOADED);
+        Ok(())
+    }
+
+    /// Looks up stand-in clip `0x25` (`0x592625(0x25)` -> `0x59db2f`) for the
+    /// foreground missing-clip fallback (`0x5898bb..0x5898cf`).
+    fn stand_in_clip(&mut self, a: &mut Animator) -> Result<Option<ClipInfo>, Trap> {
+        read_appearance_if_stale(
+            self.catalog,
+            self.world,
+            self.program,
+            self.me,
+            &mut a.profile_stale,
+        )?;
+        let Some(name) = self
+            .interpreter()
+            .posture_clip(self.world, self.me, STAND_IN_CLIP)?
+        else {
+            return Ok(None);
+        };
+        self.lookup_animation(&name)
+    }
+
+    /// Looks up `name` in `self.program.animations`: returns `Ok(Some(_))` on
+    /// match, `Ok(None)` when no animation file defines `name` (`0x59dc32`
+    /// returning null), and `Err(Trap::Unsupported)` on content-integrity
+    /// errors (missing `.cfp` samples, conflicting clip definitions, or
+    /// case-only ambiguity).
+    fn lookup_animation(&self, name: &str) -> Result<Option<ClipInfo>, Trap> {
+        match self.program.animations.clip(name) {
+            Ok(clip) => Ok(Some(ClipInfo {
+                name: name.to_owned(),
+                duration: sims_core::F32::from_bits(clip.duration),
+                frames: clip.frames,
+                bound: clip.motions > 0,
+                tracks: clip.tracks.len(),
+            })),
+            Err(sims_content::Error::Unsupported(message))
+                if message.starts_with("no animation file defines the clip ")
+                    && !message.contains("differ from it only in case") =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(Trap::unsupported(format!("Animate Sim: {e}"))),
+        }
+    }
+
+    fn clip(&self, operands: &[u8; 8], id: i16) -> Result<ClipLookup, Trap> {
         let source = operands[4] as i8;
         let child = |object: u16| -> Result<bool, Trap> {
             let age = self
@@ -507,13 +688,12 @@ impl Machine<'_, '_> {
                 (self.definition(guid)?.resource, table)
             }
             _ => {
-                return Err(Trap::unsupported(format!(
-                    "Animate Sim naming its clip from source {source} (0x58944b), which is not \
-                     ported"
+                return Ok(ClipLookup::Missing(format!(
+                    "Animate Sim naming its clip from source {source} (0x58944b)"
                 )));
             }
         };
-        let name = usize::try_from(id)
+        let Some(name) = usize::try_from(id)
             .ok()
             .and_then(|i| {
                 self.program
@@ -523,25 +703,17 @@ impl Machine<'_, '_> {
                     .and_then(|s| s.get(i))
             })
             .filter(|name| !name.is_empty())
-            .ok_or_else(|| {
-                Trap::unsupported(format!(
-                    "clip {id} is not listed in string table {table} of its source {source}: \
-                     the original reports a missing animation and plays its stand-in \
-                     (0x4f6e5b), which is not ported"
-                ))
-            })?;
-        let clip = self
-            .program
-            .animations
-            .clip(name)
-            .map_err(|e| Trap::unsupported(format!("Animate Sim: {e}")))?;
-        Ok((
-            name.clone(),
-            sims_core::F32::from_bits(clip.duration),
-            clip.frames,
-            clip.motions > 0,
-            clip.tracks.len(),
-        ))
+        else {
+            return Ok(ClipLookup::Missing(format!(
+                "clip {id} is not listed in string table {table} of its source {source}"
+            )));
+        };
+        match self.lookup_animation(name)? {
+            Some(clip) => Ok(ClipLookup::Found(clip)),
+            None => Ok(ClipLookup::Missing(format!(
+                "no animation file defines the clip {name:?}"
+            ))),
+        }
     }
 
     /// The object whose own tables name a clip (0x5893e7 to 0x589448):

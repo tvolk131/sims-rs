@@ -60,7 +60,7 @@
 //! true branch is taken without running virtual function 0x74. Flag bits
 //! 1 and 2 are ignored and no random numbers are drawn.
 
-use crate::factory::word::{GRAPHICS, GROUP};
+use crate::factory::word::GROUP;
 use crate::fault::Trap;
 use crate::interpreter::Machine;
 use crate::placement::{Place, Rules, on_lot};
@@ -187,20 +187,18 @@ impl Machine<'_, '_> {
         // [`crate::Interpreter::refresh_person`]) unsets its animator's
         // position, so a walk under way goes on from the tile it was put
         // on, not from where it stood, and redoes its word 64.
+        //
+        // Any non-person object's (`0x433bb3`, shared by `cXObject`,
+        // `cXMultiTilePart`, `cXMultiTileGroup`, and `cXPortal`) calls
+        // `[this + 0x120]->vtable[0x24](0)` (`0x5893a9` -> `0x584e03`), which
+        // only sets the 3D object animator's presentation position to `-999.0`
+        // (`+0x80..+0x88`) and marks its redraw bit (`+0xd9 = 1`). It touches
+        // no simulation words, RNG, globals, or callbacks (matching
+        // `Interpreter::heights_changed` in `build.rs`).
         if self.world.objects[&target].person.is_some() {
             return interpreter
                 .refresh_person(self.world, target)
                 .map(|()| true);
-        }
-        // Any other object's (0x433bb3) refreshes the object's own
-        // graphics, if it has any; that is presentation, but an object
-        // with its own graphics is not expected here.
-        let guid = self.world.objects[&target].guid;
-        if self.definition_words(guid)?[GRAPHICS] & 1 != 0 {
-            return Err(Trap::unsupported(format!(
-                "Find Location For placed object {target}, which has its own graphics; \
-                 refreshing them (0x433bb3) is not ported"
-            )));
         }
         Ok(true)
     }

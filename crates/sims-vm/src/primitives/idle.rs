@@ -1,8 +1,9 @@
 //! Idle For Input (opcode 17, 0x45db94): a person waits for something to
 //! do.
 //!
-//! The person's own dispatcher (0x45cbb3) runs this opcode; the general
-//! table does not. Anything that is not a person fails loudly here.
+//! The person's own dispatcher (0x45cbb3) runs this opcode; for an object
+//! that is not a person the general table (0x452248, jump table 0x45246a)
+//! has no entry for 17 and raises native error 5 (0x452455).
 //!
 //! Operand word 0 picks the parameter of the running tree that holds a
 //! count; one outside the frame's parameters is native error 8. Operand
@@ -88,10 +89,10 @@ const LOT: usize = 10;
 impl Machine<'_, '_> {
     pub(crate) fn idle_for_input(&mut self, operands: &[u8; 8]) -> Result<Flow, Trap> {
         if self.me()?.person.is_none() {
-            return Err(Trap::unsupported(
+            return Err(Trap::native(
+                5,
                 "Idle For Input on an object that is not a person: the general primitive table \
-                 handles it, which is not ported"
-                    .into(),
+                 has no entry for it",
             ));
         }
         let interrupt = self.wants_interrupt()?;

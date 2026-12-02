@@ -17,10 +17,10 @@ use crate::interpreter::{Machine, word};
 impl Machine<'_, '_> {
     pub(crate) fn sim_interacting_with(&mut self, operands: &[u8; 8]) -> Result<bool, Trap> {
         if self.me()?.person.is_none() {
-            return Err(Trap::unsupported(
+            return Err(Trap::native(
+                5,
                 "Test Sim Interacting With on an object that is not a person: the general \
-                 primitive table handles it, which is not ported"
-                    .into(),
+                 primitive table has no entry for it",
             ));
         }
         let stack_object = self.frame()?.stack_object;

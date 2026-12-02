@@ -40,10 +40,10 @@ const ACCESSORIES: u16 = 0x130;
 impl Machine<'_, '_> {
     pub(crate) fn change_suit(&mut self, operands: &[u8; 8]) -> Result<bool, Trap> {
         if self.me()?.person.is_none() {
-            return Err(Trap::unsupported(
-                "Change Suit/Accessory on an object that is not a person: the general \
-                 primitive table handles it, which is not ported"
-                    .into(),
+            return Err(Trap::native(
+                5,
+                "Change Suit/Accessory on an object that is not a person: the general primitive \
+                 table has no entry for it",
             ));
         }
         let [index, scope, flags, ..] = *operands;

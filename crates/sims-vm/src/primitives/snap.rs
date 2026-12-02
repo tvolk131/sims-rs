@@ -13,9 +13,11 @@
 //! Modes 1 and 2 name no slot (word 0 is not read) and go straight to the
 //! placement (0x454c70) from my own facing, with the place's checks
 //! (step 4) always on: mode 1 (0x454a1d) puts me into the object's
-//! container slot 0, as a slot whose snap target is 0 would but with no
-//! test that the object has that slot (0x454b19; an object with none
-//! fails loudly, as what the placement then does is not ported); mode 2
+//! container slot 0, as a slot whose snap target is 0 would, with no
+//! upfront slot-count error (0x454b19 is skipped); if the object has no
+//! container slot, the container-slot offset is skipped (0x454cd1) and
+//! `fits_container` refuses with code 0xd (0x432dbd), taking the false
+//! branch with words 52 and 54 cleared. Mode 2
 //! (0x4549d1) puts me one tile in front of the object, its position plus
 //! one tile's step in its facing (0x42228a, the step's first word added
 //! to +0xf4, our second coordinate), on its level.
@@ -97,9 +99,13 @@
 //! make way (0x45bd5e, `Machine::ask_to_make_way`), which may queue a
 //! move action on it; word 52 becomes 1 when it is asked (`not_fit`).
 //!
-//! Flag bit 0 makes the animator's offset my distance from the place
-//! (0x454c7a), which the animator's later placing adds to my position;
-//! that fails loudly, as the offset is not kept. Flag bit 1 only matters
+//! Flag bit 0 seeds the animator's offset with my integer distance from
+//! the target place and raw direction (`me.pos - target_pos`,
+//! `me_raw_facing - raw_direction`, 0x454c7a..0x454ca4) before adding any
+//! container-slot rotated truncated offset (0x454ca7..0x454d5e), then
+//! stores the single-precision triple in [`Animator::offset`] (0x454de2..
+//! 0x454e01 -> 0x58933b) when a person's snap succeeds (no-op for
+//! non-persons). Flag bit 1 only matters
 //! when I do not fit. Bit 2, for a place inside an object, then tests the
 //! walls there once the place test has passed (0x45522c: my footprint at
 //! the object, facing the direction, 0x433d16, crossed by a wall on its
@@ -238,10 +244,6 @@ pub(crate) fn place_by_offset(position: [i32; 2], offset: [u32; 2], dir: i32) ->
     [to_lot_units(first), to_lot_units(third)]
 }
 
-fn unsupported(at: &str, what: &str) -> Trap {
-    Trap::unsupported(format!("Snap {what} ({at}), which is not ported"))
-}
-
 impl Machine<'_, '_> {
     pub(crate) fn snap(&mut self, operands: &[u8; 8]) -> Result<bool, Trap> {
         let me = self.me;
@@ -253,22 +255,16 @@ impl Machine<'_, '_> {
         let spot = match mode {
             // 0x454a1d: into the object's container slot 0, from my own
             // facing, with the place's checks; unlike a slot's snap
-            // target there is no test that the object has the slot
-            // (0x454b19).
-            OBJECT => {
-                if self.world.objects[&target].slots.len() < 2 {
-                    return Err(unsupported(
-                        "0x4550a0",
-                        "in mode 1 into an object with no container slot",
-                    ));
-                }
-                Spot {
-                    direction: self.facing(me)?,
-                    position: self.world.objects[&target].position,
-                    container: Some((target, 0)),
-                    checks: true,
-                }
-            }
+            // target there is no upfront slot-count error (0x454b19 is
+            // skipped), so a containerless object skips the slot offset
+            // (0x454cd1) and refuses in `fits_container` with code 0xd
+            // (0x432dbd).
+            OBJECT => Spot {
+                direction: self.facing(me)?,
+                position: self.world.objects[&target].position,
+                container: Some((target, 0)),
+                checks: true,
+            },
             // 0x4549d1: one tile in front of the object, on its level
             // (0x42228a with its facing; the step's first word goes to
             // +0xf4, our second coordinate), from my own facing, with the
@@ -286,19 +282,48 @@ impl Machine<'_, '_> {
             _ => self.slot_spot(operands, mode, target)?,
         };
         let Spot {
-            direction,
+            direction: raw_direction,
             position,
             container,
             checks,
         } = spot;
-        let direction = direction.rem_euclid(8);
-        if operands[4] & 1 != 0 {
-            return Err(unsupported(
-                "0x454c7a",
-                "keeping my distance from the place in the animator",
-            ));
-        }
         let person = self.me()?.person.is_some();
+        // 0x454c7a..0x454d5e: compute integer animator offset before `0x4550a0`
+        // (`put`), combining optional flag-bit-0 distance (`me.pos - position`,
+        // `me_raw_facing - raw_direction` before `rem_euclid(8)`) with any
+        // rotated, truncated horizontal container-slot offset.
+        let snap_offset = if person {
+            let (mut off_x, mut off_y, off_dir) = if operands[4] & 1 != 0 {
+                let own = self.me()?.position;
+                (
+                    own[0].wrapping_sub(position[0]),
+                    own[1].wrapping_sub(position[1]),
+                    self.facing(me)?.wrapping_sub(raw_direction),
+                )
+            } else {
+                (0, 0, 0)
+            };
+            if let Some((target, slot)) = container
+                && let Ok(slot_index) = usize::try_from(slot)
+                && let Some([ix, iy]) = self.interpreter().slot_animator_offset_i32(
+                    self.world,
+                    target,
+                    slot_index,
+                    self.facing(target)?,
+                )
+            {
+                off_x = off_x.wrapping_add(ix);
+                off_y = off_y.wrapping_add(iy);
+            }
+            [
+                Ext::from_i32(off_x).single().to_f32(),
+                Ext::from_i32(off_y).single().to_f32(),
+                Ext::from_i32(off_dir).single().to_f32(),
+            ]
+        } else {
+            [F32::ZERO; 3]
+        };
+        let direction = raw_direction.rem_euclid(8);
         let to = [position[0], position[1]];
         let level = position[2];
         let refusal = if checks && let Some(code) = self.may_stand(to, level)? {
@@ -333,30 +358,6 @@ impl Machine<'_, '_> {
             self.not_fit(NotFit::Code(0), operands[4] & 2 != 0)?;
             return Ok(false);
         }
-        // 0x454ca7..0x454d5e: compute the rotated, truncated horizontal
-        // container-slot animator offset before `put` (`0x4550a0`) using the
-        // target container's current facing; non-container snaps zero +0x8c..+0x94.
-        let snap_offset = if person {
-            match container {
-                Some((target, slot)) => {
-                    let target_facing = self.facing(target)?;
-                    usize::try_from(slot)
-                        .ok()
-                        .and_then(|slot_index| {
-                            self.interpreter().slot_animator_offset(
-                                self.world,
-                                target,
-                                slot_index,
-                                target_facing,
-                            )
-                        })
-                        .unwrap_or([F32::ZERO; 3])
-                }
-                None => [F32::ZERO; 3],
-            }
-        } else {
-            [F32::ZERO; 3]
-        };
         let place_at = Place {
             on_lot: on_lot(to),
             position: to,

@@ -624,3 +624,75 @@ fn off_lot_person_resets_only_when_queued_in_same_removal_drain() {
     let head_err = head_err.unwrap_err();
     assert!(head_err.to_string().contains("head slot"), "{head_err}");
 }
+
+#[test]
+fn removing_non_multipart_with_group_word_queues_nothing_and_group_zero_queues_self() {
+    // 0x442ddd: definition names a group (OBJD word 10 != 0), but the object
+    // is not a cXMultiTilePart (`multipart == None`): 0x442d70 returns early
+    // without taking the object off the lot or queueing it, while Remove Object
+    // Instance still returns true.
+    let (mut fx, file) = crate::find_location::placeable();
+    fx.lamp_mut().position = [40, 40, 1];
+    let id = crate::find_location::widget(&mut fx);
+    assert_eq!(
+        crate::find_location::find(&mut fx, LAMP as i16, id, 1),
+        Ok(true)
+    );
+    let placed = fx.world.objects[&id].position;
+    fx.words(file)[10] = 1; // OBJD word 10 (GROUP) nonzero
+    fx.add(
+        LAMP_FILE,
+        4200,
+        tree(vec![ins(
+            18,
+            RETURN_TRUE,
+            RETURN_FALSE,
+            [1, 0, 0, 0, 0, 0, 0, 0],
+        )]),
+    );
+    assert_eq!(fx.run_with(LAMP, 4200, id as i16, &[], BUDGET), Ok(true));
+    assert!(fx.world.removals.is_empty());
+    assert_eq!(fx.world.objects[&id].position, placed);
+
+    // 0x442db5: definition names no group (OBJD word 10 == 0), even if the
+    // object carries multipart metadata: 0x442db5 jumps straight to 0x442e3c
+    // and queues `id` itself rather than redirecting to `part.parent`.
+    let (mut fx, file) = crate::find_location::placeable();
+    fx.lamp_mut().position = [40, 40, 1];
+    let lead = crate::find_location::widget(&mut fx);
+    let child = crate::find_location::widget(&mut fx);
+    assert_eq!(
+        crate::find_location::find(&mut fx, LAMP as i16, lead, 1),
+        Ok(true)
+    );
+    assert_eq!(
+        crate::find_location::find(&mut fx, LAMP as i16, child, 1),
+        Ok(true)
+    );
+    fx.words(file)[10] = 0; // OBJD word 10 (GROUP) == 0
+    fx.world.objects.get_mut(&lead).unwrap().multipart =
+        Some(Box::new(sims_formats::saved_objects::Multipart {
+            offset: [0; 3],
+            group: [0; 3],
+            parent: 0,
+        }));
+    fx.world.objects.get_mut(&child).unwrap().multipart =
+        Some(Box::new(sims_formats::saved_objects::Multipart {
+            offset: [1, 0, 0],
+            group: [0; 3],
+            parent: lead as i16,
+        }));
+    fx.world.next_parts.insert(lead, child);
+    fx.add(
+        LAMP_FILE,
+        4200,
+        tree(vec![ins(
+            18,
+            RETURN_TRUE,
+            RETURN_FALSE,
+            [1, 0, 0, 0, 0, 0, 0, 0],
+        )]),
+    );
+    assert_eq!(fx.run_with(LAMP, 4200, child as i16, &[], BUDGET), Ok(true));
+    assert_eq!(fx.world.removals, [child]);
+}

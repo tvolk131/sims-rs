@@ -168,6 +168,13 @@ fn spending_what_is_not_ported_fails_and_changes_nothing() {
     assert_eq!(funds_globals(&fx), funds_globals(&Fixture::new()));
     // Category 8 only tested is fine.
     assert_eq!(alter(100, 0, 1, 8), Ok(true));
+    // Category 8 spending 0 leaves `[cSimulator + 0x1a4]` untouched and
+    // refreshes globals 14 and 13 from funds (0x46d91c).
+    let (fx, result) = spend_from(23_456, 0, 0, 8, 0);
+    assert_eq!(result, Ok(true));
+    assert_eq!(fx.world.budget.funds, 23_456);
+    assert_eq!(fx.world.budget.days, days());
+    assert_eq!(funds_globals(&fx), (2, 3456));
     // In mode 1 nothing is written, so category 8 does nothing.
     assert_eq!(alter(100, 1, 0, 8), Ok(true));
 
