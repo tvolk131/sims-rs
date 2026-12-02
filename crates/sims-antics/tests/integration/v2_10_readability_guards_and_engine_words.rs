@@ -1626,7 +1626,7 @@ object "V2.10 Lift RouteSide" {
             report.trees
         );
         let diags = lint(&report.source);
-        let diags = crate::common::without_purity(diags);
+        let diags = crate::common::without_advisory(diags);
         assert!(
             diags.is_empty(),
             "lifted output should be 100% lint-clean: {diags:#?}\n{}",

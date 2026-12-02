@@ -221,10 +221,10 @@ fn every_local_a_tree_uses_is_named() {
     has(
         &lifted,
         &[
-            "#[slot(0)] let slot_0: i16;",
-            "#[slot(1)] let slot_1: i16;",
-            "slot_1 = slot_0;",
+            "#[slot(0)] let slot_0: i16 = temp[0];",
+            "#[slot(1)] let slot_1: i16 = slot_0;",
             "temp[1] = slot_1;",
+            "self.attr_2 = slot_0;",
         ],
     );
     assert!(!lifted.contains("raw {"), "{lifted}");

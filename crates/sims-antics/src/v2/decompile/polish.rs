@@ -66,7 +66,7 @@ impl Model {
     /// engine and verified against `recompiled`'s exact bytes.
     pub(super) fn lint_spellings(&self, text: String, recompiled: &RecompiledFile) -> String {
         use crate::v2::lint::{
-            PREFER_ANIMATE_SHORTHAND, PREFER_METHOD_SYNTAX, PREFER_QUESTION_MARK,
+            NEEDLESS_RETURN, PREFER_ANIMATE_SHORTHAND, PREFER_METHOD_SYNTAX, PREFER_QUESTION_MARK,
             PREFER_ROUTE_TO_SHORTHAND, PREFER_SNAP_SHORTHAND, PREFER_STD_REL, PREFER_STD_SIM,
             PREFER_STD_TIME, SEPARATE_LET_INIT, UNTYPED_ENGINE_CONSTANT,
         };
@@ -90,6 +90,7 @@ impl Model {
                                 | PREFER_STD_TIME
                                 | PREFER_STD_REL
                                 | SEPARATE_LET_INIT
+                                | NEEDLESS_RETURN
                         )
                     })
                     .collect()
@@ -439,7 +440,7 @@ impl Model {
             let counts = lint_v2_source(t, "decompiled.antics").ok().map(|found| {
                 let mut out = LintCounts::new();
                 for d in found {
-                    if !crate::v2::lint::is_purity_rule(d.rule) {
+                    if !crate::v2::lint::is_advisory_rule(d.rule) {
                         *out.entry((d.rule, d.line, d.message)).or_insert(0) += 1;
                     }
                 }

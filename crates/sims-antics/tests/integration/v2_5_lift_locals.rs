@@ -24,7 +24,7 @@ fn lift(source: &str, behavioral: bool) -> DecompileV2Report {
     let report = decompile_iff_to_v2_report(&iff, &options).expect("lift");
     assert!(report.compiled, "{}", report.source);
     let lints = lint_v2_source(&report.source, "lifted.antics").expect("lint");
-    let lints = crate::common::without_purity(lints);
+    let lints = crate::common::without_advisory(lints);
     assert!(lints.is_empty(), "{lints:?}\n{}", report.source);
     report
 }
@@ -48,7 +48,12 @@ fn a_tree_whose_raw_stores_kept_its_layout_names_its_locals() {
     let source = "object \"V2.5 Lift Locals Reads\" {\n    guid: 0x7E00_01C1;\n    state n: i16;\n    #[bhav(id = 4200, locals = 2)] fn t(&mut self, sim: Sim) {\n        raw {\n            local[0] := 5;\n            local[1] := stack_obj;\n        }\n        temp[0] = local[0];\n        stack_obj = local[1];\n        self.n = temp[0];\n    }\n}\n";
     let report = lift(source, false);
     let t = body(&report.source, "t");
-    for statement in ["slot_0 = 5;", "temp[0] = slot_0;", "stack_obj = slot_1;"] {
+    for statement in [
+        "let slot_0: i16 = 5;",
+        "let slot_1: i16 = stack_obj;",
+        "temp[0] = slot_0;",
+        "stack_obj = slot_1;",
+    ] {
         assert!(t.contains(statement), "{statement}\n{}", report.source);
     }
     assert!(

@@ -28,7 +28,7 @@ fn lift_with(source: &str, behavioral: bool, options: DecompileV2Options) -> Dec
     let report = decompile_iff_to_v2_report(&iff, &options).expect("lift");
     assert!(report.compiled, "{}", report.source);
     let lints = lint_v2_source(&report.source, "lifted.antics").expect("lint");
-    let lints = crate::common::without_purity(lints);
+    let lints = crate::common::without_advisory(lints);
     assert!(lints.is_empty(), "{lints:?}\n{}", report.source);
     report
 }

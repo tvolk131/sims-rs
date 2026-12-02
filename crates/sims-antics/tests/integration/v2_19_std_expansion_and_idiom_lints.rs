@@ -217,7 +217,7 @@ fn prefer_std_sim_and_time_fix_merge_imports_and_keep_bytes() {
 fn prefer_std_predicates_respect_shadowing_handles_and_constants() {
     let quiet = |src: &str| {
         let diags = lint_v2_source(src, "quiet.antics").expect("lint");
-        let diags = crate::common::without_purity(diags);
+        let diags = crate::common::without_advisory(diags);
         assert!(
             of_rule(&diags, PREFER_STD_SIM).is_empty()
                 && of_rule(&diags, PREFER_STD_TIME).is_empty(),
@@ -385,7 +385,7 @@ fn lifter_spells_std_idioms_in_both_modes_and_rng_only_behaviorally() {
         let formatted = format_v2_source(out).expect("fmt");
         assert!(is_v2_formatted(&formatted).expect("is_v2_formatted"));
         let diags = lint_v2_source(&formatted, "lifted.antics").expect("lint");
-        let diags = crate::common::without_purity(diags);
+        let diags = crate::common::without_advisory(diags);
         assert!(
             diags.is_empty(),
             "behavioral={behavioral}: {diags:#?}\n{formatted}"

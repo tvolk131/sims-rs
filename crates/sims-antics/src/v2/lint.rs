@@ -27,8 +27,8 @@
 use crate::error::{Error, Result, Span};
 use crate::v2::ast::{
     CallArg, ExternFnDecl, FnDecl, ForEachIter, GuardBody, GuardDecl, MatchPattern, ObjectDecl,
-    ObjectMember, ReturnAbi, StateType, V2AssignOp, V2BinOp, V2Expr, V2File, V2Item, V2Stmt,
-    V2Type, V2UnaryOp,
+    ObjectMember, ReturnAbi, StateType, TreeFrame, V2AssignOp, V2BinOp, V2Expr, V2File, V2Item,
+    V2Stmt, V2Type, V2UnaryOp,
 };
 use crate::v2::lexer::{TokenKind, tokenize};
 use crate::v2::parser::parse_v2_file;
@@ -193,6 +193,9 @@ pub const PREFER_ANIMATE_SHORTHAND: &str = "prefer_animate_shorthand";
 pub const PREFER_ROUTE_TO_SHORTHAND: &str = "prefer_route_to_shorthand";
 pub const PREFER_SNAP_SHORTHAND: &str = "prefer_snap_shorthand";
 pub const SEPARATE_LET_INIT: &str = "separate_let_init";
+pub const NEEDLESS_RETURN: &str = "needless_return";
+pub const IF_SAME_THEN_ELSE: &str = "if_same_then_else";
+pub const ALWAYS_RETURNS_CONST: &str = "always_returns_const";
 pub const UNUSED_LABEL: &str = "unused_label";
 pub const PREFER_STD_SIM: &str = "prefer_std_sim";
 pub const PREFER_STD_TIME: &str = "prefer_std_time";
@@ -258,6 +261,15 @@ pub fn is_purity_rule(rule: &str) -> bool {
     PURITY_RULES.contains(&rule)
 }
 
+/// The rules a lift tracks but does not gate on: the [`PURITY_RULES`], and the advice that a
+/// lift's own rewrites may bring out without making the source worse (a rewrite that drops a
+/// `?` can leave a tree `always_returns_const`; an `if_same_then_else` the lift cannot prove
+/// it may collapse stays).
+#[must_use]
+pub fn is_advisory_rule(rule: &str) -> bool {
+    is_purity_rule(rule) || matches!(rule, ALWAYS_RETURNS_CONST | IF_SAME_THEN_ELSE)
+}
+
 /// Every rule `lint` knows.
 pub const LINT_RULES: &[LintRule] = &[
     warn(
@@ -289,7 +301,19 @@ pub const LINT_RULES: &[LintRule] = &[
     ),
     warn(
         SEPARATE_LET_INIT,
-        "uninitialized `let x: T;` immediately followed by `x = expr;`",
+        "uninitialized `let x: T;` (or a run of them) immediately followed by its assignment (theirs, in order)",
+    ),
+    warn(
+        NEEDLESS_RETURN,
+        "a `return;` ending a void body, which ends there anyway",
+    ),
+    warn(
+        IF_SAME_THEN_ELSE,
+        "`if c { A } else { A }`: both branches are the same",
+    ),
+    warn(
+        ALWAYS_RETURNS_CONST,
+        "a `-> bool` function or tree that returns `true` on every exit (or `false` on every exit)",
     ),
     warn(
         FRAME_HEADROOM,
@@ -732,6 +756,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
             self_handles: BTreeSet::new(),
             sim_body: false,
             body_has_defer: false,
+            void_tail: None,
             in_block: 0,
             in_cancel_loop: 0,
             consts: file_consts(ast),
@@ -2351,6 +2376,9 @@ struct FileLinter<'a> {
     sim_body: bool,
     /// The body being linted holds a `defer`.
     body_has_defer: bool,
+    /// The `if` ending a void body, whose twin `return;` branches collapse to nothing
+    /// ([`Self::if_same_then_else`]): a `return;` there would be a `needless_return`.
+    void_tail: Option<Span>,
     /// How many `with lock`, `defer` or `animate` blocks the list being linted is in:
     /// a `return` there lowers through the block's own exit.
     in_block: usize,
@@ -3631,8 +3659,20 @@ impl FileLinter<'_> {
                 .map(|p| p.name.as_str()),
         );
         let unbuilt = std::mem::replace(&mut self.unbuilt, true);
+        self.void_tail = f
+            .return_type
+            .is_none()
+            .then(|| tail_if(&f.body, None))
+            .flatten();
         self.lint_body(&f.body, BodyCx { sim });
+        self.void_tail = None;
+        if f.return_type.is_none() {
+            self.needless_return(&f.body, None);
+        }
         self.unbuilt = unbuilt;
+        if f.return_type == Some(V2Type::Bool) && !f.is_pub {
+            self.always_returns_const(&f.name, f.span, &f.body, None);
+        }
         self.leave_context();
     }
 
@@ -3776,7 +3816,16 @@ impl FileLinter<'_> {
                             .filter(|p| p.ty != V2Type::Sim)
                             .map(|p| p.name.as_str()),
                     );
+                    self.void_tail = matches!(t.ret, ReturnAbi::Void)
+                        .then(|| tail_if(&t.body, t.frame.as_ref()))
+                        .flatten();
                     self.lint_body(&t.body, BodyCx { sim });
+                    self.void_tail = None;
+                    if matches!(t.ret, ReturnAbi::Void) {
+                        self.needless_return(&t.body, t.frame.as_ref());
+                    } else if matches!(t.ret, ReturnAbi::Bool) {
+                        self.always_returns_const(&t.ident, t.span, &t.body, t.frame.as_ref());
+                    }
                     self.leave_context();
                     self.layout_pin = None;
                 }
@@ -3792,7 +3841,14 @@ impl FileLinter<'_> {
                         self.layout_pin = self.lifecycle_pin(b);
                         self.enter_tree(None, label, &b.body);
                         self.enter_context(std::iter::empty(), false, true);
+                        self.void_tail = (!b.returns_bool)
+                            .then(|| tail_if(&b.body, b.frame.as_ref()))
+                            .flatten();
                         self.lint_body(&b.body, BodyCx { sim: false });
+                        self.void_tail = None;
+                        if !b.returns_bool {
+                            self.needless_return(&b.body, b.frame.as_ref());
+                        }
                         self.leave_context();
                         self.layout_pin = None;
                     }
@@ -4986,6 +5042,8 @@ impl FileLinter<'_> {
             self.negated_comparison(list, i);
             self.prefer_if_let(list, i);
             self.separate_let_init(list, i);
+            self.separate_let_run(list, i);
+            self.if_same_then_else(s);
             self.prefer_std_rng(list, i);
             let after = i + 1 < list.len() || follows;
             if let V2Stmt::RawAir { span, code } = s
@@ -7757,6 +7815,308 @@ impl FileLinter<'_> {
         }
     }
 
+    /// `if_same_then_else`: `if c { A } else { A }`, both blocks the same tokens (an `else if`
+    /// tail is checked as its own `if`). Advisory, with no fix: the condition still runs, and
+    /// dropping its test changes the tree. A behavioral lift is offered the collapse to `A` as
+    /// a candidate ([`lint_v2_behavioral_idioms`]) only where the condition is pure (no call,
+    /// no division, nothing that writes) and `A` binds no name at its top level (which would
+    /// then reach the statements after it); it keeps one only where its proof shows the tree
+    /// unchanged.
+    fn if_same_then_else(&mut self, s: &V2Stmt) {
+        let V2Stmt::If {
+            span,
+            cond,
+            then_body,
+            else_body,
+        } = s
+        else {
+            return;
+        };
+        let toks = self.tokens;
+        let Some(at) = self.token_at(*span) else {
+            return;
+        };
+        if !matches!(&toks[at].kind, TokenKind::Ident(k) if k == "if") {
+            return;
+        }
+        // The `then` block's `{`: the first at parenthesis depth 0 after `if`. A condition
+        // with a block of its own (`if if c { .. } else { .. } { .. }`, a `match`, a `loop`)
+        // is not scanned, since its first `{` is not the branch's.
+        let mut depth = 0i32;
+        let mut open = None;
+        for (k, t) in toks.iter().enumerate().skip(at + 1) {
+            match &t.kind {
+                TokenKind::LParen | TokenKind::LBracket => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket => depth -= 1,
+                TokenKind::LBrace if depth == 0 => {
+                    open = Some(k);
+                    break;
+                }
+                TokenKind::Ident(w) if matches!(w.as_str(), "if" | "match" | "loop") => return,
+                TokenKind::Semicolon | TokenKind::Eof => return,
+                _ => {}
+            }
+        }
+        let Some(open) = open else {
+            return;
+        };
+        let Some(&close) = self.brace_pairs.get(&open) else {
+            return;
+        };
+        let else_open = close + 2;
+        if !matches!(toks.get(close + 1).map(|t| &t.kind), Some(TokenKind::Ident(k)) if k == "else")
+            || toks.get(else_open).map(|t| &t.kind) != Some(&TokenKind::LBrace)
+        {
+            return;
+        }
+        let Some(&else_close) = self.brace_pairs.get(&else_open) else {
+            return;
+        };
+        let kinds = |a: usize, b: usize| toks[a + 1..b].iter().map(|t| &t.kind);
+        if !kinds(open, close).eq(kinds(else_open, else_close)) {
+            return;
+        }
+        let pure = if_cond_is_pure(cond, self.object_tree);
+        self.emit(
+            IF_SAME_THEN_ELSE,
+            *span,
+            "both branches of this `if` are the same".to_owned(),
+            Some(if pure {
+                "write the branch once, without the `if`".to_owned()
+            } else {
+                "write the branch once after the condition's effects; the condition may have effects of its own or fault, so it must still run".to_owned()
+            }),
+            None,
+            None,
+        );
+        // The behavioral candidate: `A` in place of the whole statement.
+        let binds = then_body.iter().any(|s| {
+            matches!(
+                s,
+                V2Stmt::Let { .. } | V2Stmt::LetUninit { .. } | V2Stmt::LetSome { .. }
+            )
+        });
+        // An `else if` tail has no statement of its own to replace: `else A` is not Rust.
+        let else_tail = at
+            .checked_sub(1)
+            .is_some_and(|p| matches!(&toks[p].kind, TokenKind::Ident(k) if k == "else"));
+        if !pure || binds || else_tail || then_body.len() != else_body.len() {
+            return;
+        }
+        let (Some(start), Some(inner_start), Some(inner_end), Some(end)) = (
+            self.offset(toks[at].span),
+            self.offset(toks[open].span),
+            self.offset(toks[close].span),
+            self.offset(toks[else_close].span),
+        ) else {
+            return;
+        };
+        let (Some(whole), Some(inner)) = (
+            self.source.get(start..end + 1),
+            self.source.get(inner_start + 1..inner_end),
+        ) else {
+            return;
+        };
+        if has_comment(whole) {
+            return;
+        }
+        // Twin `return;` branches ending a void body: the body falls off its end to the
+        // same exit, so the whole statement goes, from the end of the one before it.
+        let edit = if inner.trim() == "return;"
+            && Some(*span) == self.void_tail
+            && !self.body_has_defer
+            && !self.in_template
+        {
+            let Some(prev) = at.checked_sub(1).and_then(|p| self.offset(toks[p].span)) else {
+                return;
+            };
+            TextEdit {
+                start: prev + 1,
+                end: end + 1,
+                replacement: String::new(),
+            }
+        } else {
+            TextEdit {
+                start,
+                end: end + 1,
+                replacement: inner.trim().to_owned(),
+            }
+        };
+        self.behavioral.push(LintDiagnostic {
+            rule: IF_SAME_THEN_ELSE,
+            severity: Severity::Warning,
+            file: self.file.to_owned(),
+            line: span.line,
+            column: span.column,
+            message: "both branches of this `if` are the same".to_owned(),
+            help: Some("write the branch once, without the `if`".to_owned()),
+            suggestion: None,
+            note: None,
+            fix: Some(LintFix {
+                edits: vec![edit],
+                imports: Vec::new(),
+                // Drops the test node: a candidate only, kept where the lift's proof holds.
+                applicability: Applicability::MaybeIncorrect,
+            }),
+        });
+    }
+
+    /// `always_returns_const`: a private `-> bool` tree or helper whose every exit is `return
+    /// true;` (or every exit `return false;`), with no `?`, `panic!()`, `raw { }` or other
+    /// value that could exit otherwise ([`const_bool_exits`]), which the file calls and names
+    /// no other way ([`Self::only_called`]). Advisory, with no fix: whether the tree is closed
+    /// (no other object's interaction, callback or name table runs it) is not in the source.
+    /// A behavioral lift makes a closed always-`true` tree a void `fn` where its proof holds
+    /// ([`void_helper_candidates`]).
+    fn always_returns_const(
+        &mut self,
+        name: &str,
+        at: Span,
+        body: &[V2Stmt],
+        frame: Option<&TreeFrame>,
+    ) {
+        if frame.is_some_and(|f| f.no_trailing_return || f.empty) || !self.only_called(name) {
+            return;
+        }
+        let Some(value) = const_bool_exits(body) else {
+            return;
+        };
+        self.emit(
+            ALWAYS_RETURNS_CONST,
+            at,
+            format!("`{name}` returns `{value}` on every exit"),
+            Some(if value {
+                format!(
+                    "where nothing but this object's code runs `{name}`, it can be a void `fn` (no `-> bool`, no `?` at its calls)"
+                )
+            } else {
+                format!("every caller of `{name}` sees `false`")
+            }),
+            None,
+            None,
+        );
+    }
+
+    /// Whether the file names `name` at least once outside its `fn` line, and only as a
+    /// call's callee (`name(..)` or `self.name(..)`): never as an interaction's, a hook's or an attribute's
+    /// tree, nor in a `raw { }` block. A tree nothing in the file calls may be the engine's,
+    /// so `always_returns_const` leaves it alone.
+    fn only_called(&self, name: &str) -> bool {
+        let toks = self.tokens;
+        let mut calls = 0usize;
+        for (k, t) in toks.iter().enumerate() {
+            match &t.kind {
+                TokenKind::RawBlock(code)
+                    if code
+                        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                        .any(|w| w == name) =>
+                {
+                    return false;
+                }
+                TokenKind::Ident(n) if n == name => {
+                    let prev = k.checked_sub(1).map(|p| &toks[p].kind);
+                    if matches!(prev, Some(TokenKind::Ident(w)) if w == "fn") {
+                        continue;
+                    }
+                    let self_call = matches!(prev, Some(TokenKind::Dot))
+                        && k >= 2
+                        && matches!(&toks[k - 2].kind, TokenKind::Ident(w) if w == "self");
+                    if (matches!(prev, Some(TokenKind::Dot | TokenKind::ColonColon)) && !self_call)
+                        || toks.get(k + 1).map(|t| &t.kind) != Some(&TokenKind::LParen)
+                    {
+                        return false;
+                    }
+                    calls += 1;
+                }
+                _ => {}
+            }
+        }
+        calls > 0
+    }
+
+    /// `needless_return`: a `return;` ending a void body (a `#[bhav] fn`, an `impl Object`
+    /// hook or a helper), which falls off its end to the same exit. Proposed: it stands only
+    /// where the file builds the same bytes without it. A plain `fn`'s is reported with a
+    /// `MaybeIncorrect` fix, since it builds wherever it is inlined. Left alone:
+    /// - a `no_trailing_return` or `empty` frame, where the build adds no return of its own;
+    /// - a body with a `defer`, whose exits run the deferred code where they are written;
+    /// - a `return;` right after a `raw { }` block (a body ending in one keeps its layout);
+    /// - a template's body, which builds only in the objects that take it.
+    fn needless_return(&mut self, body: &[V2Stmt], frame: Option<&TreeFrame>) {
+        if frame.is_some_and(|f| f.no_trailing_return || f.empty)
+            || self.body_has_defer
+            || self.in_template
+        {
+            return;
+        }
+        let Some(V2Stmt::Return {
+            span, value: None, ..
+        }) = body.last()
+        else {
+            return;
+        };
+        if body.len() >= 2 && matches!(body[body.len() - 2], V2Stmt::RawAir { .. }) {
+            return;
+        }
+        let toks = self.tokens;
+        let Some(ri) = self.token_at(*span) else {
+            return;
+        };
+        if !matches!(toks.get(ri).map(|t| &t.kind), Some(TokenKind::Ident(k)) if k == "return")
+            || toks.get(ri + 1).map(|t| &t.kind) != Some(&TokenKind::Semicolon)
+            || !ri.checked_sub(1).is_some_and(|p| {
+                matches!(
+                    toks[p].kind,
+                    TokenKind::Semicolon | TokenKind::RBrace | TokenKind::LBrace
+                )
+            })
+        {
+            return;
+        }
+        // From just past the token before (its `;` or `}`, one byte) through the `;`.
+        let (Some(prev), Some(semi)) = (
+            self.offset(toks[ri - 1].span),
+            self.offset(toks[ri + 1].span),
+        ) else {
+            return;
+        };
+        let (start, end) = (prev + 1, semi + 1);
+        if start >= end || self.source.get(semi..end) != Some(";") {
+            return;
+        }
+        let edit = TextEdit {
+            start,
+            end,
+            replacement: String::new(),
+        };
+        let message = "`return;` ends a void body, which ends here anyway".to_owned();
+        let help = "remove the `return;`".to_owned();
+        // A plain `fn` builds only where it is inlined, in this file or in any file that
+        // imports it, so whether its bytes stay the same cannot be checked here: the edit is
+        // offered, not applied.
+        if self.unbuilt {
+            let fix = (!has_comment(&self.source[start..end])).then(|| LintFix {
+                edits: vec![edit],
+                imports: Vec::new(),
+                applicability: Applicability::MaybeIncorrect,
+            });
+            self.emit_with_fix(NEEDLESS_RETURN, *span, message, Some(help), None, None, fix);
+            return;
+        }
+        let (stmt, flows, secondary) = (self.stmt, self.stmt_flows, self.secondary);
+        (self.stmt, self.stmt_flows, self.secondary) = (Some(*span), false, false);
+        self.propose(
+            NEEDLESS_RETURN,
+            *span,
+            message,
+            help,
+            String::new(),
+            vec![edit],
+            None,
+        );
+        (self.stmt, self.stmt_flows, self.secondary) = (stmt, flows, secondary);
+    }
+
     /// `separate_let_init`: `let [mut] x: T;` immediately followed by `x = expr;` where `expr`
     /// does not reference `x`.
     fn separate_let_init(&mut self, list: &[V2Stmt], i: usize) {
@@ -7784,27 +8144,15 @@ impl FileLinter<'_> {
             return;
         }
         // Do not fold if the RHS mentions `name` (self-read) or raw `local[..]` when pinned.
-        let mut self_ref = false;
-        walk_expr(value, &mut |e| match e {
-            V2Expr::Ident(_, id) if id == name => self_ref = true,
-            V2Expr::Index { base, .. } if slot.is_some() && is_ident(base, "local") => {
-                self_ref = true;
-            }
-            V2Expr::Block { body, .. } | V2Expr::Closure { body, .. }
-                if names_anywhere(body, name) =>
-            {
-                self_ref = true;
-            }
-            _ => {}
-        });
-        if self_ref {
+        if let_init_value_reads(value, &[name.as_str()], slot.is_some()) {
             return;
         }
-        let applicability = if separate_let_init_same_bytes(ty, value) {
-            Applicability::MachineApplicable
-        } else {
-            Applicability::MaybeIncorrect
-        };
+        let applicability =
+            if !self.unbuilt && separate_let_init_same_bytes(ty, value, self.object_tree) {
+                Applicability::MachineApplicable
+            } else {
+                Applicability::MaybeIncorrect
+            };
         let fix = self.separate_let_init_fix(*span, name, applicability);
         self.emit_with_fix(
             SEPARATE_LET_INIT,
@@ -7817,6 +8165,179 @@ impl FileLinter<'_> {
             None,
             fix,
         );
+    }
+
+    /// `separate_let_init` over a run: `let a: T; let b: U; a = e1; b = e2;` (two or more
+    /// declarations, then their assignments in declaration order) is `let a: T = e1; let b: U =
+    /// e2;`. The run folds only when every declaration's assignment follows, in order; a value may
+    /// read the declarations before its own (they hold their values by then), but not its own
+    /// or a later one (which the fold would declare after it), nor raw `local[..]` when any of
+    /// the run is pinned. Declarations keep their order, so each local keeps its slot.
+    /// `MachineApplicable` when every folded value is one [`separate_let_init_same_bytes`]
+    /// knows builds the same bytes either way (so none allocates a scratch local ahead of a
+    /// later slot), in code built as itself; else `MaybeIncorrect`.
+    fn separate_let_run(&mut self, list: &[V2Stmt], i: usize) {
+        if i > 0 && matches!(list[i - 1], V2Stmt::LetUninit { .. }) {
+            return;
+        }
+        let decls: Vec<(&Span, &String, &V2Type, bool)> = list[i..]
+            .iter()
+            .map_while(|s| match s {
+                V2Stmt::LetUninit {
+                    span,
+                    name,
+                    ty,
+                    slot,
+                } => Some((span, name, ty, slot.is_some())),
+                _ => None,
+            })
+            .collect();
+        let k = decls.len();
+        if k < 2 {
+            return;
+        }
+        let names: Vec<&str> = decls.iter().map(|d| d.1.as_str()).collect();
+        if (1..k).any(|m| names[..m].contains(&names[m])) {
+            return;
+        }
+        let pinned = decls.iter().any(|d| d.3);
+        let mut values: Vec<(&Span, &V2Expr)> = Vec::new();
+        for (m, name) in names.iter().enumerate() {
+            let Some(V2Stmt::Assign {
+                span,
+                target,
+                op: V2AssignOp::Set,
+                value,
+                pad4: None,
+            }) = list.get(i + k + m)
+            else {
+                break;
+            };
+            if !is_ident(target, name) || let_init_value_reads(value, &names[m..], pinned) {
+                break;
+            }
+            values.push((span, value));
+        }
+        // Only a whole run folds: folding a prefix leaves the rest declared ahead of what
+        // follows, where they can start a new run, and `lint --fix` would fold one more on
+        // every pass.
+        let j = values.len();
+        if j < k {
+            return;
+        }
+        // A plain `fn` builds only where it is inlined, in this file or another, so its bytes
+        // cannot be checked here.
+        let same = !self.unbuilt
+            && values
+                .iter()
+                .zip(&decls)
+                .all(|((_, v), d)| separate_let_init_same_bytes(d.2, v, self.object_tree));
+        let applicability = if same {
+            Applicability::MachineApplicable
+        } else {
+            Applicability::MaybeIncorrect
+        };
+        let fix = self.separate_let_run_fix(&decls, &values, applicability);
+        let shown: Vec<String> = names[..j].iter().map(|n| format!("`{n}`")).collect();
+        self.emit_with_fix(
+            SEPARATE_LET_INIT,
+            *decls[0].0,
+            format!(
+                "{} are declared together, then assigned in order on the next statements",
+                shown.join(", ")
+            ),
+            Some("give each declaration its value: `let a: T = e1; let b: U = e2;`".to_owned()),
+            None,
+            None,
+            fix,
+        );
+    }
+
+    /// The one edit of [`Self::separate_let_run`]: from the first declaration's `;` through
+    /// the last folded assignment's `;`, each folded declaration's `;` becomes `= value;` (the
+    /// value's own text) and the assignments go.
+    fn separate_let_run_fix(
+        &self,
+        decls: &[(&Span, &String, &V2Type, bool)],
+        values: &[(&Span, &V2Expr)],
+        applicability: Applicability,
+    ) -> Option<LintFix> {
+        let toks = self.tokens;
+        // Each declaration's `;`.
+        let mut semis = Vec::with_capacity(decls.len());
+        for d in decls {
+            let at = self.token_at(*d.0)?;
+            let k = toks[at..].iter().position(|t| {
+                matches!(
+                    t.kind,
+                    TokenKind::Semicolon | TokenKind::LBrace | TokenKind::RBrace | TokenKind::Eof
+                )
+            })? + at;
+            if toks[k].kind != TokenKind::Semicolon {
+                return None;
+            }
+            semis.push(self.offset(toks[k].span)?);
+        }
+        // Each assignment's value text: after its `=`, up to its `;` at depth 0.
+        let mut texts = Vec::with_capacity(values.len());
+        let mut end = 0;
+        for ((span, _), d) in values.iter().zip(decls) {
+            let at = self.token_at(**span)?;
+            if !matches!(&toks.get(at)?.kind, TokenKind::Ident(n) if n == d.1)
+                || toks.get(at + 1)?.kind != TokenKind::Assign
+            {
+                return None;
+            }
+            let mut depth = 0i32;
+            let mut semi = None;
+            for (k, t) in toks.iter().enumerate().skip(at + 2) {
+                match t.kind {
+                    TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                    TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => depth -= 1,
+                    TokenKind::Semicolon if depth == 0 => {
+                        semi = Some(k);
+                        break;
+                    }
+                    TokenKind::Eof => return None,
+                    _ => {}
+                }
+                if depth < 0 {
+                    return None;
+                }
+            }
+            let semi = self.offset(toks[semi?].span)?;
+            let eq = self.offset(toks[at + 1].span)?;
+            texts.push(self.source.get(eq + 1..semi)?.trim().to_owned());
+            end = semi + 1;
+        }
+        let start = semis[0];
+        let range = self.source.get(start..end)?;
+        if has_comment(range) || texts.iter().any(String::is_empty) {
+            return None;
+        }
+        let mut replacement = String::new();
+        for (m, &semi) in semis.iter().enumerate() {
+            match texts.get(m) {
+                Some(t) => {
+                    replacement.push_str(" = ");
+                    replacement.push_str(t);
+                    replacement.push(';');
+                }
+                None => replacement.push(';'),
+            }
+            if let Some(&next) = semis.get(m + 1) {
+                replacement.push_str(self.source.get(semi + 1..next)?);
+            }
+        }
+        Some(LintFix {
+            edits: vec![TextEdit {
+                start,
+                end,
+                replacement,
+            }],
+            imports: Vec::new(),
+            applicability,
+        })
     }
 
     fn separate_let_init_fix(
@@ -11311,10 +11832,386 @@ fn keeps_entry_object(body: &[V2Stmt]) -> bool {
     found
 }
 
+/// The one value every exit of a `-> bool` body returns: `Some(true)` when each is `return
+/// true;`, `Some(false)` when each is `return false;`. `None` when an exit could return
+/// otherwise: a non-literal `return`, `panic!()`, a `?`, a `raw { }` block (whose `.air` may
+/// leave by any edge), or an expression block or closure (whose `return` this walk does not
+/// follow).
+pub(crate) fn const_bool_exits(body: &[V2Stmt]) -> Option<bool> {
+    let mut seen: Option<bool> = None;
+    let mut ok = true;
+    walk_stmts(body, &mut |s| match s {
+        V2Stmt::Return {
+            value: Some(V2Expr::Bool(_, b)),
+            ..
+        } => {
+            ok &= seen.is_none_or(|v| v == *b);
+            seen = Some(*b);
+        }
+        V2Stmt::Return { .. } | V2Stmt::ReturnError { .. } | V2Stmt::RawAir { .. } => ok = false,
+        _ => {}
+    });
+    if !ok
+        || any_expr(body, &mut |x| {
+            matches!(
+                x,
+                V2Expr::Try { .. } | V2Expr::Block { .. } | V2Expr::Closure { .. }
+            )
+        })
+    {
+        return None;
+    }
+    seen
+}
+
+/// A private `#[bhav] fn` tree that returns `true` on every exit ([`const_bool_exits`]),
+/// with the edits that make it a void `fn`.
+#[derive(Debug, Clone)]
+pub(crate) struct VoidHelperCandidate {
+    /// Its pinned tree ID.
+    pub(crate) id: u16,
+    /// Its own edits (no `-> bool`; `return true;` is `return;`, or goes where it ends the
+    /// body) and its calls' (`f(..)?;` and `let _ = f(..);` are `f(..);`).
+    pub(crate) edits: Vec<TextEdit>,
+    /// The byte offset of each call's name, so the lift finds the calling trees.
+    pub(crate) calls: Vec<usize>,
+    /// How many of the calls are `f(..)?;`: dropping a `?` changes the caller's bytes.
+    pub(crate) tries: usize,
+}
+
+/// The [`VoidHelperCandidate`]s of `source`: each `-> bool` `#[bhav(id = N)]` fn of an object
+/// whose every exit is `return true;` and whose name appears only as the callee of a call
+/// statement (`f(..);`, `f(..)?;` or `let _ = f(..);`, each also as `self.f(..)`), never in a `raw { }` block (by name or
+/// ID) and never with `no_trailing_return` or `empty`. Whether something outside the source
+/// runs the tree (an interaction, a callback, a name table) is the lift's to rule out.
+pub(crate) fn void_helper_candidates(source: &str) -> Vec<VoidHelperCandidate> {
+    let (Ok(ast), Ok(toks)) = (parse_v2_file(source), tokenize(source)) else {
+        return Vec::new();
+    };
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(source.match_indices('\n').map(|(i, _)| i + 1))
+        .collect();
+    let off = |at: Span| -> Option<usize> {
+        let o = starts.get(at.line.checked_sub(1)?)? + at.column.checked_sub(1)?;
+        source.is_char_boundary(o).then_some(o)
+    };
+    // Lines holding a non-ASCII character: their columns may not be byte offsets.
+    if !source.is_ascii() {
+        return Vec::new();
+    }
+    let raw: Vec<&str> = toks
+        .iter()
+        .filter_map(|t| match &t.kind {
+            TokenKind::RawBlock(code) => Some(code.as_str()),
+            _ => None,
+        })
+        .collect();
+    let in_raw = |word: &str| {
+        raw.iter().any(|code| {
+            code.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .any(|w| w == word)
+        })
+    };
+    let close_of = |open: usize| -> Option<usize> {
+        let mut depth = 0i32;
+        for (k, t) in toks.iter().enumerate().skip(open) {
+            match t.kind {
+                TokenKind::LParen => depth += 1,
+                TokenKind::RParen => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(k);
+                    }
+                }
+                TokenKind::Eof => return None,
+                _ => {}
+            }
+        }
+        None
+    };
+    let is_kw = |k: usize, w: &str| matches!(toks.get(k).map(|t| &t.kind), Some(TokenKind::Ident(x)) if x == w);
+    let stmt_start = |k: usize| {
+        k.checked_sub(1).is_some_and(|p| {
+            matches!(
+                toks[p].kind,
+                TokenKind::Semicolon | TokenKind::LBrace | TokenKind::RBrace
+            )
+        })
+    };
+    let mut out = Vec::new();
+    for item in &ast.items {
+        let V2Item::Object(o) = item else {
+            continue;
+        };
+        for m in &o.members {
+            let ObjectMember::Tree(t) = m else {
+                continue;
+            };
+            let Some(id) = t.pinned_id else {
+                continue;
+            };
+            if !matches!(t.ret, ReturnAbi::Bool)
+                || t.frame
+                    .as_ref()
+                    .is_some_and(|f| f.no_trailing_return || f.empty)
+                || const_bool_exits(&t.body) != Some(true)
+                || in_raw(&t.ident)
+                || in_raw(&id.to_string())
+            {
+                continue;
+            }
+            let mut edits = Vec::new();
+            let mut calls = Vec::new();
+            let mut tries = 0;
+            let mut decl = None;
+            let mut ok = true;
+            for (k, tok) in toks.iter().enumerate() {
+                if !matches!(&tok.kind, TokenKind::Ident(n) if *n == t.ident) {
+                    continue;
+                }
+                if is_kw(k.wrapping_sub(1), "fn") {
+                    if decl.replace(k).is_some() {
+                        ok = false;
+                    }
+                    continue;
+                }
+                let Some(close) = (toks.get(k + 1).map(|t| &t.kind) == Some(&TokenKind::LParen))
+                    .then(|| close_of(k + 1))
+                    .flatten()
+                else {
+                    ok = false;
+                    break;
+                };
+                let next = toks.get(close + 1).map(|t| &t.kind);
+                // The call's first token: `self` in `self.f(..)`, else the name. Another
+                // receiver (`stack_obj.f(..)`) or a path is not a plain call.
+                let head = match k.checked_sub(1).map(|p| &toks[p].kind) {
+                    Some(TokenKind::Dot) if k >= 2 && is_kw(k - 2, "self") => k - 2,
+                    Some(TokenKind::Dot | TokenKind::ColonColon) => {
+                        ok = false;
+                        break;
+                    }
+                    _ => k,
+                };
+                let (Some(at), Some(head_at)) = (off(tok.span), off(toks[head].span)) else {
+                    ok = false;
+                    break;
+                };
+                if stmt_start(head) && next == Some(&TokenKind::Semicolon) {
+                    // `f(..);`
+                } else if stmt_start(head)
+                    && next == Some(&TokenKind::Question)
+                    && toks.get(close + 2).map(|t| &t.kind) == Some(&TokenKind::Semicolon)
+                {
+                    let Some(q) = off(toks[close + 1].span) else {
+                        ok = false;
+                        break;
+                    };
+                    tries += 1;
+                    edits.push(TextEdit {
+                        start: q,
+                        end: q + 1,
+                        replacement: String::new(),
+                    });
+                } else if head >= 3
+                    && is_kw(head - 3, "let")
+                    && is_kw(head - 2, "_")
+                    && toks[head - 1].kind == TokenKind::Assign
+                    && stmt_start(head - 3)
+                    && next == Some(&TokenKind::Semicolon)
+                {
+                    let Some(l) = off(toks[head - 3].span) else {
+                        ok = false;
+                        break;
+                    };
+                    edits.push(TextEdit {
+                        start: l,
+                        end: head_at,
+                        replacement: String::new(),
+                    });
+                } else {
+                    ok = false;
+                    break;
+                }
+                calls.push(at);
+            }
+            let Some(decl) = decl.filter(|_| ok) else {
+                continue;
+            };
+            // `fn name(..) -> bool {`: the `-> bool` goes.
+            let Some(close) = close_of(decl + 1) else {
+                continue;
+            };
+            if toks.get(close + 1).map(|t| &t.kind) != Some(&TokenKind::Arrow)
+                || !is_kw(close + 2, "bool")
+                || toks.get(close + 3).map(|t| &t.kind) != Some(&TokenKind::LBrace)
+            {
+                continue;
+            }
+            let (Some(paren), Some(ty)) = (off(toks[close].span), off(toks[close + 2].span)) else {
+                continue;
+            };
+            edits.push(TextEdit {
+                start: paren + 1,
+                end: ty + "bool".len(),
+                replacement: String::new(),
+            });
+            // Each `return true;`: the last statement goes, the others are `return;`.
+            let last = match t.body.last() {
+                Some(V2Stmt::Return { span, .. }) => Some(*span),
+                _ => None,
+            };
+            let mut returns_ok = true;
+            walk_stmts(&t.body, &mut |s| {
+                let V2Stmt::Return { span, .. } = s else {
+                    return;
+                };
+                let k = toks
+                    .partition_point(|x| (x.span.line, x.span.column) < (span.line, span.column));
+                let (Some(r), Some(v), Some(semi)) = (
+                    toks.get(k)
+                        .filter(|x| x.span == *span)
+                        .and_then(|x| off(x.span)),
+                    toks.get(k + 1)
+                        .filter(|x| matches!(&x.kind, TokenKind::Ident(w) if w == "true"))
+                        .and_then(|x| off(x.span)),
+                    toks.get(k + 2)
+                        .filter(|x| x.kind == TokenKind::Semicolon)
+                        .and_then(|x| off(x.span)),
+                ) else {
+                    returns_ok = false;
+                    return;
+                };
+                if Some(*span) == last
+                    && let Some(prev) = k
+                        .checked_sub(1)
+                        .filter(|&p| {
+                            matches!(
+                                toks[p].kind,
+                                TokenKind::Semicolon | TokenKind::LBrace | TokenKind::RBrace
+                            )
+                        })
+                        .and_then(|p| off(toks[p].span))
+                {
+                    edits.push(TextEdit {
+                        start: prev + 1,
+                        end: semi + 1,
+                        replacement: String::new(),
+                    });
+                } else {
+                    edits.push(TextEdit {
+                        start: r + "return".len(),
+                        end: v + "true".len(),
+                        replacement: String::new(),
+                    });
+                }
+            });
+            if !returns_ok {
+                continue;
+            }
+            out.push(VoidHelperCandidate {
+                id,
+                edits,
+                calls,
+                tries,
+            });
+        }
+    }
+    out
+}
+
+/// The span of the `if` ending `body`, unless `frame` adds no return of its own.
+fn tail_if(body: &[V2Stmt], frame: Option<&TreeFrame>) -> Option<Span> {
+    if frame.is_some_and(|f| f.no_trailing_return || f.empty) {
+        return None;
+    }
+    match body.last() {
+        Some(V2Stmt::If { span, .. }) => Some(*span),
+        _ => None,
+    }
+}
+
+/// Whether an `if` condition is pure for `if_same_then_else`'s collapse: dropping its test
+/// changes nothing but the test. Literals, names, the object's own cells, flag tests
+/// (`.contains(..)`, whose flag may be a path), comparisons, logic and the arithmetic that cannot trap (no `/` or
+/// `%`). No call, no `?`, no block, and no read that may trap or fault: not a path (an
+/// `extern bcon` entry), not another object's cell (`stack_obj.attr[0]` with no stack
+/// object), and not a `self` field where `self` is the stack object (a tree a Sim runs,
+/// `object_tree` false). Cells read: `self.<field>` in an object's own tree, `my.attr[..]`,
+/// and `temp`, `local` and `param` words.
+fn if_cond_is_pure(e: &V2Expr, object_tree: bool) -> bool {
+    let pure = |e: &V2Expr| if_cond_is_pure(e, object_tree);
+    match e {
+        V2Expr::Int(..) | V2Expr::Bool(..) | V2Expr::Ident(..) => true,
+        V2Expr::Field { base, .. } => object_tree && is_ident(base, "self"),
+        V2Expr::Index { base, index, .. } => {
+            let cell = ["temp", "local", "param"].iter().any(|w| is_ident(base, w))
+                || matches!(base.as_ref(), V2Expr::Field { base, field, .. }
+                    if field == "attr" && is_ident(base, "my"));
+            cell && pure(index)
+        }
+        V2Expr::Unary { inner, .. } => pure(inner),
+        V2Expr::Binary { op, lhs, rhs, .. } => {
+            !matches!(op, V2BinOp::Div | V2BinOp::Mod) && pure(lhs) && pure(rhs)
+        }
+        V2Expr::MethodCall {
+            receiver,
+            method,
+            args,
+            ..
+        } => {
+            // A flag argument names its constant by path.
+            method == "contains"
+                && pure(receiver)
+                && args
+                    .iter()
+                    .all(|a| matches!(a.value, V2Expr::Path(..)) || pure(&a.value))
+        }
+        _ => false,
+    }
+}
+
+/// Whether a `separate_let_init` fold of `value` into its declaration would read a name it
+/// must not: any of `names` (its own, or one the fold declares after it), anywhere in it
+/// (closures and diverging blocks too), or raw `local[..]` when `pinned` (a `#[slot]` local
+/// in the run, whose word a raw read may name).
+fn let_init_value_reads(value: &V2Expr, names: &[&str], pinned: bool) -> bool {
+    let mut reads = false;
+    walk_expr(value, &mut |e| match e {
+        V2Expr::Ident(_, id) if names.contains(&id.as_str()) => reads = true,
+        V2Expr::Index { base, .. } if pinned && is_ident(base, "local") => reads = true,
+        V2Expr::Block { body, .. } | V2Expr::Closure { body, .. }
+            if names.iter().any(|n| names_anywhere(body, n)) =>
+        {
+            reads = true;
+        }
+        _ => {}
+    });
+    reads
+}
+
 /// Whether folding `let [mut] x: T; x = value;` into `let [mut] x: T = value;` is guaranteed to
 /// produce byte-for-byte identical compiled IFFs (no temp local allocated before `x`, and no
 /// `lower_let`-only direct-destination fast path such as `if`/`match`/inlined calls).
-fn separate_let_init_same_bytes(ty: &V2Type, value: &V2Expr) -> bool {
+///
+/// Arithmetic lowers in place into a fresh `let`, but into an assigned local only when no step
+/// can trap or fault partway (`can_lower_arith_in_place`), else through a scratch local. So
+/// arithmetic counts only when no step can: no `/` or `%` but by a nonzero literal, no
+/// `as i16` (whose staging differs), and operands that are literals, names or, where `self`
+/// is the object itself (`object_tree`), `self` fields. Not a `bcon` entry, which may trap,
+/// nor another object's cell (a `self` field in a tree a Sim runs is the stack object's),
+/// whose read may fault.
+fn separate_let_init_same_bytes(ty: &V2Type, value: &V2Expr, object_tree: bool) -> bool {
+    let is_safe_operand = |e: &V2Expr| match e {
+        V2Expr::Int(..) | V2Expr::Ident(..) => true,
+        V2Expr::Unary {
+            op: V2UnaryOp::Neg,
+            inner,
+            ..
+        } => matches!(inner.as_ref(), V2Expr::Int(..)),
+        V2Expr::Field { base, .. } => object_tree && is_ident(base, "self"),
+        _ => false,
+    };
     fn is_simple_atom(e: &V2Expr) -> bool {
         match e {
             V2Expr::Int(..) | V2Expr::Bool(..) | V2Expr::Ident(..) | V2Expr::Path(..) => true,
@@ -11333,39 +12230,44 @@ fn separate_let_init_same_bytes(ty: &V2Type, value: &V2Expr) -> bool {
             _ => false,
         }
     }
-    fn is_simple_arith(e: &V2Expr) -> bool {
+    fn is_simple_arith(e: &V2Expr, is_safe_operand: &dyn Fn(&V2Expr) -> bool) -> bool {
         match e {
             V2Expr::Unary {
                 op: V2UnaryOp::Neg,
                 inner,
                 ..
-            } => is_simple_atom(inner),
-            V2Expr::Unary {
-                op: V2UnaryOp::AsI16,
-                inner,
-                ..
-            } => is_simple_arith(inner),
+            } => is_safe_operand(inner),
             V2Expr::Binary {
                 op:
                     V2BinOp::Add
                     | V2BinOp::Sub
                     | V2BinOp::Mul
-                    | V2BinOp::Div
-                    | V2BinOp::Mod
                     | V2BinOp::BitAnd
                     | V2BinOp::BitOr
                     | V2BinOp::BitXor,
                 lhs,
                 rhs,
                 ..
-            } => (is_simple_atom(lhs) || is_simple_arith(lhs)) && is_simple_atom(rhs),
+            } => {
+                (is_safe_operand(lhs) || is_simple_arith(lhs, is_safe_operand))
+                    && is_safe_operand(rhs)
+            }
+            V2Expr::Binary {
+                op: V2BinOp::Div | V2BinOp::Mod,
+                lhs,
+                rhs,
+                ..
+            } => {
+                (is_safe_operand(lhs) || is_simple_arith(lhs, is_safe_operand))
+                    && matches!(rhs.as_ref(), V2Expr::Int(_, v) if *v != 0)
+            }
             _ => false,
         }
     }
     if matches!(ty, V2Type::Bool) {
         return matches!(value, V2Expr::Bool(..) | V2Expr::Ident(..));
     }
-    if is_simple_atom(value) || is_simple_arith(value) {
+    if is_simple_atom(value) || is_simple_arith(value, &is_safe_operand) {
         return true;
     }
     if let V2Expr::Call { callee, args, .. } = value

@@ -710,7 +710,9 @@ fn lifter_emits_explicit_bool_void_returns_and_folded_slot_inits_cleanly() {
         );
         let formatted = format_v2_source(&report.source).expect("fmt");
         assert!(is_v2_formatted(&formatted).expect("is_v2_formatted"));
-        let diags = lint_v2_source(&formatted, "lifted.antics").expect("lint");
+        let diags = crate::common::without_advisory(
+            lint_v2_source(&formatted, "lifted.antics").expect("lint"),
+        );
         assert!(
             diags.is_empty(),
             "expected 0 lint warnings on lifted output (behavioral={behavioral}): {diags:#?}\n{formatted}"
