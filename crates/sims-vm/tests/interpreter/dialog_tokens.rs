@@ -176,6 +176,7 @@ fn catalog_descriptions_fame_titles_and_grades() {
         list: Vec::new(),
         grades: strings(&["G0", "G1"]),
         fame: LoadedStrings::Loaded(fame),
+        list_unknown: false,
     };
     let text = "$FameTitleLocal:0,$FameTitleLocal:1,$FameTitleLocal:2,$FameTitleLocal:3,\
                 $FameTitleLocal:9|$Grade:0,$Grade:1,$Grade:3,$Grade:4,$Grade:9";
@@ -205,6 +206,7 @@ fn catalog_descriptions_fame_titles_and_grades() {
             list: Vec::new(),
             grades: LoadedStrings::Unknown,
             fame: strings(&["F0", "F1"]),
+            list_unknown: false,
         });
         let (said, unported) = fault(&mut fx);
         assert!(said.contains(at) && unported, "{text}: {said}");
@@ -220,6 +222,21 @@ fn catalog_descriptions_fame_titles_and_grades() {
     let data = &mut fx.sim_mut().person.as_mut().unwrap().data;
     (data[56], data[57]) = (0, 0);
     assert_eq!(label(&mut fx).unwrap(), "T3");
+    // A token a pass removes is not looked for again from its start: the
+    // search goes on from one past it (0x44caf6), past the `$` of a token
+    // right after it.
+    let mut fx = fixture("$Grade:0$Grade:1", &[0, 0]);
+    fx.program.careers = Some(Careers {
+        grades: strings(&["", "G1"]),
+        ..Careers::default()
+    });
+    assert_eq!(label(&mut fx).unwrap(), "$Grade:1");
+    let mut fx = fixture("$Grade:1$Grade:0", &[0, 0]);
+    fx.program.careers = Some(Careers {
+        grades: strings(&["G0", "G1"]),
+        ..Careers::default()
+    });
+    assert_eq!(label(&mut fx).unwrap(), "G1G0");
 }
 
 #[test]
@@ -401,7 +418,28 @@ fn career_texts_not_known_fail_loudly_for_an_exact_label() {
     );
     let mut short = career(3);
     short.titles = strings(&["T0"]);
-    fails(employed("$Job", &[], vec![short], 3, 2), "no entry 7");
+    fails(employed("$Job", &[], vec![short], 3, 2), "no entry 3");
+    // The loader fills the whole career first, so an entry of another
+    // level, or of another token, that the table lacks is not known for
+    // every token.
+    let mut short = career(3);
+    if let LoadedStrings::Loaded(table) = &mut short.strings {
+        table.truncate(5);
+    }
+    for text in ["$JobDesc", "$JobOffer", "$Job"] {
+        fails(employed(text, &[], vec![short.clone()], 3, 0), "no entry 6");
+    }
+    let mut untitled = career(3);
+    untitled.titles = LoadedStrings::Unknown;
+    fails(
+        employed("$JobOffer", &[], vec![untitled], 3, 0),
+        "title table",
+    );
+    // A career list not known to be the original's: a career it lacks
+    // is not known to be missing.
+    let mut fx = employed("$Job", &[], vec![career(3)], 4, 2);
+    fx.program.careers.as_mut().unwrap().list_unknown = true;
+    fails(fx, "not known to be the original's");
     // A loaded career with fewer than ten levels.
     let mut few = career(3);
     few.levels.truncate(9);
@@ -435,7 +473,7 @@ fn a_dialogs_career_text_not_known_is_left_for_the_interface() {
     // Not exact text (a dialog's), a career text that is not known leaves
     // its token, as before the passes were ported, while the texts are
     // known to end (`career_texts_end`); a known one is written.
-    let dialog = |careers: Option<Careers>, ends: bool| {
+    let dialog = |careers: Option<Careers>, ends: bool, text: &str| {
         let mut fx = Fixture::new();
         fx.program.careers = careers;
         fx.program.career_texts_end = ends;
@@ -444,7 +482,7 @@ fn a_dialogs_career_text_not_known_is_left_for_the_interface() {
             .get_mut(&SIM_FILE)
             .unwrap()
             .strings
-            .insert(301, vec!["$JobOffer and $Job".to_owned()]);
+            .insert(301, vec![text.to_owned()]);
         fx.add(
             SIM_FILE,
             4096,
@@ -459,9 +497,21 @@ fn a_dialogs_career_text_not_known_is_left_for_the_interface() {
         (data[56], data[57]) = (3, 2);
         fx.run_with(SIM, 4096, 0, &[], 1000)
     };
-    assert_eq!(dialog(None, true), Ok(true));
-    assert_eq!(dialog(Some(vec![career(3)].into()), true), Ok(true));
-    assert_eq!(dialog(Some(vec![career(3)].into()), false), Ok(true));
-    let fault = dialog(None, false).unwrap_err().to_string();
+    let text = "$JobOffer and $Job";
+    assert_eq!(dialog(None, true, text), Ok(true));
+    assert_eq!(dialog(Some(vec![career(3)].into()), true, text), Ok(true));
+    assert_eq!(dialog(Some(vec![career(3)].into()), false, text), Ok(true));
+    let fault = dialog(None, false, text).unwrap_err().to_string();
     assert!(fault.contains("0x44ca9f"), "{fault}");
+    // A `$JobOffer` left (the career at place 10 is not filled, so its
+    // offer is empty) holds a `$Job` the last pass would write over: that
+    // fails loudly. One the last pass leaves too is fine.
+    let mut list: Vec<Career> = (20..31).map(career).collect();
+    list[10].id = 3;
+    let fault = dialog(Some(list.clone().into()), true, "$JobOffer")
+        .unwrap_err()
+        .to_string();
+    assert!(fault.contains("left for the interface"), "{fault}");
+    list[10].levels.truncate(2);
+    assert_eq!(dialog(Some(list.into()), true, "$JobOffer"), Ok(true));
 }

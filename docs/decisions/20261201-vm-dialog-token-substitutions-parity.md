@@ -110,6 +110,16 @@ A career that is not filled keeps only the CARR level's male title (`Level::stri
 
 A pass that needs an `Unknown` table fails loudly. It fails only when one of its tokens actually needs the table: for example, a fame title out of 0 to 10 needs none.
 
+`Careers::list_unknown` is set when the Work set is not `work.iff` alone. In that case the career list itself may not be the original's, so every career token fails loudly, including one whose career the list lacks.
+
+The loader fills a whole career before any token reads it. So a filled career's texts are written only when the whole fill is known:
+- ten levels;
+- entries 1, 2 and 4 + 2k of its table;
+- the title entries for all ten levels;
+- a title table that is not `Unknown`.
+
+A gap anywhere in the fill fails every career token for that career, not just the one whose entry is missing.
+
 ## Decision 4: exact text and dialogs
 
 A career text the port cannot know behaves differently depending on where the text goes:
@@ -117,6 +127,8 @@ A career text the port cannot know behaves differently depending on where the te
 - **A dialog** leaves the token for the interface to present, as it did before. This holds only while `Program::career_texts_end` holds; otherwise the dialog fails loudly too.
 
 Every other pass now writes the same text in both cases.
+
+A `$JobOffer` or `$JobDesc` left for the interface still holds `$Job`, and the last pass finds it. When that later pass would write text, the token that was left would be rewritten rather than presented, so the text fails loudly instead. A Special Effect caption publishes the formatter's text, so this matters there as well as in dialogs.
 
 ## Residuals (intentionally not ported; they fail loudly)
 
@@ -131,7 +143,13 @@ Every other pass now writes the same text in both cases.
 - **`Unknown` tables.** There is also no career table at all when the install has a `Careers.txt` (loader 0x4036e8) or no `work.iff`.
 - **A made character's catalog description**, and legacy catalog strings.
 - **The button label pass (0x43600a).** It formats STR# 142 entries. These are still gated by `Program::labels_hold_no_token`, which the install meets, so it is unchanged.
-- **The interface's own offer choice** (in `sims-ui`) is outside this track and was not touched.
+- **The interface's presentation of a dialog's text.** A dialog's text is formatted by `sims-vm` for its faults, its portrait and its side effects, and then formatted again for display by `sims-ui`'s own `format_dialog_text`, which this track was not to touch. That presenter is approximate:
+  - it has no `$CatalogLocal` or `$TokenNameLocal` pass;
+  - it searches again past what it writes;
+  - it leaves an empty grade or fame title as the token;
+  - it picks its own offer.
+
+  So a dialog that used to fail loudly on these tokens now shows the presenter's text, which can differ from the original's. The fix belongs to the UI track: present the VM's formatted text, or port these rules into the presenter. Exact texts (pie labels, Special Effect captions) use the VM's text and are not affected.
 
 ## Unverified
 

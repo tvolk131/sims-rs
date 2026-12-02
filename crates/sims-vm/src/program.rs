@@ -1395,6 +1395,11 @@ pub struct Careers {
     /// STR# 1 of [`FAME_FILE`], all of it: the fame object's titles are
     /// its entries 1 to 11 (0x4050b1 to 0x405159).
     pub fame: LoadedStrings,
+    /// Whether the list is not known to be the one the original's loader
+    /// holds: the `Work` resource set is not `work.iff` alone
+    /// ([`sole_work_file`]), so a career it holds may be missing from the
+    /// list, or one it lacks found. The career tokens then fail loudly.
+    pub list_unknown: bool,
 }
 
 impl From<Vec<Career>> for Careers {
@@ -1589,6 +1594,7 @@ fn careers_with_pool(index: &Index, pool: &ArchivePool) -> Result<Option<Careers
         list,
         grades: loaded_strings(sole, GRADE_STRINGS),
         fame: fame_strings(&index.root),
+        list_unknown: sole.is_none(),
     }))
 }
 

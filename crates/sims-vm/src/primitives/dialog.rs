@@ -2086,6 +2086,7 @@ impl Machine<'_, '_> {
         let mut stored_level: Option<i16> = None;
         let mut left = false;
         for (kind, token) in CAREER.into_iter().enumerate() {
+            let left_before = left;
             text = local_pass(text, token, what, "0x44c966", |first, second| {
                 let mut career = 0;
                 let mut level = stored_level;
@@ -2115,7 +2116,10 @@ impl Machine<'_, '_> {
                 let written = match level {
                     Some(level) => self.career_text(kind, career, level, female),
                     None => match self.program.careers.as_ref() {
-                        Some(careers) if !careers.iter().any(|c| c.id == i32::from(career)) => {
+                        Some(careers)
+                            if !careers.list_unknown
+                                && !careers.iter().any(|c| c.id == i32::from(career)) =>
+                        {
                             Ok(None)
                         }
                         _ => Err(format!(
@@ -2124,6 +2128,16 @@ impl Machine<'_, '_> {
                         )),
                     },
                 };
+                // A `$JobOffer` or `$JobDesc` left for the interface holds
+                // `$Job`, which a later pass finds: when that pass writes
+                // text, the token left would not be presented as it is.
+                if left_before && matches!(written, Ok(Some(_))) {
+                    return Err(Trap::unsupported(format!(
+                        "{what} text holds `{token}`, which writes text, and an earlier career \
+                         token whose text is not known was left for the interface, which this \
+                         pass may find (0x44bf1a, 0x44ca9f to 0x44cad3): not ported"
+                    )));
+                }
                 let why = match written {
                     Ok(Some(name)) if !never_ends(token, &name) => return Ok(Some(name)),
                     Ok(None) => return Ok(None),
@@ -2194,6 +2208,13 @@ impl Machine<'_, '_> {
              whose loader (0x4036e8) is not ported"
                 .to_owned()
         })?;
+        if careers.list_unknown {
+            return Err(
+                "the career list is not known to be the original's: the Work resource set is \
+                 not work.iff alone (0x404cb3)"
+                    .to_owned(),
+            );
+        }
         let Some((place, career)) = careers
             .iter()
             .enumerate()
@@ -2225,12 +2246,6 @@ impl Machine<'_, '_> {
         } else {
             None
         };
-        if table.is_some() && career.levels.len() < 10 {
-            return Err(format!(
-                "career {id} has {} levels, and the loader writes the texts of ten (0x404347)",
-                career.levels.len()
-            ));
-        }
         let entry = |table: &[String], at: usize| {
             table.get(at).cloned().ok_or_else(|| {
                 format!(
@@ -2239,6 +2254,34 @@ impl Machine<'_, '_> {
                 )
             })
         };
+        if let Some(table) = table {
+            // The loader fills the whole career before any token reads it,
+            // so an entry any level lacks is not known for every token.
+            if career.levels.len() < 10 {
+                return Err(format!(
+                    "career {id} has {} levels, and the loader writes the texts of ten \
+                     (0x404347)",
+                    career.levels.len()
+                ));
+            }
+            for at in [1, 2].into_iter().chain((0..10).map(|k| 4 + 2 * k)) {
+                entry(table, at)?;
+            }
+            let (titles, base) = match &career.titles {
+                LoadedStrings::Loaded(titles) => (titles, 0),
+                LoadedStrings::Missing => (table, 1000),
+                LoadedStrings::Unknown => {
+                    return Err(format!(
+                        "career {id}'s title table (its ID plus 1000) is not read as ported \
+                         (0x40404a)"
+                    ));
+                }
+            };
+            for k in 0..10 {
+                entry(titles, base + 3 + 2 * k)?;
+                entry(titles, base + 23 + k)?;
+            }
+        }
         match kind {
             0 => {
                 let (male, woman) = match table {
@@ -2263,21 +2306,13 @@ impl Machine<'_, '_> {
                 _ => Ok(Some(String::new())),
             },
             _ => {
-                let (male, woman) = match table {
-                    Some(table) if k < 10 => match &career.titles {
-                        LoadedStrings::Loaded(titles) => {
-                            (entry(titles, 3 + 2 * k)?, entry(titles, 23 + k)?)
-                        }
-                        LoadedStrings::Missing => {
-                            (entry(table, 1003 + 2 * k)?, entry(table, 1023 + k)?)
-                        }
-                        LoadedStrings::Unknown => {
-                            return Err(format!(
-                                "career {id}'s title table (its ID plus 1000) is not read as \
-                                 ported (0x40404a)"
-                            ));
-                        }
-                    },
+                let (male, woman) = match (table, &career.titles) {
+                    (Some(_), LoadedStrings::Loaded(titles)) if k < 10 => {
+                        (entry(titles, 3 + 2 * k)?, entry(titles, 23 + k)?)
+                    }
+                    (Some(table), _) if k < 10 => {
+                        (entry(table, 1003 + 2 * k)?, entry(table, 1023 + k)?)
+                    }
                     _ => (record.strings[0].clone(), String::new()),
                 };
                 for title in [&male, &woman] {

@@ -2817,6 +2817,7 @@ fn the_installs_career_texts_hold_no_career_token() {
     // entries 1 to 11).
     let careers = lot.program().careers.as_ref().unwrap();
     assert!(careers.len() >= 11, "{}", careers.len());
+    assert!(!careers.list_unknown);
     let loaded = |strings: &sims_vm::LoadedStrings| match strings {
         sims_vm::LoadedStrings::Loaded(table) => table.len(),
         other => panic!("{other:?}"),
