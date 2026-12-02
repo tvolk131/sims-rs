@@ -7204,8 +7204,178 @@ through their public interfaces only; the simulation never depends on it.
     Edge-Case Parity Pass 3, Track 8 `.antics` Noun Builders / `&mut`
     Out-Params / Zero Named Args / `std::prelude`, and the remaining
     interactive-tick rollback/index residuals).
+- **Done (Batch 52 — Co-op Edge-Case, Desync, Reconnect & Teardown Hardening, VM Primitive Edge-Case Parity Passes 2 and 3, `.antics` Noun Builders / `&mut` Out-Params / Zero Named Args / `std::prelude`, Neighborhood, Move-In / Evict / Bulldoze & Photo Album Parity, and Live Sub-Panels, Reference Books, Phonebook & Cheat Console Parity, #635, #637, #638, #639, #640, #641):**
+  - **Co-op Edge-Case, Desync, Reconnect & Teardown Hardening (#635,
+    `00e10c732`,
+    `docs/decisions/20261201-coop-edge-case-and-reconnect-hardening.md`):**
+    - **Lockstep and snapshot resync (`sims-net`):**
+      - While syncing, a peer buffers current-epoch batches against the
+        incoming snapshot's `at_tick`. A peer ahead of a newly promoted host
+        no longer drops them and deadlocks after the rollback.
+      - `send_snapshot` streams unapplied catch-up batches strictly after the
+        snapshot's chunks. While a transfer is active, live ticks queue behind
+        them under backpressure.
+      - A retry `RequestSnapshot` for a mid-game joiner still queues
+        `PlayerJoined`.
+      - Stale or superseded snapshot headers and chunks are ignored
+        (`highest_received_snapshot_id`, monotonic per epoch).
+      - A single command too big for a frame is refused at ingress.
+      - Host fingerprints for ticks a peer has not yet run are checked once it
+        runs them.
+      - `RequestSnapshot` / `SnapshotAck` use priority peer slots.
+      - Peer command headroom respects the host's per-peer ingress cap.
+      - `sim_step_us` is clamped at `1_000_000` µs.
+      - A mid-join peer exits on host loss instead of stalling.
+      - Hello / welcome reject control characters and invalid player ids.
+    - **VM (`coop.rs`):** `Lot::reconcile_coop_failover` runs at host
+      promotion. It promotes the session, prunes departed owners and focus
+      pauses, and takes the host's camera rotation, so a failover snapshot's
+      fingerprint matches. Out-of-range co-op Buy/Build coordinates are
+      refused before the `World` clone.
+    - **Game and UI:**
+      - One teardown path, `Game::finish_coop_teardown`.
+      - Failover and `CommandDropped` reopen a still-pending blocking dialog
+        or special panel.
+      - Pause, preview and HUD state are synced after a snapshot restore and
+        on tick-0 joins.
+      - Remote-world save and travel fences apply to tick-0 joins.
+      - The lobby's Join tab has a Disconnect button.
+    - No wire or save change: `PROTOCOL_VERSION` 12, `Saved::FORMAT` 18,
+      `wire_golden` 3/3.
+  - **VM Primitive Edge-Case Parity Pass 3 — Make New Character, UI Effect
+    and Generic Sims Call (#637, `6874227be`,
+    `docs/decisions/20261201-vm-primitives-make-char-ui-generic-parity.md`):**
+    - Every `Trap::Unsupported` site in the four modules was audited against
+      1.91.
+    - **Make New Character:** closed a template byte past 2 with a
+      non-negative age (`0x44afa6`).
+    - **UI Effect:** closed a placement that faults on every tile
+      (`0x4e9652`).
+    - **Generic Sims Call:** closed routine 7 and numbers past 43 or negative
+      (`0x45141f`, native error `0x2a`; routine 22 keeps its message), 41
+      (true, no action), and routines 37, 16, 38, 13 and 33. The outfit
+      editor's gender code (`0x40ccac`) and the leave/join before a failing
+      visitor pass are closed too.
+    - Kept: 15 Make New Character sites, 10 UI Effect sites, and the Generic
+      Sims Call sites the ADR lists. Each is undefined behaviour, unmodelled
+      or unverified.
+    - **One answer changes:** routine 31 for an unnamed gender now counts cat
+      entries (code 5). The stock install makes no routine 31 call.
+  - **VM Primitive Edge-Case Parity Pass 2 (#638, `199fe2c14`,
+    `docs/decisions/20261201-vm-primitives-edge-case-parity-2.md`):**
+    - Eleven guards were closed against 1.91:
+      - person vector registration order during person creation (`0x440e05`,
+        `0x4434cd`);
+      - `Set To Next` modes `>= 13` and mode-6 frames with no parameters
+        (`0x44ebf6`, `0x44f19a`);
+      - the inventory `linked_record` GUID lookup (`0x42571f`);
+      - Find Best Object scope validation and synchronous `Tree::Primitive`
+        (`0x44f3fa`);
+      - Run Tree By Name over any `STR#` table, with file selection and a
+        refused push (`0x44ba57`);
+      - Add/Change Action String in synchronous runs (`0x474a37`);
+      - Reach's missing animation clip (`0x589f3a`);
+      - the edge cases of Go To Routing Slot, Go To Relative Position and Look
+        Towards (`0x45c768`, `0x45b117`);
+      - Burn's early-exit order when the fire type is missing (`0x44d9d6`);
+      - expression operator 20 (`sqrt`) on negative values (`0x453096`);
+      - Headline's negative sprite id (`0x44b8fc`).
+    - The remaining sites in the 20 audited files are kept. Each is undefined
+      behaviour in 1.91 (a null, out-of-bounds or use-after-free access),
+      content that is not loaded, or an unmodelled engine path. The ADR gives
+      each one's address.
+    - This closes all three VM Primitive Edge-Case Parity passes (#629, #638,
+      #637).
+  - **`.antics` Compile-Time Noun Builders, Unified `&mut` Out-Params, Zero
+    Named Call Args & `std::prelude` Verbs (#639, `5fd3a7fbe`,
+    `docs/decisions/20261201-antics-builders-and-mut-out-params.md`):**
+    - **Language:**
+      - 19/19 compile-time noun builders.
+      - Unified `&mut` out-parameters with borrow checks.
+      - Zero named call arguments in the parser, AST, formatter and lowering.
+      - Positional simple builtins.
+    - **Standard library:** 11 new `std::engine` enums, 10 new `std::flags`
+      bitflags, and auto-imported `std::prelude` verbs `animate`, `route_to`
+      and `snap`.
+    - **Lint:**
+      - A definite-initialization lint: a three-state `CondWrite` lattice,
+        `break` tracking, and exhaustiveness for closed enums and the full
+        `i16` range.
+      - Three `SameBytes` `MachineApplicable` shorthand fixes.
+    - **Corpus (v44, 1,191 objects, 0 errors, 0 DIFFERENT):**
+      - Behavioral `raw { }` blocks went from 2,705 to 2,687, and strict
+        stayed at 13,190, with no regressions.
+      - Lint: 909 behavioral warnings and 985 strict, with 0 errors.
+      - Behavioral: 49,816 builder chains and 6,567 prelude shorthands.
+        Strict: 35,758 builder chains and 13,162 prelude shorthands.
+      - Behavioral `temp[]` references went from 34,171 to 34,100.
+    - **`open-pack/`:** 65/65 outputs are byte-identical to the v41 golden and
+      156/156 specs pass. Seven Sol rounds.
+  - **Neighborhood, Move-In / Evict / Bulldoze & Photo Album 1.91 Parity
+    Pass (#640, `8234d6924`,
+    `docs/decisions/20261201-neighborhood-family-and-album-parity.md`):**
+    - **Move-In:**
+      - `LifecycleError::LotIsTutorial` is checked before occupancy and funds
+        (`0x558614`).
+      - A notice for an unaffordable lot (`0x5586ab`).
+      - A notice for a non-residential lot outside lots 90–92 on the
+        destination map whose residential lots are 90–92 (`0x5560d7`).
+    - **Evict / Bulldoze:**
+      - Fenced write chains:
+        `lifecycle::{evict,bulldoze,clean_destination}_fenced` and
+        `travel::abort_active_trip_fenced`. They carry `(instance_id,
+        revision)` through every confirmation step.
+      - Refusals for tutorial and away-household lots.
+      - The destination-visitor confirmation and cleanup (`0x56a317`,
+        `0x427920`).
+      - The Evict → Bulldoze chain uses `built_flag` (global 22, `0x427f37`).
+      - Native prompt tables for empty and built vacant lots.
+      - The web page export after Evict + Bulldoze.
+      - Native error notices.
+    - **Hover highlight:** per-lot 1.91 eligibility for Move-In, Bulldoze,
+      Rezone and the community filter (`0x555ff1`, `0x55c792`). A map switch
+      clears every modal.
+    - **Photo album:**
+      - The 4,096-character caption (`0x52a9b1`). Encoded headroom is 24 KiB,
+        and `ALBUM_FORMAT` stays 2.
+      - `STR# 144[20..22]` for the delete confirmation and the empty album.
+      - The empty album's focus is cleared.
+      - Family 0 and empty households are filtered out.
+  - **Live Sub-Panels, Reference Books, Phonebook & Cheat Console 1.91 Parity
+    Pass (#641, `efef48eea`,
+    `docs/decisions/20261201-live-subpanels-book-phonebook-cheats-parity.md`):**
+    - **Reference book dialog (`0x510870..0x511f20`):**
+      - Three modes (recipe, child, adult) with their slot counts, string
+        tables and art categories.
+      - Native page order through the content's order tables, falling back to
+        identity order.
+      - Expansion and secret-recipe filtering.
+      - Locked placeholders.
+      - Unlocks read from the live controller's attributes and the lot-object
+        presence checks, with the GUIDs parsed from content at runtime.
+      - Modal lifecycle through `sync_do_modal()` /
+        `reopen_preserving_state()`.
+    - **Phonebook:**
+      - Keyboard and mouse-wheel capture: arrows, page step 10 (`0x522679`),
+        Home/End, Enter, Escape.
+      - Friends by `mutual_friends` and the autonomy friendship threshold.
+      - Co-op reopen that keeps state.
+    - **Cheat console (`0x5e65ba..0x5e695a`):**
+      - `!` repeats, and `! <args>` repeats with new arguments (`0x5e6706`).
+      - The native `;` delimiter walk, executing each command in order and
+        stopping at the first error.
+      - Per-command `AddFunds` clamping (`0x5e67f4`).
+      - `last_command` advances only on success (`0x5e6805`).
+      - Co-op fencing and clipboard paste.
+    - **Help Topics:** a drag guard, and a pacing restart on close.
+    - **Loading screens:** string tables parsed in one language-filtered pass.
+    - Budget, Needs History, balloons and tutorial markers were audited and
+      are unchanged.
+  - **Follow-ups:** see Next and the ADRs' residuals. These are #637's routine
+    31/24/29/30 portrait reset and its four review P2s, and #639's strict
+    definite-init promotion (Track 8 next).
 - **Next (in flight, in order of player impact):**
-  - **Closed parity waves (Batches 46–51):**
+  - **Closed parity waves (Batches 46–52):**
     - **1.91 VM→UI parity audit:** **100% complete** across all 79 `cWin*` /
       `cTSWin*` RTTI window classes (#601–#617) and all 16 `cTSOptions`
       controls (#618).
@@ -7219,25 +7389,36 @@ through their public interfaces only; the simulation never depends on it.
       --fix` (#624)**: all landed.
     - **1.91 Dialog Text Token Substitution Parity (`0x44bf1a`, VM #630 + UI
       #633)**, **1.91 Build Mode Tools & Refund Parity (#631)**, **1.91
-      Create-a-Family & Pet Creation Parity (#632)**, **1.91 Buy Mode Catalog,
-      Sell Refund & Placement Feedback Parity (#634)**, and **VM Primitive
-      Edge-Case Parity Pass 1 (#629)**: all landed.
+      Create-a-Family & Pet Creation Parity (#632)**, and **1.91 Buy Mode
+      Catalog, Sell Refund & Placement Feedback Parity (#634)**: all landed.
+    - **VM Primitive Edge-Case Parity:** **all three passes complete**
+      (Pass 1 #629, Pass 2 #638, Pass 3 #637).
+    - **Co-op Edge-Case, Desync, Reconnect & Teardown Hardening (#635)**,
+      **1.91 Neighborhood, Move-In / Evict / Bulldoze & Photo Album Parity
+      (#640)**, **1.91 Live Sub-Panels, Reference Books, Phonebook & Cheat
+      Console Parity (#641)**, and **Track 8 `.antics` Noun Builders, `&mut`
+      Out-Params, Zero Named Args & `std::prelude` (#639)**: all landed.
   - **Active / queued waves:**
-    - **Co-op Edge-Case, Desync & Reconnect Hardening (#635, in CI):**
-      lockstep/snapshot backpressure & failover rollback buffering, live-tick
-      catch-up serialization, priority peer control slots, VM failover
-      reconciliation, unified game-shell teardown, and remote-world save/travel
-      fencing.
-    - **Track B — VM Primitive Edge-Case Parity Pass 2:** next 1.91 VM
-      primitive edge cases and fidelity gaps against disassembly/captures
-      following Pass 1 (#629).
-    - **Track 7 — VM Primitive Edge-Case Parity Pass 3:** remaining 1.91 VM
-      primitive edge cases and `Trap::Unsupported` audits against
-      disassembly/captures.
-    - **Track 8 — `.antics` v2 Noun Builders, `&mut` Out-Params, Zero Named
-      Args & `std::prelude`:** next language & standard-library passes
-      following Lifter Speed (#620) and Structured Autofix / `lint --fix`
-      (#624).
+    - **`sims-vm` `travel.rs` modularization (#642, in CI):** a
+      correctness-neutral split of the 18,698-line `travel.rs` into a
+      260-line root and 17 modules under `travel/` (tests in `travel/tests/`),
+      with every public path, `Saved::FORMAT` 18 and `PROTOCOL_VERSION` 12
+      unchanged.
+    - **Track A — `sims-formats` / `sims-content` resilience against the
+      full 1.91 install:** parsing and loading hardening across every
+      content file in the install.
+    - **Track 7 — Live mode pie menu, autonomy, action queue and routing
+      parity:** the next 1.91 live-mode pass.
+    - **Track 8 — `.antics` type and initialization strictness:** promoting
+      `uninitialized_local_read` from may-init to strict definite-init
+      (including `let mut` initialization), the follow-up #639 scoped.
+    - **VM primitive residuals (#637):** routines 24, 29, 30 and 31 do not
+      reset the portrait (`0x45810c(1)`) as natively, kept for recorded
+      hashes; routine 16's control-panel redraw is not a UI effect; and the
+      review's four P2s (UI Effect trials and `character_names`, routine 33's
+      family-lookup order, routine 16 with unread wardrobe data, routine 13
+      re-entry) and two P3s (routine 13 NaN equality, UI Effect fault
+      location).
     - **Interactive tick residual (#599, #614):** Batch 48 (#614) closed
       the `World` deep-copy and small-buffer allocation overhead (`World`
       clone `< 0.7 µs`); remaining interactive vs. headless gap is
