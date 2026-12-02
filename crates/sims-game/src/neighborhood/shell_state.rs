@@ -190,38 +190,6 @@ impl NeighborhoodShell {
         self.album_dialog.is_open() && self.dialog.is_some()
     }
 
-    /// Presses the shell dialog's buttons.
-    pub(super) fn press_shell_dialog(&mut self, point: [i32; 2]) -> ShellOutcome {
-        if let Some(dlg) = &mut self.dialog
-            && let Some(layout) = &dlg.layout
-            && let Some(Command::AnswerDialog { button, .. }) =
-                dialog::press_with_state(layout, point, &dlg.state)
-        {
-            dlg.state.pressed_button = Some(usize::from(button));
-            return ShellOutcome::redraw();
-        }
-        ShellOutcome::default()
-    }
-
-    /// Releases over the shell dialog, answering it on a full click.
-    pub(super) fn release_shell_dialog(&mut self, point: [i32; 2]) -> ShellOutcome {
-        if let Some(dlg) = &mut self.dialog {
-            let pressed = dlg.state.pressed_button.take();
-            if let (Some(pressed_idx), Some(layout)) = (pressed, &dlg.layout)
-                && let Some(Command::AnswerDialog { button, .. }) =
-                    dialog::press_with_state(layout, point, &dlg.state)
-                && usize::from(button) == pressed_idx
-            {
-                return self.answer_dialog(button);
-            }
-            return ShellOutcome {
-                redraw: pressed.is_some(),
-                ..ShellOutcome::default()
-            };
-        }
-        ShellOutcome::default()
-    }
-
     /// Draws the shell dialog (fading in while the clock runs).
     pub(super) fn draw_shell_dialog(&mut self, frame: &mut Frame) {
         if let Some(dlg) = &mut self.dialog {
@@ -486,7 +454,8 @@ impl NeighborhoodShell {
     }
 
     pub fn has_dialog(&self) -> bool {
-        if self.save_manager.is_open()
+        if self.dialog.is_some()
+            || self.save_manager.is_open()
             || self.album_dialog.is_open()
             || self.travel_dialog_state.is_some()
             || self.coop_lobby.is_open()
@@ -498,7 +467,7 @@ impl NeighborhoodShell {
         match &self.screen {
             ActiveScreen::Lot(session) => session.game.has_dialog() || session.game.shop_open(),
             ActiveScreen::CreateFamily(caf) => caf.controller().confirm().is_some(),
-            _ => self.dialog.is_some(),
+            _ => false,
         }
     }
 
@@ -543,11 +512,11 @@ impl NeighborhoodShell {
         matches!(&self.screen, ActiveScreen::Lot(s) if s.game.destination_picker_open())
     }
 
-    /// The dialog in front: on a lot, the lot's, unless the shell's notice
-    /// is over the Photo Album ([`Self::album_notice_open`]).
+    /// The dialog in front: any visible shell dialog takes priority over the
+    /// active screen's own dialog.
     pub fn dialog_layout(&self) -> Option<&dialog::Layout> {
         match &self.screen {
-            ActiveScreen::Lot(session) if !self.album_notice_open() => session.game.dialog(),
+            ActiveScreen::Lot(session) if self.dialog.is_none() => session.game.dialog(),
             _ => self.dialog.as_ref().and_then(|d| d.layout.as_ref()),
         }
     }

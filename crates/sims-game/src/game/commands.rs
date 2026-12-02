@@ -755,6 +755,16 @@ impl Game {
         self.keep_sounds(sounds);
     }
 
+    /// Dismisses any open Live, Buy, Build, or Options help balloon, flushing
+    /// its `UI_whoosh` sound. Returns `true` if a balloon was dismissed.
+    pub fn dismiss_help(&mut self) -> bool {
+        let dismissed = self.hud.dismiss_help() || self.hud.dismiss_options_help();
+        if dismissed {
+            self.flush_hud_sounds();
+        }
+        dismissed
+    }
+
     /// Toggles the bottom control panel strip collapsed/expanded (`F10` or
     /// pressing `F1` while already in Live Mode, `0x4cfc75`). Closes the Camera
     /// strip if open, clears any open help balloons (`Command::TogglePanel`),
@@ -762,7 +772,11 @@ impl Game {
     /// pointer drag is in progress so expanding the strip underneath a held
     /// object cannot turn a move release into an unintended sale.
     pub fn toggle_panel(&mut self) -> bool {
-        if self.buy_dragging.is_some() || self.buy_commit_on_release || self.build_drag.is_some() {
+        if self.travel_splash.is_some()
+            || self.buy_dragging.is_some()
+            || self.buy_commit_on_release
+            || self.build_drag.is_some()
+        {
             return false;
         }
         self.hud.close_camera_strip();
@@ -785,10 +799,27 @@ impl Game {
         true
     }
 
-    /// Toggles the Camera / Photo Mode strip (`F4`, `0x4d1712` / `0x53a543`).
-    /// Defers while a Buy or Build pointer drag is in progress.
+    /// Opens the Camera / Photo Mode strip (`F4`, `0x4d1712..0x4d174e`).
+    /// Leaving Camera Mode uses `F1`/`F2`/`F3`/`F5` or `Escape`; pressing `F4`
+    /// while already in Camera Mode keeps it open (`0x4d174b` `SetMode(4, 0)`).
+    pub fn open_camera_strip(&mut self) -> bool {
+        if self.hud.camera_strip_open() {
+            return false;
+        }
+        self.toggle_camera_strip()
+    }
+
+    /// Toggles the Camera / Photo Mode strip (panel Camera button `0x53a543`).
+    /// Disabled when Live/Camera mode is locked (`0x4cea2f` / `0x53b25a`,
+    /// e.g. uninhabited edit mode) and defers while a Buy or Build pointer
+    /// drag is in progress.
     pub fn toggle_camera_strip(&mut self) -> bool {
-        if self.buy_dragging.is_some() || self.buy_commit_on_release || self.build_drag.is_some() {
+        if self.travel_splash.is_some()
+            || (!self.hud.camera_strip_open() && !self.mode_enabled(Mode::Live))
+            || self.buy_dragging.is_some()
+            || self.buy_commit_on_release
+            || self.build_drag.is_some()
+        {
             return false;
         }
         let was_expanded = self.hud.controls.expanded;
@@ -874,7 +905,10 @@ impl Game {
     /// household selection. Closes any open pie menu and plays `UI_click`. If
     /// only one Sim is in the household, centres the camera on that Sim.
     pub fn select_next_sim(&mut self) -> bool {
-        if self.hud.controls.mode != Mode::Live {
+        if self.travel_splash.is_some()
+            || self.hud.controls.mode != Mode::Live
+            || self.hud.camera_strip_open()
+        {
             return false;
         }
         let residents = self.hud.resident_object_ids(self.lot.world());
@@ -906,10 +940,17 @@ impl Game {
         self.followed
     }
 
-    /// Enter (`OnKeyDown`, `0x4d1330 -> 0x4d14d2..0x4d1507`): toggles the
-    /// camera's follow of the selected Sim's first person in registry
-    /// order (`0x4e986d -> 0x4e9608`), as [`Game::toggle_follow`] does.
+    /// Enter (`OnKeyDown`, `0x4d1330 -> 0x4d14d2..0x4d1507`): in Live Mode
+    /// (`mode == 2`, `0x4d14dd`), toggles the camera's follow of the selected
+    /// Sim's first person in registry order (`0x4e986d -> 0x4e9608`), as
+    /// [`Game::toggle_follow`] does.
     pub fn toggle_follow_selected(&mut self) -> bool {
+        if self.travel_splash.is_some()
+            || self.hud.controls.mode != Mode::Live
+            || self.hud.camera_strip_open()
+        {
+            return false;
+        }
         let Some(sim) = self.local_selected_sim() else {
             return false;
         };
@@ -993,7 +1034,7 @@ impl Game {
     /// active, `Home`/`End` do not match `1`/`2`/`4` in `Sims.exe` 1.91 and
     /// leave Roof view unchanged without playing an error.
     pub fn step_walls(&mut self, up: bool) -> bool {
-        if self.roof_view {
+        if self.travel_splash.is_some() || self.roof_view {
             return false;
         }
         let next = match (self.view.camera.walls, up) {
@@ -1011,6 +1052,31 @@ impl Game {
                 self.flush_hud_sounds();
                 false
             }
+        }
+    }
+
+    /// Steps the camera floor up (`PageUp`, `0x4d142b..0x4d14a3`) or down
+    /// (`PageDown`, `0x4d1409..0x4d1429`), playing `UI_error` (`0x4d148f`) at
+    /// either boundary or when the upper floor cannot be shown
+    /// ([`Game::floor_up_enabled`]).
+    pub fn step_floor(&mut self, up: bool) -> bool {
+        if self.travel_splash.is_some() {
+            return false;
+        }
+        if up {
+            if self.view.camera.level >= 2 || !self.floor_up_enabled() {
+                self.hud.play(crate::hud::ERROR);
+                self.flush_hud_sounds();
+                return false;
+            }
+            self.apply(Move::LevelUp)
+        } else {
+            if self.view.camera.level <= 1 {
+                self.hud.play(crate::hud::ERROR);
+                self.flush_hud_sounds();
+                return false;
+            }
+            self.apply(Move::LevelDown)
         }
     }
 
@@ -1045,6 +1111,9 @@ impl Game {
     /// instead when the upper floor cannot be shown (`0x4d1524..0x4d156d`,
     /// the floor-up button's test).
     pub fn toggle_floor(&mut self) -> bool {
+        if self.travel_splash.is_some() {
+            return false;
+        }
         if self.view.camera.level <= 1 {
             if !self.floor_up_enabled() {
                 self.hud.play(crate::hud::ERROR);

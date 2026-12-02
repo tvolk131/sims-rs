@@ -250,7 +250,8 @@ impl NeighborhoodShell {
     }
 
     pub fn canvas(&self) -> &Canvas {
-        if self.save_manager.is_open()
+        if self.dialog.is_some()
+            || self.save_manager.is_open()
             || self.album_dialog.is_open()
             || self.travel_dialog_state.is_some()
         {
@@ -265,7 +266,8 @@ impl NeighborhoodShell {
     /// Canvas-space dirty rects accumulated since the last successful window
     /// present, or `None` when a full blit/present is required.
     pub fn peek_present_damage(&self) -> Option<&[sims_render::canvas::Rect]> {
-        if self.save_manager.is_open()
+        if self.dialog.is_some()
+            || self.save_manager.is_open()
             || self.album_dialog.is_open()
             || self.travel_dialog_state.is_some()
         {
@@ -281,7 +283,8 @@ impl NeighborhoodShell {
     /// Marks the active screen's current canvas as successfully presented to
     /// the window backbuffer.
     pub fn on_presented(&mut self) {
-        if self.save_manager.is_open()
+        if self.dialog.is_some()
+            || self.save_manager.is_open()
             || self.album_dialog.is_open()
             || self.travel_dialog_state.is_some()
         {
@@ -311,10 +314,10 @@ impl NeighborhoodShell {
             self.prev_nb_dynamic_rects.clear();
             self.present_damage = None;
             session.game.render();
-            let has_overlay = self.save_manager.is_open()
+            let has_overlay = self.dialog.is_some()
+                || self.save_manager.is_open()
                 || self.album_dialog.is_open()
                 || self.travel_dialog_state.is_some();
-            let album_open = self.album_dialog.is_open();
             if has_overlay {
                 session.game.invalidate_present_damage();
                 let lot_canvas = session.game.canvas();
@@ -329,6 +332,9 @@ impl NeighborhoodShell {
                         self.album_dialog
                             .draw(&mut frame, snapshot, &self.album_art);
                     }
+                    // Draw shell dialog above the lot and Photo Album, and below
+                    // Travel Dialog and Save Manager, matching pointer & keyboard order.
+                    self.draw_shell_dialog(&mut frame);
                     if let Some(td_state) = &self.travel_dialog_state {
                         self.travel_dialog.draw(
                             &mut frame,
@@ -342,9 +348,6 @@ impl NeighborhoodShell {
                     {
                         self.save_manager
                             .draw(&mut frame, snapshot, &self.save_manager_art);
-                    }
-                    if album_open {
-                        self.draw_shell_dialog(&mut frame);
                     }
                     let mut composed = Canvas::new(w, h, [0, 0, 0]);
                     composed.color = frame.into_packed();
@@ -571,6 +574,7 @@ impl NeighborhoodShell {
                         frame.fill(Rect::new(0, 0, frame.width() as i32, bar_h), [96, 24, 24]);
                         font.draw(&mut frame, note, [8, 3], [255, 255, 255]);
                     }
+                    self.draw_shell_dialog(&mut frame);
                     self.canvas.color = frame.into_packed();
                 } else {
                     self.canvas.color = vec![0u32; w * h];

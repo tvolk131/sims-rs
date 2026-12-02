@@ -32,6 +32,9 @@ impl NeighborhoodShell {
         if self.travel_dialog_state.is_some() {
             return true;
         }
+        if self.dialog.is_some() {
+            return true;
+        }
         if self.album_dialog.is_open() {
             if let Some(snapshot) = &self.album_snapshot {
                 self.album_dialog
@@ -41,9 +44,6 @@ impl NeighborhoodShell {
         }
         if let ActiveScreen::Lot(session) = &mut self.screen {
             return session.game.hover(point);
-        }
-        if self.dialog.is_some() {
-            return true;
         }
         match &mut self.screen {
             ActiveScreen::Loading(_) => false,
@@ -124,6 +124,7 @@ impl NeighborhoodShell {
             || self.coop_lobby.is_open()
             || self.import_picker.is_open()
             || self.credits.is_some()
+            || self.dialog.is_some()
         {
             return true;
         }
@@ -191,9 +192,8 @@ impl NeighborhoodShell {
             // The Credits screen takes the wheel and does nothing with it.
             return false;
         }
-        if self.album_notice_open() {
-            // A notice over the album takes the wheel too: nothing behind
-            // it scrolls.
+        if self.dialog.is_some() {
+            // A visible shell dialog takes the wheel too: nothing behind it scrolls.
             return false;
         }
         if self.album_dialog.is_open() {
@@ -306,25 +306,6 @@ impl NeighborhoodShell {
                 ..ShellOutcome::default()
             };
         }
-        if self.album_notice_open() {
-            return self.press_shell_dialog(point);
-        }
-        if self.album_dialog.is_open() {
-            if let Some(snapshot) = &self.album_snapshot {
-                let changed = self
-                    .album_dialog
-                    .handle_pointer_down(point, self.size, snapshot);
-                return ShellOutcome {
-                    redraw: changed,
-                    ..ShellOutcome::default()
-                };
-            }
-            return ShellOutcome::default();
-        }
-        if let ActiveScreen::Lot(session) = &mut self.screen {
-            let out = session.game.press(point);
-            return self.handle_lot_outcome(out);
-        }
         if let Some(dlg) = &mut self.dialog {
             if let Some(layout) = &dlg.layout
                 && let Some(Command::AnswerDialog { button, .. }) =
@@ -342,6 +323,22 @@ impl NeighborhoodShell {
                 return ShellOutcome::redraw();
             }
             return ShellOutcome::default();
+        }
+        if self.album_dialog.is_open() {
+            if let Some(snapshot) = &self.album_snapshot {
+                let changed = self
+                    .album_dialog
+                    .handle_pointer_down(point, self.size, snapshot);
+                return ShellOutcome {
+                    redraw: changed,
+                    ..ShellOutcome::default()
+                };
+            }
+            return ShellOutcome::default();
+        }
+        if let ActiveScreen::Lot(session) = &mut self.screen {
+            let out = session.game.press(point);
+            return self.handle_lot_outcome(out);
         }
         self.note = None;
         match &mut self.screen {
@@ -531,23 +528,6 @@ impl NeighborhoodShell {
                 None => ShellOutcome::redraw(),
             };
         }
-        if self.album_notice_open() {
-            return self.release_shell_dialog(point);
-        }
-        if self.album_dialog.is_open() {
-            let cmds = self
-                .album_snapshot
-                .clone()
-                .map(|snap| self.album_dialog.handle_pointer_up(point, self.size, &snap))
-                .unwrap_or_default();
-            let out = self.execute_album_commands(cmds);
-            self.hydrate_album_images();
-            return out;
-        }
-        if let ActiveScreen::Lot(session) = &mut self.screen {
-            let out = session.game.release(point);
-            return self.handle_lot_outcome(out);
-        }
         if let Some(dlg) = &mut self.dialog {
             // A radio row is checked when the press on its box is let go
             // over it (`0x52780f`), the others unchecked.
@@ -574,6 +554,20 @@ impl NeighborhoodShell {
                 redraw: pressed.is_some(),
                 ..ShellOutcome::default()
             };
+        }
+        if self.album_dialog.is_open() {
+            let cmds = self
+                .album_snapshot
+                .clone()
+                .map(|snap| self.album_dialog.handle_pointer_up(point, self.size, &snap))
+                .unwrap_or_default();
+            let out = self.execute_album_commands(cmds);
+            self.hydrate_album_images();
+            return out;
+        }
+        if let ActiveScreen::Lot(session) = &mut self.screen {
+            let out = session.game.release(point);
+            return self.handle_lot_outcome(out);
         }
         match &mut self.screen {
             ActiveScreen::Loading(_) => ShellOutcome::default(),
@@ -670,10 +664,6 @@ impl NeighborhoodShell {
         {
             return ShellOutcome::redraw();
         }
-        if let ActiveScreen::Lot(session) = &mut self.screen {
-            let out = session.game.release_outside();
-            return self.handle_lot_outcome(out);
-        }
         if let Some(dlg) = &mut self.dialog {
             let row = dlg.state.pressed_choice.take().is_some();
             let had = dlg.state.pressed_button.take().is_some() || row;
@@ -681,6 +671,10 @@ impl NeighborhoodShell {
                 redraw: had,
                 ..ShellOutcome::default()
             };
+        }
+        if let ActiveScreen::Lot(session) = &mut self.screen {
+            let out = session.game.release_outside();
+            return self.handle_lot_outcome(out);
         }
         if let ActiveScreen::CreateFamily(caf) = &mut self.screen {
             let outcome = caf.pointer_up();

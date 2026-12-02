@@ -1006,9 +1006,11 @@ struct App {
     /// The REDB file of saves (used directly in Standalone mode).
     saves: PathBuf,
     /// Modifier keys tracked from `WindowEvent::ModifiersChanged` for Buy Mode
-    /// shortcuts (`Ctrl/Cmd+Z` Undo, `Ctrl+Y`/`Ctrl/Cmd+Shift+Z` Redo).
+    /// shortcuts (`Ctrl/Cmd+Z` Undo, `Ctrl+Y`/`Ctrl/Cmd+Shift+Z` Redo) and
+    /// `Alt` suppression (`Alt+F4` / OS chords).
     ctrl_or_cmd_held: bool,
     shift_held: bool,
+    alt_held: bool,
     /// Fatal background startup error propagated as a nonzero exit status from `run()`.
     startup_error: Option<String>,
     /// Deferred CLI co-op action applied once the Neighborhood shell finishes loading.
@@ -1686,12 +1688,45 @@ impl App {
         }
     }
 
+    /// Dispatches a non-repeat Escape press when no modal dialog or overlay
+    /// owns keyboard focus. Returns `true` only if the shell requested exit
+    /// (never on an active Lot, where `Game::escape_lot` dismisses transient
+    /// UI and tools without discarding unsaved work).
+    fn handle_escape_key(&mut self) -> bool {
+        if self.drag.is_some() {
+            let changed = self.cancel_camera_drag();
+            self.changed(changed, true);
+            return false;
+        }
+        match &mut self.session {
+            Session::Starting(_) => false,
+            Session::Standalone { game, .. } => {
+                // `0x4d14a5..0x4d14cd`: Lot Escape dismisses transient UI and
+                // tools, never exiting the window or discarding unsaved work.
+                let changed = game.escape_lot();
+                self.changed(changed, true);
+                false
+            }
+            Session::Shell(shell) => {
+                if let Some(game) = shell.game_mut() {
+                    let changed = game.escape_lot();
+                    self.changed(changed, true);
+                    false
+                } else {
+                    let out = shell.escape();
+                    self.handle_shell_outcome_inner(out)
+                }
+            }
+        }
+    }
+
     fn key(&mut self, logical_key: &Key, physical_key: PhysicalKey, repeat: bool) {
         let Some(action) = classify_lot_hotkey(
             logical_key,
             physical_key,
             self.ctrl_or_cmd_held,
             self.shift_held,
+            self.alt_held,
             repeat,
         ) else {
             return;
@@ -1712,13 +1747,15 @@ impl App {
                 game.hotkey_mode(mode);
                 self.changed(true, true);
             }
-            LotHotkey::ToggleCameraStrip => {
-                game.toggle_camera_strip();
-                self.changed(true, true);
+            LotHotkey::OpenCameraStrip => {
+                if game.open_camera_strip() {
+                    self.changed(true, true);
+                }
             }
             LotHotkey::TogglePanel => {
-                game.toggle_panel();
-                self.changed(true, true);
+                if game.toggle_panel() {
+                    self.changed(true, true);
+                }
             }
             LotHotkey::NextSim => {
                 if game.select_next_sim() {
@@ -1732,6 +1769,10 @@ impl App {
             }
             LotHotkey::ToggleFloor => {
                 let redraw = game.toggle_floor();
+                self.changed(redraw, true);
+            }
+            LotHotkey::StepFloor(up) => {
+                let redraw = game.step_floor(up);
                 self.changed(redraw, true);
             }
             LotHotkey::StepWalls(up) => {
@@ -2112,6 +2153,13 @@ impl App {
 
     fn handle_focus_change(&mut self, focused: bool) {
         if !focused {
+            self.shift_held = false;
+            self.ctrl_or_cmd_held = false;
+            self.alt_held = false;
+            if let Some(game) = self.session.game_mut() {
+                game.set_shift(false);
+                game.set_ctrl(false);
+            }
             if self.drag.is_some() {
                 let changed = self.cancel_camera_drag();
                 self.changed(changed, false);
@@ -2827,8 +2875,13 @@ impl ApplicationHandler for App {
             let suppress_autosave = matches!(event, WindowEvent::MouseInput { .. })
                 || matches!(
                     &event,
-                    WindowEvent::KeyboardInput { event: key_ev, .. }
+                    WindowEvent::KeyboardInput {
+                        event: key_ev,
+                        is_synthetic,
+                        ..
+                    }
                         if key_ev.state == ElementState::Pressed
+                            && !is_synthetic
                             && !key_ev.repeat
                             && matches!(
                                 classify_lot_hotkey(
@@ -2836,6 +2889,7 @@ impl ApplicationHandler for App {
                                     key_ev.physical_key,
                                     self.ctrl_or_cmd_held,
                                     self.shift_held,
+                                    self.alt_held,
                                     key_ev.repeat,
                                 ),
                                 Some(LotHotkey::QuickSave | LotHotkey::RestoreSave)
@@ -2875,20 +2929,41 @@ impl ApplicationHandler for App {
                 let state = modifiers.state();
                 self.shift_held = state.shift_key();
                 self.ctrl_or_cmd_held = state.control_key() || state.super_key();
+                self.alt_held = state.alt_key();
                 if let Some(game) = self.session.game_mut() {
                     game.set_shift(self.shift_held);
                     game.set_ctrl(state.control_key());
                 }
             }
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } if event.state == ElementState::Pressed && !is_synthetic => {
                 let is_cheat_toggle = !event.repeat
+                    && !self.alt_held
                     && self.ctrl_or_cmd_held
                     && self.shift_held
                     && matches!(&event.logical_key, Key::Character(c) if c.eq_ignore_ascii_case("c"));
+                // Any visible shell overlay sits above the underlying lot's
+                // modals (`travel_splash`, `budget`, `help`) in drawing and
+                // pointer routing, so it gets first refusal on keyboard input.
+                let shell_overlay_open = matches!(
+                    &self.session,
+                    Session::Shell(shell)
+                        if shell.save_manager_open()
+                            || shell.import_picker_open()
+                            || shell.credits_open()
+                            || shell.coop_lobby_open()
+                            || shell.travel_dialog_open()
+                            || shell.has_shell_dialog()
+                            || shell.album_open()
+                );
                 // The Travel Splash (`cWinPictureSplashDialog`, 0x525bd2) blocks
                 // gameplay hotkeys while a destination lot is loading; allow Escape
                 // as a manual dismissal escape hatch.
-                if let Some(game) = self.session.game_mut()
+                if !shell_overlay_open
+                    && let Some(game) = self.session.game_mut()
                     && game.travel_splash().is_some()
                 {
                     let changed = matches!(&event.logical_key, Key::Named(NamedKey::Escape) if !event.repeat)
@@ -2898,7 +2973,8 @@ impl ApplicationHandler for App {
                 }
                 // The Budget dialog takes every key while it is open; only
                 // Escape and Enter do anything (0x502cc6).
-                if let Some(game) = self.session.game_mut()
+                if !shell_overlay_open
+                    && let Some(game) = self.session.game_mut()
                     && game.budget_open()
                 {
                     let changed = match &event.logical_key {
@@ -2915,7 +2991,8 @@ impl ApplicationHandler for App {
                     self.changed(changed, true);
                     return;
                 }
-                if let Some(game) = self.session.game_mut()
+                if !shell_overlay_open
+                    && let Some(game) = self.session.game_mut()
                     && game.help_dialog().is_some()
                 {
                     use sims_ui::help::Key as HelpKey;
@@ -2940,7 +3017,10 @@ impl ApplicationHandler for App {
                     return;
                 }
                 let is_coop_toggle = !event.repeat
-                    && (event.logical_key == Key::Named(NamedKey::F6)
+                    && !self.alt_held
+                    && ((!self.ctrl_or_cmd_held
+                        && !self.shift_held
+                        && event.logical_key == Key::Named(NamedKey::F6))
                         || (self.ctrl_or_cmd_held
                             && !self.shift_held
                             && matches!(&event.logical_key, Key::Character(c) if c.eq_ignore_ascii_case("m"))));
@@ -2967,6 +3047,10 @@ impl ApplicationHandler for App {
                 let coop_lobby_open = self.session.coop_lobby_open();
                 let cheat_console_open = self.session.game().is_some_and(Game::cheat_console_open);
                 let has_dialog = self.session.has_dialog();
+                let has_non_modal_entry = self
+                    .session
+                    .game()
+                    .is_some_and(Game::has_non_modal_dialog_entry);
                 let create_family = self.session.screen_kind() == ScreenKind::CreateFamily;
                 let kbd_focus = KeyboardFocus {
                     save_manager_open,
@@ -2978,6 +3062,7 @@ impl ApplicationHandler for App {
                     coop_lobby_open,
                     cheat_console_open,
                     has_dialog,
+                    has_non_modal_entry,
                     create_family,
                 };
                 if is_coop_toggle && coop_toggle_allowed(kbd_focus) {
@@ -3098,6 +3183,33 @@ impl ApplicationHandler for App {
                         _ => ShellOutcome::default(),
                     };
                     self.handle_shell_outcome(event_loop, out);
+                    return;
+                }
+                // A visible shell dialog (confirmation/notice) sits below
+                // Credits / Import Picker / Save Manager / Co-op Lobby / Travel
+                // Dialog and above Album, Lot dialogs/text fields, Create
+                // Family, and Neighborhood, matching drawing and pointer routing.
+                if let Session::Shell(shell) = &mut self.session
+                    && shell.has_shell_dialog()
+                    && !shell.credits_open()
+                    && !shell.import_picker_open()
+                {
+                    if !event.repeat {
+                        let dialog_key = match &event.logical_key {
+                            Key::Named(NamedKey::Enter) => Some(DialogKey::Enter),
+                            Key::Named(NamedKey::Escape) => Some(DialogKey::Escape),
+                            Key::Character(s) => s.chars().next().map(DialogKey::Char),
+                            _ => event
+                                .text
+                                .as_ref()
+                                .and_then(|t| t.chars().next())
+                                .map(DialogKey::Char),
+                        };
+                        if let Some(key) = dialog_key {
+                            let out = shell.key_dialog(key);
+                            self.handle_shell_outcome(event_loop, out);
+                        }
+                    }
                     return;
                 }
                 if album_open && let Session::Shell(shell) = &mut self.session {
@@ -3257,6 +3369,9 @@ impl ApplicationHandler for App {
                     return;
                 }
                 if !event.repeat
+                    && !self.alt_held
+                    && !self.ctrl_or_cmd_held
+                    && !self.shift_held
                     && event.logical_key == Key::Named(NamedKey::F10)
                     && !self.session.has_dialog()
                     && self.session.screen_kind() == ScreenKind::Neighborhood
@@ -3543,53 +3658,8 @@ impl ApplicationHandler for App {
                         }
                     }
                 } else if event.logical_key == Key::Named(NamedKey::Escape) {
-                    if !event.repeat {
-                        match &mut self.session {
-                            Session::Starting(_) => {}
-                            Session::Standalone { game, .. } => {
-                                // 0x4d14b2: Escape on the lot view also hides
-                                // the tutorial marker.
-                                let hid = game.hide_tutorial_marker();
-                                let closed = game.close_menu() || game.close_camera_strip();
-                                let cancelled = !closed && game.cancel_buy();
-                                let escaped_options =
-                                    !closed && !cancelled && game.escape_options();
-                                if !escaped_options
-                                    && !hid
-                                    && escape_exits(closed, cancelled, game.buy_cursor().is_some())
-                                {
-                                    self.shutdown_session();
-                                    event_loop.exit();
-                                } else {
-                                    self.changed(true, true);
-                                }
-                            }
-                            Session::Shell(shell) => {
-                                if let Some(game) = shell.game_mut() {
-                                    let hid = game.hide_tutorial_marker();
-                                    let closed = game.close_menu() || game.close_camera_strip();
-                                    let cancelled = !closed && game.cancel_buy();
-                                    let escaped_options =
-                                        !closed && !cancelled && game.escape_options();
-                                    if !escaped_options
-                                        && !hid
-                                        && escape_exits(
-                                            closed,
-                                            cancelled,
-                                            game.buy_cursor().is_some(),
-                                        )
-                                    {
-                                        self.shutdown_session();
-                                        event_loop.exit();
-                                    } else {
-                                        self.changed(true, true);
-                                    }
-                                } else {
-                                    let out = shell.escape();
-                                    self.handle_shell_outcome(event_loop, out);
-                                }
-                            }
-                        }
+                    if !event.repeat && self.handle_escape_key() {
+                        event_loop.exit();
                     }
                 } else if !lot_hotkeys_blocked(kbd_focus) {
                     self.key(&event.logical_key, event.physical_key, event.repeat);
@@ -3814,6 +3884,7 @@ fn run() -> Result<(), String> {
             saves: config.saves,
             ctrl_or_cmd_held: false,
             shift_held: false,
+            alt_held: false,
             startup_error: None,
             pending_coop: CoopCliConfig::default(),
         };
@@ -3951,6 +4022,7 @@ fn run() -> Result<(), String> {
             saves: config.saves,
             ctrl_or_cmd_held: false,
             shift_held: false,
+            alt_held: false,
             startup_error: None,
             pending_coop: CoopCliConfig::default(),
         };
@@ -4062,6 +4134,7 @@ fn run() -> Result<(), String> {
         saves: config.saves,
         ctrl_or_cmd_held: false,
         shift_held: false,
+        alt_held: false,
         startup_error: None,
         pending_coop: config.coop,
     };
@@ -4080,13 +4153,6 @@ fn slot(house: &std::path::Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// Whether a non-repeat Escape press should exit the desktop window.
-/// Closing a pie menu, cancelling Buy Mode, or keeping an active Buy cursor
-/// after a refused snapback all consume Escape instead of quitting.
-fn escape_exits(closed_menu: bool, cancelled_buy: bool, has_buy_cursor: bool) -> bool {
-    !closed_menu && !cancelled_buy && !has_buy_cursor
-}
-
 /// Active modal / text-input focus snapshot captured at the top of
 /// `WindowEvent::KeyboardInput` and shared across early global toggles
 /// (`F6`/`Ctrl+M`, `Ctrl+Shift+C`) and Lot-mode hotkey dispatch.
@@ -4101,6 +4167,7 @@ struct KeyboardFocus {
     coop_lobby_open: bool,
     cheat_console_open: bool,
     has_dialog: bool,
+    has_non_modal_entry: bool,
     create_family: bool,
 }
 
@@ -4114,6 +4181,7 @@ fn coop_toggle_allowed(focus: KeyboardFocus) -> bool {
         && !focus.book_open
         && !focus.destination_picker_open
         && !focus.cheat_console_open
+        && !focus.has_non_modal_entry
         && !focus.create_family
         && (focus.coop_lobby_open || !focus.has_dialog)
 }
@@ -4127,6 +4195,7 @@ fn cheat_toggle_allowed(focus: KeyboardFocus) -> bool {
         && !focus.book_open
         && !focus.destination_picker_open
         && !focus.coop_lobby_open
+        && !focus.has_non_modal_entry
         && !focus.create_family
         && !focus.has_dialog
 }
@@ -4143,6 +4212,7 @@ fn lot_hotkeys_blocked(focus: KeyboardFocus) -> bool {
         || focus.coop_lobby_open
         || focus.cheat_console_open
         || focus.has_dialog
+        || focus.has_non_modal_entry
         || focus.create_family
 }
 
@@ -4154,11 +4224,12 @@ enum LotHotkey {
     TogglePause,
     SetSpeed(Speed),
     Mode(Mode),
-    ToggleCameraStrip,
+    OpenCameraStrip,
     TogglePanel,
     NextSim,
     CentreSelectedSim,
     ToggleFloor,
+    StepFloor(bool),
     StepWalls(bool),
     RotateHeldOrCamera(bool),
     Move(Move),
@@ -4176,16 +4247,22 @@ enum LotHotkey {
 }
 
 /// Maps a pressed `winit` key event in Lot mode to its authentic `Sims.exe`
-/// 1.91 hotkey action, honoring Ctrl/Cmd modifiers, physical backquote /
-/// numpad keys, and key-repeat suppression on one-shot toggles.
+/// 1.91 hotkey action, honoring Ctrl/Cmd/Shift/Alt modifiers, physical
+/// backquote / numpad keys, and key-repeat suppression on one-shot toggles.
 fn classify_lot_hotkey(
     logical_key: &Key,
     physical_key: PhysicalKey,
     ctrl_or_cmd: bool,
     shift: bool,
+    alt: bool,
     repeat: bool,
 ) -> Option<LotHotkey> {
     const SCROLL_STEP: i32 = 64;
+    // Complete Collection 1.91 ignores Alt chords on lot hotkeys (notably
+    // `Alt+F4` at `0x4d1725`) so OS/window-manager shortcuts are never stolen.
+    if alt {
+        return None;
+    }
     if ctrl_or_cmd {
         if let Key::Character(c) = logical_key {
             return match c.as_str() {
@@ -4215,12 +4292,18 @@ fn classify_lot_hotkey(
     }
 
     match logical_key {
+        // `0x4d1600..0x4d1634`: `Shift+Left` rotates camera CCW (`0x4ced90`),
+        // `Shift+Right` rotates camera CW (`0x4cedac`), and `Shift+Up`/`Down`
+        // do not scroll.
+        Key::Named(NamedKey::ArrowLeft) if shift => Some(LotHotkey::Move(Move::Rotate(false))),
+        Key::Named(NamedKey::ArrowRight) if shift => Some(LotHotkey::Move(Move::Rotate(true))),
+        Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown) if shift => None,
         Key::Named(NamedKey::ArrowLeft) => Some(LotHotkey::Move(Move::Scroll([SCROLL_STEP, 0]))),
         Key::Named(NamedKey::ArrowRight) => Some(LotHotkey::Move(Move::Scroll([-SCROLL_STEP, 0]))),
         Key::Named(NamedKey::ArrowUp) => Some(LotHotkey::Move(Move::Scroll([0, SCROLL_STEP]))),
         Key::Named(NamedKey::ArrowDown) => Some(LotHotkey::Move(Move::Scroll([0, -SCROLL_STEP]))),
-        Key::Named(NamedKey::PageUp) => Some(LotHotkey::Move(Move::LevelUp)),
-        Key::Named(NamedKey::PageDown) => Some(LotHotkey::Move(Move::LevelDown)),
+        Key::Named(NamedKey::PageUp) => Some(LotHotkey::StepFloor(true)),
+        Key::Named(NamedKey::PageDown) => Some(LotHotkey::StepFloor(false)),
         Key::Named(NamedKey::Home) => Some(LotHotkey::StepWalls(true)),
         Key::Named(NamedKey::End) => Some(LotHotkey::StepWalls(false)),
         Key::Named(NamedKey::Space) => (!repeat).then_some(LotHotkey::NextSim),
@@ -4229,7 +4312,7 @@ fn classify_lot_hotkey(
         Key::Named(NamedKey::F1) => (!repeat).then_some(LotHotkey::Mode(Mode::Live)),
         Key::Named(NamedKey::F2) => (!repeat).then_some(LotHotkey::Mode(Mode::Buy)),
         Key::Named(NamedKey::F3) => (!repeat).then_some(LotHotkey::Mode(Mode::Build)),
-        Key::Named(NamedKey::F4) => (!repeat).then_some(LotHotkey::ToggleCameraStrip),
+        Key::Named(NamedKey::F4) => (!repeat).then_some(LotHotkey::OpenCameraStrip),
         Key::Named(NamedKey::F5) => (!repeat).then_some(LotHotkey::Mode(Mode::Options)),
         Key::Named(NamedKey::F7) => (!repeat).then_some(LotHotkey::OpenTravelDialog),
         Key::Named(NamedKey::F8) => (!repeat).then_some(LotHotkey::OpenShop),
@@ -4501,11 +4584,89 @@ mod tests {
     }
 
     #[test]
-    fn escape_does_not_exit_when_buy_snapback_is_refused() {
-        assert!(!escape_exits(true, false, false));
-        assert!(!escape_exits(false, true, false));
-        assert!(!escape_exits(false, false, true));
-        assert!(escape_exits(false, false, false));
+    fn lot_escape_never_exits_dirty_lot_in_standalone_or_shell() {
+        // 1. Standalone desktop mode: dirty the lot, then drive `App::handle_escape_key`
+        //    directly through Build tool cancel and plain Live Escape.
+        let (mut app, _) = open_pack_standalone_app();
+        {
+            let game = app.session.game_mut().expect("standalone game");
+            assert_eq!(game.run(1), 1, "stepping the lot marks it dirty");
+            assert!(game.dirty(), "lot must be dirty before Escape test");
+            game.set_mode(Mode::Build);
+            game.select_build_tool(sims_ui::command::BuildTool::Wall);
+        }
+        assert!(
+            !app.handle_escape_key(),
+            "first desktop Escape cancels Build tool and must not exit"
+        );
+        assert!(
+            !app.handle_escape_key(),
+            "second desktop Escape on a dirty Standalone lot must not exit"
+        );
+        {
+            let game = app.session.game_mut().expect("standalone game");
+            game.set_mode(Mode::Live);
+        }
+        assert!(
+            !app.handle_escape_key(),
+            "plain Live Escape on a dirty Standalone lot must not exit"
+        );
+        assert!(
+            app.session.game().expect("standalone game").dirty(),
+            "unsaved dirty state must remain intact after Lot Escape"
+        );
+
+        // 2. Shell desktop mode (when SIMS_INSTALL is present): verify Escape on a
+        //    dirty Shell lot also goes through `App::handle_escape_key` without exiting.
+        if let Some(install) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) {
+            struct TempDirGuard(PathBuf);
+            impl Drop for TempDirGuard {
+                fn drop(&mut self) {
+                    let _ = std::fs::remove_dir_all(&self.0);
+                }
+            }
+            let unique = format!(
+                "sims-game-shell-escape-test-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos())
+            );
+            let dir = TempDirGuard(std::env::temp_dir().join(unique));
+            std::fs::create_dir_all(&dir.0).expect("create temp dir");
+            let saves = dir.0.join("saves.redb");
+            let mut shell = NeighborhoodShell::open(
+                install,
+                saves,
+                1,
+                false,
+                Vec::new(),
+                sims_game::Frames::default(),
+            )
+            .expect("open neighborhood shell");
+            let lot_id = shell
+                .stored_neighborhood()
+                .families
+                .values()
+                .find_map(|f| (f.house > 0).then_some(f.house as u32))
+                .expect("at least one occupied house in neighborhood slot 1");
+            shell.enter_lot(lot_id).expect("enter lot");
+            shell.resize([800, 600]);
+            let mut shell_app = test_app(Session::Shell(Box::new(shell)));
+            {
+                let game = shell_app.session.game_mut().expect("shell lot game");
+                assert_eq!(game.run(1), 1, "stepping the shell lot marks it dirty");
+                assert!(game.dirty(), "shell lot must be dirty before Escape test");
+            }
+            assert!(
+                !shell_app.handle_escape_key(),
+                "plain Live Escape on a dirty Shell lot must not exit"
+            );
+            assert!(
+                shell_app.session.game().expect("shell lot game").dirty(),
+                "unsaved dirty state must remain intact on Shell lot after Escape"
+            );
+        }
     }
 
     #[test]
@@ -5054,11 +5215,11 @@ mod tests {
 
         // Pause: backquote / tilde / physical Backquote / P (non-repeat only).
         assert_eq!(
-            classify_lot_hotkey(&ch("`"), unid, false, false, false),
+            classify_lot_hotkey(&ch("`"), unid, false, false, false, false),
             Some(LotHotkey::TogglePause)
         );
         assert_eq!(
-            classify_lot_hotkey(&ch("~"), unid, false, true, false),
+            classify_lot_hotkey(&ch("~"), unid, false, true, false, false),
             Some(LotHotkey::TogglePause)
         );
         assert_eq!(
@@ -5067,102 +5228,231 @@ mod tests {
                 PhysicalKey::Code(KeyCode::Backquote),
                 false,
                 false,
+                false,
                 false
             ),
             Some(LotHotkey::TogglePause)
         );
         assert_eq!(
-            classify_lot_hotkey(&ch("p"), unid, false, false, false),
+            classify_lot_hotkey(&ch("p"), unid, false, false, false, false),
             Some(LotHotkey::TogglePause)
         );
         assert_eq!(
-            classify_lot_hotkey(&ch("P"), unid, false, true, false),
+            classify_lot_hotkey(&ch("P"), unid, false, true, false, false),
             Some(LotHotkey::TogglePause)
         );
         assert_eq!(
-            classify_lot_hotkey(&ch("p"), unid, false, false, true),
+            classify_lot_hotkey(&ch("p"), unid, false, false, false, true),
             None
         );
 
         // Speed 1 / 2 / 3 (NOT walls!).
         assert_eq!(
-            classify_lot_hotkey(&ch("1"), unid, false, false, false),
+            classify_lot_hotkey(&ch("1"), unid, false, false, false, false),
             Some(LotHotkey::SetSpeed(Speed::Normal))
         );
         assert_eq!(
-            classify_lot_hotkey(&ch("2"), unid, false, false, false),
+            classify_lot_hotkey(&ch("2"), unid, false, false, false, false),
             Some(LotHotkey::SetSpeed(Speed::Fast))
         );
         assert_eq!(
-            classify_lot_hotkey(&ch("3"), unid, false, false, false),
+            classify_lot_hotkey(&ch("3"), unid, false, false, false, false),
             Some(LotHotkey::SetSpeed(Speed::Ultra))
         );
 
         // Modes & panels: F1-F5 + F10, plus Ctrl+S save.
         assert_eq!(
-            classify_lot_hotkey(&Key::Named(NamedKey::F1), unid, false, false, false),
+            classify_lot_hotkey(&Key::Named(NamedKey::F1), unid, false, false, false, false),
             Some(LotHotkey::Mode(Mode::Live))
         );
         assert_eq!(
-            classify_lot_hotkey(&Key::Named(NamedKey::F2), unid, false, false, false),
+            classify_lot_hotkey(&Key::Named(NamedKey::F2), unid, false, false, false, false),
             Some(LotHotkey::Mode(Mode::Buy))
         );
         assert_eq!(
-            classify_lot_hotkey(&Key::Named(NamedKey::F3), unid, false, false, false),
+            classify_lot_hotkey(&Key::Named(NamedKey::F3), unid, false, false, false, false),
             Some(LotHotkey::Mode(Mode::Build))
         );
         assert_eq!(
-            classify_lot_hotkey(&Key::Named(NamedKey::F4), unid, false, false, false),
-            Some(LotHotkey::ToggleCameraStrip)
+            classify_lot_hotkey(&Key::Named(NamedKey::F4), unid, false, false, false, false),
+            Some(LotHotkey::OpenCameraStrip)
         );
         assert_eq!(
-            classify_lot_hotkey(&Key::Named(NamedKey::F5), unid, false, false, false),
+            classify_lot_hotkey(&Key::Named(NamedKey::F5), unid, false, false, false, false),
             Some(LotHotkey::Mode(Mode::Options))
         );
         assert_eq!(
-            classify_lot_hotkey(&Key::Named(NamedKey::F10), unid, false, false, false),
+            classify_lot_hotkey(&Key::Named(NamedKey::F10), unid, false, false, false, false),
             Some(LotHotkey::TogglePanel)
         );
         assert_eq!(
-            classify_lot_hotkey(&ch("s"), unid, true, false, false),
+            classify_lot_hotkey(&ch("s"), unid, true, false, false, false),
             Some(LotHotkey::QuickSave)
+        );
+
+        // Alt chords never fire lot hotkeys (protects Alt+F4 at 0x4d1725 & OS shortcuts).
+        assert_eq!(
+            classify_lot_hotkey(&Key::Named(NamedKey::F4), unid, false, false, true, false),
+            None
+        );
+        assert_eq!(
+            classify_lot_hotkey(&Key::Named(NamedKey::F1), unid, false, false, true, false),
+            None
+        );
+        assert_eq!(
+            classify_lot_hotkey(
+                &Key::Named(NamedKey::ArrowLeft),
+                unid,
+                false,
+                false,
+                true,
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            classify_lot_hotkey(&ch("p"), unid, false, false, true, false),
+            None
+        );
+
+        // Arrows scroll without Shift; Shift+Left/Right rotate camera (0x4d1600..0x4d1634).
+        assert_eq!(
+            classify_lot_hotkey(
+                &Key::Named(NamedKey::ArrowLeft),
+                unid,
+                false,
+                false,
+                false,
+                false
+            ),
+            Some(LotHotkey::Move(Move::Scroll([64, 0])))
+        );
+        assert_eq!(
+            classify_lot_hotkey(
+                &Key::Named(NamedKey::ArrowRight),
+                unid,
+                false,
+                false,
+                false,
+                false
+            ),
+            Some(LotHotkey::Move(Move::Scroll([-64, 0])))
+        );
+        assert_eq!(
+            classify_lot_hotkey(
+                &Key::Named(NamedKey::ArrowLeft),
+                unid,
+                false,
+                true,
+                false,
+                false
+            ),
+            Some(LotHotkey::Move(Move::Rotate(false)))
+        );
+        assert_eq!(
+            classify_lot_hotkey(
+                &Key::Named(NamedKey::ArrowRight),
+                unid,
+                false,
+                true,
+                false,
+                false
+            ),
+            Some(LotHotkey::Move(Move::Rotate(true)))
+        );
+        assert_eq!(
+            classify_lot_hotkey(
+                &Key::Named(NamedKey::ArrowUp),
+                unid,
+                false,
+                true,
+                false,
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            classify_lot_hotkey(
+                &Key::Named(NamedKey::ArrowDown),
+                unid,
+                false,
+                true,
+                false,
+                false
+            ),
+            None
         );
 
         // Sim selection, camera, walls, floor, zoom, rotate, snapshot, catalog paging.
         assert_eq!(
-            classify_lot_hotkey(&Key::Named(NamedKey::Space), unid, false, false, false),
+            classify_lot_hotkey(
+                &Key::Named(NamedKey::Space),
+                unid,
+                false,
+                false,
+                false,
+                false
+            ),
             Some(LotHotkey::NextSim)
         );
         assert_eq!(
-            classify_lot_hotkey(&Key::Named(NamedKey::Enter), unid, false, false, false),
+            classify_lot_hotkey(
+                &Key::Named(NamedKey::Enter),
+                unid,
+                false,
+                false,
+                false,
+                false
+            ),
             Some(LotHotkey::CentreSelectedSim)
         );
         assert_eq!(
-            classify_lot_hotkey(&Key::Named(NamedKey::Tab), unid, false, false, false),
+            classify_lot_hotkey(&Key::Named(NamedKey::Tab), unid, false, false, false, false),
             Some(LotHotkey::ToggleFloor)
         );
         assert_eq!(
-            classify_lot_hotkey(&Key::Named(NamedKey::Home), unid, false, false, false),
+            classify_lot_hotkey(
+                &Key::Named(NamedKey::Home),
+                unid,
+                false,
+                false,
+                false,
+                false
+            ),
             Some(LotHotkey::StepWalls(true))
         );
         assert_eq!(
-            classify_lot_hotkey(&Key::Named(NamedKey::End), unid, false, false, false),
+            classify_lot_hotkey(&Key::Named(NamedKey::End), unid, false, false, false, false),
             Some(LotHotkey::StepWalls(false))
         );
         assert_eq!(
-            classify_lot_hotkey(&Key::Named(NamedKey::PageUp), unid, false, false, false),
-            Some(LotHotkey::Move(Move::LevelUp))
+            classify_lot_hotkey(
+                &Key::Named(NamedKey::PageUp),
+                unid,
+                false,
+                false,
+                false,
+                false
+            ),
+            Some(LotHotkey::StepFloor(true))
         );
         assert_eq!(
-            classify_lot_hotkey(&Key::Named(NamedKey::PageDown), unid, false, false, false),
-            Some(LotHotkey::Move(Move::LevelDown))
+            classify_lot_hotkey(
+                &Key::Named(NamedKey::PageDown),
+                unid,
+                false,
+                false,
+                false,
+                false
+            ),
+            Some(LotHotkey::StepFloor(false))
         );
         assert_eq!(
-            classify_lot_hotkey(&ch("+"), unid, false, true, false),
+            classify_lot_hotkey(&ch("+"), unid, false, true, false, false),
             Some(LotHotkey::Move(Move::ZoomIn))
         );
         assert_eq!(
-            classify_lot_hotkey(&ch("="), unid, false, false, false),
+            classify_lot_hotkey(&ch("="), unid, false, false, false, false),
             Some(LotHotkey::Move(Move::ZoomIn))
         );
         assert_eq!(
@@ -5171,12 +5461,17 @@ mod tests {
                 PhysicalKey::Code(KeyCode::NumpadAdd),
                 false,
                 false,
+                false,
                 false
             ),
             Some(LotHotkey::Move(Move::ZoomIn))
         );
         assert_eq!(
-            classify_lot_hotkey(&ch("-"), unid, false, false, false),
+            classify_lot_hotkey(&ch("-"), unid, false, false, false, false),
+            Some(LotHotkey::Move(Move::ZoomOut))
+        );
+        assert_eq!(
+            classify_lot_hotkey(&ch("_"), unid, false, true, false, false),
             Some(LotHotkey::Move(Move::ZoomOut))
         );
         assert_eq!(
@@ -5185,65 +5480,92 @@ mod tests {
                 PhysicalKey::Code(KeyCode::NumpadSubtract),
                 false,
                 false,
+                false,
                 false
             ),
             Some(LotHotkey::Move(Move::ZoomOut))
         );
         assert_eq!(
-            classify_lot_hotkey(&ch(","), unid, false, false, false),
+            classify_lot_hotkey(&ch(","), unid, false, false, false, false),
             Some(LotHotkey::RotateHeldOrCamera(false))
         );
         assert_eq!(
-            classify_lot_hotkey(&ch("."), unid, false, false, false),
-            Some(LotHotkey::RotateHeldOrCamera(true))
-        );
-        assert_eq!(
-            classify_lot_hotkey(&ch("["), unid, false, false, false),
+            classify_lot_hotkey(&ch("<"), unid, false, true, false, false),
             Some(LotHotkey::RotateHeldOrCamera(false))
         );
         assert_eq!(
-            classify_lot_hotkey(&ch("]"), unid, false, false, false),
+            classify_lot_hotkey(&ch("."), unid, false, false, false, false),
             Some(LotHotkey::RotateHeldOrCamera(true))
         );
         assert_eq!(
-            classify_lot_hotkey(&ch("c"), unid, false, false, false),
+            classify_lot_hotkey(&ch(">"), unid, false, true, false, false),
+            Some(LotHotkey::RotateHeldOrCamera(true))
+        );
+        assert_eq!(
+            classify_lot_hotkey(&ch("["), unid, false, false, false, false),
+            Some(LotHotkey::RotateHeldOrCamera(false))
+        );
+        assert_eq!(
+            classify_lot_hotkey(&ch("]"), unid, false, false, false, false),
+            Some(LotHotkey::RotateHeldOrCamera(true))
+        );
+        assert_eq!(
+            classify_lot_hotkey(&ch("c"), unid, false, false, false, false),
             Some(LotHotkey::Photo)
         );
         assert_eq!(
-            classify_lot_hotkey(&ch("z"), unid, false, false, false),
+            classify_lot_hotkey(&ch("z"), unid, false, false, false, false),
             Some(LotHotkey::CatalogPage(-1))
         );
         assert_eq!(
-            classify_lot_hotkey(&ch("x"), unid, false, false, false),
+            classify_lot_hotkey(&ch("x"), unid, false, false, false, false),
             Some(LotHotkey::CatalogPage(1))
         );
         assert_eq!(
-            classify_lot_hotkey(&Key::Named(NamedKey::Delete), unid, false, false, false),
+            classify_lot_hotkey(
+                &Key::Named(NamedKey::Delete),
+                unid,
+                false,
+                false,
+                false,
+                false
+            ),
             Some(LotHotkey::SellHeld)
         );
         assert_eq!(
-            classify_lot_hotkey(&ch("z"), unid, true, false, false),
+            classify_lot_hotkey(
+                &Key::Named(NamedKey::Backspace),
+                unid,
+                false,
+                false,
+                false,
+                false
+            ),
+            Some(LotHotkey::SellHeld)
+        );
+        assert_eq!(
+            classify_lot_hotkey(&ch("z"), unid, true, false, false, false),
             Some(LotHotkey::Undo)
         );
         assert_eq!(
-            classify_lot_hotkey(&ch("z"), unid, true, true, false),
+            classify_lot_hotkey(&ch("z"), unid, true, true, false, false),
             Some(LotHotkey::Redo)
         );
         assert_eq!(
-            classify_lot_hotkey(&ch("y"), unid, true, false, false),
+            classify_lot_hotkey(&ch("y"), unid, true, false, false, false),
             Some(LotHotkey::Redo)
         );
         // Ctrl+P / Ctrl+1 / Ctrl+C never fire bare Lot hotkeys.
         assert_eq!(
-            classify_lot_hotkey(&ch("p"), unid, true, false, false),
+            classify_lot_hotkey(&ch("p"), unid, true, false, false, false),
             None
         );
         assert_eq!(
-            classify_lot_hotkey(&ch("1"), unid, true, false, false),
+            classify_lot_hotkey(&ch("1"), unid, true, false, false, false),
             None
         );
         assert_eq!(
-            classify_lot_hotkey(&ch("c"), unid, true, false, false),
+            classify_lot_hotkey(&ch("c"), unid, true, false, false, false),
             None
         );
     }
@@ -5278,6 +5600,10 @@ mod tests {
             },
             KeyboardFocus {
                 has_dialog: true,
+                ..none
+            },
+            KeyboardFocus {
+                has_non_modal_entry: true,
                 ..none
             },
             KeyboardFocus {
@@ -5321,6 +5647,24 @@ mod tests {
         assert!(!cheat_toggle_allowed(coop));
     }
 
+    #[test]
+    fn focus_loss_clears_held_modifiers() {
+        let (mut app, _) = open_pack_standalone_app();
+        app.shift_held = true;
+        app.ctrl_or_cmd_held = true;
+        app.alt_held = true;
+        if let Some(game) = app.session.game_mut() {
+            game.set_shift(true);
+            game.set_ctrl(true);
+        }
+
+        app.handle_focus_change(false);
+
+        assert!(!app.shift_held, "blur must clear Shift modifier");
+        assert!(!app.ctrl_or_cmd_held, "blur must clear Ctrl/Cmd modifier");
+        assert!(!app.alt_held, "blur must clear Alt modifier");
+    }
+
     fn test_app(session: Session) -> App {
         let last_screen = session.screen_kind();
         let last_lot_generation = match &session {
@@ -5358,6 +5702,7 @@ mod tests {
             saves: PathBuf::new(),
             ctrl_or_cmd_held: false,
             shift_held: false,
+            alt_held: false,
             startup_error: None,
             pending_coop: CoopCliConfig::default(),
         }

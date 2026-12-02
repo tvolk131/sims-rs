@@ -6,6 +6,9 @@ impl Game {
     /// Steps the active Buy or Build catalog grid page by `delta` (`+1` for
     /// `X`, `-1` for `Z`, `0x4d11b5` / `0x4d1224`).
     pub fn page_catalog(&mut self, delta: i32) -> bool {
+        if self.hud.camera_strip_open() {
+            return false;
+        }
         match self.hud.controls.mode {
             Mode::Buy => self.page_buy(delta),
             Mode::Build => self.page_build(delta),
@@ -139,7 +142,10 @@ impl Game {
     /// `0x50d04d` → `0x4cf97a` → `0x487e18`). Returns `true` if a Buy cursor
     /// was active and handled.
     pub fn sell_held(&mut self) -> bool {
-        if !matches!(self.hud.controls.mode, Mode::Buy | Mode::Build) || self.stopped.is_some() {
+        if !matches!(self.hud.controls.mode, Mode::Buy | Mode::Build)
+            || self.hud.camera_strip_open()
+            || self.stopped.is_some()
+        {
             return false;
         }
         if self.coop.is_active() {
@@ -186,6 +192,9 @@ impl Game {
             self.buy_in_house = false;
             self.buy_selected = None;
             self.hud.buy_state.selected = None;
+            if self.hud.controls.mode == Mode::Build {
+                self.hud.build_state.selected = None;
+            }
             let sounds = self.hud.take_sounds();
             self.keep_sounds(sounds);
             if self.hud.controls.mode == Mode::Build {
@@ -234,6 +243,9 @@ impl Game {
                 self.buy_in_house = false;
                 self.buy_selected = None;
                 self.hud.buy_state.selected = None;
+                if self.hud.controls.mode == Mode::Build {
+                    self.hud.build_state.selected = None;
+                }
                 self.refresh_world();
                 if self.hud.controls.mode == Mode::Build {
                     self.layout_build();
@@ -667,6 +679,11 @@ impl Game {
         }
         let had_selection = self.buy_selected.take().is_some();
         let had_hud = self.hud.buy_state.selected.take().is_some();
+        if self.hud.controls.mode == Mode::Build
+            && (had_selection || had_cursor || had_coop_preview)
+        {
+            self.hud.build_state.selected = None;
+        }
         if had_selection || had_hud || had_cursor || had_build_drag || had_coop_preview {
             if self.hud.controls.mode == Mode::Buy {
                 self.layout_buy();
@@ -679,9 +696,86 @@ impl Game {
         }
     }
 
+    /// Handles `Escape` on an active lot (`0x4d14a5..0x4d14cd`, `0x486b4d`,
+    /// `0x517904`): hides any tutorial marker, closes pie menus / Camera strip
+    /// / help balloons, cancels active Buy cursors or Build drags/tools, or
+    /// closes Options subpanels. Never quits the desktop application directly.
+    /// Returns `true` if any transient lot UI or tool state changed.
+    pub fn escape_lot(&mut self) -> bool {
+        let hid = self.hide_tutorial_marker();
+        if self.close_menu() || self.close_camera_strip() || self.dismiss_help() {
+            return true;
+        }
+        let had_buy_state = self.buy_cursor.is_some()
+            || self.coop_buy_preview.is_some()
+            || self.buy_selected.is_some()
+            || self.hud.buy_state.selected.is_some();
+        if had_buy_state {
+            let cancelled = self.cancel_buy();
+            // If a Buy snapback failed (`self.buy_cursor` kept), report a redraw
+            // and stop before touching any Build tool state.
+            return cancelled || self.buy_cursor.is_some() || hid;
+        }
+        if self.cancel_build_tool() {
+            return true;
+        }
+        if self.escape_options() {
+            return true;
+        }
+        hid
+    }
+
+    /// Cancels an active Build Mode tool/cursor/selection (`Escape` in Build
+    /// Mode): clears any active Build drag, wall cursor, terrain/water hover
+    /// overlay, or catalog item selection, and reverts non-Hand Build tools
+    /// back to `BuildTool::Hand`. Returns `true` if any Build tool state was
+    /// active and cancelled.
+    pub fn cancel_build_tool(&mut self) -> bool {
+        if self.hud.controls.mode != Mode::Build {
+            return false;
+        }
+        let had_drag = self.build_drag.take().is_some();
+        let had_preview = self.build_preview_shape.take().is_some();
+        let had_terrain = self.terrain_hover_overlay.take().is_some();
+        let had_water = self.water_hover_overlay.take().is_some();
+        let had_wall_cursor = self.wall_cursor.is_some();
+        if had_wall_cursor {
+            self.close_wall_cursor();
+        }
+        let had_build_item = self.hud.build_state.selected.take().is_some();
+        let had_non_hand_tool = self
+            .hud
+            .build_state
+            .tool
+            .is_some_and(|tool| tool != BuildTool::Hand);
+        if had_non_hand_tool {
+            let catalog = self.hud.ensure_build_catalog(&self.assets).clone();
+            self.hud.build_state.select_tool(BuildTool::Hand, &catalog);
+        }
+        if had_drag
+            || had_preview
+            || had_terrain
+            || had_water
+            || had_wall_cursor
+            || had_build_item
+            || had_non_hand_tool
+        {
+            self.layout_build();
+            if had_wall_cursor || had_drag {
+                self.refresh_world();
+            }
+            true
+        } else {
+            false
+        }
+    }
+
     /// Rotates the held Buy Mode object by one signed turn step (`0x486cb8` →
     /// `0x421be4(±1)`), returning `true` if a Buy cursor was active.
     pub fn rotate_held(&mut self, clockwise: bool) -> bool {
+        if self.hud.camera_strip_open() {
+            return false;
+        }
         if self.coop.is_active() {
             let Some(preview) = self.coop_buy_preview.as_mut() else {
                 return false;

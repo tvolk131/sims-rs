@@ -905,6 +905,9 @@ impl NeighborhoodShell {
         self.note = None;
         let (nh_id, trip) = match &self.screen {
             ActiveScreen::Lot(session) => {
+                if session.game.coop_active() {
+                    return Err("Returning home is disabled during an active co-op session.".into());
+                }
                 let Some(trip) = session.active_trip.clone() else {
                     return Err("current lot is not an active travel trip".into());
                 };

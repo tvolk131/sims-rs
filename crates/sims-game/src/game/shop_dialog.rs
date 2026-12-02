@@ -49,6 +49,12 @@ impl Game {
 
     /// Opens [`ShopPickerDialog`] with explicit `items` and the live household wallet.
     pub fn open_shop_with_items(&mut self, kind: ShopKind, mut items: Vec<ShopItem>) -> bool {
+        if self.coop.is_active() {
+            self.note = Some("Shop shortcut is disabled during co-op multiplayer sessions.".into());
+            self.hud.play(crate::hud::ERROR);
+            self.flush_hud_sounds();
+            return false;
+        }
         let world = self.lot.world();
         let has_household = live_household(world);
         let edit_budget = world.globals.get(32).copied().unwrap_or(0) != 0;

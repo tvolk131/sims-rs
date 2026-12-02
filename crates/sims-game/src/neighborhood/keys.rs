@@ -4,7 +4,7 @@ use super::*;
 
 impl NeighborhoodShell {
     pub fn key_dialog(&mut self, key: DialogKey) -> ShellOutcome {
-        if self.album_notice_open() {
+        if self.dialog.is_some() {
             return self.key_shell_dialog(key);
         }
         if let ActiveScreen::Lot(session) = &mut self.screen {
