@@ -7,7 +7,7 @@
   - `crates/sims-vm/src/{buy.rs, boot.rs, lib.rs}`
   - `crates/sims-ui/src/buy.rs`, `crates/sims-ui/tests/integration/{buy.rs, invariants.rs}`
   - `crates/sims-game/src/{hud.rs, main.rs, game/{buy_mode.rs, commands.rs, coop_shell.rs, mod.rs, opening.rs, pointer.rs, tests.rs}}`
-  - `crates/sims-game/tests/integration/goth.rs`
+  - `crates/sims-game/tests/integration/goth.rs`, `crates/sims-vm/tests/integration/coop.rs`
 - **Supersedes:** the funds checks on Sell Undo and Buy Redo in
   `20261121-buy-mode-move-and-sell.md` (its "Buy (`kind 0`)" and "Sell
   (`kind 3`)" bullets). Everything else in that entry stands.
@@ -92,7 +92,9 @@ and the Goth test that asserted the refusal now asserts the overdraft.
   to play `UI_error`, in Buy Mode, in Build Mode and in co-op previews. It is
   now silent. A co-op pickup preview now runs the same CanPickUp test
   (`Lot::can_pick_up`, which only reads the world) before it shows anything;
-  it used to preview any non-person object.
+  it used to preview any non-person object. With a session attached that
+  test runs without the `move_objects` cheat, as the lockstep interpreter
+  does (and as `Lot::can_delete` already did).
 - Entering the house view with an item armed that the household cannot
   afford creates no preview and leaves the item armed, silently
   (`0x486fb6..0x486fc6` jumps to the exit). The port used to play `UI_error`
@@ -117,9 +119,14 @@ at that slot.
 
 The container and slot come from the held object itself (`0x43265e`,
 `capture`), not from the cursor. A hidden object (the pointer left the lot)
-is in no container, so the key does nothing. If the final put does not leave
-the object in that container, the port restores the world and the cursor
+is in no container, so the key does nothing. Unless the object is in the
+chosen slot after the put and its placement callbacks (read back with
+`capture`), and on any fault, the port restores the world and the cursor
 rather than let the general placement fall back to another spot.
+
+`Lot::buy_cycle_slot` is refused while a co-op session is attached. No co-op
+command carries the key, and a Buy cursor kept from before the attach must
+not change the shared world outside lockstep.
 
 ## Decision 5: catalog strip
 

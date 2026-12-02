@@ -1293,3 +1293,52 @@ fn live_pip_is_a_single_player_input_and_on_in_coop() {
         "co-op pins the box on"
     );
 }
+
+/// The `/` slot key (`Lot::buy_cycle_slot`) has no co-op command, so a lot
+/// with a session attached refuses it, even with a Buy cursor left from
+/// before the attach, and the shared world stays as it was.
+#[test]
+fn coop_refuses_the_local_slot_cycle_key() {
+    let Some((root, house)) = goth_house() else {
+        return;
+    };
+    let mut lot = Lot::load(&root, &house, &[3], Frames::default()).expect("load Goth house");
+    for _ in 0..60 {
+        lot.step().unwrap();
+    }
+    lot.set_mode(PanelMode::Buy).unwrap();
+    let mut ids: Vec<u16> = lot.world().objects.keys().copied().collect();
+    ids.sort_unstable();
+    let mut found = None;
+    for id in ids {
+        if !lot.can_pick_up(id).unwrap() {
+            continue;
+        }
+        let Some(held) = lot.buy_pick_up(id).unwrap() else {
+            continue;
+        };
+        if let Some((container, _)) = held.container
+            && lot.world().objects[&container].slots.len() > 2
+        {
+            found = Some(held);
+            break;
+        }
+        lot.buy_cancel(&held).unwrap();
+    }
+    let mut held = found.expect("an object on a surface with two or more slots");
+
+    let mut node = LockstepNode::new_host(
+        "Alice",
+        Some("mem:host".to_string()),
+        sample_manifest(),
+        SessionConfig::default(),
+    );
+    lot.sync_initial_coop_session(node.session_mut());
+    lot.attach_coop(node.session().clone())
+        .expect("attach host coop");
+    let before = lot.coop_state_fingerprint(node.session());
+    let cursor = held.clone();
+    assert!(lot.buy_cycle_slot(&mut held).is_err());
+    assert_eq!(held, cursor);
+    assert_eq!(lot.coop_state_fingerprint(node.session()), before);
+}

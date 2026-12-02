@@ -1602,30 +1602,38 @@ impl Interpreter<'_> {
     /// ever when it fits none; here the search stops after one round, back at
     /// its own slot. The container and slot are read from the held object
     /// (`0x43265e`), not from the cursor, so a hidden object (off the lot)
-    /// does nothing. If the object does not end up in that container, the
-    /// world and cursor are left as they were. Returns whether the key did
-    /// anything.
+    /// does nothing. Unless the object ends up in the slot chosen (after its
+    /// placement callbacks), or on a fault, the world and cursor are left as
+    /// they were. Returns whether the key did anything.
     pub fn buy_cycle_slot(&self, world: &mut World, cursor: &mut BuyCursor) -> Result<bool, Fault> {
         if cursor.container.is_none() {
             return Ok(false);
         }
         let saved_world = world.clone();
         let saved_cursor = cursor.clone();
-        let place = capture(world, cursor.held).map_err(|trap| Fault {
-            object: cursor.held,
+        let result = self.cycle_slot(world, cursor);
+        if !matches!(result, Ok(true)) {
+            *world = saved_world;
+            *cursor = saved_cursor;
+        }
+        result
+    }
+
+    fn cycle_slot(&self, world: &mut World, cursor: &mut BuyCursor) -> Result<bool, Fault> {
+        let held = cursor.held;
+        let fail = |trap| Fault {
+            object: held,
             at: None,
             trap,
-        })?;
+        };
+        let place = capture(world, held).map_err(fail)?;
         let Some(container) = place.container.filter(|_| place.on_lot) else {
-            *world = saved_world;
             return Ok(false);
         };
         let Ok(slot) = i16::try_from(place.slot) else {
-            *world = saved_world;
             return Ok(false);
         };
         if slot < 0 {
-            *world = saved_world;
             return Ok(false);
         }
         let count = world
@@ -1633,11 +1641,9 @@ impl Interpreter<'_> {
             .get(&container)
             .map_or(0, |o| o.slots.len().saturating_sub(1));
         let Ok(count) = i16::try_from(count) else {
-            *world = saved_world;
             return Ok(false);
         };
         if count < 2 {
-            *world = saved_world;
             return Ok(false);
         }
         let [x, y, level] = cursor.position;
@@ -1662,13 +1668,15 @@ impl Interpreter<'_> {
             next = (next + 1).rem_euclid(count);
         }
         cursor.position = [x, y, level];
-        let put = self.put_if_cursor_fits(world, cursor, Some((container, next)), level, false)?;
-        if !put || cursor.container.map(|(c, _)| c) != Some(container) {
-            *world = saved_world;
-            *cursor = saved_cursor;
+        if !self.put_if_cursor_fits(world, cursor, Some((container, next)), level, false)? {
             return Ok(false);
         }
-        Ok(true)
+        // A placement callback may have moved it on; read where it is.
+        let landed = capture(world, held).map_err(fail)?;
+        Ok(landed.on_lot
+            && landed.container == Some(container)
+            && landed.slot == i32::from(next)
+            && cursor.container == Some((container, next)))
     }
 
     fn put_if_cursor_fits(
