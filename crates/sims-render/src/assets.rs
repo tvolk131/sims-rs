@@ -36,15 +36,16 @@ mod decode;
 mod floors_and_pools;
 mod headlines;
 mod objects;
+mod preview;
 mod setup;
 #[cfg(test)]
 pub(crate) mod tests;
 mod walls;
 
 use decode::{
-    ANIMATED, GROUP, GROUP_PLACE, LIT_AT_BRIGHTEST, SHADOW_STRENGTH, cached_iff_palette,
-    decode_spr2_with_cache, drawn_mask, four, legacy_spr_frame_left, load_group_cached,
-    master_word, shadow_code, tile_mask, view_parts,
+    ANIMATED, GROUP, GROUP_PLACE, LIT_AT_BRIGHTEST, SHADOW_STRENGTH, decode_spr2_with_cache,
+    drawn_mask, four, legacy_palette, legacy_spr_frame_left, load_group_cached, master_word,
+    shadow_code, tile_mask,
 };
 pub use decode::{definition_shadow_code, slot_height};
 pub use floors_and_pools::shadow_mask_in;
@@ -162,6 +163,7 @@ pub struct BaseAssets {
     walls: Iff,
     sprites: Option<Iff>,
     pools: Option<Pools>,
+    global_palette: Option<Arc<Palette>>,
 }
 
 impl BaseAssets {
@@ -182,6 +184,7 @@ impl BaseAssets {
             walls: read("GameData/walls.iff")?,
             sprites,
             pools: read_pools(install),
+            global_palette: read_global_palette(install),
         })
     }
 }
@@ -257,6 +260,9 @@ pub struct Assets {
     /// Headline pictures looked for and not found.
     headline_misses: BTreeSet<(u32, Zoom)>,
     gray_palette: Palette,
+    /// The game's global palette, for `SPR#` sets that name none
+    /// ([`decode::legacy_palette`]).
+    global_palette: Option<Arc<Palette>>,
     definitions: BTreeMap<u32, Option<Definition>>,
     floor_images: BTreeMap<(u16, usize), Option<CachedImage>>,
     pool_images: BTreeMap<(u8, usize), Option<CachedImage>>,
@@ -269,6 +275,69 @@ pub struct Assets {
     trims: BTreeMap<(bool, usize), CachedTrimSet>,
     pools: Option<Pools>,
     shadow_masks: BTreeMap<(usize, u8), Option<Mask>>,
+}
+
+/// Reads the game's global palette, `GameData/GlobalCLUT.pal`, as the
+/// start-up code does (0x4140b2..0x4140d8 → 0x4b9100), reading no more
+/// than [`GLOBAL_PALETTE_READ`] bytes of it (see
+/// [`global_palette_from_bytes`]). None when it is missing or unreadable.
+fn read_global_palette(install: &Install) -> Option<Arc<Palette>> {
+    use std::io::Read as _;
+    let path = install.file("GameData/GlobalCLUT.pal").ok()?;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(GLOBAL_PALETTE_READ)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    global_palette_from_bytes(&bytes).map(Arc::new)
+}
+
+/// The bitmap file and info headers 0x4b920d reads (14 and 40 bytes).
+const BITMAP_HEADERS: usize = 14 + 40;
+/// The most of `GlobalCLUT.pal` either form reads: the headers and 256
+/// four-byte entries.
+const GLOBAL_PALETTE_READ: u64 = (BITMAP_HEADERS + 256 * 4) as u64;
+
+/// The palette a `GlobalCLUT.pal` file's bytes give (0x4b9136):
+///
+/// - a bitmap: "BM", both headers read whole and an info header bit count
+///   (its word at byte 14) of 8 (0x4b9232..0x4b9262). Its colour count is
+///   the info header's used colours (byte 32), or 256 when that is 0
+///   (0x4b9264..0x4b9278), and that many entries of blue, green, red and a
+///   spare byte follow the headers (0x4b916e..0x4b91b5);
+/// - otherwise, from the file's start (0x4b9283), 256 entries of red,
+///   green and blue (0x4b91b9..0x4b91fd).
+///
+/// None when the table is cut short or a bitmap's count is not positive:
+/// the original leaves those entries as its stack held them. A bitmap
+/// count past 256 reads 256 (the original's buffer holds 256).
+fn global_palette_from_bytes(bytes: &[u8]) -> Option<Palette> {
+    let header_word = |at: usize| {
+        bytes
+            .get(at..at + 2)
+            .map(|w| u16::from_le_bytes([w[0], w[1]]))
+    };
+    if bytes.starts_with(b"BM") && bytes.len() >= BITMAP_HEADERS && header_word(14 + 14) == Some(8)
+    {
+        let used = i32::from_le_bytes(bytes[14 + 32..14 + 36].try_into().ok()?);
+        let count = if used == 0 { 256 } else { used };
+        if count <= 0 {
+            return None;
+        }
+        let count = (count as usize).min(256);
+        let table = bytes.get(BITMAP_HEADERS..BITMAP_HEADERS + count * 4)?;
+        return Some(Palette(
+            table
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&[b, g, r, _]| [r, g, b])
+                .collect(),
+        ));
+    }
+    let table = bytes.get(..256 * 3)?;
+    Some(Palette(table.as_chunks::<3>().0.to_vec()))
 }
 
 /// Reads `GameData/lightMap.dat` (the original opens "lightmap.dat" in

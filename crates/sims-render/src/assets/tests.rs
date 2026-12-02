@@ -3,8 +3,9 @@
 use super::decode::SHADOW;
 use super::headlines::{
     BASE_GRAPHIC, CATALOG_STRINGS, DEFAULT_DIRECTION, GRAPHICS_COUNT, PREVIEW_GRAPHIC,
-    headline_picture_from_iff, preview_facing, preview_group, render_dgrp_headline_fallback,
+    SPEECH_TEMPLATE_COLOUR, headline_picture_from_iff, preview_facing, preview_group,
 };
+use super::preview::render_object_zoom;
 use super::*;
 
 /// An IFF holding an OBJD per word list, each set at the given words.
@@ -308,7 +309,7 @@ fn dgrp_luminous_flag_sets_part_luminous_for_both_spr2_and_legacy_spr() {
 
     let iff = Iff::parse(bytes).expect("synthetic object iff");
     let mut palettes = BTreeMap::new();
-    let parts = load_group_cached(&iff, 100, 1, 3, &mut palettes);
+    let parts = load_group_cached(&iff, 100, 1, 3, &mut palettes, None);
     assert_eq!(parts.len(), 6);
     for base in [0usize, 3] {
         assert!(!parts[base].flip && !parts[base].luminous);
@@ -369,19 +370,42 @@ fn dgrp_view_matches_the_direction_bit_and_the_first_match_wins() {
     let iff = Iff::parse(bytes).expect("synthetic object iff");
     let mut palettes = BTreeMap::new();
     for direction in [1, 4, 16, 64] {
-        let parts = load_group_cached(&iff, 100, direction, 2, &mut palettes);
+        let parts = load_group_cached(&iff, 100, direction, 2, &mut palettes, None);
         assert_eq!(parts.len(), 1, "direction {direction} at zoom 2");
         assert_eq!(parts[0].offset[0], 0);
     }
-    assert!(load_group_cached(&iff, 100, 2, 2, &mut palettes).is_empty());
-    let parts = load_group_cached(&iff, 100, 4, 3, &mut palettes);
+    assert!(load_group_cached(&iff, 100, 2, 2, &mut palettes, None).is_empty());
+    let parts = load_group_cached(&iff, 100, 4, 3, &mut palettes, None);
     assert_eq!(parts.len(), 1);
     assert_eq!(parts[0].offset[0], 1, "the first view holding the bit");
-    assert!(load_group_cached(&iff, 100, 16, 3, &mut palettes).is_empty());
+    assert!(load_group_cached(&iff, 100, 16, 3, &mut palettes, None).is_empty());
+}
+
+/// The template colour a preview draws on.
+const WHITE: [u8; 3] = SPEECH_TEMPLATE_COLOUR;
+
+/// An OBJD's bytes with the given words set, long enough to hold its
+/// preview graphic.
+fn objd_words(words: &[(usize, i16)]) -> Vec<u8> {
+    let mut data = vec![0u8; 2 * (PREVIEW_GRAPHIC + 1)];
+    for &(n, w) in words {
+        data[n * 2..n * 2 + 2].copy_from_slice(&w.to_le_bytes());
+    }
+    data
+}
+
+/// A single-tile lead drawing group `group` (its one graphic) with
+/// default direction `direction`.
+fn preview_lead(group: i16, direction: i16) -> Vec<u8> {
+    objd_words(&[
+        (BASE_GRAPHIC, group),
+        (GRAPHICS_COUNT, 1),
+        (DEFAULT_DIRECTION, direction),
+    ])
 }
 
 #[test]
-fn headline_fallback_draws_the_view_it_selects() {
+fn speech_preview_draws_the_view_it_selects() {
     let colors = [[0, 0, 0], [10, 20, 30], [200, 100, 50]];
     let drawn = |views: &[(u32, u32, &[u32])], dir: i16| {
         let mut bytes = iff_header();
@@ -390,7 +414,7 @@ fn headline_fallback_draws_the_view_it_selects() {
         add_iff_chunk(&mut bytes, b"SPR2", 11, &synthetic_spr2_1x1(2));
         add_iff_chunk(&mut bytes, b"DGRP", 100, &synthetic_dgrp(views));
         let iff = Iff::parse(bytes).expect("synthetic object iff");
-        render_dgrp_headline_fallback(&iff, 100, dir, Zoom::Near, 4)
+        render_object_zoom(&iff, &preview_lead(100, dir), 3, 0, WHITE, None)
             .map(|image| [image.rgba[0], image.rgba[1], image.rgba[2]])
     };
     // 0x4385b7: default direction 6 faces (6 + 4) % 8 = 2, bit 4; the 0x05
@@ -408,7 +432,7 @@ fn headline_fallback_draws_the_view_it_selects() {
 }
 
 #[test]
-fn headline_fallback_keeps_the_nearer_part_and_raises_parts_by_z() {
+fn speech_preview_keeps_the_nearer_part_and_raises_parts_by_z() {
     // 0x43878f draws the headline's one tile through the depth blitters:
     // every part shares the tile's anchor, so its depth bytes alone order
     // it (0x4ca5af), byte 255 is never drawn (0x4ca62e), and 0x438ae4
@@ -469,40 +493,52 @@ fn headline_fallback_keeps_the_nearer_part_and_raises_parts_by_z() {
     let iff = Iff::parse(bytes).expect("synthetic object iff");
     let first = crate::canvas::quantize565(colors[1]);
     let second = crate::canvas::quantize565(colors[2]);
-    let rgb = |image: &Image, x: usize, y: usize| {
-        let at = (y * image.width + x) * 4;
-        [image.rgba[at], image.rgba[at + 1], image.rgba[at + 2]]
-    };
-    // The 2 by 1 canvas is squared to 2 by 2 (the row at the top) and
-    // drawn at 2: the second part shows only where the first's byte is
-    // deeper than its own.
-    let image = render_dgrp_headline_fallback(&iff, 100, 6, Zoom::Near, 2).unwrap();
-    assert_eq!(rgb(&image, 0, 0), first);
-    assert_eq!(rgb(&image, 1, 0), second);
+    let render = |group: i16| render_object_zoom(&iff, &preview_lead(group, 6), 3, 0, WHITE, None);
+    // The 2 by 1 picture: the second part shows only where the first's
+    // byte is deeper than its own.
+    let image = render(100).unwrap();
+    assert_eq!((image.width, image.height), (2, 1));
+    assert_eq!(rgb_at(&image, 0, 0), first);
+    assert_eq!(rgb_at(&image, 1, 0), second);
     // An SPR2's byte 255 reads the table's entry past its end (0x4bbbc9),
     // 0: the anchor. It draws on nothing, but not over a nearer byte.
-    let image = render_dgrp_headline_fallback(&iff, 101, 6, Zoom::Near, 2).unwrap();
-    assert_eq!([rgb(&image, 0, 0), rgb(&image, 1, 0)], [second, second]);
-    let image = render_dgrp_headline_fallback(&iff, 103, 6, Zoom::Near, 2).unwrap();
-    assert_eq!([rgb(&image, 0, 0), rgb(&image, 1, 0)], [first, first]);
+    let image = render(101).unwrap();
+    assert_eq!(
+        [rgb_at(&image, 0, 0), rgb_at(&image, 1, 0)],
+        [second, second]
+    );
+    let image = render(103).unwrap();
+    assert_eq!([rgb_at(&image, 0, 0), rgb_at(&image, 1, 0)], [first, first]);
     // A translucent pixel over a drawn one blends through the 5-6-5 table.
-    let image = render_dgrp_headline_fallback(&iff, 104, 6, Zoom::Near, 2).unwrap();
-    let blended = crate::canvas::blend565(colors[2], first, (16 * 255 / 31) as u8);
-    assert_eq!(rgb(&image, 0, 0), blended);
-    // Over nothing it keeps its alpha.
-    let image = render_dgrp_headline_fallback(&iff, 107, 6, Zoom::Near, 1).unwrap();
-    let green = crate::canvas::quantize565(colors[2]);
-    assert_eq!(rgb(&image, 0, 0), green);
-    assert_eq!(image.rgba[3], (16 * 255 / 31) as u8);
+    let alpha = (16 * 255 / 31) as u8;
+    let image = render(104).unwrap();
+    assert_eq!(
+        rgb_at(&image, 0, 0),
+        crate::canvas::blend565(colors[2], first, alpha)
+    );
+    // Over nothing it blends with the template's white, and stays opaque.
+    let image = render(107).unwrap();
+    assert_eq!(
+        rgb_at(&image, 0, 0),
+        crate::canvas::blend565(colors[2], WHITE, alpha)
+    );
+    assert_eq!(image.rgba[3], 255);
     // A wild z neither panics nor draws, alone or with another part.
-    assert!(render_dgrp_headline_fallback(&iff, 105, 6, Zoom::Near, 2).is_none());
-    assert!(render_dgrp_headline_fallback(&iff, 106, 6, Zoom::Near, 2).is_none());
+    assert!(render(105).is_none());
+    assert!(render(106).is_none());
     // At the near zoom, z 1.0 lifts the second 1 by 1 part 16 rows: a 1 by
-    // 17 canvas, the lifted part on top and the other at the bottom.
-    let image = render_dgrp_headline_fallback(&iff, 102, 6, Zoom::Near, 17).unwrap();
-    assert_eq!(rgb(&image, 8, 0), second);
-    assert_eq!(rgb(&image, 8, 16), first);
-    assert_eq!(image.rgba[(8 * 17 + 8) * 4 + 3], 0);
+    // 17 picture, the lifted part on top, the other at the bottom and the
+    // template's white between.
+    let image = render(102).unwrap();
+    assert_eq!((image.width, image.height), (1, 17));
+    assert_eq!(rgb_at(&image, 0, 0), second);
+    assert_eq!(rgb_at(&image, 0, 16), first);
+    assert_eq!(rgb_at(&image, 0, 8), WHITE);
+}
+
+fn rgb_at(image: &Image, x: usize, y: usize) -> [u8; 3] {
+    let at = (y * image.width + x) * 4;
+    [image.rgba[at], image.rgba[at + 1], image.rgba[at + 2]]
 }
 
 #[test]
@@ -550,12 +586,12 @@ fn headline_preview_facing_and_group_follow_the_preview_draw() {
     add_iff_chunk(&mut bytes, b"DGRP", 100, &legacy(0x80));
     add_iff_chunk(&mut bytes, b"DGRP", 101, &legacy(0x7f));
     let iff = Iff::parse(bytes).expect("synthetic object iff");
-    assert!(render_dgrp_headline_fallback(&iff, 100, -5, Zoom::Near, 4).is_some());
-    assert!(render_dgrp_headline_fallback(&iff, 101, -5, Zoom::Near, 4).is_none());
+    assert!(render_object_zoom(&iff, &preview_lead(100, -5), 3, 0, WHITE, None).is_some());
+    assert!(render_object_zoom(&iff, &preview_lead(101, -5), 3, 0, WHITE, None).is_none());
 }
 
 #[test]
-fn headline_fallback_draws_a_sprite_at_the_edge_of_the_coordinates() {
+fn speech_preview_draws_a_sprite_at_the_edge_of_the_coordinates() {
     let mut bytes = iff_header();
     add_iff_chunk(
         &mut bytes,
@@ -570,7 +606,7 @@ fn headline_fallback_draws_a_sprite_at_the_edge_of_the_coordinates() {
     dgrp[30..34].copy_from_slice(&i32::MIN.to_le_bytes());
     add_iff_chunk(&mut bytes, b"DGRP", 100, &dgrp);
     let iff = Iff::parse(bytes).expect("synthetic object iff");
-    assert!(render_dgrp_headline_fallback(&iff, 100, 6, Zoom::Near, 4).is_some());
+    assert!(render_object_zoom(&iff, &preview_lead(100, 6), 3, 0, WHITE, None).is_some());
 }
 
 #[test]
@@ -595,7 +631,7 @@ fn dgrp_sprite_prefers_spr_legacy_over_spr2_of_the_same_id() {
     );
     let iff = Iff::parse(bytes).expect("synthetic object iff");
     let mut palettes = BTreeMap::new();
-    let parts = load_group_cached(&iff, 100, 1, 3, &mut palettes);
+    let parts = load_group_cached(&iff, 100, 1, 3, &mut palettes, None);
     // 0x4c8e0d: the SPR# (2x2, no depth) wins; the unreadable SPR# draws
     // nothing rather than falling back to the SPR2.
     assert_eq!(parts.len(), 1);
@@ -642,7 +678,7 @@ fn an_spr_frame_with_a_depth_companion_draws_with_depth() {
     add_iff_chunk(&mut bytes, b"DGRP", 100, &dgrp);
     let iff = Iff::parse(bytes).expect("synthetic object iff");
     let mut palettes = BTreeMap::new();
-    let parts = load_group_cached(&iff, 100, 1, 3, &mut palettes);
+    let parts = load_group_cached(&iff, 100, 1, 3, &mut palettes, None);
     assert_eq!(parts.len(), 2);
     // 0x4c73ce: the companion's bytes are the part's depth.
     assert_eq!(parts[0].sprite, 12);
@@ -692,7 +728,7 @@ fn headline_sprite_preserves_legacy_left_origin_and_spr2_depth_and_handles_missi
 }
 
 #[test]
-fn headline_picture_from_iff_quantizes_565_and_resolves_stored_and_fallback_pictures() {
+fn headline_picture_from_iff_quantizes_565_and_resolves_stored_pictures() {
     // Off-grid 24-bit color is quantized through native RGB565 (`0x4ded4a`).
     let raw_color = [123u8, 45, 211];
     let q_color = crate::canvas::quantize565(raw_color);
@@ -713,14 +749,14 @@ fn headline_picture_from_iff_quantizes_565_and_resolves_stored_and_fallback_pict
         &synthetic_bmp_24bit(8, 8, [40, 50, 60]),
     );
     let char_iff = Iff::parse(char_bytes).expect("char iff");
-    assert!(headline_picture_from_iff(&char_iff, 128, 2, Zoom::Far).is_none());
-    let p_mid = headline_picture_from_iff(&char_iff, 128, 2, Zoom::Medium).expect("2005");
+    assert!(headline_picture_from_iff(&char_iff, 128, 2, Zoom::Far, None).is_none());
+    let p_mid = headline_picture_from_iff(&char_iff, 128, 2, Zoom::Medium, None).expect("2005");
     assert_eq!((p_mid.width, p_mid.height), (4, 4));
     assert_eq!(
         &p_mid.rgba[0..4],
         &[q_color[0], q_color[1], q_color[2], 255]
     );
-    let p_near = headline_picture_from_iff(&char_iff, 128, 2, Zoom::Near).expect("2006");
+    let p_near = headline_picture_from_iff(&char_iff, 128, 2, Zoom::Near, None).expect("2006");
     assert_eq!((p_near.width, p_near.height), (8, 8));
     assert_eq!(
         &p_near.rgba[0..4],
@@ -731,24 +767,6 @@ fn headline_picture_from_iff_quantizes_565_and_resolves_stored_and_fallback_pict
             255
         ]
     );
-
-    // Person fallback when BMP_ 2005/2006 are absent: resizes BMP_ 2004 to 16x16 / 32x32.
-    let mut char_fb_bytes = iff_header();
-    add_iff_chunk(
-        &mut char_fb_bytes,
-        b"BMP_",
-        2004,
-        &synthetic_bmp_24bit(8, 8, raw_color),
-    );
-    let char_fb = Iff::parse(char_fb_bytes).expect("char fallback iff");
-    let fb_mid = headline_picture_from_iff(&char_fb, 128, 2, Zoom::Medium).expect("fb 16x16");
-    assert_eq!((fb_mid.width, fb_mid.height), (16, 16));
-    assert_eq!(
-        &fb_mid.rgba[0..4],
-        &[q_color[0], q_color[1], q_color[2], 255]
-    );
-    let fb_near = headline_picture_from_iff(&char_fb, 128, 2, Zoom::Near).expect("fb 32x32");
-    assert_eq!((fb_near.width, fb_near.height), (32, 32));
 
     // Multi-tile object IFF: tile OBJD 129 points to master OBJD 128 (cat=2000),
     // resolving BMP_ 4000 (Medium) and BMP_ 6000 (Near).
@@ -785,76 +803,14 @@ fn headline_picture_from_iff_quantizes_565_and_resolves_stored_and_fallback_pict
         &synthetic_bmp_24bit(8, 8, [210, 220, 230]),
     );
     let obj_iff = Iff::parse(obj_bytes).expect("obj iff");
-    let o_mid = headline_picture_from_iff(&obj_iff, 129, 4, Zoom::Medium).expect("4000");
+    let o_mid = headline_picture_from_iff(&obj_iff, 129, 4, Zoom::Medium, None).expect("4000");
     assert_eq!((o_mid.width, o_mid.height), (4, 4));
     assert_eq!(
         &o_mid.rgba[0..4],
         &[q_color[0], q_color[1], q_color[2], 255]
     );
-    let o_near = headline_picture_from_iff(&obj_iff, 129, 4, Zoom::Near).expect("6000");
+    let o_near = headline_picture_from_iff(&obj_iff, 129, 4, Zoom::Near, None).expect("6000");
     assert_eq!((o_near.width, o_near.height), (8, 8));
-
-    // 0x4cc3b9 keeps the object's own pictures only when both are there
-    // and never reads the catalog thumbnail: with BMP_ 4000 alone, and the
-    // catalog's BMP_ 2000, both zooms are drawn from the lead's preview
-    // graphic (OBJD word 75): group 101 of 100..=101. Default direction 6
-    // faces (6 + 4) % 8 = 2, view bit 4 (0x4385b7, 0x407847).
-    let mut obj_dgrp_bytes = iff_header();
-    add_iff_chunk(&mut obj_dgrp_bytes, b"OBJD", 128, &{
-        let mut data = make_objd(&[
-            (BASE_GRAPHIC, 100),
-            (GRAPHICS_COUNT, 2),
-            (DEFAULT_DIRECTION, 6),
-            (CATALOG_STRINGS, 2000),
-        ]);
-        data.resize(2 * (PREVIEW_GRAPHIC + 1), 0);
-        data[PREVIEW_GRAPHIC * 2..PREVIEW_GRAPHIC * 2 + 2].copy_from_slice(&1i16.to_le_bytes());
-        data
-    });
-    add_iff_chunk(
-        &mut obj_dgrp_bytes,
-        b"PALT",
-        1,
-        &synthetic_palt(&[[0, 0, 0], [20, 20, 240], raw_color]),
-    );
-    add_iff_chunk(&mut obj_dgrp_bytes, b"SPR2", 10, &synthetic_spr2_1x1(1));
-    add_iff_chunk(&mut obj_dgrp_bytes, b"SPR2", 11, &synthetic_spr2_1x1(2));
-    add_iff_chunk(
-        &mut obj_dgrp_bytes,
-        b"BMP_",
-        2000,
-        &synthetic_bmp_24bit(4, 4, [1, 2, 3]),
-    );
-    add_iff_chunk(
-        &mut obj_dgrp_bytes,
-        b"BMP_",
-        4000,
-        &synthetic_bmp_24bit(4, 4, [1, 2, 3]),
-    );
-    // Group 100 (graphic 0) draws SPR2 10 in every direction; group 101
-    // draws SPR2 10 for bit 1 and SPR2 11 for bit 4.
-    add_iff_chunk(
-        &mut obj_dgrp_bytes,
-        b"DGRP",
-        100,
-        &synthetic_dgrp(&[(0xff, 2, &[10]), (0xff, 3, &[10])]),
-    );
-    add_iff_chunk(
-        &mut obj_dgrp_bytes,
-        b"DGRP",
-        101,
-        &synthetic_dgrp(&[(1, 3, &[10]), (4, 3, &[11]), (4, 2, &[11])]),
-    );
-    let obj_dgrp_iff = Iff::parse(obj_dgrp_bytes).expect("obj dgrp fallback");
-    for (zoom, side) in [(Zoom::Medium, 16), (Zoom::Near, 32)] {
-        let picture = headline_picture_from_iff(&obj_dgrp_iff, 128, 4, zoom).expect("dgrp fb");
-        assert_eq!((picture.width, picture.height), (side, side));
-        assert_eq!(
-            &picture.rgba[0..4],
-            &[q_color[0], q_color[1], q_color[2], 255],
-            "preview graphic 1, facing 2: group 101's bit-4 view (SPR2 11)"
-        );
-    }
 
     // 0x4cc3da (0x457588): a lead without graphics has no picture, even
     // with both of its own.
@@ -874,5 +830,420 @@ fn headline_picture_from_iff_quantizes_565_and_resolves_stored_and_fallback_pict
         );
     }
     let no_graphics = Iff::parse(no_graphics).expect("no graphics");
-    assert!(headline_picture_from_iff(&no_graphics, 128, 4, Zoom::Medium).is_none());
+    assert!(headline_picture_from_iff(&no_graphics, 128, 4, Zoom::Medium, None).is_none());
+}
+
+/// A big-endian SPR# v502 chunk (palette 1, no depth) with one frame
+/// whose rows are the given palette indices, every row `width` long.
+fn synthetic_spr_rows(width: usize, rows: &[Vec<u8>]) -> Vec<u8> {
+    let mut f = Vec::new();
+    for v in [0i16, 0, rows.len() as i16, width as i16, 0] {
+        f.extend(v.to_be_bytes());
+    }
+    for row in rows {
+        assert_eq!(row.len(), width);
+        let pad = width % 2;
+        f.extend([4, (4 + width + pad) as u8, 3, width as u8]);
+        f.extend(row);
+        f.extend(std::iter::repeat_n(0, pad));
+    }
+    f.extend([5, 0]);
+    let mut out = Vec::new();
+    for v in [502u32, 1, 1, 16] {
+        out.extend(v.to_be_bytes());
+    }
+    out.extend(f);
+    out
+}
+
+/// An object file whose OBJD 128 is a single-tile lead drawing DGRP 100
+/// with default direction 6 (facing 2, view bit 4), plus `chunks`.
+fn speech_object(colors: &[[u8; 3]], chunks: &[(&[u8; 4], u16, Vec<u8>)]) -> Iff {
+    let mut bytes = iff_header();
+    add_iff_chunk(&mut bytes, b"OBJD", 128, &preview_lead(100, 6));
+    add_iff_chunk(&mut bytes, b"PALT", 1, &synthetic_palt(colors));
+    for (tag, id, data) in chunks {
+        add_iff_chunk(&mut bytes, tag, *id, data);
+    }
+    Iff::parse(bytes).expect("synthetic object iff")
+}
+
+/// The speech pictures at the medium and near zooms, each checked to be
+/// opaque and its zoom's template size.
+fn speech_pictures(iff: &Iff) -> [Image; 2] {
+    [(Zoom::Medium, 16), (Zoom::Near, 32)].map(|(zoom, side)| {
+        let picture = headline_picture_from_iff(iff, 128, 4, zoom, None).expect("a speech picture");
+        assert_eq!((picture.width, picture.height), (side, side));
+        assert!(picture.rgba.chunks(4).all(|p| p[3] == 255), "opaque");
+        picture
+    })
+}
+
+#[test]
+fn a_one_pixel_object_is_drawn_on_an_opaque_white_template() {
+    // 0x4e5aee grows the 1 by 1 picture at (99, 99) to the target about
+    // its centre, so it lands at (7, 7) of 16 and (15, 15) of 32.
+    let colors = [[0, 0, 0], [200, 100, 50]];
+    let iff = speech_object(
+        &colors,
+        &[
+            (b"SPR2", 10, synthetic_spr2_1x1(1)),
+            (b"DGRP", 100, synthetic_dgrp(&[(0xff, 3, &[10])])),
+        ],
+    );
+    let drawn = crate::canvas::quantize565(colors[1]);
+    for (picture, at) in speech_pictures(&iff).iter().zip([7, 15]) {
+        let side = picture.width;
+        for (x, y) in [(0, 0), (side - 1, 0), (0, side - 1), (side - 1, side - 1)] {
+            assert_eq!(rgb_at(picture, x, y), WHITE);
+        }
+        assert_eq!(rgb_at(picture, at, at), drawn);
+        let coloured = picture.rgba.chunks(4).filter(|p| p[..3] != WHITE).count();
+        assert_eq!(coloured, 1);
+    }
+}
+
+#[test]
+fn both_speech_pictures_take_the_auto_zoom_whatever_the_camera() {
+    // 0x4384c8 with zoom 0 keeps zoom 3 when it leaves 3 pixels each side
+    // of the 200 by 200 surface, for both templates.
+    let colors = [[0, 0, 0], [200, 100, 50], [10, 20, 240]];
+    let near = crate::canvas::quantize565(colors[1]);
+    let medium = crate::canvas::quantize565(colors[2]);
+    let iff = speech_object(
+        &colors,
+        &[
+            (b"SPR2", 10, synthetic_spr2_1x1(1)),
+            (b"SPR2", 11, synthetic_spr2_1x1(2)),
+            (
+                b"DGRP",
+                100,
+                synthetic_dgrp(&[(0xff, 2, &[11]), (0xff, 3, &[10])]),
+            ),
+        ],
+    );
+    let [small, large] = speech_pictures(&iff);
+    assert_eq!(rgb_at(&small, 7, 7), near);
+    assert_eq!(rgb_at(&large, 15, 15), near);
+    // A zoom-3 picture 196 wide leaves (200 - 196) / 2 = 2: zoom 2 is used.
+    let iff = speech_object(
+        &colors,
+        &[
+            (b"SPR#", 10, synthetic_spr_rows(196, &[vec![1; 196]])),
+            (b"SPR2", 11, synthetic_spr2_1x1(2)),
+            (
+                b"DGRP",
+                100,
+                synthetic_dgrp(&[(0xff, 2, &[11]), (0xff, 3, &[10])]),
+            ),
+        ],
+    );
+    let [small, large] = speech_pictures(&iff);
+    assert_eq!(rgb_at(&small, 7, 7), medium);
+    assert_eq!(rgb_at(&large, 15, 15), medium);
+    assert!(
+        small
+            .rgba
+            .chunks(4)
+            .chain(large.rgba.chunks(4))
+            .all(|p| p[..3] != near)
+    );
+}
+
+#[test]
+fn a_zoom_past_the_picture_budget_steps_down_like_one_that_does_not_fit() {
+    // A zoom-3 picture 2049 tall is past `MAX_PICTURE_SIDE`; the original
+    // measures its rect, finds no 3-pixel margin (0x4386bb..0x4386f4) and
+    // takes zoom 2, so it is not taken for an empty zoom.
+    let colors = [[0, 0, 0], [200, 100, 50], [10, 20, 240]];
+    let medium = crate::canvas::quantize565(colors[2]);
+    let iff = speech_object(
+        &colors,
+        &[
+            (b"SPR#", 10, synthetic_spr_rows(1, &vec![vec![1]; 2049])),
+            (b"SPR2", 11, synthetic_spr2_1x1(2)),
+            (
+                b"DGRP",
+                100,
+                synthetic_dgrp(&[(0xff, 2, &[11]), (0xff, 3, &[10])]),
+            ),
+        ],
+    );
+    let [small, large] = speech_pictures(&iff);
+    assert_eq!(rgb_at(&small, 7, 7), medium);
+    assert_eq!(rgb_at(&large, 15, 15), medium);
+}
+
+#[test]
+fn a_speech_picture_with_nothing_drawn_is_solid_white() {
+    // Facing 2 asks for bit 4, which the only view lacks: the rect stays
+    // empty, 0x4e5aee gives nothing and the template stays white.
+    let iff = speech_object(
+        &[[0, 0, 0], [200, 100, 50]],
+        &[
+            (b"SPR2", 10, synthetic_spr2_1x1(1)),
+            (
+                b"DGRP",
+                100,
+                synthetic_dgrp(&[(0x01, 3, &[10]), (0x01, 2, &[10])]),
+            ),
+        ],
+    );
+    for picture in speech_pictures(&iff) {
+        assert!(picture.rgba.chunks(4).all(|p| p == [255, 255, 255, 255]));
+    }
+}
+
+#[test]
+fn a_multi_tile_previews_piece_is_offset_by_its_tile() {
+    // 0x438bbc and 0x43183c: a lead (place -1, drawn as its pieces only)
+    // facing 0, a piece at (0, 0) and one at tile (1, 0), which sits
+    // (8 << zoom, 4 << zoom) on. The DGRP's zoom-2 view puts its sprite at
+    // x 1, the zoom-3 view's at x 0.
+    let colors = [[0, 0, 0], [200, 100, 50], [10, 20, 240]];
+    let mut bytes = iff_header();
+    let lead = objd_words(&[(GROUP, 7), (GROUP_PLACE, -1), (DEFAULT_DIRECTION, 4)]);
+    add_iff_chunk(&mut bytes, b"OBJD", 128, &lead);
+    let piece = |place: i16, group: i16| {
+        objd_words(&[
+            (GROUP, 7),
+            (GROUP_PLACE, place),
+            (BASE_GRAPHIC, group),
+            (GRAPHICS_COUNT, 1),
+        ])
+    };
+    add_iff_chunk(&mut bytes, b"OBJD", 129, &piece(0x0100, 101));
+    add_iff_chunk(&mut bytes, b"OBJD", 130, &piece(0x0000, 100));
+    add_iff_chunk(&mut bytes, b"PALT", 1, &synthetic_palt(&colors));
+    add_iff_chunk(&mut bytes, b"SPR2", 10, &synthetic_spr2_1x1(1));
+    add_iff_chunk(&mut bytes, b"SPR2", 11, &synthetic_spr2_1x1(2));
+    for (group, sprite) in [(100, 10), (101, 11)] {
+        add_iff_chunk(
+            &mut bytes,
+            b"DGRP",
+            group,
+            &synthetic_dgrp(&[(0x01, 3, &[sprite]), (0x01, 2, &[sprite])]),
+        );
+    }
+    let iff = Iff::parse(bytes).expect("synthetic object iff");
+    let [first, second] = [colors[1], colors[2]].map(crate::canvas::quantize565);
+    for zoom in [3, 2] {
+        let image = render_object_zoom(&iff, &lead, zoom, 0, WHITE, None).expect("pieces drawn");
+        let (dx, dy) = (8usize << zoom, 4usize << zoom);
+        assert_eq!((image.width, image.height), (dx + 1, dy + 1));
+        assert_eq!(rgb_at(&image, 0, 0), first);
+        assert_eq!(rgb_at(&image, dx, dy), second);
+        assert_eq!(rgb_at(&image, dx / 2, dy / 2), WHITE);
+    }
+}
+
+#[test]
+fn a_shrunk_picture_takes_the_cubic_filter_across_its_neighbours() {
+    // 0x4ba778: 64 by 64 into 32 is a scale of 0.5, so output pixel i
+    // centres on source 2i and takes sources 2i - 1, 2i and 2i + 1 at
+    // 1/4, 1/2 and 1/4 (the cubic at 1/2 and 0, halved, then summed to
+    // 1). A black source column 15 darkens output columns 7 and 8 only:
+    // white (248, 252, 248) times 3/4 is (186, 189, 186), cut to 5-6-5.
+    let colors = [[0, 0, 0], [255, 255, 255], [0, 0, 0]];
+    let rows: Vec<Vec<u8>> = (0..64)
+        .map(|_| (0..64).map(|x| if x == 15 { 2 } else { 1 }).collect())
+        .collect();
+    let iff = speech_object(
+        &colors,
+        &[
+            (b"SPR#", 10, synthetic_spr_rows(64, &rows)),
+            (b"DGRP", 100, synthetic_dgrp(&[(0xff, 3, &[10])])),
+        ],
+    );
+    let darkened = crate::canvas::quantize565([184, 188, 184]);
+    let [_, large] = speech_pictures(&iff);
+    for y in 0..32 {
+        for x in 0..32 {
+            let expected = if matches!(x, 7 | 8) { darkened } else { WHITE };
+            assert_eq!(rgb_at(&large, x, y), expected, "({x}, {y})");
+        }
+    }
+}
+
+#[test]
+fn a_shrunk_picture_filters_down_its_columns_and_mirrors_at_the_edge() {
+    // The vertical pass (0x4baf63..0x4bb0fb) takes the same 1/4, 1/2, 1/4
+    // across rows: a black row 15 darkens output rows 7 and 8 to 3/4.
+    // Output row 0 centres on source 0 and its source -1 mirrors to 1
+    // (0x4babeb), so a black row 1 is taken twice there, 1/2 in all, and
+    // once at 1/4 for output row 1.
+    let colors = [[0, 0, 0], [255, 255, 255], [0, 0, 0]];
+    let rows: Vec<Vec<u8>> = (0..64)
+        .map(|y| vec![if matches!(y, 1 | 15) { 2 } else { 1 }; 64])
+        .collect();
+    let iff = speech_object(
+        &colors,
+        &[
+            (b"SPR#", 10, synthetic_spr_rows(64, &rows)),
+            (b"DGRP", 100, synthetic_dgrp(&[(0xff, 3, &[10])])),
+        ],
+    );
+    let quarter = crate::canvas::quantize565([184, 188, 184]);
+    let half = crate::canvas::quantize565([124, 126, 124]);
+    let [_, large] = speech_pictures(&iff);
+    for y in 0..32 {
+        let expected = match y {
+            0 => half,
+            1 | 7 | 8 => quarter,
+            _ => WHITE,
+        };
+        for x in 0..32 {
+            assert_eq!(rgb_at(&large, x, y), expected, "({x}, {y})");
+        }
+    }
+}
+
+#[test]
+fn a_shrink_can_come_out_a_pixel_past_its_target() {
+    // 0x4e5aee's scale is 32 / 150 as a single-precision float, a little
+    // over 32 / 150, and 0x4ba79c takes the ceiling of 150 times it: 33.
+    let (rect, scale) = super::preview::fit(25, 25, 150, 150, 32).expect("a rect");
+    assert_eq!(rect, [25, 25, 175, 175]);
+    assert_eq!(scale, (32.0f64 / 150.0) as f32);
+    let surface = vec![0xffffu16; 200 * 200];
+    let (words, w, h) =
+        super::preview::resample(&surface, 200, rect, scale).expect("a shrunk picture");
+    assert_eq!((w, h), (33, 33));
+    // Every weight set sums to 1, so white stays 5-6-5 white.
+    assert!(words.iter().all(|&word| word == 0xffff));
+    // A scale never grows a picture, and nothing below 1e-6 is drawn.
+    let (_, scale) = super::preview::fit(92, 92, 16, 16, 32).expect("a rect");
+    assert_eq!(scale, 1.0);
+    assert!(super::preview::resample(&surface, 200, rect, 1e-7).is_none());
+}
+
+#[test]
+fn a_speech_picture_without_a_zoom_3_view_stays_white() {
+    // 0x4384c8 tries zoom 3 first: with no view the rect stays empty,
+    // which leaves margins that fit, so zoom 3 is kept and nothing is
+    // drawn, though a zoom-2 view is there.
+    let iff = speech_object(
+        &[[0, 0, 0], [200, 100, 50]],
+        &[
+            (b"SPR2", 10, synthetic_spr2_1x1(1)),
+            (b"DGRP", 100, synthetic_dgrp(&[(0xff, 2, &[10])])),
+        ],
+    );
+    for picture in speech_pictures(&iff) {
+        assert!(picture.rgba.chunks(4).all(|p| p == [255, 255, 255, 255]));
+    }
+}
+
+#[test]
+fn a_preview_passes_over_a_version_999_sprite() {
+    // 0x4c8d71 gives an SPR# of version 999 an empty rectangle, and the
+    // preview passes over a sprite with one (0x438ad6); 998 is drawn.
+    let colors = [[0, 0, 0], [200, 100, 50]];
+    for (version, side) in [(999, 1), (998, 2)] {
+        let iff = speech_object(
+            &colors,
+            &[
+                (b"SPR#", 10, synthetic_spr_versioned(version, 1, 0, &[1])),
+                (b"SPR2", 11, synthetic_spr2_1x1(1)),
+                (b"DGRP", 100, synthetic_dgrp(&[(0xff, 3, &[10, 11])])),
+            ],
+        );
+        let picture =
+            render_object_zoom(&iff, &preview_lead(100, 6), 3, 0, WHITE, None).expect("a picture");
+        assert_eq!((picture.width, picture.height), (side, side), "{version}");
+    }
+}
+
+#[test]
+fn an_spr_without_a_palette_word_draws_with_the_global_palette() {
+    // 0x4c158b..0x4c15d5: a negative palette word takes the global
+    // palette (GlobalCLUT.pal), not a PALT; without it nothing is drawn.
+    let mut bytes = iff_header();
+    add_iff_chunk(
+        &mut bytes,
+        b"PALT",
+        1,
+        &synthetic_palt(&[[0, 0, 0], [9, 9, 9]]),
+    );
+    add_iff_chunk(
+        &mut bytes,
+        b"SPR#",
+        10,
+        &synthetic_spr_legacy(u32::MAX, &[1]),
+    );
+    add_iff_chunk(&mut bytes, b"DGRP", 100, &synthetic_dgrp(&[(1, 3, &[10])]));
+    let iff = Iff::parse(bytes).expect("synthetic object iff");
+    let mut palettes = BTreeMap::new();
+    assert!(load_group_cached(&iff, 100, 1, 3, &mut palettes, None).is_empty());
+    let mut global = vec![[0, 0, 0]; 256];
+    global[1] = [40, 80, 120];
+    let global = Arc::new(Palette(global));
+    let parts = load_group_cached(&iff, 100, 1, 3, &mut palettes, Some(&global));
+    assert_eq!(parts.len(), 1);
+    assert_eq!(rgb_at(&parts[0].image, 0, 0), [40, 80, 120]);
+}
+
+#[test]
+fn the_global_palette_file_is_a_plain_table_of_256_colours() {
+    // 0x4b91b9..0x4b91fd: 256 entries of red, green and blue.
+    let bytes: Vec<u8> = (0..768).map(|i| (i % 251) as u8).collect();
+    let palette = global_palette_from_bytes(&bytes).expect("a palette");
+    assert_eq!(palette.0.len(), 256);
+    assert_eq!(palette.0[1], [3, 4, 5]);
+    assert!(global_palette_from_bytes(&bytes[..767]).is_none());
+    // A table starting "BM" whose would-be bit count is not 8 is still
+    // read raw from its start (0x4b925d → 0x4b9283).
+    let mut raw = bytes;
+    raw[..2].copy_from_slice(b"BM");
+    let palette = global_palette_from_bytes(&raw).expect("a raw palette");
+    assert_eq!(palette.0[0], [b'B', b'M', 2]);
+    assert_eq!(palette.0[1], [3, 4, 5]);
+}
+
+#[test]
+fn an_8_bit_bitmap_global_palette_reads_its_colour_table() {
+    // 0x4b920d: "BM", 8 bits a pixel, then the used colours (0 for 256)
+    // as blue, green, red and a spare byte (0x4b916e..0x4b91b5).
+    let bitmap = |used: i32, entries: usize| {
+        let mut bytes = vec![0u8; 54];
+        bytes[..2].copy_from_slice(b"BM");
+        bytes[28..30].copy_from_slice(&8u16.to_le_bytes());
+        bytes[46..50].copy_from_slice(&used.to_le_bytes());
+        for i in 0..entries {
+            bytes.extend([i as u8, 1, 2, 0xee]);
+        }
+        bytes
+    };
+    let palette = global_palette_from_bytes(&bitmap(0, 256)).expect("256 colours");
+    assert_eq!(palette.0.len(), 256);
+    assert_eq!(palette.0[7], [2, 1, 7]);
+    let palette = global_palette_from_bytes(&bitmap(4, 4)).expect("4 colours");
+    assert_eq!(palette.0, vec![[2, 1, 0], [2, 1, 1], [2, 1, 2], [2, 1, 3]]);
+    let palette = global_palette_from_bytes(&bitmap(1000, 256)).expect("256 at most");
+    assert_eq!(palette.0.len(), 256);
+    assert!(global_palette_from_bytes(&bitmap(0, 255)).is_none());
+    assert!(global_palette_from_bytes(&bitmap(-1, 256)).is_none());
+}
+
+#[test]
+fn a_persons_headline_is_only_its_zooms_portrait() {
+    // 0x4e915d maps zoom 2 to 2005 and zoom 3 to 2006, and 0x4e9260 reads
+    // just that one; without it the original draws a 3D portrait.
+    let only = |id: u16| {
+        let mut bytes = iff_header();
+        add_iff_chunk(
+            &mut bytes,
+            b"BMP_",
+            id,
+            &synthetic_bmp_24bit(4, 4, [8, 16, 24]),
+        );
+        Iff::parse(bytes).expect("character iff")
+    };
+    let iff = only(2004);
+    assert!(headline_picture_from_iff(&iff, 128, 2, Zoom::Medium, None).is_none());
+    assert!(headline_picture_from_iff(&iff, 128, 2, Zoom::Near, None).is_none());
+    let iff = only(2005);
+    let picture = headline_picture_from_iff(&iff, 128, 2, Zoom::Medium, None).expect("2005");
+    assert_eq!((picture.width, picture.height), (4, 4));
+    assert!(headline_picture_from_iff(&iff, 128, 2, Zoom::Near, None).is_none());
 }

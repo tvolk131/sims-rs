@@ -138,8 +138,9 @@ fn dgrp_exact_length_fixtures_for_all_supported_versions() {
             for word in [0u16, 100, 0, 0, 1, 2] {
                 raw.extend(word.to_le_bytes());
             }
-            if version == 20001 {
-                raw.extend(0.5f32.to_le_bytes()); // +4 bytes = 16
+            if version >= 20001 {
+                // z from 20001 up (0x4079c2): +4 bytes = 16
+                raw.extend(0.5f32.to_le_bytes());
             }
         } else {
             raw.extend(1u32.to_le_bytes()); // 1 view

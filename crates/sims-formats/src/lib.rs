@@ -4,6 +4,7 @@ pub mod blend_table;
 pub mod career;
 pub mod execution;
 pub mod family_file;
+pub mod family_history;
 pub mod far;
 pub mod ffn;
 pub mod field;

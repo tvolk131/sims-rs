@@ -8,6 +8,7 @@ impl Assets {
         let walls = &self.walls;
         let wall_plugins = &self.wall_plugins;
         let wall_palettes = &mut self.wall_palettes;
+        let global = self.global_palette.as_ref();
         let pool = &self.pool;
         self.patterns
             .entry((id, zoom))
@@ -25,10 +26,8 @@ impl Assets {
                         .flatten()
                         .find_map(|sprite| iff.get(b"SPR#", sprite))?;
                     let data = iff.data(chunk);
-                    let set = LegacySpriteSet::parse(data).ok()?;
-                    let palt_id = set.palette_id()?;
-                    let palt_chunk = iff.get(b"PALT", palt_id)?;
-                    let palette = Palette::parse(iff.data(palt_chunk)).ok()?;
+                    let set = LegacySpriteSet::load(data, iff.resource_flags(chunk)).ok()?;
+                    let palette = legacy_palette(&iff, &set, global, &mut BTreeMap::new())?;
                     let images = four(|i| {
                         set.decode_with_palette(data, i, &palette)
                             .ok()
@@ -39,9 +38,8 @@ impl Assets {
                 let sprite = id.checked_add([1536, 1792, 2048][zoom])?;
                 let chunk = walls.get(b"SPR#", sprite)?;
                 let data = walls.data(chunk);
-                let set = LegacySpriteSet::parse(data).ok()?;
-                let palt_id = set.palette_id()?;
-                let palette = cached_iff_palette(walls, palt_id, wall_palettes)?;
+                let set = LegacySpriteSet::load(data, walls.resource_flags(chunk)).ok()?;
+                let palette = legacy_palette(walls, &set, global, wall_palettes)?;
                 let images = four(|i| {
                     set.decode_with_palette(data, i, &palette)
                         .ok()
@@ -66,7 +64,7 @@ impl Assets {
                     .checked_add(u16::from(cut) + [0, 512, 1024][zoom])?;
                 let chunk = walls.get(b"SPR#", sprite)?;
                 let data = walls.data(chunk);
-                let set = LegacySpriteSet::parse(data).ok()?;
+                let set = LegacySpriteSet::load(data, walls.resource_flags(chunk)).ok()?;
                 let images =
                     four(|i| set.decode_with_palette(data, i, gray).ok().map(Image::from))?;
                 Some(CachedQuad::from_images(images))
@@ -88,6 +86,7 @@ impl Assets {
         const BUDGET: usize = 1 << 20;
         let walls = &self.walls;
         let wall_palettes = &mut self.wall_palettes;
+        let global = self.global_palette.as_ref();
         let entry = self.trims.entry((cut, zoom.index())).or_insert_with(|| {
             let empty = || CachedTrimSet {
                 images: Vec::new(),
@@ -98,13 +97,10 @@ impl Assets {
                 return empty();
             };
             let data = walls.data(chunk);
-            let Ok(set) = LegacySpriteSet::parse(data) else {
+            let Ok(set) = LegacySpriteSet::load(data, walls.resource_flags(chunk)) else {
                 return empty();
             };
-            let Some(palt_id) = set.palette_id() else {
-                return empty();
-            };
-            let Some(palette) = cached_iff_palette(walls, palt_id, wall_palettes) else {
+            let Some(palette) = legacy_palette(walls, &set, global, wall_palettes) else {
                 return empty();
             };
             // The depth sprite has no palette of its own: decode it with
@@ -113,8 +109,13 @@ impl Assets {
             let depth = cut
                 .then(|| walls.get(b"SPR#", 6144 + zoom.index() as u16))
                 .flatten()
-                .map(|chunk| walls.data(chunk))
-                .and_then(|data| Some((data, LegacySpriteSet::parse(data).ok()?)));
+                .and_then(|chunk| {
+                    let data = walls.data(chunk);
+                    Some((
+                        data,
+                        LegacySpriteSet::load(data, walls.resource_flags(chunk)).ok()?,
+                    ))
+                });
             let mut images = Vec::new();
             let mut spans = Vec::new();
             let mut pixels = 0usize;

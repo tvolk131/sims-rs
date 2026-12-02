@@ -112,8 +112,16 @@ impl<'a> Painter<'a> {
                 let split_rooms = split.then(|| {
                     let i0 = half_inside(0);
                     let i1 = half_inside(1);
-                    let r0 = self.lot.room_at(index, [x * 16 + i0[0], y * 16 + i0[1]]);
-                    let r1 = self.lot.room_at(index, [x * 16 + i1[0], y * 16 + i1[1]]);
+                    let r0 = self.lot.room_at(
+                        index,
+                        [x * 16 + i0[0], y * 16 + i0[1]],
+                        self.camera.rotation,
+                    );
+                    let r1 = self.lot.room_at(
+                        index,
+                        [x * 16 + i1[0], y * 16 + i1[1]],
+                        self.camera.rotation,
+                    );
                     match (r0, r1) {
                         (Some(a), None) => (Some(a), Some(a)),
                         (None, Some(b)) => (Some(b), Some(b)),
@@ -166,8 +174,11 @@ impl<'a> Painter<'a> {
                     let byte = half_room
                         .and_then(|r| self.lot.room_lights.get(&r).copied())
                         .unwrap_or_else(|| {
-                            self.lot
-                                .light_at(index, [x * 16 + inside[0], y * 16 + inside[1]])
+                            self.lot.light_at(
+                                index,
+                                [x * 16 + inside[0], y * 16 + inside[1]],
+                                self.camera.rotation,
+                            )
                         });
                     let room_filter = split_rooms.and_then(|(r0, r1)| {
                         (r0 != r1).then_some(if half == 0 { r0 } else { r1 })?
@@ -245,7 +256,12 @@ impl<'a> Painter<'a> {
             .floor(0, zoom)
             .map_or(self.camera.zoom.tile_width() as usize, |img| img.width);
         let at = shadow_origin(self.camera, self.lot, [x, y], 1, tile_w);
-        let byte = self.lot.light_at(0, [x * 16 + 8, y * 16 + 8]);
+        // The pool takes the tile's light (0x4ada8b..0x4adaa9).
+        let byte = self.lot.light_at(
+            0,
+            view_tile_centre([x, y], self.camera.rotation),
+            self.camera.rotation,
+        );
         let lamps = if self.options.lighting {
             Self::lamps_at(self.lot, self.camera, 0, [x, y])
         } else {
@@ -401,8 +417,9 @@ impl<'a> Painter<'a> {
         if x0 >= x1 || y0 >= y1 {
             return;
         }
-        let center = [x * 16 + 8, y * 16 + 8];
-        let byte = self.lot.light_at(0, center);
+        // The light of the view tile's centre (0x4aef73..0x4aef90).
+        let center = view_tile_centre([x, y], self.camera.rotation);
+        let byte = self.lot.light_at(0, center, self.camera.rotation);
         let light = Light::from_byte(byte, self.lot.brightest());
         // `0x4c1f9d`–`0x4c1fb1`: ground depth + 0x50 (80 = `floor_base + 15`),
         // stepping row-by-row through `R[y - origin_y]` anchored at `at[1]`.
@@ -442,8 +459,12 @@ impl<'a> Painter<'a> {
             return;
         };
         let index = (level - 1) as usize;
-        let center = [x * 16 + 8, y * 16 + 8];
-        let byte = self.lot.light_at(index, center);
+        // The strength reads the tile's light (0x4b4499 at 0x4ae995): the
+        // light 0x467482 gives the view tile's centre (0x434c98 at
+        // 0x4ada8b, set at 0x4adaa9), which each split half's own light
+        // hands back once drawn (0x4ade27, 0x4ae046, 0x4ae4d5).
+        let center = view_tile_centre([x, y], self.camera.rotation);
+        let byte = self.lot.light_at(index, center, self.camera.rotation);
         let strength = i32::from(strength) + 255
             - Light::drawn_byte(byte, self.lot.brightest()).unwrap_or(255) as i32;
         let zoom = self.camera.zoom.index();
@@ -881,4 +902,18 @@ pub(super) fn floor_for_rotation(id: u16, level: i32, camera: u8, stored: u8) ->
     } else {
         id
     }
+}
+
+/// The point, in lot sixteenths, at the centre of tile `[x, y]` as the
+/// view at `rotation` has it (0x434c98 builds `tile << 4 | 8` in the
+/// view): (8, 8) sixteenths into the tile in the view, so 8 or 7 into it
+/// in the lot (`lot::first_half_holds`).
+fn view_tile_centre([x, y]: [i32; 2], rotation: u8) -> [i32; 2] {
+    let [fx, fy] = match rotation & 3 {
+        1 => [8, 7],
+        2 => [7, 7],
+        3 => [7, 8],
+        _ => [8, 8],
+    };
+    [x * 16 + fx, y * 16 + fy]
 }

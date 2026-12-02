@@ -1,4 +1,6 @@
 use sims_formats::family_file::FamilyFile;
+use sims_formats::family_history::FamilyHistory;
+use sims_formats::iff::Iff;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -211,4 +213,68 @@ fn reads_the_complete_collections_family_files() {
         }
     }
     assert!(charming > 0);
+}
+
+fn history_files(directory: &Path, files: &mut Vec<PathBuf>) {
+    for path in sorted_paths(directory) {
+        if path.is_dir() {
+            history_files(&path, files);
+        } else if path.extension().is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("FAM")
+                || (ext.eq_ignore_ascii_case("iff")
+                    && path
+                        .file_stem()
+                        .is_some_and(|stem| stem.eq_ignore_ascii_case("Neighborhood")))
+        }) {
+            files.push(path);
+        }
+    }
+}
+
+/// Every shipped `FAMh` (in `.FAM` files and `Neighborhood.iff`) decodes to
+/// its last byte and re-encodes byte-for-byte with the 0x4107ee writer.
+#[test]
+fn every_installed_family_history_round_trips() {
+    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
+        eprintln!("skipping: set SIMS_INSTALL to read the install's family histories");
+        return;
+    };
+    let mut files = Vec::new();
+    history_files(Path::new(&root), &mut files);
+    let (mut chunks, mut records, mut from_families) = (0, 0, 0);
+    let mut distinct = BTreeSet::new();
+    for path in &files {
+        let bytes = fs::read(path).unwrap();
+        let iff =
+            Iff::parse(bytes.clone()).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        for chunk in iff.chunks.iter().filter(|chunk| chunk.tag == *b"FAMh") {
+            let data = iff.data(chunk);
+            let history = FamilyHistory::parse(data)
+                .unwrap_or_else(|error| panic!("{} {}: {error}", path.display(), chunk.id));
+            assert_eq!(history.consumed, data.len(), "{}", path.display());
+            assert_eq!(history.to_bytes().unwrap(), data, "{}", path.display());
+            chunks += 1;
+            records += history.records.len();
+            distinct.insert(data.to_vec());
+        }
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("FAM"))
+            && let Some(history) = FamilyFile::parse(&bytes)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+                .parsed_history()
+                .unwrap()
+        {
+            assert_eq!(history.consumed, history.to_bytes().unwrap().len());
+            from_families += 1;
+        }
+    }
+    eprintln!(
+        "{} files, {chunks} FAMh chunks ({} distinct), {records} records, {from_families} via FamilyFile",
+        files.len(),
+        distinct.len()
+    );
+    assert_eq!(chunks, 45);
+    assert_eq!(distinct.len(), 5);
+    assert!(from_families > 0);
 }

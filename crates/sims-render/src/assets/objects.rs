@@ -91,7 +91,7 @@ impl Assets {
                 let iff = &self.files.get(&resource)?.iff;
                 let chunk = iff.get(b"SPR#", id)?;
                 let data = iff.data(chunk);
-                let set = LegacySpriteSet::parse(data).ok()?;
+                let set = LegacySpriteSet::load(data, iff.resource_flags(chunk)).ok()?;
                 let images = four(|i| {
                     set.decode_with_palette(data, i, &self.gray_palette)
                         .ok()
@@ -196,6 +196,7 @@ impl Assets {
                     direction,
                     zoom as u32 + 1,
                     &mut entry.palettes,
+                    self.global_palette.as_ref(),
                 )
             } else {
                 Vec::new()

@@ -100,15 +100,16 @@ pub(super) fn draw_roof_layer(
             .then(|| lot.halves.get(&[base_level as u8, tx as u8, ty as u8]))
             .flatten();
         let is_indoor_fine = |fx: i32, fy: i32| {
-            lot.room_at(level_idx, [tx * 16 + fx, ty * 16 + fy])
+            lot.room_at(level_idx, [tx * 16 + fx, ty * 16 + fy], 0)
                 .is_some_and(|r| !lot.outdoor_rooms.contains(&r))
         };
         for dx in 0..2 {
             for dy in 0..2 {
                 let sub = if let Some(halves) = split_halves {
-                    // Triangles 1 (`fy > fx`) and 3 (`fx > fy`) split along
-                    // ascending `(0,0)-(1,1)`; triangles 2 (`fx + fy > 16`)
-                    // and 4 (`fx + fy < 16`) split along descending `(1,0)-(0,1)`.
+                    // Triangles 3 (`fx > fy`) and 1 (the rest, the diagonal
+                    // too) split along ascending `(0,0)-(1,1)`; triangles 2
+                    // (`fx + fy > 16`) and 4 (the rest) along descending
+                    // `(1,0)-(0,1)` (0x4675f1, 0x46762c; rotation 0).
                     let ascending = halves.iter().any(|&(t, _)| t == 1 || t == 3);
                     let ox = dx as i32 * 8;
                     let oy = dy as i32 * 8;

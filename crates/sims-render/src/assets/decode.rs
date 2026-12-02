@@ -191,6 +191,23 @@ pub(super) fn cached_iff_palette(
         .clone()
 }
 
+/// The palette an `SPR#` set draws with (0x4c158b..0x4c15d5): the game's
+/// global palette (`GameData/GlobalCLUT.pal`, [`Assets`]'s
+/// `global_palette`) when [`LegacySpriteSet::uses_global_palette`], else
+/// the `PALT` its word names, from `iff`. None when that is missing: the
+/// load fails (0x4c15c5) and the sprite draws nothing.
+pub(super) fn legacy_palette(
+    iff: &Iff,
+    set: &LegacySpriteSet,
+    global: Option<&Arc<Palette>>,
+    cache: &mut BTreeMap<u16, Option<Arc<Palette>>>,
+) -> Option<Arc<Palette>> {
+    if set.uses_global_palette() {
+        return global.cloned();
+    }
+    cached_iff_palette(iff, set.palette_id()?, cache)
+}
+
 fn spr2_palette_id(set: &SpriteSet, frame: &[u8]) -> Option<u16> {
     let stored = u16::from_le_bytes([*frame.get(8)?, *frame.get(9)?]);
     let palette = if set.version == 1000 || stored == 0 || stored == 0xA3A3 {
@@ -240,6 +257,7 @@ pub(super) fn load_group_cached(
     direction: u32,
     zoom: u32,
     palettes: &mut BTreeMap<u16, Option<Arc<Palette>>>,
+    global: Option<&Arc<Palette>>,
 ) -> Vec<Part> {
     let Some(chunk) = iff.get(b"DGRP", group) else {
         return Vec::new();
@@ -256,68 +274,62 @@ pub(super) fn load_group_cached(
     else {
         return Vec::new();
     };
-    view_parts(iff, view, palettes)
+    view_parts(iff, view, palettes, global)
 }
 
 /// Decodes every sprite of one DGRP view into parts.
-pub(super) fn view_parts(
+fn view_parts(
     iff: &Iff,
     view: &DrawView,
     palettes: &mut BTreeMap<u16, Option<Arc<Palette>>>,
+    global: Option<&Arc<Palette>>,
 ) -> Vec<Part> {
-    let mut parts = Vec::new();
-    for s in &view.sprites {
-        let Ok(id) = u16::try_from(s.id) else {
-            continue;
-        };
-        // 0x4c8e0d looks for the id's SPR# (0x4c8e64) before its SPR2
-        // (0x4c8ed4); an SPR# that is there but unreadable draws nothing.
-        // An SPR# frame with a depth companion (501, 503 and 506) draws
-        // through the depth blitters (0x4c738b..0x4c73ce, 0x4ca62e and
-        // 0x4ca78f flipped): the companion's byte b gives the pixel depth
-        // T[b] + w10, drawn if not deeper than what is there, and 255 draws
-        // nothing. That is the SPR2 depth sprite's rule, so such a part
-        // becomes one. Without a companion it stays colour only (0x4c27c6).
-        let (frame, left, legacy_no_depth) = if let Some(chunk) = iff.get(b"SPR#", id) {
-            let data = iff.data(chunk);
-            let Ok(set) = LegacySpriteSet::parse(data) else {
-                continue;
-            };
-            let Some(left) = legacy_spr_frame_left(data, &set, s.frame as usize) else {
-                continue;
-            };
-            let Some(palt_id) = set.palette_id() else {
-                continue;
-            };
-            let Some(palette) = cached_iff_palette(iff, palt_id, palettes) else {
-                continue;
-            };
-            let Ok(f) = set.decode_drawn(data, s.frame as usize, &palette) else {
-                continue;
-            };
-            (f, left, set.depth_frame(s.frame as usize).is_none())
-        } else if let Some(chunk) = iff.get(b"SPR2", id) {
-            let Some(f) = decode_spr2_with_cache(iff.data(chunk), s.frame as usize, iff, palettes)
-            else {
-                continue;
-            };
-            (f, 0, false)
-        } else {
-            continue;
-        };
-        if frame.width == 0 || frame.height == 0 {
-            continue;
-        }
-        let image = Image::from(frame);
-        parts.push(Part {
-            offset: [s.x.saturating_add(left), s.y],
-            flip: s.flags & 1 != 0,
-            luminous: s.flags & 4 != 0,
-            legacy_no_depth,
-            object: s.object,
-            sprite: id,
-            image,
-        });
+    view.sprites
+        .iter()
+        .filter_map(|s| sprite_part(iff, s, palettes, global))
+        .collect()
+}
+
+/// Decodes one sprite of a DGRP view into a part, or None when it draws
+/// nothing. `global` is the game's global palette ([`legacy_palette`]).
+pub(super) fn sprite_part(
+    iff: &Iff,
+    s: &sims_formats::sprite::DrawSprite,
+    palettes: &mut BTreeMap<u16, Option<Arc<Palette>>>,
+    global: Option<&Arc<Palette>>,
+) -> Option<Part> {
+    let id = u16::try_from(s.id).ok()?;
+    // 0x4c8e0d looks for the id's SPR# (0x4c8e64) before its SPR2
+    // (0x4c8ed4); an SPR# that is there but unreadable draws nothing.
+    // An SPR# frame with a depth companion (501, 503 and 506) draws
+    // through the depth blitters (0x4c738b..0x4c73ce, 0x4ca62e and
+    // 0x4ca78f flipped): the companion's byte b gives the pixel depth
+    // T[b] + w10, drawn if not deeper than what is there, and 255 draws
+    // nothing. That is the SPR2 depth sprite's rule, so such a part
+    // becomes one. Without a companion it stays colour only (0x4c27c6).
+    let (frame, left, legacy_no_depth) = if let Some(chunk) = iff.get(b"SPR#", id) {
+        let data = iff.data(chunk);
+        let set = LegacySpriteSet::load(data, iff.resource_flags(chunk)).ok()?;
+        let left = legacy_spr_frame_left(data, &set, s.frame as usize)?;
+        let palette = legacy_palette(iff, &set, global, palettes)?;
+        let f = set.decode_drawn(data, s.frame as usize, &palette).ok()?;
+        (f, left, set.depth_frame(s.frame as usize).is_none())
+    } else {
+        let chunk = iff.get(b"SPR2", id)?;
+        let f = decode_spr2_with_cache(iff.data(chunk), s.frame as usize, iff, palettes)?;
+        (f, 0, false)
+    };
+    if frame.width == 0 || frame.height == 0 {
+        return None;
     }
-    parts
+    let image = Image::from(frame);
+    Some(Part {
+        offset: [s.x.saturating_add(left), s.y],
+        flip: s.flags & 1 != 0,
+        luminous: s.flags & 4 != 0,
+        legacy_no_depth,
+        object: s.object,
+        sprite: id,
+        image,
+    })
 }
