@@ -43,9 +43,9 @@ them, `lint --fix` applies them, and the lifter uses the same lint code to spell
 
 | Module | Items | Bytes |
 | --- | --- | --- |
-| `std::sim` | `is_child`, `is_adult` (age, person data 58, below or at least 18); `is_pet` (kind, person data 65, above 1); `is_person` (definition word 9 is `ObjectType::Person`); `is_visitor` / `is_resident` (visitor kind, person data 32, above 0 / 0); `is_hidden` (`ObjectFlags::Hidden`) | One compare node each. `me`, a Sim handle and `stack_obj` are read in place; another handle is copied first, as every foreign handle is. |
+| `std::sim` | `is_child`, `is_adult` (age, person data 58, below or at least 18); `is_pet` (kind, person data 65, above 1); `is_person` (definition word 9 is `ObjectType::Person`); `is_visitor` / `is_resident` (visitor kind, person data 32, above 0 / 0); `is_hidden` (`ObjectFlags::Hidden`) | One compare node each. `stack_obj` is read in place. So is `me` or a Sim handle, wherever every field the helper reads means the same on a Sim as on an object (not `kind` or `object_type`, which a Sim handle does not name). `self` is read in place unless the object has a state named like a field the helper reads (`state age`), in which case the helper reads a copy of the handle and so reads the engine's word. Any other handle is copied first, as every foreign handle is. |
 | `std::time` | `TICKS_PER_MINUTE` (30) and `TICKS_PER_HOUR` (1800); `is_day` / `is_dusk` / `is_night` / `is_dawn` (`world.time_of_day` is 0 / 1 / 2 / 3); `is_between_hours(start, end)` (`world.hour` from `start` to `end`, both included); `sleep_minutes(m)` and `sleep_hours(h)` | A tick is two game seconds (`sims-vm` `tick.rs`). Each predicate is one compare node, and `is_between_hours` is two. A sleep is a multiply into a local followed by one Idle node. The product wraps as an `i16`, so more than 1092 minutes or 18 hours wraps. A wrapping hour range holds no hour; the doc comment shows how to negate one. |
-| `std::rel` | `daily()`, `lifetime()` (`me` toward `stack_obj`); `daily_to_me()`, `lifetime_to_me()`; `adjust_mutual(delta)` and `adjust_mutual_lifetime(delta)` (both directions, `me`'s first); `is_friend(threshold)` (each direction's daily value is at least `threshold`) | One Relationship node per read or write. The VM does not clamp, so sums wrap as `i16`s, and a missing row reads 0. |
+| `std::rel` | `daily()`, `lifetime()` (`me` toward `stack_obj`); `daily_to_me()`, `lifetime_to_me()`; `adjust_mutual(delta)` and `adjust_mutual_lifetime(delta)` (both directions, `me`'s first); `is_friend(threshold)` (each direction has a row whose daily value is at least `threshold`) | One Relationship node per read or write. The VM does not clamp, so sums wrap as `i16`s. A plain read or write of a missing row creates it (zeros) first, so `daily()` and the others read 0 there. `is_friend` reads with `try_get` (flag 1), `me`'s direction first: a missing row is no friend, and nothing is created, as in the engine's own friend count. |
 | `std::rng` | `next(n)`, `range(lo, hi)`, `one_in(n)`, `coin_flip()`, `jitter(base, spread)` | One Random Number node per draw, into a local of the helper's own, in call order. As a condition, `one_in(n)` (and `std::math::chance_percent`) is the draw plus one compare, the bytes of a hand-written draw into a fresh local that is tested at once. |
 
 The other modules (`std::{motives, flags, math, budget, prelude}`) get no additions. The
@@ -58,6 +58,15 @@ All three are `Warning` with a `MachineApplicable` fix. They add their `use std:
 import, merged into an existing plain import of the same module (`use std::sim::{is_child,
 is_pet};`) and never duplicated. A file that is fixed once reports nothing a second time.
 
+- **Imports:** Existing `use` lines keep their order, because the loader binds imports in
+  order: a glob skips a name an earlier line bound, and a later explicit import of a name a
+  glob bound is a duplicate. A new name is merged into the module's first plain import in
+  place, and other new lines go after the block. `lint`'s byte trials insert imports the same
+  way as the exported fix (`apply_fix_plan_raw`), so a proposed fix is exactly the text that
+  was built.
+- **Names that shadow a helper:** The file's own functions, trees and templates' members take a
+  bare call before any import. A helper so named is never proposed, even where its `std`
+  import is present.
 - **`prefer_std_sim` and `prefer_std_time`:** Byte-identical (`SameBytes`), proposed by plain
   `lint`, and applied by `lint --fix` and by both lift modes.
   - **Matches:** age `< 18` / `>= 18`, kind `> 1`, object type `== 2`, visitor kind `> 0` /
@@ -73,8 +82,10 @@ is_pet};`) and never duplicated. A file that is fixed once reports nothing a sec
   - **Shape:** `let c: i16;`, then `random(&mut c, R)[?];` with the `if` on the next line. The
     `if` tests `c == 0` / `c != 0` / `!(c == 0)` (giving `one_in(R)`, `coin_flip()` for 2, and
     their negations), or `c < p` / `c >= p` with `R == 100` (giving `chance_percent(p)`).
-  - **The cell's next mention**, in source order after the test, must be a write, or there must
-    be none.
+  - **Nothing else reads the cell:** every other mention must be a write (`c = ..`, or another
+    draw), so the drawn value is dead after the test on every path and around any loop. A body
+    with a `raw { }` block, or one that names `local[N]` (which may alias the cell's frame
+    word), is skipped.
   - **The `let`** goes with the draw when nothing else names the cell. A `#[slot(N)]` local
     keeps its `let`, so it is rewritten only where the body names it elsewhere.
 

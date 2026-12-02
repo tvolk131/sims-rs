@@ -14301,7 +14301,8 @@ fn draw_sites(body: &[V2Stmt]) -> (DrawSites, bool) {
 /// Each added single-name import of a module is folded into that module's first plain import
 /// (`use std::sim::is_child;` into `use std::sim::{is_adult, is_pet};` reads `use
 /// std::sim::{is_adult, is_child, is_pet};`, names sorted). The other added lines follow, sorted,
-/// one line per module. Lines with an alias, a glob or a nested group are kept as written.
+/// one line per module. Lines with an alias, a glob or a nested group are kept as written. A
+/// block with no glob, whose order binds nothing differently, is sorted.
 fn merge_use_lines(existing: &[&str], added: &BTreeSet<&str>) -> Vec<String> {
     let plain = |n: &str| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     let parse = |l: &str| -> Option<(String, Vec<String>)> {
@@ -14331,7 +14332,9 @@ fn merge_use_lines(existing: &[&str], added: &BTreeSet<&str>) -> Vec<String> {
             format!("use {module}::{{{}}};", names.join(", "))
         }
     };
-    let mut lines: Vec<(String, Option<(String, BTreeSet<String>)>)> = existing
+    // Each line, with its module and names where it is a plain import.
+    type UseLine = (String, Option<(String, BTreeSet<String>)>);
+    let mut lines: Vec<UseLine> = existing
         .iter()
         .map(|l| {
             let parsed = parse(l).map(|(m, names)| (m, names.into_iter().collect()));
@@ -14372,6 +14375,11 @@ fn merge_use_lines(existing: &[&str], added: &BTreeSet<&str>) -> Vec<String> {
     let mut tail: BTreeSet<String> = new_other;
     tail.extend(new_groups.iter().map(|(m, names)| render(m, names)));
     out.extend(tail);
+    // Only a glob makes the order matter: without one, the block is sorted.
+    if !out.iter().any(|l| l.contains('*')) {
+        out.sort();
+        out.dedup();
+    }
     out
 }
 
