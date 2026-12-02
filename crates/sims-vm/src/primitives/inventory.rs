@@ -342,24 +342,14 @@ impl Machine<'_, '_> {
             .map(|(index, item)| (index, item.count))
     }
 
-    /// The ID of the first neighborhood record whose GUID (+4, 0x5ed65e)
-    /// matches `guid` (0x42571f), or None. As a port guard, a record whose
-    /// GUID has no registered definition fails loudly; normal neighborhood
-    /// loading already rejects such records.
+    /// The ID of the first neighborhood record whose GUID (+4, `0x5ed65e`)
+    /// matches `guid` (`0x42571f`), or None. `0x42571f` only reads `[record + 4]`
+    /// and never dereferences `[record + 8]` (`record->def`).
     pub(crate) fn linked_record(&self, guid: u32) -> Result<Option<i16>, Trap> {
         if guid == 0 {
             return Ok(None);
         }
         for record in self.world.neighbors.slots.iter().flatten() {
-            if crate::interpreter::object_definition(self.catalog, self.world, record.guid)
-                .is_none()
-            {
-                return Err(Trap::unsupported(format!(
-                    "neighbor {} has the GUID 0x{:08X}, which no definition has; the original \
-                     compares the GUID of the definition the record is linked to",
-                    record.id, record.guid
-                )));
-            }
             if record.guid == guid {
                 return Ok(Some(record.id));
             }

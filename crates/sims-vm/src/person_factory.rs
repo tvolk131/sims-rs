@@ -304,20 +304,16 @@ impl Interpreter<'_> {
         let id = (1..=i16::MAX as u16)
             .find(|id| !world.objects.contains_key(id))
             .ok_or_else(|| fail(0, Trap::unsupported("no unused object ID".into())))?;
-        let factory = Interpreter {
-            making_person: Some(id),
-            ..inner
-        };
-        let words = factory
+        let words = inner
             .machine(world, id, 0, false)
             .construct(guid, true)
             .map_err(|trap| fail(id, trap))?;
-        // The person joins the end of the person vector. A load's people
-        // keep its order, and Set To Next in tick 409 of the Goth house
-        // shows a person made at run time coming after them; when in the
-        // making the original appends it is not read, so while the
-        // factory runs scripts a walk of the vector traps
-        // ([`Interpreter::making_person`]).
+        // 0x440e05 calls RegisterObject (0x4434cd) before the post-constructor
+        // (0x440e22, vtable[0x3c]), date stamp (0x440e28 -> 0x431df3), and
+        // reset (0x440e37, vtable[0x40], which runs Init and dispatches the
+        // tick-zero update through vtable[0x14] at 0x431d7f). Inside
+        // RegisterObject, 0x4436b8..0x4436d9 (`dynamic_cast<cXPerson*>`)
+        // immediately appends the person to the lot's person vector ([lot + 0x84]).
         world.people.push(id);
         // The post-constructor.
         let mut draws = Draws {
@@ -326,13 +322,13 @@ impl Interpreter<'_> {
         };
         build_skeleton(skeleton, &mut draws, &mut world.skeleton_files)
             .map_err(|trap| fail(id, trap))?;
-        factory
+        inner
             .attach_neighbor(world, id)
             .map_err(|trap| fail(id, trap))?;
-        factory
+        inner
             .default_traits_if_low(world, id)
             .map_err(|trap| fail(id, trap))?;
-        factory.construction_reset(world, id, words)?;
+        inner.construction_reset(world, id, words)?;
         let object = world
             .objects
             .get_mut(&id)

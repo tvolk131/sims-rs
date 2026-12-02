@@ -1188,14 +1188,14 @@ impl Interpreter<'_> {
         let room = datum(world, person, ROOM).map_err(fail)?;
         if !world.rooms.rooms.contains_key(&room) {
             drop_candidates(ctx);
-            return Ok(SlotRoute::Answer(0));
+            return Ok(SlotRoute::NoWay);
         }
         path.clear();
         if !self.plan(world, ctx, path)? {
             // 0x45c4c7: no way; the candidates are dropped (0x481898) and
             // the answer is 0.
             drop_candidates(ctx);
-            return Ok(SlotRoute::Answer(0));
+            return Ok(SlotRoute::NoWay);
         }
         let chosen = usize::try_from(ctx.chosen)
             .ok()
@@ -1220,7 +1220,7 @@ impl Interpreter<'_> {
                 .sit_in(world, person, chosen.word_c, kind)
                 .map_err(fail)?;
             drop_candidates(ctx);
-            if answer == SlotRoute::Answer(0) {
+            if answer == SlotRoute::NoWay {
                 ctx.result = 5;
             }
             return Ok(answer);
@@ -1253,7 +1253,7 @@ impl Interpreter<'_> {
                         last[0].wrapping_add(along[0]),
                         last[1].wrapping_add(along[1]),
                     ];
-                    return Ok(SlotRoute::Answer(finish(path, last, next)));
+                    return Ok(finish(path, last, next));
                 }
                 i32::from(datum(world, person, DIRECTION).map_err(fail)?)
             }
@@ -1262,7 +1262,7 @@ impl Interpreter<'_> {
             // own place.
             -1 | -2 => {
                 let toward = if low_flags && ctx.slot.flags & 0x100 != 0 {
-                    return Ok(SlotRoute::Answer(finish(path, last, to)));
+                    return Ok(finish(path, last, to));
                 } else if !low_flags && to == last {
                     i32::from(datum(world, ctx.target, DIRECTION).map_err(fail)?)
                 } else {
@@ -1283,11 +1283,11 @@ impl Interpreter<'_> {
         // 0x45c5fb: the last step is one tile from the path's end in that
         // direction (0x42228a).
         let [dx, dy] = step(dir);
-        Ok(SlotRoute::Answer(finish(
+        Ok(finish(
             path,
             last,
             [last[0].wrapping_add(dx), last[1].wrapping_add(dy)],
-        )))
+        ))
     }
 
     /// The answer for a candidate beside a seat (0x45c430 to 0x45c4a6),
@@ -1304,17 +1304,17 @@ impl Interpreter<'_> {
             .ok()
             .filter(|id| *id > 0 && world.objects.contains_key(id))
         else {
-            return Ok(SlotRoute::Answer(0));
+            return Ok(SlotRoute::NoWay);
         };
         let tree = self.function_tree(world, seat, SIT);
         if tree == 0 {
-            return Ok(SlotRoute::Answer(0));
+            return Ok(SlotRoute::NoWay);
         }
         if capture(world, person)?.container == Some(seat) {
-            return Ok(SlotRoute::Answer(1));
+            return Ok(SlotRoute::InSeat);
         }
         if kind > 1 {
-            return Ok(SlotRoute::Answer(0));
+            return Ok(SlotRoute::NoWay);
         }
         Ok(SlotRoute::Sit { seat, tree })
     }
@@ -1324,9 +1324,12 @@ impl Interpreter<'_> {
 /// ([`Interpreter::route_to_slot`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SlotRoute {
-    /// The answer: 0 for no way, 1 for a person already in the chosen
-    /// seat, 2 for a route ready to walk.
-    Answer(i32),
+    /// `0`: no way to reach the slot.
+    NoWay,
+    /// `1`: the person is already sitting in the chosen seat.
+    InSeat,
+    /// `2`: a path is ready to walk.
+    Walk,
     /// The person is to sit in `seat`: its Sit tree `tree` is pushed on
     /// the person's thread, as the person's virtual function 0x34 does
     /// with no arguments and no flag (0x45c49d). Pushed, the answer is 3;
@@ -1344,12 +1347,12 @@ fn drop_candidates(ctx: &mut Context) {
 /// The end of planning a route to a slot (0x45c60e): a last point other
 /// than the path's end is added (0x45f659) and the route is ready (2);
 /// the path's end itself gives 0.
-fn finish(path: &mut Vec<[i32; 2]>, last: [i32; 2], next: [i32; 2]) -> i32 {
+fn finish(path: &mut Vec<[i32; 2]>, last: [i32; 2], next: [i32; 2]) -> SlotRoute {
     if next == last {
-        return 0;
+        return SlotRoute::NoWay;
     }
     path.push(next);
-    2
+    SlotRoute::Walk
 }
 
 /// Keeps a random choice of the candidates when there are more than the
@@ -1519,9 +1522,9 @@ mod tests {
     #[test]
     fn a_route_to_a_slot_ends_with_a_point_other_than_its_end() {
         let mut path = vec![[0, 0], [16, 0]];
-        assert_eq!(finish(&mut path, [16, 0], [16, 0]), 0);
+        assert_eq!(finish(&mut path, [16, 0], [16, 0]), SlotRoute::NoWay);
         assert_eq!(path, [[0, 0], [16, 0]]);
-        assert_eq!(finish(&mut path, [16, 0], [16, 16]), 2);
+        assert_eq!(finish(&mut path, [16, 0], [16, 16]), SlotRoute::Walk);
         assert_eq!(path, [[0, 0], [16, 0], [16, 16]]);
     }
 

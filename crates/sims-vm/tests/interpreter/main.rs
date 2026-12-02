@@ -15,6 +15,7 @@ mod debug;
 mod deletion;
 mod dialog_tokens;
 mod dynamic_group;
+mod edge_cases_pass2;
 mod expression;
 mod factory;
 mod find_best_object;

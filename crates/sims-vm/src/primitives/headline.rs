@@ -256,7 +256,8 @@ impl Machine<'_, '_> {
     }
 
     /// The frame count of headline sprite `sprite`: its count in the
-    /// headlines' sprite cache (0x4c8deb), divided by three.
+    /// headlines' sprite cache (`0x4c8deb` -> `0x41caf9` -> `0x41bab1`,
+    /// matching by raw 16-bit chunk ID `sprite as u16`), divided by three.
     fn sprite_frames(&self, sprite: i16) -> Result<i32, Trap> {
         Ok(self
             .program
@@ -268,12 +269,7 @@ impl Machine<'_, '_> {
                      sprites ({ICON_FILE}) were not read"
                 ))
             })?
-            .get(&u16::try_from(sprite).map_err(|_| {
-                Trap::unsupported(format!(
-                    "Set Balloon/Headline showing sprite {sprite}: looking up a negative \
-                     sprite ID (0x4c8deb) is not ported"
-                ))
-            })?)
+            .get(&(sprite as u16))
             .copied()
             .unwrap_or(0)
             / 3)

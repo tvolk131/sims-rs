@@ -125,11 +125,6 @@ impl Machine<'_, '_> {
         if !stands_on_lot(self.world, target)? {
             return Ok(false);
         }
-        if self.catalog.object(FIRE).is_none() {
-            return Err(Trap::unsupported(format!(
-                "Burn with no fire type (0x{FIRE:08X}) in the content"
-            )));
-        }
         let object = self.burn_object(target)?;
         let [mut p0, mut p1, level] = object.position;
         let facing = datum(object, FACING)?;
@@ -395,9 +390,14 @@ impl Machine<'_, '_> {
     }
 
     /// A fire, made by the factory (0x440b2d), its Init and first turn
-    /// run. The original takes the false branch when the factory gives 0;
-    /// the port's factory faults instead, which fails loudly here.
+    /// run. `0x44d9d6` resolves `FIRE` via `0x43ac10`, which returns null
+    /// without faulting until `0x440b44` dereferences it here.
     fn make_fire(&mut self) -> Result<u16, Trap> {
+        if self.catalog.object(FIRE).is_none() {
+            return Err(Trap::unsupported(format!(
+                "Burn with no fire type (0x{FIRE:08X}) in the content (0x440b44 dereferences null)"
+            )));
+        }
         self.interpreter()
             .create(self.world, FIRE)
             .map_err(|fault: crate::fault::Fault| fault.unsupported_in("Burn making a fire"))
