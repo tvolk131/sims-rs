@@ -470,7 +470,7 @@ fn inform_hearing(
 /// coordinate is below 3 outdoors (room 2) and the rest an indoor room
 /// nobody is in (1); the last neighbor record's person is of kind 0
 /// (word 65).
-fn indoors_and_out(fx: &mut Fixture) {
+pub(crate) fn indoors_and_out(fx: &mut Fixture) {
     let record = fx.world.neighbors.slots.len();
     fx.world.neighbors.slots[record - 1].as_mut().unwrap().data[65] = 0;
     fx.world.rooms.rooms.clear();

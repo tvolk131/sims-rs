@@ -422,24 +422,29 @@ impl Machine<'_, '_> {
         self.stack_record(id)?;
         let active_id = self.world.globals.get(9).copied().unwrap_or(0);
         if active_id == 0 {
-            let fam0 = self.world.families.iter().find(|f| f.id == 0);
-            let holds_family_zero = fam0.is_some_and(|f| {
-                self.active_family
-                    .is_none_or(|active| active == f.members.as_slice())
-            });
-            if !holds_family_zero {
-                return Err(Trap::unsupported(
-                    "Generic Sims Call 4 with global 9 at 0: which family the game holds \
-                     (game +0x10) is not kept"
-                        .into(),
-                ));
-            }
-            // The held family is `world.families` family 0: drop any initial
-            // snapshot slice so subsequent calls and readers in this turn
-            // observe the mutated family 0 roster live.
-            self.active_family = None;
+            self.hold_family_zero(4)?;
         }
         self.join_family_with_id(id, active_id)
+    }
+
+    /// For a join into family 0 while global 9 is 0: the family the game
+    /// holds (game +0x10) must be `world.families` family 0, whose roster
+    /// the join then changes. Any held snapshot of it is dropped so that
+    /// later calls and readers in this turn see the changed roster live.
+    fn hold_family_zero(&mut self, routine: u8) -> Result<(), Trap> {
+        let fam0 = self.world.families.iter().find(|f| f.id == 0);
+        let holds_family_zero = fam0.is_some_and(|f| {
+            self.active_family
+                .is_none_or(|active| active == f.members.as_slice())
+        });
+        if !holds_family_zero {
+            return Err(Trap::unsupported(format!(
+                "Generic Sims Call {routine} with global 9 at 0: which family the game holds \
+                 (game +0x10) is not kept"
+            )));
+        }
+        self.active_family = None;
+        Ok(())
     }
 
     /// Routine 33 (0x450f8a): routine 4 with the family temp 0 names
@@ -449,9 +454,10 @@ impl Machine<'_, '_> {
     /// branch (0x450fd3), and the rest is routine 4's from the leave on
     /// (0x450fd9, joining 0x450ffb).
     ///
-    /// Temp 0 of 0 names family 0, which the port keeps only as the held
-    /// family's roster ([`crate::person_factory::family_zero_members`]),
-    /// not as a family of the neighborhood's list: that fails loudly.
+    /// Temp 0 of 0 names family 0 of the neighborhood's list, which the
+    /// loader always keeps in `world.families`. While global 9 is 0 that
+    /// is also the family the game holds, as for routine 4; a held roster
+    /// that differs from it fails loudly.
     fn join_family_in_temp(&mut self) -> Result<bool, Trap> {
         let id = self.frame()?.stack_object;
         self.stack_record(id)?;
@@ -460,12 +466,8 @@ impl Machine<'_, '_> {
             .temps
             .first()
             .ok_or_else(|| Trap::invalid("object has no temps".into()))?;
-        if family == 0 {
-            return Err(Trap::unsupported(
-                "Generic Sims Call 33 with temp 0 at 0: family 0 in the neighborhood's list \
-                 (0x425d69) is not kept"
-                    .into(),
-            ));
+        if family == 0 && self.world.globals.get(9).copied().unwrap_or(0) == 0 {
+            self.hold_family_zero(33)?;
         }
         self.join_family_with_id(id, family)
     }
@@ -506,6 +508,7 @@ impl Machine<'_, '_> {
         if self.world.families[target_place].members.contains(&guid) {
             return Ok(false);
         }
+        self.visitor_pass_can_run()?;
         self.world.families[target_place].members.push(guid);
         crate::person_factory::visitor_pass(self.program, self.world, self.active_family)?;
         if !self.world.families[target_place].members.contains(&guid) {
@@ -542,6 +545,39 @@ impl Machine<'_, '_> {
         }
         self.world.families[target_place].stale = true;
         Ok(true)
+    }
+
+    /// The checks the visitor pass ([`crate::person_factory::visitor_pass`])
+    /// makes before it changes anything, made just before a leave or join
+    /// changes anything, so that one the pass would fail leaves no
+    /// half-done leave or roster change behind. Neither changes global 9
+    /// or drops a family, so a pass that got through the leave gets
+    /// through the join.
+    fn visitor_pass_can_run(&self) -> Result<(), Trap> {
+        if !self
+            .world
+            .people
+            .iter()
+            .any(|id| self.world.objects.contains_key(id))
+        {
+            return Ok(());
+        }
+        let family = i32::from(self.world.globals.get(9).copied().unwrap_or(0));
+        if family == 0 {
+            if crate::person_factory::family_zero_members(self.active_family, self.world).is_none()
+            {
+                return Err(Trap::unsupported(
+                    "0x42a2b4: the visitor pass with global 9 at 0: which family the game holds \
+                     (game +0x10) is not kept"
+                        .into(),
+                ));
+            }
+        } else if !self.world.families.iter().any(|f| f.id == family) {
+            return Err(Trap::invalid(format!(
+                "global 9 names family {family}, which is gone"
+            )));
+        }
+        Ok(())
     }
 
     /// Routine 6 (0x44fc53): the neighbor the stack object names, by its
@@ -600,6 +636,7 @@ impl Machine<'_, '_> {
         else {
             return Ok(false);
         };
+        self.visitor_pass_can_run()?;
         let live = self.world.people.iter().copied().find(|person| {
             self.world
                 .objects
@@ -832,12 +869,22 @@ impl Machine<'_, '_> {
                  ends or resets its own running action mid-tree (0x45e814, 0x45ec3d)"
             )));
         }
+        // The running person's action before the broadcast: a cancel the
+        // broadcast runs (a nested tree, or another person's) may still end
+        // or replace it, which this frame cannot carry on from.
+        let active = self.me()?.person.as_ref().map(|p| p.active.clone());
         self.interpreter()
             .drop_references(self.world, target)
             .map_err(|fault| fault.unsupported_in("Generic Sims Call 13 (0x444306)"))?;
-        if !self.world.objects.contains_key(&me) {
+        let Some(after) = self.world.objects.get(&me) else {
             return Err(Trap::unsupported(format!(
                 "Generic Sims Call 13: a cancel deleted the running object {me}"
+            )));
+        };
+        if after.person.as_ref().map(|p| &p.active) != active.as_ref() {
+            return Err(Trap::unsupported(format!(
+                "Generic Sims Call 13: letting go of object {target} ended or replaced running \
+                 person {me}'s action mid-tree (0x45e814, 0x45ec3d)"
             )));
         }
         Ok(())

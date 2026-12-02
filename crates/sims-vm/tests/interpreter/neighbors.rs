@@ -2084,9 +2084,57 @@ fn generic_call_33_checks_the_record_then_the_family() {
     assert_eq!(fx.world.families, families);
     assert_eq!(fx.world.neighbors.get(2).unwrap().data, record);
     assert_eq!(fx.sim().person.as_ref().unwrap().data, person);
-    // Family 0 is not kept as a family of the neighborhood's list.
+    // Nor with ID 0, while the list holds no family 0.
+    assert_eq!(join_family_in_temp(&mut fx, 2, 0), Ok(false));
+    assert_eq!(fx.world.families, families);
+}
+
+#[test]
+fn generic_call_33_joins_family_0_of_the_neighborhood() {
+    // Temp 0 of 0 names the list's family 0 (0x425d69), which the loader
+    // always keeps: the record leaves family 5 and joins it.
+    let mut fx = leaving();
+    fx.world.families.push(family(0, 0, &[ANNE]));
+    for family in &mut fx.world.families {
+        family.stale = false;
+    }
+    assert_eq!(join_family_in_temp(&mut fx, 2, 0), Ok(true));
+    assert_eq!(fx.world.families[2].members, [ANNE, SIM_GUID]);
+    assert!(fx.world.families[2].stale);
+    assert_eq!(fx.world.families[1].members, [ANNE, SIM_GUID]);
+    assert_eq!(fx.world.neighbors.get(2).unwrap().data[FAMILY], 0);
+    // While global 9 is 0 family 0 is also the held family, as for
+    // routine 4; with no family 0 to hold that fails loudly.
+    let mut fx = leaving();
+    fx.world.globals[9] = 0;
+    let families = fx.world.families.clone();
     assert!(matches!(
         trap(join_family_in_temp(&mut fx, 2, 0)),
-        sims_vm::TrapKind::Unsupported(m) if m.contains("0x425d69")
+        sims_vm::TrapKind::Unsupported(m) if m.contains("Generic Sims Call 33")
     ));
+    assert_eq!(fx.world.families, families);
+}
+
+#[test]
+fn a_join_the_visitor_pass_would_fail_changes_nothing() {
+    // Global 9 names a family that is gone: the visitor pass (0x42a2b4)
+    // that follows the leave and the join would fail, so neither starts.
+    for routine in [33, 6] {
+        let mut fx = leaving();
+        fx.world.globals[9] = 3;
+        let families = fx.world.families.clone();
+        let record = fx.world.neighbors.get(2).unwrap().data.clone();
+        let person = fx.sim().person.as_ref().unwrap().data.clone();
+        fx.sim_mut().temps[0] = 7;
+        assert!(
+            matches!(
+                trap(sim_runs(&mut fx, 1, [routine, 0, 0, 0, 0, 0, 0, 0], 2)),
+                sims_vm::TrapKind::Invalid(_)
+            ),
+            "routine {routine}"
+        );
+        assert_eq!(fx.world.families, families, "routine {routine}");
+        assert_eq!(fx.world.neighbors.get(2).unwrap().data, record);
+        assert_eq!(fx.sim().person.as_ref().unwrap().data, person);
+    }
 }
