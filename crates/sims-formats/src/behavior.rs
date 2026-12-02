@@ -257,6 +257,22 @@ pub struct InteractionTable {
     pub interactions: Vec<Interaction>,
 }
 impl InteractionTable {
+    /// Reads a `TTAB` as Sims.exe 1.91 loads one (0x475a9c, 0x475cc0).
+    ///
+    /// The header is the entry count and the version; from version 9 a
+    /// byte follows that turns on field compression. Each entry is then
+    /// read by 0x475f37:
+    ///
+    /// - From version 6, by 0x475f57: action and test words, then motive
+    ///   count, flags, string index, attenuation code, attenuation (a
+    ///   float), autonomy threshold and joining index (dwords), then the
+    ///   minimum, delta and personality words of each motive. Version 7
+    ///   also links the strings to a `TTAs` resource, which reads no bytes
+    ///   here.
+    /// - Before version 6, by 0x47603d (see `before_version_6`).
+    ///
+    /// Version 10 adds a second flags dword after the motives, which 1.91
+    /// does not read. Versions above 10 are refused.
     pub fn parse(data: &[u8]) -> Result<Self> {
         let mut r = Reader::new(data);
         let count = r.u16()? as usize;
@@ -264,8 +280,8 @@ impl InteractionTable {
             // The original's reader (0x475cc0) reads the version whatever
             // the count, and an empty table loads with no entries. A chunk
             // that ends before the version word is read past its end by
-            // the original (0x464917), so it is rejected here; the install
-            // has none.
+            // the original (0x464917), so it is rejected here. The install
+            // has two such chunks, both of length 0.
             let version = r.u16()?;
             return Ok(Self {
                 version,
@@ -273,8 +289,15 @@ impl InteractionTable {
             });
         }
         let version = r.u16()?;
-        if !(4..=10).contains(&version) {
+        if version > 10 {
             return r.fail(format!("unsupported TTAB version {version}"));
+        }
+        if version < 6 {
+            let interactions = before_version_6(&mut r, count, version)?;
+            return Ok(Self {
+                version,
+                interactions,
+            });
         }
         let compressed = version >= 9 && r.u8()? == 1;
         let mut fields = Fields {
@@ -290,10 +313,8 @@ impl InteractionTable {
             1
         } else if version > 9 {
             36
-        } else if version > 6 {
-            32
         } else {
-            28
+            32
         };
         if count > remaining / min_entry_bytes {
             return r.fail("impossible TTAB entry count");
@@ -308,23 +329,15 @@ impl InteractionTable {
             }
             let flags = fields.read(32)?;
             let string_index = fields.read(32)?;
-            let attenuation_code = if version > 6 { fields.read(32)? } else { 0 };
+            let attenuation_code = fields.read(32)?;
             let attenuation = f32::from_bits(fields.read(32)?);
             let autonomy = fields.read(32)?;
             let joining_index = fields.read(32)? as i32;
             let mut advertisements = Vec::with_capacity(motives);
             for _ in 0..motives {
-                let minimum = if version > 6 {
-                    fields.read(16)? as i16
-                } else {
-                    0
-                };
+                let minimum = fields.read(16)? as i16;
                 let delta = fields.read(16)? as i16;
-                let personality = if version > 6 {
-                    fields.read(16)? as u16
-                } else {
-                    0
-                };
+                let personality = fields.read(16)? as u16;
                 advertisements.push(MotiveAdvertisement {
                     minimum,
                     delta,
@@ -350,6 +363,119 @@ impl InteractionTable {
             interactions,
         })
     }
+}
+/// The motive slots of an entry made by the table (0x4755a7, whose two
+/// callers, 0x43d79e and 0x456a02, both push 16). An entry made by the
+/// entry constructor (0x475e23) has this many advertisements, each zero.
+/// A reader before version 6 fills them in; from version 6 the file's
+/// count replaces it.
+const MOTIVE_SLOTS: usize = 16;
+
+/// The entries of a table before version 6, as 0x47603d reads them.
+///
+/// Each entry starts from the constructor's defaults (0x475e23): test 0,
+/// flags 0, attenuation code 3, autonomy threshold 50, joining index -1,
+/// and [`MOTIVE_SLOTS`] zero advertisements. The constructor leaves the
+/// string index and the attenuation float unwritten. Before version 4 the
+/// table reader sets the string index to the entry's place (0x475dff);
+/// from version 4 the entry's own dword does. Only code 0 reads the
+/// attenuation float (0x475ec6), so 0.0 stands in for it in versions 0
+/// and 1. Words
+/// are read as signed, and a motive count below 1 reads no motives.
+///
+/// - Version 0: action, motive count, then (motive, value) word pairs.
+/// - Version 1: as 0 with the test word after the action.
+/// - Version 2: action, test, motive count, attenuation (float, code 0),
+///   a word that is read and dropped, then one value word per motive.
+/// - Version 3: action, test, motive count, flags (a word, sign-extended),
+///   attenuation (code 0), then one value word per motive.
+/// - Version 4: action, test, motive count, flags and string index
+///   (dwords), attenuation (code 0), autonomy threshold (a dword), then
+///   one value word per motive.
+/// - Version 5: as 4 with the joining index (a dword) after the autonomy
+///   threshold.
+///
+/// A value word sets the motive's delta to the value less its minimum,
+/// which is 0 here. From version 2, values past the 16th are read and
+/// dropped. Versions 0 and 1 name each motive and do not check the index;
+/// the original then writes outside the entry's slots, so an index
+/// outside 0..16 is refused here.
+fn before_version_6(r: &mut Reader, count: usize, version: u16) -> Result<Vec<Interaction>> {
+    // The fewest bytes an entry of each version takes.
+    let least = [4, 6, 12, 12, 22, 26][usize::from(version)];
+    if count > r.remaining() / least {
+        return r.fail("impossible TTAB entry count");
+    }
+    let mut interactions = Vec::with_capacity(count);
+    for place in 0..count {
+        let mut entry = Interaction {
+            action: r.u16()?,
+            test: 0,
+            string_index: if version < 4 { place as u32 } else { 0 },
+            flags: 0,
+            autonomy: 50,
+            attenuation_code: if version < 2 { 3 } else { 0 },
+            attenuation: 0.0,
+            joining_index: -1,
+            motives: vec![
+                MotiveAdvertisement {
+                    minimum: 0,
+                    delta: 0,
+                    personality: 0,
+                };
+                MOTIVE_SLOTS
+            ],
+            flags2: 0,
+        };
+        if version > 0 {
+            entry.test = r.u16()?;
+        }
+        let motives = r.i16()?;
+        if version < 2 {
+            for _ in 0..motives {
+                let motive = r.i16()?;
+                let value = r.i16()?;
+                let Some(slot) = usize::try_from(motive)
+                    .ok()
+                    .and_then(|m| entry.motives.get_mut(m))
+                else {
+                    return r.fail(format!(
+                        "TTAB version {version} motive {motive} is outside the entry's \
+                         {MOTIVE_SLOTS} slots"
+                    ));
+                };
+                slot.delta = value.wrapping_sub(slot.minimum);
+            }
+        } else {
+            match version {
+                2 => {
+                    entry.attenuation = r.f32()?;
+                    r.u16()?;
+                }
+                3 => {
+                    entry.flags = r.i16()? as i32 as u32;
+                    entry.attenuation = r.f32()?;
+                }
+                _ => {
+                    entry.flags = r.u32()?;
+                    entry.string_index = r.u32()?;
+                    entry.attenuation = r.f32()?;
+                    entry.autonomy = r.u32()?;
+                    if version == 5 {
+                        entry.joining_index = r.i32()?;
+                    }
+                }
+            }
+            for motive in 0..usize::try_from(motives).unwrap_or(0) {
+                let value = r.i16()?;
+                if let Some(slot) = entry.motives.get_mut(motive) {
+                    slot.delta = value.wrapping_sub(slot.minimum);
+                }
+            }
+        }
+        interactions.push(entry);
+    }
+    Ok(interactions)
 }
 struct Fields<'a> {
     data: &'a [u8],

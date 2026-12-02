@@ -1022,6 +1022,85 @@ fn free_will_off_visitor_with_global_9_at_0_and_no_held_family_fails_loudly() {
     }
 }
 
+/// Sets the lamp table's entry 1 (menu 5) check tree to `test`.
+fn set_check(fx: &mut Fixture, test: u16) {
+    table_mut(fx).interactions[1].test = test;
+}
+
+fn table_mut(fx: &mut Fixture) -> &mut InteractionTable {
+    fx.program
+        .libraries
+        .get_mut(&LAMP_FILE)
+        .unwrap()
+        .interactions
+        .get_mut(&TABLE)
+        .unwrap()
+        .as_mut()
+        .unwrap()
+}
+
+#[test]
+fn a_table_before_version_7_is_chosen_from_as_any_other() {
+    // sims-formats reads every version 0..=10 as 1.91 does (0x475cc0,
+    // 0x475f57, 0x47603d), so the scan uses a table of any version alike.
+    // The old guard refused versions below 7 as unsupported.
+    let run = |version: u16| {
+        let mut fx = lot(0x100);
+        table_mut(&mut fx).version = version;
+        let status = turn(&mut fx);
+        (
+            status,
+            fx.sim().data[20],
+            fx.world.lot_rng,
+            format!("{:?}", fx.world.objects),
+        )
+    };
+    let seven = run(7);
+    assert_eq!((seven.0, seven.1), (Status::Yielded, 5));
+    for version in 0..7 {
+        assert_eq!(run(version), seven, "version {version}");
+    }
+}
+
+#[test]
+fn a_check_tree_id_above_0x2328_or_negative_rules_its_entry_out_as_a_missing_tree() {
+    // 0x402154 compares the ID as a signed word with 0x100..=0x2328, so
+    // 0x2329..=0x7fff and 0x8000..=0xffff name no file even when the
+    // semi-global file holds a BHAV of that number; 0x401ffb finds no tree
+    // and the run fails as for a missing one (0x47484a, 0x4749a2).
+    let with_test = |test: u16| {
+        let mut fx = lot(0x100);
+        // A check that passes, wherever it is found.
+        fx.add(
+            SEMI_FILE,
+            test,
+            tree(vec![assign(
+                scope::TEMPS,
+                0,
+                scope::LITERAL,
+                1,
+                RETURN_TRUE,
+            )]),
+        );
+        set_check(&mut fx, test);
+        assert_eq!(turn(&mut fx), Status::Yielded);
+        fx
+    };
+    // The last ID in scope finds the semi-global's tree, which passes.
+    assert_eq!(with_test(0x2328).sim().data[20], 5);
+    let missing = with_test(4999);
+    for test in [0x2329, 0x7fff, 0x8000, 0xffff] {
+        let out_of_scope = with_test(test);
+        assert_eq!(out_of_scope.sim().data[20], 3, "{test:#x}");
+        assert_eq!(
+            format!("{:?}", out_of_scope.world.objects),
+            format!("{:?}", missing.world.objects),
+            "{test:#x}"
+        );
+        assert_eq!(out_of_scope.world.lot_rng, missing.world.lot_rng);
+    }
+}
+
 #[test]
 fn a_check_tree_id_below_0x100_rules_its_entry_out_as_a_missing_tree() {
     // The definition's tree scope resolves only 0x100..=0x2328 (0x402154),

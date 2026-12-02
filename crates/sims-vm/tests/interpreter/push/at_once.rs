@@ -249,6 +249,40 @@ fn an_action_run_at_once_that_fails_puts_my_priority_back() {
     assert_eq!(fx.sim().person.as_ref().unwrap().data[33], 7);
 }
 
+/// An action run at once whose tree ID is above 0x2328, or negative as a
+/// signed word, is skipped like a missing tree even when the semi-global
+/// file holds a tree of that number: 0x402154 resolves only
+/// 0x100..=0x2328, so 0x47484a fails to push it and the synchronous run
+/// returns false (0x4749b5).
+#[test]
+fn an_action_run_at_once_with_a_tree_id_out_of_scope_is_skipped() {
+    for id in [0x2328, 0x2329, 0x8000] {
+        let mut fx = menu_lot(vec![
+            entry(3, 0x100),
+            Interaction {
+                action: id,
+                ..entry(4, 4)
+            },
+        ]);
+        fx.add(
+            SEMI_FILE,
+            id,
+            tree(vec![assign(
+                scope::STACK_DATA,
+                23,
+                scope::LITERAL,
+                77,
+                RETURN_TRUE,
+            )]),
+        );
+        let interpreter = sims_vm::Interpreter::new(&fx.program, &fx.catalog, fx.stream);
+        assert_eq!(interpreter.order(&mut fx.world, SIM, LAMP, 4), Ok(Some(1)));
+        let ran = fx.world.objects[&LAMP].data[23] == 77;
+        assert_eq!(ran, id == 0x2328, "{id:#x}");
+        assert_eq!(fx.sim().person.as_ref().unwrap().data[33], 7);
+    }
+}
+
 /// A check tree run outside a listing, for a picked action that runs at
 /// once, runs at once (0x4749b5), which clears 0x6c4d6c (0x474a37): its
 /// Add/Change Action String names nothing and takes the true branch.

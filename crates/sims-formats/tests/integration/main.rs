@@ -9,5 +9,6 @@ mod boundaries;
 mod cc_resilience;
 mod family_file;
 mod iff_write;
+mod interaction_tables;
 mod neighborhood_file;
 mod object_functions;

@@ -857,7 +857,7 @@ Status key: **ported**, **dropped** (vision or salvage-audit), **to-mine** (see 
 | `region_path.rs`, `path_world.rs` | A* over goal-labelled rectangles, smoothing, free cost, step limit | ported | `crates/sims-vm/src/routing/search.rs:1-10,78-81` |
 | `portals.rs` | 0x46390f cost cache: 10001/1001/1101 sentinels, partner 0x4636ae, attempt and fail | ported, except the 0x46387c invalidation (#3) | `crates/sims-vm/src/routing/portals.rs:24-63,373-420` |
 | `lot_route.rs`, `lot_route/{search,geometry,obstacle,candidate,seat,live}.rs` | 0x4818af room rectangles and hard-prefix inflate 7; 0x482608 dynamic obstacles; 0x4823fa planner policy (bounded/unbounded pass, 0x482e70 result 3); 0x482861 goals | ported | `crates/sims-vm/src/routing/{rooms,planner}.rs` (`planner.rs:1-37` cites `lot_route/search.rs` and `geometry.rs`) |
-| `lot_route/{completion,portal,departure,retry,movement,animator,shoo}.rs` | 0x45ad63 state machine: portal dispatch 0x45c7c2, completion states 7 and 8, stand dispatch | mostly ported. Kept as reference for the branches `go_to_slot.rs` still traps on (0x45b285, 0x45b2f7, 0x45af5b, 0x45c437) | `crates/sims-vm/src/primitives/go_to_slot.rs` |
+| `lot_route/{completion,portal,departure,retry,movement,animator,shoo}.rs` | 0x45ad63 state machine: portal dispatch 0x45c7c2, completion states 7 and 8, stand dispatch | mostly ported. The branches `go_to_slot.rs` trapped on are closed: 0x45b285 and 0x45b2f7 (#638), and 0x45c437, now in `routing/slot.rs` `route_to_slot` (#645). 0x45af5b still fails loudly, but only when the stack object is gone, where the original reads through a null pointer. Kept as reference for that guard | `crates/sims-vm/src/primitives/go_to_slot.rs` |
 | `lot_route/refresh.rs` | 0x444805/0x45eddc/0x46387c refresh invalidation; 0x45ad63 resume (state 2 forgets the portal, state 3 stops walking) | **to-mine (#3)** | `go_to_slot.rs:500-508` traps at 0x45aea5; `selection.rs:417` "Not modeled" |
 | `contention.rs`, `lot_snap/shoo.rs` | 0x45ba28/0x45bf2e corridor shoo, 0x45bd5e placement shoo, 0x4817e9 gate, 0x589ead interrupt gate, snap field 52 | ported | `crates/sims-vm/src/primitives/in_way.rs:1-60`, `primitives/snap.rs:97,546` |
 | `placement.rs`, `lot_find_location.rs`, `lot_acceptance(+/)`, `spatial.rs` | 0x4347f0 spiral, mode 5 random origin (0x43494a), 0x433311/0x4329c1/0x4337f6/0x422abb acceptance, 0x433d16 footprint | ported | `crates/sims-vm/src/placement/find.rs:12-17`, `primitives/find_location.rs:5-60,201-260` |
@@ -1010,7 +1010,7 @@ Items are ordered by gameplay impact. Line numbers refer to the legacy files.
 
 **Reference only (no new rule, but read it when the trap is hit):**
 
-- `lot_route/{completion,portal,departure,retry,movement}.rs`, for the branches `go_to_slot.rs` still traps on: 0x45b285, 0x45b2f7, 0x45afc4, 0x45af5b and 0x45c437.
+- `lot_route/{completion,portal,departure,retry,movement}.rs`, for the one branch `go_to_slot.rs` still traps on: 0x45af5b with the stack object gone, a null read in the original. The rest are closed: 0x45b285 and 0x45b2f7 (#638), 0x45afc4 (step 19 fails the route), and 0x45c437 (#645, `routing/slot.rs`).
 - `removal/{cursor,entry}.rs`, for the 0x440eeb branches `crates/sims-vm/src/removal.rs:628` does not yet support (type-9 cursor deletion).
 
 **Checks, not ports:**
