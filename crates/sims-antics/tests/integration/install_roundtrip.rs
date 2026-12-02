@@ -81,6 +81,7 @@ fn complete_collection_in_memory_chunk_roundtrip_parity() {
     let mut bhav_formats = BTreeSet::new();
     let mut primitive_opcodes = BTreeSet::new();
     let mut ttab_versions = BTreeSet::new();
+    let mut ttab_before_version_6 = 0usize;
     let mut slot_versions = BTreeSet::new();
     let mut str_formats = BTreeSet::new();
 
@@ -236,10 +237,7 @@ fn complete_collection_in_memory_chunk_roundtrip_parity() {
                 b"TTAB" => {
                     let s = stats.entry("TTAB").or_default();
                     s.attempted += 1;
-                    // Versions 0..=6 are read as 1.91 reads them (0x47603d,
-                    // 0x475f57); aligning lift.rs/encode.rs to that layout is a
-                    // Track 8 follow-up (decision 20261202-ttab-and-autonomy-residuals).
-                    if !InteractionTable::parse(data).is_ok_and(|t| t.version >= 7) {
+                    if InteractionTable::parse(data).is_err() {
                         s.reader_rejected += 1;
                         continue;
                     }
@@ -252,6 +250,9 @@ fn complete_collection_in_memory_chunk_roundtrip_parity() {
                         }
                     };
                     ttab_versions.insert(lifted.version);
+                    if lifted.version < 6 && !lifted.interactions.is_empty() {
+                        ttab_before_version_6 += 1;
+                    }
                     if lifted.compressed {
                         ttab_compressed_count += 1;
                     }
@@ -337,7 +338,7 @@ fn complete_collection_in_memory_chunk_roundtrip_parity() {
          {iff_files} IFFs (read/parse_err={iff_read_or_parse_failed}) | {} | \
          BHAV .antics text={bhav_text_roundtrips} (nonstandard_targets={bhav_text_skipped_invalid_targets}, \
          formats={bhav_formats:?}, distinct_primitives={}) | \
-         STR formats={str_formats:?} | TTAB compressed={ttab_compressed_count} versions={ttab_versions:?} | \
+         STR formats={str_formats:?} | TTAB compressed={ttab_compressed_count} before_v6={ttab_before_version_6} versions={ttab_versions:?} | \
          SLOT versions={slot_versions:?}",
         summary.join(" | "),
         primitive_opcodes.len()
@@ -381,6 +382,16 @@ fn complete_collection_in_memory_chunk_roundtrip_parity() {
     assert!(get("STR#") >= 1_000);
     assert!(get("TTAB") >= 500);
     assert!(ttab_compressed_count >= 100);
+    // The install's 8 version 2, 11 version 3 and 23 version 5 tables, read
+    // as 1.91 reads them (0x47603d), and its empty version 6 table.
+    assert!(
+        [2, 3, 5, 6].iter().all(|v| ttab_versions.contains(v)),
+        "expected TTAB versions 2, 3, 5 and 6, saw {ttab_versions:?}"
+    );
+    assert!(
+        ttab_before_version_6 >= 42,
+        "expected >= 42 TTABs before version 6, got {ttab_before_version_6}"
+    );
     assert!(get("SLOT") >= 500);
     assert!(get("OBJD") >= 1_000);
     assert!(get("OBJf") >= 500);

@@ -325,6 +325,12 @@ pub struct TtabChunk {
     pub compressed_width_hints: Vec<u8>,
     /// Final trailing bits in the last byte of a compressed stream, if non-zero.
     pub trailing_bits: u8,
+    /// Before version 6: the motive words of each interaction as stored,
+    /// one per interaction in the same order, captured when lifting. They
+    /// are matched by place, so reordering the interactions needs the same
+    /// reordering here. The encoder writes them from `interactions` instead
+    /// when this is empty or its length differs from theirs.
+    pub motive_words: Vec<TtabMotiveWords>,
     pub trailing: Vec<u8>,
 }
 
@@ -340,9 +346,30 @@ impl TtabChunk {
             interactions,
             compressed_width_hints: Vec::new(),
             trailing_bits: 0,
+            motive_words: Vec::new(),
             trailing: Vec::new(),
         }
     }
+}
+
+/// The motive words of a `TTAB` entry before version 6, as stored.
+///
+/// The 1.91 reader (0x47603d) folds them into the entry's 16 motive slots.
+/// That loses the stored count, the order and repeats of version 0 and 1
+/// pairs, and any values past the 16th, so the lifter keeps them here and
+/// the encoder writes them back while they still fold into the
+/// interaction's motives.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TtabMotiveWords {
+    /// The stored motive count, a signed word. Below 1 reads no motives.
+    pub count: i16,
+    /// Version 2 only: the word after the attenuation that is read and
+    /// dropped.
+    pub dropped: u16,
+    /// The words after the entry's fixed fields: a (motive, value) pair
+    /// per motive in versions 0 and 1, and one value per motive from
+    /// version 2.
+    pub words: Vec<i16>,
 }
 
 /// A `SLOT` routing/container slot table chunk.

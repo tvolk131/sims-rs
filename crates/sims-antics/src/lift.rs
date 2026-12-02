@@ -6,7 +6,7 @@
 use crate::error::{Error, Result};
 use crate::ir::{
     BconChunk, BhavChunk, ObjdChunk, ObjfChunk, SlotChunk, StringEntry, StringFormat,
-    StringTableChunk, TtabChunk,
+    StringTableChunk, TtabChunk, TtabMotiveWords,
 };
 use crate::structure_lift::{
     LiftOptions, LiftSymbols, decode_instruction_for_labeled_air, instruction_comment,
@@ -402,7 +402,8 @@ pub fn lift_slot(id: u16, label: &str, data: &[u8]) -> Result<SlotChunk> {
 }
 
 /// Lifts a raw `TTAB` chunk payload into a [`TtabChunk`] IR, capturing exact
-/// bit-width hints for compressed v9/v10 tables so re-encoding is byte-for-byte identical.
+/// bit-width hints for compressed v9/v10 tables, and the stored motive words
+/// of tables before version 6, so re-encoding is byte-for-byte identical.
 pub fn lift_ttab(id: u16, label: &str, data: &[u8]) -> Result<TtabChunk> {
     // Validate with sims_formats::behavior::InteractionTable first.
     let parsed = InteractionTable::parse(data)?;
@@ -417,11 +418,15 @@ pub fn lift_ttab(id: u16, label: &str, data: &[u8]) -> Result<TtabChunk> {
             interactions: Vec::new(),
             compressed_width_hints: Vec::new(),
             trailing_bits: 0,
+            motive_words: Vec::new(),
             trailing,
         });
     }
 
     let version = parsed.version;
+    if version < 6 {
+        return lift_ttab_before_version_6(id, label, data, parsed);
+    }
     let compression_byte = if version >= 9 { data[4] } else { 0 };
     let compressed = version >= 9 && compression_byte == 1;
     let payload_start = if version >= 9 { 5usize } else { 4usize };
@@ -430,13 +435,11 @@ pub fn lift_ttab(id: u16, label: &str, data: &[u8]) -> Result<TtabChunk> {
         // Compute exact consumed byte count for uncompressed stream.
         let mut pos = payload_start;
         for inter in &parsed.interactions {
-            pos += 2 + 2 + 4 + 4 + 4; // action, test, motives_len, flags, string_index
-            if version > 6 {
-                pos += 4; // attenuation_code
-            }
+            // Every version from 6 has the layout 0x475f57 reads.
+            // action, test, motives_len, flags, string_index, attenuation_code
+            pos += 2 + 2 + 4 + 4 + 4 + 4;
             pos += 4 + 4 + 4; // attenuation, autonomy, joining_index
-            let motive_stride = if version > 6 { 6 } else { 2 };
-            pos += inter.motives.len() * motive_stride;
+            pos += inter.motives.len() * 6; // minimum, delta, personality
             if version > 9 {
                 pos += 4; // flags2
             }
@@ -451,6 +454,7 @@ pub fn lift_ttab(id: u16, label: &str, data: &[u8]) -> Result<TtabChunk> {
             interactions: parsed.interactions,
             compressed_width_hints: Vec::new(),
             trailing_bits: 0,
+            motive_words: Vec::new(),
             trailing,
         });
     }
@@ -518,7 +522,74 @@ pub fn lift_ttab(id: u16, label: &str, data: &[u8]) -> Result<TtabChunk> {
         interactions,
         compressed_width_hints: br.hints,
         trailing_bits,
+        motive_words: Vec::new(),
         trailing,
+    })
+}
+
+/// Lifts a table before version 6, which `InteractionTable::parse` has read
+/// as 1.91's 0x47603d does, keeping each entry's motive words as stored
+/// (see [`TtabMotiveWords`]).
+///
+/// After the action (and from version 1 the test) and the signed motive
+/// count word, each version has fixed fields of its own: none in versions 0
+/// and 1; the attenuation and a dropped word in version 2; a flags word and
+/// the attenuation in version 3; flags, string index, attenuation and
+/// autonomy dwords in version 4; and the joining index dword as well in
+/// version 5. The motive words follow: two per motive in versions 0 and 1,
+/// one from version 2, none when the count is below 1.
+fn lift_ttab_before_version_6(
+    id: u16,
+    label: &str,
+    data: &[u8],
+    parsed: InteractionTable,
+) -> Result<TtabChunk> {
+    let version = parsed.version;
+    let word = |pos: usize| {
+        data.get(pos..pos + 2)
+            .map(|b| i16::from_le_bytes([b[0], b[1]]))
+            .ok_or_else(|| Error::new("truncated TTAB entry"))
+    };
+    let mut pos = 4;
+    let mut motive_words = Vec::with_capacity(parsed.interactions.len());
+    for _ in &parsed.interactions {
+        pos += if version > 0 { 4 } else { 2 };
+        let count = word(pos)?;
+        pos += 2;
+        let mut dropped = 0;
+        pos += match version {
+            0 | 1 => 0,
+            2 => {
+                dropped = word(pos + 4)? as u16;
+                6
+            }
+            3 => 6,
+            4 => 16,
+            _ => 20,
+        };
+        let per_motive = if version < 2 { 2 } else { 1 };
+        let len = usize::try_from(count).unwrap_or(0) * per_motive;
+        let words = (0..len)
+            .map(|k| word(pos + 2 * k))
+            .collect::<Result<Vec<_>>>()?;
+        pos += 2 * len;
+        motive_words.push(TtabMotiveWords {
+            count,
+            dropped,
+            words,
+        });
+    }
+    Ok(TtabChunk {
+        id,
+        label: label.to_owned(),
+        version,
+        compressed: false,
+        compression_byte: 0,
+        interactions: parsed.interactions,
+        compressed_width_hints: Vec::new(),
+        trailing_bits: 0,
+        motive_words,
+        trailing: data.get(pos..).unwrap_or(&[]).to_vec(),
     })
 }
 
