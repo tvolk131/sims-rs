@@ -119,6 +119,8 @@ The lifter keeps a rewrite only where the tree's check proves it.
 
 ### Why there is no `std::rel` lint
 
+*Superseded by [`20261202-antics-purity-pass-and-std-followups.md`](20261202-antics-purity-pass-and-std-followups.md): its `try_*` helpers and the `prefer_std_rel` lint.*
+
 Out of the context of the rest of a tree, none of the 2,099 `Rel::` uses in the strict lifts is
 a safe rewrite.
 
@@ -131,6 +133,8 @@ a safe rewrite.
 The rel helpers are for new code.
 
 ### Handles not covered
+
+*Superseded by [`20261202-antics-purity-pass-and-std-followups.md`](20261202-antics-purity-pass-and-std-followups.md): `prefer_std_sim` on `stack_obj.neighbor` and on local, loop and Sim-binding handles.*
 
 The predicate lints match only the handles they can prove are read in place. A neighbor or
 other foreign handle reads through the cursor, so its rewrite is not byte-identical.
@@ -206,7 +210,7 @@ regression test in `v2_19_std_expansion_and_idiom_lints.rs`.
     copied for `std`.
   - **P1:** The rng fix claimed `MachineApplicable`: it is now `MaybeIncorrect`, with
     threshold operands restricted.
-- **Open (P2):** The `std::sim` age predicates are the single threshold compares lifted code
+- **Open (P2), resolved in [`20261202-antics-purity-pass-and-std-followups.md`](20261202-antics-purity-pass-and-std-followups.md)** (`is_child_native`, `is_adult_native`): The `std::sim` age predicates are the single threshold compares lifted code
   spells (`age < 18`, `age >= 18`). They are not the VM's own classifications:
   - autonomy leaves age 0 out of children (`sims-vm` `autonomy.rs`);
   - travel counts an age-0 human as an adult (`travel/eligibility.rs`).

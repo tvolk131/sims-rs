@@ -201,10 +201,6 @@ pub const PREFER_STD_REL: &str = "prefer_std_rel";
 pub const DIRECT_TEMP_ACCESS: &str = "direct_temp_access";
 pub const RAW_STACK_OBJ: &str = "raw_stack_obj";
 
-/// The purity lints: each names a raw VM register the typed surface covers (`temp[N]`, the
-/// `stack_obj` cursor) outside `raw { }`. Advisory for hand-written code, with no fix; the
-/// lifter's spelling passes leave them out of their lint-count gates, so a lift that keeps an
-/// original's temps or cursor moves is not held back by them.
 /// `std::rel`'s non-creating reads. Each is one `Rel::...try_get(&mut *value)` chain, so a
 /// call that surely names the `std` helper (the definite-init check's `user` callback says it
 /// is not a user function) writes its `&mut` argument only when it returns true, and never
@@ -222,6 +218,10 @@ pub(crate) fn is_std_rel_try(module: &str, name: &str, local: bool) -> bool {
     !local && module == "std::rel" && REL_TRY_HELPERS.contains(&name)
 }
 
+/// The purity lints: each names a raw VM register the typed surface covers (`temp[N]`, the
+/// `stack_obj` cursor) outside `raw { }`. Advisory for hand-written code, with no fix; the
+/// lifter's spelling passes leave them out of their lint-count gates, so a lift that keeps an
+/// original's temps or cursor moves is not held back by them.
 pub const PURITY_RULES: &[&str] = &[DIRECT_TEMP_ACCESS, RAW_STACK_OBJ];
 
 /// Whether `rule` is one of [`PURITY_RULES`].
