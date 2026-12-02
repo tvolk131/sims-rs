@@ -853,9 +853,18 @@ fn buy_mode_hand_tool_guards_depreciation_undo_redo_and_followups() {
         assert_eq!(lot_p1a.world().budget.funds, funds_after_refund);
         lot_p1a.buy_cancel(&blocker).unwrap();
 
-        // P1 #2: Redo Sell of a desk that still holds a paid lamp (after a
-        // refused Move Redo) must refuse via `can_delete` instead of detaching
-        // and permanently deleting the paid lamp.
+        // Redo Sell of desk1 after a refused lamp Move Redo sells it again:
+        // `0x48be3c` → `0x48c0ea` asks only that the record placed the desk
+        // and that it is still registered, then runs `UserPickup(1)`
+        // (`0x48c112` → `0x435751`). There is no `CanDelete`. The record's
+        // price comes back (`0x48be4b`).
+        //
+        // Port behaviour, not 1.91: the port rolls a refused Move Redo back,
+        // so the lamp is still on desk1 here and leaves in its slot. 1.91's
+        // `0x48bfab` has already picked the lamp up (`0x48bfcb`) when the
+        // placement test fails (`0x48c02f`), and leaves it off the lot,
+        // in no container. Both end deleted on leaving Buy Mode either way.
+        // See `docs/decisions/20261202-fix-buy-redo-sell-occupied-desk.md`.
         let mut lot_p1b =
             Lot::load(&install, &goth_house(&install), &[3], Frames::default()).unwrap();
         for _ in 0..60 {
@@ -876,7 +885,9 @@ fn buy_mode_hand_tool_guards_depreciation_undo_redo_and_followups() {
         assert_eq!(lm.container.map(|(c, _)| c), Some(desk2));
         lot_p1b.buy_commit(&lm).unwrap();
         let d1_pick = lot_p1b.buy_pick_up(desk1).unwrap().unwrap();
+        let funds_before_sell = lot_p1b.world().budget.funds;
         assert!(lot_p1b.buy_sell(&d1_pick).unwrap());
+        let sell_refund = lot_p1b.world().budget.funds - funds_before_sell;
         // Undo Sell (restores desk1) and Undo Move (puts lamp back on desk1).
         assert!(lot_p1b.buy_undo().unwrap());
         assert!(lot_p1b.buy_undo().unwrap());
@@ -885,14 +896,23 @@ fn buy_mode_hand_tool_guards_depreciation_undo_redo_and_followups() {
         let mut blocker = lot_p1b.buy_start(lamp.guid, 1, 2).unwrap().unwrap();
         assert!(lot_p1b.buy_move(&mut blocker, [552, 472], 1).unwrap());
         assert!(!lot_p1b.buy_redo().unwrap()); // lamp move refused; lamp stays on desk1
-        assert!(!lot_p1b.buy_redo().unwrap()); // desk1 sell MUST refuse (`can_delete` false)
-        assert!(lot_p1b.world().objects[&desk1].position[0] >= 0);
-        assert!(lot_p1b.world().objects[&lamp_id].position[0] >= 0);
-        assert_eq!(lot_p1b.world().budget.funds, funds_before_redo);
+        assert!(lot_p1b.buy_redo().unwrap()); // desk1 sold again
+        assert!(lot_p1b.world().objects[&desk1].position[0] < 0);
+        assert!(lot_p1b.world().objects[&lamp_id].position[0] < 0);
+        // Port behaviour (see above): the lamp left in desk1's slot.
+        assert_eq!(lot_p1b.world().objects[&lamp_id].data[2], desk1 as i16);
+        // The desk refunds in full, so the record's price is the sale's refund.
+        assert_eq!(
+            lot_p1b.world().budget.funds,
+            funds_before_redo + sell_refund
+        );
         lot_p1b.buy_cancel(&blocker).unwrap();
+        // Leaving Buy Mode clears the history, and `0x48c20e` deletes each
+        // object a record names that no longer stands on the lot
+        // (`0x432595`): the desk, and the lamp, which its records name.
         lot_p1b.set_mode(sims_vm::PanelMode::Live).unwrap();
-        assert!(lot_p1b.world().objects.contains_key(&desk1));
-        assert!(lot_p1b.world().objects.contains_key(&lamp_id));
+        assert!(!lot_p1b.world().objects.contains_key(&desk1));
+        assert!(!lot_p1b.world().objects.contains_key(&lamp_id));
 
         // Single-cursor invariant prevents committing a lamp onto an uncommitted
         // desk preview or opening a second blocker cursor while moving a lamp.
@@ -990,9 +1010,9 @@ fn buy_mode_hand_tool_guards_depreciation_undo_redo_and_followups() {
         assert!(g6.lot().world().objects.contains_key(&173));
         assert!(g6.lot().world().objects.contains_key(&174));
 
-        // P2 #1 & P2 #2: Buy Redo must refuse rather than overdraw household
-        // funds when an earlier Sell Redo was refused, and `Lot::buy_pick_up`
-        // must reject detached off-lot history instances.
+        // P2 #1 & P2 #2: Buy Redo after a Sell Redo charges the price again
+        // with no test of the funds, and `Lot::buy_pick_up` must reject
+        // detached off-lot history instances.
         let mut lot5 = Lot::load(&install, &goth_house(&install), &[3], Frames::default()).unwrap();
         for _ in 0..60 {
             lot5.step().unwrap();
@@ -1049,7 +1069,8 @@ fn buy_mode_hand_tool_guards_depreciation_undo_redo_and_followups() {
         );
         assert_eq!(lot5.world().budget.funds, funds_after_stale_undo);
 
-        // P2 #1: Buy Redo affordability check after a refused Sell Redo.
+        // P2 #1: Buy Redo after a Sell Redo of a desk the lamp's refused Move
+        // Redo left occupied (in the port; see the `lot_p1b` block).
         let mut ch_keep = lot5.buy_start(chair_guid, 1, 2).unwrap().unwrap();
         assert!(lot5.buy_move(&mut ch_keep, [600, 440], 1).unwrap());
         lot5.buy_commit(&ch_keep).unwrap();
@@ -1094,20 +1115,21 @@ fn buy_mode_hand_tool_guards_depreciation_undo_redo_and_followups() {
             let mut blocker = lot5.buy_start(lamp.guid, 1, 2).unwrap().unwrap();
             assert!(lot5.buy_move(&mut blocker, [552, 472], 1).unwrap());
             assert!(!lot5.buy_redo().unwrap()); // lamp move refused
-            assert!(!lot5.buy_redo().unwrap()); // desk1 sell refused
-            // Expensive item Buy Redo charges the price again with no test of
-            // the funds (`0x48be6b` → `0x48bdbd`), overdrawing the household.
+            // desk1 sold again: no `CanDelete` on Redo (`0x48c0ea`).
+            assert!(lot5.buy_redo().unwrap());
+            assert_eq!(lot5.world().budget.funds, funds_after_desk_sell);
+            // Expensive item Buy Redo charges the price again (`0x48be6b` →
+            // `0x48bdbd`). That it tests no funds is pinned in `sims-vm`
+            // (`a_buy_redo_charges_its_price_with_no_test_of_the_funds`).
             assert!(lot5.buy_redo().unwrap());
             assert_eq!(lot5.world().objects[&exp_id].position, [584, 424, 1]);
             assert_eq!(
                 lot5.world().budget.funds,
-                funds_before_desk_sell - item.price
+                funds_after_desk_sell - item.price
             );
-            assert!(lot5.world().budget.funds < 0);
-            // Undo refunds it, restoring the funds the later steps spend.
             assert!(lot5.buy_undo().unwrap());
             assert!(lot5.world().objects[&exp_id].position[0] < 0);
-            assert_eq!(lot5.world().budget.funds, funds_before_desk_sell);
+            assert_eq!(lot5.world().budget.funds, funds_after_desk_sell);
             lot5.buy_cancel(&blocker).unwrap();
             tested_overdraw = true;
             break;

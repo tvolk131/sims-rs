@@ -18,6 +18,7 @@ use sims_vm::{
 };
 use std::path::PathBuf;
 
+mod buy_history;
 mod parity;
 mod regressions;
 mod tools;
