@@ -413,7 +413,7 @@ impl Machine<'_, '_> {
     /// interface's person table has its portrait dropped and marked dirty
     /// (0x4e895e), as a write of person data word 68 does.
     fn mark_portrait_dirty(&mut self, guid: u32) -> Result<(), Trap> {
-        if self.listed_person_type(guid)? {
+        if self.in_portrait_table(guid)? {
             self.world.portraits.remove(&guid);
             self.world.dirty_portraits.insert(guid);
         }
@@ -561,7 +561,7 @@ impl Machine<'_, '_> {
     /// table has its portrait dropped and its dirty mark cleared
     /// (0x4e897e), as the body binder does for an empty head slot.
     fn drop_portrait(&mut self, guid: u32) -> Result<(), Trap> {
-        if self.listed_person_type(guid)? {
+        if self.in_portrait_table(guid)? {
             self.world.portraits.remove(&guid);
             self.world.dirty_portraits.remove(&guid);
         }

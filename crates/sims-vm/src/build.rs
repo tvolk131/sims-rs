@@ -2803,7 +2803,11 @@ impl Interpreter<'_> {
                         trap,
                     })?;
                 }
-                for purchase in removed_objects.iter_mut().rev() {
+                // The records are staged with the world: a portal that
+                // refuses leaves every record as it was, so a later retry
+                // puts back every portal the wall's cost pays for.
+                let mut staged = removed_objects.clone();
+                for purchase in staged.iter_mut().rev() {
                     if purchase.kind == BuyActionKind::Sell
                         && !purchase.placed
                         && !self.buy_undo_purchase(world, purchase)?
@@ -2811,6 +2815,7 @@ impl Interpreter<'_> {
                         return Ok(false);
                     }
                 }
+                *removed_objects = staged;
                 Ok(true)
             }
             BuildHistory::Floor {
@@ -2994,7 +2999,11 @@ impl Interpreter<'_> {
                 if !cell_diffs_match(world, *level, wall_changes, floor_changes, true) {
                     return Ok(false);
                 }
-                for purchase in removed_objects.iter_mut() {
+                // Staged with the world, as for Undo: the wall's cost
+                // refunds every portal, so a refusal must leave every
+                // record still placed.
+                let mut staged = removed_objects.clone();
+                for purchase in staged.iter_mut() {
                     if purchase.kind == BuyActionKind::Sell
                         && purchase.placed
                         && !self.buy_redo_purchase(world, purchase)?
@@ -3011,6 +3020,7 @@ impl Interpreter<'_> {
                         trap,
                     })?;
                 }
+                *removed_objects = staged;
                 Ok(true)
             }
             BuildHistory::Floor {

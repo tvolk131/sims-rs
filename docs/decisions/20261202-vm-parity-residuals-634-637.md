@@ -62,6 +62,13 @@ slot the wall tool's cost already goes to. The port books the folded cost
 there. A capture of a demolition that books the refund on another budget
 line, or whose refund depends on the build list, would reopen this.
 
+Undo and Redo of a wall stage the portal records with the world. A portal
+that refuses partway leaves every record as it was, so a later retry puts
+back or sells every portal the wall's cost pays for. Before this, a refused
+Redo left an earlier portal marked sold: the retry skipped it, kept it on
+the lot and still refunded it through the wall's cost. Test:
+`a_refused_wall_redo_leaves_every_portal_record_as_it_was`.
+
 **Test.** `a_wall_demolition_sells_its_window_for_80_percent_in_the_walls_cost`
 (install-gated, Goth `House05`) demolishes the wall holding window 72. It
 checks funds and the architecture line against `net_cost - refund`, then
@@ -110,11 +117,15 @@ the fix, funds came out at 2502 instead of 2542.
     `0x4eb0cc` → `0x4e897e`. That drops the portrait and clears the dirty
     mark.
   - `0x4eb0cc` and `0x4eb0eb` share the same person-table lookup
-    (`0x4e9753`, `0x4e8c0d`), so both are gated on `listed_person_type`.
+    (`0x4e9753`, `0x4e8c0d`), so both are gated on `in_portrait_table`.
+    That finds a registered person type even when a later non-person
+    definition shadows its GUID. Routine 16 now uses it too.
   - Tests: `generic_calls_30_and_31_reset_the_portrait` and
     `generic_calls_24_and_29_drop_the_portrait_and_clear_its_dirty_mark`.
 
-No recorded run's hash moved with these portrait changes (see the gates).
+No recorded run's hash moved with these portrait changes: the strict
+recordings, Scenarios 1–4 and 3B, `wire_golden`, `coop_soak` and the 28
+ratchet scenes all pass unchanged.
 
 ## Residuals
 
@@ -132,6 +143,22 @@ No recorded run's hash moved with these portrait changes (see the gates).
 - **Control panel redraw.** Routines 16, 24, 29, 30 and 31 mark the control
   panel for redrawing (`[0x6f2a58]+0xb0`, `0x4ceceb(0x20000000)`). That is
   presentation and is not emitted as a UI effect.
-- **Routine 13 and routines 30/31 in captures.** No capture holds a routine
-  13, 30 or 31 call. These are verified from the disassembly and synthetic
-  fixtures only.
+- **One portal per segment.** `0x496f84` returns right after its first
+  take-off (`0x4970ee` → `0x49710c`), so the binary sells at most one
+  matching portal per demolished segment, the first in the tile's object
+  order. The port's planner removes every portal on the segment. Two
+  portals on the same edge of the same tile cannot be placed in normal play.
+- **Pick-up before the sale.** The port takes a portal off through the Buy
+  tool's pick-up, which runs its `USER_PICKUP` callback before
+  `resale_value` reads the value. The native sale reads the value first
+  (`0x49707a`) and deletes directly. A callback that changes the value, or
+  makes the portal undeletable after the pick-up, diverges. No stock portal
+  does either.
+- **Portrait setup and character names.** Each UI Effect trial copies
+  `character_names`, but the temporary person's factory and the overlap
+  probe still run against the live cell. A character made there survives a
+  discarded setup. The full fix carries `character_names` in `Cells`
+  (`both_ways.rs`, outside this change).
+- **Verification.** Routines 13, 24, 29, 30 and 31 and the UI Effect name
+  handling are verified from the disassembly and synthetic fixtures only.
+  No capture was compared against them.
