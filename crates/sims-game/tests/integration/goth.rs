@@ -7461,7 +7461,16 @@ fn buy_mode_slash_cycles_the_held_surface_slot() {
         // The slots that take the object form one cycle, so a round of at
         // most `slots` presses comes back to the starting slot.
         assert!(seen[1..].contains(&slot), "{seen:?}");
-        lot.buy_cancel(&held).unwrap();
+        // Hidden (the pointer left the lot), the object is in no container,
+        // so the key does nothing and puts it nowhere.
+        let mut hidden = held.clone();
+        lot.buy_hide(&mut hidden).unwrap();
+        let before = lot.world().objects[&hidden.held].clone();
+        assert!(!lot.buy_cycle_slot(&mut hidden).unwrap());
+        let after = &lot.world().objects[&hidden.held];
+        assert_eq!(after.position, before.position);
+        assert_eq!(after.data, before.data);
+        lot.buy_cancel(&hidden).unwrap();
         if seen.iter().any(|&s| s != slot) {
             // Until it is back, each press moves on to a later slot, wrapping
             // past the last only once.

@@ -5142,7 +5142,13 @@ impl Hud {
             && self.controls.expanded
             && let Some(command) = self.buy_layout.press(point)
         {
-            self.buy_state.apply(&command);
+            let changed = self.buy_state.apply(&command);
+            // Re-selecting the current subcategory does nothing at all
+            // (`0x4cf4c4` and its twins return before anything else), so
+            // it leaves an armed item armed.
+            if !changed && matches!(command, Command::BuySubcategory(_)) {
+                return None;
+            }
             return Some(command);
         }
         if self.controls.mode == Mode::Build

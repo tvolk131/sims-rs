@@ -1367,8 +1367,11 @@ impl Game {
     /// (never calls `Lot::buy_pick_up`, keeping the shared world immutable until
     /// `BuyBuildEdit::MoveObject` / `SellObject` commits via lockstep).
     pub(super) fn coop_pick_up_preview(&mut self, target: u16, point: [i32; 2]) -> Outcome {
+        // The same CanPickUp test as a local pickup (`0x435315`); it only
+        // reads the shared world.
         if let Some(obj) = self.lot.world().objects.get(&target)
             && obj.person.is_none()
+            && matches!(self.lot.can_pick_up(target), Ok(true))
         {
             self.coop_buy_preview = Some(CoopBuyPreview {
                 guid: obj.guid,

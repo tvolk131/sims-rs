@@ -1600,19 +1600,44 @@ impl Interpreter<'_> {
     /// in order, wrapping to the first, until it fits one (`0x486c72`), where
     /// it is put back with the cursor (`0x486c95`). The original loops for
     /// ever when it fits none; here the search stops after one round, back at
-    /// its own slot. Returns whether the key did anything.
+    /// its own slot. The container and slot are read from the held object
+    /// (`0x43265e`), not from the cursor, so a hidden object (off the lot)
+    /// does nothing. If the object does not end up in that container, the
+    /// world and cursor are left as they were. Returns whether the key did
+    /// anything.
     pub fn buy_cycle_slot(&self, world: &mut World, cursor: &mut BuyCursor) -> Result<bool, Fault> {
-        let Some((container, slot)) = cursor.container else {
+        if cursor.container.is_none() {
+            return Ok(false);
+        }
+        let saved_world = world.clone();
+        let saved_cursor = cursor.clone();
+        let place = capture(world, cursor.held).map_err(|trap| Fault {
+            object: cursor.held,
+            at: None,
+            trap,
+        })?;
+        let Some(container) = place.container.filter(|_| place.on_lot) else {
+            *world = saved_world;
             return Ok(false);
         };
+        let Ok(slot) = i16::try_from(place.slot) else {
+            *world = saved_world;
+            return Ok(false);
+        };
+        if slot < 0 {
+            *world = saved_world;
+            return Ok(false);
+        }
         let count = world
             .objects
             .get(&container)
             .map_or(0, |o| o.slots.len().saturating_sub(1));
         let Ok(count) = i16::try_from(count) else {
+            *world = saved_world;
             return Ok(false);
         };
         if count < 2 {
+            *world = saved_world;
             return Ok(false);
         }
         let [x, y, level] = cursor.position;
@@ -1637,7 +1662,12 @@ impl Interpreter<'_> {
             next = (next + 1).rem_euclid(count);
         }
         cursor.position = [x, y, level];
-        self.put_if_cursor_fits(world, cursor, Some((container, next)), level, false)?;
+        let put = self.put_if_cursor_fits(world, cursor, Some((container, next)), level, false)?;
+        if !put || cursor.container.map(|(c, _)| c) != Some(container) {
+            *world = saved_world;
+            *cursor = saved_cursor;
+            return Ok(false);
+        }
         Ok(true)
     }
 

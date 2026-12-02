@@ -90,7 +90,9 @@ and the Goth test that asserted the refusal now asserts the overdraft.
 - A refused pickup (CanPickUp, `0x435315`, `0x43532e`, `0x43542b`) only shows
   its reason through `0x4863ba(code, -1)`, which plays nothing. The port used
   to play `UI_error`, in Buy Mode, in Build Mode and in co-op previews. It is
-  now silent.
+  now silent. A co-op pickup preview now runs the same CanPickUp test
+  (`Lot::can_pick_up`, which only reads the world) before it shows anything;
+  it used to preview any non-person object.
 - Entering the house view with an item armed that the household cannot
   afford creates no preview and leaves the item armed, silently
   (`0x486fb6..0x486fc6` jumps to the exit). The port used to play `UI_error`
@@ -113,6 +115,12 @@ The original loops for ever when no slot takes the object. After the take-off
 its own slot always does, so the port's search stops after one round, back
 at that slot.
 
+The container and slot come from the held object itself (`0x43265e`,
+`capture`), not from the cursor. A hidden object (the pointer left the lot)
+is in no container, so the key does nothing. If the final put does not leave
+the object in that container, the port restores the world and the cursor
+rather than let the general placement fall back to another spot.
+
 ## Decision 5: catalog strip
 
 All of these were verified against the disassembly.
@@ -125,7 +133,10 @@ All of these were verified against the disassembly.
   (`0x4cb91d` at `0x5078f4`). The "function word is 0" fallback belongs to
   the residential subsort (`0x4cb93b`).
 - **Re-selecting a subcategory.** Selecting the current subcategory does
-  nothing (`0x4cf4c4`, `0x4cf547`, `0x4cf6aa`).
+  nothing (`0x4cf4c4`, `0x4cf547`, `0x4cf6aa` return before saving the page
+  or notifying `0x4cef9b(7, -1)`; the button handler then only refreshes the
+  button states, `0x507086`). The HUD swallows that press, so an armed item
+  stays armed; any other subcategory still disarms it as before.
 - **Page memory.**
   - The controller remembers a page for each category and subcategory: 64
     entries at `[ui+0xec]`, indexed `category * 8 + subcategory`, shared by
@@ -176,7 +187,9 @@ All of these were verified against the disassembly.
   person/emergency guards, as before.
 - **Co-op.**
   - Commit sounds stay presentational (`UI_object_move_place` when the
-    command is sent).
+    command is sent). The sale sound likewise plays when the Sell command is
+    sent, from the refund the local world predicts, before lockstep applies
+    it.
   - Placements still send `container: None`.
   - The slot keys do nothing on a co-op preview.
 - **Backspace.** It still sells like Delete. Not re-verified in this pass.
