@@ -58,6 +58,11 @@ impl Interpreter<'_> {
         if object.multipart.is_none() {
             return self.take_off_one(world, id, notify);
         }
+        // A door's or window's take-off (0x4634f2) gives its walls style 1
+        // back before the group's own take-off (0x422d86) asks a tile.
+        if self.is_portal_group(world, id).map_err(fail)? {
+            self.portal_walls(world, id, false).map_err(fail)?;
+        }
         let parts = self.parts(world, id).map_err(fail)?;
         for &part in &parts {
             if world.objects.contains_key(&part) {
@@ -79,8 +84,9 @@ impl Interpreter<'_> {
     /// ([`Interpreter::forget_portal_costs`], 0x46387c), so routes work
     /// their way through the doors out again.
     ///
-    /// Not ported here: the wall work the put does first (0x463159, from
-    /// the door's place, 0x4795c5) and the room update at the door's tile
+    /// The walls' styles are given and given back before this
+    /// ([`Interpreter::portal_walls`], 0x463159 and 0x4634f2's first
+    /// loop). Not ported here: the room update at the door's tile
     /// (0x476a18), which both versions run.
     pub(super) fn door_moved(&self, world: &mut World, id: u16) -> Result<(), Fault> {
         let fail = |trap| Fault {
@@ -88,15 +94,7 @@ impl Interpreter<'_> {
             at: None,
             trap,
         };
-        if world
-            .objects
-            .get(&id)
-            .is_some_and(|object| object.multipart.is_some())
-            && self
-                .master_words(world, id, "the portal class test (0x440a91)")
-                .map_err(fail)?[word::TYPE]
-                == DOOR
-        {
+        if self.is_portal_group(world, id).map_err(fail)? {
             self.forget_portal_costs(world).map_err(fail)?;
         }
         Ok(())

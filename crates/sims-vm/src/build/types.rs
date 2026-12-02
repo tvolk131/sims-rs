@@ -102,6 +102,18 @@ impl BuildPrices {
             .unwrap_or(70)
     }
 
+    /// Price the wall tool refunds 80 % of when it demolishes a segment of
+    /// `style_id`: the wall price table `0x6e5838` (read at `0x4961f6`).
+    /// That table is zeroed `.bss` that only the five built-in styles
+    /// write (`0x4cd488`, `0x4cd4dd`, `0x4cd531`, `0x4cd585`, `0x4cd5d9`),
+    /// so a segment a door or window styled refunds nothing for itself.
+    pub fn demolish_price(&self, style_id: u16) -> i32 {
+        match style_id {
+            1 | 2 | 12 | 13 | 14 => self.style_price(style_id),
+            _ => 0,
+        }
+    }
+
     /// Price of laying one full tile of floor `floor_id`.
     pub fn floor_price(&self, floor_id: u16) -> i32 {
         if floor_id == 0 || floor_id == SPLIT_FLOOR_ID {
@@ -126,6 +138,17 @@ pub fn build_refund(price: i32) -> i32 {
         return 0;
     }
     ((price as f32) * 0.8 + 0.5).floor() as i32
+}
+
+/// The wall tool's refund for one demolished segment's style
+/// (`0x4961f3..0x496205`): `ftol(cost - price * 0.8f)`, truncated toward
+/// zero with no `+0.5`, where `cost` is minus any portal sold off the
+/// segment first. The portal's own refund is an integer added to the cost
+/// separately here, which gives the same result whenever both refunds have
+/// the same sign. The preview ([`build_refund`], `0x4938c9`) rounds
+/// instead; the two agree on stock prices, which are multiples of 5.
+pub fn wall_segment_refund(price: i32) -> i32 {
+    (f64::from(price) * f64::from(0.8f32)).trunc() as i32
 }
 
 /// Active `"Wall Cursor"` (`0x00000439`) owned by the Build Mode Wall or
@@ -250,6 +273,16 @@ pub struct WallPlan {
     pub valid: bool,
     pub affordable: bool,
     pub removed_objects: Vec<u16>,
+    /// The view rotation the plan was made in (0 to 3). The wall tool
+    /// finds the door or window it sells on the tile that owns the segment
+    /// in the camera's frame (`0x496fcc`, `0x434f58`), so the commit
+    /// re-derives its sales in the same rotation.
+    pub view_rotation: u8,
+    /// The dragged segments (tile, `WALL_WEST` or `WALL_NORTH`) the wall
+    /// tool sells a door or window off, in drag order (`0x4960dc`,
+    /// `0x496050`). `removed_objects` lists what each sold, in the same
+    /// order; the commit finds them again on the live lot.
+    pub sold_segments: Vec<([u8; 2], u8)>,
 }
 
 /// Computed preview / planned mutation for a floor click/drag/room-fill.

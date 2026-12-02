@@ -388,72 +388,74 @@ fn object_requires_cardinal_edge(obj: &sims_sim::Object, edge_bit: u8) -> bool {
     (rules & need) != 0
 }
 
-/// Evaluates ONLY the wall-requirement bits of an object's `data[13]` rules
-/// (`0x476f5a`: `0x40` diagonal required, `0x20` corner required, `0x0f`
-/// directional non-fence wall required) against `walls_buf`. Forbid-only bits
-/// (`0x10`, `0x100..=0x800`) never cause an object to require a wall.
-fn object_missing_required_wall(obj: &sims_sim::Object, walls_buf: &[u8], active: usize) -> bool {
-    let rules = obj.data.get(13).copied().unwrap_or(0) as u16;
-    if (rules & 0x6f) == 0 {
-        return false;
+/// The wall styles under which the wall tool looks for a door or window to
+/// sell before it builds over or demolishes a segment (`0x496023..0x496040`,
+/// `0x4960af..0x4960cc`). A portal's put gives its wall its own style
+/// (`Interpreter::portal_walls`, `0x463159`), and stock doors and windows
+/// give 3, 0xf or 0x16.
+pub(crate) const PORTAL_WALL_STYLES: [u16; 6] = [3, 5, 6, 0xf, 0x17, 0x16];
+
+/// An edge or diagonal bit turned `turn` quarter turns by the turn table
+/// `0x6f4670` (filled by `0x53ba5f`): an edge bit moves one place up per
+/// turn, 8 becoming 1, and an odd turn swaps the diagonals.
+fn turned(bit: u8, turn: u32) -> u8 {
+    match bit {
+        WALL_DESCENDING | WALL_ASCENDING if turn % 2 == 1 => bit ^ 0x30,
+        WALL_DESCENDING | WALL_ASCENDING => bit,
+        _ => ((bit << turn) | (bit >> (4 - turn))) & 0x0f,
     }
-    let Ok(tx) = usize::try_from(obj.position[0] >> 4) else {
-        return false;
-    };
-    let Ok(ty) = usize::try_from(obj.position[1] >> 4) else {
-        return false;
-    };
-    if tx >= active || ty >= active {
-        return false;
-    }
-    let cell = ExpandedWall::get(walls_buf, active, tx, ty);
-    if (rules & 0x40) != 0 && (cell.segments & (WALL_DESCENDING | WALL_ASCENDING)) == 0 {
-        return true;
-    }
-    let unrotated: [Option<u16>; 4] = [
-        ((cell.segments & WALL_WEST) != 0).then(|| cell.styles[0].unwrap_or(1)),
-        ((cell.segments & WALL_NORTH) != 0).then(|| cell.styles[1].unwrap_or(1)),
-        ((cell.segments & WALL_EAST) != 0).then(|| cell.styles[2].unwrap_or(1)),
-        ((cell.segments & WALL_SOUTH) != 0).then(|| cell.styles[3].unwrap_or(1)),
-    ];
-    let facing = obj.data.get(1).copied().unwrap_or(0);
-    let rotation = (((-i32::from(facing)) & 7) >> 1) as usize;
-    let mut sides = [None; 4];
-    for (i, style) in unrotated.into_iter().enumerate() {
-        sides[(i + rotation) & 3] = style;
-    }
-    let has = |side: usize| sides[side].is_some();
-    let corner =
-        (has(0) && has(1)) || (has(0) && has(3)) || (has(1) && has(2)) || (has(3) && has(2));
-    if (rules & 0x20) != 0 && !corner {
-        return true;
-    }
-    // Native `0x47707a..0x4770db`: edge bits 2, 1, 4, 8 need non-fence walls
-    // when rules bits 1, 8, 2, 4 are set respectively.
-    for (side, need) in [(1, 1u16), (0, 8), (2, 2), (3, 4)] {
-        if (rules & need) != 0
-            && !sides[side].is_some_and(|style| !WallStyle::is_fence_style(style))
-        {
-            return true;
-        }
-    }
-    false
 }
 
-/// Collects portal objects (`object_type == 8`) standing on tile `(tx, ty)` at
-/// `level` that depended on a wall segment removed between `before_walls` and
-/// `after_walls` (ordinary non-portal objects that require a cardinal edge
-/// instead refuse demolition per `0x49512f..0x49531c`).
-pub(super) fn detached_wall_objects_on_tile(
+/// The tile and side the wall tool reads a segment from in view rotation
+/// `view_rotation`. The tool works in the camera's frame: it unturns the
+/// segment's tile (`0x496fcc`, `0x434f58((-r) & 3)`) and asks for the
+/// camera's west or north side, turning the object's rules by its facing
+/// less the rotation (`0x497022`). A world west or north segment is owned
+/// by the tile east or south of it when the camera's west or north side is
+/// that tile's east or south side: the camera's west and north sides are
+/// world west and north in rotation 0, south and west in 1, east and south
+/// in 2, and north and east in 3. Turning world sides by the facing alone
+/// then matches the native turn. `None` when the owner is off the grid.
+pub(super) fn camera_face(tile: [u8; 2], bit: u8, view_rotation: u8) -> Option<([u8; 2], u8)> {
+    match bit {
+        WALL_WEST if matches!(view_rotation & 3, 0 | 1) => Some((tile, WALL_WEST)),
+        WALL_WEST => Some(([tile[0].checked_sub(1)?, tile[1]], WALL_EAST)),
+        WALL_NORTH if matches!(view_rotation & 3, 0 | 3) => Some((tile, WALL_NORTH)),
+        WALL_NORTH => Some(([tile[0], tile[1].checked_sub(1)?], WALL_SOUTH)),
+        _ => Some((tile, bit)),
+    }
+}
+
+/// The other side of the wall on `tile`'s side `bit`: the neighbour's
+/// opposite side, or None off the grid.
+fn other_face(tile: [u8; 2], bit: u8) -> Option<([u8; 2], u8)> {
+    let [x, y] = tile;
+    match bit {
+        WALL_WEST => Some(([x.checked_sub(1)?, y], WALL_EAST)),
+        WALL_NORTH => Some(([x, y.checked_sub(1)?], WALL_SOUTH)),
+        WALL_EAST => Some(([x.checked_add(1)?, y], WALL_WEST)),
+        WALL_SOUTH => Some(([x, y.checked_add(1)?], WALL_NORTH)),
+        _ => None,
+    }
+}
+
+/// The door or window the wall tool sells off a segment (`0x496f84`): the
+/// first object on the segment's tile (the tile [`camera_face`] names), in the tile's object order
+/// (`0x43f331`, `0x43f379`), whose own type is 8 (`0x496ff1..0x496fff`) and
+/// whose wall rules (data word 13) stand it against the segment's side,
+/// turned into its own frame by its facing (`0x497007..0x49705a`). Returns
+/// its group's lead, which the sale prices (`0x43219a`) and takes off
+/// (vtable `+0x50`). The routine returns right after its first match
+/// (`0x4970ee` → `0x49710c`), so a segment sells at most one.
+pub(super) fn wall_tool_portal(
     world: &World,
     catalog: Option<&Catalog>,
-    before_walls: &[u8],
-    after_walls: &[u8],
-    active: usize,
     tile: [u8; 2],
+    bit: u8,
     level: u8,
-) -> Vec<u16> {
-    let mut leads = BTreeSet::new();
+    view_rotation: u8,
+) -> Option<u16> {
+    let (tile, bit) = camera_face(tile, bit, view_rotation)?;
     for id in tile_objects(world, usize::from(tile[0]), usize::from(tile[1]), level) {
         let Some(obj) = world.objects.get(&id) else {
             continue;
@@ -461,13 +463,21 @@ pub(super) fn detached_wall_objects_on_tile(
         if object_definition_type(world, catalog, obj) != Some(8) {
             continue;
         }
-        if !object_missing_required_wall(obj, before_walls, active)
-            && object_missing_required_wall(obj, after_walls, active)
-        {
-            leads.insert(multipart_lead_id(obj, id));
+        let facing = i32::from(obj.data.get(1).copied().unwrap_or(0));
+        let turn = (((-facing) & 7) >> 1) as u32;
+        let rules = obj.data.get(13).copied().unwrap_or(0) as u8;
+        let need = match turned(bit, turn) {
+            WALL_WEST => 8,
+            WALL_SOUTH => 4,
+            WALL_NORTH => 1,
+            WALL_EAST => 2,
+            _ => 0,
+        };
+        if rules & need != 0 {
+            return Some(multipart_lead_id(obj, id));
         }
     }
-    leads.into_iter().collect()
+    None
 }
 
 /// Native `cNewWallTool` diagonal wall object check (`0x495543`..`0x495578`):
@@ -554,30 +564,40 @@ fn tile_has_person_or_in_use_object(world: &World, tx: i32, ty: i32, level: u8) 
     false
 }
 
+/// The wall tool's occupied check (`0x496cd6`, `0x496ea8..0x496f4b`): a
+/// person or an in-use object or group on either side of a cardinal
+/// segment (`WALL_WEST` or `WALL_NORTH`). The build branch runs it on every
+/// segment before it asks whether the segment exists (`0x49532a` →
+/// `0x495330`), so it also refuses a drag over an existing wall.
+pub(super) fn cardinal_wall_occupied(world: &World, seg: WallSegment, level: u8) -> bool {
+    let tx = i32::from(seg.tile[0]);
+    let ty = i32::from(seg.tile[1]);
+    tile_has_person_or_in_use_object(world, tx, ty, level)
+        || match seg.bit {
+            WALL_WEST => tx > 0 && tile_has_person_or_in_use_object(world, tx - 1, ty, level),
+            WALL_NORTH => ty > 0 && tile_has_person_or_in_use_object(world, tx, ty - 1, level),
+            _ => false,
+        }
+}
+
 /// Checks both sides of a cardinal wall segment (`WALL_WEST` or `WALL_NORTH`)
 /// for persons, in-use objects/multipart groups (`0x496ea8..0x496eff`), or
 /// objects forbidding that edge (`0x4955b0`..`0x4957a7`).
 pub(super) fn cardinal_wall_blocked_by_objects(world: &World, seg: WallSegment, level: u8) -> bool {
     let tx = i32::from(seg.tile[0]);
     let ty = i32::from(seg.tile[1]);
-    if tile_has_person_or_in_use_object(world, tx, ty, level) {
-        return true;
-    }
-    match seg.bit {
-        WALL_WEST => {
-            tile_forbids_cardinal_wall(world, tx, ty, level, WALL_WEST)
-                || (tx > 0
-                    && (tile_has_person_or_in_use_object(world, tx - 1, ty, level)
-                        || tile_forbids_cardinal_wall(world, tx - 1, ty, level, WALL_EAST)))
+    cardinal_wall_occupied(world, seg, level)
+        || match seg.bit {
+            WALL_WEST => {
+                tile_forbids_cardinal_wall(world, tx, ty, level, WALL_WEST)
+                    || (tx > 0 && tile_forbids_cardinal_wall(world, tx - 1, ty, level, WALL_EAST))
+            }
+            WALL_NORTH => {
+                tile_forbids_cardinal_wall(world, tx, ty, level, WALL_NORTH)
+                    || (ty > 0 && tile_forbids_cardinal_wall(world, tx, ty - 1, level, WALL_SOUTH))
+            }
+            _ => false,
         }
-        WALL_NORTH => {
-            tile_forbids_cardinal_wall(world, tx, ty, level, WALL_NORTH)
-                || (ty > 0
-                    && (tile_has_person_or_in_use_object(world, tx, ty - 1, level)
-                        || tile_forbids_cardinal_wall(world, tx, ty - 1, level, WALL_SOUTH)))
-        }
-        _ => false,
-    }
 }
 
 /// Native `cNewWallTool` cardinal wall demolition object checks
@@ -595,24 +615,15 @@ pub(super) fn cardinal_wall_demolish_blocked_by_objects(
     catalog: Option<&Catalog>,
     seg: WallSegment,
     level: u8,
+    view_rotation: u8,
 ) -> bool {
-    let (nx, ny, opp_bit) = match seg.bit {
-        WALL_WEST => (
-            usize::from(seg.tile[0]).checked_sub(1),
-            Some(usize::from(seg.tile[1])),
-            WALL_EAST,
-        ),
-        WALL_NORTH => (
-            Some(usize::from(seg.tile[0])),
-            usize::from(seg.tile[1]).checked_sub(1),
-            WALL_SOUTH,
-        ),
-        _ => return false,
+    // The tool reads the segment from the tile that owns it in the camera's
+    // frame (`0x4950d9`, `0x434f58`) and its neighbour across the wall
+    // (`0x49525b`), as the sale does ([`camera_face`]).
+    let Some((owner, owner_bit)) = camera_face(seg.tile, seg.bit, view_rotation) else {
+        return false;
     };
-    let ux = usize::from(seg.tile[0]);
-    let uy = usize::from(seg.tile[1]);
-
-    for id in tile_objects(world, ux, uy, level) {
+    for id in tile_objects(world, usize::from(owner[0]), usize::from(owner[1]), level) {
         let Some(obj) = world.objects.get(&id) else {
             continue;
         };
@@ -626,13 +637,13 @@ pub(super) fn cardinal_wall_demolish_blocked_by_objects(
         if kind == Some(2) || obj.person.is_some() {
             continue;
         }
-        if object_requires_cardinal_edge(obj, seg.bit) {
+        if object_requires_cardinal_edge(obj, owner_bit) {
             return true;
         }
     }
 
-    if let (Some(nx), Some(ny)) = (nx, ny) {
-        for id in tile_objects(world, nx, ny, level) {
+    if let Some((other, other_bit)) = other_face(owner, owner_bit) {
+        for id in tile_objects(world, usize::from(other[0]), usize::from(other[1]), level) {
             let Some(obj) = world.objects.get(&id) else {
                 continue;
             };
@@ -640,7 +651,7 @@ pub(super) fn cardinal_wall_demolish_blocked_by_objects(
             if kind == Some(8) || kind == Some(2) || obj.person.is_some() {
                 continue;
             }
-            if object_requires_cardinal_edge(obj, opp_bit) {
+            if object_requires_cardinal_edge(obj, other_bit) {
                 return true;
             }
         }

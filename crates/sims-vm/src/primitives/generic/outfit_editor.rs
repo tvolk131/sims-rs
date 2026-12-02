@@ -33,10 +33,21 @@
 //! 4. Commits (0x450154: 0x409492(1)), which runs 0x40a588 (below) and
 //!    writes the strings back to the definition (0x587aec, 0x587bbd).
 //! 5. Puts person word 8 back, deletes the `BMP_` 2002 to 2007 portraits
-//!    from the person type's file (0x4572af → 0x4e90c9, not modelled),
-//!    drops the type's portrait and clears its dirty mark (0x4eb0cc →
-//!    0x4e897e), and marks the control panel for redrawing
-//!    (`[0x6f2a58]+0xb0`, 0x4ceceb(0x20000000)), which is presentation.
+//!    from the person type's file (0x4572af → 0x4e90c9, below), drops the
+//!    type's portrait and clears its dirty mark (0x4eb0cc → 0x4e897e),
+//!    and marks the control panel for redrawing (`[0x6f2a58]+0xb0`,
+//!    0x4ceceb(0x20000000)), which is presentation.
+//!
+//! The deletion (0x4e90c9) finds the type in the interface's person table
+//! (0x4e9753, 0x4e8c0d) and the file its definition won from (0x4e893e);
+//! only a writable file (its virtual function 0x20) has `BMP_` 2002 to
+//! 2007 found (0x38) and deleted (0x80). The port keeps only the `BMP_`
+//! 2002 portraits it wrote itself (`World::generated_portrait_2002`, and
+//! `World::saved_portraits` for the types whose put wrote one), so those
+//! are what it forgets. A `BMP_` 2002 the file had on disk
+//! (`Library::has_portrait_bitmap`) stays, as the install is read-only and
+//! a deletion would need the save format to hold it; 2003 to 2007 are the
+//! interface's and not kept.
 //! 6. Temp 1 becomes the kept index (0x4501db), and the routine takes the
 //!    true branch (0x450656 → 0x44f7f0).
 //!
@@ -546,14 +557,39 @@ impl Machine<'_, '_> {
         // When nothing was written the native routine stores the low word
         // of its first argument (the interpreter frame's address) instead,
         // which is not reproducible; temp 1 is left as it was.
-        // 0x45017e (24), 0x4503b3 (29): 0x4eb0cc on the person's type
-        // (0x4572af) drops its portrait and clears the dirty mark
-        // (0x4e897e). The `BMP_` deletion before it (0x4e90c9) is not
-        // modelled.
+        // 0x450178 (24), 0x4503ad (29): 0x4e90c9 on the person's type
+        // (0x4572af) deletes its file's `BMP_` portraits; then 0x45017e
+        // (24), 0x4503b3 (29): 0x4eb0cc drops its portrait and clears the
+        // dirty mark (0x4e897e).
+        self.delete_portrait_bitmaps(guid)?;
         self.drop_portrait(guid)?;
         if let Some(kept) = kept {
             self.me_mut()?.temps[1] = kept;
         }
+        Ok(())
+    }
+
+    /// 0x4e90c9 on the person type `guid`: a type in the interface's person
+    /// table whose definition's file is writable loses the `BMP_` 2002 the
+    /// port wrote to that file, for every type whose portrait went there.
+    fn delete_portrait_bitmaps(&mut self, guid: u32) -> Result<(), Trap> {
+        if !self.in_portrait_table(guid)? || !self.is_portrait_file_writable(guid) {
+            return Ok(());
+        }
+        let Some(file) = self.portrait_file(guid) else {
+            return Ok(());
+        };
+        let saved: Vec<u32> = self
+            .world
+            .saved_portraits
+            .iter()
+            .copied()
+            .filter(|&saved| self.portrait_file(saved) == Some(file))
+            .collect();
+        for saved in saved {
+            self.world.saved_portraits.remove(&saved);
+        }
+        self.world.generated_portrait_2002.remove(&file);
         Ok(())
     }
 

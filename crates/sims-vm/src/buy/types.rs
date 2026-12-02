@@ -95,9 +95,13 @@ pub(super) enum Sale<'a> {
     /// The Buy tool (`0x487e18`): the refund its build list gives
     /// ([`SellRefund`]), spent at once; the record keeps the raw value.
     BuyTool,
-    /// The wall tool (`0x496f84`): 80 % always, handed back through the
-    /// cell for the wall's cost; the record keeps 0.
-    WallTool(&'a std::cell::Cell<i32>),
+    /// The wall tool (`0x496f84`): 80 % of the value it read before the
+    /// pick-up (`0x49707a`) always, handed back through the cell for the
+    /// wall's cost; the record keeps 0.
+    WallTool {
+        refund: &'a std::cell::Cell<i32>,
+        value: i32,
+    },
 }
 
 /// Active Buy Mode placement cursor wrapping either a newly created catalog

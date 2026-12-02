@@ -105,7 +105,23 @@ pub(super) fn apply_cell_diffs(
 impl Interpreter<'_> {
     /// Commits a planned wall build or demolition to `world`, updating rooms,
     /// wall-mounted objects (detaching them for Undo), and Architecture funds.
+    /// The commit runs on a copy of `world`, published only when it
+    /// succeeds: a portal sale that refuses or faults part-way leaves
+    /// `world` as it was.
     pub fn build_commit_wall(
+        &self,
+        world: &mut World,
+        plan: &WallPlan,
+    ) -> Result<Option<BuildHistory>, Fault> {
+        let mut staged = world.clone();
+        let entry = self.build_commit_wall_staged(&mut staged, plan)?;
+        if entry.is_some() {
+            *world = staged;
+        }
+        Ok(entry)
+    }
+
+    fn build_commit_wall_staged(
         &self,
         world: &mut World,
         plan: &WallPlan,
@@ -179,13 +195,21 @@ impl Interpreter<'_> {
                                 Some(self.catalog),
                                 seg,
                                 plan.level,
+                                plan.view_rotation,
                             )
                         {
                             return Ok(None);
                         }
-                        // Native `0x49511f..0x49512d`: every portal on the owning
-                        // tile must pass live `can_delete` before demolition.
-                        for pid in tile_objects(world, x, y, plan.level) {
+                        // Native `0x49511f..0x49512d`: every portal on the tile
+                        // that owns the segment in the camera's frame
+                        // (`0x4950d9`) must pass live `can_delete` before
+                        // demolition.
+                        let Some((owner, _)) = camera_face(seg.tile, bit, plan.view_rotation)
+                        else {
+                            return Ok(None);
+                        };
+                        let [ox, oy] = owner.map(usize::from);
+                        for pid in tile_objects(world, ox, oy, plan.level) {
                             if world.objects.get(&pid).is_some_and(|obj| {
                                 object_definition_type(world, Some(self.catalog), obj) == Some(8)
                             }) && !self.can_delete(world, pid)?
@@ -203,60 +227,49 @@ impl Interpreter<'_> {
                 }
             }
         }
-        let planned_removed: BTreeSet<u16> = plan.removed_objects.iter().copied().collect();
-        if !demolished_tiles.is_empty() || !planned_removed.is_empty() {
-            let level_idx = usize::from(plan.level - 1);
-            let active = usize::try_from(world.size).unwrap_or(0);
-            let Some(orig_walls) = world.arrays.get(&WALLS[level_idx]) else {
-                return Ok(None);
-            };
-            let mut after_walls = orig_walls.data.clone();
-            for &(idx, _, after) in &plan.wall_changes {
-                let off = idx * WALL_CELL;
-                if let Some(dst) = after_walls.get_mut(off..off + WALL_CELL) {
-                    dst.copy_from_slice(&after);
-                }
-            }
-            let mut live_removed = BTreeSet::new();
-            for tile in demolished_tiles {
-                for id in detached_wall_objects_on_tile(
+        // Find the doors and windows the plan sells again on the live lot,
+        // from the segments that sold them, and require the same ones in
+        // the same order, so a stale plan cannot sell one that has since
+        // moved to another wall. A portal placed on a demolished segment
+        // since changes its cell, which `cell_diffs_match` refuses.
+        let live_removed: Vec<u16> = plan
+            .sold_segments
+            .iter()
+            .filter_map(|&(tile, bit)| {
+                wall_tool_portal(
                     world,
                     Some(self.catalog),
-                    &orig_walls.data,
-                    &after_walls,
-                    active,
                     tile,
+                    bit,
                     plan.level,
-                ) {
-                    live_removed.insert(id);
-                }
-            }
-            // Require exact equality between planned and live detached portal sets
-            // so a stale plan can neither miss a newly placed portal nor sell a
-            // portal that has since moved to another wall.
-            if live_removed != planned_removed {
-                return Ok(None);
-            }
+                    plan.view_rotation,
+                )
+            })
+            .collect();
+        if live_removed != plan.removed_objects {
+            return Ok(None);
         }
-        // Detach any wall-attached portals on demolished segments (refuse if
-        // any is undeletable). The wall tool sells each for 80 % of its value
-        // whatever its build list, folded into the segment's cost
-        // (`0x4960dc` → `0x496f84`, `0x49622d`); the sale's record keeps
-        // price 0 ([`Self::wall_sell`]), so the wall's cost carries the
-        // refund through Undo and Redo.
+        // Sell the doors and windows on demolished or built-over segments,
+        // in drag order. The sale (`0x496f84`) takes the portal off and
+        // deletes it without Buy Mode's pick-up or delete checks: only
+        // demolition asks `CanDelete`, of the owning tile's portals
+        // (`0x495128`, above). The wall tool sells each for 80 %
+        // of its value whatever its build list, folded into the segment's
+        // cost (`0x4960dc` / `0x496050` → `0x496f84`, `0x49622d`); the
+        // sale's record keeps price 0 ([`Self::wall_sell`]), so the wall's
+        // cost carries the refund through Undo and Redo. The value is read
+        // before anything else touches the portal (`0x49707a`).
         let mut removed_objects = Vec::new();
         let mut net_cost = plan.net_cost;
         for &obj_id in &plan.removed_objects {
             if !world.objects.contains_key(&obj_id) {
                 continue;
             }
-            if !self.can_delete(world, obj_id)? {
-                return Ok(None);
-            }
-            let Some(cursor) = self.buy_pick_up(world, obj_id)? else {
+            let value = self.resale_value(world, obj_id)?;
+            let Some(cursor) = self.wall_tool_pick_up(world, obj_id)? else {
                 return Ok(None);
             };
-            let Some((sold_opt, refund)) = self.wall_sell(world, &cursor)? else {
+            let Some((sold_opt, refund)) = self.wall_sell(world, &cursor, value)? else {
                 return Ok(None);
             };
             net_cost = net_cost.wrapping_sub(refund);

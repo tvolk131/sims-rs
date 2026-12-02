@@ -76,6 +76,8 @@ use std::collections::BTreeSet;
 
 mod links;
 mod moves;
+mod portal_walls;
+pub(crate) use portal_walls::plan_portal_take_off;
 mod portrait;
 mod query;
 mod redraw;

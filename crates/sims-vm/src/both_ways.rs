@@ -57,6 +57,10 @@ pub(crate) struct Cells {
     special_panels: Option<RefCell<crate::primitives::dialog::SpecialPanels>>,
     /// The global a text-entry dialog's text is read into (`[0x6e4ac0]`).
     dialog_text: Option<RefCell<String>>,
+    /// The names Make New Character gives the person types it makes
+    /// (`Interpreter::character_names`), so that a run that is dropped
+    /// leaves no name behind.
+    character_names: Option<RefCell<BTreeMap<u32, String>>>,
 }
 
 /// A copy of what one cell holds.
@@ -130,6 +134,7 @@ impl Cells {
             coop: copy(interpreter.coop),
             special_panels: copy(interpreter.special_panels),
             dialog_text: copy(interpreter.dialog_text),
+            character_names: copy(interpreter.character_names),
         }
     }
 
@@ -155,6 +160,7 @@ impl Cells {
             coop: self.coop.as_ref(),
             special_panels: self.special_panels.as_ref(),
             dialog_text: self.dialog_text.as_ref(),
+            character_names: self.character_names.as_ref(),
             inline_special_panel: None,
             in_both_ways: true,
             ..*interpreter
@@ -178,6 +184,7 @@ impl Cells {
             coop: copy(self.coop.as_ref()),
             special_panels: copy(self.special_panels.as_ref()),
             dialog_text: copy(self.dialog_text.as_ref()),
+            character_names: copy(self.character_names.as_ref()),
         }
     }
 
@@ -203,6 +210,7 @@ impl Cells {
             && alike(&self.coop, &other.coop, PartialEq::eq)
             && alike(&self.special_panels, &other.special_panels, PartialEq::eq)
             && alike(&self.dialog_text, &other.dialog_text, PartialEq::eq)
+            && alike(&self.character_names, &other.character_names, PartialEq::eq)
     }
 
     /// Whether these cells hold the same refresh as `other`'s.
@@ -227,6 +235,7 @@ impl Cells {
         let coop = take(interpreter.coop);
         let special_panels = take(interpreter.special_panels);
         let dialog_text = take(interpreter.dialog_text);
+        let character_names = take(interpreter.character_names);
         *world = lot;
         put(asked, self.asked);
         put(deleted, self.deleted);
@@ -243,6 +252,7 @@ impl Cells {
         put(coop, self.coop);
         put(special_panels, self.special_panels);
         put(dialog_text, self.dialog_text);
+        put(character_names, self.character_names);
     }
 }
 
@@ -598,6 +608,7 @@ mod tests {
             coop: None,
             special_panels: None,
             dialog_text: None,
+            character_names: None,
         };
         let (nan, other_nan) = (0x7fc0_0001, 0x7fc0_0002);
         assert!(!cells(0, 0).same(&cells(0x8000_0000, 0)), "0.0 and -0.0");
@@ -713,6 +724,59 @@ mod tests {
         let mut world = World::empty();
         left.keep(&interpreter, &mut world, World::empty());
         assert_eq!(masks_rebuilt.get(), 3);
+    }
+
+    #[test]
+    fn character_names_are_isolated_compared_and_kept() {
+        let program = crate::program::Program {
+            global: 0,
+            libraries: BTreeMap::new(),
+            semi_globals: BTreeMap::new(),
+            careers: None,
+            career_texts_end: false,
+            labels_hold_no_token: false,
+            zoning: BTreeMap::new(),
+            animations: Default::default(),
+            people: Default::default(),
+            icon_frames: None,
+            wardrobe: None,
+            ordered_wardrobe: None,
+            character_files: Default::default(),
+            expansions: 0,
+            characters: Default::default(),
+        };
+        let catalog = sims_content::Catalog {
+            global: 0,
+            objects: vec![],
+            by_guid: Default::default(),
+            semi_globals: Default::default(),
+            diagnostics: vec![],
+        };
+        let names = RefCell::new(BTreeMap::from([(1, "A".to_owned())]));
+        let interpreter = Interpreter {
+            character_names: Some(&names),
+            ..Interpreter::new(&program, &catalog, crate::Stream::Lot)
+        };
+        let left = Cells::of(&interpreter);
+        let right = left.copy();
+        assert!(left.same(&right));
+        // A name written on a run's copy reaches neither the caller nor
+        // the sibling run, and the runs differ.
+        left.on(&interpreter)
+            .character_names
+            .unwrap()
+            .borrow_mut()
+            .insert(2, "B".to_owned());
+        assert_eq!(names.borrow().len(), 1);
+        assert!(!left.same(&right));
+        // A dropped run leaves the caller's names; a kept one puts its own.
+        drop(right);
+        let mut world = World::empty();
+        left.keep(&interpreter, &mut world, World::empty());
+        assert_eq!(
+            *names.borrow(),
+            BTreeMap::from([(1, "A".to_owned()), (2, "B".to_owned())])
+        );
     }
 
     #[test]

@@ -15,6 +15,26 @@ impl Interpreter<'_> {
     /// original tile/container with `origin` saving the group lead's original
     /// placement.
     pub fn buy_pick_up(&self, world: &mut World, id: u16) -> Result<Option<BuyCursor>, Fault> {
+        self.pick_up(world, id, true)
+    }
+
+    /// [`Self::buy_pick_up`] for the wall tool's sale (`0x496f84`), which
+    /// takes a door or window off without asking whether Buy Mode may pick
+    /// it up.
+    pub(crate) fn wall_tool_pick_up(
+        &self,
+        world: &mut World,
+        id: u16,
+    ) -> Result<Option<BuyCursor>, Fault> {
+        self.pick_up(world, id, false)
+    }
+
+    fn pick_up(
+        &self,
+        world: &mut World,
+        id: u16,
+        checked: bool,
+    ) -> Result<Option<BuyCursor>, Fault> {
         let Some(picked_pos) = world.objects.get(&id).map(|o| o.position) else {
             return Ok(None);
         };
@@ -29,7 +49,7 @@ impl Interpreter<'_> {
         {
             return Ok(None);
         }
-        if !self.can_pick_up(world, lead)? {
+        if checked && !self.can_pick_up(world, lead)? {
             return Ok(None);
         }
         let fail = |trap| Fault {

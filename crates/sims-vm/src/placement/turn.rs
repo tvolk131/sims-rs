@@ -59,6 +59,11 @@ impl Interpreter<'_> {
         if was_outside && notify {
             self.placed_from_outside(world, id)?;
         }
+        // A door's or window's put (0x4630d9) gives its walls its style
+        // after the group's own put (0x422c2f).
+        if self.is_portal_group(world, id).map_err(fail)? {
+            self.portal_walls(world, id, true).map_err(fail)?;
+        }
         self.door_moved(world, id)
     }
 

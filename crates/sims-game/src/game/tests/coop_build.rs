@@ -90,6 +90,8 @@ fn coop_build_commit_enforces_horizontal_walls_split_floors_and_shift_wallpaper(
         valid: true,
         affordable: true,
         removed_objects: Vec::new(),
+        view_rotation: 0,
+        sold_segments: Vec::new(),
     };
     host.note = None;
     let _ = host.take_sounds();

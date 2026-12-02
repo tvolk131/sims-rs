@@ -249,6 +249,8 @@ fn coop_emergency_clears_stale_build_pause_on_attach_restore_and_public_lot_api(
             valid: true,
             affordable: true,
             removed_objects: Vec::new(),
+            view_rotation: 0,
+            sold_segments: Vec::new(),
         }),
         Err(OrderError::Refused(_))
     ));

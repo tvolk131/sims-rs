@@ -26,7 +26,7 @@ pub fn plan_wall_drag(
 
 /// Plans a wall build or demolition operation using `catalog` (when available)
 /// to resolve exact `OBJD.object_type` values (`type == 8` portals vs
-/// `type == 9` cursors/controllers).
+/// `type == 9` cursors/controllers), in view rotation 0.
 #[allow(clippy::too_many_arguments)]
 pub fn plan_wall_drag_with_catalog(
     world: &World,
@@ -38,6 +38,33 @@ pub fn plan_wall_drag_with_catalog(
     mode: WallDragMode,
     prices: &BuildPrices,
 ) -> WallPlan {
+    plan_wall_drag_in_view(
+        world,
+        catalog,
+        [start_corner, end_corner],
+        level,
+        style,
+        mode,
+        prices,
+        0,
+    )
+}
+
+/// [`plan_wall_drag_with_catalog`] in view rotation `view_rotation` (0 to
+/// 3), which picks the tile the wall tool finds a sold door or window on
+/// (`0x496fcc`).
+#[allow(clippy::too_many_arguments)]
+pub fn plan_wall_drag_in_view(
+    world: &World,
+    catalog: Option<&Catalog>,
+    [start_corner, end_corner]: [[i32; 2]; 2],
+    level: u8,
+    style: WallStyle,
+    mode: WallDragMode,
+    prices: &BuildPrices,
+    view_rotation: u8,
+) -> WallPlan {
+    let view_rotation = view_rotation & 3;
     let active = usize::try_from(world.size).unwrap_or(0);
     let empty = WallPlan {
         level,
@@ -47,6 +74,8 @@ pub fn plan_wall_drag_with_catalog(
         valid: false,
         affordable: true,
         removed_objects: Vec::new(),
+        view_rotation,
+        sold_segments: Vec::new(),
     };
     if !(1..=2).contains(&level) {
         return empty;
@@ -77,13 +106,13 @@ pub fn plan_wall_drag_with_catalog(
     let mut walls_buf = orig_walls.data.clone();
     let mut floors_buf = orig_floors.data.clone();
     let mut net_cost = 0i32;
-    let mut removed_set = BTreeSet::new();
+    // Sold in drag order, each at most once (`0x4970ee` → `0x49710c`).
+    let mut removed: Vec<u16> = Vec::new();
+    let mut sold_segments = Vec::new();
     let mut any_change = false;
     let new_style = style.style_id();
     let new_pattern = style.default_pattern();
     let seg_price = prices.style_price(new_style);
-
-    let mut demolished_tiles = BTreeSet::new();
 
     for seg in segments {
         let x = usize::from(seg.tile[0]);
@@ -114,7 +143,13 @@ pub fn plan_wall_drag_with_catalog(
                     _ => false,
                 };
                 if neighbor_locked
-                    || cardinal_wall_demolish_blocked_by_objects(world, catalog, seg, level)
+                    || cardinal_wall_demolish_blocked_by_objects(
+                        world,
+                        catalog,
+                        seg,
+                        level,
+                        view_rotation,
+                    )
                 {
                     return WallPlan {
                         valid: false,
@@ -130,7 +165,27 @@ pub fn plan_wall_drag_with_catalog(
                 WALL_ASCENDING => cell.styles[5].unwrap_or(1),
                 _ => 1,
             };
-            net_cost -= build_refund(prices.style_price(old_style));
+            // A segment of a portal style sells its door or window first
+            // (`0x4960af..0x4960dc` → `0x496f84`), whose take-off gives
+            // every wall the portal styled plain style 1 back at once
+            // (`0x4634f2`): a later segment of the drag reads its cell
+            // afresh (`0x495f41`) and finds the plain wall.
+            if !is_diag
+                && PORTAL_WALL_STYLES.contains(&old_style)
+                && let Some(portal) =
+                    wall_tool_portal(world, catalog, seg.tile, seg.bit, level, view_rotation)
+                && !removed.contains(&portal)
+            {
+                removed.push(portal);
+                sold_segments.push((seg.tile, seg.bit));
+                crate::placement::plan_portal_take_off(world, &mut walls_buf, level, portal);
+                cell = ExpandedWall::get(&walls_buf, active, x, y);
+            }
+            // `0x4961f3`: the segment's own refund truncates
+            // (`ftol(cost - price * 0.8f)`), unlike the preview's rounding,
+            // and is priced by the style read before the sale (`edi`,
+            // `0x4960a9`); a portal's style prices nothing (`0x6e5838`).
+            net_cost -= wall_segment_refund(prices.demolish_price(old_style));
             let mut preserve_neighbor_bytes: Option<(usize, [u8; 2])> = None;
             match seg.bit {
                 WALL_WEST => {
@@ -206,16 +261,48 @@ pub fn plan_wall_drag_with_catalog(
             if let Some((off, saved)) = preserve_neighbor_bytes {
                 walls_buf[off..off + 2].copy_from_slice(&saved);
             }
-            demolished_tiles.insert([x as u8, y as u8]);
-            if seg.bit == WALL_WEST && x > 0 {
-                demolished_tiles.insert([(x - 1) as u8, y as u8]);
-            } else if seg.bit == WALL_NORTH && y > 0 {
-                demolished_tiles.insert([x as u8, (y - 1) as u8]);
-            }
             any_change = true;
         } else {
             // Building a wall segment.
             if (cell.segments & seg.bit) != 0 {
+                // The occupied check runs before the existing-segment test
+                // (`0x495330` → `0x496cd6`), so a person or an in-use
+                // object beside an existing wall refuses the whole drag.
+                if !is_diag && cardinal_wall_occupied(world, seg, level) {
+                    return WallPlan {
+                        valid: false,
+                        ..empty
+                    };
+                }
+                // A wall built over a door's or window's segment sells the
+                // portal for 80 % (`0x496016..0x49609d` → `0x496f84`) and
+                // keeps the wall, re-read after the portal's take-off gave
+                // it style 1 back (`0x496088`, `0x4634f2`). Any other
+                // existing segment is left alone (`0x496040` → `0x496332`).
+                let slot = match seg.bit {
+                    WALL_WEST => 0,
+                    WALL_NORTH => 1,
+                    _ => continue,
+                };
+                let style = cell.styles[slot].unwrap_or(1);
+                if !PORTAL_WALL_STYLES.contains(&style) {
+                    continue;
+                }
+                let Some(portal) =
+                    wall_tool_portal(world, catalog, seg.tile, seg.bit, level, view_rotation)
+                else {
+                    continue;
+                };
+                if removed.contains(&portal) {
+                    continue;
+                }
+                // The take-off leaves the wall as the tool re-reads it
+                // (`0x496088`): plain style 1 for every wall the portal
+                // styled.
+                removed.push(portal);
+                sold_segments.push((seg.tile, seg.bit));
+                crate::placement::plan_portal_take_off(world, &mut walls_buf, level, portal);
+                any_change = true;
                 continue;
             }
             // Crossing diagonal walls on the same tile are forbidden (`World::rebuild_rooms`
@@ -305,20 +392,6 @@ pub fn plan_wall_drag_with_catalog(
         }
     }
 
-    for tile in demolished_tiles {
-        for id in detached_wall_objects_on_tile(
-            world,
-            catalog,
-            &orig_walls.data,
-            &walls_buf,
-            active,
-            tile,
-            level,
-        ) {
-            removed_set.insert(id);
-        }
-    }
-
     let mut wall_changes = Vec::new();
     for idx in 0..(FULL_SIZE * FULL_SIZE) {
         let off = idx * WALL_CELL;
@@ -350,6 +423,8 @@ pub fn plan_wall_drag_with_catalog(
         net_cost,
         valid: any_change,
         affordable,
-        removed_objects: removed_set.into_iter().collect(),
+        removed_objects: removed,
+        view_rotation,
+        sold_segments,
     }
 }
