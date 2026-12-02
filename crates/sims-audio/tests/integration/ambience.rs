@@ -486,11 +486,50 @@ fn an_update_far_in_the_future_does_not_overflow() {
     assert!(fresh.is_started());
 }
 
+/// A 64-tile lot's view bounds, the same in every rotation.
+const FULL: [std::ops::RangeInclusive<i32>; 2] = [1..=62, 1..=62];
+
+#[test]
+fn view_bounds_turn_the_lot_corners() {
+    // 0x4791a6: the corners of a 64-tile lot fill the turn table's
+    // 0..=63 in every rotation, so the inner tiles are 1 to 62.
+    for rotation in 0..8 {
+        assert_eq!(ambience::view_bounds(64, rotation), FULL);
+    }
+    // A 32-tile lot sits in the table's corner that the rotation turns
+    // it to (0x407704: r1 (63 - y, x), r2 (63 - x, 63 - y), r3 (y, 63 - x)).
+    assert_eq!(ambience::view_bounds(32, 0), [1..=30, 1..=30]);
+    assert_eq!(ambience::view_bounds(32, 1), [33..=62, 1..=30]);
+    assert_eq!(ambience::view_bounds(32, 2), [33..=62, 33..=62]);
+    assert_eq!(ambience::view_bounds(32, 3), [1..=30, 33..=62]);
+    // Only the low two bits are the rotation (+0x84 is stored & 3).
+    assert_eq!(ambience::view_bounds(32, 5), ambience::view_bounds(32, 1));
+}
+
+#[test]
+fn the_view_counts_only_tiles_inside_the_bounds() {
+    // A 32-tile lot turned once: columns 33 to 62, rows 1 to 30.
+    let bounds = ambience::view_bounds(32, 1);
+    let mut seen = Vec::new();
+    let share = ambience::view([2 * 128, 2 * 32], 3, [32, 10], &bounds, |tile| {
+        seen.push(tile);
+        true
+    });
+    assert_eq!(seen, [[33, 9], [33, 10]]);
+    assert_eq!(share, 100);
+    // Unturned, the same lot ends at column 30.
+    let bounds = ambience::view_bounds(32, 0);
+    assert_eq!(
+        ambience::view([2 * 128, 2 * 32], 3, [32, 10], &bounds, |_| true),
+        0
+    );
+}
+
 /// The view tiles [`ambience::view`] visits, in order, for a screen of
 /// `columns` tiles across and `rows` half tiles down at the near zoom.
 fn walk(corner: [i32; 2], columns: i32, rows: i32) -> Vec<[i8; 2]> {
     let mut seen = Vec::new();
-    ambience::view([columns * 128, rows * 32], 3, corner, |tile| {
+    ambience::view([columns * 128, rows * 32], 3, corner, &FULL, |tile| {
         seen.push(tile);
         false
     });
@@ -525,24 +564,30 @@ fn the_view_walks_the_screen_in_half_tile_rows() {
 #[test]
 fn the_view_is_the_outdoor_share_in_percent() {
     // Every other tile outside.
-    let view = |screen, zoom| ambience::view(screen, zoom, [20, 20], |[x, _]| x % 2 == 0);
+    let view = |screen, zoom| ambience::view(screen, zoom, [20, 20], &FULL, |[x, _]| x % 2 == 0);
     assert_eq!(view([800, 600], 3), 50);
     // All outside, none outside.
-    assert_eq!(ambience::view([800, 600], 1, [20, 20], |_| true), 100);
-    assert_eq!(ambience::view([800, 600], 2, [20, 20], |_| false), 0);
+    assert_eq!(
+        ambience::view([800, 600], 1, [20, 20], &FULL, |_| true),
+        100
+    );
+    assert_eq!(ambience::view([800, 600], 2, [20, 20], &FULL, |_| false), 0);
     // One of three: 33.33... cut to 33.
     let mut n = 0;
-    let third = ambience::view([3 * 128, 32], 3, [20, 20], |_| {
+    let third = ambience::view([3 * 128, 32], 3, [20, 20], &FULL, |_| {
         n += 1;
         n == 1
     });
     assert_eq!(third, 33);
     // Nothing on the lot, or no screen: 0, as the original's NaN gives.
-    assert_eq!(ambience::view([800, 600], 3, [-100, -100], |_| true), 0);
-    assert_eq!(ambience::view([0, 0], 3, [20, 20], |_| true), 0);
-    assert_eq!(ambience::view([800, 600], 40, [20, 20], |_| true), 0);
     assert_eq!(
-        ambience::view([i32::MIN, i32::MAX], 1, [20, 20], |_| true),
+        ambience::view([800, 600], 3, [-100, -100], &FULL, |_| true),
+        0
+    );
+    assert_eq!(ambience::view([0, 0], 3, [20, 20], &FULL, |_| true), 0);
+    assert_eq!(ambience::view([800, 600], 40, [20, 20], &FULL, |_| true), 0);
+    assert_eq!(
+        ambience::view([i32::MIN, i32::MAX], 1, [20, 20], &FULL, |_| true),
         0
     );
 }

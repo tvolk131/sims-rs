@@ -158,7 +158,8 @@ impl Image {
 
 impl From<sims_formats::sprite::Frame> for Image {
     fn from(frame: sims_formats::sprite::Frame) -> Self {
-        // SPR2 flags bit 1 (value 2) says the frame has a depth channel.
+        // Flags bit 1 (value 2) says the frame has a depth channel: an SPR2
+        // frame's own, or an SPR# frame's depth companion.
         let depth = (frame.flags & 2 != 0 && !frame.depth.is_empty()).then_some(frame.depth);
         Self {
             width: frame.width as usize,

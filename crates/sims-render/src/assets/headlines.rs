@@ -150,7 +150,7 @@ pub(super) fn render_dgrp_headline_fallback(
     target: usize,
 ) -> Option<Image> {
     let chunk = iff.get(b"DGRP", group)?;
-    let dgrp = DrawGroup::parse(iff.data(chunk)).ok()?;
+    let dgrp = DrawGroup::load(iff.data(chunk)).ok()?;
     // Matches `scene::view_direction` at camera rotation 0: facing 0->1, 2->4, 4->16, 6->64.
     let preferred_dir = 1u32 << (default_dir.rem_euclid(8) as u32);
     let zoom_level = zoom.level();

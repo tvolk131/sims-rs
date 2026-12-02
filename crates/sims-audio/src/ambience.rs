@@ -94,13 +94,34 @@ pub const HOUR_COLUMNS: [i32; 24] = [
     12, 12, 12, 12, 12, 1, 2, 3, 4, 4, 5, 6, 6, 7, 8, 9, 10, 11, 11, 11, 12, 12, 12, 12,
 ];
 
-/// *(code)* The tiles [`view`] counts: a view column and row each from
-/// one past the lot's bounds (lot +0x70 and +0x74, +0x78 and +0x7c) to
-/// one short of them, as 0x570d05 to 0x570d2a compare. The bounds are
-/// taken as the 64-tile arrays' 0 and 63, the same in every rotation,
-/// which is **unverified** (`sims_vm`'s on-lot check, the same compare,
-/// takes the same values and is unverified too).
-pub const VIEW_TILES: std::ops::RangeInclusive<i32> = 1..=62;
+/// *(code)* The view columns and rows [`view`] counts: from one past the
+/// scene's view bounds to one short of them (0x570d05..0x570d2a, against
+/// scene +0x70/+0x74 for the column and +0x78/+0x7c for the row).
+///
+/// The scene writes those bounds when it is made, resized or turned
+/// (0x478fef, 0x4778fc, 0x4791a6). It turns the lot's corners (0, 0),
+/// (size - 1, 0), (size - 1, size - 1) and (0, size - 1) into the view
+/// through the 64-tile turn table (0x434f58, built by 0x407704) and keeps
+/// each axis's least and greatest. So a 64-tile lot counts 1 to 62 in
+/// every rotation, and a smaller lot counts its inner tiles wherever the
+/// turn puts them. The sprite pick tests the same bounds (0x4aa713).
+pub fn view_bounds(size: i16, rotation: u8) -> [std::ops::RangeInclusive<i32>; 2] {
+    const LAST: i32 = 63;
+    let turn = |[x, y]: [i32; 2]| match rotation & 3 {
+        1 => [LAST - y, x],
+        2 => [LAST - x, LAST - y],
+        3 => [y, LAST - x],
+        _ => [x, y],
+    };
+    let far = i32::from(size) - 1;
+    let corners = [[0, 0], [far, 0], [far, far], [0, far]].map(turn);
+    let axis = |i: usize| {
+        let least = corners.iter().map(|c| c[i]).min().unwrap_or(0);
+        let greatest = corners.iter().map(|c| c[i]).max().unwrap_or(0);
+        least + 1..=greatest - 1
+    };
+    [axis(0), axis(1)]
+}
 
 /// *(code)* The camera value the ambience's row follows (0x570c3e, run
 /// each frame by the sound manager at 0x574161): the share, in percent,
@@ -122,13 +143,14 @@ pub const VIEW_TILES: std::ops::RangeInclusive<i32> = 1..=62;
 /// zoom)`): along a row the column goes up and the row down by one; each
 /// row starts a step down from the last, by the row and the column in
 /// turn. Coordinates are kept in signed bytes and wrap, as the
-/// original's do. Only tiles in [`VIEW_TILES`] count. The share is
+/// original's do. Only tiles inside `bounds` ([`view_bounds`]) count. The share is
 /// `outside / counted * 100.0` on the FPU, cut toward zero; with no tile
 /// counted it is 0 (the division gives NaN, which `__ftol` makes 0).
 pub fn view(
     screen: [i32; 2],
     zoom: u32,
     corner: [i32; 2],
+    bounds: &[std::ops::RangeInclusive<i32>; 2],
     mut outside: impl FnMut([i8; 2]) -> bool,
 ) -> i32 {
     let step = |base: i32| base.checked_shl(zoom).filter(|&n| n > 0);
@@ -142,8 +164,7 @@ pub fn view(
     for row in 0..rows {
         let (mut column, mut line) = (x, y);
         for _ in 0..columns {
-            let inside = |n: i8| VIEW_TILES.contains(&i32::from(n));
-            if inside(column) && inside(line) {
+            if bounds[0].contains(&i32::from(column)) && bounds[1].contains(&i32::from(line)) {
                 counted = counted.wrapping_add(1);
                 if outside([column, line]) {
                     out = out.wrapping_add(1);

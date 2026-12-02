@@ -6,7 +6,25 @@ use crate::{
     sprite::{Frame, Palette},
 };
 
-pub(crate) fn decode_frame(data: &[u8], big_endian: bool, palette: &Palette) -> Result<Frame> {
+/// Where a frame's runs go: nowhere (a check, of the indices against a
+/// palette of the given length if there is one), RGBA through a palette,
+/// or the raw palette indices.
+enum Sink<'a> {
+    Check(Option<usize>),
+    Rgba(&'a Palette, &'a mut [u8]),
+    Indices(&'a mut [u8]),
+}
+
+/// A frame's rectangle and where its rows start.
+struct Header {
+    top: i16,
+    left: i16,
+    width: usize,
+    height: usize,
+    rows: usize,
+}
+
+fn header(data: &[u8], big_endian: bool) -> Result<Header> {
     let mut r = Reader::new(data);
     let word = |r: &mut Reader<'_>| if big_endian { r.be16() } else { r.u16() };
     // Native Rect is top, left, bottom, right; the two following bytes are
@@ -20,24 +38,60 @@ pub(crate) fn decode_frame(data: &[u8], big_endian: bool, palette: &Palette) -> 
         .map_err(|_| Error::new(0, "negative SPR# width"))?;
     let height = usize::try_from(i32::from(bottom) - i32::from(top))
         .map_err(|_| Error::new(0, "negative SPR# height"))?;
-    let pixels = width
+    width
         .checked_mul(height)
         .filter(|&n| n <= 16 * 1024 * 1024)
         .ok_or_else(|| Error::new(0, "SPR# exceeds pixel limit"))?;
-    // Validate the entire compressed SPR# row stream before allocating up to
-    // 64 MiB of RGBA + depth buffers so malformed payloads fail fast.
-    decode_spr1_rows(data, r.pos, width, height, palette, None)?;
+    Ok(Header {
+        top,
+        left,
+        width,
+        height,
+        rows: r.pos,
+    })
+}
+
+pub(crate) fn decode_frame(data: &[u8], big_endian: bool, palette: &Palette) -> Result<Frame> {
+    let h = header(data, big_endian)?;
+    let pixels = h.width * h.height;
+    // Validate the entire compressed SPR# row stream, palette indices
+    // included, before allocating up to 64 MiB of RGBA + depth buffers so
+    // malformed payloads fail fast.
+    decode_spr1_rows(
+        data,
+        h.rows,
+        h.width,
+        h.height,
+        Sink::Check(Some(palette.0.len())),
+    )?;
     let mut rgba = vec![0; pixels * 4];
-    decode_spr1_rows(data, r.pos, width, height, palette, Some(&mut rgba))?;
+    decode_spr1_rows(
+        data,
+        h.rows,
+        h.width,
+        h.height,
+        Sink::Rgba(palette, &mut rgba),
+    )?;
     Ok(Frame {
-        width: width as u32,
-        height: height as u32,
-        x: i32::from(left),
-        y: i32::from(top),
+        width: h.width as u32,
+        height: h.height as u32,
+        x: i32::from(h.left),
+        y: i32::from(h.top),
         flags: 0,
         rgba,
         depth: vec![255; pixels],
     })
+}
+
+/// A frame's raw bytes, row by row across its own width, 255 where no
+/// run wrote: what the depth blitters read from a depth companion's
+/// row buffer, which is filled with 255 between rows (0x4ca62e).
+pub(crate) fn decode_indices(data: &[u8], big_endian: bool) -> Result<(usize, usize, Vec<u8>)> {
+    let h = header(data, big_endian)?;
+    decode_spr1_rows(data, h.rows, h.width, h.height, Sink::Check(None))?;
+    let mut bytes = vec![255; h.width * h.height];
+    decode_spr1_rows(data, h.rows, h.width, h.height, Sink::Indices(&mut bytes))?;
+    Ok((h.width, h.height, bytes))
 }
 
 fn decode_spr1_rows(
@@ -45,8 +99,7 @@ fn decode_spr1_rows(
     start_pos: usize,
     width: usize,
     height: usize,
-    palette: &Palette,
-    mut rgba: Option<&mut [u8]>,
+    mut sink: Sink<'_>,
 ) -> Result<()> {
     let mut r = Reader::new(data);
     r.pos = start_pos;
@@ -103,17 +156,30 @@ fn decode_spr1_rows(
                                 line.take(n)?
                             };
                             for i in 0..n {
-                                let index = colors[if op == 2 { 0 } else { i }] as usize;
-                                let rgb = palette.0.get(index).ok_or_else(|| {
-                                    Error::new(
-                                        start,
-                                        format!("SPR# palette index {index} out of range"),
-                                    )
-                                })?;
-                                if let Some(rgba) = rgba.as_deref_mut() {
-                                    let dst = ((row * width) + col + i) * 4;
-                                    rgba[dst..dst + 3].copy_from_slice(rgb);
-                                    rgba[dst + 3] = 255;
+                                let index = colors[if op == 2 { 0 } else { i }];
+                                let at = (row * width) + col + i;
+                                match &mut sink {
+                                    Sink::Check(Some(len)) if usize::from(index) >= *len => {
+                                        return Err(Error::new(
+                                            start,
+                                            format!("SPR# palette index {index} out of range"),
+                                        ));
+                                    }
+                                    Sink::Check(_) => {}
+                                    Sink::Rgba(palette, rgba) => {
+                                        let rgb =
+                                            palette.0.get(usize::from(index)).ok_or_else(|| {
+                                                Error::new(
+                                                    start,
+                                                    format!(
+                                                        "SPR# palette index {index} out of range"
+                                                    ),
+                                                )
+                                            })?;
+                                        rgba[at * 4..at * 4 + 3].copy_from_slice(rgb);
+                                        rgba[at * 4 + 3] = 255;
+                                    }
+                                    Sink::Indices(bytes) => bytes[at] = index,
                                 }
                             }
                             if op == 3 && n % 2 != 0 {

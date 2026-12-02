@@ -776,3 +776,90 @@ fn legacy_spr_dgrp_part_draws_color_only_at_left_origin_without_modifying_depth(
     );
     assert_eq!(canvas.id_at(x as i32, y as i32), Some(27));
 }
+
+#[test]
+fn an_spr_part_with_companion_depth_tests_and_writes_depth() {
+    let mut lot = flat_lot(0);
+    lot.time_of_day = 2;
+    let camera = Camera {
+        zoom: Zoom::Near,
+        rotation: 0,
+        level: 1,
+        origin: [0, 0],
+        walls: Walls::Up,
+        focus: crate::Focus::default(),
+    };
+    let pos = [10 * 16 + 8, 10 * 16 + 8, 1];
+    let screen = object_screen(&camera, &lot, pos);
+    let camera = Camera {
+        origin: [40 - screen[0], 40 - screen[1]],
+        ..camera
+    };
+    let mut world = World::empty();
+    world
+        .objects
+        .insert(27, object(27, 0x2233_4455, [pos[0], pos[1], 1], &[]));
+    // What `decode_drawn` makes of a 2x2 frame whose companion has depth
+    // in its left column only: the right column is transparent.
+    let image = crate::canvas::Image {
+        width: 2,
+        height: 2,
+        rgba: [[220, 160, 40, 255], [0, 0, 0, 0]].concat().repeat(2),
+        depth: Some(vec![150, 255, 150, 255]),
+    };
+    let draw = |prefill: u16| {
+        let mut assets = Assets::synthetic_for_tests();
+        assets.insert_test_object(
+            0x2233_4455,
+            100,
+            view_direction(0, &camera),
+            Zoom::Near,
+            vec![crate::assets::Part {
+                image: image.clone(),
+                sprite: 11,
+                offset: [0, 0],
+                flip: false,
+                luminous: true,
+                legacy_no_depth: false,
+                object: [0.0; 3],
+            }],
+        );
+        let mut canvas = Canvas::new(96, 96, [12, 13, 14]);
+        canvas.depth.fill(prefill);
+        let mut painter = Painter::new(
+            &world,
+            &lot,
+            &mut assets,
+            &camera,
+            (96, 96),
+            None,
+            RenderOptions::default(),
+            &mut canvas,
+            Pass::All,
+            None,
+            BTreeSet::new(),
+            Some(1),
+        );
+        let cut = cut(&lot, &camera, 1, 1, None);
+        painter.objects(1, &cut);
+        painter.flush_commands();
+        let drawn: Vec<usize> = (0..canvas.width * canvas.height)
+            .filter(|&i| {
+                canvas.id_at((i % canvas.width) as i32, (i / canvas.width) as i32) == Some(27)
+            })
+            .collect();
+        (canvas, drawn)
+    };
+    // Over an empty depth buffer the left column draws and takes the
+    // companion's depth; the right column, 255, draws nothing.
+    let (canvas, drawn) = draw(crate::canvas::EMPTY_DEPTH);
+    assert_eq!(drawn.len(), 2);
+    for &i in &drawn {
+        assert_eq!(crate::canvas::unpack_rgb(canvas.color[i]), [220, 160, 40]);
+        assert_ne!(canvas.depth[i], crate::canvas::EMPTY_DEPTH);
+    }
+    assert_eq!(drawn[1] - drawn[0], canvas.width, "one column, two rows");
+    // Behind what is already there (depth 0) nothing draws (0x4ca62e).
+    let (_, drawn) = draw(0);
+    assert!(drawn.is_empty());
+}

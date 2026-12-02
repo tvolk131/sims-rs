@@ -113,6 +113,17 @@ pub(crate) fn synthetic_spr_legacy_with_left(
     left: i16,
     frame_colors: &[u8],
 ) -> Vec<u8> {
+    synthetic_spr_versioned(502, palette_id, left, frame_colors)
+}
+
+/// Encodes a big-endian SPR# chunk of `version` (502 to 506) with one solid
+/// 2x2 frame per byte at horizontal offset `left`.
+fn synthetic_spr_versioned(
+    version: u32,
+    palette_id: u32,
+    left: i16,
+    frame_colors: &[u8],
+) -> Vec<u8> {
     let mut frames = Vec::with_capacity(frame_colors.len());
     let right = left + 2;
     for &color in frame_colors {
@@ -130,7 +141,7 @@ pub(crate) fn synthetic_spr_legacy_with_left(
     }
     let header_len = 12 + frames.len() * 4;
     let mut out = Vec::new();
-    out.extend(502u32.to_be_bytes());
+    out.extend(version.to_be_bytes());
     out.extend((frames.len() as u32).to_be_bytes());
     out.extend(palette_id.to_be_bytes());
     let mut offset = header_len as u32;
@@ -404,6 +415,57 @@ fn dgrp_sprite_prefers_spr_legacy_over_spr2_of_the_same_id() {
     assert_eq!(parts[0].sprite, 10);
     assert!(parts[0].legacy_no_depth);
     assert_eq!((parts[0].image.width, parts[0].image.height), (2, 2));
+}
+
+#[test]
+fn an_spr_frame_with_a_depth_companion_draws_with_depth() {
+    let mut bytes = iff_header();
+    add_iff_chunk(
+        &mut bytes,
+        b"PALT",
+        1,
+        &synthetic_palt(&[[0, 0, 0], [200, 100, 50]]),
+    );
+    // 503: the first half of the frames are colour, the second their
+    // depth companions (0x4c1702); 502 has none.
+    add_iff_chunk(
+        &mut bytes,
+        b"SPR#",
+        12,
+        &synthetic_spr_versioned(503, 1, 0, &[1, 150]),
+    );
+    add_iff_chunk(
+        &mut bytes,
+        b"SPR#",
+        13,
+        &synthetic_spr_versioned(502, 1, 0, &[1, 150]),
+    );
+    // A 16-bit DGRP (20000): type word, id, frame, flags, x, y per sprite.
+    // Only type -3 is kept (0x4079d9).
+    let mut dgrp = Vec::new();
+    for w in [20000u16, 1, 4] {
+        dgrp.extend(w.to_le_bytes());
+    }
+    dgrp.extend([1u8, 3]);
+    for (kind, id) in [(-3i16, 12u16), (-5, 12), (-3, 13), (0, 13)] {
+        for w in [kind, id as i16, 0, 0, 0, 0] {
+            dgrp.extend(w.to_le_bytes());
+        }
+    }
+    add_iff_chunk(&mut bytes, b"DGRP", 100, &dgrp);
+    let iff = Iff::parse(bytes).expect("synthetic object iff");
+    let mut palettes = BTreeMap::new();
+    let parts = load_group_cached(&iff, 100, 1, 3, &mut palettes);
+    assert_eq!(parts.len(), 2);
+    // 0x4c73ce: the companion's bytes are the part's depth.
+    assert_eq!(parts[0].sprite, 12);
+    assert!(!parts[0].legacy_no_depth);
+    assert_eq!(parts[0].image.depth.as_deref(), Some(&[150u8; 4][..]));
+    assert_eq!(&parts[0].image.rgba[..4], &[200, 100, 50, 255]);
+    // 502 stays colour only.
+    assert_eq!(parts[1].sprite, 13);
+    assert!(parts[1].legacy_no_depth);
+    assert!(parts[1].image.depth.is_none());
 }
 
 #[test]
