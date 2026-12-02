@@ -508,6 +508,14 @@ fn wide_window() -> (World, BuildPrices) {
     set_style(&mut world, [3, 4], 0, 3);
     portal(&mut world, 104, [3, 3], 1, 6);
     portal(&mut world, 105, [3, 4], 1, 6);
+    for (id, offset, parent) in [(104, [0, 0, 0], 0), (105, [0, 1, 0], 104)] {
+        world.objects.get_mut(&id).unwrap().multipart =
+            Some(Box::new(sims_formats::saved_objects::Multipart {
+                offset,
+                group: [0; 3],
+                parent,
+            }));
+    }
     world.next_parts.insert(104, 105);
     (world, prices)
 }
@@ -607,4 +615,450 @@ fn a_wall_built_over_an_undeletable_window_still_sells_it() {
             .is_none_or(|window| window.position[0] < 0),
         "window 72 is sold"
     );
+}
+
+/// Data word 20 of a portal, which its `USER_PICKUP` tree sets to 99.
+const PICKED_UP: usize = 20;
+
+/// [`empty_interpreter`] with the portal type (definition 2) giving its
+/// wall style 22 (definition word 46) and running, as `USER_PICKUP`
+/// (OBJf 12), a tree of its own that sets its data word 20 to 99.
+fn portal_interpreter() -> (sims_vm::Program, sims_content::Catalog) {
+    use sims_formats::behavior::{Behavior, Instruction};
+    use sims_formats::execution::ObjectFunction;
+    interpreter_with(|library| {
+        library.definitions.get_mut(&2).unwrap()[46] = 22;
+        let mut callbacks = vec![
+            ObjectFunction {
+                condition: 0,
+                action: 0,
+            };
+            13
+        ];
+        callbacks[12].action = 4096;
+        library.callbacks.insert(2, callbacks);
+        let [word0, word1] = (PICKED_UP as i16).to_le_bytes();
+        library.behaviors.insert(
+            4096,
+            Behavior {
+                format: 0x8002,
+                kind: 0,
+                args: 4,
+                locals: 0,
+                revision: 0,
+                // Expression: my data word 20 (scope 3) := literal (scope 7)
+                // 99, then return true.
+                instructions: vec![Instruction {
+                    opcode: 2,
+                    on_true: 254,
+                    on_false: 254,
+                    operands: [word0, word1, 99, 0, 0, 5, 3, 7],
+                }],
+            },
+        );
+    })
+}
+
+/// [`wide_window`] made of the portal type, whose tiles style their
+/// walls 22, and which may stand on the ground floor's bare ground
+/// (placement data word 42: 0x800 off a pool, 2 without a floor; level
+/// data word 4 bit 0). The lot has its indicators, as a loaded lot does,
+/// so a put from off the lot makes none (`0x445e4a`).
+fn wide_portal_window() -> (World, BuildPrices) {
+    let (mut world, prices) = wide_window();
+    world.indicators = [900, 901];
+    for id in [104, 105] {
+        let object = world.objects.get_mut(&id).unwrap();
+        object.guid = 0x1234_5679;
+        object.data[42] = 0x0802;
+        object.data[4] = 1;
+    }
+    world.types.insert(2, 0x1234_5679);
+    (world, prices)
+}
+
+fn standing(world: &World, id: u16) -> Option<[i32; 3]> {
+    world
+        .objects
+        .get(&id)
+        .map(|o| o.position)
+        .filter(|p| p[0] >= 0)
+}
+
+fn build_over(world: &World, prices: &BuildPrices) -> sims_vm::WallPlan {
+    plan_wall_drag(
+        world,
+        [3, 3],
+        [3, 4],
+        1,
+        WallStyle::Standard,
+        WallDragMode::Build,
+        prices,
+    )
+}
+
+/// The wall tool's sale (`0x496f84`) takes the portal off with its
+/// virtual function `0x50` (`0x4970ee`) and nothing else: no tile cursor
+/// and no `USER_PICKUP`. A window whose `USER_PICKUP` marks it, and which
+/// Buy Mode may not pick up (data word 43 without bit 8), is sold all the
+/// same and left unmarked. The old commit sold it through Buy Mode's
+/// pick-up, which ran the tree.
+#[test]
+fn a_wall_sale_takes_a_portal_off_without_its_user_pickup() {
+    let (program, catalog) = portal_interpreter();
+    let asked = std::cell::RefCell::new(Vec::new());
+    let mut interp = Interpreter::new(&program, &catalog, Stream::Global);
+    interp.asked = Some(&asked);
+    let (mut world, prices) = wide_portal_window();
+    // Undoing a Buy runs the tree (`0x48bd21`) and marks the window.
+    let mut bought = world.clone();
+    let mut purchase = sims_vm::BuyPurchase {
+        kind: sims_vm::BuyActionKind::Buy,
+        object: 104,
+        guid: 0x1234_5679,
+        position: world.objects[&104].position,
+        facing: 6,
+        container: None,
+        price: 0,
+        budget_category: 7,
+        placed: true,
+        before: None,
+        after: None,
+    };
+    assert!(
+        interp
+            .buy_undo_purchase(&mut bought, &mut purchase)
+            .unwrap()
+    );
+    assert!(asked.borrow().iter().any(|a| a.function == 12));
+    assert_eq!(bought.objects[&104].data[PICKED_UP], 99);
+    asked.borrow_mut().clear();
+
+    for id in [104, 105] {
+        world.objects.get_mut(&id).unwrap().data[43] = 0;
+    }
+    let plan = build_over(&world, &prices);
+    assert_eq!(plan.removed_objects, vec![104]);
+    let history = interp
+        .build_commit_wall(&mut world, &plan)
+        .unwrap()
+        .expect("the wall tool sells it");
+    assert!(standing(&world, 104).is_none() && standing(&world, 105).is_none());
+    for id in [104, 105] {
+        assert_eq!(world.objects[&id].data[PICKED_UP], 0, "{id} is unmarked");
+    }
+    let functions: Vec<_> = asked.borrow().iter().map(|a| a.function).collect();
+    assert!(!functions.contains(&12), "{functions:?}");
+    let sims_vm::BuildHistory::Wall {
+        removed_objects, ..
+    } = &history
+    else {
+        panic!("a wall entry");
+    };
+    assert_eq!(removed_objects.len(), 1);
+    assert_eq!(removed_objects[0].object, 104);
+
+    // Undo puts it back; Redo picks it up again with `UserPickup(1)` and
+    // no `CanDelete` (`0x48be3c` → `0x48c0ea`, `0x48c112`), which runs the
+    // tree this time.
+    let mut history = history;
+    assert!(interp.build_undo_entry(&mut world, &mut history).unwrap());
+    assert!(standing(&world, 104).is_some() && standing(&world, 105).is_some());
+    assert!(interp.build_redo_entry(&mut world, &mut history).unwrap());
+    assert!(standing(&world, 104).is_none() && standing(&world, 105).is_none());
+    assert_eq!(world.objects[&104].data[PICKED_UP], 99);
+}
+
+/// The sale takes the first portal on the segment's tile, in the tile's
+/// object order, that stands against the segment (`0x496ff1..0x49705a`),
+/// and returns after it (`0x4970ee`): of two windows on `[3, 3]`, only
+/// the one the tile lists first is sold.
+#[test]
+fn a_wall_sale_sells_only_the_first_portal_on_the_tile() {
+    let (program, catalog) = portal_interpreter();
+    let interp = Interpreter::new(&program, &catalog, Stream::Global);
+    let (mut world, prices) = walled_world();
+    set_style(&mut world, [3, 3], 0, 3);
+    for id in [104, 106] {
+        portal(&mut world, id, [3, 3], 1, 6);
+        world.objects.get_mut(&id).unwrap().guid = 0x1234_5679;
+    }
+    world.types.insert(2, 0x1234_5679);
+    let plan = build_over(&world, &prices);
+    // 106 went on the tile last, at the head of its list.
+    assert_eq!(plan.removed_objects, vec![106]);
+    interp
+        .build_commit_wall(&mut world, &plan)
+        .unwrap()
+        .expect("the wall tool sells it");
+    assert!(standing(&world, 106).is_none(), "106 is sold");
+    assert!(standing(&world, 104).is_some(), "104 stays");
+}
+
+/// Building over one span of a two-tile window sells the whole group,
+/// whose take-off (`0x4634f2`) gives both its walls plain style 1, the
+/// span not dragged too. Undo writes the walls back and puts the group
+/// back on both tiles: its place test (`0x463314`) sees the walls plain,
+/// as the take-off left them, and the walls as the lot saved them, style
+/// 3, win over the window's style 22.
+#[test]
+fn undoing_a_wall_over_one_span_puts_the_whole_window_back() {
+    let (program, catalog) = portal_interpreter();
+    let interp = Interpreter::new(&program, &catalog, Stream::Global);
+    let (mut world, prices) = wide_portal_window();
+    let before = world.clone();
+    let plan = build_over(&world, &prices);
+    assert_eq!(plan.removed_objects, vec![104]);
+    let mut history = interp
+        .build_commit_wall(&mut world, &plan)
+        .unwrap()
+        .expect("the wall tool sells it");
+    assert!(standing(&world, 104).is_none() && standing(&world, 105).is_none());
+    assert_eq!(west_and_north_styles(&world, 3, 3)[0], Some(1));
+    assert_eq!(
+        west_and_north_styles(&world, 3, 4)[0],
+        Some(1),
+        "the span not dragged"
+    );
+
+    assert!(interp.build_undo_entry(&mut world, &mut history).unwrap());
+    for id in [104, 105] {
+        assert_eq!(standing(&world, id), standing(&before, id), "{id}");
+    }
+    assert_eq!(west_and_north_styles(&world, 3, 3)[0], Some(3));
+    assert_eq!(west_and_north_styles(&world, 3, 4)[0], Some(3));
+}
+
+/// A door's or window's place test (`0x463314`) wants each tile's wall at
+/// plain style 1 (`0x46346c..0x463480`, else code 0x16): a sold window
+/// goes back against its walls while they are plain, and not while one
+/// carries another style.
+#[test]
+fn a_portal_group_fits_only_against_plain_walls() {
+    let (program, catalog) = portal_interpreter();
+    let interp = Interpreter::new(&program, &catalog, Stream::Global);
+    let (mut world, prices) = wide_portal_window();
+    let plan = build_over(&world, &prices);
+    let history = interp
+        .build_commit_wall(&mut world, &plan)
+        .unwrap()
+        .expect("the wall tool sells it");
+    let sims_vm::BuildHistory::Wall {
+        removed_objects, ..
+    } = &history
+    else {
+        panic!("a wall entry");
+    };
+    let mut sale = removed_objects[0].clone();
+    set_style(&mut world, [3, 4], 0, 3);
+    let mut refused = world.clone();
+    assert!(
+        !interp
+            .buy_undo_purchase(&mut refused, &mut sale.clone())
+            .unwrap()
+    );
+    assert!(standing(&refused, 104).is_none());
+    set_style(&mut world, [3, 4], 0, 1);
+    assert!(interp.buy_undo_purchase(&mut world, &mut sale).unwrap());
+    assert!(standing(&world, 104).is_some() && standing(&world, 105).is_some());
+    // The put gives both walls the window's style (`0x463159`).
+    assert_eq!(west_and_north_styles(&world, 3, 3)[0], Some(22));
+    assert_eq!(west_and_north_styles(&world, 3, 4)[0], Some(22));
+}
+
+/// The commit keeps the wall of a window tile whose definition word 46 is
+/// 0: the take-off skips it (`0x463564`). The plan, which cannot read the
+/// word, shows it plain; the live take-off's walls win.
+#[test]
+fn a_wall_sale_keeps_the_wall_of_a_tile_without_a_style() {
+    let (program, catalog) = interpreter_with(|library| {
+        library.definitions.get_mut(&2).unwrap()[46] = 0;
+    });
+    let interp = Interpreter::new(&program, &catalog, Stream::Global);
+    let (mut world, prices) = wide_portal_window();
+    let plan = build_over(&world, &prices);
+    let mut previewed = world.clone();
+    sims_vm::preview_wall_on_world(&mut previewed, &plan);
+    assert_eq!(west_and_north_styles(&previewed, 3, 4)[0], Some(1));
+    interp
+        .build_commit_wall(&mut world, &plan)
+        .unwrap()
+        .expect("the wall tool sells it");
+    assert!(standing(&world, 104).is_none());
+    assert_eq!(west_and_north_styles(&world, 3, 4)[0], Some(3));
+}
+
+/// The plan gives the walls of a group's tiles back only for a group: a
+/// portal of one tile is not made as a portal group (`0x440a91`), and its
+/// take-off, an object's (`0x433125`), gives no wall back.
+#[test]
+fn building_over_a_one_tile_door_keeps_its_neighbours_wall() {
+    let (mut world, prices) = walled_world();
+    set_style(&mut world, [3, 3], 0, 3);
+    set_style(&mut world, [3, 4], 0, 3);
+    portal(&mut world, 104, [3, 3], 1, 6);
+    world.next_parts.insert(104, 105);
+    portal(&mut world, 105, [3, 4], 1, 6);
+    let plan = build_over(&world, &prices);
+    assert_eq!(plan.removed_objects, vec![104]);
+    let mut after = world.clone();
+    sims_vm::preview_wall_on_world(&mut after, &plan);
+    assert_eq!(west_and_north_styles(&after, 3, 4)[0], Some(3));
+}
+
+/// The occupied check (`0x496cd6`) runs on a diagonal segment too, new or
+/// existing (`0x49532a` → `0x495330`): its neighbour step (`0x53bf2b`)
+/// leaves a diagonal's tile as it is, so only its own tile is asked
+/// (`0x496f0b..0x496f20`). An object in use there refuses a drag over the
+/// existing diagonal, unless its data word 34 lets it be (`0x496ea8`). The
+/// old plan skipped existing diagonals.
+#[test]
+fn an_object_in_use_on_a_diagonal_wall_refuses_a_drag_over_it() {
+    let (program, catalog) = empty_interpreter();
+    let interp = Interpreter::new(&program, &catalog, Stream::Global);
+    let (mut world, prices) = walled_world();
+    let drag = |world: &World| {
+        plan_wall_drag(
+            world,
+            [6, 6],
+            [8, 8],
+            1,
+            WallStyle::Standard,
+            WallDragMode::Build,
+            &prices,
+        )
+    };
+    let built = plan_wall_drag(
+        &world,
+        [6, 6],
+        [7, 7],
+        1,
+        WallStyle::Standard,
+        WallDragMode::Build,
+        &prices,
+    );
+    assert!(built.valid && !built.wall_changes.is_empty());
+    interp
+        .build_commit_wall(&mut world, &built)
+        .unwrap()
+        .expect("the diagonal is built");
+    assert!(drag(&world).valid, "[6, 6] is built, nothing stands on it");
+    place_dummy_object(&mut world, 50, [6, 6], 1);
+    world.objects.get_mut(&50).unwrap().data[62] = 1;
+    assert!(!drag(&world).valid, "in use on the diagonal's tile");
+    world.objects.get_mut(&50).unwrap().data[34] = 1;
+    assert!(drag(&world).valid, "data word 34 lets it be");
+}
+
+/// Demolishes the west wall of `[3, 3]`, one span of [`wide_portal_window`],
+/// whose portals Buy Mode may delete (`0x495128`: data word 43 bits 8 and
+/// 2), and returns the entry.
+fn demolish_one_span(
+    interp: &Interpreter<'_>,
+    world: &mut World,
+    prices: &BuildPrices,
+) -> sims_vm::BuildHistory {
+    for id in [104, 105] {
+        world.objects.get_mut(&id).unwrap().data[43] = 0x000a;
+    }
+    let plan = plan_wall_drag(
+        world,
+        [3, 3],
+        [3, 4],
+        1,
+        WallStyle::Standard,
+        WallDragMode::Demolish,
+        prices,
+    );
+    assert_eq!(plan.removed_objects, vec![104]);
+    let history = interp
+        .build_commit_wall(world, &plan)
+        .unwrap()
+        .expect("the wall tool sells it");
+    assert!(standing(world, 104).is_none() && standing(world, 105).is_none());
+    assert_eq!(west_and_north_styles(world, 3, 4)[0], Some(1));
+    history
+}
+
+/// Demolishing one span of a two-tile window sells the group, whose
+/// take-off plains both walls. Undo writes back the tool's snapshot
+/// (`0x493f2d`): the demolished span plain, as the sale left the snapshot
+/// (`0x49614e..0x49618e`), and the span the drag never reached at the
+/// style it had, 3. Only then does it put the window back (`0x4970e0` →
+/// `0x492f4a`, at `0x494088`), whose wall test refuses the style
+/// (`0x46348b`): the window stays off the lot, and the undo stands
+/// (`0x494088` ignores the refusal). Redo and Undo go on swapping walls.
+#[test]
+fn undoing_a_demolished_span_leaves_a_window_whose_other_wall_kept_its_style() {
+    let (program, catalog) = portal_interpreter();
+    let interp = Interpreter::new(&program, &catalog, Stream::Global);
+    let (mut world, prices) = wide_portal_window();
+    let mut history = demolish_one_span(&interp, &mut world, &prices);
+    let demolished = world.clone();
+
+    assert!(interp.build_undo_entry(&mut world, &mut history).unwrap());
+    assert!(standing(&world, 104).is_none() && standing(&world, 105).is_none());
+    assert_eq!(west_and_north_styles(&world, 3, 3)[0], Some(1));
+    assert_eq!(west_and_north_styles(&world, 3, 4)[0], Some(3));
+    let undone = world.arrays[&WALLS[0]].data.clone();
+
+    assert!(interp.build_redo_entry(&mut world, &mut history).unwrap());
+    assert_eq!(world.arrays[&WALLS[0]], demolished.arrays[&WALLS[0]]);
+    assert!(interp.build_undo_entry(&mut world, &mut history).unwrap());
+    assert_eq!(world.arrays[&WALLS[0]].data, undone);
+}
+
+/// With the span the drag never reached already plain, the snapshot Undo
+/// writes back is plain on both tiles and the window goes back: its put
+/// gives both walls style 22. Redo picks it up again before it swaps the
+/// walls (`0x4940ce`), against the walls as Undo and the put left them,
+/// and a second Undo puts it back once more.
+#[test]
+fn undoing_a_demolished_span_puts_back_a_window_on_plain_walls() {
+    let (program, catalog) = portal_interpreter();
+    let interp = Interpreter::new(&program, &catalog, Stream::Global);
+    let (mut world, prices) = wide_portal_window();
+    set_style(&mut world, [3, 4], 0, 1);
+    let before = world.clone();
+    let mut history = demolish_one_span(&interp, &mut world, &prices);
+    let demolished = world.clone();
+
+    for _ in 0..2 {
+        assert!(interp.build_undo_entry(&mut world, &mut history).unwrap());
+        for id in [104, 105] {
+            assert_eq!(standing(&world, id), standing(&before, id), "{id}");
+        }
+        assert_eq!(west_and_north_styles(&world, 3, 3)[0], Some(22));
+        assert_eq!(west_and_north_styles(&world, 3, 4)[0], Some(22));
+
+        assert!(interp.build_redo_entry(&mut world, &mut history).unwrap());
+        assert!(standing(&world, 104).is_none() && standing(&world, 105).is_none());
+        assert_eq!(world.arrays[&WALLS[0]], demolished.arrays[&WALLS[0]]);
+    }
+}
+
+/// Building over one span of a window whose other span's wall is already
+/// plain: the take-off changes nothing there, and Undo, which puts the
+/// window back first (`0x493e93`), then writes the whole snapshot back
+/// (`0x493f2d`), leaves that wall plain, not at the put's style 22.
+#[test]
+fn undoing_a_wall_over_one_span_writes_back_the_other_spans_plain_wall() {
+    let (program, catalog) = portal_interpreter();
+    let interp = Interpreter::new(&program, &catalog, Stream::Global);
+    let (mut world, prices) = wide_portal_window();
+    set_style(&mut world, [3, 4], 0, 1);
+    let before = world.clone();
+    let plan = build_over(&world, &prices);
+    let mut history = interp
+        .build_commit_wall(&mut world, &plan)
+        .unwrap()
+        .expect("the wall tool sells it");
+    assert!(interp.build_undo_entry(&mut world, &mut history).unwrap());
+    for id in [104, 105] {
+        assert_eq!(standing(&world, id), standing(&before, id), "{id}");
+    }
+    assert_eq!(west_and_north_styles(&world, 3, 3)[0], Some(3));
+    assert_eq!(west_and_north_styles(&world, 3, 4)[0], Some(1));
+    assert!(interp.build_redo_entry(&mut world, &mut history).unwrap());
+    assert!(standing(&world, 104).is_none() && standing(&world, 105).is_none());
 }

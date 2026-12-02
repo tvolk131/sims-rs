@@ -153,49 +153,7 @@ impl Interpreter<'_> {
         world: &mut World,
         cursor: &BuyCursor,
     ) -> Result<Option<Option<BuyPurchase>>, Fault> {
-        self.sell_held(world, cursor, Sale::BuyTool)
-    }
-
-    /// Sells a portal a wall demolition takes away (`0x496f84`, called
-    /// for each demolished segment at `0x4960dc`). The wall tool refunds
-    /// `ftol(value * 0.8f + 0.5f)` (`0x49707a..0x497099`, factor
-    /// `0x6681ec`) whatever build list the portal is in, and adds it to
-    /// the segment's cost (`0x4960e9..0x4960f1`, `0x49622d`), not to
-    /// funds of its own. Its Undo record (`0x48ba19(id, 3, 0, ..)` at
-    /// `0x4970c5`) keeps price 0, so the wall's cost alone carries the
-    /// money through Undo and Redo.
-    ///
-    /// `value` is the portal's value as the caller read it before picking
-    /// it up: the native sale reads it first (`0x49707a`), before the
-    /// take-off. Returns what [`Self::buy_sell`] does, with the refund the
-    /// caller must add to the wall's cost: `Ok(None)` changes nothing.
-    pub(crate) fn wall_sell(
-        &self,
-        world: &mut World,
-        cursor: &BuyCursor,
-        value: i32,
-    ) -> Result<Option<(Option<BuyPurchase>, i32)>, Fault> {
-        let refund = std::cell::Cell::new(0);
-        let sold = self.sell_held(
-            world,
-            cursor,
-            Sale::WallTool {
-                refund: &refund,
-                value,
-            },
-        )?;
-        Ok(sold.map(|record| (record, refund.get())))
-    }
-
-    fn sell_held(
-        &self,
-        world: &mut World,
-        cursor: &BuyCursor,
-        sale: Sale<'_>,
-    ) -> Result<Option<Option<BuyPurchase>>, Fault> {
-        // The wall tool's sale deletes without Buy Mode's check
-        // (`0x496f84`); demolition asked `CanDelete` before (`0x495128`).
-        if !matches!(sale, Sale::WallTool { .. }) && !self.can_delete(world, cursor.held)? {
+        if !self.can_delete(world, cursor.held)? {
             return Ok(None);
         }
         if !cursor.is_existing() {
@@ -211,21 +169,10 @@ impl Interpreter<'_> {
         // `0x487e71`: the value is read from the held object (`0x43219a`
         // resolves a tile to its group's lead) and the refund mode from its
         // catalog master before both leave the lot.
-        let (refund, price) = match sale {
-            Sale::BuyTool => {
-                let value = self.resale_value(world, cursor.held)?;
-                (
-                    self.sell_refund_mode(world, cursor.held)?.refund(value),
-                    value,
-                )
-            }
-            Sale::WallTool { value, .. } => (SellRefund::Scaled.refund(value), 0),
-        };
+        let price = self.resale_value(world, cursor.held)?;
+        let refund = self.sell_refund_mode(world, cursor.held)?.refund(price);
         self.remove_cursor_and_held(world, cursor)?;
-        match sale {
-            Sale::BuyTool => spend(world, cursor.budget_category, -refund).map_err(fail)?,
-            Sale::WallTool { refund: out, .. } => out.set(refund),
-        }
+        spend(world, cursor.budget_category, -refund).map_err(fail)?;
         self.remove_now(world, self.lead_object(world, cursor.cursor))?;
         let mut origin = cursor.origin.clone().unwrap_or(BuyPlacement {
             object: held_lead,
@@ -253,13 +200,63 @@ impl Interpreter<'_> {
             container: origin.container,
             // `0x487e85`: the Buy tool's record keeps the unscaled value,
             // which Undo charges (`0x48bd45`) and Redo refunds (`0x48be4b`).
-            // The wall tool's keeps 0 (`0x4970c5`).
             price,
             budget_category: cursor.budget_category,
             placed: false,
             before: Some(origin),
             after: None,
         })))
+    }
+
+    /// Sells a door or window off a wall segment the wall tool demolishes
+    /// or builds over (`0x496f84`, called for each segment at `0x4960dc`
+    /// and `0x496050`). The wall tool refunds `ftol(value * 0.8f + 0.5f)`
+    /// (`0x49707a..0x497099`, factor `0x6681ec`) whatever build list the
+    /// portal is in, and adds it to the segment's cost
+    /// (`0x4960e9..0x4960f1`, `0x49622d`), not to funds of its own. Its
+    /// Undo record (`0x48ba19(id, 3, 0, ..)` at `0x4970c5`) keeps price 0,
+    /// so the wall's cost alone carries the money through Undo and Redo.
+    ///
+    /// The sale is not Buy Mode's pick-up: it makes no tile cursor, asks
+    /// neither `CanPickUp` nor `CanDelete` and runs no `USER_PICKUP`. It
+    /// only takes the portal off the lot (its virtual function `0x50` with
+    /// 1, `0x4970ee`; a group's whole group, `0x422d86`), which leaves it
+    /// registered off the lot for Undo.
+    ///
+    /// `value` is the portal's value as the caller read it (`0x43219a`,
+    /// `0x49707a`), before the take-off. Returns the sale's record and the
+    /// refund the caller must add to the wall's cost; `Ok(None)` (no such
+    /// object) changes nothing.
+    pub(crate) fn wall_sell(
+        &self,
+        world: &mut World,
+        id: u16,
+        value: i32,
+    ) -> Result<Option<(BuyPurchase, i32)>, Fault> {
+        if !world.objects.contains_key(&id) {
+            return Ok(None);
+        }
+        let lead = self.lead_object(world, id);
+        // The sale's record holds the portal's occupied slots as well
+        // (`0x48ba19` → `0x48bb79`), which its Undo puts back with it
+        // (`0x48bda2`): no `CanDelete` emptied them.
+        let origin = self.capture_placement(world, lead)?;
+        let budget_category = self.budget_category(world, lead)?;
+        self.take_off(world, lead, true)?;
+        let record = BuyPurchase {
+            kind: BuyActionKind::Sell,
+            object: lead,
+            guid: origin.guid,
+            position: origin.position,
+            facing: origin.facing,
+            container: origin.container,
+            price: 0,
+            budget_category,
+            placed: false,
+            before: Some(origin),
+            after: None,
+        };
+        Ok(Some((record, SellRefund::Scaled.refund(value))))
     }
 
     /// Restores a single [`BuyPlacement`] and recursively restores all of its
@@ -501,14 +498,23 @@ impl Interpreter<'_> {
                 Ok(true)
             }
             BuyActionKind::Sell => {
+                // `0x48be3c` → `0x48c0ea` picks the object up again
+                // (`UserPickup(1)`, `0x48c112`) with no `CanDelete` test,
+                // which only the sale's own path asks: a wall tool's sale,
+                // which never asked it, redoes all the same.
                 if !purchase.placed
                     || !world
                         .objects
                         .get(&purchase.object)
                         .is_some_and(|o| on_lot([o.position[0], o.position[1]]))
-                    || !self.can_delete(world, purchase.object)?
                 {
                     return Ok(false);
+                }
+                // The record's slot occupants are redone first, each its own
+                // record (`0x48be25..0x48be37`, made at `0x48bb79`), whose
+                // result the walk ignores.
+                if let Some(before) = &purchase.before {
+                    self.redo_sold_children(world, before)?;
                 }
                 self.run_user_pickup(world, purchase.object)?;
                 self.take_off(world, purchase.object, true)?;
@@ -517,6 +523,24 @@ impl Interpreter<'_> {
                 Ok(true)
             }
         }
+    }
+
+    /// Redoes the sale records of `placement`'s slot occupants, each after
+    /// its own (`0x48be25..0x48be37`): picks each one still on the lot up
+    /// again (`0x48c0ea`, `UserPickup(1)` at `0x48c112`).
+    fn redo_sold_children(&self, world: &mut World, placement: &BuyPlacement) -> Result<(), Fault> {
+        for child in &placement.children {
+            self.redo_sold_children(world, child)?;
+            if world
+                .objects
+                .get(&child.object)
+                .is_some_and(|o| on_lot([o.position[0], o.position[1]]))
+            {
+                self.run_user_pickup(world, child.object)?;
+                self.take_off(world, child.object, true)?;
+            }
+        }
+        Ok(())
     }
 
     /// Deletes any detached (off-lot) instances referenced by discarded undo

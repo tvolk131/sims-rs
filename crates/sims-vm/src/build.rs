@@ -66,10 +66,10 @@ pub use preview::{
 pub use support::is_buildable_tile;
 use support::{
     PORTAL_WALL_STYLES, camera_face, cardinal_wall_blocked_by_objects,
-    cardinal_wall_demolish_blocked_by_objects, cardinal_wall_occupied, is_flat_tile,
-    is_pool_or_water_tile, object_definition_type, tile_has_blocking_object, tile_objects,
-    tile_objects_allow_floor_lay, tile_objects_allow_floor_remove, tile_supports_build,
-    tile_supports_wall_segment, wall_tool_portal,
+    cardinal_wall_demolish_blocked_by_objects, is_flat_tile, is_pool_or_water_tile,
+    object_definition_type, tile_has_blocking_object, tile_objects, tile_objects_allow_floor_lay,
+    tile_objects_allow_floor_remove, tile_supports_build, tile_supports_wall_segment,
+    wall_occupied, wall_tiles_buildable, wall_tool_portal,
 };
 pub use terrain::{
     is_grass_tile_editable, is_pool_tile, is_terrain_vertex_editable, is_water_tile,

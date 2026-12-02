@@ -268,7 +268,7 @@ pub fn plan_wall_drag_in_view(
                 // The occupied check runs before the existing-segment test
                 // (`0x495330` → `0x496cd6`), so a person or an in-use
                 // object beside an existing wall refuses the whole drag.
-                if !is_diag && cardinal_wall_occupied(world, seg, level) {
+                if wall_occupied(world, seg, level) {
                     return WallPlan {
                         valid: false,
                         ..empty
@@ -308,7 +308,8 @@ pub fn plan_wall_drag_in_view(
             // Crossing diagonal walls on the same tile are forbidden (`World::rebuild_rooms`
             // rejects `0x30`, matching native `0x49539a`).
             if is_diag {
-                if (cell.segments & (WALL_DESCENDING | WALL_ASCENDING)) != 0
+                if wall_occupied(world, seg, level)
+                    || (cell.segments & (WALL_DESCENDING | WALL_ASCENDING)) != 0
                     || (cell.segments & 0x0f) != 0
                     || tile_has_blocking_object(world, catalog, seg.tile, level)
                 {

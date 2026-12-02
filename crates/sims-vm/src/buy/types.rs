@@ -89,21 +89,6 @@ fn scale(raw: i32, factor: f32) -> i32 {
     (f64::from(raw) * f64::from(factor) + 0.5).trunc() as i32
 }
 
-/// Which tool sells a picked-up object, and so how the sale refunds it.
-#[derive(Clone, Copy)]
-pub(super) enum Sale<'a> {
-    /// The Buy tool (`0x487e18`): the refund its build list gives
-    /// ([`SellRefund`]), spent at once; the record keeps the raw value.
-    BuyTool,
-    /// The wall tool (`0x496f84`): 80 % of the value it read before the
-    /// pick-up (`0x49707a`) always, handed back through the cell for the
-    /// wall's cost; the record keeps 0.
-    WallTool {
-        refund: &'a std::cell::Cell<i32>,
-        value: i32,
-    },
-}
-
 /// Active Buy Mode placement cursor wrapping either a newly created catalog
 /// object (`origin == None`) or a picked-up existing lot object
 /// (`origin == Some(...)`) and its `"Tile Cursor"` (`0x00000437`) helper

@@ -832,7 +832,26 @@ impl Interpreter<'_> {
             trap: missing(),
         })?;
         if object.multipart.is_some() {
-            return self.group_test(world, id, position, level);
+            let (tested, written) = self.group_test(world, id, position, level)?;
+            // Snap asks the tile's own test (`0x455200`, virtual function
+            // 0x54): a door's or window's group asks more (0x463314).
+            if tested.is_ok()
+                && self.is_portal_group(world, id).map_err(|trap| Fault {
+                    object: id,
+                    at: None,
+                    trap,
+                })?
+            {
+                let tested =
+                    self.portal_place_test(world, id, position, level)
+                        .map_err(|trap| Fault {
+                            object: id,
+                            at: None,
+                            trap,
+                        })?;
+                return Ok((tested, written));
+            }
+            return Ok((tested, written));
         }
         let test = self.test_tile(world, id, position, level, None)?;
         let written = match test {
@@ -876,7 +895,14 @@ impl Interpreter<'_> {
             if container.is_some() {
                 return Ok(Err(Refusal::Other));
             }
-            return self.test_group(world, id, position, level);
+            let tested = self.test_group(world, id, position, level)?;
+            // A door's or window's group asks more (0x463314).
+            if tested.is_ok() && self.is_portal_group(world, id).map_err(fail)? {
+                return self
+                    .portal_place_test(world, id, position, level)
+                    .map_err(fail);
+            }
+            return Ok(tested);
         }
         self.test_tile(world, id, position, level, container)
     }

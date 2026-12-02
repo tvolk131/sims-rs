@@ -167,7 +167,13 @@ impl Interpreter<'_> {
                         return Ok(None);
                     }
                     if matches!(bit, WALL_DESCENDING | WALL_ASCENDING) {
-                        if tile_has_blocking_object(world, Some(self.catalog), seg.tile, plan.level)
+                        if wall_occupied(world, seg, plan.level)
+                            || tile_has_blocking_object(
+                                world,
+                                Some(self.catalog),
+                                seg.tile,
+                                plan.level,
+                            )
                         {
                             return Ok(None);
                         }
@@ -227,6 +233,27 @@ impl Interpreter<'_> {
                 }
             }
         }
+        // A wall built over a door's or window's segment keeps the segment,
+        // so the loop above, which asks only what the plan adds or takes
+        // away, never asked it. The build branch's occupied check runs on
+        // it as on every segment (`0x49532a` → `0x495330` → `0x496cd6`),
+        // its tiles' buildable test (`0x4887a4`) first: ask it again of the
+        // live lot.
+        for &(tile, bit) in &plan.sold_segments {
+            let idx = cell_index(usize::from(tile[0]), usize::from(tile[1]));
+            let kept = plan
+                .wall_changes
+                .iter()
+                .find(|&&(at, _, _)| at == idx)
+                .is_none_or(|(_, _, after)| after[0] & bit != 0);
+            let seg = WallSegment { tile, bit };
+            if kept
+                && (!wall_tiles_buildable(world, seg, plan.level)
+                    || wall_occupied(world, seg, plan.level))
+            {
+                return Ok(None);
+            }
+        }
         // Find the doors and windows the plan sells again on the live lot,
         // from the segments that sold them, and require the same ones in
         // the same order, so a stale plan cannot sell one that has since
@@ -250,8 +277,9 @@ impl Interpreter<'_> {
             return Ok(None);
         }
         // Sell the doors and windows on demolished or built-over segments,
-        // in drag order. The sale (`0x496f84`) takes the portal off and
-        // deletes it without Buy Mode's pick-up or delete checks: only
+        // in drag order. The sale (`0x496f84`) takes the portal off
+        // (`0x4970ee`) without Buy Mode's pick-up, its checks or its
+        // `USER_PICKUP` ([`Self::wall_sell`]): only
         // demolition asks `CanDelete`, of the owning tile's portals
         // (`0x495128`, above). The wall tool sells each for 80 %
         // of its value whatever its build list, folded into the segment's
@@ -259,6 +287,16 @@ impl Interpreter<'_> {
         // sale's record keeps price 0 ([`Self::wall_sell`]), so the wall's
         // cost carries the refund through Undo and Redo. The value is read
         // before anything else touches the portal (`0x49707a`).
+        // The plan's take-offs as it wrote them into the walls, which the
+        // live take-offs correct ([`crate::placement::exact_portal_take_off`]).
+        let walls = WALLS[usize::from(plan.level - 1)];
+        let planned_walls = world.arrays.get(&walls).map(|array| {
+            let mut cells = array.data.clone();
+            for &lead in &plan.removed_objects {
+                crate::placement::plan_portal_take_off(world, &mut cells, plan.level, lead);
+            }
+            cells
+        });
         let mut removed_objects = Vec::new();
         let mut net_cost = plan.net_cost;
         for &obj_id in &plan.removed_objects {
@@ -266,24 +304,36 @@ impl Interpreter<'_> {
                 continue;
             }
             let value = self.resale_value(world, obj_id)?;
-            let Some(cursor) = self.wall_tool_pick_up(world, obj_id)? else {
-                return Ok(None);
-            };
-            let Some((sold_opt, refund)) = self.wall_sell(world, &cursor, value)? else {
+            let Some((sold, refund)) = self.wall_sell(world, obj_id, value)? else {
                 return Ok(None);
             };
             net_cost = net_cost.wrapping_sub(refund);
-            if let Some(sold) = sold_opt {
-                removed_objects.push(sold);
+            removed_objects.push(sold);
+        }
+        let mut wall_changes = plan.wall_changes.clone();
+        if let (Some(planned), Some(live)) = (&planned_walls, world.arrays.get(&walls)) {
+            crate::placement::exact_portal_take_off(planned, &live.data, &mut wall_changes);
+        }
+        // A demolition's sale gives the sold segment plain style 1 in the
+        // tool's snapshot (`0x4960dc` → `0x496158..0x49618e`, the rule's
+        // side folded onto the cell that owns the segment), which Undo
+        // writes back (`0x493f2d`). Only the segment that sold its portal:
+        // the group's other tiles keep the style they had.
+        if super::history::demolishes(&wall_changes) {
+            for &(tile, bit) in &plan.sold_segments {
+                let slot = match bit {
+                    WALL_WEST => 2,
+                    WALL_NORTH => 4,
+                    _ => continue,
+                };
+                let idx = cell_index(usize::from(tile[0]), usize::from(tile[1]));
+                if let Some((_, before, _)) = wall_changes.iter_mut().find(|(at, _, _)| *at == idx)
+                {
+                    before[slot..slot + 2].copy_from_slice(&1u16.to_le_bytes());
+                }
             }
         }
-        apply_cell_diffs(
-            world,
-            plan.level,
-            &plan.wall_changes,
-            &plan.floor_changes,
-            true,
-        )?;
+        apply_cell_diffs(world, plan.level, &wall_changes, &plan.floor_changes, true)?;
         self.rebuild_architecture_rooms(world)?;
         if net_cost != 0 {
             spend(world, ARCHITECTURE_BUDGET, net_cost).map_err(|trap| Fault {
@@ -294,7 +344,7 @@ impl Interpreter<'_> {
         }
         Ok(Some(BuildHistory::Wall {
             level: plan.level,
-            wall_changes: plan.wall_changes.clone(),
+            wall_changes,
             floor_changes: plan.floor_changes.clone(),
             net_cost,
             removed_objects,

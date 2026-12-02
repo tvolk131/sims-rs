@@ -203,6 +203,13 @@ fn cell(x: usize, y: usize) -> usize {
 }
 
 fn empty_interpreter() -> (sims_vm::Program, sims_content::Catalog) {
+    interpreter_with(|_| {})
+}
+
+/// [`empty_interpreter`] with its one library changed by `edit`.
+fn interpreter_with(
+    edit: impl FnOnce(&mut sims_vm::LibraryData),
+) -> (sims_vm::Program, sims_content::Catalog) {
     use std::collections::BTreeMap;
     let mut lib = sims_vm::LibraryData::default();
     let mut normal_words = [0i16; sims_vm::DEFINITION_WORDS];
@@ -212,6 +219,7 @@ fn empty_interpreter() -> (sims_vm::Program, sims_content::Catalog) {
     lib.definitions.insert(1, normal_words);
     lib.definitions.insert(2, portal_words);
     lib.definition_order = vec![1, 2];
+    edit(&mut lib);
     let mut libraries = BTreeMap::new();
     libraries.insert(1, sims_vm::Library::from(lib));
     let program = sims_vm::Program {

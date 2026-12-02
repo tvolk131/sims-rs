@@ -29,7 +29,7 @@ pub use types::{
     BuyActionKind, BuyCursor, BuyPlacement, BuyPurchase, SellRefund, available_funds,
     default_buy_direction, panel_mode, snap_to_tile_centre,
 };
-use types::{Sale, all_placement_objects_on_lot, inside_placement_bounds, mode_global};
+use types::{all_placement_objects_on_lot, inside_placement_bounds, mode_global};
 pub(crate) use types::{collect_buy_ids, collect_cursor_ids, write_mode_global};
 // Only `types` calls it now; the re-export keeps its `crate::buy` path.
 #[allow(unused_imports)]

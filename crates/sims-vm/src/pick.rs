@@ -59,9 +59,10 @@ impl Lot {
     ///    most 20 steps and while it stays on the lot's inner tiles.
     /// 6. The answer is the found object, else the fallback.
     ///
-    /// The view's tile bounds (the scene's +0x70 to +0x7c, tested on the
-    /// view's tiles) are taken as the lot's inner tiles turned into the
-    /// view, which is **unverified**.
+    /// "On the lot's inner tiles" is the scene's test on the view's tile
+    /// (0x4aa787 for the first tile, 0x4aa940 for each step): each axis
+    /// lies strictly between the scene's bounds, +0x70/+0x74 for x and
+    /// +0x78/+0x7c for y ([`view_bounds`]).
     pub fn sprite_pick(
         &self,
         depth: Option<([i32; 2], i32)>,
@@ -76,12 +77,8 @@ impl Lot {
             Some((place, on)) if on == i32::from(level) && !off_lot(world, place) => place,
             _ => ground,
         };
-        let size = i32::from(world.size);
-        let inside = |tile: [i32; 2]| {
-            turn_tile_back(rotation, tile)
-                .iter()
-                .all(|&n| (1..size - 1).contains(&n))
-        };
+        let [min_x, max_x, min_y, max_y] = view_bounds(i32::from(world.size), rotation);
+        let inside = |[x, y]: [i32; 2]| min_x < x && x < max_x && min_y < y && y < max_y;
         let mut tile = turn_fine(rotation, start).map(|n| n >> 4);
         if !inside(tile) {
             return None;
@@ -152,8 +149,32 @@ fn turn_fine(rotation: u8, [x, y]: [i32; 2]) -> [i32; 2] {
     }
 }
 
+/// The scene's view bounds for a lot of `size` tiles seen at `rotation`:
+/// the least and greatest x (scene +0x70, +0x74) and y (+0x78, +0x7c) of
+/// the lot's four corner tiles, (0, 0), (size - 1, 0), (size - 1,
+/// size - 1) and (0, size - 1), turned into the view (0x434f58 by
+/// `rotation`). The scene works them out when it is made (0x478fef,
+/// 0x479006), when it turns (0x4791a6, 0x4791c9) and when the lot's size
+/// is set (0x477f7a). The turn reflects on the 64-tile grid (its table at
+/// 0x6de86c), so a smaller lot's bounds are not 0 to size - 1 once it
+/// turns.
+fn view_bounds(size: i32, rotation: u8) -> [i32; 4] {
+    let last = size - 1;
+    let corners = [[0, 0], [last, 0], [last, last], [0, last]]
+        .map(|corner| turn_tile_back(4 - (rotation & 3), corner));
+    let xs = corners.map(|[x, _]| x);
+    let ys = corners.map(|[_, y]| y);
+    [
+        xs.into_iter().min().unwrap_or(0),
+        xs.into_iter().max().unwrap_or(0),
+        ys.into_iter().min().unwrap_or(0),
+        ys.into_iter().max().unwrap_or(0),
+    ]
+}
+
 /// A view tile turned back to the lot's (0x434f58 by `rotation`
-/// negated).
+/// negated, 0x4aa7f5); by `4 - rotation`, a lot tile turned into the
+/// view (0x434f58 by `rotation`).
 fn turn_tile_back(rotation: u8, [x, y]: [i32; 2]) -> [i32; 2] {
     let m = SPAN / 16 - 1;
     match rotation & 3 {
@@ -183,5 +204,33 @@ mod tests {
         // The view reflects fine positions about 1023 (0x47bc1f).
         assert_eq!(turn_fine(1, [328, 496]), [527, 328]);
         assert_eq!(turn_fine(1, [328, 496]).map(|n| n >> 4), [32, 20]);
+    }
+
+    /// The scene's bounds (0x4791a6) put a view tile strictly inside them
+    /// exactly when it turns back to one of the lot's inner tiles, 1 to
+    /// size - 2 on each axis, at every rotation and for a lot smaller
+    /// than the 64-tile grid the turn reflects on.
+    #[test]
+    fn the_view_bounds_hold_the_inner_tiles() {
+        assert_eq!(view_bounds(64, 0), [0, 63, 0, 63]);
+        assert_eq!(view_bounds(40, 0), [0, 39, 0, 39]);
+        // 0x434f58 by 1 is (63 - y, x): a 40-tile lot's x runs 24 to 63.
+        assert_eq!(view_bounds(40, 1), [24, 63, 0, 39]);
+        assert_eq!(view_bounds(40, 2), [24, 63, 24, 63]);
+        assert_eq!(view_bounds(40, 3), [0, 39, 24, 63]);
+        for size in [64, 40, 3] {
+            for rotation in 0..4 {
+                let [min_x, max_x, min_y, max_y] = view_bounds(size, rotation);
+                for x in -1..=64 {
+                    for y in -1..=64 {
+                        let inside = min_x < x && x < max_x && min_y < y && y < max_y;
+                        let inner = turn_tile_back(rotation, [x, y])
+                            .iter()
+                            .all(|&n| (1..size - 1).contains(&n));
+                        assert_eq!(inside, inner, "{size} {rotation} {x} {y}");
+                    }
+                }
+            }
+        }
     }
 }

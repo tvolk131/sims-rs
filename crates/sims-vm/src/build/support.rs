@@ -565,11 +565,16 @@ fn tile_has_person_or_in_use_object(world: &World, tx: i32, ty: i32, level: u8) 
 }
 
 /// The wall tool's occupied check (`0x496cd6`, `0x496ea8..0x496f4b`): a
-/// person or an in-use object or group on either side of a cardinal
-/// segment (`WALL_WEST` or `WALL_NORTH`). The build branch runs it on every
-/// segment before it asks whether the segment exists (`0x49532a` →
-/// `0x495330`), so it also refuses a drag over an existing wall.
-pub(super) fn cardinal_wall_occupied(world: &World, seg: WallSegment, level: u8) -> bool {
+/// person or an in-use object or group on either side of the segment. The
+/// tile across a cardinal segment is its neighbour (`0x53bf2b`); a
+/// diagonal (`WALL_DESCENDING`, `WALL_ASCENDING`) has none, `0x53bf2b`
+/// leaving the tile as it is, so only its own tile is asked
+/// (`0x496f0b..0x496f20`). Which tile owns a cardinal segment in the
+/// camera's frame does not matter: both are asked. The build branch runs
+/// it on every segment, new or existing, before it asks whether the
+/// segment exists (`0x49532a` → `0x495330`), so it also refuses a drag
+/// over an existing wall.
+pub(super) fn wall_occupied(world: &World, seg: WallSegment, level: u8) -> bool {
     let tx = i32::from(seg.tile[0]);
     let ty = i32::from(seg.tile[1]);
     tile_has_person_or_in_use_object(world, tx, ty, level)
@@ -580,13 +585,28 @@ pub(super) fn cardinal_wall_occupied(world: &World, seg: WallSegment, level: u8)
         }
 }
 
+/// The occupied check's tile test (`0x496cd6`, `0x496e0e`, `0x496e3a`):
+/// the segment's tile and the tile across it ([`wall_occupied`]) must both
+/// be buildable (`0x4887a4`), else the check refuses with code 1
+/// (`0x496f4d`).
+pub(super) fn wall_tiles_buildable(world: &World, seg: WallSegment, level: u8) -> bool {
+    let [x, y] = seg.tile.map(usize::from);
+    let across = match seg.bit {
+        WALL_WEST => x.checked_sub(1).map(|x| [x, y]),
+        WALL_NORTH => y.checked_sub(1).map(|y| [x, y]),
+        _ => Some([x, y]),
+    };
+    is_buildable_tile(world, x, y, level)
+        && across.is_some_and(|[x, y]| is_buildable_tile(world, x, y, level))
+}
+
 /// Checks both sides of a cardinal wall segment (`WALL_WEST` or `WALL_NORTH`)
 /// for persons, in-use objects/multipart groups (`0x496ea8..0x496eff`), or
 /// objects forbidding that edge (`0x4955b0`..`0x4957a7`).
 pub(super) fn cardinal_wall_blocked_by_objects(world: &World, seg: WallSegment, level: u8) -> bool {
     let tx = i32::from(seg.tile[0]);
     let ty = i32::from(seg.tile[1]);
-    cardinal_wall_occupied(world, seg, level)
+    wall_occupied(world, seg, level)
         || match seg.bit {
             WALL_WEST => {
                 tile_forbids_cardinal_wall(world, tx, ty, level, WALL_WEST)
