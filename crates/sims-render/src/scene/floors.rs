@@ -862,3 +862,23 @@ pub(crate) fn shadow_of_chain(
     }
     None
 }
+
+/// Floor sprite ID for a non-split tile storing `id` on `level` (`1` or `2`),
+/// drawn at camera rotation `camera` when the lot's level-1 floor array was
+/// saved at `stored` ([`Lot::floor_rotation`]).
+///
+/// Floor IDs `10` and `11` are the road's centre-line dashes, one running
+/// along each horizontal axis. The original has no rotated floor sprites: on
+/// each odd-parity camera turn (`abs(old - new) & 1 != 0`), `0x4a7dfe`
+/// (`0x4a8042` to `0x4a80b1`) swaps `10` and `11` (`id ^ 1`) in place across
+/// `0..lot.size` of level 1's floor array (`[lot + 0x24]`), leaving level 2
+/// (`[lot + 0x28]`) and split-tile wall floors alone. Loading passes
+/// `force_no_swap = 1` (`0x4a861f`), so saved arrays keep the orientation of
+/// their saved `camera_direction` (`HOUS 0`).
+pub(super) fn floor_for_rotation(id: u16, level: i32, camera: u8, stored: u8) -> u16 {
+    if level == 1 && (camera ^ stored) & 1 != 0 && matches!(id, 10 | 11) {
+        id ^ 1
+    } else {
+        id
+    }
+}

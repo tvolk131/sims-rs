@@ -79,7 +79,7 @@ pub(crate) use painting::{paint_lot_from_env, paint_lot_with_env_hook};
 pub(crate) use placement::place_moved;
 use placement::{object_edge, part_fine, place, place_base, project_fine_terrain, sprite_offset};
 pub use placement::{object_screen, view_direction};
-use walls::{floor_for_rotation, split_half_rect};
+use walls::split_half_rect;
 
 /// Rows between a tile's left corner and the top of its first grass
 /// column (matched against the original's screen).

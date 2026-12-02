@@ -826,6 +826,41 @@ impl<'a> Painter<'a> {
             0,
         );
     }
+
+    /// Returns `(along, dist)` lamp table keys for a straight wall face along
+    /// view y (`along_y`) or x from the lamps marked on lot tile `[x, y]`.
+    fn wall_lamp_coords(
+        lot: &Lot,
+        camera: &Camera,
+        pools: Option<&Pools>,
+        level: usize,
+        along_y: bool,
+        [x, y]: [i32; 2],
+    ) -> [Option<(i32, usize)>; 2] {
+        let Some(pools) = pools else {
+            return [None, None];
+        };
+        let Some(record) = usize::try_from(x)
+            .ok()
+            .zip(usize::try_from(y).ok())
+            .and_then(|(x, y)| lot.lamps[level].get(Lot::cell(x, y)).copied())
+        else {
+            return [None, None];
+        };
+        let zoom = camera.zoom.index();
+        let mut out = [None, None];
+        let mut count = 0;
+        for lamp in record.0.into_iter().flatten() {
+            let offset = rotate_direction(camera.rotation, lamp.map(i32::from));
+            if let Some((along, dist)) = pools::wall_lamp(along_y, offset)
+                && pools.wall_ref(along_y, zoom, along, dist).is_some()
+            {
+                out[count] = Some((along, dist));
+                count += 1;
+            }
+        }
+        out
+    }
 }
 
 /// Extra upward screen lift in pixels for diagonal cut wall trims:
@@ -1065,26 +1100,6 @@ pub(super) fn split_half(camera: &Camera, image: &Image, segments: u8, half: usi
         }
     }
     out
-}
-
-/// Floor sprite ID for a non-split tile storing `id` on `level` (`1` or `2`),
-/// drawn at camera rotation `camera` when the lot's level-1 floor array was
-/// saved at `stored` ([`Lot::floor_rotation`]).
-///
-/// Floor IDs `10` and `11` are the road's centre-line dashes, one running
-/// along each horizontal axis. The original has no rotated floor sprites: on
-/// each odd-parity camera turn (`abs(old - new) & 1 != 0`), `0x4a7dfe`
-/// (`0x4a8042` to `0x4a80b1`) swaps `10` and `11` (`id ^ 1`) in place across
-/// `0..lot.size` of level 1's floor array (`[lot + 0x24]`), leaving level 2
-/// (`[lot + 0x28]`) and split-tile wall floors alone. Loading passes
-/// `force_no_swap = 1` (`0x4a861f`), so saved arrays keep the orientation of
-/// their saved `camera_direction` (`HOUS 0`).
-pub(super) fn floor_for_rotation(id: u16, level: i32, camera: u8, stored: u8) -> u16 {
-    if level == 1 && (camera ^ stored) & 1 != 0 && matches!(id, 10 | 11) {
-        id ^ 1
-    } else {
-        id
-    }
 }
 
 /// A position inside a tile (sixteenths), from view to lot axes.

@@ -363,41 +363,6 @@ impl<'a> Painter<'a> {
         out
     }
 
-    /// Returns `(along, dist)` lamp table keys for a straight wall face along
-    /// view y (`along_y`) or x from the lamps marked on lot tile `[x, y]`.
-    pub(super) fn wall_lamp_coords(
-        lot: &Lot,
-        camera: &Camera,
-        pools: Option<&Pools>,
-        level: usize,
-        along_y: bool,
-        [x, y]: [i32; 2],
-    ) -> [Option<(i32, usize)>; 2] {
-        let Some(pools) = pools else {
-            return [None, None];
-        };
-        let Some(record) = usize::try_from(x)
-            .ok()
-            .zip(usize::try_from(y).ok())
-            .and_then(|(x, y)| lot.lamps[level].get(Lot::cell(x, y)).copied())
-        else {
-            return [None, None];
-        };
-        let zoom = camera.zoom.index();
-        let mut out = [None, None];
-        let mut count = 0;
-        for lamp in record.0.into_iter().flatten() {
-            let offset = rotate_direction(camera.rotation, lamp.map(i32::from));
-            if let Some((along, dist)) = pools::wall_lamp(along_y, offset)
-                && pools.wall_ref(along_y, zoom, along, dist).is_some()
-            {
-                out[count] = Some((along, dist));
-                count += 1;
-            }
-        }
-        out
-    }
-
     /// Rotates a lot corner (0 to 64) into the view.
     pub(super) fn rotate_corner(&self, [x, y]: [i32; 2]) -> [i32; 2] {
         let m = lot::FULL as i32;

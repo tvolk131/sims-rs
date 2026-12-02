@@ -41,7 +41,7 @@ Some large impl blocks are split at method boundaries across modules:
 - `impl NeighborhoodMap` across `map`, `render` and `picking`;
 - `impl<'a> Painter<'a>` across `painter`, `floors`, `walls` and `objects`.
 
-The largest module is `scene/walls.rs`, at 1,098 lines.
+The largest module is `scene/walls.rs`, at 1,113 lines.
 
 Each module starts with `use super::*;`. Items, methods and fields shared between modules are `pub(super)`. The scene module that paints levels is `painting`, not `paint`, so that rustdoc links to the `paint` function are not ambiguous.
 

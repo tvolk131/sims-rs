@@ -1,6 +1,8 @@
 //! The scene tests and their shared fixtures.
 
-use super::floors::{draw_grass_tile, pool_inner_corners, rotate_cardinal_mask, shadow_origin};
+use super::floors::{
+    draw_grass_tile, floor_for_rotation, pool_inner_corners, rotate_cardinal_mask, shadow_origin,
+};
 use super::headline::{
     PERSON_HEADLINE_DEPTH_BIAS, PERSON_HEADLINE_Z_OFFSET, blit_headline_picture,
     blit_headline_sprite,
