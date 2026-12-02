@@ -384,36 +384,10 @@ impl LockstepNode {
         true
     }
 
-    pub(super) fn allocate_provisional_player_id(&mut self) -> PlayerId {
-        if self.host_next_player_id < self.session.next_player_id {
-            self.host_next_player_id = self.session.next_player_id;
-        }
-        let id = PlayerId(self.host_next_player_id);
-        self.host_next_player_id = self.host_next_player_id.saturating_add(1);
-        id
-    }
-
     pub(super) fn allocate_snapshot_id(&mut self) -> SnapshotId {
         let id = SnapshotId(self.next_snapshot_id);
         self.next_snapshot_id = self.next_snapshot_id.saturating_add(1);
         id
-    }
-
-    pub(super) fn reserved_unapplied_joins(&self) -> usize {
-        self.host_peers_by_addr
-            .values()
-            .filter(|t| !self.session.players.contains_key(&t.player_id))
-            .count()
-    }
-
-    pub(super) fn contiguous_buffered_len(&self, start: Tick) -> usize {
-        let mut count = 0usize;
-        let mut cursor = start;
-        while self.pending_batches.contains_key(&cursor) {
-            count += 1;
-            cursor = cursor.next();
-        }
-        count
     }
 
     fn compute_host_pacing_ms(&self) -> u32 {
@@ -437,19 +411,6 @@ impl LockstepNode {
                 .saturating_mul(3)
                 .saturating_add(target))
                 / 4
-        }
-    }
-
-    pub(super) fn record_local_fingerprint(&mut self, tick: Tick, fp: StateFingerprint) {
-        self.local_fingerprints.insert(tick, fp);
-        let cap = self
-            .session
-            .config
-            .retained_batch_history
-            .max((self.session.config.max_ticks_ahead_of_slowest as usize).saturating_add(8))
-            .max(16);
-        while self.local_fingerprints.len() > cap {
-            self.local_fingerprints.pop_first();
         }
     }
 

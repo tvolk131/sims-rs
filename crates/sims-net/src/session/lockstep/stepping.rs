@@ -191,4 +191,27 @@ impl LockstepNode {
         }
         Ok(())
     }
+
+    fn contiguous_buffered_len(&self, start: Tick) -> usize {
+        let mut count = 0usize;
+        let mut cursor = start;
+        while self.pending_batches.contains_key(&cursor) {
+            count += 1;
+            cursor = cursor.next();
+        }
+        count
+    }
+
+    fn record_local_fingerprint(&mut self, tick: Tick, fp: StateFingerprint) {
+        self.local_fingerprints.insert(tick, fp);
+        let cap = self
+            .session
+            .config
+            .retained_batch_history
+            .max((self.session.config.max_ticks_ahead_of_slowest as usize).saturating_add(8))
+            .max(16);
+        while self.local_fingerprints.len() > cap {
+            self.local_fingerprints.pop_first();
+        }
+    }
 }

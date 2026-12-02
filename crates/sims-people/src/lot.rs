@@ -143,8 +143,7 @@ pub(crate) use canvas::Packed565;
 use canvas::TrackedLotCanvas;
 use keys::{CachedPose, Key, PoseCacheKey};
 use parts::{
-    censored, draw_person_part, hidden, person_attach, person_shown, project_lot_vertex, rotate,
-    tile_shown,
+    censored, draw_person_part, hidden, person_attach, person_shown, project_lot_vertex, tile_shown,
 };
 use posing::placed_in_lot_bounds;
 use room_lamps::LitLamps;

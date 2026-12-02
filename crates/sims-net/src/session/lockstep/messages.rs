@@ -692,4 +692,20 @@ impl LockstepNode {
             }
         }
     }
+
+    fn reserved_unapplied_joins(&self) -> usize {
+        self.host_peers_by_addr
+            .values()
+            .filter(|t| !self.session.players.contains_key(&t.player_id))
+            .count()
+    }
+
+    fn allocate_provisional_player_id(&mut self) -> PlayerId {
+        if self.host_next_player_id < self.session.next_player_id {
+            self.host_next_player_id = self.session.next_player_id;
+        }
+        let id = PlayerId(self.host_next_player_id);
+        self.host_next_player_id = self.host_next_player_id.saturating_add(1);
+        id
+    }
 }

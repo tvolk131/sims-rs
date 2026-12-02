@@ -255,3 +255,14 @@ impl LevelFade {
         };
     }
 }
+
+/// Turns a fine position (or, with `size` 0, a direction) by `rotation`
+/// quarter turns, as the lot renderer's `rotate_fine` does.
+fn rotate(rotation: u8, [x, y]: [f32; 2], size: f32) -> [f32; 2] {
+    match rotation & 3 {
+        1 => [size - y, x],
+        2 => [size - x, size - y],
+        3 => [y, size - x],
+        _ => [x, y],
+    }
+}

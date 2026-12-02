@@ -286,14 +286,3 @@ pub(super) fn project_lot_vertex(
     let [x, y] = view.screen(fine, elevation, level);
     Vec3::new(x + 0.5, y + 0.5, depth(fine, elevation, level))
 }
-
-/// Turns a fine position (or, with `size` 0, a direction) by `rotation`
-/// quarter turns, as the lot renderer's `rotate_fine` does.
-pub(super) fn rotate(rotation: u8, [x, y]: [f32; 2], size: f32) -> [f32; 2] {
-    match rotation & 3 {
-        1 => [size - y, x],
-        2 => [size - x, size - y],
-        3 => [y, size - x],
-        _ => [x, y],
-    }
-}
