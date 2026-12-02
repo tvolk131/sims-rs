@@ -624,7 +624,6 @@ impl Machine<'_, '_> {
                         ctx.word_58 = i32::from(retry as i16);
                         ctx.saved = spot;
                         self.store_route(&ctx, &path);
-                        self.set_below_state(STANDING)?;
                         self.set_person_word(WORD_37, side)?;
                         self.world.forget_unknown_word(me, WORD_37);
                         self.set_person_word(WORD_72, 0)?;
@@ -679,7 +678,6 @@ impl Machine<'_, '_> {
                             ctx.word_58 = i32::from(retry as i16);
                             ctx.saved = spot;
                             self.store_route(&ctx, &path);
-                            self.set_below_state(SITTING)?;
                             self.set_person_word(WORD_72, 0)?;
                             return Ok(Flow::Pushed);
                         }
@@ -743,7 +741,6 @@ impl Machine<'_, '_> {
                     ctx.word_58 = i32::from(retry as i16);
                     ctx.saved = spot;
                     self.store_route(&ctx, &path);
-                    self.set_below_state(PORTAL)?;
                     interpreter.try_portal(self.world, me, door)?;
                     self.set_person_word(WORD_72, 0)?;
                     return Ok(Flow::Pushed);
@@ -860,12 +857,11 @@ impl Machine<'_, '_> {
                             .program
                             .named_tree(owner, WAIT_TREE)
                             .map_err(Trap::unsupported)?
-                            && self.play(tree, None)?
+                            && self.play(tree, None, WAIT_SHORT)?
                         {
                             ctx.word_58 = i32::from(retry as i16);
                             ctx.saved = spot;
                             self.store_route(&ctx, &path);
-                            self.set_below_state(WAIT_SHORT)?;
                             return Ok(Flow::Pushed);
                         }
                     }
@@ -913,7 +909,7 @@ impl Machine<'_, '_> {
                     // 0x45b51b..0x45b520 / 0x45b5c9..0x45b5dd: if the Ask/Wait
                     // tree cannot be pushed, clear ctx.time and transition to
                     // RETRY.
-                    if !self.play(tree, stack_object)? {
+                    if !self.play(tree, stack_object, ASK)? {
                         ctx.time = 0;
                         state = RETRY;
                         continue;
@@ -924,7 +920,6 @@ impl Machine<'_, '_> {
                     ctx.word_58 = i32::from(retry as i16);
                     ctx.saved = spot;
                     self.store_route(&ctx, &path);
-                    self.set_below_state(ASK)?;
                     return Ok(Flow::Pushed);
                 }
                 GIVE_UP => {
@@ -1221,7 +1216,7 @@ impl Machine<'_, '_> {
     fn enter_door(&mut self, door: u16, tree: u16) -> Result<bool, Trap> {
         let temps = self.me()?.temps.clone();
         self.wake(self.me)?;
-        if !self.try_enter_on(door, tree, &temps)? {
+        if !self.try_enter_on_with_state(door, tree, &temps, Some(PORTAL))? {
             return Ok(false);
         }
         self.count_use(door, false)?;
@@ -1237,7 +1232,7 @@ impl Machine<'_, '_> {
     fn sit(&mut self, seat: u16, tree: u16) -> Result<bool, Trap> {
         let temps = self.me()?.temps.clone();
         self.wake(self.me)?;
-        if !self.try_enter_on(seat, tree, &temps)? {
+        if !self.try_enter_on_with_state(seat, tree, &temps, Some(SITTING))? {
             return Ok(false);
         }
         self.count_use(seat, false)?;
@@ -1252,7 +1247,7 @@ impl Machine<'_, '_> {
     /// when `0x47484a` returns false (`0x45b26f`); a tree taking more than
     /// four arguments still traps (OOB read in `0x47484a`).
     fn stand_up(&mut self, seat: u16, tree: u16, side: i16) -> Result<bool, Trap> {
-        self.push_on(seat, tree, &[side, 0, 0, 0])
+        self.push_on(seat, tree, &[side, 0, 0, 0], Some(STANDING))
     }
 
     /// Runs tree `tree` of object `target`'s type on the person's thread
@@ -1261,9 +1256,15 @@ impl Machine<'_, '_> {
     /// with `target` as its stack object, and the person starts using
     /// `target`. Returns `Ok(false)` when `0x47484a` returns false; a tree
     /// taking more arguments than `args` holds traps (OOB read in `0x47484a`).
-    fn push_on(&mut self, target: u16, tree: u16, args: &[i16; 4]) -> Result<bool, Trap> {
+    fn push_on(
+        &mut self,
+        target: u16,
+        tree: u16,
+        args: &[i16; 4],
+        caller_state: Option<i32>,
+    ) -> Result<bool, Trap> {
         self.wake(self.me)?;
-        if !self.try_enter_on(target, tree, args)? {
+        if !self.try_enter_on_with_state(target, tree, args, caller_state)? {
             return Ok(false);
         }
         self.count_use(target, false)?;
@@ -1277,11 +1278,16 @@ impl Machine<'_, '_> {
     /// the new frame's stack object becomes `stack_object` if given
     /// (0x45b53a). Returns `Ok(false)` when `0x47484a` returns false
     /// (`0x45b51e`/`0x45b5ce`).
-    fn play(&mut self, tree: u16, stack_object: Option<u16>) -> Result<bool, Trap> {
+    fn play(
+        &mut self,
+        tree: u16,
+        stack_object: Option<u16>,
+        caller_state: i32,
+    ) -> Result<bool, Trap> {
         let me = self.me;
         let temps = self.me()?.temps.clone();
         self.wake(me)?;
-        if !self.try_enter_on(me, tree, &temps)? {
+        if !self.try_enter_on_with_state(me, tree, &temps, Some(caller_state))? {
             return Ok(false);
         }
         self.count_use(me, false)?;
@@ -1323,7 +1329,7 @@ impl Machine<'_, '_> {
     /// `Ok(false)` when `0x47484a` returns false (`0x45afb2`); a tree taking
     /// more than four arguments still traps (OOB read in `0x47484a`).
     fn give_feedback(&mut self, object: u16, tree: u16, args: &[i16; 4]) -> Result<bool, Trap> {
-        self.push_on(object, tree, args)
+        self.push_on(object, tree, args, None)
     }
 
     /// Sets person data word `index` of the running object.

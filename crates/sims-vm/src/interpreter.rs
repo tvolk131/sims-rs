@@ -1090,6 +1090,21 @@ impl<'a> Machine<'a, '_> {
         tree: u16,
         args: &[i16],
     ) -> Result<bool, Trap> {
+        self.try_enter_on_with_state(target, tree, args, None)
+    }
+
+    /// Like [`Self::try_enter_on`], optionally updating the caller frame's
+    /// `primitive_state` right before [`Self::push_frame`] (only when the push
+    /// is accepted and validated), so `push_frame`'s `sync_top_frame` flushes
+    /// the new state into `frame_storage` immediately while a declined push
+    /// leaves the caller frame untouched.
+    pub(crate) fn try_enter_on_with_state(
+        &mut self,
+        target: u16,
+        tree: u16,
+        args: &[i16],
+        caller_state: Option<i32>,
+    ) -> Result<bool, Trap> {
         let guid = self
             .world
             .objects
@@ -1107,13 +1122,23 @@ impl<'a> Machine<'a, '_> {
         if !can_push_behavior(behavior, args) {
             return Ok(false);
         }
-        self.enter_on(target, tree, args)?;
+        self.enter_on_with_state(target, tree, args, caller_state)?;
         Ok(true)
     }
 
     /// Pushes a frame that runs a tree of another object's type, with
     /// that object as its stack object (Run Tree By Name, 0x44e9d2).
     pub(crate) fn enter_on(&mut self, target: u16, tree: u16, args: &[i16]) -> Result<(), Trap> {
+        self.enter_on_with_state(target, tree, args, None)
+    }
+
+    fn enter_on_with_state(
+        &mut self,
+        target: u16,
+        tree: u16,
+        args: &[i16],
+        caller_state: Option<i32>,
+    ) -> Result<(), Trap> {
         let guid = self
             .world
             .objects
@@ -1136,6 +1161,9 @@ impl<'a> Machine<'a, '_> {
         let node = entry_node(behavior, args.first().copied().unwrap_or(0))?;
         if self.me()?.stack.len() >= MAX_STACK {
             return Err(Trap::stack_overflow());
+        }
+        if let Some(state) = caller_state {
+            self.frame_mut()?.primitive_state = state;
         }
         self.push_frame(
             Frame {

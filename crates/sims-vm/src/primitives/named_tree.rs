@@ -175,22 +175,9 @@ impl Machine<'_, '_> {
         // writing RAN_TREE or counting a use.
         let temps = self.me()?.temps.clone();
         self.wake(self.me)?;
-        if !self.try_enter_on(target, tree, &temps)? {
+        if !self.try_enter_on_with_state(target, tree, &temps, Some(RAN_TREE))? {
             return Ok(Flow::Branch(false));
         }
-        let me = self.me;
-        let below_depth = self
-            .me()?
-            .stack
-            .len()
-            .checked_sub(2)
-            .ok_or_else(|| Trap::invalid("no caller frame below Run Tree By Name".into()))?;
-        self.me_mut()?
-            .stack
-            .get_mut(below_depth)
-            .ok_or_else(|| Trap::invalid("no caller frame below Run Tree By Name".into()))?
-            .primitive_state = RAN_TREE;
-        crate::interpreter::mark_frame_dirty(self.world, me, below_depth);
         if self.me()?.person.is_some() {
             self.count_use(target, false)?;
         }
