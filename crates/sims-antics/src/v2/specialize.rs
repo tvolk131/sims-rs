@@ -811,7 +811,7 @@ fn args_bare(args: &[CallArg], name: &str) -> bool {
 // Substitution
 // ---------------------------------------------------------------------------------------------
 
-fn subst_stmts(stmts: &mut [V2Stmt], pairs: &[(String, V2Expr)]) -> Result<()> {
+pub(super) fn subst_stmts(stmts: &mut [V2Stmt], pairs: &[(String, V2Expr)]) -> Result<()> {
     for s in stmts {
         subst_stmt(s, pairs)?;
     }

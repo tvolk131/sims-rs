@@ -194,6 +194,9 @@ pub const PREFER_ROUTE_TO_SHORTHAND: &str = "prefer_route_to_shorthand";
 pub const PREFER_SNAP_SHORTHAND: &str = "prefer_snap_shorthand";
 pub const SEPARATE_LET_INIT: &str = "separate_let_init";
 pub const UNUSED_LABEL: &str = "unused_label";
+pub const PREFER_STD_SIM: &str = "prefer_std_sim";
+pub const PREFER_STD_TIME: &str = "prefer_std_time";
+pub const PREFER_STD_RNG: &str = "prefer_std_rng";
 
 /// Every rule `lint` knows.
 pub const LINT_RULES: &[LintRule] = &[
@@ -314,6 +317,18 @@ pub const LINT_RULES: &[LintRule] = &[
         "`Route::to(slot).run()` with no modifiers can use the `route_to(slot)` prelude shorthand",
     ),
     warn(
+        PREFER_STD_SIM,
+        "a person-word comparison a `std::sim` predicate names (`h.age < 18` is `is_child(h)`)",
+    ),
+    warn(
+        PREFER_STD_TIME,
+        "a `world.time_of_day` comparison a `std::time` predicate names (`== 2` is `is_night()`)",
+    ),
+    warn(
+        PREFER_STD_RNG,
+        "a draw into a local only the next test reads (`random(&mut r, n)?; if r == 0`) is `std::rng::one_in(n)`; offered to behavioral lifts only",
+    ),
+    warn(
         PREFER_SNAP_SHORTHAND,
         "`Snap::to(slot).run()` with no modifiers can use the `snap(slot)` prelude shorthand",
     ),
@@ -390,6 +405,9 @@ enum LintMode {
     /// Pure AST + token walk with zero lowering or compilation (for purely syntactic rules
     /// such as `COLLAPSIBLE_ELSE_IF`).
     AstOnly,
+    /// [`Self::AstOnly`]'s walk, returning only the rewrites a behavioral lift may verify and
+    /// apply (`prefer_std_rng`): changes that build different bytes, never reported by `lint`.
+    BehavioralIdioms,
 }
 
 /// Runs only the `untyped_engine_field` verification path of [`lint_v2_source`] on one file,
@@ -437,6 +455,26 @@ pub(crate) fn lint_v2_no_byte_trials(source: &str, filename: &str) -> Result<Vec
             pack_dir: None,
         }],
         LintMode::NoByteTrials,
+    )
+}
+
+/// The behavioral-only idiom rewrites of one file (`prefer_std_rng`), each with a
+/// `MaybeIncorrect` fix: they build different bytes and are candidates, which a behavioral lift
+/// applies only where its equivalence check proves the tree unchanged. `lint` never reports
+/// them.
+///
+/// # Errors
+///
+/// When the file does not parse or tokenize.
+pub fn lint_v2_behavioral_idioms(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
+    lint_v2_sources_inner(
+        &[LintInput {
+            name: filename.to_owned(),
+            source: source.to_owned(),
+            path: None,
+            pack_dir: None,
+        }],
+        LintMode::BehavioralIdioms,
     )
 }
 
@@ -522,70 +560,74 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
         let directives = Directives::scan(&input.source, tokens);
         let mut inc_base: Option<crate::v2::lower::IncrementalV2Base> = None;
         let fast_single = input.pack_dir.is_none()
-            && !matches!(mode, LintMode::NoByteTrials | LintMode::AstOnly)
+            && !matches!(
+                mode,
+                LintMode::NoByteTrials | LintMode::AstOnly | LintMode::BehavioralIdioms
+            )
             && ast
                 .items
                 .iter()
                 .filter(|i| matches!(i, V2Item::Object(_)))
                 .count()
                 == 1;
-        let (lower_error, lowers, frames, self_attr_indices, compiled) = if mode
-            == LintMode::AstOnly
-        {
-            (None, false, None, BTreeMap::new(), None)
-        } else if fast_single
-            && let Ok(built) =
-                crate::v2::lower::IncrementalV2Base::build_with_compile(&input.name, &input.source)
-        {
-            let frames = BTreeMap::from([(
-                built.compiled.name.clone(),
-                parse_air_frames(&built.air_source),
-            )]);
-            let self_attr_indices =
-                BTreeMap::from([(built.compiled.name.clone(), built.self_attr_indices)]);
-            inc_base = built.base;
-            (
-                None,
-                true,
-                Some(frames),
-                self_attr_indices,
-                Some(vec![built.compiled]),
-            )
-        } else {
-            let lowered = expand_for_lint(input);
-            let lower_error = lowered.as_ref().err().copied();
-            let expanded = lowered.ok();
-            let lowers = expanded.is_some();
-            let frames = expanded.as_ref().map(|objects| {
-                objects
-                    .iter()
-                    .map(|e| (e.name.clone(), parse_air_frames(&e.air_source)))
-                    .collect()
-            });
-            let self_attr_indices: BTreeMap<String, BTreeSet<i64>> = expanded
-                .as_ref()
-                .map(|objects| {
+        let (lower_error, lowers, frames, self_attr_indices, compiled) =
+            if matches!(mode, LintMode::AstOnly | LintMode::BehavioralIdioms) {
+                (None, false, None, BTreeMap::new(), None)
+            } else if fast_single
+                && let Ok(built) = crate::v2::lower::IncrementalV2Base::build_with_compile(
+                    &input.name,
+                    &input.source,
+                )
+            {
+                let frames = BTreeMap::from([(
+                    built.compiled.name.clone(),
+                    parse_air_frames(&built.air_source),
+                )]);
+                let self_attr_indices =
+                    BTreeMap::from([(built.compiled.name.clone(), built.self_attr_indices)]);
+                inc_base = built.base;
+                (
+                    None,
+                    true,
+                    Some(frames),
+                    self_attr_indices,
+                    Some(vec![built.compiled]),
+                )
+            } else {
+                let lowered = expand_for_lint(input);
+                let lower_error = lowered.as_ref().err().copied();
+                let expanded = lowered.ok();
+                let lowers = expanded.is_some();
+                let frames = expanded.as_ref().map(|objects| {
                     objects
                         .iter()
-                        .map(|e| (e.name.clone(), e.self_attr_indices.clone()))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let compiled: Option<Vec<crate::compile::CompiledObject>> =
-                expanded.and_then(|objects| {
-                    objects
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, e)| {
-                            if i > 0 && !crate::v2::take_trial_build() {
-                                return None;
-                            }
-                            crate::v2::compile_expanded_v2_object_for_check(e).ok()
-                        })
+                        .map(|e| (e.name.clone(), parse_air_frames(&e.air_source)))
                         .collect()
                 });
-            (lower_error, lowers, frames, self_attr_indices, compiled)
-        };
+                let self_attr_indices: BTreeMap<String, BTreeSet<i64>> = expanded
+                    .as_ref()
+                    .map(|objects| {
+                        objects
+                            .iter()
+                            .map(|e| (e.name.clone(), e.self_attr_indices.clone()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let compiled: Option<Vec<crate::compile::CompiledObject>> =
+                    expanded.and_then(|objects| {
+                        objects
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, e)| {
+                                if i > 0 && !crate::v2::take_trial_build() {
+                                    return None;
+                                }
+                                crate::v2::compile_expanded_v2_object_for_check(e).ok()
+                            })
+                            .collect()
+                    });
+                (lower_error, lowers, frames, self_attr_indices, compiled)
+            };
         if crate::v2::trial_exhausted() {
             return Ok(Vec::new());
         }
@@ -596,6 +638,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
             lines: input.source.lines().collect(),
             symbols: &symbols,
             callables: file_callables(ast, &symbols, None),
+            own_callables: file_callables_with(ast, &symbols, None, false),
             sure_callables: file_sure_callables(ast),
             enums: file_enums(input, ast),
             states: file_states(ast),
@@ -672,6 +715,9 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
             guid_scope: BTreeMap::new(),
             wide: wide_strings(tokens),
             diags: Vec::new(),
+            behavioral: Vec::new(),
+            draw_sites: BTreeMap::new(),
+            draw_opaque: false,
         };
         cx.lint_file(ast);
         cx.const_scopes(ast, tokens);
@@ -680,7 +726,12 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
         let pending = std::mem::take(&mut cx.pending);
         let layout_trials = std::mem::take(&mut cx.layout_trials);
         let unwrap_trials = std::mem::take(&mut cx.unwrap_trials);
-        let mut diags = cx.diags;
+        let behavioral = std::mem::take(&mut cx.behavioral);
+        let mut diags = if mode == LintMode::BehavioralIdioms {
+            behavioral
+        } else {
+            cx.diags
+        };
         // The two errors that cannot be allowed stand only where `check` rejects the file
         // (the lint reads lowering's rules approximately): lowering stops on the line of one
         // of them, or the `.air` it emits does not compile.
@@ -720,7 +771,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
         }
         if let Some(original) = compiled.as_deref() {
             match mode {
-                LintMode::AstOnly => {}
+                LintMode::AstOnly | LintMode::BehavioralIdioms => {}
                 LintMode::EngineFieldsOnly => {
                     let pending: Vec<Pending> = pending
                         .into_iter()
@@ -2172,6 +2223,9 @@ struct FileLinter<'a> {
     /// The bare names a call in this file may resolve to a user function or tree by (see
     /// [`file_callables`]); `None` when a glob import may bring in any name.
     callables: Option<BTreeSet<String>>,
+    /// [`Self::callables`] without the imports: the file's own functions and trees and its
+    /// templates' members, which take a bare call before any import (`None` when unknown).
+    own_callables: Option<BTreeSet<String>>,
     /// The bare names a call in this file surely resolves to a user function or tree by:
     /// the file's own functions and trees, and the names it imports by name.
     sure_callables: BTreeSet<String>,
@@ -2327,7 +2381,18 @@ struct FileLinter<'a> {
     /// holds: the lexer counts a string's characters, everything else by bytes.
     wide: BTreeMap<usize, Vec<(usize, usize)>>,
     diags: Vec<LintDiagnostic>,
+    /// Rewrites only a behavioral lift may apply ([`lint_v2_behavioral_idioms`]): they build
+    /// different bytes, so `lint` never reports them.
+    behavioral: Vec<LintDiagnostic>,
+    /// In the body being linted, where each local a draw may fill is named ([`draw_sites`]).
+    draw_sites: DrawSites,
+    /// The body has a `raw { }` block, which may name a local [`Self::draw_sites`] does not
+    /// place.
+    draw_opaque: bool,
 }
+
+/// Per scratch cell, the `(line, column, writes only)` of each place a body names it.
+type DrawSites = BTreeMap<String, Vec<(usize, usize, bool)>>;
 
 /// One lowered `.air` tree's frame.
 #[derive(Debug, Clone)]
@@ -2400,6 +2465,18 @@ fn file_callables(
     symbols: &Symbols,
     only: Option<&ObjectDecl>,
 ) -> Option<BTreeSet<String>> {
+    file_callables_with(file, symbols, only, true)
+}
+
+/// [`file_callables`], with the names the file's imports bring in or not (`uses`): without
+/// them, the names its own functions, trees and templates' members take, which a call resolves
+/// to before any import.
+fn file_callables_with(
+    file: &V2File,
+    symbols: &Symbols,
+    only: Option<&ObjectDecl>,
+    uses: bool,
+) -> Option<BTreeSet<String>> {
     let unknown_template = file.items.iter().any(|item| {
         matches!(item, V2Item::Object(o)
             if only.is_none_or(|only| std::ptr::eq(o, only))
@@ -2419,7 +2496,7 @@ fn file_callables(
             .unwrap_or_default(),
         None => symbols.template_fns.values().flatten().cloned().collect(),
     };
-    for u in &file.uses {
+    for u in file.uses.iter().filter(|_| uses) {
         for item in &u.items {
             if item.name == "*" {
                 if u.module_path.first().map(String::as_str) != Some("std") {
@@ -3276,6 +3353,10 @@ impl FileLinter<'_> {
                         &mut self.callables,
                         file_callables(file, self.symbols, Some(o)),
                     );
+                    let own_file_wide = std::mem::replace(
+                        &mut self.own_callables,
+                        file_callables_with(file, self.symbols, Some(o), false),
+                    );
                     // A template from another module may declare a BCON table `me`.
                     self.me_bcon |= o
                         .from_template
@@ -3318,6 +3399,7 @@ impl FileLinter<'_> {
                     self.lint_members(&o.members, false);
                     self.template_lifecycle_hooks.clear();
                     self.callables = file_wide;
+                    self.own_callables = own_file_wide;
                     self.object = None;
                     self.object_template = None;
                     self.object_template_params = None;
@@ -4374,6 +4456,7 @@ impl FileLinter<'_> {
             }
         });
         self.raw_blocks.clear();
+        (self.draw_sites, self.draw_opaque) = draw_sites(body);
         self.lint_list(body, false, false);
         self.raw_syntax_body();
         if cx.sim && !keeps_entry_object(body) {
@@ -4725,6 +4808,7 @@ impl FileLinter<'_> {
             self.negated_comparison(list, i);
             self.prefer_if_let(list, i);
             self.separate_let_init(list, i);
+            self.prefer_std_rng(list, i);
             let after = i + 1 < list.len() || follows;
             if let V2Stmt::RawAir { span, code } = s
                 && after
@@ -4953,6 +5037,7 @@ impl FileLinter<'_> {
             self.untyped_engine_field(x, parent);
             self.object_tree_me_field(x, parent);
             self.prefer_prelude_shorthand(x);
+            self.prefer_std_predicate(x, parent);
             match x {
                 V2Expr::Binary {
                     lhs,
@@ -8533,10 +8618,9 @@ fn apply_fixes<'p>(source: &str, pending: impl Iterator<Item = &'p Pending>) -> 
         source.get(f.start..f.end)?;
         out.replace_range(f.start..f.end, &f.replacement);
     }
-    // A `use` goes before every item; the lines it adds change no built byte.
-    let mut head: String = imports.into_iter().map(|i| format!("{i}\n")).collect();
-    head.push_str(&out);
-    Some(head)
+    // The imports go in as the exported fix puts them (`apply_fix_plan_raw`), so the trial
+    // builds the text a fix writes.
+    Some(insert_imports_dedup(&out, &imports).0)
 }
 
 /// Where an expression's text starts (a call's, field's or index's span is its `(`, `.` or `[`).
@@ -10262,6 +10346,442 @@ impl FileLinter<'_> {
             }],
             None,
         );
+    }
+
+    /// How this file calls `std::<module>::<name>` by its bare name: `Some(None)` when it is
+    /// in scope already, `Some(Some(line))` when `line` brings it in, and `None` when the bare
+    /// name may mean something else here (a binding, a constant, an item, a user function or
+    /// another import) or the code is a template's member, which other files build.
+    fn std_fn_scope(&self, module: &str, name: &str) -> Option<Option<String>> {
+        if self.in_template
+            || self.bound.contains(name)
+            || self.sim_bindings.contains(name)
+            || self.const_names.contains(name)
+            || self.item_names.contains(name)
+            || self
+                .own_callables
+                .as_ref()
+                .is_none_or(|own| own.contains(name))
+        {
+            return None;
+        }
+        let mut imported = false;
+        for u in self.uses {
+            let std_module =
+                u.module_path.len() == 2 && u.module_path[0] == "std" && u.module_path[1] == module;
+            for item in &u.items {
+                let local = item.alias.as_deref().unwrap_or(&item.name);
+                if std_module && (item.name == "*" || (item.name == name && local == name)) {
+                    imported = true;
+                } else if local == name
+                    || (item.name == "*" && std_glob_fns(&u.module_path).iter().any(|f| f == name))
+                {
+                    return None;
+                }
+            }
+        }
+        if imported {
+            return Some(None);
+        }
+        if self.user_fn(name) {
+            return None;
+        }
+        Some(Some(format!("use std::{module}::{name};")))
+    }
+
+    /// `prefer_std_sim` / `prefer_std_time`: a comparison that a `std::sim` or `std::time`
+    /// predicate names (`h.age < 18` is `is_child(h)`, `world.time_of_day == 2` is
+    /// `is_night()`), negated or not. The predicates inline to the same compare node, so the
+    /// rewrite is proposed like any spelling and kept only where it builds the same bytes.
+    fn prefer_std_predicate(&mut self, x: &V2Expr, parent: Option<&V2Expr>) {
+        let V2Expr::Binary {
+            span: op_at,
+            lhs,
+            op,
+            rhs,
+        } = x
+        else {
+            return;
+        };
+        let V2Expr::Int(_, value) = rhs.as_ref() else {
+            return;
+        };
+        let (rule_name, module, name, handle, lhs_text) = match lhs.as_ref() {
+            V2Expr::Field { base, field, .. } => {
+                let V2Expr::Ident(_, h) = base.as_ref() else {
+                    return;
+                };
+                let name = match (field.as_str(), op, *value) {
+                    ("age", V2BinOp::Lt, 18) => "is_child",
+                    ("age", V2BinOp::Ge, 18) => "is_adult",
+                    ("kind", V2BinOp::Gt, 1) => "is_pet",
+                    ("object_type", V2BinOp::Eq, 2) => "is_person",
+                    ("visitor_kind", V2BinOp::Gt, 0) => "is_visitor",
+                    ("visitor_kind", V2BinOp::Eq, 0) => "is_resident",
+                    _ => return,
+                };
+                // The running Sim or the stack object: a handle the helper binds by name.
+                let sim = self.sims.iter().any(|s| s == h)
+                    && (h != "me" || !(self.me_bcon || self.bound.contains("me")));
+                let stack =
+                    h == "stack_obj" && !self.bound.contains(h) && !self.sim_bindings.contains(h);
+                if !(sim || stack) {
+                    return;
+                }
+                (
+                    PREFER_STD_SIM,
+                    "sim",
+                    name,
+                    h.clone(),
+                    format!("{h}.{field}"),
+                )
+            }
+            V2Expr::Index { base, index, .. }
+                if is_ident(base, "global") && matches!(index.as_ref(), V2Expr::Int(_, 4)) =>
+            {
+                let name = match (op, *value) {
+                    (V2BinOp::Eq, 0) => "is_day",
+                    (V2BinOp::Eq, 1) => "is_dusk",
+                    (V2BinOp::Eq, 2) => "is_night",
+                    (V2BinOp::Eq, 3) => "is_dawn",
+                    _ => return,
+                };
+                if self.bound.contains("world") || self.sim_bindings.contains("world") {
+                    return;
+                }
+                (
+                    PREFER_STD_TIME,
+                    "time",
+                    name,
+                    String::new(),
+                    "world.time_of_day".to_owned(),
+                )
+            }
+            _ => return,
+        };
+        let src = self.source;
+        let Some(op_off) = self.offset(*op_at) else {
+            return;
+        };
+        let op_text = match op {
+            V2BinOp::Lt => "<",
+            V2BinOp::Ge => ">=",
+            V2BinOp::Gt => ">",
+            _ => "==",
+        };
+        if !src[op_off..].starts_with(op_text) {
+            return;
+        }
+        // The comparison's own text: `<lhs> <op> <digits>`, the handle not part of a longer
+        // path (`a.stack_obj.age`).
+        let before = src[..op_off].trim_end_matches([' ', '\t']);
+        let Some(start) = before.strip_suffix(lhs_text.as_str()).map(str::len) else {
+            return;
+        };
+        if src[..start]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == ':')
+        {
+            return;
+        }
+        let after_op = op_off + op_text.len();
+        let digits_at = after_op
+            + (src[after_op..].len() - src[after_op..].trim_start_matches([' ', '\t']).len());
+        let digits = src[digits_at..]
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .unwrap_or(src.len() - digits_at);
+        if src[digits_at..digits_at + digits] != value.to_string() {
+            return;
+        }
+        let mut end = digits_at + digits;
+        let mut start = start;
+        let call = format!("{name}({handle})");
+        let mut replacement = call.clone();
+        // `!(<comparison>)` reads `!is_child(h)`.
+        if let Some(V2Expr::Unary {
+            op: V2UnaryOp::Not,
+            span: not_at,
+            ..
+        }) = parent
+            && let Some(not_off) = self.offset(*not_at)
+            && src[not_off..start]
+                .chars()
+                .all(|c| matches!(c, '!' | '(' | ' '))
+            && src[not_off..start].replace(' ', "") == "!("
+            && src[end..].trim_start_matches(' ').starts_with(')')
+        {
+            end += src[end..].len() - src[end..].trim_start_matches(' ').len() + 1;
+            start = not_off;
+            replacement = format!("!{call}");
+        }
+        if src[start..end].contains('\n') {
+            return;
+        }
+        let Some(import) = self.std_fn_scope(module, name) else {
+            return;
+        };
+        let raw = src[start..end].to_owned();
+        let help = match &import {
+            Some(line) => format!(
+                "write `{replacement}` and add `{line}`; `std::{module}::{name}` builds the same compare"
+            ),
+            None => {
+                format!("write `{replacement}`; `std::{module}::{name}` builds the same compare")
+            }
+        };
+        self.propose(
+            rule_name,
+            *op_at,
+            format!("`{raw}` is `{replacement}`"),
+            help,
+            replacement.clone(),
+            vec![TextEdit {
+                start,
+                end,
+                replacement,
+            }],
+            import,
+        );
+    }
+
+    /// `prefer_std_rng`, offered to behavioral lifts only: a draw into a plain local whose
+    /// value only the next statement's `if` test reads (`random(&mut r, 3)?; if r == 0 {`) is
+    /// `if one_in(3) {` (`coin_flip()` for a range of 2, `chance_percent(p)` for `r < p` on a
+    /// range of 100; `!(..)`, `r != 0` and `r >= p` as the negations). The helper draws into a
+    /// local of its own and the `?` goes (a draw never fails: it returns true or faults), so
+    /// the rewrite builds other bytes. The local is declared once (`let r: i16;`), and nothing
+    /// else in the body reads it (every other place that names it writes it), so the drawn
+    /// value is dead after the test on every path. A local named nowhere else loses its `let`
+    /// too, but a `#[slot(N)]` one keeps its frame word and is rewritten only where the body
+    /// names it elsewhere. A body with a `raw { }` block or a `local[N]` is skipped. The lift
+    /// keeps the rewrite only where its equivalence check proves the tree unchanged.
+    fn prefer_std_rng(&mut self, list: &[V2Stmt], i: usize) {
+        if self.unbuilt
+            || self.in_template
+            || self.draw_opaque
+            || self.user_fn("random")
+            || self.bound.contains("random")
+        {
+            return;
+        }
+        let V2Stmt::Expr {
+            span: draw_at,
+            expr,
+        } = &list[i]
+        else {
+            return;
+        };
+        let call = match expr {
+            V2Expr::Try { inner, .. } => inner.as_ref(),
+            e => e,
+        };
+        let V2Expr::Call {
+            callee,
+            type_args,
+            args,
+            ..
+        } = call
+        else {
+            return;
+        };
+        if !is_ident(callee, "random") || !type_args.is_empty() || args.len() != 2 {
+            return;
+        }
+        let V2Expr::MutRef { inner: cell, .. } = &args[0].value else {
+            return;
+        };
+        // A plain local, declared once (`let c: i16;`) and not pinned to a frame word. A temp
+        // is not one: the checker observes temps at every primitive, as a caller or callback
+        // may read them, so the drawn value is never dead there.
+        let V2Expr::Ident(_, cell_text) = cell.as_ref() else {
+            return;
+        };
+        let decl_line = match self
+            .draw_sites
+            .get(&format!("let {cell_text}"))
+            .map(Vec::as_slice)
+        {
+            Some([(line, _, true)]) => *line,
+            _ => return,
+        };
+        if self.sims.contains(cell_text) || self.sim_bindings.contains(cell_text) {
+            return;
+        }
+        let pinned = self.draw_sites.contains_key(&format!("slot {cell_text}"));
+        let Some(sites) = self.draw_sites.get(cell_text) else {
+            return;
+        };
+        let range = match &args[1].value {
+            V2Expr::Int(_, n) if *n > 0 => n.to_string(),
+            V2Expr::Path(_, segs) => segs.join("::"),
+            _ => return,
+        };
+        let Some(V2Stmt::If { span: if_at, .. }) = list.get(i + 1) else {
+            return;
+        };
+        if if_at.line != draw_at.line + 1 {
+            return;
+        }
+        // The test reads the cell once, and nothing else in the body reads it: every other
+        // place that names it writes it (`c = ..`), so the drawn value is dead after the test
+        // on every path, around any loop, and no `local[N]` names its frame word.
+        let on = |line: usize| sites.iter().filter(move |(l, _, _)| *l == line);
+        if on(draw_at.line).count() != 1
+            || on(if_at.line).count() != 1
+            || self.draw_sites.contains_key("local")
+            || sites
+                .iter()
+                .any(|(l, _, write)| *l != draw_at.line && *l != if_at.line && !write)
+        {
+            return;
+        }
+        // A local named nowhere else goes with its `let`; a `#[slot(N)]` one keeps its frame
+        // word, so it is rewritten only where the body still names it elsewhere.
+        let local = match (sites.len() == 2, pinned) {
+            (true, true) => return,
+            (true, false) => Some(decl_line),
+            (false, _) => None,
+        };
+        let line_of = |n: usize| -> Option<(usize, &str)> {
+            let start = *self.line_starts.get(n.checked_sub(1)?)?;
+            let text = *self.lines.get(n - 1)?;
+            text.is_ascii().then_some((start, text))
+        };
+        let (Some((draw_start, draw_line)), Some((if_start, if_line))) =
+            (line_of(draw_at.line), line_of(if_at.line))
+        else {
+            return;
+        };
+        let draw_stmt = draw_line.trim();
+        let call_text = format!("random(&mut {cell_text}, {range})");
+        if draw_stmt != format!("{call_text}?;") && draw_stmt != format!("{call_text};") {
+            return;
+        }
+        let indent = if_line.len() - if_line.trim_start().len();
+        let Some(cond) = if_line
+            .trim()
+            .strip_prefix("if ")
+            .and_then(|c| c.strip_suffix(" {"))
+        else {
+            return;
+        };
+        let (mut negated, bare) = match cond.strip_prefix("!(").and_then(|c| c.strip_suffix(')')) {
+            Some(inner) => (true, inner),
+            None => (false, cond),
+        };
+        // `t != 0` and `t >= p` are the negations, as a behavioral lift may flip them.
+        let flipped = [(" != ", " == "), (" >= ", " < ")]
+            .iter()
+            .find_map(|(from, to)| {
+                bare.strip_prefix(cell_text.as_str())
+                    .and_then(|r| r.strip_prefix(from))
+                    .map(|r| format!("{cell_text}{to}{r}"))
+            });
+        let bare = match flipped {
+            Some(b) => {
+                negated = !negated;
+                b
+            }
+            None => bare.to_owned(),
+        };
+        let (module, name, helper) = if bare == format!("{cell_text} == 0") {
+            if range == "2" {
+                ("rng", "coin_flip", "coin_flip()".to_owned())
+            } else {
+                ("rng", "one_in", format!("one_in({range})"))
+            }
+        } else if let Some(p) = bare.strip_prefix(&format!("{cell_text} < "))
+            && range == "100"
+            && !p.is_empty()
+            && !p.contains(cell_text.as_str())
+            // A literal, a plain name or a state (`40`, `odds`, `self.odds`): the helper reads
+            // it before the draw, so it must be a read that cannot fault or draw.
+            && {
+                let name = |t: &str| {
+                    t.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                        && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                };
+                p.parse::<i16>().is_ok()
+                    || name(p)
+                    || p.strip_prefix("self.").is_some_and(name)
+            }
+        {
+            ("math", "chance_percent", format!("chance_percent({p})"))
+        } else {
+            return;
+        };
+        if self.bound.contains(name) || self.sim_bindings.contains(name) {
+            return;
+        }
+        let Some(import) = self.std_fn_scope(module, name) else {
+            return;
+        };
+        let replacement = if negated {
+            format!("!{helper}")
+        } else {
+            helper
+        };
+        let cond_start = if_start + indent + "if ".len();
+        let mut edits = vec![
+            TextEdit {
+                start: draw_start,
+                end: draw_start + draw_line.len() + 1,
+                replacement: String::new(),
+            },
+            TextEdit {
+                start: cond_start,
+                end: cond_start + cond.len(),
+                replacement: replacement.clone(),
+            },
+        ];
+        if let Some(n) = local {
+            let Some((decl_start, decl_line)) = line_of(n) else {
+                return;
+            };
+            let decl = decl_line.trim();
+            if decl != format!("let {cell_text}: i16;")
+                && decl != format!("let mut {cell_text}: i16;")
+            {
+                return;
+            }
+            edits.insert(
+                0,
+                TextEdit {
+                    start: decl_start,
+                    end: decl_start + decl_line.len() + 1,
+                    replacement: String::new(),
+                },
+            );
+        }
+        if edits.iter().any(|e| {
+            self.source
+                .get(e.start..e.end)
+                .is_none_or(|t| has_comment(t) || (e.replacement.is_empty() && !t.ends_with('\n')))
+        }) {
+            return;
+        }
+        let what = format!("`{call_text}` then `if {cond}`");
+        self.behavioral.push(LintDiagnostic {
+            rule: PREFER_STD_RNG,
+            severity: Severity::Warning,
+            file: self.file.to_owned(),
+            line: draw_at.line,
+            column: draw_at.column,
+            message: format!("{what} is `if {replacement}`"),
+            help: Some(format!(
+                "write `if {replacement}`; `std::{module}::{name}` draws into a local of its own"
+            )),
+            suggestion: Some(replacement),
+            note: None,
+            fix: Some(LintFix {
+                edits,
+                imports: import.into_iter().collect(),
+                // Other bytes, and a candidate only: frame words read through a helper the
+                // body calls, and the like, are left to the proof the lift runs on it.
+                applicability: Applicability::MaybeIncorrect,
+            }),
+        });
     }
 
     fn propose_method(&mut self, name: &str, at: Span, start: usize, end: usize, text: String) {
@@ -13717,6 +14237,165 @@ fn skip_blank_lines(text: &str) -> usize {
         .sum()
 }
 
+/// Where the body `body` names each local a draw may fill (see [`FileLinter::draw_sites`]):
+/// by name, each at its `(line, column)` and whether it only writes it there (`c = <value not
+/// naming c>` or a draw into it); each `let` of a name as `let <name>` (a `let c: i16;` at its
+/// line, writing; any other binding twice, reading), and as `slot <name>` when pinned to a
+/// frame word. Also whether the body has a `raw { }` block, which may name any local.
+fn draw_sites(body: &[V2Stmt]) -> (DrawSites, bool) {
+    fn names(e: &V2Expr, k: &str) -> bool {
+        let mut found = false;
+        walk_expr(e, &mut |x| found |= is_ident(x, k));
+        found
+    }
+    let mut sites: DrawSites = BTreeMap::new();
+    let mut opaque = false;
+    walk_stmts(body, &mut |s| {
+        let mut writes: BTreeSet<usize> = BTreeSet::new();
+        match s {
+            V2Stmt::RawAir { .. } => opaque = true,
+            V2Stmt::LetUninit {
+                span, name, slot, ..
+            } => {
+                let mut mark = |k: String| sites.entry(k).or_default().push((span.line, 0, true));
+                mark(format!("let {name}"));
+                if slot.is_some() {
+                    mark(format!("slot {name}"));
+                }
+            }
+            V2Stmt::Let { name, .. }
+            | V2Stmt::LetSome { name, .. }
+            | V2Stmt::IfLetSome { name, .. }
+            | V2Stmt::ForEach { binding: name, .. } => {
+                let e = sites.entry(format!("let {name}")).or_default();
+                e.push((0, 0, false));
+                e.push((0, 0, false));
+            }
+            V2Stmt::Assign {
+                target: target @ V2Expr::Ident(_, n),
+                op: V2AssignOp::Set,
+                value,
+                ..
+            } if !names(value, n) => {
+                writes.insert(addr(target));
+            }
+            _ => {}
+        }
+        for e in stmt_exprs(s) {
+            walk_expr(e, &mut |x| {
+                if let V2Expr::Call { callee, args, .. } = x
+                    && is_ident(callee, "random")
+                    && let [cell, range] = args.as_slice()
+                    && let V2Expr::MutRef { inner, .. } = &cell.value
+                    && let V2Expr::Ident(_, n) = inner.as_ref()
+                    && !names(&range.value, n)
+                {
+                    writes.insert(addr(inner.as_ref()));
+                }
+                if let V2Expr::Ident(at, n) = x {
+                    let write = writes.contains(&addr(x));
+                    sites
+                        .entry(n.clone())
+                        .or_default()
+                        .push((at.line, at.column, write));
+                }
+            });
+        }
+    });
+    for v in sites.values_mut() {
+        v.sort_unstable();
+    }
+    (sites, opaque)
+}
+
+/// The `use` block after adding `added` to `existing` (whole `use` lines, in file order). The
+/// existing lines keep their order, since the loader binds imports in order (a glob skips a name
+/// an earlier line bound, and a later explicit import of a name a glob bound is a duplicate).
+/// Each added single-name import of a module is folded into that module's first plain import
+/// (`use std::sim::is_child;` into `use std::sim::{is_adult, is_pet};` reads `use
+/// std::sim::{is_adult, is_child, is_pet};`, names sorted). The other added lines follow, sorted,
+/// one line per module. Lines with an alias, a glob or a nested group are kept as written. A
+/// block with no glob, whose order binds nothing differently, is sorted.
+fn merge_use_lines(existing: &[&str], added: &BTreeSet<&str>) -> Vec<String> {
+    let plain = |n: &str| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    let parse = |l: &str| -> Option<(String, Vec<String>)> {
+        let path = l.strip_prefix("use ")?.strip_suffix(';')?.trim();
+        let (module, tail) = path.rsplit_once("::")?;
+        let names: Vec<String> = match tail.strip_prefix('{').and_then(|t| t.strip_suffix('}')) {
+            Some(group) => group
+                .split(',')
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            None => vec![tail.to_owned()],
+        };
+        (module
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':')
+            && !names.is_empty()
+            && names.iter().all(|n| plain(n)))
+        .then(|| (module.to_owned(), names))
+    };
+    let render = |module: &str, names: &BTreeSet<String>| -> String {
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        if names.len() == 1 {
+            format!("use {module}::{};", names[0])
+        } else {
+            format!("use {module}::{{{}}};", names.join(", "))
+        }
+    };
+    // Each line, with its module and names where it is a plain import.
+    type UseLine = (String, Option<(String, BTreeSet<String>)>);
+    let mut lines: Vec<UseLine> = existing
+        .iter()
+        .map(|l| {
+            let parsed = parse(l).map(|(m, names)| (m, names.into_iter().collect()));
+            ((*l).to_owned(), parsed)
+        })
+        .collect();
+    let mut merged = vec![false; lines.len()];
+    let mut new_groups: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut new_other: BTreeSet<String> = BTreeSet::new();
+    for l in added {
+        match parse(l) {
+            Some((module, names)) if names.len() == 1 => {
+                if let Some(i) = lines
+                    .iter()
+                    .position(|(_, p)| p.as_ref().is_some_and(|(m, _)| *m == module))
+                {
+                    if let Some((_, set)) = lines[i].1.as_mut() {
+                        set.extend(names);
+                    }
+                    merged[i] = true;
+                } else {
+                    new_groups.entry(module).or_default().extend(names);
+                }
+            }
+            _ => {
+                new_other.insert((*l).to_owned());
+            }
+        }
+    }
+    let mut out: Vec<String> = lines
+        .iter_mut()
+        .zip(&merged)
+        .map(|((line, parsed), &m)| match (m, parsed) {
+            (true, Some((module, names))) => render(module, names),
+            _ => std::mem::take(line),
+        })
+        .collect();
+    let mut tail: BTreeSet<String> = new_other;
+    tail.extend(new_groups.iter().map(|(m, names)| render(m, names)));
+    out.extend(tail);
+    // Only a glob makes the order matter: without one, the block is sorted.
+    if !out.iter().any(|l| l.contains('*')) {
+        out.sort();
+        out.dedup();
+    }
+    out
+}
+
 /// Inserts any missing `use ...;` lines into `text`'s top `use` block (or creates one after
 /// file-header comments), returning `(updated_source, imports_added)`.
 fn insert_imports_dedup(text: &str, imports: &BTreeSet<&str>) -> (String, usize) {
@@ -13759,7 +14438,8 @@ fn insert_imports_dedup(text: &str, imports: &BTreeSet<&str>) -> (String, usize)
     };
     let rest = &text[header..];
     let block = header + skip_blank_lines(rest);
-    let mut uses: BTreeSet<&str> = missing.into_iter().collect();
+    let added_lines: BTreeSet<&str> = missing.iter().copied().collect();
+    let mut existing: Vec<&str> = Vec::new();
     let mut end = block;
     if has_use_block {
         for line in text[block..].split_inclusive('\n') {
@@ -13767,10 +14447,13 @@ fn insert_imports_dedup(text: &str, imports: &BTreeSet<&str>) -> (String, usize)
             if !(l.starts_with("use ") && l.ends_with(';')) {
                 break;
             }
-            uses.insert(l);
+            if !existing.contains(&l) {
+                existing.push(l);
+            }
             end += line.len();
         }
     }
+    let uses = merge_use_lines(&existing, &added_lines);
     let mut out = text[..header].to_owned();
     if header > 0 {
         if !out.ends_with('\n') {
@@ -13779,7 +14462,7 @@ fn insert_imports_dedup(text: &str, imports: &BTreeSet<&str>) -> (String, usize)
         out.push('\n');
     }
     for line in uses {
-        out.push_str(line);
+        out.push_str(&line);
         out.push('\n');
     }
     if !text[end..].is_empty() && !text[end..].starts_with('\n') && !text[end..].starts_with("\r\n")

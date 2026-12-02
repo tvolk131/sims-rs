@@ -326,6 +326,61 @@ impl<'a> TreeLowerer<'a> {
         })
     }
 
+    /// Whether `param` of `decl` (an `Object`) takes a bare `stack_obj` argument by name: the
+    /// helper's body then reads the cursor itself, as the caller would spelling it out, instead of
+    /// a snapshot of it. Only when that is the same object at every read: the body neither
+    /// assigns, borrows nor rebinds the parameter, runs no `raw { }` code or closure, and
+    /// nothing the call runs (the body, an omitted default, any argument) may move the cursor.
+    #[allow(clippy::too_many_arguments)]
+    fn binds_cursor_by_name(
+        &self,
+        module: &str,
+        allow_local: bool,
+        decl: &FnDecl,
+        param: &crate::v2::ast::FnParam,
+        arg: &V2Expr,
+        args: &[&V2Expr],
+        supplied: &[bool],
+    ) -> bool {
+        // Only for a `std` helper, whose body reads engine words: a user's helper keeps its own
+        // name resolution (a parameter named like a BCON table, a borrowed field).
+        if !module.starts_with("std::")
+            || param.ty != V2Type::Object
+            || param.is_const
+            || !matches!(arg, V2Expr::Ident(_, n) if n == "stack_obj")
+            || self.lookup_var("stack_obj").is_some()
+        {
+            return false;
+        }
+        let active = self.local_writing_builtins_in(module, allow_local);
+        let name = param.name.as_str();
+        let rebinds_or_opaque = |s: &V2Stmt| match s {
+            V2Stmt::RawAir { .. } => true,
+            V2Stmt::LetUninit { name: n, .. }
+            | V2Stmt::LetSome { name: n, .. }
+            | V2Stmt::IfLetSome { name: n, .. } => n == name,
+            V2Stmt::ForEach { binding, .. } => binding == name,
+            _ => super::specialize::stmt_exprs(s).into_iter().any(|e| {
+                let mut closure = false;
+                super::specialize::visit_expr(e, &mut |x| {
+                    closure |= matches!(x, V2Expr::Closure { .. });
+                });
+                closure
+            }),
+        };
+        if stmts_mutate_or_borrow_ident_in(&decl.body, name, &active)
+            || super::specialize::stmts_any(&decl.body, &rebinds_or_opaque)
+        {
+            return false;
+        }
+        // The body as it would run: its reads of the parameter are reads of the cursor, which
+        // (unlike a snapshot's) do not move it.
+        let mut renamed = decl.clone();
+        let pair = [(param.name.clone(), arg.clone())];
+        super::specialize::subst_stmts(&mut renamed.body, &pair).is_ok()
+            && !self.call_may_retarget_cursor(module, allow_local, &renamed, args, supplied)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn bind_helper_arg(
         &mut self,
@@ -685,11 +740,36 @@ impl<'a> TreeLowerer<'a> {
                 Binding::SimHandle
             }
             V2Type::Object => {
+                // A `std` helper reads the engine's words through its handle. On `self` it reads
+                // a copy, as `self.<field>` names the object's states (`state age: i16`) and not
+                // the person words; on the running Sim it reads in place where each word it reads
+                // means on a Sim what it means on an object. A user's helper keeps `self` in
+                // place and never takes the Sim in place (its own names, such as a parameter
+                // named like a BCON table, resolve as they always have).
+                let std_fn = fn_mod.starts_with("std::");
+                let fields = param_field_reads(&fn_decl.body, &param.name);
                 if let V2Expr::Ident(ispan, ident) = arg_expr
                     && self.is_self_ident(ident)
+                    && !std_fn
                 {
                     self.check_self_readable(ident, *ispan)?;
                     Binding::SelfHandle
+                } else if let V2Expr::Ident(_, ident) = arg_expr
+                    && std_fn
+                    && self.is_my_ident(ident)
+                    && fields
+                        .as_ref()
+                        .is_some_and(|f| f.iter().all(|f| sim_reads_like_object(f)))
+                    && !stmts_mutate_or_borrow_ident_in(
+                        &fn_decl.body,
+                        &param.name,
+                        &self.local_writing_builtins_in(fn_mod, is_local_fn),
+                    )
+                {
+                    // The running Sim (`me` where it is one, or a Sim handle): one object for
+                    // the whole frame, so the helper names it as the caller does (`my.` cells),
+                    // where every field the body reads means on a Sim what it means on an object.
+                    Binding::SimHandle
                 } else {
                     let (air, ty) = self.lower_value_expr(arg_expr)?;
                     if !ty.is_object_handle() {
@@ -1107,8 +1187,21 @@ impl<'a> TreeLowerer<'a> {
         // `inline_call_stack` (so finite explicit nesting like `f(f(1))` succeeds).
         let mut bound_params: BTreeMap<String, Binding> = BTreeMap::new();
         let arg_values: Vec<&V2Expr> = args.iter().map(|a| &a.value).collect();
+        let mut by_name: Vec<(String, V2Expr)> = Vec::new();
         for (param_idx, arg) in call_order {
             let param = &fn_decl.params[param_idx];
+            if self.binds_cursor_by_name(
+                fn_mod,
+                is_local_fn,
+                fn_decl,
+                param,
+                &arg.value,
+                &arg_values,
+                &supplied,
+            ) {
+                by_name.push((param.name.clone(), arg.value.clone()));
+                continue;
+            }
             let binding = self.bind_helper_arg(
                 fn_mod,
                 is_local_fn,
@@ -1121,6 +1214,17 @@ impl<'a> TreeLowerer<'a> {
             )?;
             bound_params.insert(param.name.clone(), binding);
         }
+
+        // A parameter taken by name is its argument throughout the body.
+        let renamed;
+        let fn_decl = if by_name.is_empty() {
+            fn_decl
+        } else {
+            let mut decl = fn_decl.clone();
+            super::specialize::subst_stmts(&mut decl.body, &by_name)?;
+            renamed = decl;
+            &renamed
+        };
 
         // Register `fqn` on `inline_call_stack` BEFORE evaluating omitted default expressions
         // so recursive default parameters (e.g. `fn f(x: i16 = f())`) trigger cycle/depth detection.
@@ -1500,4 +1604,55 @@ fn rebuild_builder_args(expr: &V2Expr, iter: &mut std::vec::IntoIter<CallArg>) -
         }
         other => other.clone(),
     }
+}
+
+/// The fields `body` reads through `name` (`name.<field>`), or `None` where it names `name` any
+/// other way (passes it on, compares it, rebinds it).
+fn param_field_reads(body: &[V2Stmt], name: &str) -> Option<BTreeSet<String>> {
+    use std::cell::{Cell, RefCell};
+    let fields = RefCell::new(BTreeSet::new());
+    let other = Cell::new(false);
+    crate::v2::specialize::stmts_any(body, &|s| {
+        match s {
+            V2Stmt::LetUninit { name: n, .. }
+            | V2Stmt::LetSome { name: n, .. }
+            | V2Stmt::IfLetSome { name: n, .. }
+                if n == name =>
+            {
+                other.set(true);
+            }
+            V2Stmt::ForEach { binding, .. } if binding == name => other.set(true),
+            V2Stmt::RawAir { .. } => other.set(true),
+            _ => {}
+        }
+        for e in crate::v2::specialize::stmt_exprs(s) {
+            let (mut bare, mut via) = (0usize, 0usize);
+            crate::v2::specialize::visit_expr(e, &mut |x| match x {
+                V2Expr::Ident(_, n) if n == name => bare += 1,
+                V2Expr::Field { base, field, .. } if matches!(base.as_ref(), V2Expr::Ident(_, n) if n == name) =>
+                {
+                    via += 1;
+                    fields.borrow_mut().insert(field.clone());
+                }
+                V2Expr::Closure { .. } | V2Expr::Block { .. } => other.set(true),
+                _ => {}
+            });
+            if bare != via {
+                other.set(true);
+            }
+        }
+        false
+    });
+    (!other.get()).then(|| fields.into_inner())
+}
+
+/// Whether `<sim>.<field>` reads the cell `<object>.<field>` does: the words every handle shares
+/// and the person words. Not `kind`, `is_visitor` or a definition word (`object_type`), which a
+/// Sim handle does not name.
+fn sim_reads_like_object(field: &str) -> bool {
+    matches!(
+        field,
+        "id" | "room" | "hand" | "age" | "priority" | "visitor_kind"
+    ) || super::tree::object_data_word(field).is_some()
+        || super::tree::sim_person_word(field).is_some()
 }

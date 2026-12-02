@@ -1,0 +1,42 @@
+// Built-in `std::rng`: random draws, inlined at each call site like any `pub fn`.
+//
+// Each draw is one Random Number node (`random(&mut r, n)`, opcode 8), which sets `r` to a value
+// from 0 to `n - 1` from the lot's stream (`crates/sims-vm` `primitives/random.rs`). A helper draws
+// into a local of its own, so it takes no frame word the caller holds; each call is one draw,
+// in the order the calls run.
+//
+// The predicates (`one_in`, `coin_flip`, and `std::math::chance_percent`) are two nodes as a
+// condition: the draw and the compare, as the engine's own trees test a draw. The value helpers
+// copy the draw out, one node more.
+
+/// A draw from 0 to `n - 1`. Two nodes into a value: the draw and the copy out.
+pub fn next(n: i16) -> i16 {
+    let mut r: i16;
+    random(&mut r, n);
+    r
+}
+
+/// A draw from `lo` to `hi - 1` (`lo + next(hi - lo)`). The width and the sum wrap as `i16`s.
+pub fn range(lo: i16, hi: i16) -> i16 {
+    lo + next(hi - lo)
+}
+
+/// `true` one time in `n`: a draw from 0 to `n - 1` that is 0. Two nodes as a condition.
+pub fn one_in(n: i16) -> bool {
+    let mut r: i16;
+    random(&mut r, n);
+    r == 0
+}
+
+/// `true` or `false` with even odds: `one_in(2)`. Two nodes as a condition.
+pub fn coin_flip() -> bool {
+    let mut r: i16;
+    random(&mut r, 2);
+    r == 0
+}
+
+/// `base` moved by a draw from `-spread` to `spread`, both included (`base - spread +
+/// next(2 * spread + 1)`). Each step wraps as an `i16`.
+pub fn jitter(base: i16, spread: i16) -> i16 {
+    base - spread + next(2 * spread + 1)
+}

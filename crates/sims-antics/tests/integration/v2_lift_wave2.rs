@@ -219,7 +219,8 @@ fn definition_and_job_cells_lift_by_name() {
         has(
             &lifted,
             &[
-                "if stack_obj.object_type == 2 {",
+                // `stack_obj.object_type == 2`, as `std::sim` spells it.
+                "if is_person(stack_obj) {",
                 "temp[2] = stack_obj.sub_index;",
                 "if stack_obj.has_function[3] {",
                 "job_field(5) > 2",
