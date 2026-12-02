@@ -169,11 +169,11 @@ impl<'a> Painter<'a> {
         if hidden {
             return;
         }
-        let Some(group) = u16::try_from(o.data.first().copied().unwrap_or(0))
-            .ok()
-            .filter(|&g| g < def_graphics)
-            .and_then(|g| def_graphic.checked_add(g))
-        else {
+        let Some(group) = graphic_group(
+            def_graphic,
+            def_graphics,
+            o.data.first().copied().unwrap_or(0),
+        ) else {
             return;
         };
         let direction = view_direction(o.data.get(1).copied().unwrap_or(0), self.camera);
@@ -596,5 +596,56 @@ pub fn sprite_visible(sprite: u16, base: i16, flags: &[i16]) -> bool {
     match usize::try_from(index).ok().and_then(|i| flags.get(i)) {
         Some(&flag) => flag != 0,
         None => true,
+    }
+}
+
+/// The draw group an object's graphic (data word 0) picks, or None when the
+/// original draws nothing.
+///
+/// An object whose first draw group (OBJD word 3) is 0 is not drawn
+/// (0x43790d). Otherwise the groups are the ids from that word up to it
+/// plus the count (word 4) less one, both 16-bit signed (0x45768a: `add
+/// si, bx; dec esi`), none when the last is below the first; a graphic
+/// below 0 or past the end has none (0x45764f). (The original never ends
+/// its loop when the last id is 0x7fff; here that is an ordinary range.)
+fn graphic_group(base: u16, count: u16, graphic: i16) -> Option<u16> {
+    if base == 0 {
+        return None;
+    }
+    let first = base as i16;
+    let last = first.wrapping_add(count as i16).wrapping_sub(1);
+    let len = i32::from(last) - i32::from(first) + 1;
+    let index = i32::from(graphic);
+    (index >= 0 && index < len).then(|| first.wrapping_add(graphic) as u16)
+}
+
+#[cfg(test)]
+mod graphic_group_tests {
+    use super::graphic_group;
+
+    #[test]
+    fn picks_within_the_signed_interval() {
+        assert_eq!(graphic_group(100, 3, 0), Some(100));
+        assert_eq!(graphic_group(100, 3, 2), Some(102));
+        assert_eq!(graphic_group(100, 3, 3), None);
+        assert_eq!(graphic_group(100, 3, -1), None);
+        assert_eq!(graphic_group(100, 0, 0), None);
+    }
+
+    #[test]
+    fn a_first_group_of_zero_draws_nothing() {
+        assert_eq!(graphic_group(0, 3, 0), None);
+    }
+
+    #[test]
+    fn the_last_id_wraps_as_a_signed_word() {
+        // 32000 + 1000 - 1 wraps below 32000: no groups.
+        assert_eq!(graphic_group(32000, 1000, 0), None);
+        // A count read as -1 ends before the first: no groups.
+        assert_eq!(graphic_group(100, 0xffff, 0), None);
+        // Ids at and above 0x8000 are negative and count up toward -1.
+        assert_eq!(graphic_group(0x8000, 2, 1), Some(0x8001));
+        // A last id of 0x7fff is an ordinary range here.
+        assert_eq!(graphic_group(0x7ffe, 2, 1), Some(0x7fff));
     }
 }

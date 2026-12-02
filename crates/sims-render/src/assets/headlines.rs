@@ -142,7 +142,7 @@ fn resize_rgba_square(
 /// Renders an object's lead `DGRP` into a square `target x target` RGBA image
 /// with transparent background (`alpha = 0`) for kind-7 headline fallback when
 /// pre-baked `BMP_` chunks are absent (`0x4cc478..0x4cc509`).
-fn render_dgrp_headline_fallback(
+pub(super) fn render_dgrp_headline_fallback(
     iff: &Iff,
     group: u16,
     default_dir: i16,
@@ -157,34 +157,37 @@ fn render_dgrp_headline_fallback(
     let view = dgrp
         .views
         .iter()
-        .find(|v| v.direction == preferred_dir && v.zoom == zoom_level)
+        .find(|v| v.direction & preferred_dir != 0 && v.zoom == zoom_level)
         .or_else(|| dgrp.views.iter().find(|v| v.zoom == zoom_level))
         .or_else(|| dgrp.views.first())?;
     let mut palettes = BTreeMap::new();
-    let parts = load_group_cached(iff, group, view.direction, view.zoom, &mut palettes);
+    let parts = view_parts(iff, view, &mut palettes);
     if parts.is_empty() {
         return None;
     }
-    let mut min_x = i32::MAX;
-    let mut min_y = i32::MAX;
-    let mut max_x = i32::MIN;
-    let mut max_y = i32::MIN;
-    for part in &parts {
-        let (Ok(w), Ok(h)) = (
-            i32::try_from(part.image.width),
-            i32::try_from(part.image.height),
-        ) else {
-            continue;
-        };
-        let x0 = part.offset[0];
-        let y0 = part.offset[1].saturating_sub(h);
-        min_x = min_x.min(x0);
-        min_y = min_y.min(y0);
-        max_x = max_x.max(x0.saturating_add(w));
-        max_y = max_y.max(y0.saturating_add(h));
-    }
-    let bw = usize::try_from(max_x.saturating_sub(min_x)).ok()?;
-    let bh = usize::try_from(max_y.saturating_sub(min_y)).ok()?;
+    // Each part's rectangle, once, in i64: the bounds and the compositing
+    // below use the same corners, so no corner can saturate in one and not
+    // the other.
+    let rects: Vec<(&Part, i64, i64)> = parts
+        .iter()
+        .map(|part| {
+            let x0 = i64::from(part.offset[0]);
+            let y0 = i64::from(part.offset[1]) - part.image.height as i64;
+            (part, x0, y0)
+        })
+        .collect();
+    let min_x = rects.iter().map(|&(_, x, _)| x).min()?;
+    let min_y = rects.iter().map(|&(_, _, y)| y).min()?;
+    let max_x = rects
+        .iter()
+        .map(|&(p, x, _)| x + p.image.width as i64)
+        .max()?;
+    let max_y = rects
+        .iter()
+        .map(|&(p, _, y)| y + p.image.height as i64)
+        .max()?;
+    let bw = usize::try_from(max_x - min_x).ok()?;
+    let bh = usize::try_from(max_y - min_y).ok()?;
     if bw == 0 || bh == 0 || bw > 1024 || bh > 1024 {
         return None;
     }
@@ -193,10 +196,10 @@ fn render_dgrp_headline_fallback(
     let pad_y = (side - bh) / 2;
     let mut canvas = vec![0u8; side * side * 4];
     let mut any_opaque = false;
-    for part in &parts {
-        let h = i32::try_from(part.image.height).ok()?;
-        let x0 = (part.offset[0] - min_x) as usize + pad_x;
-        let y0 = (part.offset[1] - h - min_y) as usize + pad_y;
+    for &(part, x, y) in &rects {
+        // Every corner lies within the bounds, so these fit the canvas.
+        let x0 = (x - min_x) as usize + pad_x;
+        let y0 = (y - min_y) as usize + pad_y;
         for py in 0..part.image.height {
             for px in 0..part.image.width {
                 let sx = if part.flip {

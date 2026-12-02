@@ -25,7 +25,9 @@ use crate::{Error, Result};
 use sims_content::{ArchivePool, Catalog, Index, Install, SurfacePlugin, Surfaces};
 use sims_formats::execution::Slots;
 use sims_formats::iff::Iff;
-use sims_formats::sprite::{DrawGroup, Frame as SpriteFrame, LegacySpriteSet, Palette, SpriteSet};
+use sims_formats::sprite::{
+    DrawGroup, DrawView, Frame as SpriteFrame, LegacySpriteSet, Palette, SpriteSet,
+};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -43,7 +45,7 @@ pub use decode::slot_height;
 use decode::{
     ANIMATED, GROUP, GROUP_PLACE, LIT_AT_BRIGHTEST, SHADOW_STRENGTH, cached_iff_palette,
     decode_spr2_with_cache, drawn_mask, four, legacy_spr_frame_left, load_group_cached,
-    master_word, shadow_code, tile_mask,
+    master_word, shadow_code, tile_mask, view_parts,
 };
 
 /// Maximum number of raw object `Iff` byte buffers retained simultaneously in
