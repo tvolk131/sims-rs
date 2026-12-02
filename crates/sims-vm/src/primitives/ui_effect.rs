@@ -764,9 +764,13 @@ impl Machine<'_, '_> {
         // 0x4e9652: no on-lot person -> create a temporary instance via
         // 0x440b2d (no household-membership guard in native code).
         let interpreter = self.interpreter();
-        let unsupported = |fault| {
-            Trap::unsupported(format!(
-                "making a person of type 0x{guid:08X} for {caller} (0x4e9652): {fault}"
+        // No try block covers 0x4e9652 (0x44acff, 0x4e9652 and 0x440b2d
+        // have plain frames), so a fault in the temporary person's scripts
+        // unwinds past its removal: unsupported, keeping a check tree's
+        // fault whole.
+        let unsupported = |fault: crate::fault::Fault| {
+            fault.unsupported_in(format!(
+                "making a person of type 0x{guid:08X} for {caller} (0x4e9652)"
             ))
         };
         let mut copy = self.world.clone();
@@ -821,10 +825,20 @@ impl Machine<'_, '_> {
                          placed: bool,
                          mut lot: sims_sim::World,
                          run_cells: crate::both_ways::Cells|
-         -> Result<(sims_sim::World, crate::both_ways::Cells), Trap> {
+         -> Result<(sims_sim::World, crate::both_ways::Cells), TileFault> {
             let run = run_cells.on(&tail);
             if let Some(pos) = tile {
-                run.put_person(&mut lot, id, pos, 1)?;
+                // `put_person`, keeping where a callback faulted so that
+                // tiles faulting at different places are told apart.
+                let place = crate::placement::Place {
+                    on_lot: crate::placement::on_lot(pos),
+                    position: pos,
+                    container: None,
+                    slot: -1,
+                    level: 1,
+                };
+                run.put(&mut lot, id, place, true)?;
+                run.note_room(&mut lot, id)?;
             }
             let can_render = if !placed {
                 false
@@ -877,24 +891,28 @@ impl Machine<'_, '_> {
                 return Err(Trap::unsupported(format!(
                     "making a person of type 0x{guid:08X} for {caller} (0x4e9652) changed the \
                      refresh pending, which is not ported"
-                )));
+                ))
+                .into());
             }
             Ok((lot, run_cells))
         };
         let (final_world, final_cells) = match plan {
-            crate::placement::PortraitPutPlan::NoTile => finish_at(None, false, copy, cells)?,
-            crate::placement::PortraitPutPlan::FastPlaced => finish_at(None, true, copy, cells)?,
+            crate::placement::PortraitPutPlan::NoTile => {
+                finish_at(None, false, copy, cells).map_err(|f| f.trap)?
+            }
+            crate::placement::PortraitPutPlan::FastPlaced => {
+                finish_at(None, true, copy, cells).map_err(|f| f.trap)?
+            }
             crate::placement::PortraitPutPlan::Exact(pos) => {
-                finish_at(Some(pos), true, copy, cells)?
+                finish_at(Some(pos), true, copy, cells).map_err(|f| f.trap)?
             }
             crate::placement::PortraitPutPlan::Candidates(positions) => {
-                let first = finish_at(Some(positions[0]), true, copy.clone(), cells.copy())?;
-                let first_lot = crate::both_ways::LotSnapshot::of(&first.0);
+                // Which tile the search picks depends on the camera: every
+                // candidate must give the same outcome, a fault included.
+                let first = finish_at(Some(positions[0]), true, copy.clone(), cells.copy());
                 for &pos in &positions[1..] {
-                    let next = finish_at(Some(pos), true, copy.clone(), cells.copy())?;
-                    if crate::both_ways::LotSnapshot::of(&next.0) != first_lot
-                        || !first.1.same(&next.1)
-                    {
+                    let next = finish_at(Some(pos), true, copy.clone(), cells.copy());
+                    if !same_outcome(&first, &next) {
                         return Err(Trap::unsupported(format!(
                             "{caller} puts a person on a tile searched for from the house view's \
                              centre (0x4e96dd, 0x4347f0, 0x4a677c; `Lot::set_view_centre`), and \
@@ -903,22 +921,19 @@ impl Machine<'_, '_> {
                         )));
                     }
                 }
-                first
+                first.map_err(|f| f.trap)?
             }
             crate::placement::PortraitPutPlan::Starts { starts, reason } => {
-                let run_start = |from: [i32; 2]| -> Result<_, Trap> {
+                let run_start = |from: [i32; 2]| -> Result<_, TileFault> {
                     let mut lot = copy.clone();
                     let run_cells = cells.copy();
-                    let tile = run_cells
-                        .on(&tail)
-                        .search(
-                            &mut lot,
-                            id,
-                            from,
-                            1,
-                            crate::placement::PORTRAIT_SEARCH_RULES,
-                        )
-                        .map_err(|f| f.trap)?;
+                    let tile = run_cells.on(&tail).search(
+                        &mut lot,
+                        id,
+                        from,
+                        1,
+                        crate::placement::PORTRAIT_SEARCH_RULES,
+                    )?;
                     let (mut lot, run_cells) = finish_at(tile, tile.is_some(), lot, run_cells)?;
                     // After a dirty rebuild (`0x4e92f2`, `save_bitmap == false`),
                     // `0x4e931c -> 0x4e9338` immediately reloads `BMP_` 2002 into
@@ -932,22 +947,87 @@ impl Machine<'_, '_> {
                     }
                     Ok((lot, run_cells))
                 };
-                let first = run_start(starts[0])?;
-                let first_lot = crate::both_ways::LotSnapshot::of(&first.0);
+                // As above: every start must give the same outcome, a fault
+                // included.
+                let first = run_start(starts[0]);
                 for &from in &starts[1..] {
-                    let Ok(next) = run_start(from) else {
-                        return Err(Trap::unsupported(reason));
-                    };
-                    if crate::both_ways::LotSnapshot::of(&next.0) != first_lot
-                        || !first.1.same(&next.1)
-                    {
+                    if !same_outcome(&first, &run_start(from)) {
                         return Err(Trap::unsupported(reason));
                     }
                 }
-                first
+                first.map_err(|f| f.trap)?
             }
         };
         final_cells.keep(&interpreter, self.world, final_world);
         Ok(())
+    }
+}
+
+/// A fault in one tile's run of the temporary person's put, with the
+/// object, tree and node it happened at when it came from a script, so
+/// that two tiles faulting the same way at different places differ.
+#[derive(Debug, PartialEq)]
+struct TileFault {
+    trap: Trap,
+    at: Option<(u16, Option<crate::fault::Location>)>,
+}
+
+impl From<Trap> for TileFault {
+    fn from(trap: Trap) -> Self {
+        Self { trap, at: None }
+    }
+}
+
+impl From<crate::fault::Fault> for TileFault {
+    fn from(fault: crate::fault::Fault) -> Self {
+        Self {
+            trap: fault.trap,
+            at: Some((fault.object, fault.at)),
+        }
+    }
+}
+
+/// Whether two runs of the temporary person's put, from different tiles,
+/// end the same way: the same lot and cells, or the same fault at the
+/// same place.
+fn same_outcome(
+    a: &Result<(sims_sim::World, crate::both_ways::Cells), TileFault>,
+    b: &Result<(sims_sim::World, crate::both_ways::Cells), TileFault>,
+) -> bool {
+    alike_or_same_fault(a, b, |a, b| {
+        crate::both_ways::LotSnapshot::of(&a.0) == crate::both_ways::LotSnapshot::of(&b.0)
+            && a.1.same(&b.1)
+    })
+}
+
+/// Whether two results are both `Ok` and `alike`, or both the same fault.
+fn alike_or_same_fault<T, E: PartialEq>(
+    a: &Result<T, E>,
+    b: &Result<T, E>,
+    alike: impl Fn(&T, &T) -> bool,
+) -> bool {
+    match (a, b) {
+        (Ok(a), Ok(b)) => alike(a, b),
+        (Err(a), Err(b)) => a == b,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runs_from_different_tiles_agree_only_when_they_end_alike() {
+        let same =
+            |a: &Result<i32, Trap>, b: &Result<i32, Trap>| alike_or_same_fault(a, b, |x, y| x == y);
+        let fault = || Err(Trap::native(8, "out of range"));
+        assert!(same(&Ok(1), &Ok(1)));
+        assert!(!same(&Ok(1), &Ok(2)));
+        assert!(same(&fault(), &fault()));
+        // A fault on one tile and none on another depends on the camera.
+        assert!(!same(&Ok(1), &fault()));
+        assert!(!same(&fault(), &Ok(1)));
+        assert!(!same(&fault(), &Err(Trap::native(9, "out of range"))));
     }
 }

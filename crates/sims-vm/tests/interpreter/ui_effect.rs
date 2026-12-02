@@ -8182,3 +8182,69 @@ fn generic_sims_call_3_emits_dismiss_travel_splash_without_mutating_world() {
     );
     assert_eq!(fx.world.hash(), world_no_sink.hash());
 }
+
+/// Gives every callback table of `file` a PLACED callback (entry 9) that
+/// runs `nodes` as tree 4200.
+fn placed_callback(fx: &mut Fixture, file: usize, nodes: Vec<sims_formats::behavior::Instruction>) {
+    fx.add(file, 4200, tree(nodes));
+    let library = fx.program.libraries.get_mut(&file).unwrap();
+    for table in library.callbacks.values_mut() {
+        table.resize(
+            27,
+            sims_formats::execution::ObjectFunction {
+                condition: 0,
+                action: 0,
+            },
+        );
+        table[9].action = 4200;
+    }
+}
+
+/// With no view centre, which tile the temporary person is put on depends
+/// on the camera (0x4e96dd), so UI Effect tries every tile. A fault every
+/// tile gives at the same place is the temporary person's own, passed on
+/// as it is (0x4e9652); a fault only one room gives, or one the rooms give
+/// at different nodes, depends on the camera and fails loudly.
+#[test]
+fn ui_effect_passes_on_a_tile_fault_only_when_every_tile_gives_it() {
+    let room_1 = expr(scope::MY_DATA, 29, op::EQUAL, scope::LITERAL, 1);
+    let cases = [
+        ("every tile", vec![ins(2, ERROR, ERROR, [0; 8])], false),
+        (
+            "room 1 only",
+            vec![ins(2, ERROR, RETURN_TRUE, room_1)],
+            true,
+        ),
+        (
+            "a node per room",
+            vec![
+                ins(2, 1, 2, room_1),
+                ins(2, ERROR, ERROR, [0; 8]),
+                ins(2, ERROR, ERROR, [0; 8]),
+            ],
+            true,
+        ),
+    ];
+    for (name, nodes, on_camera) in cases {
+        let (mut fx, file, record) = visitors();
+        crate::portrait::indoors_and_out(&mut fx);
+        // A person of kind 2 does not mark the room it lands in occupied,
+        // so the tiles end the same but for the callback.
+        fx.world.neighbors.slots[record as usize - 1]
+            .as_mut()
+            .unwrap()
+            .data[65] = 2;
+        placed_callback(&mut fx, file, nodes);
+        let objects: Vec<u16> = fx.world.objects.keys().copied().collect();
+        let fault = run_ui_effect(&mut fx, LAMP, LAMP_FILE, 1, scope::LITERAL, record, 1)
+            .expect_err(name)
+            .to_string();
+        assert_eq!(fault.contains("0x4e96dd"), on_camera, "{name}: {fault}");
+        assert!(fx.world.portraits.is_empty(), "{name}");
+        assert_eq!(
+            fx.world.objects.keys().copied().collect::<Vec<_>>(),
+            objects,
+            "{name}"
+        );
+    }
+}

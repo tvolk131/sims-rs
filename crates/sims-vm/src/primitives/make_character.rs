@@ -62,11 +62,21 @@
 //! (0x4e9753, 0x4e8c5d), and which head and body the draws pick (body
 //! strings 2 and 1), which only the renderer reads.
 //!
-//! **Not ported, and failing loudly:** a template byte past 2 with
-//! non-negative age (0x44afa6, which reads an undefined gender code), a
-//! clone the original fails (0x426335, after which it reads an undefined
-//! pointer: no template, or no record of it), a template whose GUID more
-//! than one definition has, and negative age when the running object would
+//! **A template byte past 2 with non-negative age (0x44afa6).** The
+//! gender code passed on is the handler's first argument, a pointer, so
+//! 0x40ce41 writes its null default as an empty gender string and leaves
+//! the skeleton; 0x40ccac reads that back as code 5 (0x40ce27..0x40ce3c).
+//! The age and skeleton follow the age test as for the person template,
+//! and the rest is the cat path: cat body count, the pet branch, the same
+//! draw or dialog answer.
+//!
+//! **Not ported, and failing loudly:** a clone the original fails
+//! (0x426335: no template, or no record of it). 0x4260e1 then never writes
+//! its output, and 0x44aebe reads the slot anyway; the exception-frame
+//! setup (0x634cd4) leaves a code address there, so the original reads
+//! through a fixed but meaningless pointer, which faults or not depending
+//! on the process's memory layout. Also a template whose GUID more than
+//! one definition has, and negative age when the running object would
 //! dereference a null table (0x457f76, 0x40d42e).
 
 use sims_sim::characters::{self, Character};
@@ -164,19 +174,24 @@ impl Machine<'_, '_> {
             .filter(|tone| !tone.is_empty())
             .ok_or_else(|| Trap::native(0x3b, "Make New Character skin tone has no name"))?;
         let female = sex != 0;
+        // 0x44af6f..0x44afa6. A template byte past 2 passes the handler's
+        // first argument, a pointer, as the gender code (0x44afa6): never 0
+        // to 5, so 0x40ce41 takes its default (0x40ce9f) and writes the null
+        // string it was given (0x44aff1) as "" (0x58767c -> 0x4703ad), and
+        // leaves the skeleton alone. 0x40ccac reads "" back as code 5
+        // (0x40ce27..0x40ce3c), so from 0x44b02c on the type is made as a
+        // cat (`None` here): cat bodies, the pet branch (0x44b051).
         let gender_code = match species {
-            0 => usize::from(female),
-            1 => 2 + usize::from(female),
-            2 => 4 + usize::from(female),
-            _ => {
-                return Err(Trap::unsupported(format!(
-                    "Make New Character with template byte {species} passes an undefined \
-                     gender code to the Character helper (0x44afa6)"
-                )));
-            }
+            0 => Some(usize::from(female)),
+            1 => Some(2 + usize::from(female)),
+            2 => Some(4 + usize::from(female)),
+            _ => None,
         };
-        // 0x44af66..0x44af89: pets always pass child = 0 to 0x40cc2a.
-        let child = species == 0 && age < ADULT_AGE;
+        // 0x44af66..0x44af89: dogs and cats pass child = 0 to 0x40cc2a; the
+        // person template, and a byte past 2, pass the age test's result.
+        let child = !matches!(species, 1 | 2) && age < ADULT_AGE;
+        // The wardrobe the type is made from: a cat for code 5 (above).
+        let cat = !matches!(species, 0 | 1);
         // 0x44afc0 -> 0x409315: initialize derived clothing rows (30..=34) on
         // the newly cloned character before editing its age, skin, or gender.
         let tpl_profile = crate::people::profile(&self.program.people, self.world, guid)
@@ -202,21 +217,23 @@ impl Machine<'_, '_> {
             );
         }
         made.strings.insert(characters::SKIN, tone.clone());
-        let gender_name = [
-            "male",
-            "female",
-            "dogmale",
-            "dogfemale",
-            "catmale",
-            "catfemale",
-        ][gender_code];
+        let gender_name = gender_code.map_or("", |code| {
+            [
+                "male",
+                "female",
+                "dogmale",
+                "dogfemale",
+                "catmale",
+                "catfemale",
+            ][code]
+        });
         made.strings
             .insert(characters::GENDER, gender_name.to_owned());
         match gender_code {
-            2 | 3 => {
+            Some(2 | 3) => {
                 made.strings.insert(characters::SKELETON, "dog".to_owned());
             }
-            4 | 5 => {
+            Some(4 | 5) => {
                 made.strings.insert(characters::SKELETON, "kat".to_owned());
             }
             _ => {}
@@ -308,7 +325,7 @@ impl Machine<'_, '_> {
             self.frame_mut()?.stack_object = record;
             Ok(true)
         } else {
-            let bodies = self.pet_body_count(species == 2)?;
+            let bodies = self.pet_body_count(cat)?;
             if bodies == 0 {
                 self.cleanup_failed_character(guid, record)?;
                 return Ok(false);
@@ -332,7 +349,7 @@ impl Machine<'_, '_> {
                 outfit_rows.insert(row, "NONE".to_owned());
             }
             let head_status = if let Some(idx) = picked_idx {
-                let picked = self.pick_pet_suit(species == 2, idx);
+                let picked = self.pick_pet_suit(cat, idx);
                 let status = picked
                     .as_ref()
                     .and_then(|(s, _)| self.classify_written_wardrobe_suit(guid, s));
@@ -352,7 +369,7 @@ impl Machine<'_, '_> {
                     .and_then(|p| p.body.clone());
                 let matched = tpl_body
                     .as_deref()
-                    .and_then(|raw| self.find_pet_suit(species == 2, raw));
+                    .and_then(|raw| self.find_pet_suit(cat, raw));
                 if let Some((suit, _)) = matched {
                     if let Some(row) = tpl_body {
                         outfit_rows.insert(1, row);

@@ -95,7 +95,9 @@ enum List {
 }
 
 /// What the editor reads of the person's strings: the gender code
-/// (0x40ccac, row 12), whether the person is a child (0x40cbdd, row 13
+/// (0x40ccac, row 12: 0 to 4 for its first five names, and 5 for any
+/// other string, a missing or empty row included, 0x40ce27..0x40ce3c,
+/// the null row read as empty at 0x46f754), whether the person is a child (0x40cbdd, row 13
 /// at most 17) and the skin tone (0x40d007, row 14's first three
 /// characters, lowercased, or `???`).
 struct Wearer {
@@ -107,7 +109,10 @@ struct Wearer {
 impl Wearer {
     fn read(world: &World, guid: u32, profile: Option<&sims_content::Profile>) -> Self {
         let row = |idx| outfits::read_character_row(world, guid, profile, idx);
-        let gender = outfits::profile_gender_code(row(12).as_deref());
+        let gender = match outfits::profile_gender_code(row(12).as_deref()) {
+            code @ 0..=4 => code,
+            _ => 5,
+        };
         let age = row(13).unwrap_or_default();
         let child = outfits::atoi_age(outfits::truncate_cp1252(&age, 15)) <= 17;
         let skin: String = row(14)
@@ -133,8 +138,7 @@ impl Wearer {
 
 /// The entries of `list` the wearer can wear, in the suit scan's order
 /// (0x409255) and then the texture list's (0x40895a), or `None` where the
-/// native list pointer is null (0x408bf5 for an unknown gender, or a
-/// pet's heads).
+/// native list pointer is null (0x408bf5 for a pet's heads).
 ///
 /// - A human body or clothing entry is a suit whose first nine
 ///   characters are the letter (`b` for bodies), any three, the sex or
@@ -142,7 +146,7 @@ impl Wearer {
 ///   with those nine characters and the skin tone (0x409663, 0x4098f1).
 ///   The filter is the one `outfits::commit_character_clothing` builds
 ///   its lists by.
-/// - Any other wearer's clothing (a pet, or an unknown gender) is built
+/// - A pet's clothing is built
 ///   the same way without the sex step: the fill (0x4098f1 and its kin)
 ///   adds `m`/`u` for gender 0 and `f`/`u` for gender 1 only
 ///   (0x409941..0x409966), so the suit is the letter, any three, the age
@@ -343,14 +347,54 @@ impl Machine<'_, '_> {
             return Err(Trap::native(0x1c, "object is not a person"));
         }
         let guid = me.guid;
-        self.set_outfit(24, guid, 5)
+        self.set_outfit(guid, 5)
+    }
+
+    /// Routine 16 (0x44fea8..0x44ff69): the running person, which must be
+    /// a person (native error 0x1c, 0x44fed5), wears the next body of its
+    /// list. After the editor's load (0x409315), with the body count
+    /// (0x40d077) not 0, the body after the one it wears (0x40d0a4; the
+    /// first when it wears none of the list), wrapping to the first, is
+    /// written into row 1 without committing (0x40d10b with 0), and the
+    /// editor commits with 1 (0x409492, [`commit`]). With no bodies it
+    /// commits with 0, which puts back the strings the load left. (Every
+    /// gender code has a body list: 5, any unnamed gender, reads a cat's.) Either way 0x45810c(1) then runs on
+    /// the person's type (0x44ff3d..0x44ff45): a type in the portrait
+    /// table has its portrait dropped and marked dirty (0x4eb0eb,
+    /// 0x4e895e), as a write of person data word 68 does. The control
+    /// panel's redraw (0x4ceceb) is presentation. The routine takes the
+    /// true branch (0x450656).
+    pub(super) fn next_body(&mut self) -> Result<(), Trap> {
+        let me = self.me()?;
+        if me.person.is_none() {
+            return Err(Trap::native(0x1c, "object is not a person"));
+        }
+        let guid = me.guid;
+        let (profile, wearer) = self.wearer(guid);
+        let profile = profile.as_ref();
+        // 0x44fefa: the editor's load.
+        outfits::init_clothing_rows(self.program, self.world, guid, profile);
+        let bodies = entries(self.program, self.world, &wearer, List::Body).unwrap_or_default();
+        if !bodies.is_empty() {
+            let now = outfits::read_character_row(self.world, guid, profile, 1);
+            let next = place(&bodies, now.as_deref()).map_or(0, |p| p + 1) % bodies.len();
+            write_row(self.world, guid, 1, bodies[next].row.clone());
+            // 0x44ff38: 0x409492(1) → 0x40a588.
+            commit(self.program, self.world, guid, profile, &wearer);
+        }
+        // 0x44ff3d: 0x45810c(1) on the person's type.
+        if self.listed_person_type(guid)? {
+            self.world.portraits.remove(&guid);
+            self.world.dirty_portraits.insert(guid);
+        }
+        Ok(())
     }
 
     /// Routine 29 (0x4501bd): routine 24 for the stack object, with
     /// categories 0 to 4 only. See the module notes.
     pub(super) fn change_stack_outfit(&mut self) -> Result<(), Trap> {
         let guid = self.stack_person()?;
-        self.set_outfit(29, guid, 4)
+        self.set_outfit(guid, 4)
     }
 
     /// Routine 30 (0x450528): temp 1 becomes the place of the stack
@@ -361,14 +405,6 @@ impl Machine<'_, '_> {
         let (number, _) = self.editor_temps()?;
         let (profile, wearer) = self.wearer(guid);
         let profile = profile.as_ref();
-        if !wearer.human() && !wearer.pet() {
-            // 0x40d0a4 and the commit's 0x40a5a1 read the null body list.
-            return Err(Trap::unsupported(format!(
-                "Generic Sims Call 30 for a person of gender code {}: it reads a null body \
-                 list (0x40d0a4)",
-                wearer.gender
-            )));
-        }
         let picked = category(number).filter(|_| number <= 4);
         // 0x4505ad: the editor's load.
         outfits::init_clothing_rows(self.program, self.world, guid, profile);
@@ -413,7 +449,7 @@ impl Machine<'_, '_> {
     /// The stack object as a person (0x635abe on the object the frame's
     /// stack object word names, by its place plus one), or native error
     /// 0x1c.
-    fn stack_person(&self) -> Result<u32, Trap> {
+    pub(super) fn stack_person(&self) -> Result<u32, Trap> {
         let id = self.frame()?.stack_object;
         let object = u16::try_from(id)
             .ok()
@@ -447,18 +483,10 @@ impl Machine<'_, '_> {
 
     /// Routines 24 and 29: write entry temp 1 of category temp 0 (0 to
     /// `last`) into the person `guid`'s strings and commit.
-    fn set_outfit(&mut self, routine: u8, guid: u32, last: i16) -> Result<(), Trap> {
+    fn set_outfit(&mut self, guid: u32, last: i16) -> Result<(), Trap> {
         let (number, index) = self.editor_temps()?;
         let (profile, wearer) = self.wearer(guid);
         let profile = profile.as_ref();
-        if !wearer.human() && !wearer.pet() {
-            // 0x40a5a1 → 0x40d0a4 reads the body list 0x408bf5 left null.
-            return Err(Trap::unsupported(format!(
-                "Generic Sims Call {routine} for a person of gender code {}: the commit reads a \
-                 null body list (0x40d0a4)",
-                wearer.gender
-            )));
-        }
         let picked = if index >= 0 && number <= last {
             category(number)
         } else {
