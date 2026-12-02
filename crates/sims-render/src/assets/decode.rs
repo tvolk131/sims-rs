@@ -96,6 +96,18 @@ pub(super) fn shadow_code(iff: &Iff, word: &impl Fn(usize) -> i16) -> Option<u8>
     ))
 }
 
+/// The floor shadow code of `definition` (an `OBJD`'s bytes) among the
+/// definitions of `iff`, its file (0x4573e7, see [`crate::shadows`]): None
+/// when its shadow word is -1.
+pub fn definition_shadow_code(iff: &Iff, definition: &[u8]) -> Option<u8> {
+    let word = |n: usize| {
+        definition
+            .get(n * 2..n * 2 + 2)
+            .map_or(0, |b| i16::from_le_bytes([b[0], b[1]]))
+    };
+    shadow_code(iff, &word)
+}
+
 /// One SPR2 frame of `floors.iff` as palette indices: its width, height,
 /// transparent index and, for each pixel, the index or None where the
 /// frame draws nothing.

@@ -47,35 +47,62 @@ impl Assets {
     /// resizing from other character portrait bitmaps) or object headline bitmap
     /// `BMP_` `(catalog_id + 2000)` / `(catalog_id + 4000)` (`0x4cc3b9`, with
     /// fallback from the catalog thumbnail `BMP_` or lead `DGRP` preserving
-    /// color-key transparency). Caches resolved pictures only so transient
-    /// misses can recover once assets appear.
+    /// color-key transparency). A first miss re-reads the file once, so a
+    /// `BMP_` written before it is found; then the miss is kept until
+    /// [`Assets::set_headline_picture`] supplies one. A file that cannot be
+    /// read keeps no miss, so it is tried again.
     pub fn headline_picture(&mut self, guid: u32, zoom: Zoom) -> Option<&Image> {
         if zoom == Zoom::Far {
             return None;
         }
         let key = (guid, zoom);
-        if !self.headline_pictures.contains_key(&key) {
-            let decoded = self
+        if !self.headline_pictures.contains_key(&key) && !self.headline_misses.contains(&key) {
+            // Some(picture or none) when settled: no object, or its file
+            // was read. None when the file could not be read, which is tried
+            // again next time, as the lot's reads are.
+            let decoded = match self
                 .catalog
                 .object(guid)
                 .map(|e| (e.resource, e.chunk, e.kind))
-                .and_then(|(resource, chunk, kind)| {
-                    if let Some(iff) = self.file(resource)
-                        && let Some(img) = headline_picture_from_iff(iff, chunk, kind, zoom)
-                    {
-                        return Some(img);
-                    }
-                    // Evict the cached IFF once and re-read from disk so a newly
-                    // written BMP_ chunk recovers immediately.
-                    self.files.remove(&resource);
-                    let iff = self.file(resource)?;
-                    headline_picture_from_iff(iff, chunk, kind, zoom)
-                });
-            if let Some(img) = decoded {
-                self.headline_pictures.insert(key, img);
+            {
+                None => Some(None),
+                Some((resource, chunk, kind)) => self.read_headline(resource, chunk, kind, zoom),
+            };
+            // A miss from a file that was read is kept, so an object with no
+            // picture (no exact view at this zoom, say) is not re-read every
+            // frame.
+            match decoded {
+                Some(Some(img)) => {
+                    self.headline_pictures.insert(key, img);
+                }
+                Some(None) => {
+                    self.headline_misses.insert(key);
+                }
+                None => {}
             }
         }
         self.headline_pictures.get(&key)
+    }
+
+    /// The headline picture of definition `chunk` (of type `kind`) in file
+    /// `resource` at `zoom`, or none, once the file is read; None when it
+    /// cannot be. A miss evicts the cached file and reads it once more, so
+    /// a newly written `BMP_` is found at once.
+    fn read_headline(
+        &mut self,
+        resource: usize,
+        chunk: u16,
+        kind: u16,
+        zoom: Zoom,
+    ) -> Option<Option<Image>> {
+        if let Some(iff) = self.file(resource)
+            && let Some(img) = headline_picture_from_iff(iff, chunk, kind, zoom)
+        {
+            return Some(Some(img));
+        }
+        self.files.remove(&resource);
+        let iff = self.file(resource)?;
+        Some(headline_picture_from_iff(iff, chunk, kind, zoom))
     }
 }
 
@@ -85,6 +112,30 @@ pub(super) const BASE_GRAPHIC: usize = 3;
 pub(super) const GRAPHICS_COUNT: usize = 4;
 pub(super) const CATALOG_STRINGS: usize = 0x52 / 2;
 pub(super) const DEFAULT_DIRECTION: usize = 0x7a / 2;
+/// The graphic a preview draws (OBJD word 75, byte 0x96, 0x457569).
+pub(super) const PREVIEW_GRAPHIC: usize = 0x96 / 2;
+
+/// The `DGRP` a preview of a definition whose words `word` gives draws for
+/// `graphic` (0x438954..0x43896d): a graphic at or past the count (word
+/// 4, signed) wraps to 0; then 0x45764f picks it from the groups word 3
+/// to word 3 plus word 4 less one in signed 16 bits (none when the last
+/// is below the first), and a negative or past-the-end graphic has none.
+pub(super) fn preview_group(word: impl Fn(usize) -> i16, graphic: i16) -> Option<u16> {
+    let count = word(GRAPHICS_COUNT);
+    let graphic = if graphic >= count { 0 } else { graphic };
+    let first = word(BASE_GRAPHIC);
+    let last = first.wrapping_add(count).wrapping_sub(1);
+    let groups = i32::from(last) - i32::from(first) + 1;
+    (0..groups)
+        .contains(&i32::from(graphic))
+        .then(|| (i32::from(first) + i32::from(graphic)) as i16 as u16)
+}
+
+/// The facing a preview draws at (0x4385b7..0x4385c9): the default
+/// direction plus 4, remainder 8 by `idiv`, so -5 gives -1.
+pub(super) fn preview_facing(default_dir: i16) -> i32 {
+    (i32::from(default_dir) + 4) % 8
+}
 
 /// Decodes a `BMP_` chunk and quantizes every pixel through 1.91's 16-bit
 /// RGB565 surface format (`0x4ded4a` -> `0x4df072..0x4df109`).
@@ -139,9 +190,28 @@ fn resize_rgba_square(
     }
 }
 
-/// Renders an object's lead `DGRP` into a square `target x target` RGBA image
-/// with transparent background (`alpha = 0`) for kind-7 headline fallback when
-/// pre-baked `BMP_` chunks are absent (`0x4cc478..0x4cc509`).
+/// Renders an object's `DGRP` `group` into a square `target x target` RGBA
+/// image with transparent background (`alpha = 0`) for kind-7 headline
+/// fallback when the object's own pictures are absent (`0x4cc478..0x4cc509`
+/// → `0x4e5cff` → `0x4384c8`). The view is the one 0x407847 finds: the
+/// first at the zoom holding bit `1 << (facing & 31)` of the preview facing
+/// ([`preview_facing`]), a 16-bit group's direction byte sign-extended
+/// (0x40794e); with none, nothing is drawn.
+///
+/// The parts draw as the preview draws one tile (0x43878f): each raised
+/// by its z times `2 << zoom` (0x438ae4) and, as every part shares the
+/// tile's anchor, kept where it is nearer by its depth bytes alone
+/// ([`crate::depth::sprite_byte_depths`]: an `SPR#` companion's byte 255
+/// is not drawn, 0x4ca62e, and an SPR2's lies at the anchor, 0x4bbbc9) or
+/// at the anchor when it has none, a tie going to the later part. A
+/// colour-only `SPR#` part (0x4c27c6) neither tests nor writes depth. A
+/// translucent pixel blends over a drawn one through the 5-6-5 table
+/// (0x4bbc04) and keeps its alpha over nothing. A z whose rise is not a
+/// 32-bit whole number ([`crate::depth::sprite_rise`]) gives no picture.
+///
+/// Every part shares one anchor, so the depths here stay within the
+/// table's range, and the 16-bit depth plane the original keeps orders
+/// them as these 32-bit ones do.
 pub(super) fn render_dgrp_headline_fallback(
     iff: &Iff,
     group: u16,
@@ -151,15 +221,19 @@ pub(super) fn render_dgrp_headline_fallback(
 ) -> Option<Image> {
     let chunk = iff.get(b"DGRP", group)?;
     let dgrp = DrawGroup::load(iff.data(chunk)).ok()?;
-    // Matches `scene::view_direction` at camera rotation 0: facing 0->1, 2->4, 4->16, 6->64.
-    let preferred_dir = 1u32 << (default_dir.rem_euclid(8) as u32);
+    let bit = 1u32 << (preview_facing(default_dir) as u32 & 31);
+    let directions = |direction: u32| {
+        if dgrp.version < 20003 {
+            direction as u8 as i8 as i32 as u32
+        } else {
+            direction
+        }
+    };
     let zoom_level = zoom.level();
     let view = dgrp
         .views
         .iter()
-        .find(|v| v.direction & preferred_dir != 0 && v.zoom == zoom_level)
-        .or_else(|| dgrp.views.iter().find(|v| v.zoom == zoom_level))
-        .or_else(|| dgrp.views.first())?;
+        .find(|v| directions(v.direction) & bit != 0 && v.zoom == zoom_level)?;
     let mut palettes = BTreeMap::new();
     let parts = view_parts(iff, view, &mut palettes);
     if parts.is_empty() {
@@ -168,14 +242,16 @@ pub(super) fn render_dgrp_headline_fallback(
     // Each part's rectangle, once, in i64: the bounds and the compositing
     // below use the same corners, so no corner can saturate in one and not
     // the other.
+    // A z whose rise is not a 32-bit whole number gives no picture.
     let rects: Vec<(&Part, i64, i64)> = parts
         .iter()
         .map(|part| {
+            let rise = crate::depth::sprite_rise(part.object[2], zoom_level)?;
             let x0 = i64::from(part.offset[0]);
-            let y0 = i64::from(part.offset[1]) - part.image.height as i64;
-            (part, x0, y0)
+            let y0 = i64::from(part.offset[1]) - part.image.height as i64 - i64::from(rise);
+            Some((part, x0, y0))
         })
-        .collect();
+        .collect::<Option<_>>()?;
     let min_x = rects.iter().map(|&(_, x, _)| x).min()?;
     let min_y = rects.iter().map(|&(_, _, y)| y).min()?;
     let max_x = rects
@@ -195,6 +271,8 @@ pub(super) fn render_dgrp_headline_fallback(
     let pad_x = (side - bw) / 2;
     let pad_y = (side - bh) / 2;
     let mut canvas = vec![0u8; side * side * 4];
+    let mut depth = vec![i32::MAX; side * side];
+    let bytes = crate::depth::sprite_byte_depths();
     let mut any_opaque = false;
     for &(part, x, y) in &rects {
         // Every corner lies within the bounds, so these fit the canvas.
@@ -211,13 +289,50 @@ pub(super) fn render_dgrp_headline_fallback(
                 if part.image.rgba[src + 3] < crate::canvas::FAINT {
                     continue;
                 }
-                let dst = ((y0 + py) * side + (x0 + px)) * 4;
-                let q = crate::canvas::quantize565([
+                let at = (y0 + py) * side + (x0 + px);
+                // An SPR# companion's byte 255 is already transparent; an
+                // SPR2's reads entry 255 past the table (0x4bbbc9), which is
+                // 0: the anchor.
+                let pixel_depth = match &part.image.depth {
+                    _ if part.legacy_no_depth => None,
+                    Some(bytes_of) => {
+                        let b = usize::from(bytes_of.get(src / 4).copied().unwrap_or(255));
+                        Some(bytes.get(b).copied().unwrap_or(0))
+                    }
+                    None => Some(0),
+                };
+                if let Some(d) = pixel_depth {
+                    if d > depth[at] {
+                        continue;
+                    }
+                    depth[at] = d;
+                }
+                let dst = at * 4;
+                let rgb = [
                     part.image.rgba[src],
                     part.image.rgba[src + 1],
                     part.image.rgba[src + 2],
-                ]);
-                canvas[dst..dst + 4].copy_from_slice(&[q[0], q[1], q[2], 255]);
+                ];
+                let alpha = part.image.rgba[src + 3];
+                let under = canvas[dst + 3];
+                if alpha < 255 && under == 255 {
+                    // Over a drawn pixel, the 5-6-5 blend table (0x4bbc04).
+                    let below = [canvas[dst], canvas[dst + 1], canvas[dst + 2]];
+                    let q = crate::canvas::blend565(rgb, below, alpha);
+                    canvas[dst..dst + 3].copy_from_slice(&q);
+                } else {
+                    // Over nothing it keeps its alpha (straight), as the
+                    // original's key colour under it is not modelled.
+                    let (a, da) = (u32::from(alpha), u32::from(under));
+                    let out = a + da * (255 - a) / 255;
+                    let q = crate::canvas::quantize565(rgb);
+                    for c in 0..3 {
+                        canvas[dst + c] = ((u32::from(q[c]) * a
+                            + u32::from(canvas[dst + c]) * da * (255 - a) / 255)
+                            / out) as u8;
+                    }
+                    canvas[dst + 3] = out as u8;
+                }
                 any_opaque = true;
             }
         }
@@ -233,10 +348,13 @@ pub(super) fn render_dgrp_headline_fallback(
 /// - Person (`kind == 2`, `0x4e915d`): `BMP_` `2005` (Medium) / `2006` (Near),
 ///   falling back to the alternate headline portrait or `BMP_` `2004`/`2002`/`2001`/`2000`
 ///   resized to `16×16` / `32×32`.
-/// - Object (`kind != 2`, `0x4cc3b9`): lead definition's `CATALOG_STRINGS` word
-///   plus `2000` (Medium) / `4000` (Near), falling back to the catalog thumbnail
-///   `BMP_ catalog_id` (keying its `(0, 0)` background color transparent, `0x4e5d3b`)
-///   or rendering the lead `DGRP` onto a transparent canvas.
+/// - Object (`kind != 2`, `0x4cc3b9`): none unless the lead definition has
+///   graphics (`0x457588`: a group or a graphics count). Its `BMP_`
+///   `catalog_id + 2000` (Medium) and `catalog_id + 4000` (Near) are kept
+///   only when both are there (`0x4cc44f..0x4cc493`); otherwise both are
+///   drawn from the lead's preview graphic (OBJD word 75, `0x457569`) by
+///   `0x4cc509` → `0x4e5cff` → `0x4384c8` ([`render_dgrp_headline_fallback`]).
+///   The catalog thumbnail is never read.
 pub(super) fn headline_picture_from_iff(
     iff: &Iff,
     chunk_id: u16,
@@ -287,39 +405,20 @@ pub(super) fn headline_picture_from_iff(
         })?;
         iff.data(lead)
     };
-    let catalog_id = word(lead_data, CATALOG_STRINGS);
-    let offset = if zoom == Zoom::Medium { 2000 } else { 4000 };
-    if let Ok(bmp_id) = u16::try_from(i32::from(catalog_id) + offset)
-        && let Some(img) = decode_bmp_565(iff, bmp_id)
-    {
-        return Some(img);
+    // 0x4cc3da: no pictures for a definition without graphics.
+    if word(lead_data, GROUP) == 0 && word(lead_data, GRAPHICS_COUNT) == 0 {
+        return None;
     }
-    // Fallback 1: catalog thumbnail `BMP_ catalog_id` (left half if two-cell strip),
-    // keying out the `(0, 0)` corner color (`0x4e5d3b`) so the balloon backdrop shows.
-    if let Ok(cat_bmp_id) = u16::try_from(catalog_id)
-        && let Some(mut img) = decode_bmp_565(iff, cat_bmp_id)
-    {
-        let key_rgb = [img.rgba[0], img.rgba[1], img.rgba[2]];
-        for px in img.rgba.as_chunks_mut::<4>().0 {
-            if px[0] == key_rgb[0] && px[1] == key_rgb[1] && px[2] == key_rgb[2] {
-                px[3] = 0;
-            }
-        }
-        let cell_w = if img.width == img.height * 2 {
-            img.height
-        } else {
-            img.width
-        };
-        return Some(resize_rgba_square(
-            &img.rgba, img.width, cell_w, img.height, target,
-        ));
+    let catalog_id = i32::from(word(lead_data, CATALOG_STRINGS));
+    let own = |offset: i32| {
+        u16::try_from(catalog_id + offset)
+            .ok()
+            .and_then(|id| decode_bmp_565(iff, id))
+    };
+    if let (Some(medium), Some(near)) = (own(2000), own(4000)) {
+        return Some(if zoom == Zoom::Medium { medium } else { near });
     }
-    // Fallback 2: render the lead definition's base DGRP onto a transparent canvas.
-    let base_graphic = u16::try_from(word(lead_data, BASE_GRAPHIC)).ok()?;
-    let graphics_count = word(lead_data, GRAPHICS_COUNT);
-    if graphics_count > 0 {
-        let default_dir = word(lead_data, DEFAULT_DIRECTION);
-        return render_dgrp_headline_fallback(iff, base_graphic, default_dir, zoom, target);
-    }
-    None
+    let lead = |n: usize| word(lead_data, n);
+    let group = preview_group(lead, word(lead_data, PREVIEW_GRAPHIC))?;
+    render_dgrp_headline_fallback(iff, group, word(lead_data, DEFAULT_DIRECTION), zoom, target)
 }

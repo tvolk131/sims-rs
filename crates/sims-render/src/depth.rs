@@ -89,6 +89,35 @@ fn ftol(v: f64) -> i32 {
     v.trunc() as i32
 }
 
+/// How far a sprite with object z `z` is raised at `zoom` (1 far to 3
+/// near), in rows: `z · (2 << zoom)` plus 0.5, toward zero (0x438ae4), as
+/// a catalog preview and a headline place their parts. None when that is
+/// not a 32-bit whole number (a z no shipped group has), which the
+/// original's conversion would turn into a wild offset.
+pub fn sprite_rise(z: f32, zoom: u32) -> Option<i32> {
+    let scale = 2i32.checked_shl(zoom)?;
+    let rise = (z * scale as f32 + 0.5).trunc();
+    // -2^31 is exact in f32; 2^31 is the first value past the range.
+    (rise >= i32::MIN as f32 && rise < 2_147_483_648.0).then_some(rise as i32)
+}
+
+/// T: what a sprite pixel's depth byte 0 to 254 adds to its anchor's
+/// depth (0x4ca5af), the same at every zoom, in the original's mix of
+/// single and double precision. Byte 255 has no entry: an `SPR#`
+/// companion's is not drawn (0x4ca6f2), and an SPR2's reads the word past
+/// the table, 0 (0x4bbbc9). A catalog preview (0x43878f) draws through
+/// the same table.
+pub fn sprite_byte_depths() -> [i32; 255] {
+    let r = 1.0 / f64::from(SCALE);
+    let a = f64::from((r * 12.0) as f32);
+    let root2 = f64::from(2f64.sqrt() as f32);
+    let root3 = f64::from(3f64.sqrt() as f32);
+    let d = (3.0 * root2 * r * root3 + a) * 16383.75;
+    let step = f64::from((d * f64::from((1.0f64 / 127.0) as f32)) as f32);
+    let base = a * -16383.75 - d;
+    std::array::from_fn(|i| ftol(step * i as f64 + base + 0.5))
+}
+
 impl Depth {
     pub fn new(camera: &Camera) -> Self {
         let zoom = camera.zoom.level();
@@ -129,18 +158,7 @@ impl Depth {
         let curve = (-CURVE..=CURVE)
             .map(|h| ftol(-f64::from(h) * x / 8.0 + 0.5) - i32::from(h == 116))
             .collect();
-        // T: the sprite depth bytes (0x4ca5af), in the original's mix of
-        // single and double precision.
-        let r = 1.0 / f64::from(SCALE);
-        let a = f64::from((r * 12.0) as f32);
-        let root2 = f64::from(2f64.sqrt() as f32);
-        let root3 = f64::from(3f64.sqrt() as f32);
-        let d = (3.0 * root2 * r * root3 + a) * 16383.75;
-        let step = f64::from((d * f64::from((1.0f64 / 127.0) as f32)) as f32);
-        let base = a * -16383.75 - d;
-        let bytes = (0..255)
-            .map(|i| ftol(step * f64::from(i) + base + 0.5))
-            .collect();
+        let bytes = sprite_byte_depths().to_vec();
         // R: the ground falls sqrt 3 / 2 of a tile diagonal step per row
         // (0x4ca2f8).
         let row_step =

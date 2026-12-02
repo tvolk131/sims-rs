@@ -2,8 +2,8 @@
 
 use super::decode::SHADOW;
 use super::headlines::{
-    BASE_GRAPHIC, CATALOG_STRINGS, DEFAULT_DIRECTION, GRAPHICS_COUNT, headline_picture_from_iff,
-    render_dgrp_headline_fallback,
+    BASE_GRAPHIC, CATALOG_STRINGS, DEFAULT_DIRECTION, GRAPHICS_COUNT, PREVIEW_GRAPHIC,
+    headline_picture_from_iff, preview_facing, preview_group, render_dgrp_headline_fallback,
 };
 use super::*;
 
@@ -184,6 +184,43 @@ pub(crate) fn synthetic_spr2_two_depth_row(z0: u8, c0: u8, z1: u8, c1: u8) -> Ve
     spr2
 }
 
+/// Encodes an SPR2 v1000 chunk with one 1x1 frame of depth `z`, palette
+/// index `color` and 5-bit alpha `alpha`.
+fn synthetic_spr2_translucent(z: u8, color: u8, alpha: u8) -> Vec<u8> {
+    let mut frame = Vec::new();
+    frame.extend(1u16.to_le_bytes());
+    frame.extend(1u16.to_le_bytes());
+    frame.extend(7u32.to_le_bytes());
+    frame.extend([0u8; 8]);
+    // Row: 2 marker + 2 run + 3 pixel bytes + 1 pad.
+    frame.extend(8u16.to_le_bytes());
+    frame.extend(0x4001u16.to_le_bytes());
+    frame.extend([z, color, alpha, 0]);
+    frame.extend(0xA000u16.to_le_bytes());
+    let mut spr2 = Vec::new();
+    for v in [1000u32, 1, 1, 16] {
+        spr2.extend(v.to_le_bytes());
+    }
+    spr2.extend(frame);
+    spr2
+}
+
+#[test]
+fn a_headline_miss_is_kept_until_a_picture_is_set() {
+    let mut assets = Assets::synthetic_for_tests();
+    assert!(assets.headline_picture(77, Zoom::Near).is_none());
+    assert!(assets.headline_misses.contains(&(77, Zoom::Near)));
+    let image = Image {
+        width: 1,
+        height: 1,
+        rgba: vec![1, 2, 3, 255],
+        depth: None,
+    };
+    assets.set_headline_picture(77, Zoom::Near, image);
+    assert!(!assets.headline_misses.contains(&(77, Zoom::Near)));
+    assert!(assets.headline_picture(77, Zoom::Near).is_some());
+}
+
 /// Encodes a minimal valid uncompressed 24-bit bottom-up BMP of `w x h`
 /// filled with `rgb`.
 fn synthetic_bmp_24bit(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
@@ -356,15 +393,165 @@ fn headline_fallback_draws_the_view_it_selects() {
         render_dgrp_headline_fallback(&iff, 100, dir, Zoom::Near, 4)
             .map(|image| [image.rgba[0], image.rgba[1], image.rgba[2]])
     };
-    // Facing 2 asks for bit 4: the 0x05 view holds it, ahead of the
-    // fallback to the zoom's first view (0x01).
+    // 0x4385b7: default direction 6 faces (6 + 4) % 8 = 2, bit 4; the 0x05
+    // view holds it.
     let second = crate::canvas::quantize565(colors[2]);
     assert_eq!(
-        drawn(&[(0x01, 3, &[10]), (0x05, 3, &[11])], 2),
+        drawn(&[(0x01, 3, &[10]), (0x05, 3, &[11])], 6),
         Some(second)
     );
-    // A view with no direction bits is still drawn when it is the fallback.
-    assert_eq!(drawn(&[(0, 3, &[11])], 2), Some(second));
+    // 0x407847 finds no view without the bit or at another zoom, and then
+    // nothing is drawn.
+    assert_eq!(drawn(&[(0, 3, &[11])], 6), None);
+    assert_eq!(drawn(&[(0x05, 2, &[11])], 6), None);
+    assert_eq!(drawn(&[(0x01, 3, &[10]), (0x05, 3, &[11])], 2), None);
+}
+
+#[test]
+fn headline_fallback_keeps_the_nearer_part_and_raises_parts_by_z() {
+    // 0x43878f draws the headline's one tile through the depth blitters:
+    // every part shares the tile's anchor, so its depth bytes alone order
+    // it (0x4ca5af), byte 255 is never drawn (0x4ca62e), and 0x438ae4
+    // raises a part by z times `2 << zoom`.
+    let colors = [[0, 0, 0], [200, 100, 50], [10, 20, 30]];
+    let group = |sprites: &[(u32, f32)]| {
+        let mut dgrp = Vec::new();
+        dgrp.extend(20003u16.to_le_bytes());
+        dgrp.extend(1u32.to_le_bytes());
+        for w in [u32::MAX, 3, sprites.len() as u32] {
+            dgrp.extend(w.to_le_bytes());
+        }
+        for &(id, z) in sprites {
+            for w in [id, 0, 0, 0] {
+                dgrp.extend(w.to_le_bytes());
+            }
+            dgrp.extend(z.to_le_bytes());
+            dgrp.extend(0u32.to_le_bytes());
+        }
+        dgrp
+    };
+    let mut bytes = iff_header();
+    add_iff_chunk(&mut bytes, b"PALT", 1, &synthetic_palt(&colors));
+    add_iff_chunk(
+        &mut bytes,
+        b"SPR2",
+        10,
+        &synthetic_spr2_two_depth_row(0, 1, 254, 1),
+    );
+    add_iff_chunk(
+        &mut bytes,
+        b"SPR2",
+        11,
+        &synthetic_spr2_two_depth_row(100, 2, 100, 2),
+    );
+    add_iff_chunk(
+        &mut bytes,
+        b"SPR2",
+        12,
+        &synthetic_spr2_two_depth_row(255, 1, 255, 1),
+    );
+    add_iff_chunk(&mut bytes, b"SPR2", 13, &synthetic_spr2_1x1(1));
+    add_iff_chunk(&mut bytes, b"SPR2", 14, &synthetic_spr2_1x1(2));
+    add_iff_chunk(&mut bytes, b"DGRP", 100, &group(&[(10, 0.0), (11, 0.0)]));
+    add_iff_chunk(&mut bytes, b"DGRP", 101, &group(&[(11, 0.0), (12, 0.0)]));
+    add_iff_chunk(&mut bytes, b"DGRP", 102, &group(&[(13, 0.0), (14, 1.0)]));
+    add_iff_chunk(&mut bytes, b"DGRP", 103, &group(&[(12, 0.0)]));
+    add_iff_chunk(
+        &mut bytes,
+        b"SPR2",
+        15,
+        &synthetic_spr2_translucent(0, 2, 16),
+    );
+    add_iff_chunk(&mut bytes, b"DGRP", 104, &group(&[(13, 0.0), (15, 0.0)]));
+    add_iff_chunk(&mut bytes, b"DGRP", 105, &group(&[(13, 0.0), (14, -1e30)]));
+    add_iff_chunk(&mut bytes, b"DGRP", 106, &group(&[(14, -1e30)]));
+    add_iff_chunk(&mut bytes, b"DGRP", 107, &group(&[(15, 0.0)]));
+    let iff = Iff::parse(bytes).expect("synthetic object iff");
+    let first = crate::canvas::quantize565(colors[1]);
+    let second = crate::canvas::quantize565(colors[2]);
+    let rgb = |image: &Image, x: usize, y: usize| {
+        let at = (y * image.width + x) * 4;
+        [image.rgba[at], image.rgba[at + 1], image.rgba[at + 2]]
+    };
+    // The 2 by 1 canvas is squared to 2 by 2 (the row at the top) and
+    // drawn at 2: the second part shows only where the first's byte is
+    // deeper than its own.
+    let image = render_dgrp_headline_fallback(&iff, 100, 6, Zoom::Near, 2).unwrap();
+    assert_eq!(rgb(&image, 0, 0), first);
+    assert_eq!(rgb(&image, 1, 0), second);
+    // An SPR2's byte 255 reads the table's entry past its end (0x4bbbc9),
+    // 0: the anchor. It draws on nothing, but not over a nearer byte.
+    let image = render_dgrp_headline_fallback(&iff, 101, 6, Zoom::Near, 2).unwrap();
+    assert_eq!([rgb(&image, 0, 0), rgb(&image, 1, 0)], [second, second]);
+    let image = render_dgrp_headline_fallback(&iff, 103, 6, Zoom::Near, 2).unwrap();
+    assert_eq!([rgb(&image, 0, 0), rgb(&image, 1, 0)], [first, first]);
+    // A translucent pixel over a drawn one blends through the 5-6-5 table.
+    let image = render_dgrp_headline_fallback(&iff, 104, 6, Zoom::Near, 2).unwrap();
+    let blended = crate::canvas::blend565(colors[2], first, (16 * 255 / 31) as u8);
+    assert_eq!(rgb(&image, 0, 0), blended);
+    // Over nothing it keeps its alpha.
+    let image = render_dgrp_headline_fallback(&iff, 107, 6, Zoom::Near, 1).unwrap();
+    let green = crate::canvas::quantize565(colors[2]);
+    assert_eq!(rgb(&image, 0, 0), green);
+    assert_eq!(image.rgba[3], (16 * 255 / 31) as u8);
+    // A wild z neither panics nor draws, alone or with another part.
+    assert!(render_dgrp_headline_fallback(&iff, 105, 6, Zoom::Near, 2).is_none());
+    assert!(render_dgrp_headline_fallback(&iff, 106, 6, Zoom::Near, 2).is_none());
+    // At the near zoom, z 1.0 lifts the second 1 by 1 part 16 rows: a 1 by
+    // 17 canvas, the lifted part on top and the other at the bottom.
+    let image = render_dgrp_headline_fallback(&iff, 102, 6, Zoom::Near, 17).unwrap();
+    assert_eq!(rgb(&image, 8, 0), second);
+    assert_eq!(rgb(&image, 8, 16), first);
+    assert_eq!(image.rgba[(8 * 17 + 8) * 4 + 3], 0);
+}
+
+#[test]
+fn headline_preview_facing_and_group_follow_the_preview_draw() {
+    // idiv keeps the dividend's sign (0x4385b7..0x4385c9).
+    assert_eq!(preview_facing(3), 7);
+    assert_eq!(preview_facing(4), 0);
+    assert_eq!(preview_facing(-5), -1);
+    let words = |base: i16, count: i16| {
+        move |n: usize| match n {
+            BASE_GRAPHIC => base,
+            GRAPHICS_COUNT => count,
+            _ => 0,
+        }
+    };
+    // A graphic at or past the count wraps to 0 (0x438954); a negative one
+    // and a group range that wraps have none (0x45764f, 0x45768a).
+    assert_eq!(preview_group(words(100, 2), 1), Some(101));
+    assert_eq!(preview_group(words(100, 2), 2), Some(100));
+    assert_eq!(preview_group(words(100, 2), -1), None);
+    assert_eq!(preview_group(words(0x7ff0, 0x20), 0), None);
+    assert_eq!(preview_group(words(100, 0), 0), None);
+    // Facing -1 asks for bit 31, which a 16-bit group's sign-extended
+    // direction byte 0x80 holds (0x40794e).
+    let mut bytes = iff_header();
+    add_iff_chunk(
+        &mut bytes,
+        b"PALT",
+        1,
+        &synthetic_palt(&[[0, 0, 0], [9, 9, 9]]),
+    );
+    add_iff_chunk(&mut bytes, b"SPR2", 10, &synthetic_spr2_1x1(1));
+    let legacy = |direction: u8| {
+        let mut dgrp = Vec::new();
+        dgrp.extend(20001u16.to_le_bytes());
+        dgrp.extend(1u16.to_le_bytes());
+        dgrp.extend(1u16.to_le_bytes());
+        dgrp.extend([direction, 3]);
+        for word in [(-3i16) as u16, 10, 0, 0, 0, 0] {
+            dgrp.extend(word.to_le_bytes());
+        }
+        dgrp.extend(0.0f32.to_le_bytes());
+        dgrp
+    };
+    add_iff_chunk(&mut bytes, b"DGRP", 100, &legacy(0x80));
+    add_iff_chunk(&mut bytes, b"DGRP", 101, &legacy(0x7f));
+    let iff = Iff::parse(bytes).expect("synthetic object iff");
+    assert!(render_dgrp_headline_fallback(&iff, 100, -5, Zoom::Near, 4).is_some());
+    assert!(render_dgrp_headline_fallback(&iff, 101, -5, Zoom::Near, 4).is_none());
 }
 
 #[test]
@@ -383,7 +570,7 @@ fn headline_fallback_draws_a_sprite_at_the_edge_of_the_coordinates() {
     dgrp[30..34].copy_from_slice(&i32::MIN.to_le_bytes());
     add_iff_chunk(&mut bytes, b"DGRP", 100, &dgrp);
     let iff = Iff::parse(bytes).expect("synthetic object iff");
-    assert!(render_dgrp_headline_fallback(&iff, 100, 2, Zoom::Near, 4).is_some());
+    assert!(render_dgrp_headline_fallback(&iff, 100, 6, Zoom::Near, 4).is_some());
 }
 
 #[test]
@@ -607,46 +794,23 @@ fn headline_picture_from_iff_quantizes_565_and_resolves_stored_and_fallback_pict
     let o_near = headline_picture_from_iff(&obj_iff, 129, 4, Zoom::Near).expect("6000");
     assert_eq!((o_near.width, o_near.height), (8, 8));
 
-    // Object fallback 1: missing 4000/6000 falls back to catalog BMP_ 2000 with (0,0) color key.
-    let mut obj_cat_bytes = iff_header();
-    add_iff_chunk(
-        &mut obj_cat_bytes,
-        b"OBJD",
-        128,
-        &make_objd(&[(CATALOG_STRINGS, 2000)]),
-    );
-    let mut cat_bmp = synthetic_bmp_24bit(4, 4, [255, 0, 255]); // corner key = magenta
-    // Set center pixel (bottom-up row 2, col 2) to a foreground color so it stays opaque.
-    let row_bytes = (4 * 3 + 3) & !3;
-    let center_off = 54 + 2 * row_bytes + 2 * 3;
-    cat_bmp[center_off..center_off + 3].copy_from_slice(&[20, 200, 40]); // BGR
-    add_iff_chunk(&mut obj_cat_bytes, b"BMP_", 2000, &cat_bmp);
-    let obj_cat_iff = Iff::parse(obj_cat_bytes).expect("obj cat fallback");
-    let o_cat = headline_picture_from_iff(&obj_cat_iff, 128, 4, Zoom::Medium).expect("cat fb");
-    assert_eq!((o_cat.width, o_cat.height), (16, 16));
-    assert_eq!(
-        o_cat.rgba[3], 0,
-        "corner color-key pixels must be transparent"
-    );
-    assert!(
-        o_cat.rgba.as_chunks::<4>().0.iter().any(|p| p[3] == 255),
-        "foreground object pixels must remain opaque"
-    );
-
-    // Object fallback 2: when all BMP_ chunks are absent, renders the lead DGRP onto transparent
-    // and selects the view matching `DEFAULT_DIRECTION` (`facing = 2 -> direction mask 4`,
-    // not mask 2 or resource-first mask 1).
+    // 0x4cc3b9 keeps the object's own pictures only when both are there
+    // and never reads the catalog thumbnail: with BMP_ 4000 alone, and the
+    // catalog's BMP_ 2000, both zooms are drawn from the lead's preview
+    // graphic (OBJD word 75): group 101 of 100..=101. Default direction 6
+    // faces (6 + 4) % 8 = 2, view bit 4 (0x4385b7, 0x407847).
     let mut obj_dgrp_bytes = iff_header();
-    add_iff_chunk(
-        &mut obj_dgrp_bytes,
-        b"OBJD",
-        128,
-        &make_objd(&[
+    add_iff_chunk(&mut obj_dgrp_bytes, b"OBJD", 128, &{
+        let mut data = make_objd(&[
             (BASE_GRAPHIC, 100),
-            (GRAPHICS_COUNT, 1),
-            (DEFAULT_DIRECTION, 2),
-        ]),
-    );
+            (GRAPHICS_COUNT, 2),
+            (DEFAULT_DIRECTION, 6),
+            (CATALOG_STRINGS, 2000),
+        ]);
+        data.resize(2 * (PREVIEW_GRAPHIC + 1), 0);
+        data[PREVIEW_GRAPHIC * 2..PREVIEW_GRAPHIC * 2 + 2].copy_from_slice(&1i16.to_le_bytes());
+        data
+    });
     add_iff_chunk(
         &mut obj_dgrp_bytes,
         b"PALT",
@@ -655,27 +819,60 @@ fn headline_picture_from_iff_quantizes_565_and_resolves_stored_and_fallback_pict
     );
     add_iff_chunk(&mut obj_dgrp_bytes, b"SPR2", 10, &synthetic_spr2_1x1(1));
     add_iff_chunk(&mut obj_dgrp_bytes, b"SPR2", 11, &synthetic_spr2_1x1(2));
-    let mut dgrp = Vec::new();
-    dgrp.extend(20003u16.to_le_bytes());
-    dgrp.extend(2u32.to_le_bytes()); // 2 views: mask 1 first, mask 4 second
-    for (dir_mask, spr_id) in [(1u32, 10u32), (4u32, 11u32)] {
-        dgrp.extend(dir_mask.to_le_bytes()); // direction
-        dgrp.extend(3u32.to_le_bytes()); // zoom
-        dgrp.extend(1u32.to_le_bytes()); // sprite count
-        dgrp.extend(spr_id.to_le_bytes());
-        dgrp.extend(0u32.to_le_bytes());
-        dgrp.extend(0i32.to_le_bytes());
-        dgrp.extend(0i32.to_le_bytes());
-        dgrp.extend(0.0f32.to_le_bytes());
-        dgrp.extend(0u32.to_le_bytes());
-    }
-    add_iff_chunk(&mut obj_dgrp_bytes, b"DGRP", 100, &dgrp);
-    let obj_dgrp_iff = Iff::parse(obj_dgrp_bytes).expect("obj dgrp fallback");
-    let o_dgrp = headline_picture_from_iff(&obj_dgrp_iff, 128, 4, Zoom::Near).expect("dgrp fb");
-    assert_eq!((o_dgrp.width, o_dgrp.height), (32, 32));
-    assert_eq!(
-        &o_dgrp.rgba[0..4],
-        &[q_color[0], q_color[1], q_color[2], 255],
-        "facing 2 must select DGRP direction mask 4 (SPR2 11), not mask 1"
+    add_iff_chunk(
+        &mut obj_dgrp_bytes,
+        b"BMP_",
+        2000,
+        &synthetic_bmp_24bit(4, 4, [1, 2, 3]),
     );
+    add_iff_chunk(
+        &mut obj_dgrp_bytes,
+        b"BMP_",
+        4000,
+        &synthetic_bmp_24bit(4, 4, [1, 2, 3]),
+    );
+    // Group 100 (graphic 0) draws SPR2 10 in every direction; group 101
+    // draws SPR2 10 for bit 1 and SPR2 11 for bit 4.
+    add_iff_chunk(
+        &mut obj_dgrp_bytes,
+        b"DGRP",
+        100,
+        &synthetic_dgrp(&[(0xff, 2, &[10]), (0xff, 3, &[10])]),
+    );
+    add_iff_chunk(
+        &mut obj_dgrp_bytes,
+        b"DGRP",
+        101,
+        &synthetic_dgrp(&[(1, 3, &[10]), (4, 3, &[11]), (4, 2, &[11])]),
+    );
+    let obj_dgrp_iff = Iff::parse(obj_dgrp_bytes).expect("obj dgrp fallback");
+    for (zoom, side) in [(Zoom::Medium, 16), (Zoom::Near, 32)] {
+        let picture = headline_picture_from_iff(&obj_dgrp_iff, 128, 4, zoom).expect("dgrp fb");
+        assert_eq!((picture.width, picture.height), (side, side));
+        assert_eq!(
+            &picture.rgba[0..4],
+            &[q_color[0], q_color[1], q_color[2], 255],
+            "preview graphic 1, facing 2: group 101's bit-4 view (SPR2 11)"
+        );
+    }
+
+    // 0x4cc3da (0x457588): a lead without graphics has no picture, even
+    // with both of its own.
+    let mut no_graphics = iff_header();
+    add_iff_chunk(
+        &mut no_graphics,
+        b"OBJD",
+        128,
+        &make_objd(&[(CATALOG_STRINGS, 2000)]),
+    );
+    for id in [4000, 6000] {
+        add_iff_chunk(
+            &mut no_graphics,
+            b"BMP_",
+            id,
+            &synthetic_bmp_24bit(4, 4, raw_color),
+        );
+    }
+    let no_graphics = Iff::parse(no_graphics).expect("no graphics");
+    assert!(headline_picture_from_iff(&no_graphics, 128, 4, Zoom::Medium).is_none());
 }

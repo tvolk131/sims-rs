@@ -13,6 +13,7 @@ libm.workspace = true
 sims-content.workspace = true
 sims-core.workspace = true
 sims-formats.workspace = true
+sims-render = { path = "../sims-render" }
 sims-sim.workspace = true
 
 [dev-dependencies]
