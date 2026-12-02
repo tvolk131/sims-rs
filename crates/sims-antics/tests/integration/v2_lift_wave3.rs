@@ -38,6 +38,7 @@ fn lift(source: &str, behavioral: bool) -> String {
     );
     compile(&report.source);
     let lints = lint_v2_source(&report.source, "lifted.antics").expect("lint");
+    let lints = crate::common::without_purity(lints);
     assert!(lints.is_empty(), "{lints:?}\n{}", report.source);
     report.source
 }

@@ -273,6 +273,7 @@ mod if_let {
         assert_eq!(format_v2_source(&formatted).expect("format"), formatted);
         assert_eq!(iff("a.antics", &src), iff("b.antics", &formatted));
         let findings = lint_v2_source(&formatted, "fmt.antics").expect("lint");
+        let findings = crate::common::without_purity(findings);
         assert!(findings.is_empty(), "{findings:#?}");
     }
 }

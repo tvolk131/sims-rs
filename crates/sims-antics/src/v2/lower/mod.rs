@@ -134,7 +134,10 @@ fn lower_resolved_module_on_stack(resolved: &ResolvedModule) -> Result<Vec<Expan
             }
             validate_helper_self_usage(fn_decl, false)?;
             crate::v2::lint::check_stmts_definite_init(&fn_decl.body, &enums, &|f| {
-                scope.functions.contains_key(f)
+                scope
+                    .functions
+                    .get(f)
+                    .is_some_and(|(m, d)| !crate::v2::lint::is_std_rel_try(m, d, f, false))
             })?;
         }
         for (_, tpl) in scope.templates.values() {

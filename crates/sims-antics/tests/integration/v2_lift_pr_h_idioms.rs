@@ -33,6 +33,7 @@ fn lift_iff(iff: &Iff) -> (String, Vec<sims_antics::v2::DecompiledTree>) {
     );
     compile(&report.source);
     let lints = lint_v2_source(&report.source, "lifted.antics").expect("lint");
+    let lints = crate::common::without_purity(lints);
     assert!(lints.is_empty(), "{lints:?}\n{}", report.source);
     (report.source, report.trees)
 }

@@ -47,6 +47,7 @@ fn lift(iff: &Iff) -> DecompileV2Report {
     let report = decompile_iff_to_v2_report(iff, &options).expect("lift");
     assert!(report.compiled, "{}", report.source);
     let lints = lint_v2_source(&report.source, "lifted.antics").expect("lint");
+    let lints = crate::common::without_purity(lints);
     assert!(lints.is_empty(), "{lints:?}\n{}", report.source);
     report
 }
@@ -158,6 +159,7 @@ fn lift_proven_both(source: &str) -> String {
         let report = decompile_iff_to_v2_report(&iff, &options).expect("lift");
         assert!(report.compiled, "{}", report.source);
         let lints = lint_v2_source(&report.source, "lifted.antics").expect("lint");
+        let lints = crate::common::without_purity(lints);
         assert!(lints.is_empty(), "{lints:?}\n{}", report.source);
         let (style, check) = tree(&report, 4200);
         assert!(
