@@ -3,13 +3,14 @@
 
 use crate::error::{Error, Result};
 use crate::ir::{
-    BconChunk, BhavChunk, DgrpChunk, FarEntry, FwavChunk, LegacySprChunk, LegacySprFrame,
-    ObjdChunk, ObjfChunk, PaltChunk, SlotChunk, Spr2Chunk, Spr2Frame, Spr2Pixel, StringFormat,
-    StringTableChunk, TtabChunk, TtabMotiveWords,
+    BconChunk, BhavChunk, DgrpChunk, DgrpSprite, FarEntry, FwavChunk, LegacySprChunk,
+    LegacySprFrame, MAX_LEGACY_SPR_SET_PIXELS, ObjdChunk, ObjfChunk, PaltChunk, SlotChunk,
+    Spr2Chunk, Spr2Frame, Spr2Pixel, StringFormat, StringTableChunk, TtabChunk, TtabMotiveWords,
 };
 use sims_formats::behavior::{Interaction, MotiveAdvertisement};
 use sims_formats::far::{MAX_DIRECTORY, MAX_MEMBER};
 use sims_formats::iff::{ChunkData, DELETED};
+use sims_formats::sprite::LOADED_SPRITE_TYPE;
 use std::collections::BTreeSet;
 
 /// Maximum sprite frame pixel count matching `sims_formats::sprite::MAX_PIXELS`.
@@ -868,7 +869,7 @@ pub fn encode_spr2(chunk: &Spr2Chunk) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-fn encode_legacy_spr_frame(frame: &LegacySprFrame) -> Result<Vec<u8>> {
+fn encode_legacy_spr_frame(frame: &LegacySprFrame, big_endian: bool) -> Result<Vec<u8>> {
     let width = usize::from(frame.width);
     let height = usize::from(frame.height);
     let expected = width
@@ -883,18 +884,26 @@ fn encode_legacy_spr_frame(frame: &LegacySprFrame) -> Result<Vec<u8>> {
             frame.pixels.len()
         )));
     }
-    let bottom = i16::try_from(frame.height)
-        .map_err(|_| Error::new("SPR# frame height exceeds i16::MAX"))?;
-    let right =
-        i16::try_from(frame.width).map_err(|_| Error::new("SPR# frame width exceeds i16::MAX"))?;
+    let bottom = i16::try_from(i32::from(frame.y) + i32::from(frame.height))
+        .map_err(|_| Error::new("SPR# frame bottom exceeds i16::MAX"))?;
+    let right = i16::try_from(i32::from(frame.x) + i32::from(frame.width))
+        .map_err(|_| Error::new("SPR# frame right exceeds i16::MAX"))?;
 
     let mut out = Vec::new();
-    // Native Rect: top, left, bottom, right, plus 2 skipped bytes.
-    out.extend_from_slice(&0i16.to_le_bytes());
-    out.extend_from_slice(&0i16.to_le_bytes());
-    out.extend_from_slice(&bottom.to_le_bytes());
-    out.extend_from_slice(&right.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes());
+    // Native Rect: top, left, bottom, right, then the skipped word, in the
+    // set's byte order.
+    for word in [frame.y, frame.x, bottom, right].map(i16::cast_unsigned) {
+        out.extend_from_slice(&if big_endian {
+            word.to_be_bytes()
+        } else {
+            word.to_le_bytes()
+        });
+    }
+    out.extend_from_slice(&if big_endian {
+        frame.flags.to_be_bytes()
+    } else {
+        frame.flags.to_le_bytes()
+    });
 
     let mut row = 0usize;
     while row < height {
@@ -917,53 +926,25 @@ fn encode_legacy_spr_frame(frame: &LegacySprFrame) -> Result<Vec<u8>> {
             continue;
         }
 
-        let row_pixels = &frame.pixels[row * width..(row + 1) * width];
-        let mut row_buf = Vec::new();
-        let mut col = 0usize;
-        while col < width {
-            match row_pixels[col] {
-                None => {
-                    let start = col;
-                    while col < width && col - start < 255 && row_pixels[col].is_none() {
-                        col += 1;
-                    }
-                    row_buf.push(1);
-                    row_buf.push((col - start) as u8);
-                }
-                Some(first) => {
-                    let mut same = 1usize;
-                    while col + same < width && same < 255 && row_pixels[col + same] == Some(first)
-                    {
-                        same += 1;
-                    }
-                    if same >= 3 {
-                        row_buf.push(2);
-                        row_buf.push(same as u8);
-                        row_buf.push(first);
-                        row_buf.push(first);
-                        col += same;
-                    } else {
-                        let start = col;
-                        let mut literal = Vec::new();
-                        while col < width && col - start < 255 {
-                            let Some(c) = row_pixels[col] else {
-                                break;
-                            };
-                            literal.push(c);
-                            col += 1;
-                        }
-                        let n = literal.len();
-                        row_buf.push(3);
-                        row_buf.push(n as u8);
-                        row_buf.extend_from_slice(&literal);
-                        if !n.is_multiple_of(2) {
-                            row_buf.push(0);
-                        }
-                    }
-                }
-            }
+        let pixels = &frame.pixels[row * width..(row + 1) * width];
+        let mut row_buf =
+            encode_legacy_spr_row(pixels, SPR_FILL_WHOLE_SEGMENT, SPR_FILL_IN_SEGMENT);
+        if row_buf.len() + 6 > usize::from(u16::MAX) {
+            // Too long for a row's 16-bit length in the shipped layout: take
+            // the shorter of two denser layouts. One also fills segments of
+            // one colour from 3 pixels (a fill's 4 bytes are shorter than any
+            // literal of 3 or more); the other is the encoder's previous
+            // layout, without its transparent tail, so every row it could
+            // write stays writable.
+            let dense = encode_legacy_spr_row(pixels, 3, SPR_FILL_IN_SEGMENT);
+            let previous = encode_legacy_spr_row_previous(pixels);
+            row_buf = if previous.len() < dense.len() {
+                previous
+            } else {
+                dense
+            };
         }
-        if row_buf.len() + 2 <= 255 && row_buf.len() + 2 != 2 {
+        if row_buf.len() + 2 <= 255 {
             out.push(4);
             out.push((row_buf.len() + 2) as u8);
             out.extend_from_slice(&row_buf);
@@ -984,33 +965,183 @@ fn encode_legacy_spr_frame(frame: &LegacySprFrame) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Encodes a legacy `SPR#` sprite set chunk (versions `502..=505`, little-endian)
-/// compatible with `sims_formats::sprite::LegacySpriteSet::parse`.
+/// The pixel commands of one `SPR#` row that has an opaque pixel, laid out as
+/// the shipped sets are: transparent runs (command 1) up to the last opaque
+/// pixel and none after it, and each opaque segment through
+/// [`encode_legacy_spr_segment`] with the given fill thresholds.
+fn encode_legacy_spr_row(pixels: &[Option<u8>], whole: usize, inner: usize) -> Vec<u8> {
+    let end = pixels
+        .iter()
+        .rposition(Option::is_some)
+        .map_or(0, |i| i + 1);
+    let mut out = Vec::new();
+    let mut col = 0usize;
+    while col < end {
+        let start = col;
+        if pixels[col].is_none() {
+            while col < end && pixels[col].is_none() {
+                col += 1;
+            }
+            for n in chunks_of_255(col - start) {
+                out.push(1);
+                out.push(n as u8);
+            }
+        } else {
+            while col < end && pixels[col].is_some() {
+                col += 1;
+            }
+            let segment: Vec<u8> = pixels[start..col].iter().flatten().copied().collect();
+            encode_legacy_spr_segment(&segment, whole, inner, &mut out);
+        }
+    }
+    out
+}
+
+/// The encoder's layout before the shipped one, up to the last opaque pixel:
+/// a run of 3 or more of one colour where a literal would start is a fill;
+/// otherwise a literal runs to the next transparent pixel.
+fn encode_legacy_spr_row_previous(pixels: &[Option<u8>]) -> Vec<u8> {
+    let end = pixels
+        .iter()
+        .rposition(Option::is_some)
+        .map_or(0, |i| i + 1);
+    let mut out = Vec::new();
+    let mut col = 0usize;
+    while col < end {
+        let start = col;
+        match pixels[col] {
+            None => {
+                while col < end && col - start < 255 && pixels[col].is_none() {
+                    col += 1;
+                }
+                out.extend_from_slice(&[1, (col - start) as u8]);
+            }
+            Some(first) => {
+                let mut same = 1usize;
+                while col + same < end && same < 255 && pixels[col + same] == Some(first) {
+                    same += 1;
+                }
+                if same >= 3 {
+                    out.extend_from_slice(&[2, same as u8, first, first]);
+                    col += same;
+                } else {
+                    let mut literal = Vec::new();
+                    while col < end && col - start < 255 {
+                        let Some(c) = pixels[col] else {
+                            break;
+                        };
+                        literal.push(c);
+                        col += 1;
+                    }
+                    push_legacy_spr_literal(&literal, &mut out);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A segment of one colour shorter than this is a literal.
+const SPR_FILL_WHOLE_SEGMENT: usize = 16;
+/// A run of one colour inside a mixed segment this long or longer is a fill.
+const SPR_FILL_IN_SEGMENT: usize = 8;
+
+/// Encodes one run of opaque pixels: fills (command 2) for a segment of one
+/// colour from `whole` pixels ([`SPR_FILL_WHOLE_SEGMENT`] in the shipped
+/// layout) and, in a mixed segment, for each run from `inner`
+/// ([`SPR_FILL_IN_SEGMENT`]); literals (command 3, padded to even length with a
+/// zero) for the rest.
+fn encode_legacy_spr_segment(segment: &[u8], whole: usize, inner: usize, out: &mut Vec<u8>) {
+    let uniform = segment.iter().all(|&c| c == segment[0]);
+    let threshold = if uniform { whole } else { inner };
+    let mut literal_start = 0usize;
+    let mut i = 0usize;
+    while i < segment.len() {
+        let mut j = i + 1;
+        while j < segment.len() && segment[j] == segment[i] {
+            j += 1;
+        }
+        if j - i >= threshold {
+            push_legacy_spr_literal(&segment[literal_start..i], out);
+            for n in chunks_of_255(j - i) {
+                out.extend_from_slice(&[2, n as u8, segment[i], segment[i]]);
+            }
+            literal_start = j;
+        }
+        i = j;
+    }
+    push_legacy_spr_literal(&segment[literal_start..], out);
+}
+
+fn push_legacy_spr_literal(literal: &[u8], out: &mut Vec<u8>) {
+    for chunk in literal.chunks(255) {
+        out.push(3);
+        out.push(chunk.len() as u8);
+        out.extend_from_slice(chunk);
+        if !chunk.len().is_multiple_of(2) {
+            out.push(0);
+        }
+    }
+}
+
+/// `n` split into counts of at most 255.
+fn chunks_of_255(n: usize) -> impl Iterator<Item = usize> {
+    (0..n.div_ceil(255)).map(move |k| (n - k * 255).min(255))
+}
+
+/// Encodes a legacy `SPR#` sprite set chunk (versions `501..=506`, either byte
+/// order) compatible with `sims_formats::sprite::LegacySpriteSet::parse`.
+/// Version 501 has no palette word (`0x4c158b`), so its `default_palette` must
+/// be `u32::MAX`.
 pub fn encode_legacy_spr(chunk: &LegacySprChunk) -> Result<Vec<u8>> {
-    if !(502..=505).contains(&chunk.version) {
+    if !(501..=506).contains(&chunk.version) {
         return Err(Error::new(format!(
-            "unsupported SPR# version {} (supported: 502..=505)",
+            "unsupported SPR# version {} (supported: 501..=506)",
             chunk.version
         )));
+    }
+    let has_palette = chunk.version >= 502;
+    if !has_palette && chunk.default_palette != u32::MAX {
+        return Err(Error::new(
+            "SPR# version 501 stores no palette word (default_palette must be u32::MAX)",
+        ));
     }
     if chunk.frames.len() > 4096 {
         return Err(Error::new("SPR# frame count exceeds 4096 limit"));
     }
+    let total = chunk
+        .frames
+        .iter()
+        .map(|f| usize::from(f.width) * usize::from(f.height))
+        .fold(0usize, usize::saturating_add);
+    if total > MAX_LEGACY_SPR_SET_PIXELS {
+        return Err(Error::new("SPR# set exceeds 16 megapixels over its frames"));
+    }
     let mut encoded_frames = Vec::with_capacity(chunk.frames.len());
     for frame in &chunk.frames {
-        encoded_frames.push(encode_legacy_spr_frame(frame)?);
+        encoded_frames.push(encode_legacy_spr_frame(frame, chunk.big_endian)?);
     }
+    let word = |n: u32| {
+        if chunk.big_endian {
+            n.to_be_bytes()
+        } else {
+            n.to_le_bytes()
+        }
+    };
     let mut out = Vec::new();
-    out.extend_from_slice(&chunk.version.to_le_bytes());
-    out.extend_from_slice(&(encoded_frames.len() as u32).to_le_bytes());
-    out.extend_from_slice(&chunk.default_palette.to_le_bytes());
-    let mut offset = 12usize
+    out.extend_from_slice(&word(chunk.version));
+    out.extend_from_slice(&word(encoded_frames.len() as u32));
+    if has_palette {
+        out.extend_from_slice(&word(chunk.default_palette));
+    }
+    let mut offset = out
+        .len()
         .checked_add(encoded_frames.len().saturating_mul(4))
         .ok_or_else(|| Error::new("SPR# offset overflow"))?;
     for frame_bytes in &encoded_frames {
         let off_u32 =
             u32::try_from(offset).map_err(|_| Error::new("SPR# frame offset exceeds u32"))?;
-        out.extend_from_slice(&off_u32.to_le_bytes());
+        out.extend_from_slice(&word(off_u32));
         offset = offset
             .checked_add(frame_bytes.len())
             .ok_or_else(|| Error::new("SPR# total size overflow"))?;
@@ -1022,6 +1153,12 @@ pub fn encode_legacy_spr(chunk: &LegacySprChunk) -> Result<Vec<u8>> {
 }
 
 /// Encodes a `DGRP` isometric draw group chunk (versions `20000..=20004`).
+///
+/// The 16-bit versions (`20000..=20002`) keep each sprite's type word, and 20001
+/// and 20002 both write the z float, as 1.91 reads them (`0x4079c2`). What a
+/// version cannot store is refused rather than dropped: z in 20000, object x
+/// and y below 20004 (any value but +0.0), and a type other than −3 in 20003
+/// and 20004.
 pub fn encode_dgrp(chunk: &DgrpChunk) -> Result<Vec<u8>> {
     if !(20000..=20004).contains(&chunk.version) {
         return Err(Error::new(format!(
@@ -1029,6 +1166,30 @@ pub fn encode_dgrp(chunk: &DgrpChunk) -> Result<Vec<u8>> {
             chunk.version
         )));
     }
+    // Refuses what the version cannot store, so that every accepted chunk
+    // lifts back to the same IR: an offset other than +0.0 in a field the
+    // version lacks, and a type other than -3 where there is no type word.
+    let check_sprite = |s: &DgrpSprite| {
+        if s.object.iter().any(|v| !v.is_finite()) {
+            return Err(Error::new("non-finite DGRP object offset"));
+        }
+        if chunk.version < 20004 && (s.object[0].to_bits() != 0 || s.object[1].to_bits() != 0) {
+            return Err(Error::new(format!(
+                "DGRP v{} stores no object x or y offset",
+                chunk.version
+            )));
+        }
+        if chunk.version == 20000 && s.object[2].to_bits() != 0 {
+            return Err(Error::new("DGRP v20000 stores no z"));
+        }
+        if chunk.version >= 20003 && s.kind != LOADED_SPRITE_TYPE {
+            return Err(Error::new(format!(
+                "DGRP v{} stores no sprite type (only {LOADED_SPRITE_TYPE})",
+                chunk.version
+            )));
+        }
+        Ok(())
+    };
     let mut out = Vec::new();
     out.extend_from_slice(&chunk.version.to_le_bytes());
     if chunk.version < 20003 {
@@ -1046,9 +1207,7 @@ pub fn encode_dgrp(chunk: &DgrpChunk) -> Result<Vec<u8>> {
             out.push(dir);
             out.push(zoom);
             for s in &view.sprites {
-                if s.object.iter().any(|v| !v.is_finite()) {
-                    return Err(Error::new("non-finite DGRP object offset"));
-                }
+                check_sprite(s)?;
                 let id = u16::try_from(s.id)
                     .map_err(|_| Error::new("DGRP v20000..20002 sprite id exceeds u16"))?;
                 let frame = u16::try_from(s.frame)
@@ -1059,13 +1218,13 @@ pub fn encode_dgrp(chunk: &DgrpChunk) -> Result<Vec<u8>> {
                     .map_err(|_| Error::new("DGRP v20000..20002 x exceeds i16"))?;
                 let y = i16::try_from(s.y)
                     .map_err(|_| Error::new("DGRP v20000..20002 y exceeds i16"))?;
-                out.extend_from_slice(&0u16.to_le_bytes());
+                out.extend_from_slice(&s.kind.to_le_bytes());
                 out.extend_from_slice(&id.to_le_bytes());
                 out.extend_from_slice(&frame.to_le_bytes());
                 out.extend_from_slice(&flags.to_le_bytes());
                 out.extend_from_slice(&x.to_le_bytes());
                 out.extend_from_slice(&y.to_le_bytes());
-                if chunk.version == 20001 {
+                if chunk.version >= 20001 {
                     out.extend_from_slice(&s.object[2].to_bits().to_le_bytes());
                 }
             }
@@ -1081,9 +1240,7 @@ pub fn encode_dgrp(chunk: &DgrpChunk) -> Result<Vec<u8>> {
             out.extend_from_slice(&view.zoom.to_le_bytes());
             out.extend_from_slice(&n.to_le_bytes());
             for s in &view.sprites {
-                if s.object.iter().any(|v| !v.is_finite()) {
-                    return Err(Error::new("non-finite DGRP object offset"));
-                }
+                check_sprite(s)?;
                 out.extend_from_slice(&s.id.to_le_bytes());
                 out.extend_from_slice(&s.frame.to_le_bytes());
                 out.extend_from_slice(&s.x.to_le_bytes());

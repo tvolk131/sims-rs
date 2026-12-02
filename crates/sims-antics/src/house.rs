@@ -482,8 +482,11 @@ pub fn compile_wall_iff(spec: &WallSurfaceSpec) -> Result<Vec<u8>> {
                 }
             }
             frames.push(LegacySprFrame {
+                x: 0,
+                y: 0,
                 width: w,
                 height: h,
+                flags: 0,
                 pixels,
             });
         }
@@ -492,6 +495,7 @@ pub fn compile_wall_iff(spec: &WallSurfaceSpec) -> Result<Vec<u8>> {
             label: format!("{} Z{}", spec.name, zoom_idx),
             version: 503,
             default_palette: 1,
+            big_endian: false,
             frames,
         };
         chunks.push(ChunkData {

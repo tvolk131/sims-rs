@@ -5,7 +5,8 @@
 
 use crate::error::{Error, Result};
 use crate::ir::{
-    BconChunk, BhavChunk, ObjdChunk, ObjfChunk, SlotChunk, StringEntry, StringFormat,
+    BconChunk, BhavChunk, DgrpChunk, DgrpSprite, DgrpView, LegacySprChunk, LegacySprFrame,
+    MAX_LEGACY_SPR_SET_PIXELS, ObjdChunk, ObjfChunk, SlotChunk, StringEntry, StringFormat,
     StringTableChunk, TtabChunk, TtabMotiveWords,
 };
 use crate::structure_lift::{
@@ -13,6 +14,7 @@ use crate::structure_lift::{
 };
 use sims_formats::behavior::{Behavior, Interaction, InteractionTable, MotiveAdvertisement};
 use sims_formats::execution::{ObjectFunctions, Slots};
+use sims_formats::sprite::{LOADED_SPRITE_TYPE, LegacySpriteSet, Palette};
 use sims_formats::strings::{Format, StringTable};
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -398,6 +400,198 @@ pub fn lift_slot(id: u16, label: &str, data: &[u8]) -> Result<SlotChunk> {
         version: parsed.version,
         entries: parsed.entries,
         trailing,
+    })
+}
+
+/// A little-endian cursor over a chunk payload for the lifters that read
+/// fields `sims_formats` does not keep.
+struct Cursor<'a> {
+    data: &'a [u8],
+    pos: usize,
+    tag: &'static str,
+}
+
+impl<'a> Cursor<'a> {
+    fn take<const N: usize>(&mut self) -> Result<[u8; N]> {
+        let bytes = self
+            .data
+            .get(self.pos..self.pos + N)
+            .ok_or_else(|| Error::new(format!("{} truncated at byte {}", self.tag, self.pos)))?;
+        self.pos += N;
+        Ok(bytes.try_into().expect("N bytes"))
+    }
+    fn u8(&mut self) -> Result<u8> {
+        Ok(self.take::<1>()?[0])
+    }
+    fn u16(&mut self) -> Result<u16> {
+        Ok(u16::from_le_bytes(self.take()?))
+    }
+    fn i16(&mut self) -> Result<i16> {
+        Ok(i16::from_le_bytes(self.take()?))
+    }
+    fn u32(&mut self) -> Result<u32> {
+        Ok(u32::from_le_bytes(self.take()?))
+    }
+    fn i32(&mut self) -> Result<i32> {
+        Ok(i32::from_le_bytes(self.take()?))
+    }
+    fn f32(&mut self) -> Result<f32> {
+        Ok(f32::from_bits(self.u32()?))
+    }
+}
+
+/// Lifts a raw `DGRP` chunk payload (versions `20000..=20004`) into a
+/// [`DgrpChunk`] IR, every sprite kept with its 16-bit type word.
+///
+/// The 16-bit versions are read as 1.91's loader reads them (`0x4078b8`): the
+/// z float follows from 20001 up (`0x4079c2`), so 20002 carries one like 20001.
+/// Versions `20003` and `20004` read as `0x407eca` does. A chunk with bytes past
+/// its last view, or a non-finite offset, is refused.
+pub fn lift_dgrp(id: u16, label: &str, data: &[u8]) -> Result<DgrpChunk> {
+    let mut r = Cursor {
+        data,
+        pos: 0,
+        tag: "DGRP",
+    };
+    let version = r.u16()?;
+    if !(20000..=20004).contains(&version) {
+        return Err(Error::new(format!("unsupported DGRP version {version}")));
+    }
+    let count = if version < 20003 {
+        u32::from(r.u16()?)
+    } else {
+        r.u32()?
+    };
+    let mut views = Vec::new();
+    for _ in 0..count {
+        let (n, direction, zoom) = if version < 20003 {
+            let n = u32::from(r.u16()?);
+            let direction = u32::from(r.u8()?);
+            (n, direction, u32::from(r.u8()?))
+        } else {
+            let direction = r.u32()?;
+            let zoom = r.u32()?;
+            (r.u32()?, direction, zoom)
+        };
+        let mut sprites = Vec::new();
+        for _ in 0..n {
+            let sprite = if version < 20003 {
+                let kind = r.i16()?;
+                let id = u32::from(r.u16()?);
+                let frame = u32::from(r.u16()?);
+                let flags = u32::from(r.u16()?);
+                let x = i32::from(r.i16()?);
+                let y = i32::from(r.i16()?);
+                let z = if version >= 20001 { r.f32()? } else { 0.0 };
+                DgrpSprite {
+                    kind,
+                    id,
+                    frame,
+                    x,
+                    y,
+                    flags,
+                    object: [0.0, 0.0, z],
+                }
+            } else {
+                let id = r.u32()?;
+                let frame = r.u32()?;
+                let x = r.i32()?;
+                let y = r.i32()?;
+                let z = r.f32()?;
+                let flags = r.u32()?;
+                let (ox, oy) = if version == 20004 {
+                    (r.f32()?, r.f32()?)
+                } else {
+                    (0.0, 0.0)
+                };
+                DgrpSprite {
+                    kind: LOADED_SPRITE_TYPE,
+                    id,
+                    frame,
+                    x,
+                    y,
+                    flags,
+                    object: [ox, oy, z],
+                }
+            };
+            if sprite.object.iter().any(|v| !v.is_finite()) {
+                return Err(Error::new("non-finite DGRP object offset"));
+            }
+            sprites.push(sprite);
+        }
+        views.push(DgrpView {
+            direction,
+            zoom,
+            sprites,
+        });
+    }
+    if r.pos != data.len() {
+        return Err(Error::new(format!(
+            "DGRP has {} bytes past its last view",
+            data.len() - r.pos
+        )));
+    }
+    Ok(DgrpChunk {
+        id,
+        label: label.to_owned(),
+        version,
+        views,
+    })
+}
+
+/// Lifts a raw legacy `SPR#` chunk payload (versions `501..=506`, either byte
+/// order) into a [`LegacySprChunk`] IR, through
+/// `sims_formats::sprite::LegacySpriteSet` (`0x4c154e`). Each frame keeps its
+/// rectangle and its raw indices; depth companions are lifted as the frames
+/// they are in the file.
+pub fn lift_legacy_spr(id: u16, label: &str, data: &[u8]) -> Result<LegacySprChunk> {
+    let set = LegacySpriteSet::parse(data)?;
+    // An identity palette reads each pixel's index back from its red byte.
+    let identity = Palette((0..=255u8).map(|i| [i, 0, 0]).collect());
+    let mut frames = Vec::with_capacity(set.frames.len());
+    let mut total = 0usize;
+    for index in 0..set.frames.len() {
+        let frame = set.decode_with_palette(data, index, &identity)?;
+        total = total.saturating_add(frame.rgba.len() / 4);
+        if total > MAX_LEGACY_SPR_SET_PIXELS {
+            return Err(Error::new("SPR# set exceeds 16 megapixels over its frames"));
+        }
+        let x = i16::try_from(frame.x).map_err(|_| Error::new("SPR# frame left exceeds i16"))?;
+        let y = i16::try_from(frame.y).map_err(|_| Error::new("SPR# frame top exceeds i16"))?;
+        let width =
+            u16::try_from(frame.width).map_err(|_| Error::new("SPR# frame width exceeds u16"))?;
+        let height =
+            u16::try_from(frame.height).map_err(|_| Error::new("SPR# frame height exceeds u16"))?;
+        let start = set.frames[index].start;
+        let word = [data[start + 8], data[start + 9]];
+        let flags = if set.big_endian() {
+            u16::from_be_bytes(word)
+        } else {
+            u16::from_le_bytes(word)
+        };
+        let pixels = frame
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| (p[3] != 0).then_some(p[0]))
+            .collect();
+        frames.push(LegacySprFrame {
+            x,
+            y,
+            width,
+            height,
+            flags,
+            pixels,
+        });
+    }
+    Ok(LegacySprChunk {
+        id,
+        label: label.to_owned(),
+        version: set.version,
+        default_palette: set.default_palette,
+        big_endian: set.big_endian(),
+        frames,
     })
 }
 

@@ -3,7 +3,7 @@
 
 use sims_formats::behavior::{Instruction, Interaction};
 use sims_formats::execution::{ObjectFunction, Slot};
-use sims_formats::sprite::DrawView;
+use sims_formats::sprite::{DrawSprite, DrawView, LOADED_SPRITE_TYPE};
 
 /// Standard IFF chunk flags for little-endian ("converted") resources.
 pub const IFF_CONVERTED_FLAG: u16 = 0x0010;
@@ -442,12 +442,67 @@ pub struct Spr2Chunk {
 }
 
 /// A `DGRP` isometric draw group chunk (versions `20000..=20004`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DgrpChunk {
     pub id: u16,
     pub label: String,
     pub version: u16,
-    pub views: Vec<DrawView>,
+    pub views: Vec<DgrpView>,
+}
+
+/// One view (direction and zoom) of a [`DgrpChunk`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct DgrpView {
+    pub direction: u32,
+    pub zoom: u32,
+    pub sprites: Vec<DgrpSprite>,
+}
+
+/// One sprite of a [`DgrpView`].
+///
+/// The 16-bit versions (`20000..=20002`) store each sprite as a type word, then
+/// id, frame, flags, x and y as 16-bit words, then the z float from 20001 up
+/// (1.91's reader `0x4078b8`, `cmp 0x4e21` at `0x4079c2`). 1.91 keeps a sprite
+/// only when its type word is [`LOADED_SPRITE_TYPE`] (−3, `0x4079d9`) and drops
+/// the others. Versions `20003` and `20004` have no type word.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DgrpSprite {
+    /// The 16-bit versions' type word. Not stored by versions `20003` and
+    /// `20004`, whose lift gives [`LOADED_SPRITE_TYPE`].
+    pub kind: i16,
+    pub id: u32,
+    pub frame: u32,
+    pub x: i32,
+    pub y: i32,
+    pub flags: u32,
+    /// Object-space offset `[x, y, z]`. Only 20004 stores x and y; 20000
+    /// stores none of them.
+    pub object: [f32; 3],
+}
+
+impl From<DrawSprite> for DgrpSprite {
+    /// A newly authored sprite: the type 1.91 draws.
+    fn from(sprite: DrawSprite) -> Self {
+        Self {
+            kind: LOADED_SPRITE_TYPE,
+            id: sprite.id,
+            frame: sprite.frame,
+            x: sprite.x,
+            y: sprite.y,
+            flags: sprite.flags,
+            object: sprite.object,
+        }
+    }
+}
+
+impl From<DrawView> for DgrpView {
+    fn from(view: DrawView) -> Self {
+        Self {
+            direction: view.direction,
+            zoom: view.zoom,
+            sprites: view.sprites.into_iter().map(DgrpSprite::from).collect(),
+        }
+    }
 }
 
 /// An `FWAV` sound event name chunk.
@@ -458,24 +513,49 @@ pub struct FwavChunk {
     pub sound_name: String,
 }
 
-/// One frame in a legacy `SPR#` sprite set (used for `.wll` wallpaper patterns).
+/// One frame in a legacy `SPR#` sprite set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LegacySprFrame {
+    /// The frame rectangle's left edge.
+    pub x: i16,
+    /// The frame rectangle's top edge.
+    pub y: i16,
     pub width: u16,
     pub height: u16,
+    /// The word after the rectangle, in the set's byte order, which 1.91's
+    /// draw wrapper skips (`0x4c7213`). Shipped frames hold 0 or `0x1000`.
+    pub flags: u16,
     /// Row-major `width * height` pixels; `None` = transparent, `Some(idx)` = palette index.
+    /// A depth companion's pixels are its depth bytes.
     pub pixels: Vec<Option<u8>>,
 }
 
-/// A legacy `SPR#` sprite set chunk (versions `502..=505`, little-endian).
+/// A legacy `SPR#` sprite set chunk (versions `501..=506`, either byte order).
+///
+/// As 1.91 reads it (`0x4c154e`):
+///
+/// - Version 501 has no palette word; its frame offsets follow the count.
+/// - 501 and 503 keep their second half of frames as depth companions of the
+///   first half, and 506 its second fifth (`0x4c1607..0x4c1702`). The
+///   companions are ordinary frames here, in file order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LegacySprChunk {
     pub id: u16,
     pub label: String,
     pub version: u32,
+    /// The `PALT` the set names. Version 501 stores no palette word, and its
+    /// lift gives `u32::MAX`, as `sims_formats::sprite::LegacySpriteSet` does;
+    /// its encoder writes none.
     pub default_palette: u32,
+    /// Whether the directory words and each frame's rectangle are big-endian.
+    pub big_endian: bool,
     pub frames: Vec<LegacySprFrame>,
 }
+
+/// The most pixels, summed over its frames, a [`LegacySprChunk`] may hold:
+/// `lift_legacy_spr` refuses a set past it rather than allocate its pixels,
+/// and `encode_legacy_spr` refuses one, so every set it writes lifts back.
+pub const MAX_LEGACY_SPR_SET_PIXELS: usize = 16 * 1024 * 1024;
 
 /// One member to package into a `FAR` archive.
 #[derive(Debug, Clone, PartialEq, Eq)]
