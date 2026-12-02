@@ -88,20 +88,20 @@ All changes preserve `Saved::FORMAT == 18`, `PROTOCOL_VERSION == 12`, `crates/si
 
 **Port — Animate Sim fallback.**
 
-- Ported all three slots' exact 1.91 fallback behavior in `crates/sims-vm/src/primitives/animate.rs`, passing `&temps` / `temps.len()` into `call_as`, declining empty or negative-entry kind-4 named BHAVs silently (`0x474921`/`0x474917`), and syncing `Animator` to/from `World::animators` around the synchronous `"missing animation tree"` call.
+- Ported all three slots' exact 1.91 fallback behavior in `crates/sims-vm/src/primitives/animate.rs`, passing `&temps` / `temps.len()` and `checking = true` (matching `0x474a37` clearing `0x6c4d6c` on every `0x4749b5` synchronous call so `Add/Change Action String` skips the active-action name write at `0x44cccb..0x44ccd1` and branches true at `0x44cd1a`) into `call_as`, declining empty or negative-entry kind-4 named BHAVs silently (`0x474921`/`0x474917`), and syncing `Animator` to/from `World::animators` around the synchronous `"missing animation tree"` call.
 - **Retained guards:** content-integrity errors from `Animations::clip` (missing `.cfp` samples, conflicting clip definitions across files, case-only ambiguity), an absent foreground stand-in clip `0x25` (native null dereference at `0x5898e0`), and a native script fault raised inside `"missing animation tree"` (where native `0x474aae` records the error word at `[object + 0x28]` and sets `CHECK_ERROR` via `0x439a4e`, which `Object` does not serialize, matching `reach.rs` and `create.rs`) remain `Trap::Unsupported`.
 
-## Decision 5: Alter Budget Category 8 (`0x44eade`, `0x46d933`, `0x46ce0c`, `0x46db3a..0x46dc79`)
+## Decision 5: Alter Budget Category 8 (`0x44eade`, `0x46d933`, `0x46ce0c`, `0x46da90..0x46dc79`)
 
 **Native proof.**
 
-- `Alter Budget` (`0x44eade`) validates `if (category > 8) throw 0x38;` — an off-by-one against `cSimulator`'s 8-element `today` array at `+0x184..+0x1a4` (`int today[8]`, zero-initialized by `rep stosd` with `ecx = 8` at `0x46d984..0x46d996`).
-- `[cSimulator + 0x1a4]` is **not** a 9th budget category: `0x46ce0c..0x46ce1e` allocates a `0x1c`-byte `std::list` sentinel node on the heap (`call 0x401711; mov [esi + 0x1a4], eax`) for the simulator's async neighborhood/character request list walked every tick by `0x46db56`, `0x46dbab`, and `0x46dbec`.
-- At `0x46d933` (`add dword ptr [ecx + 4*edx + 0x184], esi`), spending a **nonzero** `amount` in category 8 adds `amount` directly to the heap pointer `[cSimulator + 0x1a4]`, corrupting the list head and crashing 1.91 on the next tick's dereference at `0x46dbf6` (`mov esi, [eax]`).
+- `Alter Budget` (`0x44eade`) validates `if (category > 8) throw 0x38;` — an off-by-one against `cSimulator`'s 8-element `today` array at `+0x184..+0x1a4` (`int today[8]`, where `0x46d984..0x46d996` zeros an 8-word stack buffer copied into `today` at `0x46d9a0`).
+- `[cSimulator + 0x1a4]` is **not** a 9th budget category: `0x46ce0c..0x46ce1e` allocates a `0x1c`-byte `std::list` sentinel node on the heap (`call 0x401711; mov [esi + 0x1a4], eax`) for the simulator's async neighborhood/character request list walked by the conditional queue pass (`0x46da90..0x46daa0`, reading `[eax]` at `0x46dbf6`, plus `0x46db56` and `0x46dbab`).
+- At `0x46d933` (`add dword ptr [ecx + 4*edx + 0x184], esi`), spending a **nonzero** `amount` in category 8 adds `amount` directly to the heap pointer `[cSimulator + 0x1a4]`, corrupting the list sentinel pointer (with any subsequent dereference at `0x46dbf6` depending on the corrupted address).
 - Spending **`amount == 0`** in category 8 leaves `[cSimulator + 0x1a4]` and `funds` completely untouched and only refreshes globals 14 and 13 from `funds` (`0x46d950..0x46d969`).
 
 **Port.**
 
 - `spend` (`crates/sims-vm/src/primitives/budget.rs`) now handles `category == 8 && amount == 0` cleanly (verifying `globals.len() > FUNDS_HIGH`, refreshing globals 14 and 13, returning `Ok(())`).
-- Nonzero spending in category 8 (`category >= 8 && amount != 0`) intentionally remains `Trap::Unsupported` (changing nothing) because 1.91 exhibits out-of-bounds heap-pointer corruption and crashes rather than tracking a 9th category.
+- Nonzero spending in category 8 (`category >= 8 && amount != 0`) intentionally remains `Trap::Unsupported` (changing nothing) because 1.91 corrupts the out-of-bounds heap list pointer rather than tracking a 9th category.
 - Pre-context missing globals (`globals.len() <= 14`), missing budget days (`0x46d1e4`), and flag-0 7-word save entries (`0x46d270`) remain `Trap::Unsupported`.

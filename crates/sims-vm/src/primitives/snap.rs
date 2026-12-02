@@ -80,13 +80,14 @@
 //!      function 0x20, 0x589361);
 //!    - object data word 52 (+0xb2) becomes 0;
 //!    - if I am a person, Snap sets the animator's offset from me (+0x8c
-//!      to +0x94, [`Animator::offset`], virtual function 0x2c, 0x58933b) to
-//!      the container slot's rotated truncated horizontal offset (0x454ceb to
-//!      0x454d5e) when snapping into a container slot (applied in
-//!      `cTSPerson::Place`, 0x5921f0), or zeroes it otherwise, and the
-//!      animator places itself on my tile again (virtual function 0x60,
-//!      `animator::place`). A person with no animator entry has the one the
-//!      load leaves, which the write makes its entry.
+//!      to +0x94, [`Animator::offset`], virtual function 0x2c, 0x58933b)
+//!      from the flag-bit-0 position/facing deltas (0x454c7a..0x454ca4,
+//!      even on a non-container snap) plus any container slot's rotated
+//!      truncated horizontal offset (0x454ceb..0x454d5e, applied in
+//!      `cTSPerson::Place`, 0x5921f0), or zeroes it when neither applies,
+//!      and the animator places itself on my tile again (virtual function
+//!      0x60, `animator::place`). A person with no animator entry has the
+//!      one the load leaves, which the write makes its entry.
 //!
 //!    The branch is true. An object that is not a person snaps the same
 //!    way, without the animator.

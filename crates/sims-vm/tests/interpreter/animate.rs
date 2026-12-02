@@ -3264,4 +3264,36 @@ fn missing_clip_or_bad_source_runs_missing_animation_tree_and_falls_back() {
     assert_eq!(a.base, Base::Posture);
     let kept = &fx.world.base_layers[&SIM];
     assert_eq!((kept.mode, kept.priority), (1, -10));
+
+    // 4. `0x452bed` -> `0x4749b5` clears `0x6c4d6c` (`0x474a37`) for every
+    //    synchronous call, so Add/Change Action String (opcode 50) inside
+    //    `"missing animation tree"` skips the active-action name write
+    //    (`0x44cccb..0x44ccd1`) and returns true (`0x44cd1a`) without trapping
+    //    on the synchronous-call guard during an ordinary Sim turn.
+    let mut fx = sim_animates(animate(2, 3, 0x10, 0, 0));
+    fx.program
+        .libraries
+        .get_mut(&SIM_FILE)
+        .unwrap()
+        .strings
+        .insert(300, vec!["Fallback label".into()]);
+    let [t_lo, t_hi] = 300u16.to_le_bytes();
+    fx.add(
+        SIM_FILE,
+        4150,
+        tree(vec![
+            ins(50, 1, RETURN_FALSE, [t_lo, t_hi, 0, 0, 1, 0, 0, 0]),
+            assign(scope::TEMPS, 0, scope::LITERAL, 91, RETURN_TRUE),
+        ]),
+    );
+    fx.program
+        .libraries
+        .get_mut(&SIM_FILE)
+        .unwrap()
+        .names
+        .insert(4150, "missing animation tree".into());
+    fx.sim_mut().person.as_mut().unwrap().active.flags = 0;
+    assert_eq!(turn(&mut fx).unwrap(), Status::Returned(true));
+    assert_eq!(fx.sim().temps[0], 91);
+    assert_eq!(fx.sim().person.as_ref().unwrap().active.flags & 0x80, 0);
 }

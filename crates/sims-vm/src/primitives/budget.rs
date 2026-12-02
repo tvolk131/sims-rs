@@ -87,10 +87,11 @@ impl Machine<'_, '_> {
 /// - nonzero spending in category 8, which the primitive allows
 ///   (`category > 8` off-by-one at `0x44eade`) but which is past today's eight
 ///   words: `0x46d933` adds `amount` to `[cSimulator + 0x1a4]`, a heap-allocated
-///   `std::list` sentinel pointer (`0x46ce0c`) dereferenced each tick at
-///   `0x46dbf6`, corrupting the pointer and crashing 1.91 whenever `amount != 0`
-///   (spending `amount == 0` in category 8 leaves `+0x1a4` untouched and only
-///   refreshes globals 14 and 13 from `funds`, so it succeeds);
+///   `std::list` sentinel pointer (`0x46ce0c`) walked by the conditional queue
+///   pass (`0x46da90..0x46daa0`, dereferencing at `0x46dbf6`), corrupting the
+///   pointer whenever `amount != 0` (spending `amount == 0` in category 8
+///   leaves `+0x1a4` untouched and only refreshes globals 14 and 13 from
+///   `funds`, so it succeeds);
 /// - a lot whose globals do not cover `FUNDS_HIGH`;
 /// - a lot whose days were not read from a save; and
 /// - a today the save marked with flag 0, for which the original reads only

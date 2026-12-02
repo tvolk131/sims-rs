@@ -386,9 +386,10 @@ impl Machine<'_, '_> {
     /// skeleton is **unverified**; a clip with motions is taken to bind at
     /// least one.
     ///
-    /// Fails for what is not ported: source numbers outside 0..=3, and a name
-    /// that is not listed (the original reports a missing animation and plays
-    /// its stand-in, 0x4f6e5b).
+    /// Sources outside `0..=3`, missing/empty string entries, or undefined
+    /// animation clips resolve to `ClipLookup::Missing` and follow the native
+    /// missing-animation fallback (`0x452bed` / `0x4f6e5b`, stand-in clip
+    /// `0x25` for foreground, existing-layer preservation for carry/base).
     /// Animate Sim on the carry slot (flag 0x10 alone, 0x589683). It never
     /// yields and always takes the true branch; the script's events are
     /// not followed.
@@ -406,9 +407,10 @@ impl Machine<'_, '_> {
     /// at priority 10 (0x59867f, which marks the skin's layers changed).
     /// Either way the carry selection (+0x1ac) becomes -1.
     ///
-    /// The original goes on when the clip is not found (0x592726 then
-    /// fails, and 0x452bed reports it); here a clip that is not found
-    /// fails, as it does for the foreground.
+    /// When the clip is not found (`0x592726` returns 0 without clearing any
+    /// existing carry layer), `0x589763` invokes `"missing animation tree"`
+    /// (`0x452bed`) and `0x589768..0x589793` updates the carry mode, layer
+    /// repeat/priority, and selection only if a carry layer is still present.
     fn animate_carry(
         &mut self,
         a: &mut Animator,
@@ -498,9 +500,10 @@ impl Machine<'_, '_> {
     /// noted (+0x198) and whether a clip plays (+0xa0). How the animator's
     /// base update treats the layer afterwards is told at [`Base`].
     ///
-    /// The original goes on when the clip is not found (0x592726 then
-    /// fails, and 0x452bed reports it); here a clip that is not found
-    /// fails, as it does for the foreground. The layer is kept in
+    /// When the clip is not found (`0x592726` returns 0 without clearing any
+    /// existing base layer), `0x58965f` invokes `"missing animation tree"`
+    /// (`0x452bed`) and `0x589664..0x58967e` re-applies repeat mode and
+    /// priority -10 if a base layer is still present. The layer is kept in
     /// [`sims_sim::World::base_layers`] and updated with the skin's others
     /// in the animator's tick, timed events included.
     fn animate_base(
@@ -584,6 +587,10 @@ impl Machine<'_, '_> {
             return Ok(());
         }
         self.world.animators.set(me, a.clone());
+        // `0x452bed` calls `0x4749b5`, which clears `0x6c4d6c` at `0x474a37`
+        // for every synchronous invocation (so `Add/Change Action String`
+        // skips the active-action name write at `0x44cccb..0x44ccd1` and
+        // branches true at `0x44cd1a` — represented by `checking = true`).
         self.interpreter()
             .call_as(
                 self.world,
@@ -594,7 +601,7 @@ impl Machine<'_, '_> {
                 &temps,
                 temps.len(),
                 crate::TURN_BUDGET,
-                self.checking,
+                true,
             )
             .map_err(|fault: crate::fault::Fault| {
                 fault.unsupported_in(format!(
