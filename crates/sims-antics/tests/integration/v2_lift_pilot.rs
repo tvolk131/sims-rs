@@ -627,10 +627,10 @@ fn lifts_literal_drop_slots_and_supported_routing_modes() {
     );
     let lifted = round_trip(&iff, &DecompileV2Options::default());
     for spelling in [
-        "if Route::to_param(0).flags(1).run() {",
+        "if Route::to(param_0).flags(1).run() {",
         "Snap::to_global(3).run();",
         "drop_onto(-1, 2);",
-        "drop_onto(param[0], 2);",
+        "drop_onto(param_0, 2);",
     ] {
         assert!(lifted.contains(spelling), "missing {spelling}\n{lifted}");
     }
@@ -707,10 +707,10 @@ fn lifts_relationship_locals_and_other_value_operands() {
     for spelling in [
         "Rel::between(stack_obj, slot_0).column(1).get(&mut slot_1);",
         "temp[3] = slot_1;",
-        "Rel::from_me().column(2).legacy().try_get(&mut param[0])",
+        "Rel::from_me().column(2).legacy().try_get(&mut param_0)",
         ".set(12);",
         ".set(temp[0]);",
-        ".set(param[0]);",
+        ".set(param_0);",
     ] {
         assert!(lifted.contains(spelling), "missing {spelling}\n{lifted}");
     }

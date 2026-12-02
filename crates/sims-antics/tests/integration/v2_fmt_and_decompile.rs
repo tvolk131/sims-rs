@@ -1244,7 +1244,7 @@ fn cli_lift_v2_prints_compiling_source() {
 }
 
 /// PR E spellings the decompiler writes back: `match` chains, `else if`, `inc_lt` /
-/// `dec_gt`, `self.slot[i]`, `param[n]`, `notify_out_of_idle()`, `set_dynamic_sprite`,
+/// `dec_gt`, `self.slot[i]`, named argument words, `notify_out_of_idle()`, `set_dynamic_sprite`,
 /// and `PushInteraction::new(None, ..).run()`.
 const PR_E_IDIOMS: &str = r#"object "Synth Switchboard" {
     guid: 0x7E00_0007;
@@ -1286,11 +1286,11 @@ const PR_E_IDIOMS: &str = r#"object "Synth Switchboard" {
     }
 
     #[bhav(id = 4402, label = "Slots", args = 2)]
-    fn slots(&mut self) {
+    fn slots(&mut self, mode: i16, mut spare: i16) {
         self.level = self.slot[0];
         notify_out_of_idle();
-        param[1] = 3;
-        self.mode = param[0];
+        spare = 3;
+        self.mode = mode;
     }
 
     #[bhav(id = 4403, label = "Sim Side")]
@@ -1321,8 +1321,9 @@ fn pr_e_idioms_round_trip() {
         "while dec_gt(&mut temp[1], 0) {",
         "self.attr_2 = self.slot[0];",
         "notify_out_of_idle();",
-        "param[1] = 3;",
-        "self.attr_3 = param[0];",
+        "#[param(1)] let mut param_1: i16;",
+        "param_1 = 3;",
+        "self.attr_3 = param_0;",
         "set_dynamic_sprite(2, 1);",
         "self.attr_2 = self.slot[1];",
         "PushInteraction::new(2, self).priority(50).run();",

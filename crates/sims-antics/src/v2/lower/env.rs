@@ -642,6 +642,7 @@ impl<'a> ObjectEnv<'a> {
                 name: p.name.clone(),
                 ty,
                 slot: p.slot,
+                is_mut: p.is_mut,
             });
         }
         if positional > 8 {

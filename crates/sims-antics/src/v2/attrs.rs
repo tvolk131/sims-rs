@@ -74,6 +74,8 @@ pub(crate) struct ItemAttrs {
     pub ret_temp: Option<(Span, u8)>,
     /// `#[slot(N)]`.
     pub slot: Option<(Span, i64)>,
+    /// `#[param(N)]`: a `let` naming the frame's argument word `param[N]`.
+    pub param: Option<(Span, i64)>,
     /// `#[temp(N)]`.
     pub temp: Option<(Span, u8)>,
     /// `#[addr(N)]` or `#[bcon(T, E)]`: an encoded constant operand address.
@@ -227,6 +229,13 @@ impl ItemAttrs {
                     return Err(Error::at(arg.span, "'#[slot(N)]' takes an integer"));
                 };
                 set_once(&mut self.slot, span, (arg.span, v), "#[slot]")?;
+            }
+            "param" => {
+                let arg = single_positional(span, &name, needs_args(args)?)?;
+                let AttrValue::Int(v) = arg.value else {
+                    return Err(Error::at(arg.span, "'#[param(N)]' takes an integer"));
+                };
+                set_once(&mut self.param, span, (arg.span, v), "#[param]")?;
             }
             "temp" => {
                 let arg = single_positional(span, &name, needs_args(args)?)?;
@@ -408,7 +417,7 @@ impl ItemAttrs {
                 return Err(Error::at(
                     span,
                     format!(
-                        "unknown attribute '#[{other}]' (expected bhav, inline, id, guard_id, frame, context, ret, slot, temp, addr, bcon, strings, mac_resource, or pad4)"
+                        "unknown attribute '#[{other}]' (expected bhav, inline, id, guard_id, frame, context, ret, slot, param, temp, addr, bcon, strings, mac_resource, or pad4)"
                     ),
                 ));
             }

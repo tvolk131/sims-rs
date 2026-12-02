@@ -207,13 +207,13 @@ fn reach_has_a_builtin() {
     for (raw, help, v2) in [
         (
             "reach(mode: 1, moves: true, param: 0);",
-            "Reach::new(1).slot(param[..]).run()",
+            "Reach::new(1).slot(..).run()",
             "Reach::new(1).moves().slot(a).run();",
         ),
         (
             "reach(mode: 1, moves: false, param: param[0]);",
-            "Reach::new(1).slot(param[..]).run()",
-            "Reach::new(1).slot(param[0]).run();",
+            "Reach::new(1).slot(..).run()",
+            "Reach::new(1).slot(a).run();",
         ),
         (
             "reach(mode: 0, moves: false);",
@@ -283,7 +283,7 @@ fn scope_cells_have_a_builtin() {
         (
             "scope(27, 2) := param[0];",
             "stack_obj.sprite_flags[temp[..]]",
-            "stack_obj.sprite_flags[temp[2]] = param[0];",
+            "stack_obj.sprite_flags[temp[2]] = a;",
         ),
         (
             "temp[1] := scope(27, 3);",
@@ -293,7 +293,7 @@ fn scope_cells_have_a_builtin() {
         (
             "scope(30, 0) := param[0];",
             "me.person[temp[..]]",
-            "me.person[temp[0]] = param[0];",
+            "me.person[temp[0]] = a;",
         ),
         (
             "temp[4] := scope(30, 5);",

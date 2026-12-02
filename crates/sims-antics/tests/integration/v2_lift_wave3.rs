@@ -203,7 +203,7 @@ fn parameter_slots_of_reach_make_new_character_and_drop_onto_lift() {
     #[bhav(id = 4300, args = 2)]
     fn t(&mut self, sim: Sim, a: i16, b: i16) {
         drop_onto(0, b);
-        drop_onto(param[0], 3);
+        drop_onto(a, 3);
         Reach::new(1).moves().slot(b).run();
         Reach::new(0).run();
         let skin: i16 = 4;
@@ -214,7 +214,7 @@ fn parameter_slots_of_reach_make_new_character_and_drop_onto_lift() {
 }"#;
     for (lifted, p) in lift_both(source)
         .iter()
-        .zip([["param[0]", "param[1]"], ["p0", "p1"]])
+        .zip([["param_0", "param_1"], ["p0", "p1"]])
     {
         // Behavioral mode names the arguments the tree only reads.
         has(
@@ -297,8 +297,8 @@ fn slot_parameter_0_lifts_inside_an_animation_handler() {
     #[bhav(id = 4300, args = 1)]
     fn t(&mut self, sim: Sim, a: i16) {
         Anim::new(3).table(1).events(2).play_events(|event| {
-            Reach::new(1).moves().slot(param[0]).run();
-            drop_onto(param[0], 3);
+            Reach::new(1).moves().slot(a).run();
+            drop_onto(a, 3);
         });
     }
 }"#;
@@ -307,8 +307,8 @@ fn slot_parameter_0_lifts_inside_an_animation_handler() {
         has(
             &lifted,
             &[
-                "Reach::new(1).moves().slot(param[0]).run();",
-                "drop_onto(param[0], 3);",
+                "Reach::new(1).moves().slot(param_0).run();",
+                "drop_onto(param_0, 3);",
             ],
         );
         lacks(&lifted, &["raw {", "p0: i16"]);

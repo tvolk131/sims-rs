@@ -19,6 +19,7 @@ impl<'a> TreeLowerer<'a> {
     }
 
     pub(super) fn lower_stmt(&mut self, stmt: &V2Stmt) -> Result<()> {
+        self.reject_ambient_params(stmt)?;
         if let Some(split) = self.split_inline_specialization(stmt)? {
             return self.lower_stmt(&split);
         }
@@ -72,7 +73,15 @@ impl<'a> TreeLowerer<'a> {
                 span,
                 name,
                 ty,
+                param: Some(n),
+                ..
+            } => self.bind_param_word(*span, name, ty, usize::from(*n)),
+            V2Stmt::LetUninit {
+                span,
+                name,
+                ty,
                 slot,
+                param: None,
             } => {
                 let resolved = self.env.resolve_value_type(
                     ty,
@@ -117,7 +126,11 @@ impl<'a> TreeLowerer<'a> {
                         self.cursor_moved_here = !value_restores_self;
                     } else if let LValue::Direct { ref air, .. } = lval {
                         let is_local_var = matches!(target, V2Expr::Ident(_, name) if matches!(self.lookup_var(name), Some(Binding::Local { .. })));
-                        let is_frame_word = air.starts_with("temp[") || air.starts_with("local[");
+                        // An argument word (`mut id: ObjectId`, `#[param(i)] let`) is a frame
+                        // word too: it may hold `self` after `id = self;`.
+                        let is_frame_word = air.starts_with("temp[")
+                            || air.starts_with("local[")
+                            || air.starts_with("param[");
                         if is_local_var || is_frame_word {
                             if value_aliases_self {
                                 self.record_self_alias(air);
@@ -3666,6 +3679,105 @@ impl<'a> TreeLowerer<'a> {
             self.line(format!("{inv} ^= {rhs_air};"));
             self.emit_lvalue_assign(&lval, V2AssignOp::BitAnd, &inv)
         }
+    }
+
+    /// Rejects an ambient `param[N]` (with `param` naming no binding) in `stmt`'s own
+    /// expressions: an argument word is named as a parameter (`fn f(&self, mut arg_0: i16)`),
+    /// a `#[param(N)] let`, or read in `raw { }`. Nested statement lists are checked as they are
+    /// lowered.
+    fn reject_ambient_params(&self, stmt: &V2Stmt) -> Result<()> {
+        self.reject_ambient_param_exprs(&crate::v2::lint::stmt_exprs(stmt))
+    }
+
+    /// [`Self::reject_ambient_params`] for expressions lowered outside a statement: an
+    /// expression-bodied guard (`=> param[0] == 1`) or an inline helper's default argument.
+    pub(super) fn reject_ambient_param_exprs(&self, exprs: &[&V2Expr]) -> Result<()> {
+        if crate::v2::ambient_params_allowed() || self.lookup_var("param").is_some() {
+            return Ok(());
+        }
+        let mut found = None;
+        for &e in exprs {
+            crate::v2::specialize::visit_expr(e, &mut |x| {
+                if found.is_none()
+                    && let V2Expr::Index { span, base, index } = x
+                    && matches!(base.as_ref(), V2Expr::Ident(_, b) if b == "param")
+                {
+                    found = Some((*span, self.eval_const_i16(index).ok()));
+                }
+            });
+        }
+        let Some((span, n)) = found else {
+            return Ok(());
+        };
+        let (word, name) = match n {
+            Some(n) => (format!("param[{n}]"), format!("param_{n}")),
+            None => ("param[..]".to_owned(), "param_N".to_owned()),
+        };
+        let n = n.map_or_else(|| "N".to_owned(), |n| n.to_string());
+        Err(Error::at(
+            span,
+            format!(
+                "ambient '{word}' is only allowed in 'raw {{ }}': name the argument word as a parameter ('mut arg_{n}: i16'), bind it with '#[param({n})] let {name}: i16;', or read it in 'raw {{ }}'"
+            ),
+        ))
+    }
+
+    /// `#[param(n)] let [mut] name: T;`: binds `name` to the frame's argument word `param[n]`
+    /// (mutable, like any `let`). The word must be one of the frame's arguments, and named
+    /// once: a tree's positional parameter already names its word.
+    fn bind_param_word(&mut self, span: Span, name: &str, ty: &V2Type, n: usize) -> Result<()> {
+        let resolved =
+            self.env
+                .resolve_value_type(ty, &self.owner_module, self.in_object_scope, span)?;
+        if n >= self.frame_args {
+            return Err(Error::at(
+                span,
+                format!(
+                    "'#[param({n})]' names param[{n}], outside this tree's {} argument(s) (pin '#[bhav(args = N)]' or '#[frame(args = N)]', or read the word in 'raw {{ }}')",
+                    self.frame_args
+                ),
+            ));
+        }
+        // A positional parameter names its word for the whole tree: shadowing the name does
+        // not free the word, and an inline helper (fresh scopes, the caller's frame) may not
+        // write a word its caller declared immutable.
+        if let Some((other, mutable)) = self.positional_params.get(&n) {
+            let in_helper = !self.inline_call_stack.is_empty();
+            if !in_helper {
+                return Err(Error::at(
+                    span,
+                    format!("param[{n}] is already named '{other}'; use that name"),
+                ));
+            }
+            if !mutable {
+                return Err(Error::at(
+                    span,
+                    format!(
+                        "'#[param({n})]' names param[{n}], the caller's immutable parameter '{other}'; declare it 'mut {other}' there, or read the word in 'raw {{ }}'"
+                    ),
+                ));
+            }
+        }
+        // Another name for the same word, shadowed or not, would hide which one a read means.
+        for scope in self.var_scopes.iter().rev() {
+            for (other, b) in scope {
+                if matches!(b, Binding::BhavParam { index, .. } if *index == n) {
+                    return Err(Error::at(
+                        span,
+                        format!("param[{n}] is already named '{other}'; use that name"),
+                    ));
+                }
+            }
+        }
+        self.bind_var(
+            name.to_owned(),
+            Binding::BhavParam {
+                index: n,
+                ty: resolved,
+                mutable: true,
+            },
+        );
+        Ok(())
     }
 }
 

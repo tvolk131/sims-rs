@@ -1272,6 +1272,8 @@ impl<'a> TreeLowerer<'a> {
                             .default
                             .as_ref()
                             .expect("missing required args rejected above");
+                        // The default is read in the caller's frame, as an argument is.
+                        c.reject_ambient_param_exprs(&[def_expr])?;
                         let binding = c.bind_helper_arg(
                             fn_mod,
                             is_local_fn,

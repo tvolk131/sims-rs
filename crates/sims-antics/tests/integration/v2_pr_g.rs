@@ -248,7 +248,7 @@ fn tier2_primitives_lower_to_their_opcodes() {
     let src = obj(r#"    const LIBRARY_SOUND = 0x0123;
     const chime: Sound = Sound::preset("chime");
     #[bhav(id = 4210, label = "Prims", args = 1)]
-    fn prims(&mut self, sim: Sim) -> bool {
+    fn prims(&mut self, sim: Sim, value: i16) -> bool {
         let other = 0;
         let score = 0;
         ChangeSuit::remove(2, 1).run();
@@ -257,7 +257,7 @@ fn tier2_primitives_lower_to_their_opcodes() {
         drop_onto(0, 1);
         if !FindLocation::new(3).flags(1).local(other).run() { return false; }
         Rel::between(stack_obj, other).get(&mut score);
-        Rel::from_me().column(1).legacy().set(param[0]);
+        Rel::from_me().column(1).legacy().set(value);
         generic_call(17);
         PlaySound::new(chime).on(stack_obj).flags(1).play();
         play_sound(LIBRARY_SOUND, self);

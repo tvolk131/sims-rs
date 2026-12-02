@@ -196,6 +196,8 @@ pub const SEPARATE_LET_INIT: &str = "separate_let_init";
 pub const NEEDLESS_RETURN: &str = "needless_return";
 pub const IF_SAME_THEN_ELSE: &str = "if_same_then_else";
 pub const ALWAYS_RETURNS_CONST: &str = "always_returns_const";
+pub const NEEDLESS_IF: &str = "needless_if";
+pub const CONSTANT_SLOT_PARAM: &str = "constant_slot_param";
 pub const UNUSED_LABEL: &str = "unused_label";
 pub const PREFER_STD_SIM: &str = "prefer_std_sim";
 pub const PREFER_STD_TIME: &str = "prefer_std_time";
@@ -267,7 +269,11 @@ pub fn is_purity_rule(rule: &str) -> bool {
 /// it may collapse stays).
 #[must_use]
 pub fn is_advisory_rule(rule: &str) -> bool {
-    is_purity_rule(rule) || matches!(rule, ALWAYS_RETURNS_CONST | IF_SAME_THEN_ELSE)
+    is_purity_rule(rule)
+        || matches!(
+            rule,
+            ALWAYS_RETURNS_CONST | IF_SAME_THEN_ELSE | NEEDLESS_IF | CONSTANT_SLOT_PARAM
+        )
 }
 
 /// Every rule `lint` knows.
@@ -310,6 +316,14 @@ pub const LINT_RULES: &[LintRule] = &[
     warn(
         IF_SAME_THEN_ELSE,
         "`if c { A } else { A }`: both branches are the same",
+    ),
+    warn(
+        CONSTANT_SLOT_PARAM,
+        "`Route::to_param(i)` / `Snap::to_param(i)` of an argument word that holds one constant there",
+    ),
+    warn(
+        NEEDLESS_IF,
+        "`if c {}` with a test that has no effect, no body and no `else`",
     ),
     warn(
         ALWAYS_RETURNS_CONST,
@@ -731,6 +745,10 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
         let frames = frames.map(|f| verified_frames(f, compiled.as_deref()));
         let mut cx = FileLinter {
             file: &input.name,
+            inline_helpers: file_inline_helpers(ast),
+            extern_mods: file_extern_mods(ast),
+            foreign_uses: file_has_foreign_uses(ast),
+            slot_names: file_slot_names(ast),
             lines: input.source.lines().collect(),
             symbols: &symbols,
             callables: file_callables(ast, &symbols, None),
@@ -1908,7 +1926,7 @@ fn ret_kind(r: &ReturnAbi) -> RetKind {
 // ---------------------------------------------------------------------------------------
 
 /// The expressions a statement holds directly (not those of nested statements).
-fn stmt_exprs(s: &V2Stmt) -> Vec<&V2Expr> {
+pub(crate) fn stmt_exprs(s: &V2Stmt) -> Vec<&V2Expr> {
     match s {
         V2Stmt::Let { init, .. }
         | V2Stmt::LetSome { init, .. }
@@ -2317,6 +2335,16 @@ const RAW_BUILTINS: &[(&str, &str)] = &[
 
 struct FileLinter<'a> {
     file: &'a str,
+    /// The names a call may run an inline helper by (the file's own plain `fn`s and what it
+    /// imports by name from non-`std` modules); `None` when a glob of a non-`std` module may
+    /// bring any name ([`file_inline_helpers`]).
+    inline_helpers: Option<BTreeSet<String>>,
+    /// The file's `extern mod` names: a call through one runs a tree in its own frame.
+    extern_mods: BTreeSet<String>,
+    /// Whether the file imports from a non-`std` module ([`file_has_foreign_uses`]).
+    foreign_uses: bool,
+    /// The routing slot names the file declares ([`file_slot_names`]).
+    slot_names: BTreeSet<String>,
     lines: Vec<&'a str>,
     symbols: &'a Symbols,
     /// The bare names a call in this file may resolve to a user function or tree by (see
@@ -2641,6 +2669,102 @@ fn file_callables_with(
         }
     }
     Some(out)
+}
+
+/// The names a call in `file` may run an inline helper by: its own plain `fn`s (objects'
+/// and templates' too) and the names it imports by name from a non-`std` module. `None` when
+/// it globs a non-`std` module, which may bring any name.
+fn file_inline_helpers(file: &V2File) -> Option<BTreeSet<String>> {
+    let mut out = BTreeSet::new();
+    for u in &file.uses {
+        let is_std = u.module_path.first().is_some_and(|m| m == "std");
+        for item in &u.items {
+            if item.name == "*" && !is_std {
+                return None;
+            }
+            // A `std` item under another name is not followed by name (`animate as spin`
+            // still lands events in word 0): taken as a helper.
+            match (&item.alias, is_std) {
+                (Some(a), _) => {
+                    out.insert(a.clone());
+                }
+                (None, false) => {
+                    out.insert(item.name.clone());
+                }
+                (None, true) => {}
+            }
+        }
+    }
+    let add_members = |members: &[ObjectMember], out: &mut BTreeSet<String>| {
+        for m in members {
+            if let ObjectMember::Fn(f) = m {
+                out.insert(f.name.clone());
+            }
+        }
+    };
+    for item in &file.items {
+        match item {
+            V2Item::Fn(f) => {
+                out.insert(f.name.clone());
+            }
+            V2Item::Object(o) => add_members(&o.members, &mut out),
+            V2Item::Template(t) => add_members(&t.members, &mut out),
+            _ => {}
+        }
+    }
+    Some(out)
+}
+
+/// Whether `file` imports from a non-`std` module: an imported template may bring routing
+/// slots and members the file does not show.
+fn file_has_foreign_uses(file: &V2File) -> bool {
+    file.uses
+        .iter()
+        .any(|u| u.module_path.first().is_none_or(|m| m != "std"))
+}
+
+/// The routing slot names `file` declares in an object or template: `to(name)` of one is that
+/// slot, even where a parameter has the name too.
+fn file_slot_names(file: &V2File) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let add_members = |members: &[ObjectMember], out: &mut BTreeSet<String>| {
+        for m in members {
+            if let ObjectMember::Slot(s) = m {
+                out.insert(s.name.clone());
+            }
+        }
+    };
+    for item in &file.items {
+        match item {
+            V2Item::Object(o) => add_members(&o.members, &mut out),
+            V2Item::Template(t) => add_members(&t.members, &mut out),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The `extern mod` names `file` declares (at the top level or in an object or template).
+fn file_extern_mods(file: &V2File) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let add_members = |members: &[ObjectMember], out: &mut BTreeSet<String>| {
+        for m in members {
+            if let ObjectMember::ExternMod(e) = m {
+                out.insert(e.name.clone());
+            }
+        }
+    };
+    for item in &file.items {
+        match item {
+            V2Item::ExternMod(e) => {
+                out.insert(e.name.clone());
+            }
+            V2Item::Object(o) => add_members(&o.members, &mut out),
+            V2Item::Template(t) => add_members(&t.members, &mut out),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// The [`REL_TRY_HELPERS`] a bare call in `file` surely resolves to in `std::rel` under its
@@ -3821,6 +3945,7 @@ impl FileLinter<'_> {
                         .flatten();
                     self.lint_body(&t.body, BodyCx { sim });
                     self.void_tail = None;
+                    self.constant_slot_param(&t.params, &t.body);
                     if matches!(t.ret, ReturnAbi::Void) {
                         self.needless_return(&t.body, t.frame.as_ref());
                     } else if matches!(t.ret, ReturnAbi::Bool) {
@@ -5044,6 +5169,7 @@ impl FileLinter<'_> {
             self.separate_let_init(list, i);
             self.separate_let_run(list, i);
             self.if_same_then_else(s);
+            self.needless_if(s);
             self.prefer_std_rng(list, i);
             let after = i + 1 < list.len() || follows;
             if let V2Stmt::RawAir { span, code } = s
@@ -7356,7 +7482,7 @@ impl FileLinter<'_> {
                 };
                 if mode == 1 {
                     param(&format!("param[{p}]"))
-                        .then(|| ("Reach::new(1).slot(param[..]).run()".to_owned(), None))
+                        .then(|| ("Reach::new(1).slot(..).run()".to_owned(), None))
                 } else {
                     (p == 0).then(|| ("Reach::new(..).run()".to_owned(), None))
                 }
@@ -7683,11 +7809,15 @@ impl FileLinter<'_> {
         };
         // `#[slot(N)] let`: the frame word is pinned so that code addressing it by number
         // (raw `op` bytes, a primitive, another tree sharing the frame) can read or fill
-        // it; the source does not say which, and the build keeps every store to it.
+        // it; the source does not say which, and the build keeps every store to it. A
+        // `#[param(N)] let` names an argument word, which holds the caller's value and which a
+        // primitive (`Snap::to_param(N)`, a `$Param:N` token) may read by number.
         if name.starts_with('_')
             || matches!(
                 &list[i],
-                V2Stmt::Let { slot: Some(_), .. } | V2Stmt::LetUninit { slot: Some(_), .. }
+                V2Stmt::Let { slot: Some(_), .. }
+                    | V2Stmt::LetUninit { slot: Some(_), .. }
+                    | V2Stmt::LetUninit { param: Some(_), .. }
             )
         {
             return;
@@ -7877,12 +8007,31 @@ impl FileLinter<'_> {
             return;
         }
         let pure = if_cond_is_pure(cond, self.object_tree);
+        // A call alone (`f(..)`, `!f(..)`) still runs as `let _ = f(..);`.
+        let call = match cond {
+            V2Expr::Unary {
+                op: V2UnaryOp::Not,
+                inner,
+                ..
+            } => inner.as_ref(),
+            other => other,
+        };
+        // The test's text, from just after `if` (and any `!`) to the `{`: a method call's span
+        // starts at its `.`, so the receiver is taken from the source.
+        let call = matches!(call, V2Expr::Call { .. } | V2Expr::MethodCall { .. })
+            .then(|| self.offset(*span).zip(self.offset(toks[open].span)))
+            .flatten()
+            .and_then(|(a, b)| self.source.get(a..b))
+            .and_then(|t| t.strip_prefix("if"))
+            .map(|t| t.trim_start().trim_start_matches('!').trim());
         self.emit(
             IF_SAME_THEN_ELSE,
             *span,
             "both branches of this `if` are the same".to_owned(),
             Some(if pure {
                 "write the branch once, without the `if`".to_owned()
+            } else if let Some(call) = call {
+                format!("run the call for its effects, then write the branch once: `let _ = {call};` and the branch")
             } else {
                 "write the branch once after the condition's effects; the condition may have effects of its own or fault, so it must still run".to_owned()
             }),
@@ -7954,6 +8103,294 @@ impl FileLinter<'_> {
             note: None,
             fix: Some(LintFix {
                 edits: vec![edit],
+                imports: Vec::new(),
+                // Drops the test node: a candidate only, kept where the lift's proof holds.
+                applicability: Applicability::MaybeIncorrect,
+            }),
+        });
+    }
+
+    /// `constant_slot_param`: a slot-parameter use (`Route::to_param(i)`, `Snap::to_param(i)`,
+    /// or `to(x)` of an argument word) that only `param[i] = K;` reaches
+    /// ([`crate::v2::slot_params::constant_slot_params`]), which names slot `K` as
+    /// `Route::to(K)` / `Snap::to(K)` does. Advisory, with no fix: the literal slot is
+    /// another operand mode, so the tree changes. A behavioral lift is offered each word's
+    /// uses as one candidate, with the word's `param[i] = K;` writes gone when nothing else
+    /// reads it (no other read, no `raw { }`, no dialog or action string, whose text may name
+    /// it as `$Param:i`), and keeps it only where its proof shows the tree unchanged.
+    fn constant_slot_param(&mut self, params: &[crate::v2::ast::AbiParam], body: &[V2Stmt]) {
+        use crate::v2::ast::AbiParamSlot;
+        // An imported template may bring routing slots (which win over a parameter's name in
+        // `to(name)`) and members this file does not show: not followed.
+        if self.foreign_uses {
+            return;
+        }
+        let mut names = BTreeMap::new();
+        let mut word = 0i64;
+        for p in params {
+            if p.slot == AbiParamSlot::Positional {
+                // `to(name)` of a routing slot's name is the slot, as in the compiler.
+                if p.ty == V2Type::I16 && !self.slot_names.contains(&p.name) {
+                    names.insert(p.name.clone(), word);
+                }
+                word += 1;
+            }
+        }
+        // A call that may run an inline helper in this frame, which may read or write any
+        // argument word. A tree, an `extern mod` tree or a `std` call runs in a frame of its own
+        // (or is one of the word-0 writers the analysis knows).
+        let helpers = self.inline_helpers.clone();
+        let externs = self.extern_mods.clone();
+        let is_helper = |n: &str| helpers.as_ref().is_none_or(|h| h.contains(n));
+        let user_call = |x: &V2Expr| match x {
+            // On any receiver: a helper inlines into this frame whatever object it acts on.
+            // (A file importing from a non-`std` module, whose templates may bring members it
+            // does not show, is not linted.)
+            V2Expr::MethodCall { method, .. } => is_helper(method),
+            V2Expr::Call { callee, .. } => match callee.as_ref() {
+                V2Expr::Ident(_, n) => is_helper(n),
+                V2Expr::Path(_, p) => p.first().is_some_and(|m| {
+                    m != "std"
+                        && !externs.contains(m)
+                        && m.starts_with(|c: char| c.is_ascii_lowercase())
+                }),
+                _ => false,
+            },
+            _ => false,
+        };
+        for fold in
+            crate::v2::slot_params::constant_slot_params(body, &names, &self.slot_names, &user_call)
+        {
+            let mut edits = Vec::new();
+            let mut whole = true;
+            for &(span, k) in &fold.sites {
+                self.emit(
+                    CONSTANT_SLOT_PARAM,
+                    span,
+                    format!(
+                        "this slot parameter reads argument word {}, which holds {k} on every path here",
+                        fold.word
+                    ),
+                    Some(format!("name the slot itself: `to({k})`")),
+                    None,
+                    None,
+                );
+                match self.slot_call_edit(span, k) {
+                    Some(e) => edits.push(e),
+                    None => whole = false,
+                }
+            }
+            if !whole || edits.is_empty() {
+                continue;
+            }
+            let drops: Option<Vec<TextEdit>> = fold
+                .drop_writes
+                .iter()
+                .map(|&s| self.statement_deletion(s))
+                .collect();
+            edits.extend(drops.unwrap_or_default());
+            let Some(&(first, _)) = fold.sites.first() else {
+                continue;
+            };
+            self.behavioral.push(LintDiagnostic {
+                rule: CONSTANT_SLOT_PARAM,
+                severity: Severity::Warning,
+                file: self.file.to_owned(),
+                line: first.line,
+                column: first.column,
+                message: format!(
+                    "slot parameters reading argument word {} name a constant slot",
+                    fold.word
+                ),
+                help: Some("name each slot itself".to_owned()),
+                suggestion: None,
+                note: None,
+                fix: Some(LintFix {
+                    edits,
+                    imports: Vec::new(),
+                    // Another operand mode: a candidate only, kept where the lift's proof holds.
+                    applicability: Applicability::MaybeIncorrect,
+                }),
+            });
+        }
+    }
+
+    /// `to_param(..)` / `to(..)` of the `Route::` / `Snap::` call at `span`, written `to(k)`.
+    fn slot_call_edit(&self, span: Span, k: i64) -> Option<TextEdit> {
+        let toks = self.tokens;
+        // The call's span is its `(` (or, in some spellings, its path's first word).
+        let mut at = self.token_at(span)?;
+        if toks[at].kind == TokenKind::LParen {
+            at = at.checked_sub(3)?;
+        }
+        if toks.get(at + 1).map(|t| &t.kind) != Some(&TokenKind::ColonColon)
+            || toks.get(at + 3).map(|t| &t.kind) != Some(&TokenKind::LParen)
+        {
+            return None;
+        }
+        let mut depth = 0usize;
+        let close = (at + 3..toks.len()).find(|&j| match toks[j].kind {
+            TokenKind::LParen => {
+                depth += 1;
+                false
+            }
+            TokenKind::RParen => {
+                depth -= 1;
+                depth == 0
+            }
+            _ => false,
+        })?;
+        let start = self.offset(toks[at + 2].span)?;
+        let end = self.offset(toks[close].span)? + 1;
+        if self.source.get(start..end).is_none_or(has_comment) {
+            return None;
+        }
+        Some(TextEdit {
+            start,
+            end,
+            replacement: format!("to({k})"),
+        })
+    }
+
+    /// The statement at `span` (an assignment, to its `;`) deleted from the end of the `{`, `}`
+    /// or `;` before it; `None` when another token or a comment comes between.
+    fn statement_deletion(&self, span: Span) -> Option<TextEdit> {
+        let toks = self.tokens;
+        let at = self.token_at(span)?;
+        let prev = at.checked_sub(1)?;
+        if !matches!(
+            toks[prev].kind,
+            TokenKind::LBrace | TokenKind::RBrace | TokenKind::Semicolon
+        ) {
+            return None;
+        }
+        let mut depth = 0i32;
+        let semi = (at..toks.len()).find(|&j| match toks[j].kind {
+            TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => {
+                depth += 1;
+                false
+            }
+            TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                depth -= 1;
+                false
+            }
+            TokenKind::Semicolon => depth == 0,
+            _ => false,
+        })?;
+        let start = self.offset(toks[prev].span)? + 1;
+        let end = self.offset(toks[semi].span)? + 1;
+        if self.source.get(start..end).is_none_or(has_comment) {
+            return None;
+        }
+        Some(TextEdit {
+            start,
+            end,
+            replacement: String::new(),
+        })
+    }
+
+    /// `needless_if`: `if c {}` with no `else`, whose test has no effect and cannot fault
+    /// (the [`if_cond_is_pure`] tests `if_same_then_else` collapses). Advisory, with no fix:
+    /// the test is a node of the tree, so dropping it changes the tree. A behavioral lift is
+    /// offered the deletion as a candidate ([`lint_v2_behavioral_idioms`]) and keeps one only
+    /// where its proof shows the tree unchanged. (An `if f(..) {}` whose test is a call
+    /// still runs it: the lift writes it `let _ = f(..);`.)
+    fn needless_if(&mut self, s: &V2Stmt) {
+        let V2Stmt::If {
+            span,
+            cond,
+            then_body,
+            else_body,
+        } = s
+        else {
+            return;
+        };
+        if !then_body.is_empty()
+            || !else_body.is_empty()
+            || !if_cond_is_pure(cond, self.object_tree)
+        {
+            return;
+        }
+        let toks = self.tokens;
+        let Some(at) = self.token_at(*span) else {
+            return;
+        };
+        if !matches!(&toks[at].kind, TokenKind::Ident(k) if k == "if") {
+            return;
+        }
+        // The `{}`: the first `{` at depth 0 after `if`, then its `}`, with no `else`.
+        let mut depth = 0i32;
+        let mut open = None;
+        for (k, t) in toks.iter().enumerate().skip(at + 1) {
+            match &t.kind {
+                TokenKind::LParen | TokenKind::LBracket => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket => depth -= 1,
+                TokenKind::LBrace if depth == 0 => {
+                    open = Some(k);
+                    break;
+                }
+                TokenKind::Semicolon | TokenKind::Eof => return,
+                _ => {}
+            }
+        }
+        let Some(open) = open else {
+            return;
+        };
+        if toks.get(open + 1).map(|t| &t.kind) != Some(&TokenKind::RBrace)
+            || matches!(toks.get(open + 2).map(|t| &t.kind), Some(TokenKind::Ident(k)) if k == "else")
+        {
+            return;
+        }
+        self.emit(
+            NEEDLESS_IF,
+            *span,
+            "this `if` has an empty body and no `else`, and its test has no effect".to_owned(),
+            Some("remove the statement".to_owned()),
+            None,
+            None,
+        );
+        // The behavioral candidate: the statement gone, from the end of the `{`, `}` or `;`
+        // before it (not the `else` of an `else if`, which has no statement of its own).
+        let Some(prev) = at.checked_sub(1) else {
+            return;
+        };
+        if !matches!(
+            &toks[prev].kind,
+            TokenKind::LBrace | TokenKind::RBrace | TokenKind::Semicolon
+        ) {
+            return;
+        }
+        let (Some(from), Some(start), Some(end)) = (
+            self.offset(toks[prev].span),
+            self.offset(toks[at].span),
+            self.offset(toks[open + 1].span),
+        ) else {
+            return;
+        };
+        let from = from + 1;
+        let Some(gap) = self.source.get(from..start) else {
+            return;
+        };
+        if has_comment(gap) || self.source.get(start..=end).is_none_or(has_comment) {
+            return;
+        }
+        self.behavioral.push(LintDiagnostic {
+            rule: NEEDLESS_IF,
+            severity: Severity::Warning,
+            file: self.file.to_owned(),
+            line: span.line,
+            column: span.column,
+            message: "this `if` has an empty body and no `else`, and its test has no effect"
+                .to_owned(),
+            help: Some("remove the statement".to_owned()),
+            suggestion: None,
+            note: None,
+            fix: Some(LintFix {
+                edits: vec![TextEdit {
+                    start: from,
+                    end: end + 1,
+                    replacement: String::new(),
+                }],
                 imports: Vec::new(),
                 // Drops the test node: a candidate only, kept where the lift's proof holds.
                 applicability: Applicability::MaybeIncorrect,
@@ -8120,12 +8557,13 @@ impl FileLinter<'_> {
     /// `separate_let_init`: `let [mut] x: T;` immediately followed by `x = expr;` where `expr`
     /// does not reference `x`.
     fn separate_let_init(&mut self, list: &[V2Stmt], i: usize) {
+        // A `#[param(N)]` binding takes no value: it names the caller's argument.
         let V2Stmt::LetUninit {
             span,
             name,
             ty,
             slot,
-            ..
+            param: None,
         } = &list[i]
         else {
             return;
@@ -8177,7 +8615,7 @@ impl FileLinter<'_> {
     /// knows builds the same bytes either way (so none allocates a scratch local ahead of a
     /// later slot), in code built as itself; else `MaybeIncorrect`.
     fn separate_let_run(&mut self, list: &[V2Stmt], i: usize) {
-        if i > 0 && matches!(list[i - 1], V2Stmt::LetUninit { .. }) {
+        if i > 0 && matches!(list[i - 1], V2Stmt::LetUninit { param: None, .. }) {
             return;
         }
         let decls: Vec<(&Span, &String, &V2Type, bool)> = list[i..]
@@ -8188,6 +8626,7 @@ impl FileLinter<'_> {
                     name,
                     ty,
                     slot,
+                    param: None,
                 } => Some((span, name, ty, slot.is_some())),
                 _ => None,
             })
@@ -12143,12 +12582,14 @@ fn if_cond_is_pure(e: &V2Expr, object_tree: bool) -> bool {
     let pure = |e: &V2Expr| if_cond_is_pure(e, object_tree);
     match e {
         V2Expr::Int(..) | V2Expr::Bool(..) | V2Expr::Ident(..) => true,
-        V2Expr::Field { base, .. } => object_tree && is_ident(base, "self"),
+        // `self.in_use` is data word 25, the lockout word: reading it wakes the object.
+        V2Expr::Field { base, field, .. } => {
+            object_tree && is_ident(base, "self") && field != "in_use"
+        }
+        // Not `my.attr[i]`: `my` may name a Sim, and a read past the attributes the running
+        // object or Sim has faults.
         V2Expr::Index { base, index, .. } => {
-            let cell = ["temp", "local", "param"].iter().any(|w| is_ident(base, w))
-                || matches!(base.as_ref(), V2Expr::Field { base, field, .. }
-                    if field == "attr" && is_ident(base, "my"));
-            cell && pure(index)
+            ["temp", "local", "param"].iter().any(|w| is_ident(base, w)) && pure(index)
         }
         V2Expr::Unary { inner, .. } => pure(inner),
         V2Expr::Binary { op, lhs, rhs, .. } => {
@@ -13381,7 +13822,11 @@ pub(crate) fn first_unassigned_read(
                         flags.insert(n.clone(), (on_t, on_f));
                     }
                 }
-                V2Stmt::LetUninit { name: n, .. } if n == name => {
+                V2Stmt::LetUninit {
+                    name: n,
+                    param: None,
+                    ..
+                } if n == name => {
                     if !is_definitely_written(out) {
                         let outer = cx
                             .defer_read
@@ -14004,6 +14449,7 @@ pub(crate) fn check_stmts_definite_init(
                 name,
                 ty,
                 slot: None,
+                param: None,
                 ..
             } = s
                 && let Some(at) =

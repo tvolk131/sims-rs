@@ -641,6 +641,7 @@ impl<'a> TreeLowerer<'a> {
                 None => Binding::BhavParam {
                     index: 0,
                     ty: ValueType::I16,
+                    mutable: false,
                 },
             };
             self.bind_var(name.to_owned(), binding);
@@ -701,6 +702,7 @@ impl<'a> TreeLowerer<'a> {
                         None => Binding::BhavParam {
                             index: 0,
                             ty: ValueType::I16,
+                            mutable: false,
                         },
                     };
                     this.bind_var(name.to_owned(), binding);
@@ -724,7 +726,39 @@ impl<'a> TreeLowerer<'a> {
     // 2. Route
     // -------------------------------------------------------------------------
 
-    fn format_route_builder(&self, chain: &BuilderChain<'_>) -> Result<String> {
+    /// The argument word `Snap::to(x)` / `Route::to(x)` reads its slot number from: `x` an
+    /// argument word's name. A name that also names a routing slot (a `Slot` binding or an
+    /// object slot) is that slot, as it was before parameters could name one.
+    fn slot_arg_param_word(&self, expr: &V2Expr) -> Option<i64> {
+        if let V2Expr::Ident(_, name) = expr
+            && (matches!(self.lookup_var(name), Some(Binding::Slot(_)))
+                || self.env.slots.contains_key(name))
+        {
+            return None;
+        }
+        self.param_word_index(expr)
+    }
+
+    /// The parameter word `index` that `Snap::to(name)` / `Route::to(name)` reads its slot
+    /// number from, checked against the frame's arguments as `param[N]` is, and counted
+    /// among the words the tree uses (a functional's header declares them).
+    fn slot_param_word(&mut self, index: i64, span: Span) -> Result<u16> {
+        match u16::try_from(index) {
+            Ok(i) if usize::from(i) < self.frame_args => {
+                self.note_param_word(usize::from(i));
+                Ok(i)
+            }
+            _ => Err(Error::at(
+                span,
+                format!(
+                    "param[{index}] is outside this tree's {} argument(s) (declare the parameter or pin '#[frame(args = N)]')",
+                    self.frame_args
+                ),
+            )),
+        }
+    }
+
+    fn format_route_builder(&mut self, chain: &BuilderChain<'_>) -> Result<String> {
         reject_type_args(chain.ctor_type_args, chain.ctor_span, "Route")?;
         reject_type_args(
             chain.terminal_type_args,
@@ -747,7 +781,12 @@ impl<'a> TreeLowerer<'a> {
                 else {
                     unreachable!()
                 };
-                (1i64, self.resolve_slot_expr(&a.value)?)
+                // A parameter (`Route::to(arg_1)`) holds the slot number: source 0 reads it
+                // from that word, as `Route::to_param(1)` does.
+                match self.slot_arg_param_word(&a.value) {
+                    Some(i) => (0i64, self.slot_param_word(i, a.value.span())?),
+                    None => (1i64, self.resolve_slot_expr(&a.value)?),
+                }
             }
             "to_global" => {
                 let [a] = expect_arity(
@@ -835,7 +874,12 @@ impl<'a> TreeLowerer<'a> {
                 else {
                     unreachable!()
                 };
-                (3i64, self.resolve_slot_expr(&a.value)?)
+                // A parameter (`Snap::to(arg_1)`) holds the slot number: mode 0 reads it from
+                // that word, as `Snap::to_param(1)` does.
+                match self.slot_arg_param_word(&a.value) {
+                    Some(i) => (0i64, self.slot_param_word(i, a.value.span())?),
+                    None => (3i64, self.resolve_slot_expr(&a.value)?),
+                }
             }
             "to_global" => {
                 let [a] =
@@ -1276,12 +1320,12 @@ impl<'a> TreeLowerer<'a> {
             } else {
                 let inner = require_mut_ref(val_arg, "Rel::legacy() output")?;
                 if let V2Expr::Ident(ispan, name) = inner
-                    && let Some(Binding::BhavParam { index, .. }) = self.lookup_var(name)
+                    && let Some(Binding::BhavParam { mutable: false, .. }) = self.lookup_var(name)
                 {
                     return Err(Error::at(
                         *ispan,
                         format!(
-                            "Rel::legacy().{}(): parameter '{name}' is immutable; write its word with '&mut param[{index}]'",
+                            "Rel::legacy().{}(): parameter '{name}' is immutable; declare it 'mut {name}' to write its word",
                             chain.terminal
                         ),
                     ));

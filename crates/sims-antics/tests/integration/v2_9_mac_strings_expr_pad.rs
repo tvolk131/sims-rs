@@ -614,7 +614,7 @@ mod lift {
             "    #[bhav(id = 4340)] fn t(&mut self, k: i16) {\n        if expr(self.n > k, 0xff) { self.m = 1; } else { self.m = 2; }\n        if !expr(self.m == 2, 0x06) { self.n = 0; }\n    }",
         );
         let report = lift(&built(&src, |_| {}));
-        for pad in ["> param[0], 0xff)", "== 2, 0x06)"] {
+        for pad in ["> param_0, 0xff)", "== 2, 0x06)"] {
             assert!(report.source.contains(pad), "{pad}\n{}", report.source);
         }
         assert!(

@@ -116,9 +116,22 @@ impl<'a> TreeLowerer<'a> {
             }
             V2Expr::Ident(span, name) => match self.lookup_var(name).cloned() {
                 Some(Binding::Local { air_name, ty }) => Ok(LValue::Direct { air: air_name, ty }),
+                Some(Binding::BhavParam {
+                    index,
+                    ty,
+                    mutable: true,
+                }) => {
+                    self.note_param_word(index);
+                    Ok(LValue::Direct {
+                        air: format!("param[{index}]"),
+                        ty,
+                    })
+                }
                 Some(Binding::BhavParam { .. }) => Err(Error::at(
                     *span,
-                    format!("cannot assign directly to immutable parameter '{name}'"),
+                    format!(
+                        "cannot assign to immutable parameter '{name}' (declare it 'mut {name}' to assign its word)"
+                    ),
                 )),
                 Some(Binding::MutRef { .. }) => Err(Error::at(
                     *span,
@@ -339,6 +352,7 @@ impl<'a> TreeLowerer<'a> {
                             Binding::BhavParam {
                                 index,
                                 ty: ValueType::ObjectRef(schema_key),
+                                ..
                             } => Some((format!("param[{index}]"), schema_key)),
                             _ => None,
                         };
@@ -437,16 +451,18 @@ impl<'a> TreeLowerer<'a> {
             // is in `param[N]`, read from the parameter at each use. A held place (a `&mut`
             // argument) would read it after code that may rewrite the parameter, so it is refused.
             V2Expr::Index { span, base, index } if self.is_param_attr_place(base, index) => {
-                let V2Expr::Index { index: n, .. } = index.as_ref() else {
-                    unreachable!("matched above");
-                };
                 if self.borrowing_place {
                     return Err(Error::at(
                         *span,
                         "'stack_obj.attr[param[N]]' reads its attribute number from param[N] at each use, so it cannot be held: copy the attribute number into a local first",
                     ));
                 }
-                let idx = self.eval_builtin_int(n, "param index", 0, 255)?;
+                let idx = match index.as_ref() {
+                    V2Expr::Index { index: n, .. } => {
+                        self.eval_builtin_int(n, "param index", 0, 255)?
+                    }
+                    _ => self.param_word_index(index).expect("matched above"),
+                };
                 if idx as usize >= self.frame_args {
                     return Err(Error::at(
                         *span,
@@ -456,7 +472,7 @@ impl<'a> TreeLowerer<'a> {
                         ),
                     ));
                 }
-                self.param_words_used = self.param_words_used.max(idx as usize + 1);
+                self.note_param_word(idx as usize);
                 Ok(LValue::Direct {
                     air: format!("scope(22, {idx})"),
                     ty: ValueType::I16,
@@ -538,7 +554,7 @@ impl<'a> TreeLowerer<'a> {
                                     ),
                                 ));
                             }
-                            self.param_words_used = self.param_words_used.max(idx as usize + 1);
+                            self.note_param_word(idx as usize);
                             return Ok(LValue::Direct {
                                 air: format!("param[{idx}]"),
                                 ty: ValueType::I16,
@@ -729,7 +745,7 @@ impl<'a> TreeLowerer<'a> {
                         let obj_air = match binding {
                             Binding::Local { air_name, ty } if ty.is_object_handle() => air_name,
                             Binding::ForeignObject { air_name } => air_name,
-                            Binding::BhavParam { index, ty } if ty.is_object_handle() => {
+                            Binding::BhavParam { index, ty, .. } if ty.is_object_handle() => {
                                 format!("param[{index}]")
                             }
                             Binding::Local { ty, .. } | Binding::BhavParam { ty, .. } => {

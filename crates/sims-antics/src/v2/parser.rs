@@ -996,6 +996,16 @@ impl Parser {
                     "functional parameters cannot be 'const' (only inline 'fn' helpers specialize on constant arguments)",
                 ));
             }
+            if self.is_ident("mut") {
+                return Err(Error::at(
+                    self.span(),
+                    if allow_defaults {
+                        "an inline 'fn' helper's parameter cannot be 'mut': it names the caller's operand, so copy it into a 'let' (or take '&mut' to write the caller's place)"
+                    } else {
+                        "a functional's parameter cannot be 'mut': it has no word of its own to assign"
+                    },
+                ));
+            }
             let (name, span) = self.expect_binding_ident("parameter name")?;
             if !seen_names.insert(name.clone()) {
                 return Err(Error::at(
@@ -1083,6 +1093,8 @@ impl Parser {
         allow_sim: bool,
         allow_receiver: bool,
     ) -> Result<(SelfReceiver, Option<String>, Vec<AbiParam>)> {
+        // Only a tree with a body (`allow_sim`) has parameter words of its own to assign.
+        let allow_mut = allow_sim;
         self.expect(&TokenKind::LParen, "'('")?;
         let mut receiver = SelfReceiver::None;
         let mut sim_binding = None;
@@ -1115,8 +1127,18 @@ impl Parser {
             }
             at_start = false;
             let attrs = self.parse_item_attrs()?;
+            let mut_span = self.span();
+            let is_mut = self.eat_ident("mut");
             let (name, span) = self.expect_binding_ident("parameter name")?;
             attrs.only(&["temp"], &format!("parameter '{name}'"))?;
+            if is_mut && !allow_mut {
+                return Err(Error::at(
+                    mut_span,
+                    format!(
+                        "{what} has no body, so its parameter '{name}' cannot be 'mut' (a 'mut' parameter is the callee's own copy of the argument)"
+                    ),
+                ));
+            }
             if !seen_names.insert(name.clone()) {
                 return Err(Error::at(
                     span,
@@ -1125,6 +1147,15 @@ impl Parser {
             }
             self.expect(&TokenKind::Colon, "':'")?;
             let ty = self.parse_type()?;
+            if is_mut && matches!(ty, V2Type::Sim | V2Type::MutRef(_)) {
+                return Err(Error::at(
+                    mut_span,
+                    format!(
+                        "parameter '{name}: {}' cannot be 'mut': only a value parameter has a word of its own to assign",
+                        ty.display_name()
+                    ),
+                ));
+            }
             if ty == V2Type::Sim {
                 if let Some((tspan, _)) = attrs.temp {
                     return Err(Error::at(
@@ -1168,6 +1199,7 @@ impl Parser {
                     name,
                     ty,
                     slot,
+                    is_mut,
                 });
             }
             first_non_recv = false;
@@ -4033,6 +4065,7 @@ impl Parser {
                 name,
                 ty,
                 slot: None,
+                param: None,
             });
         }
         self.expect(&TokenKind::Assign, "'='")?;
@@ -4052,7 +4085,16 @@ impl Parser {
     /// `#[pad4(0xNN)] a = b;`: an assignment whose Expression node keeps operand byte 4.
     fn parse_attr_stmt(&mut self, span: Span) -> Result<V2Stmt> {
         let attrs = self.parse_item_attrs()?;
-        attrs.only(&["slot", "temp", "pad4"], "a statement")?;
+        attrs.only(&["slot", "param", "temp", "pad4"], "a statement")?;
+        if let Some((param_span, n)) = attrs.param {
+            if attrs.slot.is_some() || attrs.temp.is_some() || attrs.pad4.is_some() {
+                return Err(Error::at(
+                    param_span,
+                    "'#[param(N)]' goes alone on a 'let': it cannot be combined with '#[slot]', '#[temp]' or '#[pad4]'",
+                ));
+            }
+            return self.parse_param_let(span, param_span, n);
+        }
         if let Some((pad_span, byte)) = attrs.pad4 {
             if attrs.slot.is_some() || attrs.temp.is_some() {
                 return Err(Error::at(
@@ -4147,21 +4189,68 @@ impl Parser {
                 slot: Some(n),
             }),
             V2Stmt::LetUninit {
-                span: _,
-                name,
-                ty,
-                slot: _,
+                span: _, name, ty, ..
             } => Ok(V2Stmt::LetUninit {
                 span,
                 name,
                 ty,
                 slot: Some(n),
+                param: None,
             }),
             _ => Err(Error::at(
                 let_span,
                 "'#[slot(N)]' applies to 'let x = ..;' and 'let x: T;', not 'let Some(..)'",
             )),
         }
+    }
+
+    /// `#[param(N)] let [mut] name: T;`: names the frame's argument word `param[N]`. It takes
+    /// no value: the word holds what the caller passed (or whatever the body last wrote).
+    fn parse_param_let(&mut self, span: Span, param_span: Span, n: i64) -> Result<V2Stmt> {
+        let n = u8::try_from(n).map_err(|_| {
+            Error::at(
+                param_span,
+                format!("parameter word {n} is out of range 0..=255"),
+            )
+        })?;
+        if !self.is_ident("let") {
+            return Err(Error::at(
+                self.span(),
+                "'#[param(N)]' must be followed by 'let [mut] name: T;'",
+            ));
+        }
+        self.bump(); // 'let'
+        self.eat_ident("mut");
+        let (name, name_span) = self.expect_binding_ident("parameter binding name")?;
+        if name == "_" {
+            return Err(Error::at(
+                name_span,
+                "'let _' binds no variable, so '#[param(N)]' has nothing to name",
+            ));
+        }
+        if !self.eat(&TokenKind::Colon) {
+            return Err(Error::at(
+                self.span(),
+                format!("'#[param({n})] let {name}' needs a type ('let {name}: i16;')"),
+            ));
+        }
+        let ty = self.parse_type()?;
+        if self.peek().kind == TokenKind::Assign {
+            return Err(Error::at(
+                self.span(),
+                format!(
+                    "'#[param({n})] let {name}' names the caller's argument, so it takes no value: assign it in a statement of its own ('{name} = ..;')"
+                ),
+            ));
+        }
+        self.expect(&TokenKind::Semicolon, "';'")?;
+        Ok(V2Stmt::LetUninit {
+            span,
+            name,
+            ty,
+            slot: None,
+            param: Some(n),
+        })
     }
 
     fn parse_with_lock_stmt(&mut self, span: Span) -> Result<V2Stmt> {

@@ -1795,7 +1795,7 @@ fn lower_object_with(
         }
         // The header declares the declared parameters, or every `param[n]` word the body
         // names, whichever is more (the engine's frame has four).
-        let header_args = func.decl.params.len().max(ctx.param_words_used);
+        let header_args = func.decl.params.len().max(ctx.param_words_used.get());
         let mut header = Vec::new();
         if header_args > 0 {
             header.push(format!("args: {header_args}"));

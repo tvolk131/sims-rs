@@ -699,12 +699,12 @@ mod spellings {
             ),
             (
                 ", args = 2",
-                "stack_obj.attr[param[1]] = temp[2]; temp[1] = stack_obj.attr[param[0]];",
+                "#[param(0)] let p0: i16; #[param(1)] let p1: i16; stack_obj.attr[p1] = temp[2]; temp[1] = stack_obj.attr[p0];",
                 "scope(22, 1) := temp[2]; temp[1] := scope(22, 0);",
             ),
             (
                 ", args = 1",
-                "while stack_obj.attr[param[0]] < 5 { stack_obj.attr[param[0]] += 1; }",
+                "#[param(0)] let p0: i16; while stack_obj.attr[p0] < 5 { stack_obj.attr[p0] += 1; }",
                 "while scope(22, 0) < 5 { scope(22, 0) += 1; }",
             ),
             (
@@ -732,15 +732,15 @@ mod spellings {
             "out of range",
         );
         expect_err(
-            &obj("", "temp[0] = stack_obj.attr[param[0]];"),
+            &obj("", "#[param(0)] let p0: i16; temp[0] = stack_obj.attr[p0];"),
             "outside this tree's 0 argument(s)",
         );
-        // A held place would read param[N] after code that may rewrite it.
+        // A held place would read the argument word after code that may rewrite it.
         expect_err(
             r#"object "V2.7 Held" {
     guid: 0x7F40_0703;
     fn bump(x: &mut i16) { *x += 1; }
-    #[bhav(id = 4200, args = 1)] fn t(&mut self) { bump(&mut stack_obj.attr[param[0]]); }
+    #[bhav(id = 4200, args = 1)] fn t(&mut self) { #[param(0)] let p0: i16; bump(&mut stack_obj.attr[p0]); }
 }
 "#,
             "cannot be held",

@@ -608,6 +608,14 @@ pub(super) fn stmts_preserve_helper_cell(
         } => expr_ok(scrutinee) && arms.iter().all(|a| preserves(&a.body)),
         V2Stmt::Defer { body, .. } | V2Stmt::Block { body, .. } => preserves(body),
         V2Stmt::Return { value, .. } => value.as_ref().is_none_or(expr_ok),
+        // A `#[param(n)]` name is the frame's argument word, not a helper local: a helper that
+        // names the cell's word (or any word, for a pure helper) may write it through the
+        // name, so it is not taken to preserve it.
+        V2Stmt::LetUninit { param: Some(n), .. } => match cell {
+            HelperCell::Pure => false,
+            HelperCell::Param(i) => i16::from(*n) != i,
+            _ => true,
+        },
         V2Stmt::Break { .. }
         | V2Stmt::Continue { .. }
         | V2Stmt::ReturnError { .. }

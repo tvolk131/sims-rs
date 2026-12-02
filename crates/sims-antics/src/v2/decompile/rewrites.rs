@@ -92,53 +92,10 @@ pub(super) fn empty_if_calls(text: &str) -> Vec<Rewrite> {
         {
             continue;
         }
-        let negated = kind(i + 1) == Some(&K::Bang);
-        let first = i + 1 + usize::from(negated);
-        // The test: `name(::name|.name)* ( .. )` and further `.name( .. )` links, then `{`.
-        let mut k = first;
-        let mut call = false;
-        let mut ok = matches!(kind(k), Some(K::Ident(_)));
-        while ok {
-            match kind(k) {
-                Some(K::Ident(_)) => {
-                    k += 1;
-                    call = false;
-                }
-                Some(K::ColonColon | K::Dot) if matches!(kind(k + 1), Some(K::Ident(_))) => {
-                    k += 1;
-                }
-                Some(K::LParen) if matches!(kind(k - 1), Some(K::Ident(_))) => {
-                    // Skip to the matching `)`.
-                    let mut depth = 0usize;
-                    let mut j = k;
-                    loop {
-                        match kind(j) {
-                            Some(K::LParen) => depth += 1,
-                            Some(K::RParen) => {
-                                depth -= 1;
-                                if depth == 0 {
-                                    break;
-                                }
-                            }
-                            Some(K::LBrace | K::RBrace | K::Semicolon | K::Eof) | None => {
-                                ok = false;
-                                break;
-                            }
-                            _ => {}
-                        }
-                        j += 1;
-                    }
-                    k = j + 1;
-                    call = true;
-                    if matches!(kind(k), Some(K::Dot)) {
-                        k += 1;
-                    }
-                }
-                Some(K::LBrace) => break,
-                _ => ok = false,
-            }
-        }
-        if !ok || !call || kind(k) != Some(&K::LBrace) || kind(k + 1) != Some(&K::RBrace) {
+        let Some((first, k)) = call_test(&tokens, i) else {
+            continue;
+        };
+        if kind(k + 1) != Some(&K::RBrace) {
             continue;
         }
         if matches!(kind(k + 2), Some(K::Ident(w)) if w == "else") {
@@ -160,6 +117,155 @@ pub(super) fn empty_if_calls(text: &str) -> Vec<Rewrite> {
             range: start..close + 1,
             text: format!("let _ = {};", text[test..open].trim()),
         });
+    }
+    out
+}
+
+/// The test of the `if` at token `i` when it is a call alone (`f(..)`, `!f(..)`, a path or
+/// method chain ending in its arguments): its first token (after any `!`) and the `{` that
+/// follows it.
+fn call_test(tokens: &[crate::v2::lexer::Token], i: usize) -> Option<(usize, usize)> {
+    use crate::v2::lexer::TokenKind as K;
+    let kind = |k: usize| tokens.get(k).map(|t| &t.kind);
+    let negated = kind(i + 1) == Some(&K::Bang);
+    let first = i + 1 + usize::from(negated);
+    // The test: `name(::name|.name)* ( .. )` and further `.name( .. )` links, then `{`.
+    let mut k = first;
+    let mut call = false;
+    let mut ok = matches!(kind(k), Some(K::Ident(_)));
+    while ok {
+        match kind(k) {
+            Some(K::Ident(_)) => {
+                k += 1;
+                call = false;
+            }
+            Some(K::ColonColon | K::Dot) if matches!(kind(k + 1), Some(K::Ident(_))) => {
+                k += 1;
+            }
+            Some(K::LParen) if matches!(kind(k - 1), Some(K::Ident(_))) => {
+                // Skip to the matching `)`.
+                let mut depth = 0usize;
+                let mut j = k;
+                loop {
+                    match kind(j) {
+                        Some(K::LParen) => depth += 1,
+                        Some(K::RParen) => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        Some(K::LBrace | K::RBrace | K::Semicolon | K::Eof) | None => {
+                            ok = false;
+                            break;
+                        }
+                        _ => {}
+                    }
+                    j += 1;
+                }
+                k = j + 1;
+                call = true;
+                if matches!(kind(k), Some(K::Dot)) {
+                    k += 1;
+                }
+            }
+            Some(K::LBrace) => break,
+            _ => ok = false,
+        }
+    }
+    (ok && call && kind(k) == Some(&K::LBrace)).then_some((first, k))
+}
+
+/// Every `if f(..) { A } else { A }` (or `if !f(..)`) whose test is a call alone
+/// ([`call_test`]) and whose branches are the same tokens, with no comment in it, as `let _ =
+/// f(..); A`: the call still runs, and both of its exits reach `A`. A statement of its own
+/// only when `A` declares nothing at its top level (its names would reach the statements
+/// after it); the `if` of an `else if` is `else { let _ = f(..); A }`. Outermost first: the
+/// twins inside one are found once it is in `refused` (its text).
+pub(super) fn if_twin_calls(text: &str, refused: &BTreeSet<String>) -> Vec<Rewrite> {
+    use crate::v2::lexer::{TokenKind as K, tokenize};
+    let Ok(tokens) = tokenize(text) else {
+        return Vec::new();
+    };
+    let Some(close) = matching_braces(&tokens) else {
+        return Vec::new();
+    };
+    let offsets = TokenOffsets::new(text);
+    let kind = |k: usize| tokens.get(k).map(|t| &t.kind);
+    let mut out = Vec::new();
+    let mut after = 0;
+    for i in 0..tokens.len() {
+        if i < after || !matches!(kind(i), Some(K::Ident(w)) if w == "if") || i == 0 {
+            continue;
+        }
+        let else_tail = matches!(&tokens[i - 1].kind, K::Ident(w) if w == "else");
+        if !else_tail
+            && !matches!(
+                tokens[i - 1].kind,
+                K::LBrace | K::RBrace | K::Semicolon | K::RawBlock(_)
+            )
+        {
+            continue;
+        }
+        let Some((first, open)) = call_test(&tokens, i) else {
+            continue;
+        };
+        let then_close = close[&open];
+        let else_open = then_close + 2;
+        if !matches!(kind(then_close + 1), Some(K::Ident(w)) if w == "else")
+            || kind(else_open) != Some(&K::LBrace)
+        {
+            continue;
+        }
+        let else_close = close[&else_open];
+        let then_kinds = tokens[open + 1..then_close].iter().map(|t| &t.kind);
+        if then_close == open + 1
+            || !then_kinds.eq(tokens[else_open + 1..else_close].iter().map(|t| &t.kind))
+        {
+            continue;
+        }
+        // Names the branch declares at its top level.
+        let mut depth = 0usize;
+        let mut binds = false;
+        for t in &tokens[open + 1..then_close] {
+            match &t.kind {
+                K::LBrace => depth += 1,
+                K::RBrace => depth -= 1,
+                K::Ident(w) if depth == 0 && w == "let" => binds = true,
+                _ => {}
+            }
+        }
+        if binds && !else_tail {
+            continue;
+        }
+        let (Some(start), Some(test), Some(o), Some(c), Some(e)) = (
+            offsets.of(&tokens[i]),
+            offsets.of(&tokens[first]),
+            offsets.of(&tokens[open]),
+            offsets.of(&tokens[then_close]),
+            offsets.of(&tokens[else_close]),
+        ) else {
+            continue;
+        };
+        let whole = &text[start..=e];
+        if whole.contains("//") || whole.contains("/*") || refused.contains(whole) {
+            continue;
+        }
+        let discard = format!(
+            "let _ = {};\n{}",
+            text[test..o].trim(),
+            text[o + 1..c].trim()
+        );
+        out.push(Rewrite {
+            range: start..e + 1,
+            text: if else_tail {
+                format!("{{\n{discard}\n}}")
+            } else {
+                discard
+            },
+        });
+        // Twins inside this one are tried on a later pass (the ranges must not overlap).
+        after = else_close + 1;
     }
     out
 }

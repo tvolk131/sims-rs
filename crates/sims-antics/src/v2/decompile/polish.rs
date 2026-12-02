@@ -260,6 +260,24 @@ impl Model {
             let kept = keep_joint(&discards, &ok, POLISH_DISCARD_BUILDS);
             text = apply_rewrites(&text, &kept);
         }
+        // `if f() { A } else { A }` as `let _ = f(); A` where it builds the same (both of the
+        // call's exits reach one copy of `A`), outermost first, then the twins inside.
+        let mut twins_refused = BTreeSet::new();
+        for _ in 0..MATCH_SPELLING_PASSES {
+            let twins = if_twin_calls(&text, &twins_refused);
+            if twins.is_empty() {
+                break;
+            }
+            let base = text.clone();
+            let ok = |d: &[Rewrite]| same(&apply_rewrites(&base, d));
+            let kept = keep_joint(&twins, &ok, POLISH_TWIN_BUILDS);
+            for t in &twins {
+                if !kept.iter().any(|k| k.range == t.range) {
+                    twins_refused.insert(text[t.range.clone()].to_owned());
+                }
+            }
+            text = apply_rewrites(&text, &kept);
+        }
         // Motive and skill cells by name: tried together, then in halves (reading the same
         // cell by name in one place and by number in another may lower otherwise).
         let tables: BTreeSet<&str> = self.bcons.iter().map(|b| b.label.as_str()).collect();

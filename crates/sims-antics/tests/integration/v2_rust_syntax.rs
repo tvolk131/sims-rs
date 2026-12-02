@@ -780,10 +780,11 @@ fn me_text_drops_an_entry_save_that_moves_no_named_local() {
     // dropping the save would move.
     let scratch = r#"    #[bhav(args = 1)]
     fn a(&mut self, sim: Sim) -> bool {
+        #[param(0)] let word: i16;
         if !SetToNext::guid(0x7F40_0A21).step(&mut stack_obj) {
             return false;
         }
-        stack_obj.attr[0] = param[0];
+        stack_obj.attr[0] = word;
         sleep(1);
         Dialog::ok(NOTES[0], NOTES[1]).show();
         return true;
@@ -791,7 +792,7 @@ fn me_text_drops_an_entry_save_that_moves_no_named_local() {
     let air = air_with_message("Hello $Me", scratch);
     assert!(saves(&air), "{air}");
     // Without the `param[0]` read there is no scratch word.
-    let air = air_with_message("Hello $Me", &scratch.replace("param[0]", "1"));
+    let air = air_with_message("Hello $Me", &scratch.replace("= word;", "= 1;"));
     assert!(!saves(&air), "{air}");
     // A string unbounded besides `$Me` keeps the save.
     let air = air_with_message("Hello $Object", pinned);
@@ -1220,7 +1221,7 @@ fn find_best_object_is_a_condition() {
 /// keeps no entry save for it.
 #[test]
 fn set_to_next_steps_a_named_cell() {
-    let air = build(&obj("    #[bhav(args = 2)]\n    fn a(&mut self) -> bool {\n        let anchor = stack_obj;\n        let c: ObjectId = 0;\n        if !SetToNext::beside(anchor).step(&mut c) {\n            return false;\n        }\n        if SetToNext::part().step(&mut param[1]) {\n            temp[0] = 1;\n        }\n        SetToNext::neighbor().step(&mut temp[2]);\n        if SetToNext::person().guid(0x1234).step() {\n            return true;\n        }\n        stack_obj = c;\n        true\n    }"))
+    let air = build(&obj("    #[bhav(args = 2)]\n    fn a(&mut self) -> bool {\n        #[param(1)] let part: ObjectId;\n        let anchor = stack_obj;\n        let c: ObjectId = 0;\n        if !SetToNext::beside(anchor).step(&mut c) {\n            return false;\n        }\n        if SetToNext::part().step(&mut part) {\n            temp[0] = 1;\n        }\n        SetToNext::neighbor().step(&mut temp[2]);\n        if SetToNext::person().guid(0x1234).step() {\n            return true;\n        }\n        stack_obj = c;\n        true\n    }"))
     .0;
     let body = tree_body(&air, "a");
     for want in [
@@ -1249,7 +1250,7 @@ fn set_to_next_steps_a_named_cell() {
 
     expect_err(
         &obj("    #[bhav] fn a(&mut self, x: i16) { SetToNext::person().step(&mut x); }"),
-        "parameter 'x' is immutable; step its word with '&mut param[0]'",
+        "parameter 'x' is immutable; declare it 'mut x' to step its word",
     );
     expect_err(
         &obj(

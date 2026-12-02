@@ -242,8 +242,8 @@ fn argument_snapshots_survive_effects_and_mutable_aliases() {
             "temp[1]",
         ),
         (
-            "fn inner(v: i16) { param[0] = 5; temp[2] = v; temp[3] = v; }",
-            "(word: i16)",
+            "fn inner(v: i16) { #[param(0)] let mut word: i16; word = 5; temp[2] = v; temp[3] = v; }",
+            "(mut word: i16)",
             "inner(word);",
             "param[0]",
         ),

@@ -275,6 +275,7 @@ struct ResolvedAbiParam {
     name: String,
     ty: ValueType,
     slot: AbiParamSlot,
+    is_mut: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -577,8 +578,14 @@ enum Binding {
     },
     /// TTAB interaction guard autonomy probe parameter (`param[0] == 1`).
     AutonomousFlag,
-    /// Immutable BHAV `param[idx]` (from a `functional` parameter).
-    BhavParam { index: usize, ty: ValueType },
+    /// BHAV `param[idx]`: a tree's positional parameter, a functional's parameter, or a
+    /// `#[param(idx)] let` binding. `mutable` (`mut name: T`, or any `#[param]` binding) lets
+    /// the body assign the word or pass it as `&mut`.
+    BhavParam {
+        index: usize,
+        ty: ValueType,
+        mutable: bool,
+    },
     /// Mutable reference (`&mut T`) bound to a caller lvalue during helper inlining.
     MutRef { target: LValue },
     /// Compile-time `Motive` index passed to a helper function.
@@ -1108,6 +1115,10 @@ struct TreeLowerer<'a> {
     checking_dead: usize,
     /// Arguments in this tree's call frame (`param[0..frame_args]` are addressable).
     frame_args: usize,
+    /// The tree's positional parameters by argument word: name and whether it is `mut`. Kept
+    /// for the whole tree (not per scope), so neither shadowing the name nor an inline
+    /// helper's fresh scopes can make the word free for a `#[param]` binding.
+    positional_params: BTreeMap<usize, (String, bool)>,
     /// Where this tree first uses `push_interaction(object: <handle>)` (the pinned slot) and a
     /// `raw` block: the two cannot share a tree, since raw `.air` can name local slots in
     /// forms (`scope(25, N)`, raw `op` operands, primitive fields) the pin placement can't see.
@@ -1177,7 +1188,7 @@ struct TreeLowerer<'a> {
     temp_loops: usize,
     /// One past the highest `param[n]` the tree names, so a functional's header can declare
     /// the words it reads.
-    param_words_used: usize,
+    param_words_used: std::cell::Cell<usize>,
     /// The tree's `#[frame(locals = K)]`, which `animate(event_local:)` must stay outside.
     frame_locals: Option<u16>,
     /// The tree's `#[frame(format = F)]`, whose format may bound the frame (`0x8000`/`0x8001` hold

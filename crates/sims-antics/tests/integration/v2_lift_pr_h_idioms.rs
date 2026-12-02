@@ -73,7 +73,7 @@ fn lifecycle_trees_stay_blocks_with_their_header() {
     impl Object {
         #[id(4200)]
         #[frame(args = 4, locals = 1)]
-        fn run(&mut self) { temp[0] = param[1]; }
+        fn run(&mut self) { #[param(1)] let p1: i16; temp[0] = p1; }
 
         #[id(4201)]
         fn init(&mut self) { temp[1] = 2; }
@@ -87,7 +87,7 @@ fn lifecycle_trees_stay_blocks_with_their_header() {
             ")]\n        fn run(&self) {",
             // The default header reproduces `init`, so it takes no `#[frame]`.
             "#[id(4201)]\n        fn init(&self) {",
-            "temp[0] = param[1];",
+            "temp[0] = param_1;",
         ],
     );
     assert!(!lifted.contains("written as a plain tree"), "{lifted}");

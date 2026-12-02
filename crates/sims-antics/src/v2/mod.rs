@@ -38,6 +38,7 @@ mod mir;
 mod opt;
 pub mod parser;
 mod raw_facts;
+mod slot_params;
 mod specialize;
 mod zero_temp;
 
@@ -244,6 +245,36 @@ pub fn compile_v2_object_file(file_path: &Path, pack_dir: Option<&Path>) -> Resu
         )));
     }
     compile_expanded_v2_object(expanded.remove(0))
+}
+
+thread_local! {
+    static AMBIENT_PARAMS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// RAII scope in which the v2 lowering accepts ambient `param[N]` outside `raw { }` on this
+/// thread. Only the lifter opens one, for its intermediate builds, whose text names argument
+/// words `param[N]` until its last pass names them; everything it emits is built without one.
+pub(crate) struct AmbientParamsGuard {
+    previous: bool,
+}
+
+impl AmbientParamsGuard {
+    pub(crate) fn set(allowed: bool) -> Self {
+        Self {
+            previous: AMBIENT_PARAMS.with(|a| a.replace(allowed)),
+        }
+    }
+}
+
+impl Drop for AmbientParamsGuard {
+    fn drop(&mut self) {
+        AMBIENT_PARAMS.with(|a| a.set(self.previous));
+    }
+}
+
+/// Whether ambient `param[N]` is accepted outside `raw { }` ([`AmbientParamsGuard`]).
+pub(crate) fn ambient_params_allowed() -> bool {
+    AMBIENT_PARAMS.with(std::cell::Cell::get)
 }
 
 thread_local! {

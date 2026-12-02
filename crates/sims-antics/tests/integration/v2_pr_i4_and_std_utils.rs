@@ -804,7 +804,7 @@ object "Pr I4" {{
     state n: i16;
     #[bhav] fn t(&mut self, sim: Sim, a: i16, b: i16) {
         drop_onto(0, b);
-        if drop_onto(1, param[0]) { self.n = 1; }
+        if drop_onto(1, a) { self.n = 1; }
         Reach::new(1).moves().slot(b).run();
         Reach::new(0).run();
         let skin: i16 = 4;

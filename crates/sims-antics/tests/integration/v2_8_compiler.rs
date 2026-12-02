@@ -675,7 +675,7 @@ object "V2.8 Refusals" {{
         expect_err(
             &object(
                 "",
-                "#[frame(args = 9)] #[bhav(id = 4300)] fn f(&mut self) -> bool { self.n = param[8]; return true; }",
+                "#[frame(args = 9)] #[bhav(id = 4300)] fn f(&mut self) -> bool { #[param(8)] let p8: i16; self.n = p8; return true; }",
                 "self.f(temps)?;",
             ),
             "reads 9 argument words",
