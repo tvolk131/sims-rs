@@ -133,6 +133,23 @@ impl Machine<'_, '_> {
             // Mode 0 runs on my thread and mode 1 on the stack object's.
             let thread = if operands[5] == 0 { self.me } else { target };
             let temps = self.world.objects[&thread].temps.clone();
+            // 0x4749b5 -> 0x47484a -> 0x474ada..0x474ae8: if PushTree rejects
+            // the tree (missing, primitive/out-of-range, empty BHAV, or kind-4
+            // with negative entry arg), 0x4749b5 still writes its synchronous
+            // mark on `thread`, pops the stop frame, and returns false cleanly.
+            let pushable = match self.program.tree(owner, tree) {
+                crate::program::Tree::Behavior(_, behavior) => {
+                    !behavior.instructions.is_empty()
+                        && !(behavior.kind == 4 && temps.first().copied().unwrap_or(0) < 0)
+                }
+                crate::program::Tree::Missing | crate::program::Tree::Primitive(_) => false,
+            };
+            if !pushable {
+                self.interpreter()
+                    .machine(self.world, thread, 0, true)
+                    .write_mark()?;
+                return Ok(Flow::Branch(false));
+            }
             let result = self.interpreter().call_as(
                 self.world,
                 thread,
@@ -153,10 +170,28 @@ impl Machine<'_, '_> {
             })?;
             return Ok(Flow::Branch(result));
         }
+        // 0x44bc30..0x44bc47: wake me, then call vtable[0x34] (PushTree). If
+        // PushTree returns false (0x47484a: missing, primitive/out-of-range,
+        // empty, or kind-4 negative entry), 0x44bc3b branches false without
+        // writing RAN_TREE or counting a use.
         let temps = self.me()?.temps.clone();
         self.wake(self.me)?;
-        self.frame_mut()?.primitive_state = RAN_TREE;
-        self.enter_on(target, tree, &temps)?;
+        if !self.try_enter_on(target, tree, &temps)? {
+            return Ok(Flow::Branch(false));
+        }
+        let me = self.me;
+        let below_depth = self
+            .me()?
+            .stack
+            .len()
+            .checked_sub(2)
+            .ok_or_else(|| Trap::invalid("no caller frame below Run Tree By Name".into()))?;
+        self.me_mut()?
+            .stack
+            .get_mut(below_depth)
+            .ok_or_else(|| Trap::invalid("no caller frame below Run Tree By Name".into()))?
+            .primitive_state = RAN_TREE;
+        crate::interpreter::mark_frame_dirty(self.world, me, below_depth);
         if self.me()?.person.is_some() {
             self.count_use(target, false)?;
         }

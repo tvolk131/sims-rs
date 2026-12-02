@@ -308,10 +308,12 @@ impl Interpreter<'_> {
             .machine(world, id, 0, false)
             .construct(guid, true)
             .map_err(|trap| fail(id, trap))?;
-        // 0x440e05 calls RegisterObject (0x4434cd) before Init (0x440e22) and
-        // the first turn (0x440e28); inside RegisterObject, 0x4436b8..0x4436d9
-        // (`dynamic_cast<cXPerson*>`) immediately appends the person to the
-        // lot's person vector ([lot + 0x84]).
+        // 0x440e05 calls RegisterObject (0x4434cd) before the post-constructor
+        // (0x440e22, vtable[0x3c]), date stamp (0x440e28 -> 0x431df3), and
+        // reset (0x440e37, vtable[0x40], which runs Init and dispatches the
+        // tick-zero update through vtable[0x14] at 0x431d7f). Inside
+        // RegisterObject, 0x4436b8..0x4436d9 (`dynamic_cast<cXPerson*>`)
+        // immediately appends the person to the lot's person vector ([lot + 0x84]).
         world.people.push(id);
         // The post-constructor.
         let mut draws = Draws {

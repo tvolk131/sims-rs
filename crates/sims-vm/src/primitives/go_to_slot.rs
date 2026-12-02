@@ -198,6 +198,9 @@ const ARRIVED: i32 = 9;
 const STOPPED: i32 = 10;
 const INTERRUPTED: i32 = 11;
 const START: i32 = 12;
+/// Step 13: wait up to 15 ticks playing `WAIT_TREE`, then return to
+/// `CANDIDATES` (0x45b5e2..0x45b6a3).
+const WAIT_SHORT: i32 = 13;
 
 /// The sound events a route plays as it starts and after it stops
 /// (0x6c4530, 0x6c4570).
@@ -222,6 +225,8 @@ const WAIT_TREE: &str = "route waiting animation";
 /// The tree of the slot's object a person giving up on a slot it may end
 /// near plays (0x6c457c).
 const FEEDBACK_TREE: &str = "Route failure feedback";
+/// How many ticks step 13 waits before retrying CANDIDATES (0x45b627).
+const SHORT_WAIT: i32 = 15;
 /// How many ticks a person waits for one asked to move (0x45b56e).
 const WAIT: i32 = 100;
 /// The squared distance a person must have moved since the last try for
@@ -835,6 +840,38 @@ impl Machine<'_, '_> {
                     3 => state = GIVE_UP,
                     _ => state = FAILED,
                 },
+                WAIT_SHORT => {
+                    // 0x45b5e2..0x45b6a3: check interruption (result 4 ->
+                    // FAILED); otherwise wait up to 15 ticks playing
+                    // `WAIT_TREE`, then clear `ctx.time` and return to
+                    // `CANDIDATES`.
+                    if self.interrupted()? {
+                        ctx.result = 4;
+                        state = FAILED;
+                        continue;
+                    }
+                    let clock = self.world.ticks as i32;
+                    if ctx.time == 0 {
+                        ctx.time = clock;
+                    }
+                    if clock.wrapping_sub(ctx.time) < SHORT_WAIT {
+                        let owner = self.definition(self.me()?.guid)?.resource;
+                        if let Some(tree) = self
+                            .program
+                            .named_tree(owner, WAIT_TREE)
+                            .map_err(Trap::unsupported)?
+                            && self.play(tree, None)?
+                        {
+                            ctx.word_58 = i32::from(retry as i16);
+                            ctx.saved = spot;
+                            self.store_route(&ctx, &path);
+                            self.set_below_state(WAIT_SHORT)?;
+                            return Ok(Flow::Pushed);
+                        }
+                    }
+                    ctx.time = 0;
+                    state = CANDIDATES;
+                }
                 ASK => {
                     // 0x45b475: a person who wants to be interrupted, and
                     // whose animator may stop, fails with result 4

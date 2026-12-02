@@ -8,6 +8,7 @@
   - `crates/sims-vm/src/person_factory.rs`
   - `crates/sims-vm/src/forget.rs`
   - `crates/sims-vm/src/animator.rs`
+  - `crates/sims-vm/src/program.rs`
   - `crates/sims-vm/src/routing/slot.rs`
   - `crates/sims-vm/src/primitives/set_to_next.rs`
   - `crates/sims-vm/src/primitives/inventory.rs`
@@ -30,7 +31,7 @@ All changes preserve `Saved::FORMAT == 18`, `PROTOCOL_VERSION == 12`, `crates/si
 
 ### 1. Person Vector Registration Order During Person Creation (`0x440e05`, `0x4434cd`, `0x4436b8`–`0x4436d9`)
 
-- **Native behavior:** `CreateObject` calls `RegisterObject` (`0x4434cd`) at `0x440e05`, strictly before running `Init` (`0x440e22`) or the new object's first turn (`0x440e28`). Inside `0x4434cd`, `0x4436b8`–`0x4436d9` runs `__RTDynamicCast` to `cXPerson*` and immediately appends the person to the lot's person vector (`[lot + 0x84]`).
+- **Native behavior:** `CreateObject` calls `RegisterObject` (`0x4434cd`) at `0x440e05`, strictly before the post-constructor (`0x440e22`, `vtable[0x3c]`), date stamp (`0x440e28` -> `0x431df3`), and reset (`0x440e37`, `vtable[0x40]`, which runs `Init` and dispatches the tick-zero update through `vtable[0x14]` at `0x431d7f`). Inside `0x4434cd`, `0x4436b8`–`0x4436d9` runs `__RTDynamicCast` to `cXPerson*` and immediately appends the person to the lot's person vector (`[lot + 0x84]`).
 - **Port:** `construct_person` (`person_factory.rs`) already pushes `id` onto `world.people` right after script-free storage construction and before `attach_neighbor`, `default_traits_if_low`, and `construction_reset` (`Init` + first turn). Removed the obsolete `making_person` field and its `Trap::Unsupported` guards from `interpreter.rs`, `person_factory.rs`, `forget.rs`, and `set_to_next.rs`.
 
 ### 2. Set To Next Unknown Modes `>= 13` and Mode 6 Parameterless Frames (`0x44ebf6`–`0x44ebfc`, `0x44f19a`–`0x44f219`, `0x47518b`)
@@ -53,11 +54,12 @@ All changes preserve `Saved::FORMAT == 18`, `PROTOCOL_VERSION == 12`, `crates/si
 - **Port:**
   - `find_best_object.rs` maps out-of-range scope words to `Trap::native(9, "invalid memory scope")`.
   - `find_best_object.rs::check`, `in_way.rs::run_tree_at_once`, and `interpreter.rs::try_enter_on` now treat `Tree::Primitive(_)` identically to `Tree::Missing`.
+  - `Program::tree` (`program.rs`) restricts semi-global lookup to `8192..=9000` (`0x2000..=0x2328`), returning `Tree::Missing` above `0x2328` to match `0x40215f`–`0x402180`.
 
-### 5. Run Tree By Name Arbitrary `STR#` Table and Private/Semi-Global File Selection (`0x44ba57`–`0x44bae5`, `0x47028b`, `0x46feac`)
+### 5. Run Tree By Name Arbitrary `STR#` Table, File Selection, and Rejected Push (`0x44ba57`–`0x44bae5`, `0x44bc3b`, `0x474917`, `0x474ada`)
 
-- **Native behavior:** `0x44ba26` selects the string-table file at `0x44ba57`–`0x44baa3`: the global file (`[module + 4]`) when `byte 2 bit 0` is set, the running code owner's private file (`0x416920`, `[module + 8]`) when `byte 2 bit 0` is clear and the running frame's tree ID is private (`0x1000..=0x1fff`, `0x4021ab == 2`), or the running code owner's semi-global file (`vtable[0](0x2000)`, `[module + 0xc]`) otherwise. It then loads any `STR#` table `word 0` via `0x47028b` (argument 3 zero, returning not-found cleanly at `0x46febc` if the IFF pointer is null) and reads 1-based entry `byte 4` via `0x4704fa`.
-- **Port:** Removed the `table != 303` `Trap::Unsupported` gate in `named_tree.rs`, wired `0x44ba57`–`0x44baa3` file selection, and read `loaded_strings` / `strings` (falling back to `tree_names` for synthetic fixtures that only populate `tree_names`), while retaining `unported_strings` and `legacy_strings` (`0x4702c7`) guards.
+- **Native behavior:** `0x44ba26` selects the string-table file at `0x44ba57`–`0x44baa3`: the global file (`[module + 4]`) when `byte 2 bit 0` is set, the running code owner's private file (`0x416920`, `[module + 8]`) when `byte 2 bit 0` is clear and the running frame's tree ID is private (`0x1000..=0x1fff`, `0x4021ab == 2`), or the running code owner's semi-global file (`vtable[0](0x2000)`, `[module + 0xc]`) otherwise. It then loads any `STR#` table `word 0` via `0x47028b` (argument 3 zero, returning not-found cleanly at `0x46febc` if the IFF pointer is null) and reads 1-based entry `byte 4` via `0x4704fa`. When `PushTree` (`0x47484a`) declines the target BHAV (missing, primitive/out-of-range, empty BHAV at `0x474921`, or kind-4 negative entry at `0x474917`), mode 2 takes the false branch without writing `RAN_TREE` (`0x44bc3b`–`0x44bc3d`), and synchronous modes 0/1 write the stop-frame mark, pop it, and return `false` (`0x474ada`–`0x474ae8`).
+- **Port:** Removed the `table != 303` `Trap::Unsupported` gate in `named_tree.rs`, wired `0x44ba57`–`0x44baa3` file selection, read `loaded_strings` / `strings` (falling back to `tree_names` for synthetic fixtures that only populate `tree_names`) while retaining `unported_strings` and `legacy_strings` (`0x4702c7`) guards, and handled `0x47484a` false returns cleanly across modes 0, 1, and 2 (writing `RAN_TREE` on the caller frame only after mode 2 pushes successfully).
 
 ### 6. Add/Change Action String in Synchronous Runs (`0x4749b5`, `0x474a37`, `0x474ad0`, `0x44cc07`)
 
@@ -75,7 +77,8 @@ All changes preserve `Saved::FORMAT == 18`, `PROTOCOL_VERSION == 12`, `crates/si
   - `Go To Relative Position` invalid facing (`0x45c768`–`0x45c772`): calls stack-trace logger `0x4544dc` (pure logging, verified through `0x454973`) and returns `0` (`false`).
   - `CANDIDATES` without bit 3 of data word 8 (`0x45b117`–`0x45b11b`): jumps to `0x45afc4` (`LOST` -> `FAILED`).
   - `UNDER_WAY` with an empty path (`0x45b303`–`0x45b317`): jumps to `0x45b2f7` (`INTERRUPTED`).
-  - Unknown `primitive_state` (`0x45aef0` default `0x45b6a4`): sets `state = FAILED (7)` and runs `end_route`.
+  - `WAIT_SHORT` (state `13`, `0x45b5e2`–`0x45b6a3`): checks interruption (`result = 4 -> FAILED`); otherwise sets `ctx.time = clock` if 0, plays `WAIT_TREE` while `clock - ctx.time < 15`, and once elapsed (or if `WAIT_TREE` cannot be pushed) clears `ctx.time` and returns to `CANDIDATES`.
+  - Unknown `primitive_state` outside `0..=20` (`0x45aee6` default `0x45b6a4`): sets `state = FAILED (7)` and runs `end_route`.
   - Route child tree push failures when `0x47484a` returns `false` (missing tree, primitive ID, empty BHAV, or kind-4 negative entry node; `wake` runs first in `0x452b98`, `count_use` is skipped):
     - `enter_door` (`0x45c827` -> `0x45b036`): `ctx.result = 2`, `state = GIVE_UP` (without recording portal or clearing word 72).
     - `sit` (`0x45c4a8`–`0x45c4d3` -> `0x45b2ab`): `ctx.result = 5`, drops candidates, `result = 0`, `state = RETRY`.
@@ -83,7 +86,7 @@ All changes preserve `Saved::FORMAT == 18`, `PROTOCOL_VERSION == 12`, `crates/si
     - `play` (`0x45b51e` / `0x45b5ce` -> `0x45b5d4`–`0x45b5dd`): `ctx.time = 0`, `state = RETRY`.
     - `give_feedback` (`0x45afb2` -> `0x45aee4`): keeps `state = FAILED`, skips `WORD_72` and `FEEDBACK`.
   - `0x589d47` (`route_result`) returns only `0`, `1`, or `2`; `0x45c38e` (`route_to_slot`) returns only `0`, `1`, `2`, or `Sit`.
-- **Port:** Ported all five state-machine/facing edge cases and all five `PushTree`-returns-`false` fallbacks in `go_to_slot.rs` (while keeping `enter_on`'s `Trap::Unsupported` when a BHAV requests more parameters than the caller's argument buffer holds, which reads out of bounds in `0x47484a`). Replaced integer return codes with typed `RouteResult` (`animator.rs`) and `SlotRoute` (`routing/slot.rs`) enums, eliminating the unreachable `Trap::Unsupported` arms in `look_towards.rs` and `go_to_slot.rs`.
+- **Port:** Ported all six state-machine/facing edge cases and all five `PushTree`-returns-`false` fallbacks in `go_to_slot.rs` (while keeping `enter_on`'s `Trap::Unsupported` when a BHAV requests more parameters than the caller's argument buffer holds, which reads out of bounds in `0x47484a`). Replaced integer return codes with typed `RouteResult` (`animator.rs`) and `SlotRoute` (`routing/slot.rs`) enums, eliminating the unreachable `Trap::Unsupported` arms in `look_towards.rs` and `go_to_slot.rs`.
 
 ### 9. Burn Missing Fire Type Early-Exit Ordering (`0x44d9d6`, `0x440b44`)
 

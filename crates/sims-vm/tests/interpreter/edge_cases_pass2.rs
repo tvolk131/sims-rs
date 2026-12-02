@@ -352,11 +352,11 @@ fn go_to_relative_invalid_facing_returns_false() {
 
 #[test]
 fn go_to_slot_empty_path_under_way_and_unknown_state_end_route_cleanly() {
-    // 1. UNDER_WAY (state 10) with an empty path transitions to INTERRUPTED ->
-    // FAILED -> end_route (Ok(false), 0x45b303 -> 0x45b2f7).
-    // 2. Unknown primitive_state (e.g. 99) transitions to FAILED -> end_route
-    // (Ok(false), 0x45aef0 -> 0x45b6a4).
-    for saved_state in [10i32, 99] {
+    // 1. UNDER_WAY (state 3) with byte_78 = true and an empty path hits
+    // 0x45b303 -> 0x45b2f7 (INTERRUPTED -> plays "end_route" -> FAILED).
+    // 2. Unknown primitive_state outside 0..=20 (e.g. 21, -1) hits 0x45aef0 ->
+    // 0x45b6a4 (FAILED -> end_route, no "end_route" sound).
+    for (saved_state, expect_end_route_sound) in [(3i32, true), (21, false), (-1, false)] {
         let mut fx = Fixture::new();
         fx.sim_mut().position = [40, 40, 1];
         fx.lamp_mut().position = [40, 40, 1];
@@ -385,7 +385,7 @@ fn go_to_slot_empty_path_under_way_and_unknown_state_end_route_cleanly() {
             saved: [40, 40],
             word_68: 0,
             start: [40, 40, 0],
-            byte_78: false,
+            byte_78: true,
             objects: [0; 2],
             byte_84: false,
             result: 0,
@@ -410,14 +410,254 @@ fn go_to_slot_empty_path_under_way_and_unknown_state_end_route_cleanly() {
         fx.thread(SIM, 4096, &[]);
         fx.sim_mut().stack[0].stack_object = LAMP as i16;
         fx.sim_mut().stack[0].primitive_state = saved_state;
-        let interpreter = sims_vm::Interpreter::new(&fx.program, &fx.catalog, fx.stream);
+        let sounds = std::cell::RefCell::new(Vec::new());
+        let mut interpreter = sims_vm::Interpreter::new(&fx.program, &fx.catalog, fx.stream);
+        interpreter.sounds = Some(&sounds);
         assert_eq!(
             interpreter.turn(&mut fx.world, SIM, 100),
             Ok(Status::Returned(false)),
             "saved_state {saved_state}"
         );
         assert!(fx.world.routing.routes[&SIM].contexts.is_empty());
+        let played_end_route = sounds.borrow().iter().any(|e| {
+            matches!(
+                e,
+                sims_vm::SoundEvent::Play { name, .. } if name == "end_route"
+            )
+        });
+        assert_eq!(
+            played_end_route, expect_end_route_sound,
+            "saved_state {saved_state}"
+        );
     }
+}
+
+#[test]
+fn go_to_slot_state_13_waits_up_to_15_ticks_and_respects_interruption() {
+    // 0x45b5e2..0x45b6a3: state 13 pushes "route waiting animation" while
+    // elapsed < 15, clears ctx.time and returns to CANDIDATES once elapsed >= 15,
+    // and fails with result 4 if interrupted.
+    let make_fx = |ticks: u32, start_time: i32, with_wait_tree: bool, interrupted: bool| {
+        let mut fx = Fixture::new();
+        fx.world.ticks = ticks;
+        fx.sim_mut().position = [40, 40, 1];
+        fx.sim_mut().data[8] = 0; // if CANDIDATES is reached, transitions LOST -> FAILED
+        fx.lamp_mut().position = [40, 40, 1];
+        fx.world.animators.insert(SIM, sims_sim::animator::LOADED);
+        if with_wait_tree {
+            const WAIT_BHAV: u16 = 4310;
+            fx.add(
+                SIM_FILE,
+                WAIT_BHAV,
+                shaped(
+                    0x8002,
+                    0,
+                    1,
+                    0,
+                    vec![
+                        assign(scope::PARAMETERS, 0, scope::LITERAL, 10, 1),
+                        ins(0, RETURN_TRUE, RETURN_FALSE, [0; 8]),
+                    ],
+                ),
+            );
+            fx.program
+                .libraries
+                .get_mut(&SIM_FILE)
+                .unwrap()
+                .names
+                .insert(WAIT_BHAV, "route waiting animation".to_owned());
+        }
+        if interrupted {
+            let person = fx.sim_mut().person.as_mut().unwrap();
+            person.data[71] = 0;
+            person.queue.insert(
+                0,
+                sims_formats::saved_objects::Interaction {
+                    flags: 2,
+                    ..person.active.clone()
+                },
+            );
+        }
+        let ctx = Context {
+            person: SIM,
+            target: LAMP,
+            slot: RouteSlot {
+                offset: [0; 3],
+                number: 0,
+                standing: 1,
+                sitting: 0,
+                ground: 0,
+                flags: 0,
+                snap_target: -1,
+                proximity: [16; 3],
+                gradient: 0x3e40_0000,
+                facing: -2,
+                resolution: 16,
+            },
+            candidates: Vec::new(),
+            chosen: -1,
+            best: -1,
+            word_58: 0,
+            time: start_time,
+            saved: [40, 40],
+            word_68: 0,
+            start: [40, 40, 0],
+            byte_78: true,
+            objects: [0; 2],
+            byte_84: false,
+            result: 0,
+            word_8c: 0,
+            byte_8e: false,
+            word_94: 0,
+            limit: 16,
+            action: 0,
+        };
+        fx.world.routing.routes.insert(
+            SIM,
+            Route {
+                contexts: vec![ctx],
+                path: Vec::new(),
+            },
+        );
+        fx.add(
+            SIM_FILE,
+            4096,
+            tree(vec![ins(45, RETURN_TRUE, RETURN_FALSE, [0; 8])]),
+        );
+        fx.thread(SIM, 4096, &[]);
+        fx.sim_mut().stack[0].stack_object = LAMP as i16;
+        fx.sim_mut().stack[0].primitive_state = 13;
+        fx
+    };
+
+    // 1. Elapsed < 15 with WAIT_TREE pushes it and yields (preserving state 13
+    // and setting ctx.time = ticks).
+    let mut fx = make_fx(100, 0, true, false);
+    let interpreter = sims_vm::Interpreter::new(&fx.program, &fx.catalog, fx.stream);
+    assert_eq!(
+        interpreter.turn(&mut fx.world, SIM, 100),
+        Ok(Status::Yielded)
+    );
+    assert_eq!(fx.sim().stack.len(), 2);
+    assert_eq!(fx.sim().stack[0].primitive_state, 13);
+    assert_eq!(fx.world.routing.routes[&SIM].contexts[0].time, 100);
+
+    // 2. Elapsed >= 15 does not push WAIT_TREE; clears ctx.time and returns to
+    // CANDIDATES (which here sees data[8] & 8 == 0 and ends cleanly).
+    let mut fx = make_fx(115, 100, true, false);
+    let interpreter = sims_vm::Interpreter::new(&fx.program, &fx.catalog, fx.stream);
+    assert_eq!(
+        interpreter.turn(&mut fx.world, SIM, 100),
+        Ok(Status::Returned(false))
+    );
+    assert_eq!(fx.sim().person.as_ref().unwrap().data[62], 1);
+
+    // 3. Interrupted fails with result 4 without pushing WAIT_TREE.
+    let mut fx = make_fx(100, 0, true, true);
+    let interpreter = sims_vm::Interpreter::new(&fx.program, &fx.catalog, fx.stream);
+    assert_eq!(
+        interpreter.turn(&mut fx.world, SIM, 100),
+        Ok(Status::Returned(false))
+    );
+    assert_eq!(fx.sim().person.as_ref().unwrap().data[62], 4);
+}
+
+#[test]
+fn run_tree_by_name_declines_kind_4_negative_entry_and_empty_tree_in_all_modes() {
+    // 0x474917 / 0x474921 / 0x44bc3b / 0x474ada: in modes 0, 1, and 2, a
+    // kind-4 BHAV with negative temp 0 or an empty BHAV branches false cleanly;
+    // mode 2 must not write RAN_TREE to the parent frame on rejection.
+    const KIND4_TREE: u16 = 4320;
+    const EMPTY_TREE: u16 = 4321;
+    for (target_tree, tree_name, behavior) in [
+        (
+            KIND4_TREE,
+            "Kind4Target",
+            shaped(
+                0x8002,
+                4,
+                1,
+                0,
+                vec![assign(scope::TEMPS, 7, scope::LITERAL, 1, RETURN_TRUE)],
+            ),
+        ),
+        (EMPTY_TREE, "EmptyTarget", shaped(0x8002, 0, 0, 0, vec![])),
+    ] {
+        for mode in [0u8, 1, 2] {
+            let mut fx = Fixture::new();
+            fx.add(LAMP_FILE, target_tree, behavior.clone());
+            fx.program
+                .libraries
+                .get_mut(&LAMP_FILE)
+                .unwrap()
+                .names
+                .insert(target_tree, tree_name.to_owned());
+            fx.program
+                .libraries
+                .get_mut(&SIM_FILE)
+                .unwrap()
+                .strings
+                .insert(300, vec![tree_name.to_owned()]);
+            let [t0, t1] = 300u16.to_le_bytes();
+            fx.add(
+                SIM_FILE,
+                4096,
+                tree(vec![
+                    ins(28, 1, 2, [t0, t1, 0, 0, 1, mode, 0, 0]),
+                    assign(scope::TEMPS, 5, scope::LITERAL, 1, RETURN_TRUE),
+                    assign(scope::TEMPS, 5, scope::LITERAL, 2, RETURN_FALSE),
+                ]),
+            );
+            fx.sim_mut().temps[0] = -1;
+            fx.lamp_mut().temps[0] = -1;
+            fx.thread(SIM, 4096, &[]);
+            fx.sim_mut().stack[0].stack_object = LAMP as i16;
+            let interpreter = sims_vm::Interpreter::new(&fx.program, &fx.catalog, fx.stream);
+            // Step once on opcode 28 to verify primitive_state stays 0 in mode 2.
+            assert_eq!(
+                interpreter.step(&mut fx.world, SIM),
+                Ok(Status::Running),
+                "{tree_name} mode {mode}"
+            );
+            assert_eq!(
+                fx.sim().stack.len(),
+                1,
+                "{tree_name} mode {mode} must not push"
+            );
+            assert_eq!(
+                fx.sim().stack[0].primitive_state,
+                0,
+                "{tree_name} mode {mode} must not set RAN_TREE"
+            );
+            assert_eq!(
+                fx.sim().stack[0].node,
+                2,
+                "{tree_name} mode {mode} must branch false"
+            );
+            assert_eq!(
+                interpreter.turn(&mut fx.world, SIM, 100),
+                Ok(Status::Returned(false)),
+                "{tree_name} mode {mode}"
+            );
+            assert_eq!(fx.sim().temps[5], 2, "{tree_name} mode {mode}");
+        }
+    }
+}
+
+#[test]
+fn program_tree_rejects_semi_global_ids_above_0x2328() {
+    // 0x40215f..0x402180: GetFile returns null for tree IDs above 0x2328 (9000).
+    let mut fx = Fixture::new();
+    fx.add(SEMI_FILE, 0x2328, tree(vec![]));
+    fx.add(SEMI_FILE, 0x2329, tree(vec![]));
+    assert!(matches!(
+        fx.program.tree(LAMP_FILE, 0x2328),
+        sims_vm::Tree::Behavior(_, _)
+    ));
+    assert!(matches!(
+        fx.program.tree(LAMP_FILE, 0x2329),
+        sims_vm::Tree::Missing
+    ));
 }
 
 #[test]
