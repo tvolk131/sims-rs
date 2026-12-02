@@ -1789,8 +1789,13 @@ fn stmt_blocks(s: &V2Stmt) -> Vec<&[V2Stmt]> {
             ..
         } => vec![then_body, else_body],
         V2Stmt::Match { arms, .. } => arms.iter().map(|a| a.body.as_slice()).collect(),
-        // The diverging `{ ..; return ..; }` branches of `let x = if .. / match ..`.
-        V2Stmt::Let { init, .. } => crate::v2::specialize::init_blocks(init),
+        // The diverging `{ ..; return ..; }` branches of `let x = if .. / match ..`, plus any
+        // closure bodies in `let _ = Anim::...play_events(|ev| { ... });`.
+        V2Stmt::Let { init, .. } => {
+            let mut out = crate::v2::specialize::init_blocks(init);
+            out.extend(crate::v2::specialize::closure_bodies(init));
+            out
+        }
         V2Stmt::Expr { expr, .. } => crate::v2::specialize::closure_bodies(expr),
         _ => Vec::new(),
     }
@@ -4761,7 +4766,11 @@ impl FileLinter<'_> {
                 other => {
                     // A loop body goes back to its test.
                     let looped = matches!(other, V2Stmt::While { .. } | V2Stmt::ForEach { .. });
-                    let has_closure = matches!(other, V2Stmt::Expr { expr, .. } if !crate::v2::specialize::closure_bodies(expr).is_empty());
+                    let has_closure = matches!(
+                        other,
+                        V2Stmt::Expr { expr, .. } | V2Stmt::Let { init: expr, .. }
+                            if !crate::v2::specialize::closure_bodies(expr).is_empty()
+                    );
                     let block = matches!(other, V2Stmt::WithLock { .. } | V2Stmt::Defer { .. })
                         || has_closure;
                     let cancel_loop = matches!(
@@ -4774,7 +4783,7 @@ impl FileLinter<'_> {
                     self.in_block += usize::from(block);
                     self.in_cancel_loop += usize::from(cancel_loop);
                     let before = self.scope();
-                    if let V2Stmt::Expr { expr, .. } = other {
+                    if let V2Stmt::Expr { expr, .. } | V2Stmt::Let { init: expr, .. } = other {
                         let mut params = Vec::new();
                         walk_expr(expr, &mut |x| {
                             if let V2Expr::Closure { param, .. } = x {
@@ -10154,7 +10163,7 @@ fn jumps_out(list: &[V2Stmt]) -> bool {
                 Some(l) => !labels.contains(l),
             },
             V2Stmt::Defer { .. } => false,
-            V2Stmt::Expr { expr, .. }
+            V2Stmt::Expr { expr, .. } | V2Stmt::Let { init: expr, .. }
                 if !crate::v2::specialize::closure_bodies(expr).is_empty() =>
             {
                 false
@@ -10290,6 +10299,57 @@ fn first_unassigned_read(
             }
             return;
         }
+        // `Rel::...try_get(&mut x)?` exits on false, so it always writes `x` on fallthrough;
+        // a bare `Rel::...try_get(&mut x)` without `?` (or outside an `if`/`while` true branch)
+        // may return false without writing `x`.
+        if let V2Expr::Try { inner, .. } = e
+            && let Some(chain) = crate::v2::lower::extract_builder_chain(inner)
+            && chain.noun == "Rel"
+            && chain.terminal == "try_get"
+            && chain
+                .terminal_args
+                .iter()
+                .any(|a| matches!(&a.value, V2Expr::MutRef { inner, .. } if is_ident(inner, name)))
+        {
+            for a in chain.ctor_args {
+                expr_events(&a.value, name, user, out);
+            }
+            for &(_, margs, _, _) in &chain.modifiers {
+                for a in margs {
+                    expr_events(&a.value, name, user, out);
+                }
+            }
+            for a in chain.terminal_args {
+                if !matches!(&a.value, V2Expr::MutRef { inner, .. } if is_ident(inner, name)) {
+                    expr_events(&a.value, name, user, out);
+                }
+            }
+            out.push(Event::Write);
+            return;
+        }
+        if let Some(chain) = crate::v2::lower::extract_builder_chain(e)
+            && chain.noun == "Rel"
+            && chain.terminal == "try_get"
+            && chain
+                .terminal_args
+                .iter()
+                .any(|a| matches!(&a.value, V2Expr::MutRef { inner, .. } if is_ident(inner, name)))
+        {
+            for a in chain.ctor_args {
+                expr_events(&a.value, name, user, out);
+            }
+            for &(_, margs, _, _) in &chain.modifiers {
+                for a in margs {
+                    expr_events(&a.value, name, user, out);
+                }
+            }
+            for a in chain.terminal_args {
+                if !matches!(&a.value, V2Expr::MutRef { inner, .. } if is_ident(inner, name)) {
+                    expr_events(&a.value, name, user, out);
+                }
+            }
+            return;
+        }
         // Call arguments are evaluated before the call writes any `&mut name` out-parameter.
         if let V2Expr::Call { callee, args, .. } = e {
             expr_events(callee, name, user, out);
@@ -10386,14 +10446,14 @@ fn first_unassigned_read(
                     stmt_events(body, true, cx, &mut events);
                     deferred_write |= nested && events.iter().any(|e| matches!(e, Event::Write));
                 }
-                // `Rel::...get(&mut x)` / `.try_get(&mut x)` writes `x` only when it returns true
-                // (a missing row returns false first), and a bare statement goes on either way: no
-                // sure write. As `Rel::...try_get(&mut x)?;` or a test it is one.
+                // `Rel::...try_get(&mut x)` writes `x` only when it returns true (a missing row
+                // returns false without touching `x`), while `Rel::...get(&mut x)` creates a
+                // missing row and always writes `x` on normal exit. A bare `try_get` statement or
+                // `let _ = ...` goes on either way: no sure write.
                 V2Stmt::Expr { expr, .. } | V2Stmt::Let { init: expr, .. }
                     if !matches!(s, V2Stmt::Let { name: n, .. } if n != "_")
-                        && crate::v2::lower::extract_builder_chain(expr).is_some_and(|c| {
-                            c.noun == "Rel" && matches!(c.terminal, "get" | "try_get")
-                        }) =>
+                        && crate::v2::lower::extract_builder_chain(expr)
+                            .is_some_and(|c| c.noun == "Rel" && c.terminal == "try_get") =>
                 {
                     if let Some(chain) = crate::v2::lower::extract_builder_chain(expr) {
                         for a in chain.ctor_args {
@@ -10412,11 +10472,69 @@ fn first_unassigned_read(
                         }
                     }
                 }
+                // `if [!]Rel::...try_get(&mut x) [&& rhs] { then } else { else }`:
+                // `x` is initialized only on the true edge of `try_get`, not the false edge,
+                // and after the `if` only when the false branch leaves or also writes `x`.
+                V2Stmt::If {
+                    cond,
+                    then_body,
+                    else_body,
+                    ..
+                } if extract_rel_try_get(cond, name).is_some() => {
+                    let (chain, negated) = extract_rel_try_get(cond, name).unwrap();
+                    for a in chain.ctor_args {
+                        expr_events(&a.value, name, user, out);
+                    }
+                    for &(_, margs, _, _) in &chain.modifiers {
+                        for a in margs {
+                            expr_events(&a.value, name, user, out);
+                        }
+                    }
+                    for a in chain.terminal_args {
+                        if !matches!(&a.value, V2Expr::MutRef { inner, .. } if is_ident(inner, name))
+                        {
+                            expr_events(&a.value, name, user, out);
+                        }
+                    }
+                    let false_branch = if negated { then_body } else { else_body };
+                    let mut false_events = Vec::new();
+                    stmt_events(false_branch, true, cx, &mut false_events);
+                    if let Some(Event::Read(at)) = false_events.first() {
+                        out.push(Event::Read(*at));
+                    }
+                    let false_leaves = !false_branch.is_empty()
+                        && !cx.raw_edges
+                        && false_branch.iter().any(stmt_leaves);
+                    if false_leaves || matches!(false_events.first(), Some(Event::Write)) {
+                        out.push(Event::Write);
+                    }
+                }
+                // `while Rel::...try_get(&mut x) { body }`: `x` is written on entry to `body`,
+                // but may remain unwritten after the loop exits on iteration 0.
+                V2Stmt::While { cond, .. }
+                    if matches!(extract_rel_try_get(cond, name), Some((_, false))) =>
+                {
+                    let (chain, _) = extract_rel_try_get(cond, name).unwrap();
+                    for a in chain.ctor_args {
+                        expr_events(&a.value, name, user, out);
+                    }
+                    for &(_, margs, _, _) in &chain.modifiers {
+                        for a in margs {
+                            expr_events(&a.value, name, user, out);
+                        }
+                    }
+                    for a in chain.terminal_args {
+                        if !matches!(&a.value, V2Expr::MutRef { inner, .. } if is_ident(inner, name))
+                        {
+                            expr_events(&a.value, name, user, out);
+                        }
+                    }
+                }
                 other => {
                     for e in stmt_exprs(other) {
                         expr_events(e, name, user, out);
                     }
-                    if let V2Stmt::Expr { expr, .. } = other {
+                    if let V2Stmt::Expr { expr, .. } | V2Stmt::Let { init: expr, .. } = other {
                         let mut closures = Vec::new();
                         walk_expr(expr, &mut |x| {
                             if let V2Expr::Closure { param, body, .. } = x {
@@ -10426,6 +10544,11 @@ fn first_unassigned_read(
                         for (param, body) in closures {
                             if param != name {
                                 stmt_events(body, true, cx, out);
+                            }
+                        }
+                        if let V2Stmt::Let { init, .. } = other {
+                            for b in crate::v2::specialize::init_blocks(init) {
+                                stmt_events(b, true, cx, out);
                             }
                         }
                     } else {
@@ -10449,6 +10572,42 @@ fn first_unassigned_read(
         if deferred_write {
             out.push(Event::Write);
         }
+    }
+    fn extract_rel_try_get<'a>(
+        cond: &'a V2Expr,
+        name: &str,
+    ) -> Option<(crate::v2::lower::BuilderChain<'a>, bool)> {
+        let matches_try_get = |e: &'a V2Expr| {
+            crate::v2::lower::extract_builder_chain(e).filter(|c| {
+                c.noun == "Rel"
+                    && c.terminal == "try_get"
+                    && c.terminal_args.iter().any(|a| {
+                        matches!(&a.value, V2Expr::MutRef { inner, .. } if is_ident(inner, name))
+                    })
+            })
+        };
+        if let Some(c) = matches_try_get(cond) {
+            return Some((c, false));
+        }
+        if let V2Expr::Unary {
+            op: V2UnaryOp::Not,
+            inner,
+            ..
+        } = cond
+            && let Some(c) = matches_try_get(inner)
+        {
+            return Some((c, true));
+        }
+        if let V2Expr::Binary {
+            lhs,
+            op: V2BinOp::And,
+            ..
+        } = cond
+            && let Some(c) = matches_try_get(lhs)
+        {
+            return Some((c, false));
+        }
+        None
     }
     struct Cx<'a> {
         name: &'a str,
@@ -10543,7 +10702,9 @@ fn jumps_to(list: &[V2Stmt], label: &str) -> bool {
             l == label
         }
         V2Stmt::Defer { .. } => false,
-        V2Stmt::Expr { expr, .. } if !crate::v2::specialize::closure_bodies(expr).is_empty() => {
+        V2Stmt::Expr { expr, .. } | V2Stmt::Let { init: expr, .. }
+            if !crate::v2::specialize::closure_bodies(expr).is_empty() =>
+        {
             false
         }
         V2Stmt::Block { label: l, .. } if l == label => false,
@@ -10597,7 +10758,7 @@ fn jumps_out_of_loop(body: &[V2Stmt], own: Option<&str>, raw_edges: bool) -> boo
                 V2Stmt::Break { label: Some(l), .. } => !inside(l),
                 V2Stmt::Continue { label: Some(l), .. } => !inside(l) && own != Some(l.as_str()),
                 V2Stmt::Continue { label: None, .. } | V2Stmt::Defer { .. } => false,
-                V2Stmt::Expr { expr, .. }
+                V2Stmt::Expr { expr, .. } | V2Stmt::Let { init: expr, .. }
                     if !crate::v2::specialize::closure_bodies(expr).is_empty() =>
                 {
                     false

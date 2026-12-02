@@ -654,8 +654,8 @@ fn builtins_that_write_a_local_assign_it() {
 
 #[test]
 fn relationship_reads_into_its_value_local() {
-    // `Rel::from_me().get(&mut n)` / `.try_get(&mut n)` reads the number into the local.
-    for flags in ["0", "1", "SOME_FLAGS"] {
+    // `Rel::from_me().get(&mut n)` creates a missing row and always writes `n`.
+    for flags in ["0", "8", "SOME_FLAGS"] {
         let source = sim_tree(&format!(
             "        let n: i16;\n        Rel::from_me().flags({flags}).local(0).get(&mut n);\n        self.level = n;"
         ));
@@ -664,16 +664,32 @@ fn relationship_reads_into_its_value_local() {
         } else {
             source
         };
-        // A call statement goes on when the row is missing (false, `n` unwritten).
+        none(&source, "uninitialized_local_read");
+        none(&source, "unused_decl");
+    }
+    // `Rel::from_me().try_get(&mut n)` leaves `n` unwritten when the row is missing.
+    for flags in ["0", "8", "SOME_FLAGS"] {
+        let source = sim_tree(&format!(
+            "        let n: i16;\n        Rel::from_me().flags({flags}).local(0).try_get(&mut n);\n        self.level = n;"
+        ));
+        let source = if flags == "SOME_FLAGS" {
+            source.replace("object \"", "const SOME_FLAGS = 0;\nobject \"")
+        } else {
+            source
+        };
+        // A bare try_get goes on when the row is missing (false, `n` unwritten).
         one(&source, "uninitialized_local_read");
         none(&source, "unused_decl");
-        // As `?` or a test, the read follows a true result, which wrote `n`.
+        // As `?` or inside the true branch, the read follows a true result, which wrote `n`.
         for form in [
             format!(
                 "Rel::from_me().flags({flags}).local(0).try_get(&mut n)?;\n        self.level = n;"
             ),
             format!(
                 "if Rel::from_me().flags({flags}).local(0).try_get(&mut n) {{\n            self.level = n;\n        }}"
+            ),
+            format!(
+                "if !Rel::from_me().flags({flags}).local(0).try_get(&mut n) {{\n            return false;\n        }}\n        self.level = n;"
             ),
         ] {
             let source = sim_tree(&format!("        let n: i16;\n        {form}"));
@@ -684,6 +700,16 @@ fn relationship_reads_into_its_value_local() {
             };
             none(&source, "uninitialized_local_read");
         }
+        // Reading after an `if try_get(&mut n) {}` join where the false edge falls through warns.
+        let join_src = sim_tree(&format!(
+            "        let n: i16;\n        if Rel::from_me().flags({flags}).local(0).try_get(&mut n) {{}}\n        self.level = n;"
+        ));
+        let join_src = if flags == "SOME_FLAGS" {
+            join_src.replace("object \"", "const SOME_FLAGS = 0;\nobject \"")
+        } else {
+            join_src
+        };
+        one(&join_src, "uninitialized_local_read");
     }
     // With flag 4 it writes the relationship from the local: a read.
     one(

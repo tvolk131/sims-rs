@@ -507,7 +507,11 @@ pub(super) fn stmt_bodies(s: &V2Stmt) -> Vec<&[V2Stmt]> {
             ..
         } => vec![then_body, else_body],
         V2Stmt::Match { arms, .. } => arms.iter().map(|a| a.body.as_slice()).collect(),
-        V2Stmt::Let { init, .. } => init_blocks(init),
+        V2Stmt::Let { init, .. } => {
+            let mut out = init_blocks(init);
+            out.extend(closure_bodies(init));
+            out
+        }
         V2Stmt::Expr { expr, .. } => closure_bodies(expr),
         _ => vec![],
     }

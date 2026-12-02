@@ -1696,7 +1696,7 @@ fn lifter_phase2_dead_temp_random_and_locals_from_zero() {
     }
     check_fmt_and_lint("synth_random_widget_beh", &beh_report.source);
     assert!(
-        !beh_report.source.contains("random_into(temp["),
+        !beh_report.source.contains("random(&mut temp["),
         "expected dead random(&mut temp[0], 5) to be eliminated in behavioral mode:\n{}",
         beh_report.source
     );

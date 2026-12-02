@@ -26,10 +26,11 @@ impl<'a> TreeLowerer<'a> {
                 let V2Expr::Ident(_, name) = callee.as_ref() else {
                     return Ok(None);
                 };
-                let is_prelude_verb = self
-                    .env
-                    .lookup_fn(&self.owner_module, name, self.in_object_scope)
-                    .is_some_and(|(m, _, local)| !local && m == "std::prelude");
+                let is_prelude_verb = self.resolve_callable(callee, *cspan)?.is_none()
+                    && self
+                        .env
+                        .lookup_fn(&self.owner_module, name, self.in_object_scope)
+                        .is_some_and(|(m, _, local)| !local && m == "std::prelude");
                 if !is_prelude_verb && self.user_callable_named(callee, *cspan)? {
                     return Ok(None);
                 }

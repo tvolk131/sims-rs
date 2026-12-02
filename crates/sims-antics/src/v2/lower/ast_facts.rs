@@ -432,7 +432,12 @@ pub(super) fn stmts_have_return(stmts: &[V2Stmt]) -> bool {
             ..
         } => stmts_have_return(then_body) || stmts_have_return(else_body),
         V2Stmt::Match { arms, .. } => arms.iter().any(|a| stmts_have_return(&a.body)),
-        V2Stmt::Let { init, .. } => init_blocks(init).into_iter().any(stmts_have_return),
+        V2Stmt::Let { init, .. } => {
+            init_blocks(init).into_iter().any(stmts_have_return)
+                || super::specialize::closure_bodies(init)
+                    .into_iter()
+                    .any(stmts_have_return)
+        }
         _ => false,
     })
 }
@@ -465,7 +470,12 @@ pub(super) fn stmts_return_through_loop(stmts: &[V2Stmt]) -> bool {
             stmts_return_through_loop(body)
         }
         V2Stmt::LetSome { else_body, .. } => stmts_return_through_loop(else_body),
-        V2Stmt::Let { init, .. } => init_blocks(init).into_iter().any(stmts_return_through_loop),
+        V2Stmt::Let { init, .. } => {
+            init_blocks(init).into_iter().any(stmts_return_through_loop)
+                || super::specialize::closure_bodies(init)
+                    .into_iter()
+                    .any(stmts_have_return)
+        }
         _ => false,
     })
 }

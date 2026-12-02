@@ -389,7 +389,13 @@ impl<'a> TreeLowerer<'a> {
                     ),
                 )),
             },
-            "PlaySound" => Ok(Some(self.format_play_sound_builder(chain)?.0)),
+            "PlaySound" => {
+                let (prim, on_self) = self.format_play_sound_builder(chain)?;
+                if on_self && self.self_stack_target() != "stack_obj" {
+                    return Ok(None);
+                }
+                Ok(Some(prim))
+            }
             "SetToNext" => Ok(Some(self.format_set_to_next_builder(chain)?)),
             "PushInteraction" => Ok(Some(self.format_push_interaction_builder(chain)?)),
             "RunTreeByName" => Ok(Some(self.format_run_tree_by_name_builder(chain)?)),
@@ -1101,7 +1107,22 @@ impl<'a> TreeLowerer<'a> {
             None => 0,
         };
         let extra_flags = match extra_flags_arg {
-            Some(a) => self.eval_builtin_int(&a.value, "Rel flags", 0, 255)?,
+            Some(a) => {
+                let f = self.eval_builtin_int(&a.value, "Rel flags", 0, 255)?;
+                if f & 0x01 != 0 {
+                    return Err(Error::at(
+                        a.span,
+                        "Rel::flags() cannot set bit 0x01 (fail-if-missing); use '.try_get()' or '.try_set()' instead",
+                    ));
+                }
+                if !legacy && f & 0x04 != 0 {
+                    return Err(Error::at(
+                        a.span,
+                        "Rel::flags() cannot set bit 0x04 (write); use '.set()' or '.try_set()' instead",
+                    ));
+                }
+                f
+            }
             None => 0,
         };
         let (write, fail_if_missing, val_arg) = match chain.terminal {
@@ -1182,6 +1203,17 @@ impl<'a> TreeLowerer<'a> {
                 }
             } else {
                 let inner = require_mut_ref(val_arg, "Rel::legacy() output")?;
+                if let V2Expr::Ident(ispan, name) = inner
+                    && let Some(Binding::BhavParam { index, .. }) = self.lookup_var(name)
+                {
+                    return Err(Error::at(
+                        *ispan,
+                        format!(
+                            "Rel::legacy().{}(): parameter '{name}' is immutable; write its word with '&mut param[{index}]'",
+                            chain.terminal
+                        ),
+                    ));
+                }
                 match self.builtin_param_index(inner)? {
                     Some(idx) => i64::from(idx),
                     None => {

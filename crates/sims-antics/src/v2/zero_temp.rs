@@ -782,7 +782,6 @@ fn is_temp_independent_builtin(name: &str) -> bool {
             | "old_relationship"
             | "alter_budget"
             | "random"
-            | "random_into"
             | "inc_lt"
             | "dec_gt"
             | "Some"
@@ -4274,9 +4273,10 @@ fn stmt_temp_live_in_ctx(s: &V2Stmt, ctx: LiveCtx, env: &BehBlockEnv<'_>) -> u8 
                 other => other,
             };
             if let V2Expr::Call { callee, args, .. } = call
-                && matches!(callee.as_ref(), V2Expr::Ident(_, n) if n == "random_into")
+                && matches!(callee.as_ref(), V2Expr::Ident(_, n) if n == "random")
                 && args.len() == 2
-                && let Some(k) = bare_temp_index(&args[0].value)
+                && let V2Expr::MutRef { inner, .. } = &args[0].value
+                && let Some(k) = bare_temp_index(inner)
                 && eval_lit_i64(&args[1].value).is_some_and(|v| v != 0)
             {
                 return live_out & !(1u8 << k);
@@ -4955,7 +4955,7 @@ fn collect_behavioral_block_edits(
                             let q = if is_try { "?" } else { "" };
                             edits.push(BehavioralTempEdit {
                                 range: rand_range.start..next_range.end,
-                                text: format!("random_into({dst_text}, {range_text}){q};"),
+                                text: format!("random(&mut {dst_text}, {range_text}){q};"),
                                 needs_local: false,
                             });
                             continue;

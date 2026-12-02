@@ -1441,7 +1441,7 @@ impl<'a> TreeLowerer<'a> {
         let place = require_mut_ref(out_arg, "distance_to / Distance::into")?;
         self.reject_read_only_sim_slot(place)?;
         self.check_place_mutable(place, out_arg.span, "write distance into 'self'")?;
-        let lval = self.resolve_lvalue(place)?;
+        let mut lval = self.resolve_borrowed_lvalue(place)?;
         if !i16_like(lval.value_type()) {
             return Err(Error::at(
                 out_arg.span,
@@ -1450,6 +1450,57 @@ impl<'a> TreeLowerer<'a> {
                     self.env.display_value_type(lval.value_type())
                 ),
             ));
+        }
+        let args_may_move_cursor = self.expr_may_move_cursor(&target_arg.value)
+            || from_arg.is_some_and(|a| self.expr_may_move_cursor(&a.value));
+        let args_may_mutate = !self.is_pure_single_operand(&target_arg.value)
+            || from_arg.is_some_and(|a| !self.is_pure_single_operand(&a.value));
+        // Hold the borrowed object handle and any dynamic index before evaluating `target`/`from`
+        // (and before `get_distance_to` overwrites `temp[n]`), mirroring `&mut` helper arguments.
+        if let LValue::Direct { air, ty } = &lval
+            && air != "stack_obj"
+            && reads_stack_obj(air)
+            && args_may_move_cursor
+        {
+            let snap = self.fresh("dist_out_obj");
+            self.emit_let(&snap, "stack_obj");
+            self.stack_cell_refs.push(snap.clone());
+            lval = LValue::ForeignCell {
+                obj_air: snap,
+                cell: air.clone(),
+                setup: None,
+                ty: ty.clone(),
+            };
+        } else {
+            match &mut lval {
+                LValue::ForeignAttr { obj_air, .. } | LValue::ForeignCell { obj_air, .. } => {
+                    let is_cursor = obj_air == "stack_obj";
+                    let needs_snap = (is_cursor && args_may_move_cursor)
+                        || (!is_cursor && obj_air != "__self_obj" && args_may_mutate);
+                    if needs_snap {
+                        let snap = self.fresh("dist_out_obj");
+                        self.emit_let(&snap, obj_air);
+                        if is_cursor {
+                            self.stack_cell_refs.push(snap.clone());
+                        }
+                        *obj_air = snap;
+                    }
+                }
+                LValue::Direct { .. } => {}
+            }
+        }
+        if let LValue::ForeignCell {
+            setup: Some(setup), ..
+        } = &mut lval
+            && let Some(idx) = setup
+                .strip_prefix("temp[0] := ")
+                .and_then(|r| r.strip_suffix(';'))
+            && idx.parse::<i16>().is_err()
+            && (args_may_mutate || idx.starts_with("temp["))
+        {
+            let snap = self.fresh("dist_out_idx");
+            self.emit_let(&snap, idx);
+            *setup = format!("temp[0] := {snap};");
         }
         let temp = self.emit_get_distance_to(target_arg, from_arg, temp_arg)?;
         self.emit_lvalue_assign(&lval, V2AssignOp::Set, &format!("temp[{temp}]"))

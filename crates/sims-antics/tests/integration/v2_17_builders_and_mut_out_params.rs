@@ -520,3 +520,313 @@ object "Lift Roundtrip Builders" {
         report.source
     );
 }
+
+#[test]
+fn round1_review_p1_and_p2_regressions() {
+    // P1-1a: `distance_to(&mut stack_obj.attr[0], select(other, entry))` snapshots the borrowed
+    // stack_obj handle BEFORE `select` moves `stack_obj` to `entry`, so it writes to `other`,
+    // never to `entry` (even under `&self`).
+    let src_p1_1a = r#"
+fn select(ret: ObjectId, move_to: ObjectId) -> ObjectId {
+    stack_obj = move_to;
+    ret
+}
+object "Dist Alias Probe" {
+    guid: 0x7E00_0451;
+    state n: i16;
+    #[bhav(id = 4096)]
+    fn check(&self, sim: Sim) {
+        let entry: ObjectId = self;
+        let other: ObjectId = sim;
+        stack_obj = other;
+        distance_to(&mut stack_obj.attr[0], select(other, entry));
+    }
+}
+"#;
+    let expanded = sims_antics::v2::expand_v2_source_to_objects(
+        "dist_alias.antics",
+        src_p1_1a,
+        &PackResolverConfig::default(),
+    )
+    .expect("dist_alias compiles");
+    let air = &expanded[0].air_source;
+    assert!(
+        air.contains("__dist_out_obj"),
+        "expected snapshot of borrowed stack_obj before cursor-moving target:\n{air}"
+    );
+    // P1-1b: `distance_to(&mut sim.person[temp[0]], stack_obj)` rejects temp-indexed destination
+    // because `get_distance_to` overwrites `temp[0]` before the store.
+    let err_p1_1b = compile_err(
+        r#"
+object "Dist Temp Index Probe" {
+    guid: 0x7E00_0452;
+    #[bhav(id = 4096)]
+    fn check(&mut self, sim: Sim) {
+        distance_to(&mut sim.person[temp[0]], stack_obj);
+    }
+}
+"#,
+    );
+    assert!(
+        err_p1_1b.contains("constant")
+            || err_p1_1b.contains("borrow")
+            || err_p1_1b.contains("index"),
+        "expected temp-indexed destination refusal, got: {err_p1_1b}"
+    );
+
+    // P1-2: `Rel::flags(...)` rejects bit 0x04 (write) on modern Rel and bit 0x01
+    // (fail-if-missing) on all Rel forms so getters cannot silently write or alter missing-row
+    // behavior.
+    let err_rel_write = compile_err(
+        r#"
+object "Rel Flag Write" {
+    guid: 0x7E00_0453;
+    #[bhav(id = 4096)]
+    fn probe(&mut self, sim: Sim) {
+        let mut score: i16 = 0;
+        Rel::from_me().flags(4).get(&mut score);
+    }
+}
+"#,
+    );
+    assert!(
+        err_rel_write.contains("0x04"),
+        "expected 0x04 write-bit refusal, got: {err_rel_write}"
+    );
+    let err_rel_missing = compile_err(
+        r#"
+object "Rel Flag Missing" {
+    guid: 0x7E00_0454;
+    #[bhav(id = 4096)]
+    fn probe(&mut self, sim: Sim) {
+        let mut score: i16 = 0;
+        Rel::from_me().flags(1).get(&mut score);
+    }
+}
+"#,
+    );
+    assert!(
+        err_rel_missing.contains("0x01"),
+        "expected 0x01 fail-if-missing refusal, got: {err_rel_missing}"
+    );
+
+    // P1-3: `PlaySound::new(ding).on(self).play()` inside positive and negated conditions saves
+    // and restores `stack_obj` around `__self_obj` when the Sim tree moves `stack_obj`.
+    let src_p1_3 = r#"
+object "PlaySound Cond Probe" {
+    guid: 0x7E00_0455;
+    state n: i16;
+    const ding: Sound = Sound::preset("ui_click");
+    #[bhav(id = 4096)]
+    fn probe(&mut self, sim: Sim) {
+        SetToNext::all().step();
+        if PlaySound::new(ding).on(self).play() {
+            self.n = 1;
+        }
+        if !PlaySound::new(ding).on(self).play() {
+            self.n = 2;
+        }
+    }
+}
+"#;
+    let expanded = sims_antics::v2::expand_v2_source_to_objects(
+        "play_sound_cond.antics",
+        src_p1_3,
+        &PackResolverConfig::default(),
+    )
+    .expect("play_sound_cond compiles");
+    let air = &expanded[0].air_source;
+    assert_eq!(
+        air.matches("stack_obj := __self_obj;").count(),
+        4,
+        "expected both positive and negated PlaySound conditions (plus 2 self.n writes) to switch stack_obj to __self_obj:\n{air}"
+    );
+
+    // P1-4: `let _ = Anim::...play_events(|event| { SetToNext::all().step(); });` tracks cursor
+    // movement inside the closure body so a following `self.graphic = 1;` writes to `__self_obj`.
+    let src_p1_4 = r#"
+object "Discard Closure Cursor Probe" {
+    guid: 0x7E00_0456;
+    #[bhav(id = 4096)]
+    fn probe(&mut self, sim: Sim) {
+        let _ = Anim::new(1).table(1).play_events(|event| {
+            SetToNext::all().step();
+        });
+        self.graphic = 1;
+    }
+}
+"#;
+    let expanded = sims_antics::v2::expand_v2_source_to_objects(
+        "discard_closure.antics",
+        src_p1_4,
+        &PackResolverConfig::default(),
+    )
+    .expect("discard_closure compiles");
+    let air = &expanded[0].air_source;
+    assert!(
+        air.contains("let __self_obj = stack_obj;") && air.contains("stack_obj := __self_obj;"),
+        "expected cursor save and self switch after discarded play_events closure:\n{air}"
+    );
+
+    // P2-1: `Rel::legacy().get(&mut score)` rejects immutable named BHAV parameter `score`, while
+    // `Rel::legacy().get(&mut param[0])` compiles cleanly.
+    let err_p2_1 = compile_err(
+        r#"
+object "Legacy Rel Param Mut" {
+    guid: 0x7E00_0457;
+    #[bhav(id = 4096)]
+    fn probe(&mut self, sim: Sim, score: i16) {
+        Rel::from_me().legacy().get(&mut score);
+    }
+}
+"#,
+    );
+    assert!(
+        err_p2_1.contains("immutable") && err_p2_1.contains("&mut param[0]"),
+        "expected immutable named param refusal, got: {err_p2_1}"
+    );
+    compile_ok(
+        r#"
+object "Legacy Rel Explicit Param" {
+    guid: 0x7E00_0458;
+    #[bhav(id = 4096)]
+    fn probe(&mut self, sim: Sim, score: i16) {
+        Rel::from_me().legacy().get(&mut param[0]);
+    }
+}
+"#,
+    );
+
+    // P2-2: A user BHAV named `route_to` shadows `std::prelude::route_to` during specialization
+    // too, so argument evaluation order is preserved (arg 0 evaluated before arg 1's `if`).
+    let src_p2_2 = r#"
+object "Shadow Prelude Bhav" {
+    guid: 0x7E00_0459;
+    #[bhav(id = 4100, context = inherit)]
+    fn route_to(a: i16, b: i16) {}
+    #[bhav(id = 4096)]
+    fn caller(&mut self) {
+        route_to(1 / temp[0], if stack_obj.attr[2] > 0 { 1 } else { 2 });
+    }
+}
+"#;
+    let expanded = sims_antics::v2::expand_v2_source_to_objects(
+        "shadow_prelude.antics",
+        src_p2_2,
+        &PackResolverConfig::default(),
+    )
+    .expect("shadow_prelude compiles");
+    let air = &expanded[0].air_source;
+    let caller = &air[air.find("tree 4096").expect("caller tree")..];
+    let div_pos = caller.find("/= temp[0]").expect("arg 0 division");
+    let cmp_pos = caller.find("stack.attr[2] > 0").expect("arg 1 if");
+    assert!(
+        div_pos < cmp_pos,
+        "arg 0 must evaluate before arg 1's condition for shadowing BHAV:\n{caller}"
+    );
+
+    // P2-3: `Rel::get(&mut x)` initializes `x`; `if Rel::try_get(&mut x) {}` does not.
+    let rel_get_src = r#"
+object "Rel Init Get" {
+    guid: 0x7E00_045A;
+    #[bhav(id = 4096)]
+    fn probe(&mut self, sim: Sim) -> bool {
+        let x: i16;
+        Rel::from_me().get(&mut x);
+        x > 0
+    }
+}
+"#;
+    let diags_get = lint_v2_source(rel_get_src, "rel_get.antics").expect("lint ok");
+    assert!(
+        !diags_get
+            .iter()
+            .any(|d| d.rule == "uninitialized_local_read"),
+        "Rel::get(&mut x) always writes x on normal exit: {diags_get:?}"
+    );
+    let rel_try_join_src = r#"
+object "Rel Init Try Join" {
+    guid: 0x7E00_045B;
+    #[bhav(id = 4096)]
+    fn probe(&mut self, sim: Sim) -> bool {
+        let x: i16;
+        if Rel::from_me().try_get(&mut x) {}
+        x > 0
+    }
+}
+"#;
+    let diags_try = lint_v2_source(rel_try_join_src, "rel_try.antics").expect("lint ok");
+    assert!(
+        diags_try
+            .iter()
+            .any(|d| d.rule == "uninitialized_local_read"),
+        "expected uninitialized_local_read after empty `if Rel::try_get(&mut x) {{}}`: {diags_try:?}"
+    );
+
+    // P2-4: Zero-temp behavioral rewrite of `random(&mut temp[0], 5); dst = temp[0];` with a
+    // tracked local destination emits `random(&mut dst, 5)` (not removed `random_into`) and
+    // compiles + proves equivalent.
+    let src_p2_4 = r#"
+object "ZeroTemp Random Local" {
+    guid: 0x7E00_045C;
+    interaction "Roll" {
+        run(&mut self, sim) {
+            #[slot(0)] let dst: i16 = 0;
+            random(&mut temp[0], 5)?;
+            dst = temp[0];
+            temp[0] = 0;
+            if dst > 2 {
+                return true;
+            }
+            return false;
+        }
+    }
+}
+"#;
+    let bytes = compile_ok(src_p2_4);
+    let iff = Iff::parse(bytes).expect("parse iff");
+    let report = decompile_iff_to_v2_report(
+        &iff,
+        &DecompileV2Options {
+            behavioral: true,
+            ..DecompileV2Options::default()
+        },
+    )
+    .expect("beh lift ok");
+    assert!(report.compiled, "beh lift must compile:\n{}", report.source);
+    assert!(
+        !report.source.contains("random_into("),
+        "must never emit removed random_into:\n{}",
+        report.source
+    );
+    assert!(
+        !report.source.contains("random(&mut temp["),
+        "expected dead temp[0] in random to fold directly into local:\n{}",
+        report.source
+    );
+    assert!(
+        report.source.contains("random(&mut "),
+        "expected folded random(&mut local, 5):\n{}",
+        report.source
+    );
+
+    // P2-5: `Reach::new(0).run()` works both as an `if` condition and as a `bool` binding.
+    compile_ok(
+        r#"
+object "Reach Cond Probe" {
+    guid: 0x7E00_045D;
+    state n: i16;
+    #[bhav(id = 4096)]
+    fn probe(&mut self, sim: Sim) {
+        if Reach::new(0).run() {
+            self.n = 1;
+        }
+        let ok: bool = Reach::new(0).moves().run();
+        if !ok {
+            self.n = 2;
+        }
+    }
+}
+"#,
+    );
+}
