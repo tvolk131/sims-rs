@@ -660,8 +660,9 @@ fn single_arg_in_place_arith_staging_is_zero_local_and_alias_sound() {
     }
 
     #[bhav(id = 4300, label = "Store", locals = 0)]
-    fn store(&mut self, #[temp(0)] x: i16) {
+    fn store(&mut self, #[temp(0)] x: i16) -> bool {
         self.out1 = x;
+        return true;
     }
 
     #[bhav(id = 4301, label = "CallClean", locals = 0)]
@@ -744,12 +745,13 @@ fn lifter_stage1_folds_extern_private_params_value_returns_and_expressions() {
     }
 
     #[bhav(id = 4301, label = "UseY")]
-    fn use_y(&mut self) {
+    fn use_y(&mut self) -> bool {
         self.x = temp[1];
+        return true;
     }
 
     #[bhav(id = 4302, label = "ComputeVal")]
-    fn compute_val(&self) {
+    fn compute_val(&self) -> bool {
         if self.x == 0 {
             return false;
         }
@@ -1009,8 +1011,9 @@ fn round1_review_regressions() {
     }
 
     #[bhav(id = 4300, label = "Sink")]
-    fn sink(&mut self, #[temp(0)] x: i16) {
+    fn sink(&mut self, #[temp(0)] x: i16) -> bool {
         self.n = x;
+        return true;
     }
 
     #[bhav(id = 4301, label = "RawTarget")]
@@ -1045,8 +1048,9 @@ fn round1_review_regressions() {
     }
 
     #[bhav(id = 4300, label = "Sink")]
-    fn sink(&mut self, #[temp(0)] x: i16) {
+    fn sink(&mut self, #[temp(0)] x: i16) -> bool {
         self.n = x;
+        return true;
     }
 
     #[bhav(id = 4301, label = "Show")]

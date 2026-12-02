@@ -1652,7 +1652,7 @@ fn lifter_phase2_dead_temp_random_and_locals_from_zero() {
 
     impl Object {
         #[id(4096)]
-        fn run(&mut self) {
+        fn run(&mut self) -> bool {
             if !self.roll_and_store() {
                 return false;
             }
@@ -1739,7 +1739,7 @@ fn lifter_phase2_lever3_passthrough_and_multiexit_ret_temp_k() {
 
     impl Object {
         #[id(4096)]
-        fn run(&mut self) {
+        fn run(&mut self) -> bool {
             self.compute_band()?;
             self.attr_0 = temp[1];
             temp[0] = self.attr_0;

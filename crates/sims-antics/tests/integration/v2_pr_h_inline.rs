@@ -24,7 +24,7 @@ fn source(helpers: &str, args: &str, body: &str) -> String {
     const TEST_GUID = 0x7F40_0502;
     {helpers}
     #[bhav(id = {PROBE}, label = "Probe")]
-    fn probe{args} {{
+    fn probe{args} -> bool {{
         {body}
     }}
 }}
@@ -434,7 +434,11 @@ fn guid_parameters_forward_literals_and_default_consts() {
             "found 'TEST_GUID'",
         ),
     ] {
-        let src = source("fn use_guid(g: Guid) {}", "", body);
+        let src = source(
+            "fn use_guid(g: Guid) {}",
+            "",
+            &format!("{body} return true;"),
+        );
         let err = compile_v2_source("inline.antics", &src, &cfg).expect_err("invalid Guid");
         assert!(err.message.contains(expected), "{err}");
     }

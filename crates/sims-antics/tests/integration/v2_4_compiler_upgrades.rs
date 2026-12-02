@@ -46,13 +46,23 @@ fn tree_lines(air: &str, name: &str) -> Vec<String> {
 /// A synthetic object: `head` (meta fields), `items` as members, then a Sim tree `t` (id 4200)
 /// with `attrs` added to its `#[bhav(..)]` and `body`.
 fn obj(head: &str, items: &str, attrs: &str, body: &str) -> String {
+    let is_bool = body.contains("return ");
+    let ret = if is_bool { " -> bool" } else { "" };
+    let tail = if is_bool
+        && !body.trim_end().ends_with("return true;")
+        && !body.trim_end().ends_with("return false;")
+    {
+        " return true;"
+    } else {
+        ""
+    };
     format!(
         r#"object "V2.4 Probe" {{
     guid: 0x7F40_02E0;
     {head}
     state n: i16;
     {items}
-    #[bhav(id = 4200{attrs})] fn t(&mut self, sim: Sim) {{ {body} }}
+    #[bhav(id = 4200{attrs})] fn t(&mut self, sim: Sim){ret} {{ {body}{tail} }}
 }}
 "#
     )
@@ -302,7 +312,7 @@ mod option_alias_observability {
     fn an_indexed_tree_keeps_its_copy() {
         // A kind-4 tree is entered at a numbered node: dropping the copy would move them.
         let c = compile(&object(&format!(
-            "    #[bhav(id = 4200, kind = 4)] fn a(&mut self, entry: i16) {{ {BODY} }}\n    #[bhav(id = 4201, kind = 4)] fn b(&mut self, entry: i16) {{ {MANUAL} }}"
+            "    #[bhav(id = 4200, kind = 4)] fn a(&mut self, entry: i16) -> bool {{ {BODY} return true; }}\n    #[bhav(id = 4201, kind = 4)] fn b(&mut self, entry: i16) -> bool {{ {MANUAL} return true; }}"
         )));
         assert_eq!(nodes(&c, 4200), nodes(&c, 4201));
     }
@@ -311,7 +321,7 @@ mod option_alias_observability {
     fn a_bottom_frame_keeps_its_only_word() {
         // Create Object writes word 0 of a new object's bottom frame.
         let c = compile(&object(&format!(
-            "    impl Object {{ fn run(&mut self) {{ {BODY} }} }}"
+            "    impl Object {{ fn run(&mut self) -> bool {{ {BODY} return true; }} }}"
         )));
         let main = c
             .behaviors
@@ -326,7 +336,7 @@ mod option_alias_observability {
         // `observe` reads the frame word `seed` left, which `produce`'s copy overwrites.
         let members = |produce: &str| {
             format!(
-                "    impl Object {{ fn run(&mut self) {{ self.seed(7); self.produce(1); self.observe(1); }} }}\n    #[bhav(id = 4200)] fn produce(&mut self, x: i16) {{ {produce} }}\n    #[bhav(id = 4201, locals = 1)] fn observe(&mut self, x: i16) {{ temp[7] = local[0]; }}\n    #[bhav(id = 4202, locals = 1)] fn seed(&mut self, x: i16) {{ raw {{ local[0] := param[0]; }} }}"
+                "    impl Object {{ fn run(&mut self) {{ self.seed(7); self.produce(1); self.observe(1); }} }}\n    #[bhav(id = 4200)] fn produce(&mut self, x: i16) -> bool {{ {produce} return true; }}\n    #[bhav(id = 4201, locals = 1)] fn observe(&mut self, x: i16) {{ temp[7] = local[0]; }}\n    #[bhav(id = 4202, locals = 1)] fn seed(&mut self, x: i16) {{ raw {{ local[0] := param[0]; }} }}"
             )
         };
         let a = compile(&object(&members(BODY)));
@@ -340,7 +350,7 @@ mod option_alias_observability {
         // A sibling tree's dialog may show a word this tree's frame left behind.
         let members = |produce: &str| {
             format!(
-                "    #[bhav(id = 4200)] fn produce(&mut self, x: i16) {{ {produce} }}\n    #[bhav(id = 4201)] fn show(&mut self, x: i16) {{ Dialog::ok(\"T\", \"Value: $Local:0\").show(); }}"
+                "    #[bhav(id = 4200)] fn produce(&mut self, x: i16) -> bool {{ {produce} return true; }}\n    #[bhav(id = 4201)] fn show(&mut self, x: i16) {{ Dialog::ok(\"T\", \"Value: $Local:0\").show(); }}"
             )
         };
         let a = compile(&object(&members(BODY)));
@@ -362,7 +372,7 @@ object "V2.4 Probe" {{
     state n: i16;
     state m: i16;
     extern mod loose {{ #[id(8201)] fn w(a: i16, b: i16, c: i16, d: i16, e: i16, f: i16, g: i16) -> Result; }}
-    #[bhav(id = 4200)] fn t(&mut self, sim: Sim) {{ {body} }}
+    #[bhav(id = 4200)] fn t(&mut self, sim: Sim) -> bool {{ {body} return true; }}
 }}
 "#
             )

@@ -1935,18 +1935,30 @@ impl Parser {
                     format!("lifecycle hook '{name}' takes only '&self' or '&mut self'"),
                 ));
             }
-            if self.peek().kind == TokenKind::Arrow {
-                return Err(Error::at(
-                    self.span(),
-                    format!("lifecycle hook '{name}' cannot declare a return type"),
-                ));
-            }
+            let returns_bool = if self.eat(&TokenKind::Arrow) {
+                let ret_span = self.span();
+                let ty = self.parse_type()?;
+                if ty != V2Type::Bool {
+                    return Err(Error::at(
+                        ret_span,
+                        format!(
+                            "lifecycle hook '{name}' can only return 'bool' (found '{}')",
+                            ty.display_name()
+                        ),
+                    ));
+                }
+                true
+            } else {
+                false
+            };
             let pinned_id = attrs.id.map(|(_, id)| id);
-            let (body, frame) = self.parse_tree_body(attrs.frame.clone(), Self::parse_block)?;
+            let (body, frame) =
+                self.parse_tree_body(attrs.frame.clone(), |p| p.parse_fn_body(returns_bool))?;
             hooks.push(LifecycleBlock {
                 span: kw_span,
                 kind,
                 receiver,
+                returns_bool,
                 pinned_id,
                 frame,
                 body,

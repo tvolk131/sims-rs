@@ -120,12 +120,12 @@ mod air {
     #[test]
     fn a_body_that_always_returns_is_unchanged() {
         for body in [
-            "fn f(&mut self) { if self.m == 1 { self.n = 1; return false; } self.n = 2; return true; }",
-            "fn f(&mut self) { defer { self.m = 1; } self.n = 2; return true; }",
+            "fn f(&mut self) -> bool { if self.m == 1 { self.n = 1; return false; } self.n = 2; return true; }",
+            "fn f(&mut self) -> bool { defer { self.m = 1; } self.n = 2; return true; }",
             // The passes fold these to a body that always returns and drop the `return true;`
             // v2 adds (or leave it with no node of its own): the flag goes nowhere.
-            "fn f(&mut self) { if true { self.n = 3; return false; } }",
-            "fn f(&mut self) { while 1 == 1 { self.n = 3; return false; } }",
+            "fn f(&mut self) -> bool { if true { self.n = 3; return false; } return true; }",
+            "fn f(&mut self) -> bool { while 1 == 1 { self.n = 3; return false; } return true; }",
         ] {
             assert_eq!(
                 nodes(
@@ -222,7 +222,7 @@ mod refusals {
         const RUNS_ON: &str = "can run on into the final 'return true;'";
         for body in [
             "fn f(&mut self) { self.n = 4; }",
-            "fn f(&mut self) { self.n = 4; if self.m == 1 { return false; } }",
+            "fn f(&mut self) -> bool { self.n = 4; if self.m == 1 { return false; } }",
             "fn f(&mut self) { defer { self.m = 1; } self.n = 2; }",
             "fn f(&mut self) { raw { @a: expr(my.attr[0] := 1); } }",
         ] {

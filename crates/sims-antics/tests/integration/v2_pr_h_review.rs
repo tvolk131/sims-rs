@@ -792,7 +792,7 @@ fn slot_pins_come_from_live_code_and_leave_call_targets_alone() {
     let air = expand(
         "slot_call.antics",
         &obj(r#"    #[bhav]
-    fn __slot3_x_0(&mut self) { return true; }
+    fn __slot3_x_0(&mut self) -> bool { return true; }
     #[bhav]
     fn a(&mut self) {
         #[slot(3)] let x = 7;
@@ -941,13 +941,13 @@ fn exhaustion_restores_follow_writes_and_paths() {
         "temp[3] := stack_obj;",
     ));
     for body in [
-        "raw { stack_obj := 9; } return true;",
+        "raw { stack_obj := 9; } return;",
         "if item.attr[0] == 1 { temp[1] = 1; } raw { subroutine(4300); }",
     ] {
         let air = expand(
             "cursor_quiet.antics",
             &obj(&format!(
-                "    #[bhav(id = 4300)]\n    fn b(&mut self) {{ return true; }}\n    #[bhav]\n    fn a(&mut self, sim: Sim) {{\n        for item in lot.objects() {{ {body} }} else {{ gosub_found_action(); }}\n    }}"
+                "    #[bhav(id = 4300)]\n    fn b(&mut self) -> bool {{ return true; }}\n    #[bhav]\n    fn a(&mut self, sim: Sim) {{\n        for item in lot.objects() {{ {body} }} else {{ gosub_found_action(); }}\n    }}"
             )),
         );
         let body = tree(&air, "a");
@@ -1000,7 +1000,7 @@ fn subroutine_targets_keep_slot_names() {
     let air = expand(
         "slot_subroutine.antics",
         &obj(r#"    #[bhav]
-    fn __slot3_x_0(&mut self) { return true; }
+    fn __slot3_x_0(&mut self) -> bool { return true; }
     #[bhav]
     fn a(&mut self) {
         #[slot(3)] let x = 1;
@@ -1070,7 +1070,7 @@ fn exhaustion_restores_skip_reads_unreachable_code_and_calls() {
         let air = expand(
             "cursor_quiet.antics",
             &obj(&format!(
-                "    #[bhav(id = 4300)]\n    fn b(&mut self) {{ return true; }}\n    #[bhav]\n    fn a(&mut self, sim: Sim) {{\n        for item in lot.objects() {{\n            {body}\n        }} else {{ gosub_found_action(); }}\n    }}"
+                "    #[bhav(id = 4300)]\n    fn b(&mut self) -> bool {{ return true; }}\n    #[bhav]\n    fn a(&mut self, sim: Sim) {{\n        for item in lot.objects() {{\n            {body}\n        }} else {{ gosub_found_action(); }}\n    }}"
             )),
         );
         let body = tree(&air, "a");

@@ -496,7 +496,9 @@ fn lower_object_with(
                         note_lifecycle_frame(label, b.frame.clone())?;
                         let blk = OwnedStmtBlock {
                             owner_module: owner_mod.to_owned(),
+                            span: b.span,
                             receiver: b.receiver,
+                            returns_bool: b.returns_bool,
                             stmts: b.body.clone(),
                         };
                         match b.kind {
@@ -1340,26 +1342,42 @@ fn lower_object_with(
                 SelfReceiver::Ref
             }
         };
-        for (name, label, id, recv) in [
+        let blocks_returns_bool = |blocks: &[OwnedStmtBlock]| blocks.iter().any(|b| b.returns_bool);
+        for (name, label, id, recv, returns_bool) in [
             (
                 "init",
                 "Init",
                 (!init_blocks.is_empty()).then_some(init_id),
                 init_recv,
+                blocks_returns_bool(&init_blocks),
             ),
             (
                 "run",
                 "Main",
                 main_block.is_some().then_some(main_id),
                 run_recv,
+                main_block.as_ref().is_some_and(|b| b.returns_bool),
             ),
-            ("load", "Load", load_id, blocks_recv(&load_blocks)),
-            ("reset", "Reset", reset_id, blocks_recv(&reset_blocks)),
+            (
+                "load",
+                "Load",
+                load_id,
+                blocks_recv(&load_blocks),
+                blocks_returns_bool(&load_blocks),
+            ),
+            (
+                "reset",
+                "Reset",
+                reset_id,
+                blocks_recv(&reset_blocks),
+                blocks_returns_bool(&reset_blocks),
+            ),
             (
                 "cleanup",
                 "Cleanup",
                 cleanup_id,
                 blocks_recv(&cleanup_blocks),
+                blocks_returns_bool(&cleanup_blocks),
             ),
         ] {
             let Some(id) = id else {
@@ -1382,7 +1400,11 @@ fn lower_object_with(
                     context: CallContext::ObjectSelf,
                     receiver: recv,
                     params: Vec::new(),
-                    ret: ResolvedReturnAbi::Bool,
+                    ret: if returns_bool {
+                        ResolvedReturnAbi::Bool
+                    } else {
+                        ResolvedReturnAbi::Void
+                    },
                     frame_args: Some(args),
                 })
             };
@@ -1391,8 +1413,12 @@ fn lower_object_with(
         env
     };
 
-    // 8. Emit all trees into `trees_air` first so inline dialog strings interned into
-    // `env.dialog_strings` are complete before we emit the STR# 301 table at the top!
+    // 8. Validate definite initialization of object-local helper methods, then emit all trees
+    // into `trees_air` first so inline dialog strings interned into `env.dialog_strings` are
+    // complete before we emit the STR# 301 table at the top!
+    for (owner_mod, fn_decl) in env.local_fns.values() {
+        env.check_definite_init(&fn_decl.body, owner_mod, true)?;
+    }
     let mut trees_air = String::new();
 
     // 8c. Init tree.
@@ -1480,8 +1506,40 @@ fn lower_object_with(
             ctx.line(format!("my.attr[{}] := {rhs};", st.attr_index));
         }
         // Append template + object `impl Object { fn init(...) }` hooks, each in its own lexical/cleanup scope.
-        for blk in &init_blocks {
+        ctx.tree_display = Some("lifecycle hook 'init'".to_owned());
+        let init_returns_bool = init_blocks.iter().any(|b| b.returns_bool);
+        if init_returns_bool
+            && let Some(last) = init_blocks.last()
+            && !last.returns_bool
+        {
+            return Err(Error::at(
+                last.span,
+                "lifecycle hook 'init' inherits '-> bool' from a template; declare '-> bool' on the derived hook and return a boolean value on all control-flow paths",
+            ));
+        }
+        let init_always_returns = init_blocks
+            .iter()
+            .any(|b| stmts_always_return(&b.stmts, &env, &b.owner_module, true));
+        for (idx, blk) in init_blocks.iter().enumerate() {
+            let is_last = idx + 1 == init_blocks.len();
+            if init_returns_bool
+                && is_last
+                && !frame.empty
+                && !frame.no_trailing_return
+                && !init_always_returns
+            {
+                return Err(Error::at(
+                    blk.span,
+                    "lifecycle hook 'init' declares '-> bool' and must return a boolean value on all control-flow paths",
+                ));
+            }
+            ctx.return_mode = if init_returns_bool {
+                TreeReturnMode::Bool
+            } else {
+                TreeReturnMode::Void
+            };
             ctx.set_self_receiver(blk.receiver, "lifecycle hook 'init'");
+            env.check_definite_init(&blk.stmts, &blk.owner_module, true)?;
             ctx.with_owner_module(&blk.owner_module, |c| {
                 c.push_scope(ScopeFrame::block());
                 let r = c.lower_stmts(&blk.stmts);
@@ -1507,6 +1565,7 @@ fn lower_object_with(
     // 8d. Main tree (`impl Object { fn run(...) }`).
     {
         let mut ctx = TreeLowerer::new(&env, TreeContext::ObjectSelf, &resolved.module_id, false);
+        ctx.tree_display = Some("lifecycle hook 'run'".to_owned());
         let frame = lifecycle_frames.get("Main").cloned().unwrap_or_default();
         ctx.set_lifecycle_frame(&frame);
         ctx.explicit_stack_obj = main_block.as_ref().is_some_and(|b| {
@@ -1516,7 +1575,23 @@ fn lower_object_with(
             ExplicitStackOps::for_tree().in_stmts(&b.stmts, &env, &b.owner_module, true)
         });
         if let Some(blk) = &main_block {
+            if blk.returns_bool
+                && !frame.empty
+                && !frame.no_trailing_return
+                && !stmts_always_return(&blk.stmts, &env, &blk.owner_module, true)
+            {
+                return Err(Error::at(
+                    blk.span,
+                    "lifecycle hook 'run' declares '-> bool' and must return a boolean value on all control-flow paths",
+                ));
+            }
+            ctx.return_mode = if blk.returns_bool {
+                TreeReturnMode::Bool
+            } else {
+                TreeReturnMode::Void
+            };
             ctx.set_self_receiver(blk.receiver, "lifecycle hook 'run'");
+            env.check_definite_init(&blk.stmts, &blk.owner_module, true)?;
             ctx.with_owner_module(&blk.owner_module, |c| {
                 c.push_scope(ScopeFrame::block());
                 let r = c.lower_stmts(&blk.stmts);
@@ -1555,6 +1630,7 @@ fn lower_object_with(
             continue;
         };
         let mut ctx = TreeLowerer::new(&env, TreeContext::ObjectSelf, &resolved.module_id, false);
+        ctx.tree_display = Some(format!("lifecycle hook '{hook_name}'"));
         let frame = lifecycle_frames
             .get(tree_label)
             .cloned()
@@ -1568,8 +1644,43 @@ fn lower_object_with(
         ctx.reassigns_stack_obj = blocks
             .iter()
             .any(|b| stack_ops.in_stmts(&b.stmts, &env, &b.owner_module, true));
-        for blk in blocks {
+        let hook_returns_bool = blocks.iter().any(|b| b.returns_bool);
+        if hook_returns_bool
+            && let Some(last) = blocks.last()
+            && !last.returns_bool
+        {
+            return Err(Error::at(
+                last.span,
+                format!(
+                    "lifecycle hook '{hook_name}' inherits '-> bool' from a template; declare '-> bool' on the derived hook and return a boolean value on all control-flow paths"
+                ),
+            ));
+        }
+        let hook_always_returns = blocks
+            .iter()
+            .any(|b| stmts_always_return(&b.stmts, &env, &b.owner_module, true));
+        for (idx, blk) in blocks.iter().enumerate() {
+            let is_last = idx + 1 == blocks.len();
+            if hook_returns_bool
+                && is_last
+                && !frame.empty
+                && !frame.no_trailing_return
+                && !hook_always_returns
+            {
+                return Err(Error::at(
+                    blk.span,
+                    format!(
+                        "lifecycle hook '{hook_name}' declares '-> bool' and must return a boolean value on all control-flow paths"
+                    ),
+                ));
+            }
+            ctx.return_mode = if hook_returns_bool {
+                TreeReturnMode::Bool
+            } else {
+                TreeReturnMode::Void
+            };
             ctx.set_self_receiver(blk.receiver, format!("lifecycle hook '{hook_name}'"));
+            env.check_definite_init(&blk.stmts, &blk.owner_module, true)?;
             ctx.with_owner_module(&blk.owner_module, |c| {
                 c.push_scope(ScopeFrame::block());
                 let r = c.lower_stmts(&blk.stmts);
@@ -1676,6 +1787,7 @@ fn lower_object_with(
         for (pidx, fp) in func.decl.params.iter().enumerate() {
             ctx.bind_func_param(&fp.name, pidx, &fp.ty, fp.span)?;
         }
+        env.check_definite_init(&func.decl.body, &func.owner_module, true)?;
         ctx.lower_stmts(&func.decl.body)?;
         if !stmts_always_return(&func.decl.body, &env, &func.owner_module, true) {
             ctx.emit_all_cleanups()?;
@@ -1852,6 +1964,7 @@ fn lower_object_with(
             &inter.owner_module,
             true,
         ));
+        env.check_definite_init(&effective_run_body, &inter.owner_module, true)?;
         ctx.lower_stmts(&effective_run_body)?;
         if !stmts_always_return(&effective_run_body, &env, &inter.owner_module, true) {
             ctx.emit_all_cleanups()?;

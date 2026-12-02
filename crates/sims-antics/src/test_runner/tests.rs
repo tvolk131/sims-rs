@@ -1012,7 +1012,6 @@ mod harness_tests {
     fn bump(&mut self) {
         self.count += 1;
         play_sound(beep);
-        return true;
     }
 
     #[bhav(id = 4401, label = "Nap")]
@@ -1029,7 +1028,7 @@ mod harness_tests {
     }
 
     #[bhav(id = 4403, label = "Ask")]
-    fn ask(&mut self) {
+    fn ask(&mut self) -> bool {
         if g::probe() {
             return true;
         }
@@ -1042,7 +1041,7 @@ mod harness_tests {
     }
 
     #[bhav(id = 4405, label = "Pay")]
-    fn pay(&mut self) {
+    fn pay(&mut self) -> bool {
         if debit_funds(25) {
             return true;
         }
@@ -1520,13 +1519,11 @@ object "Runner Roomy" {
     fn raise(&mut self) {
         self.room_impact = 7;
         self.refresh(RefreshMode::RecountRoom);
-        return true;
     }
 
     #[bhav(id = 4501, label = "Quiet")]
     fn quiet(&mut self) {
         self.room_impact = 7;
-        return true;
     }
 
     #[bhav(id = 4502, label = "Later")]
@@ -1535,7 +1532,6 @@ object "Runner Roomy" {
         self.room_impact = 4;
         self.refresh(RefreshMode::RecountRoom);
         sleep(2);
-        return true;
     }
 }
 "#;
@@ -2043,7 +2039,6 @@ expect = { attrs = { count = 13 }, sim = { person = { 27 = 0 } } }
     fn remove_self(&mut self) {
         destroy_self(1);
         sleep(1);
-        return true;
     }
 }
 "#;
@@ -2955,7 +2950,7 @@ expect = { result = "yield" }
 
     impl Object {
         fn run(&mut self) {
-            return true;
+            return;
         }
     }
 
@@ -2977,7 +2972,7 @@ expect = { result = "yield" }
 
     impl Object {
         fn run(&mut self) {
-            return true;
+            return;
         }
     }
 }
@@ -3106,7 +3101,7 @@ expect = { result = true, turns = 0 }
     price: 1;
     sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
     impl Object {
-        fn run(&mut self) { return true; }
+        fn run(&mut self) { return; }
     }
     #[bhav(label = "Probe")]
     fn probe(&mut self) {
@@ -3306,7 +3301,7 @@ expect = { error = "tree 0x012c is missing", attrs = { checked = 2 } }
     price: 1;
     sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
     impl Object {
-        fn run(&mut self) { let Some(_) = CreateObject::new(0x7E007E26).at(6).spawn() else { return false; }; }
+        fn run(&mut self) -> bool { let Some(_) = CreateObject::new(0x7E007E26).at(6).spawn() else { return false; }; return true; }
     }
 }
 "#,
@@ -3339,7 +3334,7 @@ expect = { error = "tree 0x012c is missing", attrs = { checked = 2 } }
         let dir = scratch("idle-main-sibling");
         let (_, beta) = two_definitions_with(
             &dir,
-            "impl Object {\n    fn run(&mut self) {\n            return true;\n        }\n}",
+            "impl Object {\n    fn run(&mut self) {\n            return;\n        }\n}",
         );
         let path = dir.join("sibling.test.toml");
         std::fs::write(

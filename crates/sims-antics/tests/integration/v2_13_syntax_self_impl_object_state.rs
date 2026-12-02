@@ -70,8 +70,9 @@ object "Demo Lamp" from Base {
 
     impl Object {
         #[id(4096)]
-        fn init(&mut self) {
+        fn init(&mut self) -> bool {
             self.extra = 2;
+            return true;
         }
 
         #[id(4097)]
@@ -179,7 +180,7 @@ object "Demo Lamp" from Base {
         report.source
     );
     assert!(
-        report.source.contains("fn init(&mut self) {"),
+        report.source.contains("fn init(&mut self) -> bool {"),
         "{}",
         report.source
     );
@@ -189,12 +190,12 @@ object "Demo Lamp" from Base {
         report.source
     );
     assert!(
-        report.source.contains("fn bump(&mut self) {"),
+        report.source.contains("fn bump(&mut self) -> bool {"),
         "{}",
         report.source
     );
     assert!(
-        report.source.contains("fn read_only(&self) {"),
+        report.source.contains("fn read_only(&self) -> bool {"),
         "{}",
         report.source
     );
@@ -623,8 +624,9 @@ object "Mut Enforcement" {{
     guid: 0x7F95_0011;
     #[slot(0)] state attr_0: i16;
     impl Object {
-        fn init(&self) {
+        fn init(&self) -> bool {
             temp[0] = self.attr_0;
+            return true;
         }
     }
     #[bhav] fn check(&self) {
@@ -1202,12 +1204,13 @@ fn round1_review_regressions_exhaustive() {
             self.obj_caller()?;
         }
     }
-    #[bhav(id = 4300, context = inherit)] fn shared() {
+    #[bhav(id = 4300, context = inherit)] fn shared() -> bool {
         me.attr[0] = 1;
         stack_obj.attr[0] = 2;
+        return true;
     }
-    #[bhav(id = 4301)] fn obj_caller(&mut self) { shared()?; }
-    #[bhav(id = 4302)] fn sim_caller(&mut self, sim: Sim) { temp[0] = sim.age; shared()?; }
+    #[bhav(id = 4301)] fn obj_caller(&mut self) -> bool { shared()?; return true; }
+    #[bhav(id = 4302)] fn sim_caller(&mut self, sim: Sim) -> bool { temp[0] = sim.age; shared()?; return true; }
     interaction "Use" {
         run(&mut self, sim) {
             temp[0] = sim.age;
@@ -1256,18 +1259,21 @@ fn round1_review_regressions_exhaustive() {
         }
 
         #[id(4100)]
-        fn load(&mut self) {
+        fn load(&mut self) -> bool {
             self.count = 2;
+            return true;
         }
 
         #[id(4101)]
-        fn reset(&mut self) {
+        fn reset(&mut self) -> bool {
             self.count = 3;
+            return true;
         }
 
         #[id(4102)]
-        fn cleanup(&mut self) {
+        fn cleanup(&mut self) -> bool {
             self.count = 4;
+            return true;
         }
     }
 

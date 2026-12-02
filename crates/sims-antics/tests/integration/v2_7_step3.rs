@@ -308,7 +308,7 @@ fn an_animation_handler_with_no_cleanup_writes_panic() {
     let source = r#"object "V2.7 Step3 Handler Panic" {
     guid: 0x7E00_0332;
     #[bhav(id = 4300, locals = 0)]
-    fn t(&mut self) {
+    fn t(&mut self) -> bool {
         Anim::new(1).events(1).play_events(|event| {
             if event == 101 {
                 self.attr[0] += 1;

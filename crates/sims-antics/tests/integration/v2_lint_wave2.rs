@@ -106,11 +106,11 @@ fn the_rule_table_lists_the_wave_2_rules() {
 
 #[test]
 fn set_to_next_dest_reads_the_cursor_it_steps() {
-    // Set To Next starts from the cursor in `dest:`: an unassigned local there reads 0.
+    // Set To Next starts from the cursor in `dest:`: an unassigned local is now a compile error.
     let source = tree(
         "        let c: ObjectId;\n        while SetToNext::person().step(&mut c) {\n            self.level += 1;\n        }",
     );
-    assert!(compiles(&source));
+    assert!(!compiles(&source));
     let d = one(&source, "uninitialized_local_read");
     assert_eq!(d.line, line_of(&source, "&mut c"));
     // Read by the step itself, so never unused, even with no other read.
@@ -127,7 +127,7 @@ fn set_to_next_dest_reads_the_cursor_it_steps() {
 fn set_to_next_dest_writes_the_next_cursor() {
     // Assigned first, stepped, then read: nothing to report.
     let source = tree(
-        "        let c: i16;\n        c = 0;\n        SetToNext::person().step(&mut c);\n        self.level = c;",
+        "        let c: i16 = 0;\n        SetToNext::person().step(&mut c);\n        self.level = c;",
     );
     assert!(compiles(&source));
     clean(&source);
@@ -929,8 +929,6 @@ fn the_initialization_help_keeps_the_declared_type() {
     let d = one(&source, "uninitialized_local_read");
     assert_eq!(
         d.help.as_deref(),
-        Some(
-            "assign it before this read, or initialize it: `let x: ObjectId = 0;` (one more node)"
-        )
+        Some("assign it on all paths before this read, or initialize it: `let x: ObjectId = 0;`")
     );
 }

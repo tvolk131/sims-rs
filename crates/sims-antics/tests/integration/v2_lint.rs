@@ -592,16 +592,26 @@ fn uninitialized_local_read_before_assignment_is_flagged() {
     );
     let d = one(&source, "uninitialized_local_read");
     assert_eq!(d.line, line_of(&source, "self.level = x;"));
-    assert!(d.message.contains("before anything assigns it"), "{d:?}");
+    assert!(
+        d.message.contains("may be read before it is initialized"),
+        "{d:?}"
+    );
     none(&source, "unused_decl");
-    // Assigned on some path first, or through `&mut`: not flagged.
-    none(
+    // Assigned on only one branch or passed to a user `&mut` helper: now flagged under strict definite-init.
+    one(
         &tree("        let x: i16;\n        if self.level > 1 { x = 1; }\n        self.level = x;"),
         "uninitialized_local_read",
     );
-    none(
+    one(
         &obj(
             "    fn put(v: &mut i16) { *v = 2; }\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.mode = Mode::Off;\n        let x: i16;\n        put(&mut x);\n        self.level = x;\n    }",
+        ),
+        "uninitialized_local_read",
+    );
+    // Assigned on all paths first: clean.
+    none(
+        &tree(
+            "        let x: i16;\n        if self.level > 1 { x = 1; } else { x = 2; }\n        self.level = x;",
         ),
         "uninitialized_local_read",
     );

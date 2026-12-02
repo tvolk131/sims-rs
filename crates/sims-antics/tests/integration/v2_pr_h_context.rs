@@ -106,10 +106,11 @@ fn both_callers_inherit_their_live_stack_object_with_no_wrapper() {
         shared_probe()?;
     }
     #[bhav(id = 4202, context = inherit)]
-    fn shared_probe() {
+    fn shared_probe() -> bool {
         stack_obj.attr[3] = me.data[4];
         stack_obj = me.slot[0];
         if stack_obj == 0 { return false; }
+        return true;
     }
 "#);
     let air = expand("inherited.antics", &src);
@@ -149,13 +150,14 @@ fn both_callers_inherit_their_live_stack_object_with_no_wrapper() {
 fn inherited_tree_preserves_raw_layout_and_ordinary_abi() {
     let src = obj(r#"
     #[bhav(id = 4200, context = inherit)]
-    fn cursor_step(n: i16) {
+    fn cursor_step(n: i16) -> bool {
         temp[0] = n;
         raw {
             local[0] := stack_obj;
             stack_obj := my.data[7];
             if local[0] == stack_obj { return false; }
         }
+        return true;
     }
     #[bhav(id = 4201, context = inherit)]
     fn delegate_step() {

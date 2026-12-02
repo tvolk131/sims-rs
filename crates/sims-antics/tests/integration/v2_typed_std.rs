@@ -37,12 +37,22 @@ fn expect_lines(name: &str, air: &str, lines: &[&str]) {
 
 /// A synthetic object with `uses` before it and one Sim tree `t` running `body`.
 fn sim_tree(uses: &str, body: &str) -> String {
+    let is_bool = body.contains("return ");
+    let ret = if is_bool { " -> bool" } else { "" };
+    let tail = if is_bool
+        && !body.trim_end().ends_with("return true;")
+        && !body.trim_end().ends_with("return false;")
+    {
+        " return true;"
+    } else {
+        ""
+    };
     format!(
         r#"{uses}
 object "Typed Std" {{
     guid: 0x7F40_0250;
     state n: i16;
-    #[bhav] fn t(&mut self, sim: Sim) {{ {body} }}
+    #[bhav] fn t(&mut self, sim: Sim){ret} {{ {body}{tail} }}
 }}
 "#
     )

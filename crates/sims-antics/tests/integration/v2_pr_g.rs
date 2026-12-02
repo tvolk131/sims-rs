@@ -248,7 +248,7 @@ fn tier2_primitives_lower_to_their_opcodes() {
     let src = obj(r#"    const LIBRARY_SOUND = 0x0123;
     const chime: Sound = Sound::preset("chime");
     #[bhav(id = 4210, label = "Prims", args = 1)]
-    fn prims(&mut self, sim: Sim) {
+    fn prims(&mut self, sim: Sim) -> bool {
         let other = 0;
         let score = 0;
         ChangeSuit::remove(2, 1).run();
@@ -264,6 +264,7 @@ fn tier2_primitives_lower_to_their_opcodes() {
         play_sound(0x0042, false);
         stop_all_sounds(stack_obj);
         self.n = score;
+        return true;
     }
     #[bhav(id = 4211, label = "Object Side")]
     fn object_side(&mut self) {

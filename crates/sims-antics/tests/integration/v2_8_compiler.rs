@@ -42,13 +42,23 @@ fn as_nodes(instructions: &[Instruction]) -> Vec<Node> {
 /// `#[bhav]` header, build the same header and nodes, in an object with `items` as members.
 fn same_as_raw(items: &str, pairs: &[(&str, &str, &str)]) {
     for (attrs, native, raw) in pairs {
+        let is_bool = native.contains("return ");
+        let ret = if is_bool { " -> bool" } else { "" };
+        let tail = if is_bool
+            && !native.trim_end().ends_with("return true;")
+            && !native.trim_end().ends_with("return false;")
+        {
+            " return true;"
+        } else {
+            ""
+        };
         let src = format!(
             r#"object "V2.8 Spellings" {{
     guid: 0x7F40_0801;
     state n: i16;
     state m: i16;
     {items}
-    #[bhav(id = 4200{attrs})] fn native(&mut self) {{ {native} }}
+    #[bhav(id = 4200{attrs})] fn native(&mut self){ret} {{ {native}{tail} }}
     #[bhav(id = 4201{attrs})] fn raw_form(&mut self) {{ raw {{ {raw} }} }}
 }}
 "#
@@ -98,9 +108,9 @@ mod temps_pass_through {
     use super::*;
 
     const CALLEES: &str = r#"
-    #[bhav(id = 4300)] fn add(&mut self, a: i16, b: i16) { self.n = a + b; }
-    #[bhav(id = 4301)] fn pick(&mut self, #[temp(3)] x: i16) { self.m = x; }
-    #[bhav(id = 4302)] fn none(&mut self) { self.n = 0; }
+    #[bhav(id = 4300)] fn add(&mut self, a: i16, b: i16) -> bool { self.n = a + b; return true; }
+    #[bhav(id = 4301)] fn pick(&mut self, #[temp(3)] x: i16) -> bool { self.m = x; return true; }
+    #[bhav(id = 4302)] fn none(&mut self) -> bool { self.n = 0; return true; }
     extern mod g {
         #[id(290)] fn two(a: i16, b: i16) -> bool;
     }
@@ -152,7 +162,7 @@ mod temps_pass_through {
         let src = r#"object "V2.8 Sim Temps" {
     guid: 0x7F40_0802;
     state n: i16;
-    #[bhav(id = 4300)] fn helper(&mut self, sim: Sim, a: i16) { self.n = a; }
+    #[bhav(id = 4300)] fn helper(&mut self, sim: Sim, a: i16) -> bool { self.n = a; return true; }
     #[bhav(id = 4200)] fn native(&mut self, sim: Sim) { self.helper(sim, temps)?; }
     #[bhav(id = 4201)] fn raw_form(&mut self, sim: Sim) { raw { if !call 4300(temps) { return error; } } }
 }
@@ -223,8 +233,8 @@ mod temps_pass_through {
     guid: 0x7F40_0805;
     state n: i16;
     state m: i16;
-    #[bhav(id = 4300)] fn add(&mut self, a: i16, b: i16) { self.n = a * 10 + b; }
-    #[bhav(id = 4301)] fn pick(&mut self, #[temp(3)] x: i16) { self.m = x; }
+    #[bhav(id = 4300)] fn add(&mut self, a: i16, b: i16) -> bool { self.n = a * 10 + b; return true; }
+    #[bhav(id = 4301)] fn pick(&mut self, #[temp(3)] x: i16) -> bool { self.m = x; return true; }
     #[bhav(id = 4200)] fn go(&mut self) {
         temp[0] = 4;
         temp[1] = 7;
@@ -269,10 +279,10 @@ mod lifecycle_calls {
     const BLOCKS: &str = r#"
     impl Object {
         #[bhav(id = 4103, args = 4)]
-        fn init(&mut self) { self.n = 1; }
+        fn init(&mut self) -> bool { self.n = 1; return true; }
 
         #[frame(args = 2)]
-        fn run(&mut self) { loop { idle(1); } }
+        fn run(&mut self) -> bool { loop { idle(1); } }
     }
 "#;
 
@@ -311,7 +321,7 @@ mod lifecycle_calls {
     state n: i16;
     state m: i16;
     {BLOCKS}
-    #[bhav(id = 4300)] fn init(&mut self) {{ self.m = 5; }}
+    #[bhav(id = 4300)] fn init(&mut self) -> bool {{ self.m = 5; return true; }}
     #[bhav(id = 4200)] fn t(&mut self) {{ self.init()?; }}
 }}
 "#
@@ -320,7 +330,7 @@ mod lifecycle_calls {
         let standalone = r#"object "V2.8 Init" {
     guid: 0x7F40_0814;
     state m: i16;
-    #[bhav(id = 4300)] fn init(&mut self) { self.m = 5; }
+    #[bhav(id = 4300)] fn init(&mut self) -> bool { self.m = 5; return true; }
     #[bhav(id = 4200)] fn t(&mut self) { self.init()?; }
 }
 "#;
@@ -354,7 +364,7 @@ mod lifecycle_calls {
     state n: i16 = 3;
     state m: i16;
     impl Object {
-        fn init(&mut self) { self.m += 1; }
+        fn init(&mut self) -> bool { self.m += 1; return true; }
     }
     #[bhav(id = 4200)] fn again(&mut self) {
         self.n = 9;
@@ -649,7 +659,7 @@ object "V2.8 Refusals" {{
             let src = object(
                 "",
                 &format!(
-                    "{param}\n    #[bhav(id = 4300)] fn f(&mut self, a: {ty}) {{ self.n = 1; }}"
+                    "{param}\n    #[bhav(id = 4300)] fn f(&mut self, a: {ty}) -> bool {{ self.n = 1; return true; }}"
                 ),
                 "self.f(temps)?;",
             );
@@ -665,7 +675,7 @@ object "V2.8 Refusals" {{
         expect_err(
             &object(
                 "",
-                "#[frame(args = 9)] #[bhav(id = 4300)] fn f(&mut self) { self.n = param[8]; }",
+                "#[frame(args = 9)] #[bhav(id = 4300)] fn f(&mut self) -> bool { self.n = param[8]; return true; }",
                 "self.f(temps)?;",
             ),
             "reads 9 argument words",
@@ -673,7 +683,7 @@ object "V2.8 Refusals" {{
         expect_err(
             &object(
                 "",
-                "impl Object {\n    #[frame(args = 9)]\n    fn init(&mut self) { self.n = 1; }\n}",
+                "impl Object {\n    #[frame(args = 9)]\n    fn init(&mut self) -> bool { self.n = 1; return true; }\n}",
                 "self.init()?;",
             ),
             "reads 9 argument words",
@@ -687,7 +697,7 @@ object "V2.8 Refusals" {{
         expect_err(
             &object(
                 "",
-                "impl Object {\n    #[frame(kind = 4)]\n    fn init(&mut self) { self.n = 1; }\n}",
+                "impl Object {\n    #[frame(kind = 4)]\n    fn init(&mut self) -> bool { self.n = 1; return true; }\n}",
                 "self.init()?;",
             ),
             "its frame is kind 4",

@@ -629,12 +629,13 @@ pub struct ImplObjectDecl {
     pub hooks: Vec<LifecycleBlock>,
 }
 
-/// One lifecycle hook inside `impl Object { fn init/run/load/reset/cleanup(&mut self) { ... } }`.
+/// One lifecycle hook inside `impl Object { fn init/run/load/reset/cleanup(&mut self) [-> bool] { ... } }`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LifecycleBlock {
     pub span: Span,
     pub kind: LifecycleKind,
     pub receiver: SelfReceiver,
+    pub returns_bool: bool,
     pub pinned_id: Option<u16>,
     /// `#[frame(...)]`: the lifecycle tree's BHAV header, as on a standalone `#[bhav] fn`.
     pub frame: Option<TreeFrame>,

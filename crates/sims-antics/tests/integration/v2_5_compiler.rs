@@ -66,6 +66,16 @@ fn obj(head: &str, items: &str, attrs: &str, sig: &str, body: &str) -> String {
     } else {
         sig.to_owned()
     };
+    let is_bool = !sig.contains("->") && body.contains("return ");
+    let ret = if is_bool { " -> bool" } else { "" };
+    let tail = if is_bool
+        && !body.trim_end().ends_with("return true;")
+        && !body.trim_end().ends_with("return false;")
+    {
+        " return true;"
+    } else {
+        ""
+    };
     format!(
         r#"object "V2.5 Probe" {{
     guid: 0x7F40_0300;
@@ -73,7 +83,7 @@ fn obj(head: &str, items: &str, attrs: &str, sig: &str, body: &str) -> String {
     state n: i16;
     state m: i16;
     {items}
-    #[bhav(id = 4200{attrs})] fn t{sig} {{ {body} }}
+    #[bhav(id = 4200{attrs})] fn t{sig}{ret} {{ {body}{tail} }}
 }}
 "#
     )

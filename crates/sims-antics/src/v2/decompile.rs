@@ -2278,6 +2278,7 @@ fn match_spellings(text: &str, rejected: &BTreeSet<String>) -> Vec<Rewrite> {
 #[derive(Clone, PartialEq, Eq)]
 enum GuardJump {
     ReturnBool(bool),
+    ReturnVoid,
     Break(Option<String>),
     Continue(Option<String>),
 }
@@ -2289,6 +2290,7 @@ fn guard_jump_of(s: &crate::v2::ast::V2Stmt) -> Option<GuardJump> {
             value: Some(V2Expr::Bool(_, b)),
             ..
         } => Some(GuardJump::ReturnBool(*b)),
+        V2Stmt::Return { value: None, .. } => Some(GuardJump::ReturnVoid),
         V2Stmt::Break { label, .. } => Some(GuardJump::Break(label.clone())),
         V2Stmt::Continue { label, .. } => Some(GuardJump::Continue(label.clone())),
         _ => None,
@@ -2465,7 +2467,8 @@ fn guard_chain_spellings(text: &str, returns_only: bool) -> Vec<Rewrite> {
                     return None;
                 }
                 let jump = guard_jump_of(&then_body[0])?;
-                if matches!(jump, GuardJump::ReturnBool(_)) != returns_only {
+                if matches!(jump, GuardJump::ReturnBool(_) | GuardJump::ReturnVoid) != returns_only
+                {
                     return None;
                 }
                 let (if_start, cond_start, body_open, body_close) =
@@ -5241,7 +5244,11 @@ struct FrameGroup {
 /// Each function's `#[slot(N)] let ..` declarations with the attribute dropped, one group
 /// per function. A function whose `raw { }` code addresses a frame word by number
 /// (`local[`) keeps them: that code and the declaration share the word.
+///
+/// A `#[slot(N)] let x: T;` local that may be read before definite initialization stays
+/// pinned so raw frame-slot reads remain legal under strict definite-initialization.
 fn unpinned_locals(text: &str) -> Vec<FrameGroup> {
+    use crate::v2::ast::{ObjectMember, V2Item, V2Stmt};
     use crate::v2::lexer::{TokenKind as K, tokenize};
     let Ok(tokens) = tokenize(text) else {
         return Vec::new();
@@ -5250,6 +5257,157 @@ fn unpinned_locals(text: &str) -> Vec<FrameGroup> {
         return Vec::new();
     };
     let offsets = TokenOffsets::new(text);
+    // Collect spans (line, col) of `#[slot(N)] let x: T;` declarations that require ` = 0`
+    // when unpinned because `x` may be read before definite initialization.
+    let mut needs_zero_init: BTreeSet<(usize, usize)> = BTreeSet::new();
+    if let Ok(ast) = crate::v2::parser::parse_v2_file(text) {
+        let mut enums: BTreeMap<String, Option<Vec<String>>> = BTreeMap::new();
+        let mut user_fns: BTreeSet<String> = BTreeSet::new();
+        for item in &ast.items {
+            match item {
+                V2Item::Enum(e) => {
+                    enums.insert(
+                        e.name.clone(),
+                        Some(e.variants.iter().map(|v| v.name.clone()).collect()),
+                    );
+                }
+                V2Item::Fn(f) => {
+                    user_fns.insert(f.name.clone());
+                }
+                V2Item::Object(o) => {
+                    for m in &o.members {
+                        match m {
+                            ObjectMember::Enum(e) => {
+                                enums.insert(
+                                    e.name.clone(),
+                                    Some(e.variants.iter().map(|v| v.name.clone()).collect()),
+                                );
+                            }
+                            ObjectMember::Fn(f) => {
+                                user_fns.insert(f.name.clone());
+                            }
+                            ObjectMember::Tree(t) => {
+                                user_fns.insert(t.ident.clone());
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        fn body_has_raw_edges(stmts: &[V2Stmt]) -> bool {
+            stmts.iter().any(|s| match s {
+                V2Stmt::RawAir { code, .. } => code.contains("->"),
+                V2Stmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                }
+                | V2Stmt::IfLetSome {
+                    then_body,
+                    else_body,
+                    ..
+                } => body_has_raw_edges(then_body) || body_has_raw_edges(else_body),
+                V2Stmt::Match { arms, .. } => arms.iter().any(|a| body_has_raw_edges(&a.body)),
+                V2Stmt::While { body, .. }
+                | V2Stmt::Block { body, .. }
+                | V2Stmt::WithLock { body, .. }
+                | V2Stmt::Defer { body, .. } => body_has_raw_edges(body),
+                V2Stmt::ForEach {
+                    body, else_body, ..
+                } => {
+                    body_has_raw_edges(body) || else_body.as_deref().is_some_and(body_has_raw_edges)
+                }
+                V2Stmt::LetSome { else_body, .. } => body_has_raw_edges(else_body),
+                _ => false,
+            })
+        }
+        fn scan_body(
+            stmts: &[V2Stmt],
+            enums: &BTreeMap<String, Option<Vec<String>>>,
+            user_fns: &BTreeSet<String>,
+            raw_edges: bool,
+            out: &mut BTreeSet<(usize, usize)>,
+        ) {
+            for (i, s) in stmts.iter().enumerate() {
+                if let V2Stmt::LetUninit {
+                    span,
+                    name,
+                    slot: Some(_),
+                    ..
+                } = s
+                    && crate::v2::lint::first_unassigned_read(
+                        &stmts[i + 1..],
+                        name,
+                        &|f| user_fns.contains(f),
+                        raw_edges,
+                        enums,
+                    )
+                    .is_some()
+                {
+                    out.insert((span.line, span.column));
+                }
+                match s {
+                    V2Stmt::If {
+                        then_body,
+                        else_body,
+                        ..
+                    }
+                    | V2Stmt::IfLetSome {
+                        then_body,
+                        else_body,
+                        ..
+                    } => {
+                        scan_body(then_body, enums, user_fns, raw_edges, out);
+                        scan_body(else_body, enums, user_fns, raw_edges, out);
+                    }
+                    V2Stmt::Match { arms, .. } => {
+                        for a in arms {
+                            scan_body(&a.body, enums, user_fns, raw_edges, out);
+                        }
+                    }
+                    V2Stmt::While { body, .. }
+                    | V2Stmt::Block { body, .. }
+                    | V2Stmt::WithLock { body, .. }
+                    | V2Stmt::Defer { body, .. } => {
+                        scan_body(body, enums, user_fns, raw_edges, out);
+                    }
+                    V2Stmt::ForEach {
+                        body, else_body, ..
+                    } => {
+                        scan_body(body, enums, user_fns, raw_edges, out);
+                        if let Some(eb) = else_body {
+                            scan_body(eb, enums, user_fns, raw_edges, out);
+                        }
+                    }
+                    V2Stmt::LetSome { else_body, .. } => {
+                        scan_body(else_body, enums, user_fns, raw_edges, out);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for item in &ast.items {
+            if let V2Item::Object(o) = item {
+                for m in &o.members {
+                    match m {
+                        ObjectMember::Tree(t) => {
+                            let re = body_has_raw_edges(&t.body);
+                            scan_body(&t.body, &enums, &user_fns, re, &mut needs_zero_init);
+                        }
+                        ObjectMember::ImplObject(imp) => {
+                            for h in &imp.hooks {
+                                let re = body_has_raw_edges(&h.body);
+                                scan_body(&h.body, &enums, &user_fns, re, &mut needs_zero_init);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
     let kind = |k: usize| tokens.get(k).map(|t| &t.kind);
     let ident = |k: usize, w: &str| matches!(kind(k), Some(K::Ident(s)) if s == w);
     let mut open = Vec::new();
@@ -5272,7 +5430,17 @@ fn unpinned_locals(text: &str) -> Vec<FrameGroup> {
                     && let (Some(start), Some(end)) =
                         (offsets.of(&tokens[i]), offsets.of(&tokens[i + 6]))
                 {
-                    groups.entry(block).or_default().push(Rewrite {
+                    let let_tok = &tokens[i + 6];
+                    if needs_zero_init.contains(&(let_tok.span.line, let_tok.span.column))
+                        || needs_zero_init.contains(&(tokens[i].span.line, tokens[i].span.column))
+                    {
+                        // This pinned slot is read before definite assignment in the original
+                        // BHAV (reading prior `frame_storage` or `Create Object` word 0): keep
+                        // `#[slot(N)]` so definite-init allows the raw frame-slot read.
+                        continue;
+                    }
+                    let list = groups.entry(block).or_default();
+                    list.push(Rewrite {
                         range: start..end,
                         text: String::new(),
                     });
@@ -5954,6 +6122,8 @@ struct Model {
     local_globals_clash: bool,
     /// Callable trees with a known arity and a structured inline call.
     literal_calls: BTreeMap<u16, usize>,
+    /// Private tree IDs referenced as a TTAB guard (`it.test`) or OBJf condition (`cb.condition`).
+    guard_tree_ids: BTreeSet<u16>,
     trees: Vec<TreeModel>,
     interactions: Vec<String>,
     /// FWAV chunks written as `sound` declarations, by chunk ID.
@@ -6332,6 +6502,30 @@ impl Model {
                 .find(|t| t.id == id)
                 .map_or_else(|| format!("tree {id}"), |t| t.ident.clone())
         };
+        let mut guard_tree_ids: BTreeSet<u16> = BTreeSet::new();
+        // Pre-mark private trees whose original BHAV returns `false` or is called in a
+        // branching/tested position by another private tree, so their `-> bool` signature stays
+        // invariant across `run_ladder` and `restore_idioms` rounds (avoiding spurious pin
+        // invalidations when a caller flips between idiomatic and `raw { }`).
+        for t in &trees {
+            for ins in &t.original.instructions {
+                if ins.on_true == 0xFF || ins.on_false == 0xFF {
+                    guard_tree_ids.insert(t.id);
+                }
+                if PRIVATE_TREES.contains(&ins.opcode) && ins.on_true != ins.on_false {
+                    guard_tree_ids.insert(ins.opcode);
+                }
+            }
+        }
+        for c in iff.all(b"OBJf") {
+            if let Ok(parsed) = sims_formats::execution::ObjectFunctions::parse(iff.data(c)) {
+                for entry in &parsed.entries {
+                    if PRIVATE_TREES.contains(&entry.condition) {
+                        guard_tree_ids.insert(entry.condition);
+                    }
+                }
+            }
+        }
         for c in iff.all(b"TTAB") {
             let Ok(table) = InteractionTable::parse(iff.data(c)) else {
                 continue;
@@ -6341,6 +6535,9 @@ impl Model {
                 .and_then(|s| StringTable::parse_chunk(iff.data(s), s.flags).ok());
             let mut lines = Vec::new();
             for (i, it) in table.interactions.iter().enumerate() {
+                if PRIVATE_TREES.contains(&it.test) {
+                    guard_tree_ids.insert(it.test);
+                }
                 let name = names
                     .as_ref()
                     .and_then(|n| n.entries.get(it.string_index as usize))
@@ -6518,6 +6715,7 @@ impl Model {
             std_globals,
             local_globals_clash,
             literal_calls,
+            guard_tree_ids,
             trees,
             interactions,
             sounds,
@@ -7124,7 +7322,8 @@ impl Model {
     fn lint_spellings(&self, text: String, recompiled: &RecompiledFile) -> String {
         use crate::v2::lint::{
             PREFER_ANIMATE_SHORTHAND, PREFER_METHOD_SYNTAX, PREFER_QUESTION_MARK,
-            PREFER_ROUTE_TO_SHORTHAND, PREFER_SNAP_SHORTHAND, UNTYPED_ENGINE_CONSTANT,
+            PREFER_ROUTE_TO_SHORTHAND, PREFER_SNAP_SHORTHAND, SEPARATE_LET_INIT,
+            UNTYPED_ENGINE_CONSTANT,
         };
         self.apply_verified_lint_fixes(
             text,
@@ -7142,6 +7341,7 @@ impl Model {
                                 | PREFER_ANIMATE_SHORTHAND
                                 | PREFER_ROUTE_TO_SHORTHAND
                                 | PREFER_SNAP_SHORTHAND
+                                | SEPARATE_LET_INIT
                         )
                     })
                     .collect()
@@ -12301,13 +12501,19 @@ impl Model {
             start: usize,
             end: usize,
             header_line: usize,
+            fn_sig_line: usize,
+            body_start: usize,
+            body_end: usize,
             sig_line: Option<usize>,
             as_lifecycle: bool,
+            is_empty: bool,
+            no_trailing_return: bool,
             raw_count: usize,
         }
         let mut emitted_trees: Vec<TreeRecord> = Vec::new();
         let mut used_states: BTreeSet<i16> = BTreeSet::new();
         let mut mut_trees: BTreeSet<u16> = BTreeSet::new();
+        let mut bool_trees: BTreeSet<u16> = self.guard_tree_ids.clone();
         let mut inherit_mut_me: BTreeSet<u16> = BTreeSet::new();
         let mut inherit_mut_stack: BTreeSet<u16> = BTreeSet::new();
         let mut self_call_edges: Vec<(u16, u16)> = Vec::new();
@@ -12342,12 +12548,16 @@ impl Model {
             let inherits = as_lifecycle.is_none() && plan.inherits(t);
             // The `#[id(..)]` or `#[bhav(..)]` line, which a pin goes in.
             let mut header_line = start;
+            let fn_sig_line: usize;
             let sig_line: Option<usize>;
+            let is_empty = t.original.instructions.is_empty();
+            let mut no_trailing_return = false;
             match as_lifecycle {
                 Some(kind) if !plan.framed.contains(&t.id) => {
                     out.line(format!("#[id({})]", t.id));
                     write_frame_allow(out, &t.original);
-                    sig_line = Some(out.lines.len());
+                    fn_sig_line = out.lines.len();
+                    sig_line = Some(fn_sig_line);
                     out.line(format!("fn {}(&self) {{", kind.keyword()));
                 }
                 Some(kind) => {
@@ -12355,7 +12565,8 @@ impl Model {
                     let b = &t.original;
                     out.line(lifecycle_header(t, plan));
                     write_frame_allow(out, b);
-                    sig_line = Some(out.lines.len());
+                    fn_sig_line = out.lines.len();
+                    sig_line = Some(fn_sig_line);
                     out.line(format!("fn {}(&self) {{", kind.keyword()));
                 }
                 None => {
@@ -12390,6 +12601,7 @@ impl Model {
                         // to its last: the `return true;` v2 adds after a `raw` body would be
                         // one more node to clamp to.
                         kind.push_str(", no_trailing_return");
+                        no_trailing_return = true;
                     }
                     let context = if inherits {
                         extras.insert(t.id);
@@ -12411,7 +12623,8 @@ impl Model {
                         b.revision,
                     ));
                     write_frame_allow(out, b);
-                    sig_line = (!inherits).then_some(out.lines.len());
+                    fn_sig_line = out.lines.len();
+                    sig_line = (!inherits).then_some(fn_sig_line);
                     out.line(format!("fn {}({}) {{", t.ident, params.join(", ")));
                 }
             }
@@ -12662,13 +12875,24 @@ impl Model {
                     sim_to_inherit_edges.push((t.id, callee_id));
                 }
             }
+            if effects.returns_non_true_bool {
+                bool_trees.insert(t.id);
+            }
+            for callee_id in effects.tested_callees {
+                bool_trees.insert(callee_id);
+            }
             emitted_trees.push(TreeRecord {
                 id: t.id,
                 start,
                 end,
                 header_line,
+                fn_sig_line,
+                body_start,
+                body_end,
                 sig_line,
                 as_lifecycle: as_lifecycle.is_some(),
+                is_empty,
+                no_trailing_return,
                 raw_count,
             });
         };
@@ -12741,6 +12965,125 @@ impl Model {
                 && mut_trees.contains(&rec.id)
             {
                 out.lines[sig_line] = out.lines[sig_line].replacen("(&self", "(&mut self", 1);
+            }
+        }
+
+        // Apply explicit `-> bool` signatures for guard/check trees, trees that return `false`
+        // (or a boolean expression), and trees whose callers inspect their boolean outcome.
+        // Void trees normalize standalone `return true;` (outside `raw { }`) to `return;`, and
+        // bare statement calls to `-> bool` private callees become `let _ = ...;` so they do not
+        // trigger `dropped_bool_call`.
+        let bool_self_names: BTreeSet<&str> = self_callees
+            .iter()
+            .filter(|(_, id)| bool_trees.contains(id))
+            .map(|(&name, _)| name)
+            .collect();
+        let bool_inherit_names: BTreeSet<&str> = inherit_callees
+            .iter()
+            .filter(|(_, id)| bool_trees.contains(id))
+            .map(|(&name, _)| name)
+            .collect();
+        let bool_sim_names: BTreeSet<&str> = sim_callees
+            .iter()
+            .filter(|(_, id)| bool_trees.contains(id))
+            .map(|(&name, _)| name)
+            .collect();
+        let mut ret_inserts: Vec<(usize, usize)> = Vec::new();
+        let mut ret_shift = 0usize;
+        for rec in &mut emitted_trees {
+            rec.start += ret_shift;
+            rec.end += ret_shift;
+            rec.header_line += ret_shift;
+            rec.fn_sig_line += ret_shift;
+            rec.body_start += ret_shift;
+            rec.body_end += ret_shift;
+            if let Some(s) = &mut rec.sig_line {
+                *s += ret_shift;
+            }
+            let is_bool = bool_trees.contains(&rec.id);
+            if is_bool && let Some(head) = out.lines[rec.fn_sig_line].strip_suffix(" {") {
+                out.lines[rec.fn_sig_line] = format!("{head} -> bool {{");
+            }
+            // Rewrite lines in body (outside `raw { ... }` blocks):
+            // - void trees: standalone `return true;` -> `return;`
+            // - all trees: bare statement calls to `-> bool` private callees -> `let _ = ...;`
+            let mut raw_depth = 0usize;
+            for line in &mut out.lines[rec.body_start..rec.body_end] {
+                let trimmed = line.trim();
+                if raw_depth > 0 {
+                    for ch in trimmed.chars() {
+                        match ch {
+                            '{' => raw_depth += 1,
+                            '}' => raw_depth = raw_depth.saturating_sub(1),
+                            _ => {}
+                        }
+                    }
+                    continue;
+                }
+                if trimmed == "raw {" || trimmed.starts_with("raw { ") {
+                    let opens = trimmed.matches('{').count();
+                    let closes = trimmed.matches('}').count();
+                    raw_depth = opens.saturating_sub(closes);
+                    continue;
+                }
+                let indent = line.len() - line.trim_start().len();
+                if !is_bool && trimmed == "return true;" {
+                    *line = format!("{}return;", &line[..indent]);
+                    continue;
+                }
+                if trimmed.ends_with(");")
+                    && !trimmed.starts_with("let ")
+                    && !trimmed.starts_with("return ")
+                    && !trimmed.starts_with("if ")
+                    && !trimmed.starts_with("while ")
+                {
+                    let is_bool_stmt_call = if let Some(rest) = trimmed.strip_prefix("self.")
+                        && let Some((name, _)) = rest.split_once('(')
+                    {
+                        bool_self_names.contains(name)
+                    } else if let Some(rest) = trimmed.strip_prefix("stack_obj.")
+                        && let Some((name, _)) = rest.split_once('(')
+                    {
+                        bool_sim_names.contains(name)
+                    } else if let Some(rest) = trimmed.strip_prefix("Self::")
+                        && let Some((name, _)) = rest.split_once('(')
+                    {
+                        bool_inherit_names.contains(name) || bool_sim_names.contains(name)
+                    } else if let Some((name, _)) = trimmed.split_once('(') {
+                        bool_inherit_names.contains(name)
+                    } else {
+                        false
+                    };
+                    if is_bool_stmt_call {
+                        *line = format!("{}let _ = {trimmed}", &line[..indent]);
+                    }
+                }
+            }
+            if is_bool
+                && !rec.is_empty
+                && !rec.no_trailing_return
+                && !emitted_body_always_returns(&out.lines[rec.body_start..rec.body_end])
+            {
+                let close = &out.lines[rec.end];
+                let ci = close.len() - close.trim_start().len();
+                let orig_end = rec.end - ret_shift;
+                out.lines
+                    .insert(rec.end, format!("{}    return true;", &close[..ci]));
+                rec.body_end += 1;
+                rec.end += 1;
+                ret_inserts.push((orig_end, 1));
+                ret_shift += 1;
+            }
+        }
+        if !ret_inserts.is_empty() {
+            for r in &mut stmt_ranges {
+                let shift: usize = ret_inserts
+                    .iter()
+                    .filter(|&&(orig_end, _)| orig_end < r.start)
+                    .map(|&(_, n)| n)
+                    .sum();
+                r.start += shift;
+                r.end += shift;
             }
         }
 
@@ -12924,17 +13267,147 @@ struct EmittedTreeEffects {
     mutates_self: bool,
     mutates_me: bool,
     mutates_stack_obj: bool,
+    returns_non_true_bool: bool,
     states: BTreeSet<i16>,
     self_calls: Vec<u16>,
     inherit_calls: Vec<u16>,
     inherit_stack_calls: Vec<u16>,
     inherit_sim_calls: Vec<u16>,
+    tested_callees: Vec<u16>,
+}
+
+/// Checks whether a decompiled tree body already unconditionally returns on all control-flow
+/// paths (matching lowering's `stmts_always_return` for `-> bool` trees).
+fn emitted_body_always_returns(body_lines: &[String]) -> bool {
+    use crate::v2::ast::{MatchPattern, V2Expr, V2Item, V2Stmt};
+    fn stmts_ret(stmts: &[V2Stmt]) -> bool {
+        fn has_jump_to(stmts: &[V2Stmt], label: &str) -> bool {
+            stmts.iter().any(|s| match s {
+                V2Stmt::Break { label: Some(l), .. } | V2Stmt::Continue { label: Some(l), .. } => {
+                    l == label
+                }
+                V2Stmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                }
+                | V2Stmt::IfLetSome {
+                    then_body,
+                    else_body,
+                    ..
+                } => has_jump_to(then_body, label) || has_jump_to(else_body, label),
+                V2Stmt::Match { arms, .. } => arms.iter().any(|a| has_jump_to(&a.body, label)),
+                V2Stmt::While { body, .. }
+                | V2Stmt::Block { body, .. }
+                | V2Stmt::WithLock { body, .. }
+                | V2Stmt::Defer { body, .. } => has_jump_to(body, label),
+                V2Stmt::ForEach {
+                    body, else_body, ..
+                } => {
+                    has_jump_to(body, label)
+                        || else_body.as_deref().is_some_and(|b| has_jump_to(b, label))
+                }
+                V2Stmt::LetSome { else_body, .. } => has_jump_to(else_body, label),
+                _ => false,
+            })
+        }
+        fn has_any_break(stmts: &[V2Stmt], own_label: Option<&str>) -> bool {
+            stmts.iter().any(|s| match s {
+                V2Stmt::Break { label: None, .. } => true,
+                V2Stmt::Break { label: Some(l), .. } => own_label.is_some_and(|o| o == l),
+                V2Stmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                }
+                | V2Stmt::IfLetSome {
+                    then_body,
+                    else_body,
+                    ..
+                } => has_any_break(then_body, own_label) || has_any_break(else_body, own_label),
+                V2Stmt::Match { arms, .. } => {
+                    arms.iter().any(|a| has_any_break(&a.body, own_label))
+                }
+                V2Stmt::Block { body, .. } | V2Stmt::WithLock { body, .. } => {
+                    has_any_break(body, own_label)
+                }
+                V2Stmt::While { body, .. } | V2Stmt::ForEach { body, .. } => {
+                    own_label.is_some_and(|l| has_jump_to(body, l))
+                }
+                V2Stmt::LetSome { else_body, .. } => has_any_break(else_body, own_label),
+                _ => false,
+            })
+        }
+        for s in stmts {
+            match s {
+                V2Stmt::Return { .. } | V2Stmt::ReturnError { .. } => return true,
+                V2Stmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                }
+                | V2Stmt::IfLetSome {
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    if !else_body.is_empty() && stmts_ret(then_body) && stmts_ret(else_body) {
+                        return true;
+                    }
+                }
+                V2Stmt::Match {
+                    scrutinee, arms, ..
+                } => {
+                    let exhaustive = !arms.is_empty()
+                        && (arms
+                            .iter()
+                            .any(|a| matches!(a.pattern, MatchPattern::Wildcard(_)))
+                            || crate::v2::lower::extract_builder_chain(scrutinee)
+                                .is_some_and(|c| c.noun == "Dialog" && c.terminal == "show"));
+                    if exhaustive && arms.iter().all(|a| stmts_ret(&a.body)) {
+                        return true;
+                    }
+                }
+                V2Stmt::WithLock { body, .. } if stmts_ret(body) => return true,
+                V2Stmt::Block { label, body, .. }
+                    if !has_jump_to(body, label) && stmts_ret(body) =>
+                {
+                    return true;
+                }
+                V2Stmt::ForEach {
+                    body,
+                    else_body: Some(else_body),
+                    label,
+                    ..
+                } if !has_any_break(body, label.as_deref()) && stmts_ret(else_body) => {
+                    return true;
+                }
+                V2Stmt::While {
+                    cond: V2Expr::Bool(_, true),
+                    cancel_on_abort: false,
+                    body,
+                    label,
+                    ..
+                } if !has_any_break(body, label.as_deref()) => return true,
+                _ => {}
+            }
+        }
+        false
+    }
+    let wrapped = format!("fn __check() -> bool {{\n{}\n}}\n", body_lines.join("\n"));
+    let Ok(file) = crate::v2::parser::parse_v2_file(&wrapped) else {
+        return false;
+    };
+    let Some(V2Item::Fn(f)) = file.items.first() else {
+        return false;
+    };
+    stmts_ret(&f.body)
 }
 
 /// Inspects the emitted v2 body lines of one tree to determine:
 /// 1. whether the body directly mutates `self` / `me` / `stack_obj`,
 /// 2. which `self.attr_<N>` state slots it actually spells, and
-/// 3. which private trees / lifecycle hooks / `context = inherit` trees it calls.
+/// 3. which private trees / lifecycle hooks / `context = inherit` trees it calls (and tests).
 fn analyze_emitted_tree(
     body_lines: &[String],
     sim: bool,
@@ -12952,21 +13425,25 @@ fn analyze_emitted_tree(
             mutates_self: true,
             mutates_me: true,
             mutates_stack_obj: true,
+            returns_non_true_bool: false,
             states: BTreeSet::new(),
             self_calls: Vec::new(),
             inherit_calls: Vec::new(),
             inherit_stack_calls: Vec::new(),
             inherit_sim_calls: Vec::new(),
+            tested_callees: Vec::new(),
         };
     };
     let mut mutates_self = false;
     let mut mutates_me = false;
     let mut mutates_stack_obj = false;
+    let mut returns_non_true_bool = false;
     let mut states = BTreeSet::new();
     let mut self_calls = Vec::new();
     let mut inherit_calls = Vec::new();
     let mut inherit_stack_calls = Vec::new();
     let mut inherit_sim_calls = Vec::new();
+    let mut tested_callees = Vec::new();
     // Tracks whether `stack_obj` has been overwritten with a non-self value along the linear
     // body (conservatively true at entry in Sim/inherit trees, cleared only on direct
     // `stack_obj = <non-self>` at depth 0, restored if `stack_obj` is assigned from `self` or a
@@ -13005,6 +13482,20 @@ fn analyze_emitted_tree(
             j += 1;
         }
         j.saturating_sub(1)
+    };
+    let call_is_tested = |start_tok: usize, lparen: usize| -> bool {
+        let rparen = find_matching_rparen(lparen);
+        if !matches!(kind(rparen + 1), Some(K::Semicolon)) {
+            return true;
+        }
+        let prev = start_tok.checked_sub(1).and_then(kind);
+        let is_stmt_start =
+            prev.is_none() || matches!(prev, Some(K::LBrace | K::RBrace | K::Semicolon));
+        let is_let_discard = matches!(prev, Some(K::Assign))
+            && start_tok >= 3
+            && is_ident(start_tok - 2, "_")
+            && is_ident(start_tok - 3, "let");
+        !(is_stmt_start || is_let_discard)
     };
 
     for pass in 0..2 {
@@ -13074,6 +13565,16 @@ fn analyze_emitted_tree(
                     }
                 }
                 K::Ident(w) => {
+                    // Check `return <expr>;` (anything other than bare `return;`, `return true;`,
+                    // or `return error;` requires `-> bool`).
+                    if w == "return" && !prev_is_dot && !prev_is_colon2 {
+                        let is_bare = matches!(kind(i + 1), Some(K::Semicolon));
+                        let is_true_or_err = (is_ident(i + 1, "true") || is_ident(i + 1, "error"))
+                            && matches!(kind(i + 2), Some(K::Semicolon));
+                        if !is_bare && !is_true_or_err {
+                            returns_non_true_bool = true;
+                        }
+                    }
                     // Track local/slot/temp bindings that capture `self`, `me`, or `stack_obj`.
                     if !prev_is_dot && !prev_is_colon2 {
                         if (w == "local" || w == "temp")
@@ -13309,17 +13810,22 @@ fn analyze_emitted_tree(
                         }
                         // Bare calls to `context = inherit` trees or (inside inherit) Sim trees.
                         if let Some(&callee_id) = inherit_callees.get(w.as_str()) {
+                            if call_is_tested(i, i + 1) {
+                                tested_callees.push(callee_id);
+                            }
                             if !sim || stack_obj_may_be_self || inherits {
                                 inherit_calls.push(callee_id);
                             }
                             if !sim && !inherits && stack_obj_may_be_self {
                                 inherit_stack_calls.push(callee_id);
                             }
-                        } else if inherits
-                            && let Some(&callee_id) = sim_callees.get(w.as_str())
-                            && stack_obj_may_be_self
-                        {
-                            inherit_sim_calls.push(callee_id);
+                        } else if inherits && let Some(&callee_id) = sim_callees.get(w.as_str()) {
+                            if call_is_tested(i, i + 1) {
+                                tested_callees.push(callee_id);
+                            }
+                            if stack_obj_may_be_self {
+                                inherit_sim_calls.push(callee_id);
+                            }
                         }
                     }
                     // `Self::callee(...)` calls to `context = inherit` or Sim trees.
@@ -13329,6 +13835,9 @@ fn analyze_emitted_tree(
                         && matches!(kind(i + 3), Some(K::LParen))
                     {
                         if let Some(&callee_id) = inherit_callees.get(callee_name.as_str()) {
+                            if call_is_tested(i, i + 3) {
+                                tested_callees.push(callee_id);
+                            }
                             if !sim || stack_obj_may_be_self || inherits {
                                 inherit_calls.push(callee_id);
                             }
@@ -13337,9 +13846,13 @@ fn analyze_emitted_tree(
                             }
                         } else if inherits
                             && let Some(&callee_id) = sim_callees.get(callee_name.as_str())
-                            && stack_obj_may_be_self
                         {
-                            inherit_sim_calls.push(callee_id);
+                            if call_is_tested(i, i + 3) {
+                                tested_callees.push(callee_id);
+                            }
+                            if stack_obj_may_be_self {
+                                inherit_sim_calls.push(callee_id);
+                            }
                         }
                     }
                     if matches!(
@@ -13407,6 +13920,9 @@ fn analyze_emitted_tree(
                         if matches!(kind(i + 3), Some(K::LParen)) {
                             if let Some(&callee_id) = self_callees.get(field.as_str()) {
                                 self_calls.push(callee_id);
+                                if call_is_tested(i, i + 3) {
+                                    tested_callees.push(callee_id);
+                                }
                             }
                             if matches!(
                                 field.as_str(),
@@ -13421,22 +13937,31 @@ fn analyze_emitted_tree(
                     }
                     if w == "stack_obj"
                         && !prev_is_dot
-                        && stack_obj_may_be_self
                         && matches!(kind(i + 1), Some(K::Dot))
                         && let Some(K::Ident(field)) = kind(i + 2)
                         && matches!(kind(i + 3), Some(K::LParen))
                     {
                         if let Some(&callee_id) = sim_callees.get(field.as_str()) {
-                            if sim {
-                                self_calls.push(callee_id);
-                            } else if inherits {
-                                inherit_sim_calls.push(callee_id);
+                            if call_is_tested(i, i + 3) {
+                                tested_callees.push(callee_id);
+                            }
+                            if stack_obj_may_be_self {
+                                if sim {
+                                    self_calls.push(callee_id);
+                                } else if inherits {
+                                    inherit_sim_calls.push(callee_id);
+                                }
                             }
                         }
-                        if matches!(
-                            field.as_str(),
-                            "remove" | "refresh" | "run_functional" | "run_functional_with_icon"
-                        ) {
+                        if stack_obj_may_be_self
+                            && matches!(
+                                field.as_str(),
+                                "remove"
+                                    | "refresh"
+                                    | "run_functional"
+                                    | "run_functional_with_icon"
+                            )
+                        {
                             mutates_stack_obj = true;
                             if !inherits {
                                 mutates_self = true;
@@ -13530,11 +14055,13 @@ fn analyze_emitted_tree(
         mutates_self,
         mutates_me,
         mutates_stack_obj,
+        returns_non_true_bool,
         states,
         self_calls,
         inherit_calls,
         inherit_stack_calls,
         inherit_sim_calls,
+        tested_callees,
     }
 }
 
@@ -17262,7 +17789,7 @@ mod tests {
 
     #[test]
     fn frame_groups_skip_raw_frame_reads_written_arguments_and_called_trees() {
-        let text = "object \"O\" {\n#[bhav(id = 4300, args = 2, locals = 1)]\nfn a(&mut self, sim: Sim) {\n    #[slot(0)] let slot_0: i16;\n    temp[0] = param[1] + slot_0;\n}\n#[bhav(id = 4301, args = 1, locals = 1)]\nfn b(&mut self) {\n    #[slot(0)] let slot_0: i16;\n    raw {\n        local[0] := param[0];\n    }\n}\n#[bhav(id = 4302, args = 1)]\nfn c(&mut self) {\n    param[0] += 1;\n}\n#[bhav(id = 4303, args = 1)]\nfn d(&mut self) {\n    temp[0] = param[0];\n}\n#[bhav(id = 4304, args = 1)]\nfn e(&mut self) {\n    self.d();\n    temp[0] = param[0];\n}\n}\n";
+        let text = "object \"O\" {\n#[bhav(id = 4300, args = 2, locals = 1)]\nfn a(&mut self, sim: Sim) {\n    #[slot(0)] let slot_0: i16;\n    slot_0 = param[1];\n    temp[0] = slot_0;\n}\n#[bhav(id = 4301, args = 1, locals = 1)]\nfn b(&mut self) {\n    #[slot(0)] let slot_0: i16;\n    raw {\n        local[0] := param[0];\n    }\n}\n#[bhav(id = 4302, args = 1)]\nfn c(&mut self) {\n    param[0] += 1;\n}\n#[bhav(id = 4303, args = 1)]\nfn d(&mut self) {\n    temp[0] = param[0];\n}\n#[bhav(id = 4304, args = 1)]\nfn e(&mut self) {\n    self.d();\n    temp[0] = param[0];\n}\n#[bhav(id = 4305, args = 1, locals = 1)]\nfn f(&mut self) {\n    #[slot(0)] let slot_0: i16;\n    temp[0] = slot_0;\n}\n}\n";
         let show = |groups: Vec<FrameGroup>| -> Vec<String> {
             groups
                 .into_iter()
@@ -17279,13 +17806,13 @@ mod tests {
         };
         assert_eq!(
             show(unpinned_locals(text)),
-            ["4300 3..=6: \"#[slot(0)] \"=>\"\""]
+            ["4300 3..=7: \"#[slot(0)] \"=>\"\""]
         );
         assert_eq!(
             show(named_params(text)),
             [
-                "4300 3..=6: \"\"=>\", _p0: i16, p1: i16\" \"param[1]\"=>\"p1\"",
-                "4304 23..=26: \"\"=>\", p0: i16\" \"param[0]\"=>\"p0\"",
+                "4300 3..=7: \"\"=>\", _p0: i16, p1: i16\" \"param[1]\"=>\"p1\"",
+                "4304 24..=27: \"\"=>\", p0: i16\" \"param[0]\"=>\"p0\"",
             ]
         );
     }
@@ -17921,7 +18448,7 @@ object "Fable Lamp" {
 
     #[test]
     fn lint_spellings_rewrite_both_question_mark_shapes_to_the_same_bytes() {
-        let text = "use std::globals::*;\n\nobject \"Fable Wave3 Query\" {\n    guid: 0x7E00_016B;\n    #[bhav(id = 4300)]\n    fn t(&mut self) {\n        if !globals::set_up_object() {\n            panic!();\n        }\n        if globals::set_up_object() {\n        } else {\n            panic!();\n        }\n        return true;\n    }\n}\n";
+        let text = "use std::globals::*;\n\nobject \"Fable Wave3 Query\" {\n    guid: 0x7E00_016B;\n    #[bhav(id = 4300)]\n    fn t(&mut self) {\n        if !globals::set_up_object() {\n            panic!();\n        }\n        if globals::set_up_object() {\n        } else {\n            panic!();\n        }\n        return;\n    }\n}\n";
         let diags: Vec<_> = crate::v2::lint::lint_v2_spellings(text, "decompiled.antics")
             .unwrap()
             .into_iter()
@@ -18158,7 +18685,7 @@ object "Fable Lamp" {
         // `4300` has wave-3 spellings (`ObjectFlags::InUse`, `sim.motive.energy`) that must
         // survive intact once `4310` settles in its own context.
         let iff = compile_source(
-            "use std::flags::ObjectFlags;\nobject \"V2.10 Callee Wait\" {\n    guid: 0x7E00_0294;\n    state slot_a: i16;\n\n    #[bhav(id = 4300, label = \"Caller\", locals = 0)]\n    fn caller(&mut self, sim: Sim) {\n        if stack_obj.flags.contains(ObjectFlags::InUse) {\n            return false;\n        }\n        if sim.motive.energy < 50 {\n            sim.motive.energy += 10;\n        }\n        raw {\n            if !call 4310(temps) {\n                return false;\n            }\n        }\n        return true;\n    }\n\n    #[bhav(id = 4310, label = \"Callee\", args = 0, locals = 0)]\n    fn callee(&mut self) {\n        raw {\n            my.attr[0] := 1;\n            remove_object(me);\n        }\n    }\n}",
+            "use std::flags::ObjectFlags;\nobject \"V2.10 Callee Wait\" {\n    guid: 0x7E00_0294;\n    state slot_a: i16;\n\n    #[bhav(id = 4300, label = \"Caller\", locals = 0)]\n    fn caller(&mut self, sim: Sim) -> bool {\n        if stack_obj.flags.contains(ObjectFlags::InUse) {\n            return false;\n        }\n        if sim.motive.energy < 50 {\n            sim.motive.energy += 10;\n        }\n        raw {\n            if !call 4310(temps) {\n                return false;\n            }\n        }\n        return true;\n    }\n\n    #[bhav(id = 4310, label = \"Callee\", args = 0, locals = 0)]\n    fn callee(&mut self) {\n        raw {\n            my.attr[0] := 1;\n            remove_object(me);\n        }\n    }\n}",
         );
         let report = decompile_iff_to_v2_report(
             &iff,
@@ -18198,7 +18725,7 @@ object "Fable Lamp" {
         // `inherit` lowering fails verification, and verifies `4300` waits instead of setting
         // `plan.pre_wave3` and proves on the next build with its wave-3 spellings intact.
         let iff_ver = compile_source(
-            "use std::flags::ObjectFlags;\nobject \"V2.10 Callee Wait Verify\" {\n    guid: 0x7E00_0295;\n\n    #[bhav(id = 4300, label = \"Caller\", locals = 0)]\n    fn caller(&mut self, sim: Sim) {\n        #[pad4(0x77)] temp[0] = 1;\n        if stack_obj.flags.contains(ObjectFlags::InUse) {\n            return false;\n        }\n        if sim.motive.energy < 50 {\n            sim.motive.energy += 10;\n        }\n        raw {\n            if !call 4310(temps) {\n                return false;\n            }\n        }\n        return true;\n    }\n\n    #[bhav(id = 4310, label = \"Callee\", args = 0, locals = 0)]\n    fn callee(&mut self) {\n        raw {\n            @n0:\n            expr(temp[0] := 1) -> true: true, false: false;\n        }\n    }\n}",
+            "use std::flags::ObjectFlags;\nobject \"V2.10 Callee Wait Verify\" {\n    guid: 0x7E00_0295;\n\n    #[bhav(id = 4300, label = \"Caller\", locals = 0)]\n    fn caller(&mut self, sim: Sim) -> bool {\n        #[pad4(0x77)] temp[0] = 1;\n        if stack_obj.flags.contains(ObjectFlags::InUse) {\n            return false;\n        }\n        if sim.motive.energy < 50 {\n            sim.motive.energy += 10;\n        }\n        raw {\n            if !call 4310(temps) {\n                return false;\n            }\n        }\n        return true;\n    }\n\n    #[bhav(id = 4310, label = \"Callee\", args = 0, locals = 0)]\n    fn callee(&mut self) {\n        raw {\n            @n0:\n            expr(temp[0] := 1) -> true: true, false: false;\n        }\n    }\n}",
         );
         let mut model = Model::build(&iff_ver, &DecompileV2Options::default()).expect("model");
         let mut plan = Plan::initial(&model);
@@ -18515,7 +19042,7 @@ object "Fable Lamp" {
             }
         }
         temp[0] = 2;
-        return true;
+        return;
     }
 }"#,
         );

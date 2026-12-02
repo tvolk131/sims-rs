@@ -141,8 +141,7 @@ fn builtin_locals_are_pinned_with_slot() {
         &lifted,
         &[
             "#[slot(0)] let slot_0: i16;",
-            "#[slot(2)] let slot_2: i16;",
-            "slot_2 = 14;",
+            "#[slot(2)] let slot_2: i16 = 14;",
             "FindLocation::new(1).flags(1).local(slot_2).run();",
         ],
     );
@@ -209,7 +208,7 @@ fn a_tree_both_contexts_call_is_written_inherit() {
         &lifted,
         &[
             "label = \"Ring\"",
-            "context = inherit)]\n    fn ring() {",
+            "context = inherit)]\n    fn ring() -> bool {",
             "me.personality.active = 1;",
             "me.motive[2] = 4;",
             "temp[0] = stack_obj.attr[1];",
@@ -403,7 +402,7 @@ fn a_beside_step_names_its_local() {
     has(
         &lifted,
         &[
-            "#[slot(2)] let slot_2: i16;",
+            "#[slot(2)] let slot_2: i16 = 1;",
             "SetToNext::beside(slot_2).step(&mut stack_obj)",
         ],
     );

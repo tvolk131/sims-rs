@@ -21,6 +21,12 @@ fn wrap_obj(uses: &str, body: &str) -> String {
     )
 }
 
+fn wrap_bool_obj(uses: &str, body: &str) -> String {
+    format!(
+        "{uses}object \"Fable Fix Probe\" {{\n    guid: 0x7E00_0201;\n\n    #[bhav(id = 4300)]\n    fn probe(&mut self) -> bool {{\n{body}\n    }}\n}}\n"
+    )
+}
+
 fn compile_bytes(src: &str) -> Vec<u8> {
     compile_v2_source("probe.antics", src, &PackResolverConfig::default())
         .unwrap_or_else(|e| panic!("failed to compile:\n{e}\n--- source ---\n{src}"))
@@ -309,7 +315,7 @@ fn mechanical_rules_attach_structured_fixes_and_json_reports_them() {
         "        if global[0] > 0 {\n            return true;\n        } else {\n            return false;\n        }",
         "        if global[0] > 0 {\n            return true;\n        }\n        return false;",
     ] {
-        let src = wrap_obj("", body);
+        let src = wrap_bool_obj("", body);
         let diags = lint_v2_source(&src, "probe.antics").unwrap();
         let d = diags
             .iter()
@@ -336,9 +342,9 @@ fn mechanical_rules_attach_structured_fixes_and_json_reports_them() {
     }
 
     // 2b. `else if c { return true; } else { return false; }` must NOT attach a broken fix.
-    let else_if_ret = wrap_obj(
+    let else_if_ret = wrap_bool_obj(
         "",
-        "        if temp[0] == 1 {\n            temp[1] = 1;\n        } else if temp[0] == 2 {\n            return true;\n        } else {\n            return false;\n        }",
+        "        if temp[0] == 1 {\n            temp[1] = 1;\n        } else if temp[0] == 2 {\n            return true;\n        } else {\n            return false;\n        }\n        return true;",
     );
     let diags = lint_v2_source(&else_if_ret, "probe.antics").unwrap();
     for d in diags.iter().filter(|d| d.rule == REDUNDANT_BOOL_RETURN) {
@@ -426,9 +432,9 @@ fn mechanical_rules_attach_structured_fixes_and_json_reports_them() {
     );
     assert_eq!(compile_bytes(&ci_src), compile_bytes(&out.fixed_source));
 
-    let cg_src = wrap_obj(
+    let cg_src = wrap_bool_obj(
         "",
-        "        if temp[0] == 1 {\n            return false;\n        }\n        if temp[1] == 2 {\n            return false;\n        }\n        temp[2] = 1;",
+        "        if temp[0] == 1 {\n            return false;\n        }\n        if temp[1] == 2 {\n            return false;\n        }\n        temp[2] = 1;\n        return true;",
     );
     let diags = lint_v2_source(&cg_src, "probe.antics").unwrap();
     assert!(

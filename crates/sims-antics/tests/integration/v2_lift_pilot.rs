@@ -123,7 +123,7 @@ fn lifts_literal_private_calls_and_names_library_calls() {
 object "Fable Calculator" {
     guid: 0x7E00_00A2;
     #[bhav(id = 4300)]
-    fn compute(&mut self, a: i16, b: i16, c: i16, d: i16) {
+    fn compute(&mut self, a: i16, b: i16, c: i16, d: i16) -> bool {
         temp[3] = a;
         return true;
     }
@@ -285,7 +285,7 @@ fn cli_uses_explicit_global_labels() {
         r#"object "Fable Aux" {
     guid: 0x7E00_00A6;
     #[bhav(id = 4300, label = "Dial - Adjust")]
-    fn choose(&mut self) { return true; }
+    fn choose(&mut self) -> bool { return true; }
 }"#,
     );
     let behavior = library_object.get(b"BHAV", 4300).expect("library tree");
@@ -871,15 +871,15 @@ fn comparisons_returned_whole_lift_as_return() {
     guid: 0x7E00_00B1;
     #[slot(2)] state level: i16;
     #[bhav(id = 4300, label = "Full")]
-    fn full(&mut self) { return self.level > 3; }
+    fn full(&mut self) -> bool { return self.level > 3; }
     #[bhav(id = 4301, label = "Empty")]
-    fn empty(&mut self) { return !(self.level == 0); }
+    fn empty(&mut self) -> bool { return !(self.level == 0); }
     #[bhav(id = 4302, label = "Low")]
-    fn low(&mut self) { if self.level > 3 { return false; } else { return true; } }
+    fn low(&mut self) -> bool { if self.level > 3 { return false; } else { return true; } }
     #[bhav(id = 4303, label = "Rich")]
-    fn rich(&mut self) { return can_afford(5); }
+    fn rich(&mut self) -> bool { return can_afford(5); }
     #[bhav(id = 4304, label = "Poor")]
-    fn poor(&mut self) { if can_afford(5) { return false; } return true; }
+    fn poor(&mut self) -> bool { if can_afford(5) { return false; } return true; }
 }"#,
     );
     let lifted = round_trip(&iff, &DecompileV2Options::default());
@@ -902,7 +902,7 @@ fn redundant_bool_return_suggestions_prove_equivalent() {
     // primitive call with a `bool` literal argument (which must not count as foldable).
     let object = |body: &str| {
         format!(
-            "object \"Fable Pantry\" {{\n    guid: 0x7E00_00B2;\n    #[slot(2)] state level: i16;\n    #[bhav(id = 4300, label = \"Ran\")] fn ran(&mut self) {{\n        self.level = 1;\n{body}\n    }}\n}}"
+            "object \"Fable Pantry\" {{\n    guid: 0x7E00_00B2;\n    #[slot(2)] state level: i16;\n    #[bhav(id = 4300, label = \"Ran\")] fn ran(&mut self) -> bool {{\n        self.level = 1;\n{body}\n    }}\n}}"
         )
     };
     let flagged = object(

@@ -366,7 +366,7 @@ fn for_counted_mutated_bound_and_cancel_on_abort_execute_accurately_in_vm() {
     state limit: i16 = 3;
 
     #[bhav(id = 4098, label = "MutLocal")]
-    fn mut_local(&mut self) {
+    fn mut_local(&mut self) -> bool {
         let mut n: i16 = 3;
         for _ in 0..n {
             self.hits += 1;
@@ -376,7 +376,7 @@ fn for_counted_mutated_bound_and_cancel_on_abort_execute_accurately_in_vm() {
     }
 
     #[bhav(id = 4099, label = "MutField")]
-    fn mut_field(&mut self) {
+    fn mut_field(&mut self) -> bool {
         for _ in 0..self.limit {
             self.hits += 1;
             self.limit += 1;
@@ -385,7 +385,7 @@ fn for_counted_mutated_bound_and_cancel_on_abort_execute_accurately_in_vm() {
     }
 
     #[bhav(id = 4100, label = "MutSlotLocal")]
-    fn mut_slot_local(&mut self) {
+    fn mut_slot_local(&mut self) -> bool {
         #[slot(0)]
         let n: i16 = 3;
         for _ in 0..n {
@@ -402,7 +402,7 @@ fn for_counted_mutated_bound_and_cancel_on_abort_execute_accurately_in_vm() {
     }
 
     #[bhav(id = 4101, label = "MutHelperRaw")]
-    fn mut_helper_raw(&mut self) {
+    fn mut_helper_raw(&mut self) -> bool {
         let n: i16 = 3;
         for _ in 0..n {
             self.hits += 1;
@@ -895,7 +895,6 @@ object "Clash" from Base {
     #[bhav(id = 4098, label = "CallRepeat")]
     fn call_repeat(&mut self) {
         self.repeat(4);
-        return true;
     }
 }
 "#;

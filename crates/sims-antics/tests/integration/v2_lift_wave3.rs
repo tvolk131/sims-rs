@@ -393,7 +393,7 @@ fn an_inherit_tree_tests_its_runner_s_type_through_me_id() {
         }
     }
     #[bhav(id = 4301, label = "Kind", locals = 0)]
-    fn kind(&mut self) {
+    fn kind(&mut self) -> bool {
         raw {
             temp[1] := scope(30, 3);
             if test_object_type(0x7E00016C, my.data[11]) {

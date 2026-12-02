@@ -119,7 +119,7 @@ object "All Builders Showcase" {
     const OTHER = 0x7E00_0411;
 
     #[bhav(id = 4096)]
-    fn exercise(&mut self, sim: Sim, slot_p: i16) {
+    fn exercise(&mut self, sim: Sim, slot_p: i16) -> bool {
         let mut ev: i16 = 0;
         let mut cur: ObjectId = 0;
         let mut rel_val: i16 = 0;
@@ -246,6 +246,7 @@ object "All Builders Showcase" {
         }
         let _ = inc_lt(&mut ev, 5);
         let _ = dec_gt(&mut ev, 0);
+        return true;
     }
 
     #[bhav(id = 4097)]
@@ -305,7 +306,7 @@ object "Prelude Parity" {
     const front: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
     #[bhav(id = 4096)]
-    fn act(&mut self, sim: Sim) {
+    fn act(&mut self, sim: Sim) -> bool {
         if !Route::to(front).run() {
             return false;
         }
@@ -322,6 +323,7 @@ object "Prelude Parity" {
             }
             Anim::new(4).play();
         }
+        return true;
     }
 }
 "#;
@@ -331,7 +333,7 @@ object "Prelude Parity" {
     const front: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
     #[bhav(id = 4096)]
-    fn act(&mut self, sim: Sim) {
+    fn act(&mut self, sim: Sim) -> bool {
         if !route_to(front) {
             return false;
         }
@@ -348,6 +350,7 @@ object "Prelude Parity" {
             }
             animate(4);
         }
+        return true;
     }
 }
 "#;
@@ -366,7 +369,7 @@ fn prelude_shorthand_lint_and_fix_and_shadowing() {
     const front: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
     #[bhav(id = 4096)]
-    fn act(&mut self, sim: Sim) {
+    fn act(&mut self, sim: Sim) -> bool {
         if !Route::to(front).run() {
             return false;
         }
@@ -381,6 +384,7 @@ fn prelude_shorthand_lint_and_fix_and_shadowing() {
         let _ = Route::to(front).flags(1).run();
         let _ = Snap::to(front).flags(1).run();
         temp[0] = ev;
+        return true;
     }
 }
 "#;
@@ -475,7 +479,7 @@ object "Lift Roundtrip Builders" {
     const front: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
     #[bhav(id = 4096, locals = 2)]
-    fn act(&mut self, sim: Sim) {
+    fn act(&mut self, sim: Sim) -> bool {
         if !route_to(front) {
             return false;
         }
@@ -487,6 +491,7 @@ object "Lift Roundtrip Builders" {
         random(&mut r, 10);
         Rel::from_me().get(&mut r);
         temp[0] = r;
+        return true;
     }
 }
 "#;
@@ -1547,13 +1552,14 @@ object "ForElse Break Unsafe After" {
         "read after loop after `break` on unwritten edge must warn"
     );
 
-    // Loop-carried `if first { best = ...; } else if best > 0 { ... }` does not falsely warn.
+    // Strict definite-init: a flag-guarded loop-carried `if first == 0 { best = ...; } else if n < best`
+    // is NOT definitely initialized without an initializer on `best` (matching Rust E0381).
     assert!(
-        !lint_has_uninit(
+        lint_has_uninit(
             "",
             "        let mut first = 0;\n        let best: i16;\n        while ready {\n            if first == 0 {\n                best = n;\n                first = 1;\n            } else if n < best {\n                best = n;\n            }\n        }\n        false"
         ),
-        "loop-carried if/else accumulator must not trigger uninitialized_local_read"
+        "flag-guarded loop-carried accumulator without initializer must report uninitialized_local_read"
     );
 }
 
@@ -1817,11 +1823,45 @@ object "Synth R7 Full I16 Match Else" {
 "#;
     let _ = compile_ok(full_i16_range_match_else_safe);
 
-    // R7-P2-1: Deferred read before an unconditional deferred write does not hide the definite
-    // deferred write covering `break` in `for ... else`.
-    let defer_read_then_write = r#"
-object "Synth R7 Defer Read Then Write" {
+    // R7-P2-1: Unconditional deferred write covers `break` in `for ... else` (so reading `x`
+    // after the loop is initialized), while an uninitialized deferred read before a deferred
+    // write is NOT masked by the later write (hard definite-init soundness).
+    let defer_write_covers_break = r#"
+object "Synth R7 Defer Write Covers Break" {
     guid: 0x7E17_0074;
+    price: 1;
+    state v: i16;
+    #[bhav]
+    fn probe(&mut self, sim: Sim, ready: bool) -> bool {
+        let x: i16;
+        for _o in lot.objects() {
+            defer {
+                x = 1;
+                if ready {
+                    self.v = x;
+                }
+            }
+            if ready {
+                x = 2;
+            }
+            break;
+        } else {
+            x = 3;
+        }
+        x > 0
+    }
+}
+"#;
+    let _ = compile_ok(defer_write_covers_break);
+    let diags = lint_v2_source(defer_write_covers_break, "r7_defer.antics").expect("lint ok");
+    assert!(
+        !diags.iter().any(|d| d.rule == "uninitialized_local_read"),
+        "deferred unconditional write must cover break: {diags:?}"
+    );
+
+    let defer_read_before_write = r#"
+object "Synth R7 Defer Read Before Write" {
+    guid: 0x7E17_0075;
     price: 1;
     state v: i16;
     #[bhav]
@@ -1845,9 +1885,9 @@ object "Synth R7 Defer Read Then Write" {
     }
 }
 "#;
-    let diags = lint_v2_source(defer_read_then_write, "r7_defer.antics").expect("lint ok");
+    let err = compile_err(defer_read_before_write);
     assert!(
-        !diags.iter().any(|d| d.rule == "uninitialized_local_read"),
-        "deferred unconditional write after deferred read must cover break: {diags:?}"
+        err.contains("may be read before it is initialized"),
+        "uninitialized deferred read before deferred write must be rejected: {err}"
     );
 }

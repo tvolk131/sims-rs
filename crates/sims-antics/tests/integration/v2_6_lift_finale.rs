@@ -323,7 +323,7 @@ fn a_framed_lifecycle_tree_takes_keep_layout() {
     // A `main` written with its whole header (`revision = 1`) as `#[bhav(..)]` whose two
     // arms end alike: the backend pass merges the tails unless the layout is kept (Sol
     // review round 2).
-    let source = "use std::engine::RefreshMode;\nobject \"V2.6 Lift Finale Lifecycle Tail\" {\n    guid: 0x7E00_01ED;\n    state n: i16;\n    state m: i16;\n    impl Object {\n        #[bhav(id = 4200, revision = 1, keep_layout)]\n        fn run(&mut self) {\n            if self.n == 0 {\n                self.m = 2;\n                stack_obj.refresh(RefreshMode::Redraw);\n                return true;\n            } else {\n                stack_obj.refresh(RefreshMode::Redraw);\n                return true;\n            }\n        }\n    }\n}\n";
+    let source = "use std::engine::RefreshMode;\nobject \"V2.6 Lift Finale Lifecycle Tail\" {\n    guid: 0x7E00_01ED;\n    state n: i16;\n    state m: i16;\n    impl Object {\n        #[bhav(id = 4200, revision = 1, keep_layout)]\n        fn run(&mut self) -> bool {\n            if self.n == 0 {\n                self.m = 2;\n                stack_obj.refresh(RefreshMode::Redraw);\n                return true;\n            } else {\n                stack_obj.refresh(RefreshMode::Redraw);\n                return true;\n            }\n        }\n    }\n}\n";
     let report = lift(source, false);
     let lifted = &report.source;
     assert!(lifted.contains(", keep_layout)]"), "{lifted}");

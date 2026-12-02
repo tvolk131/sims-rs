@@ -73,7 +73,7 @@ fn a_temps_call_passes_the_temps_through() {
     let source = r#"object "V2.8 Finale Temps" {
     guid: 0x7E00_0420;
     state n: i16;
-    #[bhav(id = 4300)] fn add(&mut self, a: i16, b: i16) { self.n = a + b; }
+    #[bhav(id = 4300)] fn add(&mut self, a: i16, b: i16) -> bool { self.n = a + b; return true; }
     #[bhav(id = 4301)] fn caller(&mut self) {
         temp[0] = 3;
         temp[1] = 4;
@@ -96,7 +96,7 @@ fn a_sim_tree_passes_the_sim_and_the_temps() {
     let source = r#"object "V2.8 Finale Sim Temps" {
     guid: 0x7E00_0421;
     state n: i16;
-    #[bhav(id = 4300)] fn helper(&mut self, sim: Sim, a: i16) { sim.person[40] = a; }
+    #[bhav(id = 4300)] fn helper(&mut self, sim: Sim, a: i16) -> bool { sim.person[40] = a; return true; }
     #[bhav(id = 4301)] fn caller(&mut self, sim: Sim) {
         sim.person[41] = 2;
         self.helper(sim, temps)?;
@@ -117,7 +117,7 @@ fn a_wide_callee_never_takes_the_temps_by_name() {
     let source = r#"object "V2.8 Finale Wide" {
     guid: 0x7E00_0422;
     state n: i16;
-    #[bhav(id = 4300, args = 9)] fn wide(&mut self, a: i16) { self.n = a; }
+    #[bhav(id = 4300, args = 9)] fn wide(&mut self, a: i16) -> bool { self.n = a; return true; }
     #[bhav(id = 4302)] fn literal(&mut self) { self.wide(5)?; }
     #[bhav(id = 4301)] fn caller(&mut self) {
         temp[0] = 1;

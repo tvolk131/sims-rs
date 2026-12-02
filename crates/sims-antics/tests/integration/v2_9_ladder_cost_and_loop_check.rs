@@ -597,21 +597,21 @@ mod cost_aware_callee_inherit {
 
     // Multiple object-context callers that depend on 4310 keeping `context = inherit`.
     #[bhav(id = 4301, label = "Obj B", locals = 0)]
-    fn obj_b(&mut self) {
+    fn obj_b(&mut self) -> bool {
         self.slot_a = 1;
         shared_step()?;
         return true;
     }
 
     #[bhav(id = 4302, label = "Obj C", locals = 0)]
-    fn obj_c(&mut self) {
+    fn obj_c(&mut self) -> bool {
         self.slot_b = 2;
         shared_step()?;
         return true;
     }
 
     #[bhav(id = 4303, label = "Obj D", locals = 0)]
-    fn obj_d(&mut self) {
+    fn obj_d(&mut self) -> bool {
         self.slot_a = 3;
         shared_step()?;
         return true;
@@ -620,7 +620,7 @@ mod cost_aware_callee_inherit {
     // Shared callee: proves cleanly with `context = inherit` and `keep_layout` (duplicate
     // `return true` tails in both branches).
     #[bhav(id = 4310, label = "Shared Step", locals = 0, context = inherit, keep_layout)]
-    fn shared_step() {
+    fn shared_step() -> bool {
         if temp[0] == 1 {
             temp[1] = 10;
             return true;
@@ -676,7 +676,7 @@ mod cost_aware_callee_inherit {
     state slot_b: i16;
 
     #[bhav(id = 4300, label = "Use Main", locals = 1)]
-    fn use_main(&mut self, sim: Sim) {
+    fn use_main(&mut self, sim: Sim) -> bool {
         if sim.motive.energy < 50 {
             sim.motive.energy += 10;
         }
@@ -703,7 +703,7 @@ mod cost_aware_callee_inherit {
     // Neutral callee (`sim_ctx = false`): eligible for `context = inherit` because `4300`
     // calls it from Sim context.
     #[bhav(id = 4310, label = "Check Helper", args = 0, locals = 0)]
-    fn check_helper(&mut self) {
+    fn check_helper(&mut self) -> bool {
         return temp[0] == 0;
     }
 EXTRA_CALLERS
@@ -776,21 +776,21 @@ EXTRA_CALLERS
         //    back and retains `context = inherit`.
         let extra = r#"
     #[bhav(id = 4301, label = "Sim B", locals = 0)]
-    fn sim_b(&mut self, sim: Sim) {
+    fn sim_b(&mut self, sim: Sim) -> bool {
         sim.motive.energy += 1;
         raw { if !call 4310(temps) { return false; } }
         return true;
     }
 
     #[bhav(id = 4302, label = "Sim C", locals = 0)]
-    fn sim_c(&mut self, sim: Sim) {
+    fn sim_c(&mut self, sim: Sim) -> bool {
         sim.motive.hunger += 1;
         raw { if !call 4310(temps) { return false; } }
         return true;
     }
 
     #[bhav(id = 4303, label = "Sim D", locals = 0)]
-    fn sim_d(&mut self, sim: Sim) {
+    fn sim_d(&mut self, sim: Sim) -> bool {
         sim.motive.comfort += 1;
         raw { if !call 4310(temps) { return false; } }
         return true;

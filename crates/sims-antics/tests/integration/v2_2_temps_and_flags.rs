@@ -55,13 +55,23 @@ fn t_frame(src: &str) -> (usize, u16) {
 /// A synthetic object: `items` as object members, then one object-context tree `t` running
 /// `body` (no Sim, so no entry save of the stack object).
 fn obj(uses: &str, items: &str, body: &str) -> String {
+    let is_bool = body.contains("return ");
+    let ret = if is_bool { " -> bool" } else { "" };
+    let tail = if is_bool
+        && !body.trim_end().ends_with("return true;")
+        && !body.trim_end().ends_with("return false;")
+    {
+        " return true;"
+    } else {
+        ""
+    };
     format!(
         r#"{uses}
 object "Temps And Flags" {{
     guid: 0x7F40_02A0;
     state n: i16;
     {items}
-    #[bhav] fn t(&mut self) {{ {body} }}
+    #[bhav] fn t(&mut self){ret} {{ {body}{tail} }}
 }}
 "#
     )

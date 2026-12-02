@@ -163,7 +163,7 @@ mod mac_strings {
             let src = format!(
                 "use std::globals::*;\n{}",
                 object(&format!(
-                    "    #[mac_resource]\n    #[strings(id = 300, label = \"Synth\")]\n    const S: &[&str] = &[\"{text}\"];\n    #[bhav(id = 4200)] fn t(&mut self, x: i16) {{ let Some(k) = globals::take_elapsed_periods(20) else {{ return true; }}; self.n = k; self.m = k; }}\n    #[bhav(id = 4201)] fn label(&mut self, x: i16) {{ action_label(300, 1); }}"
+                    "    #[mac_resource]\n    #[strings(id = 300, label = \"Synth\")]\n    const S: &[&str] = &[\"{text}\"];\n    #[bhav(id = 4200)] fn t(&mut self, x: i16) -> bool {{ let Some(k) = globals::take_elapsed_periods(20) else {{ return true; }}; self.n = k; self.m = k; return true; }}\n    #[bhav(id = 4201)] fn label(&mut self, x: i16) {{ action_label(300, 1); }}"
                 ))
             );
             compiled(&src)
@@ -216,8 +216,13 @@ mod expr_pad {
     }
 
     fn tree(body: &str) -> String {
+        let ret = if body.contains("return ") {
+            " -> bool"
+        } else {
+            ""
+        };
         object(&format!(
-            "    #[bhav(id = 4320)] fn t(&mut self, k: i16) {{\n{body}\n    }}"
+            "    #[bhav(id = 4320)] fn t(&mut self, k: i16){ret} {{\n{body}\n    }}"
         ))
     }
 

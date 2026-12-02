@@ -400,7 +400,11 @@ fn an_if_let_binding_is_scoped_to_its_then_block() {
         "",
         "        let k: i16;\n        if let Some(k) = self.halve(self.level) { self.level = k; }\n        self.level = k;",
     );
-    iff(&source);
+    assert!(
+        sims_antics::compile_v2_source("probe.antics", &source, &PackResolverConfig::default())
+            .is_err(),
+        "uninitialized outer k read must fail compilation"
+    );
     let d = one(&source, "uninitialized_local_read");
     let (line, _) = position(&source, "if let");
     assert_eq!((d.line, d.column), (line + 1, 22), "{d:#?}");
@@ -416,7 +420,11 @@ fn an_if_let_binding_is_scoped_to_its_then_block() {
         ),
     ] {
         let source = if_let_tree("", body);
-        iff(&source);
+        assert!(
+            sims_antics::compile_v2_source("probe.antics", &source, &PackResolverConfig::default())
+                .is_err(),
+            "uninitialized outer k read must fail compilation"
+        );
         let d = one(&source, "uninitialized_local_read");
         let (line, column) = position(&source, needle);
         let column = column + needle.find('k').unwrap();

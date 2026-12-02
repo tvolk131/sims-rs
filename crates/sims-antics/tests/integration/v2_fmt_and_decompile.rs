@@ -32,7 +32,7 @@ const LAMP: &str = r#"object "Synth Lamp" {
     mod Tuning { const cheap: i16 = 10; const bright: i16 = 25; }
 
     #[bhav(id = 4200, label = "Helper Tree")]
-    fn helper(&mut self, sim: Sim) {
+    fn helper(&mut self, sim: Sim) -> bool {
         loop {
             if self.level > Tuning.bright { break; }
             self.level += 1;
@@ -43,6 +43,7 @@ const LAMP: &str = r#"object "Synth Lamp" {
         debit_funds(5);
         play_sound(click);
         random(&mut temp[2], 10);
+        return true;
     }
 
     impl Object {
@@ -87,7 +88,6 @@ const COUNTER: &str = r#"object "Synth Counter" {
         } else {
             self.count = Limits.low;
         }
-        return true;
     }
 
     #[bhav(id = 4302, label = "Census")]
@@ -96,11 +96,10 @@ const COUNTER: &str = r#"object "Synth Counter" {
         for o in lot.objects() {
             temp[0] += 1;
         }
-        return true;
     }
 
     #[bhav(id = 4301, label = "Drain")]
-    fn drain(&mut self) {
+    fn drain(&mut self) -> bool {
         while self.count > 0 {
             self.count -= 1;
             self.bump();
@@ -217,7 +216,7 @@ fn synthetic_lamp_round_trips_with_idioms() {
         "debit_funds(5);",
         "random(&mut temp[2], 10);",
         "label = \"Can_TurnOn\"",
-        "fn can_turn_on(&self, sim: Sim) {",
+        "fn can_turn_on(&self, sim: Sim) -> bool {",
         "sim.motive.room += SynthLampTuning::e0;",
         "guid: 0x7E00_0001;",
         "#[bcon(id = 4097, label = \"Tuning\")]\n    mod Tuning {",
@@ -263,7 +262,6 @@ const CURSOR: &str = r#"object "Synth Cursor" {
                 temp[0] += o.attr[1];
             }
         }
-        return true;
     }
 
     #[bhav(id = 4303, label = "People")]
@@ -274,14 +272,12 @@ const CURSOR: &str = r#"object "Synth Cursor" {
                 temp[1] += p.person[5];
             }
         }
-        return true;
     }
 
     #[bhav(id = 4304, label = "Kinded", kind = 3)]
     fn kinded(&mut self) {
         play_sound(chime);
         play_sound(chime_again);
-        return true;
     }
 
     #[bhav(id = 4305, label = "Chime For")]
@@ -289,7 +285,6 @@ const CURSOR: &str = r#"object "Synth Cursor" {
         sim.motive[13] += 1;
         play_sound(chime);
         play_sound(chime, sim);
-        return true;
     }
 
     impl Object {
@@ -315,7 +310,7 @@ fn zero_local_loops_sounds_and_frame_kinds_round_trip() {
         "for p in lot.sims() {",
         "if p.kind == 0 {",
         "temp[1] += p.personality.playful;",
-        "#[bhav(id = 4304, label = \"Kinded\", args = 0, locals = 0, format = 0x8002, revision = 0, kind = 3)]\n    fn kinded(&self) {",
+        "#[bhav(id = 4304, label = \"Kinded\", args = 0, locals = 0, format = 0x8002, revision = 0, kind = 3)]\n    fn kinded(&self) -> bool {",
         "const sound_0: Sound = Sound::fwav(0, \"synth_chime\");",
         "const sound_7: Sound = Sound::fwav(7, \"synth_chime\");",
         "play_sound(sound_0);",
@@ -356,7 +351,6 @@ object "Synth Picker" {
             Mode::Off |   Mode::Low => { self.level += 1; }
             _ => {}
         }
-        return true;
     }
 }
 "#;
@@ -527,7 +521,6 @@ const SPARSE: &str = r#"object "Synth Sparse" {
     fn poke(&mut self) {
         self.level += 1;
         raw { my.attr[20] := 1; }
-        return true;
     }
 }
 "#;
@@ -780,7 +773,7 @@ fn formatter_handles_pr_h_attributes_and_constant_bindings() {
         fn run(&mut self) { temp[0] = 1; }
     }
     #[bhav(id = 4302, label = "Probe")]
-    fn probe(&mut self) {
+    fn probe(&mut self) -> bool {
         #[slot( 3 )] let x: i16;
         const(A, B) = if temp[0] > 0 {(1, 2)}   else {  (3, 4) };
         const C = if temp[1] > 0 { 5 } else { 6 };
@@ -792,6 +785,7 @@ fn formatter_handles_pr_h_attributes_and_constant_bindings() {
         const E = if temp[1] > 2 { 9 } else { return false; };
         temp[2] = A + B + C + D + E;
         self.level = x;
+        return true;
     }
 }
 "#;
@@ -969,7 +963,6 @@ sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
               temp[0] := 1;
                 temp[1] := 2;
         }
-        return true;
     }
 }
 "#;
@@ -1007,7 +1000,7 @@ fn formatter_is_idempotent_and_keeps_comments() {
 
 #[test]
 fn formatter_handles_unicode_indentation_and_raw_comments() {
-    let source = "object \"Synth Odd\" {\n    guid: 0x7E00_0004;\n    #[bhav(id = 4200, label = \"T\")] fn t(&mut self) {\n        raw // why raw\n        {\n            temp[0] := 1;\n \u{a0}           temp[1] := 2;\n        }\n        raw /* a */ { temp[2] := 3; }\n        return true;\n    }\n}\n";
+    let source = "object \"Synth Odd\" {\n    guid: 0x7E00_0004;\n    #[bhav(id = 4200, label = \"T\")] fn t(&mut self) {\n        raw // why raw\n        {\n            temp[0] := 1;\n \u{a0}           temp[1] := 2;\n        }\n        raw /* a */ { temp[2] := 3; }\n    }\n}\n";
     compile("odd.antics", source);
     let once = format_v2_source(source).expect("format");
     assert_eq!(format_v2_source(&once).expect("format twice"), once);
