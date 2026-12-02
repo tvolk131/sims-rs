@@ -344,18 +344,32 @@ fn repeat_with_new_arguments_and_partial_chain_execution_match_191() {
     assert!(console.paste_text("! off"));
     assert_eq!(console.submit(), Ok(vec![CheatCommand::MoveObjects(false)]));
 
-    // Consecutive `;;` delimiters skip cleanly (`strtok`), while a whitespace-only
-    // segment (`"rosebud; ;rosebud"`) stops at the empty token (`0x5e66b3`).
+    // Native `0x5e65f2..0x5e66b3` delimiter semantics:
+    // - `rosebud;` terminates cleanly after the first command.
+    // - `rosebud;;rosebud` leaves `;rosebud` as the second segment -> error after 1 award.
+    // - `rosebud; ;rosebud` and `rosebud; ` stop at the whitespace-only segment (`0x5e66b3`).
     assert_eq!(
-        parse_cheat_line("rosebud;;rosebud"),
-        Ok(vec![
-            CheatCommand::AddFunds(ROSEBUD_AMOUNT),
-            CheatCommand::AddFunds(ROSEBUD_AMOUNT),
-        ])
+        parse_cheat_line("rosebud;"),
+        Ok(vec![CheatCommand::AddFunds(ROSEBUD_AMOUNT)])
+    );
+    let (dbl_cmds, dbl_err) = parse_cheat_line_partial("rosebud;;rosebud", None);
+    assert_eq!(dbl_cmds, vec![CheatCommand::AddFunds(ROSEBUD_AMOUNT)]);
+    assert_eq!(
+        dbl_err,
+        Some(CheatParseError::UnknownCommand(";rosebud".into()))
     );
     let (ws_cmds, ws_err) = parse_cheat_line_partial("rosebud; ;rosebud", None);
     assert_eq!(ws_cmds, vec![CheatCommand::AddFunds(ROSEBUD_AMOUNT)]);
     assert_eq!(ws_err, Some(CheatParseError::Empty));
+    let (trail_cmds, trail_err) = parse_cheat_line_partial("rosebud; ", None);
+    assert_eq!(trail_cmds, vec![CheatCommand::AddFunds(ROSEBUD_AMOUNT)]);
+    assert_eq!(trail_err, Some(CheatParseError::Empty));
+    // `prepare_submit` must not trim away trailing `"rosebud; "` before parsing.
+    assert!(console.paste_text("rosebud; "));
+    let (_, prep_cmds, prep_err) = console.prepare_submit().expect("prepare trailing space");
+    assert_eq!(prep_cmds, vec![CheatCommand::AddFunds(ROSEBUD_AMOUNT)]);
+    assert_eq!(prep_err, Some(CheatParseError::Empty));
+    while console.backspace() {}
 
     // `prepare_submit` + `commit_submit` advances `!` ONLY to the executed prefix
     // and preserves input when a runtime execution error interrupts the chain.

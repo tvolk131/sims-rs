@@ -420,14 +420,20 @@ impl Game {
                     }
                 }
                 CheatCommand::Autonomy(level) => {
-                    self.cheat_autonomy = Some(level);
                     let free_will = level > 0;
-                    let _ = self.lot.set_free_will(free_will);
+                    if let Err(err) = self.lot.set_free_will(free_will) {
+                        return (
+                            executed,
+                            Some(format!("Cheat failed: {err}")),
+                            messages,
+                            saw_help,
+                        );
+                    }
+                    self.cheat_autonomy = Some(level);
                     self.hud.controls.options.play.free_will = free_will;
                     messages.push(format!("Autonomy set to {level}"));
                 }
                 CheatCommand::SimSpeed(val) => {
-                    self.cheat_sim_speed = Some(val);
                     let speed = if val > 600 {
                         Speed::Ultra
                     } else if val > 200 {
@@ -435,7 +441,15 @@ impl Game {
                     } else {
                         Speed::Normal
                     };
-                    self.set_speed(speed);
+                    if let Err(err) = self.try_set_speed(speed) {
+                        return (
+                            executed,
+                            Some(format!("Cheat failed: {err}")),
+                            messages,
+                            saw_help,
+                        );
+                    }
+                    self.cheat_sim_speed = Some(val);
                     messages.push(format!("sim_speed {val}"));
                 }
                 CheatCommand::Interests => {

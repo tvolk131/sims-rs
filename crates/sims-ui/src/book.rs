@@ -338,16 +338,16 @@ impl MagicControllerSchema {
     /// - If no live Magic Controller exists on the lot, returns `[0; 6]`.
     /// - Otherwise reads the controller's live `attributes[0..6]`.
     /// - Categories `0..=2` (`words[0..4]`) require a matching spellbook object
-    ///   on the lot when `spellbook_guids` is non-empty.
+    ///   on the lot; empty `spellbook_guids` never bypasses the check.
     /// - Categories `3..=4` (`words[4..6]`) require a matching cookbook object
-    ///   on the lot when `cookbook_guids` is non-empty.
+    ///   on the lot; empty `cookbook_guids` never bypasses the check.
     pub fn effective_magic_history<'a>(
         &self,
         objects: impl IntoIterator<Item = (u32, &'a [i16])>,
     ) -> [i16; 6] {
         let mut controller_attrs: Option<[i16; 6]> = None;
-        let mut has_spellbook = self.spellbook_guids.is_empty();
-        let mut has_cookbook = self.cookbook_guids.is_empty();
+        let mut has_spellbook = false;
+        let mut has_cookbook = false;
         for (guid, attrs) in objects {
             if controller_attrs.is_none() && guid == self.controller_guid {
                 let mut words = [0i16; 6];
@@ -409,6 +409,10 @@ pub fn parse_magic_controller_schema(iff: &Iff) -> Option<MagicControllerSchema>
                 collect_set_to_next_guids(&insts, *false_target, &mut cookbook_guids);
             }
         }
+    }
+
+    if spellbook_guids.is_empty() || cookbook_guids.is_empty() {
+        return None;
     }
 
     Some(MagicControllerSchema {

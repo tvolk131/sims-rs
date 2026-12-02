@@ -179,10 +179,53 @@ pub fn parse_cheat_line_with_previous(
     }
 }
 
+fn split_native_cheat_segments(input: &str) -> Vec<&str> {
+    // Exact `0x5e65f2..0x5e666f` semantics: `strtok(buf, ";")` NUL-terminates
+    // only the first `;` after each non-`;` token, leaving any subsequent `;`
+    // in a run (e.g. `rosebud;;rosebud`) intact as part of the next segment,
+    // and then walks NUL-separated segments from byte 0 until an empty segment.
+    let bytes = input.as_bytes();
+    let mut cut_at = vec![false; bytes.len()];
+    let mut pos = 0usize;
+    while pos < bytes.len() {
+        while pos < bytes.len() && bytes[pos] == b';' {
+            pos += 1;
+        }
+        if pos >= bytes.len() {
+            break;
+        }
+        while pos < bytes.len() && bytes[pos] != b';' {
+            pos += 1;
+        }
+        if pos < bytes.len() {
+            cut_at[pos] = true;
+            pos += 1;
+        }
+    }
+    let mut segments = Vec::new();
+    let mut start = 0usize;
+    while start < bytes.len() {
+        let mut end = start;
+        while end < bytes.len() && !cut_at[end] {
+            end += 1;
+        }
+        if end == start {
+            break;
+        }
+        segments.push(&input[start..end]);
+        start = end + 1;
+    }
+    segments
+}
+
 /// Parses a `;`-separated cheat line sequentially (`0x5e65ba..0x5e695a`),
 /// returning every valid prefix command parsed before the first error (if any).
 ///
 /// Matches Complete Collection 1.91 semantics:
+/// - Delimiter splitting matches `0x5e65f2..0x5e666f` (`strtok` + buffer walk):
+///   `rosebud;` ends cleanly, `rosebud;;rosebud` leaves `;rosebud` as the
+///   second segment, and whitespace-only segments (`rosebud; ;rosebud`,
+///   `rosebud; `) stop at `0x5e66b3`.
 /// - Bare `!` repeats the previous command verbatim (`0x5e6706`).
 /// - `! <args>` substitutes the previous command's verb with `<args>`
 ///   (`0x5e6706..0x5e672a`, e.g. `set_hour 6; ! 18` or `move_objects on` then
@@ -194,21 +237,14 @@ pub fn parse_cheat_line_partial(
     input: &str,
     previous: Option<&CheatCommand>,
 ) -> (Vec<CheatCommand>, Option<CheatParseError>) {
-    let trimmed = input.trim();
-    if trimmed.is_empty() {
+    if input.trim().is_empty() {
         return (Vec::new(), Some(CheatParseError::Empty));
     }
 
     let mut commands = Vec::new();
     let mut last: Option<CheatCommand> = previous.cloned();
 
-    for raw_segment in trimmed.split(';') {
-        // `strtok(buf, ";")` (`0x5e65f6`) skips consecutive `;` separators,
-        // whereas a non-empty whitespace-only segment (`"rosebud; ;rosebud"`)
-        // yields zero tokens and stops execution at `0x5e66b3`.
-        if raw_segment.is_empty() {
-            continue;
-        }
+    for raw_segment in split_native_cheat_segments(input) {
         let segment = raw_segment.trim();
         if segment.is_empty() {
             return (commands, Some(CheatParseError::Empty));
@@ -699,8 +735,8 @@ impl CheatConsole {
         if !self.open {
             return Err(CheatParseError::Closed);
         }
+        let (commands, error) = parse_cheat_line_partial(&self.input, self.last_command.as_ref());
         let raw = self.input.trim().to_owned();
-        let (commands, error) = parse_cheat_line_partial(&raw, self.last_command.as_ref());
         Ok((raw, commands, error))
     }
 

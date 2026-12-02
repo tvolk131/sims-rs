@@ -17436,6 +17436,25 @@ fn cheat_console_partial_chains_repeat_args_sequential_order_paste_and_coop_fenc
         .expect("! off reuses last succeeded verb move_objects");
     assert_eq!(rep, vec![CheatCommand::MoveObjects(false)]);
     assert!(!game.cheat_move_objects());
+    // `sim_speed` failure while a dialog is pending must also halt execution,
+    // preserve input, and NOT overwrite repeat state (`0x5e67f4`).
+    assert!(game.cheat_console_paste(Some("sim_speed 800")));
+    let speed_succ = game
+        .cheat_console_submit()
+        .expect("failed sim_speed returns empty executed prefix");
+    assert!(speed_succ.is_empty());
+    assert_eq!(game.cheat_console().input(), "sim_speed 800");
+    assert_eq!(
+        game.cheat_console().feedback().map(|f| f.kind),
+        Some(FeedbackKind::Error)
+    );
+    // Repeat state must still be `move_objects` (failed `sim_speed` did not replace it).
+    while game.cheat_console_backspace() {}
+    assert!(game.cheat_console_paste(Some("! on")));
+    assert_eq!(
+        game.cheat_console_submit(),
+        Ok(vec![CheatCommand::MoveObjects(true)])
+    );
     // Dismiss the injected blocking dialog before co-op start.
     game.answer(caller_id, 0);
     let _ = game.run(1);
@@ -17577,9 +17596,9 @@ fn phonebook_keyboard_wheel_mutual_friends_and_state_preserving_retry() {
         "mutual high relationship must be marked as a friend"
     );
 
-    // 2. Relative keyboard navigation (`0x5f5bf7`) on a 10-entry phonebook
-    //    (8 per page at 800x600): PageDown/PageUp preserve relative row offset.
-    let entries: Vec<PhoneBookEntry> = (0..10)
+    // 2. Relative keyboard navigation (`0x522679` step 10, `0x5f5bf7`) on a
+    //    12-entry phonebook (8 per page at 800x600).
+    let entries: Vec<PhoneBookEntry> = (0..12)
         .map(|i| PhoneBookEntry {
             neighbor_id: 20 + i as i16,
             name: format!("Contact {i}"),
@@ -17603,20 +17622,20 @@ fn phonebook_keyboard_wheel_mutual_friends_and_state_preserving_retry() {
     assert_eq!(game.phonebook_dialog().selected_index(), Some(0));
     assert!(game.phonebook_select_next());
     assert_eq!(game.phonebook_dialog().selected_index(), Some(1));
-    // PageDown from 1 moves by +8 -> 9 (keeps relative offset on page 1!).
+    // PageDown from 1 moves by native step +10 -> 11 (page 1).
     assert!(game.phonebook_page_down());
     assert_eq!(game.phonebook_dialog().page(), 1);
-    assert_eq!(game.phonebook_dialog().selected_index(), Some(9));
-    // PageUp from 9 moves by -8 -> 1 (page 0).
+    assert_eq!(game.phonebook_dialog().selected_index(), Some(11));
+    // PageUp from 11 moves by native step -10 -> 1 (page 0).
     assert!(game.phonebook_page_up());
     assert_eq!(game.phonebook_dialog().page(), 0);
     assert_eq!(game.phonebook_dialog().selected_index(), Some(1));
     // PageUp from 1 clamps to 0.
     assert!(game.phonebook_page_up());
     assert_eq!(game.phonebook_dialog().selected_index(), Some(0));
-    // End jumps to 9 (page 1), Home returns to 0 (page 0).
+    // End jumps to 11 (page 1), Home returns to 0 (page 0).
     assert!(game.phonebook_end());
-    assert_eq!(game.phonebook_dialog().selected_index(), Some(9));
+    assert_eq!(game.phonebook_dialog().selected_index(), Some(11));
     assert_eq!(game.phonebook_dialog().page(), 1);
     assert!(game.phonebook_home());
     assert_eq!(game.phonebook_dialog().selected_index(), Some(0));
@@ -17627,13 +17646,13 @@ fn phonebook_keyboard_wheel_mutual_friends_and_state_preserving_retry() {
     game.phonebook_dialog.open();
     assert!(game.phonebook_end());
     assert_eq!(game.phonebook_dialog().page(), 1);
-    assert_eq!(game.phonebook_dialog().selected_index(), Some(9));
+    assert_eq!(game.phonebook_dialog().selected_index(), Some(11));
     let _ = game.phonebook_dialog.escape();
     assert!(!game.phonebook_open());
     game.phonebook_dialog.reopen_preserving_state();
     assert!(game.phonebook_open());
     assert_eq!(game.phonebook_dialog().page(), 1);
-    assert_eq!(game.phonebook_dialog().selected_index(), Some(9));
+    assert_eq!(game.phonebook_dialog().selected_index(), Some(11));
     game.active_special_panel = Some(ActiveSpecialPanel {
         tick: 1,
         request: SpecialPanelRequest::CallNeighbor { caller_neighbor: 1 },

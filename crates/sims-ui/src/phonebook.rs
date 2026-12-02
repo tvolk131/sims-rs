@@ -201,6 +201,10 @@ impl PhoneBookLayout {
     }
 }
 
+/// Native `cWinPhoneBook` list page-size step (`0x522679`, `0x522755`: writes
+/// `10` to `[list + 0xe8]`, used by `cRZListBox::OnKeyDown` at `0x5f5bf7`).
+pub const NATIVE_PAGE_STEP: usize = 10;
+
 /// Interactive native Phonebook / Call Neighbor modal controller (`cWinPhoneBook`).
 #[derive(Debug, Clone, Default)]
 pub struct PhoneBookDialog {
@@ -368,8 +372,8 @@ impl PhoneBookDialog {
         true
     }
 
-    /// Moves selection upward by one page (`PageUp`, `0x5f5cfc`), clamping at
-    /// index `0` while keeping relative position within the page.
+    /// Moves selection upward by the native list page step (`10`, `0x522679` /
+    /// `0x5f5cfc`), clamping at index `0`.
     pub fn select_page_up(&mut self, frame_size: [u32; 2], snapshot: &PhoneBookSnapshot) -> bool {
         if !self.open || snapshot.entries.is_empty() {
             return false;
@@ -383,14 +387,14 @@ impl PhoneBookDialog {
         }
         let (_, cols, rows) = Self::effective_per_page(frame_size);
         let per_page = (cols * rows).max(1);
-        let next = cur.saturating_sub(per_page);
+        let next = cur.saturating_sub(NATIVE_PAGE_STEP);
         self.selected_index = Some(next);
         self.page = next / per_page;
         true
     }
 
-    /// Moves selection downward by one page (`PageDown`, `0x5f5cb4`), clamping
-    /// at the last entry while keeping relative position within the page.
+    /// Moves selection downward by the native list page step (`10`, `0x522679` /
+    /// `0x5f5cb4`), clamping at the last entry.
     pub fn select_page_down(&mut self, frame_size: [u32; 2], snapshot: &PhoneBookSnapshot) -> bool {
         if !self.open || snapshot.entries.is_empty() {
             return false;
@@ -402,7 +406,7 @@ impl PhoneBookDialog {
         }
         let (_, cols, rows) = Self::effective_per_page(frame_size);
         let per_page = (cols * rows).max(1);
-        let next = cur.saturating_add(per_page).min(last);
+        let next = cur.saturating_add(NATIVE_PAGE_STEP).min(last);
         self.selected_index = Some(next);
         self.page = next / per_page;
         true

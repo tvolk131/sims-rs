@@ -593,7 +593,7 @@ fn magic_book_modes_ordering_filtering_and_locked_masking_match_191() {
     bhav_chunk.resize(76, 0);
     bhav_chunk.extend_from_slice(&bhav_body);
 
-    let schema_iff = synthetic_iff(&[objd_chunk, bhav_chunk]);
+    let schema_iff = synthetic_iff(&[objd_chunk.clone(), bhav_chunk]);
     let schema = sims_ui::book::parse_magic_controller_schema(&schema_iff).expect("parse schema");
     assert_eq!(schema.controller_guid, ctrl_guid);
     assert_eq!(schema.spellbook_guids, vec![spell_guid_a, spell_guid_b]);
@@ -622,5 +622,21 @@ fn magic_book_modes_ordering_filtering_and_locked_masking_match_191() {
     assert_eq!(
         schema.effective_magic_history([(ctrl_guid, live_attrs.as_slice()), (cook_guid, &[][..])]),
         [0, 0, 0, 0, 0x0010, 0x0020]
+    );
+    // Incomplete IFF (OBJD without valid BHAV #0x1005) returns None and never
+    // silently bypasses presence checks; empty GUID lists stay gated.
+    let incomplete_iff = synthetic_iff(&[objd_chunk]);
+    assert_eq!(
+        sims_ui::book::parse_magic_controller_schema(&incomplete_iff),
+        None
+    );
+    let empty_schema = sims_ui::book::MagicControllerSchema {
+        controller_guid: ctrl_guid,
+        spellbook_guids: Vec::new(),
+        cookbook_guids: Vec::new(),
+    };
+    assert_eq!(
+        empty_schema.effective_magic_history([(ctrl_guid, live_attrs.as_slice())]),
+        [0; 6]
     );
 }

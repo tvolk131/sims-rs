@@ -33,7 +33,7 @@ Verified from `0x510870..0x511f20`, `0x4ec57b..0x4ecf60`, and `MagicMasterSpells
 
 1. **Keyboard & mouse-wheel modal capture (`0x522cf0`, `0x5f5bf7`):**
    - Added `phonebook_open` to `KeyboardFocus` in `sims-game/src/main.rs`, blocking lot hotkeys, `F6`/`Ctrl+M`, and `Ctrl+Shift+C` while Phonebook is open.
-   - Wired `ArrowUp`/`ArrowDown` (single-row selection), `PageUp`/`PageDown` (relative page-size movement clamping at ends, `0x5f5cb4` / `0x5f5cfc`), `Home`/`End` (`0x5f5c70` / `0x5f5c92`), `Enter` (call selected neighbor), and `Escape` (cancel) in both standalone and shell sessions.
+   - Wired `ArrowUp`/`ArrowDown` (single-row selection), `PageUp`/`PageDown` (relative native page step `10` per `0x522679` / `0x522755`, clamping at ends per `0x5f5cb4` / `0x5f5cfc`), `Home`/`End` (`0x5f5c70` / `0x5f5c92`), `Enter` (call selected neighbor), and `Escape` (cancel) in both standalone and shell sessions.
    - Swallows `MouseWheel` events while Phonebook is open without altering selection or zooming the lot camera underneath.
 2. **Friendship threshold & string parsing:**
    - `build_phonebook_snapshot` computes `PhoneBookEntry::is_friend` using `sims_sim::neighbors::mutual_friends` and `autonomy_constants().friendship_threshold` (matching the Relationships panel instead of a one-way hardcoded `50`).
@@ -44,9 +44,9 @@ Verified from `0x510870..0x511f20`, `0x4ec57b..0x4ecf60`, and `MagicMasterSpells
 
 1. **Repeat with replacement arguments (`0x5e6706..0x5e672a`):**
    - Bare `!` repeats the previous command verbatim; `! <args>` substitutes the previous command's canonical verb (`CheatCommand::verb()`) and parses `<args>`.
-2. **Sequential `;` execution, whitespace segments & per-command commit (`0x5e65ba..0x5e695a`):**
-   - Added `parse_cheat_line_partial`, `CheatConsole::prepare_submit`, and `CheatConsole::commit_submit`. Consecutive `;` delimiters skip cleanly (`strtok`, `0x5e65f6`), while a non-empty whitespace-only segment (`"rosebud; ;rosebud"`) stops execution at `0x5e66b3`.
-   - `Game::execute_cheat_commands_checked` executes every command individually in order (including per-command `AddFunds` clamping at `0x5e67f4`), stopping on the first execution error.
+2. **Sequential `;` execution, native delimiter walk & per-command commit (`0x5e65ba..0x5e695a`):**
+   - Added `parse_cheat_line_partial`, `CheatConsole::prepare_submit`, and `CheatConsole::commit_submit`. Delimiter splitting replicates `0x5e65f2..0x5e666f` (`strtok(buf, ";")` + NUL-delimited buffer walk): `rosebud;` terminates cleanly, `rosebud;;rosebud` leaves `;rosebud` as the second segment, and whitespace-only segments (`rosebud; ;rosebud`, `rosebud; `) stop at `0x5e66b3`.
+   - `Game::execute_cheat_commands_checked` executes every command individually in order (including per-command `AddFunds` clamping at `0x5e67f4` and propagating errors from `Autonomy` / `SimSpeed` / `AddFunds` / `SetHour`), stopping on the first execution error.
    - `last_command` advances only to the last command whose execution succeeded (`0x5e6805`); any runtime execution error or trailing parse error preserves the input line for editing/re-submission, and an earlier execution error is never overwritten by a later parse error.
 3. **Co-op fencing & clipboard paste:**
    - `toggle_cheat_console` refuses to open during active or starting co-op sessions; `close_cheat_console_for_coop` closes any open cheat console in `coop_poll` and `advance_while` (matching `close_budget_for_coop`).
