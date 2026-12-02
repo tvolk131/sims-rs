@@ -255,9 +255,8 @@ impl NeighborhoodShell {
         }
 
         if let ActiveScreen::Lot(session) = &mut self.screen {
-            coop.fail_pending_restage(session.game.lot_mut(), last_err.clone());
             session.game.install_coop_controller(coop, false);
-            session.game.set_note(last_err);
+            session.game.fail_pending_coop_restage(last_err);
             if lobby_open {
                 session.game.open_coop_lobby(Some(LobbyTab::Join));
             }

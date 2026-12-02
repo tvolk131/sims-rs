@@ -374,7 +374,7 @@ impl Game {
     /// (`0x4cee4f` -> `0x4cee7f` -> `0x4b1bda` -> `0x58da12(0)`).
     pub fn toggle_pause(&mut self) {
         if self.coop.is_active() {
-            let next_paused = !self.coop.session().is_some_and(|s| s.time.explicit_pause);
+            let next_paused = !self.coop.expected_explicit_pause();
             if let Err(e) = self.coop.submit_command(NetCommand::SetPaused {
                 paused: next_paused,
             }) {

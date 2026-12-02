@@ -388,6 +388,12 @@ impl NeighborhoodShell {
             if session.game.coop_active() {
                 return Err("Leave the co-op session before traveling to a destination.".into());
             }
+            if session.game.coop_blocks_local_save() {
+                return Err(
+                    "Travel is disabled on a read-only remote co-op lot; return to Neighborhood first."
+                        .into(),
+                );
+            }
             if session.active_trip.is_some() {
                 return Err("household is already visiting a travel destination".into());
             }
@@ -578,6 +584,11 @@ impl NeighborhoodShell {
         let home = session.active_trip.as_ref().map(|t| t.home_house);
         let refusal = if session.game.coop_active() {
             Some("Leave the co-op session before traveling to a destination.".to_owned())
+        } else if session.game.coop_blocks_local_save() {
+            Some(
+                "Travel is disabled on a read-only remote co-op lot; return to Neighborhood first."
+                    .to_owned(),
+            )
         } else if session.is_destination_edit {
             Some("Travel is unavailable while editing a destination lot.".to_owned())
         } else if home != Some(house)
@@ -656,6 +667,12 @@ impl NeighborhoodShell {
             ActiveScreen::Lot(session) => {
                 if session.game.coop_active() {
                     return Err("Leave the co-op session before traveling to a destination.".into());
+                }
+                if session.game.coop_blocks_local_save() {
+                    return Err(
+                        "Travel is disabled on a read-only remote co-op lot; return to Neighborhood first."
+                            .into(),
+                    );
                 }
                 let onward = matches!(source, Departure::Onward { .. });
                 match (&session.active_trip, onward) {
@@ -907,6 +924,12 @@ impl NeighborhoodShell {
             ActiveScreen::Lot(session) => {
                 if session.game.coop_active() {
                     return Err("Returning home is disabled during an active co-op session.".into());
+                }
+                if session.game.coop_blocks_local_save() {
+                    return Err(
+                        "Returning home is disabled on a read-only remote co-op lot; return to Neighborhood first."
+                            .into(),
+                    );
                 }
                 let Some(trip) = session.active_trip.clone() else {
                     return Err("current lot is not an active travel trip".into());

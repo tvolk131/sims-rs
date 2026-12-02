@@ -263,6 +263,24 @@ fn overlay_layout_is_strictly_non_overlapping_across_viewports() {
     dialog.set_tab(LobbyTab::Join);
     dialog.paste_text("other-ticket");
     assert_eq!(dialog.submit(&hosting), None);
+
+    // Connected peer on the Join tab gets an enabled Disconnect primary button
+    // (without accidentally disconnecting on Enter).
+    let connected = CoopSnapshot {
+        role: CoopRole::Client,
+        connection: ConnectionState::Connected,
+        players: sample_players(),
+        ..CoopSnapshot::default()
+    };
+    assert_eq!(dialog.submit(&connected), None);
+    let join_layout = dialog.layout([800, 600], &connected);
+    let px = join_layout.primary_btn.x + join_layout.primary_btn.width / 2;
+    let py = join_layout.primary_btn.y + join_layout.primary_btn.height / 2;
+    assert!(dialog.pointer_down([800, 600], &connected, px, py));
+    assert_eq!(
+        dialog.pointer_up([800, 600], &connected, px, py),
+        Some(CoopCommand::Disconnect)
+    );
 }
 
 #[test]

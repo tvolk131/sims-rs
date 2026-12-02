@@ -802,12 +802,13 @@ impl CoopLobbyDialog {
                     _ if Self::can_start_hosting(snapshot) => Some(CoopCommand::StartHosting),
                     _ => None,
                 },
-                LobbyTab::Join => {
-                    self.can_join_session(snapshot)
-                        .then(|| CoopCommand::JoinSession {
-                            ticket: self.ticket_input.trim().to_owned(),
-                        })
-                }
+                LobbyTab::Join => match &snapshot.connection {
+                    ConnectionState::Connected => Some(CoopCommand::Disconnect),
+                    _ if self.can_join_session(snapshot) => Some(CoopCommand::JoinSession {
+                        ticket: self.ticket_input.trim().to_owned(),
+                    }),
+                    _ => None,
+                },
             },
             LobbyHit::SecondaryButton => {
                 if self.tab == LobbyTab::Join {
@@ -895,17 +896,17 @@ impl CoopLobbyDialog {
                 );
             }
             LobbyTab::Join => {
-                let can_connect = self.can_join_session(snapshot);
+                let (label, enabled) = match &snapshot.connection {
+                    ConnectionState::Connected => ("Disconnect", true),
+                    ConnectionState::Connecting => ("Connecting...", false),
+                    _ => ("Connect", self.can_join_session(snapshot)),
+                };
                 draw_button(
                     frame,
                     art,
                     layout.primary_btn,
-                    if matches!(snapshot.connection, ConnectionState::Connecting) {
-                        "Connecting..."
-                    } else {
-                        "Connect"
-                    },
-                    self.button_state(LobbyHit::PrimaryButton, can_connect),
+                    label,
+                    self.button_state(LobbyHit::PrimaryButton, enabled),
                 );
                 if let Some(sec) = layout.secondary_btn {
                     draw_button(
