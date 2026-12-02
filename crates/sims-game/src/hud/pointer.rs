@@ -1,0 +1,865 @@
+//! The pointer over the HUD: hovers, presses, releases, help balloons and pie menus,
+//! and which modes and floors are enabled.
+
+use super::*;
+
+/// A help balloon the HUD fades: a Live one or an Options one. Both are
+/// `cWinBalloon` windows (`0x50fc30`), with the same 250 ms ramp.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum FadingBalloon {
+    Live(Balloon),
+    Options(options::OptionsBalloon),
+}
+
+impl FadingBalloon {
+    pub(super) fn of(item: &Item) -> Option<Self> {
+        match &item.kind {
+            hud::Kind::Balloon(b) => Some(Self::Live(b.clone())),
+            hud::Kind::OptionsBalloon(b) => Some(Self::Options(b.clone())),
+            _ => None,
+        }
+    }
+
+    pub(super) fn rect(&self) -> Rect {
+        match self {
+            Self::Live(b) => b.rect,
+            Self::Options(b) => b.rect,
+        }
+    }
+
+    pub(super) fn is_options(&self) -> bool {
+        matches!(self, Self::Options(_))
+    }
+
+    /// Draws it moved down by `dy` at `alpha`.
+    pub(super) fn draw(
+        &self,
+        frame: &mut Frame,
+        art: &Art,
+        thumbnails: &Thumbnails,
+        dy: i32,
+        alpha: u8,
+    ) {
+        match self {
+            Self::Live(b) => {
+                let mut b = b.clone();
+                b.rect.y = b.rect.y.saturating_add(dy);
+                balloon::draw_with_alpha(frame, art, Some(thumbnails), &b, alpha);
+            }
+            Self::Options(b) => {
+                let mut b = b.clone();
+                b.rect.y = b.rect.y.saturating_add(dy);
+                options::draw_balloon_with_alpha(frame, art, &b, alpha);
+            }
+        }
+    }
+}
+
+impl Hud {
+    /// The panel as it was last laid out.
+    pub fn items(&self) -> &[Item] {
+        &self.items
+    }
+
+    /// The first name of people of type `guid`, from their file.
+    pub fn name(&self, guid: u32) -> Option<&str> {
+        self.faces.name(guid)
+    }
+
+    /// The cached portrait bitmap of people of type `guid`, if loaded.
+    pub fn face(&self, guid: u32) -> Option<&sims_formats::bitmap::Image> {
+        self.faces.face(guid)
+    }
+
+    /// Where the dialog drawn last is, and its buttons.
+    pub fn dialog(&self) -> Option<&dialog::Layout> {
+        self.dialog.as_ref()
+    }
+
+    /// Whether the panel or the status band covers `point` (canvas
+    /// pixels), or a dialog or a pie menu is shown and takes every press.
+    pub fn covers(&self, point: [i32; 2]) -> bool {
+        self.has_dialog()
+            || self
+                .non_modal_rect()
+                .is_some_and(|r| r.contains(point[0], point[1]))
+            || self.menu.is_some()
+            || self.band.is_some_and(|b| b.contains(point[0], point[1]))
+            || self
+                .camera_strip_rect
+                .is_some_and(|r| r.contains(point[0], point[1]))
+            || self
+                .saves_button_rect
+                .is_some_and(|r| r.contains(point[0], point[1]))
+            || self
+                .coop_button_rect
+                .is_some_and(|r| r.contains(point[0], point[1]))
+            || hud::covers(&self.items, point)
+            || (self.controls.mode == Mode::Buy
+                && self.controls.expanded
+                && self.buy_layout.covers(point))
+            || (self.controls.mode == Mode::Build
+                && self.controls.expanded
+                && (self.build_layout.covers(point)
+                    || self
+                        .dispose_popup
+                        .as_ref()
+                        .is_some_and(|p| p.rect.contains(point[0], point[1]))))
+            || (self.controls.mode == Mode::Live && self.queue.at(point).is_some())
+    }
+
+    /// The selected Sim's actions as last drawn.
+    pub fn queue(&self) -> &Queue {
+        &self.queue
+    }
+
+    /// The catalog pictures read so far.
+    pub fn thumbnails(&self) -> &Thumbnails {
+        &self.thumbnails
+    }
+
+    /// What could not be read while drawing since this was last asked.
+    pub fn take_problems(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.problems)
+    }
+
+    /// The interface's sounds since the last call.
+    pub fn take_sounds(&mut self) -> Vec<SoundEvent> {
+        std::mem::take(&mut self.sounds)
+    }
+
+    /// Plays one of the interface's sounds.
+    pub fn play(&mut self, name: &str) {
+        self.sounds.push(SoundEvent::Play {
+            object: INTERFACE,
+            name: name.into(),
+        });
+    }
+
+    /// A press on the icon of the selected Sim's action at `point`
+    /// (0x4cb126): the cancel it asks for, if any. A pet's icon only
+    /// plays `UI_error`; an icon already pressed, or whose action is
+    /// already cancelled, does nothing.
+    fn press_queue(&mut self, point: [i32; 2]) -> Option<Option<Command>> {
+        let icon = if self.last_clock_us > 0 {
+            self.queue.at_clickable(
+                point,
+                &self.queue_slide,
+                (self.last_clock_us / 1_000) as u32,
+            )?
+        } else {
+            self.queue.at(point)?
+        };
+        let (uid, cancelled) = (icon.uid, icon.cancelled);
+        let person = self.queue.person?;
+        if self.queue.pet {
+            self.play(ERROR);
+            return Some(None);
+        }
+        if cancelled || !self.pressed.press(uid) {
+            return Some(None);
+        }
+        Some(Some(Command::CancelAction {
+            sim: person,
+            action: uid,
+        }))
+    }
+
+    /// Forgets the press on `uid`'s icon, whose cancel never reached the
+    /// simulation (the lot refused it, or has stopped), so that the icon
+    /// takes the next press. In the original a cancel cannot fail.
+    pub fn release(&mut self, uid: i32) {
+        self.pressed.release(uid);
+    }
+
+    /// The pointer's current position in canvas pixels, if inside the window.
+    pub fn pointer(&self) -> Option<[i32; 2]> {
+        self.controls.pointer
+    }
+
+    /// Sets the pointer position directly (used when opening a pie menu so the
+    /// opening frame seeds its head pose and hit state from the press or
+    /// on-screen clamp warp rather than a stale hover, `0x5ebd05` / `0x5ebd29`).
+    pub fn set_pointer(&mut self, point: [i32; 2]) {
+        self.controls.pointer = Some(point);
+    }
+
+    /// Whether a dialog message is loaded and will cover/close any open pie
+    /// menu on this frame (`Hud::draw`).
+    pub fn will_show_dialog(&self, size: [i32; 2]) -> bool {
+        self.active_message()
+            .filter(|m| self.ui_dialog.is_some() || m.presentation.modal)
+            .and_then(|m| dialog::layout(size, m, &self.art))
+            .is_some()
+    }
+
+    /// Moves the pointer; true if what it hovers changed, a pie menu is open
+    /// (so the Sim's 3D head follows the pointer), or an open help balloon was
+    /// dismissed by moving outside the subpanel (including onto the balloon
+    /// itself, which attaches outside `LivePanel` at `0x51a0a2..0x51a0b5`,
+    /// `0x51f1f2..0x51f3e5`, `0x51d2ee..0x51d359`).
+    pub fn hover(&mut self, point: [i32; 2]) -> bool {
+        let moved_for_pie =
+            self.menu.is_some() && self.dialog.is_none() && self.controls.pointer != Some(point);
+        let mut dragged = false;
+        if let Some(channel) = self.dragging_slider
+            && let Some(rect) = hud::slider_rect(&self.items, channel)
+        {
+            let step = options::slider_value_at(rect, point[0]);
+            dragged = self.controls.options.sound.set(channel, step);
+        }
+        if self.dialog_state.dragging_entry.is_some() {
+            dragged |= self.drag_dialog_entry(point);
+        }
+        let button = |pointer: Option<[i32; 2]>| {
+            let layout = self.dialog.as_ref()?;
+            let [x, y] = pointer?;
+            layout.buttons.iter().position(|b| b.contains(x, y))
+        };
+        let entry = |pointer: Option<[i32; 2]>| {
+            let menu = self.menu.as_ref()?;
+            Some(menu.hovered(pointer?))
+        };
+        let buy_widget = |pointer: Option<[i32; 2]>| {
+            let [x, y] = pointer?;
+            self.buy_layout
+                .widgets
+                .iter()
+                .rposition(|w| w.rect.contains(x, y))
+        };
+        let build_widget = |pointer: Option<[i32; 2]>| {
+            let [x, y] = pointer?;
+            let w = self
+                .build_layout
+                .widgets
+                .iter()
+                .rposition(|w| w.rect.contains(x, y));
+            let s = self
+                .build_layout
+                .subtools
+                .iter()
+                .rposition(|w| w.rect.contains(x, y));
+            Some((w, s))
+        };
+        let over_saves = |pointer: Option<[i32; 2]>| {
+            let s = pointer
+                .is_some_and(|[x, y]| self.saves_button_rect.is_some_and(|r| r.contains(x, y)));
+            let c = pointer
+                .is_some_and(|[x, y]| self.coop_button_rect.is_some_and(|r| r.contains(x, y)));
+            (s, c)
+        };
+        let prev_camera_hover = self.camera_panel.hovered();
+        let before = (
+            hud::hovered(&self.items, self.controls.pointer),
+            hud::lit_relation(&self.items, self.controls.pointer),
+            button(self.controls.pointer),
+            entry(self.controls.pointer),
+            buy_widget(self.controls.pointer),
+            build_widget(self.controls.pointer),
+            over_saves(self.controls.pointer),
+        );
+        self.controls.pointer = Some(point);
+        let camera_hover_changed = if self.camera_strip_open
+            && let Some(strip) = self.camera_strip_rect
+        {
+            let state = self.camera_state();
+            let next = self.camera_panel.hover(
+                point[0],
+                point[1],
+                strip,
+                &state,
+                &self.camera_strings,
+                &self.art,
+            );
+            next != prev_camera_hover
+        } else {
+            false
+        };
+        let hovered_changed = (
+            hud::hovered(&self.items, self.controls.pointer),
+            hud::lit_relation(&self.items, self.controls.pointer),
+            button(self.controls.pointer),
+            entry(self.controls.pointer),
+            buy_widget(self.controls.pointer),
+            build_widget(self.controls.pointer),
+            over_saves(self.controls.pointer),
+        ) != before
+            || camera_hover_changed;
+        let dismissed_live = self.hover_portraits(point);
+        // `0x517957..0x5179cd`: Options help balloons also dismiss when the
+        // pointer leaves the Options panel (`cWinOptions`).
+        let dismissed_options = self.controls.options.help.is_some()
+            && !hud::in_options_panel(&self.items, point)
+            && self.dismiss_options_help();
+        moved_for_pie || dragged || hovered_changed || dismissed_live || dismissed_options
+    }
+
+    /// Clears transient pointer hover state (hovered control, card highlight,
+    /// camera-strip hover, and any armed portrait tooltip) without dismissing
+    /// open help balloons — used when a right-click camera drag starts.
+    pub fn clear_hover(&mut self) -> bool {
+        let pointer = self.controls.pointer.take();
+        let cam_hovered = self.camera_panel.hovered().is_some();
+        self.camera_panel.clear_hover();
+        self.portrait_tip = None;
+        let Some(point) = pointer else {
+            return cam_hovered;
+        };
+        let [x, y] = point;
+        let over_button = self
+            .dialog
+            .as_ref()
+            .is_some_and(|l| l.buttons.iter().any(|b| b.contains(x, y)));
+        let over_menu = self
+            .menu
+            .as_ref()
+            .is_some_and(|m| m.hovered(point).1.is_some());
+        let over_buy = self
+            .buy_layout
+            .widgets
+            .iter()
+            .any(|w| w.rect.contains(x, y));
+        let over_build = self
+            .build_layout
+            .widgets
+            .iter()
+            .any(|w| w.rect.contains(x, y))
+            || self
+                .build_layout
+                .subtools
+                .iter()
+                .any(|w| w.rect.contains(x, y));
+        let over_saves = self.saves_button_rect.is_some_and(|r| r.contains(x, y))
+            || self.coop_button_rect.is_some_and(|r| r.contains(x, y));
+        cam_hovered
+            || hud::hovered(&self.items, Some(point)).is_some()
+            || hud::lit_relation(&self.items, Some(point)).is_some()
+            || over_button
+            || over_menu
+            || over_buy
+            || over_build
+            || over_saves
+    }
+
+    /// The pointer left the window: no button is hovered, no name shows, and
+    /// any open Live or Options help balloon is dismissed (`0x51d2ee..0x51d317`,
+    /// `0x517995..0x5179bd`). Active slider drag capture (`0x5f6245..0x5f625b`)
+    /// is preserved until mouse release. True if the frame changes.
+    pub fn leave(&mut self) -> bool {
+        let left = self.controls.pointer.take().is_some();
+        let cam_hovered = self.camera_panel.hovered().is_some();
+        self.camera_panel.clear_pointer();
+        self.portrait_tip = None;
+        let dismissed = self.dismiss_help();
+        left || cam_hovered || dismissed
+    }
+
+    /// Where the pointer is to be moved, as the original moves it when a
+    /// pie menu opens; the panel's pointer is moved there.
+    pub fn take_pointer(&mut self) -> Option<[i32; 2]> {
+        let point = self.menu.as_mut()?.take_pointer()?;
+        self.controls.pointer = Some(point);
+        Some(point)
+    }
+
+    /// Re-lays out an open pie menu for a new canvas `size`.
+    pub fn resize_menu(&mut self, size: [i32; 2]) {
+        if let Some(menu) = &mut self.menu {
+            menu.layout(&self.art, size);
+        }
+    }
+
+    /// Starts the help balloon's 250 ms fade-out (`0x50fb7f`), or drops it at
+    /// once on a static frame.
+    pub(super) fn close_balloon_fade(&mut self) {
+        if self.last_clock_us > 0 {
+            self.balloon_fade.close((self.last_clock_us / 1_000) as u32);
+        } else {
+            self.balloon_fade = BalloonFadeState::new();
+            self.last_balloon = None;
+        }
+    }
+
+    /// Whether a closed help balloon of the Options kind (`options`) or the
+    /// Live kind is still fading out at the last clock.
+    fn balloon_fading_out(&self, options: bool) -> bool {
+        self.last_clock_us > 0
+            && !self.balloon_fade.is_open()
+            && self
+                .balloon_fade
+                .is_visible((self.last_clock_us / 1_000) as u32)
+            && self
+                .last_balloon
+                .as_ref()
+                .is_some_and(|b| b.is_options() == options)
+    }
+
+    /// After a command that may open or close a help balloon (`open`: one
+    /// was open before): a close starts the fade-out at once and whooshes;
+    /// an open whooshes, unless a balloon of its kind is still fading out
+    /// (0x50fad3..0x50fb2f: the ramp turns around silently).
+    pub(crate) fn balloon_whoosh(&mut self, open: bool) {
+        let live = self.controls.help.is_some();
+        let options = self.controls.options.help.is_some();
+        let now_open = live || options;
+        if open && !now_open {
+            self.close_balloon_fade();
+            self.play(WHOOSH);
+        } else if !open && now_open && !self.balloon_fading_out(options && !live) {
+            self.play(WHOOSH);
+        }
+    }
+
+    /// Dismisses any open live-mode help balloon (`0x50fb7f`) and plays `UI_whoosh`.
+    fn dismiss_live_help(&mut self) -> bool {
+        if self.controls.help.take().is_some() {
+            self.close_balloon_fade();
+            self.play(WHOOSH);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// What the pointer at `point` does to the live help balloon and to a
+    /// portrait's tip; true if the frame changes.
+    ///
+    /// - An armed tip disarms when the pointer leaves its portrait
+    ///   (`0x5e475c`).
+    /// - A portrait's balloon stays while the pointer is in the portraits'
+    ///   block and closes when it leaves (`0x51f268..0x51f39f` ->
+    ///   `0x50fb7f`). The pointer on another portrait swaps the balloon
+    ///   to that person at once (`0x51f401`).
+    /// - Any other live balloon closes when the pointer leaves the
+    ///   subpanel (`0x51d2ee..0x51d359`).
+    fn hover_portraits(&mut self, point: [i32; 2]) -> bool {
+        let at = hud::portrait_at(&self.items, point).map(|(object, _)| object);
+        if let Some(tip) = self.portrait_tip
+            && !tip.now
+            && at != Some(tip.object)
+        {
+            self.portrait_tip = None;
+        }
+        match self.controls.help {
+            Some(Help::Portrait { object, .. }) => {
+                let [x, y] = point;
+                if !hud::portrait_block(&self.items).is_some_and(|block| block.contains(x, y)) {
+                    self.portrait_tip = None;
+                    self.dismiss_live_help()
+                } else if let Some(other) = at
+                    && other != object
+                {
+                    self.portrait_tip = Some(PortraitTip {
+                        object: other,
+                        point,
+                        armed_us: None,
+                        now: true,
+                    });
+                    true
+                } else {
+                    // Back on the shown portrait, or between portraits: a
+                    // swap queued by an earlier move is dropped.
+                    if self.portrait_tip.is_some_and(|tip| tip.now) {
+                        self.portrait_tip = None;
+                    }
+                    false
+                }
+            }
+            Some(_) => !hud::in_subpanel(&self.items, point) && self.dismiss_live_help(),
+            None => false,
+        }
+    }
+
+    /// Opens an armed portrait tip that is due at `clock_us` (`0x5e3e8d`:
+    /// once the time since the press is over the tip delay, or at once for
+    /// a swap), while the pointer is still on that portrait. The balloon
+    /// (`0x51b891..0x51ba17`) is the person's sign and biography; it
+    /// replaces an open balloon in place (`0x50fbdf`) or opens with the
+    /// fade (`0x50fa95`).
+    pub(super) fn open_portrait_tip(&mut self, snapshot: &Snapshot, clock_us: u64) {
+        let Some(tip) = self.portrait_tip else {
+            return;
+        };
+        let delay = tip_delay_us(self.controls.options.play.quick_tips);
+        let due = tip.now
+            || tip
+                .armed_us
+                .is_some_and(|armed| clock_us.saturating_sub(armed) > delay);
+        if !due {
+            return;
+        }
+        self.portrait_tip = None;
+        let on_it = hud::portrait_at(&self.items, self.controls.pointer.unwrap_or(tip.point))
+            .is_some_and(|(at, _)| at == tip.object);
+        let Some(resident) = snapshot
+            .residents
+            .iter()
+            .find(|r| r.object == tip.object)
+            .filter(|_| on_it)
+        else {
+            return;
+        };
+        let open = self.controls.help.is_some() || self.controls.options.help.is_some();
+        self.controls.options.help = None;
+        self.controls.help = Some(Help::Portrait {
+            object: tip.object,
+            guid: resident.guid,
+            sign: resident.balloon_sign(),
+        });
+        self.balloon_whoosh(open);
+    }
+
+    /// Dismisses any open Options help balloon (`0x517995..0x5179bd` -> `0x50fb7f`)
+    /// and plays `UI_whoosh`.
+    pub(crate) fn dismiss_options_help(&mut self) -> bool {
+        if self.controls.options.help.take().is_some() {
+            self.close_balloon_fade();
+            self.play(WHOOSH);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Dismisses any open help balloon (Live or Options, `0x50fb7f`) and plays
+    /// `UI_whoosh`. Returns true if a balloon was open.
+    pub fn dismiss_help(&mut self) -> bool {
+        let live = self.controls.help.take().is_some();
+        let opts = self.controls.options.help.take().is_some();
+        if live || opts {
+            self.close_balloon_fade();
+            self.play(WHOOSH);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// A press at `point`: the command it asks for, if any. Commands that
+    /// change only the panel are applied here too. A gadget button's
+    /// press is checked against `world` and `residential` (whether the lot
+    /// is, `sims_vm::Lot::residential`) as they are at the press, not as
+    /// the frame drew them ([`hud::check_press`]).
+    pub fn press(&mut self, point: [i32; 2], world: &World, residential: bool) -> Option<Command> {
+        // Any press disarms a portrait's tip timer; a press on a portrait
+        // arms it again below.
+        self.portrait_tip = None;
+        self.pressed_portrait = None;
+        // A non-modal dialog takes only the presses on it; any other goes on
+        // to what is under it.
+        let non_modal = self.has_non_modal_dialog();
+        self.non_modal_press = false;
+        if let Some(layout) = self
+            .dialog
+            .clone()
+            .filter(|l| !non_modal || l.rect.contains(point[0], point[1]))
+        {
+            self.non_modal_press = non_modal;
+            // 0x5249f9: a mouse button going down on the simulation
+            // dialog stops its timer until the release.
+            if self.ui_dialog.is_none() && layout.rect.contains(point[0], point[1]) {
+                self.auto_answer.press();
+            }
+            if let Some(message) = self.active_message().cloned()
+                && self.dialog_state.click_entry(
+                    &layout,
+                    &message,
+                    &self.art,
+                    point,
+                    self.shift_held,
+                )
+            {
+                self.dialog_state.pressed_button = None;
+                return None;
+            }
+            // 0x5e44b4..0x5e45fc: cTSWinBtn captures on mouse-down and marks
+            // the button pressed; activation happens on matching mouse-up
+            // (`Hud::release_dialog`) if the pointer is still inside it.
+            let hit = layout
+                .buttons
+                .iter()
+                .position(|r| r.contains(point[0], point[1]))
+                .filter(|&idx| !self.dialog_state.is_disabled(idx));
+            self.dialog_state.dragging_entry = None;
+            self.dialog_state.pressed_button = hit;
+            return None;
+        }
+        // A modal dialog that has not yet been drawn still captures every
+        // press so underlying controls cannot fire through it.
+        if self.has_dialog() {
+            return None;
+        }
+        // A press on an open pie menu only marks the button held
+        // (0x5eb3d1 with +0x170 clear); choosing happens on release
+        // (`Hud::release_menu`, 0x5eb433).
+        if let Some(menu) = &mut self.menu {
+            menu.press();
+            return None;
+        }
+        // The status band is drawn over everything else on the lot,
+        // the icons too, and takes the press.
+        if self.band.is_some_and(|b| b.contains(point[0], point[1])) {
+            self.dismiss_help();
+            return None;
+        }
+        if self.camera_strip_open
+            && let Some(strip) = self.camera_strip_rect
+        {
+            let state = self.camera_state();
+            if self.camera_panel.press(
+                point[0],
+                point[1],
+                strip,
+                &state,
+                &self.camera_strings,
+                &self.art,
+            ) {
+                self.dismiss_help();
+                return None;
+            }
+        }
+        if self
+            .saves_button_rect
+            .is_some_and(|r| r.contains(point[0], point[1]))
+        {
+            self.pressed_saves_button = true;
+            return None;
+        }
+        if self
+            .coop_button_rect
+            .is_some_and(|r| r.contains(point[0], point[1]))
+        {
+            self.pressed_coop_button = true;
+            return None;
+        }
+        if self.controls.mode == Mode::Live
+            && let Some(command) = self.press_queue(point)
+        {
+            self.dismiss_help();
+            return command;
+        }
+        if self.controls.mode == Mode::Buy
+            && self.controls.expanded
+            && let Some(command) = self.buy_layout.press(point)
+        {
+            let changed = self.buy_state.apply(&command);
+            // Re-selecting the current subcategory does nothing at all
+            // (`0x4cf4c4` and its twins return before anything else), so
+            // it leaves an armed item armed.
+            if !changed && matches!(command, Command::BuySubcategory(_)) {
+                return None;
+            }
+            return Some(command);
+        }
+        if self.controls.mode == Mode::Build
+            && self.controls.expanded
+            && let Some(command) = self.build_layout.press(point)
+        {
+            return Some(command);
+        }
+        if let Some((channel, _)) = hud::slider_at(&self.items, point) {
+            self.dragging_slider = Some(channel);
+        }
+        let command = match hud::press(&self.items, point) {
+            Some(command) => command,
+            None => {
+                // If Interests/Gifts was laid out disabled (e.g. while a pet
+                // was selected) and selection switched to a human before
+                // redraw, the press still opens the panel (0x51c5a6).
+                if let Some(panel) = hud::disabled_panel(&self.items, point) {
+                    let snapshot = Snapshot::read(world, self.members(world));
+                    if Selected::of(&snapshot) == Selected::Human {
+                        Command::OpenPanel(panel)
+                    } else {
+                        return None;
+                    }
+                } else {
+                    if !hud::in_subpanel(&self.items, point) && !hud::on_balloon(&self.items, point)
+                    {
+                        self.dismiss_help();
+                    }
+                    return None;
+                }
+            }
+        };
+        self.pressed_relation_sign = None;
+        let mut help_snapshot = None;
+        let mut pressed_relation = None;
+        let command = match command {
+            Command::OpenPanel(_) => {
+                let snapshot = Snapshot::read(world, self.members(world));
+                let selected = Selected::of(&snapshot);
+                hud::check_press(command, selected, residential)
+            }
+            // Guard stale subpanel hit rects before redraw so a hidden control
+            // (e.g. zodiac on a pet, Report Card on an adult, or Fame on a
+            // regular career) does not open a balloon or play `UI_whoosh`.
+            // Every help balloon's control is on the live strip, which shows
+            // only expanded in Live mode: a press laid out before the strip
+            // collapsed (`F10`) or the mode changed does nothing.
+            Command::Help(help) => {
+                if !self.controls.takes_help_press() {
+                    return None;
+                }
+                let household = self.household(world, residential, self.drawn_selection);
+                let snapshot = self.for_panel(household, world);
+                if !hud::help_matches_snapshot(help, &snapshot, self.controls.panel) {
+                    return None;
+                }
+                if let Help::Relation(slot) = help {
+                    let (hit_slot, hit_guid) = hud::relation_at(&self.items, point)?;
+                    if hit_slot != slot {
+                        return None;
+                    }
+                    let (_, _, visible) = hud::visible_relations(
+                        &snapshot,
+                        &self.controls,
+                        self.laid_out_view_size(),
+                    );
+                    let relation = visible.get(usize::from(slot)).copied()?;
+                    if relation.guid != hit_guid {
+                        return None;
+                    }
+                    pressed_relation = Some(relation.clone());
+                }
+                help_snapshot = Some(snapshot);
+                command
+            }
+            // A mode button laid out before its mode was locked (a lot
+            // opened for editing, or a visit, since the last redraw) acts
+            // as the disabled button it now is: nothing, and no sound.
+            // The Buy and Build buttons' own presses come from their
+            // panels above only while that mode is current.
+            Command::SetMode(mode)
+                if !mode_enabled(mode, world, residential)
+                    || (self.emergency_override && matches!(mode, Mode::Buy | Mode::Build)) =>
+            {
+                return None;
+            }
+            Command::TogglePanel | Command::BuyToggleSort
+                if !mode_enabled(self.controls.mode, world, residential)
+                    || (self.emergency_override
+                        && matches!(self.controls.mode, Mode::Buy | Mode::Build)) =>
+            {
+                return None;
+            }
+            other => other,
+        };
+        if command == (Command::Refused { error: true }) {
+            self.play(ERROR);
+        }
+        // `0x514170..0x514176` + `0x5e45d2..0x5e45f3`: Options action buttons
+        // (`Save`, `Neighborhood`, `Quit`, `Reset Tutorial`) capture on press
+        // and dispatch on mouse-up inside the same button so dragging off
+        // cancels them cleanly.
+        if let Command::OptionsAction(action) = command {
+            self.pressed_options_action = Some(action);
+            self.controls.pressed_options_action = Some(action);
+            return None;
+        }
+        if matches!(
+            command,
+            Command::OpenOptionsTab(_) | Command::ToggleOption(_) | Command::SetDetail { .. }
+        ) {
+            self.play(CLICK);
+        }
+        let open = self.controls.help.is_some() || self.controls.options.help.is_some();
+        let needs_was_open = self.controls.panel == Some(UiPanel::Needs);
+        self.controls.apply(&command);
+        if command == Command::ToggleOption(sims_ui::command::OptionsToggle::InterfaceEffects) {
+            self.snap_interface_effects();
+        }
+        if command == Command::OpenPanel(UiPanel::Needs)
+            && !needs_was_open
+            && self.controls.mode == Mode::Live
+            && self.controls.panel == Some(UiPanel::Needs)
+        {
+            self.needs_pressed(world, residential);
+        }
+        self.balloon_whoosh(open);
+        // A job gadget's balloon is filled once, at the press (`0x530af1`),
+        // from the household the press was checked against.
+        if let Some(snapshot) = &help_snapshot {
+            self.job_help = hud::JobHelpPress::take(self.controls.help, snapshot);
+        }
+        if let Some(relation) = pressed_relation
+            && matches!(self.controls.help, Some(Help::Relation(_)))
+        {
+            self.pressed_relation_sign = self.relation_sign_for(world, &relation);
+            self.modal_held_relation = Some(relation);
+        } else if !matches!(self.controls.help, Some(Help::Relation(_))) {
+            self.modal_held_relation = None;
+        }
+        // 0x5e4478 -> 0x5e4510: a press on a portrait (tooltip flag 2,
+        // 0x51f0cf) arms its tip timer; hovering alone never does.
+        if let Command::Select { sim } = command
+            && hud::portrait_at(&self.items, point).is_some_and(|(at, _)| at == sim)
+        {
+            self.portrait_tip = Some(PortraitTip {
+                object: sim,
+                point,
+                armed_us: None,
+                now: false,
+            });
+            self.pressed_portrait = Some(sim);
+        }
+        Some(command)
+    }
+
+    /// A left release on an open pie menu at `point` (0x5eb433): settles
+    /// the opening press, opens or leaves a submenu, chooses an entry, or
+    /// closes the menu.
+    pub fn release_menu(&mut self, point: [i32; 2]) -> (Release, Option<Command>) {
+        self.release_menu_at(point, 0)
+    }
+
+    /// Like [`Hud::release_menu`], driving submenu transitions on
+    /// [`sims_people::pie_head::PieAnimState`] at `now_ms`.
+    pub fn release_menu_at(&mut self, point: [i32; 2], now_ms: u32) -> (Release, Option<Command>) {
+        let Some(mut menu) = self.menu.take() else {
+            return (Release::Closed, None);
+        };
+        let release = menu.release_at(&self.art, point, now_ms);
+        match release {
+            Release::Chose(choice) => {
+                let command =
+                    u16::try_from(choice)
+                        .ok()
+                        .map(|interaction| Command::ChooseInteraction {
+                            sim: menu.person,
+                            object: menu.object,
+                            interaction,
+                        });
+                (release, command)
+            }
+            Release::Settled => {
+                // Settling does not create a new cursor warp (`0x5eb53c`);
+                // leave the pointer at the release coordinate rather than
+                // re-applying an unconsumed opening warp.
+                self.menu = Some(menu);
+                (release, None)
+            }
+            Release::Stays => {
+                if let Some(point) = menu.pending_pointer() {
+                    self.controls.pointer = Some(point);
+                }
+                self.menu = Some(menu);
+                (release, None)
+            }
+            Release::Closed => (release, None),
+        }
+    }
+
+    /// A left release on an open pie menu while the pointer is outside the
+    /// window: settles a moved opening menu or closes the pie.
+    pub fn release_menu_outside(&mut self) -> Release {
+        let Some(mut menu) = self.menu.take() else {
+            return Release::Closed;
+        };
+        let release = menu.release_outside();
+        if release == Release::Settled {
+            self.menu = Some(menu);
+        }
+        release
+    }
+}

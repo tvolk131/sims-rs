@@ -1,0 +1,627 @@
+//! Keyboard and mouse input: keys and hotkeys, clipboard keys, focus, buttons and the cursor.
+
+use super::*;
+
+/// Double-click detection window (400 ms, 4 canvas pixels).
+/// A clipboard chord in a dialog's text field. The original's text field
+/// has Copy, Cut and Paste (`0x5f4699`, `0x5f4724`, `0x5f473f`) but its
+/// key handler (`0x5f29d8`) binds no key to them; these are the usual
+/// chords, Cmd on macOS and Ctrl elsewhere, plus the Insert ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum EntryClipboard {
+    Paste,
+    Copy,
+    Cut,
+}
+
+/// Which clipboard chord `key` is with Shift and Ctrl (or Cmd) as given.
+pub(super) fn entry_clipboard_key(key: &Key, shift: bool, ctrl: bool) -> Option<EntryClipboard> {
+    match key {
+        Key::Character(c) if ctrl && !shift => match c.to_ascii_lowercase().as_str() {
+            "v" => Some(EntryClipboard::Paste),
+            "c" => Some(EntryClipboard::Copy),
+            "x" => Some(EntryClipboard::Cut),
+            _ => None,
+        },
+        Key::Named(NamedKey::Insert) if shift && !ctrl => Some(EntryClipboard::Paste),
+        Key::Named(NamedKey::Insert) if ctrl && !shift => Some(EntryClipboard::Copy),
+        Key::Named(NamedKey::Delete) if shift && !ctrl => Some(EntryClipboard::Cut),
+        _ => None,
+    }
+}
+
+const DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(400);
+
+const DOUBLE_CLICK_DISTANCE_SQ: i32 = 16;
+
+impl App {
+    pub(super) fn key(&mut self, logical_key: &Key, physical_key: PhysicalKey, repeat: bool) {
+        let Some(action) = classify_lot_hotkey(
+            logical_key,
+            physical_key,
+            self.ctrl_or_cmd_held,
+            self.shift_held,
+            self.alt_held,
+            repeat,
+        ) else {
+            return;
+        };
+        let Some(game) = self.session.game_mut() else {
+            return;
+        };
+        match action {
+            LotHotkey::TogglePause => {
+                game.toggle_pause();
+                self.changed(true, true);
+            }
+            LotHotkey::SetSpeed(speed) => {
+                game.set_speed(speed);
+                self.changed(true, true);
+            }
+            LotHotkey::Mode(mode) => {
+                game.hotkey_mode(mode);
+                self.changed(true, true);
+            }
+            LotHotkey::OpenCameraStrip => {
+                if game.open_camera_strip() {
+                    self.changed(true, true);
+                }
+            }
+            LotHotkey::TogglePanel => {
+                if game.toggle_panel() {
+                    self.changed(true, true);
+                }
+            }
+            LotHotkey::NextSim => {
+                if game.select_next_sim() {
+                    self.changed(true, true);
+                }
+            }
+            LotHotkey::CentreSelectedSim => {
+                if game.toggle_follow_selected() {
+                    self.changed(true, true);
+                }
+            }
+            LotHotkey::ToggleFloor => {
+                let redraw = game.toggle_floor();
+                self.changed(redraw, true);
+            }
+            LotHotkey::StepFloor(up) => {
+                let redraw = game.step_floor(up);
+                self.changed(redraw, true);
+            }
+            LotHotkey::StepWalls(up) => {
+                let _ = game.step_walls(up);
+                self.changed(true, true);
+            }
+            LotHotkey::RotateHeldOrCamera(cw) => {
+                if game.rotate_held(cw) {
+                    self.changed(true, true);
+                } else {
+                    let redraw = game.apply(Move::Rotate(cw));
+                    self.changed(redraw, true);
+                }
+            }
+            LotHotkey::CycleHeldSlot => {
+                if game.cycle_held_slot() {
+                    self.changed(true, true);
+                }
+            }
+            LotHotkey::Move(mv) => {
+                let redraw = game.apply(mv);
+                self.changed(redraw, true);
+            }
+            LotHotkey::Photo => {
+                self.photo();
+            }
+            LotHotkey::CatalogPage(delta) => {
+                if game.page_catalog(delta) {
+                    self.changed(true, true);
+                }
+            }
+            LotHotkey::SellHeld => {
+                if game.sell_held() {
+                    self.changed(true, true);
+                }
+            }
+            LotHotkey::Undo => {
+                if game.undo_buy() {
+                    self.changed(true, true);
+                }
+            }
+            LotHotkey::Redo => {
+                if game.redo_buy() {
+                    self.changed(true, true);
+                }
+            }
+            LotHotkey::QuickSave => {
+                let _ = self.save(false);
+            }
+            LotHotkey::RestoreSave => {
+                let _ = self.save(true);
+            }
+            LotHotkey::OpenSaveManager => {
+                if let Session::Shell(shell) = &mut self.session
+                    && shell.open_save_manager(None)
+                {
+                    self.changed(true, true);
+                }
+            }
+            LotHotkey::OpenTravelDialog => {
+                if let Session::Shell(shell) = &mut self.session {
+                    if let Err(err) = shell.open_default_travel_dialog() {
+                        shell.show_notice("Travel", format!("Travel unavailable: {err}"));
+                    }
+                    self.changed(true, true);
+                }
+            }
+            LotHotkey::ReturnHome => {
+                if let Session::Shell(shell) = &mut self.session
+                    && shell.active_trip().is_some()
+                {
+                    if let Err(err) = shell.return_from_destination()
+                        && (shell.screen() == ScreenKind::Lot || shell.note().is_none())
+                    {
+                        shell.show_notice("Travel", format!("Could not return home: {err}"));
+                    }
+                    self.drain_shell_audio();
+                    self.changed(true, true);
+                }
+            }
+            LotHotkey::OpenShop => {
+                if let Some(kind) = game.shop_kind_for_lot()
+                    && game.open_shop(kind)
+                {
+                    self.changed(true, true);
+                }
+            }
+        }
+    }
+
+    pub(super) fn handle_focus_change(&mut self, focused: bool) {
+        if !focused {
+            self.shift_held = false;
+            self.ctrl_or_cmd_held = false;
+            self.alt_held = false;
+            if let Some(game) = self.session.game_mut() {
+                game.set_shift(false);
+                game.set_ctrl(false);
+            }
+            if self.drag.is_some() {
+                let changed = self.cancel_camera_drag();
+                self.changed(changed, false);
+            }
+            let was_left_pressed = std::mem::take(&mut self.left_pressed);
+            let help_open = self
+                .session
+                .game()
+                .is_some_and(|g| g.help_dialog().is_some() || g.budget_open());
+            if was_left_pressed || help_open {
+                let changed = self.session.release_outside_redraw();
+                self.changed(changed, false);
+            }
+        }
+        if focused {
+            self.refresh_monitor_rate();
+            if let Session::Shell(shell) = &mut self.session
+                && shell.refresh_importable_families()
+            {
+                self.changed(true, true);
+            }
+        }
+        if let Some(focused) = self.focus_filter.filter(focused) {
+            let sound_rc = Rc::clone(&self.sound);
+            if let Some(game) = self.session.game_mut() {
+                if self
+                    .sound_feed
+                    .set_focused(focused, game, |input| sound_rc.borrow().send(input))
+                {
+                    self.wake_clock.reset(Instant::now());
+                    self.changed(true, true);
+                }
+            } else {
+                self.sound_feed
+                    .set_shell_focused(focused, |input| sound_rc.borrow().send(input));
+            }
+        }
+    }
+
+    pub(super) fn handle_mouse_input(
+        &mut self,
+        button: MouseButton,
+        state: ElementState,
+        window_size: Option<winit::dpi::PhysicalSize<u32>>,
+    ) -> bool {
+        match (button, state) {
+            (MouseButton::Left, ElementState::Pressed) => {
+                if self.reconcile_camera_drag() {
+                    self.changed(true, true);
+                }
+                if self.drag.is_some() || matches!(self.session, Session::Starting(_)) {
+                    return false;
+                }
+                if let Some(point) = self.live_point_in(window_size) {
+                    self.left_pressed = true;
+                    let now = Instant::now();
+                    let is_double = self.last_left_press.is_some_and(|(prev_t, prev_p)| {
+                        let dx = point[0] - prev_p[0];
+                        let dy = point[1] - prev_p[1];
+                        now.saturating_duration_since(prev_t) <= DOUBLE_CLICK_WINDOW
+                            && dx * dx + dy * dy <= DOUBLE_CLICK_DISTANCE_SQ
+                    });
+                    self.last_left_press = if is_double { None } else { Some((now, point)) };
+                    match &mut self.session {
+                        Session::Starting(_) => {}
+                        Session::Standalone { game, .. } => {
+                            let mut out = game.press(point);
+                            if is_double && game.double_click(point) {
+                                out.redraw = true;
+                            }
+                            return self.handle_standalone_outcome_inner(out);
+                        }
+                        Session::Shell(shell) => {
+                            let out = if is_double
+                                && matches!(
+                                    shell.screen(),
+                                    ScreenKind::FamilyBin | ScreenKind::CreateFamily
+                                ) {
+                                shell.double_click(point)
+                            } else {
+                                // Only this press, if it reaches the
+                                // lot, names a portrait to follow.
+                                if let Some(g) = shell.game_mut() {
+                                    g.forget_pressed_portrait();
+                                }
+                                let out = shell.press(point);
+                                let word = is_double
+                                    && shell.game_mut().is_some_and(|g| g.double_click(point));
+                                if word {
+                                    let quit = self.handle_shell_outcome_inner(out);
+                                    self.changed(true, true);
+                                    return quit;
+                                }
+                                out
+                            };
+                            return self.handle_shell_outcome_inner(out);
+                        }
+                    }
+                }
+            }
+            (MouseButton::Left, ElementState::Released) => {
+                let reconciled = self.reconcile_camera_drag();
+                if !self.left_pressed {
+                    if reconciled {
+                        self.changed(true, false);
+                    }
+                    return false;
+                }
+                self.left_pressed = false;
+                let dragging_slider = self.session.game().is_some_and(Game::dragging_slider);
+                let point = if dragging_slider {
+                    self.slider_release_point_in(window_size)
+                } else {
+                    self.live_point_in(window_size)
+                };
+                match &mut self.session {
+                    Session::Starting(_) => {}
+                    Session::Standalone { game, .. } => {
+                        let out = match point {
+                            Some(pt) => game.release(pt),
+                            None => game.release_outside(),
+                        };
+                        return self.handle_standalone_outcome_inner(out);
+                    }
+                    Session::Shell(shell) => {
+                        let out = match point {
+                            Some(pt) => shell.release(pt),
+                            None => shell.release_outside(),
+                        };
+                        return self.handle_shell_outcome_inner(out);
+                    }
+                }
+            }
+            (MouseButton::Right, ElementState::Pressed) => {
+                let reconciled = self.reconcile_camera_drag();
+                // The event owner's icon takes every press (0x4ffefa), the
+                // right button's too: no camera drag starts on it.
+                if self.drag.is_none()
+                    && self.camera_drag_allowed()
+                    && let Some(point) = self.live_point_in(window_size)
+                    && !self
+                        .session
+                        .game()
+                        .is_some_and(|game| game.lot_window_takes(point))
+                    && let Some(pos) = self.cursor
+                {
+                    self.drag = Some(pos);
+                    let started = self
+                        .session
+                        .game_mut()
+                        .is_some_and(|g| g.set_camera_dragging(true));
+                    self.changed(reconciled || started, true);
+                } else if reconciled {
+                    self.changed(true, true);
+                }
+            }
+            (MouseButton::Right, ElementState::Released) => {
+                let cancelled = self.reconcile_camera_drag();
+                if self.drag.is_none() {
+                    self.changed(cancelled, false);
+                    return false;
+                }
+                let mut redraw = self.cancel_camera_drag();
+                let pt = self.live_point_in(window_size);
+                redraw |= match pt {
+                    Some(p) => self.session.hover(p),
+                    None => self.session.leave(),
+                };
+                self.changed(redraw, true);
+            }
+            _ => {}
+        }
+        false
+    }
+
+    pub(super) fn handle_cursor_left(&mut self) {
+        self.cursor = None;
+        let mut redraw = self.cancel_camera_drag();
+        redraw |= self.session.leave();
+        self.changed(redraw, true);
+    }
+
+    pub(super) fn handle_cursor_moved(
+        &mut self,
+        position: PhysicalPosition<f64>,
+        window_size: Option<winit::dpi::PhysicalSize<u32>>,
+    ) {
+        self.last_cursor = Some(position);
+        let mut redraw = self.reconcile_camera_drag();
+        let scale = self.scale.get();
+        let (point, unclamped) = window_size
+            .map(|size| {
+                if let Some(canvas) = canvas_size(size, scale) {
+                    self.session.resize(canvas);
+                }
+                (
+                    canvas_point(position, size, scale),
+                    unclamped_canvas_point(position, size, scale),
+                )
+            })
+            .unwrap_or((None, None));
+        if let Some(point) = point {
+            self.cursor = Some(position);
+            if self.drag.is_none() {
+                redraw |= self.session.hover(point);
+            }
+        } else {
+            self.cursor = None;
+            redraw |= self.cancel_camera_drag();
+            redraw |= self.session.leave();
+            if let Some(game) = self.session.game_mut() {
+                if (game.help_dialog().is_some() || game.budget_open())
+                    && let Some(point) = unclamped
+                {
+                    redraw |= game.hover(point);
+                }
+                if game.dragging_slider()
+                    && let Some([x, _]) = unclamped
+                {
+                    redraw |= game.drag_slider(x);
+                }
+                if game.dragging_dialog_entry()
+                    && let Some(pt) = unclamped
+                {
+                    redraw |= game.drag_dialog_entry(pt);
+                }
+            }
+        }
+        if let Some(start) = self.drag {
+            let scale = f64::from(self.scale.get().max(1));
+            let dx = ((position.x - start.x) / scale) as i32;
+            let dy = ((position.y - start.y) / scale) as i32;
+            if dx != 0 || dy != 0 {
+                self.drag = Some(PhysicalPosition::new(
+                    start.x + f64::from(dx) * scale,
+                    start.y + f64::from(dy) * scale,
+                ));
+                redraw |= self
+                    .session
+                    .game_mut()
+                    .is_some_and(|g| g.apply(Move::Scroll([dx, dy])));
+            }
+        }
+        self.changed(redraw, true);
+    }
+}
+
+/// Active modal / text-input focus snapshot captured at the top of
+/// `WindowEvent::KeyboardInput` and shared across early global toggles
+/// (`F6`/`Ctrl+M`, `Ctrl+Shift+C`) and Lot-mode hotkey dispatch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct KeyboardFocus {
+    pub(super) save_manager_open: bool,
+    pub(super) album_open: bool,
+    pub(super) travel_dialog_open: bool,
+    pub(super) shop_open: bool,
+    pub(super) phonebook_open: bool,
+    pub(super) book_open: bool,
+    pub(super) destination_picker_open: bool,
+    pub(super) coop_lobby_open: bool,
+    pub(super) cheat_console_open: bool,
+    pub(super) has_dialog: bool,
+    pub(super) has_non_modal_entry: bool,
+    pub(super) create_family: bool,
+}
+
+/// Whether `F6` / `Ctrl+M` may toggle the Co-op Lobby without stealing input
+/// from another modal or text-input surface.
+pub(super) fn coop_toggle_allowed(focus: KeyboardFocus) -> bool {
+    !focus.save_manager_open
+        && !focus.album_open
+        && !focus.travel_dialog_open
+        && !focus.shop_open
+        && !focus.phonebook_open
+        && !focus.book_open
+        && !focus.destination_picker_open
+        && !focus.cheat_console_open
+        && !focus.has_non_modal_entry
+        && !focus.create_family
+        && (focus.coop_lobby_open || !focus.has_dialog)
+}
+
+/// Whether `Ctrl+Shift+C` may toggle the Cheat Console.
+pub(super) fn cheat_toggle_allowed(focus: KeyboardFocus) -> bool {
+    !focus.save_manager_open
+        && !focus.album_open
+        && !focus.travel_dialog_open
+        && !focus.shop_open
+        && !focus.phonebook_open
+        && !focus.book_open
+        && !focus.destination_picker_open
+        && !focus.coop_lobby_open
+        && !focus.has_non_modal_entry
+        && !focus.create_family
+        && !focus.has_dialog
+}
+
+/// Returns `true` when any text-input or modal surface has keyboard focus and
+/// Lot-mode hotkeys must be suppressed.
+pub(super) fn lot_hotkeys_blocked(focus: KeyboardFocus) -> bool {
+    focus.save_manager_open
+        || focus.album_open
+        || focus.travel_dialog_open
+        || focus.shop_open
+        || focus.phonebook_open
+        || focus.book_open
+        || focus.destination_picker_open
+        || focus.coop_lobby_open
+        || focus.cheat_console_open
+        || focus.has_dialog
+        || focus.has_non_modal_entry
+        || focus.create_family
+}
+
+/// Authentic `Sims.exe` 1.91 Lot-mode keyboard action (`0x4d0ef0` `OnChar`,
+/// `0x4d12b1` `OnKeyDown`, `0x51ba1c` `cWinLive::OnKeyDown`, and `UIText.iff`
+/// `STR# 161`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LotHotkey {
+    TogglePause,
+    SetSpeed(Speed),
+    Mode(Mode),
+    OpenCameraStrip,
+    TogglePanel,
+    NextSim,
+    CentreSelectedSim,
+    ToggleFloor,
+    StepFloor(bool),
+    StepWalls(bool),
+    RotateHeldOrCamera(bool),
+    /// `/` or `?`: the held object's next surface slot (`0x486bd7`).
+    CycleHeldSlot,
+    Move(Move),
+    Photo,
+    CatalogPage(i32),
+    SellHeld,
+    Undo,
+    Redo,
+    QuickSave,
+    RestoreSave,
+    OpenSaveManager,
+    OpenTravelDialog,
+    ReturnHome,
+    OpenShop,
+}
+
+/// Maps a pressed `winit` key event in Lot mode to its authentic `Sims.exe`
+/// 1.91 hotkey action, honoring Ctrl/Cmd/Shift/Alt modifiers, physical
+/// backquote / numpad keys, and key-repeat suppression on one-shot toggles.
+pub(super) fn classify_lot_hotkey(
+    logical_key: &Key,
+    physical_key: PhysicalKey,
+    ctrl_or_cmd: bool,
+    shift: bool,
+    alt: bool,
+    repeat: bool,
+) -> Option<LotHotkey> {
+    const SCROLL_STEP: i32 = 64;
+    // Complete Collection 1.91 ignores Alt chords on lot hotkeys (notably
+    // `Alt+F4` at `0x4d1725`) so OS/window-manager shortcuts are never stolen.
+    if alt {
+        return None;
+    }
+    if ctrl_or_cmd {
+        if let Key::Character(c) = logical_key {
+            return match c.as_str() {
+                "z" | "Z" if !shift => Some(LotHotkey::Undo),
+                "z" | "Z" | "y" | "Y" => Some(LotHotkey::Redo),
+                "s" | "S" if !shift && !repeat => Some(LotHotkey::QuickSave),
+                "l" | "L" if !shift && !repeat => Some(LotHotkey::OpenSaveManager),
+                "t" | "T" if !shift && !repeat => Some(LotHotkey::OpenTravelDialog),
+                "h" | "H" if !shift && !repeat => Some(LotHotkey::ReturnHome),
+                _ => None,
+            };
+        }
+        return None;
+    }
+
+    match physical_key {
+        PhysicalKey::Code(KeyCode::Backquote) => {
+            return (!repeat).then_some(LotHotkey::TogglePause);
+        }
+        PhysicalKey::Code(KeyCode::NumpadAdd) => {
+            return Some(LotHotkey::Move(Move::ZoomIn));
+        }
+        PhysicalKey::Code(KeyCode::NumpadSubtract) => {
+            return Some(LotHotkey::Move(Move::ZoomOut));
+        }
+        _ => {}
+    }
+
+    match logical_key {
+        // `0x4d1600..0x4d1634`: `Shift+Left` rotates camera CCW (`0x4ced90`),
+        // `Shift+Right` rotates camera CW (`0x4cedac`), and `Shift+Up`/`Down`
+        // do not scroll.
+        Key::Named(NamedKey::ArrowLeft) if shift => Some(LotHotkey::Move(Move::Rotate(false))),
+        Key::Named(NamedKey::ArrowRight) if shift => Some(LotHotkey::Move(Move::Rotate(true))),
+        Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown) if shift => None,
+        Key::Named(NamedKey::ArrowLeft) => Some(LotHotkey::Move(Move::Scroll([SCROLL_STEP, 0]))),
+        Key::Named(NamedKey::ArrowRight) => Some(LotHotkey::Move(Move::Scroll([-SCROLL_STEP, 0]))),
+        Key::Named(NamedKey::ArrowUp) => Some(LotHotkey::Move(Move::Scroll([0, SCROLL_STEP]))),
+        Key::Named(NamedKey::ArrowDown) => Some(LotHotkey::Move(Move::Scroll([0, -SCROLL_STEP]))),
+        Key::Named(NamedKey::PageUp) => Some(LotHotkey::StepFloor(true)),
+        Key::Named(NamedKey::PageDown) => Some(LotHotkey::StepFloor(false)),
+        Key::Named(NamedKey::Home) => Some(LotHotkey::StepWalls(true)),
+        Key::Named(NamedKey::End) => Some(LotHotkey::StepWalls(false)),
+        Key::Named(NamedKey::Space) => (!repeat).then_some(LotHotkey::NextSim),
+        Key::Named(NamedKey::Enter) => (!repeat).then_some(LotHotkey::CentreSelectedSim),
+        Key::Named(NamedKey::Tab) => (!repeat).then_some(LotHotkey::ToggleFloor),
+        Key::Named(NamedKey::F1) => (!repeat).then_some(LotHotkey::Mode(Mode::Live)),
+        Key::Named(NamedKey::F2) => (!repeat).then_some(LotHotkey::Mode(Mode::Buy)),
+        Key::Named(NamedKey::F3) => (!repeat).then_some(LotHotkey::Mode(Mode::Build)),
+        Key::Named(NamedKey::F4) => (!repeat).then_some(LotHotkey::OpenCameraStrip),
+        Key::Named(NamedKey::F5) => (!repeat).then_some(LotHotkey::Mode(Mode::Options)),
+        Key::Named(NamedKey::F7) => (!repeat).then_some(LotHotkey::OpenTravelDialog),
+        Key::Named(NamedKey::F8) => (!repeat).then_some(LotHotkey::OpenShop),
+        Key::Named(NamedKey::F9) => (!repeat).then_some(LotHotkey::RestoreSave),
+        Key::Named(NamedKey::F10) => (!repeat).then_some(LotHotkey::TogglePanel),
+        Key::Named(NamedKey::Delete | NamedKey::Backspace) => Some(LotHotkey::SellHeld),
+        Key::Character(c) => match c.as_str() {
+            "`" | "~" | "p" | "P" => (!repeat).then_some(LotHotkey::TogglePause),
+            "1" => Some(LotHotkey::SetSpeed(Speed::Normal)),
+            "2" => Some(LotHotkey::SetSpeed(Speed::Fast)),
+            "3" => Some(LotHotkey::SetSpeed(Speed::Ultra)),
+            " " => (!repeat).then_some(LotHotkey::NextSim),
+            "+" | "=" => Some(LotHotkey::Move(Move::ZoomIn)),
+            "-" | "_" => Some(LotHotkey::Move(Move::ZoomOut)),
+            "," | "<" | "[" => Some(LotHotkey::RotateHeldOrCamera(false)),
+            "." | ">" | "]" => Some(LotHotkey::RotateHeldOrCamera(true)),
+            "/" | "?" => Some(LotHotkey::CycleHeldSlot),
+            "c" | "C" => (!repeat).then_some(LotHotkey::Photo),
+            "z" | "Z" => Some(LotHotkey::CatalogPage(-1)),
+            "x" | "X" => Some(LotHotkey::CatalogPage(1)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
