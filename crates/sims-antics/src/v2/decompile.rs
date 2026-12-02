@@ -7438,8 +7438,8 @@ impl Model {
     fn lint_spellings(&self, text: String, recompiled: &RecompiledFile) -> String {
         use crate::v2::lint::{
             PREFER_ANIMATE_SHORTHAND, PREFER_METHOD_SYNTAX, PREFER_QUESTION_MARK,
-            PREFER_ROUTE_TO_SHORTHAND, PREFER_SNAP_SHORTHAND, PREFER_STD_SIM, PREFER_STD_TIME,
-            SEPARATE_LET_INIT, UNTYPED_ENGINE_CONSTANT,
+            PREFER_ROUTE_TO_SHORTHAND, PREFER_SNAP_SHORTHAND, PREFER_STD_REL, PREFER_STD_SIM,
+            PREFER_STD_TIME, SEPARATE_LET_INIT, UNTYPED_ENGINE_CONSTANT,
         };
         self.apply_verified_lint_fixes(
             text,
@@ -7459,6 +7459,7 @@ impl Model {
                                 | PREFER_SNAP_SHORTHAND
                                 | PREFER_STD_SIM
                                 | PREFER_STD_TIME
+                                | PREFER_STD_REL
                                 | SEPARATE_LET_INIT
                         )
                     })
@@ -7786,7 +7787,9 @@ impl Model {
             let counts = lint_v2_source(t, "decompiled.antics").ok().map(|found| {
                 let mut out = LintCounts::new();
                 for d in found {
-                    *out.entry((d.rule, d.line, d.message)).or_insert(0) += 1;
+                    if !crate::v2::lint::is_purity_rule(d.rule) {
+                        *out.entry((d.rule, d.line, d.message)).or_insert(0) += 1;
+                    }
                 }
                 out
             });
@@ -7879,7 +7882,9 @@ impl Model {
             let counts = lint_v2_source(t, "decompiled.antics").ok().map(|diags| {
                 let mut m = BTreeMap::new();
                 for d in diags {
-                    *m.entry(d.rule).or_insert(0) += 1;
+                    if !crate::v2::lint::is_purity_rule(d.rule) {
+                        *m.entry(d.rule).or_insert(0) += 1;
+                    }
                 }
                 m
             });
@@ -8262,7 +8267,9 @@ impl Model {
             let diags = lint_v2_source(t, "decompiled.antics").ok()?;
             let mut m = BTreeMap::new();
             for d in diags {
-                *m.entry(d.rule).or_insert(0) += 1;
+                if !crate::v2::lint::is_purity_rule(d.rule) {
+                    *m.entry(d.rule).or_insert(0) += 1;
+                }
             }
             Some(m)
         };
@@ -8528,7 +8535,9 @@ impl Model {
             let diags = lint_v2_source(t, "decompiled.antics").ok()?;
             let mut m = BTreeMap::new();
             for d in diags {
-                *m.entry(d.rule).or_insert(0) += 1;
+                if !crate::v2::lint::is_purity_rule(d.rule) {
+                    *m.entry(d.rule).or_insert(0) += 1;
+                }
             }
             Some(m)
         };
@@ -18303,7 +18312,13 @@ mod tests {
             report.source
         );
         compile(&report.source);
-        let lints = crate::v2::lint_v2_source(&report.source, "lifted.antics").expect("lint");
+        // The purity rules report what the lift keeps naming (`temp[N]`, `stack_obj`); they are
+        // tracked, not gated.
+        let lints: Vec<_> = crate::v2::lint_v2_source(&report.source, "lifted.antics")
+            .expect("lint")
+            .into_iter()
+            .filter(|d| !crate::v2::lint::is_purity_rule(d.rule))
+            .collect();
         assert!(lints.is_empty(), "{lints:?}\n{}", report.source);
         report.source
     }

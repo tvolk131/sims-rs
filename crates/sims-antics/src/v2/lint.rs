@@ -197,6 +197,38 @@ pub const UNUSED_LABEL: &str = "unused_label";
 pub const PREFER_STD_SIM: &str = "prefer_std_sim";
 pub const PREFER_STD_TIME: &str = "prefer_std_time";
 pub const PREFER_STD_RNG: &str = "prefer_std_rng";
+pub const PREFER_STD_REL: &str = "prefer_std_rel";
+pub const DIRECT_TEMP_ACCESS: &str = "direct_temp_access";
+pub const RAW_STACK_OBJ: &str = "raw_stack_obj";
+
+/// The purity lints: each names a raw VM register the typed surface covers (`temp[N]`, the
+/// `stack_obj` cursor) outside `raw { }`. Advisory for hand-written code, with no fix; the
+/// lifter's spelling passes leave them out of their lint-count gates, so a lift that keeps an
+/// original's temps or cursor moves is not held back by them.
+/// `std::rel`'s non-creating reads. Each is one `Rel::...try_get(&mut *value)` chain, so a
+/// call that surely names the `std` helper (the definite-init check's `user` callback says it
+/// is not a user function) writes its `&mut` argument only when it returns true, and never
+/// reads it.
+pub(crate) const REL_TRY_HELPERS: [&str; 4] = [
+    "try_daily",
+    "try_lifetime",
+    "try_daily_to_me",
+    "try_lifetime_to_me",
+];
+
+/// Whether a call to `name`, resolved to a function of `module` (`local`: one an object
+/// declares), is `std::rel`'s own [`REL_TRY_HELPERS`] one, under its own name.
+pub(crate) fn is_std_rel_try(module: &str, name: &str, local: bool) -> bool {
+    !local && module == "std::rel" && REL_TRY_HELPERS.contains(&name)
+}
+
+pub const PURITY_RULES: &[&str] = &[DIRECT_TEMP_ACCESS, RAW_STACK_OBJ];
+
+/// Whether `rule` is one of [`PURITY_RULES`].
+#[must_use]
+pub fn is_purity_rule(rule: &str) -> bool {
+    PURITY_RULES.contains(&rule)
+}
 
 /// Every rule `lint` knows.
 pub const LINT_RULES: &[LintRule] = &[
@@ -327,6 +359,18 @@ pub const LINT_RULES: &[LintRule] = &[
     warn(
         PREFER_STD_RNG,
         "a draw into a local only the next test reads (`random(&mut r, n)?; if r == 0`) is `std::rng::one_in(n)`; offered to behavioral lifts only",
+    ),
+    warn(
+        PREFER_STD_REL,
+        "a relationship read `std::rel` names (`Rel::to_me().try_get(&mut v)` is `try_daily_to_me(&mut v)`)",
+    ),
+    warn(
+        DIRECT_TEMP_ACCESS,
+        "`temp[N]` read or written outside `raw { }`, where a typed `let` local, a `&mut` out-parameter or an explicit `raw { }` block says what the word holds",
+    ),
+    warn(
+        RAW_STACK_OBJ,
+        "the `stack_obj` cursor read or written outside `raw { }`, where a typed handle (`Object` / `Sim`, `if let Some(h)`, `for h in ..`) or a `std` helper names the object",
     ),
     warn(
         PREFER_SNAP_SHORTHAND,
@@ -640,6 +684,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
             callables: file_callables(ast, &symbols, None),
             own_callables: file_callables_with(ast, &symbols, None, false),
             sure_callables: file_sure_callables(ast),
+            std_rel_try: file_std_rel_try(ast),
             enums: file_enums(input, ast),
             states: file_states(ast),
             body_scope: None,
@@ -2229,6 +2274,9 @@ struct FileLinter<'a> {
     /// The bare names a call in this file surely resolves to a user function or tree by:
     /// the file's own functions and trees, and the names it imports by name.
     sure_callables: BTreeSet<String>,
+    /// The [`REL_TRY_HELPERS`] a bare call surely resolves to in `std::rel`: imported from it
+    /// under their own name and declared nowhere in the file.
+    std_rel_try: BTreeSet<String>,
     /// Enums this file can name (see `file_enums`).
     enums: BTreeMap<String, Option<Vec<String>>>,
     /// The file's object states by name, with their type (`None` when two disagree).
@@ -2539,8 +2587,40 @@ fn file_callables_with(
 /// The bare names a call in `file` surely resolves to a user function or tree by: its own
 /// functions and trees, the names it imports by name (by alias when it has one), and the
 /// `pub fn`s a `use std::<module>::*;` brings in.
-fn file_sure_callables(file: &V2File) -> BTreeSet<String> {
+fn file_std_rel_try(file: &V2File) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
+    for u in file.uses.iter().filter(|u| u.module_path == ["std", "rel"]) {
+        for item in &u.items {
+            if item.name == "*" {
+                out.extend(REL_TRY_HELPERS.iter().map(|&h| h.to_owned()));
+            } else if item.alias.is_none() && REL_TRY_HELPERS.contains(&item.name.as_str()) {
+                out.insert(item.name.clone());
+            }
+        }
+    }
+    // A name another import may bring (a glob of a user module brings any), or a function
+    // or tree the file declares, makes the call another's.
+    for u in file.uses.iter().filter(|u| u.module_path != ["std", "rel"]) {
+        for item in &u.items {
+            if item.name == "*" {
+                if u.module_path.first().is_some_and(|m| m == "std") {
+                    let fns = std_glob_fns(&u.module_path);
+                    out.retain(|h| !fns.contains(h));
+                } else {
+                    out.clear();
+                }
+            } else {
+                out.remove(item.alias.as_ref().unwrap_or(&item.name));
+            }
+        }
+    }
+    let declared = declared_callables(&file.items);
+    out.retain(|h| !declared.contains(h));
+    out
+}
+
+fn file_sure_callables(file: &V2File) -> BTreeSet<String> {
+    let mut out = declared_callables(&file.items);
     for u in &file.uses {
         for item in &u.items {
             if item.name == "*" {
@@ -2550,7 +2630,13 @@ fn file_sure_callables(file: &V2File) -> BTreeSet<String> {
             }
         }
     }
-    for item in &file.items {
+    out
+}
+
+/// The functions and trees a file declares, at top level and in its objects and templates.
+fn declared_callables(items: &[V2Item]) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for item in items {
         let members = match item {
             V2Item::Fn(f) => {
                 out.insert(f.name.clone());
@@ -5038,6 +5124,8 @@ impl FileLinter<'_> {
             self.object_tree_me_field(x, parent);
             self.prefer_prelude_shorthand(x);
             self.prefer_std_predicate(x, parent);
+            self.prefer_std_rel(x);
+            self.purity_access(x, parent);
             match x {
                 V2Expr::Binary {
                     lhs,
@@ -7543,6 +7631,8 @@ impl FileLinter<'_> {
                     &|f| {
                         if f == "create_object" {
                             !self.call_free(f)
+                        } else if REL_TRY_HELPERS.contains(&f) {
+                            !self.std_rel_try.contains(f)
                         } else {
                             self.sure_user_fn(f)
                         }
@@ -10408,8 +10498,23 @@ impl FileLinter<'_> {
         };
         let (rule_name, module, name, handle, lhs_text) = match lhs.as_ref() {
             V2Expr::Field { base, field, .. } => {
-                let V2Expr::Ident(_, h) = base.as_ref() else {
-                    return;
+                // `stack_obj.neighbor.age`: the stack object's neighbor record, which the
+                // helpers reading only its words take by name.
+                let (h, neighbor) = match base.as_ref() {
+                    V2Expr::Ident(_, h) => (h, false),
+                    V2Expr::Field {
+                        base: record,
+                        field: n,
+                        ..
+                    } if n == "neighbor"
+                        && matches!(record.as_ref(), V2Expr::Ident(_, s) if s == "stack_obj") =>
+                    {
+                        let V2Expr::Ident(_, h) = record.as_ref() else {
+                            return;
+                        };
+                        (h, true)
+                    }
+                    _ => return,
                 };
                 let name = match (field.as_str(), op, *value) {
                     ("age", V2BinOp::Lt, 18) => "is_child",
@@ -10420,21 +10525,30 @@ impl FileLinter<'_> {
                     ("visitor_kind", V2BinOp::Eq, 0) => "is_resident",
                     _ => return,
                 };
-                // The running Sim or the stack object: a handle the helper binds by name.
+                // The running Sim or the stack object: a handle the helper binds by name. Any
+                // other handle (a loop's, a `let`'s) the helper copies and reads through the
+                // cursor, as a foreign field read is built; either way the rewrite is kept only
+                // where it builds the same bytes.
                 let sim = self.sims.iter().any(|s| s == h)
                     && (h != "me" || !(self.me_bcon || self.bound.contains("me")));
                 let stack =
                     h == "stack_obj" && !self.bound.contains(h) && !self.sim_bindings.contains(h);
-                if !(sim || stack) {
+                let handle = h != "stack_obj"
+                    && h != "me"
+                    && (self.bound.contains(h) || self.sim_bindings.contains(h));
+                if neighbor && !stack {
                     return;
                 }
-                (
-                    PREFER_STD_SIM,
-                    "sim",
-                    name,
-                    h.clone(),
-                    format!("{h}.{field}"),
-                )
+                if !(sim || stack || handle) {
+                    return;
+                }
+                let arg = if neighbor {
+                    format!("{h}.neighbor")
+                } else {
+                    h.clone()
+                };
+                let lhs_text = format!("{arg}.{field}");
+                (PREFER_STD_SIM, "sim", name, arg, lhs_text)
             }
             V2Expr::Index { base, index, .. }
                 if is_ident(base, "global") && matches!(index.as_ref(), V2Expr::Int(_, 4)) =>
@@ -10545,6 +10659,187 @@ impl FileLinter<'_> {
         );
     }
 
+    /// `prefer_std_rel`: a non-creating relationship read `std::rel` names, on the plain
+    /// daily or lifetime column of either direction: `Rel::from_me().try_get(&mut v)` is
+    /// `try_daily(&mut v)`, `Rel::to_me().column(RelColumn::Lifetime).try_get(&mut v)` is
+    /// `try_lifetime_to_me(&mut v)`. The helper is that one chain, so the rewrite is proposed
+    /// like any spelling and kept only where it builds the same bytes. A chain with another
+    /// modifier (`.legacy()`, `.neighborhood()`, `.of(..)`) is not one of them.
+    fn prefer_std_rel(&mut self, x: &V2Expr) {
+        let Some(chain) = crate::v2::lower::extract_builder_chain(x) else {
+            return;
+        };
+        if chain.noun != "Rel"
+            || chain.terminal != "try_get"
+            || !chain.ctor_args.is_empty()
+            || !chain.ctor_type_args.is_empty()
+            || !chain.terminal_type_args.is_empty()
+        {
+            return;
+        }
+        let to_me = match chain.ctor {
+            "from_me" => false,
+            "to_me" => true,
+            _ => return,
+        };
+        let lifetime = match chain.modifiers.as_slice() {
+            [] => false,
+            [("column", [a], [], _)] => match &a.value {
+                V2Expr::Int(_, 0) => false,
+                V2Expr::Int(_, 1) => true,
+                V2Expr::Path(_, segs) if segs.len() == 2 && segs[0] == "RelColumn" => {
+                    match segs[1].as_str() {
+                        "Daily" => false,
+                        "Lifetime" => true,
+                        _ => return,
+                    }
+                }
+                _ => return,
+            },
+            _ => return,
+        };
+        let [arg] = chain.terminal_args else {
+            return;
+        };
+        if !matches!(arg.value, V2Expr::MutRef { .. }) {
+            return;
+        }
+        let name = match (lifetime, to_me) {
+            (false, false) => "try_daily",
+            (true, false) => "try_lifetime",
+            (false, true) => "try_daily_to_me",
+            (true, true) => "try_lifetime_to_me",
+        };
+        // The chain's own text: from `Rel::` to the `)` closing `try_get(..)`.
+        let mut root = x;
+        while let V2Expr::MethodCall { receiver, .. } = root {
+            root = receiver.as_ref();
+        }
+        let V2Expr::Call { callee, .. } = root else {
+            return;
+        };
+        let src = self.source;
+        let (Some(start), Some(term_off), Some(arg_off)) = (
+            self.offset(callee.span()),
+            self.offset(chain.terminal_span),
+            self.offset(arg.span),
+        ) else {
+            return;
+        };
+        if !src[start..].starts_with("Rel::")
+            || src[..start]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':')
+            || term_off < start
+            || arg_off < term_off
+        {
+            return;
+        }
+        let Some(open) = src[term_off..arg_off].rfind('(').map(|k| term_off + k) else {
+            return;
+        };
+        if src[term_off..open].trim_start_matches('.').trim() != "try_get" {
+            return;
+        }
+        let mut depth = 0usize;
+        let mut end = None;
+        for (k, c) in src[open..].char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = Some(open + k + 1);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(end) = end else {
+            return;
+        };
+        let arg_text = src[open + 1..end - 1]
+            .trim()
+            .trim_end_matches(',')
+            .trim_end();
+        if !arg_text.starts_with("&mut") || arg_text.contains('\n') {
+            return;
+        }
+        let Some(import) = self.std_fn_scope("rel", name) else {
+            return;
+        };
+        let raw: String = src[start..end]
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let replacement = format!("{name}({arg_text})");
+        let help = match &import {
+            Some(line) => format!(
+                "write `{replacement}` and add `{line}`; `std::rel::{name}` builds the same read"
+            ),
+            None => format!("write `{replacement}`; `std::rel::{name}` builds the same read"),
+        };
+        self.propose(
+            PREFER_STD_REL,
+            callee.span(),
+            format!("`{raw}` is `{replacement}`"),
+            help,
+            replacement.clone(),
+            vec![TextEdit {
+                start,
+                end,
+                replacement,
+            }],
+            import,
+        );
+    }
+
+    /// `direct_temp_access` and `raw_stack_obj`: a `temp[N]` (or bare `temp`) or `stack_obj`
+    /// named outside `raw { }`. Reported at the place itself, a write (an assignment's target,
+    /// a `&mut` argument) told from a read. A `raw { }` block is a statement the walk never
+    /// enters, and a `std` helper's body is inlined by lowering, never linted where it is
+    /// called, so neither reports. A `let temp` binding hides the register.
+    fn purity_access(&mut self, x: &V2Expr, parent: Option<&V2Expr>) {
+        let V2Expr::Ident(span, name) = x else {
+            return;
+        };
+        let (rule_name, place_at, place, place_addr) = match name.as_str() {
+            "temp" if !self.bound.contains("temp") => match parent {
+                Some(p @ V2Expr::Index { base, index, .. }) if std::ptr::eq(base.as_ref(), x) => {
+                    let place = match index.as_ref() {
+                        V2Expr::Int(_, n) => format!("temp[{n}]"),
+                        _ => "temp[..]".to_owned(),
+                    };
+                    (DIRECT_TEMP_ACCESS, *span, place, addr(p))
+                }
+                _ => (DIRECT_TEMP_ACCESS, *span, "temp".to_owned(), addr(x)),
+            },
+            "stack_obj" => (RAW_STACK_OBJ, *span, "stack_obj".to_owned(), addr(x)),
+            _ => return,
+        };
+        let write = self.written.contains(&place_addr);
+        let (message, help) = if rule_name == DIRECT_TEMP_ACCESS {
+            (
+                format!(
+                    "`{place}` {} directly",
+                    if write { "written" } else { "read" }
+                ),
+                "hold the value in a typed `let` local, pass it through a `&mut` out-parameter, or keep the access in a `raw { }` block where the tree must name the temp".to_owned(),
+            )
+        } else {
+            (
+                format!(
+                    "the `stack_obj` cursor {} directly",
+                    if write { "written" } else { "read" }
+                ),
+                "name the object with a typed handle (`let h: Object = ..;`, `if let Some(h) = ..`, `for h in ..`) or a `std` helper, or keep the cursor move in a `raw { }` block".to_owned(),
+            )
+        };
+        self.emit(rule_name, place_at, message, Some(help), None, None);
+    }
+
     /// `prefer_std_rng`, offered to behavioral lifts only: a draw into a plain local whose
     /// value only the next statement's `if` test reads (`random(&mut r, 3)?; if r == 0 {`) is
     /// `if one_in(3) {` (`coin_flip()` for a range of 2, `chance_percent(p)` for `r < p` on a
@@ -10554,8 +10849,10 @@ impl FileLinter<'_> {
     /// else in the body reads it (every other place that names it writes it), so the drawn
     /// value is dead after the test on every path. A local named nowhere else loses its `let`
     /// too, but a `#[slot(N)]` one keeps its frame word and is rewritten only where the body
-    /// names it elsewhere. A body with a `raw { }` block or a `local[N]` is skipped. The lift
-    /// keeps the rewrite only where its equivalence check proves the tree unchanged.
+    /// names it elsewhere. A body with a `raw { }` block or a `local[N]` is skipped. A draw into
+    /// a temp (`temp[0]` to `temp[7]`) is a candidate where the code in view leaves the drawn
+    /// value unread; whether callers, callees and primitives do is the checker's to prove. The
+    /// lift keeps the rewrite only where its equivalence check proves the tree unchanged.
     fn prefer_std_rng(&mut self, list: &[V2Stmt], i: usize) {
         if self.unbuilt
             || self.in_template
@@ -10591,58 +10888,96 @@ impl FileLinter<'_> {
         let V2Expr::MutRef { inner: cell, .. } = &args[0].value else {
             return;
         };
-        // A plain local, declared once (`let c: i16;`) and not pinned to a frame word. A temp
-        // is not one: the checker observes temps at every primitive, as a caller or callback
-        // may read them, so the drawn value is never dead there.
-        let V2Expr::Ident(_, cell_text) = cell.as_ref() else {
-            return;
-        };
-        let decl_line = match self
-            .draw_sites
-            .get(&format!("let {cell_text}"))
-            .map(Vec::as_slice)
-        {
-            Some([(line, _, true)]) => *line,
-            _ => return,
-        };
-        if self.sims.contains(cell_text) || self.sim_bindings.contains(cell_text) {
-            return;
-        }
-        let pinned = self.draw_sites.contains_key(&format!("slot {cell_text}"));
-        let Some(sites) = self.draw_sites.get(cell_text) else {
-            return;
-        };
         let range = match &args[1].value {
             V2Expr::Int(_, n) if *n > 0 => n.to_string(),
             V2Expr::Path(_, segs) => segs.join("::"),
             _ => return,
         };
-        let Some(V2Stmt::If { span: if_at, .. }) = list.get(i + 1) else {
+        let Some(V2Stmt::If {
+            span: if_at,
+            cond: if_cond,
+            then_body,
+            else_body,
+        }) = list.get(i + 1)
+        else {
             return;
         };
         if if_at.line != draw_at.line + 1 {
             return;
         }
-        // The test reads the cell once, and nothing else in the body reads it: every other
-        // place that names it writes it (`c = ..`), so the drawn value is dead after the test
-        // on every path, around any loop, and no `local[N]` names its frame word.
-        let on = |line: usize| sites.iter().filter(move |(l, _, _)| *l == line);
-        if on(draw_at.line).count() != 1
-            || on(if_at.line).count() != 1
-            || self.draw_sites.contains_key("local")
-            || sites
-                .iter()
-                .any(|(l, _, write)| *l != draw_at.line && *l != if_at.line && !write)
-        {
-            return;
-        }
-        // A local named nowhere else goes with its `let`; a `#[slot(N)]` one keeps its frame
-        // word, so it is rewritten only where the body still names it elsewhere.
-        let local = match (sites.len() == 2, pinned) {
-            (true, true) => return,
-            (true, false) => Some(decl_line),
-            (false, _) => None,
+        // A plain local, declared once (`let c: i16;`) and not pinned to a frame word, or a
+        // temp (`temp[0]` to `temp[7]`).
+        let (cell_text, local) = match cell.as_ref() {
+            V2Expr::Ident(_, cell_text) => {
+                let decl_line = match self
+                    .draw_sites
+                    .get(&format!("let {cell_text}"))
+                    .map(Vec::as_slice)
+                {
+                    Some([(line, _, true)]) => *line,
+                    _ => return,
+                };
+                if self.sims.contains(cell_text) || self.sim_bindings.contains(cell_text) {
+                    return;
+                }
+                let pinned = self.draw_sites.contains_key(&format!("slot {cell_text}"));
+                let Some(sites) = self.draw_sites.get(cell_text) else {
+                    return;
+                };
+                // The test reads the cell once, and nothing else in the body reads it: every
+                // other place that names it writes it (`c = ..`), so the drawn value is dead
+                // after the test on every path, around any loop, and no `local[N]` names its
+                // frame word.
+                let on = |line: usize| sites.iter().filter(move |(l, _, _)| *l == line);
+                if on(draw_at.line).count() != 1
+                    || on(if_at.line).count() != 1
+                    || self.draw_sites.contains_key("local")
+                    || sites
+                        .iter()
+                        .any(|(l, _, write)| *l != draw_at.line && *l != if_at.line && !write)
+                {
+                    return;
+                }
+                // A local named nowhere else goes with its `let`; a `#[slot(N)]` one keeps its
+                // frame word, so it is rewritten only where the body still names it elsewhere.
+                let local = match (sites.len() == 2, pinned) {
+                    (true, true) => return,
+                    (true, false) => Some(decl_line),
+                    (false, _) => None,
+                };
+                (cell_text.clone(), local)
+            }
+            // A temp is other state than a local: a caller, a callee or a primitive may read
+            // it, so no reading of the body shows the drawn value dead. The behavioral checker
+            // does, where it is: it compares only the temps each primitive may read and the
+            // tree's callers read after it returns (`live_out_temps`), and every temp at a
+            // fault. Here the shape only has to leave the value unread by the code in view: the
+            // test is its one read on the line, and up to the next statement that overwrites
+            // the temp whole, nothing after the draw names it but writes.
+            V2Expr::Index { base, index, .. }
+                if is_ident(base, "temp") && !self.bound.contains("temp") =>
+            {
+                let V2Expr::Int(_, k) = index.as_ref() else {
+                    return;
+                };
+                if !(0..8).contains(k) {
+                    return;
+                }
+                let k = *k as u8;
+                if temp_mentions(if_cond, k) != 1
+                    || then_body
+                        .iter()
+                        .chain(else_body)
+                        .any(|s| stmt_names_temp(s, k))
+                    || !temp_unread_until_written(&list[i + 2..], k)
+                {
+                    return;
+                }
+                (format!("temp[{k}]"), None)
+            }
+            _ => return,
         };
+        let cell_text = &cell_text;
         let line_of = |n: usize| -> Option<(usize, &str)> {
             let start = *self.line_starts.get(n.checked_sub(1)?)?;
             let text = *self.lines.get(n - 1)?;
@@ -11702,6 +12037,18 @@ pub(crate) fn first_unassigned_read(
                 out.push(Event::Write);
                 return (CondWrite::Written, CondWrite::Written);
             }
+        }
+        // `std::rel`'s `try_daily(&mut x)` (and its kin) is the `Rel::...try_get(&mut x)` chain
+        // it inlines to: it writes `x` only when it returns true.
+        if let V2Expr::Call { callee, args, .. } = e
+            && let V2Expr::Ident(_, f) = callee.as_ref()
+            && REL_TRY_HELPERS.contains(&f.as_str())
+            && !user(f)
+            && let [a] = args.as_slice()
+            && let V2Expr::MutRef { inner, .. } = &a.value
+            && is_ident(inner, name)
+        {
+            return (CondWrite::Written, CondWrite::Unknown);
         }
         // Pure-out builtin calls (`random(&mut x, n)`, `distance_to(&mut x, other)`) write
         // `&mut x` without reading `x` first; all other calls (including `inc_lt`, `dec_gt`, and
@@ -13527,7 +13874,7 @@ fn writes_arg(_callee: &str, _args: &[CallArg], _k: usize) -> bool {
 
 /// Whether `e` reads `name`: a mention that is not only a write-only `&mut name` out-parameter
 /// (`random(&mut x, n)`, `distance_to(&mut x, t)`, `Distance::...into(&mut x)`,
-/// `Rel::...get(&mut x)`, `Anim::...play(&mut x)`) or a `CreateObject::...at(mode_ident)` name.
+/// `Rel::...get(&mut x)`, `try_daily(&mut x)`, `Anim::...play(&mut x)`) or a `CreateObject::...at(mode_ident)` name.
 fn reads_ident(e: &V2Expr, name: &str, user: &dyn Fn(&str) -> bool) -> bool {
     if let Some(chain) = crate::v2::lower::extract_builder_chain(e) {
         if chain.noun == "CreateObject" {
@@ -13574,6 +13921,16 @@ fn reads_ident(e: &V2Expr, name: &str, user: &dyn Fn(&str) -> bool) -> bool {
             });
             return ctor_reads || mod_reads || term_reads;
         }
+    }
+    if let V2Expr::Call { callee, args, .. } = e
+        && let V2Expr::Ident(_, f) = callee.as_ref()
+        && REL_TRY_HELPERS.contains(&f.as_str())
+        && !user(f)
+        && let [a] = args.as_slice()
+        && let V2Expr::MutRef { inner, .. } = &a.value
+        && is_ident(inner, name)
+    {
+        return false;
     }
     if let V2Expr::Call { callee, args, .. } = e
         && let V2Expr::Ident(_, f) = callee.as_ref()
@@ -14306,6 +14663,63 @@ fn draw_sites(body: &[V2Stmt]) -> (DrawSites, bool) {
         v.sort_unstable();
     }
     (sites, opaque)
+}
+
+/// How many times `e` names `temp[k]`.
+fn temp_mentions(e: &V2Expr, k: u8) -> usize {
+    let mut n = 0;
+    walk_expr(e, &mut |x| n += usize::from(is_temp_index(x, k)));
+    n
+}
+
+fn is_temp_index(e: &V2Expr, k: u8) -> bool {
+    matches!(e, V2Expr::Index { base, index, .. }
+        if is_ident(base, "temp") && matches!(index.as_ref(), V2Expr::Int(_, n) if *n == i64::from(k)))
+}
+
+/// Whether `s` (with its nested bodies) names `temp[k]`, or holds a `raw { }` block.
+fn stmt_names_temp(s: &V2Stmt, k: u8) -> bool {
+    let mut found = false;
+    walk_stmts(std::slice::from_ref(s), &mut |t| {
+        found |= matches!(t, V2Stmt::RawAir { .. })
+            || stmt_exprs(t).into_iter().any(|e| temp_mentions(e, k) > 0);
+    });
+    found
+}
+
+/// Whether `list` reads `temp[k]` nowhere before a statement of its own that overwrites it
+/// whole (`temp[k] = <value not naming it>;`, or a draw into it). Statements before that one
+/// may not name it at all.
+fn temp_unread_until_written(list: &[V2Stmt], k: u8) -> bool {
+    for s in list {
+        let whole_write = match s {
+            V2Stmt::Assign {
+                target,
+                op: V2AssignOp::Set,
+                value,
+                ..
+            } => is_temp_index(target, k) && temp_mentions(value, k) == 0,
+            V2Stmt::Expr { expr, .. } => {
+                let call = match expr {
+                    V2Expr::Try { inner, .. } => inner.as_ref(),
+                    e => e,
+                };
+                matches!(call, V2Expr::Call { callee, args, .. }
+                    if is_ident(callee, "random")
+                        && matches!(args.as_slice(), [cell, range]
+                            if matches!(&cell.value, V2Expr::MutRef { inner, .. } if is_temp_index(inner, k))
+                                && temp_mentions(&range.value, k) == 0))
+            }
+            _ => false,
+        };
+        if whole_write {
+            return true;
+        }
+        if stmt_names_temp(s, k) {
+            return false;
+        }
+    }
+    true
 }
 
 /// The `use` block after adding `added` to `existing` (whole `use` lines, in file order). The

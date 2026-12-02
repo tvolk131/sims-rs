@@ -42,6 +42,7 @@ fn lift_with(source: &str, behavioral: bool) -> String {
     // Recompiles cleanly and lints with zero warnings.
     compile(&report.source);
     let lints = lint_v2_source(&report.source, "lifted.antics").expect("lint");
+    let lints = crate::common::without_purity(lints);
     assert!(
         lints.is_empty(),
         "unexpected lints: {lints:?}\n{}",
@@ -270,6 +271,7 @@ fn indexed_cell_folds_and_state_slot_lints_clean_under_const_specialization() {
     }
 }"#;
     let lints = lint_v2_source(hand_written, "direct.antics").expect("lint");
+    let lints = crate::common::without_purity(lints);
     assert!(
         lints.is_empty(),
         "unexpected unused_decl on literal attr[IDX]: {lints:?}"
@@ -291,6 +293,7 @@ fn indexed_cell_folds_and_state_slot_lints_clean_under_const_specialization() {
     }
 }"#;
     let lints = lint_v2_source(named_const_idx, "named.antics").expect("lint");
+    let lints = crate::common::without_purity(lints);
     assert!(
         lints.is_empty(),
         "unexpected unused_decl on named-const attr[IDX]: {lints:?}"
@@ -311,6 +314,7 @@ fn indexed_cell_folds_and_state_slot_lints_clean_under_const_specialization() {
     }
 }"#;
     let lints = lint_v2_source(foreign_receiver, "foreign.antics").expect("lint");
+    let lints = crate::common::without_purity(lints);
     assert!(
         lints
             .iter()
@@ -341,6 +345,7 @@ object "Fable Bystander" {
     }
 }"#;
     let lints = lint_v2_source(cross_object, "cross.antics").expect("lint");
+    let lints = crate::common::without_purity(lints);
     assert!(
         lints
             .iter()

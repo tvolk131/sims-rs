@@ -326,9 +326,12 @@ impl<'a> TreeLowerer<'a> {
         })
     }
 
-    /// Whether `param` of `decl` (an `Object`) takes a bare `stack_obj` argument by name: the
-    /// helper's body then reads the cursor itself, as the caller would spelling it out, instead of
-    /// a snapshot of it. Only when that is the same object at every read: the body neither
+    /// Whether `param` of `decl` (an `Object`) takes a bare `stack_obj` argument (or the stack
+    /// object's neighbor record, `stack_obj.neighbor`) by name: the helper's body then reads the
+    /// cursor itself, as the caller would spelling it out, instead of a snapshot of it. A
+    /// neighbor record is no object a snapshot could hold, so it is taken only this way, and
+    /// only by a body whose every use of the parameter reads a neighbor word (`who.age`). Only
+    /// when that is the same object at every read: the body neither
     /// assigns, borrows nor rebinds the parameter, runs no `raw { }` code or closure, and
     /// nothing the call runs (the body, an omitted default, any argument) may move the cursor.
     #[allow(clippy::too_many_arguments)]
@@ -347,8 +350,13 @@ impl<'a> TreeLowerer<'a> {
         if !module.starts_with("std::")
             || param.ty != V2Type::Object
             || param.is_const
-            || !matches!(arg, V2Expr::Ident(_, n) if n == "stack_obj")
+            || !(is_stack_obj(arg) || neighbor_of_stack_obj(arg).is_some())
             || self.lookup_var("stack_obj").is_some()
+        {
+            return false;
+        }
+        if neighbor_of_stack_obj(arg).is_some()
+            && !uses_only_neighbor_words(&decl.body, param.name.as_str())
         {
             return false;
         }
@@ -1655,4 +1663,48 @@ fn sim_reads_like_object(field: &str) -> bool {
         "id" | "room" | "hand" | "age" | "priority" | "visitor_kind"
     ) || super::tree::object_data_word(field).is_some()
         || super::tree::sim_person_word(field).is_some()
+}
+
+fn is_stack_obj(e: &V2Expr) -> bool {
+    matches!(e, V2Expr::Ident(_, n) if n == "stack_obj")
+}
+
+/// `stack_obj.neighbor`: the stack object's neighbor record, as a whole.
+fn neighbor_of_stack_obj(e: &V2Expr) -> Option<()> {
+    match e {
+        V2Expr::Field { base, field, .. } if field == "neighbor" && is_stack_obj(base) => Some(()),
+        _ => None,
+    }
+}
+
+/// Whether every mention of `name` in `body` is the base of a field read a neighbor record has
+/// (`name.age`, see [`super::tree::neighbor_cell`]), and there is one.
+fn uses_only_neighbor_words(body: &[V2Stmt], name: &str) -> bool {
+    // Per statement, the field reads of `name` a neighbor has against every mention of it (the
+    // walk visits a field read's base too): one short means a mention of another kind.
+    let tally = |s: &V2Stmt| -> (usize, usize) {
+        let (mut fields, mut mentions) = (0, 0);
+        for e in super::specialize::stmt_exprs(s) {
+            super::specialize::visit_expr(e, &mut |x| match x {
+                V2Expr::Field { base, field, .. }
+                    if matches!(base.as_ref(), V2Expr::Ident(_, n) if n == name)
+                        && super::tree::neighbor_cell(field).is_some() =>
+                {
+                    fields += 1;
+                }
+                V2Expr::Ident(_, n) if n == name => mentions += 1,
+                _ => {}
+            });
+        }
+        (fields, mentions)
+    };
+    let named = |s: &V2Stmt| {
+        let (fields, mentions) = tally(s);
+        fields > 0 && fields == mentions
+    };
+    let other = |s: &V2Stmt| {
+        let (fields, mentions) = tally(s);
+        fields != mentions
+    };
+    super::specialize::stmts_any(body, &named) && !super::specialize::stmts_any(body, &other)
 }

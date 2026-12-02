@@ -4,23 +4,40 @@
 // Each takes the object to test as an `Object`: `stack_obj`, `me` or a Sim handle, a local
 // handle, or `self`. `stack_obj`, `me` and a Sim handle are read in place, so `is_child(stack_obj)`
 // builds the one compare node `stack_obj.age < 18` does; any other handle is copied first, and
-// read through the cursor as every foreign handle is.
+// read through the cursor as every foreign handle is. The stack object's neighbor record
+// (`stack_obj.neighbor`) is read in place too, by the helpers whose words it has (the age ones):
+// `is_child(stack_obj.neighbor)` is `stack_obj.neighbor.age < 18`.
 //
 // The person words read here (age, kind, visitor kind) are the person data of a Sim; on an object
 // that is not a person they read its person data all the same, as the engine's own trees do.
 
 use std::flags::ObjectFlags;
 
-/// Whether `who` is a child: its age (person data 58) is under 18, the one compare lifted code
-/// tests. Age 0 counts; the engine's autonomy leaves age 0 out of its children. One compare
-/// node.
+/// Whether `who` is a child as the game's trees test it: its age (person data 58) is under 18.
+/// One compare node. An age word of 0 (never set) counts as a child here; the engine's own code
+/// counts it as an adult (see [`is_child_native`]).
 pub fn is_child(who: Object) -> bool {
     who.age < 18
 }
 
-/// Whether `who` is an adult: its age (person data 58) is 18 or more. One compare node.
+/// Whether `who` is an adult as the game's trees test it: its age (person data 58) is 18 or more.
+/// One compare node. An age word of 0 is not an adult here (see [`is_adult_native`]).
 pub fn is_adult(who: Object) -> bool {
     who.age >= 18
+}
+
+/// Whether `who` is a child as the engine's own code classifies one: its age (person data 58) is
+/// under 18 and not 0. The interaction menu and autonomy (`sims-vm` `autonomy.rs`, the native
+/// checks from 0x458443 to 0x45848a) and travel (`travel/eligibility.rs`, 0x459d23) treat an age
+/// word of 0, one never set, as an adult. Two compare nodes.
+pub fn is_child_native(who: Object) -> bool {
+    who.age != 0 && who.age < 18
+}
+
+/// Whether `who` is an adult as the engine's own code classifies one: its age (person data 58)
+/// is 0 or at least 18 (see [`is_child_native`]). Two compare nodes.
+pub fn is_adult_native(who: Object) -> bool {
+    who.age == 0 || who.age >= 18
 }
 
 /// Whether `who` is a pet: its kind (person data 65, `std::engine::PersonKind`) is a dog or a cat

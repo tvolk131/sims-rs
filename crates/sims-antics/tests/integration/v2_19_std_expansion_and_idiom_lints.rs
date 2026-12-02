@@ -217,6 +217,7 @@ fn prefer_std_sim_and_time_fix_merge_imports_and_keep_bytes() {
 fn prefer_std_predicates_respect_shadowing_handles_and_constants() {
     let quiet = |src: &str| {
         let diags = lint_v2_source(src, "quiet.antics").expect("lint");
+        let diags = crate::common::without_purity(diags);
         assert!(
             of_rule(&diags, PREFER_STD_SIM).is_empty()
                 && of_rule(&diags, PREFER_STD_TIME).is_empty(),
@@ -241,10 +242,11 @@ fn prefer_std_predicates_respect_shadowing_handles_and_constants() {
         "",
         "    #[bhav(id = 4300)]\n    fn probe(&mut self, sim: Sim) -> bool {\n        let is_day: i16 = 1;\n        if world.time_of_day == 0 {\n            self.n = is_day;\n        }\n        return true;\n    }",
     ));
-    // Another handle, another constant, another operator.
+    // Another constant, another operator. (A loop's handle is taken since Milestone 4, see
+    // `v2_20_purity_pass_and_std_followups`.)
     quiet(&object(
         "",
-        "    #[bhav(id = 4300)]\n    fn probe(&mut self, sim: Sim) -> bool {\n        for o in lot.objects() {\n            if o.age < 18 {\n                self.n = 1;\n            }\n        }\n        if stack_obj.age < 12 || stack_obj.age <= 18 || world.time_of_day == 4 {\n            self.n = 2;\n        }\n        return true;\n    }",
+        "    #[bhav(id = 4300)]\n    fn probe(&mut self, sim: Sim) -> bool {\n        if stack_obj.age < 12 || stack_obj.age <= 18 || world.time_of_day == 4 {\n            self.n = 2;\n        }\n        return true;\n    }",
     ));
     // A `raw { }` block is `.air`, not v2: never rewritten.
     let raw = object(
@@ -301,11 +303,12 @@ fn prefer_std_rng_is_offered_to_behavioral_lifts_only() {
             .is_empty()
     );
 
-    // Not offered: a temp (observed at every primitive), a value read after the test, a
-    // `#[slot(N)]` local named nowhere else, a test that is not the next statement.
+    // Not offered: a value read after the test, a `#[slot(N)]` local named nowhere else, a
+    // test that is not the next statement. (A temp is a candidate since Milestone 4, see
+    // `v2_20_purity_pass_and_std_followups`.)
     let kept = object(
         "",
-        "    #[bhav(id = 4300)]\n    fn roll(&mut self) {\n        random(&mut temp[0], 3);\n        if temp[0] == 0 {\n            self.n = 1;\n        }\n        let a: i16;\n        random(&mut a, 3);\n        if a == 0 {\n            self.n = 2;\n        }\n        self.m = a;\n        #[slot(3)] let s: i16;\n        random(&mut s, 3);\n        if s == 0 {\n            self.n = 3;\n        }\n        let b: i16;\n        random(&mut b, 3);\n        self.m = 1;\n        if b == 0 {\n            self.n = 4;\n        }\n    }",
+        "    #[bhav(id = 4300)]\n    fn roll(&mut self) {\n        let a: i16;\n        random(&mut a, 3);\n        if a == 0 {\n            self.n = 2;\n        }\n        self.m = a;\n        #[slot(3)] let s: i16;\n        random(&mut s, 3);\n        if s == 0 {\n            self.n = 3;\n        }\n        let b: i16;\n        random(&mut b, 3);\n        self.m = 1;\n        if b == 0 {\n            self.n = 4;\n        }\n    }",
     );
     let _ = compile(&kept);
     let found = lint_v2_behavioral_idioms(&kept, "kept.antics").expect("idioms");
@@ -382,6 +385,7 @@ fn lifter_spells_std_idioms_in_both_modes_and_rng_only_behaviorally() {
         let formatted = format_v2_source(out).expect("fmt");
         assert!(is_v2_formatted(&formatted).expect("is_v2_formatted"));
         let diags = lint_v2_source(&formatted, "lifted.antics").expect("lint");
+        let diags = crate::common::without_purity(diags);
         assert!(
             diags.is_empty(),
             "behavioral={behavioral}: {diags:#?}\n{formatted}"

@@ -108,6 +108,7 @@ fn std_glob_helpers_are_the_files_functions() {
     );
     iff(&source);
     let found = lint(&source);
+    let found = crate::common::without_purity(found);
     assert!(found.is_empty(), "{found:#?}");
 }
 

@@ -36,6 +36,7 @@ fn report_allowing(source: &str, behavioral: bool, allowed: &[&str]) -> Decompil
         .into_iter()
         .filter(|d| !allowed.contains(&d.rule))
         .collect();
+    let lints = crate::common::without_purity(lints);
     assert!(lints.is_empty(), "{lints:?}\n{}", report.source);
     report
 }

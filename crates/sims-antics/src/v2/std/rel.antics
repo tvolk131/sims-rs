@@ -29,6 +29,29 @@ pub fn lifetime_to_me() -> i16 {
     Rel::to_me().column(RelColumn::Lifetime).get()
 }
 
+/// Reads `me`'s daily relationship toward `stack_obj` into `value` where there is a row: true
+/// with `value` written, or false on a missing row, with nothing written and no row made.
+/// `if try_daily(&mut v)` builds the one node `if Rel::from_me().try_get(&mut v)` does.
+pub fn try_daily(value: &mut i16) -> bool {
+    Rel::from_me().try_get(&mut *value)
+}
+
+/// Reads `me`'s lifetime relationship toward `stack_obj` into `value`, as [`try_daily`] does the
+/// daily one.
+pub fn try_lifetime(value: &mut i16) -> bool {
+    Rel::from_me().column(RelColumn::Lifetime).try_get(&mut *value)
+}
+
+/// Reads `stack_obj`'s daily relationship toward `me` into `value`, as [`try_daily`] does `me`'s.
+pub fn try_daily_to_me(value: &mut i16) -> bool {
+    Rel::to_me().try_get(&mut *value)
+}
+
+/// Reads `stack_obj`'s lifetime relationship toward `me` into `value`, as [`try_daily`] does.
+pub fn try_lifetime_to_me(value: &mut i16) -> bool {
+    Rel::to_me().column(RelColumn::Lifetime).try_get(&mut *value)
+}
+
 /// Adds `delta` to the daily relationship both ways between `me` and `stack_obj`: `me`'s toward
 /// `stack_obj` first, then `stack_obj`'s toward `me`. Each sum wraps as an `i16`.
 pub fn adjust_mutual(delta: i16) {

@@ -594,6 +594,7 @@ object "Fable Cascade" {
     assert_eq!(orig_bytes, compile_bytes(&outcome.fixed_source));
 
     let remaining = lint_v2_source(&outcome.fixed_source, "cascade.antics").unwrap();
+    let remaining = crate::common::without_purity(remaining);
     assert!(
         remaining.is_empty(),
         "remaining diagnostics: {remaining:#?}"

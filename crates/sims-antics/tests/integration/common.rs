@@ -12,3 +12,15 @@ pub fn install_sweep_lock() -> MutexGuard<'static, ()> {
     static LOCK: Mutex<()> = Mutex::new(());
     LOCK.lock().unwrap_or_else(PoisonError::into_inner)
 }
+
+/// `diags` without the purity rules (`direct_temp_access`, `raw_stack_obj`): they report every
+/// `temp[N]` and `stack_obj` a lift keeps, which is tracked, not gated, so a lift or fix test
+/// that expects a clean lint asserts it of the other rules.
+pub fn without_purity(
+    diags: Vec<sims_antics::v2::LintDiagnostic>,
+) -> Vec<sims_antics::v2::LintDiagnostic> {
+    diags
+        .into_iter()
+        .filter(|d| !sims_antics::v2::lint::is_purity_rule(d.rule))
+        .collect()
+}
