@@ -85,10 +85,12 @@ the fix, funds came out at 2502 instead of 2542.
   `ui_effect_keeps_only_the_kept_runs_character_names`. On the old code a
   room-only callback left `{288: "Bella"}` behind.
 - **UI Effect fault location.** When every tile faults the same way, the
-  fault passed on is rebuilt from the nested fault's place
-  (`TileFault::pass_on`), so it names the callback's tree and node and
-  making a person (`0x4e9652`), not the opcode 34 caller. The existing
-  every-tile test asserts this.
+  fault is passed on whole (`TileFault::pass_on`, `Trap::within`). It names
+  the callback's tree and node and making a person (`0x4e9652`), not the
+  opcode 34 caller, and keeps its own kind: a script's explicit error stays
+  a script's error, so a pie-menu check does not mistake it for something
+  unported. The placement search's faults are passed on the same way. The
+  existing every-tile test asserts the place and the kind.
 - **Routine 33 order.** The native routine checks the record (`0x450fa1`),
   then looks up the family (`0x450fc2` → `0x425d69`) and takes the false
   branch when it is missing (`0x450fd3`). Only then does it leave and join
@@ -159,6 +161,10 @@ ratchet scenes all pass unchanged.
   probe still run against the live cell. A character made there survives a
   discarded setup. The full fix carries `character_names` in `Cells`
   (`both_ways.rs`, outside this change).
+- **Explicit view centre search.** With an explicit view centre the
+  placement search runs before the trials. Its faults now keep their place
+  too, but no test drives an `ALLOW_OVERLAP` callback fault through that
+  path.
 - **Verification.** Routines 13, 24, 29, 30 and 31 and the UI Effect name
   handling are verified from the disassembly and synthetic fixtures only.
   No capture was compared against them.

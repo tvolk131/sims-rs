@@ -8315,11 +8315,15 @@ fn ui_effect_passes_on_a_tile_fault_only_when_every_tile_gives_it() {
             .data[65] = 2;
         placed_callback(&mut fx, file, nodes);
         let objects: Vec<u16> = fx.world.objects.keys().copied().collect();
-        let fault = run_ui_effect(&mut fx, LAMP, LAMP_FILE, 1, scope::LITERAL, record, 1)
-            .expect_err(name)
-            .to_string();
+        let fault =
+            run_ui_effect(&mut fx, LAMP, LAMP_FILE, 1, scope::LITERAL, record, 1).expect_err(name);
+        let unported = fault.trap.unported();
+        let fault = fault.to_string();
         assert_eq!(fault.contains("0x4e96dd"), on_camera, "{name}: {fault}");
         if !on_camera {
+            // The callback's explicit error stays a script's error, not
+            // something unported.
+            assert!(!unported, "{name}: {fault}");
             // Passed on with where the callback faulted: tree 4200, node 0.
             assert!(fault.contains("tree 0x1068 node 0"), "{name}: {fault}");
             assert!(fault.contains("0x4e9652"), "{name}: {fault}");

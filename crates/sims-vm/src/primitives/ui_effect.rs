@@ -774,6 +774,15 @@ impl Machine<'_, '_> {
                 "making a person of type 0x{guid:08X} for {caller} (0x4e9652)"
             ))
         };
+        // A callback's fault in the search or a trial is passed on whole,
+        // with where it happened, and keeps its own kind: a script's
+        // error stays a script's error.
+        let within = |fault: crate::fault::Fault| {
+            Trap::within(
+                format!("making a person of type 0x{guid:08X} for {caller} (0x4e9652)"),
+                fault,
+            )
+        };
         let mut copy = self.world.clone();
         let cells = crate::both_ways::Cells::of(&interpreter);
         let built = cells.on(&interpreter);
@@ -821,7 +830,7 @@ impl Machine<'_, '_> {
         let plan = cells
             .on(&tail)
             .portrait_put_plan(&mut copy, id, caller)
-            .map_err(|fault| fault.trap)?;
+            .map_err(within)?;
         // Each run keeps its own copy of the character names a callback's
         // Make New Character writes (`Interpreter::character_names`), so a
         // run that is tried and dropped leaves no name behind; the kept
@@ -910,9 +919,9 @@ impl Machine<'_, '_> {
             }
             Ok((lot, run_cells, run_names))
         };
-        // A fault in the put's scripts unwinds past the removal as one in
-        // the make does: unsupported, keeping where it happened.
-        let pass_on = |fault: TileFault| fault.pass_on(unsupported);
+        // A fault in the put's scripts unwinds past the removal, passed on
+        // whole with where it happened and its own kind.
+        let pass_on = |fault: TileFault| fault.pass_on(within);
         let (final_world, final_cells, final_names) = match plan {
             crate::placement::PortraitPutPlan::NoTile => {
                 finish_at(None, false, copy, cells, names()).map_err(pass_on)?
@@ -1019,12 +1028,12 @@ impl From<Trap> for TileFault {
 }
 
 impl TileFault {
-    /// The trap to report: a script's fault through `unsupported`, which
-    /// keeps the object, tree and node it happened at, and any other
-    /// trap as it is.
-    fn pass_on(self, unsupported: impl FnOnce(crate::fault::Fault) -> Trap) -> Trap {
+    /// The trap to report: a script's fault through `within`, which keeps
+    /// the object, tree and node it happened at and the fault's kind, and
+    /// any other trap as it is.
+    fn pass_on(self, within: impl FnOnce(crate::fault::Fault) -> Trap) -> Trap {
         match self.at {
-            Some((object, at)) => unsupported(crate::fault::Fault {
+            Some((object, at)) => within(crate::fault::Fault {
                 object,
                 at,
                 trap: self.trap,
