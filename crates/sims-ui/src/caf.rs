@@ -107,10 +107,36 @@ pub const MAX_MEMBERS: usize = 8;
 pub const PERSONALITY_BUDGET: u8 = 25;
 /// Maximum points per personality trait.
 pub const TRAIT_MAX: u8 = 10;
-/// Maximum characters for family last name and Sim first name.
-pub const NAME_MAX: usize = 32;
-/// Maximum characters for family and Sim bio fields.
-pub const BIO_MAX: usize = 254;
+/// Maximum characters for a family last name (`cWinDesignFamily` `0x5488f4`: `0x18` = 24).
+pub const FAMILY_NAME_MAX: usize = 24;
+/// Maximum characters for a Sim first name (`cWinDesignCharacter` `0x5465f6`: `0x19` = 25).
+pub const FIRST_NAME_MAX: usize = 25;
+/// Backwards-compatible alias for [`FAMILY_NAME_MAX`].
+pub const NAME_MAX: usize = FAMILY_NAME_MAX;
+/// Maximum characters for family and Sim bio fields (`cWinDesignCharacter` `0x546773`: `0x800` = 2048).
+pub const BIO_MAX: usize = 2048;
+
+/// Maximum interval between two clicks on a roster slot to trigger double-click
+/// edit (`cWinDesignFamily` `0x54921b..0x54924d`, matching Win32's 500 ms default).
+const DOUBLE_CLICK_US: u64 = 500_000;
+
+/// Native 1.91 zodiac preset personality profiles (`0x6c5bf8`, `0x48428a`) in
+/// `[Neat, Outgoing, Active, Playful, Nice]` order for Aries (1) through Pisces (12).
+/// Every preset spends the full 25-point budget.
+const ZODIAC_PRESETS: [[u8; 5]; 12] = [
+    [5, 8, 6, 3, 3],  // 1: Aries
+    [5, 5, 3, 8, 4],  // 2: Taurus
+    [4, 7, 8, 3, 3],  // 3: Gemini
+    [6, 3, 6, 4, 6],  // 4: Cancer
+    [4, 10, 4, 4, 3], // 5: Leo
+    [9, 2, 6, 3, 5],  // 6: Virgo
+    [2, 8, 2, 6, 7],  // 7: Libra
+    [6, 5, 8, 3, 3],  // 8: Scorpio
+    [2, 3, 9, 7, 4],  // 9: Sagittarius
+    [7, 4, 1, 8, 5],  // 10: Capricorn
+    [4, 4, 4, 7, 6],  // 11: Aquarius
+    [5, 3, 7, 3, 7],  // 12: Pisces
+];
 
 /// `UIText.iff` string table IDs used by CAF.
 pub const FAMILY_STRINGS: u16 = 129;
@@ -259,6 +285,33 @@ impl Personality {
         next
     }
 
+    /// Returns the native 25-point preset personality for zodiac sign `1..=12`
+    /// (`0x48428a`, `0x6c5bf8`), or `None` if `sign` is outside `1..=12`.
+    pub const fn from_zodiac(sign: u8) -> Option<Self> {
+        if sign >= 1 && sign <= 12 {
+            Some(Self {
+                values: ZODIAC_PRESETS[(sign - 1) as usize],
+            })
+        } else {
+            None
+        }
+    }
+
+    /// Advances to the next zodiac sign (`1..=12`, wrapping Pisces -> Aries)
+    /// and applies its native 25-point preset (`cWinDesignCharacter`
+    /// `0x547357..0x5474dc`, `0x48428a`). Does nothing and returns `None` when
+    /// no sign is currently displayed (`spent() == 0`, `0x54737e`).
+    pub fn cycle_zodiac(&mut self) -> Option<u8> {
+        let current = self.zodiac()?;
+        let next = (current % 12) + 1;
+        if let Some(preset) = Self::from_zodiac(next) {
+            *self = preset;
+            Some(next)
+        } else {
+            None
+        }
+    }
+
     /// Computes the live zodiac sign (`1` = Aries .. `12` = Pisces) using
     /// [`household::zodiac`] (`0x4841fc`), returning `None` when no points have
     /// been spent yet (matching the initial Create-a-Sim screen).
@@ -346,17 +399,17 @@ impl SimAppearance {
     }
 
     /// Updates catalog counts (e.g. after switching age/gender/skin) and
-    /// clamps `head_index` / `body_index` into range.
+    /// clamps `head_index` / `body_index` into `0..count` (`0x547ba5..0x547c35`).
     pub fn set_catalog_counts(&mut self, head_count: usize, body_count: usize) {
         self.head_count = head_count;
         self.body_count = body_count;
         if head_count > 0 {
-            self.head_index %= head_count;
+            self.head_index = self.head_index.min(head_count - 1);
         } else {
             self.head_index = 0;
         }
         if body_count > 0 {
-            self.body_index %= body_count;
+            self.body_index = self.body_index.min(body_count - 1);
         } else {
             self.body_index = 0;
         }
@@ -958,7 +1011,7 @@ impl CafLayout {
             personality_well: map_rect(79, 118, 224, 222),
             trait_label_right_x: map_x(221),
             trait_sliders,
-            zodiac_rect: map_rect(100, 294, 182, 24),
+            zodiac_rect: map_rect(129, 290, 120, 20),
             remaining_points_rect: map_rect(117, 342, 149, 25),
             sim_child: map_rect(406, 111, 92, 90),
             sim_adult: map_rect(497, 101, 57, 100),
@@ -967,7 +1020,7 @@ impl CafLayout {
             sim_dark: map_rect(499, 202, 57, 71),
             sim_male: map_rect(400, 274, 98, 111),
             sim_female: map_rect(499, 274, 57, 121),
-            preview_rect: map_rect(574, 118, 182, 263),
+            preview_rect: map_rect(618, 145, 100, 220),
             head_prev: map_rect(597, 160, 18, 34),
             head_next: map_rect(714, 160, 18, 34),
             body_prev: map_rect(580, 291, 18, 34),
@@ -996,6 +1049,13 @@ pub struct CafController {
     /// First tuple field is `Some(member_index)` when editing an existing Sim,
     /// or `None` when adding a new Sim.
     editing_sim: Option<(Option<usize>, SimDraft)>,
+    /// Per-`(Gender, Age)` remembered `(head_index, body_index)` pairs while
+    /// editing a Sim (`cWinDesignCharacter` `0x547513`/`0x54754c`, indexed by
+    /// `age + 2 * gender`).
+    saved_look_indices: [(usize, usize); 4],
+    /// `(slot_index, click_clock_us)` of the most recent roster slot click,
+    /// used to detect double-click edit (`cWinDesignFamily` `0x54921b..0x54924d`).
+    last_slot_click: Option<(usize, u64)>,
     confirm: Option<ConfirmKind>,
     focus: FocusField,
     text_state: TextFieldState,
@@ -1015,6 +1075,8 @@ impl CafController {
             family: FamilyDraft::default(),
             selected_member: None,
             editing_sim: None,
+            saved_look_indices: [(0, 0); 4],
+            last_slot_click: None,
             confirm: None,
             focus: FocusField::FamilyLastName,
             text_state: TextFieldState::default(),
@@ -1089,7 +1151,16 @@ impl CafController {
     pub fn set_skin_catalog_counts(&mut self, head_count: usize, body_count: usize) {
         if let Some((_, sim)) = &mut self.editing_sim {
             sim.appearance.set_catalog_counts(head_count, body_count);
+            let slot = look_slot(sim.appearance.age, sim.appearance.gender);
+            self.saved_look_indices[slot] = (sim.appearance.head_index, sim.appearance.body_index);
         }
+    }
+
+    /// Whether the `Add a Sim` button on the Family screen is enabled
+    /// (`cWinDesignFamily` `0x549ab9..0x549af4`: requires a non-empty family
+    /// last name and fewer than [`MAX_MEMBERS`] members).
+    pub fn can_click_add_sim(&self) -> bool {
+        self.family.can_add_member() && !self.family.last_name.trim().is_empty()
     }
 
     /// Advances the text-field caret blink timer (`500 ms` half-period).
@@ -1143,6 +1214,8 @@ impl CafController {
             return None;
         }
         self.clear_pointer_capture();
+        self.saved_look_indices = [(0, 0); 4];
+        self.last_slot_click = None;
         self.editing_sim = Some((None, SimDraft::default()));
         self.screen = CafScreen::EditSim;
         self.confirm = None;
@@ -1158,6 +1231,11 @@ impl CafController {
             return None;
         }
         self.clear_pointer_capture();
+        self.saved_look_indices = [(0, 0); 4];
+        let slot = look_slot(member.appearance.age, member.appearance.gender);
+        self.saved_look_indices[slot] =
+            (member.appearance.head_index, member.appearance.body_index);
+        self.last_slot_click = None;
         let name_len = member.first_name.chars().count();
         self.editing_sim = Some((Some(index), member));
         self.screen = CafScreen::EditSim;
@@ -1374,7 +1452,7 @@ impl CafController {
     fn active_text_mut(&mut self) -> Option<(&mut String, usize, bool)> {
         match (self.screen, self.focus) {
             (CafScreen::Family, FocusField::FamilyLastName) => {
-                Some((&mut self.family.last_name, NAME_MAX, false))
+                Some((&mut self.family.last_name, FAMILY_NAME_MAX, false))
             }
             (CafScreen::Family, FocusField::FamilyBio) => {
                 Some((&mut self.family.bio, BIO_MAX, true))
@@ -1382,7 +1460,7 @@ impl CafController {
             (CafScreen::EditSim, FocusField::SimFirstName) => self
                 .editing_sim
                 .as_mut()
-                .map(|(_, s)| (&mut s.first_name, NAME_MAX, false)),
+                .map(|(_, s)| (&mut s.first_name, FIRST_NAME_MAX, false)),
             (CafScreen::EditSim, FocusField::SimBio) => self
                 .editing_sim
                 .as_mut()
@@ -1407,10 +1485,12 @@ impl CafController {
         layout: &CafLayout,
     ) -> Option<CafCommand> {
         if layout.family_name_field.contains(x, y) {
+            self.last_slot_click = None;
             self.set_focus(FocusField::FamilyLastName);
             return None;
         }
         if layout.family_bio_field.contains(x, y) {
+            self.last_slot_click = None;
             self.set_focus(FocusField::FamilyBio);
             return None;
         }
@@ -1418,16 +1498,33 @@ impl CafController {
         match hit {
             Some(ControlId::MemberSlot(i)) => {
                 if i < self.family.members.len() {
+                    let is_double_click = self.last_slot_click.is_some_and(|(prev, prev_us)| {
+                        prev == i && self.clock_us.saturating_sub(prev_us) <= DOUBLE_CLICK_US
+                    });
                     self.selected_member = Some(i);
+                    if is_double_click && self.family.members[i].kind == MemberKind::Sim {
+                        self.last_slot_click = None;
+                        return self.begin_edit_sim(i);
+                    }
+                    self.last_slot_click = Some((i, self.clock_us));
                 }
                 None
             }
-            Some(ControlId::FamilyAdd) => self.begin_add_sim(),
+            Some(ControlId::FamilyAdd) => {
+                self.last_slot_click = None;
+                if self.can_click_add_sim() {
+                    self.begin_add_sim()
+                } else {
+                    None
+                }
+            }
             Some(ControlId::FamilyEdit) => {
+                self.last_slot_click = None;
                 let idx = self.selected_member?;
                 self.begin_edit_sim(idx)
             }
             Some(ControlId::FamilyDelete) => {
+                self.last_slot_click = None;
                 let idx = self.selected_member?;
                 if idx < self.family.members.len() {
                     self.confirm = Some(ConfirmKind::DeleteSim(idx));
@@ -1435,13 +1532,20 @@ impl CafController {
                 None
             }
             Some(ControlId::FamilyDone) => {
+                self.last_slot_click = None;
                 if self.family.can_finish() {
                     self.confirm = Some(ConfirmKind::FinishFamily);
                 }
                 None
             }
-            Some(ControlId::FamilyCancel) => self.request_cancel_family(),
-            _ => None,
+            Some(ControlId::FamilyCancel) => {
+                self.last_slot_click = None;
+                self.request_cancel_family()
+            }
+            _ => {
+                self.last_slot_click = None;
+                None
+            }
         }
     }
 
@@ -1471,31 +1575,59 @@ impl CafController {
             Some(ControlId::SimFemale) => self.set_gender(Gender::Female),
             Some(ControlId::HeadPrev) => {
                 let (_, sim) = self.editing_sim.as_mut()?;
+                if sim.appearance.head_count < 2 {
+                    return None;
+                }
                 let prev = sim.appearance.head_index;
                 sim.appearance.prev_head();
-                (sim.appearance.head_index != prev)
-                    .then(|| CafCommand::AppearanceChanged(sim.appearance.clone()))
+                let slot = look_slot(sim.appearance.age, sim.appearance.gender);
+                let saved = (sim.appearance.head_index, sim.appearance.body_index);
+                let changed = sim.appearance.head_index != prev;
+                let out = changed.then(|| CafCommand::AppearanceChanged(sim.appearance.clone()));
+                self.saved_look_indices[slot] = saved;
+                out
             }
             Some(ControlId::HeadNext) => {
                 let (_, sim) = self.editing_sim.as_mut()?;
+                if sim.appearance.head_count < 2 {
+                    return None;
+                }
                 let prev = sim.appearance.head_index;
                 sim.appearance.next_head();
-                (sim.appearance.head_index != prev)
-                    .then(|| CafCommand::AppearanceChanged(sim.appearance.clone()))
+                let slot = look_slot(sim.appearance.age, sim.appearance.gender);
+                let saved = (sim.appearance.head_index, sim.appearance.body_index);
+                let changed = sim.appearance.head_index != prev;
+                let out = changed.then(|| CafCommand::AppearanceChanged(sim.appearance.clone()));
+                self.saved_look_indices[slot] = saved;
+                out
             }
             Some(ControlId::BodyPrev) => {
                 let (_, sim) = self.editing_sim.as_mut()?;
+                if sim.appearance.body_count < 2 {
+                    return None;
+                }
                 let prev = sim.appearance.body_index;
                 sim.appearance.prev_body();
-                (sim.appearance.body_index != prev)
-                    .then(|| CafCommand::AppearanceChanged(sim.appearance.clone()))
+                let slot = look_slot(sim.appearance.age, sim.appearance.gender);
+                let saved = (sim.appearance.head_index, sim.appearance.body_index);
+                let changed = sim.appearance.body_index != prev;
+                let out = changed.then(|| CafCommand::AppearanceChanged(sim.appearance.clone()));
+                self.saved_look_indices[slot] = saved;
+                out
             }
             Some(ControlId::BodyNext) => {
                 let (_, sim) = self.editing_sim.as_mut()?;
+                if sim.appearance.body_count < 2 {
+                    return None;
+                }
                 let prev = sim.appearance.body_index;
                 sim.appearance.next_body();
-                (sim.appearance.body_index != prev)
-                    .then(|| CafCommand::AppearanceChanged(sim.appearance.clone()))
+                let slot = look_slot(sim.appearance.age, sim.appearance.gender);
+                let saved = (sim.appearance.head_index, sim.appearance.body_index);
+                let changed = sim.appearance.body_index != prev;
+                let out = changed.then(|| CafCommand::AppearanceChanged(sim.appearance.clone()));
+                self.saved_look_indices[slot] = saved;
+                out
             }
             Some(ControlId::RotateLeft) => {
                 let (_, sim) = self.editing_sim.as_mut()?;
@@ -1512,6 +1644,12 @@ impl CafController {
                 self.apply_slider_at(trait_, x, layout);
                 None
             }
+            Some(ControlId::ZodiacBadge) => {
+                if let Some((_, sim)) = &mut self.editing_sim {
+                    sim.personality.cycle_zodiac();
+                }
+                None
+            }
             Some(ControlId::SimDone) => self.request_finish_sim(),
             Some(ControlId::SimCancel) => self.cancel_sim(),
             _ => {
@@ -1526,9 +1664,14 @@ impl CafController {
     fn set_age(&mut self, age: Age) -> Option<CafCommand> {
         let (_, sim) = self.editing_sim.as_mut()?;
         if sim.appearance.age != age {
+            let old_slot = look_slot(sim.appearance.age, sim.appearance.gender);
+            self.saved_look_indices[old_slot] =
+                (sim.appearance.head_index, sim.appearance.body_index);
             sim.appearance.age = age;
-            sim.appearance.head_index = 0;
-            sim.appearance.body_index = 0;
+            let new_slot = look_slot(sim.appearance.age, sim.appearance.gender);
+            let (head, body) = self.saved_look_indices[new_slot];
+            sim.appearance.head_index = head;
+            sim.appearance.body_index = body;
             return Some(CafCommand::AppearanceChanged(sim.appearance.clone()));
         }
         None
@@ -1537,9 +1680,14 @@ impl CafController {
     fn set_gender(&mut self, gender: Gender) -> Option<CafCommand> {
         let (_, sim) = self.editing_sim.as_mut()?;
         if sim.appearance.gender != gender {
+            let old_slot = look_slot(sim.appearance.age, sim.appearance.gender);
+            self.saved_look_indices[old_slot] =
+                (sim.appearance.head_index, sim.appearance.body_index);
             sim.appearance.gender = gender;
-            sim.appearance.head_index = 0;
-            sim.appearance.body_index = 0;
+            let new_slot = look_slot(sim.appearance.age, sim.appearance.gender);
+            let (head, body) = self.saved_look_indices[new_slot];
+            sim.appearance.head_index = head;
+            sim.appearance.body_index = body;
             return Some(CafCommand::AppearanceChanged(sim.appearance.clone()));
         }
         None
@@ -1548,7 +1696,12 @@ impl CafController {
     fn set_skin(&mut self, skin: SkinTone) -> Option<CafCommand> {
         let (_, sim) = self.editing_sim.as_mut()?;
         if sim.appearance.skin_tone != skin {
+            let slot = look_slot(sim.appearance.age, sim.appearance.gender);
+            self.saved_look_indices[slot] = (sim.appearance.head_index, sim.appearance.body_index);
             sim.appearance.skin_tone = skin;
+            let (head, body) = self.saved_look_indices[slot];
+            sim.appearance.head_index = head;
+            sim.appearance.body_index = body;
             return Some(CafCommand::AppearanceChanged(sim.appearance.clone()));
         }
         None
@@ -1573,7 +1726,10 @@ impl CafController {
 
     fn request_finish_sim(&mut self) -> Option<CafCommand> {
         let (_, sim) = self.editing_sim.as_ref()?;
-        if sim.first_name.trim().is_empty() {
+        if sim.first_name.trim().is_empty()
+            || sim.appearance.head_count == 0
+            || sim.appearance.body_count == 0
+        {
             return None;
         }
         if sim.personality.remaining() > 0 {
@@ -1619,7 +1775,9 @@ impl CafController {
 
     fn request_cancel_family(&mut self) -> Option<CafCommand> {
         self.clear_pointer_capture();
-        if self.family.has_changes() {
+        // `cWinDesignFamily` `0x54976a..0x54979d`: only prompt confirmation
+        // when the draft family has at least one member.
+        if !self.family.members.is_empty() {
             self.confirm = Some(ConfirmKind::CancelFamily);
             None
         } else {
@@ -1633,11 +1791,9 @@ impl CafController {
             ConfirmKind::DeleteSim(idx) => {
                 if idx < self.family.members.len() {
                     self.family.members.remove(idx);
-                    self.selected_member = if self.family.members.is_empty() {
-                        None
-                    } else {
-                        Some(idx.min(self.family.members.len() - 1))
-                    };
+                    // `cWinDesignFamily` `0x5494fe`: clears selection to -1 on delete.
+                    self.selected_member = None;
+                    self.last_slot_click = None;
                     return Some(CafCommand::SimDeleted(idx));
                 }
                 None
@@ -1711,16 +1867,26 @@ impl CafController {
                 if layout.sim_female.contains(x, y) {
                     return Some(ControlId::SimFemale);
                 }
-                if layout.head_prev.contains(x, y) {
+                let (heads_visible, bodies_visible, zodiac_visible) = self
+                    .editing_sim
+                    .as_ref()
+                    .map_or((false, false, false), |(_, sim)| {
+                        (
+                            sim.appearance.head_count > 1,
+                            sim.appearance.body_count > 1,
+                            sim.personality.zodiac().is_some(),
+                        )
+                    });
+                if heads_visible && layout.head_prev.contains(x, y) {
                     return Some(ControlId::HeadPrev);
                 }
-                if layout.head_next.contains(x, y) {
+                if heads_visible && layout.head_next.contains(x, y) {
                     return Some(ControlId::HeadNext);
                 }
-                if layout.body_prev.contains(x, y) {
+                if bodies_visible && layout.body_prev.contains(x, y) {
                     return Some(ControlId::BodyPrev);
                 }
-                if layout.body_next.contains(x, y) {
+                if bodies_visible && layout.body_next.contains(x, y) {
                     return Some(ControlId::BodyNext);
                 }
                 if layout.rotate_left.contains(x, y) {
@@ -1734,7 +1900,7 @@ impl CafController {
                         return Some(ControlId::TraitSlider(trait_));
                     }
                 }
-                if layout.zodiac_rect.contains(x, y) {
+                if zodiac_visible && layout.zodiac_rect.contains(x, y) {
                     return Some(ControlId::ZodiacBadge);
                 }
                 if layout.sim_done.contains(x, y) {
@@ -1917,7 +2083,7 @@ impl CafController {
             4,
             layout.family_add,
             ControlId::FamilyAdd,
-            self.family.can_add_member(),
+            self.can_click_add_sim(),
             false,
             layout.compact,
         );
@@ -2066,11 +2232,19 @@ impl CafController {
         }
 
         // Live zodiac sign below Nice when at least 1 personality point is spent.
+        // Clickable button in 1.91 (`0x547357..0x5474dc`) cycling through the 12 signs.
         if let Some(sign) = sim.personality.zodiac()
             && let Some(font) = body_font
         {
             let text = format!("({})", self.texts.zodiac_name(sign));
             let tw = font.width(&text);
+            let color = if self.pressed == Some(ControlId::ZodiacBadge) {
+                BUTTON_PRESSED
+            } else if self.hovered == Some(ControlId::ZodiacBadge) {
+                BUTTON_HOVER
+            } else {
+                LABEL
+            };
             font.draw(
                 frame,
                 &text,
@@ -2078,17 +2252,17 @@ impl CafController {
                     layout.zodiac_rect.x + (layout.zodiac_rect.width - tw) / 2,
                     layout.zodiac_rect.y + (layout.zodiac_rect.height - font.line_height) / 2,
                 ],
-                LABEL,
+                color,
             );
         }
 
-        // Remaining 25-point budget bar.
-        draw_personality_bar(
+        // Remaining 25-point budget bar (`0x546dc6..0x546df4`: `remaining * 6` px,
+        // clamped to bar width `149`).
+        draw_remaining_points_bar(
             frame,
             art.image(id::CHAR_POINTS_BAR),
             layout.remaining_points_rect,
             sim.personality.remaining(),
-            PERSONALITY_BUDGET,
         );
 
         // Age, skin-tone, and gender toggle cluster.
@@ -2170,58 +2344,63 @@ impl CafController {
             layout.compact,
         );
 
-        // 3D turntable preview image (rendered by Track 5's `sims-people`), if supplied.
+        // 3D turntable preview image (`100×220` at `(618, 145)`, `0x5464a9..0x5464d5`).
         if let Some(img) = preview_image {
-            draw_scaled_or_direct(frame, img, layout.preview_rect, true);
+            draw_scaled_or_direct(frame, img, layout.preview_rect, layout.compact);
         }
 
-        // Head & body prev/next arrows and turntable rotate controls over the preview viewport.
-        let heads_enabled = sim.appearance.head_count > 1;
-        let bodies_enabled = sim.appearance.body_count > 1;
-        self.draw_strip_button(
-            frame,
-            art,
-            id::CHAR_SKINS_LEFT,
-            4,
-            layout.head_prev,
-            ControlId::HeadPrev,
-            heads_enabled,
-            false,
-            layout.compact,
-        );
-        self.draw_strip_button(
-            frame,
-            art,
-            id::CHAR_SKINS_RIGHT,
-            4,
-            layout.head_next,
-            ControlId::HeadNext,
-            heads_enabled,
-            false,
-            layout.compact,
-        );
-        self.draw_strip_button(
-            frame,
-            art,
-            id::CHAR_SKINS_LEFT,
-            4,
-            layout.body_prev,
-            ControlId::BodyPrev,
-            bodies_enabled,
-            false,
-            layout.compact,
-        );
-        self.draw_strip_button(
-            frame,
-            art,
-            id::CHAR_SKINS_RIGHT,
-            4,
-            layout.body_next,
-            ControlId::BodyNext,
-            bodies_enabled,
-            false,
-            layout.compact,
-        );
+        // Head & body prev/next arrows (`0x547654..0x5476dd`: hidden when fewer
+        // than 2 skins exist) and turntable rotate controls.
+        let heads_visible = sim.appearance.head_count > 1;
+        let bodies_visible = sim.appearance.body_count > 1;
+        if heads_visible {
+            self.draw_strip_button(
+                frame,
+                art,
+                id::CHAR_SKINS_LEFT,
+                4,
+                layout.head_prev,
+                ControlId::HeadPrev,
+                true,
+                false,
+                layout.compact,
+            );
+            self.draw_strip_button(
+                frame,
+                art,
+                id::CHAR_SKINS_RIGHT,
+                4,
+                layout.head_next,
+                ControlId::HeadNext,
+                true,
+                false,
+                layout.compact,
+            );
+        }
+        if bodies_visible {
+            self.draw_strip_button(
+                frame,
+                art,
+                id::CHAR_SKINS_LEFT,
+                4,
+                layout.body_prev,
+                ControlId::BodyPrev,
+                true,
+                false,
+                layout.compact,
+            );
+            self.draw_strip_button(
+                frame,
+                art,
+                id::CHAR_SKINS_RIGHT,
+                4,
+                layout.body_next,
+                ControlId::BodyNext,
+                true,
+                false,
+                layout.compact,
+            );
+        }
         self.draw_strip_button(
             frame,
             art,
@@ -2264,8 +2443,11 @@ impl CafController {
             !has_bkg,
         );
 
-        // Done & Cancel pill buttons.
-        let can_done = !sim.first_name.trim().is_empty();
+        // Done & Cancel pill buttons (`0x5476dd..0x54771a`: Done requires a
+        // non-empty first name AND non-empty head & body catalogs).
+        let can_done = !sim.first_name.trim().is_empty()
+            && sim.appearance.head_count > 0
+            && sim.appearance.body_count > 0;
         self.draw_labeled_pill_button(
             frame,
             art,
@@ -2291,31 +2473,47 @@ impl CafController {
     }
 
     fn draw_confirm(&self, frame: &mut Frame, art: &Art, layout: &CafLayout, kind: ConfirmKind) {
+        let formatted_personality_body;
         let (title, body, primary_label, secondary_label) = match kind {
             ConfirmKind::DeleteSim(_) => (
                 &self.texts.confirm_delete_title,
-                &self.texts.confirm_delete_body,
+                self.texts.confirm_delete_body.as_str(),
                 &self.texts.btn_yes,
                 &self.texts.btn_no,
             ),
             ConfirmKind::CancelFamily => (
                 &self.texts.confirm_cancel_title,
-                &self.texts.confirm_cancel_body,
-                &self.texts.btn_yes,
-                &self.texts.btn_no,
-            ),
-            ConfirmKind::FinishFamily => (
-                &self.texts.confirm_finish_title,
-                &self.texts.confirm_finish_body,
+                self.texts.confirm_cancel_body.as_str(),
+                // `cWinDesignFamily` `0x54978b`: `push 1` (OK/Cancel).
                 &self.texts.btn_ok,
                 &self.texts.btn_cancel,
             ),
-            ConfirmKind::MorePersonality => (
-                &self.texts.confirm_personality_title,
-                &self.texts.confirm_personality_body,
-                &self.texts.btn_yes,
-                &self.texts.btn_no,
+            ConfirmKind::FinishFamily => (
+                &self.texts.confirm_finish_title,
+                self.texts.confirm_finish_body.as_str(),
+                &self.texts.btn_ok,
+                &self.texts.btn_cancel,
             ),
+            ConfirmKind::MorePersonality => {
+                // `cWinDesignCharacter` `0x546ef1`: formats `%s` with Sim's first name.
+                let body_str = if self.texts.confirm_personality_body.contains("%s") {
+                    let first = self
+                        .editing_sim
+                        .as_ref()
+                        .map_or("", |(_, s)| s.first_name.trim());
+                    formatted_personality_body =
+                        self.texts.confirm_personality_body.replacen("%s", first, 1);
+                    formatted_personality_body.as_str()
+                } else {
+                    self.texts.confirm_personality_body.as_str()
+                };
+                (
+                    &self.texts.confirm_personality_title,
+                    body_str,
+                    &self.texts.btn_yes,
+                    &self.texts.btn_no,
+                )
+            }
         };
 
         if let Some(sheet) = art.image(dialog::BACKGROUND) {
@@ -2647,6 +2845,54 @@ fn draw_text_box(
                 frame.blend(inside.x.saturating_add(dx as i32), fy, px, 255);
             }
         }
+    }
+}
+
+/// Slot index `age + 2 * gender` (`0x547513`/`0x54754c`) into the 4-slot
+/// remembered `(head_index, body_index)` array.
+const fn look_slot(age: Age, gender: Gender) -> usize {
+    let age_bit = match age {
+        Age::Adult => 0,
+        Age::Child => 1,
+    };
+    let gender_bit = match gender {
+        Gender::Male => 0,
+        Gender::Female => 1,
+    };
+    age_bit + 2 * gender_bit
+}
+
+/// Draws the remaining 25-point personality bar matching `cWinDesignCharacter`
+/// `0x546dc6..0x546df4`: `remaining * 6` source pixels (clamped to `149`,
+/// the native width of `CACPointRemainingBars.bmp`), scaled proportionally in
+/// compact viewports.
+fn draw_remaining_points_bar(frame: &mut Frame, art: Option<&Image>, rect: Rect, remaining: u8) {
+    if rect.width <= 0 || rect.height <= 0 {
+        return;
+    }
+    let remaining = remaining.min(PERSONALITY_BUDGET);
+    if let Some(img) = art {
+        let img_w = i32::try_from(img.width).unwrap_or(0);
+        let img_h = i32::try_from(img.height).unwrap_or(0);
+        if img_w <= 0 || img_h <= 0 {
+            return;
+        }
+        let img_lit_w = (i32::from(remaining) * 6).min(img_w);
+        let lit_w = if rect.width == img_w {
+            img_lit_w
+        } else {
+            (i64::from(rect.width) * i64::from(img_lit_w) / i64::from(img_w)) as i32
+        };
+        if img_lit_w > 0 && lit_w > 0 {
+            draw_scaled_subimage(
+                frame,
+                img,
+                Rect::new(0, 0, img_lit_w, img_h),
+                Rect::new(rect.x, rect.y, lit_w, rect.height),
+            );
+        }
+    } else {
+        draw_pip_fallback(frame, rect, remaining, PERSONALITY_BUDGET);
     }
 }
 

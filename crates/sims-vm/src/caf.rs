@@ -89,11 +89,17 @@ pub const TRAIT_MAX: u8 = 10;
 /// Total personality point budget in Create-a-Sim (`0..=25`).
 pub const PERSONALITY_BUDGET: u8 = 25;
 
-/// Maximum characters for a family last name or Sim first name (`sims-ui::caf`).
-pub const MAX_NAME_LEN: usize = 32;
+/// Maximum characters for a family last name (`cWinDesignFamily` `0x5488f4`: `0x18` = 24).
+pub const MAX_FAMILY_NAME_LEN: usize = 24;
 
-/// Maximum characters for a family or Sim biography (`sims-ui::caf`).
-pub const MAX_BIO_LEN: usize = 254;
+/// Maximum characters for a Sim first name (`cWinDesignCharacter` `0x5465f6`: `0x19` = 25).
+pub const MAX_FIRST_NAME_LEN: usize = 25;
+
+/// Backwards-compatible alias for [`MAX_FAMILY_NAME_LEN`].
+pub const MAX_NAME_LEN: usize = MAX_FAMILY_NAME_LEN;
+
+/// Maximum characters for a family or Sim biography (`cWinDesignCharacter` `0x546773`: `0x800` = 2048).
+pub const MAX_BIO_LEN: usize = 2048;
 
 /// Default Complete Collection 1.91 language code (`1` = US English).
 pub const DEFAULT_LANGUAGE: u8 = 1;
@@ -771,9 +777,9 @@ impl FamilySpec {
         if family_name.is_empty() {
             return Err(CafError::EmptyFamilyName);
         }
-        if family_name.chars().count() > MAX_NAME_LEN {
+        if family_name.chars().count() > MAX_FAMILY_NAME_LEN {
             return Err(CafError::InvalidText(format!(
-                "family name exceeds {MAX_NAME_LEN} characters"
+                "family name exceeds {MAX_FAMILY_NAME_LEN} characters"
             )));
         }
         if self.family_bio.chars().count() > MAX_BIO_LEN {
@@ -804,9 +810,9 @@ impl FamilySpec {
             if first.is_empty() {
                 return Err(CafError::EmptyFirstName { member: index });
             }
-            if first.chars().count() > MAX_NAME_LEN {
+            if first.chars().count() > MAX_FIRST_NAME_LEN {
                 return Err(CafError::InvalidText(format!(
-                    "member {index} first name exceeds {MAX_NAME_LEN} characters"
+                    "member {index} first name exceeds {MAX_FIRST_NAME_LEN} characters"
                 )));
             }
             if member.bio.chars().count() > MAX_BIO_LEN {

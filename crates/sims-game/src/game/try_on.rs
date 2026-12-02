@@ -170,32 +170,9 @@ impl Game {
         person: u16,
     ) -> Option<(String, String)> {
         let obj = world.objects.get(&person)?;
-        if let Some(outfits) = world.made_outfits.get(&obj.guid)
-            && let Some(raw) = outfits.get(&2)
-        {
-            let (app, tex) = sims_people::appearance::body_string(raw);
-            if !app.is_empty() {
-                return Some((app, tex));
-            }
-        }
-        let catalog = self.assets.catalog();
-        if let Some(entry) = catalog
-            .by_guid
-            .get(&obj.guid)
-            .and_then(|&idx| catalog.objects.get(idx))
-            && let Some(res) = self.assets.index().resources.get(entry.resource)
-            && let Ok(bytes) = res.read()
-            && let Ok(iff) = sims_formats::iff::Iff::parse(bytes)
-            && let Some(chunk) = iff.get(b"STR#", 200)
-            && let Ok(table) = sims_formats::strings::StringTable::parse(iff.data(chunk))
-            && let Some(raw) = table.get(2, US_ENGLISH).or_else(|| table.get(2, 1))
-        {
-            let (app, tex) = sims_people::appearance::body_string(raw);
-            if !app.is_empty() {
-                return Some((app, tex));
-            }
-        }
-        None
+        let raw = self.person_body_string(world, obj.guid, 2)?;
+        let (app, tex) = sims_people::appearance::body_string(&raw);
+        (!app.is_empty()).then_some((app, tex))
     }
 
     pub(super) fn render_shop_try_on_image(

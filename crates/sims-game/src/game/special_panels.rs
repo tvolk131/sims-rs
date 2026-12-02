@@ -227,11 +227,7 @@ impl Game {
             SpecialPanelRequest::PetPicker { pet } => {
                 let shopper = self.person_display_name(world, *pet);
                 let (items, responses, preview_targets) = self.build_pet_picker_items(world, *pet);
-                let skeleton = world
-                    .objects
-                    .get(pet)
-                    .and_then(|o| self.person_body_string(o.guid, 0))
-                    .filter(|s| !s.trim().is_empty());
+                let skeleton = self.pet_preview_skeleton(world, *pet);
                 let current = self.current_look(world, *pet, 1, skeleton);
                 // Pets' arrows skip no body shape (`0x40d265`: kind 2 and up).
                 self.open_special_picker(
@@ -395,14 +391,7 @@ impl Game {
         pet_skeleton: Option<String>,
     ) -> Option<ShopPreviewTarget> {
         let guid = world.objects.get(&person)?.guid;
-        let raw = world
-            .characters
-            .made
-            .get(&guid)
-            .and_then(|c| c.strings.get(&row))
-            .or_else(|| world.made_outfits.get(&guid).and_then(|m| m.get(&row)))
-            .cloned()
-            .or_else(|| self.person_body_string(guid, row))?;
+        let raw = self.person_body_string(world, guid, row)?;
         let (suit, _) = outfit_key(&raw);
         Some(ShopPreviewTarget {
             person,
@@ -893,24 +882,8 @@ impl Game {
                 None
             }
         };
-        if let Some(outfits) = world.made_outfits.get(&obj.guid)
-            && let Some(raw) = outfits.get(&14)
-            && let Some(tone) = normalize(raw)
-        {
-            return tone;
-        }
-        let catalog = self.assets.catalog();
-        if let Some(entry) = catalog
-            .by_guid
-            .get(&obj.guid)
-            .and_then(|&idx| catalog.objects.get(idx))
-            && let Some(res) = self.assets.index().resources.get(entry.resource)
-            && let Ok(bytes) = res.read()
-            && let Ok(iff) = sims_formats::iff::Iff::parse(bytes)
-            && let Some(chunk) = iff.get(b"STR#", 200)
-            && let Ok(table) = sims_formats::strings::StringTable::parse(iff.data(chunk))
-            && let Some(raw) = table.get(14, US_ENGLISH).or_else(|| table.get(14, 1))
-            && let Some(tone) = normalize(raw)
+        if let Some(raw) = self.person_body_string(world, obj.guid, 14)
+            && let Some(tone) = normalize(&raw)
         {
             return tone;
         }
@@ -1031,11 +1004,7 @@ impl Game {
         let species = sims_ui::household::PetKind::from_kind(kind);
         let is_cat = species == Some(sims_ui::household::PetKind::Cat);
         let female = kind & 1 == 1;
-        let skeleton = world
-            .objects
-            .get(&pet)
-            .and_then(|o| self.person_body_string(o.guid, 0))
-            .filter(|s| !s.trim().is_empty());
+        let skeleton = self.pet_preview_skeleton(world, pet);
         let sex_species = match (female, is_cat) {
             (false, false) => "Male Dog",
             (true, false) => "Female Dog",
@@ -1094,13 +1063,48 @@ impl Game {
         (items, responses, preview_targets)
     }
 
+    /// Resolves the pet skeleton name (`"dog"` / `"cat"`) for `pet`, checking
+    /// `STR# 200` row 0 (including runtime-made characters cloned by `Make New
+    /// Character`) and falling back to the pet's species word when row 0 is absent.
+    pub(super) fn pet_preview_skeleton(&self, world: &sims_sim::World, pet: u16) -> Option<String> {
+        let obj = world.objects.get(&pet)?;
+        if let Some(skel) = self
+            .person_body_string(world, obj.guid, 0)
+            .filter(|s| !s.trim().is_empty())
+        {
+            return Some(skel);
+        }
+        let kind = obj
+            .person
+            .as_ref()
+            .and_then(|p| p.data.get(sims_sim::neighbors::KIND).copied())
+            .unwrap_or(0);
+        match sims_ui::household::PetKind::from_kind(kind)? {
+            sims_ui::household::PetKind::Dog => Some("dog".to_owned()),
+            sims_ui::household::PetKind::Cat => Some("cat".to_owned()),
+        }
+    }
+
     /// Body string `index` (`STR# 200`) of the person type `guid`, preferring
-    /// strings Make New Character wrote.
-    pub(super) fn person_body_string(&self, guid: u32, index: usize) -> Option<String> {
+    /// strings Make New Character wrote, then runtime outfit rows, then the
+    /// resolved base definition's `STR# 200` (`world.characters.definition`).
+    pub(super) fn person_body_string(
+        &self,
+        world: &sims_sim::World,
+        guid: u32,
+        index: usize,
+    ) -> Option<String> {
+        if let Some(raw) = world.characters.string(guid, index) {
+            return Some(raw.trim().to_owned());
+        }
+        if let Some(raw) = world.made_outfits.get(&guid).and_then(|m| m.get(&index)) {
+            return Some(raw.trim().to_owned());
+        }
+        let def_guid = world.characters.definition(guid);
         let catalog = self.assets.catalog();
         let entry = catalog
             .by_guid
-            .get(&guid)
+            .get(&def_guid)
             .and_then(|&idx| catalog.objects.get(idx))?;
         let bytes = self
             .assets
