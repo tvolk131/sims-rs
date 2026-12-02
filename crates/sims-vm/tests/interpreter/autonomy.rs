@@ -1000,33 +1000,26 @@ fn free_will_off_lets_a_resident_pet_choose_as_with_free_will_on() {
 }
 
 #[test]
-fn free_will_off_visitor_compares_its_family_with_a_global_9_of_0() {
-    // 0x45dd87..0x45ddaa reads only the controlled family's number (`game
-    // +0x10 -> +0x10c`, global 9): a human visitor whose word 61 is 0
-    // fails when global 9 is 0, though no member list is known.
-    let mut fx = lot(0x100 | 1);
-    fx.world.globals[30] = 0;
-    fx.world.globals[9] = 0;
-    let person = fx.sim_mut().person.as_mut().unwrap();
-    person.data[32] = 1;
-    person.data[61] = 0;
-    assert_eq!(turn(&mut fx), Status::Returned(false));
-    // A visitor of another family goes on to the first-member test
-    // (0x45ddb0 -> 0x4e9608), which still needs the controlled family's
-    // members and fails loudly without them.
-    let mut fx = lot(0x100 | 1);
-    fx.world.globals[30] = 0;
-    fx.world.globals[9] = 0;
-    let person = fx.sim_mut().person.as_mut().unwrap();
-    person.data[32] = 1;
-    person.data[61] = 200;
-    let err = Interpreter::new(&fx.program, &fx.catalog, fx.stream)
-        .turn(&mut fx.world, SIM, 100)
-        .unwrap_err();
-    assert!(
-        matches!(err.trap.kind(), sims_vm::TrapKind::Unsupported(m) if m.contains("0x4e9608")),
-        "{err}"
-    );
+fn free_will_off_visitor_with_global_9_at_0_and_no_held_family_fails_loudly() {
+    // 0x45dd87..0x45ddaa compares the visitor's word 61 with the held
+    // family's number (`game +0x10 -> +0x10c`). Global 9 can be 0 while
+    // the game still holds another family (0x4278f6), so with no held
+    // family known the gate is not decided.
+    for family in [0, 200] {
+        let mut fx = lot(0x100 | 1);
+        fx.world.globals[30] = 0;
+        fx.world.globals[9] = 0;
+        let person = fx.sim_mut().person.as_mut().unwrap();
+        person.data[32] = 1;
+        person.data[61] = family;
+        let err = Interpreter::new(&fx.program, &fx.catalog, fx.stream)
+            .turn(&mut fx.world, SIM, 100)
+            .unwrap_err();
+        assert!(
+            matches!(err.trap.kind(), sims_vm::TrapKind::Unsupported(m) if m.contains("game +0x10")),
+            "{family}: {err}"
+        );
+    }
 }
 
 #[test]

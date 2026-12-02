@@ -26,16 +26,19 @@ type changes. Every changed path either used to fail loudly or is one no
 recording reaches (pie paging past the first 12 entries; a picked action with
 no target). Strict recordings, Scenarios 1–4 / 3B, `wire_golden`,
 `ui_oracle_tour` and the 28-scene ratchet are unchanged. Autonomy's scan now
-walks the registry by ID rather than a snapshot of keys, which visits the same
-objects in the same order whenever a check tree makes no object.
+walks the registry by ID rather than a snapshot of keys. It visits the same
+objects in the same order whenever a check tree makes no object. One case that
+used to succeed changes, as the original does: when the last live object's
+check tree makes an object in a free slot ahead of the scan, the old scan ended
+without noticing it, and the new one scans it.
 
 ## Autonomy, selection, visits and daily rollover
 
 Audit of the `Trap::unsupported` sites in `crates/sims-vm/src/{autonomy,visits,daily,selection}.rs`
-against the original's disassembly. Four sites closed; the rest are kept because the original
+against the original's disassembly. Three sites closed; the rest are kept because the original
 reads freed memory or a null pointer there, or because the port does not model the state the
-original reads. No change to any path that already succeeded: the scan's new walk is the same as
-the old one whenever the object table does not change.
+original reads. The scan's new walk is the same as the old one whenever the object table does
+not change (see the header for the one case that differs).
 
 ### Closed
 
@@ -48,15 +51,7 @@ the old one whenever the object table does not change.
    gate already takes the flag as clear (decision 20261130-scenario3-house69-pet-parity), so
    autonomy now does too: a resident pet chooses as it would with free will on.
    Test: `autonomy::free_will_off_lets_a_resident_pet_choose_as_with_free_will_on`.
-2. **Free will off, visitor, global 9 at 0** (0x45dd87..0x45ddaa). The gate compares the
-   visitor's word 61 with `game +0x10 -> +0x10c`, the controlled family's number. The port already
-   takes that number to be global 9, which the lot load writes from `+0x10c` (0x42830d). The
-   compare reads only the number, so the member list (`game +0x10`'s members) is not needed. A
-   visitor of family 0 with kind ≤ 1 now fails as the original does. Any other visitor still
-   reaches the first-member test (0x45ddb0 → 0x4e9608), which still fails loudly without the
-   members.
-   Test: `autonomy::free_will_off_visitor_compares_its_family_with_a_global_9_of_0`.
-3. **Check tree ID that names a primitive** (`autonomy_allows` and `check_chosen`). 0x458319
+2. **Check tree ID that names a primitive** (`autonomy_allows` and `check_chosen`). 0x458319
    runs the check with `0x4749b5([[target+0x11c]+0xc], ...)`. That pointer is the definition's
    tree scope, built at 0x43bcd5 by the constructor 0x401de9 with vtable 0x666514. The scope's
    only virtual, 0x402154, gives a file only for IDs 0x100..=0x2328, compared as signed words, and
@@ -67,7 +62,7 @@ the old one whenever the object table does not change.
    Tests: `autonomy::a_check_tree_id_below_0x100_rules_its_entry_out_as_a_missing_tree` and
    `autonomy::the_pie_menu_s_check_of_a_tree_id_below_0x100_fails_as_a_missing_tree`. Both
    compare the lot bit for bit with the result for a missing tree.
-4. **Objects made mid-scan** (`Machine::scan`, 0x45dedc..0x45e1a7). The scan reads the
+3. **Objects made mid-scan** (`Machine::scan`, 0x45dedc..0x45e1a7). The scan reads the
    registry's table length once (`([reg+0x1c]-[reg+0x18])>>2` with `reg = [person+0xdc]`,
    0x45de43..0x45de55). It is the same registry layout as the scheduler's (0x46d585; flags at
    +0x24, 0x45df31). The scan then walks IDs 1..=that length, reading slot `id-1` live each time
@@ -81,6 +76,7 @@ the old one whenever the object table does not change.
 
 | Site | Address | Why it is kept |
 |---|---|---|
+| autonomy: free will off, visitor, global 9 at 0 with no held family known | 0x45dd87..0x45ddaa, 0x4278f6 | The gate compares word 61 with `game +0x10 -> +0x10c`. The port takes that number to be global 9, but 0x4278f6 zeroes global 9 and leaves `game +0x10` pointing at the family, so a global 9 of 0 does not tell which family is held. Closed in this pass's first draft, then reopened after review. |
 | autonomy: no family on the lot, first-member compare (`family_zero_members` is `None`) | 0x45ddb0 → 0x4e97dc(0) → 0x4e9608 | Needs `game +0x10`'s member list. The port has it only through `active_family` or a family 0 in the World. Without either, the original would have crashed at the lot load (0x4282a2 reads `[esi+0x138]` with esi = 0 when no family has `+0x10c == 0`), so this World state is not one the original can be in. |
 | autonomy: personality number outside 1..=22 | 0x4214ed / 0x4214f4 (table 0x666a68, 12-byte rows) | Row 0 has word index -1, and rows from 23 on overlay other constants: row 23 starts at the 0.001 float 0x666b7c, so its word index is 0x3eaaaaab. Row -1 gives 0xc2c80000. The person read `[ebx + idx*2 + 0x58c]` goes to arbitrary heap memory, which is undefined behaviour. |
 | autonomy: interaction table version < 7 | 0x475cc0 / 0x475f37 / 0x47603d | Version 6 goes through the full entry reader (0x475f57): the attenuation code and 3 words per motive. Versions < 6 use a sparse per-motive reader (0x47603d) that subtracts the minimum. The port's TTAB parser (sims-formats, out of scope) reads v6 without the attenuation code and min/personality, and reads v4/v5 densely, so the advertisements would differ. |
@@ -114,6 +110,10 @@ the old one whenever the object table does not change.
   0x458319 would read freed memory through the entry's target pointer (0x45832b). The port would
   then report the missing object as a native error, not as unsupported.
 - **Interface flags 0x6f2a54 / 0x6e5134** stay taken as clear: only interface code writes them.
+- **Scan regression fixture.** The case where the last live object's check tree makes a better
+  advertiser in a free slot ahead (which the old scan missed and the new one scans) has no
+  dedicated test yet; `an_object_a_check_tree_makes_is_scanned_only_in_a_free_slot_ahead` covers
+  the slot-ahead and past-the-length cases with a live object after the maker.
 
 ## Pie menu, interaction queue and cancel
 
@@ -191,6 +191,10 @@ Scope: `crates/sims-vm/src/{pick,orders,cancel}.rs` and `crates/sims-ui/src/{pie
 - **Tab / Escape / Space are not wired in the host** (0x51ba1c).
   - Tab → -3 (now `Pie::next_page`), Escape → -1, Space → -2 (close and re-dispatch).
   - Wiring them is `sims-game` menu and key code, which is out of scope.
+    Until then a desktop player still cannot reach a second page: Tab in
+    Live Mode goes to the floor hotkey even with a menu open. The wiring
+    should send Tab to the open menu, rebuild its cached layout before the
+    next hover or press, and keep the floor shortcut when no menu is open.
 - **Shift held keeps the menu open after a pick** (0x48dd67: `GetKeyState(0x10) < 0` → 0x587cba). This is host code (`menu.rs` / `pointer.rs`), out of scope.
 - **`UI_queued` is not played after a successful pick** (0x4d2cb7, string 0x6c7c94). It is a host sound and out of scope; adding it would also change recorded audio.
 - **`UI_error` is not played on a failed pick** (0x492a72, rate-limited to one per 400 ms). Host, out of scope.

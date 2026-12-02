@@ -421,9 +421,10 @@ impl Machine<'_, '_> {
     ///   with free will on (0x45ddb0). A visitor fails if its family
     ///   (person word 61) matches the controlled family's number (`game
     ///   +0x10 -> +0x10c`, taken to be global 9 as the lot load writes it,
-    ///   0x42830d) and its kind (word 65) is `<= 1` (`0x45dd87..0x45ddaa`);
-    ///   that compare reads only the number, so it needs no member list
-    ///   even when global 9 is 0.
+    ///   0x42830d) and its kind (word 65) is `<= 1` (`0x45dd87..0x45ddaa`).
+    ///   Global 9 can be 0 while the game still holds another family
+    ///   (0x4278f6 clears it and leaves `game +0x10`), so with global 9 at
+    ///   0 and no held family known this fails loudly.
     /// - The original also fails for the first member of the family the
     ///   player controls when that family's number is 0, and while two
     ///   interface flags are set (0x6f2a54 here, 0x6e5134 in the
@@ -459,13 +460,25 @@ impl Machine<'_, '_> {
                 if !dog && !cat {
                     return Ok(Flow::Branch(false));
                 }
-            } else if word(person::FAMILY) == family && kind <= 1 {
-                // 0x45dd87..0x45ddaa: a visitor fails when its family
-                // matches the controlled family's number (`game +0x10 ->
-                // +0x10c`, global 9 as 0x42830d writes it) and
-                // `person.data[65] <= 1`. Only the number is read, so a
-                // global 9 of 0 needs no member list here.
-                return Ok(Flow::Branch(false));
+            } else {
+                // 0x45dd87..0x45ddaa: a visitor skips free-will-off unless
+                // its family matches the controlled family (`game +0x10 ->
+                // +0x10c`) and `person.data[65] <= 1`. Global 9 stands in
+                // for that number only while the held family is known:
+                // 0x4278f6 zeroes global 9 but leaves `game +0x10`.
+                if family == 0
+                    && crate::person_factory::family_zero_members(self.active_family, self.world)
+                        .is_none()
+                {
+                    return Err(Trap::unsupported(
+                        "Find Best Interaction with free will off for a visitor with global 9 \
+                         at 0, where the controlled family (game +0x10) is not kept"
+                            .into(),
+                    ));
+                }
+                if word(person::FAMILY) == family && kind <= 1 {
+                    return Ok(Flow::Branch(false));
+                }
             }
         }
         // 0x45ddb0..0x45ddd5: when the controlled family's ID (`+0x10c`) is 0,
