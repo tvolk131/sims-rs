@@ -211,11 +211,11 @@ faults. Asset-free regressions include both owners, duplicates, GUID fallback,
 unchanged VM/RNG state, and cold storage boundaries. Those tests are
 `legacy/crates/sims-vm/tests/inventory_operations.rs`, which is outside the
 workspace and is not built. The workspace's Manage Inventory tests are the
-`neighbors::manage_inventory_*` cases of `sims-vm`'s asset-free `interpreter`
-binary:
+`neighbors::inventory::manage_inventory_*` cases of `sims-vm`'s asset-free
+`interpreter` binary:
 
 ```sh
-cargo test --locked -p sims-vm --test interpreter neighbors::manage_inventory
+cargo test --locked -p sims-vm --test interpreter neighbors::inventory::manage_inventory
 ```
 
 To attempt collection, keep the same asset/source/actor/routing settings and
