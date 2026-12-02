@@ -1,0 +1,463 @@
+//! The `Inventory`, `Headline`, `SpecialEffect` and `ChangeSuit` builders.
+
+use super::*;
+
+impl<'a> TreeLowerer<'a> {
+    // -------------------------------------------------------------------------
+    // 12. Inventory (Manage Inventory opcode 51)
+    // -------------------------------------------------------------------------
+
+    pub(super) fn format_inventory_builder(&mut self, chain: &BuilderChain<'_>) -> Result<String> {
+        reject_type_args(chain.ctor_type_args, chain.ctor_span, "Inventory")?;
+        reject_type_args(
+            chain.terminal_type_args,
+            chain.terminal_span,
+            "Inventory::run()",
+        )?;
+        if chain.ctor != "new" {
+            return Err(Error::at(
+                chain.ctor_span,
+                format!(
+                    "unknown Inventory constructor 'Inventory::{}()' (expected 'new(op, kind, guid)')",
+                    chain.ctor
+                ),
+            ));
+        }
+        if chain.terminal != "run" {
+            return Err(Error::at(
+                chain.terminal_span,
+                format!(
+                    "unknown Inventory terminal '.{}()' (expected '.run()')",
+                    chain.terminal
+                ),
+            ));
+        }
+        expect_arity(
+            chain.terminal_args,
+            0,
+            chain.terminal_span,
+            "Inventory::run()",
+        )?;
+        let [op_arg, kind_arg, guid_arg] = expect_arity(
+            chain.ctor_args,
+            3,
+            chain.ctor_span,
+            "Inventory::new(op, kind, guid)",
+        )?
+        else {
+            unreachable!()
+        };
+        let mut flags_arg: Option<&CallArg> = None;
+        let mut inv_temp_args: Vec<(&str, &CallArg)> = Vec::new();
+        for &(m, args, targs, mspan) in &chain.modifiers {
+            reject_type_args(targs, mspan, &format!("Inventory::{m}()"))?;
+            match m {
+                "flags" => {
+                    let [a] = expect_arity(args, 1, mspan, "Inventory::flags(f)")? else {
+                        unreachable!()
+                    };
+                    set_once(&mut flags_arg, a, mspan, "Inventory", "flags")?;
+                }
+                k @ ("owner" | "count" | "index" | "neighbor") => {
+                    let [a] = expect_arity(args, 1, mspan, &format!("Inventory::{k}(val)"))? else {
+                        unreachable!()
+                    };
+                    if inv_temp_args.iter().any(|(prev, _)| *prev == k) {
+                        return Err(Error::at(
+                            mspan,
+                            format!("duplicate 'Inventory::{k}()' modifier"),
+                        ));
+                    }
+                    inv_temp_args.push((k, a));
+                }
+                other => {
+                    return Err(Error::at(
+                        mspan,
+                        format!(
+                            "unknown Inventory modifier '.{other}()' (expected '.flags()', '.owner()', '.count()', '.index()', or '.neighbor()')"
+                        ),
+                    ));
+                }
+            }
+        }
+        self.check_prim_self_effect(
+            "manage_inventory",
+            PrimSelfEffect::MutatesMe,
+            chain.terminal_span,
+        )?;
+        let op = self.eval_builtin_int(&op_arg.value, "Inventory op", 0, 255)?;
+        let kind = self.eval_builtin_int(&kind_arg.value, "Inventory kind", 0, 255)?;
+        let flags = match flags_arg {
+            Some(a) => self.eval_builtin_int(&a.value, "Inventory flags", 0, 65535)?,
+            None => 0,
+        };
+        let guid = self.resolve_guid_expr(&guid_arg.value)?;
+        if !inv_temp_args.is_empty() {
+            let mut pairs: Vec<(usize, &V2Expr, Span)> = Vec::with_capacity(inv_temp_args.len());
+            for &(key, arg) in &inv_temp_args {
+                let dst: usize = match key {
+                    "owner" => {
+                        if flags & 0x2000 == 0 {
+                            return Err(Error::at(
+                                arg.span,
+                                "Inventory::owner() requires flags bit 0x2000 (OWNER_IN_TEMP_4)",
+                            ));
+                        }
+                        4
+                    }
+                    "count" => {
+                        if op > 2 || flags & 0x0002 == 0 {
+                            return Err(Error::at(
+                                arg.span,
+                                "Inventory::count() requires op 0..=2 and flags bit 0x0002 (COUNT_IN_TEMP)",
+                            ));
+                        }
+                        usize::try_from((flags >> 2) & 3).unwrap_or(0)
+                    }
+                    "index" => {
+                        if op != 2 && op != 4 {
+                            return Err(Error::at(
+                                arg.span,
+                                "Inventory::index() is only read by op 2 (remove at index) and op 4 (next token)",
+                            ));
+                        }
+                        usize::try_from((flags >> 8) & 3).unwrap_or(0)
+                    }
+                    "neighbor" => {
+                        if op != 5 && op != 6 {
+                            return Err(Error::at(
+                                arg.span,
+                                "Inventory::neighbor() is only read by op 5 and op 6",
+                            ));
+                        }
+                        0
+                    }
+                    _ => unreachable!(),
+                };
+                if pairs.iter().any(|(prev, _, _)| *prev == dst) {
+                    return Err(Error::at(
+                        arg.span,
+                        format!(
+                            "Inventory::{key}() writes temp[{dst}], which is already targeted by another modifier"
+                        ),
+                    ));
+                }
+                pairs.push((dst, &arg.value, arg.span));
+            }
+            self.stage_builtin_temp_pairs("Inventory", &pairs)?;
+        }
+        Ok(format!(
+            "manage_inventory(op: {op}, kind: {kind}, flags: {flags}, guid: {guid:#010x})"
+        ))
+    }
+
+    // -------------------------------------------------------------------------
+    // 13. Headline (Set Balloon/Headline opcode 32)
+    // -------------------------------------------------------------------------
+
+    pub(super) fn format_headline_builder(&mut self, chain: &BuilderChain<'_>) -> Result<String> {
+        reject_type_args(chain.ctor_type_args, chain.ctor_span, "Headline")?;
+        reject_type_args(
+            chain.terminal_type_args,
+            chain.terminal_span,
+            "Headline::run()",
+        )?;
+        if chain.ctor != "new" {
+            return Err(Error::at(
+                chain.ctor_span,
+                format!(
+                    "unknown Headline constructor 'Headline::{}()' (expected 'new(kind, index)')",
+                    chain.ctor
+                ),
+            ));
+        }
+        if !matches!(chain.terminal, "run" | "show") {
+            return Err(Error::at(
+                chain.terminal_span,
+                format!(
+                    "unknown Headline terminal '.{}()' (expected '.run()')",
+                    chain.terminal
+                ),
+            ));
+        }
+        expect_arity(
+            chain.terminal_args,
+            0,
+            chain.terminal_span,
+            "Headline::run()",
+        )?;
+        let [kind_arg, index_arg] = expect_arity(
+            chain.ctor_args,
+            2,
+            chain.ctor_span,
+            "Headline::new(kind, index)",
+        )?
+        else {
+            unreachable!()
+        };
+        let mut duration_arg: Option<&CallArg> = None;
+        let mut options_arg: Option<&CallArg> = None;
+        let mut on_stack_obj = false;
+        let mut local_arg: Option<&CallArg> = None;
+        for &(m, args, targs, mspan) in &chain.modifiers {
+            reject_type_args(targs, mspan, &format!("Headline::{m}()"))?;
+            match m {
+                "duration" => {
+                    let [a] = expect_arity(args, 1, mspan, "Headline::duration(d)")? else {
+                        unreachable!()
+                    };
+                    set_once(&mut duration_arg, a, mspan, "Headline", "duration")?;
+                }
+                "options" => {
+                    let [a] = expect_arity(args, 1, mspan, "Headline::options(o)")? else {
+                        unreachable!()
+                    };
+                    set_once(&mut options_arg, a, mspan, "Headline", "options")?;
+                }
+                "on_stack_obj" => {
+                    let b = match args {
+                        [] => true,
+                        [a] => self.eval_const_bool_required(&a.value, a.span)?,
+                        _ => {
+                            return Err(Error::at(
+                                mspan,
+                                "Headline::on_stack_obj() expects 0 arguments or 1 bool",
+                            ));
+                        }
+                    };
+                    on_stack_obj = b;
+                }
+                "local" => {
+                    let [a] = expect_arity(args, 1, mspan, "Headline::local(var)")? else {
+                        unreachable!()
+                    };
+                    set_once(&mut local_arg, a, mspan, "Headline", "local")?;
+                }
+                other => {
+                    return Err(Error::at(
+                        mspan,
+                        format!(
+                            "unknown Headline modifier '.{other}()' (expected '.duration()', '.options()', '.on_stack_obj()', or '.local()')"
+                        ),
+                    ));
+                }
+            }
+        }
+        let eff = if on_stack_obj {
+            PrimSelfEffect::MutatesStackObj
+        } else {
+            PrimSelfEffect::MutatesMe
+        };
+        self.check_prim_self_effect("set_headline", eff, chain.terminal_span)?;
+        let kind = self.eval_builtin_int(&kind_arg.value, "Headline kind", 0, 255)?;
+        let index = self.eval_builtin_int(&index_arg.value, "Headline index", 0, 255)?;
+        let duration = match duration_arg {
+            Some(a) => self.eval_builtin_int(&a.value, "Headline duration", -32768, 32767)?,
+            None => 0,
+        };
+        let options = match options_arg {
+            Some(a) => self.eval_builtin_int(&a.value, "Headline options", 0, 65535)?,
+            None => 0,
+        };
+        let mut parts = vec![
+            format!("kind: {kind}"),
+            format!("index: {index}"),
+            format!("duration: {duration}"),
+            format!("options: {options}"),
+            format!("stack_obj: {on_stack_obj}"),
+        ];
+        if let Some(a) = local_arg {
+            let loc = self.builtin_local_arg(&a.value, "Headline::local()")?;
+            parts.push(format!("local: {loc}"));
+        }
+        Ok(format!("set_headline({})", parts.join(", ")))
+    }
+
+    // -------------------------------------------------------------------------
+    // 14. SpecialEffect
+    // -------------------------------------------------------------------------
+
+    pub(super) fn format_special_effect_builder(&self, chain: &BuilderChain<'_>) -> Result<String> {
+        reject_type_args(chain.ctor_type_args, chain.ctor_span, "SpecialEffect")?;
+        reject_type_args(
+            chain.terminal_type_args,
+            chain.terminal_span,
+            "SpecialEffect::run()",
+        )?;
+        if chain.ctor != "new" {
+            return Err(Error::at(
+                chain.ctor_span,
+                format!(
+                    "unknown SpecialEffect constructor 'SpecialEffect::{}()' (expected 'new(kind)')",
+                    chain.ctor
+                ),
+            ));
+        }
+        if chain.terminal != "run" {
+            return Err(Error::at(
+                chain.terminal_span,
+                format!(
+                    "unknown SpecialEffect terminal '.{}()' (expected '.run()')",
+                    chain.terminal
+                ),
+            ));
+        }
+        expect_arity(
+            chain.terminal_args,
+            0,
+            chain.terminal_span,
+            "SpecialEffect::run()",
+        )?;
+        let [kind_arg] = expect_arity(
+            chain.ctor_args,
+            1,
+            chain.ctor_span,
+            "SpecialEffect::new(kind)",
+        )?
+        else {
+            unreachable!()
+        };
+        let mut duration_arg: Option<&CallArg> = None;
+        let mut size_arg: Option<&CallArg> = None;
+        let mut flags_arg: Option<&CallArg> = None;
+        let mut str_index_arg: Option<&CallArg> = None;
+        for &(m, args, targs, mspan) in &chain.modifiers {
+            reject_type_args(targs, mspan, &format!("SpecialEffect::{m}()"))?;
+            match m {
+                "duration" => {
+                    let [a] = expect_arity(args, 1, mspan, "SpecialEffect::duration(d)")? else {
+                        unreachable!()
+                    };
+                    set_once(&mut duration_arg, a, mspan, "SpecialEffect", "duration")?;
+                }
+                "size" => {
+                    let [a] = expect_arity(args, 1, mspan, "SpecialEffect::size(s)")? else {
+                        unreachable!()
+                    };
+                    set_once(&mut size_arg, a, mspan, "SpecialEffect", "size")?;
+                }
+                "flags" => {
+                    let [a] = expect_arity(args, 1, mspan, "SpecialEffect::flags(f)")? else {
+                        unreachable!()
+                    };
+                    set_once(&mut flags_arg, a, mspan, "SpecialEffect", "flags")?;
+                }
+                "str_index" => {
+                    let [a] = expect_arity(args, 1, mspan, "SpecialEffect::str_index(i)")? else {
+                        unreachable!()
+                    };
+                    set_once(&mut str_index_arg, a, mspan, "SpecialEffect", "str_index")?;
+                }
+                other => {
+                    return Err(Error::at(
+                        mspan,
+                        format!(
+                            "unknown SpecialEffect modifier '.{other}()' (expected '.duration()', '.size()', '.flags()', or '.str_index()')"
+                        ),
+                    ));
+                }
+            }
+        }
+        let duration = match duration_arg {
+            Some(a) => self.eval_builtin_int(&a.value, "SpecialEffect duration", -32768, 32767)?,
+            None => 0,
+        };
+        let kind = self.eval_builtin_int(&kind_arg.value, "SpecialEffect kind", 0, 255)?;
+        let size = match size_arg {
+            Some(a) => self.eval_builtin_int(&a.value, "SpecialEffect size", 0, 255)?,
+            None => 0,
+        };
+        let flags = match flags_arg {
+            Some(a) => {
+                let f = self.eval_builtin_int(&a.value, "SpecialEffect flags", 0, 255)?;
+                if f & 0x20 != 0 {
+                    return Err(Error::at(
+                        a.span,
+                        "SpecialEffect flags 0x20 reads the duration from a local slot, which v2 cannot name",
+                    ));
+                }
+                f
+            }
+            None => 0,
+        };
+        let str_index = match str_index_arg {
+            Some(a) => self.eval_builtin_int(&a.value, "SpecialEffect str_index", 0, 255)?,
+            None => 0,
+        };
+        Ok(format!(
+            "special_effect(duration: {duration}, kind: {kind}, size: {size}, flags: {flags}, str_index: {str_index})"
+        ))
+    }
+
+    // -------------------------------------------------------------------------
+    // 15. ChangeSuit
+    // -------------------------------------------------------------------------
+
+    pub(super) fn format_change_suit_builder(
+        &mut self,
+        chain: &BuilderChain<'_>,
+    ) -> Result<String> {
+        reject_type_args(chain.ctor_type_args, chain.ctor_span, "ChangeSuit")?;
+        reject_type_args(
+            chain.terminal_type_args,
+            chain.terminal_span,
+            "ChangeSuit::run()",
+        )?;
+        if chain.terminal != "run" {
+            return Err(Error::at(
+                chain.terminal_span,
+                format!(
+                    "unknown ChangeSuit terminal '.{}()' (expected '.run()')",
+                    chain.terminal
+                ),
+            ));
+        }
+        expect_arity(
+            chain.terminal_args,
+            0,
+            chain.terminal_span,
+            "ChangeSuit::run()",
+        )?;
+        let remove = match chain.ctor {
+            "wear" | "new" => false,
+            "remove" => true,
+            other => {
+                return Err(Error::at(
+                    chain.ctor_span,
+                    format!(
+                        "unknown ChangeSuit constructor 'ChangeSuit::{other}()' (expected 'wear(index, scope)' or 'remove(index, scope)')"
+                    ),
+                ));
+            }
+        };
+        let [index_arg, scope_arg] = expect_arity(
+            chain.ctor_args,
+            2,
+            chain.ctor_span,
+            &format!("ChangeSuit::{}(index, scope)", chain.ctor),
+        )?
+        else {
+            unreachable!()
+        };
+        if let Some(&(other, _, _, mspan)) = chain.modifiers.first() {
+            return Err(Error::at(
+                mspan,
+                format!("unknown ChangeSuit modifier '.{other}()'"),
+            ));
+        }
+        self.check_prim_self_effect(
+            "change_suit",
+            PrimSelfEffect::MutatesMe,
+            chain.terminal_span,
+        )?;
+        let index = self.eval_builtin_int(&index_arg.value, "ChangeSuit index", 0, 255)?;
+        let scope = self.eval_builtin_int(&scope_arg.value, "ChangeSuit scope", 0, 255)?;
+        if remove {
+            Ok(format!(
+                "change_suit(index: {index}, scope: {scope}, remove: true)"
+            ))
+        } else {
+            Ok(format!("change_suit(index: {index}, scope: {scope})"))
+        }
+    }
+}
