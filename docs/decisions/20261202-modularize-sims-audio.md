@@ -45,9 +45,9 @@ The code lives in these modules:
 
 `impl<S: Samples> Player<S>` is split at method boundaries across `control`, `ambient`, `music_modes`, `tracks`, `lifecycle`, `threads`, `render` and `vm`. The largest module is `vm.rs`, at 879 lines.
 
-Each module starts with `use super::*;`. Items, methods and fields shared between modules are `pub(super)`. The ambience module is named `ambient` because the root already imports `crate::ambience`.
+Each module starts with `use super::*;`. Child modules see the root's private items and fields directly; items and methods that one child defines and another uses are `pub(super)`. The ambience module is named `ambient` because the root already imports `crate::ambience`.
 
-The root re-exports every moved item, so every `sims_audio::player::X` path is unchanged: `Samples`, `Sources`, `NoSources`, `MIDDLE` and `resample`.
+The root publicly re-exports every moved public item, so every `sims_audio::player::X` path is unchanged: `Samples`, `Sources`, `NoSources`, `MIDDLE` and `resample`. The private helpers shared between modules are imported into the root with plain `use`.
 
 `tests/integration/player.rs` keeps the shared fixtures and helpers (433 lines). Its 168 tests moved, unchanged and in order, into nine files under `tests/integration/player/`, the largest of which has 1,081 lines:
 
@@ -67,7 +67,7 @@ Each test gains one path segment (`player::<file>::<name>`). The release test li
 
 - **Token check.** Every original range was found again, token for token, in the new files. The comparison ignores whitespace, `pub(super)` and trailing commas before a closing bracket. The only added tokens are:
   - the module headers;
-  - the `mod` lines and re-exports;
+  - the `mod` lines, the re-exports and the root's private imports of shared helpers;
   - the impl-block wrappers.
 
   Two doc comments changed:
