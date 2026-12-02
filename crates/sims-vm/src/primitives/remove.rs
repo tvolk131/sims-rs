@@ -57,6 +57,11 @@ impl Machine<'_, '_> {
         else {
             return Ok(Flow::Branch(false));
         };
+        // Resolve the queued target first: when `0x442ddd` queues nothing
+        // (definition names a group, object is not multipart), 0x442d70 skips
+        // take-off and its animator refresh completely, and `save_to_record`
+        // below reads no words that a pending 0x58da12 refresh can write.
+        let queued = self.removed_for(id)?;
         // A person that took itself off the lot earlier in its tick, with
         // its animator's refresh pending, may remove only itself, and
         // yield: that removal's own refresh joins the pending one
@@ -69,18 +74,20 @@ impl Machine<'_, '_> {
             let r = r.borrow();
             r.pending.as_ref().map(|_| r.person)
         });
-        if let Some(person) = pending_for
-            && (person != self.me || id != self.me || flags & 1 != 0 || self.synchronous)
-        {
-            return Err(Trap::unsupported(format!(
-                "Remove Object Instance (opcode 18) of object {id} with flags {flags:#x} on the \
-                 thread of object {} after person {person} left the lot and before its \
-                 animator's tick: the animator's refresh at the take-off (0x58da12), if the \
-                 house view drew the person, may have written what it reads",
-                self.me
-            )));
+        if let Some(queued_id) = queued {
+            if let Some(person) = pending_for
+                && (person != self.me || id != self.me || flags & 1 != 0 || self.synchronous)
+            {
+                return Err(Trap::unsupported(format!(
+                    "Remove Object Instance (opcode 18) of object {id} with flags {flags:#x} on \
+                     the thread of object {} after person {person} left the lot and before its \
+                     animator's tick: the animator's refresh at the take-off (0x58da12), if the \
+                     house view drew the person, may have written what it reads",
+                    self.me
+                )));
+            }
+            self.queue_removal_resolved(queued_id, flags)?;
         }
-        self.queue_removal(id, flags)?;
         // A person removed is saved into its neighborhood record
         // (0x451bee to 0x451c03): the object named, not the lead tile the
         // queue may take for it, after the queue. The save reads person
@@ -171,6 +178,10 @@ impl Machine<'_, '_> {
         let Some(id) = self.removed_for(id)? else {
             return Ok(());
         };
+        self.queue_removal_resolved(id, flags)
+    }
+
+    fn queue_removal_resolved(&mut self, id: u16, flags: u8) -> Result<(), Trap> {
         let mut seen = BTreeSet::from([id]);
         let mut holder = id;
         while let Some(container) = capture(self.world, holder)?.container {

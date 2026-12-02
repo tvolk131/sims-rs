@@ -1547,7 +1547,16 @@ impl<'a> Machine<'a, '_> {
         // (0x45c9ba).
         // Generic Sims Call routines 39 and 40 keep whether their
         // neighborhood request is queued (0x45130b).
-        let resumes = matches!(instruction.opcode, 17 | 22 | 27 | 35 | 45 | 47)
+        // Non-person objects dispatch all 11 person-only opcodes through
+        // `cXObject::RunPrimitive` (`0x452248` -> `0x45246a` -> `0x452455`),
+        // raising native error 5 before reading operands or primitive state.
+        let non_person_native_5 = self.me()?.person.is_none()
+            && matches!(
+                instruction.opcode,
+                3 | 6 | 17 | 22 | 27 | 29 | 30 | 37 | 44 | 45 | 47
+            );
+        let resumes = non_person_native_5
+            || matches!(instruction.opcode, 17 | 22 | 27 | 35 | 45 | 47)
             || (instruction.opcode == 1 && matches!(word(&instruction.operands, 0), 39 | 40));
         if state != 0 && !resumes {
             return Err(Trap::unsupported(format!(

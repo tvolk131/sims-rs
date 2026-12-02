@@ -2530,6 +2530,21 @@ fn after_taking_itself_off_a_removal_that_does_not_yield_fails_loudly() {
         fault.contains("0x58da12") && fault.contains("flags 0x1"),
         "{fault}"
     );
+    // When the Sim's definition has GROUP != 0 while `multipart == None`,
+    // `0x442ddd` skips take-off and queueing completely (no second refresh),
+    // saves the record (0x451c03), and branches true cleanly (0x451c2a).
+    let mut fx = taking_itself_off_then(vec![
+        ins(18, 2, RETURN_FALSE, [0, 0, 1, 0, 0, 0, 0, 0]),
+        sleep(),
+    ]);
+    {
+        let words = sim_definition(&mut fx);
+        words[10] = 1;
+        words[11] = -1;
+    }
+    tick(&mut fx).expect("0x442ddd non-yielding self-removal must not trap on pending refresh");
+    assert!(fx.world.removals.is_empty());
+    assert!(fx.world.objects.contains_key(&SIM));
 }
 
 #[test]
@@ -2974,15 +2989,26 @@ fn non_person_calling_any_person_only_opcode_raises_native_error_5() {
         );
     }
 
-    // Even with primitive_state != 0, Go To Routing Slot (45) and Go To
-    // Relative Position (27) on a non-person dispatch through 0x452248 first
-    // and raise native error 5.
-    for opcode in [27u16, 45] {
+    // Even with primitive_state != 0, all 11 person-only opcodes on a
+    // non-person dispatch through 0x452248 first and raise native error 5.
+    for (opcode, operands) in [
+        (3u16, [0u8; 8]),
+        (6, [0, 1, 0, 0, 0, 0, 0, 0]),
+        (17, [0; 8]),
+        (22, [0; 8]),
+        (27, [0; 8]),
+        (29, [0; 8]),
+        (30, [0; 8]),
+        (37, [0; 8]),
+        (44, animate(1, 3, 0, 0, 0)),
+        (45, [0; 8]),
+        (47, [0; 8]),
+    ] {
         let mut fx = Fixture::new();
         fx.add(
             LAMP_FILE,
             4096,
-            tree(vec![ins(opcode, RETURN_TRUE, RETURN_FALSE, [0; 8])]),
+            tree(vec![ins(opcode, RETURN_TRUE, RETURN_FALSE, operands)]),
         );
         fx.thread(LAMP, 4096, &[0; 4]);
         fx.lamp_mut().stack[0].primitive_state = 1;
@@ -3027,13 +3053,16 @@ fn missing_clip_or_bad_source_runs_missing_animation_tree_and_falls_back() {
     };
 
     let add_missing_tree = |fx: &mut Fixture| {
-        // Tree 4150 named "missing animation tree" on SIM_FILE takes 0 args,
-        // sets temp 0 = 77, and copies stack_object (expected 0) into temp 1.
+        // Tree 4150 named "missing animation tree" on SIM_FILE takes 2 args
+        // (inherited from the Sim's temps per 0x4748eb..0x4748f5), copies
+        // parameter 0 into temp 2, sets temp 0 = 77, and copies stack_object
+        // (expected 0) into temp 1.
         let mut bhav = tree(vec![
-            assign(scope::TEMPS, 0, scope::LITERAL, 77, 1),
+            assign(scope::TEMPS, 2, scope::PARAMETERS, 0, 1),
+            assign(scope::TEMPS, 0, scope::LITERAL, 77, 2),
             assign(scope::TEMPS, 1, scope::STACK_OBJECT, 0, RETURN_TRUE),
         ]);
-        bhav.args = 0;
+        bhav.args = 2;
         fx.add(SIM_FILE, 4150, bhav);
         fx.program
             .libraries
@@ -3044,8 +3073,9 @@ fn missing_clip_or_bad_source_runs_missing_animation_tree_and_falls_back() {
     };
 
     // 1. Foreground missing string entry + out-of-range source 4 + undefined
-    //    animation clip: runs "missing animation tree" (stack_object == 0) and
-    //    plays stand-in clip 0x25 FORWARD even when reverse flag 0x02 is set.
+    //    animation clip: runs "missing animation tree" (stack_object == 0,
+    //    inheriting temps as args) and plays stand-in clip 0x25 FORWARD even
+    //    when reverse flag 0x02 is set.
     for operands in [
         animate(2, 3, 0x02 | 0x08 | 0x40, 0, 0), // missing in table 156
         animate(1, 4, 0x02 | 0x08, 0, 0),        // source 4 outside 0..=3
@@ -3058,11 +3088,13 @@ fn missing_clip_or_bad_source_runs_missing_animation_tree_and_falls_back() {
         add_stand_in(&mut fx);
         add_missing_tree(&mut fx);
         fx.sim_mut().stack[0].stack_object = LAMP as i16;
-        fx.sim_mut().temps[0] = 0;
+        fx.sim_mut().temps[0] = 42;
         fx.sim_mut().temps[1] = 99;
+        fx.sim_mut().temps[2] = 0;
         assert_eq!(turn(&mut fx).unwrap(), Status::Yielded);
         assert_eq!(fx.sim().temps[0], 77);
         assert_eq!(fx.sim().temps[1], 0);
+        assert_eq!(fx.sim().temps[2], 42);
         let a = &fx.world.animators[&SIM];
         assert!(a.playing);
         let fg = a.foreground.as_ref().expect("stand-in foreground layer");
@@ -3074,6 +3106,85 @@ fn missing_clip_or_bad_source_runs_missing_animation_tree_and_falls_back() {
         );
         assert_eq!(fg.interruptible, 1);
     }
+
+    // 1b. Indexed (kind 4) "missing animation tree" enters at node `temps[0]`
+    //     (0x4748fd), and an empty BHAV (0x474921) or negative kind-4 entry
+    //     (0x474917) is declined silently so stand-in playback still proceeds.
+    let mut fx = sim_animates(animate(2, 3, 0, 0, 0));
+    add_stand_in(&mut fx);
+    let mut indexed = tree(vec![
+        assign(scope::TEMPS, 3, scope::LITERAL, 11, RETURN_TRUE),
+        assign(scope::TEMPS, 3, scope::LITERAL, 22, RETURN_TRUE),
+    ]);
+    indexed.kind = 4;
+    indexed.args = 0;
+    fx.add(SIM_FILE, 4150, indexed);
+    fx.program
+        .libraries
+        .get_mut(&SIM_FILE)
+        .unwrap()
+        .names
+        .insert(4150, "missing animation tree".into());
+    fx.sim_mut().temps[0] = 1;
+    assert_eq!(turn(&mut fx).unwrap(), Status::Yielded);
+    assert_eq!(fx.sim().temps[3], 22);
+    assert_eq!(
+        fx.world.animators[&SIM].foreground.as_ref().unwrap().clip,
+        STAND_IN
+    );
+
+    // Negative kind-4 entry declines silently and still plays stand-in.
+    let mut fx = sim_animates(animate(2, 3, 0, 0, 0));
+    add_stand_in(&mut fx);
+    let mut indexed = tree(vec![assign(
+        scope::TEMPS,
+        3,
+        scope::LITERAL,
+        11,
+        RETURN_TRUE,
+    )]);
+    indexed.kind = 4;
+    indexed.args = 0;
+    fx.add(SIM_FILE, 4150, indexed);
+    fx.program
+        .libraries
+        .get_mut(&SIM_FILE)
+        .unwrap()
+        .names
+        .insert(4150, "missing animation tree".into());
+    fx.sim_mut().temps[0] = -1;
+    fx.sim_mut().temps[3] = 0;
+    assert_eq!(turn(&mut fx).unwrap(), Status::Yielded);
+    assert_eq!(fx.sim().temps[3], 0);
+    assert_eq!(
+        fx.world.animators[&SIM].foreground.as_ref().unwrap().clip,
+        STAND_IN
+    );
+
+    // Empty "missing animation tree" BHAV (0x474921) declines silently and
+    // still plays stand-in.
+    let mut fx = sim_animates(animate(2, 3, 0, 0, 0));
+    add_stand_in(&mut fx);
+    let mut empty = tree(vec![]);
+    empty.args = 0;
+    fx.add(SIM_FILE, 4150, empty);
+    fx.program
+        .libraries
+        .get_mut(&SIM_FILE)
+        .unwrap()
+        .names
+        .insert(4150, "missing animation tree".into());
+    assert_eq!(turn(&mut fx).unwrap(), Status::Yielded);
+    assert_eq!(
+        fx.world.animators[&SIM].foreground.as_ref().unwrap().clip,
+        STAND_IN
+    );
+
+    // 1c. Absent stand-in clip 0x25 on foreground missing clip traps
+    //     Unsupported cleanly instead of dereferencing null (0x5898e0).
+    let mut fx = sim_animates(animate(2, 3, 0, 0, 0));
+    let msg = unsupported(turn(&mut fx));
+    assert!(msg.contains("stand-in clip 0x25"), "{msg}");
 
     // 2. Carry slot missing clip (0x5896ae..0x589793):
     //    - with no existing carry layer: runs "missing animation tree", sets

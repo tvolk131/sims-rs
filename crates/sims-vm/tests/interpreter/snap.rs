@@ -1401,16 +1401,22 @@ fn mode_1_puts_me_into_the_objects_first_container_slot() {
     assert_eq!(fx.world.objects[&me].position, [56, 56, 1]);
     // An object with no container slot: mode 1 skips 0x454b19, skips the
     // container-slot offset (0x454cd1), refuses in `fits_container` with
-    // code 0xd (0x432dbd), clears words 52 and 54, and takes the false branch.
-    let (mut fx, me) = container_snapper();
-    fx.lamp_mut().position = [56, 56, 1];
-    set_slots(&mut fx, vec![]);
-    fx.lamp_mut().slots.truncate(1);
-    fx.world.objects.get_mut(&me).unwrap().data[52] = 7;
-    fx.world.objects.get_mut(&me).unwrap().data[54] = 9;
-    assert_eq!(snap(&mut fx, me, LAMP as i16, 0, 1, 0), Ok(false));
-    assert_eq!(fx.world.objects[&me].position, [40, 40, 1]);
-    assert_eq!(fx.world.objects[&me].data[1], 3);
-    assert_eq!(fx.world.objects[&me].data[52], 0);
-    assert_eq!(fx.world.objects[&me].data[54], 0);
+    // code 0xd (0x432dbd), clears words 52 and 54, and takes the false branch —
+    // both when the definition has no container SLOT entry and when only the
+    // live object lacks container records (live record count check).
+    for clear_definition_slots in [true, false] {
+        let (mut fx, me) = container_snapper();
+        fx.lamp_mut().position = [56, 56, 1];
+        if clear_definition_slots {
+            set_slots(&mut fx, vec![]);
+        }
+        fx.lamp_mut().slots.truncate(1);
+        fx.world.objects.get_mut(&me).unwrap().data[52] = 7;
+        fx.world.objects.get_mut(&me).unwrap().data[54] = 9;
+        assert_eq!(snap(&mut fx, me, LAMP as i16, 0, 1, 0), Ok(false));
+        assert_eq!(fx.world.objects[&me].position, [40, 40, 1]);
+        assert_eq!(fx.world.objects[&me].data[1], 3);
+        assert_eq!(fx.world.objects[&me].data[52], 0);
+        assert_eq!(fx.world.objects[&me].data[54], 0);
+    }
 }

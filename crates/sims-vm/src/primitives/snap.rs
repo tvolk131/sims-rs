@@ -305,6 +305,7 @@ impl Machine<'_, '_> {
             };
             if let Some((target, slot)) = container
                 && let Ok(slot_index) = usize::try_from(slot)
+                && slot_index + 1 < self.world.objects[&target].slots.len()
                 && let Some([ix, iy]) = self.interpreter().slot_animator_offset_i32(
                     self.world,
                     target,

@@ -695,4 +695,9 @@ fn removing_non_multipart_with_group_word_queues_nothing_and_group_zero_queues_s
     );
     assert_eq!(fx.run_with(LAMP, 4200, child as i16, &[], BUDGET), Ok(true));
     assert_eq!(fx.world.removals, [child]);
+    // Draining the removal deletes the whole group cleanly via `delete`.
+    let interpreter = Interpreter::new(&fx.program, &fx.catalog, fx.stream);
+    interpreter.delete(&mut fx.world, child).unwrap();
+    assert!(!fx.world.objects.contains_key(&lead));
+    assert!(!fx.world.objects.contains_key(&child));
 }

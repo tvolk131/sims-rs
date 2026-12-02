@@ -58,8 +58,10 @@
 //! missing/empty, or no animation file defines the clip, `0x5893b3` returns
 //! null and `0x592726` fails without starting a layer:
 //! - all three slots set `a.slow` and run the person's `"missing animation
-//!   tree"` tree synchronously with `stack_object = 0` and no arguments
-//!   (`0x452bed`), if the person's definition file has one;
+//!   tree"` tree synchronously with `stack_object = 0` and the person's temps
+//!   as default arguments (`0x452bed` -> `0x4748eb`), if the person's
+//!   definition file has one (an empty BHAV or negative kind-4 entry is
+//!   declined silently per `0x474921`/`0x474917`);
 //! - the carry and base slots keep any existing layer in place (re-applying
 //!   repeat/priority and `carry_mode = 6` / `carry_selection = -1` when a
 //!   layer is already present) and take the true branch;
@@ -552,9 +554,16 @@ impl Machine<'_, '_> {
     }
 
     /// Runs the person's `"missing animation tree"` named tree synchronously
-    /// with `stack_object = 0` and no arguments (`0x452bed`, called from
-    /// `0x58965f`, `0x589763`, and `0x5898b6`), syncing `a` with
-    /// `world.animators` around the synchronous call.
+    /// with `stack_object = 0` and the person's temps as default arguments
+    /// (`0x452bed` -> `0x4749b5` -> `0x47484a`, where a null argument pointer
+    /// substitutes the thread's default argument buffer at `0x4748eb..0x4748f5`,
+    /// initialized to the object's temps at `0x431ac7..0x431ad5`), syncing `a`
+    /// with `world.animators` around the synchronous call.
+    ///
+    /// Declines silently when the named tree has no behavior, has no
+    /// instructions (`0x474921`), or is an indexed (kind-4) tree with a
+    /// negative entry in `temps[0]` (`0x474917`), matching `0x47484a`
+    /// returning 0 so Animate Sim continues to its fallback.
     fn run_missing_animation_tree(&mut self, a: &mut Animator) -> Result<(), Trap> {
         let me = self.me;
         let guid = self.me()?.guid;
@@ -566,6 +575,14 @@ impl Machine<'_, '_> {
         else {
             return Ok(());
         };
+        let temps = self.me()?.temps.clone();
+        let crate::program::Tree::Behavior(_, behavior) = self.program.tree(owner, tree) else {
+            return Ok(());
+        };
+        let entry = temps.first().copied().unwrap_or(0);
+        if behavior.instructions.is_empty() || (behavior.kind == 4 && entry < 0) {
+            return Ok(());
+        }
         self.world.animators.set(me, a.clone());
         self.interpreter()
             .call_as(
@@ -574,8 +591,8 @@ impl Machine<'_, '_> {
                 me,
                 tree,
                 0,
-                &[],
-                0,
+                &temps,
+                temps.len(),
                 crate::TURN_BUDGET,
                 self.checking,
             )
