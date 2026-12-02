@@ -578,8 +578,11 @@ fn build_clean_room_base_walls_iff() -> Result<Vec<u8>, String> {
                         }
                     }
                     frames.push(LegacySprFrame {
+                        x: 0,
+                        y: 0,
                         width: w,
                         height: h,
+                        flags: 0,
                         pixels,
                     });
                 }
@@ -589,6 +592,7 @@ fn build_clean_room_base_walls_iff() -> Result<Vec<u8>, String> {
                     label: format!("Open Wall Shape S{style} C{} Z{zoom_idx}", u8::from(cut)),
                     version: 503,
                     default_palette: 1,
+                    big_endian: false,
                     frames,
                 };
                 chunks.push(ChunkData {
@@ -625,8 +629,11 @@ fn build_clean_room_base_walls_iff() -> Result<Vec<u8>, String> {
                     }
                 }
                 frames.push(LegacySprFrame {
+                    x: 0,
+                    y: 0,
                     width: w,
                     height: h,
+                    flags: 0,
                     pixels,
                 });
             }
@@ -636,6 +643,7 @@ fn build_clean_room_base_walls_iff() -> Result<Vec<u8>, String> {
                 label: format!("Open Base Wall Pattern {pat_id} Z{zoom_idx}"),
                 version: 503,
                 default_palette: 1,
+                big_endian: false,
                 frames,
             };
             chunks.push(ChunkData {

@@ -4,7 +4,7 @@
 //! rotations (`1, 4, 16, 64`) and all 3 zoom levels (`1` far, `2` mid, `3`
 //! near) into 5-6-5 quantized `PALT` + z-buffered/alpha `SPR2` + `DGRP` chunks.
 
-use crate::ir::{DgrpChunk, PaltChunk, Spr2Chunk, Spr2Frame, Spr2Pixel};
+use crate::ir::{DgrpChunk, DgrpView, PaltChunk, Spr2Chunk, Spr2Frame, Spr2Pixel};
 use crate::manifest::SpriteSpec;
 use sims_formats::sprite::{DrawSprite, DrawView};
 use std::collections::BTreeMap;
@@ -112,7 +112,7 @@ pub fn generate_furniture_sprites(
             id: dgrp_id,
             label: format!("{label} DrawGroup"),
             version: 20004,
-            views,
+            views: views.into_iter().map(DgrpView::from).collect(),
         },
     }
 }

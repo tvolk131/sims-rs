@@ -5,15 +5,16 @@ use sims_antics::audio::{
 };
 use sims_antics::compile::{compile_antics, compile_object_from_sources, package_far};
 use sims_antics::encode::{
-    encode_bcon, encode_bhav, encode_dgrp, encode_fwav, encode_iff_with_rsmp, encode_objd,
-    encode_objf, encode_palt, encode_slot, encode_spr2, encode_string_table, encode_ttab,
+    encode_bcon, encode_bhav, encode_dgrp, encode_fwav, encode_iff_with_rsmp, encode_legacy_spr,
+    encode_objd, encode_objf, encode_palt, encode_slot, encode_spr2, encode_string_table,
+    encode_ttab,
 };
 use sims_antics::ir::{
-    BconChunk, BhavChunk, DgrpChunk, FwavChunk, IFF_CONVERTED_FLAG, ObjdChunk, ObjdSpec, ObjfChunk,
-    PaltChunk, SlotChunk, Spr2Chunk, Spr2Frame, Spr2Pixel, StringEntry, StringFormat,
-    StringTableChunk, TtabChunk,
+    BconChunk, BhavChunk, DgrpChunk, DgrpSprite, DgrpView, FwavChunk, IFF_CONVERTED_FLAG,
+    LegacySprChunk, LegacySprFrame, ObjdChunk, ObjdSpec, ObjfChunk, PaltChunk, SlotChunk,
+    Spr2Chunk, Spr2Frame, Spr2Pixel, StringEntry, StringFormat, StringTableChunk, TtabChunk,
 };
-use sims_antics::lift::{format_bhav_antics, lift_bhav, lift_ttab};
+use sims_antics::lift::{format_bhav_antics, lift_bhav, lift_dgrp, lift_legacy_spr, lift_ttab};
 use sims_antics::manifest::{ObjectManifest, SpriteSpec, parse_toml};
 use sims_formats::behavior::{
     Behavior, Instruction, Interaction, InteractionTable, MotiveAdvertisement, ObjectDefinition,
@@ -21,7 +22,10 @@ use sims_formats::behavior::{
 use sims_formats::execution::{ObjectFunction, ObjectFunctions, Slot, Slots, constants};
 use sims_formats::far;
 use sims_formats::iff::{ChunkData, Iff};
-use sims_formats::sprite::{DrawGroup, DrawSprite, DrawView, Palette, SpriteSet, render};
+use sims_formats::sprite::{
+    DrawGroup, DrawSprite, DrawView, LOADED_SPRITE_TYPE, LegacySpriteSet, Palette, SpriteSet,
+    render,
+};
 use sims_formats::strings::{Format, StringTable};
 
 #[test]
@@ -551,7 +555,7 @@ fn spr2_v1000_v1001_and_dgrp_versions_roundtrip_and_render() {
             id: 100,
             label: "Group".into(),
             version: dgrp_version,
-            views: vec![DrawView {
+            views: vec![DgrpView::from(DrawView {
                 direction: 1,
                 zoom: 3,
                 sprites: vec![DrawSprite {
@@ -562,14 +566,515 @@ fn spr2_v1000_v1001_and_dgrp_versions_roundtrip_and_render() {
                     flags: 0,
                     object: [0.0, 0.0, 0.0],
                 }],
-            }],
+            })],
         };
         let bytes = encode_dgrp(&dgrp).unwrap();
-        let parsed = DrawGroup::parse(&bytes).unwrap();
-        assert_eq!(parsed.version, dgrp_version);
-        assert_eq!(parsed.views.len(), 1);
-        assert_eq!(parsed.views[0].sprites[0].id, 100);
+        // An authored sprite is type -3, which 1.91 keeps (0x4079d9).
+        let loaded = DrawGroup::load(&bytes).unwrap();
+        assert_eq!(loaded.version, dgrp_version);
+        assert_eq!(loaded.views.len(), 1);
+        assert_eq!(loaded.views[0].sprites[0].id, 100);
     }
+}
+
+/// A sprite of type `kind` naming sprite `id`, with z `z`.
+fn dgrp_sprite(kind: i16, id: u32, z: f32) -> DgrpSprite {
+    DgrpSprite {
+        kind,
+        id,
+        frame: 2,
+        x: -4,
+        y: 6,
+        flags: 1,
+        object: [0.0, 0.0, z],
+    }
+}
+
+/// A group of `version` with one view, direction 1 at zoom 3, of `sprites`.
+fn dgrp_group(version: u16, sprites: Vec<DgrpSprite>) -> DgrpChunk {
+    DgrpChunk {
+        id: 100,
+        label: "Group".into(),
+        version,
+        views: vec![DgrpView {
+            direction: 1,
+            zoom: 3,
+            sprites,
+        }],
+    }
+}
+
+#[test]
+fn dgrp_20000_to_20004_round_trip_with_type_words_and_20002_z() {
+    for version in 20000u16..=20004 {
+        let wide = version >= 20003;
+        let with_z = version >= 20001;
+        let z = if with_z { 1.5 } else { 0.0 };
+        // The 16-bit versions keep a -5 sprite (as shipped DGRP 128s do) and a
+        // type 0 one; the wide versions have no type word, so they lift as -3.
+        let dropped = if wide { LOADED_SPRITE_TYPE } else { -5 };
+        let other = if wide { LOADED_SPRITE_TYPE } else { 0 };
+        let group = dgrp_group(
+            version,
+            vec![
+                dgrp_sprite(LOADED_SPRITE_TYPE, 5, z),
+                dgrp_sprite(dropped, 0, z),
+                dgrp_sprite(other, 9, z),
+            ],
+        );
+        let bytes = encode_dgrp(&group).unwrap();
+        let sprite_size = match version {
+            20000 => 12,
+            20001 | 20002 => 16,
+            20003 => 24,
+            _ => 32,
+        };
+        let header = if wide { 6 + 12 } else { 4 + 4 };
+        assert_eq!(bytes.len(), header + 3 * sprite_size, "{version}");
+        if !wide {
+            // Each sprite starts with its type word.
+            for (i, kind) in [LOADED_SPRITE_TYPE, -5, 0].into_iter().enumerate() {
+                let at = header + i * sprite_size;
+                assert_eq!(bytes[at..at + 2], kind.to_le_bytes(), "{version}");
+            }
+        }
+
+        let lifted = lift_dgrp(100, "Group", &bytes).unwrap();
+        assert_eq!(lifted, group, "{version}");
+        assert_eq!(encode_dgrp(&lifted).unwrap(), bytes, "{version}");
+
+        // 1.91 keeps only type -3 from a 16-bit group (0x4079d9), and reads
+        // z from 20001 up (0x4079c2), 20002 included.
+        let loaded = DrawGroup::load(&bytes).unwrap();
+        let ids: Vec<u32> = loaded.views[0].sprites.iter().map(|s| s.id).collect();
+        assert_eq!(ids, if wide { vec![5, 0, 9] } else { vec![5] }, "{version}");
+        let kept = &loaded.views[0].sprites[0];
+        assert_eq!(kept.object, [0.0, 0.0, z], "{version}");
+        assert_eq!((kept.frame, kept.x, kept.y, kept.flags), (2, -4, 6, 1));
+    }
+
+    // 20004 alone stores the object x and y.
+    let mut sprite = dgrp_sprite(LOADED_SPRITE_TYPE, 5, 2.0);
+    sprite.object = [0.25, -0.5, 2.0];
+    let group = dgrp_group(20004, vec![sprite]);
+    let bytes = encode_dgrp(&group).unwrap();
+    assert_eq!(lift_dgrp(100, "Group", &bytes).unwrap(), group);
+    assert_eq!(
+        DrawGroup::load(&bytes).unwrap().views[0].sprites[0].object,
+        [0.25, -0.5, 2.0]
+    );
+}
+
+#[test]
+fn dgrp_authored_views_draw_and_unstorable_offsets_are_refused() {
+    // A view authored from sims_formats types is type -3, which 1.91 draws.
+    let view = DgrpView::from(DrawView {
+        direction: 4,
+        zoom: 2,
+        sprites: vec![DrawSprite {
+            id: 7,
+            frame: 1,
+            x: 3,
+            y: -3,
+            flags: 0,
+            object: [0.0, 0.0, 0.0],
+        }],
+    });
+    assert_eq!(view.sprites[0].kind, LOADED_SPRITE_TYPE);
+    for version in 20000u16..=20002 {
+        let mut group = dgrp_group(version, Vec::new());
+        group.views = vec![view.clone()];
+        let loaded = DrawGroup::load(&encode_dgrp(&group).unwrap()).unwrap();
+        assert_eq!(loaded.views[0].sprites.len(), 1, "{version}");
+        assert_eq!(loaded.views[0].sprites[0].id, 7, "{version}");
+    }
+
+    // An offset the version has no field for is refused, not dropped.
+    assert!(encode_dgrp(&dgrp_group(20000, vec![dgrp_sprite(-3, 5, 1.0)])).is_err());
+    for version in 20000u16..=20003 {
+        let mut sprite = dgrp_sprite(-3, 5, 0.0);
+        sprite.object[0] = 1.0;
+        assert!(
+            encode_dgrp(&dgrp_group(version, vec![sprite])).is_err(),
+            "{version}"
+        );
+    }
+    // So is a type other than -3 where there is no type word, and -0.0 in a
+    // field the version lacks: either would lift back differently.
+    for version in [20003u16, 20004] {
+        assert!(encode_dgrp(&dgrp_group(version, vec![dgrp_sprite(-5, 5, 0.0)])).is_err());
+    }
+    assert!(encode_dgrp(&dgrp_group(20000, vec![dgrp_sprite(-3, 5, -0.0)])).is_err());
+    let mut sprite = dgrp_sprite(-3, 5, 0.0);
+    sprite.object[1] = -0.0;
+    assert!(encode_dgrp(&dgrp_group(20003, vec![sprite])).is_err());
+    // A stored -0.0 keeps its sign.
+    let group = dgrp_group(20002, vec![dgrp_sprite(-3, 5, -0.0)]);
+    let lifted = lift_dgrp(100, "Group", &encode_dgrp(&group).unwrap()).unwrap();
+    assert_eq!(
+        lifted.views[0].sprites[0].object[2].to_bits(),
+        (-0.0f32).to_bits()
+    );
+    let mut sprite = dgrp_sprite(-3, 5, 0.0);
+    sprite.object[2] = f32::NAN;
+    assert!(encode_dgrp(&dgrp_group(20001, vec![sprite])).is_err());
+    assert!(encode_dgrp(&dgrp_group(19999, Vec::new())).is_err());
+    assert!(encode_dgrp(&dgrp_group(20005, Vec::new())).is_err());
+
+    // The lift refuses truncated groups, trailing bytes and other versions.
+    let bytes = encode_dgrp(&dgrp_group(20002, vec![dgrp_sprite(-3, 5, 1.0)])).unwrap();
+    for length in 0..bytes.len() {
+        assert!(
+            lift_dgrp(100, "Group", &bytes[..length]).is_err(),
+            "{length}"
+        );
+    }
+    let mut trailing = bytes.clone();
+    trailing.push(0);
+    assert!(lift_dgrp(100, "Group", &trailing).is_err());
+    let mut other = bytes;
+    other[..2].copy_from_slice(&20005u16.to_le_bytes());
+    assert!(lift_dgrp(100, "Group", &other).is_err());
+}
+
+/// A frame at (`x`, `y`) of `width` by `rows.len()`, its rows given.
+fn legacy_frame(x: i16, y: i16, flags: u16, rows: &[Vec<Option<u8>>]) -> LegacySprFrame {
+    LegacySprFrame {
+        x,
+        y,
+        width: rows[0].len() as u16,
+        height: rows.len() as u16,
+        flags,
+        pixels: rows.concat(),
+    }
+}
+
+/// Frames exercising every command: empty rows (9), transparent runs (1),
+/// fills (2), odd literals (3, padded), a long row (4 with a 16-bit length)
+/// and depth bytes of 255.
+fn legacy_frames() -> Vec<LegacySprFrame> {
+    let wide: Vec<Option<u8>> = (0..300).map(|i| Some((i % 7) as u8)).collect();
+    let mut row = vec![None; 300];
+    row[..5].copy_from_slice(&[Some(1), Some(2), Some(3), Some(3), Some(3)]);
+    let colour = legacy_frame(
+        -3,
+        2,
+        0x1000,
+        &[
+            row.clone(),
+            vec![None; 300],
+            vec![None; 300],
+            [vec![None; 4], vec![Some(9); 20], vec![None; 276]].concat(),
+            [
+                vec![Some(4); 3],
+                vec![Some(5); 10],
+                vec![Some(6)],
+                vec![None; 286],
+            ]
+            .concat(),
+            wide.clone(),
+        ],
+    );
+    let depth = legacy_frame(
+        -3,
+        2,
+        0,
+        &[
+            row,
+            vec![None; 300],
+            vec![None; 300],
+            [vec![None; 4], vec![Some(255); 20], vec![None; 276]].concat(),
+            [vec![Some(200); 14], vec![None; 286]].concat(),
+            wide,
+        ],
+    );
+    let small = legacy_frame(0, 0, 0, &[vec![Some(7), None, Some(8)], vec![None; 3]]);
+    vec![colour.clone(), small.clone(), depth, small, colour]
+}
+
+#[test]
+fn legacy_spr_501_to_506_round_trip_in_both_byte_orders() {
+    for version in 501u32..=506 {
+        for big_endian in [false, true] {
+            let chunk = LegacySprChunk {
+                id: 300,
+                label: "Set".into(),
+                version,
+                default_palette: if version == 501 { u32::MAX } else { 7 },
+                big_endian,
+                frames: legacy_frames(),
+            };
+            let bytes = encode_legacy_spr(&chunk).unwrap();
+            let word = |n: u32| {
+                if big_endian {
+                    n.to_be_bytes()
+                } else {
+                    n.to_le_bytes()
+                }
+            };
+            assert_eq!(bytes[..4], word(version));
+            // 501 has no palette word (0x4c158b): its offsets follow the count.
+            let first_offset = if version == 501 { 8 } else { 12 };
+            assert_eq!(
+                bytes[first_offset..first_offset + 4],
+                word(first_offset as u32 + 20)
+            );
+
+            let set = LegacySpriteSet::parse(&bytes).unwrap();
+            assert_eq!(set.version, version);
+            assert_eq!(set.big_endian(), big_endian);
+            assert_eq!(set.palette_id(), (version != 501).then_some(7));
+            assert_eq!(set.frames.len(), 5);
+            // 501 and 503 split in halves, 506 in fifths (0x4c1607..0x4c1702).
+            let (colour, companion) = match version {
+                501 | 503 => (2, Some(2)),
+                506 => (1, Some(1)),
+                _ => (5, None),
+            };
+            assert_eq!(set.colour_frames(), colour, "{version}");
+            assert_eq!(set.depth_frame(0), companion, "{version}");
+
+            let lifted = lift_legacy_spr(300, "Set", &bytes).unwrap();
+            assert_eq!(lifted, chunk, "{version} {big_endian}");
+            assert_eq!(encode_legacy_spr(&lifted).unwrap(), bytes);
+        }
+    }
+
+    // The depth companion of a 503 set (frame 2 of 4) and of a 506 set (frame
+    // 1 of 5) gives its colour frame depth; the other frames hold other values.
+    let frames = legacy_frames();
+    let (colour, small, depth) = (frames[0].clone(), frames[1].clone(), frames[2].clone());
+    let other = |c: u8| legacy_frame(1, 1, 0, &[vec![Some(c); 2], vec![None, Some(c)]]);
+    for (version, frames) in [
+        (503, vec![colour.clone(), small, depth.clone(), other(31)]),
+        (506, vec![colour, depth, other(41), other(42), other(43)]),
+    ] {
+        let chunk = LegacySprChunk {
+            id: 300,
+            label: "Set".into(),
+            version,
+            default_palette: 7,
+            big_endian: true,
+            frames,
+        };
+        let bytes = encode_legacy_spr(&chunk).unwrap();
+        let set = LegacySpriteSet::parse(&bytes).unwrap();
+        assert_eq!(set.depth_frame(0), Some(if version == 503 { 2 } else { 1 }));
+        let palette = Palette((0..=255u8).map(|i| [i, i, i]).collect());
+        let drawn = set.decode_drawn(&bytes, 0, &palette).unwrap();
+        assert_eq!((drawn.x, drawn.y, drawn.width), (-3, 2, 300), "{version}");
+        assert_eq!(drawn.flags & 2, 2, "{version}");
+        // Row 4's 14 depth bytes of 200, then no depth (255).
+        assert_eq!(
+            drawn.depth[4 * 300..4 * 300 + 15],
+            [[200; 14].as_slice(), &[255]].concat(),
+            "{version}"
+        );
+        // Row 3's companion bytes are 255: the depth blitter draws nothing.
+        assert_eq!(drawn.rgba[(3 * 300 + 4) * 4 + 3], 0, "{version}");
+        // Row 4's colour pixels are drawn with their own indices.
+        assert_eq!(drawn.rgba[(4 * 300) * 4..(4 * 300) * 4 + 4], [4, 4, 4, 255]);
+        assert_eq!(lift_legacy_spr(300, "Set", &bytes).unwrap(), chunk);
+    }
+}
+
+#[test]
+fn legacy_spr_rows_follow_the_shipped_layout_and_bad_sets_are_refused() {
+    let chunk = LegacySprChunk {
+        id: 300,
+        label: "Set".into(),
+        version: 504,
+        default_palette: 7,
+        big_endian: false,
+        frames: vec![legacy_frame(
+            0,
+            0,
+            0,
+            &[
+                // Transparent tail: no command after the last opaque pixel.
+                vec![Some(1), Some(2), Some(3), None, None],
+                // A uniform segment under 16 pixels is a literal...
+                vec![Some(5); 15],
+                // ...and from 16 a fill.
+                vec![Some(5); 16],
+                // A run of 8 inside a mixed segment is a fill; of 7, not.
+                [vec![Some(1)], vec![Some(6); 8], vec![Some(2); 7]].concat(),
+            ]
+            .iter()
+            .map(|r| [r.clone(), vec![None; 16 - r.len()]].concat())
+            .collect::<Vec<_>>(),
+        )],
+    };
+    let bytes = encode_legacy_spr(&chunk).unwrap();
+    let rows = &bytes[16 + 10..];
+    let expected: Vec<u8> = [
+        &[4, 8, 3, 3, 1, 2, 3, 0][..],
+        &[4, 20, 3, 15][..],
+        &[5; 15][..],
+        &[0][..],
+        &[4, 6, 2, 16, 5, 5][..],
+        &[4, 20, 3, 1, 1, 0, 2, 8, 6, 6, 3, 7][..],
+        &[2; 7][..],
+        &[0, 5, 0][..],
+    ]
+    .concat();
+    assert_eq!(rows, expected);
+    assert_eq!(lift_legacy_spr(300, "Set", &bytes).unwrap(), chunk);
+
+    let mut bad = chunk.clone();
+    for version in [500, 507] {
+        bad.version = version;
+        assert!(encode_legacy_spr(&bad).is_err(), "{version}");
+    }
+    bad.version = 501;
+    assert!(encode_legacy_spr(&bad).is_err(), "501 with a palette word");
+    bad.default_palette = u32::MAX;
+    assert!(encode_legacy_spr(&bad).is_ok());
+    assert!(lift_legacy_spr(300, "Set", &bytes[..20]).is_err());
+
+    // Malformed frames are refused, not read past: a frame of 8 or 9 bytes
+    // (the rectangle, without or with half the word after it), a long row cut
+    // inside its 16-bit length, and an odd literal without its pad.
+    let one_row = |row: Vec<Option<u8>>| {
+        encode_legacy_spr(&legacy_set(legacy_frame(0, 0, 0, &[row]))).unwrap()
+    };
+    let short = one_row(vec![Some(1), Some(2), Some(3)]);
+    assert_eq!(short[16 + 10..], [4, 8, 3, 3, 1, 2, 3, 0, 5, 0]);
+    assert!(lift_legacy_spr(300, "Set", &short).is_ok());
+    for len in [16 + 8, 16 + 9] {
+        assert!(lift_legacy_spr(300, "Set", &short[..len]).is_err(), "{len}");
+    }
+    let unpadded = [&short[..16 + 10], &[4, 7, 3, 3, 1, 2, 3, 5, 0]].concat();
+    assert!(lift_legacy_spr(300, "Set", &unpadded).is_err());
+    let long = one_row((0..300).map(|i| Some((i % 7) as u8)).collect());
+    assert_eq!(long[16 + 10..16 + 14], [4, 2, 5, 255]);
+    assert!(lift_legacy_spr(300, "Set", &long).is_ok());
+    assert!(lift_legacy_spr(300, "Set", &long[..16 + 15]).is_err());
+}
+
+/// A one-frame little-endian version 504 set.
+fn legacy_set(frame: LegacySprFrame) -> LegacySprChunk {
+    LegacySprChunk {
+        id: 300,
+        label: "Set".into(),
+        version: 504,
+        default_palette: 7,
+        big_endian: false,
+        frames: vec![frame],
+    }
+}
+
+#[test]
+fn legacy_spr_edge_frames_counts_past_255_and_long_rows_round_trip() {
+    let round_trip = |chunk: &LegacySprChunk| {
+        let bytes = encode_legacy_spr(chunk).unwrap();
+        assert_eq!(&lift_legacy_spr(300, "Set", &bytes).unwrap(), chunk);
+        bytes
+    };
+    let frame = |x: i16, y: i16, width: u16, pixels: Vec<Option<u8>>| LegacySprFrame {
+        x,
+        y,
+        width,
+        height: if width == 0 {
+            3
+        } else {
+            (pixels.len() / usize::from(width)) as u16
+        },
+        flags: 0,
+        pixels,
+    };
+
+    // Zero width and zero height.
+    round_trip(&legacy_set(frame(2, 2, 0, Vec::new())));
+    round_trip(&legacy_set(frame(2, 2, 5, Vec::new())));
+
+    // A rectangle whose right or bottom edge passes i16::MAX is refused.
+    assert!(encode_legacy_spr(&legacy_set(frame(32_765, 0, 3, vec![Some(1); 3]))).is_err());
+    assert!(encode_legacy_spr(&legacy_set(frame(0, 32_767, 1, vec![Some(1)]))).is_err());
+    round_trip(&legacy_set(frame(32_764, -5, 3, vec![Some(1); 3])));
+
+    // 300 empty rows, then a row of a 300-pixel transparent run and a fill of
+    // 600: every count splits at 255.
+    let mut pixels = vec![None; 900 * 300];
+    pixels.extend([vec![None; 300], vec![Some(4); 600]].concat());
+    let bytes = round_trip(&legacy_set(frame(0, 0, 900, pixels)));
+    let rows = &bytes[16 + 10..];
+    assert_eq!(rows[..4], [9, 255, 9, 45]);
+    assert_eq!(
+        rows[4..],
+        [
+            4, 18, 1, 255, 1, 45, 2, 255, 4, 4, 2, 255, 4, 4, 2, 90, 4, 4, 5, 0
+        ]
+    );
+
+    // A row the shipped layout would write past the 16-bit row length (uniform
+    // 3-pixel segments as literals) falls back to fills and still round-trips.
+    let pattern = [Some(7), None, Some(8), Some(8), Some(8), None];
+    let row: Vec<Option<u8>> = pattern.iter().copied().cycle().take(30_000).collect();
+    round_trip(&legacy_set(frame(0, 0, 30_000, row)));
+    // A row too long in any layout is refused, not truncated.
+    let row: Vec<Option<u8>> = [Some(1), None]
+        .iter()
+        .copied()
+        .cycle()
+        .take(32_000)
+        .collect();
+    assert!(encode_legacy_spr(&legacy_set(frame(0, 0, 32_000, row))).is_err());
+    // A row only the previous layout writes short enough (runs of 6 inside
+    // mixed segments, which the shipped layout keeps in literals) still
+    // round-trips.
+    let pattern = [
+        [Some(1), None, Some(1), None, Some(1), None].as_slice(),
+        &[Some(2); 6],
+        &[Some(3), None],
+    ]
+    .concat();
+    let row: Vec<Option<u8>> = pattern.iter().copied().cycle().take(30_800).collect();
+    round_trip(&legacy_set(frame(0, 0, 30_800, row)));
+
+    // A set past 16 megapixels over its frames is refused by the encoder
+    // before its pixels are read, and by the lift before it keeps them.
+    let huge = LegacySprFrame {
+        x: 0,
+        y: 0,
+        width: 4096,
+        height: 4096,
+        flags: 0,
+        pixels: Vec::new(),
+    };
+    let mut chunk = legacy_set(huge.clone());
+    chunk.frames.push(huge);
+    let error = encode_legacy_spr(&chunk).unwrap_err().to_string();
+    assert!(error.contains("16 megapixels over its frames"), "{error}");
+    // Two transparent 4096x4096 frames: each row run is command 9.
+    let mut frame_bytes = Vec::new();
+    for word in [0u16, 0, 4096, 4096, 0] {
+        frame_bytes.extend_from_slice(&word.to_le_bytes());
+    }
+    for _ in 0..16 {
+        frame_bytes.extend_from_slice(&[9, 255]);
+    }
+    frame_bytes.extend_from_slice(&[9, 16, 5, 0]);
+    let mut bytes = Vec::new();
+    for word in [504u32, 2, 7, 20, 20 + frame_bytes.len() as u32] {
+        bytes.extend_from_slice(&word.to_le_bytes());
+    }
+    bytes.extend_from_slice(&frame_bytes);
+    bytes.extend_from_slice(&frame_bytes);
+    // One such frame is within the budget.
+    let one = [
+        [504u32, 1, 7, 16].map(u32::to_le_bytes).concat(),
+        frame_bytes.clone(),
+    ]
+    .concat();
+    assert_eq!(
+        lift_legacy_spr(300, "Set", &one).unwrap().frames[0]
+            .pixels
+            .len(),
+        4096 * 4096
+    );
+    let error = lift_legacy_spr(300, "Set", &bytes).unwrap_err().to_string();
+    assert!(error.contains("16 megapixels over its frames"), "{error}");
 }
 
 #[test]

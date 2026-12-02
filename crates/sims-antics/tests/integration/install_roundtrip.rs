@@ -9,17 +9,18 @@
 
 use sims_antics::compile::compile_antics;
 use sims_antics::encode::{
-    encode_bcon, encode_bhav, encode_objd, encode_objf, encode_slot, encode_string_table,
-    encode_ttab,
+    encode_bcon, encode_bhav, encode_dgrp, encode_legacy_spr, encode_objd, encode_objf,
+    encode_slot, encode_string_table, encode_ttab,
 };
 use sims_antics::lift::{
-    format_bcon_antics, format_bhav_antics, lift_bcon, lift_bhav, lift_objd, lift_objf, lift_slot,
-    lift_string_table, lift_ttab,
+    format_bcon_antics, format_bhav_antics, lift_bcon, lift_bhav, lift_dgrp, lift_legacy_spr,
+    lift_objd, lift_objf, lift_slot, lift_string_table, lift_ttab,
 };
 use sims_content::{ArchivePool, Index, Install};
 use sims_formats::behavior::{Behavior, InteractionTable, ObjectDefinition};
 use sims_formats::execution::{ObjectFunctions, Slots, constants};
 use sims_formats::iff::{DELETED, Iff};
+use sims_formats::sprite::{DrawGroup, LegacySpriteSet};
 use sims_formats::strings::StringTable;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -84,6 +85,10 @@ fn complete_collection_in_memory_chunk_roundtrip_parity() {
     let mut ttab_before_version_6 = 0usize;
     let mut slot_versions = BTreeSet::new();
     let mut str_formats = BTreeSet::new();
+    let mut dgrp_versions: BTreeMap<u16, usize> = BTreeMap::new();
+    let mut dgrp_types: BTreeMap<i16, usize> = BTreeMap::new();
+    let mut spr_versions: BTreeMap<(u32, bool), usize> = BTreeMap::new();
+    let mut spr_byte_identical = 0usize;
 
     for resource in &index.resources {
         let name = resource.name();
@@ -318,6 +323,73 @@ fn complete_collection_in_memory_chunk_roundtrip_parity() {
                     assert_bytes_equal(&encoded, data, &format!("{loc} OBJf #{}", chunk.id));
                     s.compared += 1;
                 }
+                b"DGRP" => {
+                    let s = stats.entry("DGRP").or_default();
+                    s.attempted += 1;
+                    let Ok(loaded) = DrawGroup::load(data) else {
+                        s.reader_rejected += 1;
+                        continue;
+                    };
+                    let lifted = match lift_dgrp(chunk.id, &chunk.label, data) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            s.unexpected_skips += 1;
+                            unexpected_notes.push(format!("{loc} DGRP #{}: {e}", chunk.id));
+                            continue;
+                        }
+                    };
+                    *dgrp_versions.entry(lifted.version).or_default() += 1;
+                    if lifted.version < 20003 {
+                        for sprite in lifted.views.iter().flat_map(|v| &v.sprites) {
+                            *dgrp_types.entry(sprite.kind).or_default() += 1;
+                        }
+                    }
+                    let encoded = encode_dgrp(&lifted).expect("encode_dgrp failed");
+                    assert_bytes_equal(&encoded, data, &format!("{loc} DGRP #{}", chunk.id));
+                    // What 1.91 loads from the re-encoded chunk is what it
+                    // loads from the shipped one.
+                    let reloaded = DrawGroup::load(&encoded).expect("re-encoded DGRP load");
+                    assert_eq!(
+                        format!("{:?}", reloaded.views),
+                        format!("{:?}", loaded.views),
+                        "{loc} DGRP #{} loads differently",
+                        chunk.id
+                    );
+                    s.compared += 1;
+                }
+                b"SPR#" => {
+                    let s = stats.entry("SPR#").or_default();
+                    s.attempted += 1;
+                    if LegacySpriteSet::parse(data).is_err() {
+                        s.reader_rejected += 1;
+                        continue;
+                    }
+                    let lifted = match lift_legacy_spr(chunk.id, &chunk.label, data) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            s.unexpected_skips += 1;
+                            unexpected_notes.push(format!("{loc} SPR# #{}: {e}", chunk.id));
+                            continue;
+                        }
+                    };
+                    *spr_versions
+                        .entry((lifted.version, lifted.big_endian))
+                        .or_default() += 1;
+                    let encoded = encode_legacy_spr(&lifted).expect("encode_legacy_spr failed");
+                    if encoded == data {
+                        spr_byte_identical += 1;
+                    }
+                    // The re-encoded set lifts to the same frames, origins,
+                    // version, byte order and palette.
+                    let relifted = lift_legacy_spr(chunk.id, &chunk.label, &encoded)
+                        .expect("re-encoded SPR# lift");
+                    assert!(
+                        relifted == lifted,
+                        "{loc} SPR# #{} lifts differently after re-encoding",
+                        chunk.id
+                    );
+                    s.compared += 1;
+                }
                 _ => {}
             }
         }
@@ -339,7 +411,8 @@ fn complete_collection_in_memory_chunk_roundtrip_parity() {
          BHAV .antics text={bhav_text_roundtrips} (nonstandard_targets={bhav_text_skipped_invalid_targets}, \
          formats={bhav_formats:?}, distinct_primitives={}) | \
          STR formats={str_formats:?} | TTAB compressed={ttab_compressed_count} before_v6={ttab_before_version_6} versions={ttab_versions:?} | \
-         SLOT versions={slot_versions:?}",
+         SLOT versions={slot_versions:?} | DGRP versions={dgrp_versions:?} types={dgrp_types:?} | \
+         SPR# (version, big_endian)={spr_versions:?} byte_identical={spr_byte_identical}",
         summary.join(" | "),
         primitive_opcodes.len()
     );
@@ -391,6 +464,40 @@ fn complete_collection_in_memory_chunk_roundtrip_parity() {
     assert!(
         ttab_before_version_6 >= 42,
         "expected >= 42 TTABs before version 6, got {ttab_before_version_6}"
+    );
+    // Every DGRP and SPR# the readers see is lifted: none is skipped as
+    // reader-rejected, so the counts below cover the whole install.
+    for tag in ["DGRP", "SPR#"] {
+        let s = &stats[tag];
+        assert_eq!(s.reader_rejected, 0, "{tag} chunks rejected by the reader");
+        assert_eq!(s.compared, s.attempted, "{tag} chunks not compared");
+    }
+    // Every 16-bit DGRP keeps its sprite type words, so each one re-encodes
+    // byte for byte, and loads (0x4079d9) as the shipped chunk does.
+    assert!(get("DGRP") >= 20_000);
+    assert!(
+        [20000, 20001, 20003, 20004]
+            .iter()
+            .all(|v| dgrp_versions.contains_key(v)),
+        "expected DGRP versions 20000, 20001, 20003 and 20004, saw {dgrp_versions:?}"
+    );
+    assert!(
+        dgrp_types.contains_key(&-3) && dgrp_types.contains_key(&-5),
+        "expected 16-bit DGRP sprite types -3 and -5, saw {dgrp_types:?}"
+    );
+    // Every SPR# lifts and re-lifts unchanged. All but one re-encode byte for
+    // byte: one big-endian version 503 set stores an 8-pixel segment of one
+    // colour as a fill, where every other shipped set writes such a segment
+    // as a literal.
+    assert!(get("SPR#") >= 700);
+    assert!(
+        spr_versions.contains_key(&(503, true)) && spr_versions.contains_key(&(504, false)),
+        "expected SPR# versions 503 (big-endian) and 504, saw {spr_versions:?}"
+    );
+    assert!(
+        get("SPR#") - spr_byte_identical <= 1,
+        "expected all but 1 SPR# to re-encode byte for byte, got {spr_byte_identical} of {}",
+        get("SPR#")
     );
     assert!(get("SLOT") >= 500);
     assert!(get("OBJD") >= 1_000);
