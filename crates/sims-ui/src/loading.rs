@@ -446,13 +446,25 @@ impl LoadingStrings {
             let Some(chunk) = iff.get(b"STR#", id) else {
                 return Ok(Vec::new());
             };
-            let table = StringTable::parse(iff.data(chunk)).map_err(Error::Format)?;
-            Ok((0..table.entries.len())
+            let table = StringTable::parse_chunk(iff.data(chunk), iff.resource_flags(chunk))
+                .map_err(Error::Format)?;
+            let in_language = |wanted: u8| -> Vec<&str> {
+                table
+                    .entries
+                    .iter()
+                    .filter(|entry| entry.language == wanted)
+                    .map(|entry| entry.text.as_str())
+                    .collect()
+            };
+            let local = in_language(language);
+            let english = in_language(1);
+            let count = local.len().max(english.len());
+            Ok((0..count)
                 .filter_map(|i| {
-                    table
-                        .get(i, language)
-                        .or_else(|| table.get(i, 1))
-                        .map(str::trim)
+                    local
+                        .get(i)
+                        .or_else(|| english.get(i))
+                        .map(|s| s.trim())
                         .filter(|s| !s.is_empty())
                         .map(str::to_owned)
                 })

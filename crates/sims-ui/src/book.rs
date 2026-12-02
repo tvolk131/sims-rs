@@ -148,7 +148,7 @@ impl BookStrings {
             && let Ok(bytes) = std::fs::read(&path)
             && let Ok(iff) = Iff::parse(bytes)
             && let Some(chunk) = iff.get(b"STR#", MAGIC_BOOK_STR)
-            && let Ok(table) = StringTable::parse(iff.data(chunk))
+            && let Ok(table) = StringTable::parse_chunk(iff.data(chunk), iff.resource_flags(chunk))
         {
             if let Some(s) = read_table_entry(&table, 0, language) {
                 strings.spellbook_title_template = s;
@@ -170,7 +170,7 @@ impl BookStrings {
             && let Ok(bytes) = std::fs::read(&path)
             && let Ok(iff) = Iff::parse(bytes)
             && let Some(chunk) = iff.get(b"STR#", DIALOG_LABELS_STR)
-            && let Ok(table) = StringTable::parse(iff.data(chunk))
+            && let Ok(table) = StringTable::parse_chunk(iff.data(chunk), iff.resource_flags(chunk))
             && let Some(ok) = read_table_entry(&table, 0, language)
         {
             strings.close = ok;
@@ -214,6 +214,265 @@ impl BookStrings {
     }
 }
 
+/// Native `cWinMagicBookDlg` book mode (`[0x6f3900]`, `0x5109a1..0x5109dd`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MagicBookMode {
+    /// Mode `0`: Child Charm Book (`!is_cookbook` and caller age `data[58]` is
+    /// nonzero and `< 18`). Displays `STR# 13` titles + `STR# 9` descriptions
+    /// (9 pages ordered by `MagicMasterSpells.iff` `STR# 16`).
+    KidCharmBook,
+    /// Mode `1`: Adult Spellbook (`!is_cookbook` and adult/no-caller). Displays
+    /// `STR# 12` titles + `STR# 8` descriptions (22 slots skipping slot `12`,
+    /// ordered by `MagicMasterSpells.iff` `STR# 15`).
+    AdultSpellBook,
+    /// Mode `2`: Cookbook (`is_cookbook == true`). Displays `STR# 14` titles +
+    /// `STR# 10` descriptions (9 slots `1..=9`, with secret recipes gated by
+    /// magic history).
+    Cookbook,
+}
+
+impl MagicBookMode {
+    /// Selects the 1.91 book mode (`0x5109a1..0x5109dd`) from `is_cookbook` and
+    /// the calling Sim's age word (`person.data[58]`).
+    pub const fn for_caller(is_cookbook: bool, caller_age: Option<i16>) -> Self {
+        if is_cookbook {
+            Self::Cookbook
+        } else if let Some(age) = caller_age
+            && age != 0
+            && age < 18
+        {
+            Self::KidCharmBook
+        } else {
+            Self::AdultSpellBook
+        }
+    }
+}
+
+/// Expansion bitmask and family magic-history unlock options for
+/// [`load_magic_book_entries_for`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MagicBookOptions {
+    /// Installed expansion pack bitmask (`Install::expansions.0`; bit `0x20` =
+    /// Unleashed, bit `0x40` = Superstar, `0x4ec77f` / `0x4ec79e`).
+    pub expansions_mask: u8,
+    /// Six family magic-history bitfield words (`World::magic_history`,
+    /// `FAMI v9` / Magic Controller attributes `0..6`).
+    pub magic_history: [i16; 6],
+    /// When `true` (native live gameplay, `0x5117dc..0x511b40`), spells and
+    /// charms not yet recorded in `magic_history` display the localized locked
+    /// placeholder string from `GameData/magic.iff`, and secret Cookbook
+    /// recipes (`4` and `9`) are hidden until crafted (`0x4ec7a9..0x4ec7c3`).
+    pub mask_locked: bool,
+}
+
+impl Default for MagicBookOptions {
+    fn default() -> Self {
+        Self {
+            expansions_mask: 0xff,
+            magic_history: [0; 6],
+            mask_locked: false,
+        }
+    }
+}
+
+/// Tests whether a spell, charm, or recipe has been made according to the six
+/// family magic-history words (`0x511775` -> `Global.far` BHAV `#0x1f0` ->
+/// Magic Controller BHAV `#0x1005`).
+///
+/// Categories match native `0x511775(entry_id, category)`:
+/// - `0`: Adult spells/charms (`1..=15` in `words[0]`, `16..=31` in `words[1]`)
+/// - `1`: Kid charms (`1..=16` in `words[2]`)
+/// - `2`: Secondary magic flags (`1..=16` in `words[3]`)
+/// - `3`: Baker's Oven recipes (`1..=16` in `words[5]`)
+/// - `4`: Nectar Press recipes (`1..=16` in `words[4]`)
+pub fn magic_history_has_made(words: [i16; 6], category: u8, entry_id: usize) -> bool {
+    if entry_id == 0 {
+        return false;
+    }
+    let (word_idx, bit) = match category {
+        0 if entry_id <= 15 => (0usize, entry_id - 1),
+        0 if entry_id <= 31 => (1usize, entry_id - 16),
+        1 if entry_id <= 16 => (2usize, entry_id - 1),
+        2 if entry_id <= 16 => (3usize, entry_id - 1),
+        3 if entry_id <= 16 => (5usize, entry_id - 1),
+        4 if entry_id <= 16 => (4usize, entry_id - 1),
+        _ => return false,
+    };
+    let mask = 1u16 << (bit as u32);
+    ((words[word_idx] as u16) & mask) != 0
+}
+
+/// `ExpansionPack7/ExpansionPack7.far` `MagicMasterSpells.iff` page-order tables
+/// (`0x4ec71c`: `STR# 15` adult order, `0x4ec72b`: `STR# 16` kid order).
+const ADULT_ORDER_STR: u16 = 15;
+const KID_ORDER_STR: u16 = 16;
+/// `MagicMasterSpells.iff` BHAV `#0x1005` (`Has Made Spell/Recipe?`, called by
+/// `0x511775` -> `Global.iff` BHAV `#0x01f0`).
+const HAS_MADE_BHAV: u16 = 0x1005;
+const EP_UNLEASHED_BIT: u8 = 0x20;
+const EP_SUPERSTAR_BIT: u8 = 0x40;
+/// 0-based placeholder index for locked Adult Spells in `magic.iff` `STR# 12`
+/// and `STR# 8` (`0x511867`: 1-based `0x19` = 25 -> 0-based 24).
+const ADULT_LOCKED_SPELL_IDX: usize = 24;
+
+/// Runtime schema extracted from `MagicMasterSpells.iff` (`OBJD` GUID +
+/// BHAV `#0x1005` `Set to Next` object-presence GUIDs) so live lot unlock
+/// checks match `0x511775` -> `Global` `#0x01f0` -> `#0x1005` without
+/// hardcoding content GUIDs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MagicControllerSchema {
+    /// GUID of the lot's Magic Controller object (`MagicMasterSpells.iff` `OBJD`).
+    pub controller_guid: u32,
+    /// Spellbook object GUIDs required on the lot for categories `0..=2`
+    /// (`Local 0 <= 2` branch of BHAV `#0x1005`).
+    pub spellbook_guids: Vec<u32>,
+    /// Cookbook object GUIDs required on the lot for categories `3..=4`
+    /// (`Local 0 > 2` branch of BHAV `#0x1005`).
+    pub cookbook_guids: Vec<u32>,
+}
+
+impl MagicControllerSchema {
+    /// Evaluates the six effective magic-history bitfield words from the live
+    /// lot's objects, matching `Global.iff` BHAV `#0x01f0` and
+    /// `MagicMasterSpells.iff` BHAV `#0x1005`:
+    /// - If no live Magic Controller exists on the lot, returns `[0; 6]`.
+    /// - Otherwise reads the controller's live `attributes[0..6]`.
+    /// - Categories `0..=2` (`words[0..4]`) require a matching spellbook object
+    ///   on the lot; empty `spellbook_guids` never bypasses the check.
+    /// - Categories `3..=4` (`words[4..6]`) require a matching cookbook object
+    ///   on the lot; empty `cookbook_guids` never bypasses the check.
+    pub fn effective_magic_history<'a>(
+        &self,
+        objects: impl IntoIterator<Item = (u32, &'a [i16])>,
+    ) -> [i16; 6] {
+        let mut controller_attrs: Option<[i16; 6]> = None;
+        let mut has_spellbook = false;
+        let mut has_cookbook = false;
+        for (guid, attrs) in objects {
+            if controller_attrs.is_none() && guid == self.controller_guid {
+                let mut words = [0i16; 6];
+                for (slot, word) in words.iter_mut().enumerate() {
+                    if let Some(&v) = attrs.get(slot) {
+                        *word = v;
+                    }
+                }
+                controller_attrs = Some(words);
+            }
+            if !has_spellbook && self.spellbook_guids.contains(&guid) {
+                has_spellbook = true;
+            }
+            if !has_cookbook && self.cookbook_guids.contains(&guid) {
+                has_cookbook = true;
+            }
+        }
+        let Some(mut words) = controller_attrs else {
+            return [0; 6];
+        };
+        if !has_spellbook {
+            words[0..4].fill(0);
+        }
+        if !has_cookbook {
+            words[4..6].fill(0);
+        }
+        words
+    }
+}
+
+/// Loads the live Magic Controller & book object-presence schema from the
+/// install's `MagicMasterSpells.iff` (`OBJD` + BHAV `#0x1005`).
+pub fn load_magic_controller_schema(install: &Install) -> Option<MagicControllerSchema> {
+    let iff = load_master_spells_iff(install)?;
+    parse_magic_controller_schema(&iff)
+}
+
+/// Parses [`MagicControllerSchema`] from raw `MagicMasterSpells.iff` chunks.
+pub fn parse_magic_controller_schema(iff: &Iff) -> Option<MagicControllerSchema> {
+    let objd = iff.chunks.iter().find(|c| c.kind() == "OBJD")?;
+    let data = iff.data(objd);
+    if data.len() < 0x20 {
+        return None;
+    }
+    let controller_guid = u32::from_le_bytes(data[0x1c..0x20].try_into().ok()?);
+
+    let mut spellbook_guids = Vec::new();
+    let mut cookbook_guids = Vec::new();
+    if let Some(bhav) = iff.get(b"BHAV", HAS_MADE_BHAV) {
+        let body = iff.data(bhav);
+        if let Some(insts) = parse_bhav_instructions(body) {
+            // Find the category guard `Local 0 <= Literal 2` (`op == 0x0002`,
+            // lhs = Local 0 [0,0], rhs = Literal 2 [2,0], op = 0x0f <=,
+            // lhs_scope = 0x19 local, rhs_scope = 0x07 literal).
+            if let Some((_, true_target, false_target, _)) = insts.iter().find(|&&(op, _, _, d)| {
+                op == 0x0002 && d == [0x00, 0x00, 0x02, 0x00, 0x00, 0x0f, 0x19, 0x07]
+            }) {
+                collect_set_to_next_guids(&insts, *true_target, &mut spellbook_guids);
+                collect_set_to_next_guids(&insts, *false_target, &mut cookbook_guids);
+            }
+        }
+    }
+
+    if spellbook_guids.is_empty() || cookbook_guids.is_empty() {
+        return None;
+    }
+
+    Some(MagicControllerSchema {
+        controller_guid,
+        spellbook_guids,
+        cookbook_guids,
+    })
+}
+
+type BhavInst = (u16, u8, u8, [u8; 8]);
+
+fn parse_bhav_instructions(body: &[u8]) -> Option<Vec<BhavInst>> {
+    if body.len() < 12 {
+        return None;
+    }
+    let format = u16::from_le_bytes([body[0], body[1]]);
+    let (count, mut pos) = match format {
+        0x8000 => (u16::from_le_bytes([body[2], body[3]]) as usize, 12usize),
+        0x8001 | 0x8002 => (u16::from_le_bytes([body[2], body[3]]) as usize, 12usize),
+        0x8003 if body.len() >= 13 => (
+            u32::from_le_bytes(body[8..12].try_into().ok()?) as usize,
+            13usize,
+        ),
+        _ => return None,
+    };
+    let mut out = Vec::with_capacity(count.min(256));
+    for _ in 0..count {
+        if pos + 12 > body.len() {
+            break;
+        }
+        let op = u16::from_le_bytes([body[pos], body[pos + 1]]);
+        let tt = body[pos + 2];
+        let ft = body[pos + 3];
+        let mut data = [0u8; 8];
+        data.copy_from_slice(&body[pos + 4..pos + 12]);
+        out.push((op, tt, ft, data));
+        pos += 12;
+    }
+    Some(out)
+}
+
+fn collect_set_to_next_guids(insts: &[BhavInst], start: u8, out: &mut Vec<u32>) {
+    let mut cur = start;
+    let mut steps = 0usize;
+    while (cur as usize) < insts.len() && steps < 16 {
+        steps += 1;
+        let (op, _, ft, data) = insts[cur as usize];
+        // `op == 0x001f` (`Set to Next`) with mode `0x84` (object of GUID in `data[0..4]`).
+        if op == 0x001f && (data[4] & 0x7f) == 0x04 {
+            let guid = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+            if !out.contains(&guid) {
+                out.push(guid);
+            }
+            cur = ft;
+        } else {
+            break;
+        }
+    }
+}
+
 /// One spell, charm, or recipe loaded from `GameData/magic.iff`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MagicCatalogEntry {
@@ -222,115 +481,261 @@ pub struct MagicCatalogEntry {
     pub description: String,
     pub is_child: bool,
     pub category: BookArtCategory,
+    /// `true` when `mask_locked` was enabled and the family has not yet made
+    /// this spell/charm, so `title` and `description` hold the localized locked
+    /// placeholder from `GameData/magic.iff`.
+    pub locked: bool,
 }
 
-/// Loads the installed Spellbook (`is_cookbook == false`) or Cookbook
-/// (`is_cookbook == true`) catalog directly from `GameData/magic.iff`.
+/// Loads the installed Adult Spellbook (`is_cookbook == false`) or Cookbook
+/// (`is_cookbook == true`) catalog directly from `GameData/magic.iff` with all
+/// entries unlocked.
 pub fn load_magic_book_entries(
     install: &Install,
     is_cookbook: bool,
     language: u8,
 ) -> Result<Vec<MagicCatalogEntry>> {
+    let mode = if is_cookbook {
+        MagicBookMode::Cookbook
+    } else {
+        MagicBookMode::AdultSpellBook
+    };
+    let options = MagicBookOptions {
+        expansions_mask: install.expansions.0,
+        magic_history: [0; 6],
+        mask_locked: false,
+    };
+    load_magic_book_entries_for(install, mode, options, language)
+}
+
+/// Loads the 1.91 `cWinMagicBookDlg` catalog for `mode` using authentic page
+/// ordering (`MagicMasterSpells.iff` `STR# 15`/`16`), expansion & secret-recipe
+/// filtering (`0x4ec742..0x4ec7e2`), and locked-entry placeholder substitution
+/// (`0x5117dc..0x511c13`).
+pub fn load_magic_book_entries_for(
+    install: &Install,
+    mode: MagicBookMode,
+    options: MagicBookOptions,
+    language: u8,
+) -> Result<Vec<MagicCatalogEntry>> {
     let path = install.file("GameData/magic.iff").map_err(Error::Content)?;
     let bytes = std::fs::read(&path).map_err(Error::Io)?;
     let iff = Iff::parse(bytes).map_err(Error::Format)?;
-    let mut out = Vec::new();
-    if is_cookbook {
-        collect_magic_pairs(
-            &iff,
-            COOKBOOK_TITLES_STR,
-            COOKBOOK_DESC_STR,
-            language,
-            false,
-            true,
-            &mut out,
-        );
-    } else {
-        collect_magic_pairs(
-            &iff,
-            SPELL_TITLES_STR,
-            SPELL_DESC_STR,
-            language,
-            false,
-            false,
-            &mut out,
-        );
-        collect_magic_pairs(
-            &iff,
-            KID_CHARM_TITLES_STR,
-            KID_CHARM_DESC_STR,
-            language,
-            true,
-            false,
-            &mut out,
-        );
-    }
-    Ok(out)
+    let order_iff = load_master_spells_iff(install);
+    Ok(collect_magic_book_entries(
+        &iff,
+        order_iff.as_ref(),
+        mode,
+        options,
+        language,
+    ))
 }
 
-fn collect_magic_pairs(
-    iff: &Iff,
-    titles_id: u16,
-    descs_id: u16,
-    language: u8,
-    is_child: bool,
-    is_cookbook: bool,
-    out: &mut Vec<MagicCatalogEntry>,
-) {
-    let Some(t_chunk) = iff.get(b"STR#", titles_id) else {
-        return;
-    };
-    let Ok(titles) = StringTable::parse(iff.data(t_chunk)) else {
-        return;
-    };
-    let descs = iff
-        .get(b"STR#", descs_id)
-        .and_then(|c| StringTable::parse(iff.data(c)).ok());
-
-    // Entry 0 in each `magic.iff` table is the placeholder / intro header.
-    for idx in 1..titles.entries.len() {
-        let Some(title) = read_table_entry(&titles, idx, language) else {
-            continue;
-        };
-        let lower = title.to_ascii_lowercase();
-        if lower.contains("tbd")
-            || lower == "not used"
-            || lower == "unknown spell"
-            || lower == "unknown charm"
-            || lower == "unknown magic"
+fn load_master_spells_iff(install: &Install) -> Option<Iff> {
+    for rel in [
+        "ExpansionPack7/MagicMasterSpells.iff",
+        "GameData/MagicMasterSpells.iff",
+    ] {
+        if let Ok(path) = install.file(rel)
+            && let Ok(bytes) = std::fs::read(&path)
+            && let Ok(iff) = Iff::parse(bytes)
         {
+            return Some(iff);
+        }
+    }
+    let far_path = install.file("ExpansionPack7/ExpansionPack7.far").ok()?;
+    let (members, _) = sims_content::far_members(&far_path).ok()?;
+    let member = members.into_iter().find(|m| {
+        let base = m.name.rsplit(['\\', '/']).next().unwrap_or(m.name.as_str());
+        base.eq_ignore_ascii_case("MagicMasterSpells.iff")
+    })?;
+    let size = usize::try_from(member.size).ok()?;
+    let mut file = std::fs::File::open(&far_path).ok()?;
+    std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(member.offset)).ok()?;
+    let mut bytes = vec![0u8; size];
+    std::io::Read::read_exact(&mut file, &mut bytes).ok()?;
+    Iff::parse(bytes).ok()
+}
+
+fn parse_order_table(order_iff: Option<&Iff>, table_id: u16, language: u8) -> Vec<Option<usize>> {
+    let Some(iff) = order_iff else {
+        return Vec::new();
+    };
+    let Some(chunk) = iff.get(b"STR#", table_id) else {
+        return Vec::new();
+    };
+    let Ok(table) = StringTable::parse_chunk(iff.data(chunk), iff.resource_flags(chunk)) else {
+        return Vec::new();
+    };
+    let count = table
+        .entries
+        .iter()
+        .filter(|e| e.language == language)
+        .count()
+        .max(table.entries.iter().filter(|e| e.language == 1).count());
+    (0..count)
+        .map(|idx| {
+            read_table_entry(&table, idx, language)
+                .and_then(|s| s.trim().parse::<usize>().ok())
+                .filter(|&n| n > 0)
+        })
+        .collect()
+}
+
+/// Pure catalog builder exposed for unit tests over synthetic IFF bytes.
+pub fn collect_magic_book_entries(
+    magic_iff: &Iff,
+    order_iff: Option<&Iff>,
+    mode: MagicBookMode,
+    options: MagicBookOptions,
+    language: u8,
+) -> Vec<MagicCatalogEntry> {
+    let (titles_id, descs_id, max_slots, order_table_id) = match mode {
+        MagicBookMode::KidCharmBook => (
+            KID_CHARM_TITLES_STR,
+            KID_CHARM_DESC_STR,
+            9usize,
+            Some(KID_ORDER_STR),
+        ),
+        MagicBookMode::AdultSpellBook => (
+            SPELL_TITLES_STR,
+            SPELL_DESC_STR,
+            22usize,
+            Some(ADULT_ORDER_STR),
+        ),
+        MagicBookMode::Cookbook => (COOKBOOK_TITLES_STR, COOKBOOK_DESC_STR, 9usize, None),
+    };
+    let Some(t_chunk) = magic_iff.get(b"STR#", titles_id) else {
+        return Vec::new();
+    };
+    let Ok(titles) =
+        StringTable::parse_chunk(magic_iff.data(t_chunk), magic_iff.resource_flags(t_chunk))
+    else {
+        return Vec::new();
+    };
+    let descs = magic_iff.get(b"STR#", descs_id).and_then(|c| {
+        StringTable::parse_chunk(magic_iff.data(c), magic_iff.resource_flags(c)).ok()
+    });
+    let order = order_table_id
+        .map(|id| parse_order_table(order_iff, id, language))
+        .unwrap_or_default();
+
+    let has_unleashed = (options.expansions_mask & EP_UNLEASHED_BIT) != 0;
+    let has_superstar = (options.expansions_mask & EP_SUPERSTAR_BIT) != 0;
+    // `0x510f71..0x510fa0`: secret cookbook recipes are hidden until crafted
+    // (`entry 9` = Baker's Oven #5 / category 3; `entry 4` = Nectar Press #4 / category 4).
+    let hide_secret_baker =
+        options.mask_locked && !magic_history_has_made(options.magic_history, 3, 5);
+    let hide_secret_nectar =
+        options.mask_locked && !magic_history_has_made(options.magic_history, 4, 4);
+
+    let mut out = Vec::new();
+    for slot in 1..=max_slots {
+        // `0x4ecf28..0x4ecfac`: map 1-based slot through `MagicMasterSpells.iff`.
+        let entry_id = order.get(slot).copied().flatten().unwrap_or(slot);
+
+        // `0x4ec76a..0x4ec7c3`: mode-specific slot/entry filters.
+        match mode {
+            MagicBookMode::AdultSpellBook => {
+                if slot == 12 {
+                    continue;
+                }
+                if !has_unleashed && entry_id == 22 {
+                    continue;
+                }
+                if !has_superstar && entry_id == 10 {
+                    continue;
+                }
+            }
+            MagicBookMode::Cookbook => {
+                if !has_unleashed && entry_id == 7 {
+                    continue;
+                }
+                if hide_secret_baker && entry_id == 9 {
+                    continue;
+                }
+                if hide_secret_nectar && entry_id == 4 {
+                    continue;
+                }
+            }
+            MagicBookMode::KidCharmBook => {}
+        }
+
+        // Ensure the underlying entry actually exists in the table before
+        // substituting a locked placeholder (guards sparse synthetic tables).
+        if read_table_entry(&titles, entry_id, language).is_none() {
             continue;
         }
+
+        let locked = match mode {
+            MagicBookMode::AdultSpellBook => {
+                options.mask_locked && !magic_history_has_made(options.magic_history, 0, entry_id)
+            }
+            MagicBookMode::KidCharmBook => {
+                options.mask_locked && !magic_history_has_made(options.magic_history, 1, entry_id)
+            }
+            MagicBookMode::Cookbook => false,
+        };
+
+        let text_idx = if locked {
+            match mode {
+                MagicBookMode::AdultSpellBook if entry_id >= 12 => ADULT_LOCKED_SPELL_IDX,
+                MagicBookMode::AdultSpellBook | MagicBookMode::KidCharmBook => 0,
+                MagicBookMode::Cookbook => entry_id,
+            }
+        } else {
+            entry_id
+        };
+
+        let title = read_table_entry(&titles, text_idx, language).or_else(|| {
+            (mode == MagicBookMode::Cookbook)
+                .then(|| read_table_entry(&titles, 0, language))
+                .flatten()
+        });
+        let Some(title) = title else {
+            continue;
+        };
         let desc = descs
             .as_ref()
-            .and_then(|d| read_table_entry(d, idx, language))
+            .and_then(|d| {
+                read_table_entry(d, text_idx, language).or_else(|| {
+                    (mode == MagicBookMode::Cookbook)
+                        .then(|| read_table_entry(d, 0, language))
+                        .flatten()
+                })
+            })
             .unwrap_or_default();
-        if desc.to_ascii_lowercase().contains("tbd") {
-            continue;
-        }
-        let category = if is_cookbook {
-            // `magic.iff STR# 14`: `1..=4` Nectar Press, `5..=9` Baker's Oven.
-            if idx <= 4 {
-                BookArtCategory::NectarPress
-            } else {
-                BookArtCategory::BakerOven
+
+        let category = match mode {
+            MagicBookMode::Cookbook => {
+                // `0x511d68`: `entry_id <= 4` Nectar Press (`94`), `entry_id > 4` Baker's Oven (`90`).
+                if entry_id <= 4 {
+                    BookArtCategory::NectarPress
+                } else {
+                    BookArtCategory::BakerOven
+                }
             }
-        } else if is_child {
-            BookArtCategory::KidCharm
-        } else if idx <= 11 {
-            // `magic.iff STR# 12`: `1..=11` Adult Charms, `13..=22` Adult Spells.
-            BookArtCategory::AdultCharm
-        } else {
-            BookArtCategory::AdultSpell
+            MagicBookMode::KidCharmBook => BookArtCategory::KidCharm,
+            MagicBookMode::AdultSpellBook => {
+                // `0x511df9`: `entry_id <= 11` Adult Charm (`91`), `entry_id > 11` Adult Spell (`92`).
+                if entry_id <= 11 {
+                    BookArtCategory::AdultCharm
+                } else {
+                    BookArtCategory::AdultSpell
+                }
+            }
         };
+
         out.push(MagicCatalogEntry {
-            index: idx,
+            index: entry_id,
             title,
             description: desc,
-            is_child,
+            is_child: mode == MagicBookMode::KidCharmBook,
             category,
+            locked,
         });
     }
+    out
 }
 
 /// Tag chip drawn inside a reference book (e.g. an ingredient or magic token
@@ -469,6 +874,15 @@ impl ReferenceBookDialog {
         self.open = true;
         self.page = 0;
         self.scroll_lines = 0;
+        self.hovered = None;
+        self.pressed = None;
+    }
+
+    /// Re-opens the modal without resetting the current page or scroll offset
+    /// (used when a co-op close submission fails so the player does not lose
+    /// their place).
+    pub fn reopen_preserving_state(&mut self) {
+        self.open = true;
         self.hovered = None;
         self.pressed = None;
     }

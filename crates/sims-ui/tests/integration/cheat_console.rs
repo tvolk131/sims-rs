@@ -292,3 +292,114 @@ fn console_layout_and_rendering_across_viewports_and_live_install() {
         );
     }
 }
+
+#[test]
+fn repeat_with_new_arguments_and_partial_chain_execution_match_191() {
+    use sims_ui::cheat_console::parse_cheat_line_partial;
+
+    // `! <args>` substitutes the previous command's verb with new arguments (`0x5e6706..0x5e672a`).
+    assert_eq!(
+        parse_cheat_line("set_hour 6; ! 18; ! 23"),
+        Ok(vec![
+            CheatCommand::SetHour(6),
+            CheatCommand::SetHour(18),
+            CheatCommand::SetHour(23),
+        ])
+    );
+    assert_eq!(
+        parse_cheat_line("move_objects on; ! off"),
+        Ok(vec![
+            CheatCommand::MoveObjects(true),
+            CheatCommand::MoveObjects(false),
+        ])
+    );
+
+    // Mid-chain error still returns all valid prefix commands (`0x5e65ba..0x5e695a`).
+    let (cmds, err) = parse_cheat_line_partial("set_hour 6; ! 18; unknown_token; ! 20", None);
+    assert_eq!(
+        cmds,
+        vec![CheatCommand::SetHour(6), CheatCommand::SetHour(18)]
+    );
+    assert_eq!(
+        err,
+        Some(CheatParseError::UnknownCommand("unknown_token".into()))
+    );
+
+    // `submit_partial` preserves input on error, updates `last_command` from the
+    // valid prefix, and allows `! <args>` on the next submission.
+    let mut console = CheatConsole::new();
+    console.open();
+    assert!(console.paste_text("move_objects on; bad_seg"));
+    let (prefix, err) = console.submit_partial();
+    assert_eq!(prefix, vec![CheatCommand::MoveObjects(true)]);
+    assert_eq!(err, Some(CheatParseError::UnknownCommand("bad_seg".into())));
+    assert_eq!(console.input(), "move_objects on; bad_seg");
+    assert_eq!(
+        console.feedback().map(|f| f.kind),
+        Some(FeedbackKind::Error)
+    );
+
+    // Clear and issue `! off` reusing `move_objects` from the partial prefix!
+    while console.backspace() {}
+    assert!(console.paste_text("! off"));
+    assert_eq!(console.submit(), Ok(vec![CheatCommand::MoveObjects(false)]));
+
+    // Native `0x5e65f2..0x5e66b3` delimiter semantics:
+    // - `rosebud;` terminates cleanly after the first command.
+    // - `rosebud;;rosebud` leaves `;rosebud` as the second segment -> error after 1 award.
+    // - `rosebud; ;rosebud` and `rosebud; ` stop at the whitespace-only segment (`0x5e66b3`).
+    assert_eq!(
+        parse_cheat_line("rosebud;"),
+        Ok(vec![CheatCommand::AddFunds(ROSEBUD_AMOUNT)])
+    );
+    let (dbl_cmds, dbl_err) = parse_cheat_line_partial("rosebud;;rosebud", None);
+    assert_eq!(dbl_cmds, vec![CheatCommand::AddFunds(ROSEBUD_AMOUNT)]);
+    assert_eq!(
+        dbl_err,
+        Some(CheatParseError::UnknownCommand(";rosebud".into()))
+    );
+    let (ws_cmds, ws_err) = parse_cheat_line_partial("rosebud; ;rosebud", None);
+    assert_eq!(ws_cmds, vec![CheatCommand::AddFunds(ROSEBUD_AMOUNT)]);
+    assert_eq!(ws_err, Some(CheatParseError::Empty));
+    let (trail_cmds, trail_err) = parse_cheat_line_partial("rosebud; ", None);
+    assert_eq!(trail_cmds, vec![CheatCommand::AddFunds(ROSEBUD_AMOUNT)]);
+    assert_eq!(trail_err, Some(CheatParseError::Empty));
+    // `prepare_submit` must not trim away trailing `"rosebud; "` before parsing.
+    assert!(console.paste_text("rosebud; "));
+    let (_, prep_cmds, prep_err) = console.prepare_submit().expect("prepare trailing space");
+    assert_eq!(prep_cmds, vec![CheatCommand::AddFunds(ROSEBUD_AMOUNT)]);
+    assert_eq!(prep_err, Some(CheatParseError::Empty));
+    while console.backspace() {}
+
+    // `prepare_submit` + `commit_submit` advances `!` ONLY to the executed prefix
+    // and preserves input when a runtime execution error interrupts the chain.
+    assert!(console.paste_text("set_hour 6; set_hour 18; unknown_tail"));
+    let (raw, parsed, parse_err) = console.prepare_submit().expect("prepare succeeds");
+    assert_eq!(
+        parsed,
+        vec![CheatCommand::SetHour(6), CheatCommand::SetHour(18)]
+    );
+    assert_eq!(
+        parse_err,
+        Some(CheatParseError::UnknownCommand("unknown_tail".into()))
+    );
+    // Suppose command 1 (`set_hour 18`) fails at runtime after command 0 succeeded:
+    console.commit_submit(
+        raw,
+        &parsed[..1],
+        Some("Cheat failed: runtime error".into()),
+        None,
+    );
+    assert_eq!(console.input(), "set_hour 6; set_hour 18; unknown_tail");
+    assert_eq!(
+        console.feedback().map(|f| (f.kind, f.message.as_str())),
+        Some((FeedbackKind::Error, "Cheat failed: runtime error"))
+    );
+    while console.backspace() {}
+    assert!(console.paste_text("!"));
+    assert_eq!(
+        console.submit(),
+        Ok(vec![CheatCommand::SetHour(6)]),
+        "repeat state must stay on the last command that actually succeeded"
+    );
+}

@@ -287,6 +287,10 @@ impl Game {
     /// lot that cannot take it keeps its speed, and the note across the
     /// top says why.
     pub fn set_speed(&mut self, speed: Speed) {
+        let _ = self.try_set_speed(speed);
+    }
+
+    pub(super) fn try_set_speed(&mut self, speed: Speed) -> Result<(), String> {
         let level = pace::level(speed);
         // `0x53a620`, `0x53a6a3`, `0x53a723`: speed buttons and `1`/`2`/`3`
         // unpause only while in Live Mode (`mode == 2`, not Camera Mode `4` or
@@ -302,8 +306,9 @@ impl Game {
             if let Err(e) = self.coop.submit_command(NetCommand::SetSpeed {
                 speed: NetSimSpeed::new(level),
             }) {
-                self.note = Some(format!("The speed was not changed: {e}"));
-                return;
+                let msg = format!("The speed was not changed: {e}");
+                self.note = Some(msg.clone());
+                return Err(msg);
             }
             if in_live {
                 self.hud.set_idle_speed(false);
@@ -315,7 +320,7 @@ impl Game {
                     self.note = Some(format!("The pause was not changed: {e}"));
                 }
             }
-            return;
+            return Ok(());
         }
         let was_paused = self.paused();
         let result = if in_live && was_paused {
@@ -332,7 +337,7 @@ impl Game {
                 .set_speed(i32::from(level))
                 .map(|_| self.pace.set_speed(speed))
         });
-        match result {
+        let out = match result {
             Ok(()) => {
                 if in_live && was_paused && !self.paused() {
                     self.mark_audio_pause_boundary();
@@ -342,14 +347,17 @@ impl Game {
                 if in_live {
                     self.hud.set_idle_speed(false);
                 }
+                Ok(())
             }
             Err(e) => {
                 self.note = Some(format!("The speed was not changed: {e}"));
+                Err(e.to_string())
             }
-        }
+        };
         if self.hud.sync_clock_blink(self.lot.world(), self.clock_us) {
             self.blink_dirty = true;
         }
+        out
     }
 
     /// Whether the game is paused (global 17).
@@ -735,6 +743,7 @@ impl Game {
         self.hud.set_clock_us(self.clock_us);
         self.close_budget_for_coop();
         self.close_edit_bio_for_coop();
+        self.close_cheat_console_for_coop();
         self.sync_do_modal();
         self.check_travel_splash_fallback();
         if let Some(dialog) = self.help_dialog.as_mut().filter(|dialog| dialog.is_open())
