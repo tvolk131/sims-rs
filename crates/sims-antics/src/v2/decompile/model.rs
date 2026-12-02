@@ -1,0 +1,841 @@
+//! The per-object model: tree, variant, constant, string and sound models and how they are built.
+
+use super::*;
+
+/// The most passes [`Model::lint_spellings`] makes over a file.
+pub(super) const LINT_SPELLING_PASSES: usize = 3;
+
+/// The most builds one pass of [`Model::lint_spellings`] may take.
+pub(super) const LINT_SPELLING_BUILDS: usize = 24;
+
+// ---------------------------------------------------------------------------------------
+// Model: what the file holds
+// ---------------------------------------------------------------------------------------
+
+/// Which lifecycle block a tree is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Lifecycle {
+    Init,
+    Main,
+    Load,
+    Reset,
+    Cleanup,
+}
+
+impl Lifecycle {
+    pub(super) fn keyword(self) -> &'static str {
+        match self {
+            Self::Init => "init",
+            Self::Main => "run",
+            Self::Load => "load",
+            Self::Reset => "reset",
+            Self::Cleanup => "cleanup",
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct TreeModel {
+    pub(super) id: u16,
+    pub(super) label: String,
+    pub(super) ident: String,
+    pub(super) original: BhavChunk,
+    /// `without_unused_operands(&original, &ctx_original)`, precomputed once in `Model::build`.
+    pub(super) original_without_unused: BhavChunk,
+    /// Sorted unique callee opcodes (`>= 256`) appearing in `original.instructions`.
+    pub(super) original_callees: Vec<u16>,
+    /// Lifted `.air` lines (the whole tree, header included).
+    pub(super) lifted: Vec<String>,
+    /// Index of the header line in `lifted`, and of the closing `}`.
+    pub(super) body_lines: (usize, usize),
+    /// Body of the labeled-CFG lift, dedented.
+    pub(super) labeled: Vec<String>,
+    /// Whether `lifted` is the structured lift (otherwise it is the labeled one).
+    pub(super) structured: bool,
+    /// Parsed structured body (`None` for a labeled-CFG lift).
+    pub(super) body: Option<Vec<Stmt>>,
+    /// The structured lift with the other branch order (true branch first rather than the
+    /// lower-numbered one), when it differs: [`Plan::other_order`] swaps it in.
+    pub(super) other_order: Option<Box<OrderedLift>>,
+    /// The structured lift and its other branch order with the other tail spelling (shared
+    /// tails copied into each branch, or joined in `while true { }`), when that differs:
+    /// [`Plan::copy_tails`] swaps it in. The shorter spelling is written first
+    /// ([`swap_tails`]).
+    pub(super) other_tails: Option<Box<(OrderedLift, Option<OrderedLift>)>>,
+    /// Whether the idiomatic body runs as a Sim acting on this object (`(sim: Sim)`).
+    pub(super) sim_ctx: bool,
+    pub(super) lifecycle: Option<Lifecycle>,
+    /// Why the tree cannot be written at all (unsupported header).
+    pub(super) omitted: Option<String>,
+}
+
+/// Swaps `t`'s structured lift for its other branch order, if it has one.
+pub(super) fn swap_lift(t: &mut TreeModel) {
+    if let Some(other) = t.other_order.as_mut() {
+        std::mem::swap(&mut t.lifted, &mut other.lifted);
+        std::mem::swap(&mut t.body_lines, &mut other.body_lines);
+        std::mem::swap(&mut t.body, &mut other.body);
+    }
+}
+
+/// Swaps `t`'s structured lifts for [`TreeModel::other_tails`], if it has them.
+pub(super) fn swap_tails(t: &mut TreeModel) {
+    let Some(other) = t.other_tails.as_mut() else {
+        return;
+    };
+    let (first, second) = &mut **other;
+    std::mem::swap(&mut t.lifted, &mut first.lifted);
+    std::mem::swap(&mut t.body_lines, &mut first.body_lines);
+    std::mem::swap(&mut t.body, &mut first.body);
+    let current = t.other_order.take().map(|b| *b);
+    t.other_order = std::mem::replace(second, current).map(Box::new);
+}
+
+/// `t`'s structured lifts with their shared tails copied, when they differ from its lifts:
+/// first the branch order the mode writes first (behavioral mode the true branch, strict
+/// mode the lower-numbered node), then the other one when it is another text. Both orders
+/// are made whether or not `t` has two: joined lifts can coincide where copied ones do not.
+fn copied_tails(
+    t: &TreeModel,
+    opts: LiftOptions,
+    arities: &BTreeMap<u16, usize>,
+    behavioral: bool,
+) -> Option<Box<(OrderedLift, Option<OrderedLift>)>> {
+    let copy = |node_order| match lift_bhav_structured_copying_tails(
+        &t.original,
+        opts,
+        Some(arities),
+        node_order,
+    ) {
+        StructuredLiftOutcome::Lifted(text) => ordered_lift(&text),
+        _ => None,
+    };
+    let first = copy(!behavioral)?;
+    let second = copy(behavioral).filter(|o| o.lifted != first.lifted);
+    let differs = first.lifted != t.lifted
+        || second.as_ref().map(|o| &o.lifted) != t.other_order.as_ref().map(|o| &o.lifted);
+    differs.then(|| Box::new((first, second)))
+}
+
+/// One structured lift of a tree: its lines, header and closing-brace indices, and
+/// parsed body.
+#[derive(Clone)]
+pub(super) struct OrderedLift {
+    lifted: Vec<String>,
+    body_lines: (usize, usize),
+    body: Option<Vec<Stmt>>,
+}
+
+/// `text`'s tree as an [`OrderedLift`], or `None` when it holds no tree.
+fn ordered_lift(text: &str) -> Option<OrderedLift> {
+    let lifted: Vec<String> = text.lines().map(str::to_owned).collect();
+    let head = lifted
+        .iter()
+        .position(|l| l.starts_with("tree ") && l.trim_end().ends_with('{'))?;
+    let close = lifted
+        .iter()
+        .rposition(|l| l.trim_end() == "}")
+        .filter(|&i| i > head)
+        .unwrap_or(lifted.len());
+    let body = crate::parser::parse_module(text)
+        .ok()
+        .and_then(|m| {
+            m.items.into_iter().find_map(|item| match item {
+                crate::ast::Item::Tree(t) => Some(t.body),
+                _ => None,
+            })
+        })
+        // Labeled-CFG bodies (`@n0:` labels) are only ever written raw.
+        .filter(|b| !b.iter().any(|s| matches!(s, Stmt::Label { .. })));
+    Some(OrderedLift {
+        lifted,
+        body_lines: (head, close),
+        body,
+    })
+}
+
+/// One catalog variant (`variant "Name" { ... }`).
+pub(super) struct VariantModel {
+    pub(super) objd_id: u16,
+    pub(super) name: String,
+    pub(super) guid: u32,
+    pub(super) price: u16,
+    pub(super) description: Option<String>,
+    pub(super) init: u16,
+    pub(super) main: u16,
+}
+
+pub(super) struct BconModel {
+    pub(super) id: u16,
+    pub(super) label: String,
+    pub(super) entries: Vec<(String, i16)>,
+}
+
+/// A `STR#` table some tree shows text from, written as a `strings` member.
+pub(super) struct StringsModel {
+    pub(super) id: u16,
+    pub(super) label: String,
+    /// The table is a classic Mac resource the build writes back byte for byte
+    /// (`#[mac_resource]`, [`mac_string_table`]).
+    pub(super) mac_resource: bool,
+    /// Entry name -> text (the table's US English entries, in order).
+    pub(super) entries: Vec<(String, String)>,
+}
+
+pub(super) struct SoundModel {
+    pub(super) ident: String,
+    pub(super) wav: String,
+}
+
+pub(super) struct Model {
+    pub(super) name: String,
+    pub(super) guid: u32,
+    pub(super) price: u16,
+    /// Further OBJDs that are neither catalog variants nor written (multi-tile parts).
+    pub(super) extra_objds: usize,
+    /// Catalog variants: further OBJDs that differ from the first only in the words a v2
+    /// `variant` sets.
+    pub(super) variants: Vec<VariantModel>,
+    /// The first OBJD's init and main tree IDs.
+    pub(super) primary_init: u16,
+    pub(super) primary_main: u16,
+    pub(super) bcons: Vec<BconModel>,
+    /// String tables the trees read, by ID.
+    pub(super) strings: Vec<StringsModel>,
+    /// The tables trees show text from that are not written, and why.
+    pub(super) strings_skipped: Vec<(u16, String)>,
+    /// Library constant operand address -> entry name in `extern bcon library_consts`.
+    pub(super) extern_bcons: BTreeMap<u16, String>,
+    /// Attribute slots referenced as `my.attr` / `stack.attr`.
+    pub(super) states: BTreeSet<i16>,
+    /// The OBJD's attribute count, pinned with `attributes:` so states never grow it.
+    pub(super) attributes: Option<u16>,
+    /// Highest attribute slot spelled `self.attr_N` (others stay `raw`).
+    pub(super) state_limit: i16,
+    /// GUIDs used more than once -> `const` name.
+    pub(super) guid_consts: BTreeMap<u32, String>,
+    /// Library trees referenced by a structured call, by ID and source identifier.
+    pub(super) extern_calls: BTreeMap<u16, String>,
+    /// Library trees called through `use std::globals::*;`.
+    pub(super) std_globals: BTreeSet<u16>,
+    /// A local library declaration clashes with `std::globals` (see
+    /// [`Model::globals_module`]).
+    pub(super) local_globals_clash: bool,
+    /// Callable trees with a known arity and a structured inline call.
+    pub(super) literal_calls: BTreeMap<u16, usize>,
+    /// Private tree IDs referenced as a TTAB guard (`it.test`) or OBJf condition (`cb.condition`).
+    pub(super) guard_tree_ids: BTreeSet<u16>,
+    pub(super) trees: Vec<TreeModel>,
+    pub(super) interactions: Vec<String>,
+    /// FWAV chunks written as `sound` declarations, by chunk ID.
+    pub(super) sounds: BTreeMap<u16, SoundModel>,
+    /// FWAV chunks v2 cannot declare, and why.
+    pub(super) sounds_skipped: BTreeMap<u16, &'static str>,
+    /// Original-side checker context.
+    pub(super) ctx_original: LiveContext,
+    /// The sound event each original FWAV names, as the VM reads it (last chunk wins).
+    pub(super) original_sounds: BTreeMap<u16, String>,
+    /// Behaviour-relevant non-code chunks of the original, as the VM reads them.
+    pub(super) original_resources: BTreeMap<([u8; 4], u16), Vec<Vec<u8>>>,
+    /// The original's object definitions, as the VM reads them.
+    pub(super) original_definitions: Option<Vec<(u16, u16, Vec<u8>)>>,
+    /// The original's string tables, as the VM reads their text.
+    pub(super) original_strings: BTreeMap<([u8; 4], u16), StringTexts>,
+    /// How the original finds a tree by name.
+    pub(super) original_lookup: NameLookup,
+    /// Where the original's object definitions register each tree as a callback.
+    pub(super) original_callbacks: Option<Callbacks>,
+    pub(super) library_arities: BTreeMap<u16, usize>,
+    /// Trees are checked under the behavioral relation ([`DecompileV2Options::behavioral`]).
+    pub(super) behavioral: bool,
+    /// Per-tree conservative `live_out_temps` masks from the original IFF (behavioral only).
+    pub(super) live_out_temps: BTreeMap<u16, u8>,
+    /// Per-private-tree conservative `(may_read, may_write)` temp effects from the original
+    /// IFF (behavioral only).
+    pub(super) callee_temp_effects: BTreeMap<u16, (u8, u8)>,
+    /// Conservative `(may_read, may_write)` temp effects for trusted global and semi-global
+    /// library trees (behavioral only).
+    pub(super) library_temp_effects: BTreeMap<u16, (u8, u8)>,
+    /// Audit of external global/semi-global libraries for calls back into private trees
+    /// (behavioral only).
+    pub(super) library_private_callers: LibraryPrivateCallers,
+    /// Private BHAV IDs registered as `Callback::Main` (slot 1) in the original IFF, or
+    /// `None` if an `OBJf` failed to parse (behavioral only).
+    pub(super) main_trees: Option<BTreeSet<u16>>,
+    /// Cached incremental compilation base for fast per-tree trial compiles.
+    pub(super) inc_cache: std::cell::RefCell<Option<CachedCompileState>>,
+}
+
+impl Model {
+    pub(super) fn build(iff: &Iff, options: &DecompileV2Options) -> Result<Self> {
+        let behavioral = options.validate && options.behavioral;
+        let objds: Vec<&Chunk> = iff.chunks.iter().filter(|c| &c.tag == b"OBJD").collect();
+        let objd_chunk = objds
+            .first()
+            .ok_or_else(|| Error::new("the file has no OBJD chunk (not an object file)"))?;
+        let objd_data = iff.data(objd_chunk);
+        let objd = ObjectDefinition::parse(objd_data)?;
+        let objd_word = |w: usize| -> Option<u16> {
+            let at = 4 + w * 2;
+            objd_data
+                .get(at..at + 2)
+                .map(|b| u16::from_le_bytes([b[0], b[1]]))
+        };
+        let attributes = objd_word(OBJD_ATTRIBUTES_WORD);
+        // Highest attribute a `state` may name without growing the object. The VM always
+        // allocates at least 8 attribute slots (`sims-vm/src/factory.rs`), and lowering keeps
+        // the explicit `attributes: N;` word verbatim when `state_count <= N.max(8)`.
+        let state_limit = attributes.map_or(MAX_STATE_SLOT, |a| {
+            let effective = a.max(8);
+            i16::try_from(effective).map_or(MAX_STATE_SLOT, |a| (a - 1).min(MAX_STATE_SLOT))
+        });
+        let primary_name = primary_object_name(&objd_chunk.label);
+        let mut variants: Vec<VariantModel> = Vec::new();
+        for c in objds[1..].iter().filter(|_| objd.master_id == 0) {
+            let data = iff.data(c);
+            let name = clean_label(&c.label);
+            let Some(v) = variant_words(objd_data, data) else {
+                continue;
+            };
+            let guid = u32::from(v[1]) | (u32::from(v[2]) << 16);
+            // What the v2 compiler requires of a variant: its own name and GUID, and a
+            // name whose chunk labels (`{name} Functions`) fit.
+            if name.is_empty()
+                || name.len() > MAX_CHUNK_LABEL - " Functions".len()
+                || name == primary_name
+                || guid == objd.guid
+                || variants.iter().any(|w| w.name == name || w.guid == guid)
+            {
+                continue;
+            }
+            let description = iff
+                .get(b"CTSS", v[4])
+                .and_then(|t| StringTable::parse_chunk(iff.data(t), t.flags).ok())
+                .and_then(|t| t.entries.get(1).map(|e| clean_label(&e.text)));
+            variants.push(VariantModel {
+                objd_id: c.id,
+                name,
+                guid,
+                price: v[3],
+                description,
+                init: v[5],
+                main: v[0],
+            });
+        }
+        let primary_init = objd_word(OBJD_INIT_WORD).unwrap_or(0);
+        let primary_main = objd_word(OBJD_MAIN_WORD).unwrap_or(0);
+        let mut lifecycle: BTreeMap<u16, Lifecycle> = BTreeMap::new();
+        for (word, kind) in [
+            (OBJD_INIT_WORD, Lifecycle::Init),
+            (OBJD_MAIN_WORD, Lifecycle::Main),
+        ] {
+            if let Some(id) = objd_word(word).filter(|id| PRIVATE_TREES.contains(id)) {
+                lifecycle.entry(id).or_insert(kind);
+            }
+        }
+        // OBJf / OBJD callback slots 2..=4 register `load`, `reset`, and `cleanup`. Lift them
+        // into `impl Object` when unguarded (`condition == 0`), private, and not claimed by
+        // `init`/`run`, another lifecycle slot, or a catalog variant's init/main.
+        let primary_slot = |slot: usize| -> Option<(u16, u16)> {
+            if let Some(table) = iff.get(b"OBJf", objd_chunk.id) {
+                let parsed =
+                    sims_formats::execution::ObjectFunctions::parse(iff.data(table)).ok()?;
+                parsed.entries.get(slot).map(|f| (f.condition, f.action))
+            } else {
+                let off = *DEFINITION_CALLBACKS.get(slot)?;
+                let action = objd_data
+                    .get(off..off + 2)
+                    .map(|b| u16::from_le_bytes([b[0], b[1]]))?;
+                Some((0, action))
+            }
+        };
+        for (slot, kind) in [
+            (2usize, Lifecycle::Load),
+            (3usize, Lifecycle::Reset),
+            (4usize, Lifecycle::Cleanup),
+        ] {
+            if let Some((0, action)) = primary_slot(slot)
+                && PRIVATE_TREES.contains(&action)
+                && !variants
+                    .iter()
+                    .any(|v| v.init == action || v.main == action)
+            {
+                lifecycle.entry(action).or_insert(kind);
+            }
+        }
+
+        let private_arities = bhav_arities_in_range(iff, PRIVATE_TREES);
+        let mut lift_arities = options.library_arities.clone();
+        lift_arities.extend(private_arities.iter().map(|(&k, &v)| (k, v)));
+
+        // BCON tables.
+        let mut bcons = Vec::new();
+        // `library_consts` is the extern table's name.
+        let mut used_names = BTreeSet::from([name_key("library_consts")]);
+        // The VM keeps the last chunk of an ID.
+        let mut bcon_chunks: BTreeMap<u16, &Chunk> = BTreeMap::new();
+        for c in iff.chunks.iter().filter(|c| &c.tag == b"BCON") {
+            if PRIVATE_BCONS.contains(&c.id) {
+                bcon_chunks.insert(c.id, c);
+            }
+        }
+        for c in bcon_chunks.into_values() {
+            let Ok(mut values) = sims_formats::execution::constants(iff.data(c)) else {
+                continue;
+            };
+            // An operand addresses entries 0..128 only.
+            values.truncate(BCON_ADDRESSABLE);
+            if values.is_empty() {
+                continue;
+            }
+            let mut label = object_type_ident(&c.label);
+            if label == "Object"
+                || label.eq_ignore_ascii_case("world")
+                || crate::v2::parser::snake_case_ident(&label) == "world"
+                || label.starts_with(|ch: char| ch.is_ascii_digit())
+                || is_reserved_type_name(&label)
+            {
+                label = format!("Bcon{label}");
+            }
+            // Labels are identifiers (ASCII), and must fit a chunk label, leaving room for
+            // a `{id}_{n}` suffix when one is needed.
+            label.truncate(MAX_CHUNK_LABEL);
+            let base: String = label.chars().take(MAX_CHUNK_LABEL - 12).collect();
+            let mut n = 0;
+            while !used_names.insert(name_key(&label)) {
+                n += 1;
+                label = if n == 1 {
+                    format!("{base}{}", c.id)
+                } else {
+                    format!("{base}{}_{n}", c.id)
+                };
+            }
+            bcons.push(BconModel {
+                id: c.id,
+                label,
+                entries: bcon_entries(iff, c.id, values),
+            });
+        }
+
+        // Trees.
+        let kept = vm_kept_bhavs(iff);
+        let mut trees = Vec::new();
+        let mut used_idents = BTreeSet::new();
+        for c in kept.chunks {
+            if !PRIVATE_TREES.contains(&c.id) {
+                continue;
+            }
+            let original = lift_bhav(c.id, &c.label, iff.data(c))?;
+            let ident = unique_ident(&c.label, c.id, &mut used_idents);
+            let mut original_callees: Vec<u16> = original
+                .instructions
+                .iter()
+                .map(|ins| ins.opcode)
+                .filter(|&op| op >= 256)
+                .collect();
+            original_callees.sort_unstable();
+            original_callees.dedup();
+            let original_without_unused = original.clone();
+            let mut tree = TreeModel {
+                id: c.id,
+                label: tree_label(&c.label),
+                ident,
+                lifted: Vec::new(),
+                body_lines: (0, 0),
+                labeled: Vec::new(),
+                structured: false,
+                body: None,
+                other_order: None,
+                other_tails: None,
+                sim_ctx: false,
+                lifecycle: lifecycle.get(&c.id).copied(),
+                omitted: None,
+                original,
+                original_without_unused,
+                original_callees,
+            };
+            if !(0x8000..=0x8002).contains(&tree.original.format) {
+                tree.omitted = Some(format!(
+                    "BHAV format {:#06x} has no v2 spelling",
+                    tree.original.format
+                ));
+                trees.push(tree);
+                continue;
+            }
+            // v2 refuses a 0x8000/0x8001 frame with more than four arguments, which is the
+            // VM's own limit for those formats; such a header can only come from a damaged
+            // or hand-patched chunk.
+            if tree.original.format != 0x8002 && tree.original.args > 4 {
+                tree.omitted = Some(format!(
+                    "BHAV format {:#06x} with {} arguments has no v2 spelling",
+                    tree.original.format, tree.original.args
+                ));
+                trees.push(tree);
+                continue;
+            }
+            let opts = LiftOptions {
+                strict_padding: true,
+                annotate_comments: false,
+            };
+            let labeled =
+                format_bhav_labeled_air_with_arities(&tree.original, opts, Some(&lift_arities));
+            tree.labeled = tree_body(&labeled);
+            let text =
+                match lift_bhav_structured_in_node_order(&tree.original, opts, Some(&lift_arities))
+                {
+                    StructuredLiftOutcome::Lifted(text) => {
+                        tree.structured = true;
+                        text
+                    }
+                    // Control flow the clean structurer gives up on gets labelled loops and
+                    // blocks; it has no other branch order and no tails to copy.
+                    _ => match lift_bhav_structured_labelled(
+                        &tree.original,
+                        opts,
+                        Some(&lift_arities),
+                    ) {
+                        StructuredLiftOutcome::Lifted(text) => {
+                            tree.structured = true;
+                            text
+                        }
+                        _ => labeled,
+                    },
+                };
+            let Some(lift) = ordered_lift(&text) else {
+                tree.lifted = text.lines().map(str::to_owned).collect();
+                tree.omitted = Some("the lifter produced no tree".to_owned());
+                trees.push(tree);
+                continue;
+            };
+            tree.lifted = lift.lifted;
+            tree.body_lines = lift.body_lines;
+            tree.body = lift.body;
+            if tree.structured
+                && let StructuredLiftOutcome::Lifted(other) =
+                    lift_bhav_structured_with_arities(&tree.original, opts, Some(&lift_arities))
+                && other != text
+            {
+                tree.other_order = ordered_lift(&other).map(Box::new);
+                // Node numbers are not compared in behavioral mode: the true branch goes
+                // first, as written, which needs no negated conditions.
+                if behavioral {
+                    swap_lift(&mut tree);
+                }
+            }
+            if tree.structured {
+                tree.other_tails = copied_tails(&tree, opts, &lift_arities, behavioral);
+                // The structurer joins tails when that builds fewer nodes; the shorter text
+                // goes first, the other is the fallback.
+                if tree
+                    .other_tails
+                    .as_ref()
+                    .is_some_and(|o| o.0.lifted.len() < tree.lifted.len())
+                {
+                    swap_tails(&mut tree);
+                }
+            }
+            // A variant runs its init/main tree as the object itself.
+            let variant_tree = variants
+                .iter()
+                .any(|v| v.init == tree.id || v.main == tree.id);
+            if let Some(body) = &tree.body {
+                tree.sim_ctx =
+                    tree.lifecycle.is_none() && !variant_tree && prefers_sim_context(body);
+            }
+            trees.push(tree);
+        }
+
+        // Names the bodies use.
+        let mut states = BTreeSet::new();
+        let mut guid_uses: BTreeMap<u32, usize> = BTreeMap::new();
+        let mut extern_calls = BTreeSet::new();
+        let mut literal_calls = BTreeMap::new();
+        let mut extern_bcons = BTreeMap::new();
+        for t in &trees {
+            let Some(body) = &t.body else { continue };
+            walk_stmts(body, &mut |s| {
+                for op in stmt_operands(s) {
+                    if let OperandRef::Direct(o) = op {
+                        if matches!(o.scope, 0 | 1) && (0..=state_limit).contains(&o.index) {
+                            states.insert(o.index);
+                        }
+                        if o.scope == 26 {
+                            let addr = o.index as u16;
+                            if let Some(name) = library_bcon_name(addr) {
+                                extern_bcons.insert(addr, name);
+                            }
+                        }
+                    }
+                }
+                for g in stmt_guids(s) {
+                    *guid_uses.entry(g).or_default() += 1;
+                }
+                if let Some((id, pass_temps)) = stmt_call(s) {
+                    if !pass_temps
+                        && let Some(&arity @ 1..=4) = lift_arities.get(&id)
+                        && (!PRIVATE_TREES.contains(&id)
+                            || (!variants.iter().any(|v| v.init == id || v.main == id)
+                                && trees.iter().any(|callee| {
+                                    callee.id == id && usize::from(callee.original.args) >= arity
+                                })))
+                    {
+                        literal_calls.insert(id, arity);
+                    }
+                    if id >= 256 && !PRIVATE_TREES.contains(&id) {
+                        extern_calls.insert(id);
+                    }
+                }
+            });
+        }
+        let guid_consts = guid_uses
+            .into_iter()
+            // `lint` asks for a name for any GUID-sized literal (over 0xFFFF).
+            .filter(|&(g, n)| g > 0xFFFF || (n > 1 && g > 0x7FFF))
+            .map(|(g, _)| (g, format!("GUID_{g:08X}")))
+            .collect();
+
+        // Interactions, as comments.
+        // Identical tables (one per OBJD, typically) are written once.
+        let mut tables: Vec<(Vec<u16>, Vec<String>)> = Vec::new();
+        let tree_ident = |id: u16| -> String {
+            trees
+                .iter()
+                .find(|t| t.id == id)
+                .map_or_else(|| format!("tree {id}"), |t| t.ident.clone())
+        };
+        let mut guard_tree_ids: BTreeSet<u16> = BTreeSet::new();
+        // Pre-mark private trees whose original BHAV returns `false` or is called in a
+        // branching/tested position by another private tree, so their `-> bool` signature stays
+        // invariant across `run_ladder` and `restore_idioms` rounds (avoiding spurious pin
+        // invalidations when a caller flips between idiomatic and `raw { }`).
+        for t in &trees {
+            for ins in &t.original.instructions {
+                if ins.on_true == 0xFF || ins.on_false == 0xFF {
+                    guard_tree_ids.insert(t.id);
+                }
+                if PRIVATE_TREES.contains(&ins.opcode) && ins.on_true != ins.on_false {
+                    guard_tree_ids.insert(ins.opcode);
+                }
+            }
+        }
+        for c in iff.all(b"OBJf") {
+            if let Ok(parsed) = sims_formats::execution::ObjectFunctions::parse(iff.data(c)) {
+                for entry in &parsed.entries {
+                    if PRIVATE_TREES.contains(&entry.condition) {
+                        guard_tree_ids.insert(entry.condition);
+                    }
+                }
+            }
+        }
+        for c in iff.all(b"TTAB") {
+            let Ok(table) = InteractionTable::parse(iff.data(c)) else {
+                continue;
+            };
+            let names = iff
+                .get(b"TTAs", c.id)
+                .and_then(|s| StringTable::parse_chunk(iff.data(s), s.flags).ok());
+            let mut lines = Vec::new();
+            for (i, it) in table.interactions.iter().enumerate() {
+                if PRIVATE_TREES.contains(&it.test) {
+                    guard_tree_ids.insert(it.test);
+                }
+                let name = names
+                    .as_ref()
+                    .and_then(|n| n.entries.get(it.string_index as usize))
+                    .map_or_else(
+                        || format!("#{i}"),
+                        |e| format!("{:?}", clean_label(&e.text)),
+                    );
+                let guard = if it.test == 0 {
+                    String::new()
+                } else {
+                    format!(", guard {}", tree_ident(it.test))
+                };
+                lines.push(format!(
+                    "{name}: action {}{guard}, autonomy {}",
+                    tree_ident(it.action),
+                    it.autonomy
+                ));
+            }
+            match tables.iter_mut().find(|(_, l)| *l == lines) {
+                Some((ids, _)) => ids.push(c.id),
+                None => tables.push((vec![c.id], lines)),
+            }
+        }
+        let interactions = interaction_comments(tables);
+
+        // Sounds: v2 can pin an FWAV's ID and event name when the name is a plain file
+        // name (`const s: Sound = Sound::fwav(N, wav: "name");`).
+        let original_sounds = fwav_sounds(iff);
+        let mut sounds = BTreeMap::new();
+        let mut sounds_skipped = BTreeMap::new();
+        // Several FWAVs may share one event name (v2 PR F), but only spelled the same way.
+        let mut sound_names: BTreeMap<String, &str> = BTreeMap::new();
+        let mut event_counts = BTreeMap::new();
+        for name in original_sounds.values() {
+            *event_counts.entry(name).or_insert(0) += 1;
+        }
+        let mut sound_idents: BTreeSet<String> = original_sounds
+            .keys()
+            .map(|id| format!("sound_{id}"))
+            .collect();
+        for (&id, name) in &original_sounds {
+            let why = if crate::manifest::validate_relative_filename(name, "sound").is_err() {
+                "v2 cannot spell its event name (a plain file name)"
+            } else if name.len() > MAX_CHUNK_LABEL {
+                "its event name is longer than a chunk label, which v2 uses it as"
+            } else if *sound_names
+                .entry(name.to_ascii_lowercase())
+                .or_insert(name.as_str())
+                != name.as_str()
+            {
+                "another FWAV names the same event with other letter case, which v2 does not allow"
+            } else {
+                let fallback = format!("sound_{id}");
+                let label = name
+                    .rsplit_once('.')
+                    .filter(|(_, ext)| ext.eq_ignore_ascii_case("wav"))
+                    .map_or(name.as_str(), |(stem, _)| stem);
+                let ident = if event_counts[name] == 1 {
+                    unique_metadata_ident(label, id, &mut sound_idents).unwrap_or(fallback)
+                } else {
+                    // An event shared by multiple chunks has no single source identifier.
+                    fallback
+                };
+                sounds.insert(
+                    id,
+                    SoundModel {
+                        ident,
+                        wav: name.clone(),
+                    },
+                );
+                continue;
+            };
+            sounds_skipped.insert(id, why);
+        }
+
+        let mut global_idents = BTreeSet::new();
+        let mut semi_global_idents = BTreeSet::new();
+        for &id in &extern_calls {
+            if id >= 8192 {
+                semi_global_idents.insert(format!("semi_global_{id}"));
+            } else {
+                global_idents.insert(format!("global_{id}"));
+            }
+        }
+        // A library tree `std::globals` declares with the arity the bodies call it with is
+        // named from there; the rest stay in a local block.
+        let std_globals: BTreeSet<u16> = extern_calls
+            .iter()
+            .copied()
+            .filter(|id| {
+                std_global(*id)
+                    .is_some_and(|g| g.params == literal_calls.get(id).copied().unwrap_or(0))
+            })
+            .collect();
+        let extern_calls: BTreeMap<u16, String> = extern_calls
+            .into_iter()
+            .map(|id| {
+                if let Some(g) = std_global(id).filter(|_| std_globals.contains(&id)) {
+                    return (id, g.name.to_owned());
+                }
+                let (prefix, used) = if id >= 8192 {
+                    ("semi_global", &mut semi_global_idents)
+                } else {
+                    ("global", &mut global_idents)
+                };
+                let fallback = format!("{prefix}_{id}");
+                let ident = options
+                    .library_names
+                    .get(&id)
+                    .and_then(|label| unique_metadata_ident(label, id, used))
+                    .unwrap_or(fallback);
+                (id, ident)
+            })
+            .collect();
+        // `use std::globals::*;` merges with a local `extern mod globals`, unless a local
+        // declaration takes a tree id or a name `std::globals` declares (another arity, or
+        // another tree): the merge refuses that, so those files keep `more_globals`.
+        let local_globals_clash = extern_calls.iter().any(|(id, ident)| {
+            *id < 8192
+                && !std_globals.contains(id)
+                && (std_global(*id).is_some() || std_global_names().contains(ident.as_str()))
+        });
+
+        let ctx_original = live_context(iff, &options.library_arities);
+        for t in &mut trees {
+            t.original_without_unused =
+                without_unused_operands(&t.original, &ctx_original).into_owned();
+        }
+        let library_temp_effects: BTreeMap<u16, (u8, u8)> = if behavioral {
+            options
+                .library_temp_effects
+                .iter()
+                .filter(|&(&id, _)| id >= 256 && !(4096..=8191).contains(&id))
+                .map(|(&id, &eff)| (id, eff))
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
+        let (live_out_temps, callee_temp_effects, main_trees) = if behavioral {
+            let orig_trees: BTreeMap<u16, BhavChunk> =
+                trees.iter().map(|t| (t.id, t.original.clone())).collect();
+            (
+                compute_live_out_temps(
+                    iff,
+                    &orig_trees,
+                    &lift_arities,
+                    &library_temp_effects,
+                    &options.library_private_callers,
+                    ctx_original.my_attribute_count,
+                ),
+                compute_callee_temp_effects(&orig_trees, &lift_arities, &library_temp_effects),
+                main_callback_trees(iff),
+            )
+        } else {
+            (BTreeMap::new(), BTreeMap::new(), None)
+        };
+        let strings = strings_models(iff, &trees);
+        Ok(Self {
+            name: objd_chunk.label.trim().to_owned(),
+            guid: objd.guid,
+            price: objd.price,
+            extra_objds: objds.len() - 1 - variants.len(),
+            variants,
+            primary_init,
+            primary_main,
+            strings: strings.0,
+            strings_skipped: strings.1,
+            bcons,
+            extern_bcons,
+            states,
+            attributes,
+            state_limit,
+            guid_consts,
+            extern_calls,
+            std_globals,
+            local_globals_clash,
+            literal_calls,
+            guard_tree_ids,
+            trees,
+            interactions,
+            sounds,
+            sounds_skipped,
+            ctx_original,
+            original_sounds,
+            original_resources: resource_chunks(iff),
+            original_definitions: definition_data(iff),
+            original_strings: string_texts(iff),
+            original_lookup: NameLookup::of(iff),
+            original_callbacks: callback_slots(iff),
+            library_arities: options.library_arities.clone(),
+            behavioral,
+            live_out_temps,
+            callee_temp_effects,
+            library_temp_effects,
+            library_private_callers: options.library_private_callers.clone(),
+            main_trees,
+            inc_cache: std::cell::RefCell::new(None),
+        })
+    }
+}

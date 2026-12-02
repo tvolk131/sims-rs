@@ -1,0 +1,503 @@
+//! Verified lint fixes, lint spellings, flag methods, raw builtin polish and the main polish pass.
+
+use super::*;
+
+impl Model {
+    /// Unified verified `LintFix` application engine backed by `IncrementalV2Base`
+    /// (`self.same_bytes`): finds machine-applicable structured fixes via `find`, selects a
+    /// non-overlapping pass batch, bisects with [`keep_joint`] under `build_budget`, and
+    /// applies verified edits via [`crate::v2::lint::apply_fix_plan_raw`] up to `max_passes`.
+    fn apply_verified_lint_fixes(
+        &self,
+        mut text: String,
+        recompiled: &RecompiledFile,
+        find: impl Fn(&str) -> Vec<crate::v2::lint::LintDiagnostic>,
+        max_passes: usize,
+        build_budget: usize,
+    ) -> String {
+        for _ in 0..max_passes {
+            let diags: Vec<crate::v2::lint::LintDiagnostic> = find(&text)
+                .into_iter()
+                .filter(|d| {
+                    d.fix.as_ref().is_some_and(|f| {
+                        f.applicability == crate::v2::lint::Applicability::MachineApplicable
+                    })
+                })
+                .collect();
+            if diags.is_empty() {
+                break;
+            }
+            let fix_refs: Vec<&crate::v2::lint::LintFix> =
+                diags.iter().filter_map(|d| d.fix.as_ref()).collect();
+            let pass_fixes: Vec<crate::v2::lint::LintFix> =
+                crate::v2::lint::select_non_overlapping_fixes(&fix_refs)
+                    .into_iter()
+                    .cloned()
+                    .collect();
+            if pass_fixes.is_empty() {
+                break;
+            }
+            let base = text.clone();
+            let same = |batch: &[crate::v2::lint::LintFix]| {
+                let refs: Vec<&crate::v2::lint::LintFix> = batch.iter().collect();
+                crate::v2::lint::apply_fix_plan_raw(&base, &refs)
+                    .ok()
+                    .is_some_and(|p| self.same_bytes(&p.source, &recompiled.iff_bytes))
+            };
+            let kept = keep_joint(&pass_fixes, &same, build_budget);
+            if kept.is_empty() {
+                break;
+            }
+            let refs: Vec<&crate::v2::lint::LintFix> = kept.iter().collect();
+            let Ok(applied) = crate::v2::lint::apply_fix_plan_raw(&text, &refs) else {
+                break;
+            };
+            if applied.source == text {
+                break;
+            }
+            text = applied.source;
+        }
+        text
+    }
+
+    /// The final `text` with lint wave 3's spellings written: typed `std` constants
+    /// (`untyped_engine_constant`), method forms (`prefer_method_syntax`) and `?`
+    /// (`prefer_question_mark`), applied through the unified structured [`crate::v2::lint::LintFix`]
+    /// engine and verified against `recompiled`'s exact bytes.
+    pub(super) fn lint_spellings(&self, text: String, recompiled: &RecompiledFile) -> String {
+        use crate::v2::lint::{
+            PREFER_ANIMATE_SHORTHAND, PREFER_METHOD_SYNTAX, PREFER_QUESTION_MARK,
+            PREFER_ROUTE_TO_SHORTHAND, PREFER_SNAP_SHORTHAND, PREFER_STD_REL, PREFER_STD_SIM,
+            PREFER_STD_TIME, SEPARATE_LET_INIT, UNTYPED_ENGINE_CONSTANT,
+        };
+        let text = self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                crate::v2::lint::lint_v2_spellings(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| {
+                        matches!(
+                            d.rule,
+                            UNTYPED_ENGINE_CONSTANT
+                                | PREFER_METHOD_SYNTAX
+                                | PREFER_QUESTION_MARK
+                                | PREFER_ANIMATE_SHORTHAND
+                                | PREFER_ROUTE_TO_SHORTHAND
+                                | PREFER_SNAP_SHORTHAND
+                                | PREFER_STD_SIM
+                                | PREFER_STD_TIME
+                                | PREFER_STD_REL
+                                | SEPARATE_LET_INIT
+                        )
+                    })
+                    .collect()
+            },
+            LINT_SPELLING_PASSES,
+            LINT_SPELLING_BUILDS,
+        );
+        // `prefer_std_rel` is a secondary proposal (its trials come after every other rule's),
+        // so a file with many spellings may run out of passes before its turn: it gets passes
+        // of its own once the others are written.
+        if !text.contains(".try_get(") {
+            return text;
+        }
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                crate::v2::lint::lint_v2_spellings(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == PREFER_STD_REL)
+                    .collect()
+            },
+            LINT_SPELLING_PASSES,
+            LINT_SPELLING_BUILDS,
+        )
+    }
+
+    /// The final `text` in plainer Rust, where the object still builds to the bytes of
+    /// `recompiled` (so every check stands):
+    /// - a tree whose short name (its label in `snake_case`) is its own is called by it,
+    ///   without the `_{id}` suffix (see [`Self::tree_renames`]);
+    /// - `else { if f() {} }` is `else { let _ = f(); }`;
+    /// - a named motive or skill cell is a field (`sim.motive.hunger`, `sim.skill.cooking`),
+    ///   and a typed flag operation a method (`.set(..)`, `.clear(..)`, `.contains(..)`); see
+    ///   [`cell_spellings`];
+    /// - a `raw { }` block of builtins only is those builtins ([`raw_builtin_spellings`]);
+    /// - in behavioral mode, a local without `#[slot(N)]` and an argument by name, per
+    ///   function (see [`Self::keep_frame_groups`]);
+    /// - `else { if .. }` holding the chain alone is `else if ..`;
+    /// - `use` lines importing from one module are one braced line.
+    ///
+    /// Each kind is tried together, then in halves (the frame changes per tree first); the
+    /// last two never change the bytes, but are checked the same way. Also returns, per tree,
+    /// the raw statements the text no longer writes raw.
+    /// `text` with its typed flag operations written as methods (`.set(..)`, `.clear(..)`,
+    /// `.contains(..)`) where the object still builds `recompiled`'s bytes; one group per
+    /// place: a place v2 types as `i16` (not `bitflags`, such as an `i16` local) refuses every
+    /// method. `world.expansions` and `wall_placement` are lenient engine `bitflags` words,
+    /// which take methods. A step of [`Self::polish`], and run again on a text the last lint
+    /// pass changed (a constant it names may be the flag a method needs).
+    pub(super) fn flag_methods(&self, text: String, recompiled: &RecompiledFile) -> String {
+        let tables: BTreeSet<&str> = self.bcons.iter().map(|b| b.label.as_str()).collect();
+        let mut places: BTreeMap<String, Vec<Rewrite>> = BTreeMap::new();
+        for (place, r) in cell_spellings(&text, &tables) {
+            if let Some(place) = place {
+                places.entry(place).or_default().push(r);
+            }
+        }
+        if places.is_empty() {
+            return text;
+        }
+        let groups: Vec<Vec<Rewrite>> = places.into_values().collect();
+        let ok =
+            |g: &[Vec<Rewrite>]| self.same_bytes(&apply_groups(&text, g), &recompiled.iff_bytes);
+        let kept = keep_joint(&groups, &ok, POLISH_CELL_BUILDS);
+        apply_groups(&text, &kept)
+    }
+
+    /// Replaces `raw { }` blocks of builtins only with those builtins (pairing refused blocks
+    /// with `keep_layout` when that keeps `recompiled`'s bytes) and returns `(text, raw_spelled)`.
+    pub(super) fn polish_raw_builtins(
+        &self,
+        text: &str,
+        recompiled: &RecompiledFile,
+    ) -> (String, BTreeMap<u16, usize>) {
+        let same = |t: &str| self.same_bytes(t, &recompiled.iff_bytes);
+        let mut raw_spelled: BTreeMap<u16, usize> = BTreeMap::new();
+        let raws = raw_builtin_spellings(text, &self.guid_consts);
+        if raws.is_empty() {
+            return (text.to_owned(), raw_spelled);
+        }
+        let rewrites =
+            |r: &[(Rewrite, usize)]| -> Vec<Rewrite> { r.iter().map(|(w, _)| w.clone()).collect() };
+        let ok = |r: &[(Rewrite, usize)]| same(&apply_rewrites(text, &rewrites(r)));
+        let mut kept = keep_joint(&raws, &ok, POLISH_RAW_BUILDS);
+        // A block refused alone may be the last that keeps its tree's layout (a raw block
+        // keeps the backend pass off the tree): it goes with `keep_layout` added to the
+        // tree's `#[bhav(..)]`, which keeps the layout as the block did.
+        let pinned: Vec<Vec<(Rewrite, usize)>> = raws
+            .iter()
+            .filter(|(w, _)| !kept.iter().any(|(k, _)| k.range == w.range))
+            .filter_map(|(w, n)| {
+                let pin = keep_layout_pin(text, w.range.start)?;
+                Some(vec![(w.clone(), *n), (pin, 0)])
+            })
+            .collect();
+        if !pinned.is_empty() {
+            let with = |g: &[Vec<(Rewrite, usize)>]| {
+                let mut all = kept.clone();
+                all.extend(g.iter().flatten().cloned());
+                ok(&unique_rewrites(all))
+            };
+            let more = keep_joint(&pinned, &with, POLISH_LAYOUT_BUILDS);
+            kept = unique_rewrites(kept.into_iter().chain(more.into_iter().flatten()).collect());
+        }
+        for (w, n) in &kept {
+            if let Some(id) = tree_id_before(text, w.range.start) {
+                *raw_spelled.entry(id).or_default() += n;
+            }
+        }
+        (apply_rewrites(text, &rewrites(&kept)), raw_spelled)
+    }
+
+    pub(super) fn polish(
+        &self,
+        text: String,
+        recompiled: &RecompiledFile,
+    ) -> (String, BTreeMap<u16, usize>) {
+        self.refresh_incremental_base(&text, &recompiled.iff_bytes);
+        let same = |t: &str| self.same_bytes(t, &recompiled.iff_bytes);
+        let mut text = text;
+        // Engine cells lint `untyped_engine_field` names only once lint wave 3 typed what they
+        // are used with (a flag test against an `ObjectFlags` constant), where the name keeps
+        // the bytes.
+        text = self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                crate::v2::lint::lint_v2_engine_fields(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == crate::v2::lint::UNTYPED_ENGINE_FIELD)
+                    .collect()
+            },
+            1,
+            POLISH_CELL_BUILDS,
+        );
+        let renames = self.tree_renames(&text);
+        if !renames.is_empty() {
+            let base = text.clone();
+            let ok = |r: &[(String, String)]| same(&apply_renames(&base, r));
+            let kept = keep_joint(&renames, &ok, POLISH_NAME_BUILDS);
+            if !kept.is_empty() {
+                text = apply_renames(&text, &kept);
+                // A label the new name spells is the one the compiler gives it.
+                for t in &self.trees {
+                    if kept
+                        .iter()
+                        .any(|(old, new)| *old == t.ident && *new == t.label)
+                    {
+                        let attr = format!("#[bhav(id = {}, label = \"{}\", ", t.id, t.label);
+                        let plain = format!("#[bhav(id = {}, ", t.id);
+                        let dropped = text.replacen(&attr, &plain, 1);
+                        if dropped != text && same(&dropped) {
+                            text = dropped;
+                        }
+                    }
+                }
+            }
+        }
+        // Before `else if`: `else { let _ = f(); }` is the plainer form of `else if f() {}`.
+        let discards = empty_if_calls(&text);
+        if !discards.is_empty() {
+            let base = text.clone();
+            let ok = |d: &[Rewrite]| same(&apply_rewrites(&base, d));
+            let kept = keep_joint(&discards, &ok, POLISH_DISCARD_BUILDS);
+            text = apply_rewrites(&text, &kept);
+        }
+        // Motive and skill cells by name: tried together, then in halves (reading the same
+        // cell by name in one place and by number in another may lower otherwise).
+        let tables: BTreeSet<&str> = self.bcons.iter().map(|b| b.label.as_str()).collect();
+        let cells: Vec<Rewrite> = cell_spellings(&text, &tables)
+            .into_iter()
+            .filter_map(|(place, r)| place.is_none().then_some(r))
+            .collect();
+        if !cells.is_empty() {
+            let base = text.clone();
+            let ok = |c: &[Rewrite]| same(&apply_rewrites(&base, c));
+            let kept = keep_joint(&cells, &ok, POLISH_CELL_BUILDS);
+            text = apply_rewrites(&text, &kept);
+        }
+        text = self.flag_methods(text, recompiled);
+        // `raw { }` blocks of builtins only, as the builtins.
+        let (next_text, raw_spelled) = self.polish_raw_builtins(&text, recompiled);
+        text = next_text;
+        // The GUID constants kept for a spelling the step refused.
+        text = clear_unused_guid_consts(&text, &self.guid_consts, &[]);
+        // `if let Some(v) = globals::f()` and `let Some(v) = globals::f() else { .. };`, one
+        // statement at a time.
+        let if_lets = if_let_spellings(&text);
+        if !if_lets.is_empty() {
+            let base = text.clone();
+            let ok = |g: &[Vec<Rewrite>]| same(&apply_groups(&base, g));
+            // A binding takes a frame word, which a tree whose header fixes its locals may
+            // not have: one build of every statement at once, with the counts left out,
+            // names each such tree (parts of them when one statement keeps that from
+            // building). Its statements are tried after the others, so a file
+            // with many refusals still reaches the ones that build. They get the builds the
+            // others left (all of them when every statement is in such a tree, which is the
+            // single search over every statement), and at least `POLISH_IF_LET_SHORT_BUILDS`.
+            let short = self.short_of_locals(&base, &if_lets, POLISH_IF_LET_CENSUS_BUILDS);
+            let (later, first): (Vec<_>, Vec<_>) = if_lets.into_iter().partition(|g| {
+                g.first()
+                    .and_then(|r| tree_id_at(&base, r.range.start))
+                    .is_some_and(|id| short.contains(&id))
+            });
+            let mut budget = POLISH_IF_LET_BUILDS;
+            let kept = keep_joint_onto(Vec::new(), &first, &ok, &mut budget);
+            let mut budget = budget.max(POLISH_IF_LET_SHORT_BUILDS);
+            let kept = keep_joint_onto(kept, &later, &ok, &mut budget);
+            text = apply_groups(&text, &kept);
+        }
+        // Behavioral mode: locals without `#[slot]`, then arguments by name. Every function's
+        // change is tried at once; a function's is kept when its own tree builds the same
+        // bytes and the lint reports nothing new on its lines (an unpinned local is linted,
+        // a pinned one never is). The file must then build the same bytes and lint nothing
+        // new; else the kept ones are tried together, then in halves. A text linted once is
+        // not linted again (the second pass starts from the first one's last text).
+        if self.behavioral {
+            let lints = std::cell::RefCell::new(Vec::new());
+            let passes: [fn(&str) -> Vec<FrameGroup>; 2] = [unpinned_locals, named_params];
+            for pass in passes {
+                let groups = pass(&text);
+                if groups.is_empty() {
+                    continue;
+                }
+                let kept = self.keep_frame_groups(&text, groups, recompiled, &lints);
+                let rewrites: Vec<Rewrite> = kept.into_iter().flat_map(|g| g.rewrites).collect();
+                text = apply_rewrites(&text, &rewrites);
+            }
+        }
+        text = self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                crate::v2::lint::lint_v2_ast_only(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == crate::v2::lint::COLLAPSIBLE_ELSE_IF)
+                    .collect()
+            },
+            1,
+            1,
+        );
+        // Consecutive sibling `if c1 { X } if c2 { X }` diverging guards -> `if c1 || c2 { X }`.
+        // Return guards run before loop jumps so an ineligible `break`/`continue` chain cannot
+        // exhaust `keep_joint`'s build budget and drop return guard collapses in the same file.
+        for returns_only in [true, false] {
+            let guards = guard_chain_spellings(&text, returns_only);
+            if !guards.is_empty() {
+                let base = text.clone();
+                let ok = |g: &[Rewrite]| same(&apply_rewrites(&base, g));
+                let kept = keep_joint(&guards, &ok, POLISH_RAW_BUILDS);
+                text = apply_rewrites(&text, &kept);
+            }
+        }
+        // Nested single-statement `if a { if b { X } }` (no `else`) -> `if a && b { X }`.
+        let mut nested_refused = BTreeSet::new();
+        for _ in 0..MATCH_SPELLING_PASSES {
+            let nested = nested_if_spellings(&text, &nested_refused);
+            if nested.is_empty() {
+                break;
+            }
+            let base = text.clone();
+            let ok = |n: &[Rewrite]| same(&apply_rewrites(&base, n));
+            let kept = keep_joint(&nested, &ok, POLISH_RAW_BUILDS);
+            for n in &nested {
+                if !kept.iter().any(|k| k.range == n.range) {
+                    nested_refused.insert(text[n.range.clone()].to_owned());
+                }
+            }
+            text = apply_rewrites(&text, &kept);
+        }
+        // `if` chains on one operand as `match`, outermost first, then the ones inside (also
+        // inside a chain whose rewrite the gate refused).
+        let mut refused = BTreeSet::new();
+        for _ in 0..MATCH_SPELLING_PASSES {
+            let chains = match_spellings(&text, &refused);
+            if chains.is_empty() {
+                break;
+            }
+            let base = text.clone();
+            let ok = |c: &[Rewrite]| same(&apply_rewrites(&base, c));
+            let kept = keep_joint(&chains, &ok, POLISH_RAW_BUILDS);
+            for c in &chains {
+                if !kept.iter().any(|k| k.range == c.range) {
+                    refused.insert(text[c.range.clone()].to_owned());
+                }
+            }
+            text = apply_rewrites(&text, &kept);
+        }
+        // Structurally isomorphic multi-line `if`/`else if`/`else` and `match` arms differing
+        // only in compile-time constants -> `const` branch specialization + one unified body,
+        // outermost first, byte-verified. Only confirmed standalone failing singletons (keyed by
+        // enclosing scope + per-scope occurrence + snippet) are recorded in `const_refused`,
+        // so budget-deferred candidates and combination failures can still compete on a later pass.
+        let mut const_refused = BTreeSet::new();
+        for _ in 0..CONST_BRANCH_PASSES {
+            let folds = const_branch_spellings(&text, &const_refused);
+            if folds.is_empty() {
+                break;
+            }
+            let base = text.clone();
+            let ok = |f: &[ConstBranchCandidate]| {
+                let rws: Vec<Rewrite> = f.iter().map(|c| c.rewrite.clone()).collect();
+                same(&apply_rewrites(&base, &rws))
+            };
+            let (kept, rejected) = keep_joint_tracked(&folds, &ok, POLISH_CONST_BRANCH_BUILDS);
+            let mut added_refused = false;
+            for r in &rejected {
+                if const_refused.insert(r.key.clone()) {
+                    added_refused = true;
+                }
+            }
+            if kept.is_empty() && !added_refused {
+                break;
+            }
+            let kept_rewrites: Vec<Rewrite> = kept.into_iter().map(|c| c.rewrite).collect();
+            text = apply_rewrites(&text, &kept_rewrites);
+        }
+        // Phase 1 byte-identical zero-`temp` passes (active in both strict and behavioral modes):
+        // runs after `guard_chain_spellings`, `match_spellings`, and `const_branch_spellings` so
+        // guard chains are already collapsed and unified `const ARM = ...` / `match` arms fold too.
+        text = self.polish_zero_temp(text, recompiled);
+        let grouped = group_imports(&text);
+        if grouped != text && same(&grouped) {
+            text = grouped;
+        }
+        (text, raw_spelled)
+    }
+
+    /// The groups of `groups` that keep `text` building the bytes of `recompiled` and add no
+    /// lint diagnostic (see [`Self::polish`]).
+    fn keep_frame_groups(
+        &self,
+        text: &str,
+        groups: Vec<FrameGroup>,
+        recompiled: &RecompiledFile,
+        lints: &std::cell::RefCell<Vec<(String, Option<LintCounts>)>>,
+    ) -> Vec<FrameGroup> {
+        use crate::v2::lint::lint_v2_source;
+        let diagnostics = |t: &str| -> Option<LintCounts> {
+            if let Some((_, counts)) = lints.borrow().iter().find(|(linted, _)| linted == t) {
+                return counts.clone();
+            }
+            let counts = lint_v2_source(t, "decompiled.antics").ok().map(|found| {
+                let mut out = LintCounts::new();
+                for d in found {
+                    if !crate::v2::lint::is_purity_rule(d.rule) {
+                        *out.entry((d.rule, d.line, d.message)).or_insert(0) += 1;
+                    }
+                }
+                out
+            });
+            lints.borrow_mut().push((t.to_owned(), counts.clone()));
+            counts
+        };
+        let Some(before) = diagnostics(text) else {
+            return Vec::new();
+        };
+        // The lines of the diagnostics `t` has that `text` does not (the rewrites keep every
+        // line where it is); `None` when `t` does not lint.
+        let new_lines = |t: &str| -> Option<BTreeSet<usize>> {
+            Some(
+                diagnostics(t)?
+                    .into_iter()
+                    .filter(|(k, n)| before.get(k).is_none_or(|b| n > b))
+                    .map(|((_, line, _), _)| line)
+                    .collect(),
+            )
+        };
+        let apply = |g: &[FrameGroup]| {
+            let all: Vec<Rewrite> = g.iter().flat_map(|g| g.rewrites.iter().cloned()).collect();
+            apply_rewrites(text, &all)
+        };
+        let ok = |g: &[FrameGroup]| {
+            let t = apply(g);
+            self.same_bytes(&t, &recompiled.iff_bytes)
+                && new_lines(&t).is_some_and(|l| l.is_empty())
+        };
+        let all = apply(&groups);
+        let likely: Vec<FrameGroup> = match (self.compile(&all), new_lines(&all)) {
+            (Ok(built), Some(lines))
+                if built.iff_bytes == recompiled.iff_bytes && lines.is_empty() =>
+            {
+                return groups;
+            }
+            (Ok(built), Some(lines)) => groups
+                .iter()
+                .filter(|g| {
+                    let same_tree = match (recompiled.trees.get(&g.tree), built.trees.get(&g.tree))
+                    {
+                        (Some(a), Some(b)) => same_tree_bytes(a, b),
+                        _ => false,
+                    };
+                    same_tree && !lines.iter().any(|l| g.lines.contains(l))
+                })
+                .cloned()
+                .collect(),
+            _ => groups,
+        };
+        if likely.is_empty() {
+            return likely;
+        }
+        if ok(&likely) {
+            return likely;
+        }
+        keep_joint(&likely, &ok, POLISH_FRAME_BUILDS)
+    }
+}

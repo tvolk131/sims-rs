@@ -1,0 +1,561 @@
+//! Multi-statement patterns: value builtins, pairs, `for` loops and animations.
+
+use super::*;
+
+impl Translator<'_> {
+    /// Folds the setup and result store of a value builtin within one structured block.
+    pub(super) fn value_builtin(&mut self, rest: &[Stmt], out: &mut Out) -> Option<usize> {
+        let id = self.next_id;
+        // Not even looked for in a statement without the extras: the reads below note what
+        // they name.
+        if self.forced_raw(id) {
+            return None;
+        }
+        if self.plan.stmt_drops(self.tree.id, id) & DROP_EXTRAS != 0 {
+            // Noted as refused when it may be one, so the extras can be given back.
+            if value_builtin_shape(rest) {
+                self.dropped(DROP_EXTRAS);
+            }
+            return None;
+        }
+        let (used, text) = self.job_data(rest).or_else(|| self.distance_to(rest))?;
+        if (id + 1..id + used).any(|i| self.forced_raw(i)) || !self.extra() {
+            return None;
+        }
+        self.next_id += used;
+        self.flush_raw(out);
+        let start = out.lines.len();
+        out.line(text);
+        self.record(id, start, out);
+        Some(used)
+    }
+
+    /// `temp[0] := career; temp[1] := level; dest := scope(33, field)`.
+    fn job_data(&self, rest: &[Stmt]) -> Option<(usize, String)> {
+        let (career, rest) = if let Some(career) = assigned_to(rest.first()?, 8, 0) {
+            (Some(career), &rest[1..])
+        } else {
+            // The optimizer drops an identity career store before a plain level store.
+            (None, rest)
+        };
+        let [level, read, ..] = rest else {
+            return None;
+        };
+        let level = assigned_to(level, 8, 1)?;
+        let Stmt::Assign {
+            lhs,
+            op: AssignOp::Set,
+            rhs: OperandRef::Direct(Operand { scope: 33, index }),
+            ..
+        } = read
+        else {
+            return None;
+        };
+        if *index < 0 || is_operand(level, 8, 0) {
+            return None;
+        }
+        let (lhs, level) = (self.lvalue(lhs)?, self.rvalue(level)?);
+        let career_arg = match career {
+            Some(operand) => self.rvalue(operand)?,
+            None => "temp[0]".to_owned(),
+        };
+        Some((
+            usize::from(career.is_some()) + 2,
+            format!("{lhs} = job_data({career_arg}, {level}, {index});"),
+        ))
+    }
+
+    /// Get Distance To writes a temp. An adjacent assignment can use the builtin's return
+    /// value directly. A move can be folded when the distance is the only use of the entry save.
+    fn distance_to(&self, rest: &[Stmt]) -> Option<(usize, String)> {
+        if self.cursor.is_some() {
+            return None;
+        }
+        let (target, get, tail, used) = match rest {
+            [get @ Stmt::Primitive { prim, .. }, tail @ ..]
+                if matches!(unpadded(prim), PrimitiveCall::GetDistanceTo { .. }) =>
+            {
+                ("stack_obj".to_owned(), get, tail, 1)
+            }
+            [save, move_to, get, restore, tail @ ..] if self.next_id == 0 => {
+                let saved = self_save_local(save)?;
+                let target = self.distance_handle(assigned_to(move_to, 10, 0)?)?;
+                if target == "stack_obj" || !is_operand(assigned_to(restore, 10, 0)?, 25, saved) {
+                    return None;
+                }
+                let needle = format!("local[{saved}]");
+                if self
+                    .tree
+                    .lifted
+                    .iter()
+                    .map(|l| l.matches(&needle).count())
+                    .sum::<usize>()
+                    != 2
+                {
+                    return None;
+                }
+                (target, get, tail, 4)
+            }
+            _ => return None,
+        };
+        let Stmt::Primitive {
+            prim,
+            branches: None,
+            ..
+        } = get
+        else {
+            return None;
+        };
+        let PrimitiveCall::GetDistanceTo { temp, flags, from } = unpadded(prim) else {
+            return None;
+        };
+        let from = match (flags, from) {
+            (0, None) => None,
+            (1, Some(from)) => {
+                if used > 1
+                    && matches!(from, OperandRef::Direct(o) if matches!(o.scope, 4 | 10 | 16))
+                {
+                    // With a move, v2 reads a stack-relative 'from' before changing stack_obj.
+                    return None;
+                }
+                Some(self.distance_handle(from)?)
+            }
+            _ => return None,
+        };
+        let call = if from.is_none() && *temp == 0 {
+            format!("distance_to({target})")
+        } else {
+            let mut chain = format!("Distance::to({target})");
+            if let Some(f) = from {
+                chain.push_str(&format!(".from({f})"));
+            }
+            if *temp != 0 {
+                chain.push_str(&format!(".temp({temp})"));
+            }
+            format!("{chain}.get()")
+        };
+        if let [
+            Stmt::Assign {
+                lhs,
+                op: AssignOp::Set,
+                rhs,
+                ..
+            },
+            ..,
+        ] = tail
+            && is_operand(rhs, 8, i16::from(*temp))
+            && let Some(lhs) = self.lvalue(lhs)
+        {
+            return Some((used + 1, format!("{lhs} = {call};")));
+        }
+        // Lowering can eliminate the resulting temp-to-itself store before an Expression.
+        Some((used, format!("temp[{temp}] = {call};")))
+    }
+
+    fn distance_handle(&self, operand: &OperandRef) -> Option<String> {
+        let OperandRef::Direct(o) = operand else {
+            return None;
+        };
+        // In an inherit tree `self` is refused: `me` is whatever runs the tree.
+        if self.inherit {
+            return match (o.scope, o.index) {
+                (10, 0) => Some("stack_obj".to_owned()),
+                (3, 11) => Some("me.id".to_owned()),
+                _ => None,
+            };
+        }
+        match (o.scope, o.index, self.sim) {
+            (10, 0, _) => Some("stack_obj".to_owned()),
+            (3, 11, true) => Some("sim".to_owned()),
+            (3, 11, false) => Some("self.id".to_owned()),
+            (4, 11, true) => Some("self.id".to_owned()),
+            (3, 2, true) => Some("sim.container".to_owned()),
+            (16, 0..=255, true) | (20, 0..=255, false) => self.rvalue(operand),
+            _ => None,
+        }
+    }
+
+    /// Two-statement idioms, each the exact lowering of its v2 spelling. Returns how many
+    /// statements it consumed.
+    ///
+    /// - `local[0] := <object>; push_interaction(.., object: 0, flags: f | 2)` as
+    ///   `push_interaction(.., object: <object>, flags: f)`;
+    /// - in a Sim context, `temp[0] := i; scope(27, 0) := v` as
+    ///   `set_dynamic_sprite(index: i, value: v)`;
+    /// - `param[0] := n; sleep(param[0])` as `sleep(n)`.
+    pub(super) fn pair(&mut self, rest: &[Stmt], out: &mut Out) -> Option<usize> {
+        let [first, second, ..] = rest else {
+            return None;
+        };
+        let id = self.next_id;
+        if self.forced_raw(id) || self.forced_raw(id + 1) {
+            return None;
+        }
+        let set = assigned_to;
+        let text = if let Some(object) = set(first, 25, 0)
+            && let Stmt::Primitive {
+                prim:
+                    PrimitiveCall::PushInteraction {
+                        menu,
+                        object_slot: 0,
+                        priority,
+                        flags,
+                        icon_local: LocalRef::Index(0),
+                    },
+                branches: None,
+                ..
+            } = second
+            && flags & 0x03 == 0x02
+        {
+            let object = match object {
+                OperandRef::Direct(Operand {
+                    scope: 3,
+                    index: 11,
+                }) if self.sim => "sim",
+                OperandRef::Direct(Operand {
+                    scope: 3,
+                    index: 11,
+                }) => "self",
+                OperandRef::Direct(Operand {
+                    scope: 10,
+                    index: 0,
+                }) if self.sim => "self",
+                OperandRef::Direct(Operand {
+                    scope: 10,
+                    index: 0,
+                }) => "stack_obj",
+                _ => return None,
+            };
+            let mut chain = format!("PushInteraction::new({menu}, {object})");
+            if *priority != 0 {
+                chain.push_str(&format!(".priority({priority})"));
+            }
+            let eff_flags = flags & !0x02;
+            if eff_flags != 0 {
+                chain.push_str(&format!(".flags({eff_flags})"));
+            }
+            format!("{chain}.run();")
+        } else if self.sim
+            && let Some(index) = set(first, 8, 0)
+            && let Some(value) = set(second, 27, 0)
+        {
+            let index = self.rvalue(index)?;
+            let value = self.rvalue(value)?;
+            if index.contains("temp[0]") || value.contains("temp[0]") {
+                return None;
+            }
+            format!("set_dynamic_sprite({index}, {value});")
+        } else if self.cursor.is_none()
+            && let Some(index) = set(first, 8, 0)
+            && let Stmt::Assign { lhs, op, rhs, .. } = second
+        {
+            let index = self.rvalue(index)?;
+            let sprite = format!("stack_obj.sprite_flags[{index}]");
+            let op = assign_operator(op)?;
+            let (dest, source) = if is_operand(lhs, 27, 0) {
+                let source = self.rvalue(rhs)?;
+                // The source is read after temp[0] is set. The compiler would
+                // snapshot a temp[0] operand before setting it.
+                if is_operand(rhs, 8, 0) {
+                    return None;
+                }
+                (sprite, source)
+            } else if is_operand(rhs, 27, 0) {
+                (self.lvalue(lhs)?, sprite)
+            } else {
+                return None;
+            };
+            format!("{dest} {op} {source};")
+        } else if let Some(ticks) = set(first, 9, 0)
+            && let Stmt::Primitive {
+                prim: PrimitiveCall::Sleep { param_index: 0 },
+                branches: None,
+                ..
+            } = second
+        {
+            let ticks = self.rvalue(ticks)?;
+            if ticks.contains("param[") {
+                return None;
+            }
+            format!("sleep({ticks});")
+        } else if let Stmt::Call {
+            target: CallTarget::Id(callee),
+            args,
+            pass_temps,
+            branches: None,
+            ..
+        } = first
+            && let Stmt::Return {
+                target: Target::ReturnTrue,
+                ..
+            } = second
+            && !self.in_handler
+        {
+            // A standalone call exits false on failure, so with `return true;` after it the
+            // tree returns the call's result: the same node as `return f();`.
+            format!("return {};", self.call(*callee, args, *pass_temps)?)
+        } else {
+            return None;
+        };
+        if !self.extra() {
+            return None;
+        }
+        self.next_id += 2;
+        self.flush_raw(out);
+        let start = out.lines.len();
+        out.line(text);
+        self.record(id, start, out);
+        Some(2)
+    }
+
+    /// `local[a] := stack_obj; local[v] := 0; while set_to_next(person|all, dest: local[v])
+    /// { .. } stack_obj := local[a];` as `for p in lot.sims() { .. }` (or `lot.objects()`).
+    /// Without its own save, the loop restores from the tree's hoisted `local[a]` save
+    /// (see [`hoisted_self_save`]). Returns how many statements it consumed.
+    pub(super) fn for_each_loop(&mut self, rest: &[Stmt], out: &mut Out) -> Option<usize> {
+        // (statements before the body, whether a restore follows it, mode, body)
+        let with_save = |save: &Stmt, init, w, restore| {
+            let p = for_each_parts(init, w, restore)?;
+            (self_save_local(save) == Some(p.saved)).then_some((
+                3,
+                true,
+                p.mode,
+                p.stack_cursor,
+                p.body,
+            ))
+        };
+        let hoisted = |init, w, restore| {
+            let p = for_each_parts(init, w, restore)?;
+            (self.hoisted_save.map(|(saved, _)| saved) == Some(p.saved)).then_some((
+                2,
+                true,
+                p.mode,
+                p.stack_cursor,
+                p.body,
+            ))
+        };
+        // v2's optimizer drops a save and restore nothing reads (a restore just before
+        // `return`), leaving the bare loop.
+        let bare = |init, w| for_each_core(init, w, None).map(|(m, c, b)| (2, false, m, c, b));
+        let (head, restores, mode, stack_cursor, body) = match rest {
+            [save, init, w, restore, ..] if self_save_local(save).is_some() => {
+                with_save(save, init, w, restore)
+            }
+            [init, w, restore, ..] => hoisted(init, w, restore).or_else(|| bare(init, w)),
+            [init, w, ..] => bare(init, w),
+            _ => None,
+        }?;
+        // The zero-local form is v2 PR F's: a tree that does not prove keeps it raw.
+        if stack_cursor && !self.extra() {
+            return None;
+        }
+        let used = head + usize::from(restores);
+        let id = self.next_id;
+        // The save (if any), the init and the `while` come first in pre-order; the restore
+        // follows the loop body.
+        let restore = restores.then_some(id + head + count_stmts(body));
+        if (id..id + head).chain(restore).any(|i| self.forced_raw(i)) {
+            return None;
+        }
+        self.next_id += head;
+        self.flush_raw(out);
+        let start = out.lines.len();
+        let (var_name, source) = if mode == 1 {
+            ("p", "lot.sims()")
+        } else {
+            ("o", "lot.objects()")
+        };
+        let suffix = if self.loop_depth > 0 {
+            self.loop_depth.to_string()
+        } else {
+            String::new()
+        };
+        out.line(format!("for {var_name}{suffix} in {source} {{"));
+        out.indent += 1;
+        self.loop_depth += 1;
+        let outer_sims = std::mem::replace(
+            &mut self.sims_loop,
+            (mode == 1).then(|| format!("{var_name}{suffix}")),
+        );
+        let outer_cursor = std::mem::replace(
+            &mut self.cursor,
+            stack_cursor.then(|| format!("{var_name}{suffix}")),
+        );
+        self.for_depth += 1;
+        self.block(body, out);
+        self.for_depth -= 1;
+        self.cursor = outer_cursor;
+        self.sims_loop = outer_sims;
+        self.loop_depth -= 1;
+        self.flush_raw(out);
+        out.indent -= 1;
+        out.line("}");
+        if restores {
+            self.next_id += 1;
+        }
+        if head == 2 && restores {
+            self.hoisted_used += 1;
+        }
+        self.record(id, start, out);
+        Some(used)
+    }
+
+    /// `while !animate(...)` whose events can be exposed through a v2 handler.
+    pub(super) fn animate_loop(
+        &self,
+        cond: &Condition,
+        empty_body: bool,
+    ) -> Option<(String, Option<String>)> {
+        let Condition::Not(inner) = cond else {
+            return None;
+        };
+        let Condition::Primitive { prim, .. } = inner.as_ref() else {
+            return None;
+        };
+        if !empty_body && matches!(prim, PrimitiveCall::Animate { flags, .. } if flags & 0x20 != 0)
+        {
+            return None;
+        }
+        self.animate_parts(prim)
+    }
+
+    fn animate_parts(&self, prim: &PrimitiveCall) -> Option<(String, Option<String>)> {
+        let PrimitiveCall::Animate {
+            clip_id,
+            table,
+            flags,
+            events,
+            local_index: LocalRef::Index(local),
+        } = prim
+        else {
+            return None;
+        };
+        let flags_without_local = flags & !0x20;
+        let event_local = if flags & 0x20 != 0 {
+            Some(self.local_name(u16::from(*local))?)
+        } else if *local != 0 && !self.extra() {
+            return None;
+        } else {
+            None
+        };
+        let mut chain = format!("Anim::new({clip_id})");
+        if *table != 0 {
+            chain.push_str(&format!(".table({table})"));
+        }
+        if flags_without_local != 0 {
+            chain.push_str(&format!(".flags({flags_without_local})"));
+        }
+        if *events != 0 {
+            chain.push_str(&format!(".events({events})"));
+        }
+        Some((chain, event_local))
+    }
+
+    pub(super) fn animate(&self, prim: &PrimitiveCall) -> Option<String> {
+        let (chain, event_local) = self.animate_parts(prim)?;
+        Some(match event_local {
+            Some(loc) => format!("{chain}.step(&mut {loc})"),
+            None => format!("{chain}.step()"),
+        })
+    }
+
+    pub(super) fn simple(&self, s: &Stmt) -> Option<String> {
+        match s {
+            Stmt::Assign { lhs, op, rhs, .. } => {
+                if let Some(lhs) = self.flags_place(lhs)
+                    && let Some(rhs) = self.flags_place(rhs)
+                    && matches!(
+                        op,
+                        AssignOp::Set | AssignOp::BitAnd | AssignOp::BitOr | AssignOp::BitXor
+                    )
+                    && self.extra()
+                {
+                    return Some(format!("{lhs} {} {rhs};", assign_operator(op)?));
+                }
+                if matches!(op, AssignOp::FlagSet | AssignOp::FlagClear) && self.extra() {
+                    let method = if *op == AssignOp::FlagSet {
+                        "set_bit"
+                    } else {
+                        "clear_bit"
+                    };
+                    let (lhs, rhs) = (self.lvalue(lhs)?, self.rvalue(rhs)?);
+                    return Some(format!("{lhs}.{method}({rhs});"));
+                }
+                let op = assign_operator(op)?;
+                let (lhs, mut rhs) = (self.lvalue(lhs)?, self.rvalue(rhs)?);
+                // `stack_obj` takes a handle: an object's data word 11 is its id.
+                if lhs == "stack_obj"
+                    && op == "="
+                    && let Some(base) = rhs.strip_suffix(".data[11]")
+                    && matches!(base, "self" | "sim" | "stack_obj" | "me")
+                    && self.extra()
+                {
+                    rhs = format!("{base}.id");
+                }
+                Some(format!("{lhs} {op} {rhs};"))
+            }
+            // An `expr(..)` written for its operand padding is the plain assignment, or
+            // `#[pad4(0xNN)] a = b;` where the tree keeps its pads (strict mode, or a behavioral
+            // tree the pads make identical) and the target is a cell (`#[pad4]` refuses a local
+            // or `stack_obj`, which are bare names).
+            Stmt::Primitive {
+                span,
+                prim,
+                branches: None,
+            } if let Some((lhs, code, rhs)) = expr_parts(prim)
+                && let Some(op) = assign_op_of(code)
+                && self.extra() =>
+            {
+                let plain = self.simple(&Stmt::Assign {
+                    span: *span,
+                    lhs: lhs.clone(),
+                    op,
+                    rhs: rhs.clone(),
+                })?;
+                if let PrimitiveCall::Padded { pad, .. } = prim
+                    && let Some(byte) = expression_pad_byte(pad)
+                    && self.wave3()
+                    && self.pads()
+                    && pads_as_cell_assignment(&plain)
+                {
+                    return Some(format!("#[pad4({byte:#04x})] {plain}"));
+                }
+                Some(plain)
+            }
+            Stmt::Return {
+                target: Target::ReturnTrue,
+                ..
+            } => Some("return true;".to_owned()),
+            // An animation event handler is a closure: `return` there is v2's to place.
+            Stmt::Return {
+                target: Target::Error,
+                ..
+            } if self.may_panic() => Some("panic!();".to_owned()),
+            Stmt::Return {
+                target: Target::ReturnFalse,
+                ..
+            } => Some("return false;".to_owned()),
+            Stmt::Break { label: Some(l), .. } => self.labelled_jump("break", l),
+            Stmt::Continue { label: Some(l), .. } => self.labelled_jump("continue", l),
+            Stmt::Break { .. } if self.loop_depth > 0 => Some("break;".to_owned()),
+            Stmt::Continue { .. } if self.loop_depth > 0 => Some("continue;".to_owned()),
+            Stmt::Call {
+                target: CallTarget::Id(id),
+                args,
+                pass_temps,
+                branches: None,
+                ..
+            } => {
+                let call = self.call(*id, args, *pass_temps)?;
+                // A standalone AIR call exits false on failure.
+                Some(format!("if !{call} {{ return false; }}"))
+            }
+            Stmt::Primitive {
+                prim,
+                branches: None,
+                ..
+            } => self.prim_stmt(prim).map(|p| format!("{p};")),
+            _ => None,
+        }
+    }
+}

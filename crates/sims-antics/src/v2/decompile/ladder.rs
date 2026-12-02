@@ -1,0 +1,527 @@
+//! The decompile entry point and the per-tree ladder: finalizing the core lift, running the ladder and ranking verdicts.
+
+use super::*;
+
+pub(super) fn decompile_iff_to_v2_report_inner(
+    iff: &Iff,
+    options: &DecompileV2Options,
+) -> Result<DecompileV2Report> {
+    let mut model = Model::build(iff, options)?;
+    let mut plan = Plan::initial(&model);
+    if !options.validate {
+        // No `polish` runs here, so a GUID constant kept for its raw-block step goes.
+        let text = clear_unused_guid_consts(&model.generate(&plan).text, &model.guid_consts, &[]);
+        let source = format_v2_source(&text)?;
+        let trees = model
+            .trees
+            .iter()
+            .map(|t| DecompiledTree {
+                id: t.id,
+                style: plan.style(t),
+                standalone_lifecycle: t.lifecycle.is_some() && plan.standalone.contains(&t.id),
+                raw_statements: 0,
+                check: t
+                    .omitted
+                    .clone()
+                    .map_or(TreeCheck::NotChecked, TreeCheck::Omitted),
+            })
+            .collect();
+        return Ok(DecompileV2Report {
+            source,
+            trees,
+            compiled: false,
+            resources_not_reproduced: Vec::new(),
+        });
+    }
+
+    let mut cache = TreeCheckCache::default();
+    let mut first_compiled: Option<(Vec<TreeModel>, Plan)> = None;
+    let capture_first = !model.behavioral && !plan.inherit.is_empty();
+    let converged = run_ladder(
+        &mut model,
+        &mut plan,
+        &mut cache,
+        capture_first.then_some(&mut first_compiled),
+    )?;
+    settle_pads(&model, &mut plan, &converged);
+    let restored = restore_idioms(&model, &mut plan, &mut cache, converged);
+    if let Some((initial_trees, initial_plan)) = first_compiled {
+        try_drop_callee_inherit(
+            &mut model,
+            &mut plan,
+            &mut cache,
+            &initial_trees,
+            &initial_plan,
+            restored,
+        )
+    } else {
+        finalize_lift(&model, &plan, &mut cache, restored)
+    }
+}
+
+/// State produced by the cost- and verdict-determining stages of finalization
+/// (`pads_for_identity`, `read_locals_in_place`, and `type_engine_fields`).
+///
+/// Everything that runs after this point in strict mode (`lint_spellings`, `polish` other than
+/// `raw_builtin_spellings`, `flag_methods`, `loop_allows`, `allow_kept_negations`, and
+/// `format_v2_source`) strictly preserves `recompiled.iff_bytes`, `checks`, and `style`.
+pub(super) struct FinalizedCore {
+    pub(super) final_plan: Plan,
+    pub(super) generated: Generated,
+    pub(super) text: String,
+    pub(super) recompiled: RecompiledFile,
+    pub(super) checks: BTreeMap<u16, TreeCheck>,
+}
+
+/// Runs `pads_for_identity`, `read_locals_in_place`, and `type_engine_fields` without mutating
+/// `plan`. Stops early and returns an error if the active trial build budget runs out.
+pub(super) fn finalize_core(
+    model: &Model,
+    plan: &Plan,
+    cache: &mut TreeCheckCache,
+    restored: Checked,
+) -> Result<FinalizedCore> {
+    let mut final_plan = plan.clone();
+    let Checked {
+        generated,
+        recompiled,
+        checks,
+        unproven,
+    } = pads_for_identity(model, &mut final_plan, cache, restored);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    let generated = read_locals_in_place(model, &mut final_plan, generated, &recompiled);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    let (text, recompiled, checks) =
+        model.type_engine_fields(&generated.text, (recompiled, checks, &unproven), cache);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    Ok(FinalizedCore {
+        final_plan,
+        generated,
+        text,
+        recompiled,
+        checks,
+    })
+}
+
+/// Builds the finalized `DecompiledTree` summaries for a strict-mode [`FinalizedCore`] by
+/// measuring `polish_raw_builtins` (`raw_spelled`) and running `propagate_unproven_callees`,
+/// skipping the purely cosmetic formatting and lint passes that cannot alter `style`,
+/// `raw_statements`, or `check` in strict mode.
+pub(super) fn strict_core_trees(
+    model: &Model,
+    core: &FinalizedCore,
+) -> Result<Vec<DecompiledTree>> {
+    debug_assert!(!model.behavioral);
+    let (_, raw_spelled) = model.polish_raw_builtins(&core.text, &core.recompiled);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    let mut trees: Vec<DecompiledTree> = model
+        .trees
+        .iter()
+        .map(|t| DecompiledTree {
+            id: t.id,
+            style: core.final_plan.style(t),
+            standalone_lifecycle: t.lifecycle.is_some()
+                && core.final_plan.standalone.contains(&t.id),
+            raw_statements: core
+                .generated
+                .raw_counts
+                .get(&t.id)
+                .copied()
+                .unwrap_or(0)
+                .saturating_sub(raw_spelled.get(&t.id).copied().unwrap_or(0)),
+            check: match &t.omitted {
+                Some(why) => TreeCheck::Omitted(why.clone()),
+                None => core
+                    .checks
+                    .get(&t.id)
+                    .cloned()
+                    .unwrap_or(TreeCheck::NotChecked),
+            },
+        })
+        .collect();
+    model.propagate_unproven_callees(&mut trees, &core.recompiled);
+    Ok(trees)
+}
+
+/// Finishes the remaining cosmetic/behavioral finalization passes on a [`FinalizedCore`] and
+/// formats the final [`DecompileV2Report`].
+pub(super) fn finish_finalize_lift(
+    model: &Model,
+    core: FinalizedCore,
+    cache: &mut TreeCheckCache,
+) -> Result<DecompileV2Report> {
+    let FinalizedCore {
+        final_plan,
+        generated,
+        text,
+        recompiled,
+        checks,
+    } = core;
+    let text = model.lint_spellings(text, &recompiled);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    let (text, raw_spelled) = model.polish(text, &recompiled);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    // Polish may write what wave 3 spells (a raw sound as a call with a method
+    // form), and changes what a self-loop's `allow` covers.
+    let polished = text.clone();
+    let text = model.lint_spellings(text, &recompiled);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    // The lint may name a flag constant only now (it skips some on the first
+    // pass), so the flag it tests may take a method now.
+    let text = if text == polished {
+        text
+    } else {
+        model.flag_methods(text, &recompiled)
+    };
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    let text = loop_allows(text);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    let (text, recompiled, checks) = model.std_rng_idioms(text, (recompiled, checks), cache);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    let (text, recompiled, checks) = model.flip_negations(text, (recompiled, checks), cache);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    let (text, recompiled, checks) = model.behavioral_zero_temp(text, (recompiled, checks), cache);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    let text = model.allow_kept_negations(text);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    // Final full-file compile + full-file verify check: unconditionally verify the exact emitted
+    // source via an end-to-end full build (even when only byte-checked polish/lint passes edited
+    // `text` after a prior full compile) and fail loudly instead of emitting uncompilable output.
+    drop(checks);
+    drop(recompiled);
+    let recompiled = model
+        .compile_full_unchecked(&text)
+        .map_err(|err| match err {
+            Failure::Budget => Error::new("trial build budget exhausted"),
+            Failure::V2 { line, message } => Error::new(format!(
+                "final full-file compile check failed{}: {message}",
+                line.map(|l| format!(" at line {l}")).unwrap_or_default()
+            )),
+            Failure::Air { tree, message } => Error::new(format!(
+                "final full-file .air compile check failed{}: {message}",
+                tree.map(|t| format!(" in tree {t}")).unwrap_or_default()
+            )),
+        })?;
+    let (mut checks, _) = model.check_all(&recompiled, cache);
+    let source = format_v2_source(&text)?;
+    let mut trees: Vec<DecompiledTree> = model
+        .trees
+        .iter()
+        .map(|t| DecompiledTree {
+            id: t.id,
+            style: final_plan.style(t),
+            standalone_lifecycle: t.lifecycle.is_some() && final_plan.standalone.contains(&t.id),
+            raw_statements: generated
+                .raw_counts
+                .get(&t.id)
+                .copied()
+                .unwrap_or(0)
+                .saturating_sub(raw_spelled.get(&t.id).copied().unwrap_or(0)),
+            check: match &t.omitted {
+                Some(why) => TreeCheck::Omitted(why.clone()),
+                None => checks.remove(&t.id).unwrap_or(TreeCheck::NotChecked),
+            },
+        })
+        .collect();
+    model.propagate_unproven_callees(&mut trees, &recompiled);
+    Ok(DecompileV2Report {
+        source,
+        trees,
+        compiled: true,
+        resources_not_reproduced: model.resources_not_reproduced(&recompiled),
+    })
+}
+
+/// Runs the post-convergence finalization stages (`pads_for_identity`, `read_locals_in_place`,
+/// `type_engine_fields`, `lint_spellings`, `polish`, `flag_methods`, `loop_allows`,
+/// `flip_negations`, `allow_kept_negations`, formatting, and callee-check propagation) without
+/// mutating `plan`.
+fn finalize_lift(
+    model: &Model,
+    plan: &Plan,
+    cache: &mut TreeCheckCache,
+    restored: Checked,
+) -> Result<DecompileV2Report> {
+    let core = finalize_core(model, plan, cache, restored)?;
+    finish_finalize_lift(model, core, cache)
+}
+
+/// Runs the compilation and verification fallback ladder until every tree converges.
+///
+/// When a trial budget is active on this thread ([`crate::v2::TrialBudgetGuard`]), hitting zero
+/// builds aborts via [`Failure::Budget`] without mutating further. When `first_compiled` is
+/// `Some(slot)`, the first round that compiles cleanly is snapshotted before any verification
+/// fallback runs, so trial resets never replay serial compile-error recovery rounds.
+pub(super) fn run_ladder(
+    model: &mut Model,
+    plan: &mut Plan,
+    cache: &mut TreeCheckCache,
+    mut first_compiled: Option<&mut Option<(Vec<TreeModel>, Plan)>>,
+) -> Result<Checked> {
+    // Every round lowers at least one tree or statement (or swaps a tree's branch order, at
+    // most once per tree and level), so this bound is never reached by
+    // a run that converges; it only guards against a bug turning into a hang.
+    let max_rounds = 8 + model.trees.len() * 8 + model.statement_count() * 2;
+    let mut waited_for_callee: BTreeSet<(u16, u16)> = BTreeSet::new();
+    for _ in 0..max_rounds {
+        let generated = model.generate(plan);
+        match model.compile(&generated.text) {
+            Err(Failure::Budget) => {
+                return Err(Error::new("trial build budget exhausted"));
+            }
+            Err(Failure::V2 { line, message })
+                if plan.drop_strings(model, &generated, line, &message)
+                    || plan.drop_variants(model, &generated, line, &message) => {}
+            Err(Failure::Air {
+                tree: None,
+                message,
+            }) if plan.drop_strings(model, &generated, None, &message)
+                || plan.drop_variants(model, &generated, None, &message) => {}
+            Err(Failure::V2 { line, message }) => {
+                let tree = line.and_then(|l| generated.tree_at_line(l.saturating_sub(1)));
+                // An extra idiom is turned off before anything is lowered: it may be what
+                // clashes with the rest of the tree.
+                let unblamed = tree.is_none()
+                    && (plan.drop_all_wave3(&generated)
+                        || plan.drop_all_wave2(&generated)
+                        || plan.drop_all_extras(&generated)
+                        || plan.unname_all_locals(&generated)
+                        || plan.number_all_raw_bcons(&generated));
+                if !unblamed
+                    && !tree.is_some_and(|id| plan.drop_pin(id, &generated))
+                    && !tree.is_some_and(|id| plan.drop_layout(id, &generated))
+                    && !tree.is_some_and(|id| plan.add_frame(model, id))
+                    && !tree.is_some_and(|id| plan.unname_lifecycle_locals(model, id, &generated))
+                    && !tree.is_some_and(|id| plan.keep_temps_raw(id, &generated))
+                    && !tree.is_some_and(|id| plan.unmerge(id, &generated))
+                    && !tree.is_some_and(|id| plan.drop_wave3(id, &generated))
+                    && !tree.is_some_and(|id| plan.drop_wave2(id, &generated))
+                    && !tree.is_some_and(|id| plan.name_builtin_locals_only(id, &generated))
+                    && !tree.is_some_and(|id| plan.drop_inherit(model, id))
+                    && !tree.is_some_and(|id| plan.drop_extras(id, &generated))
+                    && !tree.is_some_and(|id| plan.unname_locals(id, &generated))
+                    && !tree.is_some_and(|id| plan.number_raw_bcons(id, &generated))
+                    && !tree.is_some_and(|id| plan.copy_tails(model, id))
+                    && !plan.lower_at_line(model, &generated, line)
+                    // A tree that fails at its lowest level is left out.
+                    && !tree.is_some_and(|id| model.omit(id, &message))
+                {
+                    return Err(no_compile(&message));
+                }
+            }
+            Err(Failure::Air { tree, message }) => {
+                let handled = match tree {
+                    Some(id) => {
+                        let handled = plan.air_fallback(model, &generated, id, &message)
+                            || model.omit(id, &message);
+                        if handled && message.contains(LOCALS_SHORT) {
+                            // The build stops at the first tree short of locals: one build with
+                            // the counts left out finds every other one, so each takes its
+                            // next step now instead of a round of its own. One left out
+                            // (`omit`) still is, in its own round, with its own message.
+                            for (other, (declared, needed)) in model.locals_needed(&generated.text)
+                            {
+                                if other != id && needed > declared {
+                                    let message =
+                                        format!("tree declares {declared}{LOCALS_SHORT}{needed}");
+                                    plan.air_fallback(model, &generated, other, &message);
+                                }
+                            }
+                            if crate::v2::trial_exhausted() {
+                                return Err(Error::new("trial build budget exhausted"));
+                            }
+                        }
+                        handled
+                    }
+                    None => {
+                        plan.drop_all_wave3(&generated)
+                            || plan.drop_all_wave2(&generated)
+                            || plan.drop_all_extras(&generated)
+                            || plan.unname_all_locals(&generated)
+                            || plan.number_all_raw_bcons(&generated)
+                            || plan.lower_all(model)
+                    }
+                };
+                if !handled {
+                    return Err(no_compile(&message));
+                }
+            }
+            Ok(recompiled) => {
+                if let Some(slot) = first_compiled.as_deref_mut()
+                    && slot.is_none()
+                {
+                    *slot = Some((model.trees.clone(), plan.clone()));
+                }
+                let (checks, unproven) = model.check_all(&recompiled, cache);
+                // A block given its header may be all its callers were missing (a caller is
+                // proven only with its callees), so such a round lowers nothing else.
+                let mut changed = false;
+                for &id in &unproven {
+                    changed |= plan.add_frame(model, id);
+                }
+                if !changed {
+                    // Pass 1: steps before `drop_wave3` (none of which drop a tree's own
+                    // spellings).
+                    let mut stepped = BTreeSet::new();
+                    for &id in &unproven {
+                        let took = plan.keep_pads(id, &generated)
+                            || plan.keep_save(id, &generated)
+                            || plan.pin_nodes(model, id, &generated, &recompiled)
+                            || plan.keep_layout(model, id, &generated)
+                            || plan.unname_lifecycle_locals(model, id, &generated)
+                            || plan.keep_temps_raw(id, &generated)
+                            || plan.fix_locals(id)
+                            || plan.unmerge(id, &generated);
+                        if took {
+                            changed = true;
+                            stepped.insert(id);
+                        }
+                    }
+                    // Pass 2: in strict mode, if any remaining unproven callee is taking
+                    // `drop_inherit` in this round, apply it before callers step down to
+                    // `drop_wave3` so callers checked while the callee still inherited wait
+                    // one build instead of giving up their own spellings prematurely.
+                    let mut dropped_inherit_now = BTreeSet::new();
+                    if !model.behavioral {
+                        for &id in &unproven {
+                            if stepped.contains(&id) {
+                                continue;
+                            }
+                            let has_earlier = (generated.wave3.contains(&id)
+                                && !plan.pre_wave3.contains(&id))
+                                || (generated.wave2.contains(&id) && !plan.pre_wave2.contains(&id))
+                                || (generated.named_other_locals.contains(&id)
+                                    && !plan.builtin_locals_only.contains(&id));
+                            if !has_earlier && plan.drop_inherit(model, id) {
+                                changed = true;
+                                stepped.insert(id);
+                                dropped_inherit_now.insert(id);
+                            }
+                        }
+                    }
+                    // Pass 3: remaining ladder steps, letting unproven callers of a callee
+                    // that just dropped `inherit` wait once for the next build.
+                    for &id in &unproven {
+                        if stepped.contains(&id) {
+                            continue;
+                        }
+                        if !dropped_inherit_now.is_empty()
+                            && let Some(t) = model.tree(id)
+                            && t.original.instructions.iter().any(|ins| {
+                                PRIVATE_TREES.contains(&ins.opcode)
+                                    && ins.opcode != id
+                                    && dropped_inherit_now.contains(&ins.opcode)
+                                    && waited_for_callee.insert((id, ins.opcode))
+                            })
+                        {
+                            continue;
+                        }
+                        changed |= plan.drop_wave3(id, &generated)
+                            || plan.drop_wave2(id, &generated)
+                            || plan.name_builtin_locals_only(id, &generated)
+                            || plan.drop_inherit(model, id)
+                            || plan.drop_extras(id, &generated)
+                            || plan.unname_locals(id, &generated)
+                            || plan.keep_literal_compares(id, &generated)
+                            || plan.other_order(model, id)
+                            || plan.copy_tails(model, id)
+                            || plan.lower_tree(model, id)
+                            || plan.number_raw_bcons(id, &generated);
+                    }
+                }
+                if changed || plan.share_large(model, &generated, &recompiled) {
+                    continue;
+                }
+                return Ok(Checked {
+                    generated,
+                    recompiled,
+                    checks,
+                    unproven,
+                });
+            }
+        }
+    }
+    Err(Error::new("decompiler validation did not converge"))
+}
+
+/// Standing rank of a single tree's check verdict (`Identical` > `Equivalent` >
+/// `Inconclusive`/`NotChecked` > `Different`/`Omitted`).
+///
+/// Unlike [`Checked::standing`], this inspects the actual [`TreeCheck`] rather than the
+/// ladder's `unproven` scheduling list, so a settled-gap `Equivalent -> Inconclusive` change
+/// is always recognized as a regression.
+pub(super) fn verdict_rank(check: &TreeCheck) -> u8 {
+    match check {
+        TreeCheck::Identical => 3,
+        TreeCheck::Equivalent => 2,
+        TreeCheck::Inconclusive(_) | TreeCheck::NotChecked => 1,
+        TreeCheck::Different(_) | TreeCheck::Omitted(_) => 0,
+    }
+}
+
+/// Whole-object cost of a finalized lift report, compared lexicographically (smaller is better).
+///
+/// Omissions, `Different` verdicts, and unproven trees (including propagated callee failures
+/// and settled gaps) dominate raw tree count, which dominates final reported raw statements
+/// (after `read_locals_in_place` and `polish`), which dominates byte-identity count.
+pub(super) fn report_cost(trees: &[DecompiledTree]) -> (usize, usize, usize, usize, usize, usize) {
+    let mut omitted = 0usize;
+    let mut different = 0usize;
+    let mut unproven = 0usize;
+    let mut raw_trees = 0usize;
+    let mut raw_stmts = 0usize;
+    let mut not_identical = 0usize;
+    for t in trees {
+        if matches!(t.check, TreeCheck::Omitted(_)) {
+            omitted += 1;
+            continue;
+        }
+        if matches!(t.check, TreeCheck::Different(_)) {
+            different += 1;
+        }
+        if !matches!(t.check, TreeCheck::Identical | TreeCheck::Equivalent) {
+            unproven += 1;
+        }
+        if t.style != TreeStyle::Idiomatic {
+            raw_trees += 1;
+        }
+        raw_stmts += t.raw_statements;
+        if !matches!(t.check, TreeCheck::Identical) {
+            not_identical += 1;
+        }
+    }
+    (
+        omitted,
+        different,
+        unproven,
+        raw_trees,
+        raw_stmts,
+        not_identical,
+    )
+}
