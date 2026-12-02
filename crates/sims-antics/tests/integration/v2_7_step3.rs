@@ -245,32 +245,32 @@ fn push_interaction_and_breakpoint_operands_get_their_spellings() {
         (
             0x0320,
             ", locals = 4",
-            "push_interaction(menu: 7, object: 3, priority: 2, flags: 2);",
-            "push_interaction(menu: 7, object: local[3], priority: 2, flags: 0)",
+            "push_interaction(menu: 7, object: 3, priority: 2, flags: 2, icon: 0);",
+            "PushInteraction::new(7, local[3]).priority(2).run()",
         ),
         (
             0x0321,
             ", locals = 1",
-            "push_interaction(menu: 7, object: 0, priority: 2, flags: 3);",
-            "push_interaction(menu: 7, object: local[0], priority: 2, flags: 0, icon: local[0])",
+            "push_interaction(menu: 7, object: 0, priority: 2, flags: 3, icon: 0);",
+            "PushInteraction::new(7, local[0]).priority(2).icon(local[0]).run()",
         ),
         (
             0x0322,
             ", args = 2, locals = 0",
             "push_interaction(menu: 7, object: 1, priority: 2, flags: 0, icon: 2);",
-            "push_interaction(menu: 7, object: 1, priority: 2, flags: 0, pad4: 2)",
+            "PushInteraction::new(7, 1).priority(2).pad(4, 2).run()",
         ),
         (
             0x0323,
             ", locals = 0",
             "temp[0] := 1; breakpoint(invalid_scope: 0xffff, index: -1) pad 0xff;",
-            "breakpoint(invalid_scope: 0xffff, index: -1, pad4: 0xff, pad5: 0xff, pad6: 0xff, pad7: 0xff);",
+            "Breakpoint::invalid_scope(0xffff, -1).pad(4, 0xff).pad(5, 0xff).pad(6, 0xff).pad(7, 0xff).run();",
         ),
         (
             0x0324,
             ", locals = 0",
             "temp[0] := 1; breakpoint() pad(4: 0x02);",
-            "breakpoint(pad4: 0x02);",
+            "Breakpoint::new().pad(4, 0x02).run();",
         ),
     ] {
         spelled(n, attrs, body, want);
@@ -309,13 +309,13 @@ fn an_animation_handler_with_no_cleanup_writes_panic() {
     guid: 0x7E00_0332;
     #[bhav(id = 4300, locals = 0)]
     fn t(&mut self) {
-        animate(clip: 1, table: 0, flags: 0, events: 1) |event| {
+        Anim::new(1).events(1).play_events(|event| {
             if event == 101 {
                 self.attr[0] += 1;
             } else if self.attr[1] == 2 {
                 panic!();
             }
-        }
+        });
         return true;
     }
 }"#;

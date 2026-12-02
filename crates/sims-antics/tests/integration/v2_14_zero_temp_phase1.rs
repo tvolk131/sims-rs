@@ -1,6 +1,6 @@
 //! Zero-`temp` Phase 1 compiler & lifter integration tests:
-//! - `run_tree_by_name(..., args: [...])` and `generic_call(routine, args: [...])`
-//! - `manage_inventory(...)` named temp arguments (`owner:`, `count:`, `index:`, `neighbor:`)
+//! - `run_tree_by_name(..., args: [...])` and `generic_call(routine, [...])`
+//! - `Inventory::new(0, 0, 0).run()` named temp arguments (`owner:`, `count:`, `index:`, `neighbor:`)
 //! - `random(n)` value expression
 //! - Zero-local `#[temp(N)]` parameter `option_alias` optimization + post-clobber soundness
 //! - Single-arg in-place arithmetic temp staging + temp-aliasing soundness
@@ -207,7 +207,7 @@ fn run_tree_by_name_and_generic_call_args_array_compile_roundtrip_and_diagnose()
     fn dispatch(&mut self) {
         temp[0] = self.a;
         temp[1] = self.b;
-        let _ = run_tree_by_name(table: 301, index: 0, mode: 0, global: false);
+        let _ = RunTreeByName::new(301, 0).run();
         temp[0] = 3;
         temp[1] = 4;
         let _ = generic_call(7);
@@ -237,8 +237,8 @@ fn run_tree_by_name_and_generic_call_args_array_compile_roundtrip_and_diagnose()
 
     #[bhav(id = 4300, label = "Dispatch")]
     fn dispatch(&mut self) {
-        let _ = run_tree_by_name(table: 301, index: 0, mode: 0, global: false, args: [self.a, self.b]);
-        let _ = generic_call(7, args: [3, 4]);
+        let _ = RunTreeByName::new(301, 0).args([self.a, self.b]).run();
+        let _ = generic_call(7, [3, 4]);
     }
 }
 "#;
@@ -255,12 +255,12 @@ fn run_tree_by_name_and_generic_call_args_array_compile_roundtrip_and_diagnose()
     let iff = Iff::parse(c_manual.iff_bytes.clone()).expect("parse iff");
     let report = decompile_iff_to_v2_report(&iff, &DecompileV2Options::default()).expect("lift");
     assert!(
-        report.source.contains("args: [self.attr_0, self.attr_1]"),
+        report.source.contains(".args([self.attr_0, self.attr_1])"),
         "expected run_tree_by_name args folding:\n{}",
         report.source
     );
     assert!(
-        report.source.contains("generic_call(7, args: [3, 4])"),
+        report.source.contains("generic_call(7, [3, 4])"),
         "expected generic_call args folding:\n{}",
         report.source
     );
@@ -280,7 +280,7 @@ fn run_tree_by_name_and_generic_call_args_array_compile_roundtrip_and_diagnose()
         r#"object "Bad" {
     guid: 0x7FA0_0002;
     impl Object {
-        fn init(&self) { let _ = generic_call(1, args: []); }
+        fn init(&self) { let _ = generic_call(1, []); }
     }
 }"#,
         "1 to 8",
@@ -290,7 +290,7 @@ fn run_tree_by_name_and_generic_call_args_array_compile_roundtrip_and_diagnose()
         r#"object "Bad" {
     guid: 0x7FA0_0003;
     impl Object {
-        fn init(&self) { let _ = generic_call(1, args: [1, 2, 3, 4, 5, 6, 7, 8, 9]); }
+        fn init(&self) { let _ = generic_call(1, [1, 2, 3, 4, 5, 6, 7, 8, 9]); }
     }
 }"#,
         "1 to 8",
@@ -300,7 +300,7 @@ fn run_tree_by_name_and_generic_call_args_array_compile_roundtrip_and_diagnose()
         r#"object "Bad" {
     guid: 0x7FA0_0004;
     impl Object {
-        fn init(&self) { let _ = generic_call(1, args: 1); }
+        fn init(&self) { let _ = generic_call(1, 1); }
     }
 }"#,
         "bracketed list",
@@ -344,9 +344,9 @@ fn manage_inventory_named_temp_args_compile_lift_and_reject_conflicts() {
         temp[4] = self.who;
         temp[1] = self.qty;
         temp[2] = self.idx;
-        let _ = manage_inventory(op: 2, flags: 0x2206, guid: ITEM_GUID);
+        let _ = Inventory::new(2, 0, ITEM_GUID).flags(0x2206).run();
         temp[0] = self.who;
-        let _ = manage_inventory(op: 5, flags: 0, guid: 0);
+        let _ = Inventory::new(5, 0, 0).run();
     }
 }
 "#;
@@ -372,8 +372,8 @@ fn manage_inventory_named_temp_args_compile_lift_and_reject_conflicts() {
 
     #[bhav(id = 4300, label = "Inv")]
     fn inv(&mut self) {
-        let _ = manage_inventory(op: 2, flags: 0x2206, guid: ITEM_GUID, owner: self.who, count: self.qty, index: self.idx);
-        let _ = manage_inventory(op: 5, flags: 0, guid: 0, neighbor: self.who);
+        let _ = Inventory::new(2, 0, ITEM_GUID).flags(0x2206).owner(self.who).count(self.qty).index(self.idx).run();
+        let _ = Inventory::new(5, 0, 0).neighbor(self.who).run();
     }
 }
 "#;
@@ -386,10 +386,10 @@ fn manage_inventory_named_temp_args_compile_lift_and_reject_conflicts() {
     let iff = Iff::parse(c_manual.iff_bytes.clone()).expect("parse iff");
     let report = decompile_iff_to_v2_report(&iff, &DecompileV2Options::default()).expect("lift");
     assert!(
-        report.source.contains("owner: self.attr_0")
-            && report.source.contains("count: self.attr_1")
-            && report.source.contains("index: self.attr_2")
-            && report.source.contains("neighbor: self.attr_0"),
+        report.source.contains(".owner(self.attr_0)")
+            && report.source.contains(".count(self.attr_1)")
+            && report.source.contains(".index(self.attr_2)")
+            && report.source.contains(".neighbor(self.attr_0)"),
         "expected manage_inventory named temp args:\n{}",
         report.source
     );
@@ -409,7 +409,7 @@ fn manage_inventory_named_temp_args_compile_lift_and_reject_conflicts() {
         r#"object "Bad" {
     guid: 0x7FA0_0011;
     impl Object {
-        fn init(&mut self) { let _ = manage_inventory(op: 0, flags: 0, guid: 0, owner: 1); }
+        fn init(&mut self) { let _ = Inventory::new(0, 0, 0).owner(1).run(); }
     }
 }"#,
         "0x2000",
@@ -419,37 +419,37 @@ fn manage_inventory_named_temp_args_compile_lift_and_reject_conflicts() {
         r#"object "Bad" {
     guid: 0x7FA0_0012;
     impl Object {
-        fn init(&mut self) { let _ = manage_inventory(op: 0, flags: 0, guid: 0, count: 1); }
+        fn init(&mut self) { let _ = Inventory::new(0, 0, 0).count(1).run(); }
     }
 }"#,
-        "count:",
+        "Inventory::count()",
     );
     expect_err(
         "inv_index_bad_op.antics",
         r#"object "Bad" {
     guid: 0x7FA0_0013;
     impl Object {
-        fn init(&mut self) { let _ = manage_inventory(op: 0, flags: 0, guid: 0, index: 1); }
+        fn init(&mut self) { let _ = Inventory::new(0, 0, 0).index(1).run(); }
     }
 }"#,
-        "index:",
+        "Inventory::index()",
     );
     expect_err(
         "inv_neighbor_bad_op.antics",
         r#"object "Bad" {
     guid: 0x7FA0_0014;
     impl Object {
-        fn init(&mut self) { let _ = manage_inventory(op: 0, flags: 0, guid: 0, neighbor: 1); }
+        fn init(&mut self) { let _ = Inventory::new(0, 0, 0).neighbor(1).run(); }
     }
 }"#,
-        "neighbor:",
+        "Inventory::neighbor()",
     );
     expect_err(
         "inv_dup_slot.antics",
         r#"object "Bad" {
     guid: 0x7FA0_0015;
     impl Object {
-        fn init(&mut self) { let _ = manage_inventory(op: 2, flags: 0x0002, guid: 0, count: 1, index: 2); }
+        fn init(&mut self) { let _ = Inventory::new(2, 0, 0).flags(0x0002).count(1).index(2).run(); }
     }
 }"#,
         "temp[0]",
@@ -503,7 +503,7 @@ fn random_value_expression_compiles_runs_in_vm_and_rejects_bad_arity() {
     state r: i16 = 0;
     impl Object { fn init(&mut self) { self.r = random(); } }
 }"#,
-        "expects exactly 1 positional argument",
+        "expects 1 argument in value position",
     );
     expect_err(
         "random_two_args.antics",
@@ -512,7 +512,7 @@ fn random_value_expression_compiles_runs_in_vm_and_rejects_bad_arity() {
     state r: i16 = 0;
     impl Object { fn init(&mut self) { self.r = random(1, 2); } }
 }"#,
-        "expects exactly 1 positional argument",
+        "expects 1 argument in value position",
     );
     expect_err(
         "random_bool_arg.antics",
@@ -1053,7 +1053,7 @@ fn round1_review_regressions() {
     fn show(&mut self) {
         self.sink(self.n + 1)?;
         let shown = 7;
-        let _ = dialog(title: "T", message: "Value: $Local:0");
+        let _ = Dialog::ok("T", "Value: $Local:0").show();
         self.n = shown;
     }
 }
@@ -1109,18 +1109,18 @@ fn round1_review_regressions() {
         "global[34]-reading object must preserve final temp[0] := temp[0] store:\n{air_ret_g34}"
     );
 
-    // L2: `manage_inventory` unknown-arg diagnostic lists owner/count/index/neighbor.
+    // L2: `Inventory` unknown modifier diagnostic lists valid modifiers.
     expect_err(
         "inv_unknown_arg.antics",
         r#"object "Bad Inv" {
     guid: 0x7FA0_0084;
     impl Object {
         fn init(&mut self) {
-            let _ = manage_inventory(op: 0, flags: 0, guid: 0, args: [1]);
+            let _ = Inventory::new(0, 0, 0).args([1]).run();
         }
     }
 }"#,
-        "owner, count, index, neighbor",
+        "unknown Inventory modifier",
     );
 
     // Conditional / match / cast handles aliasing `self` must NOT bypass `&self` enforcement.
@@ -1178,7 +1178,7 @@ fn round1_review_regressions() {
     impl Object {
         #[id(4096)]
         fn init(&mut self) {
-            let _ = generic_call(7, args: [stack_obj.attr[0], temp[0]]);
+            let _ = generic_call(7, [stack_obj.attr[0], temp[0]]);
         }
     }
 }"#;
@@ -1218,7 +1218,7 @@ fn round2_review_regressions() {
     impl Object {
         fn init(&self) {
             stack_obj = self;
-            refresh(target: 1, mode: 0);
+            refresh(1, 0);
         }
     }
 }"#,
@@ -1300,7 +1300,7 @@ fn round2_review_regressions() {
         #[id(4097)]
         fn run(&mut self) {
             stack_obj = 0;
-            while set_to_next(all, dest: stack_obj) {
+            while SetToNext::all().step(&mut stack_obj) {
                 stack_obj.refresh(0);
             }
         }

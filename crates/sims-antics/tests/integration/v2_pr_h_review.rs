@@ -91,7 +91,7 @@ fn cursor_loops_reread_indexed_self_cells() {
     fn scan(&mut self, sim: Sim) {
         while self.attr[0] != 0 {
             self.attr[0] = 0;
-            set_to_next(all, dest: stack_obj);
+            SetToNext::all().step(&mut stack_obj);
         }
     }"#),
     );
@@ -195,7 +195,7 @@ fn inline_helpers_do_not_publish_into_pinned_words_early() {
     let air = expand(
         "slot_inline.antics",
         &obj(r#"    fn f() -> i16 {
-        defer { dialog(kind: ok, title: NOTES[0], message: NOTES[1]); }
+        defer { Dialog::ok(NOTES[0], NOTES[1]).show(); }
         return 9;
     }
     #[bhav]
@@ -251,7 +251,7 @@ fn entry_save_stays_when_locals_can_be_unwritten_or_observed() {
     fn a(&mut self, sim: Sim) {
         let a: i16;
         stack_obj = sim.container;
-        relationship(column: 0, dir: 0, flags: 1, value: a);
+        Rel::from_me().try_get(&mut a);
         raw { temp[0] := __v_a_0; }
     }
     #[bhav]
@@ -270,7 +270,7 @@ fn entry_save_stays_when_locals_can_be_unwritten_or_observed() {
         let a = 1;
         stack_obj = sim.container;
         raw { temp[0] := __v_a_0; }
-        dialog(kind: ok, title: NOTES[0], message: NOTES[1]);
+        Dialog::ok(NOTES[0], NOTES[1]).show();
     }"#),
     );
     for name in ["a", "b", "c"] {
@@ -355,7 +355,7 @@ fn const_regions_reject_layout_sensitive_code() {
         const X = if temp[1] == 1 { 10 } else { 20 };
         let y = X;
         temp[2] = y;
-        dialog(kind: ok, title: NOTES[0], message: NOTES[1]);
+        Dialog::ok(NOTES[0], NOTES[1]).show();
     }"#),
         "'y' is declared in a const binding's region",
     );
@@ -680,7 +680,7 @@ fn text_formatting_is_found_by_parse_not_spelling() {
     fn a(&mut self) {
         const C = if temp[0] == 0 { 7 } else { 9 };
         temp[1] = f() + C;
-        action_label(table: 301, index: 1);
+        action_label(301, 1);
     }"#),
         "'x' is declared in a const binding's region",
     );
@@ -1012,7 +1012,7 @@ fn subroutine_targets_keep_slot_names() {
     assert!(body.contains("local[3] := 1;"), "{body}");
 }
 
-/// `.air` constants: an integer constant is a string index (`dialog(message: K)`), a raw block's
+/// `.air` constants: an integer constant is a string index (`Dialog::new().message(K).show()`), a raw block's
 /// own `const` is its own (no second declaration from v2), and every write position rejects a
 /// constant.
 #[test]
@@ -1144,7 +1144,7 @@ fn raw_own_constants_are_owned_by_full_name() {
     );
 }
 
-/// `.air` constants: a comparison in `expr` reads its left side, `relationship(value:)` writes
+/// `.air` constants: a comparison in `expr` reads its left side, `Rel::from_me().get(&mut )` writes
 /// it unless flag 4 is set, and a dotted integer constant is a string index.
 #[test]
 fn air_constants_follow_each_operands_direction() {

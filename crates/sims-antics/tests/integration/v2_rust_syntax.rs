@@ -285,10 +285,10 @@ fn fwav_sounds_match_preset_ids() {
     };
     assert_same(
         "fwav",
-        &src("Sound::fwav(6, wav: \"probe_ping\")", "Sound::fwav(9)"),
+        &src("Sound::fwav(6, \"probe_ping\")", "Sound::fwav(9)"),
         &src(
-            "Sound::preset(\"ui_click\", wav: \"probe_ping\", id: 6)",
-            "Sound::preset(\"ui_click\", id: 9)",
+            "Sound::preset(\"ui_click\", \"probe_ping\", 6)",
+            "Sound::preset(\"ui_click\").id(9)",
         ),
     );
 }
@@ -363,8 +363,8 @@ fn temp_range_loops_count_in_the_temp() {
     // A `defer` in the body, raw code (in either spelling of the cell), and a write that
     // repeats the loop's own step text after a discarded `continue` are all writes.
     for body in [
-        "relationship(column: 1, dir: 0, flags: 0, value: temp[0]);",
-        "self.n = distance_to(self, temp: 0);",
+        "Rel::from_me().column(1).get(&mut temp[0]);",
+        "self.n = Distance::to(self).get();",
         "defer { temp[0] = 0; } self.n += i;",
         "raw { temp [ 0 ]:= 0; }",
         "raw { scope(8, 0) := 0; }",
@@ -392,10 +392,10 @@ fn methods_match_the_call_forms() {
     assert_same(
         "methods",
         &obj(
-            "    const ping: Sound = Sound::fwav(3);\n    interaction \"Use\" {\n        run(&mut self, sim) {\n            self.play_sound(ping);\n            self.refresh(0);\n            sim.debit_funds(5, category: 2);\n        }\n    }",
+            "    const ping: Sound = Sound::fwav(3);\n    interaction \"Use\" {\n        run(&mut self, sim) {\n            self.play_sound(ping);\n            self.refresh(0);\n            sim.debit_funds(5, 2);\n        }\n    }",
         ),
         &obj(
-            "    const ping: Sound = Sound::fwav(3);\n    interaction \"Use\" {\n        run(&mut self, sim) {\n            play_sound(ping);\n            refresh(target: self, mode: 0);\n            debit_funds(5, category: 2);\n        }\n    }",
+            "    const ping: Sound = Sound::fwav(3);\n    interaction \"Use\" {\n        run(&mut self, sim) {\n            play_sound(ping);\n            refresh(self, 0);\n            debit_funds(5, 2);\n        }\n    }",
         ),
     );
 }
@@ -600,7 +600,7 @@ fn me_reads_like_the_sim_handle_in_inherit_trees() {
             "object \"Syntax Probe\" {{
     guid: 0x7F50_0001;
     state n: i16;
-    const ding: Sound = Sound::preset(\"ui_click\", wav: \"probe_ding\");
+    const ding: Sound = Sound::preset(\"ui_click\", \"probe_ding\");
 
     #[bhav(id = 4100, label = \"me probe\", context = inherit)]
     fn me_probe() -> bool {{
@@ -649,7 +649,7 @@ fn budget_methods_are_bool_expressions() {
     for (case, body) in [
         (
             "condition",
-            "    interaction \"Use\" {\n        run(&mut self, sim) {\n            if !sim.credit_funds(self.n, category: 2) {\n                return false;\n            }\n            if sim.debit_funds(5) && self.n > 0 {\n                self.m = 1;\n            }\n            while sim.debit_funds(1) {\n                self.m += 1;\n                sleep(1);\n            }\n        }\n    }",
+            "    interaction \"Use\" {\n        run(&mut self, sim) {\n            if !sim.credit_funds(self.n, 2) {\n                return false;\n            }\n            if sim.debit_funds(5) && self.n > 0 {\n                self.m = 1;\n            }\n            while sim.debit_funds(1) {\n                self.m += 1;\n                sleep(1);\n            }\n        }\n    }",
         ),
         (
             "value",
@@ -741,12 +741,12 @@ fn me_text_drops_an_entry_save_that_moves_no_named_local() {
     let pinned = r#"    #[bhav]
     fn a(&mut self, sim: Sim) {
         #[slot(0)] let n: i16;
-        random_into(n, 4)?;
-        if !set_to_next(guid, 0x7F40_0A21, dest: stack_obj) {
+        random(&mut n, 4)?;
+        if !SetToNext::guid(0x7F40_0A21).step(&mut stack_obj) {
             return false;
         }
         stack_obj.attr[0] = n;
-        dialog(kind: ok, title: NOTES[0], message: NOTES[1]);
+        Dialog::ok(NOTES[0], NOTES[1]).show();
     }"#;
     for message in ["Hello $Me", "$Me rolled $Local:0"] {
         let air = air_with_message(message, pinned);
@@ -765,12 +765,12 @@ fn me_text_drops_an_entry_save_that_moves_no_named_local() {
     // `n` declared after the save would move down a word.
     let moving = r#"    #[bhav]
     fn a(&mut self, sim: Sim) {
-        if !set_to_next(guid, 0x7F40_0A21, dest: stack_obj) {
+        if !SetToNext::guid(0x7F40_0A21).step(&mut stack_obj) {
             return false;
         }
         let n = sim.person[3];
         stack_obj.attr[0] = n;
-        dialog(kind: ok, title: NOTES[0], message: NOTES[1]);
+        Dialog::ok(NOTES[0], NOTES[1]).show();
     }"#;
     let air = air_with_message("Hello $Me", moving);
     assert!(saves(&air), "{air}");
@@ -778,12 +778,12 @@ fn me_text_drops_an_entry_save_that_moves_no_named_local() {
     // dropping the save would move.
     let scratch = r#"    #[bhav(args = 1)]
     fn a(&mut self, sim: Sim) {
-        if !set_to_next(guid, 0x7F40_0A21, dest: stack_obj) {
+        if !SetToNext::guid(0x7F40_0A21).step(&mut stack_obj) {
             return false;
         }
         stack_obj.attr[0] = param[0];
         sleep(1);
-        dialog(kind: ok, title: NOTES[0], message: NOTES[1]);
+        Dialog::ok(NOTES[0], NOTES[1]).show();
     }"#;
     let air = air_with_message("Hello $Me", scratch);
     assert!(saves(&air), "{air}");
@@ -990,7 +990,7 @@ fn review_round_2_regressions() {
     #[bhav]
     fn c(&mut self, sim: Sim) -> bool {
         raw { if !find_best_object(15) { return false; } }
-        if !stack_obj.run_functional(4, set_to_next(guid, 0x7F40_0A53, dest: stack_obj)) {
+        if !stack_obj.run_functional(4, SetToNext::guid(0x7F40_0A53).step(&mut stack_obj)) {
             return false;
         }
         return true;
@@ -1107,13 +1107,13 @@ fn remove_object_names_me_or_the_stack_object() {
     assert_same(
         "call and method forms",
         &obj(
-            "    #[bhav]\n    fn a(&mut self) -> bool {\n        remove_object(stack_obj, no_yield: true);\n        if !remove_object(me) {\n            return false;\n        }\n        remove_object(stack_obj, skip_resets: true, flags: 4)\n    }",
+            "    #[bhav]\n    fn a(&mut self) -> bool {\n        remove_object(stack_obj, 1);\n        if !remove_object(me) {\n            return false;\n        }\n        remove_object(stack_obj, 6)\n    }",
         ),
         &obj(
-            "    #[bhav]\n    fn a(&mut self) -> bool {\n        stack_obj.remove(no_yield: true);\n        if !me.remove() {\n            return false;\n        }\n        stack_obj.remove(flags: 6)\n    }",
+            "    #[bhav]\n    fn a(&mut self) -> bool {\n        stack_obj.remove(1);\n        if !me.remove() {\n            return false;\n        }\n        stack_obj.remove(6)\n    }",
         ),
     );
-    let air = build(&obj("    #[bhav]\n    fn a(&mut self) -> bool {\n        remove_object(stack_obj, no_yield: true);\n        if !remove_object(me) {\n            return false;\n        }\n        remove_object(stack_obj, skip_resets: true, flags: 4)\n    }"))
+    let air = build(&obj("    #[bhav]\n    fn a(&mut self) -> bool {\n        remove_object(stack_obj, 1);\n        if !remove_object(me) {\n            return false;\n        }\n        remove_object(stack_obj, 6)\n    }"))
     .0;
     let body = tree_body(&air, "a");
     assert!(
@@ -1130,14 +1130,14 @@ fn remove_object_names_me_or_the_stack_object() {
     assert_same(
         "self.remove() is destroy_self()",
         &obj(
-            "    #[bhav]\n    fn a(&mut self) { self.remove(no_yield: true); }\n    interaction \"Use\" {\n        run(&mut self, sim) { remove_object(self); }\n    }",
+            "    #[bhav]\n    fn a(&mut self) { self.remove(1); }\n    interaction \"Use\" {\n        run(&mut self, sim) { remove_object(self); }\n    }",
         ),
         &obj(
-            "    #[bhav]\n    fn a(&mut self) { destroy_self(no_yield: true); }\n    interaction \"Use\" {\n        run(&mut self, sim) { destroy_self(); }\n    }",
+            "    #[bhav]\n    fn a(&mut self) { destroy_self(1); }\n    interaction \"Use\" {\n        run(&mut self, sim) { destroy_self(); }\n    }",
         ),
     );
     // A loop's stack-object binding is the stack object.
-    let air = build(&obj("    #[bhav]\n    fn a(&mut self) {\n        while set_to_next(person) {\n            remove_object(stack_obj);\n        }\n    }"))
+    let air = build(&obj("    #[bhav]\n    fn a(&mut self) {\n        while SetToNext::person().step() {\n            remove_object(stack_obj);\n        }\n    }"))
     .0;
     assert!(air.contains("remove_object(stack_obj);"), "{air}");
 
@@ -1151,25 +1151,25 @@ fn remove_object_names_me_or_the_stack_object() {
     );
     expect_err(
         &obj(
-            "    interaction \"Use\" { run(&mut self, sim) { set_to_next(all); remove_object(self); } }",
+            "    interaction \"Use\" { run(&mut self, sim) { SetToNext::all().step(); remove_object(self); } }",
         ),
         "this Sim tree moves 'stack_obj', so 'self' is no longer the stack object",
     );
     expect_err(
         &obj("    #[bhav] fn a(&mut self) { remove_object(flags: 1); }"),
-        "takes its target first",
+        "named call argument 'flags: ...' is not supported",
     );
     expect_err(
-        &obj("    #[bhav] fn a(&mut self) { remove_object(stack_obj, 1); }"),
-        "remove_object() only takes named options",
+        &obj("    #[bhav] fn a(&mut self) { remove_object(stack_obj, 1, 2); }"),
+        "remove_object() takes at most 1 flags argument",
     );
     expect_err(
-        &obj("    #[bhav] fn a(&mut self) { stack_obj.remove(flags: 256); }"),
+        &obj("    #[bhav] fn a(&mut self) { stack_obj.remove(256); }"),
         "remove flags 256 out of range 0..=255",
     );
     expect_err(
         &obj("    #[bhav] fn a(&mut self) { remove_object(stack_obj, now: true); }"),
-        "unknown remove_object option 'now'",
+        "named call argument 'now: ...' is not supported",
     );
 }
 
@@ -1178,7 +1178,7 @@ fn remove_object_names_me_or_the_stack_object() {
 /// its cursor through later builtins, as for `set_to_next`.
 #[test]
 fn find_best_object_is_a_condition() {
-    let air = build(&obj("    #[bhav]\n    fn a(&mut self) -> bool {\n        if find_best_object(cook) {\n            stack_obj.attr[0] = 1;\n            return true;\n        }\n        if !find_best_object(cook, flags: 4) {\n            return false;\n        }\n        stack_obj.attr[1] = 2;\n        true\n    }"))
+    let air = build(&obj("    #[bhav]\n    fn a(&mut self) -> bool {\n        if find_best_object(cook) {\n            stack_obj.attr[0] = 1;\n            return true;\n        }\n        if !find_best_object(cook, 4) {\n            return false;\n        }\n        stack_obj.attr[1] = 2;\n        true\n    }"))
     .0;
     let body = tree_body(&air, "a");
     assert!(
@@ -1217,7 +1217,7 @@ fn find_best_object_is_a_condition() {
 /// keeps no entry save for it.
 #[test]
 fn set_to_next_steps_a_named_cell() {
-    let air = build(&obj("    #[bhav(args = 2)]\n    fn a(&mut self) -> bool {\n        let anchor = stack_obj;\n        let c: ObjectId = 0;\n        if !set_to_next(beside, dest: c, local: anchor) {\n            return false;\n        }\n        if set_to_next(part, dest: param[1]) {\n            temp[0] = 1;\n        }\n        set_to_next(neighbor, dest: temp[2]);\n        if set_to_next(person, guid: 0x1234) {\n            return true;\n        }\n        stack_obj = c;\n        true\n    }"))
+    let air = build(&obj("    #[bhav(args = 2)]\n    fn a(&mut self) -> bool {\n        let anchor = stack_obj;\n        let c: ObjectId = 0;\n        if !SetToNext::beside(anchor).step(&mut c) {\n            return false;\n        }\n        if SetToNext::part().step(&mut param[1]) {\n            temp[0] = 1;\n        }\n        SetToNext::neighbor().step(&mut temp[2]);\n        if SetToNext::person().guid(0x1234).step() {\n            return true;\n        }\n        stack_obj = c;\n        true\n    }"))
     .0;
     let body = tree_body(&air, "a");
     for want in [
@@ -1232,7 +1232,7 @@ fn set_to_next_steps_a_named_cell() {
     // A Sim tree stepping a local keeps no `__self_obj`; stepping `stack_obj` does.
     let sim = |dest: &str| {
         build(&obj(&format!(
-            "    interaction \"Use\" {{\n        run(&mut self, sim) {{\n            let c: ObjectId = 0;\n            while set_to_next(person, dest: {dest}) {{\n                self.n += 1;\n            }}\n        }}\n    }}"
+            "    interaction \"Use\" {{\n        run(&mut self, sim) {{\n            let c: ObjectId = 0;\n            while SetToNext::person().step(&mut {dest}) {{\n                self.n += 1;\n            }}\n        }}\n    }}"
         )))
         .0
     };
@@ -1245,22 +1245,22 @@ fn set_to_next_steps_a_named_cell() {
     assert!(sim("stack_obj").contains("let __self_obj = stack_obj;"));
 
     expect_err(
-        &obj("    #[bhav] fn a(&mut self, x: i16) { set_to_next(person, dest: x); }"),
-        "parameter 'x' is immutable; step its word with 'dest: param[0]'",
+        &obj("    #[bhav] fn a(&mut self, x: i16) { SetToNext::person().step(&mut x); }"),
+        "parameter 'x' is immutable; step its word with '&mut param[0]'",
     );
     expect_err(
         &obj(
-            "    #[bhav] fn a(&mut self) -> bool { let Some(o) = create_object::<Self>() else { return false; }; set_to_next(person, dest: o) }",
+            "    #[bhav] fn a(&mut self) -> bool { let Some(o) = CreateObject::typed::<Self>().spawn() else { return false; }; SetToNext::person().step(&mut o) }",
         ),
         "is a typed object handle",
     );
     expect_err(
-        &obj("    #[bhav] fn a(&mut self) { let b = true; set_to_next(person, dest: b); }"),
+        &obj("    #[bhav] fn a(&mut self) { let b = true; SetToNext::person().step(&mut b); }"),
         "needs an i16 or ObjectId local",
     );
     expect_err(
-        &obj("    #[bhav] fn a(&mut self) { set_to_next(person, dest: self.n); }"),
-        "set_to_next(dest:) steps 'stack_obj', a local, 'param[N]', or 'temp[N]'",
+        &obj("    #[bhav] fn a(&mut self) { SetToNext::person().step(&mut self.n); }"),
+        "SetToNext::step(&mut ...) steps 'stack_obj', a local, 'param[N]', or 'temp[N]'",
     );
 }
 
@@ -1269,7 +1269,7 @@ fn set_to_next_steps_a_named_cell() {
 /// (`job_field(F)`) read the engine cells in place: on the stack object, with no local.
 #[test]
 fn definition_fields_and_job_fields_read_in_place() {
-    let air = build(&obj("    #[bhav]\n    fn a(&mut self) -> bool {\n        if stack_obj.object_type == 2 {\n            return true;\n        }\n        while stack_obj.sub_index != 257 {\n            set_to_next(part);\n        }\n        temp[0] = 3;\n        temp[1] = 2;\n        if job_field(3) < me.person[10] {\n            return false;\n        }\n        self.n = job_field(1);\n        stack_obj.has_function[26]\n    }"))
+    let air = build(&obj("    #[bhav]\n    fn a(&mut self) -> bool {\n        if stack_obj.object_type == 2 {\n            return true;\n        }\n        while stack_obj.sub_index != 257 {\n            SetToNext::part().step();\n        }\n        temp[0] = 3;\n        temp[1] = 2;\n        if job_field(3) < me.person[10] {\n            return false;\n        }\n        self.n = job_field(1);\n        stack_obj.has_function[26]\n    }"))
     .0;
     let body = tree_body(&air, "a");
     for want in [
@@ -1331,7 +1331,7 @@ fn definition_fields_and_job_fields_read_in_place() {
     );
     expect_err(
         &obj("    #[bhav] fn a(&mut self) { self.n = job_field(); }"),
-        "job_field(field) requires a field number",
+        "job_field(field) expects exactly 1 argument",
     );
 }
 
@@ -1367,8 +1367,8 @@ object "Global Probe" {{
     fn a(&mut self, sim: Sim) {{
         let n: i16;
         raw {{ temp[2] := global[SLOT]; }}
-        set_to_next(all, dest: stack_obj);
-        random_into(n, Limits.draw)?;
+        SetToNext::all().step(&mut stack_obj);
+        random(&mut n, Limits.draw)?;
         temp[3] = n;
     }}
     #[bcon(id = 4097, label = "Limits")]
@@ -1384,12 +1384,12 @@ object "Global Probe" {{
 #[test]
 fn pr_i3_review_round_1_regressions() {
     // A helper named `find_best_object` is called, not the search.
-    let air = build(&obj("    fn find_best_object(x: i16) -> bool { x > 5 }\n    interaction \"Use\" {\n        run(&mut self, sim) {\n            let cook = 0;\n            if find_best_object(cook) {\n                self.remove(no_yield: true);\n            }\n        }\n    }"))
+    let air = build(&obj("    fn find_best_object(x: i16) -> bool { x > 5 }\n    interaction \"Use\" {\n        run(&mut self, sim) {\n            let cook = 0;\n            if find_best_object(cook) {\n                self.remove(1);\n            }\n        }\n    }"))
     .0;
     assert!(!air.contains("find_best_object("), "{air}");
     // `set_to_next(dest: c)` writes a helper's by-value parameter, so the call copies it.
     let air = build(&obj(
-        "    fn advance(c: i16) { set_to_next(person, dest: c); }\n    #[bhav]\n    fn a(&mut self) {\n        let c: i16 = 0;\n        advance(c);\n        self.n = c;\n    }",
+        "    fn advance(c: i16) { SetToNext::person().step(&mut c); }\n    #[bhav]\n    fn a(&mut self) {\n        let c: i16 = 0;\n        advance(c);\n        self.n = c;\n    }",
     ))
     .0;
     let body = tree_body(&air, "a");
@@ -1417,7 +1417,7 @@ fn pr_i3_review_round_1_regressions() {
     );
     // A Sim has 8 temps.
     expect_err(
-        &obj("    #[bhav] fn a(&mut self) { set_to_next(all, dest: temp[8]); }"),
+        &obj("    #[bhav] fn a(&mut self) { SetToNext::all().step(&mut temp[8]); }"),
         "there are 8 temps",
     );
 }
@@ -1450,7 +1450,7 @@ fn pr_i3_review_round_2_regressions() {
     );
     // A helper argument that assigns `stack_obj` moves the cursor too.
     let b = body(
-        "    fn select(o: ObjectId) -> i16 { stack_obj = o; 0 }\n    #[bhav] fn a(&mut self, o: ObjectId) {\n        set_to_next(person);\n        stack_obj.run_functional(4, select(o));\n        self.n = stack_obj.attr[0];\n    }",
+        "    fn select(o: ObjectId) -> i16 { stack_obj = o; 0 }\n    #[bhav] fn a(&mut self, o: ObjectId) {\n        SetToNext::person().step();\n        stack_obj.run_functional(4, select(o));\n        self.n = stack_obj.attr[0];\n    }",
     );
     has(
         &b,
@@ -1462,12 +1462,12 @@ fn pr_i3_review_round_2_regressions() {
     );
     has(&b, "__ret_find_best_object_0 += 1;");
     let b = body(
-        "    fn set_to_next(&mut self, dest: i16) { self.n = dest; }\n    fn write(&mut self, const c: i16) { self.set_to_next(dest: c); }\n    #[bhav] fn a(&mut self) { self.write(4); }",
+        "    fn set_to_next(&mut self, dest: i16) { self.n = dest; }\n    fn write(&mut self, const c: i16) { self.set_to_next(c); }\n    #[bhav] fn a(&mut self) { self.write(4); }",
     );
     has(&b, "my.attr[0] := 4;");
     // A cursor loop's binding removes itself through `stack_obj`.
     let b = body(
-        "    #[bhav] fn a(&mut self) {\n        for o in lot.objects() {\n            if !o.remove() { return; }\n            o.remove(no_yield: true);\n        }\n    }",
+        "    #[bhav] fn a(&mut self) {\n        for o in lot.objects() {\n            if !o.remove() { return; }\n            o.remove(1);\n        }\n    }",
     );
     has(
         &b,
@@ -1491,7 +1491,7 @@ fn pr_i3_review_round_2_regressions() {
     let b = body("    #[bhav] fn a(&mut self) { self.n = me.object_type; }");
     has(&b, "stack_obj := my.id;\n    my.attr[0] := scope(21, 9);");
     expect_err(
-        &obj("    #[bhav] fn a(&mut self) { set_to_next(person, dest: temp[-1]); }"),
+        &obj("    #[bhav] fn a(&mut self) { SetToNext::person().step(&mut temp[-1]); }"),
         "there are 8 temps",
     );
 }
@@ -1501,7 +1501,7 @@ fn pr_i3_review_round_3_regressions() {
     let cases: &[(&str, &[&str])] = &[
         // A helper body resolves `set_to_next` in its own module: the builtin writes `dest`, so the caller's local is copied.
         (
-            "fn advance(dest: i16) { set_to_next(person, dest: dest); }\nobject \"Probe\" {\n    guid: 0x7F500001;\n    state n: i16;\n    fn set_to_next(dest: i16) {}\n    #[bhav] fn a(&mut self) {\n        let x = 0;\n        advance(x);\n        self.n = x;\n    }\n}",
+            "fn advance(dest: i16) { SetToNext::person().step(&mut dest); }\nobject \"Probe\" {\n    guid: 0x7F500001;\n    state n: i16;\n    fn set_to_next(dest: i16) {}\n    #[bhav] fn a(&mut self) {\n        let x = 0;\n        advance(x);\n        self.n = x;\n    }\n}",
             &["let __arg_dest_1 = __v_x_0;\n    set_to_next(1, dest: __arg_dest_1);"],
         ),
         // A helper argument (through another helper) that assigns `stack_obj` is restored after the call, in any tree.
@@ -1513,14 +1513,14 @@ fn pr_i3_review_round_3_regressions() {
         ),
         // `&mut stack_obj` handed to a helper moves the cursor.
         (
-            "object \"Probe\" {\n    guid: 0x7F500001;\n    state n: i16;\n    fn select(dest: &mut ObjectId, o: ObjectId) -> i16 { *dest = o; 0 }\n    #[bhav] fn a(&mut self, o: ObjectId) {\n        set_to_next(person);\n        stack_obj.run_functional(4, select(&mut stack_obj, o));\n        self.n = stack_obj.attr[0];\n    }\n}",
+            "object \"Probe\" {\n    guid: 0x7F500001;\n    state n: i16;\n    fn select(dest: &mut ObjectId, o: ObjectId) -> i16 { *dest = o; 0 }\n    #[bhav] fn a(&mut self, o: ObjectId) {\n        SetToNext::person().step();\n        stack_obj.run_functional(4, select(&mut stack_obj, o));\n        self.n = stack_obj.attr[0];\n    }\n}",
             &[
                 "run_functional_tree(4);\n    stack_obj := __pre_stack_obj_4;\n    my.attr[0] := stack.attr[0];",
             ],
         ),
         // An assignment a literal `if false` discards moves nothing.
         (
-            "object \"Probe\" {\n    guid: 0x7F500001;\n    fn arg(o: ObjectId) -> i16 {\n        if false { stack_obj = o; }\n        0\n    }\n    #[frame(locals = 2)]\n    #[bhav] fn a(&mut self, o: ObjectId) {\n        set_to_next(person);\n        stack_obj.run_functional(4, arg(o));\n    }\n}",
+            "object \"Probe\" {\n    guid: 0x7F500001;\n    fn arg(o: ObjectId) -> i16 {\n        if false { stack_obj = o; }\n        0\n    }\n    #[frame(locals = 2)]\n    #[bhav] fn a(&mut self, o: ObjectId) {\n        SetToNext::person().step();\n        stack_obj.run_functional(4, arg(o));\n    }\n}",
             &[
                 "(args: 1, locals: 2)",
                 "run_functional_tree(4);\n    return true;",

@@ -306,16 +306,21 @@ fn create_object_modes_by_name() {
     let source = r#"object "V2.8 Finale Create" {
     guid: 0x7E00_0426;
     #[bhav(id = 4300)] fn make(&mut self) {
-        create_object(0x7E00_0499, mode: stack_slot_2, flags: 0, dest: stack_obj);
-        create_object(0x7E00_0499, mode: my_slot_3, flags: 0, dest: stack_obj);
-        create_object(0x7E00_0499, mode: here, flags: 0, dest: stack_obj);
-        create_object(0x7E00_0499, mode: 2, flags: 0, dest: stack_obj);
+        CreateObject::new(0x7E00_0499).at(stack_slot_2).spawn_into_stack();
+        CreateObject::new(0x7E00_0499).at(my_slot_3).spawn_into_stack();
+        CreateObject::new(0x7E00_0499).spawn_into_stack();
+        CreateObject::new(0x7E00_0499).at(2).spawn_into_stack();
     }
 }"#;
     for report in both(source, 4300) {
         let make = function(&report.source, "make");
-        for mode in ["stack_slot_2", "my_slot_3", "here", "2"] {
-            assert!(make.contains(&format!("mode: {mode},")), "{mode}\n{make}");
+        for expected in [
+            ".at(stack_slot_2).spawn_into_stack()",
+            ".at(my_slot_3).spawn_into_stack()",
+            "CreateObject::new(GUID_7E000499).spawn_into_stack()",
+            ".at(2).spawn_into_stack()",
+        ] {
+            assert!(make.contains(expected), "{expected}\n{make}");
         }
     }
 }

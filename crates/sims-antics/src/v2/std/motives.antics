@@ -32,15 +32,7 @@ pub fn restore_motive_loop(
     cap: i16 = 100,
 ) -> i16 {
     let mut completed: i16 = 0;
-    restore_motive_tracked(
-        sim,
-        motive,
-        cycles: cycles,
-        step: step,
-        completed: &mut completed,
-        ticks: ticks,
-        cap: cap,
-    );
+    restore_motive_tracked(sim, motive, cycles, step, &mut completed, ticks, cap);
     completed
 }
 
@@ -85,10 +77,10 @@ pub fn restore_two_motives_loop(
         primary_step,
         secondary,
         secondary_step,
-        cycles: cycles,
-        completed: &mut completed,
-        ticks: ticks,
-        primary_cap: primary_cap,
+        cycles,
+        &mut completed,
+        ticks,
+        primary_cap,
     );
     completed
 }

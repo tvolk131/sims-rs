@@ -15,7 +15,7 @@ fn obj(members: &str) -> String {
     format!(
         "enum Mode {{ Off, Low, High }}\n\
          object \"Synth Probe\" {{\n    guid: 0x7E00_0100;\n    price: 1;\n    \
-         sprite: Sprite::procedural(\"floor_lamp\", primary: #101010, accent: #202020, trim: #303030);\n    \
+         sprite: Sprite::procedural(\"floor_lamp\", #101010, #202020, #303030);\n    \
          #[slot(2)] state level: i16;\n    state mode: Mode;\n{members}\n}}\n"
     )
 }
@@ -631,49 +631,73 @@ fn a_slot_pinned_local_is_neither_unread_nor_uninitialized() {
 
 #[test]
 fn builtins_that_write_a_local_assign_it() {
-    // `animate(local:)` and `random_into(x, n)` write their target: no read-before-assign,
-    // and the target is not unused.
+    // `!Anim::...step(&mut event)` writes `event` on the event edge, and `random(&mut x, n)`
+    // writes its target unconditionally: no read-before-assign, and the target is not unused.
     let source = sim_tree(
-        "        let event: i16;\n        animate(clip: 1, table: 0, events: 2, local: event) |_e| {\n            if event == 0 { sim.person[1] = 1; }\n        }\n        let roll: i16;\n        random_into(roll, 5)?;\n        self.level = roll;",
+        "        let event: i16;\n        while !Anim::new(1).events(2).step(&mut event) {\n            if event == 0 { sim.person[1] = 1; }\n        }\n        let roll: i16;\n        random(&mut roll, 5)?;\n        self.level = roll;",
     );
     none(&source, "uninitialized_local_read");
     none(&source, "unused_decl");
-    // `set_headline(local:)` reads its local.
+    // `Anim::...play(&mut event)` can finish without writing `event` (e.g., resuming an
+    // already-playing clip whose events were consumed), so reading `event` after `play` warns.
     one(
         &sim_tree(
-            "        let x: i16;\n        set_headline(kind: 1, index: 0, duration: 5, options: 0, local: x);\n        self.level = x;",
+            "        let event: i16;\n        Anim::new(1).events(2).play(&mut event);\n        if event == 0 { sim.person[1] = 1; }",
+        ),
+        "uninitialized_local_read",
+    );
+    // `Headline::new(0, 0).local().run()` reads its local.
+    one(
+        &sim_tree(
+            "        let x: i16;\n        Headline::new(1, 0).duration(5).local(x).run();\n        self.level = x;",
         ),
         "uninitialized_local_read",
     );
     // A read in another argument of the same call still counts as a read.
     let source = tree(
-        "        let roll: i16;\n        random_into(roll, roll)?;\n        self.level = roll;",
+        "        let roll: i16;\n        random(&mut roll, roll)?;\n        self.level = roll;",
     );
     one(&source, "uninitialized_local_read");
 }
 
 #[test]
 fn relationship_reads_into_its_value_local() {
-    // Without flag 4 `relationship(value:)` reads the number into the local.
-    for flags in ["0", "1", "SOME_FLAGS"] {
+    // `Rel::from_me().get(&mut n)` creates a missing row and always writes `n`.
+    for flags in ["0", "8", "SOME_FLAGS"] {
         let source = sim_tree(&format!(
-            "        let n: i16;\n        relationship(column: 0, dir: 0, flags: {flags}, local: 0, value: n);\n        self.level = n;"
+            "        let n: i16;\n        Rel::from_me().flags({flags}).local(0).get(&mut n);\n        self.level = n;"
         ));
         let source = if flags == "SOME_FLAGS" {
             source.replace("object \"", "const SOME_FLAGS = 0;\nobject \"")
         } else {
             source
         };
-        // A call statement goes on when the row is missing (false, `n` unwritten).
+        none(&source, "uninitialized_local_read");
+        none(&source, "unused_decl");
+    }
+    // `Rel::from_me().try_get(&mut n)` leaves `n` unwritten when the row is missing.
+    for flags in ["0", "8", "SOME_FLAGS"] {
+        let source = sim_tree(&format!(
+            "        let n: i16;\n        Rel::from_me().flags({flags}).local(0).try_get(&mut n);\n        self.level = n;"
+        ));
+        let source = if flags == "SOME_FLAGS" {
+            source.replace("object \"", "const SOME_FLAGS = 0;\nobject \"")
+        } else {
+            source
+        };
+        // A bare try_get goes on when the row is missing (false, `n` unwritten).
         one(&source, "uninitialized_local_read");
         none(&source, "unused_decl");
-        // As `?` or a test, the read follows a true result, which wrote `n`.
+        // As `?` or inside the true branch, the read follows a true result, which wrote `n`.
         for form in [
             format!(
-                "relationship(column: 0, dir: 0, flags: {flags}, local: 0, value: n)?;\n        self.level = n;"
+                "Rel::from_me().flags({flags}).local(0).try_get(&mut n)?;\n        self.level = n;"
             ),
             format!(
-                "if relationship(column: 0, dir: 0, flags: {flags}, local: 0, value: n) {{\n            self.level = n;\n        }}"
+                "if Rel::from_me().flags({flags}).local(0).try_get(&mut n) {{\n            self.level = n;\n        }}"
+            ),
+            format!(
+                "if !Rel::from_me().flags({flags}).local(0).try_get(&mut n) {{\n            return false;\n        }}\n        self.level = n;"
             ),
         ] {
             let source = sim_tree(&format!("        let n: i16;\n        {form}"));
@@ -684,11 +708,21 @@ fn relationship_reads_into_its_value_local() {
             };
             none(&source, "uninitialized_local_read");
         }
+        // Reading after an `if try_get(&mut n) {}` join where the false edge falls through warns.
+        let join_src = sim_tree(&format!(
+            "        let n: i16;\n        if Rel::from_me().flags({flags}).local(0).try_get(&mut n) {{}}\n        self.level = n;"
+        ));
+        let join_src = if flags == "SOME_FLAGS" {
+            join_src.replace("object \"", "const SOME_FLAGS = 0;\nobject \"")
+        } else {
+            join_src
+        };
+        one(&join_src, "uninitialized_local_read");
     }
     // With flag 4 it writes the relationship from the local: a read.
     one(
         &sim_tree(
-            "        let n: i16;\n        relationship(column: 0, dir: 0, flags: 4, local: 0, value: n);\n        self.level = n;",
+            "        let n: i16;\n        Rel::from_me().local(0).set(n);\n        self.level = n;",
         ),
         "uninitialized_local_read",
     );
@@ -699,7 +733,7 @@ fn relationship_reads_into_its_value_local() {
 /// A Sim tree whose dialog shows the string `hi`.
 fn dialog_tree(text: &str, body: &str) -> String {
     obj(&format!(
-        "    #[strings(id = 301, label = \"Dialog prim string set\")] const DLG: &[&str] = &[\"{text}\"];\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n{body}\n        dialog(kind: 0, message: DLG[0], title: DLG[0])?;\n    }}"
+        "    #[strings(id = 301, label = \"Dialog prim string set\")] const DLG: &[&str] = &[\"{text}\"];\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n{body}\n        Dialog::ok(DLG[0], DLG[0]).show()?;\n    }}"
     ))
 }
 
@@ -710,12 +744,12 @@ fn locals_of_trees_showing_strings_the_file_does_not_hold_may_be_read() {
     // unknown, so no local is reported unread.
     let unread = "        let shown = random(7);";
     for (members, call) in [
-        ("", "dialog(kind: 0, message: 3, title: 3)?;"),
+        ("", "Dialog::ok(3, 3).show()?;"),
         (
             "    #[strings(id = 301, label = \"Dialog prim string set\")] const DLG: &[&str] = &[\"Hi\"];\n",
-            "dialog(kind: 0, message: 2, title: DLG[0])?;",
+            "Dialog::ok(DLG[0], 2).show()?;",
         ),
-        ("", "action_label(table: 431, index: 2);"),
+        ("", "action_label(431, 2);"),
     ] {
         let source = obj(&format!(
             "{members}    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n{unread}\n        {call}\n    }}"
@@ -730,13 +764,13 @@ fn locals_of_trees_showing_strings_the_file_does_not_hold_may_be_read() {
 #[test]
 fn a_local_read_by_an_action_label_token_is_used() {
     let source = obj(
-        "    #[strings(id = 431, label = \"Labels\")] const LABELS: &[&str] = &[\"$Local:1\"];\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        let shown = random(7);\n        action_label(table: 431, index: 1);\n    }",
+        "    #[strings(id = 431, label = \"Labels\")] const LABELS: &[&str] = &[\"$Local:1\"];\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        let shown = random(7);\n        action_label(431, 1);\n    }",
     );
     none(&source, "unused_decl");
     none(&source, "dialog_local_slot_mismatch");
     // Show String formats no token: its text reads nothing.
     let source = obj(
-        "    #[strings(id = 431, label = \"Labels\")] const LABELS: &[&str] = &[\"$Local:1\"];\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        let shown = random(7);\n        show_string(table: 431, index: 1);\n    }",
+        "    #[strings(id = 431, label = \"Labels\")] const LABELS: &[&str] = &[\"$Local:1\"];\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        let shown = random(7);\n        show_string(431, 1);\n    }",
     );
     one(&source, "unused_decl");
 }
@@ -765,7 +799,7 @@ fn a_local_read_only_by_a_string_token_is_used() {
 fn a_string_token_past_the_frame_is_flagged() {
     let source = dialog_tree("you got $Local:4", "        let shown = random(7);");
     let d = one(&source, "dialog_local_slot_mismatch");
-    assert_eq!(d.line, line_of(&source, "dialog("));
+    assert_eq!(d.line, line_of(&source, "Dialog::ok("));
     assert!(
         d.message
             .contains("`$Local:4` in string `DLG[0]` reads local slot 4"),
@@ -801,7 +835,7 @@ fn string_tokens_follow_hex_raw_locals_and_numeric_dialog_strings() {
     assert!(d.message.contains("compiler temporary"), "{d:?}");
     // A dialog's numeric string is 1-based into `STR#` 301.
     let numeric = obj(
-        "    #[strings(id = 301, label = \"Dialog prim string set\")] const DLG: &[&str] = &[\"you got $Local:4\"];\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        let shown = random(7);\n        dialog(kind: 0, message: 1, title: 1)?;\n    }",
+        "    #[strings(id = 301, label = \"Dialog prim string set\")] const DLG: &[&str] = &[\"you got $Local:4\"];\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        let shown = random(7);\n        Dialog::ok(1, 1).show()?;\n    }",
     );
     let d = one(&numeric, "dialog_local_slot_mismatch");
     assert!(d.message.contains("dialog string 1"), "{d:?}");
@@ -812,11 +846,11 @@ fn string_tokens_follow_hex_raw_locals_and_numeric_dialog_strings() {
         ))
     };
     none(
-        &two("dialog(kind: 2, message: DLG[0], title: DLG[0])?;"),
+        &two("Dialog::yes_no_cancel(DLG[0], DLG[0]).show()?;"),
         "dialog_local_slot_mismatch",
     );
     one(
-        &two("dialog(kind: yes_no, message: DLG[0], buttons: (DLG[1], DLG[2]))?;"),
+        &two("Dialog::kind(1).message(DLG[0]).buttons((DLG[1], DLG[2])).show()?;"),
         "dialog_local_slot_mismatch",
     );
     // A state with a string's name is not the string.
@@ -1332,13 +1366,13 @@ fn if_returning_a_call_with_a_literal_argument_is_flagged() {
     // A `bool` literal among a call's arguments does not make its test fold.
     let d = one(
         &obj(
-            "    fn ran() -> bool {\n        if stack_obj.run_functional(4, change_icon: true) { return true; }\n        return false;\n    }",
+            "    fn ran() -> bool {\n        if stack_obj.run_functional_with_icon(4) { return true; }\n        return false;\n    }",
         ),
         "redundant_bool_return",
     );
     assert_eq!(
         d.suggestion.as_deref(),
-        Some("return stack_obj.run_functional(4, change_icon: true);")
+        Some("return stack_obj.run_functional_with_icon(4);")
     );
 }
 
@@ -1373,13 +1407,13 @@ fn suggestions_spell_valid_v2() {
     // A non-ASCII space stays itself; v2 has no `\u{..}` escape.
     let d = one(
         &obj(
-            "    fn ask() -> bool {\n        if dialog(kind: 0, message: \"Hi\u{a0}there\") { return true; }\n        return false;\n    }",
+            "    fn ask() -> bool {\n        if Dialog::new().message(\"Hi\u{a0}there\").show() { return true; }\n        return false;\n    }",
         ),
         "redundant_bool_return",
     );
     assert_eq!(
         d.suggestion.as_deref(),
-        Some("return dialog(kind: 0, message: \"Hi\u{a0}there\");")
+        Some("return Dialog::new().message(\"Hi\u{a0}there\").show();")
     );
 }
 
@@ -2030,7 +2064,7 @@ fn consts_used_by_guid_index_or_raw_name_are_used() {
         "const PROBE_GUID = 0x7E00_0100;\nconst SLOT = 2;\nconst LOW = 1;\nconst RAW_NAMED = 9;\n\
          enum Mode { Off, Low, High }\n\
          object \"Synth Probe\" {\n    guid: PROBE_GUID;\n    price: 1;\n    \
-         sprite: Sprite::procedural(\"floor_lamp\", primary: #101010, accent: #202020, trim: #303030);\n    \
+         sprite: Sprite::procedural(\"floor_lamp\", #101010, #202020, #303030);\n    \
          state mode: Mode;\n    \
          #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.mode = Mode::Off;\n        \
          self.attr[SLOT] = LOW;\n        raw { temp[0] := RAW_NAMED; }\n    }\n}\n",

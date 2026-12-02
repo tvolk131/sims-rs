@@ -562,11 +562,11 @@ fn a_type_declared_in_another_body_does_not_take_the_path() {
 
 #[test]
 fn a_discarded_relationship_write_is_not_sure() {
-    // `relationship` writes `value:` only when the row exists; `let _ =` builds the same as
-    // the call statement.
+    // `Rel::...try_get` writes its destination only when the row exists; `let _ =` builds the
+    // same as the call statement.
     for call in [
-        "relationship(column: 0, dir: 0, flags: 0, local: who, value: n);",
-        "let _ = relationship(column: 0, dir: 0, flags: 0, local: who, value: n);",
+        "Rel::from_me().local(who).try_get(&mut n);",
+        "let _ = Rel::from_me().local(who).try_get(&mut n);",
     ] {
         let source = tree(
             "",
@@ -579,9 +579,9 @@ fn a_discarded_relationship_write_is_not_sure() {
     }
     let bare = tree(
         "",
-        "        let who: i16 = 0;\n        let n: i16;\n        relationship(column: 0, dir: 0, flags: 0, local: who, value: n);\n        self.level = n;",
+        "        let who: i16 = 0;\n        let n: i16;\n        Rel::from_me().local(who).try_get(&mut n);\n        self.level = n;",
     );
-    let discard = bare.replace("relationship(", "let _ = relationship(");
+    let discard = bare.replace("Rel::from_me()", "let _ = Rel::from_me()");
     assert_eq!(iff(&bare), iff(&discard));
 }
 

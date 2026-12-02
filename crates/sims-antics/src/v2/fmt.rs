@@ -647,6 +647,22 @@ fn analyze(toks: &[Tok]) -> Analysis {
             }
         } else if !non_empty(o, c) {
             Frame::Group
+        } else if text(o) == "("
+            && c >= o + 5
+            && is_punct(c - 1, "}")
+            && partner[c - 1].is_some_and(|bo| {
+                bo >= o + 4
+                    && is_punct(bo - 1, "|")
+                    && toks[bo - 2].class == Class::Ident
+                    && is_punct(bo - 3, "|")
+                    && (bo - 3 == o + 1 || is_punct(bo - 4, ","))
+                    && (o + 1..=bo)
+                        .all(|k| toks[k].newlines_before == 0 && toks[k].leading.is_empty())
+            })
+        {
+            // Trailing closure call like `.play_events(|event| { ... })` or
+            // `.play_events(&mut slot, |event| { ... })` keeps `(` inline with the closure header.
+            Frame::Group
         } else {
             let mut broken = false;
             for k in o + 1..=c {
@@ -771,12 +787,13 @@ fn analyze(toks: &[Tok]) -> Analysis {
         }
     }
 
-    // `|event|` animation handlers.
+    // `|event|` animation handler closures inside `.play_events(|event| { ... })` or
+    // `.play_events(&mut slot, |event| { ... })`.
     let mut closure_open = vec![false; n];
     let mut closure_close = vec![false; n];
     for i in 1..n.saturating_sub(3) {
         if is_punct(i, "|")
-            && is_punct(i - 1, ")")
+            && (is_punct(i - 1, "(") || is_punct(i - 1, ","))
             && toks[i + 1].class == Class::Ident
             && is_punct(i + 2, "|")
             && is_punct(i + 3, "{")
@@ -1182,7 +1199,11 @@ impl<'a> Printer<'a> {
         }
         // Closures `|event|`.
         if self.a.closure_open[i] {
-            return Sep::Space;
+            return if self.toks[p].text == "(" {
+                Sep::None
+            } else {
+                Sep::Space
+            };
         }
         if self.a.closure_open[p] || self.a.closure_close[i] {
             return Sep::None;

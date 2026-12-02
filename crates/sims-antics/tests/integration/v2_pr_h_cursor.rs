@@ -169,7 +169,7 @@ fn explicit_steps_keep_the_current_cursor_and_allow_temp_writes() {
     compare_air(
         r#"#[bhav(id = 4300, locals = 0)]
 fn scan(&mut self, sim: Sim) -> bool {
-            while set_to_next(guid, PROBE, dest: stack_obj) {
+            while SetToNext::guid(PROBE).step(&mut stack_obj) {
                 temp[0] = stack_obj;
                 if stack_obj.graphic == 3 { return true; }
             }
@@ -184,7 +184,7 @@ fn scan(&mut self, sim: Sim) -> bool {
     compare_air(
         r#"#[bhav(id = 4300, locals = 0)]
 fn step(&mut self) -> bool {
-            return set_to_next(part, dest: stack_obj);
+            return SetToNext::part().step(&mut stack_obj);
         }"#,
         "if set_to_next(3, dest: stack_obj) { return true; } return false;",
     );
@@ -195,8 +195,8 @@ fn category_and_on_tile_keep_the_operand_bytes() {
     let tree = compile_tree(
         r#"#[bhav(id = 4300, locals = 0, args = 1)]
 fn scan(&mut self) -> bool {
-            if !set_to_next(category, guid: PROBE, dest: stack_obj) { return false; }
-            return set_to_next(8);
+            if !SetToNext::category().guid(PROBE).step(&mut stack_obj) { return false; }
+            return SetToNext::on_tile().step();
         }"#,
     );
     let [category, on_tile] = tree.instructions.as_slice() else {
@@ -215,7 +215,7 @@ fn create_object_can_leave_the_result_in_stack_obj() {
     compare_air(
         r#"#[bhav(id = 4300, locals = 0)]
 fn spawn(&mut self) -> bool {
-            if !create_object(PROBE, mode: here, dest: stack_obj) { return false; }
+            if !CreateObject::new(PROBE).spawn_into_stack() { return false; }
             temp[2] = stack_obj;
             return true;
         }"#,
@@ -226,7 +226,7 @@ fn spawn(&mut self) -> bool {
     compare_air(
         r#"#[bhav(id = 4300, locals = 0)]
 fn spawn(&mut self) -> bool {
-            return create_object::<Self>(dest: stack_obj);
+            return CreateObject::typed::<Self>().spawn_into_stack();
         }"#,
         "if create_object(0x7f400800, mode: here, flags: 0) { return true; } return false;",
     );
@@ -238,7 +238,7 @@ fn sim_self_access_preserves_the_cursor_at_a_join_and_on_the_back_edge() {
         r#"#[bhav(id = 4300)]
 fn scan(&mut self, sim: Sim) {
             while temp[1] != 0 {
-                if temp[2] != 0 { set_to_next(part, dest: stack_obj); }
+                if temp[2] != 0 { SetToNext::part().step(&mut stack_obj); }
                 self.value = 7;
                 temp[0] = stack_obj;
             }
@@ -273,11 +273,14 @@ fn cursor_syntax_rejects_unsupported_forms() {
             "unknown identifier 'o'",
         ),
         (
-            "set_to_next(part, dest: self.value);",
+            "SetToNext::part().step(&mut self.value);",
             "steps 'stack_obj', a local",
         ),
-        ("set_to_next(128);", "out of range"),
-        ("create_object(PROBE, dest: temp[0]);", "expects stack_obj"),
+        ("SetToNext::mode(128).step();", "out of range"),
+        (
+            "CreateObject::new(PROBE).spawn_into_stack(temp[0]);",
+            "expects 0 argument(s)",
+        ),
     ] {
         let src = source(&format!(
             "#[bhav(id = 4300)] fn probe(&mut self) {{ {body} }}"

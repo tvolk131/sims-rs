@@ -3,7 +3,7 @@
 //!   big-endian count, then each text with a length byte, in a chunk without flag 0x10), so a
 //!   lifted object writes it back byte for byte. A declared `strings 301` that holds nothing
 //!   is written too.
-//! - `expr(a > b, pad4: 0xNN)`: a comparison as one Expression node whose operand byte 4,
+//! - `expr(a > b, 0xNN)`: a comparison as one Expression node whose operand byte 4,
 //!   which the VM never reads, holds `0xNN`.
 //!
 //! All sources, labels and texts are synthetic. See
@@ -60,7 +60,7 @@ fn mac_bytes(texts: &[&str]) -> Vec<u8> {
 mod mac_strings {
     use super::*;
 
-    const TABLE: &str = "    #[mac_resource]\n    #[strings(id = 300, label = \"Synth editor set\")]\n    const EDITOR_SET: &[&str] = &[\n        \"step 1\",\n        \"step 2\",\n        \"step > 2\",\n    ];\n    #[bhav(id = 4300)] fn say(&mut self) { show_string(table: 300, index: 2); }";
+    const TABLE: &str = "    #[mac_resource]\n    #[strings(id = 300, label = \"Synth editor set\")]\n    const EDITOR_SET: &[&str] = &[\n        \"step 1\",\n        \"step 2\",\n        \"step > 2\",\n    ];\n    #[bhav(id = 4300)] fn say(&mut self) { show_string(300, 2); }";
 
     /// The table is written as the classic layout, with flags 0 in its header and the map.
     #[test]
@@ -163,7 +163,7 @@ mod mac_strings {
             let src = format!(
                 "use std::globals::*;\n{}",
                 object(&format!(
-                    "    #[mac_resource]\n    #[strings(id = 300, label = \"Synth\")]\n    const S: &[&str] = &[\"{text}\"];\n    #[bhav(id = 4200)] fn t(&mut self, x: i16) {{ let Some(k) = globals::take_elapsed_periods(20) else {{ return true; }}; self.n = k; self.m = k; }}\n    #[bhav(id = 4201)] fn label(&mut self, x: i16) {{ action_label(table: 300, index: 1); }}"
+                    "    #[mac_resource]\n    #[strings(id = 300, label = \"Synth\")]\n    const S: &[&str] = &[\"{text}\"];\n    #[bhav(id = 4200)] fn t(&mut self, x: i16) {{ let Some(k) = globals::take_elapsed_periods(20) else {{ return true; }}; self.n = k; self.m = k; }}\n    #[bhav(id = 4201)] fn label(&mut self, x: i16) {{ action_label(300, 1); }}"
                 ))
             );
             compiled(&src)
@@ -228,78 +228,75 @@ mod expr_pad {
         for (plain, padded) in [
             (
                 "if self.n > 2 { self.m = 1; } else { self.m = 2; }",
-                "if expr(self.n > 2, pad4: 0xff) { self.m = 1; } else { self.m = 2; }",
+                "if expr(self.n > 2, 0xff) { self.m = 1; } else { self.m = 2; }",
             ),
             (
                 "if !(self.n == k) { self.m = 1; }",
-                "if !expr(self.n == k, pad4: 0x06) { self.m = 1; }",
+                "if !expr(self.n == k, 0x06) { self.m = 1; }",
             ),
             (
                 "while self.n < 5 { self.n += 1; }",
-                "while expr(self.n < 5, pad4: 0xfe) { self.n += 1; }",
+                "while expr(self.n < 5, 0xfe) { self.n += 1; }",
             ),
             (
                 "return self.n.has_bit(3);",
-                "return expr(self.n.has_bit(3), pad4: 0xff);",
+                "return expr(self.n.has_bit(3), 0xff);",
             ),
             (
                 "if self.n >= 1 && self.m <= 3 { self.m = 0; }",
-                "if expr(self.n >= 1, pad4: 0xff) && self.m <= 3 { self.m = 0; }",
+                "if expr(self.n >= 1, 0xff) && self.m <= 3 { self.m = 0; }",
             ),
             // A value: `!` flips the operator as it does for the plain comparison.
             (
                 "let b = !(self.n > k);\n        if b { self.m = 1; }",
-                "let b = !expr(self.n > k, pad4: 0xff);\n        if b { self.m = 1; }",
+                "let b = !expr(self.n > k, 0xff);\n        if b { self.m = 1; }",
             ),
             (
                 "let b = !self.n.has_bit(2);\n        if b { self.m = 1; }",
-                "let b = !expr(self.n.has_bit(2), pad4: 0xff);\n        if b { self.m = 1; }",
+                "let b = !expr(self.n.has_bit(2), 0xff);\n        if b { self.m = 1; }",
             ),
             (
                 "if self.n > 2 || self.m < 1 { self.m = 0; }",
-                "if expr(self.n > 2, pad4: 0xff) || self.m < 1 { self.m = 0; }",
+                "if expr(self.n > 2, 0xff) || self.m < 1 { self.m = 0; }",
             ),
             (
                 "while !(self.n == 5) { self.n += 1; }",
-                "while !expr(self.n == 5, pad4: 0x02) { self.n += 1; }",
+                "while !expr(self.n == 5, 0x02) { self.n += 1; }",
             ),
-            (
-                "return !(self.n > 2);",
-                "return !expr(self.n > 2, pad4: 0xff);",
-            ),
+            ("return !(self.n > 2);", "return !expr(self.n > 2, 0xff);"),
             (
                 "return self.n > 1 && !(self.m == 2);",
-                "return self.n > 1 && !expr(self.m == 2, pad4: 0xff);",
+                "return self.n > 1 && !expr(self.m == 2, 0xff);",
             ),
             (
                 "if !!(self.n > 2) { self.m = 1; }",
-                "if !!expr(self.n > 2, pad4: 0xff) { self.m = 1; }",
+                "if !!expr(self.n > 2, 0xff) { self.m = 1; }",
             ),
             (
                 "let b = !!(self.n > k);\n        if b { self.m = 1; }",
-                "let b = !!expr(self.n > k, pad4: 0xff);\n        if b { self.m = 1; }",
+                "let b = !!expr(self.n > k, 0xff);\n        if b { self.m = 1; }",
             ),
             (
                 "let c = self.n > 1 && !(self.m != 4);\n        if c { self.m = 1; }",
-                "let c = self.n > 1 && !expr(self.m != 4, pad4: 0xff);\n        if c { self.m = 1; }",
+                "let c = self.n > 1 && !expr(self.m != 4, 0xff);\n        if c { self.m = 1; }",
             ),
             (
                 "let c = self.n > 1 || !(self.m != 4);\n        if c { self.m = 1; }",
-                "let c = self.n > 1 || !expr(self.m != 4, pad4: 0xff);\n        if c { self.m = 1; }",
+                "let c = self.n > 1 || !expr(self.m != 4, 0xff);\n        if c { self.m = 1; }",
             ),
             // After a stack-object save and restore: `expr` and `pad` run nothing.
             (
-                "let ok = create_object(0x7F40_0830);\n        if self.n > 2 { self.m = 1; } else { self.m = 2; }",
-                "let ok = create_object(0x7F40_0830);\n        if expr(self.n > 2, pad4: 0x11) { self.m = 1; } else { self.m = 2; }",
+                "let ok = CreateObject::new(0x7F40_0830).spawn_into_stack();\n        if self.n > 2 { self.m = 1; } else { self.m = 2; }",
+                "let ok = CreateObject::new(0x7F40_0830).spawn_into_stack();\n        if expr(self.n > 2, 0x11) { self.m = 1; } else { self.m = 2; }",
             ),
             // A statement: the node, both exits on to the next one.
             (
                 "if self.n > 2 {}\n        self.m = 1;",
-                "expr(self.n > 2, pad4: 0xff);\n        self.m = 1;",
+                "expr(self.n > 2, 0xff);\n        self.m = 1;",
             ),
             (
                 "if self.n > 2 {}\n        self.m = 1;",
-                "let _ = expr(self.n > 2, pad4: 0xff);\n        self.m = 1;",
+                "let _ = expr(self.n > 2, 0xff);\n        self.m = 1;",
             ),
         ] {
             let a = nodes(&tree(plain), 4320);
@@ -323,39 +320,39 @@ mod expr_pad {
         // Only byte 4 is free: the others hold the operands and the operator.
         expect_err(
             &tree("if expr(self.n > 2, pad5: 0xff) { self.m = 1; }"),
-            "expr: operand byte 5 is spelled by the call's arguments",
+            "named call argument 'pad5: ...' is not supported",
         );
         expect_err(
             &tree("if expr(self.n > 2) { self.m = 1; }"),
-            "is the comparison itself",
+            "and its operand byte 4",
         );
         expect_err(
-            &tree("if expr(self.n + 2, pad4: 1) { self.m = 1; }"),
+            &tree("if expr(self.n + 2, 1) { self.m = 1; }"),
             "takes one comparison",
         );
         expect_err(
-            &tree("if expr(self.n > 2, self.m > 1, pad4: 1) { self.m = 1; }"),
+            &tree("if expr(self.n > 2, self.m > 1, 1) { self.m = 1; }"),
             "takes one comparison",
         );
         expect_err(
-            &tree("if expr(self.n > 2 && self.m > 1, pad4: 1) { self.m = 1; }"),
+            &tree("if expr(self.n > 2 && self.m > 1, 1) { self.m = 1; }"),
             "takes one comparison",
         );
         expect_err(
-            &tree("if expr(self.n > self.m + 1, pad4: 1) { self.m = 1; }"),
+            &tree("if expr(self.n > self.m + 1, 1) { self.m = 1; }"),
             "compares two plain operands",
         );
         expect_err(
-            &tree("if expr(self.n > 2, pad4: 1, pad4: 2) { self.m = 1; }"),
-            "'pad4' is given twice",
+            &tree("if expr(self.n > 2, 1, 2) { self.m = 1; }"),
+            "takes one comparison",
         );
         expect_err(
-            &tree("if expr(self.n > 2, pad4: 300) { self.m = 1; }"),
+            &tree("if expr(self.n > 2, 300) { self.m = 1; }"),
             "expr pad4 300 out of range 0..=255",
         );
         // A byte that changes nothing is refused by `.air`'s `pad`.
         expect_err(
-            &tree("if expr(self.n > 2, pad4: 0) { self.m = 1; }"),
+            &tree("if expr(self.n > 2, 0) { self.m = 1; }"),
             "pad byte 4 already holds 0x00",
         );
     }
@@ -381,7 +378,7 @@ mod expr_pad {
                 4322,
             )
         };
-        let (a, b) = (at("local[0] > 1"), at("expr(local[0] > 1, pad4: 0xff)"));
+        let (a, b) = (at("local[0] > 1"), at("expr(local[0] > 1, 0xff)"));
         assert_eq!(a.len(), b.len());
         assert_eq!(a[0].1[4], 0);
         assert_eq!(b[0].1[4], 0xff);
@@ -400,7 +397,7 @@ mod expr_pad {
             )
         };
         let a = at("self.n < 4");
-        let mut b = at("expr(self.n < 4, pad4: 0x01)");
+        let mut b = at("expr(self.n < 4, 0x01)");
         assert_eq!(a.len(), b.len(), "{a:?}\n{b:?}");
         let i = b.iter().position(|n| n.1[4] == 1).expect("the padded node");
         b[i].1[4] = 0;
@@ -441,7 +438,7 @@ mod expr_pad {
     #[test]
     fn the_vm_reads_the_padded_comparison_as_the_plain_one() {
         let src = tree(
-            "        if expr(self.n > k, pad4: 0xff) { self.m = 1; } else { self.m = 2; }\n        if !expr(self.n.has_bit(1), pad4: 0x06) { self.m += 10; }\n        let b = expr(self.n != k, pad4: 0xfe);\n        if b { self.m += 100; }",
+            "        if expr(self.n > k, 0xff) { self.m = 1; } else { self.m = 2; }\n        if !expr(self.n.has_bit(1), 0x06) { self.m += 10; }\n        let b = expr(self.n != k, 0xfe);\n        if b { self.m += 100; }",
         );
         let dir = scratch("vm");
         std::fs::write(dir.join("subject.antics"), &src).unwrap();
@@ -474,7 +471,7 @@ mod expr_pad {
 }
 
 /// The lifter writes both forms back: a classic table as `#[mac_resource]`, a padded
-/// comparison as `expr(.., pad4:)`, and the trees that read them prove identical.
+/// comparison as `expr(.., )`, and the trees that read them prove identical.
 mod lift {
     use super::*;
     use sims_antics::v2::{DecompileV2Options, TreeCheck, decompile_iff_to_v2_report};
@@ -518,7 +515,7 @@ mod lift {
             .check
     }
 
-    const READER: &str = "    #[mac_resource]\n    #[strings(id = 300, label = \"Synth editor set\")]\n    const EDITOR_SET: &[&str] = &[\n        \"step 1\",\n        \"step 2\",\n    ];\n    #[bhav(id = 4330)] fn say(&mut self, k: i16) { if k == 1 { show_string(table: 300, index: 1); } else { show_string(table: 300, index: 2); } }";
+    const READER: &str = "    #[mac_resource]\n    #[strings(id = 300, label = \"Synth editor set\")]\n    const EDITOR_SET: &[&str] = &[\n        \"step 1\",\n        \"step 2\",\n    ];\n    #[bhav(id = 4330)] fn say(&mut self, k: i16) { if k == 1 { show_string(300, 1); } else { show_string(300, 2); } }";
 
     /// A classic table lifts as `#[mac_resource]`, and its reader proves identical.
     #[test]
@@ -563,7 +560,7 @@ mod lift {
     #[test]
     fn a_classic_301_is_not_written_and_the_rest_are() {
         let src = object(
-            "    #[strings(id = 300, label = \"Synth plain\")]\n    const PLAIN: &[&str] = &[\"plain one\"];\n    #[mac_resource]\n    #[strings(id = 302, label = \"Synth classic\")]\n    const CLASSIC: &[&str] = &[\"classic one\"];\n    #[bhav(id = 4350)] fn t(&mut self, k: i16) { if k == 1 { show_string(table: 300, index: 1); } else { show_string(table: 301, index: 1); } }",
+            "    #[strings(id = 300, label = \"Synth plain\")]\n    const PLAIN: &[&str] = &[\"plain one\"];\n    #[mac_resource]\n    #[strings(id = 302, label = \"Synth classic\")]\n    const CLASSIC: &[&str] = &[\"classic one\"];\n    #[bhav(id = 4350)] fn t(&mut self, k: i16) { if k == 1 { show_string(300, 1); } else { show_string(301, 1); } }",
         );
         let iff = Iff::parse(compiled(&src).iff_bytes).expect("parse IFF");
         // The classic table moves to 301; the map goes, so the headers' flags are the
@@ -605,14 +602,14 @@ mod lift {
         );
     }
 
-    /// A padded comparison lifts as `expr(.., pad4:)` and its tree proves identical.
+    /// A padded comparison lifts as `expr(.., )` and its tree proves identical.
     #[test]
     fn a_padded_comparison_lifts_back_identical() {
         let src = object(
-            "    #[bhav(id = 4340)] fn t(&mut self, k: i16) {\n        if expr(self.n > k, pad4: 0xff) { self.m = 1; } else { self.m = 2; }\n        if !expr(self.m == 2, pad4: 0x06) { self.n = 0; }\n    }",
+            "    #[bhav(id = 4340)] fn t(&mut self, k: i16) {\n        if expr(self.n > k, 0xff) { self.m = 1; } else { self.m = 2; }\n        if !expr(self.m == 2, 0x06) { self.n = 0; }\n    }",
         );
         let report = lift(&built(&src, |_| {}));
-        for pad in ["> param[0], pad4: 0xff)", "== 2, pad4: 0x06)"] {
+        for pad in ["> param[0], 0xff)", "== 2, 0x06)"] {
             assert!(report.source.contains(pad), "{pad}\n{}", report.source);
         }
         assert!(

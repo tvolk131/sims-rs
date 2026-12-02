@@ -8,7 +8,7 @@ object "Open Pedal Trash Can" {
     price: 45;
     category: misc;
     description: "A clean-room kitchen pedal bin with dispose and cancel-safe empty loops to keep rooms tidy.";
-    sprite: Sprite::procedural("trash_can", primary: #A4AEB6, accent: #C4CED4, trim: #585E66);
+    sprite: Sprite::procedural("trash_can", #A4AEB6, #C4CED4, #585E66);
 
     const max_trash: i16 = 5;
     const empty_ticks: i16 = 1;
@@ -19,7 +19,7 @@ object "Open Pedal Trash Can" {
     state trash_count: i16 = 1;
     state times_emptied: i16 = 0;
 
-    const lid: Sound = Sound::preset("soft_thud", wav: "open_trash_lid");
+    const lid: Sound = Sound::preset("soft_thud", "open_trash_lid");
 
     const front: Slot = Slot::routing([0.0, -0.60, 0.0]);
 

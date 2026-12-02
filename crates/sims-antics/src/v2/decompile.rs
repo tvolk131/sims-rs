@@ -2376,40 +2376,8 @@ fn for_each_ast_stmt_list<'a>(
     fn walk<'a>(stmts: &'a [V2Stmt], f: &mut impl FnMut(&'a [V2Stmt])) {
         f(stmts);
         for s in stmts {
-            match s {
-                V2Stmt::If {
-                    then_body,
-                    else_body,
-                    ..
-                }
-                | V2Stmt::IfLetSome {
-                    then_body,
-                    else_body,
-                    ..
-                } => {
-                    walk(then_body, f);
-                    walk(else_body, f);
-                }
-                V2Stmt::While { body, .. }
-                | V2Stmt::Block { body, .. }
-                | V2Stmt::WithLock { body, .. }
-                | V2Stmt::Defer { body, .. } => walk(body, f),
-                V2Stmt::ForEach {
-                    body, else_body, ..
-                } => {
-                    walk(body, f);
-                    if let Some(eb) = else_body {
-                        walk(eb, f);
-                    }
-                }
-                V2Stmt::LetSome { else_body, .. } => walk(else_body, f),
-                V2Stmt::Match { arms, .. } => {
-                    for arm in arms {
-                        walk(&arm.body, f);
-                    }
-                }
-                V2Stmt::Animate { body, .. } => walk(body, f),
-                _ => {}
+            for body in crate::v2::specialize::stmt_bodies(s) {
+                walk(body, f);
             }
         }
     }
@@ -2668,46 +2636,8 @@ fn nested_if_spellings(text: &str, refused: &BTreeSet<String>) -> Vec<Rewrite> {
                     continue;
                 }
             }
-            match s {
-                V2Stmt::If {
-                    then_body,
-                    else_body,
-                    ..
-                }
-                | V2Stmt::IfLetSome {
-                    then_body,
-                    else_body,
-                    ..
-                } => {
-                    visit(then_body, text, tokens, offsets, pairs, refused, out);
-                    visit(else_body, text, tokens, offsets, pairs, refused, out);
-                }
-                V2Stmt::While { body, .. }
-                | V2Stmt::Block { body, .. }
-                | V2Stmt::WithLock { body, .. }
-                | V2Stmt::Defer { body, .. } => {
-                    visit(body, text, tokens, offsets, pairs, refused, out);
-                }
-                V2Stmt::ForEach {
-                    body, else_body, ..
-                } => {
-                    visit(body, text, tokens, offsets, pairs, refused, out);
-                    if let Some(eb) = else_body {
-                        visit(eb, text, tokens, offsets, pairs, refused, out);
-                    }
-                }
-                V2Stmt::LetSome { else_body, .. } => {
-                    visit(else_body, text, tokens, offsets, pairs, refused, out);
-                }
-                V2Stmt::Match { arms, .. } => {
-                    for arm in arms {
-                        visit(&arm.body, text, tokens, offsets, pairs, refused, out);
-                    }
-                }
-                V2Stmt::Animate { body, .. } => {
-                    visit(body, text, tokens, offsets, pairs, refused, out);
-                }
-                _ => {}
+            for body in crate::v2::specialize::stmt_bodies(s) {
+                visit(body, text, tokens, offsets, pairs, refused, out);
             }
         }
     }
@@ -3090,10 +3020,35 @@ impl BranchSymbols {
                     V2Stmt::ForEach { binding, .. } => {
                         locals.insert(binding.clone());
                     }
-                    V2Stmt::Animate {
-                        event: Some(ev), ..
-                    } => {
-                        locals.insert(ev.clone());
+                    V2Stmt::Expr { expr, .. } => {
+                        fn collect_closure_params(
+                            e: &crate::v2::ast::V2Expr,
+                            locals: &mut BTreeSet<String>,
+                        ) {
+                            match e {
+                                crate::v2::ast::V2Expr::Closure { param, .. } => {
+                                    locals.insert(param.clone());
+                                }
+                                crate::v2::ast::V2Expr::Call { callee, args, .. } => {
+                                    collect_closure_params(callee, locals);
+                                    for a in args {
+                                        collect_closure_params(&a.value, locals);
+                                    }
+                                }
+                                crate::v2::ast::V2Expr::MethodCall { receiver, args, .. } => {
+                                    collect_closure_params(receiver, locals);
+                                    for a in args {
+                                        collect_closure_params(&a.value, locals);
+                                    }
+                                }
+                                crate::v2::ast::V2Expr::Unary { inner, .. }
+                                | crate::v2::ast::V2Expr::Try { inner, .. } => {
+                                    collect_closure_params(inner, locals);
+                                }
+                                _ => {}
+                            }
+                        }
+                        collect_closure_params(expr, locals);
                     }
                     V2Stmt::If { span, .. } => {
                         if_lines.insert(span.line);
@@ -3535,8 +3490,11 @@ fn anti_unify_bodies(bodies: &[&[String]], syms: &BranchSymbols) -> Option<AntiU
                 return None;
             }
 
-            let key = if prev == Some(":")
-                && ui >= 2
+            let next = arm0_units.get(ui + 1).map(|u| &arm0_line[u.range.clone()]);
+            let key = if prev == Some("(")
+                && next == Some(")")
+                && ui >= 3
+                && &arm0_line[arm0_units[ui - 3].range.clone()] == "."
                 && matches!(
                     arm0_units[ui - 2].kind,
                     BranchUnitKind::Const(BranchConstKind::Ident)
@@ -4626,33 +4584,19 @@ fn set_to_next_local(
     local: impl Fn(&str) -> bool,
     guids: &BTreeMap<u32, String>,
 ) -> Option<String> {
-    const MODES: &[&str] = &[
-        "all",
-        "person",
-        "non_person",
-        "part",
-        "tile",
-        "guid",
-        "neighbor",
-        "category",
-        "neighbor_guid",
-        "on_tile",
-        "career",
-        "family",
-    ];
-    // As `set_to_next`'s words (9, `beside`, takes `local:`; 11 has no word).
-    const WORDS: &[(u8, &str)] = &[
-        (0, "all"),
-        (1, "person"),
-        (2, "non_person"),
-        (3, "part"),
-        (4, "guid"),
-        (5, "neighbor"),
-        (6, "category"),
-        (7, "neighbor_guid"),
-        (8, "on_tile"),
-        (10, "career"),
-        (12, "family"),
+    const MODES: &[(&str, u8)] = &[
+        ("all", 0),
+        ("person", 1),
+        ("non_person", 2),
+        ("part", 3),
+        ("tile", 3),
+        ("guid", 4),
+        ("neighbor", 5),
+        ("category", 6),
+        ("neighbor_guid", 7),
+        ("on_tile", 8),
+        ("career", 10),
+        ("family", 12),
     ];
     let guid = |v: &str| -> Option<String> {
         let g = match v.strip_prefix("0x") {
@@ -4668,28 +4612,49 @@ fn set_to_next_local(
     let inner = call.trim().strip_prefix('(')?.strip_suffix(')')?;
     let args: Vec<&str> = inner.split(',').map(str::trim).collect();
     let (mode, opts) = args.split_first()?;
-    if !(MODES.contains(mode) || mode.parse::<u8>().is_ok_and(|n| n <= 12 && n != 9)) {
-        return None;
-    }
-    let word = mode
-        .parse::<u8>()
-        .ok()
-        .and_then(|n| WORDS.iter().find(|(m, _)| *m == n))
-        .map_or(*mode, |(_, w)| w);
-    let mut out = vec![word.to_owned()];
-    let mut dest = false;
+    let mode_num = MODES
+        .iter()
+        .find(|(w, _)| w == mode)
+        .map(|(_, n)| *n)
+        .or_else(|| mode.parse::<u8>().ok().filter(|n| *n <= 12 && *n != 9))?;
+    let mut guid_val: Option<String> = None;
+    let mut dest_var: Option<String> = None;
     for o in opts {
         match o.split_once(':').map(|(k, v)| (k.trim(), v.trim())) {
-            Some(("guid", v)) => out.push(format!("guid: {}", guid(v)?)),
-            Some(("dest" | "into", v)) if !dest && local(v) => {
-                dest = true;
-                out.push(format!("dest: {v}"));
+            Some(("guid", v)) if guid_val.is_none() => guid_val = Some(guid(v)?),
+            Some(("dest" | "into", v)) if dest_var.is_none() && local(v) => {
+                dest_var = Some(v.to_owned());
             }
-            None => out.push(guid(o)?),
+            None if guid_val.is_none() => guid_val = Some(guid(o)?),
             _ => return None,
         }
     }
-    dest.then(|| format!("set_to_next({});", out.join(", ")))
+    let dest = dest_var?;
+    let mut chain = match mode_num {
+        0 => "SetToNext::all()".to_owned(),
+        1 => "SetToNext::person()".to_owned(),
+        2 => "SetToNext::non_person()".to_owned(),
+        3 => "SetToNext::part()".to_owned(),
+        4 => format!(
+            "SetToNext::guid({})",
+            guid_val.take().unwrap_or_else(|| "0".to_owned())
+        ),
+        5 => "SetToNext::neighbor()".to_owned(),
+        6 => "SetToNext::category()".to_owned(),
+        7 => format!(
+            "SetToNext::neighbor_guid({})",
+            guid_val.take().unwrap_or_else(|| "0".to_owned())
+        ),
+        8 => "SetToNext::on_tile()".to_owned(),
+        10 => "SetToNext::career()".to_owned(),
+        11 => "SetToNext::mode(11)".to_owned(),
+        12 => "SetToNext::family()".to_owned(),
+        _ => return None,
+    };
+    if let Some(g) = guid_val {
+        chain.push_str(&format!(".guid({g})"));
+    }
+    Some(format!("{chain}.step(&mut {dest});"))
 }
 
 /// `text` with the declaration of each `guids` constant that no other line (nor any of
@@ -4783,7 +4748,7 @@ fn raw_builtin_body(body: &str, guids: &BTreeMap<u32, String>) -> Option<Vec<Str
             }
         } else if let Some(rest) = stmt.strip_prefix("play_sound") {
             // `play_sound(N [, stack_obj | true | false]) pad(I: 0xNN, ..)`: the bytes past
-            // the sound and the flags (0, 1 and 4) as PR I-4's `padI:`. Unpadded, v2 would
+            // the sound and the flags (0, 1 and 4) as `.pad(I, 0xNN)`. Unpadded, v2 would
             // rather name a declared sound, which the lifter does in place.
             let (args, pad) = rest.trim().strip_prefix('(')?.split_once(')')?;
             let mut args = args.split(',').map(str::trim);
@@ -4802,7 +4767,7 @@ fn raw_builtin_body(body: &str, guids: &BTreeMap<u32, String>) -> Option<Vec<Str
                 .trim_start()
                 .strip_prefix('(')?
                 .strip_suffix(')')?;
-            let mut pads = Vec::new();
+            let mut pads = String::new();
             for b in bytes.split(',') {
                 let (i, v) = b.split_once(':')?;
                 let i = i
@@ -4810,9 +4775,9 @@ fn raw_builtin_body(body: &str, guids: &BTreeMap<u32, String>) -> Option<Vec<Str
                     .parse::<u8>()
                     .ok()
                     .filter(|i| !matches!(i, 0 | 1 | 4))?;
-                pads.push(format!("pad{i}: {}", number(v)?));
+                pads.push_str(&format!(".pad({i}, {})", number(v)?));
             }
-            format!("play_sound({sound}, {target}, {});", pads.join(", "))
+            format!("PlaySound::new({sound}).on({target}){pads}.play();")
         } else if let Some(rest) = stmt.strip_prefix("remove_object") {
             let inner = rest.trim().strip_prefix('(')?.strip_suffix(')')?;
             let mut args = inner.split(',').map(str::trim);
@@ -4832,37 +4797,49 @@ fn raw_builtin_body(body: &str, guids: &BTreeMap<u32, String>) -> Option<Vec<Str
                     _ => return None,
                 }
             }
-            // The method form, as lint `prefer_method_syntax` asks; the two known flag bits
-            // by name.
-            let mut opts = Vec::new();
-            if flags & !3 != 0 {
-                opts.push(format!("flags: {flags}"));
+            if flags == 0 {
+                format!("{target}.remove();")
             } else {
-                if flags & 1 != 0 {
-                    opts.push("no_yield: true".to_owned());
-                }
-                if flags & 2 != 0 {
-                    opts.push("skip_resets: true".to_owned());
-                }
+                format!("{target}.remove({flags});")
             }
-            format!("{target}.remove({});", opts.join(", "))
         } else {
             let rest = stmt.strip_prefix("clear_motive_changes")?;
             let rest = rest.trim().strip_prefix("()")?.trim();
-            let mut pads = Vec::new();
-            if !rest.is_empty() {
+            if rest.is_empty() {
+                "clear_motive_changes();".to_owned()
+            } else {
                 let bytes = rest
                     .strip_prefix("pad")?
                     .trim_start()
                     .strip_prefix('(')?
                     .strip_suffix(')')?;
+                let mut arr = CLEAR_MOTIVE_CHANGES;
                 for b in bytes.split(',') {
                     let (i, v) = b.split_once(':')?;
-                    let i = i.trim().parse::<u8>().ok()?;
-                    pads.push(format!("pad{i}: {}", number(v)?));
+                    let i = usize::from(i.trim().parse::<u8>().ok().filter(|i| *i < 8)?);
+                    let num = number(v)?;
+                    let val = match num.strip_prefix("0x") {
+                        Some(hex) => u8::from_str_radix(hex, 16).ok()?,
+                        None => num.parse::<u8>().ok()?,
+                    };
+                    arr[i] = val;
+                }
+                if arr != CLEAR_MOTIVE_CHANGES {
+                    let items: Vec<String> = arr
+                        .iter()
+                        .map(|&b| {
+                            if b == 0 {
+                                "0".to_owned()
+                            } else {
+                                format!("{b:#04x}")
+                            }
+                        })
+                        .collect();
+                    format!("clear_motive_changes([{}]);", items.join(", "))
+                } else {
+                    "clear_motive_changes();".to_owned()
                 }
             }
-            format!("clear_motive_changes({});", pads.join(", "))
         };
         out.push(spelled);
     }
@@ -5468,7 +5445,7 @@ fn named_params(text: &str) -> Vec<FrameGroup> {
                     ok = false
                 }
                 // Animation events land in argument 0 unless a local is named for them.
-                K::Ident(w) if w == "animate" => ok = false,
+                K::Ident(w) if w == "animate" || w == "Anim" => ok = false,
                 K::Ident(w) if w == "param" && tokens[j - 1].kind != K::Dot => {
                     let written = matches!(
                         kind(j + 4),
@@ -7146,7 +7123,8 @@ impl Model {
     /// engine and verified against `recompiled`'s exact bytes.
     fn lint_spellings(&self, text: String, recompiled: &RecompiledFile) -> String {
         use crate::v2::lint::{
-            PREFER_METHOD_SYNTAX, PREFER_QUESTION_MARK, UNTYPED_ENGINE_CONSTANT,
+            PREFER_ANIMATE_SHORTHAND, PREFER_METHOD_SYNTAX, PREFER_QUESTION_MARK,
+            PREFER_ROUTE_TO_SHORTHAND, PREFER_SNAP_SHORTHAND, UNTYPED_ENGINE_CONSTANT,
         };
         self.apply_verified_lint_fixes(
             text,
@@ -7158,7 +7136,12 @@ impl Model {
                     .filter(|d| {
                         matches!(
                             d.rule,
-                            UNTYPED_ENGINE_CONSTANT | PREFER_METHOD_SYNTAX | PREFER_QUESTION_MARK
+                            UNTYPED_ENGINE_CONSTANT
+                                | PREFER_METHOD_SYNTAX
+                                | PREFER_QUESTION_MARK
+                                | PREFER_ANIMATE_SHORTHAND
+                                | PREFER_ROUTE_TO_SHORTHAND
+                                | PREFER_SNAP_SHORTHAND
                         )
                     })
                     .collect()
@@ -12281,7 +12264,7 @@ impl Model {
         let states_insert_at = out.lines.len();
         for (id, sound) in &self.sounds {
             out.line(format!(
-                "const {}: Sound = Sound::fwav({id}, wav: \"{}\");",
+                "const {}: Sound = Sound::fwav({id}, \"{}\");",
                 sound.ident, sound.wav
             ));
         }
@@ -13067,19 +13050,26 @@ fn analyze_emitted_tree(
                     mutates_stack_obj = true;
                 }
                 K::Amp if is_ident(i + 1, "mut") => {
-                    if is_self_root(
-                        i + 2,
-                        stack_obj_may_be_self,
-                        &self_alias_vars,
-                        &self_alias_raw_locals,
-                        &self_alias_raw_temps,
-                    ) {
+                    // Bare `&mut stack_obj` (e.g. `SetToNext::...step(&mut stack_obj)`)
+                    // rebinds the cursor register without mutating the object's state;
+                    // `&mut stack_obj.attr[0]` or `&mut self.x` does mutate state.
+                    let bare_stack_obj = is_ident(i + 2, "stack_obj")
+                        && !matches!(kind(i + 3), Some(K::Dot | K::LBracket));
+                    if !bare_stack_obj
+                        && is_self_root(
+                            i + 2,
+                            stack_obj_may_be_self,
+                            &self_alias_vars,
+                            &self_alias_raw_locals,
+                            &self_alias_raw_temps,
+                        )
+                    {
                         mutates_self = true;
                     }
                     if is_ident(i + 2, "me") {
                         mutates_me = true;
                     }
-                    if stack_obj_may_be_self && is_ident(i + 2, "stack_obj") {
+                    if !bare_stack_obj && stack_obj_may_be_self && is_ident(i + 2, "stack_obj") {
                         mutates_stack_obj = true;
                     }
                 }
@@ -13156,9 +13146,100 @@ fn analyze_emitted_tree(
                             stack_obj_may_be_self = false;
                         }
                     }
+                    // Noun builder chains (`Snap::...`, `SetToNext::...`, `Headline::...`, etc.).
+                    if !prev_is_dot && !prev_is_colon2 && matches!(kind(i + 1), Some(K::ColonColon))
+                    {
+                        match w.as_str() {
+                            "SetToNext" => {
+                                // Walk the chain to its `.step(...)` call.
+                                let mut k = i + 2;
+                                while k < tokens.len() {
+                                    if matches!(kind(k), Some(K::Dot))
+                                        && is_ident(k + 1, "step")
+                                        && matches!(kind(k + 2), Some(K::LParen))
+                                    {
+                                        let rp = find_matching_rparen(k + 2);
+                                        let writes_stack = rp == k + 3
+                                            || (matches!(kind(k + 3), Some(K::Amp))
+                                                && is_ident(k + 4, "mut")
+                                                && is_ident(k + 5, "stack_obj"));
+                                        if writes_stack {
+                                            stack_obj_may_be_self = true;
+                                            if brace_depth > 0 {
+                                                restored_stack_in_nested = true;
+                                            }
+                                        }
+                                        break;
+                                    }
+                                    if matches!(kind(k), Some(K::LParen)) {
+                                        k = find_matching_rparen(k) + 1;
+                                        continue;
+                                    }
+                                    if matches!(kind(k), Some(K::Semicolon | K::LBrace | K::RBrace))
+                                    {
+                                        break;
+                                    }
+                                    k += 1;
+                                }
+                            }
+                            "Snap" | "RunTreeByName" => {
+                                mutates_me = true;
+                                if stack_obj_may_be_self {
+                                    mutates_stack_obj = true;
+                                }
+                                if !sim || stack_obj_may_be_self {
+                                    mutates_self = true;
+                                }
+                            }
+                            "FindLocation" | "ChangeSuit" | "Inventory" => {
+                                mutates_me = true;
+                                if !sim {
+                                    mutates_self = true;
+                                }
+                            }
+                            "Headline" => {
+                                let mut targets_stack = false;
+                                let mut k = i + 2;
+                                while k < tokens.len() {
+                                    if matches!(kind(k), Some(K::Dot))
+                                        && is_ident(k + 1, "on_stack_obj")
+                                        && matches!(kind(k + 2), Some(K::LParen))
+                                    {
+                                        let rp = find_matching_rparen(k + 2);
+                                        targets_stack = rp == k + 3 || is_ident(k + 3, "true");
+                                        k = rp + 1;
+                                        continue;
+                                    }
+                                    if matches!(kind(k), Some(K::LParen)) {
+                                        k = find_matching_rparen(k) + 1;
+                                        continue;
+                                    }
+                                    if matches!(kind(k), Some(K::Semicolon | K::LBrace | K::RBrace))
+                                    {
+                                        break;
+                                    }
+                                    k += 1;
+                                }
+                                if targets_stack {
+                                    if stack_obj_may_be_self {
+                                        mutates_stack_obj = true;
+                                        if !inherits {
+                                            mutates_self = true;
+                                        }
+                                    }
+                                } else {
+                                    mutates_me = true;
+                                    if !sim {
+                                        mutates_self = true;
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
                     // Implicit-target primitive builtins (`snap`, `grab`, `drop`, `drop_onto`, `burn`, ...).
                     if !prev_is_dot && !prev_is_colon2 && matches!(kind(i + 1), Some(K::LParen)) {
-                        if matches!(w.as_str(), "set_to_next" | "find_best_object") {
+                        if w == "find_best_object" {
                             stack_obj_may_be_self = true;
                             if brace_depth > 0 {
                                 restored_stack_in_nested = true;
@@ -13192,13 +13273,7 @@ fn analyze_emitted_tree(
                         }
                         if w == "refresh" {
                             let rparen = find_matching_rparen(i + 1);
-                            let mut target_tok = None;
-                            for k in (i + 2)..rparen {
-                                if is_ident(k, "target") && matches!(kind(k + 1), Some(K::Colon)) {
-                                    target_tok = Some(k + 2);
-                                    break;
-                                }
-                            }
+                            let target_tok = (i + 2 < rparen).then_some(i + 2);
                             match target_tok {
                                 None => {
                                     mutates_me = true;
@@ -13229,32 +13304,6 @@ fn analyze_emitted_tree(
                                     {
                                         mutates_stack_obj = true;
                                     }
-                                }
-                            }
-                        }
-                        if w == "set_headline" {
-                            let rparen = find_matching_rparen(i + 1);
-                            let mut targets_stack = false;
-                            for k in (i + 2)..rparen {
-                                if is_ident(k, "stack_obj")
-                                    && matches!(kind(k + 1), Some(K::Colon))
-                                    && is_ident(k + 2, "true")
-                                {
-                                    targets_stack = true;
-                                    break;
-                                }
-                            }
-                            if targets_stack {
-                                if stack_obj_may_be_self {
-                                    mutates_stack_obj = true;
-                                    if !inherits {
-                                        mutates_self = true;
-                                    }
-                                }
-                            } else {
-                                mutates_me = true;
-                                if !sim {
-                                    mutates_self = true;
                                 }
                             }
                         }
@@ -13324,28 +13373,11 @@ fn analyze_emitted_tree(
                             mutates_stack_obj = true;
                         }
                     }
-                    if matches!(w.as_str(), "random_into" | "lock")
+                    if w == "lock"
                         && !prev_is_dot
                         && !prev_is_colon2
                         && matches!(kind(i + 1), Some(K::LParen))
                     {
-                        if is_self_root(
-                            i + 2,
-                            stack_obj_may_be_self,
-                            &self_alias_vars,
-                            &self_alias_raw_locals,
-                            &self_alias_raw_temps,
-                        ) {
-                            mutates_self = true;
-                        }
-                        if is_ident(i + 2, "me") {
-                            mutates_me = true;
-                        }
-                        if stack_obj_may_be_self && is_ident(i + 2, "stack_obj") {
-                            mutates_stack_obj = true;
-                        }
-                    }
-                    if w == "value" && matches!(kind(i + 1), Some(K::Colon)) {
                         if is_self_root(
                             i + 2,
                             stack_obj_may_be_self,
@@ -13376,7 +13408,13 @@ fn analyze_emitted_tree(
                             if let Some(&callee_id) = self_callees.get(field.as_str()) {
                                 self_calls.push(callee_id);
                             }
-                            if matches!(field.as_str(), "remove" | "refresh" | "run_functional") {
+                            if matches!(
+                                field.as_str(),
+                                "remove"
+                                    | "refresh"
+                                    | "run_functional"
+                                    | "run_functional_with_icon"
+                            ) {
                                 mutates_self = true;
                             }
                         }
@@ -13395,7 +13433,10 @@ fn analyze_emitted_tree(
                                 inherit_sim_calls.push(callee_id);
                             }
                         }
-                        if matches!(field.as_str(), "remove" | "refresh" | "run_functional") {
+                        if matches!(
+                            field.as_str(),
+                            "remove" | "refresh" | "run_functional" | "run_functional_with_icon"
+                        ) {
                             mutates_stack_obj = true;
                             if !inherits {
                                 mutates_self = true;
@@ -13407,7 +13448,10 @@ fn analyze_emitted_tree(
                         && matches!(kind(i + 1), Some(K::Dot))
                         && let Some(K::Ident(field)) = kind(i + 2)
                         && matches!(kind(i + 3), Some(K::LParen))
-                        && matches!(field.as_str(), "remove" | "refresh" | "run_functional")
+                        && matches!(
+                            field.as_str(),
+                            "remove" | "refresh" | "run_functional" | "run_functional_with_icon"
+                        )
                     {
                         mutates_me = true;
                         if !sim && !inherits {
@@ -13795,10 +13839,10 @@ const CLEAR_MOTIVE_CHANGES: [u8; 8] = [0, 0, 0, 1, 0, 0, 0, 0];
 
 /// PR I-4's `padN: 0xNN` options: one per operand byte that differs from what the call
 /// writes without them, in byte order.
-fn pad_options(operands: &[u8; 8], base: &[u8; 8]) -> Vec<String> {
+fn pad_bytes(operands: &[u8; 8], base: &[u8; 8]) -> Vec<(usize, u8)> {
     (0..8)
         .filter(|&i| operands[i] != base[i])
-        .map(|i| format!("pad{i}: {:#04x}", operands[i]))
+        .map(|i| (i, operands[i]))
         .collect()
 }
 
@@ -14153,10 +14197,14 @@ impl Translator<'_> {
         let animate = self.animate_loop(cond, body.is_empty());
         let handler = animate.is_some();
         let header = match animate {
-            Some(prim) if body.is_empty() => {
+            Some((chain, event_local)) if body.is_empty() => {
                 self.flush_raw(out);
                 let start = out.lines.len();
-                out.line(format!("{prim};"));
+                let play = match event_local {
+                    Some(loc) => format!("{chain}.play(&mut {loc});"),
+                    None => format!("{chain}.play();"),
+                };
+                out.line(play);
                 self.record(id, start, out);
                 return;
             }
@@ -14165,7 +14213,10 @@ impl Translator<'_> {
                 skip_children(self);
                 return;
             }
-            Some(prim) => format!("{prim} |event| {{"),
+            Some((chain, event_local)) => match event_local {
+                Some(loc) => format!("{chain}.play_events(&mut {loc}, |event| {{"),
+                None => format!("{chain}.play_events(|event| {{"),
+            },
             None => match self.cond(cond) {
                 Some(c) => match label {
                     Some(l) => format!("'{l}: while {c} {{"),
@@ -14192,7 +14243,7 @@ impl Translator<'_> {
         self.loop_depth -= 1;
         self.flush_raw(out);
         out.indent -= 1;
-        out.line("}");
+        out.line(if handler { "});" } else { "}" });
         self.record(id, start, out);
     }
 
@@ -14384,7 +14435,7 @@ impl Translator<'_> {
         true
     }
 
-    /// A dialog, `dialog(kind: .., message: .., title: ..)`: true for its first button.
+    /// A dialog, `Dialog::ok(title, message)...show()`: true for its first button.
     fn dialog(&self, prim: &PrimitiveCall) -> Option<String> {
         let PrimitiveCall::Dialog {
             kind,
@@ -14399,27 +14450,40 @@ impl Translator<'_> {
         else {
             return None;
         };
-        let mut fields = vec![format!("kind: {kind}")];
-        for (name, value) in [
-            ("message", message),
-            ("title", title),
-            ("button1", button1),
-            ("button2", button2),
-            ("button3", button3),
-            ("mode4_str", mode4_str),
-        ] {
-            let StringRef::Index(index) = value else {
-                return None;
-            };
-            if *index != 0 || matches!(name, "message" | "title") {
-                fields.push(format!("{name}: {index}"));
-            }
+        let index = |s: &StringRef| match s {
+            StringRef::Index(i) => Some(*i),
+            _ => None,
+        };
+        let title = index(title)?;
+        let message = index(message)?;
+        let b1 = index(button1)?;
+        let b2 = index(button2)?;
+        let b3 = index(button3)?;
+        let m4 = index(mode4_str)?;
+        let mut chain = match kind {
+            0 => format!("Dialog::ok({title}, {message})"),
+            1 => format!("Dialog::yes_no({title}, {message})"),
+            2 => format!("Dialog::yes_no_cancel({title}, {message})"),
+            3 => format!("Dialog::text_entry({title}, {message})"),
+            4 => format!("Dialog::icon({title}, {message})"),
+            other => format!("Dialog::custom({other}, {title}, {message})"),
+        };
+        if b1 != 0 {
+            chain.push_str(&format!(".button1({b1})"));
+        }
+        if b2 != 0 {
+            chain.push_str(&format!(".button2({b2})"));
+        }
+        if b3 != 0 {
+            chain.push_str(&format!(".button3({b3})"));
+        }
+        if m4 != 0 {
+            chain.push_str(&format!(".mode4_str({m4})"));
         }
         if *flags != 0 {
-            fields.push(format!("flags: {flags}"));
+            chain.push_str(&format!(".flags({flags})"));
         }
-        self.extra()
-            .then(|| format!("dialog({})", fields.join(", ")))
+        self.extra().then(|| format!("{chain}.show()"))
     }
 
     /// The rest of an `if` after its header line: the body, an `else if` (when the `else`
@@ -14994,7 +15058,7 @@ impl Translator<'_> {
             return None;
         };
         let from = match (flags, from) {
-            (0, None) => String::new(),
+            (0, None) => None,
             (1, Some(from)) => {
                 if used > 1
                     && matches!(from, OperandRef::Direct(o) if matches!(o.scope, 4 | 10 | 16))
@@ -15002,16 +15066,22 @@ impl Translator<'_> {
                     // With a move, v2 reads a stack-relative 'from' before changing stack_obj.
                     return None;
                 }
-                format!(", from: {}", self.distance_handle(from)?)
+                Some(self.distance_handle(from)?)
             }
             _ => return None,
         };
-        let temp_arg = if *temp == 0 {
-            String::new()
+        let call = if from.is_none() && *temp == 0 {
+            format!("distance_to({target})")
         } else {
-            format!(", temp: {temp}")
+            let mut chain = format!("Distance::to({target})");
+            if let Some(f) = from {
+                chain.push_str(&format!(".from({f})"));
+            }
+            if *temp != 0 {
+                chain.push_str(&format!(".temp({temp})"));
+            }
+            format!("{chain}.get()")
         };
-        let call = format!("distance_to({target}{from}{temp_arg})");
         if let [
             Stmt::Assign {
                 lhs,
@@ -15104,10 +15174,15 @@ impl Translator<'_> {
                 }) => "stack_obj",
                 _ => return None,
             };
-            format!(
-                "push_interaction(menu: {menu}, object: {object}, priority: {priority}, flags: {});",
-                flags & !0x02
-            )
+            let mut chain = format!("PushInteraction::new({menu}, {object})");
+            if *priority != 0 {
+                chain.push_str(&format!(".priority({priority})"));
+            }
+            let eff_flags = flags & !0x02;
+            if eff_flags != 0 {
+                chain.push_str(&format!(".flags({eff_flags})"));
+            }
+            format!("{chain}.run();")
         } else if self.sim
             && let Some(index) = set(first, 8, 0)
             && let Some(value) = set(second, 27, 0)
@@ -15117,7 +15192,7 @@ impl Translator<'_> {
             if index.contains("temp[0]") || value.contains("temp[0]") {
                 return None;
             }
-            format!("set_dynamic_sprite(index: {index}, value: {value});")
+            format!("set_dynamic_sprite({index}, {value});")
         } else if self.cursor.is_none()
             && let Some(index) = set(first, 8, 0)
             && let Stmt::Assign { lhs, op, rhs, .. } = second
@@ -15274,7 +15349,7 @@ impl Translator<'_> {
     }
 
     /// `while !animate(...)` whose events can be exposed through a v2 handler.
-    fn animate_loop(&self, cond: &Condition, empty_body: bool) -> Option<String> {
+    fn animate_loop(&self, cond: &Condition, empty_body: bool) -> Option<(String, Option<String>)> {
         let Condition::Not(inner) = cond else {
             return None;
         };
@@ -15285,10 +15360,10 @@ impl Translator<'_> {
         {
             return None;
         }
-        self.animate(prim)
+        self.animate_parts(prim)
     }
 
-    fn animate(&self, prim: &PrimitiveCall) -> Option<String> {
+    fn animate_parts(&self, prim: &PrimitiveCall) -> Option<(String, Option<String>)> {
         let PrimitiveCall::Animate {
             clip_id,
             table,
@@ -15300,16 +15375,32 @@ impl Translator<'_> {
             return None;
         };
         let flags_without_local = flags & !0x20;
-        let mut text = format!(
-            "animate(clip: {clip_id}, table: {table}, flags: {flags_without_local}, events: {events}"
-        );
-        if flags & 0x20 != 0 {
-            text.push_str(&format!(", local: {}", self.local_name(u16::from(*local))?));
+        let event_local = if flags & 0x20 != 0 {
+            Some(self.local_name(u16::from(*local))?)
         } else if *local != 0 && !self.extra() {
             return None;
+        } else {
+            None
+        };
+        let mut chain = format!("Anim::new({clip_id})");
+        if *table != 0 {
+            chain.push_str(&format!(".table({table})"));
         }
-        text.push(')');
-        Some(text)
+        if flags_without_local != 0 {
+            chain.push_str(&format!(".flags({flags_without_local})"));
+        }
+        if *events != 0 {
+            chain.push_str(&format!(".events({events})"));
+        }
+        Some((chain, event_local))
+    }
+
+    fn animate(&self, prim: &PrimitiveCall) -> Option<String> {
+        let (chain, event_local) = self.animate_parts(prim)?;
+        Some(match event_local {
+            Some(loc) => format!("{chain}.step(&mut {loc})"),
+            None => format!("{chain}.step()"),
+        })
     }
 
     fn simple(&self, s: &Stmt) -> Option<String> {
@@ -15605,7 +15696,7 @@ impl Translator<'_> {
                     && self.wave3()
                     && self.pads()
                 {
-                    return Some(format!("expr({plain}, pad4: {byte:#04x})"));
+                    return Some(format!("expr({plain}, {byte:#04x})"));
                 }
                 Some(plain)
             }
@@ -15671,10 +15762,12 @@ impl Translator<'_> {
                     2 => "credit_funds",
                     _ => return None,
                 };
-                Some(format!(
-                    "{name}({}, category: {category})",
-                    self.rvalue(amount)?
-                ))
+                let amt = self.rvalue(amount)?;
+                Some(if *category == 0 {
+                    format!("{name}({amt})")
+                } else {
+                    format!("{name}({amt}, {category})")
+                })
             }
             PrimitiveCall::Animate { .. } => self.animate(p),
             PrimitiveCall::RemoveObject { target, flags } => self.remove_object(*target, *flags),
@@ -15694,7 +15787,7 @@ impl Translator<'_> {
                 Some(if *flags == 0 {
                     format!("find_best_object({})", kind.name)
                 } else {
-                    format!("find_best_object({}, flags: {flags})", kind.name)
+                    format!("find_best_object({}, {flags})", kind.name)
                 })
             }
             // The pad covers only bytes the VM reads no differently.
@@ -15719,14 +15812,11 @@ impl Translator<'_> {
             1 => self.cursor.as_deref().unwrap_or("stack_obj"),
             _ => return None,
         };
-        let options = match flags {
-            0 => String::new(),
-            1 => "no_yield: true".to_owned(),
-            2 => "skip_resets: true".to_owned(),
-            3 => "no_yield: true, skip_resets: true".to_owned(),
-            _ => format!("flags: {flags}"),
-        };
-        Some(format!("{receiver}.remove({options})"))
+        Some(if flags == 0 {
+            format!("{receiver}.remove()")
+        } else {
+            format!("{receiver}.remove({flags})")
+        })
     }
 
     /// A primitive as a statement.
@@ -15742,10 +15832,12 @@ impl Translator<'_> {
                 } else {
                     "credit_funds"
                 };
-                Some(format!(
-                    "{name}({}, category: {category})",
-                    self.rvalue(amount)?
-                ))
+                let amt = self.rvalue(amount)?;
+                Some(if *category == 0 {
+                    format!("{name}({amt})")
+                } else {
+                    format!("{name}({amt}, {category})")
+                })
             }
             PrimitiveCall::PlaySound { sound_id, flags } => self.play_sound(*sound_id, *flags),
             PrimitiveCall::Padded { call, pad } => match call.as_ref() {
@@ -15753,48 +15845,55 @@ impl Translator<'_> {
                     let [lo, hi] = sound_id.to_le_bytes();
                     let base = [lo, hi, 0, 0, *flags, 0, 0, 0];
                     let operands = apply_operand_pad(23, base, pad).ok()?;
-                    let text = self.play_sound(*sound_id, operands[4])?;
-                    // PR I-4's `padN:` spells the bytes the call's arguments do not (0, 1
-                    // and 4 are the sound and the flags).
-                    let pads = pad_options(&operands, &[lo, hi, 0, 0, operands[4], 0, 0, 0]);
                     if operands[..2] != [lo, hi] {
                         return None;
                     }
-                    // Without them, the pad covers only bytes the VM reads no differently.
+                    let pads = pad_bytes(&operands, &[lo, hi, 0, 0, operands[4], 0, 0, 0]);
                     if pads.is_empty() || !self.wave3() || !self.pads() {
-                        return Some(text);
+                        return self.play_sound(*sound_id, operands[4]);
                     }
-                    let text = text.strip_suffix(')')?;
-                    let sep = if text.ends_with('(') { "" } else { ", " };
-                    Some(format!("{text}{sep}{})", pads.join(", ")))
+                    self.play_sound_with_pads(*sound_id, operands[4], &pads)
                 }
                 PrimitiveCall::ClearMotiveChanges => {
                     let operands = apply_operand_pad(29, CLEAR_MOTIVE_CHANGES, pad).ok()?;
-                    let pads = pad_options(&operands, &CLEAR_MOTIVE_CHANGES);
+                    let pads = pad_bytes(&operands, &CLEAR_MOTIVE_CHANGES);
                     if !pads.is_empty() && self.wave2() && self.wave3() && self.pads() {
-                        return Some(format!("clear_motive_changes({})", pads.join(", ")));
+                        let items: Vec<String> = operands
+                            .iter()
+                            .map(|&b| {
+                                if b == 0 {
+                                    "0".to_owned()
+                                } else {
+                                    format!("{b:#04x}")
+                                }
+                            })
+                            .collect();
+                        return Some(format!("clear_motive_changes([{}])", items.join(", ")));
                     }
                     self.builtin(p)
                         .or_else(|| self.extra().then(|| self.prim_stmt(call)).flatten())
                 }
                 PrimitiveCall::StopAllSounds { .. } if self.extra() => self.prim_stmt(call),
-                // #532's `breakpoint(.., padN:)`: bytes 4 to 7, after an invalid scope word
-                // or with no operand.
+                // `Breakpoint::new()...pad(i, 0xNN).run()` / `Breakpoint::invalid_scope(...).run()`.
                 PrimitiveCall::Breakpoint {
                     cond: OperandRef::Direct(Operand { scope: 7, index: 1 }),
                 }
                 | PrimitiveCall::BreakpointInvalidScope { .. }
                     if self.wave3() =>
                 {
-                    let (head, [i0, i1], [s0, s1]) = match call.as_ref() {
+                    let (ctor, [i0, i1], [s0, s1]) = match call.as_ref() {
                         PrimitiveCall::BreakpointInvalidScope { scope, index } => (
-                            format!("invalid_scope: {scope:#06x}, index: {index}, "),
+                            format!("Breakpoint::invalid_scope({scope:#06x}, {index})"),
                             index.to_le_bytes(),
                             scope.to_le_bytes(),
                         ),
                         PrimitiveCall::Breakpoint {
                             cond: OperandRef::Direct(Operand { scope: 7, index: 1 }),
-                        } => (String::new(), 1i16.to_le_bytes(), 7u16.to_le_bytes()),
+                        } => (
+                            "Breakpoint::new()".to_owned(),
+                            1i16.to_le_bytes(),
+                            7u16.to_le_bytes(),
+                        ),
                         _ => return None,
                     };
                     let base = [i0, i1, s0, s1, 0, 0, 0, 0];
@@ -15802,16 +15901,20 @@ impl Translator<'_> {
                     if operands[..4] != base[..4] {
                         return None;
                     }
-                    let mut pads = pad_options(&operands, &base);
+                    let mut pads = pad_bytes(&operands, &base);
                     if !pads.is_empty() && !self.pads() {
-                        if head.is_empty() {
+                        if ctor == "Breakpoint::new()" {
                             return self
                                 .builtin(p)
                                 .or_else(|| self.extra().then(|| self.prim_stmt(call)).flatten());
                         }
                         pads.clear();
                     }
-                    Some(format!("breakpoint({head}{})", pads.join(", ")).replace(", )", ")"))
+                    let mut chain = ctor;
+                    for (i, v) in pads {
+                        chain.push_str(&format!(".pad({i}, {v:#04x})"));
+                    }
+                    Some(format!("{chain}.run()"))
                 }
                 // The pad covers only bytes the VM reads no differently.
                 _ => self
@@ -15830,10 +15933,10 @@ impl Translator<'_> {
                 if *target != mine {
                     return self.remove_object(*target, *flags);
                 }
-                Some(match flags {
-                    0 => "destroy_self()".to_owned(),
-                    1 if *target == 0 && self.extra() => "destroy_self(no_yield: true)".to_owned(),
-                    _ => format!("destroy_self(flags: {flags})"),
+                Some(if *flags == 0 {
+                    "destroy_self()".to_owned()
+                } else {
+                    format!("destroy_self({flags})")
                 })
             }
             other => self.builtin(other),
@@ -15853,6 +15956,15 @@ impl Translator<'_> {
     }
 
     fn play_sound(&self, sound_id: u16, flags: u8) -> Option<String> {
+        self.play_sound_with_pads(sound_id, flags, &[])
+    }
+
+    fn play_sound_with_pads(
+        &self,
+        sound_id: u16,
+        flags: u8,
+        pads: &[(usize, u8)],
+    ) -> Option<String> {
         // v2 cannot emit 0xff, whose target bit the VM ignores.
         if flags == 0xff || !self.extra() {
             return None;
@@ -15863,15 +15975,25 @@ impl Translator<'_> {
             .get(&sound_id)
             .map_or_else(|| sound_id.to_string(), |sound| sound.ident.clone());
         let target = self.sound_target(flags & 2 != 0);
-        let mut args = vec![sound];
+        let extra_flags = flags & !2;
+        if extra_flags == 0 && pads.is_empty() {
+            return Some(if target.is_empty() {
+                format!("play_sound({sound})")
+            } else {
+                format!("play_sound({sound}, {target})")
+            });
+        }
+        let mut chain = format!("PlaySound::new({sound})");
         if !target.is_empty() {
-            args.push(target.to_owned());
+            chain.push_str(&format!(".on({target})"));
         }
-        let flags = flags & !2;
-        if flags != 0 {
-            args.push(format!("flags: {flags}"));
+        if extra_flags != 0 {
+            chain.push_str(&format!(".flags({extra_flags})"));
         }
-        Some(format!("play_sound({})", args.join(", ")))
+        for &(i, v) in pads {
+            chain.push_str(&format!(".pad({i}, {v:#04x})"));
+        }
+        Some(format!("{chain}.play()"))
     }
 
     /// Builtins that are the same primitive as a statement or a condition.
@@ -15895,12 +16017,11 @@ impl Translator<'_> {
                 function,
                 change_icon,
             } if *function <= 255 && self.extra() => {
-                let icon = if *change_icon {
-                    ", change_icon: true"
+                if *change_icon {
+                    format!("stack_obj.run_functional_with_icon({function})")
                 } else {
-                    ""
-                };
-                format!("stack_obj.run_functional({function}{icon})")
+                    format!("stack_obj.run_functional({function})")
+                }
             }
             PrimitiveCall::SetToNext { .. } => return self.set_to_next(p),
             PrimitiveCall::ClearMotiveChanges if self.wave2() => {
@@ -15918,38 +16039,44 @@ impl Translator<'_> {
                     self.rvalue(stop_at)?
                 )
             }
-            // `dest: stack_obj` is the primitive alone: the new object stays selected (v2
-            // saves and restores `stack_obj` around it otherwise).
+            // `.spawn_into_stack()` is the primitive alone: the new object stays selected (v2
+            // saves and restores `stack_obj` around `.spawn()` otherwise).
             PrimitiveCall::CreateObject {
                 guid,
                 mode,
                 flags,
                 local: LocalRef::Index(local),
             } if self.cursor.is_none() && self.wave2() => {
-                let local = match (mode, local) {
-                    (8 | 9, i) => format!(", local: {}", self.local_name(u16::from(*i))?),
+                let local_mod = match (mode, local) {
+                    (8 | 9, i) => format!(".local({})", self.local_name(u16::from(*i))?),
                     (_, 0) => String::new(),
                     _ => return None,
                 };
-                let mode = create_mode_name(*mode).map_or_else(|| mode.to_string(), str::to_owned);
-                format!(
-                    "create_object({}, mode: {mode}, flags: {flags}{local}, dest: stack_obj)",
-                    self.guid(*guid)
-                )
+                let mode_name =
+                    create_mode_name(*mode).map_or_else(|| mode.to_string(), str::to_owned);
+                let mut chain = format!("CreateObject::new({})", self.guid(*guid));
+                if mode_name != "here" {
+                    chain.push_str(&format!(".at({mode_name})"));
+                }
+                if *flags != 0 {
+                    chain.push_str(&format!(".flags({flags})"));
+                }
+                chain.push_str(&local_mod);
+                format!("{chain}.spawn_into_stack()")
             }
             PrimitiveCall::Breakpoint { cond } => format!("breakpoint({})", self.rvalue(cond)?),
             PrimitiveCall::BreakpointInvalidScope { scope, index } if self.wave3() => {
-                format!("breakpoint(invalid_scope: {scope:#06x}, index: {index})")
+                format!("Breakpoint::invalid_scope({scope:#06x}, {index}).run()")
             }
             PrimitiveCall::Random { dst, range } => {
                 let range = self.rvalue(range)?;
                 if range.starts_with("global[") || range.starts_with("world.") {
                     return None;
                 }
-                format!("random_into({}, {range})", self.lvalue(dst)?)
+                format!("random(&mut {}, {range})", self.lvalue(dst)?)
             }
             PrimitiveCall::ActionString { table, index } => {
-                format!("action_label(table: {table}, index: {index})")
+                format!("action_label({table}, {index})")
             }
             PrimitiveCall::Padded { call, .. }
                 if matches!(call.as_ref(), PrimitiveCall::ActionString { .. }) && self.extra() =>
@@ -15957,11 +16084,10 @@ impl Translator<'_> {
                 return self.builtin(call);
             }
             PrimitiveCall::ShowString { table, index } => {
-                format!("show_string(table: {table}, index: {index})")
+                format!("show_string({table}, {index})")
             }
-            // #532's frame-local forms: flag 0x02 reads the object from local N
-            // (`object: local[N]`), flag 0x01 the icon from local M (`icon: local[M]`); an
-            // icon byte the flag leaves unread is `pad4:`.
+            // Frame-local forms: flag 0x02 reads the object from local N (`local[N]`), flag 0x01
+            // the icon from local M (`.icon(var)`); an unread icon byte is `.pad(4, icon)`.
             PrimitiveCall::PushInteraction {
                 menu,
                 object_slot,
@@ -15974,21 +16100,24 @@ impl Translator<'_> {
                 } else {
                     object_slot.to_string()
                 };
-                let icon = if flags & 0x01 != 0 {
+                let mut chain = format!("PushInteraction::new({menu}, {object})");
+                if *priority != 0 {
+                    chain.push_str(&format!(".priority({priority})"));
+                }
+                let eff_flags = flags & !0x03;
+                if eff_flags != 0 {
+                    chain.push_str(&format!(".flags({eff_flags})"));
+                }
+                if flags & 0x01 != 0 {
                     let i = u16::from(*icon);
                     let name = self
                         .local_name(i)
                         .or_else(|| self.local_word(i16::try_from(i).ok()?, false))?;
-                    format!(", icon: {name}")
+                    chain.push_str(&format!(".icon({name})"));
                 } else if *icon != 0 && self.pads() {
-                    format!(", pad4: {icon}")
-                } else {
-                    String::new()
-                };
-                format!(
-                    "push_interaction(menu: {menu}, object: {object}, priority: {priority}, flags: {}{icon})",
-                    flags & !0x03
-                )
+                    chain.push_str(&format!(".pad(4, {icon})"));
+                }
+                format!("{chain}.run()")
             }
             PrimitiveCall::PushInteraction {
                 menu,
@@ -15996,46 +16125,79 @@ impl Translator<'_> {
                 priority,
                 flags,
                 icon_local: LocalRef::Index(0),
-            } if flags & 0x03 == 0 => format!(
-                "push_interaction(menu: {menu}, object: {object_slot}, priority: {priority}, flags: {flags})"
-            ),
-            // Flag 0x01 reads the icon from a local, which `icon:` names (and implies).
+            } if flags & 0x03 == 0 => {
+                let mut chain = format!("PushInteraction::new({menu}, {object_slot})");
+                if *priority != 0 {
+                    chain.push_str(&format!(".priority({priority})"));
+                }
+                if *flags != 0 {
+                    chain.push_str(&format!(".flags({flags})"));
+                }
+                format!("{chain}.run()")
+            }
+            // Flag 0x01 reads the icon from a local, which `.icon(var)` names (and implies).
             PrimitiveCall::PushInteraction {
                 menu,
                 object_slot,
                 priority,
                 flags,
                 icon_local: LocalRef::Index(icon),
-            } if flags & 0x03 == 0x01 && self.wave2() => format!(
-                "push_interaction(menu: {menu}, object: {object_slot}, priority: {priority}, flags: {flags}, icon: {})",
-                self.local_name(u16::from(*icon))?
-            ),
+            } if flags & 0x03 == 0x01 && self.wave2() => {
+                let mut chain = format!("PushInteraction::new({menu}, {object_slot})");
+                if *priority != 0 {
+                    chain.push_str(&format!(".priority({priority})"));
+                }
+                let eff_flags = flags & !0x01;
+                if eff_flags != 0 {
+                    chain.push_str(&format!(".flags({eff_flags})"));
+                }
+                chain.push_str(&format!(".icon({})", self.local_name(u16::from(*icon))?));
+                format!("{chain}.run()")
+            }
             PrimitiveCall::RunTreeByName {
                 table,
                 index,
                 mode,
                 global,
-            } => format!(
-                "run_tree_by_name(table: {table}, index: {index}, mode: {mode}, global: {global})"
-            ),
+            } => {
+                let mut chain = format!("RunTreeByName::new({table}, {index})");
+                if *mode != 0 {
+                    chain.push_str(&format!(".mode({mode})"));
+                }
+                if *global {
+                    chain.push_str(".global()");
+                }
+                format!("{chain}.run()")
+            }
             PrimitiveCall::GoToRelative {
                 location,
                 facing,
                 options,
-            } => format!(
-                "go_to_relative(location: {location}, facing: {facing}, options: {options})"
-            ),
+            } => {
+                let mut chain = format!("GoToRelative::at({location})");
+                if *facing != 0 {
+                    chain.push_str(&format!(".facing({facing})"));
+                }
+                if *options != 0 {
+                    chain.push_str(&format!(".options({options})"));
+                }
+                format!("{chain}.run()")
+            }
             PrimitiveCall::ManageInventory {
                 operation,
                 kind,
                 flags,
                 guid,
-            } => format!(
-                "manage_inventory(op: {operation}, kind: {kind}, flags: {flags}, guid: {})",
-                self.guid(*guid)
-            ),
+            } => {
+                let mut chain =
+                    format!("Inventory::new({operation}, {kind}, {})", self.guid(*guid));
+                if *flags != 0 {
+                    chain.push_str(&format!(".flags({flags})"));
+                }
+                format!("{chain}.run()")
+            }
             PrimitiveCall::Refresh { target, mode } if *target <= 1 => {
-                format!("refresh(target: {target}, mode: {mode})")
+                format!("refresh({target}, {mode})")
             }
             PrimitiveCall::SetHeadline {
                 use_stack_object,
@@ -16044,18 +16206,41 @@ impl Translator<'_> {
                 kind,
                 duration,
                 options,
-            } => format!(
-                "set_headline(kind: {kind}, index: {index}, duration: {duration}, options: {options}, stack_obj: {use_stack_object})"
-            ),
+            } => {
+                let mut chain = format!("Headline::new({kind}, {index})");
+                if *duration != 0 {
+                    chain.push_str(&format!(".duration({duration})"));
+                }
+                if *options != 0 {
+                    chain.push_str(&format!(".options({options})"));
+                }
+                if *use_stack_object {
+                    chain.push_str(".on_stack_obj()");
+                }
+                format!("{chain}.run()")
+            }
             PrimitiveCall::SpecialEffect {
                 duration,
                 kind,
                 size,
                 flags,
                 str_index,
-            } if flags & 0x20 == 0 => format!(
-                "special_effect(duration: {duration}, kind: {kind}, size: {size}, flags: {flags}, str_index: {str_index})"
-            ),
+            } if flags & 0x20 == 0 => {
+                let mut chain = format!("SpecialEffect::new({kind})");
+                if *duration != 0 {
+                    chain.push_str(&format!(".duration({duration})"));
+                }
+                if *size != 0 {
+                    chain.push_str(&format!(".size({size})"));
+                }
+                if *flags != 0 {
+                    chain.push_str(&format!(".flags({flags})"));
+                }
+                if *str_index != 0 {
+                    chain.push_str(&format!(".str_index({str_index})"));
+                }
+                format!("{chain}.run()")
+            }
             // The pad covers only bytes the VM reads no differently.
             PrimitiveCall::Padded { call, .. } if self.extra() => {
                 return self.builtin(call).or_else(|| self.pilot_builtin(p));
@@ -16071,58 +16256,76 @@ impl Translator<'_> {
                 scope,
                 remove,
             } => {
-                let remove = if *remove { ", remove: true" } else { "" };
-                format!("change_suit(index: {index}, scope: {scope}{remove})")
+                if *remove {
+                    format!("ChangeSuit::remove({index}, {scope}).run()")
+                } else {
+                    format!("ChangeSuit::wear({index}, {scope}).run()")
+                }
             }
-            PrimitiveCall::Burn { mode, flags } => format!("burn(mode: {mode}, flags: {flags})"),
-            PrimitiveCall::LookTowards { mode } => format!("look_towards(mode: {mode})"),
+            PrimitiveCall::Burn { mode, flags } => {
+                if *flags == 0 {
+                    format!("burn({mode})")
+                } else {
+                    format!("burn({mode}, {flags})")
+                }
+            }
+            PrimitiveCall::LookTowards { mode } => format!("look_towards({mode})"),
             PrimitiveCall::DropOnto {
                 src: SlotSpec::Literal(src),
                 dst: SlotSpec::Literal(dst),
-            } => format!("drop_onto(src: {src}, dst: {dst})"),
+            } => format!("drop_onto({src}, {dst})"),
             // PR I-4: a slot read from a tree parameter.
             PrimitiveCall::DropOnto { src, dst } if self.wave3() => format!(
-                "drop_onto(src: {}, dst: {})",
+                "drop_onto({}, {})",
                 self.slot_spec(src)?,
                 self.slot_spec(dst)?
             ),
-            // PR I-4: mode 1 reads the slot from a parameter; the others read none (an
-            // omitted `slot:` encodes parameter 0).
+            // PR I-4: mode 1 reads the slot from a parameter; the others read none.
             PrimitiveCall::Reach {
                 mode,
                 moves,
                 slot_param,
-            } if self.wave3() => match (*mode, *slot_param) {
-                (1, p) => format!(
-                    "reach(mode: 1, moves: {moves}, slot: {})",
-                    self.param_slot(p)?
-                ),
-                (m, 0) => format!("reach(mode: {m}, moves: {moves})"),
-                _ => return None,
-            },
+            } if self.wave3() => {
+                let mut chain = format!("Reach::new({mode})");
+                if *moves {
+                    chain.push_str(".moves()");
+                }
+                match (*mode, *slot_param) {
+                    (1, p) => chain.push_str(&format!(".slot({})", self.param_slot(p)?)),
+                    (_, 0) => {}
+                    _ => return None,
+                }
+                format!("{chain}.run()")
+            }
             // PR I-4: skin, age and sex are read from `i16` locals.
             PrimitiveCall::MakeNewCharacter {
                 skin: LocalRef::Index(skin),
                 age: LocalRef::Index(age),
                 sex: LocalRef::Index(sex),
                 species,
-            } if *species <= 2 && self.wave3() => format!(
-                "make_new_character(skin: {}, age: {}, sex: {}, species: {species})",
-                self.local_name(u16::from(*skin))?,
-                self.local_name(u16::from(*age))?,
-                self.local_name(u16::from(*sex))?
-            ),
+            } if *species <= 2 && self.wave3() => {
+                let s = self.local_name(u16::from(*skin))?;
+                let a = self.local_name(u16::from(*age))?;
+                let x = self.local_name(u16::from(*sex))?;
+                if *species == 0 {
+                    format!("make_new_character({s}, {a}, {x})")
+                } else {
+                    format!("make_new_character({s}, {a}, {x}, {species})")
+                }
+            }
             PrimitiveCall::FindLocation {
                 mode,
                 flags,
                 local: LocalRef::Index(local),
             } => {
-                let local = if flags & 1 != 0 || *local != 0 {
-                    format!(", local: {}", self.local_name(u16::from(*local))?)
-                } else {
-                    String::new()
-                };
-                format!("find_location(mode: {mode}, flags: {flags}{local})")
+                let mut chain = format!("FindLocation::new({mode})");
+                if *flags != 0 {
+                    chain.push_str(&format!(".flags({flags})"));
+                }
+                if flags & 1 != 0 || *local != 0 {
+                    chain.push_str(&format!(".local({})", self.local_name(u16::from(*local))?));
+                }
+                format!("{chain}.run()")
             }
             PrimitiveCall::Relationship {
                 column,
@@ -16147,14 +16350,49 @@ impl Translator<'_> {
                     }
                     _ => return None,
                 };
-                let local = if matches!(direction, 2 | 3) || *local != 0 {
-                    format!(", local: {}", self.local_name(u16::from(*local))?)
-                } else {
-                    String::new()
+                let mut chain = match *direction {
+                    0 => {
+                        let mut c = "Rel::from_me()".to_owned();
+                        if *local != 0 {
+                            c.push_str(&format!(".local({})", self.local_name(u16::from(*local))?));
+                        }
+                        c
+                    }
+                    1 => {
+                        let mut c = "Rel::to_me()".to_owned();
+                        if *local != 0 {
+                            c.push_str(&format!(".local({})", self.local_name(u16::from(*local))?));
+                        }
+                        c
+                    }
+                    2 => format!(
+                        "Rel::between(stack_obj, {})",
+                        self.local_name(u16::from(*local))?
+                    ),
+                    3 => format!(
+                        "Rel::between({}, stack_obj)",
+                        self.local_name(u16::from(*local))?
+                    ),
+                    _ => return None,
                 };
-                format!(
-                    "relationship(column: {column}, dir: {direction}, flags: {flags}{local}, value: {value})"
-                )
+                if *column != 0 {
+                    chain.push_str(&format!(".column({column})"));
+                }
+                if flags & 2 != 0 {
+                    chain.push_str(".neighborhood()");
+                }
+                let extra_flags = flags & !7;
+                if extra_flags != 0 {
+                    chain.push_str(&format!(".flags({extra_flags})"));
+                }
+                let write = flags & 4 != 0;
+                let fail = flags & 1 != 0;
+                match (write, fail) {
+                    (false, false) => format!("{chain}.get(&mut {value})"),
+                    (false, true) => format!("{chain}.try_get(&mut {value})"),
+                    (true, false) => format!("{chain}.set({value})"),
+                    (true, true) => format!("{chain}.try_set({value})"),
+                }
             }
             PrimitiveCall::OldRelationship {
                 write,
@@ -16162,28 +16400,86 @@ impl Translator<'_> {
                 param,
                 direction,
                 flags,
-            } => format!(
-                "old_relationship(write: {write}, column: {column}, param: {param}, dir: {direction}, flags: {flags})"
-            ),
+            } => {
+                if !(0..=127).contains(param) {
+                    return None;
+                }
+                let mut chain = match *direction {
+                    0 => "Rel::from_me()".to_owned(),
+                    1 => "Rel::to_me()".to_owned(),
+                    2 => "Rel::between(stack_obj, param[0])".to_owned(),
+                    3 => "Rel::between(param[0], stack_obj)".to_owned(),
+                    _ => return None,
+                };
+                if *column != 0 {
+                    chain.push_str(&format!(".column({column})"));
+                }
+                if flags & 2 != 0 {
+                    chain.push_str(".neighborhood()");
+                }
+                chain.push_str(".legacy()");
+                let extra_flags = flags & !3;
+                if extra_flags != 0 {
+                    chain.push_str(&format!(".flags({extra_flags})"));
+                }
+                let fail = flags & 1 != 0;
+                match (*write, fail) {
+                    (false, false) => format!("{chain}.get(&mut param[{param}])"),
+                    (false, true) => format!("{chain}.try_get(&mut param[{param}])"),
+                    (true, false) => format!("{chain}.set(param[{param}])"),
+                    (true, true) => format!("{chain}.try_set(param[{param}])"),
+                }
+            }
             PrimitiveCall::GenericCall { routine } => format!("generic_call({routine})"),
             PrimitiveCall::RouteTo {
                 slot,
                 source,
                 flags,
             } if *source <= 2 => {
-                Self::slot_builtin("route_to", *slot, *flags, "source", *source, 1)
+                let mut chain = match *source {
+                    1 => format!("Route::to({slot})"),
+                    2 => format!("Route::to_global({slot})"),
+                    0 => format!("Route::to_param({slot})"),
+                    _ => unreachable!(),
+                };
+                if *flags != 0 {
+                    chain.push_str(&format!(".flags({flags})"));
+                }
+                format!("{chain}.run()")
             }
             PrimitiveCall::Snap { slot, mode, flags } if *mode <= 4 => {
-                Self::slot_builtin("snap", *slot, *flags, "mode", *mode, 3)
+                let mut chain = match *mode {
+                    3 => format!("Snap::to({slot})"),
+                    4 => format!("Snap::to_global({slot})"),
+                    0 => format!("Snap::to_param({slot})"),
+                    1 => {
+                        if *slot == 0 {
+                            "Snap::into_container()".to_owned()
+                        } else {
+                            format!("Snap::into_container({slot})")
+                        }
+                    }
+                    2 => {
+                        if *slot == 0 {
+                            "Snap::in_front()".to_owned()
+                        } else {
+                            format!("Snap::in_front({slot})")
+                        }
+                    }
+                    _ => unreachable!(),
+                };
+                if *flags != 0 {
+                    chain.push_str(&format!(".flags({flags})"));
+                }
+                format!("{chain}.run()")
             }
             _ => return None,
         };
         self.extra().then_some(text)
     }
 
-    /// v2 PR H's in-place step, `set_to_next(mode, guid: K, dest: stack_obj)`: one
-    /// primitive that moves the stack object (or, without `dest`, the VM's default cursor).
-    /// Not inside a loop whose cursor is the stack object, which the step would move.
+    /// In-place step, `SetToNext::<mode>(...).step([&mut cursor])`: one primitive that moves
+    /// the stack object (or another cursor). Not inside a loop whose cursor is `stack_obj`.
     fn set_to_next(&self, p: &PrimitiveCall) -> Option<String> {
         let PrimitiveCall::SetToNext {
             mode,
@@ -16197,67 +16493,51 @@ impl Translator<'_> {
         if self.cursor.is_some() || !self.extra() {
             return None;
         }
-        // `.air` writes the destination flag (mode bit 7) as the `dest:` operand.
-        let dest = match dest {
+        let step_arg = match dest {
             None => String::new(),
-            Some(d) if is_operand(d, 10, 0) => ", dest: stack_obj".to_owned(),
+            Some(d) if is_operand(d, 10, 0) => "&mut stack_obj".to_owned(),
             // A local, a parameter or a temp (`temp[0]` to `temp[7]`).
             Some(OperandRef::Direct(Operand { scope, index }))
                 if (*scope == 25 || *scope == 9 || (*scope == 8 && (0..8).contains(index)))
                     && self.wave2() =>
             {
-                format!(", dest: {}", self.lvalue(dest.as_ref()?)?)
+                format!("&mut {}", self.lvalue(dest.as_ref()?)?)
             }
             Some(_) => return None,
         };
         let base = mode & 0x7F;
-        let word = match base {
-            0 => "all",
-            1 => "person",
-            2 => "non_person",
-            3 => "part",
-            4 => "guid",
-            5 => "neighbor",
-            6 => "category",
-            7 => "neighbor_guid",
-            8 => "on_tile",
-            9 => "beside",
-            10 => "career",
-            12 => "family",
+        if base != 9 && !matches!(local, LocalRef::Index(0)) {
+            return None;
+        }
+        let guid_str = if *guid == 0 {
+            "0".to_owned()
+        } else {
+            self.guid(*guid)
+        };
+        let mut chain = match base {
+            0 => "SetToNext::all()".to_owned(),
+            1 => "SetToNext::person()".to_owned(),
+            2 => "SetToNext::non_person()".to_owned(),
+            3 => "SetToNext::part()".to_owned(),
+            4 => format!("SetToNext::guid({guid_str})"),
+            5 => "SetToNext::neighbor()".to_owned(),
+            6 => "SetToNext::category()".to_owned(),
+            7 => format!("SetToNext::neighbor_guid({guid_str})"),
+            8 => "SetToNext::on_tile()".to_owned(),
+            9 => {
+                let LocalRef::Index(i) = local else {
+                    return None;
+                };
+                format!("SetToNext::beside({})", self.local_name(u16::from(*i))?)
+            }
+            10 => "SetToNext::career()".to_owned(),
+            12 => "SetToNext::family()".to_owned(),
             _ => return None,
         };
-        let local = match (base, local) {
-            (9, LocalRef::Index(i)) => format!(", local: {}", self.local_name(u16::from(*i))?),
-            (_, LocalRef::Index(0)) => String::new(),
-            _ => return None,
-        };
-        let guid = if *guid == 0 {
-            String::new()
-        } else {
-            format!(", {}", self.guid(*guid))
-        };
-        Some(format!("set_to_next({word}{guid}{dest}{local})"))
-    }
-
-    fn slot_builtin(
-        prim: &str,
-        slot: u16,
-        flags: u8,
-        key: &str,
-        value: u16,
-        default: u16,
-    ) -> String {
-        let flags = if flags == 0 {
-            String::new()
-        } else {
-            format!(", flags: {flags}")
-        };
-        let extra = if value == default {
-            String::new()
-        } else {
-            format!(", {key}: {value}")
-        };
-        format!("{prim}({slot}{flags}{extra})")
+        if !matches!(base, 4 | 7) && *guid != 0 {
+            chain.push_str(&format!(".guid({guid_str})"));
+        }
+        Some(format!("{chain}.step({step_arg})"))
     }
 
     /// A slot operand of `drop_onto`: a number, or the tree parameter that holds it.
@@ -16718,7 +16998,7 @@ mod tests {
         let rewritten = apply_rewrites(text, &rewrites);
         assert_eq!(
             rewritten,
-            "fn t() {\n    stack_obj.sprite_flags[temp[1]] = temp[0];\n    temp[2] = stack_obj.sprite_flags[temp[1]];\n    me.remove(no_yield: true, skip_resets: true);\n    stack_obj.remove(no_yield: true);\n    stack_obj.remove(flags: 4);\n    clear_motive_changes(pad2: 0x05);\n}\n"
+            "fn t() {\n    stack_obj.sprite_flags[temp[1]] = temp[0];\n    temp[2] = stack_obj.sprite_flags[temp[1]];\n    me.remove(3);\n    stack_obj.remove(1);\n    stack_obj.remove(4);\n    clear_motive_changes([0, 0, 0x05, 0x01, 0, 0, 0, 0]);\n}\n"
         );
     }
 
@@ -16758,15 +17038,15 @@ mod tests {
             ),
             (
                 "play_sound(20, stack_obj) pad(3: 0x01);",
-                "play_sound(20, stack_obj, pad3: 0x01);",
+                "PlaySound::new(20).on(stack_obj).pad(3, 0x01).play();",
             ),
             (
                 "play_sound(10) pad(3: 0x01, 5: 2);",
-                "play_sound(10, false, pad3: 0x01, pad5: 2);",
+                "PlaySound::new(10).on(false).pad(3, 0x01).pad(5, 2).play();",
             ),
             (
                 "play_sound(7, true) pad(2: 0x10);",
-                "play_sound(7, stack_obj, pad2: 0x10);",
+                "PlaySound::new(7).on(stack_obj).pad(2, 0x10).play();",
             ),
         ] {
             assert_eq!(
@@ -17475,7 +17755,7 @@ object "Fable Lamp" {
                 "temp[0] = 3;",
                 "temp[1] += temp[0];",
                 // Strict mode keeps a padded comparison's byte 4.
-                "if !expr(temp[1] > 2, pad4: 0xff) {",
+                "if !expr(temp[1] > 2, 0xff) {",
                 "notify_out_of_idle();",
             ],
         );
@@ -17607,15 +17887,15 @@ object "Fable Lamp" {
             // As the lifter writes the step: the mode by name, the GUID by its constant.
             (
                 "set_to_next(4, guid: 0x7e0001ea, dest: local[8])",
-                Some("set_to_next(guid, guid: GUID_7E0001EA, dest: local[8]);"),
+                Some("SetToNext::guid(GUID_7E0001EA).step(&mut local[8]);"),
             ),
             (
                 "set_to_next(guid, 2113929706, into: local[1])",
-                Some("set_to_next(guid, GUID_7E0001EA, dest: local[1]);"),
+                Some("SetToNext::guid(GUID_7E0001EA).step(&mut local[1]);"),
             ),
             (
                 "set_to_next(11, guid: 0x7fff, dest: local[1])",
-                Some("set_to_next(11, guid: 0x7fff, dest: local[1]);"),
+                Some("SetToNext::mode(11).guid(0x7fff).step(&mut local[1]);"),
             ),
             // A GUID-sized literal with no constant would draw `magic_guid_literal`.
             ("set_to_next(4, guid: 0x7e0001eb, dest: local[8])", None),
@@ -18493,21 +18773,21 @@ object "Fable Lamp" {
     }
 
     #[test]
-    fn const_branch_spellings_semantic_named_args_avoid_shadowing_outer_const() {
+    fn const_branch_spellings_semantic_builder_methods_avoid_shadowing_outer_const() {
         let src = r#"object "Fable Stage" {
     guid: 0x7E00_0921;
-    const ADULT = 1;
+    const TABLE = 1;
 
     #[bhav(id = 4300, locals = 0)]
     fn act(&mut self, sim: Sim) {
         if temp[0] == 1 {
-            animate(sim, adult: 10, child: 20);
+            Anim::new(1).table(10).events(20).play();
             temp[1] = 10;
-            animate(sim, adult: 10, child: 20);
+            Anim::new(1).table(10).events(20).play();
         } else {
-            animate(sim, adult: 30, child: 40);
+            Anim::new(1).table(30).events(40).play();
             temp[1] = 30;
-            animate(sim, adult: 30, child: 40);
+            Anim::new(1).table(30).events(40).play();
         }
     }
 }
@@ -18516,24 +18796,24 @@ object "Fable Lamp" {
         assert_eq!(rewrites.len(), 1, "{rewrites:?}");
         let rws: Vec<Rewrite> = rewrites.into_iter().map(|c| c.rewrite).collect();
         let out = apply_rewrites(src, &rws);
-        // Hole 0 `(10, 30)` is used both as `adult: 10` AND positionally `temp[1] = 10`, so it
-        // falls back to `ARM_1_A`; hole 1 `(20, 40)` is unanimously `child:` -> `CHILD`.
-        assert!(out.contains("const (ARM_1_A, CHILD) = "), "{out}");
-        assert!(!out.contains("const (ADULT"), "{out}");
+        // Hole 0 `(10, 30)` is used both in `.table(10)` AND positionally `temp[1] = 10`, so it
+        // falls back to `ARM_1_A`; hole 1 `(20, 40)` is unanimously `.events(...)` -> `EVENTS`.
+        assert!(out.contains("const (ARM_1_A, EVENTS) = "), "{out}");
+        assert!(!out.contains("const (TABLE"), "{out}");
 
-        // Now test unanimous `adult:` when `const ADULT` already exists -> gets `ADULT_2`!
+        // Now test unanimous `.table(...)` when `const TABLE` already exists -> gets `TABLE_2`!
         let src2 = r#"object "Fable Stage 2" {
     guid: 0x7E00_0922;
-    const ADULT = 1;
+    const TABLE = 1;
 
     #[bhav(id = 4300, locals = 0)]
     fn act(&mut self, sim: Sim) {
         if temp[0] == 1 {
-            animate(sim, adult: 10, child: 20);
-            animate(sim, adult: 10, child: 20);
+            Anim::new(1).table(10).events(20).play();
+            Anim::new(1).table(10).events(20).play();
         } else {
-            animate(sim, adult: 30, child: 40);
-            animate(sim, adult: 30, child: 40);
+            Anim::new(1).table(30).events(40).play();
+            Anim::new(1).table(30).events(40).play();
         }
     }
 }
@@ -18542,7 +18822,7 @@ object "Fable Lamp" {
         assert_eq!(rewrites2.len(), 1, "{rewrites2:?}");
         let rws2: Vec<Rewrite> = rewrites2.into_iter().map(|c| c.rewrite).collect();
         let out2 = apply_rewrites(src2, &rws2);
-        assert!(out2.contains("const (ADULT_2, CHILD) = "), "{out2}");
+        assert!(out2.contains("const (TABLE_2, EVENTS) = "), "{out2}");
     }
 
     #[test]

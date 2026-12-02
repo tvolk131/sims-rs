@@ -7,7 +7,7 @@ object "Open Wall Phone" {
     price: 95;
     category: electronics;
     description: "A clean-room wall telephone with interactive choice dialogs for neighbor calls, grocery delivery, and community info.";
-    sprite: Sprite::procedural("wall_phone", primary: #36485C, accent: #D4DAE0, trim: #222A34);
+    sprite: Sprite::procedural("wall_phone", #36485C, #D4DAE0, #222A34);
 
     enum CallOutcome {
         None = 0,
@@ -30,9 +30,9 @@ object "Open Wall Phone" {
     state last_outcome: CallOutcome = CallOutcome::None;
     state completed_calls: i16 = 0;
 
-    const ring: Sound = Sound::preset("phone_ring", wav: "open_phone_ring");
-    const dial: Sound = Sound::preset("phone_dial", wav: "open_phone_dial");
-    const confirm: Sound = Sound::preset("chime", wav: "open_phone_confirm");
+    const ring: Sound = Sound::preset("phone_ring", "open_phone_ring");
+    const dial: Sound = Sound::preset("phone_dial", "open_phone_dial");
+    const confirm: Sound = Sound::preset("chime", "open_phone_confirm");
 
     const front: Slot = Slot::routing([0.0, -0.65, 0.0]);
 
@@ -59,13 +59,10 @@ object "Open Wall Phone" {
             play_sound(ring);
             play_sound(dial);
 
-            match dialog(
-                kind: yes_no_cancel,
-                title: "Open Wall Phone",
-                message: "Select a service: Order Groceries ($40), Chat with Neighbor, or Community Info.",
-                buttons: ("Order Groceries", "Chat with Neighbor", "Call for Info"),
-                icon_mode: 1,
-            ) {
+            match Dialog::yes_no_cancel(
+                "Open Wall Phone",
+                "Select a service: Order Groceries ($40), Chat with Neighbor, or Community Info.",
+            ).buttons(("Order Groceries", "Chat with Neighbor", "Call for Info")).icon_mode(1).show() {
                 Button1 => {
                     if !self.deliver_groceries(sim) {
                         return false;
@@ -80,13 +77,10 @@ object "Open Wall Phone" {
                     self.completed_calls += 1;
                 }
                 Button3 => {
-                    dialog(
-                        kind: ok,
-                        title: "Open Wall Phone",
-                        message: "Community Bulletin: Bright skies and friendly neighbors today.",
-                        inform: true,
-                        icon_mode: 1,
-                    );
+                    Dialog::ok(
+                        "Open Wall Phone",
+                        "Community Bulletin: Bright skies and friendly neighbors today.",
+                    ).inform().icon_mode(1).show();
                     sim.motive.fun += info_fun_gain;
                     play_sound(confirm);
                     self.last_outcome = CallOutcome::Info;
@@ -101,13 +95,10 @@ object "Open Wall Phone" {
         lock: self.occupied,
         run(&mut self, sim) {
             play_sound(dial);
-            match dialog(
-                kind: yes_no,
-                title: "Open Wall Phone",
-                message: "Order a fresh grocery delivery for $40?",
-                buttons: ("Order", "Cancel"),
-                icon_mode: 1,
-            ) {
+            match Dialog::yes_no(
+                "Open Wall Phone",
+                "Order a fresh grocery delivery for $40?",
+            ).buttons(("Order", "Cancel")).icon_mode(1).show() {
                 Yes => {
                     if !self.deliver_groceries(sim) {
                         return false;

@@ -152,6 +152,19 @@ impl<'a> TreeLowerer<'a> {
                 if self.in_object_scope
                     && let Some(sig) = self.env.trees.get(name)
                 {
+                    // Methods with `&self`/`&mut self` are called via `self.<name>(...)` and
+                    // leave bare `std::prelude` verbs (`animate`, `route_to`, `snap`) reachable.
+                    if !self.inherit_tree
+                        && sig.receiver != SelfReceiver::None
+                        && self
+                            .env
+                            .lookup_fn(&self.owner_module, name, self.in_object_scope)
+                            .is_some_and(|(m, decl, local)| {
+                                !local && m == "std::prelude" && decl.receiver == SelfReceiver::None
+                            })
+                    {
+                        return Ok(None);
+                    }
                     self.check_receiver_call(name, sig.receiver, false, span)?;
                     return Ok(Some(sig.clone()));
                 }
@@ -280,12 +293,11 @@ impl<'a> TreeLowerer<'a> {
                 }
                 // In an inherit tree the Sim is the runner, `me`, in both passes.
                 let first_is_sim = args.first().is_some_and(|a| {
-                    a.name.is_none()
-                        && matches!(&a.value, V2Expr::Ident(_, n) if if self.inherit_tree {
-                            self.is_frame_me(n)
-                        } else {
-                            self.is_sim_ident(n)
-                        })
+                    matches!(&a.value, V2Expr::Ident(_, n) if if self.inherit_tree {
+                        self.is_frame_me(n)
+                    } else {
+                        self.is_sim_ident(n)
+                    })
                 });
                 if !first_is_sim {
                     return Err(Error::at(
@@ -380,80 +392,35 @@ impl<'a> TreeLowerer<'a> {
         // `temp[N]`, as the caller left them. A binding or `const` named `temps` is an ordinary
         // argument instead.
         if let [arg] = args
-            && arg.name.is_none()
             && self.is_temps_pass_through(&arg.value)
         {
             check_temps_pass_through(sig, self.env, span)?;
             return Ok(format!("call {}(temps)", sig.id));
         }
 
-        // Match arguments to parameters (positional first, then by name).
+        // Match positional arguments to parameters.
         let n = sig.params.len();
-        let mut slots: Vec<Option<&V2Expr>> = vec![None; n];
-        // Parameter indices in source (evaluation) order.
-        let mut source_order: Vec<usize> = Vec::with_capacity(n);
-        let mut next_pos = 0usize;
-        let mut seen_named = false;
-        for a in args {
-            match &a.name {
-                None => {
-                    if seen_named {
-                        return Err(Error::at(
-                            a.span,
-                            format!(
-                                "positional argument after named argument in call to {}",
-                                sig.display
-                            ),
-                        ));
-                    }
-                    if next_pos >= n {
-                        return Err(Error::at(
-                            a.span,
-                            format!("{} takes {n} argument(s), but more were given", sig.display),
-                        ));
-                    }
-                    slots[next_pos] = Some(&a.value);
-                    source_order.push(next_pos);
-                    next_pos += 1;
-                }
-                Some(name) => {
-                    seen_named = true;
-                    let idx = sig
-                        .params
-                        .iter()
-                        .position(|p| &p.name == name)
-                        .ok_or_else(|| {
-                            Error::at(
-                                a.span,
-                                format!("{} has no parameter named '{name}'", sig.display),
-                            )
-                        })?;
-                    if slots[idx].is_some() {
-                        return Err(Error::at(
-                            a.span,
-                            format!(
-                                "duplicate argument for parameter '{name}' of {}",
-                                sig.display
-                            ),
-                        ));
-                    }
-                    slots[idx] = Some(&a.value);
-                    source_order.push(idx);
-                }
-            }
-        }
-        let mut values: Vec<&V2Expr> = Vec::with_capacity(n);
-        for (i, slot) in slots.into_iter().enumerate() {
-            values.push(slot.ok_or_else(|| {
-                Error::at(
-                    span,
+        if args.len() != n {
+            return Err(Error::at(
+                span,
+                if args.len() > n {
                     format!(
-                        "missing argument '{}' in call to {}",
-                        sig.params[i].name, sig.display
-                    ),
-                )
-            })?);
+                        "{} takes {n} argument(s), but {} were given",
+                        sig.display,
+                        args.len()
+                    )
+                } else {
+                    format!(
+                        "missing argument '{}' in call to {} (expected {n}, found {})",
+                        sig.params[args.len()].name,
+                        sig.display,
+                        args.len()
+                    )
+                },
+            ));
         }
+        let values: Vec<&V2Expr> = args.iter().map(|a| &a.value).collect();
+        let source_order: Vec<usize> = (0..n).collect();
 
         // Single-argument non-constant arithmetic chain, `if`, or `match` expression staged
         // directly into its destination `temp[dst]` with zero scratch locals (byte-identical to
@@ -1180,7 +1147,6 @@ impl<'a> TreeLowerer<'a> {
             } if abi.allow_none
                 && type_args.is_empty()
                 && args.len() == 1
-                && args[0].name.is_none()
                 && matches!(callee.as_ref(), V2Expr::Ident(_, s) if s == "Some") =>
             {
                 &args[0].value

@@ -6,14 +6,14 @@ object "Open Ceramic Basin" {
     category: plumbing;
     attributes: 1;
     description: "A clean-room porcelain fixture that restores Bladder and Hygiene.";
-    sprite: Sprite::procedural("basin", primary: #E8ECF0, accent: #D0E0EE, trim: #949EA8);
+    sprite: Sprite::procedural("basin", #E8ECF0, #D0E0EE, #949EA8);
 
     const max_bladder: i16 = 90;
     const hygiene_gain: i16 = 25;
 
     state uses: i16 = 0;
 
-    const flush: Sound = Sound::preset("water_flush", wav: "open_basin_flush");
+    const flush: Sound = Sound::preset("water_flush", "open_basin_flush");
 
     const front: Slot = Slot::routing([0.0, -0.65, 0.0]);
 

@@ -399,16 +399,18 @@ impl SourceIndex {
                 }
                 Some(start..self.tok_end(close)?)
             }
-            V2Stmt::Animate { body, .. } => {
-                if body.is_empty() {
-                    let end_idx = self.find_stmt_semi(start_idx)?;
-                    Some(start..self.tok_end(end_idx)?)
-                } else {
-                    let open = self.find_depth0_lbrace(start_idx)?;
-                    let close = *self.pairs.get(&open)?;
-                    Some(start..self.tok_end(close)?)
-                }
-            }
+        }
+    }
+
+    /// Byte offset of the `.` immediately before a method call whose span is `method_span`.
+    fn method_dot_start(&self, method_span: Span) -> Option<usize> {
+        let i = self.tok_at(method_span)?;
+        if matches!(self.tokens[i].kind, K::Dot) {
+            self.tok_start(i)
+        } else if i > 0 && matches!(self.tokens[i - 1].kind, K::Dot) {
+            self.tok_start(i - 1)
+        } else {
+            None
         }
     }
 
@@ -645,8 +647,7 @@ fn stmt_span(s: &V2Stmt) -> Span {
         | V2Stmt::ReturnError { span, .. }
         | V2Stmt::Expr { span, .. }
         | V2Stmt::RawAir { span, .. }
-        | V2Stmt::LetUninit { span, .. }
-        | V2Stmt::Animate { span, .. } => *span,
+        | V2Stmt::LetUninit { span, .. } => *span,
     }
 }
 
@@ -781,7 +782,6 @@ fn is_temp_independent_builtin(name: &str) -> bool {
             | "old_relationship"
             | "alter_budget"
             | "random"
-            | "random_into"
             | "inc_lt"
             | "dec_gt"
             | "Some"
@@ -800,6 +800,25 @@ fn is_temp_independent_builtin(name: &str) -> bool {
             | "contains_any"
             | "intersects"
             | "is_empty"
+    )
+}
+
+/// Whether a compile-time noun builder chain's VM primitive does NOT implicitly read `temp[0..8]`.
+fn is_temp_independent_builder(noun: &str) -> bool {
+    matches!(
+        noun,
+        "Anim"
+            | "Route"
+            | "Snap"
+            | "GoToRelative"
+            | "Rel"
+            | "PlaySound"
+            | "SetToNext"
+            | "PushInteraction"
+            | "SpecialEffect"
+            | "ChangeSuit"
+            | "FindLocation"
+            | "Breakpoint"
     )
 }
 
@@ -843,6 +862,25 @@ fn expr_temp_read_mask(e: &V2Expr) -> u8 {
             args,
             ..
         } => {
+            if let Some(chain) = crate::v2::lower::extract_builder_chain(e) {
+                if is_temp_independent_builder(chain.noun) {
+                    let mut mask = chain
+                        .ctor_args
+                        .iter()
+                        .fold(0u8, |acc, a| acc | expr_temp_read_mask(&a.value));
+                    for &(_, margs, _, _) in &chain.modifiers {
+                        mask = margs
+                            .iter()
+                            .fold(mask, |acc, a| acc | expr_temp_read_mask(&a.value));
+                    }
+                    mask = chain
+                        .terminal_args
+                        .iter()
+                        .fold(mask, |acc, a| acc | expr_temp_read_mask(&a.value));
+                    return mask;
+                }
+                return 0xFF;
+            }
             if is_temp_independent_builtin(method) {
                 return expr_temp_read_mask(receiver)
                     | args
@@ -866,7 +904,7 @@ fn expr_temp_read_mask(e: &V2Expr) -> u8 {
         } => arms.iter().fold(expr_temp_read_mask(scrutinee), |acc, a| {
             acc | expr_temp_read_mask(&a.value)
         }),
-        V2Expr::Block { .. } => 0xFF,
+        V2Expr::Block { .. } | V2Expr::Closure { .. } => 0xFF,
         V2Expr::Int(..)
         | V2Expr::Bool(..)
         | V2Expr::Str(..)
@@ -946,8 +984,12 @@ fn for_each_stmt_list<'a>(file: &'a V2File, mut f: impl FnMut(&'a [V2Stmt])) {
                 V2Stmt::While { body, .. }
                 | V2Stmt::Block { body, .. }
                 | V2Stmt::WithLock { body, .. }
-                | V2Stmt::Defer { body, .. }
-                | V2Stmt::Animate { body, .. } => walk(body, f),
+                | V2Stmt::Defer { body, .. } => walk(body, f),
+                V2Stmt::Expr { expr, .. } => {
+                    for b in crate::v2::specialize::closure_bodies(expr) {
+                        walk(b, f);
+                    }
+                }
                 V2Stmt::ForEach {
                     body, else_body, ..
                 } => {
@@ -1113,38 +1155,72 @@ pub(super) fn builtin_temp_arg_rewrites_with_cache(
             let Some(call_expr) = head_call_expr(&stmts[call_idx]) else {
                 continue;
             };
-            let V2Expr::Call {
+            let prefix = trailing_temp_prefix(idx, stmts, call_idx);
+            if prefix.is_empty() {
+                continue;
+            }
+            if let V2Expr::Call {
                 span,
                 callee,
                 type_args,
                 args,
             } = call_expr
-            else {
-                continue;
-            };
-            if !type_args.is_empty() {
+                && type_args.is_empty()
+                && matches!(callee.as_ref(), V2Expr::Ident(_, fname) if fname == "generic_call")
+                && args.len() == 1
+                && let Some((lparen, rparen)) = idx.call_parens(*span)
+                && let Some(rparen_start) = idx.tok_start(rparen)
+                && let Some(lparen_end) = idx.tok_end(lparen)
+                && rparen_start >= lparen_end
+            {
+                let mut best_start = None;
+                for start in 0..prefix.len() {
+                    let slice = &prefix[start..];
+                    if slice
+                        .iter()
+                        .enumerate()
+                        .all(|(pos, (_, k, _, _))| usize::from(*k) == pos)
+                    {
+                        best_start = Some(start);
+                        break;
+                    }
+                }
+                let Some(start) = best_start else {
+                    continue;
+                };
+                let matched = &prefix[start..];
+                let Some(del_range) =
+                    idx.prefix_delete_range(&stmts[matched[0].0], &stmts[call_idx])
+                else {
+                    continue;
+                };
+                let Some(call_stmt_range) = idx.stmt_range(&stmts[call_idx]) else {
+                    continue;
+                };
+                if has_comment(&text[del_range.start..call_stmt_range.end]) {
+                    continue;
+                }
+                let arg_list: Vec<&str> =
+                    matched.iter().map(|(_, _, rhs, _)| rhs.as_str()).collect();
+                let mut new_text = text[del_range.end..rparen_start].to_owned();
+                new_text.push_str(&format!(", [{}]", arg_list.join(", ")));
+                out.push(TextRewrite {
+                    range: del_range.start..rparen_start,
+                    text: new_text,
+                });
                 continue;
             }
-            let V2Expr::Ident(_, fname) = callee.as_ref() else {
+            let Some(chain) = crate::v2::lower::extract_builder_chain(call_expr) else {
                 continue;
             };
-            let prefix = trailing_temp_prefix(idx, stmts, call_idx);
-            if prefix.is_empty() {
-                continue;
-            }
-            let Some((lparen, rparen)) = idx.call_parens(*span) else {
+            let Some(dot_start) = idx.method_dot_start(chain.terminal_span) else {
                 continue;
             };
-            let Some(rparen_start) = idx.tok_start(rparen) else {
-                continue;
-            };
-            let has_existing_args = !args.is_empty();
-            match fname.as_str() {
-                "run_tree_by_name" | "generic_call" => {
-                    if args.iter().any(|a| a.name.as_deref() == Some("args")) {
+            match (chain.noun, chain.terminal) {
+                ("RunTreeByName", "run") => {
+                    if chain.modifiers.iter().any(|&(m, _, _, _)| m == "args") {
                         continue;
                     }
-                    // Find longest trailing suffix of `prefix` that is strictly `0, 1, ..., m-1`.
                     let mut best_start = None;
                     for start in 0..prefix.len() {
                         let slice = &prefix[start..];
@@ -1166,46 +1242,64 @@ pub(super) fn builtin_temp_arg_rewrites_with_cache(
                     else {
                         continue;
                     };
+                    let Some(call_stmt_range) = idx.stmt_range(&stmts[call_idx]) else {
+                        continue;
+                    };
+                    if has_comment(&text[del_range.start..call_stmt_range.end])
+                        || dot_start < del_range.end
+                    {
+                        continue;
+                    }
                     let arg_list: Vec<&str> =
                         matched.iter().map(|(_, _, rhs, _)| rhs.as_str()).collect();
-                    let sep = if has_existing_args { ", " } else { "" };
-                    let Some(lparen_end) = idx.tok_end(lparen) else {
-                        continue;
-                    };
-                    if rparen_start < lparen_end {
-                        continue;
-                    }
-                    let call_stmt_range = match idx.stmt_range(&stmts[call_idx]) {
-                        Some(r) => r,
-                        None => continue,
-                    };
-                    if has_comment(&text[del_range.start..call_stmt_range.end]) {
-                        continue;
-                    }
-                    let mut new_text = text[del_range.end..rparen_start].to_owned();
-                    new_text.push_str(&format!("{sep}args: [{}]", arg_list.join(", ")));
+                    let mut new_text = text[del_range.end..dot_start].to_owned();
+                    new_text.push_str(&format!(".args([{}])", arg_list.join(", ")));
                     out.push(TextRewrite {
-                        range: del_range.start..rparen_start,
+                        range: del_range.start..dot_start,
                         text: new_text,
                     });
                 }
-                "manage_inventory" => {
-                    if args.iter().any(|a| {
-                        matches!(
-                            a.name.as_deref(),
-                            Some("owner" | "count" | "index" | "neighbor")
-                        )
-                    }) {
+                ("Inventory", "run") => {
+                    if chain
+                        .modifiers
+                        .iter()
+                        .any(|&(m, _, _, _)| matches!(m, "owner" | "count" | "index" | "neighbor"))
+                    {
                         continue;
                     }
-                    let op = args
+                    let op = match chain.ctor {
+                        "count" => 0,
+                        "add" => 1,
+                        "remove" => 2,
+                        "clear" => 3,
+                        "get_by_index" => 4,
+                        "add_token" => 5,
+                        "remove_token" => 6,
+                        "new" | "op" => match chain.ctor_args.first().map(|a| &a.value) {
+                            Some(V2Expr::Path(_, segs))
+                                if segs.len() == 2 && segs[0] == "InventoryOp" =>
+                            {
+                                match segs[1].as_str() {
+                                    "Count" => 0,
+                                    "Add" => 1,
+                                    "Remove" => 2,
+                                    "Clear" => 3,
+                                    "GetByIndex" => 4,
+                                    "AddToken" => 5,
+                                    "RemoveToken" => 6,
+                                    _ => continue,
+                                }
+                            }
+                            Some(v) => eval_lit_i64(v).unwrap_or(0),
+                            None => 0,
+                        },
+                        _ => continue,
+                    };
+                    let flags = chain
+                        .modifiers
                         .iter()
-                        .find(|a| a.name.as_deref() == Some("op"))
-                        .and_then(|a| eval_lit_i64(&a.value))
-                        .unwrap_or(0);
-                    let flags = args
-                        .iter()
-                        .find(|a| a.name.as_deref() == Some("flags"))
+                        .find(|&&(m, _, _, _)| m == "flags")
+                        .and_then(|&(_, margs, _, _)| margs.first())
                         .and_then(|a| eval_lit_i64(&a.value))
                         .unwrap_or(0);
                     let mut slot_names: BTreeMap<u8, &'static str> = BTreeMap::new();
@@ -1233,7 +1327,6 @@ pub(super) fn builtin_temp_arg_rewrites_with_cache(
                     if slot_names.is_empty() {
                         continue;
                     }
-                    // Take longest trailing suffix where every temp index is in `slot_names`.
                     let mut start = prefix.len();
                     while start > 0 && slot_names.contains_key(&prefix[start - 1].1) {
                         start -= 1;
@@ -1247,15 +1340,15 @@ pub(super) fn builtin_temp_arg_rewrites_with_cache(
                     else {
                         continue;
                     };
-                    let mut extra_args = Vec::with_capacity(matched.len());
-                    for (_, k, rhs, _) in matched {
-                        extra_args.push(format!("{}: {rhs}", slot_names[k]));
+                    if dot_start < del_range.end {
+                        continue;
                     }
-                    let sep = if has_existing_args { ", " } else { "" };
-                    let mut new_text = text[del_range.end..rparen_start].to_owned();
-                    new_text.push_str(&format!("{sep}{}", extra_args.join(", ")));
+                    let mut new_text = text[del_range.end..dot_start].to_owned();
+                    for (_, k, rhs, _) in matched {
+                        new_text.push_str(&format!(".{}({rhs})", slot_names[k]));
+                    }
                     out.push(TextRewrite {
-                        range: del_range.start..rparen_start,
+                        range: del_range.start..dot_start,
                         text: new_text,
                     });
                 }
@@ -1330,13 +1423,9 @@ fn classify_call<'a>(
 /// Returns `Some(has_sim_prefix)` if so.
 fn is_temps_call_args(args: &[CallArg]) -> Option<bool> {
     match args {
-        [a] if a.name.is_none() && matches!(&a.value, V2Expr::Ident(_, w) if w == "temps") => {
-            Some(false)
-        }
+        [a] if matches!(&a.value, V2Expr::Ident(_, w) if w == "temps") => Some(false),
         [s, a]
-            if s.name.is_none()
-                && a.name.is_none()
-                && matches!(&s.value, V2Expr::Ident(_, w) if w == "sim")
+            if matches!(&s.value, V2Expr::Ident(_, w) if w == "sim")
                 && matches!(&a.value, V2Expr::Ident(_, w) if w == "temps") =>
         {
             Some(true)
@@ -1350,9 +1439,7 @@ fn is_temps_call_args(args: &[CallArg]) -> Option<bool> {
 fn is_zero_arg_call(args: &[CallArg]) -> Option<bool> {
     match args {
         [] => Some(false),
-        [s] if s.name.is_none() && matches!(&s.value, V2Expr::Ident(_, w) if w == "sim") => {
-            Some(true)
-        }
+        [s] if matches!(&s.value, V2Expr::Ident(_, w) if w == "sim") => Some(true),
         _ => None,
     }
 }
@@ -1877,7 +1964,6 @@ fn stmt_direct_exprs(s: &V2Stmt) -> Vec<&V2Expr> {
         V2Stmt::Match { scrutinee, .. } => vec![scrutinee],
         V2Stmt::Return { value: Some(v), .. } => vec![v],
         V2Stmt::Expr { expr, .. } => vec![expr],
-        V2Stmt::Animate { args, .. } => args.iter().map(|a| &a.value).collect(),
         _ => Vec::new(),
     }
 }
@@ -2032,14 +2118,6 @@ impl BodySlotUsage {
                         self.has_sleep_or_animate = true;
                     }
                 }
-                V2Stmt::Animate { args, body, .. } => {
-                    self.leading_stopped = 0xFF;
-                    self.has_sleep_or_animate = true;
-                    for a in args {
-                        self.walk_expr(&a.value, false);
-                    }
-                    self.walk_stmts(body, false);
-                }
                 _ => {
                     self.leading_stopped = 0xFF;
                 }
@@ -2102,9 +2180,7 @@ impl BodySlotUsage {
             }
             V2Expr::Call { callee, args, .. } => {
                 if let V2Expr::Ident(_, fname) = callee.as_ref() {
-                    if matches!(fname.as_str(), "run_tree_by_name" | "generic_call")
-                        && !args.iter().any(|a| a.name.as_deref() == Some("args"))
-                    {
+                    if fname == "generic_call" && args.len() < 2 {
                         self.has_temp_passthrough = true;
                     }
                     if matches!(
@@ -2118,52 +2194,10 @@ impl BodySlotUsage {
                     ) {
                         self.has_sleep_or_animate = true;
                     }
-                    if fname == "random_into"
-                        && let Some(first) = args.first()
-                    {
-                        self.mark_write_target(&first.value);
-                        for a in &args[1..] {
-                            self.walk_expr(&a.value, false);
-                        }
-                        self.leading_stopped = 0xFF;
-                        return;
-                    }
-                    if fname == "relationship" {
-                        let is_write_to_cell = args
-                            .iter()
-                            .find(|a| a.name.as_deref() == Some("flags"))
-                            .and_then(|a| eval_lit_i64(&a.value))
-                            .is_none_or(|f| f & 4 == 0);
-                        for a in args {
-                            if a.name.as_deref() == Some("value") && is_write_to_cell {
-                                self.mark_write_target(&a.value);
-                            } else {
-                                self.walk_expr(&a.value, false);
-                            }
-                        }
-                        self.leading_stopped = 0xFF;
-                        return;
-                    }
-                    if fname == "set_to_next" {
-                        for a in args {
-                            if a.name.as_deref() == Some("dest") {
-                                self.mark_write_target(&a.value);
-                            } else {
-                                self.walk_expr(&a.value, false);
-                            }
-                        }
-                        self.leading_stopped = 0xFF;
-                        return;
-                    }
-                    for a in args {
-                        if a.name.as_deref() == Some("param") {
-                            self.param_written = 0xFF;
-                        }
-                    }
                 }
                 self.walk_expr(callee, false);
                 for a in args {
-                    if a.name.is_none() && matches!(&a.value, V2Expr::Ident(_, w) if w == "temps") {
+                    if matches!(&a.value, V2Expr::Ident(_, w) if w == "temps") {
                         self.has_temp_passthrough = true;
                     }
                     self.walk_expr(&a.value, false);
@@ -2176,6 +2210,19 @@ impl BodySlotUsage {
                 args,
                 ..
             } => {
+                if let Some(chain) = crate::v2::lower::extract_builder_chain(e) {
+                    if chain.noun == "Anim" {
+                        self.has_sleep_or_animate = true;
+                    }
+                    if chain.noun == "RunTreeByName"
+                        && !chain.modifiers.iter().any(|&(m, _, _, _)| m == "args")
+                    {
+                        self.has_temp_passthrough = true;
+                    }
+                    if chain.modifiers.iter().any(|&(m, _, _, _)| m == "param") {
+                        self.param_written = 0xFF;
+                    }
+                }
                 if matches!(
                     method.as_str(),
                     "set_bit" | "clear_bit" | "set" | "clear" | "set_all" | "clear_all"
@@ -2185,7 +2232,7 @@ impl BodySlotUsage {
                     self.walk_expr(receiver, top_level);
                 }
                 for a in args {
-                    if a.name.is_none() && matches!(&a.value, V2Expr::Ident(_, w) if w == "temps") {
+                    if matches!(&a.value, V2Expr::Ident(_, w) if w == "temps") {
                         self.has_temp_passthrough = true;
                     }
                     self.walk_expr(&a.value, top_level);
@@ -2196,6 +2243,11 @@ impl BodySlotUsage {
                 ) {
                     self.leading_stopped = 0xFF;
                 }
+            }
+            V2Expr::Closure { body, .. } => {
+                self.leading_stopped = 0xFF;
+                self.has_sleep_or_animate = true;
+                self.walk_stmts(body, false);
             }
             V2Expr::If {
                 cond,
@@ -2813,24 +2865,28 @@ fn body_writes_temp_k(stmts: &[V2Stmt], ret_k: u8) -> bool {
                 V2Expr::Try { inner, .. } => inner.as_ref(),
                 other => other,
             };
-            if let V2Expr::Call { callee, args, .. } = call {
-                if matches!(callee.as_ref(), V2Expr::Ident(_, n) if n == "random_into")
-                    && args.len() == 2
-                    && bare_temp_index(&args[0].value) == Some(ret_k)
-                {
-                    return true;
-                }
-                if matches!(callee.as_ref(), V2Expr::Ident(_, n) if n == "relationship")
-                    && args
-                        .iter()
-                        .find(|a| a.name.as_deref() == Some("value"))
-                        .and_then(|a| bare_temp_index(&a.value))
-                        == Some(ret_k)
-                {
-                    return true;
-                }
+            if let V2Expr::Call { callee, args, .. } = call
+                && matches!(callee.as_ref(), V2Expr::Ident(_, n) if matches!(n.as_str(), "random" | "distance_to"))
+                && args.len() == 2
+                && let V2Expr::MutRef { inner, .. } = &args[0].value
+                && bare_temp_index(inner) == Some(ret_k)
+            {
+                return true;
             }
-            false
+            if let Some(chain) = crate::v2::lower::extract_builder_chain(call)
+                && matches!(
+                    (chain.noun, chain.terminal),
+                    ("Rel", "get" | "try_get") | ("Distance", "into")
+                )
+                && let [a] = chain.terminal_args
+                && let V2Expr::MutRef { inner, .. } = &a.value
+                && bare_temp_index(inner) == Some(ret_k)
+            {
+                return true;
+            }
+            crate::v2::specialize::closure_bodies(expr)
+                .into_iter()
+                .any(|b| body_writes_temp_k(b, ret_k))
         }
         V2Stmt::If {
             then_body,
@@ -2845,8 +2901,7 @@ fn body_writes_temp_k(stmts: &[V2Stmt], ret_k: u8) -> bool {
         V2Stmt::While { body, .. }
         | V2Stmt::Block { body, .. }
         | V2Stmt::WithLock { body, .. }
-        | V2Stmt::Defer { body, .. }
-        | V2Stmt::Animate { body, .. } => body_writes_temp_k(body, ret_k),
+        | V2Stmt::Defer { body, .. } => body_writes_temp_k(body, ret_k),
         V2Stmt::LetSome { else_body, .. } => body_writes_temp_k(else_body, ret_k),
         V2Stmt::ForEach {
             body, else_body, ..
@@ -2967,10 +3022,16 @@ fn analyze_private_ret_temp_k(
                     V2Stmt::While { body, .. }
                     | V2Stmt::Block { body, .. }
                     | V2Stmt::WithLock { body, .. }
-                    | V2Stmt::Defer { body, .. }
-                    | V2Stmt::Animate { body, .. } => {
+                    | V2Stmt::Defer { body, .. } => {
                         if !self.walk(body, false) {
                             return false;
+                        }
+                    }
+                    V2Stmt::Expr { expr, .. } => {
+                        for b in crate::v2::specialize::closure_bodies(expr) {
+                            if !self.walk(b, false) {
+                                return false;
+                            }
                         }
                     }
                     V2Stmt::ForEach {
@@ -3858,14 +3919,15 @@ fn match_random_into_temp<'a>(
         return None;
     };
     if !type_args.is_empty()
-        || !matches!(callee.as_ref(), V2Expr::Ident(_, n) if n == "random_into")
+        || !matches!(callee.as_ref(), V2Expr::Ident(_, n) if n == "random")
         || args.len() != 2
-        || args[0].name.is_some()
-        || args[1].name.is_some()
     {
         return None;
     }
-    let k = bare_temp_index(&args[0].value)?;
+    let V2Expr::MutRef { inner, .. } = &args[0].value else {
+        return None;
+    };
+    let k = bare_temp_index(inner)?;
     let stmt_range = idx.stmt_range(stmt)?;
     if has_comment(&idx.text[stmt_range.clone()]) {
         return None;
@@ -3979,18 +4041,10 @@ fn expr_temp_read_mask_env(e: &V2Expr, env: &BehBlockEnv<'_>) -> u8 {
                 args.iter()
                     .fold(0u8, |acc, a| acc | expr_temp_read_mask_env(&a.value, env))
             };
-            if let V2Expr::Ident(_, fname) = callee.as_ref() {
-                if is_temp_independent_builtin(fname) || fname == "alter_budget" {
-                    return arg_reads();
-                }
-                if fname == "set_headline" {
-                    let reads_t0 = args.iter().any(|a| match a.name.as_deref() {
-                        Some("add_temp_0") => !matches!(a.value, V2Expr::Bool(_, false)),
-                        Some("options") => eval_lit_i64(&a.value).is_none_or(|v| (v & 0x1000) != 0),
-                        _ => false,
-                    });
-                    return arg_reads() | if reads_t0 { 1 } else { 0 };
-                }
+            if let V2Expr::Ident(_, fname) = callee.as_ref()
+                && (is_temp_independent_builtin(fname) || fname == "alter_budget")
+            {
+                return arg_reads();
             }
             if let Some(cid) = resolve_callee_id(callee, env)
                 && let Some(&(mr, _)) = env.callee_temp_effects.get(&cid)
@@ -4006,6 +4060,37 @@ fn expr_temp_read_mask_env(e: &V2Expr, env: &BehBlockEnv<'_>) -> u8 {
             args,
             ..
         } => {
+            if let Some(chain) = crate::v2::lower::extract_builder_chain(e) {
+                let chain_arg_reads = || {
+                    let mut mask = chain
+                        .ctor_args
+                        .iter()
+                        .fold(0u8, |acc, a| acc | expr_temp_read_mask_env(&a.value, env));
+                    for &(_, margs, _, _) in &chain.modifiers {
+                        mask = margs
+                            .iter()
+                            .fold(mask, |acc, a| acc | expr_temp_read_mask_env(&a.value, env));
+                    }
+                    chain
+                        .terminal_args
+                        .iter()
+                        .fold(mask, |acc, a| acc | expr_temp_read_mask_env(&a.value, env))
+                };
+                if is_temp_independent_builder(chain.noun) {
+                    return chain_arg_reads();
+                }
+                if chain.noun == "Headline" {
+                    let reads_t0 = chain.modifiers.iter().any(|&(m, margs, _, _)| {
+                        m == "options"
+                            && margs
+                                .first()
+                                .and_then(|a| eval_lit_i64(&a.value))
+                                .is_none_or(|v| (v & 0x1000) != 0)
+                    });
+                    return chain_arg_reads() | if reads_t0 { 1 } else { 0 };
+                }
+                return 0xFF;
+            }
             let arg_reads = || {
                 expr_temp_read_mask_env(receiver, env)
                     | args
@@ -4040,7 +4125,7 @@ fn expr_temp_read_mask_env(e: &V2Expr, env: &BehBlockEnv<'_>) -> u8 {
             .fold(expr_temp_read_mask_env(scrutinee, env), |acc, a| {
                 acc | expr_temp_read_mask_env(&a.value, env)
             }),
-        V2Expr::Block { .. } => 0xFF,
+        V2Expr::Block { .. } | V2Expr::Closure { .. } => 0xFF,
         V2Expr::Int(..)
         | V2Expr::Bool(..)
         | V2Expr::Str(..)
@@ -4133,19 +4218,28 @@ fn expr_may_fault_for_filter(e: &V2Expr) -> bool {
     }
 }
 
-/// If `expr` is `distance_to(...)`, returns the temp register `0..8` it writes (`0` by default,
-/// or `n` when `temp: n` is specified).
+/// If `expr` is `distance_to(...)` or `Distance::to(...)...get()/into(...)`, returns the temp
+/// register `0..8` it writes (`0` by default, or `n` when `.temp(n)` is specified).
 fn distance_to_written_temp(expr: &V2Expr) -> Option<u8> {
-    let V2Expr::Call { callee, args, .. } = expr else {
-        return None;
-    };
-    if !matches!(callee.as_ref(), V2Expr::Ident(_, n) if n == "distance_to") {
-        return None;
+    if let V2Expr::Call { callee, .. } = expr
+        && matches!(callee.as_ref(), V2Expr::Ident(_, n) if n == "distance_to")
+    {
+        return Some(0);
     }
-    match args.iter().find(|a| a.name.as_deref() == Some("temp")) {
-        None => Some(0),
-        Some(a) => eval_lit_i64(&a.value).and_then(|v| (0..8).contains(&v).then_some(v as u8)),
+    if let Some(chain) = crate::v2::lower::extract_builder_chain(expr)
+        && chain.noun == "Distance"
+    {
+        return match chain
+            .modifiers
+            .iter()
+            .find(|&&(m, _, _, _)| m == "temp")
+            .and_then(|&(_, margs, _, _)| margs.first())
+        {
+            None => Some(0),
+            Some(a) => eval_lit_i64(&a.value).and_then(|v| (0..8).contains(&v).then_some(v as u8)),
+        };
     }
+    None
 }
 
 fn stmt_temp_live_in_ctx(s: &V2Stmt, ctx: LiveCtx, env: &BehBlockEnv<'_>) -> u8 {
@@ -4179,9 +4273,10 @@ fn stmt_temp_live_in_ctx(s: &V2Stmt, ctx: LiveCtx, env: &BehBlockEnv<'_>) -> u8 
                 other => other,
             };
             if let V2Expr::Call { callee, args, .. } = call
-                && matches!(callee.as_ref(), V2Expr::Ident(_, n) if n == "random_into")
+                && matches!(callee.as_ref(), V2Expr::Ident(_, n) if n == "random")
                 && args.len() == 2
-                && let Some(k) = bare_temp_index(&args[0].value)
+                && let V2Expr::MutRef { inner, .. } = &args[0].value
+                && let Some(k) = bare_temp_index(inner)
                 && eval_lit_i64(&args[1].value).is_some_and(|v| v != 0)
             {
                 return live_out & !(1u8 << k);
@@ -4326,17 +4421,6 @@ fn stmt_temp_live_in_ctx(s: &V2Stmt, ctx: LiveCtx, env: &BehBlockEnv<'_>) -> u8 
             };
             backward_temp_liveness_ctx(body, bctx, env).0
         }
-        V2Stmt::Animate { args, body, .. } => {
-            let arg_reads = args
-                .iter()
-                .fold(0u8, |acc, a| acc | expr_temp_read_mask_env(&a.value, env));
-            let (body_in, _) = backward_temp_liveness_ctx(
-                body,
-                LiveCtx::for_tree(ctx.exit_live, ctx.ret_temp),
-                env,
-            );
-            live_out | arg_reads | body_in
-        }
         _ => 0xFF,
     }
 }
@@ -4426,8 +4510,10 @@ fn body_has_let(stmts: &[V2Stmt]) -> bool {
         V2Stmt::While { body, .. }
         | V2Stmt::Block { body, .. }
         | V2Stmt::WithLock { body, .. }
-        | V2Stmt::Defer { body, .. }
-        | V2Stmt::Animate { body, .. } => body_has_let(body),
+        | V2Stmt::Defer { body, .. } => body_has_let(body),
+        V2Stmt::Expr { expr, .. } => crate::v2::specialize::closure_bodies(expr)
+            .into_iter()
+            .any(body_has_let),
         V2Stmt::ForEach {
             body, else_body, ..
         } => body_has_let(body) || else_body.as_ref().is_some_and(|e| body_has_let(e)),
@@ -4501,33 +4587,29 @@ fn match_relationship_read_stmt(idx: &SourceIndex, stmt: &V2Stmt) -> Option<RelR
     })
 }
 
-/// Matches an expression `relationship(..., value: temp[k])` in read mode (`flags & 4 == 0`).
+/// Matches an expression `Rel::...get(&mut temp[k])` or `Rel::...try_get(&mut temp[k])`.
 /// Returns `(k, val_temp_range, fail_if_missing)`.
 fn match_relationship_read_expr(
     idx: &SourceIndex,
     expr: &V2Expr,
 ) -> Option<(u8, Range<usize>, bool)> {
-    let V2Expr::Call { callee, args, .. } = expr else {
+    let chain = crate::v2::lower::extract_builder_chain(expr)?;
+    if chain.noun != "Rel" || !matches!(chain.terminal, "get" | "try_get") {
+        return None;
+    }
+    let [val_arg] = chain.terminal_args else {
         return None;
     };
-    if !matches!(callee.as_ref(), V2Expr::Ident(_, n) if n == "relationship") {
+    let V2Expr::MutRef { inner, .. } = &val_arg.value else {
         return None;
-    }
-    let flags = args
-        .iter()
-        .find(|a| a.name.as_deref() == Some("flags"))
-        .and_then(|a| eval_lit_i64(&a.value))?;
-    if (flags & 4) != 0 {
-        return None;
-    }
-    let val_arg = args.iter().find(|a| a.name.as_deref() == Some("value"))?;
-    let k = bare_temp_index(&val_arg.value)?;
-    let val_range = idx.index_expr_range(&val_arg.value)?;
-    Some((k, val_range, (flags & 1) != 0))
+    };
+    let k = bare_temp_index(inner)?;
+    let val_range = idx.index_expr_range(inner)?;
+    Some((k, val_range, chain.terminal == "try_get"))
 }
 
-/// Matches a statement `relationship(..., flags: f, ..., value: temp[k])[?];` in write mode
-/// (`f & 4 != 0`). Returns `(k, val_temp_range, stmt_range)`.
+/// Matches a statement `Rel::...set(temp[k])[?];` or `Rel::...try_set(temp[k])[?];`.
+/// Returns `(k, val_temp_range, stmt_range)`.
 fn match_relationship_write_stmt(
     idx: &SourceIndex,
     stmt: &V2Stmt,
@@ -4539,20 +4621,13 @@ fn match_relationship_write_stmt(
         V2Expr::Try { inner, .. } => inner.as_ref(),
         other => other,
     };
-    let V2Expr::Call { callee, args, .. } = call else {
+    let chain = crate::v2::lower::extract_builder_chain(call)?;
+    if chain.noun != "Rel" || !matches!(chain.terminal, "set" | "try_set") {
+        return None;
+    }
+    let [val_arg] = chain.terminal_args else {
         return None;
     };
-    if !matches!(callee.as_ref(), V2Expr::Ident(_, n) if n == "relationship") {
-        return None;
-    }
-    let flags = args
-        .iter()
-        .find(|a| a.name.as_deref() == Some("flags"))
-        .and_then(|a| eval_lit_i64(&a.value))?;
-    if (flags & 4) == 0 {
-        return None;
-    }
-    let val_arg = args.iter().find(|a| a.name.as_deref() == Some("value"))?;
     let k = bare_temp_index(&val_arg.value)?;
     let val_range = idx.index_expr_range(&val_arg.value)?;
     let stmt_range = idx.stmt_range(stmt)?;
@@ -4880,7 +4955,7 @@ fn collect_behavioral_block_edits(
                             let q = if is_try { "?" } else { "" };
                             edits.push(BehavioralTempEdit {
                                 range: rand_range.start..next_range.end,
-                                text: format!("random_into({dst_text}, {range_text}){q};"),
+                                text: format!("random(&mut {dst_text}, {range_text}){q};"),
                                 needs_local: false,
                             });
                             continue;
@@ -5519,20 +5594,31 @@ fn collect_behavioral_block_edits(
                     }
                 };
                 if hoist_ok {
-                    // 2F: Out-of-order `run_tree_by_name` / `generic_call` (or with hoisted `stack_obj`)
-                    if let V2Expr::Call {
+                    // 2F: Out-of-order `generic_call` or `RunTreeByName::...run()` (or with hoisted `stack_obj`)
+                    let fold_2f_target = if let V2Expr::Call {
                         span,
                         callee,
                         type_args,
                         args,
                     } = call_expr
                         && type_args.is_empty()
-                        && let V2Expr::Ident(_, fname) = callee.as_ref()
-                        && matches!(fname.as_str(), "run_tree_by_name" | "generic_call")
-                        && !args.iter().any(|a| a.name.as_deref() == Some("args"))
+                        && matches!(callee.as_ref(), V2Expr::Ident(_, fname) if fname == "generic_call")
+                        && args.len() == 1
                         && let Some((_, rparen)) = idx.call_parens(*span)
                         && let Some(rparen_start) = idx.tok_start(rparen)
                     {
+                        Some((rparen_start, false))
+                    } else if let Some(chain) = crate::v2::lower::extract_builder_chain(call_expr)
+                        && chain.noun == "RunTreeByName"
+                        && chain.terminal == "run"
+                        && !chain.modifiers.iter().any(|&(m, _, _, _)| m == "args")
+                        && let Some(dot_start) = idx.method_dot_start(chain.terminal_span)
+                    {
+                        Some((dot_start, true))
+                    } else {
+                        None
+                    };
+                    if let Some((insert_pos, is_builder)) = fold_2f_target {
                         // Check if any trailing suffix of `prefix` is a permutation of `0..m`.
                         let mut best = None;
                         for start in 0..prefix.len() {
@@ -5561,13 +5647,13 @@ fn collect_behavioral_block_edits(
                             if (!in_order || has_hoisted)
                                 && let Some(first_range) = idx.stmt_range(&stmts[first_stmt_idx])
                                 && let Some(call_stmt_range) = idx.stmt_range(&stmts[i])
-                                && !has_comment(&text[first_range.start..rparen_start])
+                                && insert_pos >= call_stmt_range.start
+                                && !has_comment(&text[first_range.start..insert_pos])
                             {
                                 let mut ordered = vec![String::new(); matched.len()];
                                 for (_, k, rhs, _) in matched {
                                     ordered[usize::from(*k)] = rhs.clone();
                                 }
-                                let sep = if args.is_empty() { "" } else { ", " };
                                 let mut new_text = String::new();
                                 if let Some((_, stext, _, spos)) = &hoisted_stack
                                     && *spos >= first_stmt_idx
@@ -5575,8 +5661,12 @@ fn collect_behavioral_block_edits(
                                     new_text.push_str(stext);
                                     new_text.push('\n');
                                 }
-                                new_text.push_str(&text[call_stmt_range.start..rparen_start]);
-                                new_text.push_str(&format!("{sep}args: [{}]", ordered.join(", ")));
+                                new_text.push_str(&text[call_stmt_range.start..insert_pos]);
+                                if is_builder {
+                                    new_text.push_str(&format!(".args([{}])", ordered.join(", ")));
+                                } else {
+                                    new_text.push_str(&format!(", [{}]", ordered.join(", ")));
+                                }
                                 let needs_loc = matched.iter().any(|(_, _, _, e)| {
                                     matches!(
                                         e,
@@ -5586,7 +5676,7 @@ fn collect_behavioral_block_edits(
                                     )
                                 });
                                 edits.push(BehavioralTempEdit {
-                                    range: first_range.start..rparen_start,
+                                    range: first_range.start..insert_pos,
                                     text: new_text,
                                     needs_local: needs_loc,
                                 });
@@ -5873,9 +5963,7 @@ fn collect_behavioral_block_edits(
                 };
                 collect_behavioral_block_edits(idx, body, bctx, env, used_tmp_names, edits);
             }
-            V2Stmt::WithLock { body, .. }
-            | V2Stmt::Defer { body, .. }
-            | V2Stmt::Animate { body, .. } => {
+            V2Stmt::WithLock { body, .. } | V2Stmt::Defer { body, .. } => {
                 collect_behavioral_block_edits(
                     idx,
                     body,
@@ -5884,6 +5972,18 @@ fn collect_behavioral_block_edits(
                     used_tmp_names,
                     edits,
                 );
+            }
+            V2Stmt::Expr { expr, .. } => {
+                for b in crate::v2::specialize::closure_bodies(expr) {
+                    collect_behavioral_block_edits(
+                        idx,
+                        b,
+                        LiveCtx::for_tree(ctx.exit_live, ctx.ret_temp),
+                        env,
+                        used_tmp_names,
+                        edits,
+                    );
+                }
             }
             V2Stmt::Match { arms, .. } => {
                 for a in arms {
@@ -5955,18 +6055,10 @@ fn expr_temp_read_mask_stmt(s: &V2Stmt) -> u8 {
 fn stmt_blocks_temp_promo(s: &V2Stmt, k: u8, ctx: LiveCtx, env: &BehBlockEnv<'_>) -> bool {
     let bit = 1u8 << k;
     let callee_blocks = |callee: &V2Expr, args: &[CallArg]| -> bool {
-        if let V2Expr::Ident(_, callee_name) = callee {
-            if is_temp_independent_builtin(callee_name) || callee_name == "alter_budget" {
-                return false;
-            }
-            if callee_name == "set_headline" {
-                let reads_t0 = args.iter().any(|a| match a.name.as_deref() {
-                    Some("add_temp_0") => !matches!(a.value, V2Expr::Bool(_, false)),
-                    Some("options") => eval_lit_i64(&a.value).is_none_or(|v| (v & 0x1000) != 0),
-                    _ => false,
-                });
-                return k == 0 && reads_t0;
-            }
+        if let V2Expr::Ident(_, callee_name) = callee
+            && (is_temp_independent_builtin(callee_name) || callee_name == "alter_budget")
+        {
+            return false;
         }
         if let Some(cid) = resolve_callee_id(callee, env)
             && let Some(&(mr, mw)) = env.callee_temp_effects.get(&cid)
@@ -5993,6 +6085,7 @@ fn stmt_blocks_temp_promo(s: &V2Stmt, k: u8, ctx: LiveCtx, env: &BehBlockEnv<'_>
     let expr_blocks = |e: &V2Expr| -> bool {
         fn walk(
             e: &V2Expr,
+            k: u8,
             callee_blocks: &dyn Fn(&V2Expr, &[CallArg]) -> bool,
             method_blocks: &dyn Fn(&str, &[CallArg]) -> bool,
         ) -> bool {
@@ -6001,7 +6094,7 @@ fn stmt_blocks_temp_promo(s: &V2Stmt, k: u8, ctx: LiveCtx, env: &BehBlockEnv<'_>
                     callee_blocks(callee, args)
                         || args
                             .iter()
-                            .any(|a| walk(&a.value, callee_blocks, method_blocks))
+                            .any(|a| walk(&a.value, k, callee_blocks, method_blocks))
                 }
                 V2Expr::MethodCall {
                     receiver,
@@ -6009,51 +6102,81 @@ fn stmt_blocks_temp_promo(s: &V2Stmt, k: u8, ctx: LiveCtx, env: &BehBlockEnv<'_>
                     args,
                     ..
                 } => {
+                    if let Some(chain) = crate::v2::lower::extract_builder_chain(e) {
+                        let builder_blocked = if is_temp_independent_builder(chain.noun) {
+                            false
+                        } else if chain.noun == "Headline" {
+                            let reads_t0 = chain.modifiers.iter().any(|&(m, margs, _, _)| {
+                                m == "options"
+                                    && margs
+                                        .first()
+                                        .and_then(|a| eval_lit_i64(&a.value))
+                                        .is_none_or(|v| (v & 0x1000) != 0)
+                            });
+                            k == 0 && reads_t0
+                        } else {
+                            true
+                        };
+                        return builder_blocked
+                            || chain
+                                .ctor_args
+                                .iter()
+                                .any(|a| walk(&a.value, k, callee_blocks, method_blocks))
+                            || chain.modifiers.iter().any(|&(_, margs, _, _)| {
+                                margs
+                                    .iter()
+                                    .any(|a| walk(&a.value, k, callee_blocks, method_blocks))
+                            })
+                            || chain
+                                .terminal_args
+                                .iter()
+                                .any(|a| walk(&a.value, k, callee_blocks, method_blocks));
+                    }
                     method_blocks(method, args)
-                        || walk(receiver, callee_blocks, method_blocks)
+                        || walk(receiver, k, callee_blocks, method_blocks)
                         || args
                             .iter()
-                            .any(|a| walk(&a.value, callee_blocks, method_blocks))
+                            .any(|a| walk(&a.value, k, callee_blocks, method_blocks))
                 }
-                V2Expr::Field { base, .. } => walk(base, callee_blocks, method_blocks),
+                V2Expr::Field { base, .. } => walk(base, k, callee_blocks, method_blocks),
                 V2Expr::Index { base, index, .. } => {
-                    walk(base, callee_blocks, method_blocks)
-                        || walk(index, callee_blocks, method_blocks)
+                    walk(base, k, callee_blocks, method_blocks)
+                        || walk(index, k, callee_blocks, method_blocks)
                 }
                 V2Expr::Deref { inner, .. }
                 | V2Expr::MutRef { inner, .. }
                 | V2Expr::Unary { inner, .. }
-                | V2Expr::Try { inner, .. } => walk(inner, callee_blocks, method_blocks),
+                | V2Expr::Try { inner, .. } => walk(inner, k, callee_blocks, method_blocks),
                 V2Expr::Binary { lhs, rhs, .. } => {
-                    walk(lhs, callee_blocks, method_blocks)
-                        || walk(rhs, callee_blocks, method_blocks)
+                    walk(lhs, k, callee_blocks, method_blocks)
+                        || walk(rhs, k, callee_blocks, method_blocks)
                 }
-                V2Expr::Tuple(_, items) | V2Expr::Array(_, items) => {
-                    items.iter().any(|x| walk(x, callee_blocks, method_blocks))
-                }
+                V2Expr::Tuple(_, items) | V2Expr::Array(_, items) => items
+                    .iter()
+                    .any(|x| walk(x, k, callee_blocks, method_blocks)),
                 V2Expr::If {
                     cond,
                     then_value,
                     else_value,
                     ..
                 } => {
-                    walk(cond, callee_blocks, method_blocks)
-                        || walk(then_value, callee_blocks, method_blocks)
-                        || walk(else_value, callee_blocks, method_blocks)
+                    walk(cond, k, callee_blocks, method_blocks)
+                        || walk(then_value, k, callee_blocks, method_blocks)
+                        || walk(else_value, k, callee_blocks, method_blocks)
                 }
                 V2Expr::Match {
                     scrutinee, arms, ..
                 } => {
-                    walk(scrutinee, callee_blocks, method_blocks)
+                    walk(scrutinee, k, callee_blocks, method_blocks)
                         || arms
                             .iter()
-                            .any(|a| walk(&a.value, callee_blocks, method_blocks))
+                            .any(|a| walk(&a.value, k, callee_blocks, method_blocks))
                 }
-                V2Expr::Block { .. } => true,
+                V2Expr::Block { .. } | V2Expr::Closure { .. } => true,
                 _ => false,
             }
         }
-        walk(e, &callee_blocks, &method_blocks)
+        walk(e, k, &callee_blocks, &method_blocks)
     };
     match s {
         V2Stmt::RawAir { .. } | V2Stmt::ReturnError { .. } => true,

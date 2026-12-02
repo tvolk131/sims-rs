@@ -305,7 +305,7 @@ fn indexed_cell_folds_and_state_slot_lints_clean_under_const_specialization() {
 
     #[bhav(id = 4300, locals = 0)]
     fn poke(&mut self) {
-        let _ = set_to_next(part, dest: stack_obj);
+        let _ = SetToNext::part().step(&mut stack_obj);
         const IDX = if temp[0] == 1 { 7 } else { 8 };
         stack_obj.attr[IDX] += 1;
     }
@@ -515,12 +515,12 @@ fn declared_constants_and_nested_while_loop_fold_cleanly() {
     #[bhav(id = 4300, locals = 0)]
     fn scan(&mut self) {
         if temp[0] == 1 {
-            while set_to_next(guid, TARGET_A, dest: stack_obj) {
+            while SetToNext::guid(TARGET_A).step(&mut stack_obj) {
                 temp[1] += 1;
                 temp[2] = 10;
             }
         } else {
-            while set_to_next(guid, TARGET_B, dest: stack_obj) {
+            while SetToNext::guid(TARGET_B).step(&mut stack_obj) {
                 temp[1] += 1;
                 temp[2] = 20;
             }
@@ -530,11 +530,11 @@ fn declared_constants_and_nested_while_loop_fold_cleanly() {
     let lifted = lift_with(source, true);
     let body = fn_body(&lifted, "fn scan(&self)");
     assert!(
-        body.contains("const (ARM_") && body.contains("while set_to_next(guid, ARM_"),
+        body.contains("const (ARM_") && body.contains("while SetToNext::guid(ARM_"),
         "expected nested while loop with declared GUID constants to fold:\n{body}"
     );
     assert!(
-        !body.contains("while set_to_next(guid, GUID_"),
+        !body.contains("while SetToNext::guid(GUID_"),
         "expected duplicated while loops to be unified:\n{body}"
     );
 }

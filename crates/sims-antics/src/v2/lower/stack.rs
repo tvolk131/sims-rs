@@ -333,10 +333,13 @@ impl<'a> TreeLowerer<'a> {
                 type_args.is_empty()
                     && on_cursor
                     && (method == "is_type"
-                        // Remove Object of the stack object, with literal options.
+                        // Remove Object of the stack object, with constant flags.
                         || (method == "remove"
-                            && args.iter().all(|a| a.name.is_some())
-                            && args.iter().all(|a| matches!(a.value, V2Expr::Int(..) | V2Expr::Bool(..)))))
+                            && args.len() <= 1
+                            && args.iter().all(|a| {
+                                self.eval_const_i16(&a.value).is_ok()
+                                    || self.try_eval_engine_const(&a.value).ok().flatten().is_some()
+                            })))
                     && (method != "is_type" || literal_args)
             }
             _ => false,
@@ -356,10 +359,7 @@ impl TreeLowerer<'_> {
             }
             _ => false,
         };
-        receiver_ok
-            && args
-                .iter()
-                .all(|a| a.name.is_none() && self.cursor_expr_ok(&a.value, cursor))
+        receiver_ok && args.iter().all(|a| self.cursor_expr_ok(&a.value, cursor))
     }
 }
 

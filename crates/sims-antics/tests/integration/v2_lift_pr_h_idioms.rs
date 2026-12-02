@@ -101,8 +101,8 @@ fn cursor_steps_and_error_returns_lift_as_builtins() {
     const PROBE = 0x7E00_0121;
     #[bhav(id = 4300, locals = 0)]
     fn step(&mut self) -> bool {
-        if !set_to_next(part, dest: stack_obj) { return false; }
-        while set_to_next(guid, PROBE, dest: stack_obj) {
+        if !SetToNext::part().step(&mut stack_obj) { return false; }
+        while SetToNext::guid(PROBE).step(&mut stack_obj) {
             if temp[0] > 3 { panic!(); }
             temp[0] += 1;
         }
@@ -113,9 +113,9 @@ fn cursor_steps_and_error_returns_lift_as_builtins() {
     has(
         &lifted,
         &[
-            "if !set_to_next(part, dest: stack_obj) {",
-            "while set_to_next(guid, ",
-            ", dest: stack_obj) {",
+            "if !SetToNext::part().step(&mut stack_obj) {",
+            "while SetToNext::guid(",
+            ").step(&mut stack_obj) {",
             "panic!();",
         ],
     );
@@ -143,7 +143,7 @@ fn builtin_locals_are_pinned_with_slot() {
             "#[slot(0)] let slot_0: i16;",
             "#[slot(2)] let slot_2: i16;",
             "slot_2 = 14;",
-            "find_location(mode: 1, flags: 1, local: slot_2);",
+            "FindLocation::new(1).flags(1).local(slot_2).run();",
         ],
     );
     assert!(!lifted.contains("raw"), "{lifted}");
@@ -395,7 +395,7 @@ fn a_beside_step_names_its_local() {
     #[bhav(id = 4300, locals = 3)]
     fn near(&mut self) -> bool {
         #[slot(2)] let side: i16 = 1;
-        if !set_to_next(beside, dest: stack_obj, local: side) { return false; }
+        if !SetToNext::beside(side).step(&mut stack_obj) { return false; }
         return true;
     }
 }"#,
@@ -404,7 +404,7 @@ fn a_beside_step_names_its_local() {
         &lifted,
         &[
             "#[slot(2)] let slot_2: i16;",
-            "set_to_next(beside, dest: stack_obj, local: slot_2)",
+            "SetToNext::beside(slot_2).step(&mut stack_obj)",
         ],
     );
     assert!(!lifted.contains("raw {"), "{lifted}");

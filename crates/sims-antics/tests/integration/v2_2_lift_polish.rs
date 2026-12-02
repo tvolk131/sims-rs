@@ -304,12 +304,12 @@ fn behavioral_arguments_a_primitive_writes_keep_their_numbers() {
     }
     #[bhav(id = 4301, label = "Roll", args = 1, locals = 0)]
     fn roll(&mut self) {
-        random_into(param[0], 10);
+        random(&mut param[0], 10);
         temp[0] = param[0];
     }
     #[bhav(id = 4302, label = "Wave", args = 1, locals = 0)]
     fn wave(&mut self, sim: Sim) {
-        animate(clip: 3, table: 1, flags: 0, events: 2);
+        Anim::new(3).table(1).events(2).play();
         temp[0] = param[0];
     }
 }"#;

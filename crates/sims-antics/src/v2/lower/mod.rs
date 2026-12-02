@@ -33,6 +33,7 @@ use std::rc::Rc;
 mod actions;
 mod air_text;
 mod ast_facts;
+pub(crate) mod builders;
 mod builtins;
 mod callable;
 mod cond;
@@ -58,6 +59,8 @@ mod trees;
 
 use self::air_text::*;
 use self::ast_facts::*;
+use self::builders::require_mut_ref;
+pub(crate) use self::builders::{BuilderChain, extract_builder_chain, is_builder_noun};
 use self::env::*;
 pub(crate) use self::incremental::{IncrementalBuildErr, IncrementalOutcome, IncrementalV2Base};
 use self::matching::*;
@@ -527,38 +530,6 @@ struct ObjectEnv<'a> {
     lifecycle_trees: BTreeMap<&'static str, std::result::Result<CallableSig, String>>,
 }
 
-/// How a primitive builtin argument is checked and spelled in `.air`.
-#[derive(Clone, Copy)]
-enum PrimArg {
-    /// Compile-time integer in `lo..=hi`.
-    Int(i64, i64),
-    /// Compile-time `bool`.
-    Bool,
-    /// 32-bit GUID literal or `const`.
-    Guid,
-    /// A v2 `i16` local variable (spelled by its `.air` local name).
-    Local,
-    /// `self` / `stack_obj` (or `0` / `1`).
-    RefreshTarget,
-    /// Relationship's `value:`. With flag 4 the VM reads it, so any `i16` value (a constant, a
-    /// local, a parameter, a cell); otherwise the VM writes the number into it, so a writable
-    /// direct `i16` cell (a local, `temp[i]`, an attribute, a `&mut` parameter's cell).
-    RelValue,
-    /// A slot number the VM reads from the operand or from a parameter: a constant `i16`, or a
-    /// tree parameter (a parameter variable or `param[N]`, spelled `param[N]`).
-    SlotOrParam,
-    /// A tree parameter the VM reads (a parameter variable or `param[N]`), spelled by its index.
-    ParamIndex,
-}
-
-/// A v2 builtin that lowers one-to-one onto a named-argument `.air` primitive.
-struct PrimBuiltin {
-    v2: &'static str,
-    air: &'static str,
-    /// `(v2 key, .air key, kind)`, in `.air` emission order.
-    keys: &'static [(&'static str, &'static str, PrimArg)],
-}
-
 #[derive(Debug, Clone)]
 enum TreeContext {
     ObjectSelf,
@@ -852,6 +823,12 @@ struct ScopeFrame {
     /// Whether jumping back to this loop's next iteration (`continue`) immediately overwrites
     /// `last_result` before anything can read it.
     continue_ignores_last_result: bool,
+    /// Cursor facts joined across every `break` targeting this loop or labelled block.
+    break_stack_obj_may_be_self: bool,
+    break_cursor_moved_here: bool,
+    /// Cursor facts joined across every `continue` targeting this loop.
+    continue_stack_obj_may_be_self: bool,
+    continue_cursor_moved_here: bool,
 }
 
 /// A loop's or block's label: the source name, and the `.air` label its `while` / block
@@ -893,6 +870,10 @@ impl ScopeFrame {
             loop_saved_cursor: None,
             break_ignores_last_result: false,
             continue_ignores_last_result: false,
+            break_stack_obj_may_be_self: false,
+            break_cursor_moved_here: false,
+            continue_stack_obj_may_be_self: false,
+            continue_cursor_moved_here: false,
         }
     }
 }
@@ -956,12 +937,12 @@ pub(super) fn is_self_builtin_method(method: &str) -> bool {
     matches!(
         method,
         "run_functional"
+            | "run_functional_with_icon"
             | "play_sound"
             | "stop_all_sounds"
             | "refresh"
             | "debit_funds"
             | "credit_funds"
-            | "push_interaction"
             | "remove"
             | "is_type"
             | "set"
@@ -1086,9 +1067,13 @@ struct TreeLowerer<'a> {
     inline_call_stack: Vec<String>,
     inline_expansions: usize,
     active_inline_fn: Option<ActiveInlineFn>,
-    /// Nonzero while lowering code that is only checked and then discarded (a folded-away
-    /// branch or loop body); `raw` blocks are syntax-checked there.
+    /// Nonzero while lowering code whose emitted `.air` is discarded (either a dead folded branch
+    /// or a live second-iteration loop fixpoint recheck); suppresses duplicate declarations/pins.
     checking_discarded: usize,
+    /// Nonzero only inside a dead/unreachable folded branch (`check_discarded`), NOT inside a live
+    /// loop fixpoint recheck (`check_loop_recheck`); suppresses nested loop rechecks and enclosing
+    /// jump/alias widening only for dead code.
+    checking_dead: usize,
     /// Arguments in this tree's call frame (`param[0..frame_args]` are addressable).
     frame_args: usize,
     /// Where this tree first uses `push_interaction(object: <handle>)` (the pinned slot) and a

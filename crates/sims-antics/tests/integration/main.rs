@@ -36,6 +36,7 @@ mod v2_13_syntax_self_impl_object_state;
 mod v2_14_zero_temp_phase1;
 mod v2_15_zero_temp_phase2;
 mod v2_16_structured_autofix;
+mod v2_17_builders_and_mut_out_params;
 mod v2_2_bitflags_and_return_error;
 mod v2_2_lift_polish;
 mod v2_2_lint_polish;

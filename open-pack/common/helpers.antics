@@ -17,15 +17,7 @@ pub fn restore_motive_tracked(
     ticks: i16 = 2,
     cap: i16 = 100,
 ) {
-    std_restore_motive_tracked(
-        sim,
-        motive,
-        cycles: cycles,
-        step: step,
-        completed: completed,
-        ticks: ticks,
-        cap: cap,
-    );
+    std_restore_motive_tracked(sim, motive, cycles, step, completed, ticks, cap);
 }
 
 /// Cancel-safe single-motive restoration loop returning the number of completed cycles
@@ -39,15 +31,7 @@ pub fn restore_motive_loop(
     cap: i16 = 100,
 ) -> i16 {
     let mut completed: i16 = 0;
-    std_restore_motive_tracked(
-        sim,
-        motive,
-        cycles: cycles,
-        step: step,
-        completed: &mut completed,
-        ticks: ticks,
-        cap: cap,
-    );
+    std_restore_motive_tracked(sim, motive, cycles, step, &mut completed, ticks, cap);
     completed
 }
 
@@ -70,10 +54,10 @@ pub fn restore_two_motives_tracked(
         primary_step,
         secondary,
         secondary_step,
-        cycles: cycles,
-        completed: completed,
-        ticks: ticks,
-        primary_cap: primary_cap,
+        cycles,
+        completed,
+        ticks,
+        primary_cap,
     );
 }
 
@@ -96,10 +80,10 @@ pub fn restore_two_motives_loop(
         primary_step,
         secondary,
         secondary_step,
-        cycles: cycles,
-        completed: &mut completed,
-        ticks: ticks,
-        primary_cap: primary_cap,
+        cycles,
+        &mut completed,
+        ticks,
+        primary_cap,
     );
     completed
 }
@@ -139,14 +123,7 @@ pub fn repair_by_progress(
     cycles_out: &mut i16,
     ticks: i16 = 2,
 ) -> bool {
-    std_repair_by_progress(
-        sim,
-        goal: goal,
-        base_step: base_step,
-        mechanic_divisor: mechanic_divisor,
-        cycles_out: cycles_out,
-        ticks: ticks,
-    )
+    std_repair_by_progress(sim, goal, base_step, mechanic_divisor, cycles_out, ticks)
 }
 
 /// Cancel-safe fixed-cycle work loop (e.g. plunging/unclogging).

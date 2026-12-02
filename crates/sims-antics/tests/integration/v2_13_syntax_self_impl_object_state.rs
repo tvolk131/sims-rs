@@ -537,7 +537,7 @@ object "Mut Enforcement" {{
         ),
         (
             "set_dynamic_sprite",
-            "set_dynamic_sprite(index: 0, value: 1);",
+            "set_dynamic_sprite(0, 1);",
             "cannot call 'set_dynamic_sprite()'",
         ),
         (
@@ -551,11 +551,7 @@ object "Mut Enforcement" {{
             "cannot call 'remove_object(self)'",
         ),
         ("self_refresh", "self.refresh();", "cannot refresh 'self'"),
-        (
-            "refresh_self",
-            "refresh(target: self);",
-            "cannot refresh 'self'",
-        ),
+        ("refresh_self", "refresh(self);", "cannot refresh 'self'"),
         (
             "self_run_functional",
             "self.run_functional(4);",
@@ -563,7 +559,7 @@ object "Mut Enforcement" {{
         ),
         (
             "random_into_self",
-            "random_into(self.count, 5);",
+            "random(&mut self.count, 5);",
             "cannot mutate 'self'",
         ),
         (
@@ -814,7 +810,7 @@ fn stack_obj_cursor_dispatch_and_clobber_lint() {
     }
 
     #[bhav(id = 4301)] fn caller(&mut self, sim: Sim) {
-        let _ = set_to_next(0);
+        let _ = SetToNext::all().step();
         if self.bump(sim) {
             self.count += 1;
         }
@@ -822,7 +818,7 @@ fn stack_obj_cursor_dispatch_and_clobber_lint() {
     }
 
     #[bhav(id = 4302)] fn caller_discard(&mut self, sim: Sim) {
-        let _ = set_to_next(0);
+        let _ = SetToNext::all().step();
         let _ = self.bump(sim);
         stack_obj.attr[0] = 1;
     }
@@ -976,7 +972,7 @@ fn round1_review_regressions_exhaustive() {
     }
 
     // 2. Aliases (`obj: Object`, `let id = self`, `let id = self.id`, `remove_object(me)`,
-    //    `stack_obj.*` at Sim entry, `refresh()` / `refresh(target: 0|1|me|stack_obj)`) cannot bypass `&self`.
+    //    `stack_obj.*` at Sim entry, `refresh()` / `refresh(0|1|me|stack_obj)`) cannot bypass `&self`.
     let obj_alias_cases = [
         (
             "object_param_alias",
@@ -1011,26 +1007,26 @@ fn round1_review_regressions_exhaustive() {
         (
             "refresh_target_0",
             "",
-            "refresh(target: 0);",
+            "refresh(0);",
             "cannot call 'refresh()'",
         ),
         (
             "refresh_target_me",
             "",
-            "refresh(target: me);",
+            "refresh(me);",
             "cannot refresh 'self'",
         ),
         (
             "set_headline_me",
             "",
-            "set_headline(kind: 1);",
+            "Headline::new(1, 0).run();",
             "cannot call 'set_headline()'",
         ),
-        ("implicit_prim_burn", "", "burn();", "cannot call 'burn()'"),
+        ("implicit_prim_burn", "", "burn(0);", "cannot call 'burn()'"),
         (
             "implicit_prim_snap",
             "",
-            "snap(slot: 0);",
+            "Snap::to(0).run();",
             "cannot call 'snap()'",
         ),
         ("implicit_prim_drop", "", "drop();", "cannot call 'drop()'"),
@@ -1064,22 +1060,22 @@ fn round1_review_regressions_exhaustive() {
         ),
         (
             "sim_refresh_stack",
-            "refresh(target: stack_obj);",
+            "refresh(stack_obj);",
             "cannot refresh 'self'",
         ),
-        (
-            "sim_refresh_1",
-            "refresh(target: 1);",
-            "cannot call 'refresh()'",
-        ),
+        ("sim_refresh_1", "refresh(1);", "cannot call 'refresh()'"),
         (
             "sim_set_headline_stack",
-            "set_headline(kind: 1, stack_obj: true);",
+            "Headline::new(1, 0).on_stack_obj().run();",
             "cannot call 'set_headline()'",
         ),
-        ("sim_snap", "snap(slot: 0);", "cannot call 'snap()'"),
+        ("sim_snap", "Snap::to(0).run();", "cannot call 'snap()'"),
         ("sim_grab", "grab();", "cannot call 'grab()'"),
-        ("sim_drop_onto", "drop_onto();", "cannot call 'drop_onto()'"),
+        (
+            "sim_drop_onto",
+            "drop_onto(0, 1);",
+            "cannot call 'drop_onto()'",
+        ),
         (
             "sim_stack_call_mut",
             "stack_obj.mut_sim(sim);",
@@ -1490,17 +1486,17 @@ fn round2_review_regressions_exhaustive() {
     let m2_cases = [
         (
             "set_to_next_attr",
-            "let _ = set_to_next(0); stack_obj.attr[0] = 1;",
+            "let _ = SetToNext::all().step(); stack_obj.attr[0] = 1;",
             "cannot mutate 'self'",
         ),
         (
             "set_to_next_mut_sim",
-            "if set_to_next(0) { stack_obj.bump(sim); }",
+            "if SetToNext::all().step() { stack_obj.bump(sim); }",
             "cannot call '&mut self' method 'bump'",
         ),
         (
             "move_then_set_to_next_attr",
-            "stack_obj = other; if set_to_next(0) { stack_obj.attr[0] = 1; }",
+            "stack_obj = other; if SetToNext::all().step() { stack_obj.attr[0] = 1; }",
             "cannot mutate 'self'",
         ),
         (

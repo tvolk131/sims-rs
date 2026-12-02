@@ -616,10 +616,6 @@ fn stmts_mention_ident(stmts: &[V2Stmt], name: &str) -> bool {
             value.as_ref().is_some_and(|v| expr_mentions_ident(v, name))
         }
         V2Stmt::Expr { expr, .. } => expr_mentions_ident(expr, name),
-        V2Stmt::Animate { args, body, .. } => {
-            args.iter().any(|a| expr_mentions_ident(&a.value, name))
-                || stmts_mention_ident(body, name)
-        }
         V2Stmt::RawAir { code, .. } => code.contains(name),
         V2Stmt::Break { .. }
         | V2Stmt::Continue { .. }
@@ -671,6 +667,7 @@ fn expr_mentions_ident(expr: &V2Expr, name: &str) -> bool {
                 || arms.iter().any(|a| expr_mentions_ident(&a.value, name))
         }
         V2Expr::Block { body, .. } => stmts_mention_ident(body, name),
+        V2Expr::Closure { param, body, .. } => param == name || stmts_mention_ident(body, name),
         V2Expr::Int(..) | V2Expr::Bool(..) | V2Expr::Str(..) => false,
     }
 }

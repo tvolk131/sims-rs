@@ -21,7 +21,7 @@ const LAMP: &str = r#"object "Synth Lamp" {
     price: 10;
     category: lighting;
     description: "synthetic";
-    sprite: Sprite::procedural("floor_lamp", primary: #F2E0AE, accent: #FCF0CE, trim: #745E3E);
+    sprite: Sprite::procedural("floor_lamp", #F2E0AE, #FCF0CE, #745E3E);
 
     const boost: i16 = 35;
     state power: bool = false;
@@ -38,11 +38,11 @@ const LAMP: &str = r#"object "Synth Lamp" {
             self.level += 1;
         }
         for p in lot.sims() { temp[0] += 1; }
-        animate(clip: 3, table: 1) |event| { temp[1] = event; }
+        Anim::new(3).table(1).play_events(|event| { temp[1] = event; });
         if !can_afford(5) { return false; }
         debit_funds(5);
         play_sound(click);
-        random_into(temp[2], 10);
+        random(&mut temp[2], 10);
     }
 
     impl Object {
@@ -72,7 +72,7 @@ const LAMP: &str = r#"object "Synth Lamp" {
 const COUNTER: &str = r#"object "Synth Counter" {
     guid: 0x7E00_0002;
     price: 25;
-    sprite: Sprite::procedural("floor_lamp", primary: #6A5A48, accent: #CFC2A8, trim: #3A2E22);
+    sprite: Sprite::procedural("floor_lamp", #6A5A48, #CFC2A8, #3A2E22);
 
     #[slot(3)] state count: i16;
     #[slot(4)] state limit: i16;
@@ -211,18 +211,18 @@ fn synthetic_lamp_round_trips_with_idioms() {
         "sleep(30);",
         "loop {",
         "if self.attr_0 != 0 {",
-        "animate(clip: 3, table: 1, flags: 0, events: 0) |event| {",
+        "Anim::new(3).table(1).play_events(|event| {",
         "temp[1] = event;",
-        "if !can_afford(5, category: 0) {",
-        "debit_funds(5, category: 0);",
-        "random_into(temp[2], 10);",
+        "if !can_afford(5) {",
+        "debit_funds(5);",
+        "random(&mut temp[2], 10);",
         "label = \"Can_TurnOn\"",
         "fn can_turn_on(&self, sim: Sim) {",
         "sim.motive.room += SynthLampTuning::e0;",
         "guid: 0x7E00_0001;",
         "#[bcon(id = 4097, label = \"Tuning\")]\n    mod Tuning {",
         // The FWAV keeps its ID and event name.
-        "= Sound::fwav(1, wav: ",
+        "= Sound::fwav(1, ",
     ] {
         assert!(source.contains(idiom), "missing `{idiom}` in:\n{source}");
     }
@@ -250,10 +250,10 @@ fn synthetic_counter_round_trips() {
 const CURSOR: &str = r#"object "Synth Cursor" {
     guid: 0x7E00_0003;
     price: 25;
-    sprite: Sprite::procedural("floor_lamp", primary: #6A5A48, accent: #CFC2A8, trim: #3A2E22);
+    sprite: Sprite::procedural("floor_lamp", #6A5A48, #CFC2A8, #3A2E22);
 
-    const chime: Sound = Sound::preset("ui_click", wav: "synth_chime", id: 0);
-    const chime_again: Sound = Sound::preset("ui_click", wav: "synth_chime", id: 7);
+    const chime: Sound = Sound::preset("ui_click", "synth_chime", 0);
+    const chime_again: Sound = Sound::preset("ui_click", "synth_chime", 7);
 
     #[bhav(id = 4302, label = "Census")]
     fn census(&mut self) {
@@ -316,8 +316,8 @@ fn zero_local_loops_sounds_and_frame_kinds_round_trip() {
         "if p.kind == 0 {",
         "temp[1] += p.personality.playful;",
         "#[bhav(id = 4304, label = \"Kinded\", args = 0, locals = 0, format = 0x8002, revision = 0, kind = 3)]\n    fn kinded(&self) {",
-        "const sound_0: Sound = Sound::fwav(0, wav: \"synth_chime\");",
-        "const sound_7: Sound = Sound::fwav(7, wav: \"synth_chime\");",
+        "const sound_0: Sound = Sound::fwav(0, \"synth_chime\");",
+        "const sound_7: Sound = Sound::fwav(7, \"synth_chime\");",
         "play_sound(sound_0);",
         "play_sound(sound_7);",
         // In an interaction the default target is the object, `sim` the other one.
@@ -344,7 +344,7 @@ fn zero_local_loops_sounds_and_frame_kinds_round_trip() {
 const PR_F_SUGAR: &str = r#"enum Mode { Off, Low, High }
 object "Synth Picker" {
     guid: 0x7E00_0007; price: 40;
-    sprite: Sprite::procedural("floor_lamp", primary: #504030, accent: #A09080, trim: #201810);
+    sprite: Sprite::procedural("floor_lamp", #504030, #A09080, #201810);
     state mode: Mode;
     #[slot(2)] state level: i16;
     #[bhav(id = 4200, label = "Pick", kind = 3)]
@@ -519,7 +519,7 @@ const SPARSE: &str = r#"object "Synth Sparse" {
     guid: 0x7E00_0003;
     price: 5;
     attributes: 4;
-    sprite: Sprite::procedural("floor_lamp", primary: #504030, accent: #A09080, trim: #201810);
+    sprite: Sprite::procedural("floor_lamp", #504030, #A09080, #201810);
 
     #[slot(2)] state level: i16;
 
@@ -702,7 +702,7 @@ fn a_caller_of_an_unproven_tree_is_not_proven() {
 const MATCH_AND_VARIANTS: &str = r#"enum Mode { Off, Low, High }
 object "Synth Dimmer" {
     guid: 0x7E00_0004; price: 40;
-    sprite: Sprite::procedural("floor_lamp", primary: #504030, accent: #A09080, trim: #201810);
+    sprite: Sprite::procedural("floor_lamp", #504030, #A09080, #201810);
     state mode: Mode;
     #[slot(2)] state level: i16;
     fn pick(mode: Mode) -> i16 { return match mode { Mode::Off => 0, Mode::Low => 10, Mode::High => 20 }; }
@@ -733,7 +733,7 @@ object "Synth Dimmer" {
 fn formatter_keeps_empty_frames() {
     let source = r#"object "Synth Empty" {
     guid: 0x7E00_0008; price: 1;
-    sprite: Sprite::procedural("floor_lamp", primary: #504030, accent: #A09080, trim: #201810);
+    sprite: Sprite::procedural("floor_lamp", #504030, #A09080, #201810);
     #[bhav(id = 4300, label = "A", empty)]
     fn a(&mut self) {   }
     #[bhav(id = 4301, label = "B", args = 4, empty)]
@@ -770,7 +770,7 @@ fn formatter_keeps_empty_frames() {
 fn formatter_handles_pr_h_attributes_and_constant_bindings() {
     let source = r#"object "Synth PR H" {
     guid: 0x7E00_0009; price: 1;
-    sprite: Sprite::procedural("floor_lamp", primary: #504030, accent: #A09080, trim: #201810);
+    sprite: Sprite::procedural("floor_lamp", #504030, #A09080, #201810);
     #[slot(2)] state level: i16;
     #[bhav(id = 4300, label = "Helper", context = inherit)]
     fn helper() { me.attr[2] = 1; }
@@ -957,7 +957,7 @@ fn validation_off_still_writes_formatted_source() {
 
 const MESSY: &str = r#"/// Doc comment on the object.
 object   "Synth Messy"{guid:0x7E00_0003;price:5;
-sprite: Sprite::procedural("floor_lamp", primary: #101010, accent: #202020, trim: #303030);
+sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
     // A line comment before a state.
   #[slot(3)] state n: i16; /* trailing block /* nested */ comment */
     #[bcon(id = 4097, label = "K")]
@@ -1252,11 +1252,11 @@ fn cli_lift_v2_prints_compiling_source() {
 
 /// PR E spellings the decompiler writes back: `match` chains, `else if`, `inc_lt` /
 /// `dec_gt`, `self.slot[i]`, `param[n]`, `notify_out_of_idle()`, `set_dynamic_sprite`,
-/// and `push_interaction(object: ..)`.
+/// and `PushInteraction::new(None, ..).run()`.
 const PR_E_IDIOMS: &str = r#"object "Synth Switchboard" {
     guid: 0x7E00_0007;
     price: 5;
-    sprite: Sprite::procedural("floor_lamp", primary: #101010, accent: #202020, trim: #303030);
+    sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
     #[slot(2)] state level: i16;
     #[slot(3)] state mode: i16;
 
@@ -1302,16 +1302,16 @@ const PR_E_IDIOMS: &str = r#"object "Synth Switchboard" {
 
     #[bhav(id = 4403, label = "Sim Side")]
     fn sim_side(&mut self, sim: Sim) {
-        set_dynamic_sprite(index: 2, value: 1);
+        set_dynamic_sprite(2, 1);
         self.level = self.slot[1];
-        push_interaction(menu: 2, object: self, priority: 50, flags: 0);
-        push_interaction(menu: 3, object: sim, priority: 40, flags: 4);
+        PushInteraction::new(2, self).priority(50).run();
+        PushInteraction::new(3, sim).priority(40).flags(4).run();
     }
 
     #[bhav(id = 4404, label = "Pushes")]
     fn pushes(&mut self) {
-        push_interaction(menu: 2, object: self, priority: 50, flags: 0);
-        push_interaction(menu: 2, object: stack_obj, priority: 50, flags: 0);
+        PushInteraction::new(2, self).priority(50).run();
+        PushInteraction::new(2, stack_obj).priority(50).run();
     }
 }
 "#;
@@ -1330,11 +1330,11 @@ fn pr_e_idioms_round_trip() {
         "notify_out_of_idle();",
         "param[1] = 3;",
         "self.attr_3 = param[0];",
-        "set_dynamic_sprite(index: 2, value: 1);",
+        "set_dynamic_sprite(2, 1);",
         "self.attr_2 = self.slot[1];",
-        "self.push_interaction(menu: 2, priority: 50, flags: 0);",
-        "sim.push_interaction(menu: 3, priority: 40, flags: 4);",
-        "stack_obj.push_interaction(menu: 2, priority: 50, flags: 0);",
+        "PushInteraction::new(2, self).priority(50).run();",
+        "PushInteraction::new(3, sim).priority(40).flags(4).run();",
+        "PushInteraction::new(2, stack_obj).priority(50).run();",
     ] {
         assert!(source.contains(idiom), "missing `{idiom}` in:\n{source}");
     }
@@ -1359,7 +1359,7 @@ fn a_relowering_idiom_that_is_not_proven_falls_back_inside_the_tree() {
     const SOURCE: &str = r#"object "Synth Relay" {
     guid: 0x7E00_0008;
     price: 5;
-    sprite: Sprite::procedural("floor_lamp", primary: #101010, accent: #202020, trim: #303030);
+    sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
     #[slot(2)] state level: i16;
 
     #[bhav(id = 4410, label = "Relay")]
@@ -1386,12 +1386,12 @@ fn a_relowering_idiom_that_is_not_proven_falls_back_inside_the_tree() {
 #[test]
 fn an_extra_idiom_that_does_not_compile_is_dropped_before_the_tree_is_lowered() {
     // The `local[0]` write and the `push_interaction` pair up as
-    // `push_interaction(.., object: self)`, which clashes with the raw block left after
+    // `PushInteraction::new(.., self).run()`, which clashes with the raw block left after
     // it; the tree must keep its other statements idiomatic, as it did without the idiom.
     const SOURCE: &str = r#"object "Synth Patch" {
     guid: 0x7E00_0009;
     price: 5;
-    sprite: Sprite::procedural("floor_lamp", primary: #101010, accent: #202020, trim: #303030);
+    sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
 
     #[bhav(id = 4420, label = "Patch")]
     fn patch(&mut self) {

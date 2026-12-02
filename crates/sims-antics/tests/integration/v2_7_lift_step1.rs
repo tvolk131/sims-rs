@@ -67,7 +67,7 @@ fn a_tree_showing_a_string_v2_cannot_write_keeps_its_idioms() {
     // and its check says why it is not proven as a whole. Before v2.7 it went raw, and
     // was no more proven there.
     let iff = build(
-        "object \"V2.7 Lift String Gap\" {\n    guid: 0x7E00_0271;\n    state n: i16;\n    #[bhav(id = 4200)] fn t(&mut self, sim: Sim) {\n        if self.n > 2 {\n            show_string(table: 300, index: 1);\n        }\n        self.n = 1;\n    }\n}",
+        "object \"V2.7 Lift String Gap\" {\n    guid: 0x7E00_0271;\n    state n: i16;\n    #[bhav(id = 4200)] fn t(&mut self, sim: Sim) {\n        if self.n > 2 {\n            show_string(300, 1);\n        }\n        self.n = 1;\n    }\n}",
     );
     let table = StringTableChunk::new(
         *b"STR#",
@@ -95,7 +95,7 @@ fn a_tree_showing_a_string_v2_cannot_write_keeps_its_idioms() {
         "{check:?}"
     );
     assert!(
-        report.source.contains("show_string(table: 300, index: 1);"),
+        report.source.contains("show_string(300, 1);"),
         "{}",
         report.source
     );
@@ -106,7 +106,7 @@ fn a_tree_playing_a_sound_v2_cannot_name_keeps_its_idioms() {
     // The FWAV's event name is a path, which `fwav(N, wav: ..)` does not spell, so the
     // rebuilt object plays another event.
     let iff = build(
-        "object \"V2.7 Lift Sound Gap\" {\n    guid: 0x7E00_0272;\n    state n: i16;\n    const chime: Sound = Sound::fwav(0, wav: \"fable_chime\");\n    #[bhav(id = 4200)] fn t(&mut self, sim: Sim) {\n        if self.n > 2 {\n            play_sound(chime);\n        }\n        self.n = 1;\n    }\n}",
+        "object \"V2.7 Lift Sound Gap\" {\n    guid: 0x7E00_0272;\n    state n: i16;\n    const chime: Sound = Sound::fwav(0, \"fable_chime\");\n    #[bhav(id = 4200)] fn t(&mut self, sim: Sim) {\n        if self.n > 2 {\n            play_sound(chime);\n        }\n        self.n = 1;\n    }\n}",
     );
     let iff = rewrite(
         &iff,
@@ -193,7 +193,7 @@ fn a_loop_whose_body_reads_its_cursor_through_flag_selected_locals_is_not_a_for_
     for (n, read) in [
         (
             0x0277,
-            "special_effect(duration: 1, kind: 1, size: 2, flags: 32, str_index: 3);",
+            "special_effect(1, duration: 1, size: 2, flags: 32, str_index: 3);",
         ),
         (
             0x0278,
@@ -230,14 +230,14 @@ fn a_local_field_the_mode_does_not_read_leaves_the_loop_a_for() {
         (
             0x027B,
             2,
-            numbered("relationship(column: 0, dir: 0, flags: 0, local: 0, value: temp[0]);"),
+            numbered("relationship(column: 0, dir: 0, flags: 0, value: temp[0], local: 0);"),
         ),
         (
             0x027C,
             1,
             "stack_obj := 0;
             while set_to_next(1, guid: 0x00000000, dest: stack_obj) {
-                push_interaction(menu: 1, object: 0, priority: 2, flags: 0);
+                push_interaction(menu: 1, object: 0, priority: 2, flags: 0, icon: 0);
             }"
             .to_owned(),
         ),

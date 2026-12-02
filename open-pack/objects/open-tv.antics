@@ -8,7 +8,7 @@ object "Open Retro Television" from ToggleableDevice {
     price: 380;
     category: electronics;
     description: "A clean-room cabinet television with on/off power state and a cancel-safe Fun watch loop.";
-    sprite: Sprite::procedural("television", primary: #765438, accent: #364856, trim: #423022);
+    sprite: Sprite::procedural("television", #765438, #364856, #423022);
 
     const watch_ticks: i16 = 2;
     const max_cycles: i16 = 4;
@@ -17,10 +17,10 @@ object "Open Retro Television" from ToggleableDevice {
 
     state watch_cycles: i16 = 0;
 
-    const switch_click: Sound = Sound::preset("ui_click", wav: "open_tv_click");
-    const jingle: Sound = Sound::preset("chime", wav: "open_tv_jingle");
+    const switch_click: Sound = Sound::preset("ui_click", "open_tv_click");
+    const jingle: Sound = Sound::preset("chime", "open_tv_jingle");
 
-    const viewer: Slot = Slot::routing([0.0, -1.25, 0.0], sitting: true);
+    const viewer: Slot = Slot::routing([0.0, -1.25, 0.0]).sitting();
 
     interaction "Watch TV" {
         autonomy: 60,
@@ -35,10 +35,10 @@ object "Open Retro Television" from ToggleableDevice {
             restore_motive_tracked(
                 sim,
                 Motive::Fun,
-                cycles: max_cycles,
-                step: fun_step,
-                completed: &mut self.watch_cycles,
-                ticks: watch_ticks,
+                max_cycles,
+                fun_step,
+                &mut self.watch_cycles,
+                watch_ticks,
             );
         }
     }

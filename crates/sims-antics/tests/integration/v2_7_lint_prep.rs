@@ -127,7 +127,7 @@ fn set_to_next_into_a_local_names_the_guid_constant_in_scope() {
         ),
     ] {
         let source = tree_with(extra, &format!("        {raw}"));
-        let native = format!("set_to_next(guid, guid: {name}, dest: local[0]);");
+        let native = format!("SetToNext::guid({name}).step(&mut local[0]);");
         let rewritten = stands(&source, raw, &native);
         none(&rewritten, "magic_guid_literal");
     }
@@ -139,7 +139,7 @@ fn set_to_next_into_a_local_names_the_guid_constant_in_scope() {
     let rewritten = stands(
         &source,
         raw,
-        "set_to_next(guid, guid: GUID_7E000801, dest: local[0]);",
+        "SetToNext::guid(GUID_7E000801).step(&mut local[0]);",
     );
     none(&rewritten, "magic_guid_literal");
 }
@@ -156,7 +156,7 @@ fn set_to_next_keeps_the_literal_with_no_constant_of_its_value() {
         stands(
             &source,
             raw,
-            "set_to_next(guid, guid: 0x7E000801, dest: local[0]);",
+            "SetToNext::guid(0x7E000801).step(&mut local[0]);",
         );
     }
     // A GUID in 0..=0xFFFF is no `magic_guid_literal`: it keeps its literal.
@@ -165,7 +165,7 @@ fn set_to_next_keeps_the_literal_with_no_constant_of_its_value() {
     stands(
         &source,
         raw,
-        "set_to_next(guid, guid: 0x00000000, dest: local[0]);",
+        "SetToNext::guid(0x00000000).step(&mut local[0]);",
     );
 }
 
@@ -177,11 +177,7 @@ fn set_to_next_skips_a_constant_name_another_scope_hides() {
         "    const GUID_7E000801 = 0x7E00_0801;\n    const OTHER = 0x7E00_0801;\n    #[bhav] fn chooser(&mut self) {\n        const GUID_7E000801 = if temp[1] > 0 { 0x7E00_0802 } else { 0x7E00_0803 };\n        self.n = 1;\n    }\n",
         &format!("        {raw}"),
     );
-    stands(
-        &source,
-        raw,
-        "set_to_next(guid, guid: OTHER, dest: local[0]);",
-    );
+    stands(&source, raw, "SetToNext::guid(OTHER).step(&mut local[0]);");
     // The object's template hides the file's `OTHER` with another value: the literal.
     let source = format!(
         "const OTHER = 0x7E00_0801;\n\ntemplate Base {{\n    const OTHER = 0x7E00_0802;\n}}\n\nobject \"Synth Probe\" from Base {{\n    guid: 0x7E00_0870;\n    price: 1;\n    state n: i16;\n    #[bhav] fn probe(&mut self) {{\n        {raw}\n        self.n = 1;\n    }}\n}}\n"
@@ -189,7 +185,7 @@ fn set_to_next_skips_a_constant_name_another_scope_hides() {
     stands(
         &source,
         raw,
-        "set_to_next(guid, guid: 0x7E000801, dest: local[0]);",
+        "SetToNext::guid(0x7E000801).step(&mut local[0]);",
     );
     // ...and its template's constant of the value is named.
     let source = format!(
@@ -198,7 +194,7 @@ fn set_to_next_skips_a_constant_name_another_scope_hides() {
     stands(
         &source,
         raw,
-        "set_to_next(guid, guid: BASE_PARTNER, dest: local[0]);",
+        "SetToNext::guid(BASE_PARTNER).step(&mut local[0]);",
     );
 }
 
@@ -210,11 +206,7 @@ fn set_to_next_skips_a_constant_name_v2_reads_otherwise() {
         "const true = 0x7E00_0801;\nconst usable = 0x7E00_0801;\n{}",
         tree(&format!("        {raw}"))
     );
-    stands(
-        &source,
-        raw,
-        "set_to_next(guid, guid: usable, dest: local[0]);",
-    );
+    stands(&source, raw, "SetToNext::guid(usable).step(&mut local[0]);");
 }
 
 // --- more cells in a local[N] block ---------------------------------------------------------

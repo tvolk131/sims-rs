@@ -182,7 +182,7 @@ object "Std Motives" {
 
     interaction "Rest" {
         run(&mut self, sim) {
-            self.done = restore_motive_loop(sim, Motive::Energy, cycles: 10, step: 30);
+            self.done = restore_motive_loop(sim, Motive::Energy, 10, 30);
         }
     }
 
@@ -191,18 +191,18 @@ object "Std Motives" {
             restore_motive_tracked(
                 sim,
                 Motive::Comfort,
-                cycles: 4,
-                step: 10,
-                completed: &mut self.done,
-                ticks: 3,
-                cap: 90,
+                4,
+                10,
+                &mut self.done,
+                3,
+                90,
             );
         }
     }
 
     interaction "Soak" {
         run(&mut self, sim) {
-            self.done = restore_two_motives_loop(sim, Motive::Hygiene, 20, Motive::Comfort, 5, cycles: 6);
+            self.done = restore_two_motives_loop(sim, Motive::Hygiene, 20, Motive::Comfort, 5, 6);
         }
     }
 
@@ -214,16 +214,17 @@ object "Std Motives" {
                 20,
                 Motive::Comfort,
                 5,
-                cycles: 6,
-                completed: &mut self.done,
-                primary_cap: 80,
+                6,
+                &mut self.done,
+                2,
+                80,
             );
         }
     }
 
     interaction "Fix" {
         run(&mut self, sim) {
-            if repair_by_progress(sim, goal: 100, base_step: 20, mechanic_divisor: 100, cycles_out: &mut self.done) {
+            if repair_by_progress(sim, 100, 20, 100, &mut self.done) {
                 self.fixed = 1;
             }
         }
@@ -291,10 +292,7 @@ object "Std Motives" {
                 "typed.antics",
                 &charge(BUDGET_USE, "try_charge(sim, 25, BudgetCategory::Build)")
             ),
-            iff(
-                "prim.antics",
-                &charge("", "sim.debit_funds(25, category: 7)")
-            )
+            iff("prim.antics", &charge("", "sim.debit_funds(25, 7)"))
         );
     }
 
@@ -387,7 +385,7 @@ use std::motives::{repair_by_progress, restore_motive_loop};
 object "Std Utils Probe" {
     guid: 0x7E00_7E20;
     price: 1;
-    sprite: Sprite::procedural("floor_lamp", primary: #101010, accent: #202020, trim: #303030);
+    sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
 
     state a: i16 = 0;
     state b: i16 = 0;
@@ -429,13 +427,13 @@ object "Std Utils Probe" {
 
     interaction "Rest" {
         run(&mut self, sim) {
-            self.done = restore_motive_loop(sim, Motive::Energy, cycles: 10, step: 30);
+            self.done = restore_motive_loop(sim, Motive::Energy, 10, 30);
         }
     }
 
     interaction "Fix" {
         run(&mut self, sim) {
-            if repair_by_progress(sim, goal: 100, base_step: 20, mechanic_divisor: 100, cycles_out: &mut self.done) {
+            if repair_by_progress(sim, 100, 20, 100, &mut self.done) {
                 self.out = 1;
             }
         }
@@ -764,8 +762,8 @@ object "Pr I4" {{
                 "pads.antics",
                 "",
                 "",
-                "play_sound(3, pad3: 0x01); play_sound(4, pad7: 0xff, pad6: 0xff); \
-                 clear_motive_changes(pad2: 0x05);",
+                "PlaySound::new(3).pad(3, 0x01).play(); PlaySound::new(4).pad(6, 0xff).pad(7, 0xff).play(); \
+                 clear_motive_changes([0, 0, 0x05, 0x01, 0, 0, 0, 0]);",
             );
             for want in [
                 "play_sound(3, stack_obj) pad(3: 0x01);",
@@ -781,18 +779,18 @@ object "Pr I4" {{
             for (name, body, needle) in [
                 (
                     "pad_spelled",
-                    "play_sound(3, pad0: 1);",
-                    "operand byte 0 is spelled by the call's arguments, not 'pad0'",
+                    "PlaySound::new(3).pad(0, 1).play();",
+                    "operand byte 0 is spelled by the builder's arguments, not '.pad(0, ...)'",
                 ),
                 (
                     "pad_twice",
-                    "play_sound(3, pad3: 1, pad3: 2);",
-                    "'pad3' is given twice",
+                    "PlaySound::new(3).pad(3, 1).pad(3, 2).play();",
+                    "pad(3, ...)' is given twice",
                 ),
                 (
                     "clear_args",
                     "clear_motive_changes(3);",
-                    "takes no arguments besides 'padN: 0xNN' bytes",
+                    "clear_motive_changes",
                 ),
             ] {
                 expect_err(name, &sim_tree("", "", body), needle);
@@ -805,14 +803,14 @@ object "Pr I4" {{
     guid: 0x7F40_0263;
     state n: i16;
     #[bhav] fn t(&mut self, sim: Sim, a: i16, b: i16) {
-        drop_onto(src: 0, dst: b);
-        if drop_onto(src: 1, dst: param[0]) { self.n = 1; }
-        reach(mode: 1, moves: true, slot: b);
-        reach(mode: 0, moves: false);
+        drop_onto(0, b);
+        if drop_onto(1, param[0]) { self.n = 1; }
+        Reach::new(1).moves().slot(b).run();
+        Reach::new(0).run();
         let skin: i16 = 4;
         let age: i16 = 3;
         let sex: i16 = a;
-        if !make_new_character(skin: skin, age: age, sex: sex, species: 1) { self.n = 2; }
+        if !make_new_character(skin, age, sex, 1) { self.n = 2; }
     }
 }
 "#;
@@ -841,17 +839,17 @@ object "Pr I4" {{
             for (name, body, needle) in [
                 (
                     "reach_no_slot",
-                    "reach(mode: 1);",
-                    "reach(mode: 1) reads the slot from a parameter; name it with 'slot:'",
+                    "Reach::new(1).run();",
+                    "Reach::new(1) reads the slot from a parameter",
                 ),
                 (
                     "reach_slot_mode0",
-                    "reach(mode: 0, slot: 1);",
-                    "reach reads 'slot:' only in mode 1",
+                    "Reach::new(0).slot(1).run();",
+                    "Reach reads '.slot()' only in mode 1",
                 ),
                 (
                     "mnc_species",
-                    "let s: i16 = 1; make_new_character(skin: s, age: s, sex: s, species: 3);",
+                    "let s: i16 = 1; make_new_character(s, s, s, 3);",
                     "species 3 out of range 0..=2",
                 ),
             ] {
@@ -1353,9 +1351,9 @@ object "Pr I4 Tail" {
                 "make_enum.antics",
                 &object(
                     "    enum Look { Old = 3 }\n    #[bhav] fn t(&mut self, sim: Sim) {\n        \
-                     let i: Look = Look::Old;\n        make_new_character(skin: i, age: i, sex: i);\n    }",
+                     let i: Look = Look::Old;\n        make_new_character(i, i, i);\n    }",
                 ),
-                "make_new_character(skin:) must name an i16 local",
+                "make_new_character skin must name an i16 local",
             );
         }
     }
@@ -1460,7 +1458,7 @@ object "Pr I4 Tail" {
                     "animate",
                     format!(
                         "    #[bhav] fn t(&mut self, sim: Sim, p: ObjectId, o: ObjectId) {{\n        \
-                         animate(clip: 8, table: 0, events: 2) |event| {{ {body} }}\n    }}"
+                         Anim::new(8).events(2).play_events(|event| {{ {body} }});\n    }}"
                     ),
                 ),
                 (
@@ -1497,7 +1495,7 @@ object "Pr I4 Tail" {
                 "make_cursor.antics",
                 "    #[bhav] fn t(&mut self, p: ObjectId) {\n        let skin = 0;\n        let age = 0;\n        \
                  let sex = 0;\n        \
-                 if make_new_character(skin: skin, age: age, sex: sex, species: 0) {\n            \
+                 if make_new_character(skin, age, sex) {\n            \
                  temp[0] = p.attr[0];\n            temp[1] = stack_obj.neighbor.age;\n        }\n    }",
                 "t",
             );

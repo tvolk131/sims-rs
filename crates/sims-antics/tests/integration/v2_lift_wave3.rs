@@ -63,15 +63,15 @@ fn lacks(lifted: &str, spellings: &[&str]) {
 fn typed_constants_bring_their_imports_and_method_forms_replace_target_arguments() {
     let source = r#"object "Fable Wave3 Lamp" {
     guid: 0x7E00_0160;
-    const chime: Sound = Sound::fwav(0, wav: "fable_chime");
+    const chime: Sound = Sound::fwav(0, "fable_chime");
     #[bhav(id = 4300)]
     fn lit(&mut self) {
         raw {
             my.data[8] flag_set 6;
         }
         play_sound(chime, stack_obj);
-        refresh(target: 1, mode: 2);
-        debit_funds(5, category: 3);
+        refresh(1, 2);
+        debit_funds(5, 3);
     }
 }"#;
     for lifted in lift_both(source) {
@@ -175,9 +175,9 @@ fn pad_bytes_lift_as_pad_options() {
     guid: 0x7E00_0163;
     #[bhav(id = 4300)]
     fn t(&mut self) {
-        play_sound(3, pad3: 0x01);
-        play_sound(4, flags: 4, pad6: 0xff, pad7: 0xfe);
-        clear_motive_changes(pad0: 0x07, pad1: 0x07, pad2: 0x05, pad4: 0x14, pad6: 0x64);
+        PlaySound::new(3).pad(3, 0x01).play();
+        PlaySound::new(4).flags(4).pad(6, 0xff).pad(7, 0xfe).play();
+        clear_motive_changes([0x07, 0x07, 0x05, 0x01, 0x14, 0, 0x64, 0]);
         clear_motive_changes();
     }
 }"#;
@@ -185,9 +185,9 @@ fn pad_bytes_lift_as_pad_options() {
         has(
             &lifted,
             &[
-                "play_sound(3, pad3: 0x01);",
-                "play_sound(4, flags: 4, pad6: 0xff, pad7: 0xfe);",
-                "clear_motive_changes(pad0: 0x07, pad1: 0x07, pad2: 0x05, pad4: 0x14, pad6: 0x64);",
+                "PlaySound::new(3).pad(3, 0x01).play();",
+                "PlaySound::new(4).flags(4).pad(6, 0xff).pad(7, 0xfe).play();",
+                "clear_motive_changes([0x07, 0x07, 0x05, 0x01, 0x14, 0, 0x64, 0]);",
                 "clear_motive_changes();",
             ],
         );
@@ -201,14 +201,14 @@ fn parameter_slots_of_reach_make_new_character_and_drop_onto_lift() {
     guid: 0x7E00_0164;
     #[bhav(id = 4300, args = 2)]
     fn t(&mut self, sim: Sim, a: i16, b: i16) {
-        drop_onto(src: 0, dst: b);
-        drop_onto(src: param[0], dst: 3);
-        reach(mode: 1, moves: true, slot: b);
-        reach(mode: 0, moves: false);
+        drop_onto(0, b);
+        drop_onto(param[0], 3);
+        Reach::new(1).moves().slot(b).run();
+        Reach::new(0).run();
         let skin: i16 = 4;
         let age: i16 = 3;
         let sex: i16 = a;
-        make_new_character(skin: skin, age: age, sex: sex, species: 1);
+        make_new_character(skin, age, sex, 1);
     }
 }"#;
     for (lifted, p) in lift_both(source)
@@ -219,12 +219,12 @@ fn parameter_slots_of_reach_make_new_character_and_drop_onto_lift() {
         has(
             lifted,
             &[
-                &format!("drop_onto(src: 0, dst: {});", p[1]),
-                &format!("drop_onto(src: {}, dst: 3);", p[0]),
-                &format!("reach(mode: 1, moves: true, slot: {});", p[1]),
-                "reach(mode: 0, moves: false);",
-                "make_new_character(skin: slot_",
-                ", species: 1)",
+                &format!("drop_onto(0, {});", p[1]),
+                &format!("drop_onto({}, 3);", p[0]),
+                &format!("Reach::new(1).moves().slot({}).run();", p[1]),
+                "Reach::new(0).run();",
+                "make_new_character(slot_",
+                ", 1)",
             ],
         );
         lacks(lifted, &["raw {"]);
@@ -284,10 +284,7 @@ fn make_new_character_names_locals_only_it_reads() {
     }
 }"#;
     for lifted in lift_both(source) {
-        has(
-            &lifted,
-            &["make_new_character(skin: slot_0, age: slot_1, sex: slot_2, species: 0);"],
-        );
+        has(&lifted, &["make_new_character(slot_0, slot_1, slot_2);"]);
         lacks(&lifted, &["raw {"]);
     }
 }
@@ -298,10 +295,10 @@ fn slot_parameter_0_lifts_inside_an_animation_handler() {
     guid: 0x7E00_0168;
     #[bhav(id = 4300, args = 1)]
     fn t(&mut self, sim: Sim, a: i16) {
-        animate(clip: 3, table: 1, events: 2) |event| {
-            reach(mode: 1, moves: true, slot: param[0]);
-            drop_onto(src: param[0], dst: 3);
-        }
+        Anim::new(3).table(1).events(2).play_events(|event| {
+            Reach::new(1).moves().slot(param[0]).run();
+            drop_onto(param[0], 3);
+        });
     }
 }"#;
     for lifted in lift_both(source) {
@@ -309,8 +306,8 @@ fn slot_parameter_0_lifts_inside_an_animation_handler() {
         has(
             &lifted,
             &[
-                "reach(mode: 1, moves: true, slot: param[0]);",
-                "drop_onto(src: param[0], dst: 3);",
+                "Reach::new(1).moves().slot(param[0]).run();",
+                "drop_onto(param[0], 3);",
             ],
         );
         lacks(&lifted, &["raw {", "p0: i16"]);

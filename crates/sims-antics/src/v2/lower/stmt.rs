@@ -91,33 +91,6 @@ impl<'a> TreeLowerer<'a> {
                 );
                 Ok(())
             }
-            V2Stmt::Animate {
-                span,
-                args,
-                event,
-                body,
-            } => {
-                // A user `fn`/`#[bhav] fn`/`extern` named `animate` wins over the builtin.
-                let callee = V2Expr::Ident(*span, "animate".to_owned());
-                if self.user_callable_named(&callee, *span)? {
-                    if event.is_some() {
-                        return Err(Error::at(
-                            *span,
-                            "'animate(...) |event| { ... }' is the builtin form, but a user function named 'animate' shadows it",
-                        ));
-                    }
-                    return self.lower_stmt(&V2Stmt::Expr {
-                        span: *span,
-                        expr: V2Expr::Call {
-                            span: *span,
-                            callee: Box::new(callee),
-                            type_args: Vec::new(),
-                            args: args.clone(),
-                        },
-                    });
-                }
-                self.lower_animate_stmt(*span, args, event.as_deref(), body)
-            }
             V2Stmt::Assign {
                 span,
                 target,
@@ -487,7 +460,14 @@ impl<'a> TreeLowerer<'a> {
                 {
                     self.cursor_moved_here = true;
                 }
-                if let Some(simple_cond) = header {
+                let (
+                    break_stack_self,
+                    break_cursor_moved,
+                    cont_stack_self,
+                    cont_cursor_moved,
+                    cond_exit_stack_self,
+                    cond_exit_cursor_moved,
+                ) = if let Some(simple_cond) = header {
                     let continue_ignores = if simple_cond == "true" {
                         self.stmts_ignore_last_result(body, false)
                     } else {
@@ -520,10 +500,20 @@ impl<'a> TreeLowerer<'a> {
                     self.next_ignores_last_result = continue_ignores;
                     let res = self.lower_stmts(body);
                     self.next_ignores_last_result = after_loop;
+                    let jf = self.cleanup_scopes.last().expect("while scope balanced");
+                    let jumps = (
+                        jf.break_stack_obj_may_be_self,
+                        jf.break_cursor_moved_here,
+                        jf.continue_stack_obj_may_be_self,
+                        jf.continue_cursor_moved_here,
+                        false,
+                        false,
+                    );
                     let pop_res = self.pop_scope_and_run_cleanups();
                     self.em.dedent();
                     self.line("}".to_owned());
                     res.and(pop_res)?;
+                    jumps
                 } else {
                     self.line(format!("{lp}while true {{"));
                     self.em.indent();
@@ -569,6 +559,11 @@ impl<'a> TreeLowerer<'a> {
                         }
                         Err(e) => Err(e),
                     };
+                    // When the condition evaluates to false, the `break` below exits the loop
+                    // carrying the cursor state produced by evaluating `cond` (even if `body`
+                    // always diverges).
+                    let cond_exit_stack_self = self.stack_obj_may_be_self;
+                    let cond_exit_cursor_moved = self.cursor_moved_here;
                     if let Some(frame) = self.cleanup_scopes.last_mut() {
                         frame.continue_ignores_last_result = continue_ignores;
                     }
@@ -579,22 +574,44 @@ impl<'a> TreeLowerer<'a> {
                     self.next_ignores_last_result = continue_ignores;
                     let body_res = cond_res.and_then(|()| self.lower_stmts(body));
                     self.next_ignores_last_result = after_loop;
+                    let jf = self.cleanup_scopes.last().expect("while scope balanced");
+                    let jumps = (
+                        jf.break_stack_obj_may_be_self,
+                        jf.break_cursor_moved_here,
+                        jf.continue_stack_obj_may_be_self,
+                        jf.continue_cursor_moved_here,
+                        cond_exit_stack_self,
+                        cond_exit_cursor_moved,
+                    );
                     let pop_res = self.pop_scope_and_run_cleanups();
                     self.em.dedent();
                     self.line("}".to_owned());
                     body_res.and(pop_res)?;
-                }
-                self.stack_obj_may_be_self |= before_loop_stack_self;
-                self.cursor_moved_here |= before_loop_cursor_moved;
-                // Fixpoint pass for loops: if the body (or condition) restored `stack_obj` to a
-                // self alias or moved the cursor, re-check the loop condition & body under the
-                // widened post-iteration state so second-iteration `&self` / cursor violations
-                // are caught even when the loop entered with `stack_obj` moved off `self`.
-                if self.checking_discarded == 0
-                    && ((!before_loop_stack_self && self.stack_obj_may_be_self)
-                        || (!before_loop_cursor_moved && self.cursor_moved_here))
+                    jumps
+                };
+                let body_falls_through = !self.stmts_always_leave(body);
+                let backedge_stack_self = before_loop_stack_self
+                    || (body_falls_through && self.stack_obj_may_be_self)
+                    || cont_stack_self;
+                let backedge_cursor_moved = before_loop_cursor_moved
+                    || (body_falls_through && self.cursor_moved_here)
+                    || cont_cursor_moved;
+                let mut exit_stack_self =
+                    backedge_stack_self || break_stack_self || cond_exit_stack_self;
+                let mut exit_cursor_moved =
+                    backedge_cursor_moved || break_cursor_moved || cond_exit_cursor_moved;
+                // Fixpoint pass for loops: if the body (or condition, or a `continue` edge)
+                // restored `stack_obj` to a self alias or moved the cursor, re-check the loop
+                // condition & body under the widened post-iteration state so second-iteration
+                // `&self` / cursor violations and widened break/condition exit edges are caught
+                // even when the loop entered with `stack_obj` moved off `self`.
+                if self.checking_dead == 0
+                    && ((!before_loop_stack_self && backedge_stack_self)
+                        || (!before_loop_cursor_moved && backedge_cursor_moved))
                 {
-                    self.check_discarded(|this| {
+                    self.stack_obj_may_be_self = backedge_stack_self;
+                    self.cursor_moved_here = backedge_cursor_moved;
+                    self.check_loop_recheck(|this| {
                         this.push_scope(ScopeFrame {
                             is_loop_body: true,
                             is_air_while: true,
@@ -615,11 +632,20 @@ impl<'a> TreeLowerer<'a> {
                         } else {
                             Ok(())
                         };
+                        if folded.is_none() {
+                            exit_stack_self |= this.stack_obj_may_be_self;
+                            exit_cursor_moved |= this.cursor_moved_here;
+                        }
                         let r_body = r_cond.and_then(|()| this.lower_stmts(body));
+                        let recheck_jf = this.cleanup_scopes.last().expect("while recheck scope");
+                        exit_stack_self |= recheck_jf.break_stack_obj_may_be_self;
+                        exit_cursor_moved |= recheck_jf.break_cursor_moved_here;
                         let r_pop = this.pop_scope_and_run_cleanups();
                         r_body.and(r_pop)
                     })?;
                 }
+                self.stack_obj_may_be_self = exit_stack_self;
+                self.cursor_moved_here = exit_cursor_moved;
                 if let Some(inner_flag) = &cancel_flag
                     && let Some((_, outer_flag)) = self.enclosing_cancel_flag()
                 {
@@ -887,15 +913,34 @@ impl<'a> TreeLowerer<'a> {
                 self.next_ignores_last_result = continue_ignores;
                 let res = self.lower_stmts(body);
                 self.next_ignores_last_result = after_loop;
+                let jf = self.cleanup_scopes.last().expect("foreach scope balanced");
+                let (
+                    mut break_stack_self,
+                    mut break_cursor_moved,
+                    cont_stack_self,
+                    cont_cursor_moved,
+                ) = (
+                    jf.break_stack_obj_may_be_self,
+                    jf.break_cursor_moved_here,
+                    jf.continue_stack_obj_may_be_self,
+                    jf.continue_cursor_moved_here,
+                );
                 let pop_res = self.pop_scope_and_run_cleanups();
                 res.and(pop_res)?;
-                self.stack_obj_may_be_self |= before_foreach_stack_self;
-                self.cursor_moved_here |= before_foreach_cursor_moved;
-                if self.checking_discarded == 0
-                    && ((!before_foreach_stack_self && self.stack_obj_may_be_self)
-                        || (!before_foreach_cursor_moved && self.cursor_moved_here))
+                let body_falls_through = !self.stmts_always_leave(body);
+                let mut backedge_stack_self = before_foreach_stack_self
+                    || (body_falls_through && self.stack_obj_may_be_self)
+                    || cont_stack_self;
+                let mut backedge_cursor_moved = before_foreach_cursor_moved
+                    || (body_falls_through && self.cursor_moved_here)
+                    || cont_cursor_moved;
+                if self.checking_dead == 0
+                    && ((!before_foreach_stack_self && backedge_stack_self)
+                        || (!before_foreach_cursor_moved && backedge_cursor_moved))
                 {
-                    self.check_discarded(|this| {
+                    self.stack_obj_may_be_self = backedge_stack_self;
+                    self.cursor_moved_here = backedge_cursor_moved;
+                    self.check_loop_recheck(|this| {
                         this.push_scope(ScopeFrame {
                             is_loop_body: true,
                             is_air_while: true,
@@ -932,10 +977,21 @@ impl<'a> TreeLowerer<'a> {
                             },
                         );
                         let r = this.lower_stmts(body);
+                        let recheck_jf = this.cleanup_scopes.last().expect("foreach recheck scope");
+                        break_stack_self |= recheck_jf.break_stack_obj_may_be_self;
+                        break_cursor_moved |= recheck_jf.break_cursor_moved_here;
+                        backedge_stack_self |= recheck_jf.continue_stack_obj_may_be_self;
+                        backedge_cursor_moved |= recheck_jf.continue_cursor_moved_here;
                         let p = this.pop_scope_and_run_cleanups();
+                        if body_falls_through {
+                            backedge_stack_self |= this.stack_obj_may_be_self;
+                            backedge_cursor_moved |= this.cursor_moved_here;
+                        }
                         r.and(p)
                     })?;
                 }
+                let exit_stack_self = backedge_stack_self || break_stack_self;
+                let exit_cursor_moved = backedge_cursor_moved || break_cursor_moved;
                 // The exhaustion block sees the iterator's false result, which a restore store
                 // would replace: restore only if an iteration may leave the stack object moved
                 // (a field read through `item` moves it back itself).
@@ -966,6 +1022,10 @@ impl<'a> TreeLowerer<'a> {
                     if restore_on_exhaustion {
                         self.emit_loop_stack_restore(loop_saved.as_deref());
                     }
+                    // Exhaustion enters `else` with the backedge/entry cursor state (never a
+                    // `break` edge); after the loop, join `else`'s fallthrough with `break`.
+                    self.stack_obj_may_be_self = backedge_stack_self;
+                    self.cursor_moved_here = backedge_cursor_moved;
                     // Inline returns and cancellation still use the emitted AIR loop to
                     // propagate outwards. Source loop exits here were rejected above.
                     self.push_scope(ScopeFrame {
@@ -976,6 +1036,14 @@ impl<'a> TreeLowerer<'a> {
                     let pop_res = self.pop_scope_and_run_cleanups();
                     res.and(pop_res)?;
                     self.line("break;".to_owned());
+                    let else_falls = !else_diverges && !self.stmts_always_leave(else_body);
+                    self.stack_obj_may_be_self =
+                        (else_falls && self.stack_obj_may_be_self) || break_stack_self;
+                    self.cursor_moved_here =
+                        (else_falls && self.cursor_moved_here) || break_cursor_moved;
+                } else {
+                    self.stack_obj_may_be_self = exit_stack_self;
+                    self.cursor_moved_here = exit_cursor_moved;
                 }
                 self.em.dedent();
                 self.line("}".to_owned());
@@ -1018,12 +1086,14 @@ impl<'a> TreeLowerer<'a> {
 
                 // `if [!]obj.run_functional(..)` branches on the primitive itself; each arm
                 // restores `stack_obj` first.
-                if let Some((negated, receiver, args, rspan)) = run_functional_test(cond) {
+                if let Some((negated, receiver, args, rspan, change_icon)) =
+                    run_functional_test(cond)
+                {
                     let PreparedFunctional {
                         prim,
                         saved_stack_obj,
                         ..
-                    } = self.prepare_run_functional(receiver, args, rspan)?;
+                    } = self.prepare_run_functional(receiver, args, rspan, change_icon)?;
                     let before_stack_self = self.stack_obj_may_be_self;
                     let before_cursor_moved = self.cursor_moved_here;
                     let bang = if negated { "!" } else { "" };
@@ -1033,8 +1103,9 @@ impl<'a> TreeLowerer<'a> {
                     self.push_scope(ScopeFrame::block());
                     let r1 = self.lower_stmts(then_body);
                     let p1 = self.pop_scope_and_run_cleanups();
-                    let after_then_stack_self = self.stack_obj_may_be_self;
-                    let after_then_cursor_moved = self.cursor_moved_here;
+                    let then_falls = !self.stmts_always_leave(then_body);
+                    let after_then_stack_self = then_falls && self.stack_obj_may_be_self;
+                    let after_then_cursor_moved = then_falls && self.cursor_moved_here;
                     self.em.dedent();
                     let mark = self.em.mark();
                     self.line("} else {".to_owned());
@@ -1047,8 +1118,9 @@ impl<'a> TreeLowerer<'a> {
                     self.push_scope(ScopeFrame::block());
                     let r2 = self.lower_stmts(else_body);
                     let p2 = self.pop_scope_and_run_cleanups();
-                    let after_else_stack_self = self.stack_obj_may_be_self;
-                    let after_else_cursor_moved = self.cursor_moved_here;
+                    let else_falls = !self.stmts_always_leave(else_body);
+                    let after_else_stack_self = else_falls && self.stack_obj_may_be_self;
+                    let after_else_cursor_moved = else_falls && self.cursor_moved_here;
                     self.em.dedent();
                     if else_body.is_empty() && !restored {
                         self.em.truncate(mark);
@@ -1088,8 +1160,9 @@ impl<'a> TreeLowerer<'a> {
                 self.push_scope(ScopeFrame::block());
                 let r1 = self.lower_stmts(then_body);
                 let p1 = self.pop_scope_and_run_cleanups();
-                let after_then_stack_self = self.stack_obj_may_be_self;
-                let after_then_cursor_moved = self.cursor_moved_here;
+                let then_falls = !self.stmts_always_leave(then_body);
+                let after_then_stack_self = then_falls && self.stack_obj_may_be_self;
+                let after_then_cursor_moved = then_falls && self.cursor_moved_here;
                 self.em.dedent();
                 if else_body.is_empty() {
                     self.stack_obj_may_be_self = before_stack_self || after_then_stack_self;
@@ -1104,8 +1177,9 @@ impl<'a> TreeLowerer<'a> {
                     self.push_scope(ScopeFrame::block());
                     let r2 = self.lower_stmts(else_body);
                     let p2 = self.pop_scope_and_run_cleanups();
-                    let after_else_stack_self = self.stack_obj_may_be_self;
-                    let after_else_cursor_moved = self.cursor_moved_here;
+                    let else_falls = !self.stmts_always_leave(else_body);
+                    let after_else_stack_self = else_falls && self.stack_obj_may_be_self;
+                    let after_else_cursor_moved = else_falls && self.cursor_moved_here;
                     self.em.dedent();
                     self.line("}".to_owned());
                     self.stack_obj_may_be_self = after_then_stack_self || after_else_stack_self;
@@ -1141,7 +1215,12 @@ impl<'a> TreeLowerer<'a> {
                     ..ScopeFrame::block()
                 });
                 let res = self.lower_stmts(body);
+                let jf = self.cleanup_scopes.last().expect("block scope balanced");
+                let break_stack_self = jf.break_stack_obj_may_be_self;
+                let break_cursor_moved = jf.break_cursor_moved_here;
                 let pop_res = self.pop_scope_and_run_cleanups();
+                self.stack_obj_may_be_self |= break_stack_self;
+                self.cursor_moved_here |= break_cursor_moved;
                 if air.is_some() {
                     self.em.dedent();
                     self.line("}".to_owned());
@@ -1740,18 +1819,34 @@ impl<'a> TreeLowerer<'a> {
         self.next_ignores_last_result = true;
         let res = self.lower_stmts(body);
         self.next_ignores_last_result = after_loop;
+        let jf = self.cleanup_scopes.last().expect("repeat scope balanced");
+        let (break_stack_self, break_cursor_moved, cont_stack_self, cont_cursor_moved) = (
+            jf.break_stack_obj_may_be_self,
+            jf.break_cursor_moved_here,
+            jf.continue_stack_obj_may_be_self,
+            jf.continue_cursor_moved_here,
+        );
         let pop_res = self.pop_scope_and_run_cleanups();
         self.line(format!("{counter} += 1;"));
         self.em.dedent();
         self.line("}".to_owned());
         res.and(pop_res)?;
-        self.stack_obj_may_be_self |= before_loop_stack_self;
-        self.cursor_moved_here |= before_loop_cursor_moved;
-        if self.checking_discarded == 0
-            && ((!before_loop_stack_self && self.stack_obj_may_be_self)
-                || (!before_loop_cursor_moved && self.cursor_moved_here))
+        let body_falls_through = !self.stmts_always_leave(body);
+        let backedge_stack_self = before_loop_stack_self
+            || (body_falls_through && self.stack_obj_may_be_self)
+            || cont_stack_self;
+        let backedge_cursor_moved = before_loop_cursor_moved
+            || (body_falls_through && self.cursor_moved_here)
+            || cont_cursor_moved;
+        let mut exit_stack_self = backedge_stack_self || break_stack_self;
+        let mut exit_cursor_moved = backedge_cursor_moved || break_cursor_moved;
+        if self.checking_dead == 0
+            && ((!before_loop_stack_self && backedge_stack_self)
+                || (!before_loop_cursor_moved && backedge_cursor_moved))
         {
-            self.check_discarded(|this| {
+            self.stack_obj_may_be_self = backedge_stack_self;
+            self.cursor_moved_here = backedge_cursor_moved;
+            self.check_loop_recheck(|this| {
                 this.push_scope(ScopeFrame {
                     is_loop_body: true,
                     is_air_while: true,
@@ -1760,10 +1855,18 @@ impl<'a> TreeLowerer<'a> {
                     ..ScopeFrame::block()
                 });
                 let r = this.lower_stmts(body);
+                let recheck_jf = this
+                    .cleanup_scopes
+                    .last()
+                    .expect("counted for recheck scope");
+                exit_stack_self |= recheck_jf.break_stack_obj_may_be_self;
+                exit_cursor_moved |= recheck_jf.break_cursor_moved_here;
                 let p = this.pop_scope_and_run_cleanups();
                 r.and(p)
             })?;
         }
+        self.stack_obj_may_be_self = exit_stack_self;
+        self.cursor_moved_here = exit_cursor_moved;
         if let Some(inner_flag) = &cancel_flag
             && let Some((_, outer_flag)) = self.enclosing_cancel_flag()
         {
@@ -1983,6 +2086,13 @@ impl<'a> TreeLowerer<'a> {
         self.next_ignores_last_result = true;
         let res = self.lower_stmts(body);
         self.next_ignores_last_result = after_loop;
+        let jf = self.cleanup_scopes.last().expect("range scope balanced");
+        let (break_stack_self, break_cursor_moved, cont_stack_self, cont_cursor_moved) = (
+            jf.break_stack_obj_may_be_self,
+            jf.break_cursor_moved_here,
+            jf.continue_stack_obj_may_be_self,
+            jf.continue_cursor_moved_here,
+        );
         let pop_res = self.pop_scope_and_run_cleanups();
         self.temp_loops -= in_temp_loop;
         if let Some(step) = &edge_step {
@@ -1995,13 +2105,22 @@ impl<'a> TreeLowerer<'a> {
             self.line("}".to_owned());
         }
         res.and(pop_res)?;
-        self.stack_obj_may_be_self |= before_loop_stack_self;
-        self.cursor_moved_here |= before_loop_cursor_moved;
-        if self.checking_discarded == 0
-            && ((!before_loop_stack_self && self.stack_obj_may_be_self)
-                || (!before_loop_cursor_moved && self.cursor_moved_here))
+        let body_falls_through = !self.stmts_always_leave(body);
+        let backedge_stack_self = before_loop_stack_self
+            || (body_falls_through && self.stack_obj_may_be_self)
+            || cont_stack_self;
+        let backedge_cursor_moved = before_loop_cursor_moved
+            || (body_falls_through && self.cursor_moved_here)
+            || cont_cursor_moved;
+        let mut exit_stack_self = backedge_stack_self || break_stack_self;
+        let mut exit_cursor_moved = backedge_cursor_moved || break_cursor_moved;
+        if self.checking_dead == 0
+            && ((!before_loop_stack_self && backedge_stack_self)
+                || (!before_loop_cursor_moved && backedge_cursor_moved))
         {
-            self.check_discarded(|this| {
+            self.stack_obj_may_be_self = backedge_stack_self;
+            self.cursor_moved_here = backedge_cursor_moved;
+            self.check_loop_recheck(|this| {
                 this.push_scope(ScopeFrame {
                     is_loop_body: true,
                     is_air_while: true,
@@ -2020,10 +2139,15 @@ impl<'a> TreeLowerer<'a> {
                     );
                 }
                 let r = this.lower_stmts(body);
+                let recheck_jf = this.cleanup_scopes.last().expect("range for recheck scope");
+                exit_stack_self |= recheck_jf.break_stack_obj_may_be_self;
+                exit_cursor_moved |= recheck_jf.break_cursor_moved_here;
                 let p = this.pop_scope_and_run_cleanups();
                 r.and(p)
             })?;
         }
+        self.stack_obj_may_be_self = exit_stack_self;
+        self.cursor_moved_here = exit_cursor_moved;
         if temp.is_some() {
             self.check_temp_counter_untouched(start.span(), &iter_var, body_mark, raw_before)?;
         }
@@ -2167,7 +2291,14 @@ impl<'a> TreeLowerer<'a> {
         let (callee_span, callee) = match init {
             V2Expr::Try { .. } => return self.lower_stmt(&as_stmt),
             V2Expr::Call { span, callee, .. } => (*span, Some(callee.as_ref())),
-            V2Expr::MethodCall { method, .. } if method == "run_functional" => (span, None),
+            V2Expr::MethodCall { method, .. }
+                if matches!(
+                    method.as_str(),
+                    "run_functional" | "run_functional_with_icon"
+                ) =>
+            {
+                (span, None)
+            }
             V2Expr::MethodCall {
                 span: mc_span,
                 receiver,
@@ -2544,7 +2675,7 @@ impl<'a> TreeLowerer<'a> {
                 ),
             ));
         }
-        // Form 1: `let Some(val) = obj.run_functional(kind [, args...]) else { ... };`
+        // Form 1: `let Some(val) = obj.run_functional[_with_icon](kind [, args...]) else { ... };`
         if let V2Expr::MethodCall {
             span: mspan,
             receiver,
@@ -2552,10 +2683,21 @@ impl<'a> TreeLowerer<'a> {
             type_args,
             args,
         } = init
-            && method == "run_functional"
+            && matches!(
+                method.as_str(),
+                "run_functional" | "run_functional_with_icon"
+            )
         {
+            let change_icon = method == "run_functional_with_icon";
             let (ret_ty, saved_stack_obj) = self.emit_run_functional_let_some(
-                receiver, type_args, args, *mspan, name, ty_ann, else_body,
+                receiver,
+                type_args,
+                args,
+                *mspan,
+                name,
+                ty_ann,
+                else_body,
+                change_icon,
             )?;
             let air_name = self.fresh(&format!("v_{name}"));
             self.line(format!("let {air_name} = temp[0];"));
@@ -2565,6 +2707,64 @@ impl<'a> TreeLowerer<'a> {
                 Binding::Local {
                     air_name,
                     ty: ret_ty,
+                },
+            );
+            return Ok(());
+        }
+
+        // Form 2: `let Some(obj) = CreateObject::new(GUID)...spawn() else { ... };`
+        //      or `let Some(obj) = CreateObject::typed::<T>()...spawn() else { ... };`
+        if let Some(chain) = self.extract_unshadowed_builder(init)
+            && chain.noun == "CreateObject"
+        {
+            if chain.terminal == "spawn_into_stack" {
+                return Err(Error::at(
+                    chain.terminal_span,
+                    "test CreateObject::...spawn_into_stack() as a condition to keep its result in stack_obj",
+                ));
+            }
+            if chain.terminal != "spawn" {
+                return Err(Error::at(
+                    chain.terminal_span,
+                    format!(
+                        "unknown CreateObject terminal '.{}()' in 'let Some(...) = ... else {{ ... }}' (expected '.spawn()')",
+                        chain.terminal
+                    ),
+                ));
+            }
+            if !chain.terminal_type_args.is_empty() {
+                return Err(Error::at(
+                    chain.terminal_span,
+                    "CreateObject::spawn() does not accept type arguments (use CreateObject::typed::<T>())",
+                ));
+            }
+            if !chain.terminal_args.is_empty() {
+                return Err(Error::at(
+                    chain.terminal_span,
+                    "CreateObject::spawn() takes no arguments",
+                ));
+            }
+            let (prim_air, inferred_ty) = self.format_create_object_builder(&chain)?;
+            let final_ty = self.some_binding_type("let", span, name, ty_ann, inferred_ty)?;
+            let saved_stack_obj = self.save_stack_obj_for_move();
+            self.line(format!("if !{prim_air} {{"));
+            self.em.indent();
+            self.emit_restore_stack_obj(saved_stack_obj.as_deref());
+            self.push_scope(ScopeFrame::block());
+            let r = self.lower_stmts(else_body);
+            let p = self.pop_scope_and_run_cleanups();
+            self.em.dedent();
+            self.line("}".to_owned());
+            r.and(p)?;
+
+            let air_name = self.fresh(&format!("v_{name}"));
+            self.stack_op(mir::StackObjOp::Save(&air_name));
+            self.emit_restore_stack_obj(saved_stack_obj.as_deref());
+            self.bind_var(
+                name.to_owned(),
+                Binding::Local {
+                    air_name,
+                    ty: final_ty,
                 },
             );
             return Ok(());
@@ -2634,7 +2834,7 @@ impl<'a> TreeLowerer<'a> {
             return Ok(());
         }
 
-        // Form 2: `let Some(obj) = find_best_object[::<T>](...) | create_object[::<T>](...) else { ... };`
+        // Form 4: `let Some(obj) = find_best_object[::<T>](...) else { ... };`
         let V2Expr::Call {
             callee,
             type_args,
@@ -2644,13 +2844,13 @@ impl<'a> TreeLowerer<'a> {
         else {
             return Err(Error::at(
                 span,
-                "'let Some(x) = ... else { ... }' requires find_best_object(...), create_object(...), obj.run_functional(...), or a call returning 'Option<T>'",
+                "'let Some(x) = ... else { ... }' requires find_best_object(...), CreateObject::...spawn(), obj.run_functional(...), or a call returning 'Option<T>'",
             ));
         };
         let V2Expr::Ident(_, fname) = callee.as_ref() else {
             return Err(Error::at(
                 span,
-                "'let Some(x) = ... else { ... }' requires find_best_object(...), create_object(...), obj.run_functional(...), or a call returning 'Option<T>'",
+                "'let Some(x) = ... else { ... }' requires find_best_object(...), CreateObject::...spawn(), obj.run_functional(...), or a call returning 'Option<T>'",
             ));
         };
 
@@ -2846,18 +3046,11 @@ impl<'a> TreeLowerer<'a> {
                 let plan = self.parse_find_best_object(type_args, args, span)?;
                 (plan.prim_air, ValueType::ObjectId)
             }
-            "create_object" if has_create_dest(args) => {
-                return Err(Error::at(
-                    span,
-                    "test create_object(dest: stack_obj) as a condition to keep its result in stack_obj",
-                ));
-            }
-            "create_object" => self.format_create_object(type_args, args, span)?,
             other => {
                 return Err(Error::at(
                     span,
                     format!(
-                        "'let Some({name}) = {other}(...)' is not supported (expected 'find_best_object', 'create_object', 'obj.run_functional', or a call returning 'Option<T>')"
+                        "'let Some({name}) = {other}(...)' is not supported (expected 'find_best_object', 'CreateObject::...spawn()', 'obj.run_functional', or a call returning 'Option<T>')"
                     ),
                 ));
             }
@@ -2960,27 +3153,10 @@ impl<'a> TreeLowerer<'a> {
                 type_args,
                 args,
             } => {
-                if let V2Expr::Ident(_, fname) = callee.as_ref()
-                    && fname == "create_object"
-                    && !self.user_callable_named(callee, *span)?
-                {
-                    let (prim, _) = self.format_create_object(type_args, args, *span)?;
-                    if has_create_dest(args) {
-                        self.cursor_moved_here = true;
-                        self.line(format!("{prim};"));
-                        return Ok(());
-                    }
-                    // The legacy spelling restores the pre-call stack object on both edges.
-                    let pre = self.fresh("pre_stack_obj");
-                    self.stack_op(mir::StackObjOp::Save(&pre));
-                    self.line(format!("{prim};"));
-                    self.stack_op(mir::StackObjOp::Set(&pre));
-                    return Ok(());
-                }
                 if !type_args.is_empty() {
                     return Err(Error::at(
                         *span,
-                        "type arguments are only supported on 'create_object::<T>', 'find_best_object::<T>', and 'objects_of::<T>'",
+                        "type arguments are only supported on 'CreateObject::typed::<T>', 'find_best_object::<T>', and 'objects_of::<T>'",
                     ));
                 }
                 if let Some(sig) = self.resolve_callable(callee, *span)? {
@@ -2995,12 +3171,7 @@ impl<'a> TreeLowerer<'a> {
                             } else {
                                 self.format_stop_all_sounds(args)?
                             };
-                            if on_self {
-                                self.emit_on_self(prim);
-                            } else {
-                                self.line(format!("{prim};"));
-                            }
-                            return Ok(());
+                            return self.emit_sound_prim(&prim, on_self, *span);
                         }
                         "debit_funds" => {
                             let s = self.format_alter_budget(args, *span, false, false)?;
@@ -3029,7 +3200,7 @@ impl<'a> TreeLowerer<'a> {
                         }
                         "set_graphic" => {
                             self.check_self_mutable(*span, "call 'set_graphic()'")?;
-                            if args.len() != 1 || args[0].name.is_some() {
+                            if args.len() != 1 {
                                 return Err(Error::at(
                                     *span,
                                     "set_graphic(index) expects exactly one positional argument",
@@ -3039,50 +3210,85 @@ impl<'a> TreeLowerer<'a> {
                             let cell = self.self_cell("data[0]", ValueType::I16);
                             return self.emit_lvalue_assign(&cell, V2AssignOp::Set, &val);
                         }
-                        "route_to" => {
-                            let s = self.format_slot_prim("route_to", args, *span)?;
-                            self.line(format!("{s};"));
-                            return Ok(());
-                        }
-                        "snap" => {
-                            self.check_prim_self_effect(
-                                "snap",
-                                PrimSelfEffect::MutatesBoth,
-                                *span,
-                            )?;
-                            let s = self.format_slot_prim("snap", args, *span)?;
-                            self.line(format!("{s};"));
-                            return Ok(());
-                        }
                         "set_motive_change" => {
                             let s = self.format_set_motive_change(args, *span)?;
                             self.line(format!("{s};"));
                             return Ok(());
                         }
                         "clear_motive_changes" => {
-                            // Only `padN: 0xNN` bytes (the VM reads no operand byte).
-                            let (rest, pad) =
-                                self.split_pad_args("clear_motive_changes", args, &[])?;
-                            if let Some(a) = rest.first() {
-                                return Err(Error::at(
-                                    a.span,
-                                    "clear_motive_changes() takes no arguments besides 'padN: 0xNN' bytes",
-                                ));
-                            }
+                            let pad = match args.as_slice() {
+                                [] => String::new(),
+                                [arr] => {
+                                    let V2Expr::Array(aspan, elems) = &arr.value else {
+                                        return Err(Error::at(
+                                            arr.span,
+                                            "clear_motive_changes() takes 0 arguments or an 8-byte pad array [b0, ..., b7]",
+                                        ));
+                                    };
+                                    if elems.len() != 8 {
+                                        return Err(Error::at(
+                                            *aspan,
+                                            format!(
+                                                "clear_motive_changes([...]) pad array must have 8 bytes, found {}",
+                                                elems.len()
+                                            ),
+                                        ));
+                                    }
+                                    const BASE: [u8; 8] = [0, 0, 0, 1, 0, 0, 0, 0];
+                                    let mut parts = Vec::new();
+                                    for (i, e) in elems.iter().enumerate() {
+                                        let b = self.eval_builtin_int(
+                                            e,
+                                            "clear_motive_changes pad byte",
+                                            0,
+                                            255,
+                                        )? as u8;
+                                        if b != BASE[i] {
+                                            parts.push(format!("{i}: {b:#04x}"));
+                                        }
+                                    }
+                                    if parts.is_empty() {
+                                        return Err(Error::at(
+                                            *aspan,
+                                            "clear_motive_changes() pad array matches default operand bytes; omit it",
+                                        ));
+                                    }
+                                    format!(" pad({})", parts.join(", "))
+                                }
+                                _ => {
+                                    return Err(Error::at(
+                                        *span,
+                                        "clear_motive_changes() takes 0 arguments or an 8-byte pad array [b0, ..., b7]",
+                                    ));
+                                }
+                            };
                             self.line(format!("clear_motive_changes(){pad};"));
                             return Ok(());
                         }
-                        "dialog" => {
-                            let s = self.format_dialog(args, *span)?;
-                            self.line(format!("{s};"));
-                            return Ok(());
-                        }
                         _ => {
-                            // User helper function call (discarding optional return value).
+                            // User helper function call (including std::prelude::animate/route_to/snap).
                             if let Some((fn_mod, fn_decl, is_local)) =
                                 self.env
                                     .lookup_fn(&self.owner_module, fname, self.in_object_scope)
                             {
+                                if fn_mod == "std::prelude"
+                                    && self.helper_returns_condition(&fn_mod, &fn_decl, is_local)
+                                    && self.has_single_inline_tail_return(&fn_decl)
+                                {
+                                    let (prim, _) = self
+                                        .inline_helper_call_mode(
+                                            &fn_mod,
+                                            &fn_decl,
+                                            is_local,
+                                            args,
+                                            *span,
+                                            InlineCallMode::TailCondition,
+                                            false,
+                                        )?
+                                        .expect("std::prelude bool helper returns a condition");
+                                    self.line(format!("{prim};"));
+                                    return Ok(());
+                                }
                                 let _ = self.inline_helper_call(
                                     &fn_mod, &fn_decl, is_local, args, *span, false,
                                 )?;
@@ -3091,7 +3297,11 @@ impl<'a> TreeLowerer<'a> {
                             if fname == "set_dynamic_sprite" {
                                 return self.lower_set_dynamic_sprite(args, *span);
                             }
-                            // `expr(a > b, pad4: 0xNN);`: the padded comparison's node, both
+                            if fname == "distance_to" && args.len() == 2 {
+                                return self
+                                    .lower_distance_into_place(&args[0], &args[1], None, None);
+                            }
+                            // `expr(a > b, 0xNN);`: the padded comparison's node, both
                             // exits on to the next statement (as `if expr(..) {}`).
                             if fname == "expr" {
                                 let cmp = self.format_padded_compare(args, *span)?;
@@ -3111,7 +3321,7 @@ impl<'a> TreeLowerer<'a> {
                             if fname == "random" {
                                 return Err(Error::at(
                                     *span,
-                                    "random(n) returns a value; assign it (e.g. 'let x = random(n);') or use 'random_into(dst, n);'",
+                                    "random(n) returns a value; assign it (e.g. 'let x = random(n);') or use 'random(&mut dst, n);'",
                                 ));
                             }
                             return Err(Error::at(*span, format!("unknown function '{fname}'")));
@@ -3127,6 +3337,9 @@ impl<'a> TreeLowerer<'a> {
                 type_args,
                 args,
             } => {
+                if self.try_lower_builder_stmt(expr)? {
+                    return Ok(());
+                }
                 if !is_self_builtin_method(method)
                     && type_args.is_empty()
                     && let Some((sig, wrap)) =
@@ -3135,18 +3348,21 @@ impl<'a> TreeLowerer<'a> {
                     return self.emit_callable_stmt_wrapped(&sig, args, *span, false, wrap);
                 }
                 match method.as_str() {
-                    "run_functional" => {
+                    "run_functional" | "run_functional_with_icon" => {
                         if !type_args.is_empty() {
                             return Err(Error::at(
                                 *span,
-                                "type arguments on run_functional are only valid inside 'let Some(x) = obj.run_functional::<T>(...)'",
+                                format!(
+                                    "type arguments on {method} are only valid inside 'let Some(x) = obj.{method}::<T>(...)'"
+                                ),
                             ));
                         }
-                        self.emit_run_functional(receiver, args, *span, None)?;
+                        let change_icon = method == "run_functional_with_icon";
+                        self.emit_run_functional(receiver, args, *span, None, change_icon)?;
                         Ok(())
                     }
-                    // `x.play_sound(s)`, `x.stop_all_sounds()`, `x.refresh(mode)`: the builtin with
-                    // `target: x` (the same primitive as the call form).
+                    // `x.play_sound(s)`, `x.stop_all_sounds()`, `x.refresh([mode])`: positional
+                    // method forms of the builtins with receiver as target.
                     "play_sound" | "stop_all_sounds" | "refresh" => {
                         if !type_args.is_empty() {
                             return Err(Error::at(
@@ -3154,52 +3370,51 @@ impl<'a> TreeLowerer<'a> {
                                 format!("'.{method}()' does not accept type arguments"),
                             ));
                         }
-                        if let Some(a) = args.iter().find(|a| a.name.as_deref() == Some("target")) {
-                            return Err(Error::at(
-                                a.span,
-                                format!(
-                                    "'.{method}()' takes no 'target:'; the receiver is the target"
-                                ),
-                            ));
-                        }
-                        let mut full = args.clone();
-                        if method == "refresh" {
-                            // `x.refresh(mode)`: its one positional argument is the mode.
-                            for a in &mut full {
-                                if a.name.is_none() {
-                                    a.name = Some("mode".to_owned());
-                                }
-                            }
-                        }
-                        full.push(CallArg {
+                        let recv_arg = CallArg {
                             span: receiver.span(),
-                            name: Some("target".to_owned()),
                             value: (**receiver).clone(),
-                        });
+                        };
                         match method.as_str() {
                             "refresh" => {
+                                if args.len() > 1 {
+                                    return Err(Error::at(
+                                        *span,
+                                        "'.refresh([mode])' expects 0 or 1 positional argument",
+                                    ));
+                                }
+                                let mut full = vec![recv_arg];
+                                full.extend(args.iter().cloned());
                                 let prim = self
                                     .format_prim_builtin("refresh", &full, *span)?
                                     .expect("refresh is a primitive builtin");
                                 self.line(format!("{prim};"));
                             }
-                            _ => {
-                                let (prim, on_self) = if method == "play_sound" {
-                                    self.format_play_sound(&full, *span)?
-                                } else {
-                                    self.format_stop_all_sounds(&full)?
-                                };
-                                if on_self {
-                                    self.emit_on_self(prim);
-                                } else {
-                                    self.line(format!("{prim};"));
+                            "play_sound" => {
+                                if args.len() != 1 {
+                                    return Err(Error::at(
+                                        *span,
+                                        "'.play_sound(sound)' expects 1 positional argument (use PlaySound::new(sound).target(x)...play() for flags)",
+                                    ));
                                 }
+                                let full = vec![args[0].clone(), recv_arg];
+                                let (prim, on_self) = self.format_play_sound(&full, *span)?;
+                                self.emit_sound_prim(&prim, on_self, *span)?;
+                            }
+                            _ => {
+                                if !args.is_empty() {
+                                    return Err(Error::at(
+                                        *span,
+                                        "'.stop_all_sounds()' takes no arguments",
+                                    ));
+                                }
+                                let full = vec![recv_arg];
+                                let (prim, on_self) = self.format_stop_all_sounds(&full)?;
+                                self.emit_sound_prim(&prim, on_self, *span)?;
                             }
                         }
                         Ok(())
                     }
-                    // `sim.debit_funds(n)` / `sim.credit_funds(n)`: the Sim's household budget (the
-                    // lot's family; the same primitive as `debit_funds(n)`).
+                    // `sim.debit_funds(n [, cat])` / `sim.credit_funds(n [, cat])`
                     "debit_funds" | "credit_funds" => {
                         let s =
                             self.format_budget_method(receiver, method, type_args, args, *span)?;
@@ -3214,35 +3429,6 @@ impl<'a> TreeLowerer<'a> {
                             ));
                         }
                         self.emit_bitflag_mutate(receiver, method, args, *span)
-                    }
-                    // `x.push_interaction(menu: ...)`: `push_interaction(object: x, menu: ...)`.
-                    "push_interaction" => {
-                        if !type_args.is_empty() {
-                            return Err(Error::at(
-                                *span,
-                                "'.push_interaction()' does not accept type arguments",
-                            ));
-                        }
-                        if let Some(a) = args
-                            .iter()
-                            .find(|a| a.name.is_none() || a.name.as_deref() == Some("object"))
-                        {
-                            return Err(Error::at(
-                                a.span,
-                                "'.push_interaction()' takes named arguments; the receiver is the object",
-                            ));
-                        }
-                        let mut full = vec![CallArg {
-                            span: receiver.span(),
-                            name: Some("object".to_owned()),
-                            value: (**receiver).clone(),
-                        }];
-                        full.extend(args.iter().cloned());
-                        let prim = self
-                            .format_prim_builtin("push_interaction", &full, *span)?
-                            .expect("push_interaction is a primitive builtin");
-                        self.line(format!("{prim};"));
-                        Ok(())
                     }
                     "remove" => {
                         let prim = self.format_remove_method(receiver, type_args, args, *span)?;
@@ -3278,6 +3464,42 @@ impl<'a> TreeLowerer<'a> {
         }
     }
 
+    pub(super) fn emit_sound_prim(&mut self, prim: &str, on_self: bool, _span: Span) -> Result<()> {
+        if on_self {
+            self.emit_on_self(prim.to_owned());
+        } else {
+            self.line(format!("{prim};"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn lower_sound_prim_value(
+        &mut self,
+        prim: &str,
+        on_self: bool,
+        _span: Span,
+    ) -> Result<String> {
+        let dst = self.fresh("snd");
+        self.line(format!("let {dst} = 0;"));
+        let saved = if on_self && self.self_stack_target() != "stack_obj" {
+            let s = self.save_stack_obj_for_move();
+            let target = self.self_stack_target().to_owned();
+            self.stack_op(mir::StackObjOp::Set(&target));
+            Some(s)
+        } else {
+            None
+        };
+        self.line(format!("if {prim} {{"));
+        self.em.indent();
+        self.emit_store(&dst, ":=", "1");
+        self.em.dedent();
+        self.line("}".to_owned());
+        if let Some(s) = saved {
+            self.emit_restore_stack_obj(s.as_deref());
+        }
+        Ok(dst)
+    }
+
     pub(super) fn maybe_auto_deref_mut_ref(&self, expr: &V2Expr) -> Option<V2Expr> {
         if let V2Expr::Ident(span, name) = expr
             && matches!(self.lookup_var(name), Some(Binding::MutRef { .. }))
@@ -3307,7 +3529,7 @@ impl<'a> TreeLowerer<'a> {
         } else {
             args
         };
-        if args.len() != 1 || args[0].name.is_some() {
+        if args.len() != 1 {
             return Err(Error::at(
                 span,
                 format!("'.{method}(flag)' expects exactly 1 positional argument"),
@@ -3391,12 +3613,6 @@ pub(super) fn fold_flag_list(method: &str, args: &[CallArg], span: Span) -> Resu
             format!("'.{method}([])' names no flags: list at least one ('.{method}([A])')"),
         ));
     };
-    if let Some(named) = args.iter().find(|a| a.name.is_some()) {
-        return Err(Error::at(
-            named.span,
-            format!("'.{method}(...)' takes a list of flags, not named arguments"),
-        ));
-    }
     let value = items.fold(first.value.clone(), |lhs, a| V2Expr::Binary {
         span: a.value.span(),
         lhs: Box::new(lhs),
@@ -3405,7 +3621,6 @@ pub(super) fn fold_flag_list(method: &str, args: &[CallArg], span: Span) -> Resu
     });
     Ok(CallArg {
         span: first.span,
-        name: None,
         value,
     })
 }
@@ -3501,15 +3716,12 @@ const STMT_BUILTINS_BEFORE_HELPERS: &[&str] = &[
     "credit_funds",
     "destroy_self",
     "set_graphic",
-    "route_to",
-    "snap",
     "set_motive_change",
     "clear_motive_changes",
-    "dialog",
 ];
 
 /// Why an `if let Some(..) = ..` scrutinee is refused.
-const IF_LET_NEEDS_OPTION_TREE: &str = "'if let Some(v) = ..' needs a call to a tree returning 'Option<T>' with '#[ret(temp = N)]'; find_best_object, create_object, and run_functional bind with 'let Some(v) = .. else { .. }'";
+const IF_LET_NEEDS_OPTION_TREE: &str = "'if let Some(v) = ..' needs a call to a tree returning 'Option<T>' with '#[ret(temp = N)]'; find_best_object, CreateObject, and run_functional bind with 'let Some(v) = .. else { .. }'";
 
 /// The target of a one-line `.air` assignment `target op value`, where `op` is one of
 /// [`mir::ASSIGN_OPS`] outside any bracket: `scope(22, 0) := 7` → `scope(22, 0)`. Unlike
@@ -3538,4 +3750,237 @@ fn air_assign_target(body: &str) -> Option<&str> {
         }
     }
     None
+}
+
+fn stmts_break_to_label(stmts: &[V2Stmt], label: &str) -> bool {
+    fn expr_breaks_to_label(expr: &V2Expr, label: &str) -> bool {
+        match expr {
+            V2Expr::Block { body, .. } => stmts_break_to_label(body, label),
+            V2Expr::If {
+                cond,
+                then_value,
+                else_value,
+                ..
+            } => {
+                expr_breaks_to_label(cond, label)
+                    || expr_breaks_to_label(then_value, label)
+                    || expr_breaks_to_label(else_value, label)
+            }
+            V2Expr::Match {
+                scrutinee, arms, ..
+            } => {
+                expr_breaks_to_label(scrutinee, label)
+                    || arms.iter().any(|a| expr_breaks_to_label(&a.value, label))
+            }
+            V2Expr::Unary { inner, .. }
+            | V2Expr::Try { inner, .. }
+            | V2Expr::Deref { inner, .. }
+            | V2Expr::MutRef { inner, .. } => expr_breaks_to_label(inner, label),
+            V2Expr::Tuple(_, items) | V2Expr::Array(_, items) => {
+                items.iter().any(|x| expr_breaks_to_label(x, label))
+            }
+            V2Expr::Binary { lhs, rhs, .. } => {
+                expr_breaks_to_label(lhs, label) || expr_breaks_to_label(rhs, label)
+            }
+            V2Expr::Call { callee, args, .. } => {
+                expr_breaks_to_label(callee, label)
+                    || args.iter().any(|a| expr_breaks_to_label(&a.value, label))
+            }
+            V2Expr::MethodCall { receiver, args, .. } => {
+                expr_breaks_to_label(receiver, label)
+                    || args.iter().any(|a| expr_breaks_to_label(&a.value, label))
+            }
+            V2Expr::Field { base, .. } => expr_breaks_to_label(base, label),
+            V2Expr::Index { base, index, .. } => {
+                expr_breaks_to_label(base, label) || expr_breaks_to_label(index, label)
+            }
+            V2Expr::Closure { body, .. } => stmts_break_to_label(body, label),
+            _ => false,
+        }
+    }
+    stmts.iter().any(|s| match s {
+        V2Stmt::Break { label: Some(l), .. } => l == label,
+        V2Stmt::Block {
+            label: inner, body, ..
+        } => inner != label && stmts_break_to_label(body, label),
+        V2Stmt::While {
+            cond,
+            body,
+            label: inner,
+            ..
+        } => {
+            expr_breaks_to_label(cond, label)
+                || (inner.as_deref() != Some(label) && stmts_break_to_label(body, label))
+        }
+        V2Stmt::ForEach {
+            body,
+            else_body,
+            label: inner,
+            ..
+        } => {
+            (inner.as_deref() != Some(label) && stmts_break_to_label(body, label))
+                || else_body
+                    .as_ref()
+                    .is_some_and(|eb| stmts_break_to_label(eb, label))
+        }
+        V2Stmt::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            expr_breaks_to_label(cond, label)
+                || stmts_break_to_label(then_body, label)
+                || stmts_break_to_label(else_body, label)
+        }
+        V2Stmt::IfLetSome {
+            init,
+            then_body,
+            else_body,
+            ..
+        } => {
+            expr_breaks_to_label(init, label)
+                || stmts_break_to_label(then_body, label)
+                || stmts_break_to_label(else_body, label)
+        }
+        V2Stmt::Match {
+            scrutinee, arms, ..
+        } => {
+            expr_breaks_to_label(scrutinee, label)
+                || arms.iter().any(|a| stmts_break_to_label(&a.body, label))
+        }
+        V2Stmt::WithLock { body, .. } | V2Stmt::Defer { body, .. } => {
+            stmts_break_to_label(body, label)
+        }
+        V2Stmt::Let { init, .. } | V2Stmt::Assign { value: init, .. } => {
+            expr_breaks_to_label(init, label)
+        }
+        V2Stmt::LetSome {
+            init, else_body, ..
+        } => expr_breaks_to_label(init, label) || stmts_break_to_label(else_body, label),
+        V2Stmt::Expr { expr, .. } => expr_breaks_to_label(expr, label),
+        V2Stmt::Return { value: Some(v), .. } => expr_breaks_to_label(v, label),
+        _ => false,
+    })
+}
+
+impl TreeLowerer<'_> {
+    fn match_is_exhaustive(&self, scrutinee: &V2Expr, arms: &[MatchArm]) -> bool {
+        if arms
+            .iter()
+            .any(|a| matches!(a.pattern, MatchPattern::Wildcard(_)))
+            || extract_builder_chain(scrutinee)
+                .is_some_and(|c| c.noun == "Dialog" && c.terminal == "show")
+        {
+            return true;
+        }
+        // Closed user enum covering every declared variant.
+        fn collect_variants<'a>(
+            pat: &'a MatchPattern,
+            enum_name: &mut Option<&'a str>,
+            seen: &mut BTreeSet<&'a str>,
+        ) -> bool {
+            match pat {
+                MatchPattern::Path(_, segs) if segs.len() == 2 => {
+                    match *enum_name {
+                        Some(prev) if prev != segs[0].as_str() => return false,
+                        None => *enum_name = Some(segs[0].as_str()),
+                        _ => {}
+                    }
+                    seen.insert(segs[1].as_str());
+                    true
+                }
+                MatchPattern::Or(_, alts) => {
+                    alts.iter().all(|p| collect_variants(p, enum_name, seen))
+                }
+                _ => false,
+            }
+        }
+        let mut enum_name: Option<&str> = None;
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        if arms
+            .iter()
+            .all(|arm| collect_variants(&arm.pattern, &mut enum_name, &mut seen))
+            && let Some(en) = enum_name
+            && let Some(def) = self
+                .env
+                .lookup_enum(&self.owner_module, en, self.in_object_scope)
+            && !def.variants.is_empty()
+            && def.variants.keys().all(|v| seen.contains(v.as_str()))
+        {
+            return true;
+        }
+        // Full `i16` range coverage (`-32768..=32767`), matching `match_lower.rs`.
+        fn collect_i16_ranges(pat: &MatchPattern, out: &mut Vec<(i32, i32)>) {
+            match pat {
+                MatchPattern::Int(_, n) => out.push((i32::from(*n), i32::from(*n))),
+                MatchPattern::Range(_, lo, hi) => out.push((i32::from(*lo), i32::from(*hi))),
+                MatchPattern::Or(_, alts) => {
+                    for p in alts {
+                        collect_i16_ranges(p, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut ranges: Vec<(i32, i32)> = Vec::new();
+        for arm in arms {
+            collect_i16_ranges(&arm.pattern, &mut ranges);
+        }
+        if !ranges.is_empty() {
+            ranges.sort_unstable();
+            let mut next = i32::from(i16::MIN);
+            for (lo, hi) in ranges {
+                if lo > next {
+                    break;
+                }
+                next = next.max(hi + 1);
+            }
+            if next > i32::from(i16::MAX) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Conservatively returns `true` when every path through `stmts` leaves the enclosing block
+    /// via `return`, `panic!()`, `break`, or `continue` without falling through to the statement
+    /// after `stmts`. Any `raw { ... }` block returns `false`.
+    pub(super) fn stmts_always_leave(&self, stmts: &[V2Stmt]) -> bool {
+        if stmts.iter().any(|s| matches!(s, V2Stmt::RawAir { .. })) {
+            return false;
+        }
+        stmts.iter().any(|s| match s {
+            V2Stmt::Return { .. }
+            | V2Stmt::ReturnError { .. }
+            | V2Stmt::Break { .. }
+            | V2Stmt::Continue { .. } => true,
+            V2Stmt::If {
+                then_body,
+                else_body,
+                ..
+            }
+            | V2Stmt::IfLetSome {
+                then_body,
+                else_body,
+                ..
+            } => {
+                !else_body.is_empty()
+                    && self.stmts_always_leave(then_body)
+                    && self.stmts_always_leave(else_body)
+            }
+            V2Stmt::Match {
+                scrutinee, arms, ..
+            } => {
+                !arms.is_empty()
+                    && self.match_is_exhaustive(scrutinee, arms)
+                    && arms.iter().all(|a| self.stmts_always_leave(&a.body))
+            }
+            V2Stmt::Block { label, body, .. } => {
+                self.stmts_always_leave(body) && !stmts_break_to_label(body, label)
+            }
+            V2Stmt::WithLock { body, .. } => self.stmts_always_leave(body),
+            _ => false,
+        })
+    }
 }

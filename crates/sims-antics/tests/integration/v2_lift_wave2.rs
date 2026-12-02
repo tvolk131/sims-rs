@@ -138,7 +138,7 @@ fn remove_object_lifts_as_remove() {
     #[bhav(id = 4300, locals = 0)]
     fn sweep(&mut self) {
         stack_obj = temp[0];
-        stack_obj.remove(skip_resets: true);
+        stack_obj.remove(2);
         stack_obj = temp[1];
         if !stack_obj.remove() { return false; }
         temp[2] = 1;
@@ -148,10 +148,7 @@ fn remove_object_lifts_as_remove() {
         let lifted = lift(source, behavioral);
         has(
             &lifted,
-            &[
-                "stack_obj.remove(skip_resets: true);",
-                "if !stack_obj.remove() {",
-            ],
+            &["stack_obj.remove(2);", "if !stack_obj.remove() {"],
         );
         lacks(&lifted, &["remove_object("]);
     }
@@ -163,10 +160,10 @@ fn set_to_next_writes_locals_params_and_temps() {
     guid: 0x7E00_0153;
     #[bhav(id = 4300, args = 4, locals = 1)]
     fn count(&mut self) {
-        while set_to_next(person, dest: temp[2]) {
+        while SetToNext::person().step(&mut temp[2]) {
             temp[3] += 1;
         }
-        if set_to_next(non_person, dest: param[1]) {
+        if SetToNext::non_person().step(&mut param[1]) {
             temp[4] = 1;
         }
     }
@@ -176,8 +173,8 @@ fn set_to_next_writes_locals_params_and_temps() {
         has(
             &lifted,
             &[
-                "while set_to_next(person, dest: temp[2]) {",
-                "set_to_next(non_person, dest: param[1])",
+                "while SetToNext::person().step(&mut temp[2]) {",
+                "SetToNext::non_person().step(&mut param[1])",
             ],
         );
         lacks(&lifted, &["raw"]);
@@ -269,7 +266,7 @@ fn set_to_next_into_a_local_declares_the_local() {
     #[bhav(id = 4300, locals = 1)]
     fn scan(&mut self) {
         #[slot(0)] let cursor: i16;
-        if set_to_next(person, dest: cursor) {
+        if SetToNext::person().step(&mut cursor) {
             temp[0] = 1;
         }
     }
@@ -280,7 +277,7 @@ fn set_to_next_into_a_local_declares_the_local() {
             &lifted,
             &[
                 "#[slot(0)] let slot_0: i16;",
-                "set_to_next(person, dest: slot_0)",
+                "SetToNext::person().step(&mut slot_0)",
             ],
         );
         lacks(&lifted, &["raw"]);
@@ -422,7 +419,7 @@ fn a_raw_self_loop_keeps_its_comment_without_an_allow() {
         }
         loop {
             raw {
-                change_suit(index: 0, scope: 2);
+                notify_idle() pad 0x01;
             }
         }
     }

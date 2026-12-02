@@ -172,10 +172,7 @@ fn a_pack_file_whose_path_fails_its_check_has_no_byte_checked_findings() {
     });
     assert_eq!(found.len(), 1, "{found:#?}");
     assert_eq!((found[0].line, found[0].column), position(&source, ANCHOR));
-    assert_eq!(
-        found[0].help.as_deref(),
-        Some("use remove_object(me, flags: 3)")
-    );
+    assert_eq!(found[0].help.as_deref(), Some("use remove_object(me, 3)"));
 }
 
 // --- manual_raw_has_builtin: `local[N]` reads and writes -------------------------------------
@@ -229,12 +226,12 @@ const LOCAL_FORMS: &[(&str, &str)] = &[
     ),
     (
         "set_to_next(person, dest: local[0])",
-        "set_to_next(person, dest: local[0]);",
+        "SetToNext::person().step(&mut local[0]);",
     ),
     // `.air` reads `into:` as `dest:`, the only key v2 takes.
     (
         "set_to_next(all, into: local[0])",
-        "set_to_next(all, dest: local[0]);",
+        "SetToNext::all().step(&mut local[0]);",
     ),
 ];
 
@@ -269,7 +266,7 @@ fn a_local_block_in_a_sim_s_body_stands_on_a_build() {
 #[test]
 fn a_block_of_local_lines_and_builtins_stands_whole() {
     let raw = "raw { local[0] := 1; remove_object(0, flags: 3); temp[0] := local[0]; }";
-    let native = "local[0] = 1; remove_object(me, flags: 3); temp[0] = local[0];";
+    let native = "local[0] = 1; remove_object(me, 3); temp[0] = local[0];";
     for body in ["", BODY] {
         let source = tree(PROBE, &format!("{body}\n        {raw}"));
         local_stands(&source, raw, native, PROBE, PROBE_PINNED);
@@ -389,7 +386,7 @@ fn a_dead_nodes_footer_lints_clean() {
 /// its native form builds the same bytes with the header `pinned_head` and not without.
 fn lifecycle_needs_pin(head: &str, pinned_head: &str, advice: &str) {
     let raw = "raw { remove_object(0, flags: 3); }";
-    let native = "remove_object(me, flags: 3);";
+    let native = "remove_object(me, 3);";
     let source = lifecycle(head, &format!("{BODY}\n        {raw}"));
     let d = one(&source, RULE);
     assert_eq!((d.line, d.column), position(&source, raw), "{d:#?}");
@@ -466,7 +463,7 @@ fn the_pin_goes_in_the_header_of_the_blocks_composed_tree() {
     // Inherited template + object `init` hooks compose into one tree under one header:
     // the pin goes on the hook that carries the header (or the first hook), whichever holds the anchor.
     let raw = "raw { remove_object(0, flags: 3); }";
-    let native = "remove_object(me, flags: 3);";
+    let native = "remove_object(me, 3);";
     for (first, pinned, advice) in [
         (
             "#[frame(locals = 4)] fn init(&mut self)",
@@ -520,7 +517,7 @@ fn a_dead_nodes_footer_is_no_header_for_the_pin() {
     let pinned = rewrite(
         &source,
         raw,
-        "remove_object(me, flags: 3);",
+        "remove_object(me, 3);",
         head,
         "#[frame(locals = 4, keep_layout)] fn init(&mut self)",
     );

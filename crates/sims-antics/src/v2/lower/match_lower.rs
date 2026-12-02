@@ -10,16 +10,25 @@ impl<'a> TreeLowerer<'a> {
         scrutinee: &V2Expr,
         arms: &[MatchArm],
     ) -> Result<()> {
-        if let V2Expr::Call {
-            span: cspan,
-            callee,
-            type_args,
-            args,
-        } = scrutinee
-            && type_args.is_empty()
-            && matches!(callee.as_ref(), V2Expr::Ident(_, fname) if fname == "dialog")
+        if let Some(chain) = self.extract_unshadowed_builder(scrutinee)
+            && chain.noun == "Dialog"
         {
-            return self.lower_match_dialog(span, *cspan, args, arms);
+            if chain.terminal != "show" {
+                return Err(Error::at(
+                    chain.terminal_span,
+                    format!(
+                        "'match Dialog::...' expects '.show()', found '.{}()'",
+                        chain.terminal
+                    ),
+                ));
+            }
+            if !chain.terminal_type_args.is_empty() || !chain.terminal_args.is_empty() {
+                return Err(Error::at(
+                    chain.terminal_span,
+                    "Dialog::show() takes no arguments",
+                ));
+            }
+            return self.lower_match_dialog(span, &chain, arms);
         }
         self.lower_match_value(span, scrutinee, arms)
     }
@@ -287,7 +296,7 @@ impl<'a> TreeLowerer<'a> {
             return Err(Error::at(
                 span,
                 format!(
-                    "'match' scrutinee must be 'dialog(...)', an enum, or 'i16', found '{}'",
+                    "'match' scrutinee must be 'Dialog::...show()', an enum, or 'i16', found '{}'",
                     self.env.display_value_type(&val_ty)
                 ),
             ));

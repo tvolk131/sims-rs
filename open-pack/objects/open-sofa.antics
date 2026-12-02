@@ -7,7 +7,7 @@ object "Open Plush Sofa" from SeatBase {
     guid: 0x7F00_0051;
     price: 420;
     description: "A clean-room upholstered living room sofa for relaxing, napping, and casual chatting.";
-    sprite: Sprite::procedural("sofa", primary: #5C8098, accent: #84A4B8, trim: #583E2A);
+    sprite: Sprite::procedural("sofa", #5C8098, #84A4B8, #583E2A);
 
     const comfort_step: i16 = 24;
     const max_entry_comfort: i16 = 100;
@@ -22,8 +22,8 @@ object "Open Plush Sofa" from SeatBase {
 
     state sessions: i16 = 0;
 
-    const creak: Sound = Sound::preset("wood_creak", wav: "open_sofa_creak");
-    const chime: Sound = Sound::preset("chime", wav: "open_sofa_chime");
+    const creak: Sound = Sound::preset("wood_creak", "open_sofa_creak");
+    const chime: Sound = Sound::preset("chime", "open_sofa_chime");
 
     interaction "Relax" {
         autonomy: 55,
@@ -50,9 +50,9 @@ object "Open Plush Sofa" from SeatBase {
                 nap_energy_step,
                 Motive::Comfort,
                 nap_comfort_step,
-                cycles: nap_cycles,
-                ticks: sit_ticks,
-                primary_cap: 95,
+                nap_cycles,
+                sit_ticks,
+                95,
             );
             self.sessions += 1;
         }
@@ -70,9 +70,9 @@ object "Open Plush Sofa" from SeatBase {
                 chat_social_step,
                 Motive::Comfort,
                 chat_comfort_step,
-                cycles: chat_cycles,
-                ticks: sit_ticks,
-                primary_cap: 101,
+                chat_cycles,
+                sit_ticks,
+                101,
             );
             self.sessions += 1;
         }

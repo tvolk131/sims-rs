@@ -7,7 +7,7 @@ object "Open Double Bed" from BedBase {
     guid: 0x7F00_0012;
     price: 680;
     description: "A clean-room two-tile double bed with left/right entry slots, shared occupancy tracking, and player cancel cleanup.";
-    sprite: Sprite::procedural("double_bed", primary: #4C6C92, accent: #ECE8DC, trim: #5E3E2A);
+    sprite: Sprite::procedural("double_bed", #4C6C92, #ECE8DC, #5E3E2A);
 
     bitflags BedSide {
         Left = 1,
@@ -48,11 +48,11 @@ object "Open Double Bed" from BedBase {
     state reserved: i16 = 0; // antics-lint: allow(unused_decl) keeps the attribute layout of saved lots
     state completed_cycles: i16 = 0;
 
-    const settle: Sound = Sound::preset("soft_thud", wav: "open_double_bed_settle");
-    const wake: Sound = Sound::preset("wood_creak", wav: "open_double_bed_wake");
+    const settle: Sound = Sound::preset("soft_thud", "open_double_bed_settle");
+    const wake: Sound = Sound::preset("wood_creak", "open_double_bed_wake");
 
-    const left_entry: Slot = Slot::routing([-0.85, 0.0, 0.0], facing: west);
-    const right_entry: Slot = Slot::routing([1.85, 0.0, 0.0], facing: east);
+    const left_entry: Slot = Slot::routing([-0.85, 0.0, 0.0]).facing(west);
+    const right_entry: Slot = Slot::routing([1.85, 0.0, 0.0]).facing(east);
 
     fn sync_occupancy(&mut self) {
         for part in self.parts() {

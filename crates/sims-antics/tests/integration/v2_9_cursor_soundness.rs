@@ -378,17 +378,17 @@ mod in_place_stores {
         assert!(t.contains("stack.data[13] |= __ifv_0;"), "{t}");
     }
 
-    /// `random_into(x, n)` names `x` before `n` runs.
+    /// `random(&mut x, n)` names `x` before `n` runs.
     #[test]
     fn random_into_range_that_moves_the_cursor() {
         expect_err(
             &object(
-                "    #[bhav(id = 4200)] fn t(&mut self, other: ObjectId) { random_into(stack_obj.attr[0], change(other)); }",
+                "    #[bhav(id = 4200)] fn t(&mut self, other: ObjectId) { random(&mut stack_obj.attr[0], change(other)); }",
             ),
-            "random_into(x, n): 'n' may move 'stack_obj', which 'x' is a cell of",
+            "random(&mut x, n): 'n' may move 'stack_obj', which 'x' is a cell of",
         );
         let t = tree_air(&object(
-            "    #[bhav(id = 4200)] fn t(&mut self, other: ObjectId) { random_into(self.n, change(other)); }",
+            "    #[bhav(id = 4200)] fn t(&mut self, other: ObjectId) { random(&mut self.n, change(other)); }",
         ));
         assert!(t.contains("stack_obj := param[0];"), "{t}");
     }

@@ -9,24 +9,29 @@ impl<'a> TreeLowerer<'a> {
     /// passes its own constant, which an operand that must be compile-time requires. User
     /// functions and trees take their arguments as values, so their calls are left alone.
     pub(super) fn split_inline_specialization(&self, stmt: &V2Stmt) -> Result<Option<V2Stmt>> {
-        match stmt {
-            V2Stmt::Expr { span, expr } => {
-                let (call, tried) = match expr {
-                    V2Expr::Try { inner, .. } => (inner.as_ref(), true),
-                    other => (other, false),
-                };
-                let V2Expr::Call {
-                    span: cspan,
-                    callee,
-                    type_args,
-                    args,
-                } = call
-                else {
+        let V2Stmt::Expr { span, expr } = stmt else {
+            return Ok(None);
+        };
+        let (call, tried) = match expr {
+            V2Expr::Try { inner, .. } => (inner.as_ref(), true),
+            other => (other, false),
+        };
+        match call {
+            V2Expr::Call {
+                span: cspan,
+                callee,
+                type_args,
+                args,
+            } => {
+                let V2Expr::Ident(_, name) = callee.as_ref() else {
                     return Ok(None);
                 };
-                if !matches!(callee.as_ref(), V2Expr::Ident(..))
-                    || self.user_callable_named(callee, *cspan)?
-                {
+                let is_prelude_verb = self.resolve_callable(callee, *cspan)?.is_none()
+                    && self
+                        .env
+                        .lookup_fn(&self.owner_module, name, self.in_object_scope)
+                        .is_some_and(|(m, _, local)| !local && m == "std::prelude");
+                if !is_prelude_verb && self.user_callable_named(callee, *cspan)? {
                     return Ok(None);
                 }
                 let rebuild = |args: Vec<CallArg>| {
@@ -50,23 +55,27 @@ impl<'a> TreeLowerer<'a> {
                 };
                 Ok(specialize::split_inline_operand(*span, args, &rebuild))
             }
-            V2Stmt::Animate {
-                span,
-                args,
-                event,
-                body,
-            } => {
-                let callee = V2Expr::Ident(*span, "animate".to_owned());
-                if self.user_callable_named(&callee, *span)? {
-                    return Ok(None);
-                }
-                let rebuild = |args: Vec<CallArg>| V2Stmt::Animate {
-                    span: *span,
-                    args,
-                    event: event.clone(),
-                    body: body.clone(),
+            V2Expr::MethodCall { .. } if self.extract_unshadowed_builder(call).is_some() => {
+                let mut flat_args: Vec<CallArg> = Vec::new();
+                collect_builder_args(call, &mut flat_args);
+                let rebuild = |new_args: Vec<CallArg>| {
+                    let mut iter = new_args.into_iter();
+                    let rebuilt = rebuild_builder_args(call, &mut iter);
+                    V2Stmt::Expr {
+                        span: *span,
+                        expr: if tried {
+                            V2Expr::Try {
+                                span: expr.span(),
+                                inner: Box::new(rebuilt),
+                            }
+                        } else {
+                            rebuilt
+                        },
+                    }
                 };
-                Ok(specialize::split_inline_operand(*span, args, &rebuild))
+                Ok(specialize::split_inline_operand(
+                    *span, &flat_args, &rebuild,
+                ))
             }
             _ => Ok(None),
         }
@@ -747,9 +756,6 @@ impl<'a> TreeLowerer<'a> {
                             | "can_afford"
                             | "debit_funds"
                             | "credit_funds"
-                            | "dialog"
-                            | "route_to"
-                            | "snap"
                             | "find_best_object"
                     )
                 {
@@ -1016,7 +1022,7 @@ impl<'a> TreeLowerer<'a> {
         }
         !stmts_have_return(prefix)
             && !prefix.iter().any(|s| matches!(s, V2Stmt::Defer { .. }))
-            && (self.in_defer() || self.enclosing_cancel_flag().is_none())
+            && (prefix.is_empty() || self.in_defer() || self.enclosing_cancel_flag().is_none())
     }
 
     /// Inlines a helper; with `TailCondition` (only for [`Self::has_single_inline_tail_return`]
@@ -1067,60 +1073,23 @@ impl<'a> TreeLowerer<'a> {
             ));
         }
 
-        // Resolve positional + named arguments against `fn_decl.params` (supporting default values).
+        // Resolve positional arguments against `fn_decl.params` (supporting trailing defaults).
+        if args.len() > fn_decl.params.len() {
+            return Err(Error::at(
+                call_span,
+                format!(
+                    "function '{}' expects at most {} argument(s), found {}",
+                    fn_decl.name,
+                    fn_decl.params.len(),
+                    args.len()
+                ),
+            ));
+        }
         let mut supplied = vec![false; fn_decl.params.len()];
         let mut call_order: Vec<(usize, &CallArg)> = Vec::with_capacity(args.len());
-        let mut seen_named = false;
-        let mut positional_idx = 0usize;
-        for arg in args {
-            if let Some(ref arg_name) = arg.name {
-                seen_named = true;
-                let Some(param_idx) = fn_decl.params.iter().position(|p| &p.name == arg_name)
-                else {
-                    return Err(Error::at(
-                        arg.span,
-                        format!(
-                            "function '{}' has no parameter named '{arg_name}'",
-                            fn_decl.name
-                        ),
-                    ));
-                };
-                if supplied[param_idx] {
-                    return Err(Error::at(
-                        arg.span,
-                        format!(
-                            "duplicate argument for parameter '{arg_name}' in call to '{}'",
-                            fn_decl.name
-                        ),
-                    ));
-                }
-                supplied[param_idx] = true;
-                call_order.push((param_idx, arg));
-            } else {
-                if seen_named {
-                    return Err(Error::at(
-                        arg.span,
-                        format!(
-                            "positional argument cannot follow a named argument in call to '{}'",
-                            fn_decl.name
-                        ),
-                    ));
-                }
-                if positional_idx >= fn_decl.params.len() {
-                    return Err(Error::at(
-                        call_span,
-                        format!(
-                            "function '{}' expects at most {} argument(s), found {}",
-                            fn_decl.name,
-                            fn_decl.params.len(),
-                            args.len()
-                        ),
-                    ));
-                }
-                supplied[positional_idx] = true;
-                call_order.push((positional_idx, arg));
-                positional_idx += 1;
-            }
+        for (idx, arg) in args.iter().enumerate() {
+            supplied[idx] = true;
+            call_order.push((idx, arg));
         }
         for (i, param) in fn_decl.params.iter().enumerate() {
             if !supplied[i] && param.default.is_none() {
@@ -1332,7 +1301,9 @@ impl<'a> TreeLowerer<'a> {
         }
 
         let has_returns = stmts_have_return(&fn_decl.body);
-        let has_enclosing_cancel = !self.in_defer() && self.enclosing_cancel_flag().is_some();
+        let has_enclosing_cancel = !self.in_defer()
+            && self.enclosing_cancel_flag().is_some()
+            && (fn_mod != "std::prelude" || stmts_may_cancel_or_call_helper(&fn_decl.body));
         let branch = matches!(&mode, InlineCallMode::Branch(_));
         let needs_wrapper = if let InlineCallMode::Branch(arms) = &mode {
             !arms.terminal && !self.has_single_inline_tail_return(fn_decl)
@@ -1447,5 +1418,86 @@ impl<'a> TreeLowerer<'a> {
             };
             (rv, vty)
         }))
+    }
+}
+
+fn stmts_may_cancel_or_call_helper(stmts: &[V2Stmt]) -> bool {
+    super::specialize::stmts_any(stmts, &|s| {
+        if matches!(
+            s,
+            V2Stmt::While {
+                cancel_on_abort: true,
+                ..
+            } | V2Stmt::ForEach {
+                cancel_on_abort: true,
+                ..
+            } | V2Stmt::RawAir { .. }
+        ) {
+            return true;
+        }
+        for e in super::specialize::stmt_exprs(s) {
+            let mut found = false;
+            super::specialize::visit_expr(e, &mut |sub| {
+                if matches!(sub, V2Expr::Call { callee, .. } if matches!(callee.as_ref(), V2Expr::Ident(..)))
+                    || matches!(sub, V2Expr::MethodCall { receiver, method, .. } if matches!(receiver.as_ref(), V2Expr::Ident(_, r) if r == "self") && !is_self_builtin_method(method))
+                {
+                    found = true;
+                }
+            });
+            if found {
+                return true;
+            }
+        }
+        false
+    })
+}
+
+fn collect_builder_args(expr: &V2Expr, out: &mut Vec<CallArg>) {
+    match expr {
+        V2Expr::MethodCall { receiver, args, .. } => {
+            collect_builder_args(receiver, out);
+            out.extend(args.iter().cloned());
+        }
+        V2Expr::Call { args, .. } => {
+            out.extend(args.iter().cloned());
+        }
+        _ => {}
+    }
+}
+
+fn rebuild_builder_args(expr: &V2Expr, iter: &mut std::vec::IntoIter<CallArg>) -> V2Expr {
+    match expr {
+        V2Expr::MethodCall {
+            span,
+            receiver,
+            method,
+            type_args,
+            args,
+        } => {
+            let new_recv = rebuild_builder_args(receiver, iter);
+            let new_args: Vec<CallArg> = iter.take(args.len()).collect();
+            V2Expr::MethodCall {
+                span: *span,
+                receiver: Box::new(new_recv),
+                method: method.clone(),
+                type_args: type_args.clone(),
+                args: new_args,
+            }
+        }
+        V2Expr::Call {
+            span,
+            callee,
+            type_args,
+            args,
+        } => {
+            let new_args: Vec<CallArg> = iter.take(args.len()).collect();
+            V2Expr::Call {
+                span: *span,
+                callee: callee.clone(),
+                type_args: type_args.clone(),
+                args: new_args,
+            }
+        }
+        other => other.clone(),
     }
 }

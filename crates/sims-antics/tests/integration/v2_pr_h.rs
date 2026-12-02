@@ -71,10 +71,10 @@ fn out_operand_writes_do_not_keep_the_entry_save() {
     fn t(&mut self, sim: Sim) {
         let a: i16;
         let ev: i16;
-        random_into(a, 10);
+        random(&mut a, 10);
         stack_obj = sim.container;
         stack_obj.attr[0] = a;
-        while !animate(clip: 1, table: 0, events: 0, local: ev) {
+        while !Anim::new(1).step(&mut ev) {
             sim.attr[1] = ev;
         }
         route_to(front);
@@ -83,7 +83,7 @@ fn out_operand_writes_do_not_keep_the_entry_save() {
     #[bhav]
     fn u(&mut self, sim: Sim) {
         let a: i16;
-        relationship(column: 0, dir: 0, flags: 0, value: a);
+        Rel::from_me().get(&mut a);
         stack_obj = sim.container;
         sim.attr[1] = a;
     }
@@ -91,9 +91,9 @@ fn out_operand_writes_do_not_keep_the_entry_save() {
     fn v(&mut self, sim: Sim) {
         let ev: i16;
         stack_obj = sim.container;
-        animate(clip: 1, table: 0, events: 1, local: ev) |e| {
+        Anim::new(1).events(1).play_events(&mut ev, |e| {
             if e == 3 { break; }
-        }
+        });
         route_to(front);
     }"#),
     );
@@ -113,31 +113,31 @@ fn a_read_of_an_unwritten_out_operand_keeps_the_entry_save() {
     fn t(&mut self, sim: Sim) {
         let a: i16;
         let ev: i16;
-        random_into(a, 10);
+        random(&mut a, 10);
         stack_obj = sim.container;
         stack_obj.attr[0] = a;
-        while !animate(clip: 1, table: 0, events: 0, local: ev) {}
+        while !Anim::new(1).step(&mut ev) {}
         sim.attr[1] = ev;
     }
     #[bhav]
     fn u(&mut self, sim: Sim) {
         let a: i16;
         let ev: i16;
-        random_into(a, 10);
+        random(&mut a, 10);
         stack_obj = sim.container;
         stack_obj.attr[0] = a;
-        if relationship(column: 0, dir: 0, flags: 1, value: ev) {}
+        if Rel::from_me().try_get(&mut ev) {}
         sim.attr[1] = ev;
     }
     #[bhav]
     fn v(&mut self, sim: Sim) {
         let a: i16;
         let ev: i16;
-        random_into(a, 10);
+        random(&mut a, 10);
         stack_obj = sim.container;
         stack_obj.attr[0] = a;
         while true {
-            if animate(clip: 1, table: 0, events: 0, local: ev) { break; }
+            if Anim::new(1).step(&mut ev) { break; }
             if self.n == 2 { break; }
         }
         sim.attr[1] = ev;
@@ -210,7 +210,7 @@ fn text_formatting_keeps_user_locals_in_place() {
     fn t(&mut self) {
         let start = self.n;
         let stop = self.n + 4;
-        dialog(kind: ok, title: NOTES[0], message: NOTES[1]);
+        Dialog::ok(NOTES[0], NOTES[1]).show();
     }"#),
     );
     let body = tree(&air, "t");
@@ -220,7 +220,7 @@ fn text_formatting_keeps_user_locals_in_place() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Tier 1: relationship(value:) and `return a != b`
+// Tier 1: Rel::from_me().get(&mut ) and `return a != b`
 // ---------------------------------------------------------------------------------------------
 
 /// With flag 4 the VM reads `value:`, so any i16 value works (computed into a temporary when it
@@ -232,11 +232,11 @@ fn relationship_value_takes_cells_and_constants() {
         &obj(r#"    #[bhav]
     fn t(&mut self, sim: Sim) {
         let o = 0;
-        relationship(column: 0, dir: 2, flags: 4, local: o, value: 25);
-        relationship(column: 1, dir: 0, flags: 4, value: self.n);
-        relationship(column: 1, dir: 0, flags: 0, value: self.n);
-        relationship(column: 1, dir: 0, flags: 1, value: temp[0]);
-        relationship(column: 2, dir: 0, flags: 4, value: self.n + 3);
+        Rel::between(stack_obj, o).set(25);
+        Rel::from_me().column(1).set(self.n);
+        Rel::from_me().column(1).get(&mut self.n);
+        Rel::from_me().column(1).try_get(&mut temp[0]);
+        Rel::from_me().column(2).set(self.n + 3);
     }"#),
     );
     let body = tree(&air, "t");
@@ -252,17 +252,17 @@ fn relationship_value_takes_cells_and_constants() {
     for (name, body, needle) in [
         (
             "rel_const.antics",
-            "relationship(column: 1, dir: 0, flags: 0, value: 25);",
+            "Rel::from_me().column(1).get(&mut 25);",
             "without flag 4 stores the number into a cell, so a constant is not allowed",
         ),
         (
             "rel_expr.antics",
-            "relationship(column: 1, dir: 0, flags: 0, value: self.n + 1);",
+            "Rel::from_me().column(1).get(&mut (self.n + 1));",
             "not a valid assignment target",
         ),
         (
             "rel_slot.antics",
-            "relationship(column: 1, dir: 0, value: sim.hand);",
+            "Rel::from_me().column(1).get(&mut sim.hand);",
             "is read-only",
         ),
     ] {
@@ -285,7 +285,7 @@ fn relationship_reads_store_into_their_local() {
         &obj(r#"    #[bhav]
     fn t(&mut self, sim: Sim) {
         let score = 3;
-        relationship(column: 0, dir: 0, flags: 0, value: score);
+        Rel::from_me().get(&mut score);
         self.n = score;
     }"#),
     );
@@ -354,7 +354,7 @@ fn specialize_guid_into_a_primitive_operand() {
                 3 => 0x7F40_1003,
                 _ => break,
             };
-            if !manage_inventory(op: 2, kind: 1, flags: 0, guid: ITEM) {
+            if !Inventory::new(2, 1, ITEM).run() {
                 break;
             }
             self.n = 0;
@@ -393,7 +393,7 @@ fn specialize_label_with_a_statement_between() {
             _ => return false,
         };
         stack_obj = spell;
-        action_label(table: 301, index: LABEL);
+        action_label(301, LABEL);
         return true;
     }"#),
     );
@@ -434,7 +434,7 @@ fn specialize_a_tuple_into_a_two_statement_tail() {
         if self.attr[1] <= WEAR {
             return false;
         }
-        random_into(temp[0], ODDS)?;
+        random(&mut temp[0], ODDS)?;
         return temp[0] == 0;
     }"#),
     );
@@ -466,8 +466,8 @@ fn specialize_inline_builtin_operands() {
     fn anim(&mut self, sim: Sim) {
         let roll: i16;
         let ev: i16;
-        random_into(roll, 3);
-        animate(clip: match roll { 0 => 1, 1 => 2, _ => CLIP_C }, table: 0, events: 0, local: ev);
+        random(&mut roll, 3);
+        Anim::new(match roll { 0 => 1, 1 => 2, _ => CLIP_C }).play(&mut ev);
         play_sound(if self.n == 1 { 0x0042 } else { 0x0043 }, stack_obj);
     }"#),
     );
@@ -628,7 +628,7 @@ fn specialize_survives_fmt_and_lint() {
             1 => 13,
             _ => return false,
         };
-        action_label(table: 301, index: LABEL);
+        action_label(301, LABEL);
         return true;
     }"#);
     let formatted = sims_antics::v2::format_v2_source(&src).expect("fmt");
@@ -780,7 +780,7 @@ fn slot_lets_pin_their_word_and_pack_the_rest() {
         #[slot(3)] let ev: i16;
         let a = sim.attr[2];
         let b = sim.attr[3] + a;
-        while !animate(clip: 1, table: 0, events: 0, local: ev) {
+        while !Anim::new(1).step(&mut ev) {
             sim.attr[1] = ev;
         }
         self.n = a + b;
@@ -829,7 +829,7 @@ fn slot_lets_share_words_with_raw_and_text() {
     #[bhav]
     fn v(&mut self) {
         #[slot(2)] let left = self.n + 4;
-        dialog(kind: ok, title: NOTES[0], message: NOTES[1]);
+        Dialog::ok(NOTES[0], NOTES[1]).show();
     }
 "#),
     );
@@ -882,7 +882,7 @@ fn slot_lets_reject_unsound_pins() {
         #[slot(1)] let a = 1;
         let o = stack_obj;
         stack_obj = sim;
-        push_interaction(object: o, menu: 0, priority: 2, icon: o);
+        PushInteraction::new(0, o).priority(2).icon(o).run();
         self.n = a;
     }
 "#),

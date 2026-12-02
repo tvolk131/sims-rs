@@ -55,12 +55,12 @@ fn v1_slot_primitives_bind_every_operand_by_name() {
     let air = expand(
         "v1.antics",
         &sim_tree(
-            "route_to(slot: 0, source: 0, flags: 0); \
-             route_to(front, source: global, flags: 2); \
-             route_to(flags: 4, slot: front); \
+            "Route::to_param(0).run(); \
+             Route::to_global(front).flags(2).run(); \
+             Route::to(front).flags(4).run(); \
              route_to(front); \
-             snap(2, mode: front); \
-             snap(slot: 1, mode: 3, flags: 1);",
+             Snap::in_front(2).run(); \
+             Snap::to(1).flags(1).run();",
         ),
     );
     for needle in [
@@ -81,73 +81,58 @@ fn v1_builtin_arguments_are_strict() {
     for (name, body, needle) in [
         (
             "route_unknown.antics",
-            "route_to(slot: 0, bogus: 1);",
-            "unknown route_to() argument 'bogus'",
+            "Route::to(front).bogus(1).run();",
+            "unknown Route modifier",
         ),
         (
             "route_dup.antics",
-            "route_to(front, flags: 1, flags: 2);",
-            "duplicate route_to() argument 'flags'",
-        ),
-        (
-            "route_dup_positional.antics",
-            "route_to(front, slot: 0);",
-            "duplicate route_to() argument 'slot'",
-        ),
-        (
-            "route_positional_after_named.antics",
-            "route_to(flags: 2, front);",
-            "positional argument cannot follow a named argument in route_to()",
+            "Route::to(front).flags(2).flags(4).run();",
+            "duplicate 'Route::flags()'",
         ),
         (
             "route_too_many.antics",
             "route_to(front, 2, 1);",
-            "too many positional arguments to route_to()",
+            "expects at most 1 argument(s)",
         ),
         (
-            "route_source_range.antics",
-            "route_to(front, source: 5);",
-            "route_to source",
+            "route_named.antics",
+            "route_to(slot: front);",
+            "named call argument 'slot: ...' is not supported",
         ),
         (
-            "snap_mode_name.antics",
-            "snap(0, mode: sideways);",
-            "unknown snap mode 'sideways'",
+            "snap_unknown.antics",
+            "Snap::sideways(0).run();",
+            "unknown Snap constructor",
         ),
         (
-            "snap_source.antics",
-            "snap(0, source: 1);",
-            "unknown snap() argument 'source'",
+            "snap_mod.antics",
+            "Snap::to(0).source(1).run();",
+            "unknown Snap modifier",
         ),
         (
             "motive_named.antics",
             "set_motive_change(motive: 0, delta: 1, stop_at: 2);",
-            "unknown set_motive_change() argument 'delta'",
+            "named call argument 'motive: ...' is not supported",
         ),
         (
-            "budget_named_amount.antics",
-            "debit_funds(category: 3);",
-            "budget call requires an amount argument",
-        ),
-        (
-            "budget_dup.antics",
-            "debit_funds(5, category: 1, category: 2);",
-            "duplicate debit_funds() argument 'category'",
+            "budget_zero.antics",
+            "debit_funds();",
+            "expects 1 or 2 positional arguments",
         ),
         (
             "stop_sounds_extra.antics",
             "stop_all_sounds(sim, 1);",
-            "too many positional arguments to stop_all_sounds()",
+            "expects at most 1 positional argument",
         ),
         (
-            "find_best_dup.antics",
-            "let Some(o) = find_best_object(prep, flags: 4, flags: 0) else { return; };",
-            "duplicate find_best_object() argument 'flags'",
+            "find_best_extra.antics",
+            "let Some(o) = find_best_object(prep, 0, 1) else { return; };",
+            "expects 1 or 2 positional arguments",
         ),
         (
             "create_dup.antics",
-            "create_object(0x7F40_0241, flags: 1, flags: 2);",
-            "duplicate create_object() argument 'flags'",
+            "CreateObject::new(0x7F40_0241).flags(2).flags(4).spawn_into_stack();",
+            "duplicate 'CreateObject::flags()'",
         ),
     ] {
         expect_err(name, &sim_tree(body), needle);
@@ -262,19 +247,19 @@ fn tier2_primitives_lower_to_their_opcodes() {
     let cfg = PackResolverConfig::default();
     let src = obj(r#"    const LIBRARY_SOUND = 0x0123;
     const chime: Sound = Sound::preset("chime");
-    #[bhav(id = 4210, label = "Prims")]
+    #[bhav(id = 4210, label = "Prims", args = 1)]
     fn prims(&mut self, sim: Sim) {
         let other = 0;
         let score = 0;
-        change_suit(index: 2, scope: 1, remove: true);
-        burn(mode: 1, flags: 1);
-        look_towards(mode: 2);
-        drop_onto(src: 0, dst: 1);
-        if !find_location(mode: 3, flags: 1, local: other) { return false; }
-        relationship(column: 0, dir: 2, flags: 0, local: other, value: score);
-        old_relationship(write: true, column: 1, param: 0, dir: 0, flags: 0);
+        ChangeSuit::remove(2, 1).run();
+        burn(1, 1);
+        look_towards(2);
+        drop_onto(0, 1);
+        if !FindLocation::new(3).flags(1).local(other).run() { return false; }
+        Rel::between(stack_obj, other).get(&mut score);
+        Rel::from_me().column(1).legacy().set(param[0]);
         generic_call(17);
-        play_sound(chime, stack_obj, flags: 1);
+        PlaySound::new(chime).on(stack_obj).flags(1).play();
         play_sound(LIBRARY_SOUND, self);
         play_sound(0x0042, false);
         stop_all_sounds(stack_obj);
@@ -326,28 +311,28 @@ fn tier2_primitives_lower_to_their_opcodes() {
     for (name, body, needle) in [
         (
             "rel_value.antics",
-            "let o = 0; relationship(column: 0, local: o);",
-            "relationship() requires 'value:'",
+            "let o = 0; Rel::between(stack_obj, o).column(0).try_get();",
+            "expects 1 argument(s)",
         ),
         (
             "rel_value_const.antics",
-            "relationship(column: 0, value: 3);",
+            "Rel::from_me().get(&mut 3);",
             "so a constant is not allowed",
         ),
         (
             "suit_unknown.antics",
-            "change_suit(index: 1, off: true);",
-            "unknown change_suit() argument 'off'",
+            "ChangeSuit::wear(1, 0).off(true).run();",
+            "unknown ChangeSuit modifier",
         ),
         (
             "generic_named.antics",
             "generic_call(id: 4);",
-            "unknown generic_call() argument 'id'",
+            "named call argument 'id: ...' is not supported",
         ),
         (
             "sound_flag_two.antics",
-            "play_sound(0x0042, flags: 2);",
-            "play_sound flags 0x02 selects the stack object",
+            "PlaySound::new(0x0042).flags(2).play();",
+            "PlaySound flags 0x02 selects the stack object",
         ),
         (
             "sound_target.antics",
@@ -409,9 +394,9 @@ fn tier2_job_data_reads_scope_33_through_the_temps() {
          #[bhav]
          fn t(&mut self, sim: Sim) { \
              let career = 3; \
-             self.n = job_data(career, level: 2, field: 5); \
+             self.n = job_data(career, 2, 5); \
              temp[0] = 7; \
-             self.n = job_data(career: 1, level: temp[0], field: 0); \
+             self.n = job_data(1, temp[0], 0); \
              if g::rate(self.n, job_data(4, 1, 2)) { self.n = 1; } \
          }",
     );
@@ -428,7 +413,7 @@ fn tier2_job_data_reads_scope_33_through_the_temps() {
     expect_err(
         "job_named.antics",
         &sim_tree("self.n = job_data(career: 1, level: 0, row: 1);"),
-        "unknown job_data() argument 'row'",
+        "named call argument 'career: ...' is not supported",
     );
 }
 
@@ -440,8 +425,8 @@ fn tier2_distance_to_measures_to_the_stack_object() {
             "let Some(o) = find_best_object(prep) else { return; }; \
              let d = distance_to(o); \
              self.n = d; \
-             self.n = distance_to(stack_obj, from: o, temp: 3); \
-             self.n = distance_to(o, from: stack_obj);",
+             self.n = Distance::to(stack_obj).from(o).temp(3).get(); \
+             self.n = Distance::to(o).from(stack_obj).get();",
         ),
     );
     for needle in [
@@ -469,7 +454,7 @@ fn tier2_distance_to_measures_to_the_stack_object() {
         ),
         (
             "dist_temp.antics",
-            "self.n = distance_to(stack_obj, temp: 8);",
+            "self.n = Distance::to(stack_obj).temp(8).get();",
             "distance_to temp",
         ),
     ] {
@@ -531,7 +516,7 @@ fn tier3_local_slot_reads_pin_the_layout() {
         ("local_range.antics", "self.n = local[300];", "local slot"),
         (
             "local_pin.antics",
-            "self.n = local[1]; push_interaction(menu: 0, object: sim);",
+            "self.n = local[1]; PushInteraction::new(0, sim).run();",
             "cannot share a tree",
         ),
     ] {
@@ -601,7 +586,7 @@ fn review_operands_are_read_where_the_source_reads_them() {
     // `from:` names the stack object (`self` in a Sim tree): it is copied before the move.
     let air = expand(
         "dist_from_self.antics",
-        &sim_tree("self.n = distance_to(sim, from: self.id);"),
+        &sim_tree("self.n = Distance::to(sim).from(self.id).get();"),
     );
     let body = &air[air.find("\"t\" {").expect("tree")..];
     let mv = body.find("stack_obj := my.id;").expect("move to the Sim");
@@ -634,7 +619,7 @@ fn review_operands_are_read_where_the_source_reads_them() {
 
     expect_err(
         "sound_ff.antics",
-        &sim_tree("play_sound(66, stack_obj, flags: 0xfd);"),
+        &sim_tree("PlaySound::new(66).on(stack_obj).flags(0xfd).play();"),
         "encode as 0xFF",
     );
 }
@@ -667,23 +652,21 @@ fn review_round2_source_order_scratch_pointer_and_raw_locals() {
     // first, and the career reads the `temp[0]` it staged, with no copy taken before it.
     let air = expand(
         "job_named_order.antics",
-        &sim_tree(
-            "temp[0] = 6; self.n = job_data(level: job_data(1, 0, 0), career: temp[0], field: 0);",
-        ),
+        &sim_tree("temp[0] = 6; self.n = job_data(temp[0], job_data(1, 0, 0), 0);"),
     );
     let body = &air[air.find("\"t\" {").expect("tree")..];
     let inner = body.find("temp[0] := 1;").expect("inner career");
     let lookup = body.find("scope(33, 0)").expect("inner lookup");
     let outer = body.rfind("temp[1] := ").expect("outer level");
     assert!(inner < lookup && lookup < outer, "{body}");
-    assert!(!body.contains("= temp[0];"), "{body}");
+    assert!(body.contains("= temp[0];"), "{body}");
 
     // A `from:` that moves and restores the stack object (a nested `distance_to`) leaves
     // `stack_obj` elsewhere: a `stack_obj` target is copied before it runs.
     let air = expand(
         "dist_target_stack.antics",
         &sim_tree(
-            "raw { stack_obj := my.id; } temp[7] = distance_to(stack_obj, from: if distance_to(sim) == 0 { sim } else { self.id });",
+            "raw { stack_obj := my.id; } temp[7] = Distance::to(stack_obj).from(if distance_to(sim) == 0 { sim } else { self.id }).get();",
         ),
     );
     let body = &air[air.find("\"t\" {").expect("tree")..];
