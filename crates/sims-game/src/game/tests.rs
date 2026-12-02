@@ -16800,7 +16800,7 @@ fn coop_object_removed_and_session_ended_clear_transient_ui_state() {
     .expect("start host");
     peer.coop_start_join_with_transport(
         crate::coop::CoopTransport::memory(p_tx),
-        h_addr,
+        h_addr.clone(),
         manifest,
         "Peer",
     )
@@ -16853,8 +16853,10 @@ fn coop_object_removed_and_session_ended_clear_transient_ui_state() {
     assert!(peer.buy_dragging.is_none());
     assert!(!peer.buy_in_house);
 
-    // Stage transient co-op UI state on peer and verify SessionEnded teardown
-    // (via `fail_pending_coop_restage`) clears EVERY transient co-op UI field.
+    // Stage transient co-op UI state on peer and verify the REAL network
+    // `SessionEnded` event path (host disconnects before peer's retry succeeds
+    // or closes session via Goodbye(SessionClosed)) clears EVERY transient
+    // co-op UI field and detaches `peer.lot.coop()`.
     peer.coop_buy_preview = Some(CoopBuyPreview {
         guid: lamp_guid,
         existing_object_id: None,
@@ -16864,7 +16866,71 @@ fn coop_object_removed_and_session_ended_clear_transient_ui_state() {
     peer.submitted_coop_special_panel = Some((sims_net::DialogId(7), 3));
     peer.coop_last_submitted_mode = Some((sims_net::PlayerMode::Buy, sims_net::Tick(5)));
     peer.coop_overlay_buttons.leave_rect = Some(sims_ui::frame::Rect::new(0, 0, 40, 20));
-    peer.fail_pending_coop_restage("simulated fatal restage failure".into());
+
+    // Trigger a genuine network `SessionEnded` on a newly joining peer whose
+    // host disconnects before `PlayerJoined` commits (hits `out.ended == true`
+    // inside `coop_poll_with_replay`).
+    let mut mid_peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("mid peer");
+    mid_peer.resize([800, 600]);
+    assert_eq!(mid_peer.run(1), 1);
+    let mp_tx = mesh.add_node("mp");
+    mid_peer
+        .coop_start_join_with_transport(
+            crate::coop::CoopTransport::memory(mp_tx),
+            h_addr,
+            manifest,
+            "MidPeer",
+        )
+        .expect("start mid_peer join");
+    for _ in 0..8 {
+        let _ = mesh.step_n(4);
+        host.coop_poll();
+        mid_peer.coop_poll();
+        if mid_peer.coop_local_player_id().is_some() {
+            break;
+        }
+    }
+    assert!(mid_peer.coop_local_player_id().is_some());
+    mid_peer.coop_buy_preview = Some(CoopBuyPreview {
+        guid: lamp_guid,
+        existing_object_id: None,
+        position: lamp_pos,
+        facing: 0,
+    });
+    mid_peer.submitted_coop_special_panel = Some((sims_net::DialogId(8), 2));
+    mid_peer.coop_last_submitted_mode = Some((sims_net::PlayerMode::Buy, sims_net::Tick(6)));
+    mid_peer.coop_overlay_buttons.leave_rect = Some(sims_ui::frame::Rect::new(0, 0, 40, 20));
+    host.leave_coop();
+    let mut saw_ended = false;
+    for _ in 0..8 {
+        let _ = mesh.step_n(4);
+        let out = mid_peer.coop_poll();
+        if out.ended {
+            saw_ended = true;
+            break;
+        }
+    }
+    assert!(saw_ended, "mid-join peer must observe network SessionEnded");
+    assert!(mid_peer.coop_buy_preview.is_none());
+    assert!(mid_peer.submitted_coop_special_panel.is_none());
+    assert!(mid_peer.coop_last_submitted_mode.is_none());
+    assert!(mid_peer.coop_overlay_buttons.leave_rect.is_none());
+
+    // Also verify fatal restage detach on an already-attached original `Game`:
+    // when a failed/inactive controller is reinstalled back onto an attached
+    // lot (`install_coop_controller`), `lot.coop()` MUST be detached and all
+    // transient co-op UI state cleared.
+    assert!(peer.lot.coop().is_some());
+    let mut detached_ctrl = peer.take_coop_controller();
+    let mut dummy_lot = Game::open_open_pack(&pack, &[], true, Frames::default())
+        .expect("dummy")
+        .lot;
+    detached_ctrl.fail_pending_restage(&mut dummy_lot, "simulated fatal candidate error".into());
+    peer.install_coop_controller(detached_ctrl, false);
+    assert!(
+        peer.lot.coop().is_none(),
+        "installing a failed controller back onto an attached lot must detach Lot::coop"
+    );
     assert!(peer.coop_buy_preview.is_none());
     assert!(peer.submitted_coop_special_panel.is_none());
     assert!(peer.coop_last_submitted_mode.is_none());

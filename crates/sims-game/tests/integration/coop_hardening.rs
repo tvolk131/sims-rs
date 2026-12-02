@@ -393,7 +393,12 @@ fn teardown_recovers_hidden_modal_and_fences_tick0_peer_saves_and_quit() {
     let p_tx = mesh.add_node("p");
     let manifest = ManifestDigest([0x53; 32]);
 
-    // Tick-0 join (`prime_tick_on_start: false` -> `awaiting_snapshot: false`)!
+    // Tick-0 join (`prime_tick_on_start: false` -> `awaiting_snapshot: false`)
+    // with host Free Will OFF while guest starts with Free Will ON!
+    host.lot_mut()
+        .set_free_will(false)
+        .expect("host free_will off");
+    assert!(peer.options().play.free_will);
     host.coop_start_host_with_transport(
         CoopTransport::memory(h_tx),
         manifest,
@@ -424,6 +429,10 @@ fn teardown_recovers_hidden_modal_and_fences_tick0_peer_saves_and_quit() {
     assert!(
         peer.coop_local_player_id().is_some(),
         "peer must complete tick-0 handshake before tick 1"
+    );
+    assert!(
+        !peer.options().play.free_will,
+        "tick-0 no-snapshot join must immediately sync HUD free_will checkbox from host session"
     );
     for _ in 0..16 {
         let _ = mesh.step_n(4);

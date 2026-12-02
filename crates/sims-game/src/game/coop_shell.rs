@@ -145,7 +145,14 @@ impl Game {
             self.coop_remote_world = true;
         }
         if !self.coop.is_active_or_starting() {
-            self.finish_coop_teardown(false, false);
+            let local_mode = match self.hud.controls.mode {
+                Mode::Live => Some(sims_vm::PanelMode::Live),
+                Mode::Buy => Some(sims_vm::PanelMode::Buy),
+                Mode::Build => Some(sims_vm::PanelMode::Build),
+                Mode::Options => None,
+            };
+            let detached_lot = self.lot.detach_coop_with_local_mode(local_mode).is_some();
+            self.finish_coop_teardown(detached_lot, true);
         }
     }
 
@@ -467,6 +474,16 @@ impl Game {
                     .session()
                     .and_then(|s| s.players.get(&pid).map(|p| (p.mode, s.current_tick)))
             });
+        }
+        if out.joined_no_snapshot
+            && let Some(session) = self.coop.session()
+        {
+            self.hud.controls.options.play.free_will = session.config.free_will;
+            if let Some(speed) = pace::shown(self.lot.world()) {
+                self.pace.speed = speed;
+            }
+            self.hud.sync_clock_blink(self.lot.world(), self.clock_us);
+            self.blink_dirty = true;
         }
         // An `iroh` host that finished starting ran its prime tick here.
         self.apply_coop_prime_report(audio_paused_before);

@@ -567,6 +567,8 @@ pub struct CoopPollOutput {
     pub epoch_changed: bool,
     /// Whether the host dropped at least one local peer command at ingress (`CommandDropped`).
     pub command_dropped: bool,
+    /// Whether this poll completed a tick-0 peer join without a snapshot transfer.
+    pub joined_no_snapshot: bool,
     /// Set when the host's verified `"SCOP"` v2 snapshot belongs to a different
     /// `(house, family)` than the currently booted guest lot so the shell can
     /// stage the matching house before completing verified restore & ACK.
@@ -1918,6 +1920,7 @@ impl CoopController {
                                     ctx.frames = frames.clone();
                                 }
                             }
+                            out.joined_no_snapshot = true;
                             out.note = Some(format!("Joined co-op session as {player_id}."));
                         }
                     }

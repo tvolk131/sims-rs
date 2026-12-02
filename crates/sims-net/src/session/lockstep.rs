@@ -192,6 +192,11 @@ struct ActiveSnapshotTx {
     sender: SnapshotSender,
     header_sent: bool,
     next_chunk: u32,
+    /// Current-epoch `TickBatch`es already scheduled strictly after `at_tick`
+    /// when `send_snapshot` was called, drained through `pump_snapshot_txs`
+    /// under `SNAPSHOT_OUTBOUND_HIGH_WATER` after `SnapshotHeader` and chunks
+    /// so backpressure never overflows `MAX_PEER_OUTBOUND_QUEUE`.
+    catchup_batches: VecDeque<TickBatch>,
 }
 
 #[derive(Debug, Clone)]
@@ -268,11 +273,18 @@ pub struct LockstepNode {
     peer_phase: PeerConnectionPhase,
     failed_host_candidates: BTreeSet<PlayerId>,
     peer_outbound: VecDeque<WireMessage>,
+    /// Peer-only: high-priority recovery control slots that survive
+    /// `peer_outbound` saturation and flush ahead of normal outbound traffic.
+    peer_pending_resync: Option<(Epoch, ResyncReason, Tick)>,
+    peer_pending_snapshot_ack: Option<(Epoch, SnapshotId, u32)>,
     /// Peer-only: local `CommandSeq`s submitted in the current epoch that have
     /// not yet been applied in a `TickBatch`, stamped into a confirmed snapshot,
-    /// or dropped via `CommandDropped`. Bounds `local_command_queue_headroom()`
-    /// against the host's per-peer ingress cap.
-    peer_in_flight_seqs: BTreeSet<CommandSeq>,
+    /// or dropped via `CommandDropped`, mapped to the local tick at which the
+    /// frame was handed to transport (`None` while still queued in
+    /// `peer_outbound`). Bounds `local_command_queue_headroom()` against the
+    /// host's per-peer ingress cap while aging out silently dropped frames on
+    /// lossy/partitioned transports.
+    peer_in_flight_seqs: BTreeMap<CommandSeq, Option<Tick>>,
     next_command_seq: CommandSeq,
     active_snapshot_rx: Option<SnapshotReceiver>,
     pending_snapshot_install: Option<PendingSnapshotInstall>,
@@ -345,7 +357,9 @@ impl LockstepNode {
             peer_phase: PeerConnectionPhase::Joined,
             failed_host_candidates: BTreeSet::new(),
             peer_outbound: VecDeque::new(),
-            peer_in_flight_seqs: BTreeSet::new(),
+            peer_pending_resync: None,
+            peer_pending_snapshot_ack: None,
+            peer_in_flight_seqs: BTreeMap::new(),
             next_command_seq: CommandSeq(1),
             active_snapshot_rx: None,
             pending_snapshot_install: None,
@@ -403,7 +417,9 @@ impl LockstepNode {
             peer_phase: PeerConnectionPhase::Connecting,
             failed_host_candidates: BTreeSet::new(),
             peer_outbound: VecDeque::new(),
-            peer_in_flight_seqs: BTreeSet::new(),
+            peer_pending_resync: None,
+            peer_pending_snapshot_ack: None,
+            peer_in_flight_seqs: BTreeMap::new(),
             next_command_seq: CommandSeq(1),
             active_snapshot_rx: None,
             pending_snapshot_install: None,
@@ -577,16 +593,19 @@ impl LockstepNode {
                     .into());
                 }
                 let seq = self.next_command_seq;
-                self.next_command_seq = seq.next();
-                self.enqueue_peer_to_host(
+                self.peer_in_flight_seqs.insert(seq, None);
+                if let Err(err) = self.enqueue_peer_to_host(
                     transport,
                     WireMessage::SubmitCommand {
                         epoch: self.session.epoch,
                         seq,
                         command,
                     },
-                )?;
-                self.peer_in_flight_seqs.insert(seq);
+                ) {
+                    self.peer_in_flight_seqs.remove(&seq);
+                    return Err(err);
+                }
+                self.next_command_seq = seq.next();
                 Ok(Some(seq))
             }
         }
@@ -679,29 +698,32 @@ impl LockstepNode {
         self.last_snapshot_stamped_focus_acquire_seq = self
             .local_player_id
             .and_then(|id| self.applied_peer_focus_acquire_seqs.get(&id).copied());
-        if let Some(stamped) = self.last_snapshot_stamped_seq {
-            self.peer_in_flight_seqs.retain(|&s| s > stamped);
-        }
+        let stamped = self.last_snapshot_stamped_seq;
+        self.peer_in_flight_seqs.retain(|&seq, sent_tick| {
+            if let Some(s) = stamped
+                && seq <= s
+            {
+                return false;
+            }
+            // Any command already sent to transport at or before `at_tick`
+            // without being stamped into the snapshot was either already
+            // processed, dropped while syncing, or lost on a partitioned link.
+            !sent_tick.is_some_and(|st| st <= at_tick)
+        });
         // Drop buffered batches at or before `at_tick`; keep strictly newer batches.
         self.pending_batches.retain(|&t, _| t > at_tick);
         self.local_fingerprints.clear();
         self.pending_host_fingerprints.clear();
         self.awaiting_snapshot_id = None;
         self.resync_requested = false;
+        self.peer_pending_resync = None;
         self.snapshot_retry_count = 0;
         self.primed = false;
 
-        // Queue completion ACK onto the peer's ordered retry pipeline so
-        // transient backpressure can never drop it and strand the host in Syncing.
-        let _ = self.enqueue_peer_to_host(
-            transport,
-            WireMessage::SnapshotAck {
-                epoch: self.session.epoch,
-                snapshot_id,
-                received_chunks: pending.total_chunks,
-                complete: true,
-            },
-        );
+        // Queue completion ACK onto the dedicated high-priority peer control
+        // slot so even a saturated `peer_outbound` can never drop it and
+        // strand the host in Syncing.
+        self.queue_peer_snapshot_complete_ack(transport, snapshot_id, pending.total_chunks);
         Ok(())
     }
 
@@ -1133,7 +1155,26 @@ impl LockstepNode {
         if let Some(local_id) = self.local_player_id
             && let Some(&applied_seq) = batch.stamped_command_seqs.get(&local_id)
         {
-            self.peer_in_flight_seqs.retain(|&s| s > applied_seq);
+            self.peer_in_flight_seqs.retain(|&s, _| s > applied_seq);
+        }
+        if self.role == PlayerRole::Peer && !self.peer_in_flight_seqs.is_empty() {
+            // Age out commands already handed to transport that were never
+            // stamped or dropped within a generous tick window (e.g. silent
+            // frame loss during a partition without disconnect) so build
+            // headroom can never wedge at zero.
+            let per_tick = self.session.config.max_commands_per_peer_per_tick.max(1);
+            let drain_ticks = self.max_peer_ingress_queue().div_ceil(per_tick) as u64;
+            let stale_window = self
+                .session
+                .config
+                .max_ticks_ahead_of_slowest
+                .saturating_add(u64::from(self.session.config.tick_delay))
+                .saturating_add(drain_ticks)
+                .saturating_add(8);
+            let now_tick = self.session.current_tick.0;
+            self.peer_in_flight_seqs.retain(|_, sent_tick| {
+                !sent_tick.is_some_and(|st| now_tick.saturating_sub(st.0) >= stale_window)
+            });
         }
         for (&pid, &cseq) in &batch.stamped_focus_acquire_seqs {
             self.applied_peer_focus_acquire_seqs
@@ -1228,18 +1269,11 @@ impl LockstepNode {
                 }
                 if !self.resync_requested {
                     self.resync_requested = true;
-                    let _ = self.enqueue_peer_to_host(
-                        transport,
-                        WireMessage::RequestSnapshot {
-                            epoch: self.session.epoch,
-                            reason: ResyncReason::DriftDetected,
-                            last_known_tick: self.session.current_tick,
-                        },
-                    );
+                    self.queue_peer_resync_request(transport, ResyncReason::DriftDetected);
                 }
             }
             let ack_fp = if is_fp_tick { fingerprint } else { None };
-            self.enqueue_peer_to_host(
+            let ack_res = self.enqueue_peer_to_host(
                 transport,
                 WireMessage::TickAck {
                     epoch: self.session.epoch,
@@ -1247,7 +1281,10 @@ impl LockstepNode {
                     sim_step_us: self.local_step_us,
                     fingerprint: ack_fp,
                 },
-            )?;
+            );
+            if !self.is_syncing() {
+                ack_res?;
+            }
         }
         Ok(())
     }
@@ -1329,7 +1366,17 @@ impl LockstepNode {
             }
         }
 
-        let peer_addr = req.peer.clone();
+        // Stage any current-epoch batches already scheduled strictly after
+        // `at_tick` (not yet executed locally by the host) onto the bounded
+        // snapshot stream cursor so `pump_snapshot_txs` drains them strictly
+        // AFTER `SnapshotHeader` and chunks under `SNAPSHOT_OUTBOUND_HIGH_WATER`
+        // without risking a `MAX_PEER_OUTBOUND_QUEUE` overflow disconnect.
+        let catchup_batches: VecDeque<TickBatch> = self
+            .pending_batches
+            .range(at_tick.next()..)
+            .filter(|(_, b)| b.epoch == self.session.epoch)
+            .map(|(_, b)| b.clone())
+            .collect();
         self.active_snapshot_txs.insert(
             snapshot_id,
             ActiveSnapshotTx {
@@ -1337,28 +1384,10 @@ impl LockstepNode {
                 sender,
                 header_sent: false,
                 next_chunk: 0,
+                catchup_batches,
             },
         );
         self.pump_snapshot_txs(transport);
-
-        // Replay any current-epoch batches already scheduled strictly after
-        // `at_tick` (not yet executed locally by the host) so a mid-game joiner
-        // or resyncing peer never suffers a permanent tick gap between `at_tick`
-        // and `next_schedule_tick`.
-        let catchup_batches: Vec<TickBatch> = self
-            .pending_batches
-            .range(at_tick.next()..)
-            .filter(|(_, b)| b.epoch == self.session.epoch)
-            .map(|(_, b)| b.clone())
-            .collect();
-        for batch in catchup_batches {
-            if let Some(track) = self.host_peers_by_addr.get_mut(&peer_addr)
-                && batch.tick > track.last_sent_tick
-            {
-                track.last_sent_tick = batch.tick;
-            }
-            self.enqueue_peer_message(transport, &peer_addr, WireMessage::TickBatch(batch));
-        }
         self.flush_all_peer_outbound(transport);
 
         Ok(())
@@ -1835,6 +1864,8 @@ impl LockstepNode {
         self.session.host_id = host_id;
         self.session.config = config;
         self.peer_phase = PeerConnectionPhase::Joined;
+        self.peer_pending_resync = None;
+        self.peer_pending_snapshot_ack = None;
         self.peer_in_flight_seqs.clear();
         self.pending_host_fingerprints.clear();
         self.awaiting_snapshot_id = snapshot_id;
@@ -2069,6 +2100,7 @@ impl LockstepNode {
                 let at_tick = rx.header().at_tick;
                 let complete = rx.is_complete();
                 self.pending_batches.retain(|&t, _| t > at_tick);
+                self.peer_pending_resync = None;
                 self.awaiting_snapshot_id = Some(sid);
                 self.active_snapshot_rx = Some(rx);
                 if complete {
@@ -2194,6 +2226,8 @@ impl LockstepNode {
         self.awaiting_snapshot_id = None;
         self.snapshot_retry_count = self.snapshot_retry_count.saturating_add(1);
         if self.snapshot_retry_count > MAX_SNAPSHOT_RETRIES {
+            self.peer_pending_resync = None;
+            self.peer_pending_snapshot_ack = None;
             if let Some(host_addr) = self.host_addr.clone() {
                 let _ = transport.disconnect(&host_addr);
             }
@@ -2202,14 +2236,7 @@ impl LockstepNode {
             });
             return;
         }
-        let _ = self.enqueue_peer_to_host(
-            transport,
-            WireMessage::RequestSnapshot {
-                epoch: self.session.epoch,
-                reason: ResyncReason::DriftDetected,
-                last_known_tick: self.session.current_tick,
-            },
-        );
+        self.queue_peer_resync_request(transport, ResyncReason::DriftDetected);
     }
 
     fn on_snapshot_ack(
@@ -2288,6 +2315,8 @@ impl LockstepNode {
             self.peer_phase = PeerConnectionPhase::Joined;
             self.failed_host_candidates.clear();
             self.peer_outbound.clear();
+            self.peer_pending_resync = None;
+            self.peer_pending_snapshot_ack = None;
             self.peer_in_flight_seqs.clear();
             self.pending_batches.clear();
             self.pending_host_fingerprints.clear();
@@ -2301,14 +2330,7 @@ impl LockstepNode {
             self.last_snapshot_stamped_focus_acquire_seq = None;
             self.resync_requested = true;
             self.snapshot_retry_count = 0;
-            let _ = self.enqueue_peer_to_host(
-                transport,
-                WireMessage::RequestSnapshot {
-                    epoch: new_epoch,
-                    reason: ResyncReason::HostFailover,
-                    last_known_tick: self.session.current_tick,
-                },
-            );
+            self.queue_peer_resync_request(transport, ResyncReason::HostFailover);
             self.events.push_back(NodeEvent::HostChanged {
                 new_host,
                 new_epoch,
@@ -2359,6 +2381,8 @@ impl LockstepNode {
         self.peer_phase = PeerConnectionPhase::Joined;
         self.failed_host_candidates.clear();
         self.peer_outbound.clear();
+        self.peer_pending_resync = None;
+        self.peer_pending_snapshot_ack = None;
         self.peer_in_flight_seqs.clear();
         self.pending_host_fingerprints.clear();
         self.highest_received_snapshot_id = None;
@@ -2412,14 +2436,7 @@ impl LockstepNode {
             self.last_snapshot_stamped_focus_acquire_seq = None;
             self.resync_requested = true;
             self.snapshot_retry_count = 0;
-            let _ = self.enqueue_peer_to_host(
-                transport,
-                WireMessage::RequestSnapshot {
-                    epoch: new_epoch,
-                    reason: ResyncReason::HostFailover,
-                    last_known_tick: self.session.current_tick,
-                },
-            );
+            self.queue_peer_resync_request(transport, ResyncReason::HostFailover);
         }
 
         self.events.push_back(NodeEvent::HostChanged {
@@ -2488,6 +2505,8 @@ impl LockstepNode {
                         self.peer_phase = PeerConnectionPhase::Connecting;
                         self.pending_batches.clear();
                         self.pending_host_fingerprints.clear();
+                        self.peer_pending_resync = None;
+                        self.peer_pending_snapshot_ack = None;
                         self.peer_in_flight_seqs.clear();
                         self.clear_pending_snapshot_install();
                         self.active_snapshot_rx = None;
@@ -2526,6 +2545,8 @@ impl LockstepNode {
             self.peer_phase = PeerConnectionPhase::Connecting;
             self.pending_batches.clear();
             self.pending_host_fingerprints.clear();
+            self.peer_pending_resync = None;
+            self.peer_pending_snapshot_ack = None;
             self.peer_in_flight_seqs.clear();
             self.clear_pending_snapshot_install();
             self.active_snapshot_rx = None;
@@ -2541,6 +2562,8 @@ impl LockstepNode {
         let old_epoch = self.session.epoch;
         self.pending_batches.retain(|_, b| b.epoch > old_epoch);
         self.pending_host_fingerprints.clear();
+        self.peer_pending_resync = None;
+        self.peer_pending_snapshot_ack = None;
         self.peer_in_flight_seqs.clear();
         self.failed_host_candidates.clear();
         self.advance_failover_candidate(transport);
@@ -2595,6 +2618,8 @@ impl LockstepNode {
                 self.failed_host_candidates.clear();
                 self.primed = true;
                 self.pending_host_fingerprints.clear();
+                self.peer_pending_resync = None;
+                self.peer_pending_snapshot_ack = None;
                 self.peer_in_flight_seqs.clear();
                 self.awaiting_snapshot_id = None;
                 self.highest_received_snapshot_id = None;
@@ -2880,8 +2905,34 @@ impl LockstepNode {
                     }
                 }
                 if tx.next_chunk >= total_chunks {
-                    completed.push(sid);
-                    continue;
+                    while let Some(batch) = tx.catchup_batches.front() {
+                        let can_queue = self
+                            .host_peers_by_addr
+                            .get(&tx.peer)
+                            .is_some_and(|t| t.outbound.len() < SNAPSHOT_OUTBOUND_HIGH_WATER);
+                        if !can_queue {
+                            break;
+                        }
+                        let tick = batch.tick;
+                        let batch = tx.catchup_batches.pop_front().expect("checked front");
+                        if let Some(track) = self.host_peers_by_addr.get_mut(&tx.peer)
+                            && tick > track.last_sent_tick
+                        {
+                            track.last_sent_tick = tick;
+                        }
+                        self.enqueue_peer_message(
+                            transport,
+                            &tx.peer,
+                            WireMessage::TickBatch(batch),
+                        );
+                        if !self.host_peers_by_addr.contains_key(&tx.peer) {
+                            break;
+                        }
+                    }
+                    if tx.catchup_batches.is_empty() {
+                        completed.push(sid);
+                        continue;
+                    }
                 }
             }
 
@@ -2932,13 +2983,85 @@ impl LockstepNode {
         Ok(())
     }
 
+    fn queue_peer_resync_request<T: Transport>(&mut self, transport: &mut T, reason: ResyncReason) {
+        self.peer_pending_resync = Some((self.session.epoch, reason, self.session.current_tick));
+        self.flush_peer_to_host(transport);
+    }
+
+    fn queue_peer_snapshot_complete_ack<T: Transport>(
+        &mut self,
+        transport: &mut T,
+        snapshot_id: SnapshotId,
+        total_chunks: u32,
+    ) {
+        self.peer_pending_snapshot_ack = Some((self.session.epoch, snapshot_id, total_chunks));
+        self.flush_peer_to_host(transport);
+    }
+
     fn flush_peer_to_host<T: Transport>(&mut self, transport: &mut T) {
         let Some(host_addr) = self.host_addr.clone() else {
             return;
         };
+        if let Some((epoch, snapshot_id, received_chunks)) = self.peer_pending_snapshot_ack {
+            if epoch != self.session.epoch {
+                self.peer_pending_snapshot_ack = None;
+            } else {
+                match transport.send(
+                    &host_addr,
+                    WireMessage::SnapshotAck {
+                        epoch,
+                        snapshot_id,
+                        received_chunks,
+                        complete: true,
+                    },
+                ) {
+                    Ok(()) => {
+                        self.peer_pending_snapshot_ack = None;
+                    }
+                    Err(TransportError::Backpressure(_)) => return,
+                    Err(_) => {
+                        if !transport.connected_peers().contains(&host_addr) {
+                            self.peer_pending_snapshot_ack = None;
+                        }
+                        return;
+                    }
+                }
+            }
+        }
+        if let Some((epoch, reason, last_known_tick)) = self.peer_pending_resync {
+            if epoch != self.session.epoch {
+                self.peer_pending_resync = None;
+            } else {
+                match transport.send(
+                    &host_addr,
+                    WireMessage::RequestSnapshot {
+                        epoch,
+                        reason,
+                        last_known_tick,
+                    },
+                ) {
+                    Ok(()) => {
+                        self.peer_pending_resync = None;
+                    }
+                    Err(TransportError::Backpressure(_)) => return,
+                    Err(_) => {
+                        if !transport.connected_peers().contains(&host_addr) {
+                            self.peer_pending_resync = None;
+                        }
+                        return;
+                    }
+                }
+            }
+        }
         while let Some(msg) = self.peer_outbound.pop_front() {
             match transport.send(&host_addr, msg.clone()) {
-                Ok(()) => {}
+                Ok(()) => {
+                    if let WireMessage::SubmitCommand { seq, .. } = msg
+                        && let Some(sent_tick) = self.peer_in_flight_seqs.get_mut(&seq)
+                    {
+                        *sent_tick = Some(self.session.current_tick);
+                    }
+                }
                 Err(TransportError::Backpressure(_)) => {
                     self.peer_outbound.push_front(msg);
                     break;
@@ -2947,6 +3070,8 @@ impl LockstepNode {
                     // Preserve un-sent message only if still connected; otherwise clear.
                     if transport.connected_peers().contains(&host_addr) {
                         self.peer_outbound.push_front(msg);
+                    } else if let WireMessage::SubmitCommand { seq, .. } = msg {
+                        self.peer_in_flight_seqs.remove(&seq);
                     }
                     break;
                 }
@@ -3009,14 +3134,7 @@ impl LockstepNode {
                 }
                 if !self.resync_requested {
                     self.resync_requested = true;
-                    let _ = self.enqueue_peer_to_host(
-                        transport,
-                        WireMessage::RequestSnapshot {
-                            epoch: self.session.epoch,
-                            reason: ResyncReason::DriftDetected,
-                            last_known_tick: self.session.current_tick,
-                        },
-                    );
+                    self.queue_peer_resync_request(transport, ResyncReason::DriftDetected);
                 }
             }
         } else if fp_tick > self.session.current_tick {
