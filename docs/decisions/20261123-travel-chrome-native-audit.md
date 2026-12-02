@@ -161,7 +161,7 @@ the 1.91 disassembly and the oracle tour (`cache/ui-oracle-tour-20261122`).
      comes back fails this test.
    - The pixel test compares the whole frame against the banner plus the
      expected native cells, so a label painted inside a sprite also fails.
-   - `neighborhood_shell::magic_town_bar_is_native_through_the_shell_with_move_in_latch_and_credits_music`
+   - `neighborhood_shell::bar_and_credits::magic_town_bar_is_native_through_the_shell_with_move_in_latch_and_credits_music`
      checks the whole composited shell frame. It must equal the map,
      rendered independently with the shell's options, under the native
      chrome, so a shell-drawn button, badge or chip anywhere fails, on the
