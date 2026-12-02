@@ -10448,82 +10448,85 @@ fn pure_const_bool_lit(expr: &V2Expr) -> Option<bool> {
     }
 }
 
-/// Inspects comment/string-stripped `.air` code in a `raw { ... }` block and returns:
-/// `(defined_labels, external_target_labels, has_numeric_jump)`.
+/// Inspects a `raw { ... }` block using the `.air` parser and returns:
+/// `(defined_labels, external_target_labels, has_unresolved_jump)`.
+/// Handles `@label`, bare `label:` / `-> true: label`, `raw(N)`, and numeric node targets;
+/// falls back conservatively to `has_unresolved_jump = true` if parsing fails on raw code that
+/// contains `->` or `goto`.
 fn analyze_raw_air_jumps(code: &str) -> (Vec<String>, Vec<String>, bool) {
-    let clean = air_code_only(code);
-    let bytes = clean.as_bytes();
-    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    use crate::ast::{Item as AirItem, Stmt as AirStmt, Target as AirTarget};
+
+    let wrapped = format!("tree 4096 \"__raw_init_check\" {{\n{code}\n}}\n");
+    let Ok(module) = crate::parser::parse_module(&wrapped) else {
+        let clean = air_code_only(code);
+        let conservative = clean.contains("->") || clean.contains("goto");
+        return (Vec::new(), Vec::new(), conservative);
+    };
+    let Some(AirItem::Tree(tree)) = module.items.first() else {
+        return (Vec::new(), Vec::new(), false);
+    };
     let mut defined: BTreeSet<String> = BTreeSet::new();
     let mut refs: Vec<String> = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'@' {
-            let start = i + 1;
-            let mut end = start;
-            while end < bytes.len() && is_word(bytes[end]) {
-                end += 1;
-            }
-            if end > start {
-                let label = clean[start..end].to_owned();
-                let mut k = end;
-                while k < bytes.len() && bytes[k].is_ascii_whitespace() {
-                    k += 1;
+    let mut has_unresolved = false;
+
+    fn visit_target(t: &AirTarget, refs: &mut Vec<String>, has_unresolved: &mut bool) {
+        match t {
+            AirTarget::Label(lbl) => refs.push(lbl.clone()),
+            AirTarget::Node(_) | AirTarget::Raw(_) => *has_unresolved = true,
+            AirTarget::ReturnTrue | AirTarget::ReturnFalse | AirTarget::Error => {}
+        }
+    }
+
+    fn walk_air(
+        stmts: &[AirStmt],
+        defined: &mut BTreeSet<String>,
+        refs: &mut Vec<String>,
+        has_unresolved: &mut bool,
+    ) {
+        for s in stmts {
+            match s {
+                AirStmt::Label { name, .. } => {
+                    defined.insert(name.clone());
                 }
-                if k < bytes.len() && bytes[k] == b':' {
-                    defined.insert(label);
-                } else {
-                    refs.push(label);
+                AirStmt::RawOp { branches, .. } => {
+                    visit_target(&branches.on_true, refs, has_unresolved);
+                    visit_target(&branches.on_false, refs, has_unresolved);
                 }
-                i = end;
-                continue;
+                AirStmt::Primitive {
+                    branches: Some(branches),
+                    ..
+                }
+                | AirStmt::Call {
+                    branches: Some(branches),
+                    ..
+                } => {
+                    visit_target(&branches.on_true, refs, has_unresolved);
+                    visit_target(&branches.on_false, refs, has_unresolved);
+                }
+                AirStmt::Return { target, .. } => {
+                    visit_target(target, refs, has_unresolved);
+                }
+                AirStmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    walk_air(then_body, defined, refs, has_unresolved);
+                    walk_air(else_body, defined, refs, has_unresolved);
+                }
+                AirStmt::While { body, .. }
+                | AirStmt::Loop { body, .. }
+                | AirStmt::Block { body, .. } => {
+                    walk_air(body, defined, refs, has_unresolved);
+                }
+                _ => {}
             }
         }
-        i += 1;
     }
+
+    walk_air(&tree.body, &mut defined, &mut refs, &mut has_unresolved);
     let external: Vec<String> = refs.into_iter().filter(|l| !defined.contains(l)).collect();
-    let skip_ws = |mut idx: usize| {
-        while idx < bytes.len() && bytes[idx].is_ascii_whitespace() {
-            idx += 1;
-        }
-        idx
-    };
-    let mut has_numeric = false;
-    let mut j = 0;
-    while j < bytes.len() && !has_numeric {
-        if bytes[j] == b'-' && j + 1 < bytes.len() && bytes[j + 1] == b'>' {
-            let k = skip_ws(j + 2);
-            if k < bytes.len() && bytes[k].is_ascii_digit() {
-                has_numeric = true;
-            }
-            j += 2;
-            continue;
-        }
-        if is_word(bytes[j]) {
-            let start = j;
-            while j < bytes.len() && is_word(bytes[j]) {
-                j += 1;
-            }
-            let word = &clean[start..j];
-            if word == "goto" {
-                let k = skip_ws(j);
-                if k < bytes.len() && bytes[k].is_ascii_digit() {
-                    has_numeric = true;
-                }
-            } else if matches!(word, "true" | "false" | "error") {
-                let k = skip_ws(j);
-                if k < bytes.len() && bytes[k] == b':' {
-                    let t = skip_ws(k + 1);
-                    if t < bytes.len() && bytes[t].is_ascii_digit() {
-                        has_numeric = true;
-                    }
-                }
-            }
-            continue;
-        }
-        j += 1;
-    }
-    (defined.into_iter().collect(), external, has_numeric)
+    (defined.into_iter().collect(), external, has_unresolved)
 }
 
 /// The first read of `name` that is not definitely preceded by an initialization on all
@@ -11596,10 +11599,15 @@ pub(crate) fn first_unassigned_read(
                     }
                     invalidate_mutated_flags(s, flags);
                 }
-                // A `defer` body runs when its scope ends (in reverse registration / LIFO order).
+                // A `defer` body runs when its scope ends (in reverse registration / LIFO order),
+                // after subsequent statements and newer `defer` blocks in `list[i + 1..]`, so
+                // invalidate any flag mutated after registration before checking `body`.
                 V2Stmt::Defer { body, .. } => {
                     let mut events = Vec::new();
                     let mut sub_flags = flags.clone();
+                    for later in &list[i + 1..] {
+                        invalidate_mutated_flags(later, &mut sub_flags);
+                    }
                     let mut defer_breaks = UnwrittenBreaks::new();
                     let defer_cx = Cx {
                         defer_read: None,

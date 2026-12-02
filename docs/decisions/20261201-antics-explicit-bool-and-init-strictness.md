@@ -193,8 +193,8 @@ baseline = `v44` from PR #639):
 - **Round 1 (`gpt-6.2-sol`, `high`):** Reported 3 P1, 4 P2, and 1 P3 findings — all fixed with
   regression tests in `v2_18_explicit_bool_and_init_strictness`:
   - **P1 (raw jumps & comments):** Replaced token-substring `RawAir` write credit with structured
-    `RawBypass` tracking (`analyze_raw_air_jumps` over `air_code_only`) so raw jumps taken while a
-    local is uninitialized cannot skip subsequent writes and raw comments cannot initialize locals.
+    `RawBypass` tracking (`analyze_raw_air_jumps`) so raw comments cannot initialize locals and
+    uninitialized raw jumps cannot skip subsequent writes.
   - **P1 (LIFO `defer` order):** Replaced single-slot `deferred_read`/`deferred_def_write` with a
     registration-ordered `defers` stack evaluated in LIFO order (`effective_defer_read`).
   - **P1 (shadowed `for` / `if let Some` / closure bindings):** Shadowed outer `name` inside
@@ -212,3 +212,14 @@ baseline = `v44` from PR #639):
     are marked `Applicability::MaybeIncorrect`.
   - **P3 (ADR accuracy):** Aligned Section 2.1 with compiler behavior on `let _ = self.void_fn();`
     and `raw { }` trees inside `-> bool`.
+- **Round 2 (final verification — `claude-opus-5-5`, `high`):** Verified 6/8 Round 1 fixes and
+  identified 2 remaining P1 edge cases + 1 P3 doc polish — all fixed with regression tests in
+  `v2_18_explicit_bool_and_init_strictness`:
+  - **F1 (P1 — stale flag facts in `defer` bodies):** Invalidated flags mutated by subsequent
+    statements and newer `defer` blocks (`list[i + 1..]`) before checking each `defer` body.
+  - **F2 (P1 — bare labels & `raw(N)` jump targets):** Replaced byte scanning in
+    `analyze_raw_air_jumps` with the `.air` parser (`crate::parser::parse_module`) inspecting
+    `Stmt::Label` and `Target::{Label, Node, Raw}` directly (with conservative fallback on parse
+    failure), covering `@label`, bare `label:`, `raw(N)`, and numeric targets uniformly.
+  - **F3 (P3 — ADR wording):** Aligned Round 1 & Round 2 summary with the `.air`-parser-backed
+    `analyze_raw_air_jumps` fix.

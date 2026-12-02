@@ -958,3 +958,103 @@ object "Derived Void Hook" from BaseBoolHook {{
         "byte-changing bool call fold must be MaybeIncorrect, not MachineApplicable: {sep:#?}"
     );
 }
+
+#[test]
+fn review_round2_regressions_defer_mutated_flags_and_bare_or_raw_jump_targets() {
+    // F1 (P1): `defer` runs at scope exit, so flags mutated after registration (either by a
+    // later statement or by a newer `defer`) must NOT guard an uninitialized read inside `defer`.
+    let defer_mutated_flag_stmt = wrap_obj(
+        r#"    #[bhav(id = 4300)]
+    fn f(&mut self) {
+        let x: i16;
+        let mut ok = Rel::from_me().try_get(&mut x);
+        'b: {
+            defer {
+                if ok {
+                    self.n = x;
+                }
+            }
+            ok = true;
+        }
+    }"#,
+    );
+    let err = compile_err(&defer_mutated_flag_stmt);
+    assert!(
+        err.contains("may be read before it is initialized"),
+        "flag mutated after defer registration must fail: {err}"
+    );
+
+    let defer_mutated_flag_newer_defer = wrap_obj(
+        r#"    #[bhav(id = 4300)]
+    fn f(&mut self) {
+        let x: i16;
+        let mut ok = Rel::from_me().try_get(&mut x);
+        'b: {
+            defer {
+                if ok {
+                    self.n = x;
+                }
+            }
+            defer {
+                ok = true;
+            }
+        }
+    }"#,
+    );
+    let err = compile_err(&defer_mutated_flag_newer_defer);
+    assert!(
+        err.contains("may be read before it is initialized"),
+        "flag mutated in newer defer must fail: {err}"
+    );
+
+    // Unmutated flag still validly guards a deferred read.
+    let defer_unmutated_flag = wrap_obj(
+        r#"    #[bhav(id = 4300)]
+    fn f(&mut self) {
+        let x: i16;
+        let ok = Rel::from_me().try_get(&mut x);
+        'b: {
+            defer {
+                if ok {
+                    self.n = x;
+                }
+            }
+            self.m = 1;
+        }
+    }"#,
+    );
+    let _ = compile_ok(&defer_unmutated_flag);
+
+    // F2 (P1): Bare labels (`after:` / `-> true: after`) and `raw(N)` targets in `raw { ... }`
+    // must be rejected when they skip initialization.
+    let raw_bare_label_skip = wrap_obj(
+        r#"    #[bhav(id = 4300)]
+    fn f(&mut self) {
+        let x: i16;
+        raw { expr(temp[0] == 1) -> true: after, false: true; }
+        x = 5;
+        raw { after: temp[1] := 1; }
+        self.n = x;
+    }"#,
+    );
+    let err = compile_err(&raw_bare_label_skip);
+    assert!(
+        err.contains("may be read before it is initialized"),
+        "bare label raw jump skipping init must fail: {err}"
+    );
+
+    let raw_numeric_target_skip = wrap_obj(
+        r#"    #[bhav(id = 4300)]
+    fn f(&mut self) {
+        let x: i16;
+        raw { expr(temp[0] == 1) -> true: raw(2), false: true; }
+        x = 5;
+        self.n = x;
+    }"#,
+    );
+    let err = compile_err(&raw_numeric_target_skip);
+    assert!(
+        err.contains("may be read before it is initialized"),
+        "raw(N) jump skipping init must fail: {err}"
+    );
+}
