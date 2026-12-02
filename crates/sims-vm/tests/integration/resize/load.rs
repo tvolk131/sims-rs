@@ -1,0 +1,819 @@
+//! The resize, the clear, the arrays, the type table, the objects, the people, the controllers, the rooms and the household.
+
+use super::*;
+
+/// The original shrinks the lot it is holding from 64 tiles to the Goth
+/// house's 52 before it reads the house's objects, and that creates all
+/// 141 lot-wide controllers on a lot that holds only the two indicators.
+///
+/// A capture of the original at the moment the resize returns, taken by
+/// the old prototype's harness, was compared with this state outside the
+/// repository; the capture is private. What was equal: all 141
+/// controllers (GUID, the 72 data words, temps, attributes, last result,
+/// every frame's tree, node, stack object, parameters and locals, the
+/// registry word and the position), the 64 globals, both game random
+/// streams, the tick, the lot size, the registration order, the objects
+/// waiting for removal, the scheduler cursor, the funds, and the instance
+/// lists.
+///
+/// What was not equal belongs to the game that was running, not to the
+/// house or the install: the two indicators' creation stamp and how far
+/// into their sleep they were, the C runtime stream, and six type
+/// attribute words. With those copied from the capture's state at the
+/// start of the resize, the two indicators matched as well. The capture
+/// has nothing to compare `World`'s other fields with.
+///
+/// The digests are of our own state, as built here. Snapshot format 8
+/// added fields in the middle of the encoding; `format_7_bytes` writes the
+/// state without them, and every state in this file that was pinned under
+/// format 7 is checked against that digest too ([`pinned`]). Snapshot format 7 added
+/// the frame storage and the list of fires, and the indicators the lot
+/// starts with now draw from the C runtime stream; `format_6_bytes` says
+/// how the encoding is shown to be the state pinned under format 6
+/// otherwise. Snapshot format 6 added
+/// the lot's rooms at the end of the encoding, which are empty here: four
+/// zero bytes. Without them the encoding hashes to the digest pinned under
+/// format 5. Format 5 had added two fields (the multi-tile links and the
+/// skeleton files read), both empty here; without those two bytes as well
+/// the encoding still hashes to the digest pinned under format 4, which in
+/// turn was the format 3 state that comparison was made on plus three
+/// bytes.
+#[test]
+fn the_goth_house_resize_creates_the_controllers() {
+    const PINNED: &str = "819756c776e4f4517e5b43c2c81ecb448815c9bcaebee79209964b873526119b";
+    const PINNED_7: &str = "041741b9964e5afb8d11370b056cadbc9fd1a573bfd0ab4dc219d194a5e6c411";
+
+    const FORMAT_6: &str = "0bcd63b82873b11b2fdc9a5c2e964410b2ea2afa50bf2abe09ab456b092f3c92";
+    const FORMAT_5: &str = "fc89c0a0ccde594eb06675a096f685d76a8dd69ec0dd18d2126dcdce7e7fa7ce";
+    const FORMAT_4: &str = "72c502a09a31deb7fa65e1904a8e339265d239710cf1253b1f5f5a2d0062a229";
+    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
+        eprintln!("SIMS_INSTALL not set; skipping");
+        return;
+    };
+    let (world, created) = resized(std::path::Path::new(&root));
+    assert_eq!(created, (3..=143).collect::<Vec<u16>>());
+    assert_eq!(world.order, (1..=143).rev().collect::<Vec<u16>>());
+    assert_eq!((world.size, world.ticks), (52, 88444));
+    assert_eq!(world.removals.len(), 2);
+    assert_eq!(world.indicators, [1, 2]);
+    // Every controller is asleep in a tree, counted down by the scheduler
+    // or by itself, and marked ready.
+    for id in &created {
+        let object = &world.objects[id];
+        assert!(object.stack.len() >= 2, "object {id}");
+        assert_eq!(object.flags() & 1, 1, "object {id}");
+    }
+    pinned(&world, PINNED, PINNED_7);
+    assert_eq!(format_6(&world, 0), FORMAT_6);
+    assert_eq!(format_5(&world, 0), FORMAT_5);
+    let encoded = format_6_bytes(&world, 0);
+    let (old, new) = encoded.split_at(encoded.len() - 6);
+    assert_eq!((digest(old).as_str(), new), (FORMAT_4, &[0; 6][..]));
+    // The run is deterministic.
+    let (again, _) = resized(std::path::Path::new(&root));
+    assert_eq!(again.encode(), world.encode());
+}
+
+/// Load step 5: the original then removes every object on the lot, the
+/// two indicators first and then the head of the registration list until
+/// it is empty. Eighteen of the 141 controllers have a Reset tree, which
+/// runs as each is deleted.
+///
+/// A capture of the original at the moment the clear returns, taken by
+/// the old prototype's harness, was compared with this state outside the
+/// repository; the capture is private. What was equal: no objects and an
+/// empty registration list, the tick, the lot size, the 64 globals, both
+/// game random streams, the two IDs still queued for removal, the
+/// scheduler cursor, the funds, the indicator references (both 0), the one
+/// instance list (kept, and empty), and the type attribute records' GUIDs,
+/// order and lengths.
+///
+/// What was not equal belongs to the game that was running: the C runtime
+/// stream, and the same six type attribute words as when the resize
+/// returns. With those copied from the capture into the lot before the
+/// resize, they were equal too, so no Reset tree changes either. The
+/// capture has nothing to compare `World`'s other fields with, the
+/// leftover type table among them.
+///
+/// Snapshot format 7 changed the encoding again; `format_6_bytes` says how
+/// this state is shown to be the one pinned under format 6.
+///
+/// The digest is of our own state, as built here. It is the state pinned
+/// under snapshot format 4, the one that comparison was made on, plus the
+/// two bytes of format 5's new fields and the four of format 6's, which
+/// are all empty here.
+#[test]
+fn the_goth_house_clear_removes_every_object() {
+    const PINNED: &str = "5893437d45ac7683f04682ff556b863ba1789440ba5f600ea6910505cba469cc";
+    const PINNED_7: &str = "1c0600774ae59cb72770086809c94d54b65fd747e09fb5ddf79b7b62b675e8a6";
+
+    const FORMAT_6: &str = "4f0b7439a1379c998d885eb10f2a12c0cb887c29d08524a6600d80da7c7486e7";
+    const FORMAT_5: &str = "b97f264759c4f6be2b3a356bb7a55bbdb662f2b0fdd80f1e87f613522362cae0";
+    const FORMAT_4: &str = "ee03713bb263459d92b0359743f94c5c6c582951ae3eda24a2b066c0729ef906";
+    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
+        eprintln!("SIMS_INSTALL not set; skipping");
+        return;
+    };
+    with_goth(std::path::Path::new(&root), |_, interpreter, world, _| {
+        world.clear_family().unwrap();
+        let before = world.clone();
+        let removed = interpreter.clear(world).unwrap();
+        let mut expected = vec![1, 2];
+        expected.extend((3..=143).rev());
+        assert_eq!(removed, expected);
+        assert!(world.objects.is_empty() && world.order.is_empty());
+        assert_eq!(world.indicators, [0, 0]);
+        assert_eq!(world.removals, before.removals);
+        assert_eq!(world.globals, before.globals);
+        assert_eq!(world.type_attributes, before.type_attributes);
+        assert_eq!(
+            (world.global_rng, world.lot_rng, world.crt_rng),
+            (before.global_rng, before.lot_rng, before.crt_rng)
+        );
+        assert_eq!((world.size, world.ticks), (52, 88444));
+        assert!(world.instances.values().all(Vec::is_empty));
+        pinned(world, PINNED, PINNED_7);
+        assert_eq!(format_6(world, 0), FORMAT_6);
+        assert_eq!(format_5(world, 0), FORMAT_5);
+        let encoded = format_6_bytes(world, 0);
+        let (old, new) = encoded.split_at(encoded.len() - 6);
+        assert_eq!((digest(old).as_str(), new), (FORMAT_4, &[0; 6][..]));
+        // The original clears the lot again before it reads the saved
+        // objects. On an empty lot that does nothing.
+        assert_eq!(interpreter.clear(world), Ok(vec![]));
+        pinned(world, PINNED, PINNED_7);
+    });
+}
+
+/// Load steps 6a and 6b: the lot arrays are read, and the saved floor and
+/// wall IDs renumbered. The Goth house saves its floors as bytes and its
+/// walls as 8 bytes a cell, which are widened to the lot's 2 and 14.
+///
+/// A capture of the original taken when it enters the function that reads
+/// the type table and the objects (0x43fc02), so after both steps, was
+/// compared with this state outside the repository; the capture is
+/// private. It holds the cells inside the lot's 52 tiles of the terrain
+/// heights, both levels' floors, walls, object grid and flags, the pool
+/// and the water. All were equal to arrays 0, 1, 2, 3, 8, 101, 102, 103,
+/// 108, 9 and 10 here. So the renumbering changes nothing in this house,
+/// as it does here: both maps are empty and no cell holds an ID it covers.
+///
+/// Outside the 52 tiles that capture holds nothing. A later trace of the
+/// same load saved pages of the game's memory at each stop. At the entry
+/// of load step 10 (0x442659), which is after these steps and after no
+/// step that writes these arrays, they hold every cell of both levels'
+/// flags, of the ground level's object grid, of the pool and of the
+/// water; the 688 to 1136 cells outside the 52 tiles of the heights, the
+/// floors, the upper level's object grid and both levels' walls; and at
+/// the end of the load every cell of both levels' walls. All of those
+/// were equal to the arrays here. One correction came of it: the ground
+/// level's walls outside the 52 tiles are not zero in the original. Each
+/// cell there has the bytes of a bare lot's cell, which the held lot had
+/// before the load and which is also what the house saved there.
+///
+/// Not compared, because neither holds them: arrays 4, 6 and 7 (ground
+/// and grass). The digest is of our own arrays. With the ground level's
+/// wall cells outside the 52 tiles zeroed, the arrays hash to the digest
+/// pinned before that correction.
+#[test]
+fn the_goth_house_arrays_are_read_and_nothing_is_renumbered() {
+    const PINNED: &str = "d21e8dd484bde265d6fa0bcc23e0da12f9aa3cc83910da49cc49fe5ac6cbc0dd";
+    const ZEROED: &str = "023361585d1b6644d33928f33039ef73c33e347e3c01c81cc3a8b0004ddcb1f3";
+    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
+        eprintln!("SIMS_INSTALL not set; skipping");
+        return;
+    };
+    with_goth(
+        std::path::Path::new(&root),
+        |house, interpreter, world, _| {
+            world.clear_family().unwrap();
+            interpreter.clear(world).unwrap();
+            assert_eq!(house.version(), Some(62));
+            world.read_arrays(&house.arrays, 62).unwrap();
+            assert_eq!(world.arrays.len(), 14);
+            for (id, stride) in [(1, 2), (101, 2), (2, 14), (102, 14)] {
+                let (saved, read) = (&house.arrays[&id], &world.arrays[&id]);
+                assert_eq!(read.stride, stride);
+                // A cell inside the lot's size holds the saved bytes,
+                // widened; one outside holds what a bare lot holds.
+                for (x, y) in [(0, 0), (26, 28), (51, 51), (52, 0), (63, 63)] {
+                    let (saved, read) = (saved.cell(x, y).unwrap(), read.cell(x, y).unwrap());
+                    // A floor byte becomes a word. A wall keeps its first
+                    // two bytes and its other six become words.
+                    let keep = if stride == 14 { 2 } else { 0 };
+                    let mut wide = saved[..keep].to_vec();
+                    wide.extend(saved[keep..].iter().flat_map(|&byte| [byte, 0]));
+                    if x < 52 && y < 52 {
+                        assert_eq!(read, wide, "array {id}");
+                    } else if id == 2 {
+                        // The held lot's own cell, which is also what
+                        // the house saved there.
+                        assert_eq!(read, sims_sim::load::BARE_GROUND_WALL);
+                        assert_eq!(read, wide);
+                    } else {
+                        assert!(read.iter().all(|&byte| byte == 0), "array {id}");
+                    }
+                }
+            }
+            // Both maps are in the file, and empty.
+            assert_eq!(house.floor_map.as_deref(), Some(&[][..]));
+            assert_eq!(house.wall_map.as_deref(), Some(&[][..]));
+            let before = world.arrays.clone();
+            let changed = world
+                .renumber_surfaces(
+                    house.floor_map.as_deref(),
+                    house.wall_map.as_deref(),
+                    &Default::default(),
+                )
+                .unwrap();
+            assert_eq!(changed, 0);
+            assert_eq!(world.arrays, before);
+            // Each array's ID and cell size as two bytes each, then its
+            // cells.
+            let arrays = |world: &World| {
+                let mut arrays = Vec::new();
+                for (id, array) in &world.arrays {
+                    arrays.extend(id.to_le_bytes());
+                    arrays.extend((array.stride as u16).to_le_bytes());
+                    arrays.extend(&array.data);
+                }
+                digest(&arrays)
+            };
+            assert_eq!(arrays(world), PINNED);
+            assert_eq!(arrays(&with_zeroed_outer_walls(world)), ZEROED);
+        },
+    );
+}
+
+/// The type table read marks 77 of the Goth house's 113 saved types as
+/// changed since the save.
+///
+/// Only three of those were compared with the original. A capture taken
+/// after the original had read this table shows, for the three Goths'
+/// own types (saved IDs 111 to 113), an Init signature of 20, the changed
+/// flag set, and a Main signature never worked out. The first two are
+/// asserted here; the third is why [`Interpreter::type_changed`] does not
+/// need Main when Init differs. Nothing was compared for the other 110
+/// types or the rebuilt table.
+#[test]
+fn the_goth_house_type_table_marks_the_changed_types() {
+    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
+        eprintln!("SIMS_INSTALL not set; skipping");
+        return;
+    };
+    with_goth(
+        std::path::Path::new(&root),
+        |house, interpreter, world, _| {
+            world.clear_family().unwrap();
+            interpreter.clear(world).unwrap();
+            world.read_arrays(&house.arrays, 62).unwrap();
+            world
+                .renumber_surfaces(Some(&[]), Some(&[]), &Default::default())
+                .unwrap();
+            let before = world.clone();
+            let changed = interpreter.read_types(world, &house.types).unwrap();
+            assert_eq!((changed.len(), house.types.entries.len()), (77, 113));
+            assert_eq!(world.changed_types.len(), 77);
+            assert_eq!(world.types.len(), 113);
+            for entry in &house.types.entries {
+                assert_eq!(world.types[&entry.id], entry.guid);
+                if (111..=113).contains(&entry.id) {
+                    let definition = interpreter.catalog.object(entry.guid).unwrap();
+                    let init = interpreter
+                        .program
+                        .callback(definition, sims_vm::Callback::Init);
+                    assert_eq!(interpreter.program.signature(definition.resource, init), 20);
+                    assert!(world.changed_types.contains(&entry.guid));
+                }
+            }
+            // Nothing else on the lot moves.
+            world.types = before.types.clone();
+            world.changed_types.clear();
+            assert_eq!(world.encode(), before.encode());
+        },
+    );
+}
+
+/// Load steps 6d and 6e: the lot is cleared again, which does nothing, and
+/// the house's 245 saved objects are constructed and read.
+///
+/// A capture of the original taken when its object read (0x449c5e)
+/// returns, by the old prototype's harness, was compared with this state
+/// outside the repository; the capture is private. What was equal, for
+/// all 245 objects: the ID and GUID, the 72 data words, the temps, the
+/// attributes (their number too, which is the constructor's and for one
+/// object more than the save holds), the scheduler word, the last result,
+/// every frame's node, stack object, arguments, locals and saved primitive
+/// state, the relationships, the number of slots, and the position; and
+/// for the three people the 256 words of person data. Also equal: the
+/// registration order, the tick, the lot size, the 64 globals, both game
+/// random streams, the two IDs queued for removal, the scheduler cursor,
+/// the funds, the indicator references, the one instance list, and the
+/// arrays as in the test above. The multi-tile links were compared with
+/// another capture, of the same house four ticks after its load: all 142
+/// tiles name the same next tile.
+///
+/// One thing differed: in one frame of object 19 the capture's tree ID
+/// has bit 15 set (0x8118) where the save, and this state, have 0x118.
+/// Object 17 has the same type and thread and no such bit. The frame
+/// reader (0x4746e4) keeps bit 15 from the frame arena, which only has its
+/// first four bytes cleared after allocation (0x4750fc). Dispatch tests
+/// the bit (0x474b99), clears it and resumes at the same node (0x474b13).
+/// This test loads the file alone, which carries no arena bits.
+///
+/// The C runtime stream and six type attribute words belong to the game
+/// that was running, as in the tests above. With those copied from the
+/// capture's state at the start of the load, the stream after the read was
+/// equal to the capture's, so the people's constructors draw as many
+/// numbers here as in the original, and the type attributes were equal.
+/// That fixes how many draws there are, not what each is used for.
+///
+/// Not compared, because the capture does not hold it or `World` does
+/// not: footprints, the short after the position, the frame arena size,
+/// slot contents, dynamic sprite flags, each person's motives, queue and
+/// animations, object flags, and [`World::skeleton_files`].
+///
+/// Snapshot format 7 changed the encoding again; `format_6_bytes` says how
+/// this state is shown to be the one pinned under format 6.
+///
+/// The digest is of our own state, as built here. It differs in two ways
+/// from the state pinned under snapshot format 5, the one that comparison
+/// was made on. Format 6 added the lot's rooms at the end of the
+/// encoding, which are empty here: four zero bytes. And the ground
+/// level's wall cells outside the lot's 52 tiles now hold a bare lot's
+/// bytes, as the original's do (see the arrays test above). With those
+/// cells zeroed and without the four bytes, the encoding hashes to the
+/// digest pinned under format 5.
+#[test]
+fn the_goth_house_objects_are_constructed_and_read() {
+    const PINNED: &str = "8f448a4a8e3c7fbd295b5fe61808b392e6c16692d81efb65df9b5fbf3a7da267";
+    const PINNED_7: &str = "d6b094744f72f7bd3dfbc76c30e500dbaff86350487bf6306d2c2c2c5f4467d3";
+
+    const FORMAT_6: &str = "bda1f8eee5deabee63609ec1a2a8ea1e027161c7390b19a830bf7ed4c346c81e";
+    const FORMAT_5: &str = "1034c34e3d93c040f31b0a56f9593e7e0ec7d8d319706b0afb591e8ac6f1531f";
+    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
+        eprintln!("SIMS_INSTALL not set; skipping");
+        return;
+    };
+    with_goth_people(
+        std::path::Path::new(&root),
+        |house, interpreter, world, _, people| {
+            world.clear_family().unwrap();
+            interpreter.clear(world).unwrap();
+            world.read_arrays(&house.arrays, 62).unwrap();
+            world
+                .renumber_surfaces(
+                    house.floor_map.as_deref(),
+                    house.wall_map.as_deref(),
+                    &Default::default(),
+                )
+                .unwrap();
+            interpreter.read_types(world, &house.types).unwrap();
+            assert_eq!(interpreter.clear(world), Ok(vec![]));
+            let before = world.clone();
+            let read = interpreter
+                .read_objects(world, &house.objects, people)
+                .unwrap();
+            assert_eq!(read.objects, house.objects.order);
+            assert_eq!(world.order, house.objects.order);
+            assert_eq!(world.objects.len(), 245);
+            // Two adults and a child: both skeleton files are read, of 29
+            // bones each at 48 draws a bone, and three copies built. The
+            // rest are the three people's default interests, which draw
+            // until a value fits: 124 times from the state the stream is
+            // in here, 64 draws on from its initial state.
+            // (The boot also has the kat file, read before the load; see
+            // [`resized`].)
+            assert_eq!(world.skeleton_files.len(), 2);
+            assert_eq!(read.draws, 5 * 29 * 48 + 124);
+            let mut stream = before.crt_rng;
+            for _ in 0..read.draws {
+                stream.next_u15();
+            }
+            assert_eq!(world.crt_rng, stream);
+            let mut padded = 0;
+            for (id, object) in &world.objects {
+                let saved = &house.objects.instances[id];
+                assert_eq!(object.data, saved.data);
+                assert_eq!(object.registry_word, saved.registry_word);
+                assert!(object.attributes.len() >= 8);
+                assert!(object.attributes.starts_with(&saved.attributes));
+                padded += usize::from(object.attributes.len() > saved.attributes.len());
+                if let Some(person) = &object.person {
+                    assert_eq!((person.data.len(), object.slots.len()), (256, 6));
+                }
+            }
+            assert_eq!(padded, 1);
+            // 142 tiles in 52 groups.
+            assert_eq!(world.next_parts.len(), 90);
+            // The one instance list is of a type the house has none of.
+            assert!(world.instances.values().all(Vec::is_empty));
+            // Nothing else moves.
+            assert_eq!(world.globals, before.globals);
+            assert_eq!(world.removals, before.removals);
+            assert_eq!(world.arrays, before.arrays);
+            assert_eq!(
+                (world.global_rng, world.lot_rng),
+                (before.global_rng, before.lot_rng)
+            );
+            pinned(world, PINNED, PINNED_7);
+            assert_eq!(format_6(world, DRAWS_6), FORMAT_6);
+            assert_eq!(format_5(&with_zeroed_outer_walls(world), DRAWS_6), FORMAT_5);
+        },
+    );
+}
+
+/// Reading a person's interactions raises the action serial to the
+/// largest number among them, compared signed (0x41f320): each person's
+/// active, last and queued interactions. The Goth people's are all 0;
+/// here some are given others.
+#[test]
+fn reading_the_people_raises_the_action_serial() {
+    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
+        eprintln!("SIMS_INSTALL not set; skipping");
+        return;
+    };
+    with_goth_people(
+        std::path::Path::new(&root),
+        |house, interpreter, world, _, people| {
+            world.clear_family().unwrap();
+            interpreter.clear(world).unwrap();
+            world.read_arrays(&house.arrays, 62).unwrap();
+            world
+                .renumber_surfaces(
+                    house.floor_map.as_deref(),
+                    house.wall_map.as_deref(),
+                    &Default::default(),
+                )
+                .unwrap();
+            interpreter.read_types(world, &house.types).unwrap();
+            interpreter.clear(world).unwrap();
+            let before = world.clone();
+            let mut objects = house.objects.clone();
+            let mut persons = objects
+                .instances
+                .values_mut()
+                .filter_map(|i| i.person.as_mut());
+            persons.next().unwrap().last.uid = 7;
+            persons.next().unwrap().active.uid = -9;
+            interpreter.read_objects(world, &objects, people).unwrap();
+            assert_eq!(world.action_serial, 7);
+            // A larger serial stays.
+            *world = before.clone();
+            world.action_serial = 8;
+            interpreter.read_objects(world, &objects, people).unwrap();
+            assert_eq!(world.action_serial, 8);
+            // A queued interaction counts too.
+            *world = before;
+            let third = objects
+                .instances
+                .values_mut()
+                .filter_map(|i| i.person.as_mut())
+                .nth(2)
+                .unwrap();
+            let mut queued = third.active.clone();
+            queued.uid = 12;
+            third.queue.push(queued);
+            interpreter.read_objects(world, &objects, people).unwrap();
+            assert_eq!(world.action_serial, 12);
+        },
+    );
+}
+
+/// Load steps 8 and 9: the lot-wide controllers are reconciled among the
+/// 245 saved objects, which creates the 137 the house did not save, and
+/// the ground level's object grid is checked, which clears nothing.
+///
+/// A trace of the original loading this house, taken by the old
+/// prototype's harness, stops when the function that does both (0x43fc02)
+/// returns. That stop was compared with this state outside the repository;
+/// the trace is private. What was equal, for all 382 objects: the ID and
+/// GUID, the 72 data words, the temps, the attributes and their number,
+/// the scheduler word, the last result, every frame's node, stack object,
+/// arguments, locals and saved primitive state, the relationships, the
+/// number of slots, the position, the tile and level bytes the grid check
+/// reads (they are the position divided by 16), and the mark of an object
+/// that asked to be removed without resets; and for the three people the
+/// 256 words of person data. Also equal: the registration order, the
+/// tick, the lot size, the 64 globals, both game random streams, the four
+/// IDs queued for removal, the scheduler cursor, the funds, the indicator
+/// references, the one instance list, and inside the lot's 52 tiles the
+/// terrain heights, both levels' floors, walls, object grid and flags, the
+/// pool and the water. The trace's stop before these steps differs from
+/// this one in the 137 new objects, the global random stream and the
+/// removal queue, and in nothing else it holds: no saved object and no
+/// grid cell changes there either.
+///
+/// The object ID in each slot was compared for the 216 objects whose slot
+/// memory the trace holds at this stop or the one before, and was equal.
+/// Those hold 30 of the 32 links between objects here.
+///
+/// One thing differed, as after the object read: object 19's second frame
+/// has tree ID 0x8118 in the trace and 0x118 here, a bit left over from the
+/// heap that nothing reads (see the object read's test).
+///
+/// The C runtime stream and six type attribute words belong to the game
+/// that was running. With those copied from the trace's state at the
+/// start of the load they were equal too.
+///
+/// Not compared with the original: removing a duplicate controller and
+/// clearing a grid cell, neither of which this house needs; the slots of
+/// the other 166 objects; every cell outside the 52 tiles; and what the
+/// test above lists as not held.
+///
+/// Snapshot format 7 changed the encoding again; `format_6_bytes` says how
+/// this state is shown to be the one pinned under format 6.
+///
+/// The digest is of our own state, as built here. As in the test above,
+/// it is the state pinned under snapshot format 5, the one that comparison
+/// was made on, but for the ground level's wall cells outside the lot's
+/// 52 tiles and the four bytes of format 6's new field.
+#[test]
+fn the_goth_house_controllers_are_reconciled_and_the_grid_is_checked() {
+    const PINNED: &str = "bddc0670e658fd31dcb223e119126b69d2c2cc2d8859a285c827bbc68665373d";
+    const PINNED_7: &str = "96194b11e2e07c4f2b3f438ec82999072e335676485a077e54f0820301ca2de1";
+
+    const FORMAT_6: &str = "bc1dff5b1eb81b404163ceafe2d880abb2d796c53261c4224a04ec4048938cb8";
+    const FORMAT_5: &str = "eb2602d277834de8cca39610d6d0e19425493d7973757ec009fde8bdbe23e02a";
+    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
+        eprintln!("SIMS_INSTALL not set; skipping");
+        return;
+    };
+    with_goth_people(
+        std::path::Path::new(&root),
+        |house, interpreter, world, _, people| {
+            world.clear_family().unwrap();
+            interpreter.clear(world).unwrap();
+            world.read_arrays(&house.arrays, 62).unwrap();
+            world
+                .renumber_surfaces(
+                    house.floor_map.as_deref(),
+                    house.wall_map.as_deref(),
+                    &Default::default(),
+                )
+                .unwrap();
+            interpreter.read_types(world, &house.types).unwrap();
+            interpreter.clear(world).unwrap();
+            interpreter
+                .read_objects(world, &house.objects, people)
+                .unwrap();
+            let before = world.clone();
+            // Step 8.
+            let done = interpreter.reconcile_controllers(world).unwrap();
+            assert_eq!(done.removed, [0u16; 0]);
+            assert_eq!(done.created.len(), 137);
+            // New objects take the lowest unused IDs, so the first four
+            // fill the gaps the house left.
+            assert_eq!(done.created[..5], [4, 15, 76, 77, 247]);
+            assert_eq!(done.created[136], 382);
+            // Each goes to the head of the registration list.
+            let mut order: Vec<u16> = done.created.iter().rev().copied().collect();
+            order.extend(&before.order);
+            assert_eq!(world.order, order);
+            // The four controllers the house saved are kept as they are,
+            // and so is every other saved object.
+            let controllers = interpreter
+                .catalog
+                .objects
+                .iter()
+                .filter(|d| {
+                    let words = interpreter.program.definition(d.resource, d.chunk).unwrap();
+                    matches!(words[9], 7 | 12) && words[42] != 0
+                })
+                .count();
+            assert_eq!(controllers, 141);
+            for (id, saved) in &before.objects {
+                assert_eq!(format!("{:?}", world.objects[id]), format!("{saved:?}"));
+            }
+            // Two of the new controllers ask to be removed, as two did
+            // after the resize. The two older requests are still queued,
+            // and their IDs now name saved objects.
+            assert_eq!(before.removals, [42, 44]);
+            assert_eq!(world.removals, [42, 44, 278, 280]);
+            for id in [42, 44, 278, 280] {
+                assert_eq!(world.objects[&id].removal_skips_resets, id > 44);
+            }
+            assert_ne!(world.global_rng, before.global_rng);
+            assert_eq!(
+                (world.lot_rng, world.crt_rng),
+                (before.lot_rng, before.crt_rng)
+            );
+            assert_eq!(world.globals, before.globals);
+            assert_eq!(world.type_attributes, before.type_attributes);
+            assert_eq!(world.arrays, before.arrays);
+            // Step 9. The saved grid names objects that are elsewhere only
+            // outside the lot's 52 tiles, where the original does not
+            // look: scanning all 64 would clear eight cells.
+            let reconciled = world.clone();
+            assert_eq!(world.repair_grid(), Ok(vec![]));
+            assert_eq!(world.encode(), reconciled.encode());
+            let mut whole = world.clone();
+            whole.size = 64;
+            let outside = whole.repair_grid().unwrap();
+            assert_eq!(outside.len(), 8);
+            assert!(outside.iter().all(|r| r.tile[0] >= 52 || r.tile[1] >= 52));
+            assert_eq!(world.objects.len(), 382);
+            pinned(world, PINNED, PINNED_7);
+            assert_eq!(format_6(world, DRAWS_6), FORMAT_6);
+            assert_eq!(format_5(&with_zeroed_outer_walls(world), DRAWS_6), FORMAT_5);
+        },
+    );
+}
+
+/// The lot's rooms are worked out from its walls, and then load steps 10
+/// to 12 run: every object is given its room and asked its function 7,
+/// the rooms are counted, the removal queue is emptied, and the Goth
+/// family is selected.
+///
+/// A trace of the original loading this house, taken by the old
+/// prototype's harness, stops at the entry and the return of step 10
+/// (0x442659), at the entry and the return of step 11 (0x428679) and when
+/// step 12's funds setter (0x46d8dc) returns. Each stop was compared with
+/// this state at the same moment, outside the repository; the trace is
+/// private.
+///
+/// *The rooms.* Equal: the 11 room IDs; how many tiles each room lists;
+/// the listed tiles, in order, of the 8 rooms whose tile memory the trace
+/// holds (1, 2, 4, 1025 to 1029); the room of every tile of the upper
+/// level in the 32 columns the trace holds at the entry of step 10; the
+/// number of split tiles; whether each room is outdoors; and every cell
+/// of both levels' tile flags, which the rebuild leaves as the house
+/// saved them. The room of every tile of both levels,
+/// all 64 columns, was compared with the trace's memory at the end of the
+/// load and was equal; the trace's room list is the same there as at the
+/// entry of step 10, so the maps are taken to be the same too. An empty
+/// lot of 52 tiles partitions here into two rooms that list as many tiles
+/// as the two rooms the trace has before the rebuild.
+///
+/// *Step 10.* The trace asks function 7 of all 382 objects in
+/// registration order. The 62 whose thread it touches are the 62 that
+/// have a function 7 tree here, in the same order. No data word changes
+/// in the trace, and none here: the room worked out for each of the 382
+/// objects is the room the house saved. Afterwards all the fields listed
+/// for the test above are equal for all 382 objects, the last result
+/// included, and so are the globals, the random streams and the arrays.
+///
+/// *The room count.* Equal for all 11 rooms, at the entry of step 11:
+/// the twelve counts (half tiles, covered half tiles, objects, window
+/// light, lamp light, the sum of data word 39, impact, good things, the
+/// two categories, walls and covered walls), the lights and the people,
+/// the score and the light bit for bit, whether the room is outdoors and
+/// whether it is a pool, and the mark that it waits. Equal: the levels
+/// that wait (none), the lot's outdoor sum and outdoor score bit for bit,
+/// and global 27, the indoor area, which is 204. The trace has no stop
+/// between the two room updates the original makes here, so the state
+/// after the first of them is not compared.
+///
+/// *Steps 11 and 12.* Equal after each: the same fields, the removal
+/// queue (empty), and after step 12 the globals (9 becomes 5 and 13
+/// becomes 2542), the funds, the selected family's ID and its six magic
+/// words.
+///
+/// What differed: object 19's second frame, as in the tests above. The C
+/// runtime stream and six type attribute words belong to the game that
+/// was running, and were equal once copied from the trace's start.
+///
+/// Not compared with the original, because the trace does not hold it:
+/// the listed tiles of rooms 0, 3 and 1024; which room each triangle of a
+/// split tile has; the room of an object on a split tile, which this
+/// house has none of; room fields 2 and 3 as scripts read them, which no
+/// tree reads here; and global 10 being written, since the house saved
+/// its own number there. Not modeled, so not compared: which rooms know
+/// they have people in them, and the lighting of the tiles.
+///
+/// Snapshot format 7 changed the encoding again; `format_6_bytes` says how
+/// this state is shown to be the one pinned under format 6.
+///
+/// The digests are of our own state, as built here.
+#[test]
+fn the_goth_house_gets_its_rooms_and_its_household() {
+    const COUNTED: &str = "32e87085a0f2b6f4118ec0c252c2d60244fe59b147b1df0313076509c0e940d1";
+    const COUNTED_7: &str = "97538352ea5c303dcbde81685a3c8b3bd769c4f7c76f5cbcaae261556dae1518";
+    const SELECTED: &str = "df7beddf55ca287f181abd48574a8f72fb55a5f0d07c9ff8939e345b13175ac9";
+    const SELECTED_7: &str = "b8926c8537b9d368b280b4cf630b16eb0961f7fc787d81bffcedd1f316e282e5";
+    const COUNTED_6: &str = "50725dcfbbbd1b6aebcd72598e419cc8ae9e315546cd6f7f0d6a7cd3c97a7734";
+    const SELECTED_6: &str = "961a16756c0f8b3d729e3d7a2d01a901a24fe1d9689f65d1a7f087ed1a6907bc";
+    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
+        eprintln!("SIMS_INSTALL not set; skipping");
+        return;
+    };
+    let root = std::path::Path::new(&root);
+    let install = Install::detect(root).unwrap();
+    let neighborhood = Neighborhood::open(&install.file("UserData").unwrap()).unwrap();
+    with_goth_people(root, |house, interpreter, world, _, people| {
+        world.clear_family().unwrap();
+        interpreter.clear(world).unwrap();
+        world.read_arrays(&house.arrays, 62).unwrap();
+        world
+            .renumber_surfaces(
+                house.floor_map.as_deref(),
+                house.wall_map.as_deref(),
+                &Default::default(),
+            )
+            .unwrap();
+        interpreter.read_types(world, &house.types).unwrap();
+        interpreter.clear(world).unwrap();
+        interpreter
+            .read_objects(world, &house.objects, people)
+            .unwrap();
+        interpreter.reconcile_controllers(world).unwrap();
+        world.repair_grid().unwrap();
+        world.finish_object_read();
+        // The rooms. The rebuild changes no array: the flags it works
+        // out are the flags the house saved, also outside the lot's size.
+        let before = world.clone();
+        world.rebuild_rooms().unwrap();
+        assert_eq!(world.arrays, before.arrays);
+        let rooms = &world.rooms;
+        let ids: Vec<i16> = rooms.rooms.keys().copied().collect();
+        assert_eq!(ids, [0, 1, 2, 3, 4, 1024, 1025, 1026, 1027, 1028, 1029]);
+        let outdoors: Vec<i16> = ids
+            .iter()
+            .copied()
+            .filter(|id| rooms.rooms[id].outdoors)
+            .collect();
+        // The three single triangles upstairs count as outdoors.
+        assert_eq!(outdoors, [0, 1024, 1027, 1028, 1029]);
+        assert_eq!(rooms.halves.len(), 7);
+        assert!(rooms.rooms.values().all(|room| room.dirty));
+        // Every tile inside the lot's size has a room or is split, and no
+        // tile outside it has.
+        for map in &rooms.map {
+            for (cell, &room) in map.iter().enumerate() {
+                let inside = cell / 64 < 52 && cell % 64 < 52;
+                assert_eq!(room != sims_sim::rooms::UNSEEN, inside);
+            }
+        }
+        let mut expected = before.clone();
+        expected.rooms = world.rooms.clone();
+        assert_eq!(world.encode(), expected.encode());
+        // Step 10. Every room is the one the house saved.
+        let roomed = world.clone();
+        let done = interpreter.assign_rooms(world).unwrap();
+        assert_eq!(done.moved, []);
+        assert_eq!(done.asked.len(), 62);
+        // The trees are those of doors and windows. Each returns true,
+        // which is all it leaves behind.
+        let mut expected = roomed.clone();
+        for id in &done.asked {
+            let object = expected.objects.get_mut(id).unwrap();
+            assert!(!object.last_result);
+            object.last_result = true;
+        }
+        // ... and what they left in the frame storage.
+        expected.frame_storage = world.frame_storage.clone();
+        assert_eq!(world.encode(), expected.encode());
+        // The room count. The first update gives every room light, so
+        // every room is announced as changed and marked again. The end of
+        // the house read marks them all and counts what waits, which
+        // changes no light.
+        let asked = world.clone();
+        // The global file's table gives the constants the original's code
+        // falls back to.
+        let tuning = interpreter.program.room_tuning();
+        assert_eq!(tuning, sims_sim::rooms::Tuning::default());
+        let table = &interpreter.program.libraries[&interpreter.program.global].tuning;
+        assert!(table[&3].get("area clip to score").is_some());
+        assert_eq!(interpreter.update_rooms(world, 0).unwrap(), ids);
+        assert_eq!(world.globals[27], 204);
+        assert!(world.rooms.rooms.values().all(|room| room.dirty));
+        assert_eq!(world.rooms.pending, 0);
+        let first = world.rooms.clone();
+        world.mark_all_rooms();
+        assert_eq!(interpreter.update_pending_rooms(world).unwrap(), ids);
+        assert!(world.rooms.rooms.values().all(|room| !room.dirty));
+        for (id, room) in &mut world.rooms.rooms.clone() {
+            // The second count is the first again, but for the marks.
+            room.dirty = true;
+            assert_eq!(*room, first.rooms[id]);
+            // By day every room is fully lit: the outdoor rooms by the
+            // daylight and the indoor ones through their windows.
+            assert_eq!(room.light, sims_core::F32::from_f32(1.0));
+        }
+        let mut expected = asked.clone();
+        expected.globals[27] = 204;
+        expected.rooms = world.rooms.clone();
+        assert_eq!(world.encode(), expected.encode());
+        pinned(world, COUNTED, COUNTED_7);
+        assert_eq!(format_6(world, DRAWS_6), COUNTED_6);
+        // Step 11.
+        assert_eq!(world.discard_removals(), [42, 44, 278, 280]);
+        // Step 12.
+        let (id, family) = neighborhood.family_in(5).unwrap();
+        let magic = family.magic_history().unwrap();
+        assert_eq!((id, family.budget, magic), (5, 2542, Some([0; 6])));
+        let mut expected = world.clone();
+        world.select_family(5, 5, family.budget, magic).unwrap();
+        assert_eq!((asked.globals[9], asked.globals[10]), (0, 5));
+        assert_eq!((asked.globals[13], asked.budget.funds), (2515, 2515));
+        (expected.globals[9], expected.globals[13]) = (5, 2542);
+        expected.budget.funds = 2542;
+        expected.magic_history = Some(sims_sim::MagicHistory {
+            family: 5,
+            values: [0; 6],
+        });
+        assert_eq!(world.encode(), expected.encode());
+        pinned(world, SELECTED, SELECTED_7);
+        assert_eq!(format_6(world, DRAWS_6), SELECTED_6);
+    });
+}
