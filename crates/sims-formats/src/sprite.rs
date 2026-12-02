@@ -2,7 +2,7 @@
 use crate::iff::Iff;
 use crate::reader::Reader;
 use crate::{Error, Result};
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 const MAX_PIXELS: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
@@ -269,21 +269,18 @@ pub struct DrawGroup {
     pub views: Vec<DrawView>,
 }
 impl DrawGroup {
-    /// The chunk as the file lays it out, every sprite kept. Versions
-    /// 20000 and 20002 have no z, and the type word before each sprite
-    /// of the 16-bit versions is read and dropped.
+    /// The chunk as the file lays it out, every sprite kept. Of the 16-bit
+    /// versions, 20001 and 20002 carry the z float and 20000 does not
+    /// (version `>= 20001`, 0x4079c2); the type word before each of their
+    /// sprites is read and dropped.
     pub fn parse(data: &[u8]) -> Result<Self> {
         Self::read(data, false)
     }
 
-    /// The chunk as the game loads it (0x407875). Versions from 20003
-    /// read as [`DrawGroup::parse`] does (0x407eca). The 16-bit versions
-    /// (0x4078b8) differ in two ways:
-    ///
-    /// - 20001 and 20002 both carry the z float (version `>= 20001`,
-    ///   0x4079c2);
-    /// - a sprite is kept only when its type word is -3 (0x4079d9); the
-    ///   others are read and dropped.
+    /// The chunk as the game loads it (0x407875). It reads the bytes as
+    /// [`DrawGroup::parse`] does (0x4078b8 for the 16-bit versions, 0x407eca
+    /// from 20003), but of the 16-bit versions keeps a sprite only when its
+    /// type word is -3 (0x4079d9); the others are read and dropped.
     pub fn load(data: &[u8]) -> Result<Self> {
         Self::read(data, true)
     }
@@ -300,7 +297,7 @@ impl DrawGroup {
             r.u32()? as usize
         };
         let view_min = if version < 20003 { 4 } else { 12 };
-        let with_z = version == 20001 || (as_loaded && version == 20002);
+        let with_z = version >= 20001;
         let sprite_min = match version {
             20000..=20002 if with_z => 16,
             20000..=20002 => 12,
@@ -551,16 +548,55 @@ pub struct LegacySpriteSet {
     pub frames: Vec<Range<usize>>,
     big_endian: bool,
 }
+/// The resource flag whose absence makes the original byte-swap a
+/// resource as it loads it (0x41d3a7: `[entry+4] >> 4`, inverted, bit 0).
+pub const CONVERTED_FLAG: u16 = 0x10;
+
 impl LegacySpriteSet {
+    /// A set read without its resource's flags: its byte order guessed from
+    /// its version word, which must be 501 to 506 in one order or the other.
+    /// Every shipped set's word agrees with its flags; [`LegacySpriteSet::load`]
+    /// reads a set as the game does.
     pub fn parse(data: &[u8]) -> Result<Self> {
-        let mut r = Reader::new(data);
-        let word = r.u32()?;
-        let (version, big_endian) = match word {
-            501..=506 => (word, false),
-            _ if matches!(word.swap_bytes(), 501..=506) => (word.swap_bytes(), true),
-            _ => return r.fail("unsupported legacy SPR# version"),
+        let word = Reader::new(data).u32()?;
+        let big_endian = match word {
+            501..=506 => false,
+            _ if matches!(word.swap_bytes(), 501..=506) => true,
+            _ => return Reader::new(data).fail("unsupported legacy SPR# version"),
         };
+        Self::read(data, big_endian, 501..=506)
+    }
+
+    /// A set as the game loads it, given its resource's flags
+    /// ([`crate::iff::Iff::resource_flags`]: the resource map entry's when
+    /// the map is used, else the chunk header's).
+    ///
+    /// - The byte order comes from the flags, not the version word: the
+    ///   resource get (0x41d2fb) runs the `SPR#` swap callback (0x4c8f63,
+    ///   passed by the sprite cache at 0x4c8e5a) when [`CONVERTED_FLAG`] is
+    ///   clear (0x41d3a7), so such a set is big-endian. The callback swaps
+    ///   the version, count, palette word (from 502), offsets and each
+    ///   frame's rectangle (0x47300b); the word after the rectangle and the
+    ///   row bytes are never swapped.
+    /// - The version is read signed in that order. The loader (0x4c154e)
+    ///   rejects none: below 502 there is no palette word, and only 501,
+    ///   503 and 506 have depth companions. Below 500 the cache reports no
+    ///   frames (0x4c8deb), and above 999 the draw sends the set to the
+    ///   `SPR2` drawer (0x4c1a0c); both are refused here.
+    pub fn load(data: &[u8], resource_flags: u16) -> Result<Self> {
+        Self::read(data, resource_flags & CONVERTED_FLAG == 0, 500..=999)
+    }
+
+    fn read(data: &[u8], big_endian: bool, versions: RangeInclusive<u32>) -> Result<Self> {
+        let mut r = Reader::new(data);
         let read = |r: &mut Reader<'_>| if big_endian { r.be32() } else { r.u32() };
+        let version = read(&mut r)?;
+        if !versions.contains(&version) {
+            return r.fail(format!(
+                "unsupported legacy SPR# version {}",
+                version.cast_signed()
+            ));
+        }
         let count = read(&mut r)? as usize;
         let default_palette = if version < 502 {
             u32::MAX
@@ -598,6 +634,16 @@ impl LegacySpriteSet {
     /// the palette (wall masks store 0xFFFFFFFF; version 501 has no word).
     pub fn palette_id(&self) -> Option<u16> {
         u16::try_from(self.default_palette).ok()
+    }
+
+    /// Whether the game draws the set with its global palette instead of a
+    /// `PALT` (0x4c158b..0x4c15d5): a version below 502, which has no
+    /// palette word, or a negative word. That palette is
+    /// `GameData/GlobalCLUT.pal`, read once at start-up (0x4140b2..0x4140d8,
+    /// 0x4b9100). Any other word names the `PALT`, and a missing one fails
+    /// the load (0x4b8c4e, 0x4c15c5).
+    pub fn uses_global_palette(&self) -> bool {
+        self.version < 502 || self.default_palette.cast_signed() < 0
     }
 
     /// Whether the chunk's words are big-endian.
@@ -815,6 +861,106 @@ mod legacy_tests {
         assert_eq!(set.depth_frame(0), Some(1));
     }
 
+    /// A set laid out by hand: version, count, the palette word when the
+    /// version has one (from 502), offsets and one-row frames, every word
+    /// and rectangle in the given byte order.
+    fn ordered_set(version: u32, frames: usize, big_endian: bool) -> Vec<u8> {
+        let word = |n: u32| {
+            if big_endian {
+                n.to_be_bytes()
+            } else {
+                n.to_le_bytes()
+            }
+        };
+        let half = |n: i16| {
+            if big_endian {
+                n.to_be_bytes()
+            } else {
+                n.to_le_bytes()
+            }
+        };
+        let mut frame = Vec::new();
+        for w in [0i16, 0, 1, 2] {
+            frame.extend_from_slice(&half(w));
+        }
+        frame.extend_from_slice(&[0, 0, 4, 6, 3, 2, 9, 8, 5, 0]);
+        let mut words = vec![version, frames as u32];
+        if version >= 502 {
+            words.push(7);
+        }
+        let start = (words.len() + frames) * 4;
+        words.extend((0..frames).map(|i| (start + i * frame.len()) as u32));
+        let mut bytes: Vec<u8> = words.into_iter().flat_map(word).collect();
+        for _ in 0..frames {
+            bytes.extend_from_slice(&frame);
+        }
+        bytes
+    }
+
+    #[test]
+    fn a_loaded_set_takes_its_byte_order_from_the_converted_flag() {
+        let palette = Palette((0..=255u8).map(|i| [i, 0, 0]).collect());
+        for big_endian in [false, true] {
+            let data = ordered_set(503, 2, big_endian);
+            let flags = if big_endian { 0 } else { CONVERTED_FLAG };
+            let set = LegacySpriteSet::load(&data, flags | 0x0100).unwrap();
+            assert_eq!(set.version, 503);
+            assert_eq!(set.big_endian(), big_endian);
+            assert_eq!(set.palette_id(), Some(7));
+            let frame = set.decode_with_palette(&data, 0, &palette).unwrap();
+            assert_eq!((frame.width, frame.height), (2, 1));
+            assert_eq!(frame.rgba, [9, 0, 0, 255, 8, 0, 0, 255]);
+            // The other flag swaps the version into a word past 999.
+            assert!(LegacySpriteSet::load(&data, flags ^ CONVERTED_FLAG).is_err());
+        }
+        // A 502 set marked converted but stored big-endian is refused.
+        let data = ordered_set(502, 1, true);
+        assert!(LegacySpriteSet::parse(&data).is_ok());
+        assert!(LegacySpriteSet::load(&data, CONVERTED_FLAG).is_err());
+    }
+
+    #[test]
+    fn a_loaded_set_takes_any_version_from_500_to_999() {
+        // 0x4c154e rejects no version: 500 has no palette word and no
+        // companions, 507 to 999 read as 502 does.
+        for (version, palette) in [(500, None), (501, None), (507, Some(7)), (999, Some(7))] {
+            let data = ordered_set(version, 4, false);
+            let set = LegacySpriteSet::load(&data, CONVERTED_FLAG).unwrap();
+            assert_eq!(set.palette_id(), palette, "{version}");
+            assert_eq!(set.uses_global_palette(), palette.is_none(), "{version}");
+            let companions = version == 501;
+            assert_eq!(set.colour_frames(), if companions { 2 } else { 4 });
+            assert_eq!(set.depth_frame(0).is_some(), companions, "{version}");
+            // Without the flags only 501 to 506 are known.
+            assert_eq!(LegacySpriteSet::parse(&data).is_ok(), version == 501);
+        }
+        // Below 500 the cache has no frames (0x4c8deb); past 999 the draw
+        // takes the set for an SPR2 (0x4c1a0c).
+        for version in [499, 1000, u32::MAX] {
+            let data = ordered_set(version, 1, false);
+            assert!(LegacySpriteSet::load(&data, CONVERTED_FLAG).is_err());
+        }
+    }
+
+    #[test]
+    fn a_negative_palette_word_takes_the_global_palette() {
+        // 0x4c15b1: a negative word, like a version below 502, draws with
+        // the global palette; any other word names a PALT, even one past
+        // 16 bits, which then fails to load.
+        for (word, global, id) in [
+            (u32::MAX, true, None),
+            (0x8000_0000, true, None),
+            (0, false, Some(0)),
+            (0x1_0000, false, None),
+        ] {
+            let mut data = ordered_set(502, 1, false);
+            data[8..12].copy_from_slice(&word.to_le_bytes());
+            let set = LegacySpriteSet::load(&data, CONVERTED_FLAG).unwrap();
+            assert_eq!(set.uses_global_palette(), global, "{word:#x}");
+            assert_eq!(set.palette_id(), id, "{word:#x}");
+        }
+    }
+
     #[test]
     fn a_bad_palette_index_is_reported_before_a_later_bad_row() {
         // Row 0 names index 5 of a 1-colour palette; row 1 is not a row
@@ -898,19 +1044,28 @@ mod legacy_tests {
     }
 
     #[test]
-    fn a_loaded_20002_group_reads_z_like_20001() {
-        // 0x4079c2 reads the float z from 20001 up, so a 20002 sprite is
-        // 16 bytes as the game loads it.
-        let data = old_group(20002, true, &[(-3, 5, 3.0), (-3, 6, 4.0)]);
-        let loaded = DrawGroup::load(&data).unwrap();
-        let z: Vec<f32> = loaded.views[0]
-            .sprites
-            .iter()
-            .map(|s| s.object[2])
-            .collect();
-        assert_eq!(z, [3.0, 4.0]);
-        // The file layout reads 12-byte sprites, which this data is not.
-        let data = old_group(20002, false, &[(0, 5, 0.0)]);
-        assert_eq!(DrawGroup::parse(&data).unwrap().views[0].sprites[0].id, 5);
+    fn a_20002_group_reads_z_like_20001_in_both_readers() {
+        // 0x4079c2 reads the float z from 20001 up, so a 20001 or 20002
+        // sprite is 16 bytes and a 20000 sprite 12.
+        for version in [20001, 20002] {
+            let data = old_group(version, true, &[(-3, 5, 3.0), (0, 6, 4.0)]);
+            let z = |group: DrawGroup| -> Vec<f32> {
+                group.views[0].sprites.iter().map(|s| s.object[2]).collect()
+            };
+            assert_eq!(z(DrawGroup::load(&data).unwrap()), [3.0], "{version}");
+            // The file layout keeps the type 0 sprite too.
+            assert_eq!(z(DrawGroup::parse(&data).unwrap()), [3.0, 4.0], "{version}");
+            // A 12-byte sprite is too short for this version.
+            let short = old_group(version, false, &[(-3, 5, 0.0)]);
+            assert!(DrawGroup::parse(&short).is_err(), "{version}");
+            assert!(DrawGroup::load(&short).is_err(), "{version}");
+        }
+        let data = old_group(20000, false, &[(-3, 5, 0.0), (0, 6, 0.0)]);
+        let parsed = DrawGroup::parse(&data).unwrap();
+        assert_eq!(parsed.views[0].sprites.len(), 2);
+        assert!(parsed.views[0].sprites.iter().all(|s| s.object == [0.0; 3]));
+        // A 20000 sprite has no z: four bytes after it are left unread.
+        let long = old_group(20000, true, &[(-3, 5, 1.0)]);
+        assert_eq!(DrawGroup::parse(&long).unwrap().views[0].sprites.len(), 1);
     }
 }

@@ -13,10 +13,14 @@ impl Assets {
             let decoded = self.sprites.as_ref().and_then(|iff| {
                 let (decoded, left) = if let Some(chunk) = iff.get(b"SPR#", id) {
                     let data = iff.data(chunk);
-                    let set = LegacySpriteSet::parse(data).ok()?;
+                    let set = LegacySpriteSet::load(data, iff.resource_flags(chunk)).ok()?;
                     let left = legacy_spr_frame_left(data, &set, frame)?;
-                    let palt_id = set.palette_id()?;
-                    let palette = cached_iff_palette(iff, palt_id, &mut self.sprite_palettes)?;
+                    let palette = legacy_palette(
+                        iff,
+                        &set,
+                        self.global_palette.as_ref(),
+                        &mut self.sprite_palettes,
+                    )?;
                     let decoded = set.decode_with_palette(data, frame, &palette).ok()?;
                     (decoded, left)
                 } else {
@@ -43,11 +47,11 @@ impl Assets {
     }
 
     /// Kind-7 headline picture (`0x4381ff..0x438397`) for catalog `guid` at
-    /// `zoom`: person portrait `BMP_` `2005`/`2006` (`0x4e915d`, with fallback
-    /// resizing from other character portrait bitmaps) or object headline bitmap
-    /// `BMP_` `(catalog_id + 2000)` / `(catalog_id + 4000)` (`0x4cc3b9`, with
-    /// fallback from the catalog thumbnail `BMP_` or lead `DGRP` preserving
-    /// color-key transparency). A first miss re-reads the file once, so a
+    /// `zoom`: person portrait `BMP_` `2005`/`2006` (`0x4e915d`, none without
+    /// it) or object headline bitmaps `BMP_` `(catalog_id + 2000)` /
+    /// `(catalog_id + 4000)` (`0x4cc3b9`, as a pair), else the lead drawn on
+    /// the opaque white speech template (`0x4e5cff`; see
+    /// `headline_picture_from_iff`). A first miss re-reads the file once, so a
     /// `BMP_` written before it is found; then the miss is kept until
     /// [`Assets::set_headline_picture`] supplies one. A file that cannot be
     /// read keeps no miss, so it is tried again.
@@ -95,14 +99,16 @@ impl Assets {
         kind: u16,
         zoom: Zoom,
     ) -> Option<Option<Image>> {
+        let global = self.global_palette.clone();
+        let global = global.as_ref();
         if let Some(iff) = self.file(resource)
-            && let Some(img) = headline_picture_from_iff(iff, chunk, kind, zoom)
+            && let Some(img) = headline_picture_from_iff(iff, chunk, kind, zoom, global)
         {
             return Some(Some(img));
         }
         self.files.remove(&resource);
         let iff = self.file(resource)?;
-        Some(headline_picture_from_iff(iff, chunk, kind, zoom))
+        Some(headline_picture_from_iff(iff, chunk, kind, zoom, global))
     }
 }
 
@@ -159,26 +165,75 @@ fn decode_bmp_565(iff: &Iff, bmp_id: u16) -> Option<Image> {
     })
 }
 
-/// Nearest-neighbor resizes a square or rectangular RGBA source region
-/// `(src_w, src_h)` into `target x target`, preserving alpha and RGB565 values.
-fn resize_rgba_square(
-    src: &[u8],
-    src_stride: usize,
-    src_w: usize,
-    src_h: usize,
+/// The sizes of the two speech-balloon templates 0x4cc4a8 and 0x4cc4cf
+/// load (UI bitmaps `0x2328` and `0x2329`), for the medium and near zooms.
+/// If either fails to load the original never renders (0x4e5cff is not
+/// called); the install's are always there, so they are taken as present.
+pub(super) const SPEECH_TEMPLATE_SIZES: [usize; 2] = [16, 32];
+/// Every pixel of both templates (`0x2328`, `0x2329`) is white, so this
+/// is the colour 0x4e5cff reads from the first template's first pixel and
+/// fills the surface with.
+pub(super) const SPEECH_TEMPLATE_COLOUR: [u8; 3] = [255, 255, 255];
+
+/// The speech balloon's picture of the lead definition `lead` (its words
+/// as bytes) when the object has no `BMP_` pair of its own, `target`
+/// pixels square (0x4cc509 → 0x4e5cff), drawn as the original draws it
+/// for each template:
+///
+/// - the 200 by 200 surface is filled with the template's colour
+///   ([`SPEECH_TEMPLATE_COLOUR`], 0x4e5dd4) and its depth with `0xffff`
+///   (0x4e5df8);
+/// - the object is drawn with 0x4384c8(definition, preview graphic, 200,
+///   200, &rect, &{0, 0}, 0): the preview graphic (OBJD word 75,
+///   0x457569), auto zoom ([`preview::auto_zoom`]; the camera's zoom plays
+///   no part, so both sizes come from the same picture), no shadow and no
+///   pointer palette ([`preview::render_object_zoom`]), centred;
+/// - 0x4e5aee(surface, &target size, 200, rect) shrinks it into the
+///   target: [`preview::fit`] with the target as the cell gives the rect
+///   and the scale, and 0x4ba778 resizes the rect by it
+///   ([`preview::resample`]), which can come out a pixel past the
+///   target; 0x4e5ed1 blits that into the template at its top left,
+///   clipped.
+///
+/// The template is never colour-keyed (0x49b994 tests the key only when
+/// bit 1 of `[bmp+0x28]` is set, which only SetColorKey sets and these
+/// loaders never call), so the picture is opaque throughout and 5-6-5.
+/// When nothing is drawn (no view, no sprite, past the budget) the rect
+/// stays empty, 0x4e5aee returns null, and the template stays solid
+/// white. `global` is the game's global palette
+/// ([`decode::legacy_palette`]).
+pub(super) fn speech_template_picture(
+    iff: &Iff,
+    lead: &[u8],
     target: usize,
+    global: Option<&Arc<Palette>>,
 ) -> Image {
-    let mut rgba = vec![0u8; target * target * 4];
-    for y in 0..target {
-        let sy = (y * src_h) / target;
-        for x in 0..target {
-            let sx = (x * src_w) / target;
-            let s = (sy * src_stride + sx) * 4;
-            let d = (y * target + x) * 4;
-            let a = src[s + 3];
-            if a != 0 {
-                let q = crate::canvas::quantize565([src[s], src[s + 1], src[s + 2]]);
-                rgba[d..d + 4].copy_from_slice(&[q[0], q[1], q[2], a]);
+    let [r, g, b] = SPEECH_TEMPLATE_COLOUR;
+    let mut rgba = [r, g, b, 255].repeat(target * target);
+    let graphic = lead
+        .get(PREVIEW_GRAPHIC * 2..PREVIEW_GRAPHIC * 2 + 2)
+        .map_or(0, |w| i16::from_le_bytes([w[0], w[1]]));
+    let shrunk = preview::auto_zoom(|zoom| {
+        preview::render_zoom(iff, lead, zoom, graphic, SPEECH_TEMPLATE_COLOUR, global)
+    })
+    .and_then(|picture| {
+        let (surface, x, y) = preview::draw_on_surface(&picture, SPEECH_TEMPLATE_COLOUR);
+        let words: Vec<u16> = surface
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| preview::pack565([p[0], p[1], p[2]]))
+            .collect();
+        let (w, h) = (picture.width as i64, picture.height as i64);
+        let (rect, scale) = preview::fit(x, y, w, h, target as i64)?;
+        preview::resample(&words, preview::SURFACE, rect, scale)
+    });
+    if let Some((cell, out_w, out_h)) = shrunk {
+        for y in 0..out_h.min(target) {
+            for x in 0..out_w.min(target) {
+                let word = cell[y * out_w + x];
+                let dst = (y * target + x) * 4;
+                rgba[dst..dst + 3].copy_from_slice(&rgb565(word));
             }
         }
     }
@@ -190,202 +245,47 @@ fn resize_rgba_square(
     }
 }
 
-/// Renders an object's `DGRP` `group` into a square `target x target` RGBA
-/// image with transparent background (`alpha = 0`) for kind-7 headline
-/// fallback when the object's own pictures are absent (`0x4cc478..0x4cc509`
-/// → `0x4e5cff` → `0x4384c8`). The view is the one 0x407847 finds: the
-/// first at the zoom holding bit `1 << (facing & 31)` of the preview facing
-/// ([`preview_facing`]), a 16-bit group's direction byte sign-extended
-/// (0x40794e); with none, nothing is drawn.
-///
-/// The parts draw as the preview draws one tile (0x43878f): each raised
-/// by its z times `2 << zoom` (0x438ae4) and, as every part shares the
-/// tile's anchor, kept where it is nearer by its depth bytes alone
-/// ([`crate::depth::sprite_byte_depths`]: an `SPR#` companion's byte 255
-/// is not drawn, 0x4ca62e, and an SPR2's lies at the anchor, 0x4bbbc9) or
-/// at the anchor when it has none, a tie going to the later part. A
-/// colour-only `SPR#` part (0x4c27c6) neither tests nor writes depth. A
-/// translucent pixel blends over a drawn one through the 5-6-5 table
-/// (0x4bbc04) and keeps its alpha over nothing. A z whose rise is not a
-/// 32-bit whole number ([`crate::depth::sprite_rise`]) gives no picture.
-///
-/// Every part shares one anchor, so the depths here stay within the
-/// table's range, and the 16-bit depth plane the original keeps orders
-/// them as these 32-bit ones do.
-pub(super) fn render_dgrp_headline_fallback(
-    iff: &Iff,
-    group: u16,
-    default_dir: i16,
-    zoom: Zoom,
-    target: usize,
-) -> Option<Image> {
-    let chunk = iff.get(b"DGRP", group)?;
-    let dgrp = DrawGroup::load(iff.data(chunk)).ok()?;
-    let bit = 1u32 << (preview_facing(default_dir) as u32 & 31);
-    let directions = |direction: u32| {
-        if dgrp.version < 20003 {
-            direction as u8 as i8 as i32 as u32
-        } else {
-            direction
-        }
-    };
-    let zoom_level = zoom.level();
-    let view = dgrp
-        .views
-        .iter()
-        .find(|v| directions(v.direction) & bit != 0 && v.zoom == zoom_level)?;
-    let mut palettes = BTreeMap::new();
-    let parts = view_parts(iff, view, &mut palettes);
-    if parts.is_empty() {
-        return None;
-    }
-    // Each part's rectangle, once, in i64: the bounds and the compositing
-    // below use the same corners, so no corner can saturate in one and not
-    // the other.
-    // A z whose rise is not a 32-bit whole number gives no picture.
-    let rects: Vec<(&Part, i64, i64)> = parts
-        .iter()
-        .map(|part| {
-            let rise = crate::depth::sprite_rise(part.object[2], zoom_level)?;
-            let x0 = i64::from(part.offset[0]);
-            let y0 = i64::from(part.offset[1]) - part.image.height as i64 - i64::from(rise);
-            Some((part, x0, y0))
-        })
-        .collect::<Option<_>>()?;
-    let min_x = rects.iter().map(|&(_, x, _)| x).min()?;
-    let min_y = rects.iter().map(|&(_, _, y)| y).min()?;
-    let max_x = rects
-        .iter()
-        .map(|&(p, x, _)| x + p.image.width as i64)
-        .max()?;
-    let max_y = rects
-        .iter()
-        .map(|&(p, _, y)| y + p.image.height as i64)
-        .max()?;
-    let bw = usize::try_from(max_x - min_x).ok()?;
-    let bh = usize::try_from(max_y - min_y).ok()?;
-    if bw == 0 || bh == 0 || bw > 1024 || bh > 1024 {
-        return None;
-    }
-    let side = bw.max(bh);
-    let pad_x = (side - bw) / 2;
-    let pad_y = (side - bh) / 2;
-    let mut canvas = vec![0u8; side * side * 4];
-    let mut depth = vec![i32::MAX; side * side];
-    let bytes = crate::depth::sprite_byte_depths();
-    let mut any_opaque = false;
-    for &(part, x, y) in &rects {
-        // Every corner lies within the bounds, so these fit the canvas.
-        let x0 = (x - min_x) as usize + pad_x;
-        let y0 = (y - min_y) as usize + pad_y;
-        for py in 0..part.image.height {
-            for px in 0..part.image.width {
-                let sx = if part.flip {
-                    part.image.width - 1 - px
-                } else {
-                    px
-                };
-                let src = (py * part.image.width + sx) * 4;
-                if part.image.rgba[src + 3] < crate::canvas::FAINT {
-                    continue;
-                }
-                let at = (y0 + py) * side + (x0 + px);
-                // An SPR# companion's byte 255 is already transparent; an
-                // SPR2's reads entry 255 past the table (0x4bbbc9), which is
-                // 0: the anchor.
-                let pixel_depth = match &part.image.depth {
-                    _ if part.legacy_no_depth => None,
-                    Some(bytes_of) => {
-                        let b = usize::from(bytes_of.get(src / 4).copied().unwrap_or(255));
-                        Some(bytes.get(b).copied().unwrap_or(0))
-                    }
-                    None => Some(0),
-                };
-                if let Some(d) = pixel_depth {
-                    if d > depth[at] {
-                        continue;
-                    }
-                    depth[at] = d;
-                }
-                let dst = at * 4;
-                let rgb = [
-                    part.image.rgba[src],
-                    part.image.rgba[src + 1],
-                    part.image.rgba[src + 2],
-                ];
-                let alpha = part.image.rgba[src + 3];
-                let under = canvas[dst + 3];
-                if alpha < 255 && under == 255 {
-                    // Over a drawn pixel, the 5-6-5 blend table (0x4bbc04).
-                    let below = [canvas[dst], canvas[dst + 1], canvas[dst + 2]];
-                    let q = crate::canvas::blend565(rgb, below, alpha);
-                    canvas[dst..dst + 3].copy_from_slice(&q);
-                } else {
-                    // Over nothing it keeps its alpha (straight), as the
-                    // original's key colour under it is not modelled.
-                    let (a, da) = (u32::from(alpha), u32::from(under));
-                    let out = a + da * (255 - a) / 255;
-                    let q = crate::canvas::quantize565(rgb);
-                    for c in 0..3 {
-                        canvas[dst + c] = ((u32::from(q[c]) * a
-                            + u32::from(canvas[dst + c]) * da * (255 - a) / 255)
-                            / out) as u8;
-                    }
-                    canvas[dst + 3] = out as u8;
-                }
-                any_opaque = true;
-            }
-        }
-    }
-    if !any_opaque {
-        return None;
-    }
-    Some(resize_rgba_square(&canvas, side, side, side, target))
+/// A 5-6-5 word as this port shows it, each channel's top bits repeated
+/// into its low ones ([`crate::canvas::quantize565`]).
+fn rgb565(word: u16) -> [u8; 3] {
+    let (r, g, b) = (word >> 11, (word >> 5) & 0x3f, word & 0x1f);
+    [
+        ((r << 3) | (r >> 2)) as u8,
+        ((g << 2) | (g >> 4)) as u8,
+        ((b << 3) | (b >> 2)) as u8,
+    ]
 }
 
 /// Decodes a kind-7 headline picture (`0x4381ff..0x438397`) from `iff`,
 /// quantized to 16-bit RGB565 (`0x4ded4a`):
-/// - Person (`kind == 2`, `0x4e915d`): `BMP_` `2005` (Medium) / `2006` (Near),
-///   falling back to the alternate headline portrait or `BMP_` `2004`/`2002`/`2001`/`2000`
-///   resized to `16×16` / `32×32`.
+/// - Person (`kind == 2`): `BMP_` `2005` (Medium) / `2006` (Near), the ID
+///   0x4e915d maps the zoom to and the only one 0x4e9260 reads. Without
+///   it the original renders a 3D portrait (0x4e9223), which `sims-game`
+///   supplies, so this is None; no other portrait is tried.
 /// - Object (`kind != 2`, `0x4cc3b9`): none unless the lead definition has
 ///   graphics (`0x457588`: a group or a graphics count). Its `BMP_`
 ///   `catalog_id + 2000` (Medium) and `catalog_id + 4000` (Near) are kept
 ///   only when both are there (`0x4cc44f..0x4cc493`); otherwise both are
-///   drawn from the lead's preview graphic (OBJD word 75, `0x457569`) by
-///   `0x4cc509` → `0x4e5cff` → `0x4384c8` ([`render_dgrp_headline_fallback`]).
-///   The catalog thumbnail is never read.
+///   drawn from the lead by `0x4cc509` → `0x4e5cff` → `0x4384c8`
+///   ([`speech_template_picture`]): opaque, white where the object is not,
+///   and solid white when nothing draws. The catalog thumbnail is never
+///   read. Global 0x6f2a3c would force this path too, but its only writer
+///   (0x4ef265) is behind a developer command-line switch, so it is dead
+///   and not modelled.
 pub(super) fn headline_picture_from_iff(
     iff: &Iff,
     chunk_id: u16,
     kind: u16,
     zoom: Zoom,
+    global: Option<&Arc<Palette>>,
 ) -> Option<Image> {
     let target = match zoom {
-        Zoom::Medium => 16usize,
-        Zoom::Near => 32usize,
+        Zoom::Medium => SPEECH_TEMPLATE_SIZES[0],
+        Zoom::Near => SPEECH_TEMPLATE_SIZES[1],
         Zoom::Far => return None,
     };
     if kind == 2 {
-        let primary = if zoom == Zoom::Medium { 2005 } else { 2006 };
-        if let Some(img) = decode_bmp_565(iff, primary) {
-            return Some(img);
-        }
-        let alternate = if zoom == Zoom::Medium { 2006 } else { 2005 };
-        for fallback_id in [alternate, 2004, 2002, 2001, 2000] {
-            if let Some(img) = decode_bmp_565(iff, fallback_id) {
-                // Multi-cell character portrait strips pack square cells side-by-side.
-                let cell_w = if img.width > img.height && img.width.is_multiple_of(img.height) {
-                    img.height
-                } else {
-                    img.width
-                };
-                return Some(resize_rgba_square(
-                    &img.rgba, img.width, cell_w, img.height, target,
-                ));
-            }
-        }
-        return None;
+        return decode_bmp_565(iff, if zoom == Zoom::Medium { 2005 } else { 2006 });
     }
 
     let objd = iff.get(b"OBJD", chunk_id)?;
@@ -418,7 +318,5 @@ pub(super) fn headline_picture_from_iff(
     if let (Some(medium), Some(near)) = (own(2000), own(4000)) {
         return Some(if zoom == Zoom::Medium { medium } else { near });
     }
-    let lead = |n: usize| word(lead_data, n);
-    let group = preview_group(lead, word(lead_data, PREVIEW_GRAPHIC))?;
-    render_dgrp_headline_fallback(iff, group, word(lead_data, DEFAULT_DIRECTION), zoom, target)
+    Some(speech_template_picture(iff, lead_data, target, global))
 }

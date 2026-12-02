@@ -502,7 +502,7 @@ fn sol_r1_parity_pond_flatness_pool_edge_billing_height_cap_sloped_grass_and_roo
         ..RoofPreviewConfig::default()
     };
     for (halves, indoor_offs, outdoor_offs) in [
-        // Ascending diagonal: triangle 1 (fy > fx) indoor, triangle 3 (fx > fy) outdoor.
+        // Ascending diagonal: triangle 1 (fy >= fx) indoor, triangle 3 (fx > fy) outdoor.
         // Probes include (2, 6) vs (6, 2) inside the diagonal-crossed (0,0) half-cell
         // and (10, 14) vs (14, 10) inside the (1,1) half-cell.
         (
@@ -510,13 +510,13 @@ fn sol_r1_parity_pond_flatness_pool_edge_billing_height_cap_sloped_grass_and_roo
             [[3, 13], [2, 6], [10, 14]],
             [[13, 3], [6, 2], [14, 10]],
         ),
-        // Ascending diagonal flipped: triangle 3 (fx > fy) indoor, triangle 1 (fy > fx) outdoor.
+        // Ascending diagonal flipped: triangle 3 (fx > fy) indoor, triangle 1 (fy >= fx) outdoor.
         (
             [(3u8, 1i16), (1u8, 0i16)],
             [[13, 3], [6, 2], [14, 10]],
             [[3, 13], [2, 6], [10, 14]],
         ),
-        // Descending diagonal: triangle 4 (fx + fy < 16) indoor, triangle 2 (fx + fy > 16) outdoor.
+        // Descending diagonal: triangle 4 (fx + fy <= 16) indoor, triangle 2 (fx + fy > 16) outdoor.
         // Probes include (10, 2) vs (14, 6) inside the (1,0) half-cell and (2, 10) vs (6, 14) inside (0,1).
         (
             [(4u8, 1i16), (2u8, 0i16)],

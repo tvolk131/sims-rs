@@ -379,12 +379,68 @@ impl Lot {
     }
 }
 
+/// Whether the first half of a split tile, whose triangle is
+/// `first_triangle`, holds fine position `fine` as 0x467482 decides it
+/// (0x467515..0x46767f) at camera `rotation`.
+///
+/// The corner each triangle holds: 1 is (0, 1), 2 is (1, 1), 3 is (1, 0)
+/// and 4 is (0, 0), with x east and y south. A descending wall parts 2
+/// from 4 and an ascending one 1 from 3.
+///
+/// The original takes the triangle in the view's frame. The object draw
+/// turns the fine position with the camera before the lookup (0x47bc1f at
+/// 0x4ab652, and 0x4aa1d7 at 0x4aa35f; about 1023, so a point `f`
+/// sixteenths into a tile is `15 - f` into it turned half round), and the
+/// tile draw samples its view tile's centre (0x434c98 at 0x4ada8b).
+/// 0x467482 turns the tile back to the lot (0x434f58) but the wall record
+/// into the view (0x467690 -> 0x53bbf8) and each triangle forward, to
+/// `((t - rotation - 1) & 3) + 1` (0x467586..0x4675a8), 0 staying 0.
+///
+/// The fraction is exact sixteenths (`pos * 0.0625 - (pos >> 4)`). A
+/// descending wall in the view (segment bit 0x10, read at 0x4675ab) gives
+/// triangle 2 only for a sum strictly past the diagonal (`ja` at
+/// 0x4675f1), else 4; an ascending one gives 3 only for x strictly past y
+/// (`ja` at 0x46762c), else 1. The first half is taken when its turned
+/// triangle is that one or none, else the second (0x467636..0x467642).
+///
+/// So in the lot's frame a point on or next to the diagonal falls on a
+/// side that depends on the camera: past a descending wall (triangle 2)
+/// for `fx + fy` at least 17, 15, 14 or 16 at rotations 0 to 3, past an
+/// ascending one (triangle 3) for `fx - fy` at least 1, 2, 0 or -1.
+///
+/// The same as `sims_people::lot::view::split_light`.
+pub fn first_half_holds(first_triangle: u8, fine: [i32; 2], rotation: u8) -> bool {
+    if first_triangle == 0 {
+        return true;
+    }
+    let rotation = rotation & 3;
+    let [fx, fy] = fine.map(|f| f & 15);
+    // The fine position's place in its tile in the view (0x47bc1f with
+    // the original's first word our y and its second our x).
+    let [fx, fy] = match rotation {
+        1 => [15 - fy, fx],
+        2 => [15 - fx, 15 - fy],
+        3 => [fy, 15 - fx],
+        _ => [fx, fy],
+    };
+    let first = (first_triangle.wrapping_sub(rotation).wrapping_sub(1) & 3) + 1;
+    let wanted = if first.is_multiple_of(2) {
+        if fx + fy > 16 { 2 } else { 4 }
+    } else if fx > fy {
+        3
+    } else {
+        1
+    };
+    first == wanted
+}
+
 impl Lot {
     /// The room at fine position `fine` (sixteenths of a tile) on a level
     /// (0 or 1): the tile's room, or on a tile a diagonal wall splits, the
-    /// room of the triangle the point is in. None off the lot, outside
-    /// every room, or if the rooms are not worked out.
-    pub fn room_at(&self, level: usize, fine: [i32; 2]) -> Option<i16> {
+    /// room of the half holding the point as seen at camera `rotation`
+    /// ([`first_half_holds`]). None off the lot, outside every room, or
+    /// if the rooms are not worked out.
+    pub fn room_at(&self, level: usize, fine: [i32; 2], rotation: u8) -> Option<i16> {
         let [x, y] = fine.map(|f| f.div_euclid(16));
         if !self.contains(x, y) {
             return None;
@@ -393,20 +449,12 @@ impl Lot {
         let room = rooms[Self::cell(x as usize, y as usize)];
         if room == sims_sim::rooms::NO_ROOM {
             let key = [level as u8 + 1, x as u8, y as u8];
-            let halves = self.halves.get(&key)?;
-            let [fx, fy] = fine.map(|f| f.rem_euclid(16));
-            // The corner each triangle holds: 1 is (0, 1), 2 is (1, 1),
-            // 3 is (1, 0) and 4 is (0, 0), with x east and y south.
-            let inside = |triangle: u8| match triangle {
-                1 => fy > fx,
-                2 => fx + fy > 16,
-                3 => fx > fy,
-                _ => fx + fy < 16,
+            let [first, second] = self.halves.get(&key)?;
+            let half = if first_half_holds(first.0, fine, rotation) {
+                first
+            } else {
+                second
             };
-            let half = halves
-                .iter()
-                .find(|(t, _)| inside(*t))
-                .unwrap_or(&halves[0]);
             return (half.1 >= 0).then_some(half.1);
         }
         (room >= 0).then_some(room)
@@ -418,25 +466,26 @@ impl Lot {
         crate::light::brightest(self.time_of_day)
     }
 
-    /// The light byte at a fine position on a level (0 or 1): its room's
-    /// light. Off the lot and outside every room it is full light.
-    pub fn light_at(&self, level: usize, fine: [i32; 2]) -> u8 {
-        self.room_light_at(level, fine).unwrap_or(255)
+    /// The light byte at a fine position on a level (0 or 1), seen at
+    /// camera `rotation` ([`Lot::room_at`]): its room's light. Off the lot
+    /// and outside every room it is full light.
+    pub fn light_at(&self, level: usize, fine: [i32; 2], rotation: u8) -> u8 {
+        self.room_light_at(level, fine, rotation).unwrap_or(255)
     }
 
-    /// The light byte of the room at a fine position on a level (0 or 1),
-    /// or None off the lot, outside every room, or for a room without a
-    /// light.
-    pub fn room_light_at(&self, level: usize, fine: [i32; 2]) -> Option<u8> {
-        self.room_at(level, fine)
+    /// The light byte of the room at a fine position on a level (0 or 1)
+    /// seen at camera `rotation`, or None off the lot, outside every room,
+    /// or for a room without a light.
+    pub fn room_light_at(&self, level: usize, fine: [i32; 2], rotation: u8) -> Option<u8> {
+        self.room_at(level, fine, rotation)
             .and_then(|room| self.room_lights.get(&room).copied())
     }
 
-    /// The light the room at a fine position on a level (0 or 1) shows,
-    /// as a fraction ([`room_fraction`]), or None off the lot or outside
-    /// every room.
-    pub fn room_fraction_at(&self, level: usize, fine: [i32; 2]) -> Option<f32> {
-        self.room_at(level, fine)
+    /// The light the room at a fine position on a level (0 or 1) seen at
+    /// camera `rotation` shows, as a fraction ([`room_fraction`]), or None
+    /// off the lot or outside every room.
+    pub fn room_fraction_at(&self, level: usize, fine: [i32; 2], rotation: u8) -> Option<f32> {
+        self.room_at(level, fine, rotation)
             .and_then(|room| self.room_fractions.get(&room).copied())
     }
 }
@@ -626,21 +675,132 @@ mod tests {
             ],
         );
         let lot = Lot::from_world(&world).unwrap();
-        assert_eq!(lot.light_at(0, [8, 8]), 255);
-        assert_eq!(lot.light_at(0, [24, 24]), 64);
-        assert_eq!(lot.light_at(0, [36, 36]), 64);
-        assert_eq!(lot.light_at(0, [44, 44]), 128);
-        assert_eq!(lot.room_at(0, [44, 44]), Some(2));
+        assert_eq!(lot.light_at(0, [8, 8], 0), 255);
+        assert_eq!(lot.light_at(0, [24, 24], 0), 64);
+        assert_eq!(lot.light_at(0, [36, 36], 0), 64);
+        assert_eq!(lot.light_at(0, [44, 44], 0), 128);
+        assert_eq!(lot.room_at(0, [44, 44], 0), Some(2));
         // Off the lot is full light.
-        assert_eq!(lot.light_at(0, [-1, 8]), 255);
-        assert_eq!(lot.light_at(0, [8, 64 * 16]), 255);
+        assert_eq!(lot.light_at(0, [-1, 8], 0), 255);
+        assert_eq!(lot.light_at(0, [8, 64 * 16], 0), 255);
         // An outdoor room never counted shows daylight; an indoor one its
         // light of 0.
         world.rooms.rooms.insert(0, room(true, 0, 0.0));
         world.rooms.rooms.insert(1, room(false, 0, 0.0));
         let lot = Lot::from_world(&world).unwrap();
-        assert_eq!(lot.light_at(0, [8, 8]), 255);
-        assert_eq!(lot.light_at(0, [24, 24]), 0);
+        assert_eq!(lot.light_at(0, [8, 8], 0), 255);
+        assert_eq!(lot.light_at(0, [24, 24], 0), 0);
+    }
+
+    /// Whether world triangle `triangle` holds in-tile fraction `[fx, fy]`
+    /// at `rotation`, by the lot-frame thresholds 0x467482 comes to: past
+    /// a descending wall (2) for `fx + fy` at least 17, 15, 14 or 16, past
+    /// an ascending one (3) for `fx - fy` at least 1, 2, 0 or -1.
+    fn table_holds(triangle: u8, [fx, fy]: [i32; 2], rotation: u8) -> bool {
+        let r = usize::from(rotation & 3);
+        match triangle {
+            0 => true,
+            2 | 4 => (fx + fy >= [17, 15, 14, 16][r]) == (triangle == 2),
+            _ => (fx - fy >= [1, 2, 0, -1][r]) == (triangle == 3),
+        }
+    }
+
+    #[test]
+    fn first_half_holds_matches_the_lot_frame_thresholds_everywhere() {
+        for rotation in 0..4 {
+            for triangle in 0..=4 {
+                for fx in 0..16 {
+                    for fy in 0..16 {
+                        // Any tile: only the fraction counts.
+                        let fine = [5 * 16 + fx, 9 * 16 + fy];
+                        assert_eq!(
+                            first_half_holds(triangle, fine, rotation),
+                            table_holds(triangle, [fx, fy], rotation),
+                            "triangle {triangle} at ({fx}, {fy}) rotation {rotation}"
+                        );
+                    }
+                }
+            }
+        }
+        // The rotation is taken mod 4.
+        assert!(first_half_holds(2, [7, 7], 6));
+        assert!(!first_half_holds(2, [7, 7], 4));
+    }
+
+    /// A split tile's room depends on the camera only on and next to the
+    /// diagonal, as 0x467482 tests it in the view (0x467515..0x46767f).
+    #[test]
+    fn split_tiles_take_the_half_the_view_puts_a_point_in() {
+        use sims_sim::rooms::{Half, NO_ROOM};
+        let mut world = World::empty();
+        let full = FULL * FULL;
+        for (id, stride) in [(0, 4), (1, 1), (2, 8), (101, 1), (102, 8)] {
+            world.arrays.insert(id, array(stride, full * stride));
+        }
+        let mut map = vec![0i16; full];
+        map[Lot::cell(2, 2)] = NO_ROOM;
+        map[Lot::cell(5, 5)] = NO_ROOM;
+        world.rooms.map = [map, vec![0; full]];
+        let half = |triangle, room| Half { triangle, room };
+        let split = |world: &mut World, descending: [Half; 2], ascending: [Half; 2]| {
+            world.rooms.halves.insert([1, 2, 2], descending);
+            world.rooms.halves.insert([1, 5, 5], ascending);
+            Lot::from_world(world).unwrap()
+        };
+        let lots = [
+            split(
+                &mut world,
+                [half(4, 1), half(2, 2)],
+                [half(1, 1), half(3, 2)],
+            ),
+            // The halves the other way round give the same rooms.
+            split(
+                &mut world,
+                [half(2, 2), half(4, 1)],
+                [half(3, 2), half(1, 1)],
+            ),
+        ];
+        let rooms = |lot: &Lot, tile: i32, [fx, fy]: [i32; 2]| {
+            (0..4)
+                .map(|r| lot.room_at(0, [tile * 16 + fx, tile * 16 + fy], r).unwrap())
+                .collect::<Vec<_>>()
+        };
+        for lot in &lots {
+            let descending = |f| rooms(lot, 2, f);
+            let ascending = |f| rooms(lot, 5, f);
+            // Well inside either half, at every rotation.
+            assert_eq!(descending([3, 3]), [1, 1, 1, 1]);
+            assert_eq!(descending([12, 12]), [2, 2, 2, 2]);
+            assert_eq!(ascending([2, 12]), [1, 1, 1, 1]);
+            assert_eq!(ascending([12, 2]), [2, 2, 2, 2]);
+            // The corners.
+            assert_eq!(descending([0, 0]), [1, 1, 1, 1]);
+            assert_eq!(descending([15, 15]), [2, 2, 2, 2]);
+            assert_eq!(ascending([15, 0]), [2, 2, 2, 2]);
+            assert_eq!(ascending([0, 15]), [1, 1, 1, 1]);
+            // Near a descending wall: room 2 for a sum of at least 17,
+            // 15, 14 or 16.
+            assert_eq!(descending([7, 6]), [1, 1, 1, 1]);
+            assert_eq!(descending([7, 7]), [1, 1, 2, 1]);
+            assert_eq!(descending([8, 7]), [1, 2, 2, 1]);
+            assert_eq!(descending([8, 8]), [1, 2, 2, 2]);
+            assert_eq!(descending([9, 8]), [2, 2, 2, 2]);
+            // Near an ascending wall: room 2 for `fx - fy` at least 1, 2,
+            // 0 or -1.
+            assert_eq!(ascending([6, 8]), [1, 1, 1, 1]);
+            assert_eq!(ascending([7, 8]), [1, 1, 1, 2]);
+            assert_eq!(ascending([8, 8]), [1, 1, 2, 2]);
+            assert_eq!(ascending([9, 8]), [2, 1, 2, 2]);
+            assert_eq!(ascending([10, 8]), [2, 2, 2, 2]);
+        }
+        // A first half without a triangle is always taken.
+        let lot = split(
+            &mut world,
+            [half(0, 1), half(2, 2)],
+            [half(0, 2), half(3, 1)],
+        );
+        assert_eq!(rooms(&lot, 2, [15, 15]), [1, 1, 1, 1]);
+        assert_eq!(rooms(&lot, 5, [0, 15]), [2, 2, 2, 2]);
     }
 
     /// A lit lamp marks the tiles within four of it in its own room and

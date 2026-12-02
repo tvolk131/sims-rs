@@ -201,7 +201,8 @@ impl<'a> Painter<'a> {
             Light::FULL
         } else {
             Light::from_byte(
-                self.lot.light_at((level - 1) as usize, pos),
+                self.lot
+                    .light_at((level - 1) as usize, pos, self.camera.rotation),
                 self.lot.brightest(),
             )
         };

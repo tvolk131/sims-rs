@@ -104,7 +104,7 @@ impl<'a> Painter<'a> {
             // last read, first 1 (0x53dbb4, 0x53dc78); ours takes 1.
             let fraction = self
                 .lot
-                .room_fraction_at(index, wall_side(&s, front))
+                .room_fraction_at(index, wall_side(&s, front), self.camera.rotation)
                 .unwrap_or(1.0);
             let seen = seen_tile(self.camera, s.from, s.to);
             // Fences have no cut shape and stay up.
@@ -755,7 +755,10 @@ impl<'a> Painter<'a> {
         // a run (`mid_run`, 0x53e701), without a room the run's light stays
         // at 1 through the setter (`0x53dbb4`), so after dark it is capped.
         let fraction = match face(lit) {
-            Some((_, s, front)) => self.lot.room_fraction_at(index, wall_side(&s, front)),
+            Some((_, s, front)) => {
+                self.lot
+                    .room_fraction_at(index, wall_side(&s, front), self.camera.rotation)
+            }
             None => return,
         };
         let fraction = if mid_run.is_some() {

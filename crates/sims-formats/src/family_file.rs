@@ -1,5 +1,6 @@
 //! Exported households and their lot resources.
 
+use crate::family_history::FamilyHistory;
 use crate::iff::{Chunk, DELETED, Iff, ResourceMap};
 use crate::lot::header;
 use crate::neighborhood::{Family, Neighbors};
@@ -14,8 +15,13 @@ pub struct FamilyFile {
     pub family: Family,
     /// The family name is the first string in `FAMs` for the chosen language.
     pub name: StringTable,
-    /// Optional `FAMh` payload. The original reads a compressed record vector
-    /// (0x4109a9, 0x4113d8, 0x41180a). The meanings of its fields are unverified.
+    /// Optional `FAMh` payload: the family's daily history, one record per
+    /// day (producer 0x429f14, daily append 0x42a21b, dump 0x410fb7). The
+    /// loader (0x410305, .FAM import 0x428fbb) keeps only the resource; the
+    /// vector is decoded on first use (0x4109a9 → 0x4113d8 → 0x41180a) and
+    /// the writer (0x410696) copies the payload unchanged while it is
+    /// undecoded (0x4107a8). [`Self::parsed_history`] decodes it; see
+    /// [`crate::family_history`] for the layout.
     pub history: Option<Vec<u8>>,
     pub export_info: ExportInfo,
     pub neighbors: Neighbors,
@@ -89,6 +95,15 @@ impl FamilyFile {
             neighbors,
             members,
         })
+    }
+
+    /// Decodes the `FAMh` payload, if present (0x4109a9). Errors carry
+    /// offsets within the payload.
+    pub fn parsed_history(&self) -> Result<Option<FamilyHistory>> {
+        self.history
+            .as_deref()
+            .map(FamilyHistory::parse)
+            .transpose()
     }
 
     /// Finds the exported chunk ID for a `FAMI` member's GUID.

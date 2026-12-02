@@ -70,6 +70,7 @@ impl Assets {
             headline_pictures: BTreeMap::new(),
             headline_misses: BTreeSet::new(),
             gray_palette: Palette(vec![[255, 255, 255]; 256]),
+            global_palette: base.global_palette,
             definitions: BTreeMap::new(),
             floor_images: BTreeMap::new(),
             pool_images: BTreeMap::new(),
@@ -158,6 +159,7 @@ impl Assets {
             walls,
             sprites: None,
             pools: None,
+            global_palette: None,
         };
         Self::from_base(
             base,
