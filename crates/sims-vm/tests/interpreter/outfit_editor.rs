@@ -521,3 +521,62 @@ fn generic_call_37_only_checks_the_stack_object_is_a_person() {
         );
     }
 }
+
+#[test]
+fn generic_calls_30_and_31_reset_the_portrait() {
+    // 0x45062e (30) and 0x4504ff (31): 0x45810c(1) on the stack person's
+    // type drops its portrait and marks it dirty (0x4eb0eb → 0x4e895e).
+    for routine in [30, 31] {
+        let mut fx = dressed_sim();
+        fx.world.portraits.insert(SIM_GUID);
+        assert_eq!(on_sim(&mut fx, routine, 0, 9), Ok(true));
+        assert!(!fx.world.portraits.contains(&SIM_GUID), "{routine}");
+        assert!(fx.world.dirty_portraits.contains(&SIM_GUID), "{routine}");
+    }
+}
+
+#[test]
+fn generic_calls_24_and_29_drop_the_portrait_and_clear_its_dirty_mark() {
+    // 0x45017e (24) and 0x4503b3 (29): 0x4eb0cc on the person's type
+    // (0x4572af) drops its portrait and clears the dirty mark (0x4e897e).
+    let mut fx = dressed_sim();
+    fx.world.portraits.insert(SIM_GUID);
+    assert_eq!(generic_24(&mut fx, SIM, 0, 1), Ok(true));
+    assert!(!fx.world.portraits.contains(&SIM_GUID));
+    assert!(!fx.world.dirty_portraits.contains(&SIM_GUID));
+    let mut fx = dressed_sim();
+    fx.world.dirty_portraits.insert(SIM_GUID);
+    assert_eq!(on_sim(&mut fx, 29, 0, 1), Ok(true));
+    assert!(!fx.world.portraits.contains(&SIM_GUID));
+    assert!(!fx.world.dirty_portraits.contains(&SIM_GUID));
+}
+
+#[test]
+fn the_outfit_editor_fails_loudly_without_a_wardrobe_to_list() {
+    // With no texture list and a native-ordered wardrobe that did not
+    // load, the editor's lists cannot be built: each routine fails loudly
+    // before the load, changing no rows and leaving the portrait alone.
+    for routine in [16, 24, 29, 30, 31] {
+        let mut fx = dressed_sim();
+        fx.program.people.textures.clear();
+        fx.program.ordered_wardrobe = Some(Err("unreadable".into()));
+        fx.world.portraits.insert(SIM_GUID);
+        let result = match routine {
+            16 => generic(&mut fx, 16, SIM, 0, 0, 0),
+            24 => generic_24(&mut fx, SIM, 0, 1),
+            _ => on_sim(&mut fx, routine, 0, 1),
+        };
+        assert!(
+            matches!(
+                trap(result),
+                sims_vm::TrapKind::Unsupported(m)
+                    if m.contains(&format!("Generic Sims Call {routine}"))
+                        && m.contains("unreadable")
+            ),
+            "{routine}"
+        );
+        assert!(fx.world.made_outfits.is_empty(), "{routine}");
+        assert!(fx.world.portraits.contains(&SIM_GUID), "{routine}");
+        assert!(fx.world.dirty_portraits.is_empty(), "{routine}");
+    }
+}

@@ -8200,6 +8200,85 @@ fn placed_callback(fx: &mut Fixture, file: usize, nodes: Vec<sims_formats::behav
     }
 }
 
+/// Each tile's run of the temporary person's put keeps its own copy of
+/// the character names a Make New Character in a callback writes
+/// (`Interpreter::character_names`). A run every tile agrees with keeps its
+/// name. A run that is tried and dropped, because the tiles differ and
+/// the call fails loudly (0x4e96dd), leaves no name behind.
+#[test]
+fn ui_effect_keeps_only_the_kept_runs_character_names() {
+    use std::cell::RefCell;
+    const TEMPLATE_PERSON: u32 = 0x7fd9_6b54;
+    let room_1 = expr(scope::MY_DATA, 29, op::EQUAL, scope::LITERAL, 1);
+    // Locals 0 to 2: skin 0, age 30, female; then Make New Character.
+    let make = |first: u8| {
+        vec![
+            assign(scope::LOCALS, 0, scope::LITERAL, 0, first + 1),
+            assign(scope::LOCALS, 1, scope::LITERAL, 30, first + 2),
+            assign(scope::LOCALS, 2, scope::LITERAL, 1, first + 3),
+            ins(19, RETURN_TRUE, RETURN_TRUE, [0, 1, 2, 0, 0, 0, 0, 0]),
+        ]
+    };
+    let mut room_1_only = vec![ins(2, 1, RETURN_TRUE, room_1)];
+    room_1_only.extend(make(1));
+    for (name, nodes, kept) in [
+        ("every tile", make(0), true),
+        ("room 1 only", room_1_only, false),
+    ] {
+        let (mut fx, file, record) = visitors();
+        crate::portrait::indoors_and_out(&mut fx);
+        fx.world.neighbors.slots[record as usize - 1]
+            .as_mut()
+            .unwrap()
+            .data[65] = 2;
+        placed_callback(&mut fx, file, nodes);
+        fx.add_type(TEMPLATE_PERSON, 2, 0, 0);
+        fx.world.neighbors.make_record(TEMPLATE_PERSON).unwrap();
+        fx.program.people.profiles.insert(
+            TEMPLATE_PERSON,
+            sims_content::Profile {
+                tones: vec!["lgt".to_owned()],
+                ..sims_content::Profile::default()
+            },
+        );
+        fx.program.wardrobe = Some(Wardrobe {
+            suits: ["b002fafit_01", "c002fa"].map(str::to_owned).into(),
+            textures: ["b002fafitlgt.bmp", "c002falgt.bmp"]
+                .map(str::to_owned)
+                .into(),
+            errors: BTreeMap::new(),
+        });
+        let [lo, hi] = record.to_le_bytes();
+        fx.add(
+            LAMP_FILE,
+            4096,
+            tree(vec![ins(
+                UI_EFFECT,
+                RETURN_TRUE,
+                RETURN_FALSE,
+                [1, scope::LITERAL, lo, hi, 1, 0, 0, 0],
+            )]),
+        );
+        let dialog_text = RefCell::new("Bella".to_owned());
+        let names = RefCell::new(BTreeMap::new());
+        let mut interpreter = sims_vm::Interpreter::new(&fx.program, &fx.catalog, fx.stream);
+        interpreter.dialog_text = Some(&dialog_text);
+        interpreter.character_names = Some(&names);
+        let result = interpreter.run_tree(&mut fx.world, LAMP, 4096, 0, &[], 1000);
+        if kept {
+            assert_eq!(result, Ok(true), "{name}");
+            let names = names.borrow();
+            assert_eq!(names.len(), 1, "{name}: {names:?}");
+            assert!(names.values().all(|n| n == "Bella"), "{name}: {names:?}");
+            assert_eq!(fx.world.characters.made.len(), 1, "{name}");
+        } else {
+            let fault = result.expect_err(name).to_string();
+            assert!(fault.contains("0x4e96dd"), "{name}: {fault}");
+            assert!(names.borrow().is_empty(), "{name}: {:?}", names.borrow());
+        }
+    }
+}
+
 /// With no view centre, which tile the temporary person is put on depends
 /// on the camera (0x4e96dd), so UI Effect tries every tile. A fault every
 /// tile gives at the same place is the temporary person's own, passed on
@@ -8240,6 +8319,11 @@ fn ui_effect_passes_on_a_tile_fault_only_when_every_tile_gives_it() {
             .expect_err(name)
             .to_string();
         assert_eq!(fault.contains("0x4e96dd"), on_camera, "{name}: {fault}");
+        if !on_camera {
+            // Passed on with where the callback faulted: tree 4200, node 0.
+            assert!(fault.contains("tree 0x1068 node 0"), "{name}: {fault}");
+            assert!(fault.contains("0x4e9652"), "{name}: {fault}");
+        }
         assert!(fx.world.portraits.is_empty(), "{name}");
         assert_eq!(
             fx.world.objects.keys().copied().collect::<Vec<_>>(),
