@@ -664,19 +664,22 @@ impl<'a> TreeLowerer<'a> {
         // An animation may complete with zero events (skipping the handler), exit via `break`,
         // or re-enter on a later event via fallthrough or `continue`. Join both backedge and exit
         // cursor facts, and recheck the handler if the backedge widened cursor state.
-        let backedge_stack_self =
-            before_loop_stack_self || self.stack_obj_may_be_self || cont_stack_self;
-        let backedge_cursor_moved =
-            before_loop_cursor_moved || self.cursor_moved_here || cont_cursor_moved;
-        let exit_stack_self = backedge_stack_self || break_stack_self;
-        let exit_cursor_moved = backedge_cursor_moved || break_cursor_moved;
+        let body_falls_through = !self.stmts_always_leave(body);
+        let backedge_stack_self = before_loop_stack_self
+            || (body_falls_through && self.stack_obj_may_be_self)
+            || cont_stack_self;
+        let backedge_cursor_moved = before_loop_cursor_moved
+            || (body_falls_through && self.cursor_moved_here)
+            || cont_cursor_moved;
+        let mut exit_stack_self = backedge_stack_self || break_stack_self;
+        let mut exit_cursor_moved = backedge_cursor_moved || break_cursor_moved;
         if self.checking_discarded == 0
             && ((!before_loop_stack_self && backedge_stack_self)
                 || (!before_loop_cursor_moved && backedge_cursor_moved))
         {
             self.stack_obj_may_be_self = backedge_stack_self;
             self.cursor_moved_here = backedge_cursor_moved;
-            self.check_discarded(|this| {
+            self.check_loop_recheck(|this| {
                 this.push_scope(ScopeFrame {
                     cleanups: Vec::new(),
                     is_loop_body: true,
@@ -703,6 +706,9 @@ impl<'a> TreeLowerer<'a> {
                     this.bind_var(name.to_owned(), binding);
                 }
                 let r_body = this.lower_stmts(body);
+                let recheck_jf = this.cleanup_scopes.last().expect("anim recheck scope");
+                exit_stack_self |= recheck_jf.break_stack_obj_may_be_self;
+                exit_cursor_moved |= recheck_jf.break_cursor_moved_here;
                 let r_pop = this.pop_scope_and_run_cleanups();
                 r_body.and(r_pop)
             })?;

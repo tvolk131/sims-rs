@@ -523,10 +523,28 @@ impl<'a> TreeLowerer<'a> {
         }
     }
 
-    /// Runs `f`, then throws away everything it emitted or allocated (output, fresh names,
-    /// dialog strings, defer ids), keeping only its result.
+    /// Runs `f` for a discarded (dead) branch, throwing away everything it emitted or allocated
+    /// (output, fresh names, dialog strings, defer ids) AND restoring enclosing scope jump facts.
     pub(super) fn check_discarded(
         &mut self,
+        f: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
+        self.check_discarded_impl(false, f)
+    }
+
+    /// Runs `f` for a live second-iteration loop fixpoint recheck: discards emitted AIR and
+    /// temporary allocations, while preserving any widened `break`/`continue` cursor facts
+    /// recorded on enclosing scopes during the live recheck.
+    pub(super) fn check_loop_recheck(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
+        self.check_discarded_impl(true, f)
+    }
+
+    fn check_discarded_impl(
+        &mut self,
+        preserve_enclosing_jumps: bool,
         f: impl FnOnce(&mut Self) -> Result<()>,
     ) -> Result<()> {
         let out_len = self.em.mark();
@@ -542,26 +560,31 @@ impl<'a> TreeLowerer<'a> {
         let next_id = self.next_id;
         let defer_generation = self.defer_generation;
         let strings = self.env.dialog_strings.borrow().clone();
-        let saved_scope_jumps: Vec<(bool, bool, bool, bool)> = self
-            .cleanup_scopes
-            .iter()
-            .map(|f| {
-                (
-                    f.break_stack_obj_may_be_self,
-                    f.break_cursor_moved_here,
-                    f.continue_stack_obj_may_be_self,
-                    f.continue_cursor_moved_here,
-                )
-            })
-            .collect();
+        let saved_scope_jumps: Vec<(bool, bool, bool, bool)> = if preserve_enclosing_jumps {
+            Vec::new()
+        } else {
+            self.cleanup_scopes
+                .iter()
+                .map(|f| {
+                    (
+                        f.break_stack_obj_may_be_self,
+                        f.break_cursor_moved_here,
+                        f.continue_stack_obj_may_be_self,
+                        f.continue_cursor_moved_here,
+                    )
+                })
+                .collect()
+        };
         self.checking_discarded += 1;
         let r = f(self);
         self.checking_discarded -= 1;
-        for (frame, (bs, bc, cs, cc)) in self.cleanup_scopes.iter_mut().zip(saved_scope_jumps) {
-            frame.break_stack_obj_may_be_self = bs;
-            frame.break_cursor_moved_here = bc;
-            frame.continue_stack_obj_may_be_self = cs;
-            frame.continue_cursor_moved_here = cc;
+        if !preserve_enclosing_jumps {
+            for (frame, (bs, bc, cs, cc)) in self.cleanup_scopes.iter_mut().zip(saved_scope_jumps) {
+                frame.break_stack_obj_may_be_self = bs;
+                frame.break_cursor_moved_here = bc;
+                frame.continue_stack_obj_may_be_self = cs;
+                frame.continue_cursor_moved_here = cc;
+            }
         }
         self.em.truncate(out_len);
         self.em.set_depth(indent);

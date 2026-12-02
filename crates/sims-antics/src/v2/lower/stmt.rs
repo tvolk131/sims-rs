@@ -574,24 +574,27 @@ impl<'a> TreeLowerer<'a> {
                         body_res.and(pop_res)?;
                         jumps
                     };
-                let backedge_stack_self =
-                    before_loop_stack_self || self.stack_obj_may_be_self || cont_stack_self;
-                let backedge_cursor_moved =
-                    before_loop_cursor_moved || self.cursor_moved_here || cont_cursor_moved;
-                let exit_stack_self = backedge_stack_self || break_stack_self;
-                let exit_cursor_moved = backedge_cursor_moved || break_cursor_moved;
+                let body_falls_through = !self.stmts_always_leave(body);
+                let backedge_stack_self = before_loop_stack_self
+                    || (body_falls_through && self.stack_obj_may_be_self)
+                    || cont_stack_self;
+                let backedge_cursor_moved = before_loop_cursor_moved
+                    || (body_falls_through && self.cursor_moved_here)
+                    || cont_cursor_moved;
+                let mut exit_stack_self = backedge_stack_self || break_stack_self;
+                let mut exit_cursor_moved = backedge_cursor_moved || break_cursor_moved;
                 // Fixpoint pass for loops: if the body (or condition, or a `continue` edge)
                 // restored `stack_obj` to a self alias or moved the cursor, re-check the loop
                 // condition & body under the widened post-iteration state so second-iteration
-                // `&self` / cursor violations are caught even when the loop entered with
-                // `stack_obj` moved off `self`.
+                // `&self` / cursor violations and widened break edges are caught even when the
+                // loop entered with `stack_obj` moved off `self`.
                 if self.checking_discarded == 0
                     && ((!before_loop_stack_self && backedge_stack_self)
                         || (!before_loop_cursor_moved && backedge_cursor_moved))
                 {
                     self.stack_obj_may_be_self = backedge_stack_self;
                     self.cursor_moved_here = backedge_cursor_moved;
-                    self.check_discarded(|this| {
+                    self.check_loop_recheck(|this| {
                         this.push_scope(ScopeFrame {
                             is_loop_body: true,
                             is_air_while: true,
@@ -613,6 +616,9 @@ impl<'a> TreeLowerer<'a> {
                             Ok(())
                         };
                         let r_body = r_cond.and_then(|()| this.lower_stmts(body));
+                        let recheck_jf = this.cleanup_scopes.last().expect("while recheck scope");
+                        exit_stack_self |= recheck_jf.break_stack_obj_may_be_self;
+                        exit_cursor_moved |= recheck_jf.break_cursor_moved_here;
                         let r_pop = this.pop_scope_and_run_cleanups();
                         r_body.and(r_pop)
                     })?;
@@ -887,7 +893,12 @@ impl<'a> TreeLowerer<'a> {
                 let res = self.lower_stmts(body);
                 self.next_ignores_last_result = after_loop;
                 let jf = self.cleanup_scopes.last().expect("foreach scope balanced");
-                let (break_stack_self, break_cursor_moved, cont_stack_self, cont_cursor_moved) = (
+                let (
+                    mut break_stack_self,
+                    mut break_cursor_moved,
+                    cont_stack_self,
+                    cont_cursor_moved,
+                ) = (
                     jf.break_stack_obj_may_be_self,
                     jf.break_cursor_moved_here,
                     jf.continue_stack_obj_may_be_self,
@@ -895,22 +906,20 @@ impl<'a> TreeLowerer<'a> {
                 );
                 let pop_res = self.pop_scope_and_run_cleanups();
                 res.and(pop_res)?;
-                let body_falls_through = !stmts_always_leave(body);
-                let backedge_stack_self = before_foreach_stack_self
+                let body_falls_through = !self.stmts_always_leave(body);
+                let mut backedge_stack_self = before_foreach_stack_self
                     || (body_falls_through && self.stack_obj_may_be_self)
                     || cont_stack_self;
-                let backedge_cursor_moved = before_foreach_cursor_moved
+                let mut backedge_cursor_moved = before_foreach_cursor_moved
                     || (body_falls_through && self.cursor_moved_here)
                     || cont_cursor_moved;
-                let exit_stack_self = backedge_stack_self || break_stack_self;
-                let exit_cursor_moved = backedge_cursor_moved || break_cursor_moved;
                 if self.checking_discarded == 0
                     && ((!before_foreach_stack_self && backedge_stack_self)
                         || (!before_foreach_cursor_moved && backedge_cursor_moved))
                 {
                     self.stack_obj_may_be_self = backedge_stack_self;
                     self.cursor_moved_here = backedge_cursor_moved;
-                    self.check_discarded(|this| {
+                    self.check_loop_recheck(|this| {
                         this.push_scope(ScopeFrame {
                             is_loop_body: true,
                             is_air_while: true,
@@ -947,10 +956,21 @@ impl<'a> TreeLowerer<'a> {
                             },
                         );
                         let r = this.lower_stmts(body);
+                        let recheck_jf = this.cleanup_scopes.last().expect("foreach recheck scope");
+                        break_stack_self |= recheck_jf.break_stack_obj_may_be_self;
+                        break_cursor_moved |= recheck_jf.break_cursor_moved_here;
+                        backedge_stack_self |= recheck_jf.continue_stack_obj_may_be_self;
+                        backedge_cursor_moved |= recheck_jf.continue_cursor_moved_here;
                         let p = this.pop_scope_and_run_cleanups();
+                        if body_falls_through {
+                            backedge_stack_self |= this.stack_obj_may_be_self;
+                            backedge_cursor_moved |= this.cursor_moved_here;
+                        }
                         r.and(p)
                     })?;
                 }
+                let exit_stack_self = backedge_stack_self || break_stack_self;
+                let exit_cursor_moved = backedge_cursor_moved || break_cursor_moved;
                 // The exhaustion block sees the iterator's false result, which a restore store
                 // would replace: restore only if an iteration may leave the stack object moved
                 // (a field read through `item` moves it back itself).
@@ -995,7 +1015,7 @@ impl<'a> TreeLowerer<'a> {
                     let pop_res = self.pop_scope_and_run_cleanups();
                     res.and(pop_res)?;
                     self.line("break;".to_owned());
-                    let else_falls = !else_diverges && !stmts_always_leave(else_body);
+                    let else_falls = !else_diverges && !self.stmts_always_leave(else_body);
                     self.stack_obj_may_be_self =
                         (else_falls && self.stack_obj_may_be_self) || break_stack_self;
                     self.cursor_moved_here =
@@ -1062,7 +1082,7 @@ impl<'a> TreeLowerer<'a> {
                     self.push_scope(ScopeFrame::block());
                     let r1 = self.lower_stmts(then_body);
                     let p1 = self.pop_scope_and_run_cleanups();
-                    let then_falls = !stmts_always_leave(then_body);
+                    let then_falls = !self.stmts_always_leave(then_body);
                     let after_then_stack_self = then_falls && self.stack_obj_may_be_self;
                     let after_then_cursor_moved = then_falls && self.cursor_moved_here;
                     self.em.dedent();
@@ -1077,7 +1097,7 @@ impl<'a> TreeLowerer<'a> {
                     self.push_scope(ScopeFrame::block());
                     let r2 = self.lower_stmts(else_body);
                     let p2 = self.pop_scope_and_run_cleanups();
-                    let else_falls = !stmts_always_leave(else_body);
+                    let else_falls = !self.stmts_always_leave(else_body);
                     let after_else_stack_self = else_falls && self.stack_obj_may_be_self;
                     let after_else_cursor_moved = else_falls && self.cursor_moved_here;
                     self.em.dedent();
@@ -1119,7 +1139,7 @@ impl<'a> TreeLowerer<'a> {
                 self.push_scope(ScopeFrame::block());
                 let r1 = self.lower_stmts(then_body);
                 let p1 = self.pop_scope_and_run_cleanups();
-                let then_falls = !stmts_always_leave(then_body);
+                let then_falls = !self.stmts_always_leave(then_body);
                 let after_then_stack_self = then_falls && self.stack_obj_may_be_self;
                 let after_then_cursor_moved = then_falls && self.cursor_moved_here;
                 self.em.dedent();
@@ -1136,7 +1156,7 @@ impl<'a> TreeLowerer<'a> {
                     self.push_scope(ScopeFrame::block());
                     let r2 = self.lower_stmts(else_body);
                     let p2 = self.pop_scope_and_run_cleanups();
-                    let else_falls = !stmts_always_leave(else_body);
+                    let else_falls = !self.stmts_always_leave(else_body);
                     let after_else_stack_self = else_falls && self.stack_obj_may_be_self;
                     let after_else_cursor_moved = else_falls && self.cursor_moved_here;
                     self.em.dedent();
@@ -1790,19 +1810,22 @@ impl<'a> TreeLowerer<'a> {
         self.em.dedent();
         self.line("}".to_owned());
         res.and(pop_res)?;
-        let backedge_stack_self =
-            before_loop_stack_self || self.stack_obj_may_be_self || cont_stack_self;
-        let backedge_cursor_moved =
-            before_loop_cursor_moved || self.cursor_moved_here || cont_cursor_moved;
-        let exit_stack_self = backedge_stack_self || break_stack_self;
-        let exit_cursor_moved = backedge_cursor_moved || break_cursor_moved;
+        let body_falls_through = !self.stmts_always_leave(body);
+        let backedge_stack_self = before_loop_stack_self
+            || (body_falls_through && self.stack_obj_may_be_self)
+            || cont_stack_self;
+        let backedge_cursor_moved = before_loop_cursor_moved
+            || (body_falls_through && self.cursor_moved_here)
+            || cont_cursor_moved;
+        let mut exit_stack_self = backedge_stack_self || break_stack_self;
+        let mut exit_cursor_moved = backedge_cursor_moved || break_cursor_moved;
         if self.checking_discarded == 0
             && ((!before_loop_stack_self && backedge_stack_self)
                 || (!before_loop_cursor_moved && backedge_cursor_moved))
         {
             self.stack_obj_may_be_self = backedge_stack_self;
             self.cursor_moved_here = backedge_cursor_moved;
-            self.check_discarded(|this| {
+            self.check_loop_recheck(|this| {
                 this.push_scope(ScopeFrame {
                     is_loop_body: true,
                     is_air_while: true,
@@ -1811,6 +1834,12 @@ impl<'a> TreeLowerer<'a> {
                     ..ScopeFrame::block()
                 });
                 let r = this.lower_stmts(body);
+                let recheck_jf = this
+                    .cleanup_scopes
+                    .last()
+                    .expect("counted for recheck scope");
+                exit_stack_self |= recheck_jf.break_stack_obj_may_be_self;
+                exit_cursor_moved |= recheck_jf.break_cursor_moved_here;
                 let p = this.pop_scope_and_run_cleanups();
                 r.and(p)
             })?;
@@ -2055,19 +2084,22 @@ impl<'a> TreeLowerer<'a> {
             self.line("}".to_owned());
         }
         res.and(pop_res)?;
-        let backedge_stack_self =
-            before_loop_stack_self || self.stack_obj_may_be_self || cont_stack_self;
-        let backedge_cursor_moved =
-            before_loop_cursor_moved || self.cursor_moved_here || cont_cursor_moved;
-        let exit_stack_self = backedge_stack_self || break_stack_self;
-        let exit_cursor_moved = backedge_cursor_moved || break_cursor_moved;
+        let body_falls_through = !self.stmts_always_leave(body);
+        let backedge_stack_self = before_loop_stack_self
+            || (body_falls_through && self.stack_obj_may_be_self)
+            || cont_stack_self;
+        let backedge_cursor_moved = before_loop_cursor_moved
+            || (body_falls_through && self.cursor_moved_here)
+            || cont_cursor_moved;
+        let mut exit_stack_self = backedge_stack_self || break_stack_self;
+        let mut exit_cursor_moved = backedge_cursor_moved || break_cursor_moved;
         if self.checking_discarded == 0
             && ((!before_loop_stack_self && backedge_stack_self)
                 || (!before_loop_cursor_moved && backedge_cursor_moved))
         {
             self.stack_obj_may_be_self = backedge_stack_self;
             self.cursor_moved_here = backedge_cursor_moved;
-            self.check_discarded(|this| {
+            self.check_loop_recheck(|this| {
                 this.push_scope(ScopeFrame {
                     is_loop_body: true,
                     is_air_while: true,
@@ -2086,6 +2118,9 @@ impl<'a> TreeLowerer<'a> {
                     );
                 }
                 let r = this.lower_stmts(body);
+                let recheck_jf = this.cleanup_scopes.last().expect("range for recheck scope");
+                exit_stack_self |= recheck_jf.break_stack_obj_may_be_self;
+                exit_cursor_moved |= recheck_jf.break_cursor_moved_here;
                 let p = this.pop_scope_and_run_cleanups();
                 r.and(p)
             })?;
@@ -3696,31 +3731,206 @@ fn air_assign_target(body: &str) -> Option<&str> {
     None
 }
 
-/// Conservatively returns `true` when every path through `stmts` leaves the enclosing block via
-/// `return`, `panic!()`, `break`, or `continue` without falling through to the statement after
-/// `stmts`. Any `raw { ... }` block returns `false`.
-fn stmts_always_leave(stmts: &[V2Stmt]) -> bool {
-    if stmts.iter().any(|s| matches!(s, V2Stmt::RawAir { .. })) {
-        return false;
+fn stmts_break_to_label(stmts: &[V2Stmt], label: &str) -> bool {
+    fn expr_breaks_to_label(expr: &V2Expr, label: &str) -> bool {
+        match expr {
+            V2Expr::Block { body, .. } => stmts_break_to_label(body, label),
+            V2Expr::If {
+                cond,
+                then_value,
+                else_value,
+                ..
+            } => {
+                expr_breaks_to_label(cond, label)
+                    || expr_breaks_to_label(then_value, label)
+                    || expr_breaks_to_label(else_value, label)
+            }
+            V2Expr::Match {
+                scrutinee, arms, ..
+            } => {
+                expr_breaks_to_label(scrutinee, label)
+                    || arms.iter().any(|a| expr_breaks_to_label(&a.value, label))
+            }
+            V2Expr::Unary { inner, .. }
+            | V2Expr::Try { inner, .. }
+            | V2Expr::Deref { inner, .. }
+            | V2Expr::MutRef { inner, .. } => expr_breaks_to_label(inner, label),
+            V2Expr::Tuple(_, items) | V2Expr::Array(_, items) => {
+                items.iter().any(|x| expr_breaks_to_label(x, label))
+            }
+            V2Expr::Binary { lhs, rhs, .. } => {
+                expr_breaks_to_label(lhs, label) || expr_breaks_to_label(rhs, label)
+            }
+            V2Expr::Call { callee, args, .. } => {
+                expr_breaks_to_label(callee, label)
+                    || args.iter().any(|a| expr_breaks_to_label(&a.value, label))
+            }
+            V2Expr::MethodCall { receiver, args, .. } => {
+                expr_breaks_to_label(receiver, label)
+                    || args.iter().any(|a| expr_breaks_to_label(&a.value, label))
+            }
+            V2Expr::Field { base, .. } => expr_breaks_to_label(base, label),
+            V2Expr::Index { base, index, .. } => {
+                expr_breaks_to_label(base, label) || expr_breaks_to_label(index, label)
+            }
+            V2Expr::Closure { body, .. } => stmts_break_to_label(body, label),
+            _ => false,
+        }
     }
     stmts.iter().any(|s| match s {
-        V2Stmt::Return { .. }
-        | V2Stmt::ReturnError { .. }
-        | V2Stmt::Break { .. }
-        | V2Stmt::Continue { .. } => true,
-        V2Stmt::If {
-            then_body,
-            else_body,
+        V2Stmt::Break { label: Some(l), .. } => l == label,
+        V2Stmt::Block {
+            label: inner, body, ..
+        } => inner != label && stmts_break_to_label(body, label),
+        V2Stmt::While {
+            cond,
+            body,
+            label: inner,
             ..
+        } => {
+            expr_breaks_to_label(cond, label)
+                || (inner.as_deref() != Some(label) && stmts_break_to_label(body, label))
         }
-        | V2Stmt::IfLetSome {
+        V2Stmt::ForEach {
+            body,
+            else_body,
+            label: inner,
+            ..
+        } => {
+            (inner.as_deref() != Some(label) && stmts_break_to_label(body, label))
+                || else_body
+                    .as_ref()
+                    .is_some_and(|eb| stmts_break_to_label(eb, label))
+        }
+        V2Stmt::If {
+            cond,
             then_body,
             else_body,
             ..
         } => {
-            !else_body.is_empty() && stmts_always_leave(then_body) && stmts_always_leave(else_body)
+            expr_breaks_to_label(cond, label)
+                || stmts_break_to_label(then_body, label)
+                || stmts_break_to_label(else_body, label)
         }
-        V2Stmt::WithLock { body, .. } => stmts_always_leave(body),
+        V2Stmt::IfLetSome {
+            init,
+            then_body,
+            else_body,
+            ..
+        } => {
+            expr_breaks_to_label(init, label)
+                || stmts_break_to_label(then_body, label)
+                || stmts_break_to_label(else_body, label)
+        }
+        V2Stmt::Match {
+            scrutinee, arms, ..
+        } => {
+            expr_breaks_to_label(scrutinee, label)
+                || arms.iter().any(|a| stmts_break_to_label(&a.body, label))
+        }
+        V2Stmt::WithLock { body, .. } | V2Stmt::Defer { body, .. } => {
+            stmts_break_to_label(body, label)
+        }
+        V2Stmt::Let { init, .. } | V2Stmt::Assign { value: init, .. } => {
+            expr_breaks_to_label(init, label)
+        }
+        V2Stmt::LetSome {
+            init, else_body, ..
+        } => expr_breaks_to_label(init, label) || stmts_break_to_label(else_body, label),
+        V2Stmt::Expr { expr, .. } => expr_breaks_to_label(expr, label),
+        V2Stmt::Return { value: Some(v), .. } => expr_breaks_to_label(v, label),
         _ => false,
     })
+}
+
+impl TreeLowerer<'_> {
+    fn match_is_exhaustive(&self, scrutinee: &V2Expr, arms: &[MatchArm]) -> bool {
+        if arms
+            .iter()
+            .any(|a| matches!(a.pattern, MatchPattern::Wildcard(_)))
+            || extract_builder_chain(scrutinee)
+                .is_some_and(|c| c.noun == "Dialog" && c.terminal == "show")
+        {
+            return true;
+        }
+        fn collect_variants<'a>(
+            pat: &'a MatchPattern,
+            enum_name: &mut Option<&'a str>,
+            seen: &mut BTreeSet<&'a str>,
+        ) -> bool {
+            match pat {
+                MatchPattern::Path(_, segs) if segs.len() == 2 => {
+                    match *enum_name {
+                        Some(prev) if prev != segs[0].as_str() => return false,
+                        None => *enum_name = Some(segs[0].as_str()),
+                        _ => {}
+                    }
+                    seen.insert(segs[1].as_str());
+                    true
+                }
+                MatchPattern::Or(_, alts) => {
+                    alts.iter().all(|p| collect_variants(p, enum_name, seen))
+                }
+                _ => false,
+            }
+        }
+        let mut enum_name: Option<&str> = None;
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        for arm in arms {
+            if !collect_variants(&arm.pattern, &mut enum_name, &mut seen) {
+                return false;
+            }
+        }
+        let Some(en) = enum_name else {
+            return false;
+        };
+        let Some(def) = self
+            .env
+            .lookup_enum(&self.owner_module, en, self.in_object_scope)
+        else {
+            return false;
+        };
+        !def.variants.is_empty() && def.variants.keys().all(|v| seen.contains(v.as_str()))
+    }
+
+    /// Conservatively returns `true` when every path through `stmts` leaves the enclosing block
+    /// via `return`, `panic!()`, `break`, or `continue` without falling through to the statement
+    /// after `stmts`. Any `raw { ... }` block returns `false`.
+    pub(super) fn stmts_always_leave(&self, stmts: &[V2Stmt]) -> bool {
+        if stmts.iter().any(|s| matches!(s, V2Stmt::RawAir { .. })) {
+            return false;
+        }
+        stmts.iter().any(|s| match s {
+            V2Stmt::Return { .. }
+            | V2Stmt::ReturnError { .. }
+            | V2Stmt::Break { .. }
+            | V2Stmt::Continue { .. } => true,
+            V2Stmt::If {
+                then_body,
+                else_body,
+                ..
+            }
+            | V2Stmt::IfLetSome {
+                then_body,
+                else_body,
+                ..
+            } => {
+                !else_body.is_empty()
+                    && self.stmts_always_leave(then_body)
+                    && self.stmts_always_leave(else_body)
+            }
+            V2Stmt::Match {
+                scrutinee, arms, ..
+            } => {
+                !arms.is_empty()
+                    && self.match_is_exhaustive(scrutinee, arms)
+                    && arms.iter().all(|a| self.stmts_always_leave(&a.body))
+            }
+            V2Stmt::Block { label, body, .. } => {
+                self.stmts_always_leave(body) && !stmts_break_to_label(body, label)
+            }
+            V2Stmt::WithLock { body, .. } => self.stmts_always_leave(body),
+            _ => false,
+        })
+    }
 }

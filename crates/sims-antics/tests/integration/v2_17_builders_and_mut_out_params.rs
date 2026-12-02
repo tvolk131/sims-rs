@@ -1556,3 +1556,147 @@ object "ForElse Break Unsafe After" {
         "loop-carried if/else accumulator must not trigger uninitialized_local_read"
     );
 }
+
+#[test]
+fn round6_review_p1_and_p2_regressions() {
+    // R6-P1a: `for ... else` second-iteration `break` carrying `stack_obj = self` must still be
+    // rejected after a diverging `else` on `&self`.
+    let for_second_iter_break = r#"
+object "Synth R6 For Second Iter Break" {
+    guid: 0x7E17_0060;
+    price: 1;
+    state v: i16;
+    #[bhav]
+    fn probe(&self, sim: Sim) {
+        let _ = SetToNext::all().step(&mut stack_obj);
+        stack_obj = sim;
+        let again = false;
+        for _o in lot.objects() {
+            if again {
+                break;
+            }
+            again = true;
+            stack_obj = self;
+        } else {
+            return;
+        }
+        stack_obj.attr[0] = 1;
+    }
+}
+"#;
+    let err = compile_err(for_second_iter_break);
+    assert!(
+        err.contains("&self") || err.contains("immutable"),
+        "expected &self error, got: {err}"
+    );
+
+    // R6-P1b: Second-iteration `break 'outer` inside a loop recheck must propagate its widened
+    // `stack_obj = self` cursor fact to `'outer`.
+    let outer_second_iter_break = r#"
+object "Synth R6 Outer Second Iter Break" {
+    guid: 0x7E17_0061;
+    price: 1;
+    state v: i16;
+    #[bhav]
+    fn probe(&self, sim: Sim) {
+        let _ = SetToNext::all().step(&mut stack_obj);
+        stack_obj = sim;
+        let again = false;
+        'outer: {
+            for _o in lot.objects() {
+                if again {
+                    break 'outer;
+                }
+                again = true;
+                stack_obj = self;
+            }
+            stack_obj = sim;
+        }
+        stack_obj.attr[0] = 1;
+    }
+}
+"#;
+    let err = compile_err(outer_second_iter_break);
+    assert!(
+        err.contains("&self") || err.contains("immutable"),
+        "expected &self error, got: {err}"
+    );
+
+    // R6-P1c: Exhaustive `match` whose arms all `break` leaves the `for` body, so its dead
+    // post-match state does not leak into `else`.
+    let match_all_break_else_safe = r#"
+object "Synth R6 Match Break Else Safe" {
+    guid: 0x7E17_0062;
+    price: 1;
+    state v: i16;
+    #[bhav]
+    fn probe(&self, sim: Sim, tag: i16) {
+        let _ = SetToNext::all().step(&mut stack_obj);
+        stack_obj = sim;
+        for _o in lot.objects() {
+            match tag {
+                0 => {
+                    stack_obj = self;
+                    break;
+                }
+                _ => {
+                    stack_obj = self;
+                    break;
+                }
+            }
+        } else {
+            stack_obj.attr[0] = 1;
+        }
+    }
+}
+"#;
+    let _ = compile_ok(match_all_break_else_safe);
+
+    let lint_has_uninit = |extra: &str, body: &str| -> bool {
+        let src = format!(
+            "object \"Synth R6 Lint\" {{\n    guid: 0x7E17_0063;\n    price: 1;\n    state v: i16;\n{extra}\n    #[bhav]\n    fn probe(&mut self, sim: Sim, ready: bool, n: i16) -> bool {{\n{body}\n    }}\n}}\n"
+        );
+        lint_v2_source(&src, "r6_lint.antics")
+            .expect("lint ok")
+            .iter()
+            .any(|d| d.rule == "uninitialized_local_read")
+    };
+
+    // R6-P2-1: `if first { return x > 0; } else { x = 1; }` inside a loop must warn on first iter.
+    assert!(
+        lint_has_uninit(
+            "",
+            "        let x: i16;\n        let first = true;\n        for _o in lot.objects() {\n            if first {\n                return x > 0;\n            } else {\n                x = 1;\n            }\n        }\n        false"
+        ),
+        "first-iteration read in then-branch of loop must trigger uninitialized_local_read"
+    );
+
+    // R6-P2-2a: `if let Some(_) = ... { x = 1; }` followed by `break` must NOT count as definite
+    // write covering the `break` in `for ... else`.
+    assert!(
+        lint_has_uninit(
+            "    #[bhav]\n    #[ret(temp = 0)]\n    fn maybe_one(&self) -> Option<i16> {\n        if self.v > 0 { return Some(1); }\n        None\n    }",
+            "        let x: i16;\n        for _o in lot.objects() {\n            if let Some(_) = self.maybe_one() {\n                x = 1;\n            }\n            break;\n        } else {\n            x = 2;\n        }\n        x > 0"
+        ),
+        "one-branch if-let-some write before break must not suppress uninitialized_local_read"
+    );
+
+    // R6-P2-2b: conditional write inside `defer` before `break` must NOT mark `break` covered.
+    assert!(
+        lint_has_uninit(
+            "",
+            "        let x: i16;\n        for _o in lot.objects() {\n            defer {\n                if ready {\n                    x = 1;\n                }\n            }\n            break;\n        } else {\n            x = 2;\n        }\n        x > 0"
+        ),
+        "conditional write inside defer before break must not suppress uninitialized_local_read"
+    );
+
+    // R6-P2-3: conditional write followed by unconditional write in a match arm still counts as
+    // definite initialization (`[MayWrite, Write]` summarizes to `Write`).
+    assert!(
+        !lint_has_uninit(
+            "",
+            "        let x: i16;\n        match n {\n            0 => {\n                if ready {\n                    x = 1;\n                }\n                x = 2;\n            }\n            _ => {\n                x = 3;\n            }\n        }\n        x > 0"
+        ),
+        "conditional write followed by definite write in a match arm must not falsely warn"
+    );
+}

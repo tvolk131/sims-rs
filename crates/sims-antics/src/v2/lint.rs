@@ -10253,6 +10253,35 @@ fn first_unassigned_read(
     /// `break` targeting the innermost enclosing loop).
     type UnwrittenBreaks = BTreeSet<Option<String>>;
 
+    /// Summarizes a sub-block/branch/arm's event stream before any `Shadow`: returns the first
+    /// `Read` if no write preceded it, otherwise the strongest write guarantee (`Write` >
+    /// `GuardWrite` > `MayWrite`), so e.g. `[MayWrite, Write]` summarizes as definite `Write`.
+    fn summarize_events(ev: &[Event]) -> Option<Event> {
+        let mut best: Option<Event> = None;
+        for &e in ev {
+            match e {
+                Event::Shadow => break,
+                Event::Read(at) => {
+                    if best.is_none() {
+                        return Some(Event::Read(at));
+                    }
+                }
+                Event::Write => best = Some(Event::Write),
+                Event::GuardWrite => {
+                    if !matches!(best, Some(Event::Write)) {
+                        best = Some(Event::GuardWrite);
+                    }
+                }
+                Event::MayWrite => {
+                    if best.is_none() {
+                        best = Some(Event::MayWrite);
+                    }
+                }
+            }
+        }
+        best
+    }
+
     #[derive(Clone, Copy)]
     struct Cx<'a> {
         name: &'a str,
@@ -10574,11 +10603,13 @@ fn first_unassigned_read(
                     }
                 }
                 flags.retain(|k, _| t_flags.contains_key(k) && e_flags.contains_key(k));
-                let arm_write = |entry: CondWrite, arm: &V2Expr, ev: &[Event]| match entry {
+                let t_sum = summarize_events(&t_ev);
+                let e_sum = summarize_events(&e_ev);
+                let arm_write = |entry: CondWrite, arm: &V2Expr, sum: Option<Event>| match entry {
                     CondWrite::Unreachable => CondWrite::Unreachable,
                     CondWrite::Written => CondWrite::Written,
                     CondWrite::Unknown => {
-                        if matches!(ev.first(), Some(Event::Write | Event::GuardWrite)) {
+                        if matches!(sum, Some(Event::Write | Event::GuardWrite)) {
                             CondWrite::Written
                         } else if let V2Expr::Block { body, .. } = arm
                             && !cx.raw_edges
@@ -10590,13 +10621,13 @@ fn first_unassigned_read(
                         }
                     }
                 };
-                let then_w = arm_write(ct, then_value, &t_ev);
-                let else_w = arm_write(cf, else_value, &e_ev);
+                let then_w = arm_write(ct, then_value, t_sum);
+                let else_w = arm_write(cf, else_value, e_sum);
                 if then_w.merge(else_w) == CondWrite::Written {
                     let used_guard = then_w == CondWrite::Unreachable
                         || else_w == CondWrite::Unreachable
-                        || matches!(t_ev.first(), Some(Event::GuardWrite))
-                        || matches!(e_ev.first(), Some(Event::GuardWrite));
+                        || matches!(t_sum, Some(Event::GuardWrite))
+                        || matches!(e_sum, Some(Event::GuardWrite));
                     out.push(if used_guard {
                         Event::GuardWrite
                     } else {
@@ -10631,29 +10662,29 @@ fn first_unassigned_read(
                     let mut a_breaks = UnwrittenBreaks::new();
                     let (at, af) =
                         expr_events(&arm.value, cx, &mut a_flags, &mut a_ev, &mut a_breaks);
+                    let a_sum = summarize_events(&a_ev);
                     merged_flags.retain(|k, _| a_flags.contains_key(k));
                     if !scrut_wrote {
                         breaks.extend(a_breaks);
-                        if let Some(Event::Read(pos)) = a_ev.first() {
-                            out.push(Event::Read(*pos));
+                        if let Some(Event::Read(pos)) = a_sum {
+                            out.push(Event::Read(pos));
                         }
                     }
-                    let arm_w = if scrut_wrote
-                        || matches!(a_ev.first(), Some(Event::Write | Event::GuardWrite))
-                    {
-                        if !scrut_wrote && matches!(a_ev.first(), Some(Event::GuardWrite)) {
+                    let arm_w =
+                        if scrut_wrote || matches!(a_sum, Some(Event::Write | Event::GuardWrite)) {
+                            if !scrut_wrote && matches!(a_sum, Some(Event::GuardWrite)) {
+                                any_guard = true;
+                            }
+                            CondWrite::Written
+                        } else if let V2Expr::Block { body, .. } = &arm.value
+                            && !cx.raw_edges
+                            && body.iter().any(|s| stmt_leaves_any(s, cx.enums))
+                        {
                             any_guard = true;
-                        }
-                        CondWrite::Written
-                    } else if let V2Expr::Block { body, .. } = &arm.value
-                        && !cx.raw_edges
-                        && body.iter().any(|s| stmt_leaves_any(s, cx.enums))
-                    {
-                        any_guard = true;
-                        CondWrite::Unreachable
-                    } else {
-                        CondWrite::Unknown
-                    };
+                            CondWrite::Unreachable
+                        } else {
+                            CondWrite::Unknown
+                        };
                     all_w = all_w.merge(arm_w);
                     res_t = res_t.merge(if scrut_wrote {
                         CondWrite::Written.seq(at)
@@ -10921,10 +10952,11 @@ fn first_unassigned_read(
             }
             false
         };
-        let mut deferred_write = false;
+        let mut deferred_def_write = false;
+        let mut deferred_may_write = false;
         let mut scratch_breaks = UnwrittenBreaks::new();
         for (i, s) in list.iter().enumerate() {
-            let covered = deferred_write || is_definitely_written(out);
+            let covered = deferred_def_write || is_definitely_written(out);
             let active_breaks = if covered {
                 scratch_breaks.clear();
                 &mut scratch_breaks
@@ -11039,24 +11071,64 @@ fn first_unassigned_read(
                     stmt_events(body, true, cx, &mut sub_flags, out, &mut ignored_breaks);
                     invalidate_mutated_flags(s, flags);
                 }
-                // `if let Some(x)` binds a new `x` in its `then` block alone: its test and
-                // its `else` block see this one.
+                // `if let Some(n) = init { then_body } else { else_body }`: `n` shadows `name`
+                // inside `then_body` alone; isolate `then_body` and `else_body` so a one-branch
+                // assignment emits `MayWrite` rather than pretending `name` is definitely written.
                 V2Stmt::IfLetSome {
                     name: n,
                     init,
+                    then_body,
                     else_body,
                     ..
-                } if n == name => {
+                } => {
                     expr_events(init, cx, flags, out, active_breaks);
-                    let mut sub_flags = flags.clone();
-                    stmt_events(else_body, true, cx, &mut sub_flags, out, active_breaks);
+                    let mut t_ev = Vec::new();
+                    if n != name {
+                        let mut t_flags = flags.clone();
+                        stmt_events(then_body, true, cx, &mut t_flags, &mut t_ev, active_breaks);
+                    }
+                    let mut e_flags = flags.clone();
+                    let mut e_ev = Vec::new();
+                    stmt_events(else_body, true, cx, &mut e_flags, &mut e_ev, active_breaks);
+                    let t_sum = summarize_events(&t_ev);
+                    let e_sum = summarize_events(&e_ev);
+                    if let Some(Event::Read(at)) = t_sum {
+                        out.push(Event::Read(at));
+                    }
+                    if let Some(Event::Read(at)) = e_sum {
+                        out.push(Event::Read(at));
+                    }
+                    let t_leaves = !then_body.is_empty()
+                        && !cx.raw_edges
+                        && then_body.iter().any(|st| stmt_leaves_any(st, cx.enums));
+                    let e_leaves = !else_body.is_empty()
+                        && !cx.raw_edges
+                        && else_body.iter().any(|st| stmt_leaves_any(st, cx.enums));
+                    let t_write = matches!(t_sum, Some(Event::Write));
+                    let e_write = matches!(e_sum, Some(Event::Write));
+                    let t_def = t_write || matches!(t_sum, Some(Event::GuardWrite)) || t_leaves;
+                    let e_def = e_write || matches!(e_sum, Some(Event::GuardWrite)) || e_leaves;
+                    if t_write && e_write {
+                        out.push(Event::Write);
+                    } else if t_def && e_def {
+                        out.push(Event::GuardWrite);
+                    } else if matches!(
+                        t_sum,
+                        Some(Event::Write | Event::GuardWrite | Event::MayWrite)
+                    ) || matches!(
+                        e_sum,
+                        Some(Event::Write | Event::GuardWrite | Event::MayWrite)
+                    ) {
+                        out.push(Event::MayWrite);
+                    }
                     invalidate_mutated_flags(s, flags);
                 }
                 // A `defer` body runs when its scope ends, after everything that follows it
                 // in its list: its reads are not ordered against them, so they are not
                 // scanned. In a nested list (a labelled block, a loop body) the scope may end
-                // before a read after the list, by its `}` or a jump out of it: a write in the
-                // body counts at the list's end (or where a statement leaves it).
+                // before a read after the list, by its `}` or a jump out of it: only a definite
+                // `Write` in the body marks subsequent `break`s as covered; a conditional write
+                // records `MayWrite` at scope exit without pretending `break` is initialized.
                 V2Stmt::Defer { body, .. } => {
                     let mut events = Vec::new();
                     let mut sub_flags = flags.clone();
@@ -11069,16 +11141,22 @@ fn first_unassigned_read(
                         &mut events,
                         &mut defer_breaks,
                     );
-                    deferred_write |= nested
-                        && events.iter().any(|e| {
+                    if nested {
+                        if matches!(summarize_events(&events), Some(Event::Write)) {
+                            deferred_def_write = true;
+                        } else if events.iter().any(|e| {
                             matches!(e, Event::Write | Event::GuardWrite | Event::MayWrite)
-                        });
+                        }) {
+                            deferred_may_write = true;
+                        }
+                    }
                     invalidate_mutated_flags(s, flags);
                 }
                 // Labelled block `'label: { body }`: isolate `body` so an unassigned `break 'label`
                 // drops a post-guard write (`GuardWrite`) at the `'label` boundary and downgrades
-                // an inner `Write` to `MayWrite`, while still propagating unassigned breaks to
-                // outer labels.
+                // an inner `Write` to `MayWrite` (matching `uninitialized_local_read`'s may-init
+                // contract for partial-path assignments while blocking definite-init joins in
+                // outer `match`/`for ... else`), and propagates unassigned breaks to outer labels.
                 V2Stmt::Block { label, body, .. } => {
                     let mut b_ev = Vec::new();
                     let mut sub_flags = flags.clone();
@@ -11088,15 +11166,16 @@ fn first_unassigned_read(
                     if !covered {
                         active_breaks.extend(b_breaks);
                     }
-                    if let Some(Event::Read(at)) = b_ev.first() {
-                        out.push(Event::Read(*at));
+                    let b_sum = summarize_events(&b_ev);
+                    if let Some(Event::Read(at)) = b_sum {
+                        out.push(Event::Read(at));
                     }
-                    match (had_unwritten_break, b_ev.first()) {
+                    match (had_unwritten_break, b_sum) {
                         (
                             false,
                             Some(ev @ (Event::Write | Event::GuardWrite | Event::MayWrite)),
                         ) => {
-                            out.push(*ev);
+                            out.push(ev);
                         }
                         (true, Some(Event::Write | Event::MayWrite)) => {
                             out.push(Event::MayWrite);
@@ -11132,19 +11211,18 @@ fn first_unassigned_read(
                                 &mut branch_events,
                                 active_breaks,
                             );
-                            if let Some(Event::Read(at)) = branch_events.first() {
-                                out.push(Event::Read(*at));
+                            let b_sum = summarize_events(&branch_events);
+                            if let Some(Event::Read(at)) = b_sum {
+                                out.push(Event::Read(at));
                             }
                             let branch_leaves = !unwritten_branch.is_empty()
                                 && !cx.raw_edges
                                 && unwritten_branch
                                     .iter()
                                     .any(|st| stmt_leaves_any(st, cx.enums));
-                            if matches!(branch_events.first(), Some(Event::Write)) {
+                            if matches!(b_sum, Some(Event::Write)) {
                                 out.push(Event::Write);
-                            } else if branch_leaves
-                                || matches!(branch_events.first(), Some(Event::GuardWrite))
-                            {
+                            } else if branch_leaves || matches!(b_sum, Some(Event::GuardWrite)) {
                                 out.push(Event::GuardWrite);
                             }
                         }
@@ -11169,26 +11247,27 @@ fn first_unassigned_read(
                                 &mut e_ev,
                                 active_breaks,
                             );
+                            let t_sum = summarize_events(&t_ev);
+                            let e_sum = summarize_events(&e_ev);
                             let t_wrote_any = matches!(
-                                t_ev.first(),
+                                t_sum,
                                 Some(Event::Write | Event::GuardWrite | Event::MayWrite)
                             );
                             let e_wrote_any = matches!(
-                                e_ev.first(),
+                                e_sum,
                                 Some(Event::Write | Event::GuardWrite | Event::MayWrite)
                             );
-                            // Inside a loop, a write on one branch in an earlier iteration can
-                            // initialize a read on the opposite branch in a later iteration
-                            // (e.g. `if first { best = d; } else if d < best { ... }`).
-                            if !(cx.in_loop && e_wrote_any)
-                                && let Some(Event::Read(at)) = t_ev.first()
-                            {
-                                out.push(Event::Read(*at));
+                            // Always report a read in `then_body`. For `else_body` inside a loop,
+                            // allow classic `if first { best = d; } else if d < best { ... }`
+                            // loop-carried accumulators where `then_body` initializes on the first
+                            // iteration and `else_body` reads on later iterations.
+                            if let Some(Event::Read(at)) = t_sum {
+                                out.push(Event::Read(at));
                             }
                             if !(cx.in_loop && t_wrote_any)
-                                && let Some(Event::Read(at)) = e_ev.first()
+                                && let Some(Event::Read(at)) = e_sum
                             {
-                                out.push(Event::Read(*at));
+                                out.push(Event::Read(at));
                             }
                             let t_leaves = !then_body.is_empty()
                                 && !cx.raw_edges
@@ -11196,14 +11275,12 @@ fn first_unassigned_read(
                             let e_leaves = !else_body.is_empty()
                                 && !cx.raw_edges
                                 && else_body.iter().any(|st| stmt_leaves_any(st, cx.enums));
-                            let t_write = matches!(t_ev.first(), Some(Event::Write));
-                            let e_write = matches!(e_ev.first(), Some(Event::Write));
-                            let t_def = t_write
-                                || matches!(t_ev.first(), Some(Event::GuardWrite))
-                                || t_leaves;
-                            let e_def = e_write
-                                || matches!(e_ev.first(), Some(Event::GuardWrite))
-                                || e_leaves;
+                            let t_write = matches!(t_sum, Some(Event::Write));
+                            let e_write = matches!(e_sum, Some(Event::Write));
+                            let t_def =
+                                t_write || matches!(t_sum, Some(Event::GuardWrite)) || t_leaves;
+                            let e_def =
+                                e_write || matches!(e_sum, Some(Event::GuardWrite)) || e_leaves;
                             if t_write && e_write {
                                 out.push(Event::Write);
                             } else if t_def && e_def {
@@ -11238,15 +11315,16 @@ fn first_unassigned_read(
                             &mut *active_breaks
                         };
                         stmt_events(&arm.body, true, cx, &mut f, &mut a_ev, arm_breaks);
-                        if !scrut_wrote && let Some(Event::Read(at)) = a_ev.first() {
-                            out.push(Event::Read(*at));
+                        let a_sum = summarize_events(&a_ev);
+                        if !scrut_wrote && let Some(Event::Read(at)) = a_sum {
+                            out.push(Event::Read(at));
                         }
                         let arm_leaves = !arm.body.is_empty()
                             && !cx.raw_edges
                             && arm.body.iter().any(|st| stmt_leaves_any(st, cx.enums));
-                        if matches!(a_ev.first(), Some(Event::Write)) {
+                        if matches!(a_sum, Some(Event::Write)) {
                             // Direct definite write in this arm.
-                        } else if arm_leaves || matches!(a_ev.first(), Some(Event::GuardWrite)) {
+                        } else if arm_leaves || matches!(a_sum, Some(Event::GuardWrite)) {
                             any_guard = true;
                         } else {
                             all_arms_write_or_leave = false;
@@ -11300,8 +11378,8 @@ fn first_unassigned_read(
                             if !covered {
                                 active_breaks.extend(b_breaks);
                             }
-                            if let Some(Event::Read(at)) = body_ev.first() {
-                                out.push(Event::Read(*at));
+                            if let Some(Event::Read(at)) = summarize_events(&body_ev) {
+                                out.push(Event::Read(at));
                             }
                         }
                         let exit_safe = on_t
@@ -11329,14 +11407,15 @@ fn first_unassigned_read(
                         if !covered {
                             active_breaks.extend(b_breaks);
                         }
-                        if let Some(Event::Read(at)) = body_ev.first() {
-                            out.push(Event::Read(*at));
+                        let b_sum = summarize_events(&body_ev);
+                        if let Some(Event::Read(at)) = b_sum {
+                            out.push(Event::Read(at));
                         }
-                        match (had_unwritten_break, body_ev.first()) {
+                        match (had_unwritten_break, b_sum) {
                             (false, Some(ev @ (Event::Write | Event::GuardWrite)))
                                 if wf == CondWrite::Unreachable =>
                             {
-                                out.push(*ev);
+                                out.push(ev);
                             }
                             (_, Some(Event::Write | Event::MayWrite)) => {
                                 out.push(Event::MayWrite);
@@ -11385,14 +11464,15 @@ fn first_unassigned_read(
                     if !covered {
                         active_breaks.extend(b_breaks);
                     }
-                    if let Some(Event::Read(at)) = body_ev.first() {
-                        out.push(Event::Read(*at));
+                    if let Some(Event::Read(at)) = summarize_events(&body_ev) {
+                        out.push(Event::Read(at));
                     }
                     if let Some(eb) = else_body {
                         let mut else_ev = Vec::new();
                         stmt_events(eb, true, cx, &mut else_flags, &mut else_ev, active_breaks);
-                        if let Some(Event::Read(at)) = else_ev.first() {
-                            out.push(Event::Read(*at));
+                        let e_sum = summarize_events(&else_ev);
+                        if let Some(Event::Read(at)) = e_sum {
+                            out.push(Event::Read(at));
                         }
                         // When no unassigned `break` can leave the loop early, exhaustion (or a
                         // post-write `break`) always initializes `name`.
@@ -11402,9 +11482,9 @@ fn first_unassigned_read(
                             !had_unwritten_break
                         };
                         if break_safe {
-                            if matches!(else_ev.first(), Some(Event::Write)) {
+                            if matches!(e_sum, Some(Event::Write)) {
                                 out.push(Event::Write);
-                            } else if matches!(else_ev.first(), Some(Event::GuardWrite))
+                            } else if matches!(e_sum, Some(Event::GuardWrite))
                                 || (!eb.is_empty()
                                     && !cx.raw_edges
                                     && eb.iter().any(|st| stmt_leaves_any(st, cx.enums)))
@@ -11437,13 +11517,16 @@ fn first_unassigned_read(
                 // that ends it) leaves by `return` (or never): the cleanups run as the tree ends, and
                 // nothing reads after them.
                 if !jumps_out(&list[..=i]) {
-                    deferred_write = false;
+                    deferred_def_write = false;
+                    deferred_may_write = false;
                 }
                 break;
             }
         }
-        if deferred_write {
+        if deferred_def_write {
             out.push(Event::Write);
+        } else if deferred_may_write {
+            out.push(Event::MayWrite);
         }
     }
     let mut events = Vec::new();
