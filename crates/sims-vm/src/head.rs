@@ -632,6 +632,28 @@ impl Interpreter<'_> {
         })
     }
 
+    /// Truncated integer horizontal container-slot animator offset
+    /// (`0x454ceb..0x454d5e`) for `container_id`'s container slot `slot_index`
+    /// at container facing `facing`, or `None` when the slot does not exist.
+    pub(crate) fn slot_animator_offset_i32(
+        &self,
+        world: &World,
+        container_id: u16,
+        slot_index: usize,
+        facing: i32,
+    ) -> Option<[i32; 2]> {
+        let container = world.objects.get(&container_id)?;
+        let definition =
+            crate::interpreter::object_definition(self.catalog, world, container.guid)?;
+        let entry = self
+            .program
+            .slots(definition.resource, definition.chunk)
+            .iter()
+            .filter(|entry| entry.kind == 0)
+            .nth(slot_index)?;
+        Some(container_slot_animator_offset_i32(entry.offset, facing))
+    }
+
     /// Computed container-slot animator offset (`0x454ceb..0x454d5e`) for
     /// `container_id`'s container slot `slot_index` at container facing
     /// `facing`, or `None` when the slot does not exist or the truncated
@@ -699,13 +721,11 @@ impl Interpreter<'_> {
     }
 }
 
-/// Rotated horizontal container-slot animator offset (`0x454ceb..0x454d5e`,
-/// passed to `0x58933b` at `0x454e01`): turns `entry.offset[0..2]` by
-/// `target_facing & 7` (even facings only; odd facings produce `(0, 0)`),
-/// truncating each component with `__ftol` (`0x636128`) and returning the
-/// single-precision `(dx, dy, 0.0)` offset added to `a.position` in
-/// `cTSPerson::Place` (`0x5921f0..0x59221a`).
-pub(crate) fn container_slot_animator_offset(offset: [f32; 3], target_facing: i32) -> [F32; 3] {
+/// Truncated integer horizontal container-slot animator offset
+/// (`0x454ceb..0x454d5e`): turns `entry.offset[0..2]` by `target_facing & 7`
+/// (even facings only; odd facings produce `[0, 0]`) and truncates each
+/// component with `__ftol` (`0x636128`).
+pub(crate) fn container_slot_animator_offset_i32(offset: [f32; 3], target_facing: i32) -> [i32; 2] {
     let x = F32::from_f32(offset[0]).ext();
     let y = F32::from_f32(offset[1]).ext();
     let (dx, dy) = match target_facing & 7 {
@@ -715,8 +735,17 @@ pub(crate) fn container_slot_animator_offset(offset: [f32; 3], target_facing: i3
         6 => (y, -x),
         _ => (Ext::ZERO, Ext::ZERO),
     };
-    let ix = dx.to_i32_truncate();
-    let iy = dy.to_i32_truncate();
+    [dx.to_i32_truncate(), dy.to_i32_truncate()]
+}
+
+/// Rotated horizontal container-slot animator offset (`0x454ceb..0x454d5e`,
+/// passed to `0x58933b` at `0x454e01`): turns `entry.offset[0..2]` by
+/// `target_facing & 7` (even facings only; odd facings produce `(0, 0)`),
+/// truncating each component with `__ftol` (`0x636128`) and returning the
+/// single-precision `(dx, dy, 0.0)` offset added to `a.position` in
+/// `cTSPerson::Place` (`0x5921f0..0x59221a`).
+pub(crate) fn container_slot_animator_offset(offset: [f32; 3], target_facing: i32) -> [F32; 3] {
+    let [ix, iy] = container_slot_animator_offset_i32(offset, target_facing);
     [
         Ext::from_i32(ix).single().to_f32(),
         Ext::from_i32(iy).single().to_f32(),

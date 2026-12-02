@@ -13,6 +13,7 @@ mod create;
 mod create_person;
 mod debug;
 mod deletion;
+mod dialog_tokens;
 mod dynamic_group;
 mod expression;
 mod factory;

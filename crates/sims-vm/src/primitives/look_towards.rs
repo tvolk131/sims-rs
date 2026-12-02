@@ -1,8 +1,9 @@
 //! Look Towards (opcode 22, 0x45a98e): a person turns its head, or its
 //! body, towards something.
 //!
-//! The person's own dispatcher runs this opcode; anything that is not a
-//! person fails loudly here.
+//! The person's own dispatcher (0x45cbb3) runs this opcode; for an object
+//! that is not a person the general table (0x452248, jump table 0x45246a)
+//! has no entry for 22 and raises native error 5 (0x452455).
 //!
 //! Operand word 0 is the mode:
 //!
@@ -57,10 +58,10 @@ fn camera_point([x, y]: [i32; 2], rotation: u8) -> [i32; 2] {
 impl Machine<'_, '_> {
     pub(crate) fn look_towards(&mut self, operands: &[u8; 8]) -> Result<Flow, Trap> {
         if self.me()?.person.is_none() {
-            return Err(Trap::unsupported(
-                "Look Towards on an object that is not a person: the general primitive table \
-                 handles it, which is not ported"
-                    .into(),
+            return Err(Trap::native(
+                5,
+                "Look Towards on an object that is not a person: the general primitive table has \
+                 no entry for it",
             ));
         }
         match word(operands, 0) {

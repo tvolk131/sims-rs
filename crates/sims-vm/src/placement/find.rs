@@ -1129,6 +1129,21 @@ impl Interpreter<'_> {
         if flags & 4 != 0 || datum(world, container, word::FLAGS)? as u16 & 4 != 0 {
             return Ok(Err(Refusal::Other));
         }
+        // Code 0xd (0x432d8c..0x432dbd): check the live container record count
+        // before inspecting SLOT entries, matching 1.91 when the live object
+        // has no record for `slot`.
+        let live_slots = world
+            .objects
+            .get(&container)
+            .ok_or_else(missing)?
+            .slots
+            .len();
+        if usize::try_from(slot)
+            .ok()
+            .is_none_or(|i| i + 1 >= live_slots)
+        {
+            return Ok(Err(Refusal::Other));
+        }
         let slots = self.container_slots(world, container)?;
         // Code 0xd.
         let Some(target) = usize::try_from(slot).ok().and_then(|i| slots.get(i)) else {

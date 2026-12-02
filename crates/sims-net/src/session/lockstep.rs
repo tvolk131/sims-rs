@@ -548,6 +548,34 @@ impl LockstepNode {
         }
     }
 
+    /// Remaining local command queue slots before backpressure would reject a
+    /// new command submission for the local player. Callers submitting
+    /// multi-command drags/fills can check this upfront to avoid enqueuing a
+    /// partial prefix.
+    pub fn local_command_queue_headroom(&self) -> usize {
+        match self.role {
+            PlayerRole::Host => {
+                let Some(id) = self.local_player_id else {
+                    return 0;
+                };
+                let max_queued = self
+                    .session
+                    .config
+                    .max_commands_per_peer_per_tick
+                    .saturating_mul(4)
+                    .max(32);
+                let current = self.host_peer_queued_counts.get(&id).copied().unwrap_or(0);
+                max_queued.saturating_sub(current)
+            }
+            PlayerRole::Peer => {
+                if self.local_player_id.is_none() || self.host_addr.is_none() {
+                    return 0;
+                }
+                MAX_PEER_OUTBOUND_QUEUE.saturating_sub(self.peer_outbound.len())
+            }
+        }
+    }
+
     /// Peer-only: inspects the pending snapshot's authoritative [`SessionState`]
     /// before [`Self::confirm_snapshot_applied`] installs it and sends the
     /// completion ACK, allowing callers to transactionally verify/stage the VM

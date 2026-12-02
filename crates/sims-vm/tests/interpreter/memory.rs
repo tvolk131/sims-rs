@@ -460,16 +460,21 @@ fn level(base: i32, title: &str) -> Level {
 /// career and the level.
 fn jobs(career: i16, level_number: i16) -> Fixture {
     let mut fx = Fixture::new();
-    fx.program.careers = Some(vec![
-        Career {
-            id: 4,
-            levels: vec![level(100, "Cadet"), level(0x1_0200, "")],
-        },
-        Career {
-            id: -1,
-            levels: vec![level(-50, "")],
-        },
-    ]);
+    fx.program.careers = Some(
+        vec![
+            Career {
+                id: 4,
+                levels: vec![level(100, "Cadet"), level(0x1_0200, "")],
+                ..Default::default()
+            },
+            Career {
+                id: -1,
+                levels: vec![level(-50, "")],
+                ..Default::default()
+            },
+        ]
+        .into(),
+    );
     fx.lamp_mut().temps[0] = career;
     fx.lamp_mut().temps[1] = level_number;
     fx

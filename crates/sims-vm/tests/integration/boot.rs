@@ -2810,6 +2810,47 @@ fn the_installs_career_texts_hold_no_career_token() {
     let house = root.join("UserData/Houses/House05.iff");
     let lot = Lot::load(&root, &house, &[3], Frames::default()).unwrap();
     assert!(lot.program().career_texts_end);
+    // The formatter's tables load as the loader reads them: the string and
+    // title tables of every career but the one at place 10, which the
+    // loader skips (0x403f8f) and whose ID is -1 here (0x403fe5,
+    // 0x40404a), the grades (0x403f43) and the fame titles (0x404e74,
+    // entries 1 to 11).
+    let careers = lot.program().careers.as_ref().unwrap();
+    assert!(careers.len() >= 11, "{}", careers.len());
+    assert!(!careers.list_unknown);
+    let loaded = |strings: &sims_vm::LoadedStrings| match strings {
+        sims_vm::LoadedStrings::Loaded(table) => table.len(),
+        other => panic!("{other:?}"),
+    };
+    for (place, career) in careers.iter().enumerate() {
+        assert!(career.levels.len() >= 10, "career {}", career.id);
+        if place == 10 {
+            assert_eq!(career.id, -1);
+            continue;
+        }
+        assert!(loaded(&career.strings) > 32, "career {}", career.id);
+        assert!(loaded(&career.titles) > 32, "career {}", career.id);
+        // And every text the loader copies into a fixed buffer fits it, so
+        // the career tokens write (the name's 64 bytes, the titles' 128).
+        let (sims_vm::LoadedStrings::Loaded(table), sims_vm::LoadedStrings::Loaded(titles)) =
+            (&career.strings, &career.titles)
+        else {
+            unreachable!()
+        };
+        assert!(table[0].chars().count() < 0x3f, "career {}", career.id);
+        for k in 0..10 {
+            for text in [
+                &table[3 + 2 * k],
+                &table[23 + k],
+                &titles[3 + 2 * k],
+                &titles[23 + k],
+            ] {
+                assert!(text.chars().count() < 0x7f, "career {}", career.id);
+            }
+        }
+    }
+    assert!(loaded(&careers.grades) > 0);
+    assert!(loaded(&careers.fame) > 11);
 }
 
 #[test]

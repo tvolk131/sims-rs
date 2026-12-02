@@ -504,6 +504,74 @@ fn wave2_panels_open_and_draw_with_native_art() {
         game.shop_rotate_preview(45);
         game.render();
         snapshot("pet-picker-preview", game.canvas());
+
+        // Also verify a runtime-made pet (`Make New Character`, cloned GUID not
+        // in catalog.by_guid) still resolves its base skeleton and renders 3D!
+        let mut made_dog_world = world.clone();
+        let synthetic_guid = 0x9999_0001u32;
+        made_dog_world.characters.made.insert(
+            synthetic_guid,
+            sims_sim::characters::Character {
+                template: guid,
+                file: 999,
+                strings: std::collections::BTreeMap::new(),
+            },
+        );
+        let made_dog = made_dog_world.objects.get_mut(&sim).expect("slot");
+        made_dog.guid = synthetic_guid;
+        made_dog.person.as_mut().expect("person").data[KIND] = 2;
+        preview(
+            &mut game,
+            "pet-picker-made",
+            SpecialPanelRequest::PetPicker { pet: sim },
+            &made_dog_world,
+            &before,
+        );
+        let made_snap = game.shop_snapshot().expect("made pet picker");
+        assert!(
+            made_snap.items.iter().all(|item| item.supports_try_on),
+            "runtime-made pet must resolve its base template skeleton for 3D try-on"
+        );
+        assert!(
+            made_snap.preview_image.is_some(),
+            "runtime-made pet must render a 3D preview"
+        );
+
+        // Cat fallback branch: when STR# 200[0] has an unknown skeleton override,
+        // `pet_preview_skeleton` must reject the unloadable name, fall back to
+        // native `"kat"` (`0x40ce61`), and render a 3D cat breed preview.
+        let mut cat_fallback_world = world.clone();
+        let cat_guid = 0x9999_0002u32;
+        cat_fallback_world.characters.made.insert(
+            cat_guid,
+            sims_sim::characters::Character {
+                template: cat_guid,
+                file: 998,
+                strings: std::collections::BTreeMap::from([(0, "no_such_skeleton".to_owned())]),
+            },
+        );
+        let cat_obj = cat_fallback_world.objects.get_mut(&sim).expect("slot");
+        cat_obj.guid = cat_guid;
+        cat_obj.person.as_mut().expect("person").data[KIND] = 4;
+        preview(
+            &mut game,
+            "pet-picker-cat-fallback",
+            SpecialPanelRequest::PetPicker { pet: sim },
+            &cat_fallback_world,
+            &before,
+        );
+        let cat_snap = game.shop_snapshot().expect("cat picker");
+        assert!(
+            !cat_snap.items.is_empty() && cat_snap.items.iter().all(|item| item.supports_try_on),
+            "cat fallback must resolve native kat skeleton for 3D try-on"
+        );
+        assert!(game.shop_select_next(), "cat picker moves to first breed");
+        let cat_snap = game.shop_snapshot().expect("cat picker after next");
+        assert!(
+            cat_snap.preview_image.is_some(),
+            "cat fallback must render a 3D cat breed preview on the kat skeleton: {:?}",
+            cat_snap.preview_label
+        );
     } else {
         panic!("Complete Collection must define a dog person type");
     }

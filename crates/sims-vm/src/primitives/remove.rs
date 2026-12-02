@@ -57,6 +57,11 @@ impl Machine<'_, '_> {
         else {
             return Ok(Flow::Branch(false));
         };
+        // Resolve the queued target first: when `0x442ddd` queues nothing
+        // (definition names a group, object is not multipart), 0x442d70 skips
+        // take-off and its animator refresh completely, and `save_to_record`
+        // below reads no words that a pending 0x58da12 refresh can write.
+        let queued = self.removed_for(id)?;
         // A person that took itself off the lot earlier in its tick, with
         // its animator's refresh pending, may remove only itself, and
         // yield: that removal's own refresh joins the pending one
@@ -69,18 +74,20 @@ impl Machine<'_, '_> {
             let r = r.borrow();
             r.pending.as_ref().map(|_| r.person)
         });
-        if let Some(person) = pending_for
-            && (person != self.me || id != self.me || flags & 1 != 0 || self.synchronous)
-        {
-            return Err(Trap::unsupported(format!(
-                "Remove Object Instance (opcode 18) of object {id} with flags {flags:#x} on the \
-                 thread of object {} after person {person} left the lot and before its \
-                 animator's tick: the animator's refresh at the take-off (0x58da12), if the \
-                 house view drew the person, may have written what it reads",
-                self.me
-            )));
+        if let Some(queued_id) = queued {
+            if let Some(person) = pending_for
+                && (person != self.me || id != self.me || flags & 1 != 0 || self.synchronous)
+            {
+                return Err(Trap::unsupported(format!(
+                    "Remove Object Instance (opcode 18) of object {id} with flags {flags:#x} on \
+                     the thread of object {} after person {person} left the lot and before its \
+                     animator's tick: the animator's refresh at the take-off (0x58da12), if the \
+                     house view drew the person, may have written what it reads",
+                    self.me
+                )));
+            }
+            self.queue_removal_resolved(queued_id, flags)?;
         }
-        self.queue_removal(id, flags)?;
         // A person removed is saved into its neighborhood record
         // (0x451bee to 0x451c03): the object named, not the lead tile the
         // queue may take for it, after the queue. The save reads person
@@ -101,14 +108,18 @@ impl Machine<'_, '_> {
     }
 
     /// The object the removal queue takes for `id` (0x442d9d to 0x442e38):
-    /// for an object whose definition names a group (word 10, +0x14), and
-    /// that is a tile of one, the group's lead tile, unless the type names
-    /// function 8 (0x42344e), when the tile goes alone (0x442def). Fails
-    /// loudly for an object that is a
-    /// tile of a group without its definition naming one, or names one
-    /// without being a tile (the original then does nothing, 0x442ddd);
-    /// neither is a state the factory makes.
-    fn removed_for(&self, id: u16) -> Result<u16, Trap> {
+    /// - If the definition names no group (word 10, +0x14, is 0), 0x442db5
+    ///   skips the multi-tile cast and queues `id` itself (even if the object
+    ///   carries multipart links).
+    /// - If the definition names a group (word 10 nonzero), 0x442dcc casts the
+    ///   object to `cXMultiTilePart`:
+    ///   - when it is no tile of a group (`multipart` is `None`), 0x442ddd
+    ///     returns immediately from 0x442d70 without taking it off or queueing
+    ///     anything (`Ok(None)`);
+    ///   - when it is a tile of a group and its type names function 8
+    ///     (0x42344e), the tile is queued itself (0x442def);
+    ///   - otherwise the group's lead tile is queued instead (0x442df1).
+    fn removed_for(&self, id: u16) -> Result<Option<u16>, Trap> {
         let object = self
             .world
             .objects
@@ -117,28 +128,21 @@ impl Machine<'_, '_> {
         let interpreter = self.interpreter();
         let group = interpreter.words(self.world, id)?[GROUP] != 0;
         match (&object.multipart, group) {
-            (None, false) => Ok(id),
+            (_, false) => Ok(Some(id)),
+            (None, true) => Ok(None),
             (Some(part), true) => {
                 // 0x442def: such a tile is queued itself. Its take-off is
                 // still its group's (0x422d86), and it leaves the group
                 // when it is deleted (0x42346a, from 0x4424a6).
                 if interpreter.has_function(self.world, id, function::DYNAMIC_GROUP) {
-                    return Ok(id);
+                    return Ok(Some(id));
                 }
-                Ok(if part.parent == 0 {
+                Ok(Some(if part.parent == 0 {
                     id
                 } else {
                     part.parent as u16
-                })
+                }))
             }
-            (Some(_), false) => Err(Trap::unsupported(format!(
-                "removing object {id}, a tile of a group whose definition names no group \
-                 (0x442db5), which is not ported"
-            ))),
-            (None, true) => Err(Trap::unsupported(format!(
-                "removing object {id}, whose definition names a group but which is no tile of \
-                 one: the original queues nothing (0x442ddd), which is not ported"
-            ))),
         }
     }
 
@@ -146,7 +150,9 @@ impl Machine<'_, '_> {
     /// queued, unless it or an object holding it is queued already.
     ///
     /// 1. A tile of a group stands for its group: its lead tile is queued
-    ///    instead ([`Machine::removed_for`]).
+    ///    instead ([`Machine::removed_for`]); an object whose definition
+    ///    names a group without being a tile of one returns at once
+    ///    without taking off or queueing anything (0x442ddd).
     /// 2. The objects holding it are walked, each the container of the
     ///    one before as `capture` gives it (0x43265e, 0x4325b5); if one of
     ///    them is queued, nothing happens.
@@ -169,7 +175,13 @@ impl Machine<'_, '_> {
     /// 5. Its mark not to reset what depends on it (object flag 0x1000) is
     ///    set from flag bit 1, and it joins the queue.
     pub(crate) fn queue_removal(&mut self, id: u16, flags: u8) -> Result<(), Trap> {
-        let id = self.removed_for(id)?;
+        let Some(id) = self.removed_for(id)? else {
+            return Ok(());
+        };
+        self.queue_removal_resolved(id, flags)
+    }
+
+    fn queue_removal_resolved(&mut self, id: u16, flags: u8) -> Result<(), Trap> {
         let mut seen = BTreeSet::from([id]);
         let mut holder = id;
         while let Some(container) = capture(self.world, holder)?.container {

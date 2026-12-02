@@ -1148,47 +1148,38 @@ fn neighbor_is_replaced_by_the_neighbors_name_and_may_never_end() {
 }
 
 #[test]
-fn a_token_of_a_pass_not_ported_fails_loudly() {
-    // The formatter's passes that are not ported (0x44bf1a): `$FamilyAssets`
-    // and `$Family` (0x44bf66, 0x44c034) before `$Me`'s; `$Local`, `$Attrib`,
-    // `$NameAttrib`, `$NameLocal` and `$TokenNameLocal` between `$Object`'s
-    // and `$NeighborLocal`'s after `$Local`'s (they read locals and the
-    // stack object's attributes, and may fault, throw or add an inventory:
-    // 0x44c2dd, 0x44c381, 0x44c57b, 0x42a8a1). A text that holds one of
-    // their tokens when they run fails loudly, whatever the token's number,
-    // the stack object, the mode, the locals or the object running. So does
-    // one with a career token after `$Neighbor`'s (0x44c966) when the object
-    // running is not a person, which the pass casts it to (0x44c9bc) and
-    // reads (0x44ca27). `$CatalogLocal`, `$FameTitleLocal` and `$Grade`
-    // after `$Neighbor`'s (0x44c6ea to 0x44c8c4) are not ported either:
-    // what they write may hold their token again or make a career token
-    // with the text around it (`$Grade` writes nothing for some numbers).
+fn a_token_pass_that_faults_or_is_not_known_fails_loudly() {
+    // The formatter's passes (0x44bf1a) fault as the original does: a
+    // career token when the object running is not a person, which the pass
+    // casts it to (0x44c9bc) and reads (0x44ca27); `$Attrib:N` and
+    // `$NameAttrib:N` with no stack object, whose attribute count is read
+    // through a null (0x44c2dd, 0x44c381); `$TokenNameLocal:N` for a local
+    // when the object running is not a person (thrown error 0x1c,
+    // 0x44c57b). Whatever the mode, and with nothing changed.
     let tokens = [
-        ("$CatalogLocal:0", "`$CatalogLocal`"),
-        ("$FameTitleLocal:0", "`$FameTitleLocal`"),
-        ("$Grade", "`$Grade`"),
-        ("$Jo$Grade:16b", "`$Grade`"),
-        ("$FamilyAssets", "0x44c034"),
-        ("$Family", "0x44c034"),
-        ("$Attrib", "`$Attrib`"),
-        ("$NameAttrib:0", "`$NameAttrib`"),
-        ("$NameLocal:9", "`$NameLocal`"),
-        ("$TokenNameLocal", "`$TokenNameLocal`"),
-        ("$TokenNameLocal:0000000000000001", "`$TokenNameLocal`"),
-        ("$Local:0 $Attrib", "`$Attrib`"),
-        ("$Job", "0x44ca27"),
-        ("$JobOffer:0:1", "0x44ca27"),
-        ("$JobDesc:9", "0x44ca27"),
+        ("$Job", "0x44ca27", [true; 2]),
+        ("$JobOffer:0:1", "0x44ca27", [true; 2]),
+        ("$JobDesc:9", "0x44ca27", [true; 2]),
+        ("$Attrib:0", "0x44c2dd", [false, true]),
+        ("$NameAttrib:0", "0x44c381", [false, true]),
+        ("$TokenNameLocal:0", "0x1c", [true; 2]),
     ];
-    for (text, said) in tokens {
-        for (mode, stack_object) in [(0, SIM as i16), (0, 0), (1, SIM as i16), (1, 0)] {
+    for (text, said, fails) in tokens {
+        for (mode, stack_object, fails) in [
+            (0, SIM as i16, fails[0]),
+            (0, 0, fails[1]),
+            (1, SIM as i16, fails[0]),
+            (1, 0, fails[1]),
+        ] {
             let mut fx = text_dialog((0, 0, 1), Some(vec![(1, "Grim")]));
             set_message(&mut fx, text);
             in_mode(&mut fx, mode, 0);
-            let fault = fx
-                .run_with(LAMP, 4096, stack_object, &[], 1000)
-                .unwrap_err()
-                .to_string();
+            let run = fx.run_with(LAMP, 4096, stack_object, &[], 1000);
+            if !fails {
+                assert_eq!(run, Ok(true), "{text} {mode}");
+                continue;
+            }
+            let fault = run.unwrap_err().to_string();
             assert!(fault.contains(said), "{text} {mode}: {fault}");
             assert!(fx.world.portraits.is_empty(), "{text}");
         }
@@ -1213,7 +1204,8 @@ fn a_token_of_a_pass_not_ported_fails_loudly() {
             .to_string();
         assert!(fault.contains("0x44ca27"), "mode {mode}: {fault}");
     }
-    // A tree with no locals.
+    // A tree with no locals: `$TokenNameLocal:0` reads none and stays, and
+    // the career pass after it faults.
     let mut fx = text_dialog((0, 0, 1), Some(vec![(1, "Grim")]));
     set_message(&mut fx, "$Job $TokenNameLocal:0");
     fx.add(
@@ -1236,35 +1228,10 @@ fn a_token_of_a_pass_not_ported_fails_loudly() {
         .run_with(LAMP, 4096, 0, &[], 1000)
         .unwrap_err()
         .to_string();
-    assert!(fault.contains("`$TokenNameLocal`"), "{fault}");
-    // A person running it: the inventories are as they were.
-    let mut fx = text_dialog((0, 0, 1), Some(vec![(1, "Grim")]));
-    fx.program
-        .libraries
-        .get_mut(&SIM_FILE)
-        .unwrap()
-        .strings
-        .insert(301, vec!["$TokenNameLocal:0".to_owned()]);
-    fx.add(
-        SIM_FILE,
-        4096,
-        tree(vec![ins(
-            DIALOG,
-            RETURN_TRUE,
-            RETURN_FALSE,
-            [0, 0, 1, 0, 0, 0, 0, 1],
-        )]),
-    );
-    let inventories = fx.world.neighbors.inventories.clone();
-    let fault = fx
-        .run_with(SIM, 4096, 0, &[], 1000)
-        .unwrap_err()
-        .to_string();
-    assert!(fault.contains("`$TokenNameLocal`"), "{fault}");
-    assert_eq!(fx.world.neighbors.inventories, inventories);
-    // The passes after `$Neighbor`'s that are not ported fail for a person
-    // too.
-    for text in ["$CatalogLocal:0", "$FameTitleLocal:0", "$Grade:16"] {
+    assert!(fault.contains("0x44ca27"), "{fault}");
+    // A person running it with no inventory: the original adds one, which
+    // is not ported; the inventories are as they were.
+    let person = |text: &str| {
         let mut fx = text_dialog((0, 0, 1), Some(vec![(1, "Grim")]));
         fx.program
             .libraries
@@ -1282,33 +1249,35 @@ fn a_token_of_a_pass_not_ported_fails_loudly() {
                 [0, 0, 1, 0, 0, 0, 0, 1 | 1 << 1],
             )]),
         );
-        let fault = fx
-            .run_with(SIM, 4096, 0, &[], 1000)
-            .unwrap_err()
-            .to_string();
-        assert!(fault.contains("0x44c6ea to 0x44c8c4"), "{text}: {fault}");
+        fx
+    };
+    let mut fx = person("$TokenNameLocal:0");
+    let inventories = fx.world.neighbors.inventories.clone();
+    let fault = fx.run_with(SIM, 4096, 0, &[], 1000).unwrap_err();
+    assert!(fault.to_string().contains("0x42a8a1"), "{fault}");
+    assert!(fault.trap.unported(), "{fault}");
+    assert_eq!(fx.world.neighbors.inventories, inventories);
+    // The table passes after `$Neighbor`'s fail loudly when their tables
+    // are not known (here there is no career table), for a person too; a
+    // catalog description of no object leaves its token.
+    for (text, said) in [("$FameTitleLocal:0", "0x405241"), ("$Grade:1", "0x4034ce")] {
+        let mut fx = person(text);
+        let fault = fx.run_with(SIM, 4096, 0, &[], 1000).unwrap_err();
+        assert!(fault.to_string().contains(said), "{text}: {fault}");
+        assert!(fault.trap.unported(), "{text}: {fault}");
     }
-    // A name a ported pass writes is read by the passes after it: the
-    // lamp's (`$Me`), the stack object's (`$Object`), the neighbor's
+    assert_eq!(
+        person("$CatalogLocal:0").run_with(SIM, 4096, 0, &[], 1000),
+        Ok(true)
+    );
+    // A name a pass writes is read by the passes after it: the lamp's
+    // (`$Me`), the stack object's (`$Object`), the neighbor's
     // (`$Neighbor`).
     for (message, lamp, sim, widget, said) in [
-        ("$Me", "my $Attrib", "Grim", "Widget", "`$Attrib`"),
-        (
-            "$Object",
-            "Lamp",
-            "Grim $NameLocal",
-            "Widget",
-            "`$NameLocal`",
-        ),
+        ("$Me", "my $FameTitleLocal:0", "Grim", "Widget", "0x405241"),
+        ("$Object", "Lamp", "Grim $Grade:1", "Widget", "0x4034ce"),
         ("$Neighbor", "Lamp", "Grim", "a $Job", "0x44ca27"),
-        ("$Neighbor", "Lamp", "Grim", "a $Grade", "`$Grade`"),
-        (
-            "$Me",
-            "my $CatalogLocal:0",
-            "Grim",
-            "Widget",
-            "`$CatalogLocal`",
-        ),
+        ("$Neighbor", "Lamp", "Grim", "a $Grade:0", "0x4034ce"),
         ("$Object", "Lamp", "Grim $Job", "Widget", "0x44ca27"),
     ] {
         let mut fx = text_dialog((0, 0, 1), Some(vec![(1, sim)]));
@@ -1326,7 +1295,7 @@ fn a_token_of_a_pass_not_ported_fails_loudly() {
     // `$Family` from `$Me`, a `$Local` or `$Attrib` from `$Neighbor`.
     for (message, lamp, widget) in [
         ("$Me", "a $Family", "Widget"),
-        ("$Neighbor", "Lamp", "a $Local:0 $Attrib"),
+        ("$Neighbor", "Lamp", "a $Local:0 $Attrib:0"),
     ] {
         let mut fx = text_dialog((0, 0, 1), Some(vec![(1, "Grim")]));
         set_message(&mut fx, message);

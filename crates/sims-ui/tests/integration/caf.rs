@@ -8,8 +8,8 @@ use sims_content::ui_graphics::{US_ENGLISH, UiGraphics};
 use sims_ui::art::Art;
 use sims_ui::caf::{
     Age, BIO_MAX, CafCommand, CafController, CafLayout, CafScreen, CafTexts, ConfirmKind,
-    FamilyDraft, FocusField, Gender, MAX_MEMBERS, MemberKind, NAME_MAX, PERSONALITY_BUDGET,
-    Personality, RESOURCES, SimDraft, SkinTone, Trait,
+    FAMILY_NAME_MAX, FIRST_NAME_MAX, FamilyDraft, FocusField, Gender, MAX_MEMBERS, MemberKind,
+    NAME_MAX, PERSONALITY_BUDGET, Personality, RESOURCES, SimDraft, SkinTone, Trait,
 };
 use sims_ui::dialog::CARET_BLINK_US;
 use sims_ui::frame::Frame;
@@ -318,4 +318,218 @@ fn live_install_loads_all_caf_resources_strings_and_draws() {
     let mut compact_frame = Frame::new(640, 480, [0, 0, 0]);
     ctrl.draw(&mut compact_frame, &art, None);
     assert!(compact_frame.rgb().iter().any(|&p| p != [0, 0, 0]));
+}
+
+#[test]
+fn zodiac_badge_click_cycles_all_twelve_native_presets_and_ignores_zero_points() {
+    let mut ctrl = CafController::new(CafTexts::default());
+    let size = [800, 600];
+    let layout = CafLayout::compute(size[0], size[1]);
+
+    // Native 1.91 layout rects (`0x546404`, `0x5464a9..0x5464d5`).
+    assert_eq!(
+        layout.zodiac_rect,
+        sims_ui::frame::Rect::new(129, 290, 120, 20)
+    );
+    assert_eq!(
+        layout.preview_rect,
+        sims_ui::frame::Rect::new(618, 145, 100, 220)
+    );
+
+    ctrl.begin_add_sim();
+    let (zx, zy) = center(layout.zodiac_rect);
+
+    // At 0 spent points, zodiac badge is hidden and clicking it does nothing (`0x54737e`).
+    assert_eq!(ctrl.editing_sim().unwrap().personality.zodiac(), None);
+    ctrl.pointer_down(zx, zy, size);
+    ctrl.pointer_up();
+    assert_eq!(ctrl.editing_sim().unwrap().personality.spent(), 0);
+    assert_eq!(ctrl.editing_sim().unwrap().personality.zodiac(), None);
+
+    // Seed Aries (sign 1), then click 12 times to cycle through all 12 signs and wrap back.
+    ctrl.editing_sim_mut().unwrap().personality = Personality::from_zodiac(1).unwrap();
+    assert_eq!(ctrl.editing_sim().unwrap().personality.zodiac(), Some(1));
+    for expected_sign in [2u8, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 1] {
+        ctrl.pointer_down(zx, zy, size);
+        ctrl.pointer_up();
+        let p = ctrl.editing_sim().unwrap().personality;
+        assert_eq!(p.spent(), PERSONALITY_BUDGET);
+        assert_eq!(p.remaining(), 0);
+        assert_eq!(p.zodiac(), Some(expected_sign));
+        assert_eq!(p, Personality::from_zodiac(expected_sign).unwrap());
+    }
+    assert_eq!(Personality::from_zodiac(0), None);
+    assert_eq!(Personality::from_zodiac(13), None);
+}
+
+#[test]
+fn per_demographic_look_memory_clamping_and_native_sim_editor_gates() {
+    let mut ctrl = CafController::new(CafTexts::default());
+    let size = [800, 600];
+    let layout = CafLayout::compute(size[0], size[1]);
+
+    // Add Sim button is disabled while Family Last Name is empty/whitespace (`0x549ab9`).
+    assert!(!ctrl.can_click_add_sim());
+    let (ax, ay) = center(layout.family_add);
+    assert_eq!(ctrl.pointer_down(ax, ay, size), None);
+    assert_eq!(ctrl.screen(), CafScreen::Family);
+    for ch in "   ".chars() {
+        ctrl.key_char(ch);
+    }
+    assert!(!ctrl.can_click_add_sim());
+    assert_eq!(ctrl.pointer_down(ax, ay, size), None);
+    assert_eq!(ctrl.screen(), CafScreen::Family);
+
+    // Cancel with 0 members exits immediately without confirmation (`0x54976a`),
+    // even if whitespace or a surname was typed.
+    let (cx, cy) = center(layout.family_cancel);
+    assert_eq!(
+        ctrl.pointer_down(cx, cy, size),
+        Some(CafCommand::CancelFamily)
+    );
+    assert_eq!(ctrl.confirm(), None);
+
+    // Enter a real surname -> Add Sim button becomes clickable.
+    ctrl.key_char('R');
+    assert!(ctrl.can_click_add_sim());
+    assert_eq!(
+        ctrl.pointer_down(ax, ay, size),
+        Some(CafCommand::OpenSimEditor { index: None })
+    );
+    ctrl.pointer_up();
+
+    // First name field honors native 25-char limit (`0x5465f6`), last name 24 (`0x5488f4`),
+    // bio 2048 (`0x546773`).
+    assert_eq!(FAMILY_NAME_MAX, 24);
+    assert_eq!(FIRST_NAME_MAX, 25);
+    assert_eq!(BIO_MAX, 2048);
+    for _ in 0..(FIRST_NAME_MAX + 5) {
+        ctrl.key_char('Z');
+    }
+    assert_eq!(
+        ctrl.editing_sim().unwrap().first_name.chars().count(),
+        FIRST_NAME_MAX
+    );
+
+    // Adult Male starts at (0, 0); advance head to 3, body to 5.
+    ctrl.set_skin_catalog_counts(6, 8);
+    let (hx, hy) = center(layout.head_next);
+    let (bx, by) = center(layout.body_next);
+    for _ in 0..3 {
+        ctrl.pointer_down(hx, hy, size);
+        ctrl.pointer_up();
+    }
+    for _ in 0..5 {
+        ctrl.pointer_down(bx, by, size);
+        ctrl.pointer_up();
+    }
+    assert_eq!(ctrl.editing_sim().unwrap().appearance.head_index, 3);
+    assert_eq!(ctrl.editing_sim().unwrap().appearance.body_index, 5);
+
+    // Switch to Adult Female -> starts at (0, 0), advance to (2, 4).
+    let (fx, fy) = center(layout.sim_female);
+    ctrl.pointer_down(fx, fy, size);
+    ctrl.pointer_up();
+    ctrl.set_skin_catalog_counts(5, 7);
+    assert_eq!(ctrl.editing_sim().unwrap().appearance.head_index, 0);
+    assert_eq!(ctrl.editing_sim().unwrap().appearance.body_index, 0);
+    for _ in 0..2 {
+        ctrl.pointer_down(hx, hy, size);
+        ctrl.pointer_up();
+    }
+    for _ in 0..4 {
+        ctrl.pointer_down(bx, by, size);
+        ctrl.pointer_up();
+    }
+
+    // Switch back to Adult Male -> restores (3, 5)!
+    let (mx, my) = center(layout.sim_male);
+    ctrl.pointer_down(mx, my, size);
+    ctrl.pointer_up();
+    assert_eq!(ctrl.editing_sim().unwrap().appearance.head_index, 3);
+    assert_eq!(ctrl.editing_sim().unwrap().appearance.body_index, 5);
+
+    // Smaller skin catalog clamps to `count - 1` (NOT modulo `%=`, `0x547bd2..0x547c15`).
+    ctrl.set_skin_catalog_counts(2, 4);
+    assert_eq!(ctrl.editing_sim().unwrap().appearance.head_index, 1);
+    assert_eq!(ctrl.editing_sim().unwrap().appearance.body_index, 3);
+
+    // Empty catalog disables SimDone (`0x5476dd..0x54771a`) and hides arrows (`0x547654`).
+    ctrl.set_skin_catalog_counts(0, 1);
+    let (dx, dy) = center(layout.sim_done);
+    assert_eq!(ctrl.pointer_down(dx, dy, size), None);
+    assert_eq!(ctrl.confirm(), None);
+    assert_eq!(ctrl.screen(), CafScreen::EditSim);
+    assert_eq!(ctrl.pointer_down(hx, hy, size), None);
+    assert_eq!(ctrl.pointer_down(bx, by, size), None);
+}
+
+#[test]
+fn family_screen_double_click_edit_and_delete_clears_selection() {
+    let family = FamilyDraft {
+        last_name: "Rivera".into(),
+        bio: String::new(),
+        members: vec![
+            SimDraft {
+                first_name: "Sam".into(),
+                kind: MemberKind::Sim,
+                ..SimDraft::default()
+            },
+            SimDraft {
+                first_name: "Alex".into(),
+                kind: MemberKind::Sim,
+                ..SimDraft::default()
+            },
+            SimDraft {
+                first_name: "Rex".into(),
+                kind: MemberKind::Dog,
+                ..SimDraft::default()
+            },
+        ],
+    };
+    let mut ctrl = CafController::with_family(CafTexts::default(), family);
+    let size = [800, 600];
+    let layout = CafLayout::compute(size[0], size[1]);
+
+    // Two distinct single clicks on slot 1 only select it (never accidentally
+    // enter Edit Sim); native `0x5491d6` dispatches a distinct double-click event.
+    let (s1x, s1y) = center(layout.family_slots[1]);
+    assert_eq!(ctrl.pointer_down(s1x, s1y, size), None);
+    ctrl.pointer_up();
+    assert_eq!(ctrl.selected_member(), Some(1));
+    assert_eq!(ctrl.screen(), CafScreen::Family);
+    assert_eq!(ctrl.pointer_down(s1x, s1y, size), None);
+    ctrl.pointer_up();
+    assert_eq!(ctrl.screen(), CafScreen::Family);
+
+    // Explicit double-click on a pet slot selects it without opening human Edit Sim.
+    let (s2x, s2y) = center(layout.family_slots[2]);
+    assert_eq!(ctrl.pointer_double_click(s2x, s2y, size), None);
+    ctrl.pointer_up();
+    assert_eq!(ctrl.selected_member(), Some(2));
+    assert_eq!(ctrl.screen(), CafScreen::Family);
+
+    // Explicit double-click on human slot 1 opens Edit Sim (`0x5491d6` -> `0x54921b`).
+    assert_eq!(
+        ctrl.pointer_double_click(s1x, s1y, size),
+        Some(CafCommand::OpenSimEditor { index: Some(1) })
+    );
+    ctrl.pointer_up();
+    assert_eq!(ctrl.screen(), CafScreen::EditSim);
+    assert_eq!(ctrl.editing_sim().unwrap().first_name, "Alex");
+
+    // Cancel back to Family screen, select slot 0, and delete it -> selection becomes None (`0x5494fe`).
+    assert_eq!(ctrl.key_escape(), Some(CafCommand::CancelSim));
+    let (s0x, s0y) = center(layout.family_slots[0]);
+    ctrl.pointer_down(s0x, s0y, size);
+    ctrl.pointer_up();
+    assert_eq!(ctrl.selected_member(), Some(0));
+
+    let (delx, dely) = center(layout.family_delete);
+    ctrl.pointer_down(delx, dely, size);
+    ctrl.pointer_up();
+    assert_eq!(ctrl.confirm(), Some(ConfirmKind::DeleteSim(0)));
+    assert_eq!(ctrl.key_enter(), Some(CafCommand::SimDeleted(0)));
+    assert_eq!(ctrl.family().members.len(), 2);
+    assert_eq!(ctrl.selected_member(), None);
 }

@@ -42,10 +42,10 @@ fn changeable(motive: u8) -> bool {
 impl Machine<'_, '_> {
     pub(crate) fn set_motive_change(&mut self, operands: &[u8; 8]) -> Result<bool, Trap> {
         if self.me()?.person.is_none() {
-            return Err(Trap::unsupported(
-                "Set Motive Change on an object that is not a person: the general primitive \
-                 table's handler runs, not the person's (0x45a16f), and it is not ported"
-                    .into(),
+            return Err(Trap::native(
+                5,
+                "Set Motive Change on an object that is not a person: the general primitive table \
+                 has no entry for it",
             ));
         }
         let [amount_scope, stop_scope, motive, flags, ..] = *operands;

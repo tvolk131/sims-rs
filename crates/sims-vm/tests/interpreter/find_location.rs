@@ -346,16 +346,14 @@ fn mode_2_uses_local_reference_with_flag_0_and_ignores_search_flags_and_graphics
     let cell = (3 * 64 + 2) as usize;
     fx.world.arrays.get_mut(&8).unwrap().data[cell] |= 0x20;
 
-    // First verify mode 0 actually traps on 0x433bb3 for this same OBJD word 102.
+    // Mode 0 on a non-person with GRAPHICS bit 0 succeeds cleanly (0x433bb3 is
+    // a pure-presentation 3D object animator unset matching build.rs:1798).
     let check_mode_0 = widget(&mut fx);
-    assert!(matches!(
-        trap(find(&mut fx, 0, check_mode_0, 0)),
-        sims_vm::TrapKind::Unsupported(m) if m.contains("0x433bb3")
-    ));
+    assert_eq!(find(&mut fx, 0, check_mode_0, 0), Ok(true));
+    assert_ne!(fx.world.objects[&check_mode_0].position, [-16, -16, 1]);
 
     // Mode 2 with flags = 1 (bit 1 clear: occupied tile still allowed) and
-    // with flags = 1 | 4 (bit 2 set: flag 0x20 still ignored) both succeed
-    // and skip 0x433bb3!
+    // with flags = 1 | 4 (bit 2 set: flag 0x20 still ignored) both succeed!
     for flags in [1u8, 1 | 2 | 4] {
         let id = widget(&mut fx);
         {
