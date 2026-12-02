@@ -1,5 +1,5 @@
-//! Snapshots racing commands, takeovers, failover rollback and superseded
-//! transfers.
+//! Snapshots racing commands, takeovers, failover rollback, superseded
+//! transfers and bounded catch-up replay.
 
 use super::*;
 
@@ -847,5 +847,148 @@ fn superseded_snapshot_stale_header_and_chunks_do_not_deadlock_or_abort_newer_tr
     assert!(
         failed_events.is_empty(),
         "stale chunks/headers from superseded transfer must never trigger SnapshotFailed: {failed_events:?}"
+    );
+}
+
+#[test]
+fn send_snapshot_bounded_catchup_replay_survives_backpressure_with_many_unapplied_batches() {
+    let manifest = ManifestDigest([0xAA; 32]);
+    let cfg = SessionConfig {
+        tick_delay: 0,
+        max_ticks_ahead_of_slowest: 200,
+        // Peer receive buffer capacity = 100 * 2 = 200 batches. Staging 150
+        // catch-up batches + 80 live ticks scheduled DURING backpressured
+        // streaming would overflow and permanently strand the peer if live
+        // ticks overtook `ActiveSnapshotTx::catchup_batches`.
+        retained_batch_history: 100,
+        ..SessionConfig::default()
+    };
+    let mesh = MemoryMesh::new(9110);
+    let mut t1 = mesh.add_node("h");
+    let mut t2 = mesh.add_node("p");
+    let host_addr = t1.local_address().clone();
+    let peer_addr = t2.local_address().clone();
+
+    let mut host = LockstepNode::new_host("Host", Some("h".into()), manifest, cfg);
+    let mut w1 = MockLotWorld::new();
+    // Advance host to tick 2.
+    for _ in 0..2 {
+        host.advance_host_tick(&mut t1).unwrap();
+        let b = host.step_next_tick(true).unwrap().unwrap();
+        w1.apply_batch(&b);
+        host.report_local_tick(&mut t1, b.tick, 100, Some(w1.hash()))
+            .unwrap();
+    }
+    // Schedule 150 unapplied batches (ticks 3..=152) before the joiner connects!
+    for _ in 0..150 {
+        host.advance_host_tick(&mut t1).unwrap();
+    }
+    assert_eq!(host.session().current_tick, Tick(2));
+
+    // Constrain host->peer link to tight backpressure so both snapshot chunks
+    // and the 150 catch-up batches MUST stream under SNAPSHOT_OUTBOUND_HIGH_WATER.
+    mesh.set_link_config(
+        &host_addr,
+        &peer_addr,
+        LinkConfig {
+            latency_steps: 0,
+            max_in_flight_per_direction: 4,
+            ..LinkConfig::default()
+        },
+    );
+    t2.connect(&host_addr).unwrap();
+    let mut peer = LockstepNode::new_peer("Joiner", Some("p".into()), manifest, host_addr.clone());
+    let mut w2 = MockLotWorld::new();
+
+    let mut sid = None;
+    for _ in 0..16 {
+        mesh.step();
+        host.poll(&mut t1);
+        peer.poll(&mut t2);
+        for ev in host.drain_events() {
+            if let NodeEvent::SnapshotNeeded { snapshot_id, .. } = ev {
+                sid = Some(snapshot_id);
+            }
+        }
+        if sid.is_some() {
+            break;
+        }
+    }
+    let sid = sid.expect("host must emit SnapshotNeeded");
+    // Multi-chunk payload + 150 unapplied batches would overflow 256 if enqueued
+    // synchronously; bounded cursor in ActiveSnapshotTx must keep peer connected.
+    let mut large_world = w1.to_redb_bytes();
+    large_world.resize(4096, 0x3C);
+    host.send_snapshot(
+        &mut t1,
+        sid,
+        w1.hash(),
+        large_world,
+        SnapshotCompression::None,
+        64,
+    )
+    .unwrap();
+
+    // Host steps its 150 scheduled batches + schedules 80 MORE live ticks
+    // while `ActiveSnapshotTx` is still actively backpressured! Every live tick
+    // must append behind `catchup_batches` so live ticks can never overtake
+    // snapshot chunks or earlier catch-up batches and strand the peer.
+    assert!(
+        host.active_snapshot_tx_count() > 0,
+        "snapshot transfer must still be active under tight backpressure"
+    );
+    while let Some(b) = host.step_next_tick(true).unwrap() {
+        w1.apply_batch(&b);
+        host.report_local_tick(&mut t1, b.tick, 100, Some(w1.hash()))
+            .unwrap();
+    }
+    for _ in 0..80 {
+        host.advance_host_tick(&mut t1).unwrap();
+        let b_live = host.step_next_tick(true).unwrap().unwrap();
+        w1.apply_batch(&b_live);
+        host.report_local_tick(&mut t1, b_live.tick, 100, Some(w1.hash()))
+            .unwrap();
+    }
+    assert_eq!(host.session().current_tick, Tick(232));
+
+    // Pump mesh until peer drains all chunks + all 150 catch-up + all 80 live
+    // batches in strict monotonic order without disconnecting or stalling.
+    for _ in 0..400 {
+        mesh.step();
+        host.poll(&mut t1);
+        peer.poll(&mut t2);
+        for ev in peer.drain_events() {
+            match ev {
+                NodeEvent::ApplySnapshot {
+                    snapshot_id,
+                    redb_bytes,
+                    ..
+                } => {
+                    w2 = MockLotWorld::from_redb_bytes(&redb_bytes);
+                    peer.confirm_snapshot_applied(&mut t2, snapshot_id).unwrap();
+                }
+                NodeEvent::SessionEnded { reason } => {
+                    panic!(
+                        "healthy joiner must not disconnect under bounded catchup replay: {reason}"
+                    );
+                }
+                _ => {}
+            }
+        }
+        while let Some(b) = peer.step_next_tick(true).unwrap() {
+            w2.apply_batch(&b);
+            peer.report_local_tick(&mut t2, b.tick, 100, Some(w2.hash()))
+                .unwrap();
+        }
+        if peer.session().current_tick == Tick(232) {
+            break;
+        }
+    }
+    assert_eq!(peer.session().current_tick, Tick(232));
+    assert_eq!(host.session().players.len(), 2);
+    assert_eq!(peer.session().players.len(), 2);
+    assert_eq!(
+        host.session().session_fingerprint(),
+        peer.session().session_fingerprint()
     );
 }

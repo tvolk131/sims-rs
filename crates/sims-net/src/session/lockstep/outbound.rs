@@ -103,39 +103,6 @@ impl LockstepNode {
             self.flush_peer_outbound(transport, &peer);
         }
     }
-}
-
-impl LockstepNode {
-    pub(super) fn queue_host_resync(
-        &mut self,
-        peer: PeerAddress,
-        player_id: PlayerId,
-        reason: ResyncReason,
-    ) {
-        self.active_snapshot_txs.retain(|_, tx| tx.peer != peer);
-        self.pending_snapshots.retain(|_, req| req.peer != peer);
-        let sid = self.allocate_snapshot_id();
-        if let Some(track) = self.host_peers_by_addr.get_mut(&peer) {
-            track.status = PeerStatus::Syncing {
-                snapshot_id: sid,
-                reason,
-                snapshot_tick: None,
-            };
-        }
-        self.pending_snapshots.insert(
-            sid,
-            PendingSnapshotRequest {
-                peer: peer.clone(),
-                player_id,
-            },
-        );
-        self.events.push_back(NodeEvent::SnapshotNeeded {
-            peer,
-            player_id,
-            snapshot_id: sid,
-            reason,
-        });
-    }
 
     pub(super) fn enqueue_peer_to_host<T: Transport>(
         &mut self,

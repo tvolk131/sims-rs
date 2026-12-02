@@ -1,5 +1,5 @@
-//! Snapshot transfer: sending, receiving, retrying and acknowledging chunked
-//! snapshots.
+//! Snapshot transfer: queuing a peer's resync, and sending, receiving,
+//! retrying and acknowledging chunked snapshots.
 
 use super::*;
 
@@ -147,9 +147,7 @@ impl LockstepNode {
         self.handle_peer_disconnected(transport, peer, "snapshot transfer failed".to_owned());
         true
     }
-}
 
-impl LockstepNode {
     pub(super) fn on_request_snapshot(
         &mut self,
         from: PeerAddress,
@@ -384,9 +382,7 @@ impl LockstepNode {
             }
         }
     }
-}
 
-impl LockstepNode {
     pub(super) fn pump_snapshot_txs<T: Transport>(&mut self, transport: &mut T) {
         let sids: Vec<SnapshotId> = self.active_snapshot_txs.keys().copied().collect();
         let mut completed = Vec::new();
@@ -479,5 +475,42 @@ impl LockstepNode {
             }
         }
         let _ = completed;
+    }
+
+    pub(super) fn queue_host_resync(
+        &mut self,
+        peer: PeerAddress,
+        player_id: PlayerId,
+        reason: ResyncReason,
+    ) {
+        self.active_snapshot_txs.retain(|_, tx| tx.peer != peer);
+        self.pending_snapshots.retain(|_, req| req.peer != peer);
+        let sid = self.allocate_snapshot_id();
+        if let Some(track) = self.host_peers_by_addr.get_mut(&peer) {
+            track.status = PeerStatus::Syncing {
+                snapshot_id: sid,
+                reason,
+                snapshot_tick: None,
+            };
+        }
+        self.pending_snapshots.insert(
+            sid,
+            PendingSnapshotRequest {
+                peer: peer.clone(),
+                player_id,
+            },
+        );
+        self.events.push_back(NodeEvent::SnapshotNeeded {
+            peer,
+            player_id,
+            snapshot_id: sid,
+            reason,
+        });
+    }
+
+    pub(super) fn allocate_snapshot_id(&mut self) -> SnapshotId {
+        let id = SnapshotId(self.next_snapshot_id);
+        self.next_snapshot_id = self.next_snapshot_id.saturating_add(1);
+        id
     }
 }

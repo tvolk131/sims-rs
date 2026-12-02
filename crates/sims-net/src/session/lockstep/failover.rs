@@ -182,12 +182,6 @@ impl LockstepNode {
             new_epoch,
         });
     }
-}
-
-impl LockstepNode {
-    // -------------------------------------------------------------------------
-    // Failover, outbound pipeline & helper routines
-    // -------------------------------------------------------------------------
 
     pub(super) fn initiate_host_failover<T: Transport>(&mut self, transport: &mut T) {
         if self.role != PlayerRole::Peer {

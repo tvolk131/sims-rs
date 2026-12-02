@@ -1,5 +1,6 @@
 //! Peers connecting and disconnecting, and handling hello, welcome, command,
-//! batch, ack, heartbeat and goodbye messages.
+//! batch, ack, heartbeat and goodbye messages, including checking a batch's
+//! host fingerprint.
 
 use super::*;
 
@@ -610,9 +611,7 @@ impl LockstepNode {
             }
         }
     }
-}
 
-impl LockstepNode {
     fn on_heartbeat<T: Transport>(
         &mut self,
         transport: &mut T,
@@ -707,5 +706,38 @@ impl LockstepNode {
         let id = PlayerId(self.host_next_player_id);
         self.host_next_player_id = self.host_next_player_id.saturating_add(1);
         id
+    }
+
+    fn check_host_fingerprint<T: Transport>(
+        &mut self,
+        transport: &mut T,
+        fp_tick: Tick,
+        host_fp: StateFingerprint,
+    ) {
+        if self.is_syncing() {
+            return;
+        }
+        if let Some(&local_fp) = self.local_fingerprints.get(&fp_tick) {
+            if local_fp != host_fp {
+                if let Some(local_id) = self.local_player_id {
+                    self.events.push_back(NodeEvent::DriftDetected {
+                        player_id: local_id,
+                        tick: fp_tick,
+                        expected: host_fp,
+                        actual: local_fp,
+                    });
+                }
+                if !self.resync_requested {
+                    self.resync_requested = true;
+                    self.queue_peer_resync_request(transport, ResyncReason::DriftDetected);
+                }
+            }
+        } else if fp_tick > self.session.current_tick {
+            self.pending_host_fingerprints.insert(fp_tick, host_fp);
+            let cap = self.session.config.max_buffered_batches().max(32);
+            while self.pending_host_fingerprints.len() > cap {
+                self.pending_host_fingerprints.pop_first();
+            }
+        }
     }
 }

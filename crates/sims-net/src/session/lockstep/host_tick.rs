@@ -1,5 +1,5 @@
-//! The host's tick: sequencing commands into batches, pacing, fingerprints,
-//! and the roster.
+//! The host's tick: sequencing commands into batches, ingress limits, pacing,
+//! retained batches and the roster.
 
 use super::*;
 
@@ -293,9 +293,7 @@ impl LockstepNode {
 
         Ok((HostStepResult::Scheduled(batch), local_cmd_stamped))
     }
-}
 
-impl LockstepNode {
     pub(super) fn max_peer_ingress_queue(&self) -> usize {
         self.session
             .config
@@ -330,39 +328,6 @@ impl LockstepNode {
             .is_ok_and(|bytes| bytes.len() <= max_batch_bytes)
     }
 
-    pub(super) fn check_host_fingerprint<T: Transport>(
-        &mut self,
-        transport: &mut T,
-        fp_tick: Tick,
-        host_fp: StateFingerprint,
-    ) {
-        if self.is_syncing() {
-            return;
-        }
-        if let Some(&local_fp) = self.local_fingerprints.get(&fp_tick) {
-            if local_fp != host_fp {
-                if let Some(local_id) = self.local_player_id {
-                    self.events.push_back(NodeEvent::DriftDetected {
-                        player_id: local_id,
-                        tick: fp_tick,
-                        expected: host_fp,
-                        actual: local_fp,
-                    });
-                }
-                if !self.resync_requested {
-                    self.resync_requested = true;
-                    self.queue_peer_resync_request(transport, ResyncReason::DriftDetected);
-                }
-            }
-        } else if fp_tick > self.session.current_tick {
-            self.pending_host_fingerprints.insert(fp_tick, host_fp);
-            let cap = self.session.config.max_buffered_batches().max(32);
-            while self.pending_host_fingerprints.len() > cap {
-                self.pending_host_fingerprints.pop_first();
-            }
-        }
-    }
-
     pub(super) fn enqueue_host_command(
         &mut self,
         player_id: PlayerId,
@@ -382,12 +347,6 @@ impl LockstepNode {
         self.host_pending_commands
             .push_back((player_id, client_seq, command));
         true
-    }
-
-    pub(super) fn allocate_snapshot_id(&mut self) -> SnapshotId {
-        let id = SnapshotId(self.next_snapshot_id);
-        self.next_snapshot_id = self.next_snapshot_id.saturating_add(1);
-        id
     }
 
     fn compute_host_pacing_ms(&self) -> u32 {
