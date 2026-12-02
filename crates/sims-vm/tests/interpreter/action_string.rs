@@ -89,8 +89,8 @@ fn a_missing_string_or_a_run_at_once_fails_loudly() {
 #[test]
 fn a_string_with_tokens_fails_loudly_before_anything_changes() {
     // The string is formatted (0x44bf1a) before 0x44cc9a looks at where
-    // it goes, and a pass can raise an error (native 0x1c for a
-    // non-person, 0x44c57b), so a string with "$" fails loudly in a
+    // it goes, and a pass can fault (`$Attrib` with no stack object reads
+    // through a null, 0x44c2dd), so a string with "$" fails loudly in a
     // thread's run as well: the person's and another object's.
     for (object, file) in [(SIM, SIM_FILE), (LAMP, LAMP_FILE)] {
         let mut fx = named(object, file, 1);
@@ -100,10 +100,10 @@ fn a_string_with_tokens_fails_loudly_before_anything_changes() {
                 .get_mut(&resource)
                 .unwrap()
                 .strings
-                .insert(300, vec!["$TokenNameLocal:0".to_owned()]);
+                .insert(300, vec!["$Attrib:0".to_owned()]);
         }
         let fault = turn(&mut fx, object).unwrap_err();
-        assert!(fault.to_string().contains("0x44bf1a"), "{fault}");
+        assert!(fault.to_string().contains("0x44c2dd"), "{fault}");
         assert_eq!(active_flags(&fx), 0x41);
     }
 

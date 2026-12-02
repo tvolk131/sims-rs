@@ -4694,31 +4694,35 @@ fn round_19_global34_stale_refresh_mummy_hashtable_textures_clothing_workwear_np
             .people
             .head_suits
             .insert("work_female_suit".into());
-        fx.program.careers = Some(vec![sims_vm::Career {
-            id: 1,
-            levels: vec![
-                Level {
-                    values: [0; 21],
-                    strings: [
-                        "L0".into(),
-                        "work_male_suit".into(),
-                        "work_female_suit".into(),
-                        String::new(),
-                        String::new(),
-                    ],
-                },
-                Level {
-                    values: [0; 21],
-                    strings: [
-                        "L1".into(),
-                        "work_male_suit".into(),
-                        "work_female_suit".into(),
-                        String::new(),
-                        String::new(),
-                    ],
-                },
-            ],
-        }]);
+        fx.program.careers = Some(
+            vec![sims_vm::Career {
+                id: 1,
+                levels: vec![
+                    Level {
+                        values: [0; 21],
+                        strings: [
+                            "L0".into(),
+                            "work_male_suit".into(),
+                            "work_female_suit".into(),
+                            String::new(),
+                            String::new(),
+                        ],
+                    },
+                    Level {
+                        values: [0; 21],
+                        strings: [
+                            "L1".into(),
+                            "work_male_suit".into(),
+                            "work_female_suit".into(),
+                            String::new(),
+                            String::new(),
+                        ],
+                    },
+                ],
+                ..Default::default()
+            }]
+            .into(),
+        );
         fx.program.people.profiles.insert(
             SIM_GUID,
             Profile {
@@ -5424,31 +5428,35 @@ fn round_20_global34_grown_saved_shared_scan_empty_retry_mnc_init_leading_g_work
         }
         let long_tex = format!("t{}", "x".repeat(62));
         fx.program.people.textures = vec!["fresh".into(), long_tex];
-        fx.program.careers = Some(vec![sims_vm::Career {
-            id: 1,
-            levels: vec![
-                Level {
-                    values: [0; 21],
-                    strings: [
-                        "L0".into(),
-                        "$gwork".into(),
-                        String::new(),
-                        String::new(),
-                        "HEAD_HAT".into(),
-                    ],
-                },
-                Level {
-                    values: [0; 21],
-                    strings: [
-                        "L1".into(),
-                        "t$gwork".into(),
-                        String::new(),
-                        "t".into(),
-                        String::new(),
-                    ],
-                },
-            ],
-        }]);
+        fx.program.careers = Some(
+            vec![sims_vm::Career {
+                id: 1,
+                levels: vec![
+                    Level {
+                        values: [0; 21],
+                        strings: [
+                            "L0".into(),
+                            "$gwork".into(),
+                            String::new(),
+                            String::new(),
+                            "HEAD_HAT".into(),
+                        ],
+                    },
+                    Level {
+                        values: [0; 21],
+                        strings: [
+                            "L1".into(),
+                            "t$gwork".into(),
+                            String::new(),
+                            "t".into(),
+                            String::new(),
+                        ],
+                    },
+                ],
+                ..Default::default()
+            }]
+            .into(),
+        );
         let long_row1 = format!("plain,BODY={}", "x".repeat(300));
         fx.program.people.profiles.insert(
             SIM_GUID,
@@ -5716,19 +5724,23 @@ fn round_21_old_rel_mnc_commit_empty_suit_freeze_pet_0x1f_and_p3_limits() {
         let mut table = SuitTable::default();
         table.insert_name(b"existing_suit".to_vec());
         fx.program.people.suit_table = table;
-        fx.program.careers = Some(vec![sims_vm::Career {
-            id: 1,
-            levels: vec![Level {
-                values: [0; 21],
-                strings: [
-                    "L0".into(),
-                    String::new(), // empty workwear suit template!
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                ],
-            }],
-        }]);
+        fx.program.careers = Some(
+            vec![sims_vm::Career {
+                id: 1,
+                levels: vec![Level {
+                    values: [0; 21],
+                    strings: [
+                        "L0".into(),
+                        String::new(), // empty workwear suit template!
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                    ],
+                }],
+                ..Default::default()
+            }]
+            .into(),
+        );
         fx.program.people.profiles.insert(
             SIM_GUID,
             Profile {
@@ -5889,19 +5901,23 @@ fn round_21_old_rel_mnc_commit_empty_suit_freeze_pet_0x1f_and_p3_limits() {
             format!("t{}", "z".repeat(46)), // matches 63-byte capped suffix (46 bytes)
             long_head_tex.clone(),
         ];
-        fx.program.careers = Some(vec![sims_vm::Career {
-            id: 1,
-            levels: vec![Level {
-                values: [0; 21],
-                strings: [
-                    "L0".into(),
-                    "mwork_$b".into(),
-                    String::new(),
-                    "t".into(),
-                    long_sec,
-                ],
-            }],
-        }]);
+        fx.program.careers = Some(
+            vec![sims_vm::Career {
+                id: 1,
+                levels: vec![Level {
+                    values: [0; 21],
+                    strings: [
+                        "L0".into(),
+                        "mwork_$b".into(),
+                        String::new(),
+                        "t".into(),
+                        long_sec,
+                    ],
+                }],
+                ..Default::default()
+            }]
+            .into(),
+        );
         // Body suit `b00émafat`: UTF-8 offset 6..9 would be `afa`, cp1252 offset 6..9 is `fat`!
         // Age `"               18"` (15 spaces + "18"): 15-byte cap at `0x40cbdd` -> child (`"ADDED"` on row 30)!
         // Base tex: 17-byte prefix + 46 `'z'` + `"extra"`: 63-byte cap drops `"extra"` so `t` + 46 `'z'` matches!
@@ -6440,19 +6456,23 @@ fn round_22_clothing_commit_pet_fallback_placed_callback_and_global_34() {
         fx.program.people.suit_table.insert_name("mwork_s".into());
         fx.program.people.eager_suits.insert("mwork_s".into());
         fx.program.people.head_suits.insert("mwork_s".into());
-        fx.program.careers = Some(vec![sims_vm::Career {
-            id: 1,
-            levels: vec![sims_formats::career::Level {
-                values: [0; 21],
-                strings: [
-                    "L0".into(),
-                    "mwork_$b".into(),
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                ],
-            }],
-        }]);
+        fx.program.careers = Some(
+            vec![sims_vm::Career {
+                id: 1,
+                levels: vec![sims_formats::career::Level {
+                    values: [0; 21],
+                    strings: [
+                        "L0".into(),
+                        "mwork_$b".into(),
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                    ],
+                }],
+                ..Default::default()
+            }]
+            .into(),
+        );
         fx.program.people.profiles.insert(
             SIM_GUID,
             Profile {

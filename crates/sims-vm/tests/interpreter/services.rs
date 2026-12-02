@@ -606,7 +606,9 @@ fn mode_10_walks_the_career_list() {
             .map(|id| sims_vm::Career {
                 id,
                 levels: Vec::new(),
+                ..Default::default()
             })
+            .to_vec()
             .into(),
     );
     let mut seen = Vec::new();
