@@ -24,7 +24,10 @@
 //! cursor moves, and the day and night loop updates (`0x574978`). When
 //! the hour changes to any but 0 (`Input::Hour`, after the initial hour),
 //! the mixer also runs kind 33, as the original's clock does at minute
-//! zero (`0x46d4d3` → `0x4f66bc`..`0x4f66c6` → `0x57aac5`). *(code)* Those
+//! zero (`0x46d4d3` → `0x4f66bc`..`0x4f66c6` → `0x57aac5`). Setting the
+//! clock (`Input::ClockSet`, the hour cheat) runs it whatever the hour,
+//! 0 included, since the setter raises the minute's signal (`0x46d87a`).
+//! *(code)* Those
 //! are the original's five senders of kind 33 (0x4a80bb, 0x4a8d38,
 //! 0x4ce50a, 0x4ced58, 0x4f66c6); a floor change and the window's size
 //! send none. The ambience's cursor moves only then: the ambience's own

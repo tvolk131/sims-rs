@@ -542,6 +542,22 @@ fn midnight_runs_no_kind_33() {
 }
 
 #[test]
+fn setting_the_clock_runs_kind_33_even_to_midnight_or_the_same_hour() {
+    // 0x46d86f raises the minute's signal (0x46d87a) whatever the hour
+    // was, and the hour cheat (0x4f91ba) sets minute 0: kind 33 each time.
+    let mut mixer = Mixer::open_pack(&BTreeMap::new());
+    mixer.input(Input::Hour(23));
+    mixer.input(Input::Speed(sims_sim::speed::ULTRA));
+    mixer.input(Input::ClockSet(0));
+    assert_eq!(mixer.speed_global(), 2);
+    let mut mixer = Mixer::open_pack(&BTreeMap::new());
+    mixer.input(Input::Hour(9));
+    mixer.input(Input::Speed(sims_sim::speed::ULTRA));
+    mixer.input(Input::ClockSet(9));
+    assert_eq!(mixer.speed_global(), 2);
+}
+
+#[test]
 fn a_floor_change_or_a_resize_is_no_camera_move() {
     let shot = Shot {
         origin: [10, 20],

@@ -1427,3 +1427,66 @@ fn mode_1_puts_me_into_the_objects_first_container_slot() {
         assert_eq!(fx.world.objects[&me].data[54], 0);
     }
 }
+
+/// A two-tile group of widgets (not persons), whose definition's type
+/// (word 9) is `kind` and whose word 46 gives its walls style 22, made of
+/// the snapper and a second tile one tile on in the second coordinate.
+/// Each tile faces 2 with wall rules 4, so it stands against its tile's
+/// west wall (0x4358c3). The lamp, whose slot skips the placement's
+/// checks, stands on tile (2, 2), inside the fixture's walls: the group
+/// would stand on tiles (2, 2) and (2, 3), against their west walls.
+fn portal_snapper(kind: i16) -> (Fixture, u16) {
+    use sims_formats::saved_objects::Multipart;
+    let (mut fx, file) = crate::find_location::placeable();
+    fx.words(file)[46] = 22;
+    fx.words(LAMP_FILE)[20] = SLOTS as i16;
+    set_slots(&mut fx, vec![slot(SKIP_CHECKS)]);
+    let me = crate::find_location::widget(&mut fx);
+    let tile = crate::find_location::widget(&mut fx);
+    // The type is set once the widgets exist: the port makes no portal
+    // through Create (0x440a91), only the place test reads it.
+    fx.words(file)[9] = kind;
+    for (id, offset, parent) in [(me, [0, 0, 0], 0), (tile, [0, 1, 0], me as i16)] {
+        let object = fx.world.objects.get_mut(&id).unwrap();
+        object.data[1] = 2;
+        object.data[13] = 4;
+        object.multipart = Some(Box::new(Multipart {
+            offset,
+            group: offset,
+            parent,
+        }));
+    }
+    fx.world.next_parts.insert(me, tile);
+    fx.lamp_mut().position = [40, 40, 1];
+    (fx, me)
+}
+
+/// Sets the style of the west wall of tile `[x, y]` on level 1.
+fn set_west_wall_style(fx: &mut Fixture, [x, y]: [usize; 2], style: u16) {
+    let at = (x * 64 + y) * 14 + 2;
+    fx.world.arrays.get_mut(&2).unwrap().data[at..at + 2].copy_from_slice(&style.to_le_bytes());
+}
+
+#[test]
+fn snap_asks_a_door_groups_own_place_test_for_plain_walls() {
+    // Snap asks the tile's own place test (0x455200, virtual function
+    // 0x54). A group made as a portal (type 8, 0x440a91) has the portal
+    // class's (0x463314): after the group's test (0x422abb), each tile
+    // with a word 46 against a wall wants that wall at plain style 1
+    // (0x46346c, 0x463480), else code 0x16 (0x4634d0).
+    let (mut fx, me) = portal_snapper(8);
+    set_west_wall_style(&mut fx, [2, 3], 3);
+    let start = fx.world.objects[&me].position;
+    assert_eq!(snap(&mut fx, me, LAMP as i16, 0, 3, 0), Ok(false));
+    assert_eq!(fx.world.objects[&me].position, start);
+    // With that wall plain, the door fits.
+    set_west_wall_style(&mut fx, [2, 3], 1);
+    assert_eq!(snap(&mut fx, me, LAMP as i16, 0, 3, 0), Ok(true));
+    assert_eq!(fx.world.objects[&me].position, [40, 40, 1]);
+    // A group of another type has the group's test alone, which a styled
+    // wall does not refuse.
+    let (mut fx, me) = portal_snapper(4);
+    set_west_wall_style(&mut fx, [2, 3], 3);
+    assert_eq!(snap(&mut fx, me, LAMP as i16, 0, 3, 0), Ok(true));
+    assert_eq!(fx.world.objects[&me].position, [40, 40, 1]);
+}

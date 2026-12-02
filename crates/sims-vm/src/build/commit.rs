@@ -287,13 +287,22 @@ impl Interpreter<'_> {
         // sale's record keeps price 0 ([`Self::wall_sell`]), so the wall's
         // cost carries the refund through Undo and Redo. The value is read
         // before anything else touches the portal (`0x49707a`).
-        // The plan's take-offs as it wrote them into the walls, which the
-        // live take-offs correct ([`crate::placement::exact_portal_take_off`]).
+        // The plan's take-offs as a plan without the definitions writes
+        // them into the walls, which the live take-offs correct
+        // ([`crate::placement::exact_portal_take_off`]). A plan made with
+        // the definitions already left a word-46 = 0 tile's wall alone, so
+        // its change there is not the plain style this replays and stays.
         let walls = WALLS[usize::from(plan.level - 1)];
         let planned_walls = world.arrays.get(&walls).map(|array| {
             let mut cells = array.data.clone();
             for &lead in &plan.removed_objects {
-                crate::placement::plan_portal_take_off(world, &mut cells, plan.level, lead);
+                crate::placement::plan_portal_take_off(
+                    world,
+                    crate::placement::Definitions::default(),
+                    &mut cells,
+                    plan.level,
+                    lead,
+                );
             }
             cells
         });

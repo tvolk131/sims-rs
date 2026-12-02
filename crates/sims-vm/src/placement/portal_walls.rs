@@ -25,6 +25,8 @@
 
 use super::find::wall_side;
 use super::*;
+use crate::Program;
+use sims_content::Catalog;
 use sims_sim::load::{ExpandedWall, WALLS};
 
 /// Definition word 46 (+0x5c): the style a tile gives its wall.
@@ -163,11 +165,17 @@ impl Interpreter<'_> {
 /// tile on another level writes that level's walls, which a plan of
 /// `level` does not hold.
 ///
-/// The take-off skips a tile whose definition word 46 is 0 (0x463564),
-/// which a plan cannot read: the plan resets it too, and the commit keeps
-/// what the live take-off left there instead
-/// ([`exact_portal_take_off`]).
-pub(crate) fn plan_portal_take_off(world: &World, cells: &mut [u8], level: u8, lead: u16) {
+/// The take-off skips a tile whose definition word 46 is 0 (0x463564).
+/// With `definitions` the plan reads that word and skips such a tile too;
+/// without them it resets the tile's wall, and the commit keeps what the
+/// live take-off left there instead ([`exact_portal_take_off`]).
+pub(crate) fn plan_portal_take_off(
+    world: &World,
+    definitions: Definitions<'_>,
+    cells: &mut [u8],
+    level: u8,
+    lead: u16,
+) {
     if world
         .objects
         .get(&lead)
@@ -190,7 +198,7 @@ pub(crate) fn plan_portal_take_off(world: &World, cells: &mut [u8], level: u8, l
             continue;
         };
         let [x, y, at] = object.position;
-        if at != i32::from(level) {
+        if at != i32::from(level) || definitions.wall_style(world, object.guid) == Some(0) {
             continue;
         }
         let side = wall_side(world, part).unwrap_or(0);
@@ -210,6 +218,27 @@ pub(crate) fn plan_portal_take_off(world: &World, cells: &mut [u8], level: u8, l
     }
 }
 
+/// What a wall plan knows of the objects' definitions: the catalog that
+/// resolves an object's GUID, and the program holding each definition's
+/// words. Either may be missing; a plan then knows less.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Definitions<'a> {
+    pub(crate) catalog: Option<&'a Catalog>,
+    pub(crate) program: Option<&'a Program>,
+}
+
+impl Definitions<'_> {
+    /// Definition word 46 of the object with `guid` (the style a door's or
+    /// window's tile gives its wall), or None when the plan cannot read it.
+    fn wall_style(self, world: &World, guid: u32) -> Option<i16> {
+        let definition = crate::interpreter::object_definition(self.catalog?, world, guid)?;
+        let words = self
+            .program?
+            .definition(definition.resource, definition.chunk)?;
+        Some(words[WALL_STYLE])
+    }
+}
+
 /// The byte ranges of a wall cell holding the styles a portal's take-off
 /// writes: its west and north sides (an east or south side is the
 /// neighbour's west or north, 0x46328d).
@@ -223,7 +252,11 @@ const SIDE_STYLES: [std::ops::Range<usize>; 2] = [2..4, 4..6];
 /// `planned` is the walls as they stood before the sales with the plan's
 /// take-offs written in; `live` the walls after the live sales. A side
 /// style the two disagree on, and that the plan's change left as its own
-/// take-off wrote it, becomes the live one.
+/// take-off wrote it, becomes the live one. A demolished side keeps its
+/// cell's style bytes as the take-off left them (the drag writes no style
+/// for a side without a segment), so it is corrected the same way. A side
+/// the drag builds is never corrected: a take-off writes no style there
+/// either, so `planned` and `live` agree on it.
 pub(crate) fn exact_portal_take_off(
     planned: &[u8],
     live: &[u8],

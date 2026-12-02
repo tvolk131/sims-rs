@@ -264,15 +264,19 @@ impl Lot {
                 if wants_wallpaper {
                     require_priced_wall_pattern(&ctx.build_prices, *pattern)?;
                 }
-                let plan = plan_wall_drag_with_catalog(
+                let plan = plan_wall_drag_with_definitions(
                     &world,
-                    Some(self.catalog()),
-                    [i32::from(*x), i32::from(*y)],
-                    [i32::from(*x) + 1, i32::from(*y)],
+                    self.catalog(),
+                    self.program(),
+                    [
+                        [i32::from(*x), i32::from(*y)],
+                        [i32::from(*x) + 1, i32::from(*y)],
+                    ],
                     *level,
                     wall_style,
                     WallDragMode::Build,
                     &ctx.build_prices,
+                    0,
                 );
                 if !plan.valid || !plan.affordable {
                     return Err("wall placement invalid or unaffordable".into());
@@ -365,15 +369,19 @@ impl Lot {
                 Ok(())
             })(),
             BuyBuildEdit::RemoveWall { x, y, level } => (|| {
-                let plan = plan_wall_drag_with_catalog(
+                let plan = plan_wall_drag_with_definitions(
                     &world,
-                    Some(self.catalog()),
-                    [i32::from(*x), i32::from(*y)],
-                    [i32::from(*x) + 1, i32::from(*y)],
+                    self.catalog(),
+                    self.program(),
+                    [
+                        [i32::from(*x), i32::from(*y)],
+                        [i32::from(*x) + 1, i32::from(*y)],
+                    ],
                     *level,
                     WallStyle::Standard,
                     WallDragMode::Demolish,
                     &ctx.build_prices,
+                    0,
                 );
                 if !plan.valid {
                     return Err("wall removal invalid".into());

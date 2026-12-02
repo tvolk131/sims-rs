@@ -1342,3 +1342,162 @@ fn coop_refuses_the_local_slot_cycle_key() {
     assert_eq!(held, cursor);
     assert_eq!(lot.coop_state_fingerprint(node.session()), before);
 }
+
+/// A co-op `PlaceWall` over a north wall a door or window stands on is the
+/// wall tool's build-over (`0x496016..0x49609d` → `0x496f84`): every peer
+/// plans it with the portals' definitions in view rotation 0, sells the
+/// portal for 80 % (`0x49707a..0x497099`), keeps the wall, gives it plain
+/// style 1 back (`0x496088`, `0x4634f2`), and ends on the same lot and the
+/// same funds.
+#[test]
+fn coop_place_wall_over_a_portal_sells_it_and_keeps_the_wall_on_every_peer() {
+    let Some((root, house)) = goth_house() else {
+        return;
+    };
+    let install = Install::detect(&root).expect("detect install");
+    let mesh = MemoryMesh::new(4302);
+    let config = SessionConfig {
+        free_will: false,
+        tick_delay: 1,
+        min_tick_delay: 1,
+        max_tick_delay: 8,
+        fingerprint_interval: 1,
+        ..SessionConfig::default()
+    };
+    let mut host_lot = load_goth_lot(&root, &house);
+    let bob_lot = load_goth_lot(&root, &house);
+    let build_prices = build_prices_from_install(&install, host_lot.surfaces());
+    let mut host_node = LockstepNode::new_host(
+        "Alice",
+        Some("mem:host".to_string()),
+        sample_manifest(),
+        config,
+    );
+    host_node
+        .session_mut()
+        .players
+        .get_mut(&PlayerId(1))
+        .unwrap()
+        .selected_sim = host_lot.world().selected();
+    host_lot
+        .attach_coop_context(
+            CoopVmContext::new(host_node.session().clone()).with_build_prices(build_prices.clone()),
+        )
+        .expect("attach host coop");
+    let host_addr = PeerAddress::new("mem:host");
+    let mut host = CoopPeer {
+        node: host_node,
+        transport: mesh.add_node("mem:host"),
+        lot: host_lot,
+        step_us: 1_000,
+        drift_events: Vec::new(),
+    };
+    let mut bob = CoopPeer {
+        node: LockstepNode::new_peer(
+            "Bob",
+            Some("mem:bob".to_string()),
+            sample_manifest(),
+            host_addr.clone(),
+        ),
+        transport: mesh.add_node("mem:bob"),
+        lot: bob_lot,
+        step_us: 1_000,
+        drift_events: Vec::new(),
+    };
+    bob.connect_and_hello(&host_addr);
+    pump_mesh(&mesh, &mut [&mut host, &mut bob], 6);
+    bob.lot
+        .attach_coop_with_install(bob.node.session().clone(), &install)
+        .expect("attach bob coop with install");
+    step_lockstep_tick(&mesh, &mut host, &mut [&mut bob], true);
+    host.submit(Command::SetMode {
+        mode: PlayerMode::Build,
+    });
+    pump_mesh(&mesh, &mut [&mut host, &mut bob], 4);
+    step_lockstep_tick(&mesh, &mut host, &mut [&mut bob], true);
+    assert_eq!(host.lot.mode(), PanelMode::Build);
+
+    // The first north wall whose one-segment build-over sells a door or
+    // window, planned as every peer plans the command.
+    const WALLS: u16 = 2;
+    let cell = |x: usize, y: usize| (x * 64 + y) * 14;
+    let world = host.lot.world();
+    let size = world.size as usize;
+    let (x, y, plan) = (1..size - 1)
+        .flat_map(|x| (1..size - 1).map(move |y| (x, y)))
+        .filter(|&(x, y)| world.arrays[&WALLS].data[cell(x, y)] & sims_vm::WALL_NORTH != 0)
+        .find_map(|(x, y)| {
+            let plan = sims_vm::plan_wall_drag_with_definitions(
+                world,
+                host.lot.catalog(),
+                host.lot.program(),
+                [[x as i32, y as i32], [x as i32 + 1, y as i32]],
+                1,
+                sims_vm::WallStyle::Standard,
+                sims_vm::WallDragMode::Build,
+                &build_prices,
+                0,
+            );
+            (plan.valid && plan.affordable && !plan.removed_objects.is_empty())
+                .then_some((x, y, plan))
+        })
+        .expect("a Goth north wall holds a door or window");
+    assert_eq!(plan.removed_objects.len(), 1, "{:?}", plan.removed_objects);
+    let portal = plan.removed_objects[0];
+    let style = |lot: &Lot| {
+        let at = cell(x, y) + 2 + 2;
+        u16::from_le_bytes([
+            lot.world().arrays[&WALLS].data[at],
+            lot.world().arrays[&WALLS].data[at + 1],
+        ])
+    };
+    assert_ne!(style(&host.lot), 1, "the portal styles its wall");
+    let refund = sims_vm::SellRefund::Scaled.refund(host.lot.resale_value(portal).unwrap());
+    assert!(refund > 0);
+    let funds = available_funds(host.lot.world());
+    assert_eq!(funds, available_funds(bob.lot.world()));
+    host.lot.take_removed();
+    bob.lot.take_removed();
+
+    host.submit(Command::BuyBuild(BuyBuildEdit::PlaceWall {
+        x: x as i16,
+        y: y as i16,
+        level: 1,
+        style: 1,
+        pattern: 0,
+    }));
+    pump_mesh(&mesh, &mut [&mut host, &mut bob], 4);
+    let reports = step_lockstep_tick(&mesh, &mut host, &mut [&mut bob], true);
+    for report in &reports {
+        assert_eq!(
+            report.command_results[0].1,
+            CoopCommandStatus::BuyBuildApplied
+        );
+    }
+    assert_eq!(reports[0].state_fingerprint, reports[1].state_fingerprint);
+    assert_eq!(reports[0].world_hash, reports[1].world_hash);
+    let removed = host.lot.take_removed();
+    assert!(removed.contains(&portal), "{removed:?}");
+    assert_eq!(removed, bob.lot.take_removed());
+    for lot in [&host.lot, &bob.lot] {
+        let world = lot.world();
+        assert!(!world.objects.contains_key(&portal));
+        // The wall stays, plain again.
+        assert_ne!(
+            world.arrays[&WALLS].data[cell(x, y)] & sims_vm::WALL_NORTH,
+            0
+        );
+        assert_eq!(style(lot), 1);
+        // The sale's 80 % is the edit's whole price.
+        assert_eq!(available_funds(world), funds + refund);
+    }
+    assert_eq!(
+        host.lot.world().arrays[&WALLS].data,
+        bob.lot.world().arrays[&WALLS].data
+    );
+    assert_eq!(
+        host.lot.world().objects.keys().collect::<Vec<_>>(),
+        bob.lot.world().objects.keys().collect::<Vec<_>>()
+    );
+    assert!(host.drift_events.is_empty() && bob.drift_events.is_empty());
+}

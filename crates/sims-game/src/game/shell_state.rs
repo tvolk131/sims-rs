@@ -382,6 +382,10 @@ impl Game {
                 }
                 CheatCommand::SetHour(hour) => match self.lot.set_hour(hour) {
                     Ok(()) => {
+                        // 0x4f91ba sets the clock through 0x46d86f, which
+                        // raises the minute's signal whatever the hour was
+                        // (0x46d87a): at minute 0 that is kind 33.
+                        self.clock_set = true;
                         self.world_sound_rev = self.world_sound_rev.wrapping_add(1);
                         self.dirty = true;
                         self.clear_lot_cache();
@@ -843,6 +847,13 @@ impl Game {
     /// Drains queued Simlish voice mixer inputs (called by [`sound::Feed::update`]).
     pub fn take_voice_inputs(&mut self) -> Vec<sound::Input> {
         self.voice_inputs.drain(..).collect()
+    }
+
+    /// Whether the clock was set (0x46d86f) since the last call, which
+    /// sends kind 33 even to the hour already shown or to 00:00
+    /// ([`crate::sound::Input::ClockSet`]).
+    pub(crate) fn take_clock_set(&mut self) -> bool {
+        std::mem::take(&mut self.clock_set)
     }
 
     /// The hour of the game's clock (global 0), 0 to 23.
