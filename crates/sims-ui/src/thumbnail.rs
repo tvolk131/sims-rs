@@ -42,7 +42,7 @@ use crate::{Error, Result};
 use sims_content::{Catalog, Index};
 use sims_formats::bitmap::{self, Image};
 use sims_formats::iff::Iff;
-use sims_formats::sprite::{DrawGroup, LegacySpriteSet, SpriteSet};
+use sims_formats::sprite::{DrawGroup, DrawView, Frame, LegacySpriteSet, SpriteSet};
 use std::collections::BTreeMap;
 
 /// `kCatalogTemplate` (`UIGraphics/Res_CPanel.h`).
@@ -57,6 +57,16 @@ pub const SIZE: u32 = 45;
 /// The size of a kept thumbnail of a definition with graphics.
 pub const THUMBNAIL: [u32; 2] = [74, 37];
 
+/// The side of a dialog's picture of an object that is not a person
+/// (0x436408..0x436533): the icon rectangle is 120 by 120, where a
+/// person's portrait is 45 by 45 (0x4363e8).
+pub const DIALOG_PICTURE: u32 = 120;
+
+/// The colour a dialog's object picture is filled with before the object
+/// is drawn (0x436500: global 0x6f2aa4, RGB 0, 0, 0x52, which is 565
+/// colour 0x000a).
+pub const DIALOG_PICTURE_FILL: [u8; 3] = crate::hud::rgb565(0x000a);
+
 /// Definition words, by byte offset into an `OBJD`.
 const BASE_GRAPHIC: usize = 0x06;
 const GRAPHICS: usize = 0x08;
@@ -66,10 +76,22 @@ const MASTER: usize = 0x14;
 const SUB_INDEX: usize = 0x16;
 const CATALOG_STRINGS: usize = 0x52;
 const DEFAULT_DIRECTION: usize = 0x7a;
+/// The shadow word (OBJD word 57): -1 is no shadow (0x4573e7).
+const SHADOW: usize = 0x72;
+/// The graphic a preview draws (OBJD word 75, 0x457569).
+const PREVIEW_GRAPHIC: usize = 0x96;
+/// The byte whose bit 0 keeps a rendered thumbnail's shadow off (0x457574).
+const PREVIEW_FLAGS: usize = 0x98;
 /// A person's type.
 const PERSON: i16 = 2;
 /// Maximum isometric balloon picture side to guard against malformed sprites.
 const MAX_PICTURE_SIDE: i64 = 2048;
+/// The most sprite pixels one picture decodes, all its layers together, so
+/// a malformed file that repeats a large frame cannot exhaust memory.
+const MAX_DECODED_PIXELS: u64 = 4 * 1024 * 1024;
+/// The most sprites one picture draws, all its tiles together, for the
+/// same reason: each keeps its own decoded frame.
+const MAX_LAYERS: usize = 4096;
 
 /// An object type's catalog item, as far as the queue uses it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,6 +112,9 @@ pub struct Thumbnails {
     /// Isometric sprites for help-balloon object slots (`0x4e5306 -> 0x4384c8`),
     /// indexed `[zoom 1 (far), zoom 2 (medium), zoom 3 (near)]`.
     balloon_pictures: BTreeMap<u32, Option<[Option<Image>; 3]>>,
+    /// The same for dialog pictures (`0x4e52e4`), which draw the preview
+    /// graphic where a balloon draws graphic 0.
+    dialog_previews: BTreeMap<u32, Option<[Option<Image>; 3]>>,
 }
 
 impl Thumbnails {
@@ -131,21 +156,29 @@ impl Thumbnails {
     }
 
     /// Renders and caches the isometric balloon pictures (zooms 1..=3) for
-    /// `guid` (`0x4e5306 -> 0x4384c8`), if not already cached.
+    /// `guid` (`0x51068b -> 0x4e5306 -> 0x4384c8`), if not already cached.
+    /// A balloon's picture record keeps graphic 0 (`0x51035b` passes 0 to
+    /// `0x51023e`, read back from `+0x34` at `0x510687`).
     pub fn read_balloon(&mut self, index: &Index, catalog: &Catalog, guid: u32) -> Result<()> {
-        if self.balloon_pictures.contains_key(&guid) {
-            return Ok(());
-        }
-        match balloon_object_pictures(index, catalog, guid) {
-            Ok(pictures) => {
-                self.balloon_pictures.insert(guid, pictures);
-                Ok(())
-            }
-            Err(e) => {
-                self.balloon_pictures.insert(guid, None);
-                Err(e)
-            }
-        }
+        read_pictures(&mut self.balloon_pictures, index, catalog, guid, |_| 0)
+    }
+
+    /// Renders and caches the isometric pictures (zooms 1..=3) a dialog
+    /// draws for `guid` (`0x4e52e4 -> 0x4e5306 -> 0x4384c8`), with the
+    /// definition's preview graphic (`0x457569`), if not already cached.
+    pub fn read_dialog_preview(
+        &mut self,
+        index: &Index,
+        catalog: &Catalog,
+        guid: u32,
+    ) -> Result<()> {
+        read_pictures(
+            &mut self.dialog_previews,
+            index,
+            catalog,
+            guid,
+            preview_graphic,
+        )
     }
 
     /// Sets `guid`'s item, as tests and hosts with their own art do.
@@ -157,6 +190,12 @@ impl Thumbnails {
     /// for synthetic tests.
     pub fn insert_balloon(&mut self, guid: u32, pictures: Option<[Option<Image>; 3]>) {
         self.balloon_pictures.insert(guid, pictures);
+    }
+
+    /// Sets `guid`'s rendered dialog pictures `[zoom 1, zoom 2, zoom 3]`,
+    /// for synthetic tests.
+    pub fn insert_dialog_preview(&mut self, guid: u32, pictures: Option<[Option<Image>; 3]>) {
+        self.dialog_previews.insert(guid, pictures);
     }
 
     /// `guid`'s item, if it was read and there is one.
@@ -180,22 +219,62 @@ impl Thumbnails {
         slot_height: i32,
     ) -> Option<&Image> {
         let zooms = self.balloon_pictures.get(&guid)?.as_ref()?;
-        if let Some(z) = zoom {
-            return (1..=3)
-                .contains(&z)
-                .then(|| zooms[(z - 1) as usize].as_ref())
-                .flatten();
-        }
-        for z in [3usize, 2, 1] {
-            if let Some(image) = &zooms[z - 1] {
-                let w = i32::try_from(image.width).unwrap_or(0);
-                let h = i32::try_from(image.height).unwrap_or(0);
-                if (slot_width - w) / 2 >= 3 && (slot_height - h) / 2 >= 3 {
-                    return Some(image);
+        fitted(zooms, zoom, slot_width, slot_height)
+    }
+
+    /// A dialog's picture of `guid`'s objects, for one that is not a person
+    /// (0x436408..0x436533), once [`Thumbnails::read`] and
+    /// [`Thumbnails::read_dialog_preview`] have read the type:
+    ///
+    /// - None when the type has no catalog item (definition +0x84 null).
+    /// - Otherwise 120 by 120 ([`DIALOG_PICTURE`]), filled with
+    ///   [`DIALOG_PICTURE_FILL`] (0x4364f2..0x436506), and the object drawn
+    ///   by 0x4e52e4 through 0x4384c8 with no forced zoom and no mode, so
+    ///   without its shadow: the nearest zoom leaving at least 3 pixels each
+    ///   side, else the far one, centred with halves rounding toward zero
+    ///   (as [`Thumbnails::balloon_picture`] fits), clipped to the square. A type
+    ///   with no picture leaves the fill alone.
+    ///
+    /// The surface itself is 125 by 127 (0x4364b6); only its 120 by 120
+    /// corner is shown.
+    pub fn dialog_picture(&self, guid: u32) -> Option<Image> {
+        self.item(guid)?;
+        let side = DIALOG_PICTURE;
+        let [r, g, b] = DIALOG_PICTURE_FILL;
+        let mut rgba = [r, g, b, 255].repeat((side * side) as usize);
+        let side = i64::from(side);
+        let picture = self
+            .dialog_previews
+            .get(&guid)
+            .and_then(Option::as_ref)
+            .and_then(|zooms| fitted(zooms, None, side as i32, side as i32));
+        if let Some(picture) = picture {
+            let (w, h) = (i64::from(picture.width), i64::from(picture.height));
+            let (left, top) = ((side - w) / 2, (side - h) / 2);
+            for py in 0..h {
+                for px in 0..w {
+                    let (x, y) = (left + px, top + py);
+                    if !(0..side).contains(&x) || !(0..side).contains(&y) {
+                        continue;
+                    }
+                    let Some(src) = picture.pixel(px as u32, py as u32) else {
+                        continue;
+                    };
+                    let at = ((y * side + x) * 4) as usize;
+                    let a = u32::from(src[3]);
+                    for c in 0..3 {
+                        rgba[at + c] =
+                            ((u32::from(src[c]) * a + u32::from(rgba[at + c]) * (255 - a) + 127)
+                                / 255) as u8;
+                    }
                 }
             }
         }
-        zooms[0].as_ref()
+        Some(Image {
+            width: DIALOG_PICTURE,
+            height: DIALOG_PICTURE,
+            rgba,
+        })
     }
 
     /// The 45 by 45 picture of `guid`'s objects (0x4ccaa0), or None when
@@ -208,6 +287,60 @@ impl Thumbnails {
             paste(&mut icon, thumbnail);
         }
         Some(icon)
+    }
+}
+
+/// The picture of `zooms` 0x4384c8 fits into a `width` by `height` slot:
+/// - when `zoom` is `Some(z)` (`1..=3`), zoom `z` (`0x4385cf..0x438659`);
+/// - otherwise the first of zooms `3`, `2`, `1` whose horizontal and
+///   vertical half-margins are each at least `3` pixels, falling back to
+///   zoom `1` (`0x438660..0x438702`).
+fn fitted(
+    zooms: &[Option<Image>; 3],
+    zoom: Option<u32>,
+    width: i32,
+    height: i32,
+) -> Option<&Image> {
+    if let Some(z) = zoom {
+        return (1..=3)
+            .contains(&z)
+            .then(|| zooms[(z - 1) as usize].as_ref())
+            .flatten();
+    }
+    for z in [3usize, 2, 1] {
+        if let Some(image) = &zooms[z - 1] {
+            let w = i32::try_from(image.width).unwrap_or(0);
+            let h = i32::try_from(image.height).unwrap_or(0);
+            if (width - w) / 2 >= 3 && (height - h) / 2 >= 3 {
+                return Some(image);
+            }
+        }
+    }
+    zooms[0].as_ref()
+}
+
+/// Reads `guid`'s pictures into `cache` once, drawing the graphic
+/// `graphic` picks from its definition; a file that cannot be read is an
+/// error and caches none.
+fn read_pictures(
+    cache: &mut BTreeMap<u32, Option<[Option<Image>; 3]>>,
+    index: &Index,
+    catalog: &Catalog,
+    guid: u32,
+    graphic: fn(&[u8]) -> i32,
+) -> Result<()> {
+    if cache.contains_key(&guid) {
+        return Ok(());
+    }
+    match object_pictures(index, catalog, guid, graphic) {
+        Ok(pictures) => {
+            cache.insert(guid, pictures);
+            Ok(())
+        }
+        Err(e) => {
+            cache.insert(guid, None);
+            Err(e)
+        }
     }
 }
 
@@ -327,6 +460,10 @@ const SURFACE: i64 = 200;
 /// kept `BMP_` (0x4cbf90), one 37 by 37 cell per background:
 ///
 /// - 0x4cbfcf: the cell is the template's cell size less 8.
+/// - 0x4e58c4, 0x4e589b: the object's preview graphic (OBJD word 75,
+///   [`preview_graphic`]) with the shadow flag on unless bit 0 of the
+///   definition's byte 0x98 is set ([`casts_shadow`]), which grows each
+///   shadowed tile's measured rectangle by its floor diamond.
 /// - 0x438660..0x438702: the object at the nearest zoom whose picture
 ///   leaves at least 3 pixels each side in the 200 by 200 surface, else
 ///   the far zoom, centred (halves rounding toward zero).
@@ -342,16 +479,21 @@ const SURFACE: i64 = 200;
 /// average ([`area_sample`]); its output size, taken as the nearest whole
 /// pixel (it floors through 0x636b98 and adds 0.5); and the flag 0x4e5886 passes for the second
 /// cell (0x4384c8 `[ebp-0x67]`), taken as changing nothing but the
-/// background.
+/// background. The shadow tile 0x4389ec..0x438a76 draws into the
+/// diamond (a floor mask through the lighting's tables) is not drawn: the
+/// diamond stays transparent here.
 fn rendered(iff: &Iff, definition: &[u8], backgrounds: [[u8; 4]; 2]) -> Option<Image> {
     let fits = |image: &Image| {
         (SURFACE - i64::from(image.width)) / 2 >= 3 && (SURFACE - i64::from(image.height)) / 2 >= 3
     };
+    let graphic = preview_graphic(definition);
+    let shadow = casts_shadow(definition);
+    let render = |zoom| render_object_zoom(iff, definition, zoom, graphic, shadow);
     let picture = [3, 2]
         .into_iter()
-        .filter_map(|zoom| render_object_zoom(iff, definition, zoom))
+        .filter_map(render)
         .find(fits)
-        .or_else(|| render_object_zoom(iff, definition, 1))?;
+        .or_else(|| render(1))?;
     let (w, h) = (i64::from(picture.width), i64::from(picture.height));
     let (x, y) = ((SURFACE - w) / 2, (SURFACE - h) / 2);
     let (rect, [out_w, out_h]) = fit(x, y, w, h)?;
@@ -550,12 +692,14 @@ fn word(definition: &[u8], at: usize) -> Option<i16> {
     ))
 }
 
-/// Renders the isometric balloon pictures for `guid` at zooms 1, 2, and 3
-/// (`0x4e5306 -> 0x4384c8 -> 0x43878f`, multi-tile `0x438bbc`).
-fn balloon_object_pictures(
+/// Renders the isometric pictures for `guid` at zooms 1, 2, and 3 with the
+/// graphic `graphic` picks from its definition (`0x4e5306 -> 0x4384c8 ->
+/// 0x43878f`, multi-tile `0x438bbc`).
+fn object_pictures(
     index: &Index,
     catalog: &Catalog,
     guid: u32,
+    graphic: fn(&[u8]) -> i32,
 ) -> Result<Option<[Option<Image>; 3]>> {
     let Some(object) = catalog.object(guid) else {
         return Ok(None);
@@ -568,36 +712,124 @@ fn balloon_object_pictures(
     let Some(definition) = iff.get(b"OBJD", object.chunk).map(|c| iff.data(c)) else {
         return Ok(None);
     };
-    let zooms = [
-        render_object_zoom(&iff, definition, 1),
-        render_object_zoom(&iff, definition, 2),
-        render_object_zoom(&iff, definition, 3),
-    ];
+    // 0x4e5306 passes no mode to 0x4384c8, so no shadow.
+    let graphic = graphic(definition);
+    let zooms = [1, 2, 3].map(|zoom| render_object_zoom(&iff, definition, zoom, graphic, false));
     if zooms.iter().all(Option::is_none) {
         return Ok(None);
     }
     Ok(Some(zooms))
 }
 
-/// Renders `definition` (single-tile or multi-tile lead) at `zoom` (`1..=3`),
-/// matching `0x4385a2..0x438cc2`:
+/// The graphic a preview draws (0x457569): OBJD word 75 (byte 0x96),
+/// signed. The dialog picture (0x4e52e4), the rendered thumbnail (0x4e58c4)
+/// and the headline (0x4e5e58) pass it; a balloon passes 0 (0x51068b).
+fn preview_graphic(definition: &[u8]) -> i32 {
+    i32::from(word(definition, PREVIEW_GRAPHIC).unwrap_or(0))
+}
+
+/// Whether a rendered thumbnail draws `definition`'s shadow (0x457574): bit
+/// 0 of the master definition's byte 0x98 clear. `definition` is a lead.
+fn casts_shadow(definition: &[u8]) -> bool {
+    definition
+        .get(PREVIEW_FLAGS)
+        .is_none_or(|flags| flags & 1 == 0)
+}
+
+/// The facing a preview draws `definition` at (0x4385b7..0x4385c9): its
+/// default direction plus 4, remainder 8 by `idiv`, so the sign follows
+/// the dividend and -5 gives -1.
+fn preview_facing(definition: &[u8]) -> i32 {
+    (i32::from(word(definition, DEFAULT_DIRECTION).unwrap_or(0)) + 4) % 8
+}
+
+/// The `DGRP` a tile draws for `graphic` (0x438954..0x43896d): a graphic
+/// at or past the tile's count (OBJD word 4, signed) wraps to 0; then
+/// 0x45764f picks it from the groups 0x45768a lists, the IDs from word 3
+/// up to word 3 plus word 4 less one in signed 16 bits (none when the
+/// last is below the first), and a negative or past-the-end graphic has
+/// none. A first group of 0 is not refused here, unlike the lot's draw
+/// (0x43790d).
+fn preview_group(definition: &[u8], graphic: i32) -> Option<u16> {
+    let count = word(definition, GRAPHICS).unwrap_or(0);
+    let graphic = if graphic >= i32::from(count) {
+        0
+    } else {
+        graphic
+    };
+    let first = word(definition, BASE_GRAPHIC).unwrap_or(0);
+    let last = first.wrapping_add(count).wrapping_sub(1);
+    let groups = i32::from(last) - i32::from(first) + 1;
+    (0..groups)
+        .contains(&graphic)
+        .then(|| (i32::from(first) + graphic) as i16 as u16)
+}
+
+/// A view's direction bits as 0x407847 tests them: a version 20000 to
+/// 20002 group stores a byte, which its loader sign-extends (0x40794e), so
+/// its bit 7 sets bits 8 to 31 too.
+fn view_directions(group: &DrawGroup, view: &DrawView) -> u32 {
+    if group.version < 20003 {
+        view.direction as u8 as i8 as i32 as u32
+    } else {
+        view.direction
+    }
+}
+
+/// The sprite a `DGRP` entry draws (0x407a73 → 0x4c8deb → 0x4c8e0d): the
+/// `SPR#` of its ID first, then the `SPR2`; an `SPR#` that is there but
+/// does not decode draws nothing. With it, the frame's left edge: 0x438b4c
+/// offsets the frame's rectangle, whose left is an `SPR#` frame's stored
+/// signed left and 0 for an `SPR2`'s.
+fn preview_sprite(iff: &Iff, id: u16, frame: usize) -> Option<(Frame, i32)> {
+    if let Some(c) = iff.get(b"SPR#", id) {
+        let raw = iff.data(c);
+        let frame = LegacySpriteSet::parse(raw)
+            .and_then(|set| set.decode(raw, frame, iff))
+            .ok()?;
+        let left = frame.x;
+        return Some((frame, left));
+    }
+    let raw = iff.data(iff.get(b"SPR2", id)?);
+    let frame = SpriteSet::parse(raw)
+        .and_then(|set| set.decode(raw, frame, iff))
+        .ok()?;
+    Some((frame, 0))
+}
+
+/// Renders `definition` (single-tile or multi-tile lead) at `zoom` (`1..=3`)
+/// with preview graphic `graphic`, matching `0x4385a2..0x438cc2`:
 /// - rejects non-lead sub-tiles (`master != 0 && sub_index != -1`);
-/// - chooses direction `(word(0x7a) + 4) mod 8` (`0x4385b7`);
-/// - enumerates multi-tile pieces (`0x438bbc`, `0x43183c`), rotates `(tx, ty)`,
+/// - faces [`preview_facing`] (`0x4385b7`), which can be negative;
+/// - enumerates multi-tile pieces (`0x438bbc`, `0x43183c`), rotates `(tx, ty)`
+///   by the facing's low three bits (odd ones put every piece at `(0, 0)`),
 ///   projects `tile_x = (rx - ry) * (8 << zoom)`, `tile_y = (rx + ry) * (4 << zoom)`,
 ///   and sorts by `(tile_y, tile_x)` ascending (`0x438cc3`);
-/// - looks up each tile's base `DGRP` (`0x407847` bitmask `1 << dir` and `zoom`),
-///   decodes `SPR2` (falling back to `SPR#`), places each sprite at
+/// - looks up each tile's group ([`preview_group`]) and its view
+///   (`0x407847`: bit `1 << (facing & 31)` and `zoom`, first match), takes
+///   each sprite by [`preview_sprite`], places it at
 ///   `(tile_x + sprite.x, tile_y + sprite.y - frame.height - rise)` (`0x438ae4`),
-///   and composites with straight alpha and the original's isometric depth space.
-fn render_object_zoom(iff: &Iff, definition: &[u8], zoom: u32) -> Option<Image> {
+///   and composites with straight alpha and the original's isometric depth space;
+/// - with `shadow`, grows the measured rectangle of each drawn tile whose
+///   shadow word is not -1 by its floor diamond, `8 << zoom` across and
+///   `4 << zoom` down each way from the tile (`0x43898b..0x4389e7`).
+///
+/// A picture with no sprite is none, even where the shadow alone would
+/// measure something.
+fn render_object_zoom(
+    iff: &Iff,
+    definition: &[u8],
+    zoom: u32,
+    graphic: i32,
+    shadow: bool,
+) -> Option<Image> {
     let master = word(definition, MASTER).unwrap_or(0);
     let sub_index = word(definition, SUB_INDEX).unwrap_or(0);
     if master != 0 && sub_index != -1 {
         return None;
     }
-    let dir = (i32::from(word(definition, DEFAULT_DIRECTION).unwrap_or(0)) + 4).rem_euclid(8);
-    let dir_bit = 1u32 << (dir as u32);
+    let dir = preview_facing(definition);
+    let dir_bit = 1u32 << ((dir as u32) & 31);
     let mut tiles: Vec<(&[u8], i32, i32)> = if master == 0 {
         vec![(definition, 0, 0)]
     } else {
@@ -650,11 +882,12 @@ fn render_object_zoom(iff: &Iff, definition: &[u8], zoom: u32) -> Option<Image> 
     let top_depth = f64::from(scale - 12.5);
 
     let mut layers = Vec::new();
+    let mut diamonds = Vec::new();
+    let mut decoded = 0u64;
     for (tile_def, tile_x, tile_y) in tiles.drain(..) {
-        if word(tile_def, GRAPHICS).unwrap_or(0) <= 0 {
+        let Some(dgrp_id) = preview_group(tile_def, graphic) else {
             continue;
-        }
-        let dgrp_id = word(tile_def, BASE_GRAPHIC).unwrap_or(0) as u16;
+        };
         let Some(chunk) = iff.get(b"DGRP", dgrp_id) else {
             continue;
         };
@@ -664,35 +897,33 @@ fn render_object_zoom(iff: &Iff, definition: &[u8], zoom: u32) -> Option<Image> 
         let Some(view) = dgrp
             .views
             .iter()
-            .find(|v| (v.direction & dir_bit) != 0 && v.zoom == zoom)
+            .find(|v| (view_directions(&dgrp, v) & dir_bit) != 0 && v.zoom == zoom)
         else {
             continue;
         };
+        if shadow && word(tile_def, SHADOW).unwrap_or(0) != -1 {
+            let (half_w, half_h) = (8i64 << zoom, 4i64 << zoom);
+            let (x, y) = (i64::from(tile_x), i64::from(tile_y));
+            diamonds.push([x - half_w, y - half_h, x + half_w, y + half_h]);
+        }
         let anchor = ((top_depth - f64::from(tile_y) * row_step) * 65535.0 / f64::from(scale))
             .trunc() as i32;
         for sprite in &view.sprites {
+            if layers.len() >= MAX_LAYERS {
+                return None;
+            }
             let Ok(id) = u16::try_from(sprite.id) else {
                 continue;
             };
-            let frame_index = sprite.frame as usize;
-            let frame = if let Some(c) = iff.get(b"SPR2", id) {
-                let raw = iff.data(c);
-                SpriteSet::parse(raw)
-                    .and_then(|set| set.decode(raw, frame_index, iff))
-                    .ok()
-            } else if let Some(c) = iff.get(b"SPR#", id) {
-                let raw = iff.data(c);
-                LegacySpriteSet::parse(raw)
-                    .and_then(|set| set.decode(raw, frame_index, iff))
-                    .ok()
-            } else {
-                None
-            };
-            let Some(frame) = frame else {
+            let Some((frame, frame_left)) = preview_sprite(iff, id, sprite.frame as usize) else {
                 continue;
             };
             if frame.width == 0 || frame.height == 0 {
                 continue;
+            }
+            decoded += u64::from(frame.width) * u64::from(frame.height);
+            if decoded > MAX_DECODED_PIXELS {
+                return None;
             }
             let z = sprite.object[2];
             let rise = if z != 0.0 && z.is_finite() {
@@ -700,7 +931,7 @@ fn render_object_zoom(iff: &Iff, definition: &[u8], zoom: u32) -> Option<Image> 
             } else {
                 0
             };
-            let left = i64::from(tile_x) + i64::from(sprite.x);
+            let left = i64::from(tile_x) + i64::from(sprite.x) + i64::from(frame_left);
             let top =
                 i64::from(tile_y) + i64::from(sprite.y) - i64::from(frame.height) - i64::from(rise);
             layers.push((sprite.flags & 1 != 0, frame, left, top, anchor));
@@ -709,10 +940,26 @@ fn render_object_zoom(iff: &Iff, definition: &[u8], zoom: u32) -> Option<Image> 
     if layers.is_empty() {
         return None;
     }
-    let min_x = layers.iter().map(|l| l.2).min()?;
-    let min_y = layers.iter().map(|l| l.3).min()?;
-    let max_x = layers.iter().map(|l| l.2 + i64::from(l.1.width)).max()?;
-    let max_y = layers.iter().map(|l| l.3 + i64::from(l.1.height)).max()?;
+    // 0x422665: the union of every sprite's rectangle and every diamond.
+    let rects = layers
+        .iter()
+        .map(|l| {
+            [
+                l.2,
+                l.3,
+                l.2 + i64::from(l.1.width),
+                l.3 + i64::from(l.1.height),
+            ]
+        })
+        .chain(diamonds);
+    let [min_x, min_y, max_x, max_y] = rects.reduce(|a, b| {
+        [
+            a[0].min(b[0]),
+            a[1].min(b[1]),
+            a[2].max(b[2]),
+            a[3].max(b[3]),
+        ]
+    })?;
     let w = max_x - min_x;
     let h = max_y - min_y;
     if w <= 0 || h <= 0 || w > MAX_PICTURE_SIDE || h > MAX_PICTURE_SIDE {
@@ -977,5 +1224,334 @@ mod tests {
         // If even zoom 1 does not have 3px margin, falls back to zoom 1 (0x4386fa).
         let fallback = thumbnails.balloon_picture(42, None, 30, 20).unwrap();
         assert_eq!([fallback.width, fallback.height], [40, 30]);
+    }
+
+    /// A palette chunk of `colors`.
+    fn palt(colors: &[[u8; 3]]) -> Vec<u8> {
+        let mut data = vec![0u8; 4];
+        data.extend((colors.len() as u32).to_le_bytes());
+        data.extend([0u8; 8]);
+        for rgb in colors {
+            data.extend(rgb);
+        }
+        data
+    }
+
+    /// An SPR2 (version 1000, palette 1) of one 1 by 1 frame in palette
+    /// index `color`.
+    fn spr2(color: u8) -> Vec<u8> {
+        let mut frame = Vec::new();
+        frame.extend(1u16.to_le_bytes());
+        frame.extend(1u16.to_le_bytes());
+        frame.extend(7u32.to_le_bytes());
+        frame.extend([0u8; 8]);
+        frame.extend(6u16.to_le_bytes());
+        frame.extend(0x2001u16.to_le_bytes());
+        frame.extend([0u8, color]);
+        frame.extend(0xA000u16.to_le_bytes());
+        let mut spr2 = Vec::new();
+        for v in [1000u32, 1, 1, 16] {
+            spr2.extend(v.to_le_bytes());
+        }
+        spr2.extend(frame);
+        spr2
+    }
+
+    /// A big-endian SPR# (version 502, palette 1) of one 2 by 2 frame in
+    /// palette index `color`, its left edge at 0.
+    fn spr_legacy(color: u8) -> Vec<u8> {
+        spr_legacy_at(color, 0)
+    }
+
+    /// [`spr_legacy`] with the frame's left edge at `left`.
+    fn spr_legacy_at(color: u8, left: i16) -> Vec<u8> {
+        spr_legacy_sized(color, left, 2)
+    }
+
+    /// [`spr_legacy_at`] with a `side` by `side` frame.
+    fn spr_legacy_sized(color: u8, left: i16, side: u8) -> Vec<u8> {
+        let mut frame = Vec::new();
+        for v in [0i16, left, side.into(), left + i16::from(side), 0] {
+            frame.extend(v.to_be_bytes());
+        }
+        for _ in 0..side {
+            frame.extend([4, 6, 2, side, color, 0]);
+        }
+        frame.extend([5, 0]);
+        let mut out = Vec::new();
+        for v in [502u32, 1, 1, 16] {
+            out.extend(v.to_be_bytes());
+        }
+        out.extend(frame);
+        out
+    }
+
+    /// A DGRP (version 20003) of `views`, each `(direction bits, zoom,
+    /// sprite IDs)`, every sprite at frame 0 and `(0, 0)`.
+    fn dgrp(views: &[(u32, u32, &[u32])]) -> Vec<u8> {
+        let mut dgrp = Vec::new();
+        dgrp.extend(20003u16.to_le_bytes());
+        dgrp.extend((views.len() as u32).to_le_bytes());
+        for &(direction, zoom, ids) in views {
+            dgrp.extend(direction.to_le_bytes());
+            dgrp.extend(zoom.to_le_bytes());
+            dgrp.extend((ids.len() as u32).to_le_bytes());
+            for &id in ids {
+                dgrp.extend(id.to_le_bytes());
+                for _ in 0..3 {
+                    dgrp.extend(0u32.to_le_bytes());
+                }
+                dgrp.extend(0.0f32.to_le_bytes());
+                dgrp.extend(0u32.to_le_bytes());
+            }
+        }
+        dgrp
+    }
+
+    /// A one-tile definition drawing groups `base` to `base + count - 1`,
+    /// preview graphic `graphic`, default direction `direction`.
+    fn drawn(base: i16, count: i16, graphic: i16, direction: i16) -> Vec<u8> {
+        let mut bytes = vec![0; 0x9a];
+        for (at, value) in [
+            (BASE_GRAPHIC, base),
+            (GRAPHICS, count),
+            (PREVIEW_GRAPHIC, graphic),
+            (DEFAULT_DIRECTION, direction),
+        ] {
+            bytes[at..at + 2].copy_from_slice(&value.to_le_bytes());
+        }
+        bytes
+    }
+
+    const RED: [u8; 3] = [200, 0, 0];
+    const GREEN: [u8; 3] = [0, 200, 0];
+
+    /// The colour of a preview's top-left pixel.
+    fn first_pixel(image: &Image) -> [u8; 3] {
+        let [r, g, b, _] = image.pixel(0, 0).unwrap();
+        [r, g, b]
+    }
+
+    #[test]
+    fn a_preview_faces_the_truncated_remainder_of_its_direction_plus_four() {
+        // 0x4385b7..0x4385c9: idiv keeps the dividend's sign.
+        assert_eq!(preview_facing(&drawn(0, 0, 0, 3)), 7);
+        assert_eq!(preview_facing(&drawn(0, 0, 0, 4)), 0);
+        assert_eq!(preview_facing(&drawn(0, 0, 0, -5)), -1);
+        assert_eq!(preview_facing(&drawn(0, 0, 0, -12)), 0);
+        // Facing -1 matches the view whose direction has bit 31 (0x407847,
+        // `1 << (facing & 31)`), not bit 7.
+        let file = iff(&[
+            (b"PALT", 1, palt(&[[0, 0, 0], RED, GREEN])),
+            (b"SPR2", 10, spr2(1)),
+            (b"SPR2", 11, spr2(2)),
+            (
+                b"DGRP",
+                100,
+                dgrp(&[(1 << 7, 1, &[10]), (1 << 31, 1, &[11])]),
+            ),
+        ]);
+        let picture = render_object_zoom(&file, &drawn(100, 1, 0, -5), 1, 0, false).unwrap();
+        assert_eq!(first_pixel(&picture), GREEN);
+        let picture = render_object_zoom(&file, &drawn(100, 1, 0, 3), 1, 0, false).unwrap();
+        assert_eq!(first_pixel(&picture), RED);
+    }
+
+    #[test]
+    fn a_preview_draws_its_preview_graphic_wrapping_one_at_or_past_the_count() {
+        let file = iff(&[
+            (b"PALT", 1, palt(&[[0, 0, 0], RED, GREEN])),
+            (b"SPR2", 10, spr2(1)),
+            (b"SPR2", 11, spr2(2)),
+            (b"DGRP", 100, dgrp(&[(0xff, 1, &[10])])),
+            (b"DGRP", 101, dgrp(&[(0xff, 1, &[11])])),
+        ]);
+        let picture = |graphic: i16| {
+            let definition = drawn(100, 2, graphic, 0);
+            assert_eq!(preview_graphic(&definition), i32::from(graphic));
+            render_object_zoom(&file, &definition, 1, preview_graphic(&definition), false)
+                .map(|image| first_pixel(&image))
+        };
+        // OBJD word 75 picks the group; at or past the count it wraps to 0
+        // (0x438954), and a negative one has none (0x45764f).
+        assert_eq!(picture(1), Some(GREEN));
+        assert_eq!(picture(0), Some(RED));
+        assert_eq!(picture(2), Some(RED));
+        assert_eq!(picture(-1), None);
+        // The signed interval of 0x45768a: no groups when the last wraps
+        // below the first, and a first group of 0 is drawn.
+        assert_eq!(preview_group(&drawn(100, 2, 0, 0), 1), Some(101));
+        assert_eq!(preview_group(&drawn(0x7ff0, 0x20, 0, 0), 0), None);
+        assert_eq!(preview_group(&drawn(100, 0, 0, 0), 0), None);
+        assert_eq!(preview_group(&drawn(0, 1, 0, 0), 0), Some(0));
+        assert_eq!(preview_group(&drawn(-3, 2, 0, 0), 1), Some((-2i16) as u16));
+    }
+
+    #[test]
+    fn a_preview_takes_a_sprites_spr_hash_before_its_spr2() {
+        let file = iff(&[
+            (b"PALT", 1, palt(&[[0, 0, 0], RED, GREEN])),
+            (b"SPR#", 10, spr_legacy(1)),
+            (b"SPR2", 10, spr2(2)),
+            (b"SPR#", 11, b"not a sprite".to_vec()),
+            (b"SPR2", 11, spr2(2)),
+            (b"DGRP", 100, dgrp(&[(0xff, 1, &[10])])),
+            (b"DGRP", 101, dgrp(&[(0xff, 1, &[11])])),
+        ]);
+        // 0x4c8e0d: the 2 by 2 SPR# of ID 10, not its 1 by 1 SPR2.
+        let picture = render_object_zoom(&file, &drawn(100, 2, 0, 0), 1, 0, false).unwrap();
+        assert_eq!([picture.width, picture.height], [2, 2]);
+        assert_eq!(first_pixel(&picture), RED);
+        // An SPR# that does not decode draws nothing, not the SPR2.
+        assert!(render_object_zoom(&file, &drawn(100, 2, 1, 0), 1, 1, false).is_none());
+        // 0x438b4c offsets the SPR# frame's own rectangle, so its stored
+        // left edge of 8 moves it right of the SPR2 beside it at (0, 0).
+        let mixed = iff(&[
+            (b"PALT", 1, palt(&[[0, 0, 0], RED, GREEN])),
+            (b"SPR#", 10, spr_legacy_at(1, 8)),
+            (b"SPR2", 12, spr2(2)),
+            (b"DGRP", 100, dgrp(&[(0xff, 1, &[12, 10])])),
+        ]);
+        let picture = render_object_zoom(&mixed, &drawn(100, 1, 0, 0), 1, 0, false).unwrap();
+        assert_eq!([picture.width, picture.height], [10, 2]);
+        assert_eq!(picture.pixel(0, 1).map(|p| [p[0], p[1], p[2]]), Some(GREEN));
+        assert_eq!(picture.pixel(8, 0).map(|p| [p[0], p[1], p[2]]), Some(RED));
+        assert_eq!(picture.pixel(4, 0).map(|p| p[3]), Some(0));
+    }
+
+    #[test]
+    fn a_preview_decoding_too_many_sprites_or_sprite_pixels_is_none() {
+        // A 255 by 255 frame referenced past the pixel budget, and a 2 by 2
+        // one past the sprite count, each against a few that fit.
+        let big = u32::try_from(MAX_DECODED_PIXELS / (255 * 255) + 1).unwrap();
+        let big: Vec<u32> = vec![10; big as usize];
+        let many = vec![11u32; MAX_LAYERS + 1];
+        let file = iff(&[
+            (b"PALT", 1, palt(&[[0, 0, 0], RED])),
+            (b"SPR#", 10, spr_legacy_sized(1, 0, 255)),
+            (b"SPR#", 11, spr_legacy(1)),
+            (b"DGRP", 100, dgrp(&[(0xff, 1, &big[..])])),
+            (b"DGRP", 101, dgrp(&[(0xff, 1, &big[..4])])),
+            (b"DGRP", 102, dgrp(&[(0xff, 1, &many[..])])),
+            (b"DGRP", 103, dgrp(&[(0xff, 1, &many[..MAX_LAYERS])])),
+        ]);
+        let picture = |graphic| render_object_zoom(&file, &drawn(100, 4, 0, 0), 1, graphic, false);
+        assert!(picture(0).is_none());
+        assert!(picture(1).is_some());
+        assert!(picture(2).is_none());
+        assert!(picture(3).is_some());
+    }
+
+    #[test]
+    fn a_legacy_draw_groups_direction_byte_is_sign_extended() {
+        // 0x40794e: a version 20002 view's direction byte 0x80 reads as
+        // 0xffff_ff80, which facing -1's bit 31 matches; a version 20003
+        // view's 0x80 does not.
+        let legacy = |direction: u8| {
+            let mut dgrp = Vec::new();
+            dgrp.extend(20002u16.to_le_bytes());
+            dgrp.extend(1u16.to_le_bytes());
+            dgrp.extend(1u16.to_le_bytes());
+            dgrp.extend([direction, 1]);
+            for word in [0u16, 10, 0, 0, 0, 0] {
+                dgrp.extend(word.to_le_bytes());
+            }
+            dgrp
+        };
+        let file = iff(&[
+            (b"PALT", 1, palt(&[[0, 0, 0], RED])),
+            (b"SPR2", 10, spr2(1)),
+            (b"DGRP", 100, legacy(0x80)),
+            (b"DGRP", 101, legacy(0x7f)),
+            (b"DGRP", 102, dgrp(&[(0x80, 1, &[10])])),
+        ]);
+        let picture = |graphic| render_object_zoom(&file, &drawn(100, 3, 0, -5), 1, graphic, false);
+        assert!(picture(0).is_some());
+        assert!(picture(1).is_none());
+        assert!(picture(2).is_none());
+    }
+
+    #[test]
+    fn a_rendered_thumbnails_shadow_flag_measures_each_shadowed_tiles_floor_diamond() {
+        let file = iff(&[
+            (b"PALT", 1, palt(&[[0, 0, 0], RED])),
+            (b"SPR2", 10, spr2(1)),
+            (b"DGRP", 100, dgrp(&[(0xff, 1, &[10]), (0xff, 2, &[10])])),
+        ]);
+        let mut definition = drawn(100, 1, 0, 0);
+        // 0x457574: bit 0 of byte 0x98 clear casts the shadow.
+        assert!(casts_shadow(&definition));
+        definition[PREVIEW_FLAGS] = 1;
+        assert!(!casts_shadow(&definition));
+        definition[PREVIEW_FLAGS] = 0;
+        let size = |definition: &[u8], zoom, shadow| {
+            render_object_zoom(&file, definition, zoom, 0, shadow)
+                .map(|image| [image.width, image.height])
+        };
+        // 0x4389b3..0x4389e7: the 1 by 1 sprite at (0, -1) grows to the
+        // diamond (-(8 << zoom), -(4 << zoom)) to (8 << zoom, 4 << zoom).
+        assert_eq!(size(&definition, 1, false), Some([1, 1]));
+        assert_eq!(size(&definition, 1, true), Some([32, 16]));
+        assert_eq!(size(&definition, 2, true), Some([64, 32]));
+        // A shadow word of -1 has none (0x4573e7).
+        definition[SHADOW..SHADOW + 2].copy_from_slice(&(-1i16).to_le_bytes());
+        assert_eq!(size(&definition, 1, true), Some([1, 1]));
+        // The thumbnail measures it: with only a far view, centred in its
+        // 32 by 16 diamond, the sprite's pixel sits one row higher in the
+        // cell (not shrunk, 37 wide).
+        let far = iff(&[
+            (b"PALT", 1, palt(&[[0, 0, 0], RED])),
+            (b"SPR2", 10, spr2(1)),
+            (b"DGRP", 100, dgrp(&[(0xff, 1, &[10])])),
+        ]);
+        let red = |definition: &[u8]| {
+            let thumbnail = rendered(&far, definition, [[0, 0, 90, 255]; 2]).unwrap();
+            (0..37u32)
+                .flat_map(|y| (0..37u32).map(move |x| (x, y)))
+                .find(|&(x, y)| thumbnail.pixel(x, y).is_some_and(|p| p[..3] == RED))
+        };
+        assert_eq!(red(&definition), Some((18, 18)));
+        definition[SHADOW..SHADOW + 2].copy_from_slice(&0i16.to_le_bytes());
+        assert_eq!(red(&definition), Some((18, 17)));
+        // Bit 0 of byte 0x98 set turns it off for the same tile.
+        definition[PREVIEW_FLAGS] = 1;
+        assert_eq!(red(&definition), Some((18, 18)));
+    }
+
+    #[test]
+    fn a_dialogs_object_picture_is_120_square_on_navy_where_the_icon_is_45() {
+        let mut thumbnails = Thumbnails::default();
+        let red = [200, 0, 0, 255];
+        let z1 = image(20, 10, |_, _| red);
+        let z2 = image(100, 80, |_, _| red);
+        // 0x438660: zoom 3 leaves (120 - 118) / 2 = 1 < 3, so zoom 2 fits.
+        let z3 = image(118, 60, |_, _| [0, 200, 0, 255]);
+        thumbnails.insert(7, Some(Item { thumbnail: None }));
+        thumbnails.insert_dialog_preview(7, Some([Some(z1), Some(z2), Some(z3)]));
+        // A balloon's pictures (graphic 0, 0x51068b) are not the dialog's.
+        thumbnails.insert_balloon(
+            7,
+            Some([None, Some(image(4, 4, |_, _| [9, 9, 9, 255])), None]),
+        );
+        let picture = thumbnails.dialog_picture(7).unwrap();
+        assert_eq!([picture.width, picture.height], [120, 120]);
+        let navy = [0, 0, 0x52, 255];
+        assert_eq!(picture.pixel(0, 0), Some(navy));
+        // (120 - 100) / 2 = 10 across, (120 - 80) / 2 = 20 down.
+        assert_eq!(picture.pixel(9, 20), Some(navy));
+        assert_eq!(picture.pixel(10, 20), Some(red));
+        assert_eq!(picture.pixel(109, 99), Some(red));
+        assert_eq!(picture.pixel(110, 99), Some(navy));
+        assert_eq!(picture.pixel(10, 100), Some(navy));
+        // The 45 by 45 icon of the same item (0x4ccaa0) stays the catalog's.
+        let icon = thumbnails.icon(&art(), 7).unwrap();
+        assert_eq!([icon.width, icon.height], [45, 45]);
+        // An item with no picture is the fill alone; no item, no picture.
+        thumbnails.insert(8, Some(Item { thumbnail: None }));
+        let fill = thumbnails.dialog_picture(8).unwrap();
+        assert!(fill.rgba.chunks(4).all(|p| p == navy));
+        thumbnails.insert(9, None);
+        thumbnails.insert_dialog_preview(9, Some([None, Some(image(4, 4, |_, _| red)), None]));
+        assert!(thumbnails.dialog_picture(9).is_none());
     }
 }
