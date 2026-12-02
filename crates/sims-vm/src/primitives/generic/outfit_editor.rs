@@ -32,10 +32,11 @@
 //!    Any other category writes nothing.
 //! 4. Commits (0x450154: 0x409492(1)), which runs 0x40a588 (below) and
 //!    writes the strings back to the definition (0x587aec, 0x587bbd).
-//! 5. Puts person word 8 back, refreshes the person's portrait
-//!    (0x4572af → 0x4e90c9, 0x4eb0cc) and marks the control panel for
-//!    redrawing (`[0x6f2a58]+0xb0`, 0x4ceceb(0x20000000)). Those are
-//!    presentation.
+//! 5. Puts person word 8 back, deletes the `BMP_` 2002 to 2007 portraits
+//!    from the person type's file (0x4572af → 0x4e90c9, not modelled),
+//!    drops the type's portrait and clears its dirty mark (0x4eb0cc →
+//!    0x4e897e), and marks the control panel for redrawing
+//!    (`[0x6f2a58]+0xb0`, 0x4ceceb(0x20000000)), which is presentation.
 //! 6. Temp 1 becomes the kept index (0x4501db), and the routine takes the
 //!    true branch (0x450656 → 0x44f7f0).
 //!
@@ -59,9 +60,11 @@
 //!   (0x47053e from the backup at +0xc): nothing is checked or written
 //!   but what the load wrote.
 //!
-//! All three then refresh the portrait (0x45810c, or 0x4572af for 29) and
-//! mark the control panel, which is presentation, and take the true
-//! branch.
+//! All three then refresh the portrait and mark the control panel, which
+//! is presentation, and take the true branch. 29 does what 24 does (step
+//! 5, 0x4503a1..0x4503bf); 30 (0x45062e) and 31 (0x4504ff) call
+//! 0x45810c(1), which drops the type's portrait and marks it dirty
+//! (0x4eb0eb → 0x4e895e).
 //!
 //! The commit with 1 and the load write the person's string table into
 //! its character file; [`crate::lifecycle::outfit_rows`] carries the rows
@@ -339,6 +342,21 @@ fn commit(
     );
 }
 
+/// Fails loudly when the editor's lists cannot be built: the install's
+/// texture list is empty and the native-ordered wardrobe, the fallback
+/// [`outfits::texture_list`] reads, did not load. The lists would then be
+/// empty, which the original never sees, and the routine would go on as
+/// if the person had nothing to wear.
+fn wardrobe_loaded(program: &Program, routine: u8) -> Result<(), Trap> {
+    match &program.ordered_wardrobe {
+        Some(Err(error)) if program.people.textures.is_empty() => Err(Trap::unsupported(format!(
+            "Generic Sims Call {routine}: the outfit editor's lists need the install's wardrobe, \
+             which did not load: {error}"
+        ))),
+        _ => Ok(()),
+    }
+}
+
 impl Machine<'_, '_> {
     /// Routine 24 (0x44ff6e). See the module notes.
     pub(super) fn change_outfit(&mut self) -> Result<(), Trap> {
@@ -358,12 +376,16 @@ impl Machine<'_, '_> {
     /// written into row 1 without committing (0x40d10b with 0), and the
     /// editor commits with 1 (0x409492, [`commit`]). With no bodies it
     /// commits with 0, which puts back the strings the load left. (Every
-    /// gender code has a body list: 5, any unnamed gender, reads a cat's.) Either way 0x45810c(1) then runs on
-    /// the person's type (0x44ff3d..0x44ff45): a type in the portrait
-    /// table has its portrait dropped and marked dirty (0x4eb0eb,
-    /// 0x4e895e), as a write of person data word 68 does. The control
-    /// panel's redraw (0x4ceceb) is presentation. The routine takes the
-    /// true branch (0x450656).
+    /// gender code has a body list: 5, any unnamed gender, reads a cat's.)
+    /// Either way 0x45810c(1) then runs on the person's type
+    /// (0x44ff3d..0x44ff45): a type in the portrait table has its portrait
+    /// dropped and marked dirty (0x4eb0eb, 0x4e895e), as a write of person
+    /// data word 68 does. The control panel's redraw (0x4ceceb) is
+    /// presentation. The routine takes the true branch (0x450656).
+    ///
+    /// When the install's wardrobe did not load and there is no texture
+    /// list to fall back on, the lists cannot be built, and the routine
+    /// fails loudly rather than count no bodies.
     pub(super) fn next_body(&mut self) -> Result<(), Trap> {
         let me = self.me()?;
         if me.person.is_none() {
@@ -372,6 +394,7 @@ impl Machine<'_, '_> {
         let guid = me.guid;
         let (profile, wearer) = self.wearer(guid);
         let profile = profile.as_ref();
+        wardrobe_loaded(self.program, 16)?;
         // 0x44fefa: the editor's load.
         outfits::init_clothing_rows(self.program, self.world, guid, profile);
         let bodies = entries(self.program, self.world, &wearer, List::Body).unwrap_or_default();
@@ -383,7 +406,14 @@ impl Machine<'_, '_> {
             commit(self.program, self.world, guid, profile, &wearer);
         }
         // 0x44ff3d: 0x45810c(1) on the person's type.
-        if self.listed_person_type(guid)? {
+        self.mark_portrait_dirty(guid)
+    }
+
+    /// 0x45810c(1) on the person type `guid` (0x4eb0eb): a type in the
+    /// interface's person table has its portrait dropped and marked dirty
+    /// (0x4e895e), as a write of person data word 68 does.
+    fn mark_portrait_dirty(&mut self, guid: u32) -> Result<(), Trap> {
+        if self.in_portrait_table(guid)? {
             self.world.portraits.remove(&guid);
             self.world.dirty_portraits.insert(guid);
         }
@@ -406,6 +436,7 @@ impl Machine<'_, '_> {
         let (profile, wearer) = self.wearer(guid);
         let profile = profile.as_ref();
         let picked = category(number).filter(|_| number <= 4);
+        wardrobe_loaded(self.program, 30)?;
         // 0x4505ad: the editor's load.
         outfits::init_clothing_rows(self.program, self.world, guid, profile);
         // 0x4505b2: the current accessor, before the commit, or -1.
@@ -419,6 +450,8 @@ impl Machine<'_, '_> {
         };
         // 0x45060c: 0x409492(1) → 0x40a588.
         commit(self.program, self.world, guid, profile, &wearer);
+        // 0x45062e: 0x45810c(1) on the stack person's type.
+        self.mark_portrait_dirty(guid)?;
         self.me_mut()?.temps[1] = value;
         Ok(())
     }
@@ -431,6 +464,7 @@ impl Machine<'_, '_> {
         let (profile, wearer) = self.wearer(guid);
         let profile = profile.as_ref();
         let picked = category(number).filter(|_| number <= 4);
+        wardrobe_loaded(self.program, 31)?;
         // 0x45047d: the editor's load.
         outfits::init_clothing_rows(self.program, self.world, guid, profile);
         // 0x450482: the count accessor (0 for a null list), or -1. The
@@ -442,6 +476,8 @@ impl Machine<'_, '_> {
             }
             None => -1,
         };
+        // 0x4504ff: 0x45810c(1) on the stack person's type.
+        self.mark_portrait_dirty(guid)?;
         self.me_mut()?.temps[1] = value;
         Ok(())
     }
@@ -492,6 +528,7 @@ impl Machine<'_, '_> {
         } else {
             None
         };
+        wardrobe_loaded(self.program, if last == 5 { 24 } else { 29 })?;
         // 0x44ffcb (24), 0x450242 (29): the editor's load.
         outfits::init_clothing_rows(self.program, self.world, guid, profile);
         let mut kept = None;
@@ -509,8 +546,24 @@ impl Machine<'_, '_> {
         // When nothing was written the native routine stores the low word
         // of its first argument (the interpreter frame's address) instead,
         // which is not reproducible; temp 1 is left as it was.
+        // 0x45017e (24), 0x4503b3 (29): 0x4eb0cc on the person's type
+        // (0x4572af) drops its portrait and clears the dirty mark
+        // (0x4e897e). The `BMP_` deletion before it (0x4e90c9) is not
+        // modelled.
+        self.drop_portrait(guid)?;
         if let Some(kept) = kept {
             self.me_mut()?.temps[1] = kept;
+        }
+        Ok(())
+    }
+
+    /// 0x4eb0cc on the person type `guid`: a type in the interface's person
+    /// table has its portrait dropped and its dirty mark cleared
+    /// (0x4e897e), as the body binder does for an empty head slot.
+    fn drop_portrait(&mut self, guid: u32) -> Result<(), Trap> {
+        if self.in_portrait_table(guid)? {
+            self.world.portraits.remove(&guid);
+            self.world.dirty_portraits.remove(&guid);
         }
         Ok(())
     }

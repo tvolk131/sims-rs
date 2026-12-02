@@ -457,7 +457,9 @@ impl Machine<'_, '_> {
     /// Temp 0 of 0 names family 0 of the neighborhood's list, which the
     /// loader always keeps in `world.families`. While global 9 is 0 that
     /// is also the family the game holds, as for routine 4; a held roster
-    /// that differs from it fails loudly.
+    /// that differs from it fails loudly. The family is looked up first
+    /// (0x450fc2 → 0x425d69, then 0x450fd3), so a world without family 0
+    /// takes the false branch before the held family matters.
     fn join_family_in_temp(&mut self) -> Result<bool, Trap> {
         let id = self.frame()?.stack_object;
         self.stack_record(id)?;
@@ -466,6 +468,15 @@ impl Machine<'_, '_> {
             .temps
             .first()
             .ok_or_else(|| Trap::invalid("object has no temps".into()))?;
+        // 0x450fd3: no such family, false branch.
+        if !self
+            .world
+            .families
+            .iter()
+            .any(|f| f.id == i32::from(family))
+        {
+            return Ok(false);
+        }
         if family == 0 && self.world.globals.get(9).copied().unwrap_or(0) == 0 {
             self.hold_family_zero(33)?;
         }
@@ -837,6 +848,38 @@ impl Machine<'_, '_> {
     }
 }
 
+/// Whether two actions are the same, the attenuation by its bits, so that a
+/// NaN attenuation a broadcast did not touch still counts as unchanged.
+fn same_action(
+    a: &sims_formats::saved_objects::Interaction,
+    b: &sims_formats::saved_objects::Interaction,
+) -> bool {
+    let sims_formats::saved_objects::Interaction {
+        join,
+        uid,
+        caller,
+        target,
+        icon,
+        table_index,
+        args,
+        priority,
+        action,
+        attenuation,
+        flags,
+    } = a;
+    *join == b.join
+        && *uid == b.uid
+        && *caller == b.caller
+        && *target == b.target
+        && *icon == b.icon
+        && *table_index == b.table_index
+        && *args == b.args
+        && *priority == b.priority
+        && *action == b.action
+        && attenuation.to_bits() == b.attenuation.to_bits()
+        && *flags == b.flags
+}
+
 impl Machine<'_, '_> {
     /// Routine 13 (0x44fdd6..0x44fe1d): the stack object, which must be in
     /// the lot's object table (native error 0xa otherwise, 0x44fe0b), is
@@ -849,7 +892,9 @@ impl Machine<'_, '_> {
     /// names it as target or icon: 0x45e814, 0x45ec3d), the port fails
     /// loudly: the original goes on in the thread that reset, which the
     /// port's frames do not model. A cancel that deletes the running
-    /// object fails loudly too.
+    /// object fails loudly too. A running person an outer broadcast is
+    /// already letting go of (its re-entry guard, [`Machine::letting_go`])
+    /// is skipped by this broadcast, so that check does not apply to it.
     fn release_stack_object(&mut self) -> Result<(), Trap> {
         let stack = self.frame()?.stack_object;
         let target = u16::try_from(stack)
@@ -858,7 +903,11 @@ impl Machine<'_, '_> {
             .ok_or_else(|| Trap::native(0xa, "the stack object is not on the lot"))?;
         let t = target as i16;
         let me = self.me;
+        let skipped = self
+            .letting_go
+            .is_some_and(|busy| busy.borrow().contains(&me));
         if me != target
+            && !skipped
             && let Some(person) = self.me()?.person.as_ref()
             && (person.object_uses.iter().any(|u| u.target == t)
                 || person.active.target == t
@@ -881,7 +930,12 @@ impl Machine<'_, '_> {
                 "Generic Sims Call 13: a cancel deleted the running object {me}"
             )));
         };
-        if after.person.as_ref().map(|p| &p.active) != active.as_ref() {
+        let unchanged = match (after.person.as_ref().map(|p| &p.active), active.as_ref()) {
+            (Some(after), Some(before)) => same_action(after, before),
+            (None, None) => true,
+            _ => false,
+        };
+        if !unchanged {
             return Err(Trap::unsupported(format!(
                 "Generic Sims Call 13: letting go of object {target} ended or replaced running \
                  person {me}'s action mid-tree (0x45e814, 0x45ec3d)"

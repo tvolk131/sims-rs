@@ -157,6 +157,17 @@ fn scale(raw: i32, factor: f32) -> i32 {
     (f64::from(raw) * f64::from(factor) + 0.5).trunc() as i32
 }
 
+/// Which tool sells a picked-up object, and so how the sale refunds it.
+#[derive(Clone, Copy)]
+enum Sale<'a> {
+    /// The Buy tool (`0x487e18`): the refund its build list gives
+    /// ([`SellRefund`]), spent at once; the record keeps the raw value.
+    BuyTool,
+    /// The wall tool (`0x496f84`): 80 % always, handed back through the
+    /// cell for the wall's cost; the record keeps 0.
+    WallTool(&'a std::cell::Cell<i32>),
+}
+
 /// Active Buy Mode placement cursor wrapping either a newly created catalog
 /// object (`origin == None`) or a picked-up existing lot object
 /// (`origin == Some(...)`) and its `"Tile Cursor"` (`0x00000437`) helper
@@ -1978,6 +1989,36 @@ impl Interpreter<'_> {
         world: &mut World,
         cursor: &BuyCursor,
     ) -> Result<Option<Option<BuyPurchase>>, Fault> {
+        self.sell_held(world, cursor, Sale::BuyTool)
+    }
+
+    /// Sells a portal a wall demolition takes away (`0x496f84`, called
+    /// for each demolished segment at `0x4960dc`). The wall tool refunds
+    /// `ftol(value * 0.8f + 0.5f)` (`0x49707a..0x497099`, factor
+    /// `0x6681ec`) whatever build list the portal is in, and adds it to
+    /// the segment's cost (`0x4960e9..0x4960f1`, `0x49622d`), not to
+    /// funds of its own. Its Undo record (`0x48ba19(id, 3, 0, ..)` at
+    /// `0x4970c5`) keeps price 0, so the wall's cost alone carries the
+    /// money through Undo and Redo.
+    ///
+    /// Returns what [`Self::buy_sell`] does, with the refund the caller
+    /// must add to the wall's cost: `Ok(None)` changes nothing.
+    pub(crate) fn wall_sell(
+        &self,
+        world: &mut World,
+        cursor: &BuyCursor,
+    ) -> Result<Option<(Option<BuyPurchase>, i32)>, Fault> {
+        let refund = std::cell::Cell::new(0);
+        let sold = self.sell_held(world, cursor, Sale::WallTool(&refund))?;
+        Ok(sold.map(|record| (record, refund.get())))
+    }
+
+    fn sell_held(
+        &self,
+        world: &mut World,
+        cursor: &BuyCursor,
+        sale: Sale<'_>,
+    ) -> Result<Option<Option<BuyPurchase>>, Fault> {
         if !self.can_delete(world, cursor.held)? {
             return Ok(None);
         }
@@ -1995,9 +2036,18 @@ impl Interpreter<'_> {
         // resolves a tile to its group's lead) and the refund mode from its
         // catalog master before both leave the lot.
         let value = self.resale_value(world, cursor.held)?;
-        let refund = self.sell_refund_mode(world, cursor.held)?.refund(value);
+        let (refund, price) = match sale {
+            Sale::BuyTool => (
+                self.sell_refund_mode(world, cursor.held)?.refund(value),
+                value,
+            ),
+            Sale::WallTool(_) => (SellRefund::Scaled.refund(value), 0),
+        };
         self.remove_cursor_and_held(world, cursor)?;
-        spend(world, cursor.budget_category, -refund).map_err(fail)?;
+        match sale {
+            Sale::BuyTool => spend(world, cursor.budget_category, -refund).map_err(fail)?,
+            Sale::WallTool(out) => out.set(refund),
+        }
         self.remove_now(world, self.lead_object(world, cursor.cursor))?;
         let mut origin = cursor.origin.clone().unwrap_or(BuyPlacement {
             object: held_lead,
@@ -2023,9 +2073,10 @@ impl Interpreter<'_> {
             position: origin.position,
             facing: origin.facing,
             container: origin.container,
-            // `0x487e85`: the history record keeps the unscaled value, which
-            // Undo charges (`0x48bd45`) and Redo refunds (`0x48be4b`).
-            price: value,
+            // `0x487e85`: the Buy tool's record keeps the unscaled value,
+            // which Undo charges (`0x48bd45`) and Redo refunds (`0x48be4b`).
+            // The wall tool's keeps 0 (`0x4970c5`).
+            price,
             budget_category: cursor.budget_category,
             placed: false,
             before: Some(origin),

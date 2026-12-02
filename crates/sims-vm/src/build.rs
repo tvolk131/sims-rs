@@ -2554,9 +2554,14 @@ impl Interpreter<'_> {
                 return Ok(None);
             }
         }
-        // Detach any wall-attached objects on demolished segments, refunding
-        // their resale value cleanly (refuse if any is undeletable).
+        // Detach any wall-attached portals on demolished segments (refuse if
+        // any is undeletable). The wall tool sells each for 80 % of its value
+        // whatever its build list, folded into the segment's cost
+        // (`0x4960dc` → `0x496f84`, `0x49622d`); the sale's record keeps
+        // price 0 ([`Self::wall_sell`]), so the wall's cost carries the
+        // refund through Undo and Redo.
         let mut removed_objects = Vec::new();
+        let mut net_cost = plan.net_cost;
         for &obj_id in &plan.removed_objects {
             if !world.objects.contains_key(&obj_id) {
                 continue;
@@ -2567,9 +2572,10 @@ impl Interpreter<'_> {
             let Some(cursor) = self.buy_pick_up(world, obj_id)? else {
                 return Ok(None);
             };
-            let Some(sold_opt) = self.buy_sell(world, &cursor)? else {
+            let Some((sold_opt, refund)) = self.wall_sell(world, &cursor)? else {
                 return Ok(None);
             };
+            net_cost = net_cost.wrapping_sub(refund);
             if let Some(sold) = sold_opt {
                 removed_objects.push(sold);
             }
@@ -2582,8 +2588,8 @@ impl Interpreter<'_> {
             true,
         )?;
         self.rebuild_architecture_rooms(world)?;
-        if plan.net_cost != 0 {
-            spend(world, ARCHITECTURE_BUDGET, plan.net_cost).map_err(|trap| Fault {
+        if net_cost != 0 {
+            spend(world, ARCHITECTURE_BUDGET, net_cost).map_err(|trap| Fault {
                 object: 0,
                 at: None,
                 trap,
@@ -2593,7 +2599,7 @@ impl Interpreter<'_> {
             level: plan.level,
             wall_changes: plan.wall_changes.clone(),
             floor_changes: plan.floor_changes.clone(),
-            net_cost: plan.net_cost,
+            net_cost,
             removed_objects,
         }))
     }
@@ -2797,7 +2803,11 @@ impl Interpreter<'_> {
                         trap,
                     })?;
                 }
-                for purchase in removed_objects.iter_mut().rev() {
+                // The records are staged with the world: a portal that
+                // refuses leaves every record as it was, so a later retry
+                // puts back every portal the wall's cost pays for.
+                let mut staged = removed_objects.clone();
+                for purchase in staged.iter_mut().rev() {
                     if purchase.kind == BuyActionKind::Sell
                         && !purchase.placed
                         && !self.buy_undo_purchase(world, purchase)?
@@ -2805,6 +2815,7 @@ impl Interpreter<'_> {
                         return Ok(false);
                     }
                 }
+                *removed_objects = staged;
                 Ok(true)
             }
             BuildHistory::Floor {
@@ -2988,7 +2999,11 @@ impl Interpreter<'_> {
                 if !cell_diffs_match(world, *level, wall_changes, floor_changes, true) {
                     return Ok(false);
                 }
-                for purchase in removed_objects.iter_mut() {
+                // Staged with the world, as for Undo: the wall's cost
+                // refunds every portal, so a refusal must leave every
+                // record still placed.
+                let mut staged = removed_objects.clone();
+                for purchase in staged.iter_mut() {
                     if purchase.kind == BuyActionKind::Sell
                         && purchase.placed
                         && !self.buy_redo_purchase(world, purchase)?
@@ -3005,6 +3020,7 @@ impl Interpreter<'_> {
                         trap,
                     })?;
                 }
+                *removed_objects = staged;
                 Ok(true)
             }
             BuildHistory::Floor {

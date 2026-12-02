@@ -934,6 +934,48 @@ fn generic_call_13_refuses_a_running_person_ending_its_own_action() {
     }
 }
 
+#[test]
+fn generic_call_13_skips_a_running_person_an_outer_call_is_letting_go_of() {
+    // The lamp lets go of itself. The Sim's queue holds an action showing
+    // the lamp's icon with the Sim as its target, so the Sim is told it was
+    // cancelled (0x45eac7) while the broadcast is letting go of it. Its
+    // Cancel callback calls routine 13 on the lamp again. The nested
+    // broadcast skips the Sim (its re-entry guard), so its running action,
+    // which names the lamp, is not checked; the outer broadcast then ends
+    // it (0x45ec3d).
+    let mut fx = Fixture::new();
+    fx.add(
+        SIM_FILE,
+        4300,
+        tree(vec![
+            assign(scope::STACK_OBJECT, 0, scope::LITERAL, LAMP as i16, 1),
+            ins(1, RETURN_TRUE, RETURN_FALSE, [13, 0, 0, 0, 0, 0, 0, 0]),
+        ]),
+    );
+    let library = fx.program.libraries.get_mut(&SIM_FILE).unwrap();
+    for table in library.callbacks.values_mut() {
+        table.resize(
+            27,
+            sims_formats::execution::ObjectFunction {
+                condition: 0,
+                action: 0,
+            },
+        );
+        table[4].action = 4300;
+    }
+    {
+        let person = fx.sim_mut().person.as_mut().unwrap();
+        let mut cancelled = person.active.clone();
+        (cancelled.target, cancelled.icon, cancelled.uid) = (SIM as i16, LAMP as i16, 9);
+        person.queue = vec![cancelled];
+        (person.active.target, person.active.uid) = (LAMP as i16, 7);
+    }
+    assert_eq!(generic_as(&mut fx, LAMP, 13, LAMP as i16), Ok(true));
+    let person = fx.sim().person.as_ref().unwrap();
+    assert!(person.queue.is_empty());
+    assert_ne!(person.active.target, LAMP as i16);
+}
+
 /// Runs routine 38 as the lamp with temps 0 and 1 at `table` and
 /// `before`, its file holding STR# 200.
 fn numbers(fx: &mut Fixture, table: i16, before: i16) -> Result<bool, sims_vm::Fault> {

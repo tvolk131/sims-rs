@@ -2104,15 +2104,16 @@ fn generic_call_33_joins_family_0_of_the_neighborhood() {
     assert_eq!(fx.world.families[1].members, [ANNE, SIM_GUID]);
     assert_eq!(fx.world.neighbors.get(2).unwrap().data[FAMILY], 0);
     // While global 9 is 0 family 0 is also the held family, as for
-    // routine 4; with no family 0 to hold that fails loudly.
+    // routine 4. The family is looked up first (0x450fc2 → 0x425d69,
+    // 0x450fd3), so with no family 0 the routine takes the false branch
+    // before the held family matters, and nothing changes.
     let mut fx = leaving();
     fx.world.globals[9] = 0;
     let families = fx.world.families.clone();
-    assert!(matches!(
-        trap(join_family_in_temp(&mut fx, 2, 0)),
-        sims_vm::TrapKind::Unsupported(m) if m.contains("Generic Sims Call 33")
-    ));
+    let record = fx.world.neighbors.get(2).unwrap().data.clone();
+    assert_eq!(join_family_in_temp(&mut fx, 2, 0), Ok(false));
     assert_eq!(fx.world.families, families);
+    assert_eq!(fx.world.neighbors.get(2).unwrap().data, record);
 }
 
 #[test]
