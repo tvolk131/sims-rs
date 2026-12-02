@@ -212,12 +212,38 @@ pub(crate) const REL_TRY_HELPERS: [&str; 4] = [
     "try_lifetime_to_me",
 ];
 
-/// Whether a bare call to `name`, resolved to the function `decl_name` of `module` (`local`:
-/// one an object declares), is `std::rel`'s own [`REL_TRY_HELPERS`] one under its own name.
-/// An alias (`use std::rel::try_lifetime as try_daily`) is not: the definite-init check tells
-/// the helpers apart by the name at the call, so an aliased one is an ordinary call there.
-pub(crate) fn is_std_rel_try(module: &str, decl_name: &str, name: &str, local: bool) -> bool {
-    !local && module == "std::rel" && decl_name == name && REL_TRY_HELPERS.contains(&name)
+/// Whether a bare call to `name`, resolved to `decl` in `module` (`local`: a function an
+/// object declares), is `std::rel`'s own [`REL_TRY_HELPERS`] one under its own name.
+/// - **Name:** An alias (`use std::rel::try_lifetime as try_daily`) is not: the definite-init
+///   check tells the helpers apart by the name at the call, so an aliased one is an ordinary
+///   call there.
+/// - **Body:** The module's name alone does not make it the built-in one (a pack's resolver
+///   may supply a module of that name), so `decl` must be the built-in declaration itself,
+///   whose body is the one `try_get` chain the out semantics rest on.
+pub(crate) fn is_std_rel_try(module: &str, decl: &FnDecl, name: &str, local: bool) -> bool {
+    !local
+        && module == "std::rel"
+        && decl.name == name
+        && REL_TRY_HELPERS.contains(&name)
+        && builtin_rel_try().iter().any(|builtin| builtin == decl)
+}
+
+/// The built-in `std::rel` declarations of the [`REL_TRY_HELPERS`], as the resolver parses them.
+fn builtin_rel_try() -> &'static [FnDecl] {
+    static FNS: std::sync::OnceLock<Vec<FnDecl>> = std::sync::OnceLock::new();
+    FNS.get_or_init(|| {
+        crate::v2::parser::parse_v2_std_file(include_str!("std/rel.antics"))
+            .map(|f| {
+                f.items
+                    .into_iter()
+                    .filter_map(|i| match i {
+                        V2Item::Fn(f) if REL_TRY_HELPERS.contains(&f.name.as_str()) => Some(f),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
 }
 
 /// The purity lints: each names a raw VM register the typed surface covers (`temp[N]`, the
@@ -687,6 +713,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
             own_callables: file_callables_with(ast, &symbols, None, false),
             sure_callables: file_sure_callables(ast),
             std_rel_try: file_std_rel_try(ast),
+            std_rel_column: file_std_rel_column(ast),
             enums: file_enums(input, ast),
             states: file_states(ast),
             body_scope: None,
@@ -2276,9 +2303,11 @@ struct FileLinter<'a> {
     /// The bare names a call in this file surely resolves to a user function or tree by:
     /// the file's own functions and trees, and the names it imports by name.
     sure_callables: BTreeSet<String>,
-    /// The [`REL_TRY_HELPERS`] a bare call surely resolves to in `std::rel`: imported from it
-    /// under their own name and declared nowhere in the file.
+    /// The [`REL_TRY_HELPERS`] the file's imports bring from `std::rel` under their own name
+    /// ([`file_std_rel_try`]); [`Self::std_rel_sure`] judges them against a body's scope.
     std_rel_try: BTreeSet<String>,
+    /// Whether `RelColumn` surely is `std::engine`'s ([`file_std_rel_column`]).
+    std_rel_column: bool,
     /// Enums this file can name (see `file_enums`).
     enums: BTreeMap<String, Option<Vec<String>>>,
     /// The file's object states by name, with their type (`None` when two disagree).
@@ -2624,12 +2653,50 @@ fn file_std_rel_try(file: &V2File) -> BTreeSet<String> {
             }
         }
     }
-    let declared = declared_callables(&file.items);
+    // Declarations are judged per body, against the callables in its scope
+    // ([`FileLinter::std_rel_sure`]).
     named
         .into_iter()
         .chain(globbed)
-        .filter(|h| !renamed.contains(h) && !declared.contains(h))
+        .filter(|h| !renamed.contains(h))
         .collect()
+}
+
+/// Whether `RelColumn` in `file` surely is `std::engine`'s: imported from it by name
+/// (unaliased) or by its glob, and neither declared by the file (as any item or member) nor
+/// brought by another import.
+fn file_std_rel_column(file: &V2File) -> bool {
+    const NAME: &str = "RelColumn";
+    let imported = file.uses.iter().any(|u| {
+        u.module_path == ["std", "engine"]
+            && u.items
+                .iter()
+                .any(|i| i.name == "*" || (i.name == NAME && i.alias.is_none()))
+    });
+    let other_import = file.uses.iter().any(|u| {
+        u.module_path != ["std", "engine"]
+            && u.items.iter().any(|i| {
+                (i.name == "*" && u.module_path.first().is_none_or(|m| m != "std"))
+                    || i.alias.as_ref().unwrap_or(&i.name) == NAME
+            })
+    });
+    let declares = |members: &[ObjectMember]| {
+        members.iter().any(|m| match m {
+            ObjectMember::Enum(e) => e.name == NAME,
+            ObjectMember::Bitflags(b) => b.name == NAME,
+            ObjectMember::Const(c) => c.name == NAME,
+            _ => false,
+        })
+    };
+    let declared = file.items.iter().any(|item| match item {
+        V2Item::Enum(e) => e.name == NAME,
+        V2Item::Bitflags(b) => b.name == NAME,
+        V2Item::Const(c) => c.name == NAME,
+        V2Item::Object(o) => declares(&o.members),
+        V2Item::Template(t) => declares(&t.members),
+        _ => false,
+    });
+    imported && !other_import && !declared
 }
 
 fn file_sure_callables(file: &V2File) -> BTreeSet<String> {
@@ -3304,6 +3371,18 @@ impl FileLinter<'_> {
         self.callables
             .as_ref()
             .is_none_or(|names| names.contains(name))
+    }
+
+    /// Whether a bare call to `name` in the body being linted surely is `std::rel`'s
+    /// [`REL_TRY_HELPERS`] one: the file imports it under its own name, and no function or
+    /// tree in the body's scope (the file's, its object's members, the template it extends)
+    /// takes the name first. A template the linted files do not declare may bring any name.
+    fn std_rel_sure(&self, name: &str) -> bool {
+        self.std_rel_try.contains(name)
+            && self
+                .own_callables
+                .as_ref()
+                .is_some_and(|own| !own.contains(name))
     }
 
     /// Whether a bare call to `name` in this file surely resolves to a user function or
@@ -6449,7 +6528,7 @@ impl FileLinter<'_> {
             !self.call_free(name)
         } else if REL_TRY_HELPERS.contains(&name) {
             // `std::rel`'s `try_daily(&mut x)` and its kin only write `x`.
-            !self.std_rel_try.contains(name)
+            !self.std_rel_sure(name)
         } else {
             self.user_fn(name)
         }
@@ -7649,7 +7728,7 @@ impl FileLinter<'_> {
                         if f == "create_object" {
                             !self.call_free(f)
                         } else if REL_TRY_HELPERS.contains(&f) {
-                            !self.std_rel_try.contains(f)
+                            !self.std_rel_sure(f)
                         } else {
                             self.sure_user_fn(f)
                         }
@@ -10704,7 +10783,9 @@ impl FileLinter<'_> {
             [("column", [a], [], _)] => match &a.value {
                 V2Expr::Int(_, 0) => false,
                 V2Expr::Int(_, 1) => true,
-                V2Expr::Path(_, segs) if segs.len() == 2 && segs[0] == "RelColumn" => {
+                V2Expr::Path(_, segs)
+                    if segs.len() == 2 && segs[0] == "RelColumn" && self.std_rel_column =>
+                {
                     match segs[1].as_str() {
                         "Daily" => false,
                         "Lifetime" => true,
@@ -10821,13 +10902,16 @@ impl FileLinter<'_> {
     /// named outside `raw { }`. Reported at the place itself, a write (an assignment's target,
     /// a `&mut` argument) told from a read. A `raw { }` block is a statement the walk never
     /// enters, and a `std` helper's body is inlined by lowering, never linted where it is
-    /// called, so neither reports. A `let temp` binding hides the register.
+    /// called, so neither reports. A binding named `temp` (a `let`, a parameter) hides the
+    /// bare register name, but not `temp[N]`, which lowering always reads as the register.
     fn purity_access(&mut self, x: &V2Expr, parent: Option<&V2Expr>) {
         let V2Expr::Ident(span, name) = x else {
             return;
         };
         let (rule_name, place_at, place, place_addr) = match name.as_str() {
-            "temp" if !self.bound.contains("temp") => match parent {
+            // `temp[N]` is the register whatever the body binds (lowering reads an indexed
+            // `temp` as one); a bare `temp` is the register only where nothing binds the name.
+            "temp" => match parent {
                 Some(p @ V2Expr::Index { base, index, .. }) if std::ptr::eq(base.as_ref(), x) => {
                     let place = match index.as_ref() {
                         V2Expr::Int(_, n) => format!("temp[{n}]"),
@@ -10835,6 +10919,7 @@ impl FileLinter<'_> {
                     };
                     (DIRECT_TEMP_ACCESS, *span, place, addr(p))
                 }
+                _ if self.bound.contains("temp") || self.sim_bindings.contains("temp") => return,
                 _ => (DIRECT_TEMP_ACCESS, *span, "temp".to_owned(), addr(x)),
             },
             "stack_obj" => (RAW_STACK_OBJ, *span, "stack_obj".to_owned(), addr(x)),

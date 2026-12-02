@@ -558,3 +558,171 @@ fn a_named_std_rel_import_wins_over_a_user_glob_for_lint_too() {
     assert!(ok, "{text}");
     assert!(!text.contains("uninitialized_local_read"), "{text}");
 }
+
+/// The out semantics belong to the built-in `std::rel` declarations, not to the module's name:
+/// a resolver's virtual `std::rel`, or a root source named `std::rel`, declares ordinary
+/// functions whose `&mut` argument must be set first.
+#[test]
+fn only_the_built_in_std_rel_helpers_skip_the_out_values_init() {
+    let guarded = sim_tree(
+        "        let x: i16;\n        if try_daily(&mut x) {\n            self.n = x;\n        }\n",
+    );
+    let src = object("use std::rel::try_daily;\n\n", &guarded);
+    let mut config = PackResolverConfig::default();
+    config.virtual_modules.insert(
+        "std::rel".to_owned(),
+        "pub fn try_daily(_v: &mut i16) -> bool { return true; }".to_owned(),
+    );
+    if let Ok(out) = compile_v2_source("v2_20.antics", &src, &config) {
+        // A resolver that ignores a virtual `std` module builds the built-in helper.
+        assert_eq!(out.iff_bytes, compile(&src));
+    } else {
+        let err = compile_v2_source("v2_20.antics", &src, &config)
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(
+            err.contains("may be read before it is initialized"),
+            "{err}"
+        );
+    }
+    let root = object(
+        "fn try_daily(_v: &mut i16) -> bool {\n    return true;\n}\n\n",
+        &guarded,
+    );
+    let err = match compile_v2_source("std::rel", &root, &PackResolverConfig::default()) {
+        Ok(_) => panic!("a root named std::rel compiled an unset read"),
+        Err(e) => e.to_string(),
+    };
+    assert!(
+        err.contains("may be read before it is initialized"),
+        "{err}"
+    );
+}
+
+/// `lint` judges a try helper's name against the scope of the body it is in, as the compiler
+/// does: the template an object extends may take the name first (another file's, in a pack),
+/// and a template the object does not extend does not.
+#[test]
+fn std_rel_try_names_are_judged_in_each_bodys_scope() {
+    // An unrelated template of the file: the call is `std::rel`'s for both.
+    let src = format!(
+        "use std::rel::try_daily;\n\ntemplate Unrelated {{\n    fn try_daily(v: &mut i16) -> bool {{\n        return *v > 3;\n    }}\n}}\n\n{}",
+        object(
+            "",
+            &sim_tree(
+                "        let x: i16;\n        if try_daily(&mut x) {\n            self.n = x;\n        }\n"
+            )
+        )
+    );
+    compile(&src);
+    assert!(of_rule(&lint(&src), "uninitialized_local_read").is_empty());
+    // The extended template's helper (another file of the pack) takes the name.
+    let dir: PathBuf = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("v2-20-{}-rel-template", std::process::id()));
+    std::fs::create_dir_all(dir.join("objects")).expect("objects dir");
+    std::fs::create_dir_all(dir.join("common")).expect("common dir");
+    std::fs::write(
+        dir.join("pack.toml"),
+        "[pack]\nname = \"Synth Rel Template\"\nversion = \"0.1.0\"\nauthor = \"x\"\nlicense = \"MIT\"\narchive = \"synth.far\"\nobjects = [\"probe\"]\n",
+    )
+    .expect("pack.toml");
+    std::fs::write(
+        dir.join("common/base.antics"),
+        "pub template Base {\n    fn try_daily(v: &mut i16) -> bool {\n        return *v > 3;\n    }\n}\n",
+    )
+    .expect("template");
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_sims-antics"))
+            .args(args)
+            .arg(&dir)
+            .output()
+            .expect("run sims-antics");
+        (
+            out.status.success(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+        )
+    };
+    let probe = |body: &str| {
+        format!(
+            "use crate::common::base::Base;\nuse std::rel::try_daily;\n\nobject \"Synth Purity\" from Base {{\n    guid: 0x7E20_0001;\n    price: 10;\n    state n: i16 = 0;\n{}\n}}\n",
+            sim_tree(body)
+        )
+    };
+    // Unset: the compiler refuses the borrow, and `lint` reports the read.
+    std::fs::write(
+        dir.join("objects/probe.antics"),
+        probe("        let x: i16;\n        if try_daily(&mut x) {\n            self.n = x;\n        }\n"),
+    )
+    .expect("probe");
+    let (ok, text) = run(&["check"]);
+    assert!(
+        !ok && text.contains("may be read before it is initialized"),
+        "{text}"
+    );
+    let (_, text) = run(&["lint"]);
+    assert!(text.contains("uninitialized_local_read"), "{text}");
+    // Set and passed to the template's helper, which reads it: not unused.
+    std::fs::write(
+        dir.join("objects/probe.antics"),
+        probe("        let x: i16 = 1;\n        let _ = try_daily(&mut x);\n"),
+    )
+    .expect("probe");
+    let (ok, text) = run(&["check"]);
+    assert!(ok, "{text}");
+    let (_, text) = run(&["lint"]);
+    assert!(!text.contains("local `x` is never read"), "{text}");
+}
+
+/// `prefer_std_rel` reads `RelColumn::Daily` / `::Lifetime` as columns only when `RelColumn`
+/// is `std::engine`'s: a file's own `RelColumn` names other columns, so its chains are no
+/// candidates (they would only spend the file's trial builds).
+#[test]
+fn prefer_std_rel_takes_rel_column_only_from_std_engine() {
+    let body = sim_tree(
+        "        if Rel::from_me().column(RelColumn::Daily).try_get(&mut self.n) {\n            self.n = 1;\n        }\n",
+    );
+    let own = format!(
+        "enum RelColumn {{\n    Daily = 2,\n}}\n\n{}",
+        object("", &body)
+    );
+    compile(&own);
+    assert!(of_rule(&lint(&own), PREFER_STD_REL).is_empty());
+    let engine = object("use std::engine::RelColumn;\n\n", &body);
+    compile(&engine);
+    assert_eq!(of_rule(&lint(&engine), PREFER_STD_REL).len(), 1);
+}
+
+/// A binding named `temp` hides the bare register name, never `temp[N]`: lowering reads an
+/// indexed `temp` as the register whatever the body binds.
+#[test]
+fn a_temp_binding_hides_only_the_bare_name() {
+    let src = object(
+        "",
+        &sim_tree(
+            "        let temp: i16 = 3;\n        temp[0] = temp;\n        self.n = temp[0];\n",
+        ),
+    );
+    compile(&src);
+    let diags = lint(&src);
+    assert_eq!(
+        places(&diags, DIRECT_TEMP_ACCESS)
+            .into_iter()
+            .map(|(line, _, message)| (line, message))
+            .collect::<Vec<_>>(),
+        [
+            (8, "`temp[0]` written directly".to_owned()),
+            (9, "`temp[0]` read directly".to_owned()),
+        ]
+    );
+    let param = object(
+        "",
+        "    #[bhav(id = 4300)]\n    fn probe(&mut self, temp: Sim) -> bool {\n        self.n = temp.age;\n        return true;\n    }",
+    );
+    compile(&param);
+    assert!(of_rule(&lint(&param), DIRECT_TEMP_ACCESS).is_empty());
+}
