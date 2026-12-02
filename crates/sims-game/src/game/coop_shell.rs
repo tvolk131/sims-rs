@@ -1502,43 +1502,60 @@ impl Game {
                     && plan.valid
                     && plan.affordable
                 {
-                    let (x0, x1) = (
-                        start_corner[0].min(end_corner[0]),
-                        start_corner[0].max(end_corner[0]),
-                    );
-                    let y = start_corner[1] as i16;
-                    let count = usize::try_from(x1.saturating_sub(x0)).unwrap_or(0);
-                    if count > MAX_COOP_BUILD_DRAG_COMMANDS {
-                        err_msg = Some(format!(
-                            "Co-op wall drag ({count} segments) exceeds {MAX_COOP_BUILD_DRAG_COMMANDS}-segment limit; drag a smaller section."
-                        ));
-                    } else if x1 > x0 {
-                        for x in x0..x1 {
-                            let edit = if mode.is_demolish() {
-                                BuyBuildEdit::RemoveWall {
-                                    x: x as i16,
-                                    y,
-                                    level,
-                                }
-                            } else {
-                                BuyBuildEdit::PlaceWall {
-                                    x: x as i16,
-                                    y,
-                                    level,
-                                    style: style.style_id(),
-                                    pattern: style.default_pattern(),
-                                }
-                            };
-                            if let Err(e) = self.coop.submit_command(NetCommand::BuyBuild(edit)) {
-                                err_msg = Some(e);
+                    let is_horizontal_line =
+                        matches!(mode, WallDragMode::Build | WallDragMode::Demolish)
+                            && start_corner[1] == end_corner[1]
+                            && start_corner[0] != end_corner[0];
+                    let mut changed_north_segments = Vec::new();
+                    let mut has_unsupported_segment = !is_horizontal_line;
+                    if is_horizontal_line {
+                        let non_north_owned =
+                            WALL_WEST | sims_vm::WALL_DESCENDING | sims_vm::WALL_ASCENDING;
+                        for &(idx, before, after) in &plan.wall_changes {
+                            let diff = before[0] ^ after[0];
+                            if (diff & non_north_owned) != 0 {
+                                has_unsupported_segment = true;
                                 break;
                             }
-                            sent += 1;
+                            if (diff & WALL_NORTH) != 0 {
+                                let x = (idx / FULL_GRID_STRIDE) as i16;
+                                let y = (idx % FULL_GRID_STRIDE) as i16;
+                                changed_north_segments.push((x, y));
+                            }
                         }
-                    } else {
+                    }
+                    if has_unsupported_segment {
                         err_msg = Some(
-                            "Co-op wall edits currently support horizontal wall segments.".into(),
+                            "Co-op wall edits currently support straight horizontal wall segments."
+                                .into(),
                         );
+                    } else if changed_north_segments.len() > MAX_COOP_BUILD_DRAG_COMMANDS {
+                        err_msg = Some(format!(
+                            "Co-op wall drag ({} segments) exceeds {MAX_COOP_BUILD_DRAG_COMMANDS}-segment limit; drag a smaller section.",
+                            changed_north_segments.len()
+                        ));
+                    } else {
+                        let commands: Vec<NetCommand> = changed_north_segments
+                            .into_iter()
+                            .map(|(x, y)| {
+                                let edit = if mode.is_demolish() {
+                                    BuyBuildEdit::RemoveWall { x, y, level }
+                                } else {
+                                    BuyBuildEdit::PlaceWall {
+                                        x,
+                                        y,
+                                        level,
+                                        style: style.style_id(),
+                                        pattern: style.default_pattern(),
+                                    }
+                                };
+                                NetCommand::BuyBuild(edit)
+                            })
+                            .collect();
+                        match self.coop.submit_command_batch(commands) {
+                            Ok(n) => sent += n,
+                            Err(e) => err_msg = Some(e),
+                        }
                     }
                 }
             }
@@ -1552,68 +1569,99 @@ impl Game {
                     && plan.valid
                     && plan.affordable
                 {
-                    if plan.floor_changes.len() > MAX_COOP_BUILD_DRAG_COMMANDS {
+                    let level_idx = usize::from(level.saturating_sub(1)).min(1);
+                    let walls_arr = self
+                        .lot
+                        .world()
+                        .arrays
+                        .get(&sims_sim::load::WALLS[level_idx]);
+                    let touches_diagonal = !plan.wall_changes.is_empty()
+                        || plan.floor_changes.iter().any(|&(idx, _, _)| {
+                            walls_arr
+                                .and_then(|w| w.data.get(idx * 14))
+                                .is_some_and(|&segs| {
+                                    (segs & (sims_vm::WALL_DESCENDING | sims_vm::WALL_ASCENDING))
+                                        != 0
+                                })
+                        });
+                    if touches_diagonal {
+                        err_msg = Some(
+                            "Co-op floor edits do not yet support split diagonal tiles.".into(),
+                        );
+                    } else if plan.floor_changes.len() > MAX_COOP_BUILD_DRAG_COMMANDS {
                         err_msg = Some(format!(
                             "Co-op floor drag ({} tiles) exceeds {MAX_COOP_BUILD_DRAG_COMMANDS}-tile limit; drag a smaller area.",
                             plan.floor_changes.len()
                         ));
                     } else {
                         let pattern = if mode.is_remove() { 0 } else { floor_id };
-                        for &(idx, _before, _after) in &plan.floor_changes {
-                            let x = (idx / FULL_GRID_STRIDE) as i16;
-                            let y = (idx % FULL_GRID_STRIDE) as i16;
-                            let edit = BuyBuildEdit::SetFloorTile {
-                                x,
-                                y,
-                                level,
-                                pattern,
-                            };
-                            if let Err(e) = self.coop.submit_command(NetCommand::BuyBuild(edit)) {
-                                err_msg = Some(e);
-                                break;
-                            }
-                            sent += 1;
+                        let commands: Vec<NetCommand> = plan
+                            .floor_changes
+                            .iter()
+                            .map(|&(idx, _before, _after)| {
+                                let x = (idx / FULL_GRID_STRIDE) as i16;
+                                let y = (idx % FULL_GRID_STRIDE) as i16;
+                                NetCommand::BuyBuild(BuyBuildEdit::SetFloorTile {
+                                    x,
+                                    y,
+                                    level,
+                                    pattern,
+                                })
+                            })
+                            .collect();
+                        match self.coop.submit_command_batch(commands) {
+                            Ok(n) => sent += n,
+                            Err(e) => err_msg = Some(e),
                         }
                     }
                 }
             }
             BuildDrag::Wallpaper {
-                faces,
                 pattern_id,
                 mode,
                 plan,
+                ..
             } => {
                 if let Some(plan) = plan
                     && plan.valid
                     && plan.affordable
                 {
-                    if faces.len() > MAX_COOP_BUILD_DRAG_COMMANDS {
+                    let has_diagonal = plan.changed_faces.iter().any(|face| {
+                        matches!(face.bit, sims_vm::WALL_DESCENDING | sims_vm::WALL_ASCENDING)
+                    });
+                    if has_diagonal {
+                        err_msg =
+                            Some("Co-op wallpaper edits do not yet support diagonal walls.".into());
+                    } else if plan.changed_faces.len() > MAX_COOP_BUILD_DRAG_COMMANDS {
                         err_msg = Some(format!(
                             "Co-op wallpaper drag ({} faces) exceeds {MAX_COOP_BUILD_DRAG_COMMANDS}-face limit; drag a smaller section.",
-                            faces.len()
+                            plan.changed_faces.len()
                         ));
                     } else {
                         let pattern = if mode.is_strip() { 0 } else { pattern_id };
-                        for face in faces {
-                            let side = match face.bit {
-                                WALL_NORTH => 0,
-                                WALL_EAST => 1,
-                                WALL_SOUTH => 2,
-                                WALL_WEST => 3,
-                                _ => continue,
-                            };
-                            let edit = BuyBuildEdit::SetWallpaper {
-                                x: i16::from(face.tile[0]),
-                                y: i16::from(face.tile[1]),
-                                level,
-                                side,
-                                pattern,
-                            };
-                            if let Err(e) = self.coop.submit_command(NetCommand::BuyBuild(edit)) {
-                                err_msg = Some(e);
-                                break;
-                            }
-                            sent += 1;
+                        let commands: Vec<NetCommand> = plan
+                            .changed_faces
+                            .into_iter()
+                            .filter_map(|face| {
+                                let side = match face.bit {
+                                    WALL_NORTH => 0,
+                                    WALL_EAST => 1,
+                                    WALL_SOUTH => 2,
+                                    WALL_WEST => 3,
+                                    _ => return None,
+                                };
+                                Some(NetCommand::BuyBuild(BuyBuildEdit::SetWallpaper {
+                                    x: i16::from(face.tile[0]),
+                                    y: i16::from(face.tile[1]),
+                                    level,
+                                    side,
+                                    pattern,
+                                }))
+                            })
+                            .collect();
+                        match self.coop.submit_command_batch(commands) {
+                            Ok(n) => sent += n,
+                            Err(e) => err_msg = Some(e),
                         }
                     }
                 }

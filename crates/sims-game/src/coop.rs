@@ -1661,6 +1661,35 @@ impl CoopController {
         Ok(())
     }
 
+    /// Remaining local command queue capacity before backpressure would reject
+    /// submissions (`0` when not in an active co-op session).
+    pub fn local_command_queue_headroom(&self) -> usize {
+        let CoopPhase::Active(active) = &self.phase else {
+            return 0;
+        };
+        active.node.local_command_queue_headroom()
+    }
+
+    /// Atomically submits a batch of local [`sims_net::Command`] values only if
+    /// the entire batch fits in the local command queue, preventing partial
+    /// Build Mode drags/fills under queue backpressure.
+    pub fn submit_command_batch(&mut self, commands: Vec<Command>) -> Result<usize, String> {
+        let count = commands.len();
+        if count == 0 {
+            return Ok(0);
+        }
+        let headroom = self.local_command_queue_headroom();
+        if count > headroom {
+            return Err(format!(
+                "Co-op command queue busy ({headroom} slots available for {count} edits); wait a moment and retry."
+            ));
+        }
+        for cmd in commands {
+            self.submit_command(cmd)?;
+        }
+        Ok(count)
+    }
+
     /// Submits a local [`sims_net::Command`] through [`LockstepNode`].
     pub fn submit_command(&mut self, command: Command) -> Result<(), String> {
         let CoopPhase::Active(active) = &mut self.phase else {

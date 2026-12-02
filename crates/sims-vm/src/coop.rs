@@ -47,9 +47,9 @@
 use crate::boot::save::{SaveError, Saved};
 use crate::boot::{AnswerError, Frames, Lot, Menu, OrderError, SpecialPanelAnswerError, StepError};
 use crate::build::{
-    BuildPrices, FloorDragMode, SPLIT_FLOOR_ID, WALL_EAST, WALL_NORTH, WALL_SOUTH, WALL_WEST,
-    WallDragMode, WallFace, WallStyle, WallpaperDragMode, is_buildable_tile, plan_floor_edit,
-    plan_wall_drag, plan_wallpaper_edit,
+    BuildPrices, FloorDragMode, SPLIT_FLOOR_ID, WALL_ASCENDING, WALL_DESCENDING, WALL_EAST,
+    WALL_NORTH, WALL_SOUTH, WALL_WEST, WallDragMode, WallFace, WallStyle, WallpaperDragMode,
+    is_buildable_tile, plan_floor_edit, plan_wall_drag_with_catalog, plan_wallpaper_edit,
 };
 use crate::buy::{BuyPurchase, snap_to_tile_centre};
 use crate::dialog_non_modal::NonModalAnswerError;
@@ -3008,8 +3008,9 @@ impl Lot {
                 if wants_wallpaper {
                     require_priced_wall_pattern(&ctx.build_prices, *pattern)?;
                 }
-                let plan = plan_wall_drag(
+                let plan = plan_wall_drag_with_catalog(
                     &world,
+                    Some(self.catalog()),
                     [i32::from(*x), i32::from(*y)],
                     [i32::from(*x) + 1, i32::from(*y)],
                     *level,
@@ -3108,8 +3109,9 @@ impl Lot {
                 Ok(())
             })(),
             BuyBuildEdit::RemoveWall { x, y, level } => (|| {
-                let plan = plan_wall_drag(
+                let plan = plan_wall_drag_with_catalog(
                     &world,
+                    Some(self.catalog()),
                     [i32::from(*x), i32::from(*y)],
                     [i32::from(*x) + 1, i32::from(*y)],
                     *level,
@@ -3155,6 +3157,23 @@ impl Lot {
                 if *pattern != 0 {
                     require_priced_floor(&ctx.build_prices, *pattern)?;
                 }
+                if (1..=2).contains(level)
+                    && let (Ok(tx), Ok(ty)) = (usize::try_from(*x), usize::try_from(*y))
+                    && tx < 64
+                    && ty < 64
+                    && let Some(walls_arr) = world.arrays.get(&WALLS[usize::from(*level - 1)])
+                {
+                    let segs = walls_arr
+                        .data
+                        .get((tx * 64 + ty) * 14)
+                        .copied()
+                        .unwrap_or(0);
+                    if (segs & (WALL_DESCENDING | WALL_ASCENDING)) != 0 {
+                        return Err(
+                            "co-op SetFloorTile does not support split diagonal tiles".into()
+                        );
+                    }
+                }
                 let mode = if *pattern == 0 {
                     FloorDragMode::Remove
                 } else {
@@ -3171,6 +3190,9 @@ impl Lot {
                     &ctx.build_prices,
                     None,
                 );
+                if !plan.wall_changes.is_empty() {
+                    return Err("co-op SetFloorTile does not support split diagonal tiles".into());
+                }
                 if !plan.valid || !plan.affordable {
                     return Err("floor edit invalid or unaffordable".into());
                 }
