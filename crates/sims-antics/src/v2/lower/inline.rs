@@ -342,7 +342,10 @@ impl<'a> TreeLowerer<'a> {
         args: &[&V2Expr],
         supplied: &[bool],
     ) -> bool {
-        if param.ty != V2Type::Object
+        // Only for a `std` helper, whose body reads engine words: a user's helper keeps its own
+        // name resolution (a parameter named like a BCON table, a borrowed field).
+        if !module.starts_with("std::")
+            || param.ty != V2Type::Object
             || param.is_const
             || !matches!(arg, V2Expr::Ident(_, n) if n == "stack_obj")
             || self.lookup_var("stack_obj").is_some()
@@ -737,20 +740,22 @@ impl<'a> TreeLowerer<'a> {
                 Binding::SimHandle
             }
             V2Type::Object => {
+                // A `std` helper reads the engine's words through its handle. On `self` it reads
+                // a copy, as `self.<field>` names the object's states (`state age: i16`) and not
+                // the person words; on the running Sim it reads in place where each word it reads
+                // means on a Sim what it means on an object. A user's helper keeps `self` in
+                // place and never takes the Sim in place (its own names, such as a parameter
+                // named like a BCON table, resolve as they always have).
+                let std_fn = fn_mod.starts_with("std::");
                 let fields = param_field_reads(&fn_decl.body, &param.name);
-                // A `std` helper reads the engine's words through its handle: on `self`, a state
-                // of the same name (`state age: i16`) would take the read, so it reads a copy.
-                let std_state_clash = fn_mod.starts_with("std::")
-                    && fields
-                        .as_ref()
-                        .is_none_or(|f| f.iter().any(|f| self.env.states.contains_key(f)));
                 if let V2Expr::Ident(ispan, ident) = arg_expr
                     && self.is_self_ident(ident)
-                    && !std_state_clash
+                    && !std_fn
                 {
                     self.check_self_readable(ident, *ispan)?;
                     Binding::SelfHandle
                 } else if let V2Expr::Ident(_, ident) = arg_expr
+                    && std_fn
                     && self.is_my_ident(ident)
                     && fields
                         .as_ref()

@@ -43,7 +43,7 @@ them, `lint --fix` applies them, and the lifter uses the same lint code to spell
 
 | Module | Items | Bytes |
 | --- | --- | --- |
-| `std::sim` | `is_child`, `is_adult` (age, person data 58, below or at least 18); `is_pet` (kind, person data 65, above 1); `is_person` (definition word 9 is `ObjectType::Person`); `is_visitor` / `is_resident` (visitor kind, person data 32, above 0 / 0); `is_hidden` (`ObjectFlags::Hidden`) | One compare node each. `stack_obj` is read in place. So is `me` or a Sim handle, wherever every field the helper reads means the same on a Sim as on an object (not `kind` or `object_type`, which a Sim handle does not name). `self` is read in place unless the object has a state named like a field the helper reads (`state age`), in which case the helper reads a copy of the handle and so reads the engine's word. Any other handle is copied first, as every foreign handle is. |
+| `std::sim` | `is_child`, `is_adult` (age, person data 58, below or at least 18); `is_pet` (kind, person data 65, above 1); `is_person` (definition word 9 is `ObjectType::Person`); `is_visitor` / `is_resident` (visitor kind, person data 32, above 0 / 0); `is_hidden` (`ObjectFlags::Hidden`) | One compare node each. `stack_obj` is read in place. So is `me` or a Sim handle, wherever every field the helper reads means the same on a Sim as on an object (not `kind` or `object_type`, which a Sim handle does not name). `self` and any other handle are copied first, as every foreign handle is: `self.<field>` names the object's states, not the person words. Only `std` helpers read a handle in place this way. A user's helper resolves its names exactly as before (for example, a parameter named like a BCON table, or a field borrowed through the parameter). |
 | `std::time` | `TICKS_PER_MINUTE` (30) and `TICKS_PER_HOUR` (1800); `is_day` / `is_dusk` / `is_night` / `is_dawn` (`world.time_of_day` is 0 / 1 / 2 / 3); `is_between_hours(start, end)` (`world.hour` from `start` to `end`, both included); `sleep_minutes(m)` and `sleep_hours(h)` | A tick is two game seconds (`sims-vm` `tick.rs`). Each predicate is one compare node, and `is_between_hours` is two. A sleep is a multiply into a local followed by one Idle node. The product wraps as an `i16`, so more than 1092 minutes or 18 hours wraps. A wrapping hour range holds no hour; the doc comment shows how to negate one. |
 | `std::rel` | `daily()`, `lifetime()` (`me` toward `stack_obj`); `daily_to_me()`, `lifetime_to_me()`; `adjust_mutual(delta)` and `adjust_mutual_lifetime(delta)` (both directions, `me`'s first); `is_friend(threshold)` (each direction has a row whose daily value is at least `threshold`) | One Relationship node per read or write. The VM does not clamp, so sums wrap as `i16`s. A plain read or write of a missing row creates it (zeros) first, so `daily()` and the others read 0 there. `is_friend` reads with `try_get` (flag 1), `me`'s direction first: a missing row is no friend, and nothing is created, as in the engine's own friend count. |
 | `std::rng` | `next(n)`, `range(lo, hi)`, `one_in(n)`, `coin_flip()`, `jitter(base, spread)` | One Random Number node per draw, into a local of the helper's own, in call order. As a condition, `one_in(n)` (and `std::math::chance_percent`) is the draw plus one compare, the bytes of a hand-written draw into a fresh local that is tested at once. |
@@ -77,11 +77,14 @@ is_pet};`) and never duplicated. A file that is fixed once reports nothing a sec
     template, a non-`std` import, or another glob that provides it. A `raw { }` block is never
     rewritten.
 - **`prefer_std_rng`:** Builds different bytes, so plain `lint` never reports it.
-  - `lint_v2_behavioral_idioms` returns it, and only a behavioral lift (`lift --v2
-    --behavioral`) applies it.
+  - `lint_v2_behavioral_idioms` returns it with a `MaybeIncorrect` fix: a candidate, which only
+    a behavioral lift (`lift --v2 --behavioral`) applies, where its proof holds. The shape
+    check cannot see frame words read through a helper the body calls; the proof can.
   - **Shape:** `let c: i16;`, then `random(&mut c, R)[?];` with the `if` on the next line. The
     `if` tests `c == 0` / `c != 0` / `!(c == 0)` (giving `one_in(R)`, `coin_flip()` for 2, and
-    their negations), or `c < p` / `c >= p` with `R == 100` (giving `chance_percent(p)`).
+    their negations), or `c < p` / `c >= p` with `R == 100` (giving `chance_percent(p)`). The
+    helper reads `p` before the draw, so `p` must be a literal, a plain name or `self.<state>`,
+    which can neither fault nor draw.
   - **Nothing else reads the cell:** every other mention must be a write (`c = ..`, or another
     draw), so the drawn value is dead after the test on every path and around any loop. A body
     with a `raw { }` block, or one that names `local[N]` (which may alias the cell's frame
@@ -177,4 +180,30 @@ Two notes on the comparison:
 
 ## 6. Review notes
 
-REVIEW_NOTES
+Two cross-model review rounds (GPT-6.2 Sol, high effort). Every P0 and P1 was fixed and has a
+regression test in `v2_19_std_expansion_and_idiom_lints.rs`.
+
+- **Round 1:**
+  - **P0:** `std::sim` on `self` read a same-named state.
+  - **P1:** The Sim-handle binding broke `is_person(sim)` and user helpers.
+  - **P1:** The rng lint accepted a draw still live on one path, or read through `local[N]`.
+  - **P1:** An existing import let a member of the same name through.
+  - **P1:** Import sorting could reorder globs, and trials inserted imports differently from
+    the exported fix.
+  - **P1:** `is_friend` made missing rows.
+- **Round 2:**
+  - **P1:** In-place handle reads changed name resolution in user helpers (BCON-named
+    parameters, borrowed fields): now `std`-only.
+  - **P1:** `is_child(self)` failed to build without a clashing state: `self` is always
+    copied for `std`.
+  - **P1:** The rng fix claimed `MachineApplicable`: it is now `MaybeIncorrect`, with
+    threshold operands restricted.
+- **Open (P2):** The `std::sim` age predicates are the single threshold compares lifted code
+  spells (`age < 18`, `age >= 18`). They are not the VM's own classifications:
+  - autonomy leaves age 0 out of children (`sims-vm` `autonomy.rs`);
+  - travel counts an age-0 human as an adult (`travel/eligibility.rs`).
+
+  A Sim with age word 0 is therefore `is_child` here. The doc comments name the threshold.
+  Helpers that match the VM classifications would be different code (two compares), and the
+  byte-identical lint could not spell existing compares with them, so they are left for a
+  later need.

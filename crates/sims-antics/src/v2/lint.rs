@@ -458,9 +458,10 @@ pub(crate) fn lint_v2_no_byte_trials(source: &str, filename: &str) -> Result<Vec
     )
 }
 
-/// The behavioral-only idiom rewrites of one file (`prefer_std_rng`), each with its fix: they
-/// build different bytes, so a behavioral lift applies them only where its equivalence check
-/// proves the tree unchanged. `lint` never reports them.
+/// The behavioral-only idiom rewrites of one file (`prefer_std_rng`), each with a
+/// `MaybeIncorrect` fix: they build different bytes and are candidates, which a behavioral lift
+/// applies only where its equivalence check proves the tree unchanged. `lint` never reports
+/// them.
 ///
 /// # Errors
 ///
@@ -10694,7 +10695,17 @@ impl FileLinter<'_> {
             && range == "100"
             && !p.is_empty()
             && !p.contains(cell_text.as_str())
-            && !p.contains(['(', ')', '&', '|', '<', '>', '=', '!'])
+            // A literal, a plain name or a state (`40`, `odds`, `self.odds`): the helper reads
+            // it before the draw, so it must be a read that cannot fault or draw.
+            && {
+                let name = |t: &str| {
+                    t.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                        && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                };
+                p.parse::<i16>().is_ok()
+                    || name(p)
+                    || p.strip_prefix("self.").is_some_and(name)
+            }
         {
             ("math", "chance_percent", format!("chance_percent({p})"))
         } else {
@@ -10766,7 +10777,9 @@ impl FileLinter<'_> {
             fix: Some(LintFix {
                 edits,
                 imports: import.into_iter().collect(),
-                applicability: Applicability::MachineApplicable,
+                // Other bytes, and a candidate only: frame words read through a helper the
+                // body calls, and the like, are left to the proof the lift runs on it.
+                applicability: Applicability::MaybeIncorrect,
             }),
         });
     }

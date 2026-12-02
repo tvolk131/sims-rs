@@ -279,6 +279,12 @@ fn prefer_std_rng_is_offered_to_behavioral_lifts_only() {
         "{found:#?}"
     );
     let fixes: Vec<_> = rng.iter().filter_map(|d| d.fix.as_ref()).collect();
+    // Candidates: the lift proves each before it keeps it.
+    assert!(
+        fixes
+            .iter()
+            .all(|f| f.applicability == Applicability::MaybeIncorrect)
+    );
     let plan = apply_fix_plan(&src, &fixes).expect("apply");
     let out = &plan.source;
     assert!(out.contains("use std::math::chance_percent;"), "{out}");
@@ -421,6 +427,14 @@ object "Synth State Clash" {
     // Only `self.age == 3` reads a state.
     assert_eq!(probe.matches("attr[").count(), 1, "{probe}");
     let _ = compile(src);
+    // Without a clashing state, too.
+    let plain = object(
+        "use std::sim::{is_child, is_hidden, is_person};\n\n",
+        "    #[bhav(id = 4300)]\n    fn probe(&self) -> bool {\n        return is_child(self) || is_person(self) || is_hidden(self);\n    }",
+    );
+    let text = air(&plain);
+    assert!(!tree_air(&text, 4300).contains("attr["), "{text}");
+    let _ = compile(&plain);
 
     // On a Sim handle, the words a Sim does not name (`kind`, `object_type`) read through a
     // copy of the handle, as before, and a user helper of the same shape still builds.
@@ -472,6 +486,14 @@ fn prefer_std_rng_needs_a_dead_draw_and_an_unshadowed_helper() {
         ),
         0
     );
+    // A threshold the helper would evaluate before the draw, which may fault.
+    assert_eq!(
+        offered(
+            "    #[bhav(id = 4300)]\n    fn roll(&mut self) {\n        let r: i16;\n        random(&mut r, 100);\n        if r < 1 / self.n {\n            self.m = 1;\n        }\n    }",
+            ""
+        ),
+        0
+    );
     // A member named like the helper takes the bare call, imported or not.
     let member = "    fn one_in(n: i16) -> bool {\n        return n == 0;\n    }\n\n    #[bhav(id = 4300)]\n    fn roll(&mut self) {\n        let r: i16;\n        random(&mut r, 3);\n        if r == 0 {\n            if one_in(1) {\n                self.n = 2;\n            }\n        }\n    }";
     assert_eq!(offered(member, ""), 0);
@@ -513,4 +535,43 @@ fn std_imports_keep_their_order() {
         "{out}"
     );
     assert_eq!(compile(&src), compile(out));
+}
+
+#[test]
+fn user_object_helpers_resolve_their_names_as_before() {
+    // A user helper's parameter named like a BCON table reads the table, whatever handle it
+    // takes, and a field borrowed through it builds: only `std` helpers read a handle in place.
+    let src = r#"object "Synth User Helpers" {
+    guid: 0x7E19_0004;
+    price: 10;
+    state n: i16 = 0;
+
+    #[bcon(id = 4096, label = "Tune")]
+    mod Tune {
+        const age: i16 = 42;
+    }
+
+    fn read_age(Tune: Object) -> i16 {
+        return Tune.age;
+    }
+
+    fn bump(x: &mut i16) {
+        *x += 1;
+    }
+
+    fn touch(who: Object) {
+        bump(&mut who.type_attr[0]);
+    }
+
+    #[bhav(id = 4300)]
+    fn probe(&mut self, actor: Sim) -> bool {
+        self.n = read_age(stack_obj) + read_age(actor);
+        touch(stack_obj);
+        return true;
+    }
+}
+"#;
+    let text = air(src);
+    assert!(!tree_air(&text, 4300).contains("person[58]"), "{text}");
+    let _ = compile(src);
 }

@@ -11,7 +11,9 @@
 
 use std::flags::ObjectFlags;
 
-/// Whether `who` is a child: its age (person data 58) is under 18. One compare node.
+/// Whether `who` is a child: its age (person data 58) is under 18, the one compare lifted code
+/// tests. Age 0 counts; the engine's autonomy leaves age 0 out of its children. One compare
+/// node.
 pub fn is_child(who: Object) -> bool {
     who.age < 18
 }
