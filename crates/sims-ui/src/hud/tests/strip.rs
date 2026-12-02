@@ -456,6 +456,26 @@ fn a_large_family_wraps_before_the_gadget() {
     assert_eq!(portraits.len(), 8);
     assert_eq!(portraits[4], Rect::new(229, 550, 45, 45));
     assert!(portraits.iter().all(|r| r.x + r.width <= 800 - 387));
+    // The buttons are laid out once, four to a row (0x518ca6, 0x4ebdfa):
+    // a wider window keeps the grid.
+    let wide: Vec<Rect> = layout([1024, 768], &big, &controls)
+        .iter()
+        .filter(|i| matches!(i.kind, Kind::Portrait { .. }))
+        .map(|i| i.rect)
+        .collect();
+    assert_eq!(wide.len(), 8);
+    assert_eq!(wide[4].x, wide[0].x);
+    assert_eq!(wide[4].y, wide[0].y + 45);
+    assert_eq!(wide[3].x, wide[0].x + 3 * 45);
+    // A window narrower than the original's keeps the portraits clear
+    // of the gadget: three columns at 760.
+    let narrow: Vec<Rect> = layout([760, 600], &big, &controls)
+        .iter()
+        .filter(|i| matches!(i.kind, Kind::Portrait { .. }))
+        .map(|i| i.rect)
+        .collect();
+    assert_eq!(narrow.len(), 6);
+    assert!(narrow.iter().all(|r| r.x + r.width <= 760 - 387));
 }
 
 #[test]

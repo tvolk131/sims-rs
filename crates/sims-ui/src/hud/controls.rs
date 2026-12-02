@@ -348,9 +348,21 @@ impl Controls {
     /// True if that closed the help balloon, which the original plays
     /// `UI_whoosh` for (`0x50fb7f`).
     ///
-    /// The original follows the notification. The host calls this before
-    /// each layout; that a selection change always sends the
-    /// notification is **unverified**.
+    /// The original follows the notification, which carries flag 8 and
+    /// reads a selection the notifier keeps (`[notifier+0x1ec]`, read at
+    /// `0x4cf9a4`). Not every change of the lot's selection sends it:
+    /// clicking a Sim (`0x4d4ddf`) or a portrait (`0x51bd7e`) through
+    /// `0x4cf9c4`, and the full refresh (`0x4ce41b`), which entering a
+    /// lot runs (`0x4f254a`; the branch at `0x4f2510` skips it) after
+    /// selecting the family's first Sim when none of it is selected
+    /// (`0x4f2400`, `0x4f2409`) do; the next Sim
+    /// (`0x445501`: Space in the pie or on the panel, the lot's own
+    /// pick), letting go of the selection (`0x445449`) and the scripts'
+    /// select (`0x4513f7`) do not, so the panel's state stays with the
+    /// Sim before while the needs, mood and job it draws follow the new
+    /// one (`0x4e986d`). A mode change with flag 8 selects the Sim the
+    /// notifier keeps on the lot again (`0x4ce689`). The host calls this
+    /// before each layout, so the port follows every change.
     pub fn follow(&mut self, selected: Selected) -> bool {
         let help = self.help.is_some();
         match selected {

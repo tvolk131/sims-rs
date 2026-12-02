@@ -37,17 +37,22 @@ pub(super) fn live_strip(
         SUBPANEL_WIDTH + extra,
         STRIP,
     );
-    // The portraits, 45 by 45 from (9, 5) in a strip (the old prototype's
-    // padding), in as many columns as fit before the gadget and two rows:
-    // four columns at 800 by 600, so a family of eight fits. The second
-    // row is **unverified**; people past the two rows are left out.
-    let columns = ((gadget.x - strip.x - 9) / 45).max(1);
+    // The portraits: eight buttons made with the panel (0x5189ca..0x518a70),
+    // 45 by 45, laid out once (0x518ca6, 0x4ebdfa) from (9, 55) of the
+    // live panel (0x6f3a60, 0x6f3a64), a strip's (9, 5), 45 apart and
+    // wrapping past 189 (0x6f3a68): four columns and two rows at both of
+    // its window sizes, the wider panel at 1024 moving only the subpanel.
+    // Member n of the family takes button n, the first eight only
+    // (0x51cf14..0x51cf1f); no more show and nothing scrolls. A window
+    // narrower than 800, which the original does not have, gets as many
+    // columns as fit before the gadget, and two rows of them.
+    let columns = ((gadget.x - strip.x - 9) / 45).clamp(1, PORTRAIT_COLUMNS);
+    let shown = usize::try_from(columns * 2)
+        .unwrap_or(PORTRAITS)
+        .min(PORTRAITS);
     let selected = snapshot.selected_resident();
-    for (n, resident) in snapshot.residents.iter().enumerate() {
+    for (n, resident) in snapshot.residents.iter().enumerate().take(shown) {
         let n = i32::try_from(n).unwrap_or(i32::MAX);
-        if n >= columns.saturating_mul(2) {
-            break;
-        }
         let x = strip.x + 9 + 45 * (n % columns);
         let y = strip.y + 5 + 45 * (n / columns);
         // 0x51ca97: highlights the roster slot matching `+0xe8` (matched by
@@ -435,6 +440,13 @@ pub(super) fn live_strip(
 /// read at `0x51f29d..0x51f2ca`), so from the first portrait's corner, 180
 /// across and 95 down. The pointer leaving it closes the balloon.
 const PORTRAIT_BLOCK: [i32; 2] = [180, 95];
+
+/// The live panel's portrait buttons (0x5189ca..0x518a70).
+const PORTRAITS: usize = 8;
+
+/// The portrait buttons' columns: from 9, 45 apart, up to 189
+/// (0x6f3a60, 0x6f3a68; 0x4ebdfa).
+const PORTRAIT_COLUMNS: i32 = 4;
 
 /// The portraits' block ([`PORTRAIT_BLOCK`]) in the laid-out `items`; none
 /// without portraits.

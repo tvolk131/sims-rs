@@ -103,23 +103,28 @@ impl Tuning {
         Ok(Self::from_tables(curves.as_ref(), constants.as_ref()))
     }
 
-    /// The tuning from the curves' string table and the constants' table.
-    /// A curve that is empty, or whose table is missing, has no points
-    /// and weighs everything 0, as the original's does (0x4167de; a
-    /// missing table skips both curves, 0x415ddb). A string missing from
-    /// a table that is there does the same here; the original fetches it
-    /// without a check (0x415df9) and its scanner crashes on the null it
-    /// gets (0x415e02, 0x461435). The install's table has both. The curve's text is its bytes up to the first zero byte
-    /// (0x4703ad), each read as it is. **Unverified:** the points are read by
-    /// `sims_sim::motives::Curve::parse`, which the motives' curves share;
-    /// where text is not well formed (a point such as `(100;90 coins)`)
-    /// it drops a point that the original's scanner (0x4614a2) reads,
-    /// and it takes the reciprocal of the points' span whole, where the
-    /// original rounds the span to single precision first (0x4eedf5,
-    /// 0x46140a to 0x461416), which can differ for a wide span.
-    /// The install's curves are well formed and narrow. The original looks names
-    /// up ignoring the case of A to Z (0x4131f4) and takes the default
-    /// for a missing one (0x413271).
+    /// The tuning from the curves' string table and the constants' table. A
+    /// curve that is empty, or whose table is missing, has no points and
+    /// weighs everything 0, as the original's does (0x4167de; a missing table
+    /// skips both curves, 0x415ddb). A string missing from a table that is
+    /// there does the same here; the original fetches it without a check
+    /// (0x415df9) and its scanner crashes on the null it gets (0x415e02,
+    /// 0x461435). The install's table has both. The curve's text is its bytes
+    /// up to the first zero byte (0x4703ad), each read as it is. The points
+    /// are read by `sims_sim::motives::Curve::parse`, which the motives'
+    /// curves share and which this crate does not own. The original's scanner
+    /// (0x461423) copies each `(` to `)` and keeps it when
+    /// `sscanf("(%d;%d)")` (0x6c4670) reads both numbers, so it differs from
+    /// the port only for text that is not well formed: it keeps
+    /// `(100;90 coins)` and an out-of-range number (as `sscanf` reads
+    /// it), which the port drops, and drops `(100 ;90)`, which the port
+    /// keeps. It also
+    /// rounds the points' span to single precision before its reciprocal
+    /// (24-bit precision from 0x4eedf5; 0x46140a to 0x461416), where the port
+    /// takes it whole, which can differ for a wide span. The install's curves
+    /// are well formed and narrow. The original looks names up ignoring the
+    /// case of A to Z (0x4131f4) and takes the default for a missing one
+    /// (0x413271).
     pub fn from_tables(curves: Option<&StringTable>, constants: Option<&Constants>) -> Self {
         // The original copies the string's bytes as a C string
         // (0x4703ad), so a zero byte inside a length-prefixed string ends
@@ -791,10 +796,19 @@ const POOL_TILE: u8 = 0x10;
 ///   wall, the descending diagonal's second pattern, or the ascending
 ///   one's first. The style of a segment is the cell's own for its
 ///   west and north walls and both diagonals, and its east and south
-///   neighbours' for those sides (as [`ExpandedWall::styles`]); a side
-///   whose neighbour does not own the wall, where the original reads
-///   whatever its stack held, costs 0 here (**unverified**: a lot's cells
-///   mirror their neighbours' walls).
+///   neighbours' for those sides (as [`ExpandedWall::styles`]). The
+///   service writes those two words of its record only when the
+///   neighbour owns the wall (0x4796df..0x479721, 0x479755..0x479797),
+///   and the record sits in the same stack frame for every tile, so a
+///   side whose neighbour does not own the wall reads the east (south)
+///   style the service last wrote in this count: the last such
+///   neighbour's, in the loop's order (level 1 then 2, rows then
+///   columns, tiles with flag 0x20 not asked), the two sides apart. The
+///   first value of a count is what the objects' value (0x444cb9, run
+///   just before) left there, which is not settled; it is 0 here. A lot
+///   whose cells mirror their neighbours' walls (0x4797e2) never reads
+///   it; a tile on the lot's last row or column, or a broken mirror,
+///   does.
 /// - **Floors:** the tile's floor pattern adds its price. A tile split
 ///   by a diagonal (floor 0xff) with a diagonal wall adds half the price,
 ///   toward zero, of each of its halves' floors, which the wall cell keeps
@@ -818,6 +832,9 @@ pub fn architecture(world: &World, prices: &Prices) -> i32 {
             .map(|a| a.data.as_slice())
     };
     let (mut walls_sum, mut rest) = (0i32, 0i32);
+    // The east and south style words of the service's record, as last
+    // written (0x4795c5's frame at the count's -0xb4 and -0xb2).
+    let mut carried = [0u16; 2];
     let floor_price = |key: u16| prices.floors.get(&key).copied().unwrap_or(0);
     for level in 0..2 {
         let (Some(flags), Some(floors), Some(walls)) = (
@@ -834,10 +851,16 @@ pub fn architecture(world: &World, prices: &Prices) -> i32 {
                     continue;
                 }
                 let wall = ExpandedWall::get(walls, size, a, b);
+                for (word, written) in carried.iter_mut().zip(&wall.styles[2..4]) {
+                    if let Some(written) = written {
+                        *word = *written;
+                    }
+                }
                 let segments = u32::from(wall.segments);
                 // The style words, then the pattern words, as the
                 // service's record lays them out (+8, +0x14).
                 let style = |index: usize| match index {
+                    2 | 3 => carried[index - 2],
                     0..6 => wall.styles[index].unwrap_or(0),
                     _ => wall.patterns.get(index - 6).copied().unwrap_or(0),
                 };
@@ -1392,6 +1415,51 @@ pub(crate) mod tests {
             walls: BTreeMap::from([(3, 4), (9, 1000)]),
         };
         assert_eq!(architecture(&world, &prices), 10 / 2 + 4 + 5 / 2 + 15 / 2);
+    }
+
+    #[test]
+    fn a_side_whose_neighbour_lacks_the_wall_reads_the_last_style_written() {
+        let level_1 = [(1, 2), (2, WALL_CELL), (8, 1)];
+        let prices = Prices {
+            styles: BTreeMap::from([(5, 10), (6, 30), (11, 100)]),
+            ..Prices::default()
+        };
+        // Rows, then columns (0x47b006): (3, 0) owns a west wall of style
+        // 5, so (2, 0) writes 5 as its east style (0x479755..0x479797)
+        // before (0, 1), whose east neighbour lacks the wall, reads it.
+        // Columns first would read before the write.
+        let mut world = lot(&level_1);
+        put_wall(&mut world, 2, (3, 0), 0x01, [5, 0, 0, 0, 0, 0]);
+        put_wall(&mut world, 2, (0, 1), 0x04, [0; 6]);
+        assert_eq!(architecture(&world, &prices), (10 + 10) / 2);
+        // With nothing written before in the count, the word is taken as 0.
+        let mut world = lot(&level_1);
+        put_wall(&mut world, 2, (0, 1), 0x04, [0; 6]);
+        assert_eq!(architecture(&world, &prices), 0);
+        // A tile with flag 0x20 is not asked, so it writes nothing: (0, 0)
+        // writes 5, and (1, 0), which would write 11 and count its own
+        // wall, is skipped.
+        let mut world = lot(&level_1);
+        put_wall(&mut world, 2, (1, 0), 0x01, [5, 0, 0, 0, 0, 0]);
+        put_wall(&mut world, 2, (2, 0), 0x01, [11, 0, 0, 0, 0, 0]);
+        put_wall(&mut world, 2, (0, 1), 0x04, [0; 6]);
+        world.arrays.get_mut(&8).unwrap().data[cell(1, 0)] = UNCOUNTED;
+        assert_eq!(architecture(&world, &prices), (100 + 10) / 2);
+        // South carries apart from east, and on into level 2: (1, 0)
+        // writes 6 as its south style from (1, 1)'s north wall, and a
+        // level-2 south wall whose neighbour lacks it reads 6.
+        let mut world = lot(&[
+            (1, 2),
+            (2, WALL_CELL),
+            (8, 1),
+            (101, 2),
+            (102, WALL_CELL),
+            (108, 1),
+        ]);
+        put_wall(&mut world, 2, (3, 0), 0x01, [5, 0, 0, 0, 0, 0]);
+        put_wall(&mut world, 2, (1, 1), 0x02, [0, 6, 0, 0, 0, 0]);
+        put_wall(&mut world, 102, (2, 2), 0x08, [0; 6]);
+        assert_eq!(architecture(&world, &prices), (10 + 30 + 30) / 2);
     }
 
     #[test]
