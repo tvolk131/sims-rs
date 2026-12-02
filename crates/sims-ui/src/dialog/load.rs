@@ -378,10 +378,14 @@ impl Message {
         operands: &[u8; 8],
     ) -> Result<Option<Self>> {
         let entries = load_dialog_strings(iff)?;
+        // The original fetches each string (0x4369de) through `strlen` (0x436a3d), so
+        // it ends at a zero byte, and one that is then empty takes the
+        // default (0x436a26..0x436a37).
         let entry = |n: u8| {
             usize::from(n)
                 .checked_sub(1)
                 .and_then(|i| entries.as_ref()?.get(i).map(String::as_str))
+                .and_then(|s| s.split('\0').next())
                 .filter(|s| !s.is_empty())
         };
         let text = |n: u8, default: &str| entry(n).unwrap_or(default).to_owned();

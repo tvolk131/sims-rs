@@ -150,7 +150,8 @@ impl Font {
 
     /// The width of `text` on one line: the sum of its characters'
     /// advances, how far drawing it moves. Characters the font cannot
-    /// show take no room.
+    /// show take no room. It measures all of `text`, past a zero byte, as
+    /// fitting does (0x60b620); only drawing stops there (0x60b308).
     pub fn width(&self, text: &str) -> i32 {
         text.chars()
             .filter_map(|c| self.metric(c))
@@ -191,7 +192,8 @@ impl Font {
         let a = &self.metrics[usize::from(b'A')];
         let below = a.bearing[1] + i32::from(a.atlas[3]);
         let mut x = at[0];
-        for ch in text.chars() {
+        // A line's draw (0x60b20a) ends at a zero byte (0x60b308).
+        for ch in text.chars().take_while(|&ch| ch != '\0') {
             let Some(m) = self.metric(ch) else {
                 continue;
             };
@@ -235,13 +237,18 @@ impl Font {
     /// break. Characters the font cannot show take no room.
     ///
     /// The original also stops at a line that starts with a character
-    /// outside the font's range (0x60b898); the range is **unverified**,
-    /// so here only the end of the text stops it.
+    /// outside the font's range (0x60b4d7, 0x60b510): 0x60b898 takes a
+    /// byte strictly above the font's first (+0x24) and below its first
+    /// plus its count (+0x28), which the font's constructor sets to 0 and
+    /// 0x100 (0x60b080, 0x60b083) and nothing changes, so only a zero
+    /// byte stops it, and the lines after it are dropped. Fitting a line
+    /// (0x60b620) does not ask the range: a byte with no glyph has the
+    /// zeroed width and advance of its entry (0x60bef1).
     pub fn break_lines(&self, text: &str, width: i32) -> Vec<String> {
         let chars: Vec<char> = text.chars().collect();
         let mut lines = Vec::new();
         let mut start = 0;
-        while start < chars.len() {
+        while start < chars.len() && chars[start] != '\0' {
             let rest = &chars[start..];
             let n = self.fit(rest, width).clamp(1, rest.len());
             lines.push(rest[..n].iter().filter(|&&c| c != '\n').collect());
@@ -559,6 +566,24 @@ pub(crate) mod tests {
         assert_eq!(lines("AA B", 1), ["AA ", "B"]);
         assert_eq!(lines("A\nB", 9), ["A", "B"]);
         assert!(lines("", 5).is_empty());
+        // A line that starts with a zero byte, the one byte outside the
+        // range 0x60b898 takes (above 0, below 0x100), ends the text.
+        assert_eq!(lines("A\n\0AB", 9), ["A"]);
+        assert!(lines("\0AB", 5).is_empty());
+        // Mid-line it is fitted like any byte (0x60b620 runs to the length)
+        // and only the line's draw stops at it.
+        assert_eq!(lines("AAAA\0AB", 5), ["A", "A", "A", "A\0", "AB"]);
+    }
+
+    #[test]
+    fn a_lines_draw_ends_at_a_zero_byte() {
+        // 0x60b308: nothing after it is drawn.
+        let f = font();
+        let mut whole = Frame::new(8, 3, [0, 0, 0]);
+        f.draw(&mut whole, "A", [0, 0], [255, 255, 255]);
+        let mut cut = Frame::new(8, 3, [0, 0, 0]);
+        f.draw(&mut cut, "A\0AB", [0, 0], [255, 255, 255]);
+        assert_eq!(cut.rgb(), whole.rgb());
     }
 
     #[test]

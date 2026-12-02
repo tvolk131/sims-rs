@@ -117,22 +117,6 @@ pub(super) fn work_icon(art: &Art, id: i32, rows: u32, row: u32) -> Option<(&Ima
     ))
 }
 
-/// The job panel's left column as the original draws it (0x530501), top
-/// to bottom:
-/// - the career: its icon (the row of [`Work::icon`]; none for a row the
-///   icons lack) and under it the level's title, wrapped to the
-///   gadget's width, or "Unemployed" (0x5303b3, 0x530674);
-/// - the salary in money, or "n/a", after its icon, centered down the
-///   line (0x5305f7, 0x52fdbb);
-/// - the performance's name, or "n/a", after its icon (0x530563);
-/// - "Need" and the family friends the next level needs, where the
-///   family has fewer, with the icon after it, 2 down (0x531050).
-///
-/// Text is in the labels' color, but the performance's is
-/// [`PERFORMANCE_LIT`] on the lit half of its blink (`lit`, while
-/// [`performance_blinks`]; `0x52c659` swaps the gadget's text color, not
-/// its icon). **Not drawn:** the tooltips. Which lines of a title that
-/// wraps past its box show is **unverified**: here the lines that fit.
 /// Whether the job panel shows the family friends the next level needs:
 /// only while the family has fewer (`0x531050`, `0x410260`).
 pub(super) fn job_friends_shown(work: &Work, family_friends: i32) -> bool {
@@ -163,6 +147,27 @@ pub fn job_gadget_rect(art: &Art, panel: Rect, gadget: JobGadget) -> Option<Rect
     ))
 }
 
+/// The job panel's left column as the original draws it (0x530501), top
+/// to bottom:
+/// - the career: its icon (the row of [`Work::icon`]; none for a row the
+///   icons lack) and under it the level's title, wrapped to the
+///   gadget's width, or "Unemployed" (0x5303b3, 0x530674);
+/// - the salary in money, or "n/a", after its icon, centered down the
+///   line (0x5305f7, 0x52fdbb);
+/// - the performance's name, or "n/a", after its icon (0x530563);
+/// - "Need" and the family friends the next level needs, where the
+///   family has fewer, with the icon after it, 2 down (0x531050).
+///
+/// Text is in the labels' color, but the performance's is
+/// [`PERFORMANCE_LIT`] on the lit half of its blink (`lit`, while
+/// [`performance_blinks`]; `0x52c659` swaps the gadget's text color, not
+/// its icon). **Not drawn:** the tooltips. The title's box is 95 wide,
+/// from the icon cell's height down to 45 under the gadget's top
+/// (0x52fe74; 23 high for a cell of 22). A title that wraps past it
+/// shows every line whose top is above the box's bottom, drawn whole:
+/// the wrapped draw stops at the first line that starts at or below it
+/// (0x60b510) and gives the line no clip of its own (0x60b5ab,
+/// 0x60b2c1).
 pub(super) fn draw_work(
     frame: &mut Frame,
     art: &Art,

@@ -313,6 +313,39 @@ fn a_picture_icon_is_bmp_5000_plus_operand_1() {
 }
 
 #[test]
+fn a_dialogs_strings_end_at_a_zero_byte() {
+    // Each string is fetched through `strlen` (0x4369de, 0x436a3d): the
+    // message ends at its zero byte, and a title that is then empty
+    // takes the default.
+    let mut table = 2u16.to_le_bytes().to_vec();
+    for text in [&b"A\n\0B\nC"[..], b"\0X"] {
+        table.push(u8::try_from(text.len()).unwrap());
+        table.extend_from_slice(text);
+    }
+    let bytes = sims_formats::iff::write(&[sims_formats::iff::ChunkData {
+        tag: *b"STR#",
+        id: STRINGS,
+        flags: 0x10,
+        label: String::new(),
+        data: table,
+    }])
+    .unwrap();
+    let iff = Iff::parse(bytes).unwrap();
+    let labels = Labels::default();
+    let mut operands = [0u8; 8];
+    operands[2] = 1;
+    let plain = Message::from_file(&iff, &labels, 3, &operands)
+        .unwrap()
+        .unwrap();
+    assert_eq!(plain.text, "A\n");
+    operands[6] = 2;
+    let cut = Message::from_file(&iff, &labels, 3, &operands)
+        .unwrap()
+        .unwrap();
+    assert_eq!(cut.title, plain.title);
+}
+
+#[test]
 fn the_title_is_centered_on_the_last_passs_width() {
     // With no icon the title is centered on the dialog's width as the
     // search's last pass left it, not the width it ends at (0x5243b5).
@@ -365,14 +398,38 @@ fn lines_go_beside_the_icon_then_under_it() {
 }
 
 #[test]
+fn the_line_left_over_fits_beside_the_icon_by_the_fonts_measure() {
+    // 0x5350ad measures it with 0x60b7e2: its advances and the font's
+    // `width_extra`. Digits advance 1; "11" left over is 2 + 1 wide,
+    // past the 2 beside a 1-wide icon in a box 3 wide, so it goes under.
+    let chars = |t: &str| t.chars().collect::<Vec<char>>();
+    let font = crate::font::tests::digit_font(6);
+    let line = font.line_height;
+    let b = text_box(&font, &chars("11\n11"), 3, [1, line]);
+    assert!(!b.promoted);
+    assert_eq!(
+        (b.beside, b.below),
+        (vec!["11".to_owned()], vec!["11".to_owned()])
+    );
+    // Without the extra it fits, and is drawn beside.
+    let font = crate::font::tests::digit_font(0);
+    let b = text_box(&font, &chars("11\n11"), 3, [1, line]);
+    assert!(b.promoted);
+    assert_eq!(b.beside, ["11", "11"]);
+}
+
+#[test]
 fn the_icons_band_rounds_to_whole_lines() {
-    // An icon 10 by 7: it reaches 7 + 18 past the text's top, which is
-    // 21 + 2 + 18 down, so 5, which rounds down to 2 lines (4).
+    // An icon 10 by 11 at 21 reaches 18 under it, to 50. The text is
+    // first put 18 under the title's box as it was made, the title's
+    // line (2) and 4 more (0x524006): 21 + 6 + 18 = 45. So 5, which
+    // rounds down to 2 lines (4) beside the icon, from where the text
+    // is finally put, 21 + 2 + 18 = 41.
     let mut m = message(&vec!["B"; 2000].join(" "), 1);
     m.icon = Some(Image {
         width: 10,
-        height: 7,
-        rgba: vec![255; 10 * 7 * 4],
+        height: 11,
+        rgba: vec![255; 10 * 11 * 4],
     });
     let laid = layout([800, 600], &m, &art()).unwrap();
     let at: Vec<[i32; 2]> = laid
@@ -382,6 +439,69 @@ fn the_icons_band_rounds_to_whole_lines() {
         .collect();
     assert_eq!(&at[..3], [[49, 41], [49, 43], [21, 45]]);
     assert_eq!(laid.icon, Some([laid.rect.x + 21, laid.rect.y + 21]));
+    // An icon 4 shorter reaches 1 past that first top, which rounds to
+    // no line: all the text goes under the icon's band.
+    m.icon = Some(Image {
+        width: 10,
+        height: 7,
+        rgba: vec![255; 10 * 7 * 4],
+    });
+    let laid = layout([800, 600], &m, &art()).unwrap();
+    let [x, y] = laid.lines[0].1;
+    assert_eq!([x - laid.rect.x, y - laid.rect.y], [21, 41]);
+    // The band is measured down from the frame's vertical inset, not
+    // its horizontal one: a frame 60 by 36 has insets 20 across and 12
+    // down, which moves the lines across only.
+    m.icon = Some(Image {
+        width: 10,
+        height: 11,
+        rgba: vec![255; 10 * 11 * 4],
+    });
+    let mut wide_frame = art();
+    wide_frame.insert(
+        m.frame.resource_id(),
+        Image {
+            width: 60,
+            height: 36,
+            rgba: vec![255; 60 * 36 * 4],
+        },
+    );
+    let laid = layout([800, 600], &m, &wide_frame).unwrap();
+    let at: Vec<[i32; 2]> = laid
+        .lines
+        .iter()
+        .map(|(_, [x, y])| [x - laid.rect.x, y - laid.rect.y])
+        .collect();
+    assert_eq!(&at[..3], [[57, 41], [57, 43], [29, 45]]);
+}
+
+#[test]
+fn a_line_left_over_beside_a_short_icon_goes_up_by_the_band() {
+    // An icon 10 by 4 reaches 4 + 21 + 18 = 43, 2 above where the text
+    // is first put (45): a band of -1 line (0x5351cc). One line of text
+    // fits beside the icon, so it is drawn the band's lines down from
+    // the text's top (0x5350b8), 2 above it.
+    let mut m = message("B", 1);
+    m.icon = Some(Image {
+        width: 10,
+        height: 4,
+        rgba: vec![255; 10 * 4 * 4],
+    });
+    let laid = layout([800, 600], &m, &art()).unwrap();
+    let [x, y] = laid.lines[0].1;
+    assert_eq!([x - laid.rect.x, y - laid.rect.y], [49, 39]);
+}
+
+#[test]
+fn a_dialogs_text_ends_at_a_line_that_starts_with_a_zero_byte() {
+    // A message not loaded from a resource can hold a zero byte. Its text
+    // is one wrapped draw (0x535176), which stops there (0x60b510); the
+    // dialog keeps the height it measured.
+    let whole = layout([800, 600], &message("A\nB\nC", 1), &art()).unwrap();
+    let cut = layout([800, 600], &message("A\n\0B\nC", 1), &art()).unwrap();
+    let texts: Vec<&str> = cut.lines.iter().map(|(text, _)| text.as_str()).collect();
+    assert_eq!(texts, ["A"]);
+    assert_eq!(cut.rect, whole.rect);
 }
 
 #[test]

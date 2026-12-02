@@ -67,6 +67,9 @@ pub(super) struct TextBox {
     pub(super) beside: Vec<String>,
     pub(super) below: Vec<String>,
     pub(super) height: i32,
+    /// The one line left over that is drawn beside the icon (0x5350b8),
+    /// as the last of `beside`.
+    pub(super) promoted: bool,
 }
 
 /// Splits `text` into the lines a box `width` wide gives, at most
@@ -91,20 +94,26 @@ pub(super) fn text_box(font: &Font, text: &[char], width: i32, band: [i32; 2]) -
             beside: all,
             below: Vec::new(),
             height: band[1],
+            promoted: false,
         };
     }
     let (mut beside, used) = split(font, text, narrow, fits);
     let (mut below, _) = split(font, &text[used..], width, usize::MAX);
     let rows = i32::try_from(below.len()).unwrap_or(i32::MAX);
     // One line left over that fits beside the icon is drawn there, on
-    // down from the others (0x534fe5).
-    if below.len() == 1 && font.width(&text[used..].iter().collect::<String>()) <= narrow {
+    // down from the others (0x534fe5). It fits by the font's measure
+    // (0x5350ad: 0x60b7e2, the advances up to a zero byte and the
+    // font's `width_extra`).
+    let rest: String = text[used..].iter().take_while(|&&c| c != '\0').collect();
+    let promoted = below.len() == 1 && font.box_width(&rest) <= narrow;
+    if promoted {
         beside.append(&mut below);
     }
     TextBox {
         beside,
         below,
         height: band[1].saturating_add(rows.saturating_mul(line)),
+        promoted,
     }
 }
 
@@ -139,9 +148,13 @@ impl Arranged {
 ///   gap before, between and after them, 18 under the text.
 ///
 /// A dialog bigger than the window is narrowed to it, loses lines from
-/// its end and keeps to the window's bottom, so its buttons are on
-/// screen in any window 100 a button wide and 54 high; how the original
-/// handles one is **unverified**.
+/// its end and keeps to the window's bottom, so a centered modal
+/// dialog's buttons are on screen in any window 100 a button wide and
+/// 54 high (an anchored one keeps to the window's right edge). That guard is the
+/// port's own: the original sizes a dialog without the window (0x523fe3,
+/// 0x524582..0x5245a0) and centers it (0x5dc247) without a clamp
+/// (0x5ddb0c), so one bigger than the window overhangs every side by
+/// half the excess and a modal one's buttons can be off screen.
 pub fn layout(size: [i32; 2], message: &Message, art: &Art) -> Option<Layout> {
     let (title_font, body) = (art.font(TITLE_FONT)?, art.font(BODY_FONT)?);
     let size = size.map(|n| n.clamp(0, 32768));
@@ -217,13 +230,20 @@ pub fn layout(size: [i32; 2], message: &Message, art: &Art) -> Option<Layout> {
         Some(_) => top_y + title_line + GAP,
         None => top_y,
     };
-    // The icon's band reaches 18 under it, from where the text is first
-    // put (0x523fe3), rounded to the nearest whole line, down on a tie
-    // (0x5351cc). The text is first put under the title's box as it was
-    // made, which is **unverified**; here it is the title's line, and
-    // anything from 6 less to 16 more gives the measured dialog.
+    // The icon's band reaches 18 under it (from the inset's top,
+    // 0x524048..0x52408b), from where the text is first put, rounded to
+    // the nearest whole line, down on a tie (0x5351cc). The text is first
+    // put 18 under the title's box as it was made (0x524006..0x524041):
+    // sized to its text with a margin of 2 all round (0x523705, 0x5e9b53),
+    // so the title's line and 4 more. The final pass then cuts the title
+    // to its line (0x52434a) and puts the text 18 under that (0x5243dd),
+    // which is `text_top`.
+    let first_top = match title {
+        Some(_) => text_top + TITLE_BOX,
+        None => text_top,
+    };
     let band = icon.map_or([0, 0], |[w, h]| {
-        let reach = top + h + GAP - text_top;
+        let reach = top_y + h + GAP - first_top;
         let lines = reach / line;
         let over = reach - lines * line;
         let lines = if over > (lines + 1) * line - reach {
@@ -318,7 +338,10 @@ pub fn layout(size: [i32; 2], message: &Message, art: &Art) -> Option<Layout> {
     // than its buttons side by side, loses lines from its end, and is
     // then kept to the window's bottom, so that its buttons are on
     // screen in any window 100 a button wide and 54 high. None of it is
-    // the original's: how it handles one is **unverified**.
+    // the original's, which lets the dialog overhang the window (its
+    // size ignores the window, 0x5240f1, 0x524582; its centering is not
+    // clamped, 0x5dc247, 0x5ddb0c). A dialog that fits is placed as the
+    // original places it.
     let room = size[0] - 2 * top;
     if a.size[0] > size[0] || a.size[1] > size[1] {
         a = arrange_within(a.text_width.min(room), buttons * BUTTON_SIZE[0]);
@@ -334,9 +357,16 @@ pub fn layout(size: [i32; 2], message: &Message, art: &Art) -> Option<Layout> {
     }
     let width = a.size[0];
     // An anchored dialog is flush with the window's top right corner (the
-    // old prototype's placement); any other is centered. One taller than
-    // the window keeps to its bottom, where a modal dialog's buttons are,
-    // or, non-modal, to its top, where its dismiss box is.
+    // old prototype's placement); any other is centered (0x5dc247, `/`
+    // as the original's division). The original's Sim dialog with an
+    // anchor passes mode 1 (0x436d36), which picks the window's quarter
+    // the anchor overlaps most (0x523d3e..0x523e2a) and puts the dialog
+    // by the anchor's corner for that quarter (to 0x523ee2); its mode 2
+    // (0x523b5f..0x523d3b) centers, then moves a dialog that overlaps
+    // the anchor above or below it. Either needs the anchor, which is the
+    // host's and which this layout is not given. One taller than the
+    // window keeps to its bottom, where a modal dialog's buttons are, or,
+    // non-modal, to its top, where its dismiss box is.
     let x = if presentation.anchored {
         size[0] - width
     } else {
@@ -359,15 +389,27 @@ pub fn layout(size: [i32; 2], message: &Message, art: &Art) -> Option<Layout> {
         }
         (title, _) => (before - title.unwrap_or(0)) / 2,
     };
-    let beside = a.text.beside.into_iter().enumerate().map(|(n, text)| {
-        let y = text_top + line * n as i32;
-        (text, [rect.x + top + band[0], rect.y + y])
-    });
-    let below = a.text.below.into_iter().enumerate().map(|(n, text)| {
+    // Each region is its own wrapped draw (0x53507b beside the icon,
+    // 0x535176 under it or for the line left over), which ends at a line
+    // that starts with a zero byte (0x60b510); the dialog keeps the size
+    // it measured. The line left over goes the band's lines down
+    // (0x5350b8: the band's height over the line's, times the line's),
+    // which is above the text's top for a band that rounds below zero.
+    let drawn = |text: &String| !text.starts_with('\0');
+    let mut beside = a.text.beside;
+    let promoted = if a.text.promoted { beside.pop() } else { None };
+    let beside_x = rect.x + top + band[0];
+    let beside = beside.into_iter().take_while(drawn).enumerate();
+    let beside = beside.map(|(n, text)| (text, [beside_x, rect.y + text_top + line * n as i32]));
+    let promoted = promoted
+        .filter(drawn)
+        .map(|text| (text, [beside_x, rect.y + text_top + band[1]]));
+    let below = a.text.below.into_iter().take_while(drawn).enumerate();
+    let below = below.map(|(n, text)| {
         let y = text_top + band[1] + line * n as i32;
         (text, [rect.x + top, rect.y + y])
     });
-    let lines = beside.chain(below).collect();
+    let lines = beside.chain(promoted).chain(below).collect();
     let gap = (a.text_width - buttons * BUTTON_SIZE[0]) / (buttons + 1);
     let buttons = if presentation.modal {
         (0..buttons)
