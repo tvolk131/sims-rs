@@ -92,7 +92,7 @@ fn failed_calls_returning_error_lift_as_try() {
         lacks(work, &["panic!();"]);
         // With a plain return on the other arm, the return follows the `?`.
         let finish = tree(&lifted, 4302);
-        has(finish, &["()?;\n        return true;"]);
+        has(finish, &["()?;\n        return;"]);
         lacks(finish, &["panic!();"]);
     }
 }
@@ -136,12 +136,13 @@ fn remove_object_lifts_as_remove() {
     let source = r#"object "Fable Broom" {
     guid: 0x7E00_0152;
     #[bhav(id = 4300, locals = 0)]
-    fn sweep(&mut self) {
+    fn sweep(&mut self) -> bool {
         stack_obj = temp[0];
         stack_obj.remove(2);
         stack_obj = temp[1];
         if !stack_obj.remove() { return false; }
         temp[2] = 1;
+        return true;
     }
 }"#;
     for behavioral in [false, true] {
@@ -238,7 +239,7 @@ fn temps_calls_to_trees_with_arguments_pass_the_temps() {
         return true;
     }
     #[bhav(id = 4301, args = 4, locals = 0)]
-    fn heat(&mut self) {
+    fn heat(&mut self) -> bool {
         if !self.boil(2, 4) { return false; }
         temp[0] = 5;
         raw {
@@ -246,6 +247,7 @@ fn temps_calls_to_trees_with_arguments_pass_the_temps() {
             @next:
             temp[1] := 1;
         }
+        return true;
     }
 }"#;
     // Both modes pass the temps through (`f(temps)`, v2.8): the native call, which stages
@@ -415,7 +417,7 @@ fn a_raw_self_loop_keeps_its_comment_without_an_allow() {
     fn trap(&mut self) {
         if temp[0] == 1 {
             temp[1] = 1;
-            return true;
+            return;
         }
         loop {
             raw {

@@ -119,7 +119,7 @@ object "All Builders Showcase" {
     const OTHER = 0x7E00_0411;
 
     #[bhav(id = 4096)]
-    fn exercise(&mut self, sim: Sim, slot_p: i16) {
+    fn exercise(&mut self, sim: Sim, slot_p: i16) -> bool {
         let mut ev: i16 = 0;
         let mut cur: ObjectId = 0;
         let mut rel_val: i16 = 0;
@@ -246,6 +246,7 @@ object "All Builders Showcase" {
         }
         let _ = inc_lt(&mut ev, 5);
         let _ = dec_gt(&mut ev, 0);
+        return true;
     }
 
     #[bhav(id = 4097)]
@@ -305,7 +306,7 @@ object "Prelude Parity" {
     const front: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
     #[bhav(id = 4096)]
-    fn act(&mut self, sim: Sim) {
+    fn act(&mut self, sim: Sim) -> bool {
         if !Route::to(front).run() {
             return false;
         }
@@ -322,6 +323,7 @@ object "Prelude Parity" {
             }
             Anim::new(4).play();
         }
+        return true;
     }
 }
 "#;
@@ -331,7 +333,7 @@ object "Prelude Parity" {
     const front: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
     #[bhav(id = 4096)]
-    fn act(&mut self, sim: Sim) {
+    fn act(&mut self, sim: Sim) -> bool {
         if !route_to(front) {
             return false;
         }
@@ -348,6 +350,7 @@ object "Prelude Parity" {
             }
             animate(4);
         }
+        return true;
     }
 }
 "#;
@@ -366,7 +369,7 @@ fn prelude_shorthand_lint_and_fix_and_shadowing() {
     const front: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
     #[bhav(id = 4096)]
-    fn act(&mut self, sim: Sim) {
+    fn act(&mut self, sim: Sim) -> bool {
         if !Route::to(front).run() {
             return false;
         }
@@ -381,6 +384,7 @@ fn prelude_shorthand_lint_and_fix_and_shadowing() {
         let _ = Route::to(front).flags(1).run();
         let _ = Snap::to(front).flags(1).run();
         temp[0] = ev;
+        return true;
     }
 }
 "#;
@@ -475,7 +479,7 @@ object "Lift Roundtrip Builders" {
     const front: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
     #[bhav(id = 4096, locals = 2)]
-    fn act(&mut self, sim: Sim) {
+    fn act(&mut self, sim: Sim) -> bool {
         if !route_to(front) {
             return false;
         }
@@ -487,6 +491,7 @@ object "Lift Roundtrip Builders" {
         random(&mut r, 10);
         Rel::from_me().get(&mut r);
         temp[0] = r;
+        return true;
     }
 }
 "#;
@@ -1547,13 +1552,14 @@ object "ForElse Break Unsafe After" {
         "read after loop after `break` on unwritten edge must warn"
     );
 
-    // Loop-carried `if first { best = ...; } else if best > 0 { ... }` does not falsely warn.
+    // Strict definite-init: a flag-guarded loop-carried `if first == 0 { best = ...; } else if n < best`
+    // is NOT definitely initialized without an initializer on `best` (matching Rust E0381).
     assert!(
-        !lint_has_uninit(
+        lint_has_uninit(
             "",
             "        let mut first = 0;\n        let best: i16;\n        while ready {\n            if first == 0 {\n                best = n;\n                first = 1;\n            } else if n < best {\n                best = n;\n            }\n        }\n        false"
         ),
-        "loop-carried if/else accumulator must not trigger uninitialized_local_read"
+        "flag-guarded loop-carried accumulator without initializer must report uninitialized_local_read"
     );
 }
 

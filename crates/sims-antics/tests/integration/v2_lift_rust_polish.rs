@@ -149,14 +149,14 @@ fn trees_are_called_by_their_own_name_and_keep_the_id_on_a_clash() {
             &[
                 "fn have_a_meal(&self) {",
                 "if self.check_for_food() {",
-                "fn check_for_food(&self) {",
+                "fn check_for_food(&self) -> bool {",
                 // Two trees share the label: both keep their IDs.
-                "fn open_4302(&self) {",
-                "fn open_4303(&self) {",
+                "fn open_4302(&self) -> bool {",
+                "fn open_4303(&self) -> bool {",
                 "let _ = self.open_4302();",
                 // A builtin's name, and a name the file already uses (the sound), keep theirs.
-                "fn sleep_4304(&self) {",
-                "fn fable_chime_4305(&self) {",
+                "fn sleep_4304(&self) -> bool {",
+                "fn fable_chime_4305(&self) -> bool {",
                 "stack_obj.play_sound(fable_chime);",
             ],
         );

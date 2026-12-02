@@ -541,12 +541,22 @@ mod spellings {
     /// `(header attributes, native body, raw .air body)`.
     fn same_as_raw(pairs: &[(&str, &str, &str)]) {
         for (attrs, native, raw) in pairs {
+            let is_bool = native.contains("return ");
+            let ret = if is_bool { " -> bool" } else { "" };
+            let tail = if is_bool
+                && !native.trim_end().ends_with("return true;")
+                && !native.trim_end().ends_with("return false;")
+            {
+                " return true;"
+            } else {
+                ""
+            };
             let src = format!(
                 r#"object "V2.7 Spellings" {{
     guid: 0x7F40_0701;
     state n: i16;
     state m: i16;
-    #[bhav(id = 4200{attrs})] fn native(&mut self) {{ {native} }}
+    #[bhav(id = 4200{attrs})] fn native(&mut self){ret} {{ {native}{tail} }}
     #[bhav(id = 4201{attrs})] fn raw_form(&mut self) {{ raw {{ {raw} }} }}
 }}
 "#

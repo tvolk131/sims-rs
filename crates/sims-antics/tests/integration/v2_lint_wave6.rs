@@ -579,7 +579,7 @@ fn a_discarded_relationship_write_is_not_sure() {
     }
     let bare = tree(
         "",
-        "        let who: i16 = 0;\n        let n: i16;\n        Rel::from_me().local(who).try_get(&mut n);\n        self.level = n;",
+        "        let who: i16 = 0;\n        #[slot(1)] let n: i16;\n        Rel::from_me().local(who).try_get(&mut n);\n        self.level = n;",
     );
     let discard = bare.replace("Rel::from_me()", "let _ = Rel::from_me()");
     assert_eq!(iff(&bare), iff(&discard));

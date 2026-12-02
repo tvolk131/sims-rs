@@ -43,9 +43,18 @@ fn none(source: &str, rule: &str) {
     );
 }
 
-/// Asserts `source` builds and has exactly one finding of `rule`, at the first `needle`.
+/// Asserts `source` builds (or fails compilation for `uninitialized_local_read`) and has exactly
+/// one finding of `rule`, at the first `needle`.
 fn one(source: &str, rule: &str, needle: &str) -> LintDiagnostic {
-    iff(source);
+    if rule == "uninitialized_local_read" {
+        assert!(
+            sims_antics::compile_v2_source("probe.antics", source, &PackResolverConfig::default())
+                .is_err(),
+            "expected uninitialized_local_read compile error:\n{source}"
+        );
+    } else {
+        iff(source);
+    }
     let found = of(source, rule);
     assert_eq!(found.len(), 1, "{rule} in\n{source}\n{found:#?}");
     assert_eq!(
@@ -395,15 +404,17 @@ fn a_bool_return_inside_a_labelled_block_folds_to_the_same_bytes() {
                 return true;
             }
             return false;";
-    let source = tree(&format!(
-        "        self.n = 1;
+    let source = obj(&format!(
+        "    #[bhav] fn probe(&mut self) -> bool {{\n        self.n = 1;
         'b: {{
             if self.m > 0 {{
                 break 'b;
             }}
             {flagged}
         }}
-        self.n = 2;"
+        self.n = 2;
+        return true;
+    }}"
     ));
     let d = one(&source, "redundant_bool_return", "if stack_obj");
     let fixed = d.suggestion.expect("a suggestion");

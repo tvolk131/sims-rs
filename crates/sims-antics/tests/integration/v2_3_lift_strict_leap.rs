@@ -288,7 +288,7 @@ fn lifecycle_blocks_name_their_locals() {
 }"#;
     for behavioral in [false, true] {
         let (lifted, trees) = lift(source, behavioral);
-        has(&lifted, &["slot_0 = 5;"]);
+        has(&lifted, &["let slot_0: i16 = 5;"]);
         lacks(&lifted, &["local[0]", "raw {"]);
         assert_eq!(tree(&trees, 4096).raw_statements, 0, "{lifted}");
     }

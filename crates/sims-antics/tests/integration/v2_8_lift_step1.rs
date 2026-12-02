@@ -161,7 +161,7 @@ fn a_spelling_given_after_the_lift_converges_keeps_an_identical_trees_pad_bytes(
         r#"object "V2.8 Step1 Late Pads" {
     guid: 0x7E00_0412;
     #[bhav(id = 4300, locals = 10)]
-    fn late(&mut self) {
+    fn late(&mut self) -> bool {
         #[slot(7)] let slot_7: i16;
         #[slot(8)] let slot_8: i16;
         slot_8 = 0;

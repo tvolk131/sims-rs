@@ -40,7 +40,7 @@ fn the_last_layout_anchor_is_written_native_with_keep_layout() {
     // word is not a pin.
     for label in ["", ", label = \"Holds keep_layout\""] {
         let source = format!(
-            "use std::engine::RefreshMode;\nobject \"V2.5 Lift Finale Anchor\" {{\n    guid: 0x7E00_01D1;\n    state n: i16;\n    state m: i16;\n    #[bhav(id = 4200{label}, dead_false = error)] fn t(&mut self, sim: Sim) {{\n        if self.n == 0 {{\n            self.m = 2;\n            raw {{ scope(27, 0) := 1; }}\n            stack_obj.refresh(RefreshMode::Redraw);\n            return true;\n        }} else {{\n            stack_obj.refresh(RefreshMode::Redraw);\n            return true;\n        }}\n    }}\n}}\n"
+            "use std::engine::RefreshMode;\nobject \"V2.5 Lift Finale Anchor\" {{\n    guid: 0x7E00_01D1;\n    state n: i16;\n    state m: i16;\n    #[bhav(id = 4200{label}, dead_false = error)] fn t(&mut self, sim: Sim) -> bool {{\n        if self.n == 0 {{\n            self.m = 2;\n            raw {{ scope(27, 0) := 1; }}\n            stack_obj.refresh(RefreshMode::Redraw);\n            return true;\n        }} else {{\n            stack_obj.refresh(RefreshMode::Redraw);\n            return true;\n        }}\n    }}\n}}\n"
         );
         // Strict only: a behavioral proof does not need the original's nodes, so that lift
         // writes the tree native (tails merged) with no anchor to pin.

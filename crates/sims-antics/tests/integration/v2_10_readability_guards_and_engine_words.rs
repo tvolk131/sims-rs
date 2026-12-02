@@ -55,7 +55,7 @@ mod guard_and_nested_if_collapse {
 object "V2.10 Separate Loop Guards" {
     guid: 0x7E00_0301;
     #[bhav(id = 4300, label = "LoopBreak", locals = 0)]
-    fn loop_break(&mut self) {
+    fn loop_break(&mut self) -> bool {
         loop {
             if temp[0] == 1 {
                 break;
@@ -76,7 +76,7 @@ object "V2.10 Separate Loop Guards" {
     }
 
     #[bhav(id = 4301, label = "LabelBreak", locals = 0)]
-    fn label_break(&mut self) {
+    fn label_break(&mut self) -> bool {
         'outer: loop {
             loop {
                 if temp[0] == 1 {
@@ -96,7 +96,7 @@ object "V2.10 Separate Loop Guards" {
 object "V2.10 Separate Loop Guards" {
     guid: 0x7E00_0301;
     #[bhav(id = 4300, label = "LoopBreak", locals = 0)]
-    fn loop_break(&mut self) {
+    fn loop_break(&mut self) -> bool {
         loop {
             if temp[0] == 1 || temp[1] == 2 {
                 break;
@@ -111,7 +111,7 @@ object "V2.10 Separate Loop Guards" {
     }
 
     #[bhav(id = 4301, label = "LabelBreak", locals = 0)]
-    fn label_break(&mut self) {
+    fn label_break(&mut self) -> bool {
         'outer: loop {
             loop {
                 if temp[0] == 1 || temp[1] == 2 {
@@ -137,7 +137,7 @@ object "V2.10 Separate Loop Guards" {
 object "V2.10 Lift Collapse" {
     guid: 0x7E00_0302;
     #[bhav(id = 4300, label = "GuardChain", locals = 0)]
-    fn guard_chain(&mut self) {
+    fn guard_chain(&mut self) -> bool {
         if temp[0] == 1 {
             return false;
         }
@@ -159,7 +159,7 @@ object "V2.10 Lift Collapse" {
     }
 
     #[bhav(id = 4301, label = "LoopGuards", locals = 0)]
-    fn loop_guards(&mut self) {
+    fn loop_guards(&mut self) -> bool {
         loop {
             temp[2] = 1;
             if temp[0] == 1 {
@@ -226,7 +226,7 @@ object "V2.10 Lift Collapse" {
 object "V2.10 Lint Guards Positive" {
     guid: 0x7E00_0303;
     #[bhav(id = 4300)]
-    fn f(&mut self) {
+    fn f(&mut self) -> bool {
         if temp[0] == 1 {
             return false;
         }
@@ -260,7 +260,7 @@ object "V2.10 Lint Guards Positive" {
 object "V2.10 Lint Guards Negative" {
     guid: 0x7E00_0304;
     #[bhav(id = 4300)]
-    fn f(&mut self) {
+    fn f(&mut self) -> bool {
         // Separated by comment: must not fire.
         if temp[0] == 1 {
             return false;
@@ -310,7 +310,7 @@ object "V2.10 Lint Guards Negative" {
 object "V2.10 Lint Nested Positive" {
     guid: 0x7E00_0305;
     #[bhav(id = 4300)]
-    fn f(&mut self) {
+    fn f(&mut self) -> bool {
         if temp[0] == 1 {
             if temp[1] == 2 {
                 if temp[2] == 3 {
@@ -336,7 +336,7 @@ object "V2.10 Lint Nested Positive" {
 object "V2.10 Lint Nested Negative" {
     guid: 0x7E00_0306;
     #[bhav(id = 4300)]
-    fn f(&mut self) {
+    fn f(&mut self) -> bool {
         // Intervening comment: must not fire.
         if temp[0] == 1 {
             // Explain inner check.
@@ -402,7 +402,7 @@ object "V2.10 Transactional Short Circuit" {
     }
 
     #[bhav(id = 4300, label = "BreakFallback")]
-    fn break_fallback(&mut self) {
+    fn break_fallback(&mut self) -> bool {
         let mut shown: i16 = 0;
         while temp[3] == 0 {
             if some_test() || !(temp[1] == 2 && temp[2] == 3) {
@@ -417,7 +417,7 @@ object "V2.10 Transactional Short Circuit" {
     }
 
     #[bhav(id = 4301, label = "ReturnFallback")]
-    fn return_fallback(&mut self) {
+    fn return_fallback(&mut self) -> bool {
         let mut shown: i16 = 0;
         if some_test() || !(temp[1] == 2 && temp[2] == 3) {
             return false;
@@ -445,7 +445,7 @@ object "V2.10 Transactional Short Circuit" {
 object "V2.10 Cancel Loop Pinned" {
     guid: 0x7E00_0308;
     #[bhav(id = 4300, label = "CancelGuards", locals = 1)]
-    fn cancel_guards(&mut self, sim: Sim) {
+    fn cancel_guards(&mut self, sim: Sim) -> bool {
         for _ in 0..4 cancel_on_abort {
             if temp[0] == 1 {
                 break;
@@ -476,7 +476,7 @@ object "V2.10 Functional Nested" {
         return true;
     }
     #[bhav(id = 4301, label = "RunNested")]
-    fn run_nested(&mut self, sim: Sim) {
+    fn run_nested(&mut self, sim: Sim) -> bool {
         if stack_obj.run_functional(prep) {
             if temp[1] == 2 {
                 temp[2] = 1;
@@ -504,7 +504,7 @@ object "V2.10 Functional Guards" {
         return true;
     }
     #[bhav(id = 4301, label = "RunGuards")]
-    fn run_guards(&mut self, sim: Sim) {
+    fn run_guards(&mut self, sim: Sim) -> bool {
         if stack_obj.run_functional(prep) {
             return true;
         }
@@ -554,7 +554,7 @@ object "V2.10 Last Result VM" {
     }
 
     #[bhav(id = 4300, label = "BreakBeforeFoundAction")]
-    fn break_before_found_action(&mut self, sim: Sim) {
+    fn break_before_found_action(&mut self, sim: Sim) -> bool {
         while temp[5] == 0 {
             if !(temp[0] == 1) || temp[1] == 2 {
                 break;
@@ -566,7 +566,7 @@ object "V2.10 Last Result VM" {
     }
 
     #[bhav(id = 4301, label = "BreakOverwritten", locals = 0)]
-    fn break_overwritten(&mut self, sim: Sim) {
+    fn break_overwritten(&mut self, sim: Sim) -> bool {
         while temp[5] == 0 {
             if !(temp[0] == 1) || temp[1] == 2 {
                 break;
@@ -578,7 +578,7 @@ object "V2.10 Last Result VM" {
     }
 
     #[bhav(id = 4302, label = "BreakNonNegated", locals = 0)]
-    fn break_non_negated(&mut self, sim: Sim) {
+    fn break_non_negated(&mut self, sim: Sim) -> bool {
         while temp[5] == 0 {
             if temp[0] == 1 || temp[1] == 2 {
                 break;
@@ -873,7 +873,7 @@ object "V2.10 Round 2 VM" {
     }
 
     #[bhav(id = 4300, label = "LeadingCallLeaf")]
-    fn leading_call_leaf(&mut self, sim: Sim) {
+    fn leading_call_leaf(&mut self, sim: Sim) -> bool {
         while !(temp[5] == 1) {
             if self.observe(sim) || temp[1] == 2 {
                 break;
@@ -884,7 +884,7 @@ object "V2.10 Round 2 VM" {
     }
 
     #[bhav(id = 4301, label = "TailConditionHelper")]
-    fn tail_condition_helper(&mut self, sim: Sim) {
+    fn tail_condition_helper(&mut self, sim: Sim) -> bool {
         if self.helper(sim) && temp[6] == 9 {
             temp[4] = 1;
         }
@@ -895,7 +895,7 @@ object "V2.10 Round 2 VM" {
     // 3 (Medium #1): Potentially faulting operands (`stack_obj.attr[200]`) and copy-forwarded
     //    `let` before `global[3]` must NOT use the direct `||` loop-jump path.
     #[bhav(id = 4302, label = "FaultingLeaf")]
-    fn faulting_leaf(&mut self, sim: Sim) {
+    fn faulting_leaf(&mut self, sim: Sim) -> bool {
         while temp[5] == 0 {
             if temp[0] == 1 || stack_obj.attr[200] == 2 {
                 break;
@@ -907,7 +907,7 @@ object "V2.10 Round 2 VM" {
     }
 
     #[bhav(id = 4303, label = "FaultingContinuation")]
-    fn faulting_continuation(&mut self, sim: Sim) {
+    fn faulting_continuation(&mut self, sim: Sim) -> bool {
         while temp[5] == 0 {
             if !(temp[0] == 1) || temp[1] == 2 {
                 break;
@@ -1175,7 +1175,7 @@ object "V2.10 Round 2 VM" {
 object "V2.10 Rejected Outer If" {
     guid: 0x7E00_030D;
     #[bhav(id = 4300)]
-    fn f(&mut self) {
+    fn f(&mut self) -> bool {
         if true {
             if temp[0] == 1 {
                 if temp[1] == 2 {
@@ -1207,7 +1207,7 @@ object "V2.10 Rejected Outer If" {
 object "V2.10 Rebased Stmt Marks" {
     guid: 0x7E00_030E;
     #[bhav(id = 4300, context = inherit)]
-    fn f() {
+    fn f() -> bool {
         temp[2] = 1;
         while temp[3] == 0 {
             if temp[0] == 1 || self.attr[0] == 2 {
@@ -1257,7 +1257,7 @@ mod behavioral_negation_flip {
 object "V2.10 Flip Negations" {
     guid: 0x7E00_0310;
     #[bhav(id = 4300, label = "MixedFlips", locals = 1)]
-    fn mixed_flips(&mut self) {
+    fn mixed_flips(&mut self) -> bool {
         raw {
             @n0: expr(temp[6] := 0) -> true: @n2, false: error;
             @n1: expr(temp[6] := 9) -> true: @n2, false: error;
@@ -1343,7 +1343,7 @@ object "V2.10 Settled Gap Flip" {
     guid: 0x7E00_0311;
     impl Object {
         #[id(4097)]
-        fn run(&mut self) {
+        fn run(&mut self) -> bool {
             let mut x: i16 = 0;
             if !(temp[0] > 3) {
                 x = 1;
@@ -1410,7 +1410,7 @@ object "V2.10 Settled Gap Flip" {
 object "V2.10 Keep Identical" {
     guid: 0x7E00_0312;
     #[bhav(id = 4300, label = "ExactTree", locals = 0)]
-    fn exact_tree(&mut self) {
+    fn exact_tree(&mut self) -> bool {
         if !(temp[0] > 3) {
             temp[1] = 1;
         }
@@ -1443,7 +1443,7 @@ mod verified_engine_words {
 object "V2.10 Person Words" {
     guid: 0x7E00_0320;
     #[bhav(id = 4300, label = "CheckWords", locals = 0)]
-    fn check_words(&mut self, sim: Sim) {
+    fn check_words(&mut self, sim: Sim) -> bool {
         if sim.person[37] == 1 {
             temp[0] = 1;
         }
@@ -1495,7 +1495,7 @@ use std::flags::RouteSide;
 object "V2.10 Person Words" {
     guid: 0x7E00_0320;
     #[bhav(id = 4300, label = "CheckWords", locals = 0)]
-    fn check_words(&mut self, sim: Sim) {
+    fn check_words(&mut self, sim: Sim) -> bool {
         if sim.route_side == RouteSide::Front {
             temp[0] = 1;
         }
@@ -1575,7 +1575,7 @@ object "V2.10 Person Words" {
 object "V2.10 Lift RouteSide" {
     guid: 0x7E00_0321;
     #[bhav(id = 4300, label = "RouteSideCheck", locals = 0)]
-    fn route_side_check(&mut self, sim: Sim) {
+    fn route_side_check(&mut self, sim: Sim) -> bool {
         if sim.person[37] == 16 {
             sim.person[73] = 0;
         }
@@ -1639,7 +1639,7 @@ object "V2.10 Lift RouteSide" {
 object "V2.10 Handle And Neighbor Words" {
     guid: 0x7E00_0322;
     #[bhav(id = 4300, label = "HandleWords", locals = 0)]
-    fn handle_words(&mut self, sim: Sim) {
+    fn handle_words(&mut self, sim: Sim) -> bool {
         if me.person[37] == 4 {
             me.person[68] = 0;
         }
@@ -1661,7 +1661,7 @@ use std::flags::RouteSide;
 object "V2.10 Handle And Neighbor Words" {
     guid: 0x7E00_0322;
     #[bhav(id = 4300, label = "HandleWords", locals = 0)]
-    fn handle_words(&mut self, sim: Sim) {
+    fn handle_words(&mut self, sim: Sim) -> bool {
         if me.route_side == RouteSide::Right {
             me.no_room = 0;
         }

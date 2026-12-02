@@ -241,6 +241,43 @@ impl<'a> ObjectEnv<'a> {
         }
     }
 
+    /// Runs the hard definite-initialization check over `stmts` using the enums and user callables
+    /// visible in `(owner_module, allow_local)`.
+    pub(super) fn check_definite_init(
+        &self,
+        stmts: &[V2Stmt],
+        owner_module: &str,
+        allow_local: bool,
+    ) -> Result<()> {
+        let mut enums: BTreeMap<String, Option<Vec<String>>> = BTreeMap::new();
+        if let Some(scope) = self.resolved.module_scopes.get(owner_module) {
+            for (name, (def_mod, decl)) in &scope.enums {
+                let key = format!("enum::{def_mod}::{}", decl.name);
+                if let Some(resolved) = self.all_enums.get(&key) {
+                    enums.insert(
+                        name.clone(),
+                        Some(resolved.variants.keys().cloned().collect()),
+                    );
+                }
+            }
+        }
+        if allow_local {
+            for (name, key) in &self.local_enums {
+                if let Some(resolved) = self.all_enums.get(key) {
+                    enums.insert(
+                        name.clone(),
+                        Some(resolved.variants.keys().cloned().collect()),
+                    );
+                }
+            }
+        }
+        crate::v2::lint::check_stmts_definite_init(stmts, &enums, &|f| {
+            self.lookup_fn(owner_module, f, allow_local).is_some()
+                || (allow_local
+                    && (self.trees.contains_key(f) || self.lifecycle_trees.contains_key(f)))
+        })
+    }
+
     pub(super) fn lookup_bitflags(
         &self,
         owner_module: &str,

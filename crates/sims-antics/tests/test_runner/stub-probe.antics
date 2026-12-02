@@ -25,7 +25,7 @@ object "Stub Probe" {
     }
 
     #[bhav(id = 4400, label = "Ask")]
-    fn ask(&mut self) {
+    fn ask(&mut self) -> bool {
         if g::probe() {
             self.hits += 1;
             return true;
@@ -35,7 +35,7 @@ object "Stub Probe" {
     }
 
     #[bhav(id = 4401, label = "Rated")]
-    fn rated(&self) {
+    fn rated(&self) -> bool {
         if g::rate(self.hits) {
             return true;
         }

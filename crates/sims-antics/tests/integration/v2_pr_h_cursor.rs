@@ -79,7 +79,7 @@ fn for_else_handles_every_object_iterator() {
         ("self.parts()", 3),
     ] {
         let tree = compile_tree(&format!(
-            "#[bhav(id = 4300)] fn scan(&mut self) {{ for candidate in {iter} {{ break; }} else {{ panic!(); }} return true; }}"
+            "#[bhav(id = 4300)] fn scan(&mut self) -> bool {{ for candidate in {iter} {{ break; }} else {{ panic!(); }} return true; }}"
         ));
         let step = tree
             .instructions
@@ -108,7 +108,7 @@ fn for_else_handles_every_object_iterator() {
 fn for_else_can_fall_through_and_continue_skips_it() {
     compare_air(
         r#"#[bhav(id = 4300)]
-fn scan(&mut self) {
+fn scan(&mut self) -> bool {
             for item in lot.objects() {
                 if item == 3 { break; }
                 continue;

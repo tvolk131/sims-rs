@@ -138,6 +138,7 @@ pub(super) fn lower_standalone_tree(
         }
     }
     let must_return = !frame.empty
+        && !frame.no_trailing_return
         && matches!(
             d.ret,
             ReturnAbi::Bool | ReturnAbi::Value { .. } | ReturnAbi::ResultValue { .. }
@@ -150,6 +151,9 @@ pub(super) fn lower_standalone_tree(
                 d.ident
             ),
         ));
+    }
+    if !checking_inherited_sim {
+        env.check_definite_init(&d.body, &t.owner_module, true)?;
     }
     // The check has no source-visible Sim binding. Track any use of an implicit saved self
     // through the usual lowering, but omit the entry save itself. An inherited tree has no
@@ -175,6 +179,11 @@ pub(super) fn lower_standalone_tree(
         ctx.stack_obj_may_be_self = true;
     }
     ctx.tree_display = Some(format!("tree '{}'", d.ident));
+    ctx.return_mode = match &sig.ret {
+        ResolvedReturnAbi::Void => TreeReturnMode::Void,
+        ResolvedReturnAbi::Bool => TreeReturnMode::Bool,
+        _ => TreeReturnMode::Flexible,
+    };
     let explicit = ExplicitStackOps::default().in_stmts(&d.body, env, &t.owner_module, true);
     ctx.reassigns_stack_obj =
         ExplicitStackOps::for_tree().in_stmts(&d.body, env, &t.owner_module, true);
@@ -526,6 +535,7 @@ pub(super) fn emit_guard_tree(
             ctx.emit_return_bool_expr(expr)?;
         }
         GuardBody::Block(stmts) => {
+            env.check_definite_init(stmts, owner_module, true)?;
             ctx.lower_stmts(stmts)?;
             if !stmts_always_return(stmts, env, owner_module, true) {
                 ctx.emit_all_cleanups()?;

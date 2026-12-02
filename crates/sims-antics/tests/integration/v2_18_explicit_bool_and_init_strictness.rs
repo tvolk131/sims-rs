@@ -1,0 +1,719 @@
+//! Integration tests for genuine `void` bare `fn`, explicit `-> bool` on `#[bhav]` and
+//! `impl Object` lifecycle hooks, hard definite-initialization enforcement, sound dead-store
+//! elision vs live `= 0` preservation against Sims 1 `frame_storage` reuse, `separate_let_init`
+//! lint + `--fix`, and decompiler/lifter emission.
+//!
+//! Every object, identifier, string, and GUID (`0x7E18_xxxx`) here is synthetic.
+
+use sims_antics::v2::decompile::{DecompileV2Options, TreeCheck, decompile_iff_to_v2_report};
+use sims_antics::v2::fmt::{format_v2_source, is_v2_formatted};
+use sims_antics::v2::lint::{
+    Applicability, LINT_RULES, LintInput, SEPARATE_LET_INIT, UNINITIALIZED_LOCAL_READ,
+    fix_v2_input, lint_v2_source,
+};
+use sims_antics::v2::{PackResolverConfig, compile_v2_source, expand_v2_source_to_objects};
+use sims_formats::iff::Iff;
+
+fn compile_ok(src: &str) -> sims_antics::CompiledObject {
+    compile_v2_source("v2_18.antics", src, &PackResolverConfig::default())
+        .unwrap_or_else(|e| panic!("expected compile ok, got: {e}\n--- source ---\n{src}"))
+}
+
+fn compile_err(src: &str) -> String {
+    let err = compile_v2_source("v2_18.antics", src, &PackResolverConfig::default())
+        .expect_err(&format!("expected compile error, succeeded:\n{src}"));
+    err.message
+}
+
+fn expand_air(src: &str) -> String {
+    expand_v2_source_to_objects("v2_18.antics", src, &PackResolverConfig::default())
+        .unwrap_or_else(|e| panic!("expected expand ok, got: {e}\n--- source ---\n{src}"))
+        .remove(0)
+        .air_source
+}
+
+fn wrap_obj(members: &str) -> String {
+    format!(
+        "object \"Synth Explicit Strict\" {{\n    guid: 0x7E18_0001;\n    price: 10;\n    state n: i16 = 0;\n    state m: i16 = 0;\n{members}\n}}\n"
+    )
+}
+
+#[test]
+fn void_bare_fn_and_impl_object_hooks_reject_value_returns_and_bool_tests() {
+    // Bare `#[bhav] fn` accepts bare `return;` and rejects any value return.
+    let _ = compile_ok(&wrap_obj(
+        "    #[bhav(id = 4300)]\n    fn work(&mut self) {\n        if self.n > 0 {\n            return;\n        }\n        self.m = 1;\n    }",
+    ));
+    for bad_ret in ["return true;", "return false;", "return self.n > 0;"] {
+        let err = compile_err(&wrap_obj(&format!(
+            "    #[bhav(id = 4300)]\n    fn work(&mut self) {{\n        {bad_ret}\n    }}"
+        )));
+        assert!(
+            err.contains("void tree 'work' cannot return a value"),
+            "bad_ret={bad_ret}: {err}"
+        );
+    }
+
+    // Bare `impl Object` hooks (`init`/`run`/`load`/`reset`/`cleanup`) accept bare `return;`
+    // and reject any value return.
+    for hook in ["init", "run", "load", "reset", "cleanup"] {
+        let _ = compile_ok(&wrap_obj(&format!(
+            "    impl Object {{\n        fn {hook}(&mut self) {{\n            if self.n > 0 {{\n                return;\n            }}\n            self.m = 1;\n        }}\n    }}"
+        )));
+        for bad_ret in ["return true;", "return false;", "return self.n > 0;"] {
+            let err = compile_err(&wrap_obj(&format!(
+                "    impl Object {{\n        fn {hook}(&mut self) {{\n            {bad_ret}\n        }}\n    }}"
+            )));
+            assert!(
+                err.contains(&format!(
+                    "void lifecycle hook '{hook}' cannot return a value"
+                )),
+                "hook={hook} bad_ret={bad_ret}: {err}"
+            );
+        }
+    }
+
+    // Callers of bare void `#[bhav] fn` and bare `impl Object` hooks may call as statements
+    // or `let _ = ...;`, but cannot test or read a boolean outcome.
+    let _ = compile_ok(&wrap_obj(
+        "    impl Object {\n        fn init(&mut self) { self.n = 1; }\n    }\n    #[bhav(id = 4300)]\n    fn helper(&mut self) { self.m = 2; }\n    #[bhav(id = 4301)]\n    fn caller(&mut self) {\n        self.init();\n        let _ = self.init();\n        self.helper();\n        let _ = self.helper();\n    }",
+    ));
+
+    let callee_decls = "    impl Object {\n        fn init(&mut self) { self.n = 1; }\n    }\n    #[bhav(id = 4300)]\n    fn helper(&mut self) { self.m = 2; }\n";
+    for (usage, needle) in [
+        (
+            "if self.helper() { self.m = 1; }",
+            "cannot be used as a condition",
+        ),
+        (
+            "if !self.helper() { self.m = 1; }",
+            "cannot be used as a condition",
+        ),
+        (
+            "while self.helper() { sleep(1); }",
+            "cannot be used as a condition",
+        ),
+        (
+            "if self.helper() && self.n > 0 { self.m = 1; }",
+            "cannot be used as a condition",
+        ),
+        (
+            "if self.n > 0 || self.helper() { self.m = 1; }",
+            "cannot be used as a condition",
+        ),
+        (
+            "self.helper()?;",
+            "'?' needs a call returning 'bool' or 'Result'",
+        ),
+        (
+            "let b: bool = self.helper(); if b { self.m = 1; }",
+            "does not return a value",
+        ),
+        (
+            "if self.init() { self.m = 1; }",
+            "cannot be used as a condition",
+        ),
+        (
+            "self.init()?;",
+            "'?' needs a call returning 'bool' or 'Result'",
+        ),
+        (
+            "let b: bool = self.init(); if b { self.m = 1; }",
+            "does not return a value",
+        ),
+    ] {
+        let err = compile_err(&wrap_obj(&format!(
+            "{callee_decls}    #[bhav(id = 4301)]\n    fn caller(&mut self) {{\n        {usage}\n    }}"
+        )));
+        assert!(err.contains(needle), "usage={usage}: {err}");
+    }
+}
+
+#[test]
+fn explicit_bool_bhav_and_impl_object_hooks_enforce_return_paths() {
+    // Explicit `-> bool` works on `#[bhav] fn` and all 5 `impl Object` hooks, and callers
+    // can test them in every boolean/try/value position.
+    let _ = compile_ok(&wrap_obj(
+        r#"    impl Object {
+        fn init(&mut self) -> bool {
+            self.n = 1;
+            true
+        }
+        fn run(&mut self) -> bool {
+            if self.n == 0 {
+                return false;
+            }
+            return true;
+        }
+        fn load(&mut self) -> bool {
+            self.n > 0
+        }
+        fn reset(&mut self) -> bool {
+            self.n = 0;
+            return true;
+        }
+        fn cleanup(&mut self) -> bool {
+            return self.m == 0;
+        }
+    }
+    #[bhav(id = 4300)]
+    fn check(&self) -> bool {
+        self.n > 0
+    }
+    #[bhav(id = 4301)]
+    fn caller(&mut self) -> bool {
+        self.init()?;
+        if !self.load() || !self.check() {
+            return false;
+        }
+        let ok: bool = self.cleanup();
+        while self.reset() {
+            break;
+        }
+        ok
+    }"#,
+    ));
+
+    // Bare `return;` is rejected inside `-> bool` (`#[bhav]` and `impl Object`).
+    let err = compile_err(&wrap_obj(
+        "    #[bhav(id = 4300)]\n    fn check(&self) -> bool {\n        return;\n    }",
+    ));
+    assert!(err.contains("must return a boolean value"), "{err}");
+    let err = compile_err(&wrap_obj(
+        "    impl Object {\n        fn init(&mut self) -> bool {\n            return;\n        }\n    }",
+    ));
+    assert!(err.contains("must return a boolean value"), "{err}");
+
+    // Missing return on fallthrough path is rejected on both `#[bhav] fn -> bool` and `impl Object`.
+    let err = compile_err(&wrap_obj(
+        "    #[bhav(id = 4300)]\n    fn check(&self) -> bool {\n        if self.n > 0 {\n            return true;\n        }\n    }",
+    ));
+    assert!(err.contains("on all control-flow paths"), "{err}");
+    let err = compile_err(&wrap_obj(
+        "    impl Object {\n        fn load(&mut self) -> bool {\n            if self.n > 0 {\n                return false;\n            }\n        }\n    }",
+    ));
+    assert!(err.contains("on all control-flow paths"), "{err}");
+
+    // Non-`bool` return type on `impl Object` hooks is rejected by the parser.
+    let err = compile_err(&wrap_obj(
+        "    impl Object {\n        fn init(&mut self) -> i16 {\n            return 1;\n        }\n    }",
+    ));
+    assert!(
+        err.contains("lifecycle hook 'init' can only return 'bool'"),
+        "{err}"
+    );
+
+    // `empty` and `no_trailing_return` bypass the trailing-return requirement.
+    let _ = compile_ok(&wrap_obj(
+        "    #[bhav(id = 4300, empty)]\n    fn empty_bool(&self) -> bool {}\n    #[bhav(id = 4301, kind = 4, no_trailing_return)]\n    fn indexed_bool(&mut self) -> bool {\n        raw { expr(my.attr[0] := 1) -> true: true, false: false; }\n    }",
+    ));
+
+    // Template inheritance: base void `init` + child `-> bool` `init` merges cleanly.
+    let inherited = r#"template Base {
+    state a: i16 = 0;
+    impl Object {
+        fn init(&mut self) {
+            self.a = 1;
+        }
+    }
+}
+
+object "Derived Bool Init" from Base {
+    guid: 0x7E18_0002;
+    state b: i16 = 0;
+    impl Object {
+        fn init(&mut self) -> bool {
+            self.b = 2;
+            return true;
+        }
+    }
+    #[bhav(id = 4300)]
+    fn reinit(&mut self) {
+        self.init()?;
+    }
+}
+"#;
+    let _ = compile_ok(inherited);
+}
+
+#[test]
+fn hard_definite_initialization_enforced_across_all_bodies_and_patterns() {
+    // Rejects uninitialized reads in every body kind: #[bhav], impl Object, interaction guard/run,
+    // functional guard/run, object helper fn, and free module fn.
+    let bad_bodies: &[(&str, &str)] = &[
+        (
+            "bhav_partial_if",
+            "    #[bhav(id = 4300)]\n    fn f(&mut self) {\n        let x: i16;\n        if self.n > 0 { x = 1; }\n        self.m = x;\n    }",
+        ),
+        (
+            "bhav_while_zero_trip",
+            "    #[bhav(id = 4300)]\n    fn f(&mut self) {\n        let x: i16;\n        while self.n > 0 { x = 1; self.n -= 1; }\n        self.m = x;\n    }",
+        ),
+        (
+            "bhav_flag_loop_carried",
+            "    #[bhav(id = 4300)]\n    fn f(&mut self) {\n        let mut first: i16 = 0;\n        let best: i16;\n        while self.n > 0 {\n            if first == 0 {\n                best = self.m;\n                first = 1;\n            } else if self.m < best {\n                best = self.m;\n            }\n            self.n -= 1;\n        }\n    }",
+        ),
+        (
+            "bhav_labelled_break_skips_write",
+            "    #[bhav(id = 4300)]\n    fn f(&mut self) {\n        let x: i16;\n        'b: {\n            if self.n > 0 { break 'b; }\n            x = 2;\n        }\n        self.m = x;\n    }",
+        ),
+        (
+            "bhav_user_mut_helper",
+            "    fn put(v: &mut i16) { *v = 5; }\n    #[bhav(id = 4300)]\n    fn f(&mut self) {\n        let x: i16;\n        put(&mut x);\n        self.m = x;\n    }",
+        ),
+        (
+            "bhav_set_to_next_uninit",
+            "    #[bhav(id = 4300)]\n    fn f(&mut self) {\n        let cur: ObjectId;\n        while SetToNext::all().step(&mut cur) { self.m += 1; }\n    }",
+        ),
+        (
+            "bhav_inc_lt_uninit",
+            "    #[bhav(id = 4300)]\n    fn f(&mut self) {\n        let mut i: i16;\n        if inc_lt(&mut i, 5) { self.m = i; }\n    }",
+        ),
+        (
+            "bhav_dec_gt_uninit",
+            "    #[bhav(id = 4300)]\n    fn f(&mut self) {\n        let mut i: i16;\n        if dec_gt(&mut i, 0) { self.m = i; }\n    }",
+        ),
+        (
+            "bhav_defer_early_return_uninit",
+            "    #[bhav(id = 4300)]\n    fn f(&mut self) {\n        let x: i16;\n        defer { self.m = x; }\n        if self.n > 0 { return; }\n        x = 7;\n    }",
+        ),
+        (
+            "bhav_rel_try_get_discarded",
+            "    #[bhav(id = 4300)]\n    fn f(&mut self) {\n        let v: i16;\n        let _ = Rel::from_me().try_get(&mut v);\n        self.m = v;\n    }",
+        ),
+        (
+            "bhav_anim_step_true_edge",
+            "    #[bhav(id = 4300)]\n    fn f(&mut self, sim: Sim) {\n        let ev: i16;\n        if Anim::new(1).step(&mut ev) { self.m = ev; }\n    }",
+        ),
+        (
+            "impl_object_hook",
+            "    impl Object {\n        fn load(&mut self) {\n            let x: i16;\n            self.m = x;\n        }\n    }",
+        ),
+        (
+            "interaction_guard",
+            "    interaction \"Use\" {\n        guard(&self, sim) {\n            let x: i16;\n            return x > 0;\n        },\n        run(&mut self, sim) { self.m = 1; }\n    }",
+        ),
+        (
+            "interaction_run",
+            "    interaction \"Use\" {\n        run(&mut self, sim) {\n            let x: i16;\n            self.m = x;\n        }\n    }",
+        ),
+        (
+            "functional_run",
+            "    functional prep {\n        run(&mut self, sim) {\n            let x: i16;\n            self.m = x;\n        }\n    }",
+        ),
+        (
+            "object_helper_fn",
+            "    fn bad_helper(&mut self) {\n        let x: i16;\n        self.m = x;\n    }\n    #[bhav(id = 4300)]\n    fn f(&mut self) { self.bad_helper(); }",
+        ),
+    ];
+
+    for &(case, members) in bad_bodies {
+        let err = compile_err(&wrap_obj(members));
+        assert!(
+            err.contains("may be read before it is initialized"),
+            "case={case}: expected definite-init error, got: {err}"
+        );
+    }
+
+    // Free module helper function is also checked at declaration time.
+    let free_fn_err = compile_err(
+        "fn free_bad() -> i16 {\n    let x: i16;\n    x\n}\nobject \"Synth Free\" {\n    guid: 0x7E18_0003;\n    #[bhav(id = 4300)]\n    fn f(&mut self) {\n        temp[0] = free_bad();\n    }\n}\n",
+    );
+    assert!(
+        free_fn_err.contains("may be read before it is initialized"),
+        "{free_fn_err}"
+    );
+
+    // Valid definite-init patterns compile cleanly: pure-out builtins, conditional out-params
+    // on their guaranteed edge, exhaustive if/else, closed enum match, for...else, #[slot(N)],
+    // and raw { local[N] } bodies.
+    let valid = r#"enum Mode { Off = 0, Low = 1, High = 2 }
+
+object "Synth Valid Init" {
+    guid: 0x7E18_0004;
+    state mode: Mode = Mode::Off;
+    state n: i16 = 0;
+    state m: i16 = 0;
+
+    #[bhav(id = 4300)]
+    fn good(&mut self, sim: Sim) {
+        // Pure-out builtins
+        let r: i16;
+        random(&mut r, 10);
+        let d1: i16;
+        distance_to(&mut d1, stack_obj);
+        let d2: i16;
+        Distance::to(stack_obj).into(&mut d2);
+        let rel_v: i16;
+        Rel::from_me().get(&mut rel_v);
+        self.m = r + d1 + d2 + rel_v;
+
+        // Conditional pure-out on guaranteed edge
+        let tv: i16;
+        if Rel::from_me().try_get(&mut tv) {
+            self.n = tv;
+        }
+        let ev: i16;
+        while !Anim::new(1).step(&mut ev) {
+            self.n = ev;
+        }
+
+        // Exhaustive if/else and closed enum match
+        let branch: i16;
+        if self.n > 0 {
+            branch = 1;
+        } else {
+            branch = 2;
+        }
+        let matched: i16;
+        match self.mode {
+            Mode::Off => matched = 0,
+            Mode::Low => matched = 1,
+            Mode::High => matched = 2,
+        }
+        self.m = branch + matched;
+
+        // for ... else with no early break
+        let found: i16;
+        for _o in lot.objects() {
+        } else {
+            found = 9;
+        }
+        self.n = found;
+
+        // Pinned frame slot escape hatch
+        #[slot(7)] let pinned: i16;
+        self.m = pinned;
+    }
+}
+"#;
+    let _ = compile_ok(valid);
+}
+
+#[test]
+fn sound_dead_store_elision_drops_overwritten_zero_init_while_preserving_live_zero_init() {
+    // 1. Dead `= 0` overwritten on every branch before any read is soundly elided by
+    //    `opt.rs::drop_dead_local_stores`, producing exact identical bytes to `let mut x: i16;`.
+    let with_zero = wrap_obj(
+        "    #[bhav(id = 4300)]\n    fn f(&mut self) {\n        let mut x: i16 = 0;\n        if self.n > 0 {\n            x = 1;\n        } else {\n            x = 2;\n        }\n        self.m = x;\n    }",
+    );
+    let without_zero = wrap_obj(
+        "    #[bhav(id = 4300)]\n    fn f(&mut self) {\n        let mut x: i16;\n        if self.n > 0 {\n            x = 1;\n        } else {\n            x = 2;\n        }\n        self.m = x;\n    }",
+    );
+    let c_zero = compile_ok(&with_zero);
+    let c_uninit = compile_ok(&without_zero);
+    assert_eq!(
+        c_zero.iff_bytes, c_uninit.iff_bytes,
+        "dead `= 0` overwritten on all paths must be elided cleanly"
+    );
+
+    // 2. Live `= 0` read before any other write MUST be preserved in compiled bytecode because
+    //    Sims 1 VM `push_frame` reuses stale `frame_storage` words rather than zeroing locals.
+    let live_zero = wrap_obj(
+        "    #[bhav(id = 4300)]\n    fn f(&mut self) {\n        let mut count: i16 = 0;\n        while count < 4 {\n            self.m += 1;\n            count += 1;\n        }\n    }",
+    );
+    let air = expand_air(&live_zero);
+    assert!(
+        air.contains("= 0;"),
+        "live `= 0` initializer must remain in lowered AIR:\n{air}"
+    );
+    let compiled = compile_ok(&live_zero);
+    // The BHAV must contain an Expression assigning literal 0 to local[0] (opcode 2, op 5).
+    let has_zero_store = compiled.behaviors[&4300].instructions.iter().any(|ins| {
+        ins.opcode == 2 && ins.operands[5] == 5 && ins.operands[2] == 0 && ins.operands[3] == 0
+    });
+    assert!(
+        has_zero_store,
+        "live `= 0` store must be preserved in BHAV bytecode: {:?}",
+        compiled.behaviors[&4300].instructions
+    );
+}
+
+#[cfg(feature = "vm-replay")]
+#[test]
+fn live_zero_init_survives_polluted_frame_storage_in_sims_vm() {
+    use std::path::Path;
+    use std::process::Command;
+
+    // `pollute` writes non-zero values to local[0..4] and returns, leaving stale non-zero words
+    // in `frame_storage`. `count_loop` then runs in a new frame with `let mut count: i16 = 0;`.
+    // Because live `= 0` is preserved (not unsafely elided), `count_loop` runs all 4 iterations
+    // and sets `self.hits = 4`.
+    let src = r#"object "Frame Storage Probe" {
+    guid: 0x7E18_0005;
+    state hits: i16 = 0;
+
+    #[bhav(id = 4300, label = "Pollute")]
+    fn pollute(&mut self) {
+        let a: i16 = 99;
+        let b: i16 = 88;
+        let c: i16 = 77;
+        let d: i16 = 66;
+        temp[0] = a + b + c + d;
+    }
+
+    #[bhav(id = 4301, label = "CountLoop")]
+    fn count_loop(&mut self) {
+        let mut count: i16 = 0;
+        while count < 4 {
+            self.hits += 1;
+            count += 1;
+        }
+    }
+
+    #[bhav(id = 4302, label = "RunBoth")]
+    fn run_both(&mut self) {
+        self.pollute();
+        self.count_loop();
+    }
+}
+"#;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("v2-18-frame-storage-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    std::fs::write(dir.join("probe.antics"), src).expect("write probe.antics");
+    let spec = r#"[subject]
+antics = "probe.antics"
+
+[sim]
+
+[[test]]
+name = "live zero init ignores stale frame_storage words from prior sibling frame"
+tree = "RunBoth"
+expect = { result = true, attrs = { hits = 4 } }
+"#;
+    let spec_path = dir.join("probe.test.toml");
+    std::fs::write(&spec_path, spec).expect("write probe.test.toml");
+    let out = Command::new(env!("CARGO_BIN_EXE_sims-antics"))
+        .arg("test")
+        .arg(&spec_path)
+        .output()
+        .expect("run sims-antics test");
+    assert!(
+        out.status.success(),
+        "frame_storage VM test failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn separate_let_init_lint_and_autofix_fold_cleanly_with_same_bytes() {
+    assert!(
+        LINT_RULES.iter().any(|r| r.name == SEPARATE_LET_INIT),
+        "separate_let_init must be registered in LINT_RULES"
+    );
+    assert!(
+        LINT_RULES
+            .iter()
+            .any(|r| r.name == UNINITIALIZED_LOCAL_READ),
+        "uninitialized_local_read must remain registered in LINT_RULES"
+    );
+
+    // Positive: plain let, let mut, and #[slot(N)] let all fold with MachineApplicable SameBytes fix.
+    let src = wrap_obj(
+        r#"    #[bhav(id = 4300)]
+    fn fold_me(&mut self) {
+        let a: i16;
+        a = 5;
+        let mut b: i16;
+        b = self.n + a;
+        #[slot(2)] let s: i16;
+        s = 14;
+        b += s;
+        self.m = b;
+    }"#,
+    );
+    let diags = lint_v2_source(&src, "fold.antics").expect("lint ok");
+    let sep: Vec<_> = diags
+        .iter()
+        .filter(|d| d.rule == SEPARATE_LET_INIT)
+        .collect();
+    assert_eq!(
+        sep.len(),
+        3,
+        "expected 3 separate_let_init findings: {diags:#?}"
+    );
+    for d in &sep {
+        assert_eq!(
+            d.fix.as_ref().map(|f| f.applicability),
+            Some(Applicability::MachineApplicable),
+            "{d:#?}"
+        );
+    }
+
+    let fixed = fix_v2_input(&LintInput {
+        name: "fold.antics".to_owned(),
+        source: src.clone(),
+        path: None,
+        pack_dir: None,
+    })
+    .expect("fix ok");
+    assert!(fixed.changed);
+    assert!(
+        fixed.fixed_source.contains("let a: i16 = 5;"),
+        "{}",
+        fixed.fixed_source
+    );
+    assert!(
+        fixed.fixed_source.contains("let mut b: i16 = self.n + a;"),
+        "{}",
+        fixed.fixed_source
+    );
+    assert!(
+        fixed.fixed_source.contains("#[slot(2)] let s: i16 = 14;"),
+        "{}",
+        fixed.fixed_source
+    );
+    assert_eq!(
+        compile_ok(&src).iff_bytes,
+        compile_ok(&fixed.fixed_source).iff_bytes,
+        "separate_let_init autofix must preserve exact IFF bytes"
+    );
+    let after = lint_v2_source(&fixed.fixed_source, "fold.antics").expect("lint after");
+    assert!(
+        after.iter().all(|d| d.rule != SEPARATE_LET_INIT),
+        "no separate_let_init should remain: {after:#?}"
+    );
+
+    // Negative: intervening comment emits warning without destructive autofix (`fix: None`);
+    // intervening statement, compound assign, or self-referential RHS must not trigger at all.
+    let comment_case = wrap_obj(
+        r#"    #[bhav(id = 4300)]
+    fn keep_comment(&mut self) {
+        let a: i16;
+        // comment between decl and init
+        a = 1;
+        self.m = a;
+    }"#,
+    );
+    let _ = compile_ok(&comment_case);
+    let comment_diags = lint_v2_source(&comment_case, "comment.antics").expect("lint comment");
+    let comment_sep: Vec<_> = comment_diags
+        .iter()
+        .filter(|d| d.rule == SEPARATE_LET_INIT)
+        .collect();
+    assert_eq!(comment_sep.len(), 1, "{comment_diags:#?}");
+    assert!(
+        comment_sep[0].fix.is_none(),
+        "intervening comment must suppress autofix: {comment_sep:#?}"
+    );
+
+    let neg = wrap_obj(
+        r#"    #[bhav(id = 4300)]
+    fn keep_separate(&mut self) {
+        let a: i16 = 1;
+        let b: i16;
+        self.n = a;
+        b = 2;
+        #[slot(3)] let c: i16;
+        c = c + 1;
+        #[slot(4)] let d: i16;
+        d += 1;
+        self.m = b + c + d;
+    }"#,
+    );
+    let _ = compile_ok(&neg);
+    let neg_diags = lint_v2_source(&neg, "neg.antics").expect("lint neg");
+    assert!(
+        neg_diags.iter().all(|d| d.rule != SEPARATE_LET_INIT),
+        "negative cases must not trigger separate_let_init: {neg_diags:#?}"
+    );
+}
+
+#[test]
+fn lifter_emits_explicit_bool_void_returns_and_folded_slot_inits_cleanly() {
+    let src = r#"object "Synth Lift Strict" {
+    guid: 0x7E18_0006;
+    price: 25;
+    state level: i16 = 0;
+
+    #[bhav(id = 4300, label = "Is Ready")]
+    fn is_ready(&self) -> bool {
+        if self.level < 3 {
+            return false;
+        }
+        return true;
+    }
+
+    #[bhav(id = 4301, label = "Work", locals = 2)]
+    fn work(&mut self) {
+        #[slot(0)] let s0: i16 = 5;
+        self.level = s0;
+        if self.is_ready() {
+            self.level += 1;
+            return;
+        }
+        let _ = self.is_ready();
+        return;
+    }
+
+    impl Object {
+        fn run(&mut self) {
+            loop {
+                sleep(1);
+                self.work();
+            }
+        }
+    }
+
+    interaction "Use" {
+        autonomy: 10,
+        guard(&self, sim) => self.level < 10,
+        run(&mut self, sim) {
+            self.level += 1;
+        }
+    }
+}
+"#;
+    let compiled = compile_ok(src);
+    let iff = Iff::parse(compiled.iff_bytes).expect("parse iff");
+    for behavioral in [false, true] {
+        let report = decompile_iff_to_v2_report(
+            &iff,
+            &DecompileV2Options {
+                behavioral,
+                ..DecompileV2Options::default()
+            },
+        )
+        .expect("decompile");
+        assert!(
+            report.compiled,
+            "behavioral={behavioral}:\n{}",
+            report.source
+        );
+        assert!(
+            report
+                .trees
+                .iter()
+                .all(|t| matches!(t.check, TreeCheck::Identical | TreeCheck::Equivalent)),
+            "behavioral={behavioral}: {:?}\n{}",
+            report.trees,
+            report.source
+        );
+        assert!(
+            report.source.contains("fn is_ready(&self) -> bool {"),
+            "expected explicit -> bool on is_ready:\n{}",
+            report.source
+        );
+        assert!(
+            report
+                .source
+                .contains("fn can_use(&self, sim: Sim) -> bool {"),
+            "expected explicit -> bool on TTAB guard:\n{}",
+            report.source
+        );
+        assert!(
+            !report.source.contains("let slot_0: i16;\n"),
+            "expected separate let+init to be folded:\n{}",
+            report.source
+        );
+        let formatted = format_v2_source(&report.source).expect("fmt");
+        assert!(is_v2_formatted(&formatted).expect("is_v2_formatted"));
+        let diags = lint_v2_source(&formatted, "lifted.antics").expect("lint");
+        assert!(
+            diags.is_empty(),
+            "expected 0 lint warnings on lifted output (behavioral={behavioral}): {diags:#?}\n{formatted}"
+        );
+    }
+}

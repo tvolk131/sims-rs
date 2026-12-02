@@ -187,11 +187,6 @@ pub(super) fn resolve_tree_sigs(
             d.span,
         )?;
         sig.receiver = d.receiver;
-        // A tree without `->` is a plain SimAntics check/action tree: it exits true/false
-        // (`return true;` by default), so callers may test it like a `-> bool` tree.
-        if sig.ret == ResolvedReturnAbi::Void {
-            sig.ret = ResolvedReturnAbi::Bool;
-        }
         let positional = sig
             .params
             .iter()

@@ -336,13 +336,13 @@ fn a_fixed_frame_takes_let_else() {
         let source = fixed(
             header,
             &format!(
-                "{before}        if !globals::take_elapsed_periods(20) {{\n            return true;\n        }}\n        sim.person[28] -= temp[0];"
+                "{before}        if !globals::take_elapsed_periods(20) {{\n            return;\n        }}\n        sim.person[28] -= temp[0];"
             ),
         );
         let rewritten = fixed(
             header,
             &format!(
-                "{before}        let Some(periods) = globals::take_elapsed_periods(20) else {{\n            return true;\n        }};\n        sim.person[28] -= periods;"
+                "{before}        let Some(periods) = globals::take_elapsed_periods(20) else {{\n            return;\n        }};\n        sim.person[28] -= periods;"
             ),
         );
         if_let_rewrite(
@@ -374,7 +374,7 @@ fn a_fixed_frame_takes_if_let() {
 
 #[test]
 fn a_fixed_frame_that_must_keep_the_copy_has_no_finding() {
-    let manual = "        if !globals::take_elapsed_periods(20) {\n            return true;\n        }\n        sim.person[28] -= temp[0];";
+    let manual = "        if !globals::take_elapsed_periods(20) {\n            return;\n        }\n        sim.person[28] -= temp[0];";
     for source in [
         // A kept layout or an indexed tree keeps the copy, which the frame cannot hold.
         fixed(&format!("{LOCALS_0}, keep_layout"), manual),
@@ -395,7 +395,7 @@ fn a_fixed_frame_renames_only_the_reads_before_the_temp_changes() {
     // A call between the reads may write `temp[0]`: only the first read is the value.
     let body = |head: &str, first: &str, close: &str| {
         format!(
-            "        {head} {{\n            return true;\n        }}{close}\n        self.n = {first};\n        globals::idle_ticks(1)?;\n        sim.person[28] -= temp[0];"
+            "        {head} {{\n            return;\n        }}{close}\n        self.n = {first};\n        globals::idle_ticks(1)?;\n        sim.person[28] -= temp[0];"
         )
     };
     let source = fixed(

@@ -112,7 +112,7 @@ fn a_read_of_an_unwritten_out_operand_keeps_the_entry_save() {
         &obj(r#"    #[bhav]
     fn t(&mut self, sim: Sim) {
         let a: i16;
-        let ev: i16;
+        #[slot(2)] let ev: i16;
         random(&mut a, 10);
         stack_obj = sim.container;
         stack_obj.attr[0] = a;
@@ -122,7 +122,7 @@ fn a_read_of_an_unwritten_out_operand_keeps_the_entry_save() {
     #[bhav]
     fn u(&mut self, sim: Sim) {
         let a: i16;
-        let ev: i16;
+        #[slot(2)] let ev: i16;
         random(&mut a, 10);
         stack_obj = sim.container;
         stack_obj.attr[0] = a;
@@ -132,7 +132,7 @@ fn a_read_of_an_unwritten_out_operand_keeps_the_entry_save() {
     #[bhav]
     fn v(&mut self, sim: Sim) {
         let a: i16;
-        let ev: i16;
+        #[slot(2)] let ev: i16;
         random(&mut a, 10);
         stack_obj = sim.container;
         stack_obj.attr[0] = a;
@@ -146,7 +146,8 @@ fn a_read_of_an_unwritten_out_operand_keeps_the_entry_save() {
     for name in ["t", "u", "v"] {
         let body = tree(&air, name);
         assert!(
-            body.contains("let __self_obj = stack_obj;"),
+            (body.contains("let __self_obj = stack_obj;")
+                || body.contains("local[0] := stack_obj;")),
             "{name}:\n{body}"
         );
     }
@@ -303,13 +304,13 @@ fn return_compare_keeps_its_operator() {
     let air = expand(
         "ret.antics",
         &obj(r#"    #[bhav]
-    fn a(&mut self) { return self.n == 1; }
+    fn a(&mut self) -> bool { return self.n == 1; }
     #[bhav]
-    fn b(&mut self) { return self.n != 1; }
+    fn b(&mut self) -> bool { return self.n != 1; }
     #[bhav]
-    fn c(&mut self) { return !(self.n == 1); }
+    fn c(&mut self) -> bool { return !(self.n == 1); }
     #[bhav]
-    fn d(&mut self) { if self.n != 1 { return true; } return false; }"#),
+    fn d(&mut self) -> bool { if self.n != 1 { return true; } return false; }"#),
     );
     assert!(tree(&air, "a").contains("if my.attr[0] == 1 {"));
     assert!(tree(&air, "b").contains("if my.attr[0] != 1 {"));
@@ -386,7 +387,7 @@ fn specialize_label_with_a_statement_between() {
     let air = expand(
         "spec_label.antics",
         &obj(r#"    #[bhav]
-    fn label(&mut self, spell: i16) {
+    fn label(&mut self, spell: i16) -> bool {
         const LABEL = match spell {
             1 => 13,
             2 => 14,
@@ -423,7 +424,7 @@ fn specialize_a_tuple_into_a_two_statement_tail() {
     let air = expand(
         "spec_tuple.antics",
         &obj(r#"    #[bhav]
-    fn odds(&mut self, sim: Sim) {
+    fn odds(&mut self, sim: Sim) -> bool {
         const (WEAR, ODDS) = if self.n == 1 {
             (10, 100)
         } else if self.n == 2 {
@@ -496,7 +497,7 @@ fn specialize_regions_patterns_and_nesting() {
         "spec_regions.antics",
         &obj(r#"    const LOW = 1;
     #[bhav]
-    fn t(&mut self, k: i16) {
+    fn t(&mut self, k: i16) -> bool {
         const BASE = match k {
             1 => 10,
             _ => 20,
@@ -507,7 +508,7 @@ fn specialize_regions_patterns_and_nesting() {
         return true;
     }
     #[bhav]
-    fn u(&mut self, k: i16) {
+    fn u(&mut self, k: i16) -> bool {
         const PICK = match k {
             0 => LOW,
             _ => 2,
@@ -525,7 +526,7 @@ fn specialize_regions_patterns_and_nesting() {
         return true;
     }
     #[bhav]
-    fn w(&mut self, k: i16) {
+    fn w(&mut self, k: i16) -> bool {
         const UNUSED = match k {
             0 => 1,
             _ => return false,
@@ -612,7 +613,7 @@ fn specialize_rejects_unsound_bindings() {
         expect_err(
             name,
             &obj(&format!(
-                "    #[bhav] fn t(&mut self, k: i16) {{ {body} return true; }}"
+                "    #[bhav] fn t(&mut self, k: i16) -> bool {{ {body} return true; }}"
             )),
             needle,
         );
@@ -623,7 +624,7 @@ fn specialize_rejects_unsound_bindings() {
 #[test]
 fn specialize_survives_fmt_and_lint() {
     let src = obj(r#"    #[bhav]
-    fn label(&mut self, spell: i16) {
+    fn label(&mut self, spell: i16) -> bool {
         const LABEL = match spell {
             1 => 13,
             _ => return false,

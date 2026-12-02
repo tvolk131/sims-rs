@@ -119,8 +119,18 @@ pub fn lower_resolved_module(resolved: &ResolvedModule) -> Result<Vec<ExpandedV2
 
 fn lower_resolved_module_on_stack(resolved: &ResolvedModule) -> Result<Vec<ExpandedV2Object>> {
     for scope in resolved.module_scopes.values() {
+        let mut enums: BTreeMap<String, Option<Vec<String>>> = BTreeMap::new();
+        for (name, (_, decl)) in &scope.enums {
+            enums.insert(
+                name.clone(),
+                Some(decl.variants.iter().map(|v| v.name.clone()).collect()),
+            );
+        }
         for (_, fn_decl) in scope.functions.values() {
             validate_helper_self_usage(fn_decl, false)?;
+            crate::v2::lint::check_stmts_definite_init(&fn_decl.body, &enums, &|f| {
+                scope.functions.contains_key(f)
+            })?;
         }
         for (_, tpl) in scope.templates.values() {
             for m in &tpl.members {
@@ -146,7 +156,9 @@ fn lower_resolved_module_on_stack(resolved: &ResolvedModule) -> Result<Vec<Expan
 #[derive(Debug, Clone)]
 struct OwnedStmtBlock {
     owner_module: String,
+    span: Span,
     receiver: SelfReceiver,
+    returns_bool: bool,
     stmts: Vec<V2Stmt>,
 }
 
@@ -878,6 +890,16 @@ impl ScopeFrame {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TreeReturnMode {
+    /// Bare `#[bhav] fn` or bare `impl Object` hook: `return;` allowed, `return expr;` rejected.
+    Void,
+    /// Explicit `-> bool` `#[bhav] fn` or `impl Object` hook: `return <bool>;` required, bare `return;` rejected.
+    Bool,
+    /// `-> Result`, `interaction` `run`, `functional` `run`, `guard`: both `return;` and `return <bool>;` allowed.
+    Flexible,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum FnReturnKind {
     Void,
@@ -1048,6 +1070,8 @@ struct TreeLowerer<'a> {
     /// Non-`None` when lowering a body that returns a value in `temp[N]` (typed
     /// `functional kind(...) -> T` or a standalone `#[bhav] fn .. -> T` with `#[ret(temp = N)]`).
     value_return: Option<ValueReturnAbi>,
+    /// Return-statement contract for the enclosing tree (`Void` / `Bool` / `Flexible`).
+    return_mode: TreeReturnMode,
     /// The body being written.
     em: mir::Emitter,
     /// `raw { .. }` blocks lowered so far (trial and discarded lowerings included): a

@@ -39,6 +39,7 @@ impl<'a> TreeLowerer<'a> {
             sets_stack_obj: false,
             used_saved_stack_obj: false,
             value_return: None,
+            return_mode: TreeReturnMode::Flexible,
             em: mir::Emitter::new(1),
             raw_blocks: 0,
             next_id: 0,

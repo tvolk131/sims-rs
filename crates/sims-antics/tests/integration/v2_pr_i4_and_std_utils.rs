@@ -421,7 +421,7 @@ object "Std Utils Probe" {
     }
 
     #[bhav(id = 4404, label = "Chance")]
-    fn do_chance(&mut self) {
+    fn do_chance(&mut self) -> bool {
         return chance_percent(self.a);
     }
 
@@ -992,7 +992,7 @@ object "Pr I4 Tail" {
     state n: i16;
     {main}
     #[bhav(id = 4200, args = 1, locals = 1)]
-    fn open_door(&mut self, sim: Sim, event: i16) {{ self.n = event; }}
+    fn open_door(&mut self, sim: Sim, event: i16) -> bool {{ self.n = event; return true; }}
     #[bhav(id = 4201)]
     fn plain(&mut self, sim: Sim) {{ self.n = 3; }}
     #[bhav(id = 4202, context = inherit, locals = 1)]
@@ -1128,7 +1128,7 @@ object "Pr I4 Tail" {
         #[test]
         fn a_lowering_shaped_raw_block_leaves_the_tree_to_the_optimizer() {
             let canon = |t: &str| t.split_whitespace().collect::<String>();
-            let extra = "    #[bhav(id = 4200)] fn p(&mut self, sim: Sim) { }";
+            let extra = "    #[bhav(id = 4200)] fn p(&mut self, sim: Sim) -> bool { return true; }";
             for (raw, structured) in [
                 (
                     "raw { if !call 4200(temps) { // a comment\n return error; } }",

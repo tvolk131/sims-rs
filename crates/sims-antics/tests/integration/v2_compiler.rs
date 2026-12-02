@@ -6858,7 +6858,7 @@ object "Interop Lamp" {
     }
 
     #[bhav(id = 4143, label = "CT - Is Fridge")]
-    fn ct_is_fridge(&mut self) {
+    fn ct_is_fridge(&mut self) -> bool {
         return true;
     }
 
@@ -7205,7 +7205,7 @@ object "Interop Review" {
         return 0;
     }
     #[bhav(label = "Check")]
-    fn chk(&mut self) {
+    fn chk(&mut self) -> bool {
         let error = false;
         return error;
     }
@@ -7231,7 +7231,7 @@ object "Interop Review" {
 
     // `cond?;` always takes the error exit, even with a local named `error` in scope.
     #[bhav(id = 4212, label = "Try Err")]
-    fn try_err(&mut self, sim: Sim) {
+    fn try_err(&mut self, sim: Sim) -> bool {
         let error = true;
         defer {
             self.cleaned2 += 1;
@@ -7410,7 +7410,7 @@ fn maxis_interop_negative_diagnostics() {
     expect_err(
         "sim_tree_ctx.antics",
         &obj(
-            "    #[bhav] fn t(&mut self, sim: Sim) { return true; }\n    impl Object { fn init(&mut self) { self.t(); } }",
+            "    #[bhav] fn t(&mut self, sim: Sim) -> bool { return true; }\n    impl Object { fn init(&mut self) { self.t(); } }",
         ),
         "Sim-on-object context",
     );
@@ -7435,7 +7435,7 @@ fn maxis_interop_negative_diagnostics() {
     );
     expect_err(
         "tree_builtin.antics",
-        &obj("    #[bhav] fn sleep(&mut self) { return true; }"),
+        &obj("    #[bhav] fn sleep(&mut self) -> bool { return true; }"),
         "shadows the built-in",
     );
     expect_err(
@@ -7474,7 +7474,8 @@ fn maxis_interop_negative_diagnostics() {
     let mut cfg = PackResolverConfig::default();
     cfg.virtual_modules.insert(
         "test_pack::base".to_owned(),
-        "pub template Base {\n    #[bhav] fn check(&mut self) { return false; }\n}\n".to_owned(),
+        "pub template Base {\n    #[bhav] fn check(&mut self) -> bool { return false; }\n}\n"
+            .to_owned(),
     );
     let src = "use test_pack::base::Base;\nfn check() -> bool { return true; }\nobject \"Derived\" from Base {\n    guid: 0x7F30_0021;\n    state x: i16;\n    impl Object { fn init(&mut self) { if check() { self.x = 1; } } }\n}\n";
     let err = compile_v2_source("derived.antics", src, &cfg).expect_err("shadowed helper");
@@ -7721,11 +7722,11 @@ object "Shape Probe" {
     }
 
     #[bhav(id = 4096, label = "Pinned")]
-    fn pinned(&mut self) {
+    fn pinned(&mut self) -> bool {
         return true;
     }
     #[bhav(label = "Helper")]
-    fn helper(&mut self) {
+    fn helper(&mut self) -> bool {
         return true;
     }
     #[bhav(label = "Framed", args = 3, locals = 2, format = 0x8002, revision = 5)]
@@ -7734,7 +7735,7 @@ object "Shape Probe" {
     }
 
     #[bhav(id = 4200, label = "Builtins")]
-    fn builtins(&mut self, sim: Sim) {
+    fn builtins(&mut self, sim: Sim) -> bool {
         let icon: i16 = 0;
         let ev: i16;
         PushInteraction::new(2, 1).priority(50).flags(4).icon(icon).run();
@@ -7780,7 +7781,8 @@ object "Shape Probe" {
         sim.person[40] = 3;
         refresh(sim, 0);
         random(&mut self.n, global[3]);
-    }
+            return true;
+}
 
     #[bhav(id = 4204, label = "Spawn Stack")]
     fn spawn_stack(&mut self, sim: Sim) {
@@ -7897,7 +7899,7 @@ object "Shadow" {
         self.n = x;
     }
     #[bhav(label = "Grab")]
-    fn grab(&mut self) {
+    fn grab(&mut self) -> bool {
         return true;
     }
     impl Object {
@@ -9432,7 +9434,7 @@ object "Gap Probe F" {
     }
 
     #[bhav(id = 4301, label = "Shelf")]
-    fn shelf(&mut self, sim: Sim) {
+    fn shelf(&mut self, sim: Sim) -> bool {
         let Some(t) = find_best_object(prep) else {
             self.ran = -1;
             return false;
@@ -9442,7 +9444,8 @@ object "Gap Probe F" {
         } else {
             self.ran = 2;
         }
-    }
+            return true;
+}
 
     #[bhav(id = 4302, label = "Stepper")]
     fn stepper(&mut self, sim: Sim) {
@@ -9467,7 +9470,7 @@ object "Gap Probe F" {
     }
 
     #[bhav(id = 4305, label = "Waves", locals = 0, kind = 3)]
-    fn waves(&mut self, sim: Sim) {
+    fn waves(&mut self, sim: Sim) -> bool {
         Anim::new(3).event_local(21).play();
         return true;
     }
@@ -9834,27 +9837,31 @@ fn pr_f_review_regressions_lower_soundly() {
     let t = tree_of(
         "sprite_scope.antics",
         &obj(
-            "    #[bhav(id = 4300)] fn t(&mut self, sim: Sim) { stack_obj = sim; temp[0] = 0; stack_obj.sprite_flags[0] = 1; return true; }",
+            "    #[bhav(id = 4300)] fn t(&mut self, sim: Sim) -> bool { stack_obj = sim; temp[0] = 0; stack_obj.sprite_flags[0] = 1; return true; }",
         ),
         4300,
     );
     assert!(t.contains("stack_obj := my.id;"), "{t}");
 
-    // A pinned push of a local read before any write keeps the copy into the pin slot.
-    let t = tree_of(
+    // An uninitialized local read in a pinned push is now rejected by strict definite-init.
+    let err = sims_antics::v2::expand_v2_source_to_objects(
         "pin_uninit.antics",
         &obj(
             "    #[bhav(id = 4300)] fn t(&mut self, sim: Sim) { let o: ObjectId; PushInteraction::new(0, o).priority(2).icon(o).run(); }",
         ),
-        4300,
+        &PackResolverConfig::default(),
+    )
+    .expect_err("uninitialized o must be rejected by definite-init");
+    assert!(
+        err.message.contains("may be read before it is initialized"),
+        "{err}"
     );
-    assert!(t.contains("local[0] := "), "{t}");
 
     // The entry save is not forwarded into a local-slot operand.
     let t = tree_of(
         "icon_forward.antics",
         &obj(
-            "    #[bhav(id = 4300)] fn t(&mut self, sim: Sim) { PushInteraction::new(0, 0).priority(2).icon(self).run(); stack_obj = sim; return true; }",
+            "    #[bhav(id = 4300)] fn t(&mut self, sim: Sim) -> bool { PushInteraction::new(0, 0).priority(2).icon(self).run(); stack_obj = sim; return true; }",
         ),
         4300,
     );
@@ -9864,7 +9871,7 @@ fn pr_f_review_regressions_lower_soundly() {
     tree_of(
         "frame_comment.antics",
         &obj(
-            "    #[bhav(id = 4300, locals = 0)] fn t(&mut self) {\n        raw { /* local[0] is unused */ }\n        Anim::new(3).event_local(1).play();\n        return true;\n    }",
+            "    #[bhav(id = 4300, locals = 0)] fn t(&mut self) -> bool {\n        raw { /* local[0] is unused */ }\n        Anim::new(3).event_local(1).play();\n        return true;\n    }",
         ),
         4300,
     );
@@ -9883,7 +9890,7 @@ fn pr_f_review_regressions_lower_soundly() {
     let err = compile_v2_source(
         "event_local_sleep.antics",
         &obj(
-            "    #[bhav(id = 4300, locals = 0)] fn t(&mut self, sim: Sim) { Anim::new(3).event_local(1).play(); sleep(1); return true; }",
+            "    #[bhav(id = 4300, locals = 0)] fn t(&mut self, sim: Sim) -> bool { Anim::new(3).event_local(1).play(); sleep(1); return true; }",
         ),
         &cfg,
     )
@@ -9901,7 +9908,7 @@ fn pr_f_review_regressions_lower_soundly() {
         tree_of(
             "event_local_dead.antics",
             &obj(&format!(
-                "    #[bhav(id = 4300, locals = 0)] fn t(&mut self, sim: Sim) {{ {body} }}"
+                "    #[bhav(id = 4300, locals = 0)] fn t(&mut self, sim: Sim) -> bool {{ {body} }}"
             )),
             4300,
         );
@@ -9910,7 +9917,7 @@ fn pr_f_review_regressions_lower_soundly() {
     let err = compile_v2_source(
         "event_local_decl.antics",
         &obj(
-            "    #[bhav(id = 4300, locals = 0)] fn t(&mut self) { raw { local scratch; } Anim::new(3).event_local(0).play(); return true; }",
+            "    #[bhav(id = 4300, locals = 0)] fn t(&mut self) -> bool { raw { local scratch; } Anim::new(3).event_local(0).play(); return true; }",
         ),
         &cfg,
     )

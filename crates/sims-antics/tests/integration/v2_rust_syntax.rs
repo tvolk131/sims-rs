@@ -739,7 +739,7 @@ fn me_text_drops_an_entry_save_that_moves_no_named_local() {
         |air: &str| air.contains("let __self_obj = stack_obj;") || air.contains("] := stack_obj;");
     // `n` is pinned below the save, so dropping the save moves no named local.
     let pinned = r#"    #[bhav]
-    fn a(&mut self, sim: Sim) {
+    fn a(&mut self, sim: Sim) -> bool {
         #[slot(0)] let n: i16;
         random(&mut n, 4)?;
         if !SetToNext::guid(0x7F40_0A21).step(&mut stack_obj) {
@@ -747,6 +747,7 @@ fn me_text_drops_an_entry_save_that_moves_no_named_local() {
         }
         stack_obj.attr[0] = n;
         Dialog::ok(NOTES[0], NOTES[1]).show();
+        return true;
     }"#;
     for message in ["Hello $Me", "$Me rolled $Local:0"] {
         let air = air_with_message(message, pinned);
@@ -764,26 +765,28 @@ fn me_text_drops_an_entry_save_that_moves_no_named_local() {
     }
     // `n` declared after the save would move down a word.
     let moving = r#"    #[bhav]
-    fn a(&mut self, sim: Sim) {
+    fn a(&mut self, sim: Sim) -> bool {
         if !SetToNext::guid(0x7F40_0A21).step(&mut stack_obj) {
             return false;
         }
         let n = sim.person[3];
         stack_obj.attr[0] = n;
         Dialog::ok(NOTES[0], NOTES[1]).show();
+        return true;
     }"#;
     let air = air_with_message("Hello $Me", moving);
     assert!(saves(&air), "{air}");
     // `.air` keeps `param[0]` around an `idle` in the word after the named locals, which
     // dropping the save would move.
     let scratch = r#"    #[bhav(args = 1)]
-    fn a(&mut self, sim: Sim) {
+    fn a(&mut self, sim: Sim) -> bool {
         if !SetToNext::guid(0x7F40_0A21).step(&mut stack_obj) {
             return false;
         }
         stack_obj.attr[0] = param[0];
         sleep(1);
         Dialog::ok(NOTES[0], NOTES[1]).show();
+        return true;
     }"#;
     let air = air_with_message("Hello $Me", scratch);
     assert!(saves(&air), "{air}");

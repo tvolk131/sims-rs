@@ -68,14 +68,15 @@ const SAVE: &str = "let __self_obj = stack_obj;";
 /// and never reads `self` afterwards, with a dialog and one unpinned local declared after the
 /// save (so dropping the save moves it from word 1 to word 0).
 const DIALOG_TREE: &str = r#"    #[bhav]
-    fn a(&mut self, sim: Sim) {
+    fn a(&mut self, sim: Sim) -> bool {
         if !SetToNext::guid(0x7F40_0903).step(&mut stack_obj) {
             return false;
         }
         let n = sim.person[3];
         stack_obj.attr[0] = n;
         Dialog::ok(NOTES[0], NOTES[1]).show();
-    }"#;
+            return true;
+}"#;
 
 /// The unread entry save of a dialog tree drops when no string of the object can read a frame
 /// word, and when the words its strings read keep their occupants.
@@ -87,21 +88,22 @@ fn dialog_entry_save_drops_when_no_text_reads_a_moved_word() {
     }
     // Every named local pinned: dropping the save moves no word that `$Local:1` reads.
     let pinned = r#"    #[bhav]
-    fn a(&mut self, sim: Sim) {
+    fn a(&mut self, sim: Sim) -> bool {
         #[slot(1)] let n = sim.person[3];
         if !SetToNext::guid(0x7F40_0903).step(&mut stack_obj) {
             return false;
         }
         stack_obj.attr[0] = n;
         Dialog::ok(NOTES[0], NOTES[1]).show();
-    }"#;
+            return true;
+}"#;
     let air = expand("save_pinned.antics", &obj("Was $Local:1", pinned));
     assert!(!tree(&air, "a").contains(SAVE), "{air}");
     // The save is the highest word (after the pinned `n`), and the text reads only the word
     // below it: dropping it moves nothing. (`random_into` is not an Expression, so ordinary
     // dead-store elimination does not drop the save first.)
     let highest = r#"    #[bhav]
-    fn a(&mut self, sim: Sim) {
+    fn a(&mut self, sim: Sim) -> bool {
         #[slot(0)] let n: i16;
         random(&mut n, 4)?;
         if !SetToNext::guid(0x7F40_0903).step(&mut stack_obj) {
@@ -109,7 +111,8 @@ fn dialog_entry_save_drops_when_no_text_reads_a_moved_word() {
         }
         stack_obj.attr[0] = n;
         Dialog::ok(NOTES[0], NOTES[1]).show();
-    }"#;
+            return true;
+}"#;
     let air = expand("save_highest.antics", &obj("Was $Local:0", highest));
     assert!(!tree(&air, "a").contains(SAVE), "{air}");
 }
@@ -142,7 +145,7 @@ fn random_into_a_constant_range_defines_its_destination() {
     // (The raw statement keeps ordinary dead-store elimination from dropping the save before
     // the analysis sees it.)
     let members = r#"    #[bhav]
-    fn a(&mut self, sim: Sim) {
+    fn a(&mut self, sim: Sim) -> bool {
         let n: i16;
         raw { temp[7] := 0; }
         stack_obj = 0;
@@ -151,13 +154,14 @@ fn random_into_a_constant_range_defines_its_destination() {
         }
         random(&mut n, LIMIT)?;
         stack_obj.attr[0] = n;
-    }
+            return true;
+}
     const LIMIT = 6;"#;
     let air = expand("random_range.antics", &obj("Plain", members));
     assert!(!tree(&air, "a").contains(SAVE), "{air}");
     // A BCON range stays a `bcon[..]` cell in `.air`.
     let members = r#"    #[bhav]
-    fn a(&mut self, sim: Sim) {
+    fn a(&mut self, sim: Sim) -> bool {
         let n: i16;
         raw { temp[7] := 0; }
         stack_obj = 0;
@@ -166,7 +170,8 @@ fn random_into_a_constant_range_defines_its_destination() {
         }
         random(&mut n, Limits.draw)?;
         stack_obj.attr[0] = n;
-    }
+            return true;
+}
     #[bcon(id = 4097, label = "Limits")]
     mod Limits { const draw: i16 = 6; }"#;
     let air = expand("random_bcon.antics", &obj("Plain", members));
@@ -181,14 +186,15 @@ fn ignored_local_bytes_reserve_no_frame_word() {
     let src = obj(
         "Plain",
         r#"    #[bhav(id = 4300)]
-    fn a(&mut self, sim: Sim) {
+    fn a(&mut self, sim: Sim) -> bool {
         let n = sim.person[3];
         if !CreateObject::new(0x7F40_0901).at(off_lot).flags(1).spawn_into_stack() {
             return false;
         }
         Rel::from_me().get(&mut n);
         stack_obj.attr[0] = n;
-    }
+            return true;
+}
     #[bhav(id = 4301)]
     fn b(&mut self, sim: Sim) {
         let who: i16;
@@ -216,7 +222,7 @@ fn inherit_check_compares_after_canonical_local_names() {
     let src = obj(
         "Plain",
         r#"    #[bhav(context = inherit)]
-    fn walk() {
+    fn walk() -> bool {
         for p in lot.sims() {
             if !(p == me.data[11]) {
                 if p.kind == 1 {
@@ -242,7 +248,7 @@ fn inherit_check_points_at_the_differing_statement() {
     guid: 0x7F40_0902;
     const ding: Sound = Sound::preset("ui_click");
     #[bhav(context = inherit)]
-    fn beep() {
+    fn beep() -> bool {
         me.data[3] = 1;
         if me.data[4] == 2 {
             play_sound(ding);
@@ -325,6 +331,8 @@ fn inlined_out_operand_locals_share_across_copies_only() {
 /// copies do not share a word.
 #[test]
 fn out_operand_locals_read_first_do_not_share() {
+    // Reading an uninitialized local inside a helper before `random(&mut ev, k)` is now
+    // rejected at compile time by strict definite-initialization.
     let src = obj(
         "Plain",
         r#"    fn peek(&mut self, k: i16) {
@@ -339,9 +347,16 @@ fn out_operand_locals_read_first_do_not_share() {
         self.peek(3);
     }"#,
     );
-    let air = expand("inline_read_first.antics", &src);
-    let body = tree(&air, "a");
-    assert_eq!(body.matches("let __inline_v_ev_").count(), 2, "{body}");
+    let err = sims_antics::v2::expand_v2_source_to_objects(
+        "inline_read_first.antics",
+        &src,
+        &PackResolverConfig::default(),
+    )
+    .expect_err("uninitialized helper local read must fail compilation");
+    assert!(
+        err.message.contains("may be read before it is initialized"),
+        "{err}"
+    );
 }
 
 /// A Sim tree that moves the cursor selects `self` through the entry object everywhere, as on
@@ -352,12 +367,13 @@ fn self_is_switched_to_before_the_first_cursor_move() {
     let src = obj(
         "Plain",
         r#"    #[bhav(locals = 3)]
-    fn a(&mut self, sim: Sim) {
+    fn a(&mut self, sim: Sim) -> bool {
         if temp[0] == 0 { return true; }
         if self.data[10000] == 1 { return true; }
         SetToNext::all().step(&mut stack_obj);
         raw { const K = 7; temp[2] := K; }
-    }"#,
+            return true;
+}"#,
     );
     let air = expand("self_switch.antics", &src);
     let a = tree(&air, "a");
@@ -374,13 +390,14 @@ fn push_interaction_reads_a_slot_handle_in_place() {
     let src = obj(
         "Plain",
         r#"    #[bhav]
-    fn a(&mut self, sim: Sim) {
+    fn a(&mut self, sim: Sim) -> bool {
         #[slot(1)] let target = stack_obj;
         stack_obj = sim.container;
         if !PushInteraction::new(1, target).flags(1).icon(target).run() {
             return false;
         }
-    }"#,
+            return true;
+}"#,
     );
     let air = expand("push_slot.antics", &src);
     let body = tree(&air, "a");
@@ -413,7 +430,7 @@ fn job_data_comparisons_keep_their_copy() {
     let src = obj(
         "Plain",
         r#"    #[bhav]
-    fn a(&mut self, sim: Sim) {
+    fn a(&mut self, sim: Sim) -> bool {
         return job_data(sim.person[60], sim.person[61], 22) == 1;
     }"#,
     );
@@ -427,14 +444,15 @@ fn job_data_comparisons_keep_their_copy() {
 #[test]
 fn dialog_entry_save_stays_when_text_may_read_the_idle_scratch_word() {
     let members = r#"    #[bhav(args = 1)]
-    fn a(&mut self, sim: Sim) {
+    fn a(&mut self, sim: Sim) -> bool {
         if !SetToNext::guid(0x7F40_0903).step(&mut stack_obj) {
             return false;
         }
         stack_obj.attr[0] = param[0];
         sleep(1);
         Dialog::ok(NOTES[0], NOTES[1]).show();
-    }"#;
+            return true;
+}"#;
     let air = expand("save_scratch.antics", &obj("Was $Local:1", members));
     assert!(tree(&air, "a").contains(SAVE), "{air}");
     let air = expand("save_scratch_plain.antics", &obj("Plain text", members));
@@ -468,7 +486,7 @@ fn an_out_operand_keeps_the_old_value_on_the_exit_it_does_not_write() {
 #[test]
 fn frame_locals_sets_no_allocation_floor() {
     let members = r#"    #[bhav(args = 1, locals = 8)]
-    fn a(&mut self, sim: Sim) {
+    fn a(&mut self, sim: Sim) -> bool {
         #[slot(7)] let spare: i16;
         if !SetToNext::guid(0x7F40_0903).step(&mut stack_obj) {
             return false;
@@ -476,7 +494,8 @@ fn frame_locals_sets_no_allocation_floor() {
         temp[2] = param[0];
         sleep(1);
         Dialog::ok(NOTES[0], NOTES[1]).show();
-    }"#;
+            return true;
+}"#;
     let air = expand("frame_floor.antics", &obj("Was $Local:1", members));
     let a = tree(&air, "a");
     assert!(!a.contains("min_locals"), "{a}");
@@ -494,7 +513,7 @@ fn inherit_check_ignores_comments_and_raw_blocks_declare_no_compiler_local() {
         obj(
             "Plain",
             &format!(
-                "    #[bhav(context = inherit)] fn quiet() {{\n        {raw}\n        return true;\n    }}"
+                "    #[bhav(context = inherit)] fn quiet() -> bool {{\n        {raw}\n        return true;\n    }}"
             ),
         )
     };
@@ -647,7 +666,7 @@ fn a_tree_that_may_read_global_34_keeps_its_entry_save() {
     let src = obj(
         "Plain",
         r#"    #[bhav]
-    fn a(&mut self, sim: Sim) {
+    fn a(&mut self, sim: Sim) -> bool {
         raw { @entry: if 0 == global[34] { return true; } }
         SetToNext::all().step(&mut stack_obj);
         Dialog::ok(NOTES[0], NOTES[1]).show();
@@ -798,7 +817,7 @@ fn a_bottom_frame_that_reads_a_local_first_keeps_main_rules() {
                 r#"    impl Object {{
         fn run(&mut self) {{
             let a: i16 = 7;
-            let incoming: i16;
+            #[slot(1)] let incoming: i16;
             temp[2] = 1;
             let n = a;
             temp[3] = 1;
@@ -812,11 +831,10 @@ fn a_bottom_frame_that_reads_a_local_first_keeps_main_rules() {
     };
     let air = expand("bottom_reads_first.antics", &src("me.attr[0] = incoming;"));
     let main = tree(&air, "Main");
-    assert!(main.contains("= 7;"), "{air}");
-    let first = main.find("let ").expect("a local");
-    assert!(main[first..].starts_with("let __v_a_0 = 7;"), "{air}");
+    assert!(main.contains(":= 7;"), "{air}");
+    assert!(main.contains("local[0] := 7;"), "{air}");
     let air = expand("bottom_writes_first.antics", &src("me.attr[0] = 1;"));
-    assert!(!tree(&air, "Main").contains("= 7;"), "{air}");
+    assert!(!tree(&air, "Main").contains(":= 7;"), "{air}");
 }
 
 /// A call carries the scratch pointer into the callee, so a tree whose callee may read global 34
@@ -829,16 +847,17 @@ fn a_callee_that_may_read_global_34_keeps_main_rules_in_its_caller() {
             "Plain",
             &format!(
                 r#"    #[bhav(context = inherit)]
-    fn reader() {{
+    fn reader() -> bool {{
         raw {{ my.motive[0] := {cell}; temp[2] := my.motive[0]; }}
         return true;
     }}
     #[bhav]
-    fn witness(&mut self, sim: Sim) {{
+    fn witness(&mut self, sim: Sim) -> bool {{
         reader();
         if temp[4] == 0 {{ return true; }}
         SetToNext::all().step(&mut stack_obj);
         Dialog::ok(NOTES[0], NOTES[1]).show();
+        return true;
     }}"#
             ),
         )
@@ -859,9 +878,9 @@ fn declaration_groups_never_overflow_the_largest_frame() {
             "    fn h{i}() {{ let n{i}: i16 = me.attr[0]; random(&mut n{i}, 4)?; temp[0] = n{i}; }}\n"
         ));
     }
-    src.push_str("    #[bhav] fn a(&mut self) {\n");
+    src.push_str("    #[bhav] fn a(&mut self) -> bool {\n");
     for i in 0..240 {
-        src.push_str(&format!("        let x{i}: i16;\n"));
+        src.push_str(&format!("        #[slot({i})] let x{i}: i16;\n"));
     }
     for i in (0..240).step_by(2) {
         src.push_str(&format!(
@@ -884,7 +903,7 @@ fn an_unread_entry_save_goes_before_a_global_34_read_as_on_main() {
     let src = obj(
         "Plain",
         r#"    #[bhav(locals = 1)]
-    fn a(&mut self, sim: Sim) {
+    fn a(&mut self, sim: Sim) -> bool {
         raw { temp[2] := global[34]; }
         SetToNext::all().step(&mut stack_obj);
         return true;
@@ -945,11 +964,11 @@ fn a_raw_call_to_a_tree_named_like_the_entry_object_is_not_a_read() {
     let src = r#"object "Round Three" {
     guid: 0x7F40_0900;
     #[bhav(context = inherit)]
-    fn __self_obj() {
+    fn __self_obj() -> bool {
         return true;
     }
     #[bhav(context = inherit)]
-    fn a() {
+    fn a() -> bool {
         raw { call __self_obj; }
         return true;
     }
@@ -1036,7 +1055,7 @@ fn a_bottom_frame_text_tree_keeps_main_text_rule() {
     // A local read before it is written stays in the word main gives it, after `spare`.
     let read_first = obj(
         "Plain",
-        "    impl Object {\n        fn run(&mut self) {\n            let spare: i16;\n            let inherited: i16;\n            \
+        "    impl Object {\n        fn run(&mut self) {\n            let spare: i16;\n            #[slot(1)] let inherited: i16;\n            \
          me.data[11] = inherited;\n            Dialog::ok(NOTES[0], NOTES[1]).show();\n        }\n    }",
     );
     assert_eq!(compiled(&read_first, 4097).0, 2);

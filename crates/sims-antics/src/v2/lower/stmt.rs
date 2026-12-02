@@ -1368,11 +1368,34 @@ impl<'a> TreeLowerer<'a> {
                 }
                 match value {
                     None => {
+                        if self.return_mode == TreeReturnMode::Bool {
+                            let what = self.tree_display.as_deref().unwrap_or("function");
+                            return Err(Error::at(
+                                *span,
+                                format!(
+                                    "{what} returning 'bool' must return a boolean value (e.g. 'return true;' or 'return false;')"
+                                ),
+                            ));
+                        }
                         self.emit_all_cleanups()?;
                         self.line("return true;".to_owned());
                         Ok(())
                     }
                     Some(expr) => {
+                        if self.return_mode == TreeReturnMode::Void {
+                            let what = self.tree_display.as_deref().unwrap_or("function");
+                            let hint = if matches!(expr, V2Expr::Bool(_, true)) {
+                                " (or use bare 'return;' to exit early)"
+                            } else {
+                                ""
+                            };
+                            return Err(Error::at(
+                                *span,
+                                format!(
+                                    "void {what} cannot return a value; declare '-> bool' to return a boolean{hint}"
+                                ),
+                            ));
+                        }
                         if self.try_lower_inline_branch(
                             expr,
                             &[V2Stmt::Return {

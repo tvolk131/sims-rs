@@ -73,7 +73,7 @@ fn idle_main_prints_an_assume_line_with_every_case() {
     let at = source.find("    impl Object {\n").expect("an impl Object");
     let insert = at + "    impl Object {\n".len();
     let returning = format!(
-        "{}        fn run(&mut self) {{\n            return true;\n        }}\n\n{}",
+        "{}        fn run(&mut self) {{\n            return;\n        }}\n\n{}",
         &source[..insert],
         &source[insert..]
     );
