@@ -53,8 +53,9 @@ All changes preserve `Saved::FORMAT == 18`, `PROTOCOL_VERSION == 12`, `crates/si
   - `PushTree` (`0x47484a`) calls `GetBehavior` (`0x401ffb`) -> `cObjectModule::GetFile` (`0x402154`), which returns `NULL` for any tree ID `< 0x100` (primitive IDs) or `> 0x2328`. Thus `PushTree` returns `false` (and synchronous `0x4749b5` leaves its mark written and returns `false`), identically to a missing BHAV.
 - **Port:**
   - `find_best_object.rs` maps out-of-range scope words to `Trap::native(9, "invalid memory scope")`.
-  - `find_best_object.rs::check`, `in_way.rs::run_tree_at_once`, and `interpreter.rs::try_enter_on` now treat `Tree::Primitive(_)` identically to `Tree::Missing`.
-  - `Program::tree` (`program.rs`) restricts semi-global lookup to `8192..=9000` (`0x2000..=0x2328`), returning `Tree::Missing` above `0x2328` to match `0x40215f`–`0x402180`.
+  - `find_best_object.rs::check`, `in_way.rs::run_tree_at_once`, and `interpreter.rs::try_enter_on` now treat `Tree::Primitive(_)` and `0x4748f8`–`0x474921` declined behaviors (empty, signed 16-bit instruction count `<= 0` / `>= 0x8000`, or kind-4 negative entry via shared `can_push_behavior`) identically to `Tree::Missing`, writing the synchronous stop mark on the target thread before returning `false`.
+  - `Program::tree` (`program.rs`) and `Machine::behavior_from_owner` (`interpreter.rs`) both restrict semi-global lookup to `8192..=9000` (`0x2000..=0x2328`), returning `Tree::Missing` / native error `0x44e` above `0x2328` to match `0x40215f`–`0x402180`.
+  - `Program::named_tree` filters out tree ID `0` (the `0x4021f2` "not found" sentinel) before callers perform `wake`, `write_mark`, or push handling (`0x44bbed`, `0x45b50a`, `0x45b673`, `0x45af94`).
 
 ### 5. Run Tree By Name Arbitrary `STR#` Table, File Selection, and Rejected Push (`0x44ba57`–`0x44bae5`, `0x44bc3b`, `0x474917`, `0x474ada`)
 

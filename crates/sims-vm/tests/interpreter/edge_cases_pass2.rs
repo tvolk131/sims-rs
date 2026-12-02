@@ -640,16 +640,48 @@ fn run_tree_by_name_declines_kind_4_negative_entry_and_empty_tree_in_all_modes()
                 "{tree_name} mode {mode}"
             );
             assert_eq!(fx.sim().temps[5], 2, "{tree_name} mode {mode}");
+            // Modes 0 and 1 write the synchronous stop-frame mark (-1) onto the
+            // target thread's frame storage before returning false (0x474ada).
+            if mode != 2 {
+                let marked = if mode == 0 { SIM } else { LAMP };
+                let words = &fx.world.frame_storage[&marked].words;
+                assert!(
+                    words.contains(&Some(-1)),
+                    "{tree_name} mode {mode} should write synchronous stop mark on object {marked}"
+                );
+            }
         }
     }
 }
 
 #[test]
-fn program_tree_rejects_semi_global_ids_above_0x2328() {
-    // 0x40215f..0x402180: GetFile returns null for tree IDs above 0x2328 (9000).
+fn program_tree_and_direct_dispatch_reject_semi_global_ids_above_0x2328() {
+    // 0x40215f..0x402180: GetFile returns null for tree IDs above 0x2328 (9000),
+    // so both Program::tree and direct BHAV opcode dispatch reject 0x2329 with
+    // Tree::Missing / native error 0x44e.
     let mut fx = Fixture::new();
-    fx.add(SEMI_FILE, 0x2328, tree(vec![]));
-    fx.add(SEMI_FILE, 0x2329, tree(vec![]));
+    fx.add(
+        SEMI_FILE,
+        0x2328,
+        tree(vec![assign(
+            scope::TEMPS,
+            0,
+            scope::LITERAL,
+            11,
+            RETURN_TRUE,
+        )]),
+    );
+    fx.add(
+        SEMI_FILE,
+        0x2329,
+        tree(vec![assign(
+            scope::TEMPS,
+            0,
+            scope::LITERAL,
+            22,
+            RETURN_TRUE,
+        )]),
+    );
     assert!(matches!(
         fx.program.tree(LAMP_FILE, 0x2328),
         sims_vm::Tree::Behavior(_, _)
@@ -658,6 +690,132 @@ fn program_tree_rejects_semi_global_ids_above_0x2328() {
         fx.program.tree(LAMP_FILE, 0x2329),
         sims_vm::Tree::Missing
     ));
+    // Direct opcode call to 0x2328 succeeds; direct call to 0x2329 raises 0x44e.
+    fx.add(
+        LAMP_FILE,
+        4096,
+        tree(vec![ins(0x2328, RETURN_TRUE, RETURN_FALSE, [0; 8])]),
+    );
+    assert_eq!(fx.run_with(LAMP, 4096, 0, &[], 100), Ok(true));
+    assert_eq!(fx.lamp().temps[0], 11);
+    fx.add(
+        LAMP_FILE,
+        4097,
+        tree(vec![ins(0x2329, RETURN_TRUE, RETURN_FALSE, [0; 8])]),
+    );
+    assert!(matches!(
+        trap(fx.run_with(LAMP, 4097, 0, &[], 100)),
+        sims_vm::TrapKind::MissingTree { id: 0x2329 }
+    ));
+}
+
+#[test]
+fn named_tree_id_zero_returns_none_and_skips_side_effects() {
+    // 0x4021f2 uses 0 as the not-found sentinel; 0x44bbed branches false before
+    // writing a synchronous mark or waking the thread.
+    let mut fx = Fixture::new();
+    fx.program
+        .libraries
+        .get_mut(&LAMP_FILE)
+        .unwrap()
+        .names
+        .insert(0, "ZeroNamed".to_owned());
+    assert_eq!(fx.program.named_tree(LAMP_FILE, "ZeroNamed"), Ok(None));
+    fx.program
+        .libraries
+        .get_mut(&SIM_FILE)
+        .unwrap()
+        .strings
+        .insert(300, vec!["ZeroNamed".to_owned()]);
+    let [t0, t1] = 300u16.to_le_bytes();
+    fx.add(
+        SIM_FILE,
+        4096,
+        tree(vec![ins(
+            28,
+            RETURN_TRUE,
+            RETURN_FALSE,
+            [t0, t1, 0, 0, 1, 1, 0, 0],
+        )]),
+    );
+    assert_eq!(fx.run_with(SIM, 4096, LAMP as i16, &[], 100), Ok(false));
+    assert!(!fx.world.frame_storage.contains_key(&LAMP));
+}
+
+#[test]
+fn find_best_object_declines_empty_kind_4_negative_and_oversized_check_trees() {
+    // 0x4749b5 -> 0x4748f8..0x474921: empty BHAV, kind-4 with negative temp 0,
+    // and instruction count >= 0x8000 (negative signed 16-bit count) all
+    // decline cleanly and skip the candidate instead of faulting.
+    let cases = [
+        ("empty", shaped(0x8002, 0, 0, 0, vec![])),
+        (
+            "kind4_neg",
+            shaped(
+                0x8002,
+                4,
+                1,
+                0,
+                vec![ins(2, RETURN_TRUE, RETURN_TRUE, [0; 8])],
+            ),
+        ),
+        (
+            "signed_overflow",
+            shaped(
+                0x8002,
+                0,
+                0,
+                0,
+                vec![ins(2, RETURN_TRUE, RETURN_TRUE, [0; 8]); 0x8000],
+            ),
+        ),
+    ];
+    for (label, behavior) in cases {
+        let mut fx = Fixture::new();
+        let widget_guid = 0x7779;
+        let file = fx.add_type(widget_guid, 4, 0, 0);
+        fx.world.types.insert(32, widget_guid);
+        fx.add(file, 0x1010, behavior);
+        let table = fx
+            .program
+            .libraries
+            .get_mut(&file)
+            .unwrap()
+            .callbacks
+            .get_mut(&128)
+            .unwrap();
+        table.resize(
+            0x20,
+            ObjectFunction {
+                condition: 0,
+                action: 0,
+            },
+        );
+        table[0x12] = ObjectFunction {
+            condition: 0x1010,
+            action: 0x1000,
+        };
+        let lamp_room = fx.lamp().data[29];
+        let w = fx.add_object(3);
+        w.guid = widget_guid;
+        w.data[8] = 0;
+        w.data[25] = 0;
+        w.data[29] = lamp_room;
+        w.data[31] = 50;
+        fx.lamp_mut().data[25] = 1;
+        fx.lamp_mut().temps[0] = -1;
+        fx.sim_mut().data[25] = 1;
+        fx.add(
+            LAMP_FILE,
+            4096,
+            tree(vec![ins(14, RETURN_TRUE, RETURN_FALSE, [0; 8])]),
+        );
+        assert_eq!(fx.run_with(LAMP, 4096, 0, &[], 100), Ok(false), "{label}");
+        assert!(
+            fx.world.frame_storage[&LAMP].words.contains(&Some(-1)),
+            "{label} should leave synchronous stop mark"
+        );
+    }
 }
 
 #[test]

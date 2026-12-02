@@ -139,8 +139,7 @@ impl Machine<'_, '_> {
             // mark on `thread`, pops the stop frame, and returns false cleanly.
             let pushable = match self.program.tree(owner, tree) {
                 crate::program::Tree::Behavior(_, behavior) => {
-                    !behavior.instructions.is_empty()
-                        && !(behavior.kind == 4 && temps.first().copied().unwrap_or(0) < 0)
+                    crate::interpreter::can_push_behavior(behavior, &temps)
                 }
                 crate::program::Tree::Missing | crate::program::Tree::Primitive(_) => false,
             };

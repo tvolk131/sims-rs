@@ -539,6 +539,20 @@ struct ThreadPlace {
     restarts: u32,
 }
 
+/// Whether `PushTree` (`0x47484a`, `0x4748f8`–`0x474921`) accepts `behavior`
+/// with `args`: the signed 16-bit instruction count (`word ptr [bhav + 2]`)
+/// must be strictly positive (`0x47491d`–`0x474921`), and for kind 4
+/// (`0x4748f8`–`0x474917`) the first argument must be non-negative.
+pub(crate) fn can_push_behavior(behavior: &Behavior, args: &[i16]) -> bool {
+    let Ok(count) = i16::try_from(behavior.instructions.len()) else {
+        return false;
+    };
+    if count <= 0 {
+        return false;
+    }
+    !(behavior.kind == 4 && args.first().copied().unwrap_or(0) < 0)
+}
+
 /// Runs a tree synchronously for [`Interpreter::call_as`].
 #[allow(clippy::too_many_arguments)]
 fn run(
@@ -783,7 +797,9 @@ impl<'a> Machine<'a, '_> {
             }
             Some(TreeScope::Global) => self.global_lib,
             Some(TreeScope::Private) => owner.owner_lib,
-            Some(TreeScope::SemiGlobal) => owner.semi_lib.map(|(_, l)| l),
+            // 0x40215f..0x402180: GetFile returns null above 0x2328 (9000).
+            Some(TreeScope::SemiGlobal) if id <= 9000 => owner.semi_lib.map(|(_, l)| l),
+            Some(TreeScope::SemiGlobal) => return Err(Trap::missing_tree(id)),
         };
         lib.and_then(|l| l.behaviors.get(&id))
             .ok_or_else(|| Trap::missing_tree(id))
@@ -1088,9 +1104,7 @@ impl<'a> Machine<'a, '_> {
             // BHAV.
             Tree::Missing | Tree::Primitive(_) => return Ok(false),
         };
-        if behavior.instructions.is_empty()
-            || (behavior.kind == 4 && args.first().copied().unwrap_or(0) < 0)
-        {
+        if !can_push_behavior(behavior, args) {
             return Ok(false);
         }
         self.enter_on(target, tree, args)?;

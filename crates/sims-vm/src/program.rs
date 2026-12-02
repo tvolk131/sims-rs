@@ -1302,7 +1302,7 @@ impl Program {
                     if found.next().is_some() {
                         return Err(format!("two trees are named {name:?} in one file"));
                     }
-                    return Ok(Some(id));
+                    return Ok((id != 0).then_some(id));
                 }
             }
         }
