@@ -260,13 +260,35 @@ pub struct DrawView {
     pub zoom: u32,
     pub sprites: Vec<DrawSprite>,
 }
+/// The only sprite type the game keeps from a 16-bit DGRP (0x4079d9).
+pub const LOADED_SPRITE_TYPE: i16 = -3;
+
 #[derive(Debug, Clone)]
 pub struct DrawGroup {
     pub version: u16,
     pub views: Vec<DrawView>,
 }
 impl DrawGroup {
+    /// The chunk as the file lays it out, every sprite kept. Versions
+    /// 20000 and 20002 have no z, and the type word before each sprite
+    /// of the 16-bit versions is read and dropped.
     pub fn parse(data: &[u8]) -> Result<Self> {
+        Self::read(data, false)
+    }
+
+    /// The chunk as the game loads it (0x407875). Versions from 20003
+    /// read as [`DrawGroup::parse`] does (0x407eca). The 16-bit versions
+    /// (0x4078b8) differ in two ways:
+    ///
+    /// - 20001 and 20002 both carry the z float (version `>= 20001`,
+    ///   0x4079c2);
+    /// - a sprite is kept only when its type word is -3 (0x4079d9); the
+    ///   others are read and dropped.
+    pub fn load(data: &[u8]) -> Result<Self> {
+        Self::read(data, true)
+    }
+
+    fn read(data: &[u8], as_loaded: bool) -> Result<Self> {
         let mut r = Reader::new(data);
         let version = r.u16()?;
         if !(20000..=20004).contains(&version) {
@@ -278,9 +300,10 @@ impl DrawGroup {
             r.u32()? as usize
         };
         let view_min = if version < 20003 { 4 } else { 12 };
+        let with_z = version == 20001 || (as_loaded && version == 20002);
         let sprite_min = match version {
-            20000 | 20002 => 12,
-            20001 => 16,
+            20000..=20002 if with_z => 16,
+            20000..=20002 => 12,
             20003 => 24,
             20004 => 32,
             _ => unreachable!("validated above"),
@@ -299,14 +322,16 @@ impl DrawGroup {
             r.count(n, sprite_min)?;
             let mut sprites = Vec::with_capacity(n);
             for _ in 0..n {
+                let mut kept = true;
                 let (id, frame, x, y, flags, object) = if version < 20003 {
-                    r.u16()?;
+                    let kind = r.i16()?;
+                    kept = !as_loaded || kind == LOADED_SPRITE_TYPE;
                     let id = u32::from(r.u16()?);
                     let frame = u32::from(r.u16()?);
                     let flags = u32::from(r.u16()?);
                     let x = i32::from(r.i16()?);
                     let y = i32::from(r.i16()?);
-                    let z = if version == 20001 { r.f32()? } else { 0.0 };
+                    let z = if with_z { r.f32()? } else { 0.0 };
                     (id, frame, x, y, flags, [0.0, 0.0, z])
                 } else {
                     let id = r.u32()?;
@@ -322,6 +347,9 @@ impl DrawGroup {
                     };
                     (id, frame, x, y, flags, [ox, oy, z])
                 };
+                if !kept {
+                    continue;
+                }
                 if object.iter().any(|n| !n.is_finite()) {
                     return r.fail("non-finite DGRP object offset");
                 }
@@ -505,9 +533,17 @@ pub fn render(iff: &Iff, view: &DrawView) -> Result<Preview> {
 
 /// SPR# directories and paletted RLE images, including original wall coverings.
 ///
-/// Versions 502 to 505 share one frame encoding: every 503 and 505 chunk in
-/// the original install decodes completely with it. What the version number
-/// itself selects is unknown. 501 and 506 do not occur and are rejected.
+/// The game reads versions 501 to 506 (0x4c154e). Every version shares one
+/// frame encoding; the game copies each frame's bytes as they are
+/// (0x4c18e3). The version sets two things:
+///
+/// - Below 502 the directory has no palette word: the offsets follow the
+///   count, and the game draws with its own default palette (0x4c158b,
+///   0x4c1921). [`LegacySpriteSet::palette_id`] is then `None`.
+/// - 501 and 503 keep their second half of frames as depth companions of
+///   the first, and 506 splits its frames in five, the second fifth being
+///   the depth companions (0x4c1607..0x4c1702). See
+///   [`LegacySpriteSet::colour_frames`] and [`LegacySpriteSet::depth_frame`].
 #[derive(Debug, Clone)]
 pub struct LegacySpriteSet {
     pub version: u32,
@@ -520,13 +556,17 @@ impl LegacySpriteSet {
         let mut r = Reader::new(data);
         let word = r.u32()?;
         let (version, big_endian) = match word {
-            502..=505 => (word, false),
-            _ if matches!(word.swap_bytes(), 502..=505) => (word.swap_bytes(), true),
+            501..=506 => (word, false),
+            _ if matches!(word.swap_bytes(), 501..=506) => (word.swap_bytes(), true),
             _ => return r.fail("unsupported legacy SPR# version"),
         };
         let read = |r: &mut Reader<'_>| if big_endian { r.be32() } else { r.u32() };
         let count = read(&mut r)? as usize;
-        let default_palette = read(&mut r)?;
+        let default_palette = if version < 502 {
+            u32::MAX
+        } else {
+            read(&mut r)?
+        };
         if count > 4096 {
             return r.fail("legacy sprite frame count exceeds limit");
         }
@@ -555,9 +595,85 @@ impl LegacySpriteSet {
         })
     }
     /// The PALT chunk this set names, or None when the drawing code supplies
-    /// the palette (wall masks store 0xFFFFFFFF).
+    /// the palette (wall masks store 0xFFFFFFFF; version 501 has no word).
     pub fn palette_id(&self) -> Option<u16> {
         u16::try_from(self.default_palette).ok()
+    }
+
+    /// Whether the chunk's words are big-endian.
+    pub fn big_endian(&self) -> bool {
+        self.big_endian
+    }
+
+    /// How many frames the game draws as colour (0x4c154e): half the
+    /// frames of 501 and 503 and a fifth of 506's, cut toward zero, and
+    /// all of any other version's.
+    pub fn colour_frames(&self) -> usize {
+        let n = self.frames.len();
+        match self.version {
+            501 | 503 => n / 2,
+            506 => n / 5,
+            _ => n,
+        }
+    }
+
+    /// The frame holding colour frame `index`'s depth companion, which
+    /// 501, 503 and 506 have (0x4c19c8): the frame [`colour_frames`]
+    /// after it.
+    ///
+    /// [`colour_frames`]: LegacySpriteSet::colour_frames
+    pub fn depth_frame(&self, index: usize) -> Option<usize> {
+        let colour = self.colour_frames();
+        (matches!(self.version, 501 | 503 | 506) && index < colour).then(|| colour + index)
+    }
+
+    /// Colour frame `index` as the game's object draw sees it (0x4c7213).
+    /// With a depth companion (0x4c72a0) the frame's depth bytes are the
+    /// companion's raw bytes, row by row from its top left, 255 where it
+    /// has none; `flags` then holds 2, the bit an SPR2 frame with depth
+    /// sets. A pixel whose depth byte is 255 is made transparent, as the
+    /// depth blitters draw nothing there (0x4ca62e). Errs for an index past
+    /// [`colour_frames`], which the game would read past its frame table
+    /// for.
+    ///
+    /// [`colour_frames`]: LegacySpriteSet::colour_frames
+    pub fn decode_drawn(&self, data: &[u8], index: usize, palette: &Palette) -> Result<Frame> {
+        if index >= self.colour_frames() {
+            return Err(Error::new(
+                0,
+                format!("SPR# colour frame {index} does not exist"),
+            ));
+        }
+        let mut frame = self.decode_with_palette(data, index, palette)?;
+        let Some(companion) = self.depth_frame(index) else {
+            return Ok(frame);
+        };
+        let range = &self.frames[companion];
+        let bytes = data
+            .get(range.clone())
+            .ok_or_else(|| Error::new(range.start, "frame outside SPR#"))?;
+        let (width, height, depth) = crate::legacy_sprite::decode_indices(bytes, self.big_endian)?;
+        let colour_width = frame.width as usize;
+        for (y, row) in frame.depth.chunks_mut(colour_width.max(1)).enumerate() {
+            if y >= height {
+                break;
+            }
+            let n = width.min(colour_width);
+            row[..n].copy_from_slice(&depth[y * width..y * width + n]);
+        }
+        for (pixel, &d) in frame
+            .rgba
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(&frame.depth)
+        {
+            if d == 255 {
+                pixel[3] = 0;
+            }
+        }
+        frame.flags |= 2;
+        Ok(frame)
     }
     /// Decodes a frame with the palette the set names. Sets without one
     /// must use `decode_with_palette`.
@@ -611,11 +727,18 @@ mod legacy_tests {
     }
 
     #[test]
-    fn versions_502_to_505_in_either_byte_order_share_the_directory() {
-        for version in 501u32..=506 {
+    fn versions_501_to_506_in_either_byte_order_share_the_directory() {
+        for version in 500u32..=507 {
             for big_endian in [false, true] {
                 let mut bytes = Vec::new();
-                for n in [version, 1, 0xFFFF_FFFF, 16] {
+                // 501 has no palette word (0x4c158b): its offset follows
+                // the count.
+                let words: &[u32] = if version == 501 {
+                    &[version, 1, 12]
+                } else {
+                    &[version, 1, 0xFFFF_FFFF, 16]
+                };
+                for &n in words {
                     let word = if big_endian {
                         n.to_be_bytes()
                     } else {
@@ -625,12 +748,169 @@ mod legacy_tests {
                 }
                 bytes.resize(24, 0);
                 let set = LegacySpriteSet::parse(&bytes);
-                assert_eq!(set.is_ok(), (502..=505).contains(&version), "{version}");
+                assert_eq!(set.is_ok(), (501..=506).contains(&version), "{version}");
                 if let Ok(set) = set {
                     assert_eq!(set.version, version);
+                    assert_eq!(set.big_endian(), big_endian);
                     assert_eq!(set.palette_id(), None);
+                    assert_eq!(set.frames[0].start, if version == 501 { 12 } else { 16 });
                 }
             }
         }
+    }
+
+    /// A set of `version` whose frames are `frames`, little-endian, naming
+    /// palette 7 (501 names none).
+    fn set_bytes(version: u32, frames: &[Vec<u8>]) -> Vec<u8> {
+        let mut words = vec![version, frames.len() as u32];
+        if version != 501 {
+            words.push(7);
+        }
+        let mut at = (words.len() + frames.len()) * 4;
+        for f in frames {
+            words.push(at as u32);
+            at += f.len();
+        }
+        let mut bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        for f in frames {
+            bytes.extend_from_slice(f);
+        }
+        bytes
+    }
+
+    /// A one-row frame `width` wide from (0, 0), the row's pixel commands
+    /// given.
+    fn frame_bytes(width: i16, commands: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for w in [0i16, 0, 1, width, 0] {
+            bytes.extend_from_slice(&w.to_le_bytes());
+        }
+        bytes.extend_from_slice(&[4, (commands.len() + 2) as u8]);
+        bytes.extend_from_slice(commands);
+        bytes.extend_from_slice(&[5, 0]);
+        bytes
+    }
+
+    #[test]
+    fn colour_frames_and_depth_companions_follow_the_version() {
+        let frames = vec![frame_bytes(1, &[2, 1, 0, 0]); 10];
+        for (version, colour, depth) in [
+            (501, 5, Some(5)),
+            (502, 10, None),
+            (503, 5, Some(5)),
+            (504, 10, None),
+            (505, 10, None),
+            (506, 2, Some(2)),
+        ] {
+            let set = LegacySpriteSet::parse(&set_bytes(version, &frames)).unwrap();
+            assert_eq!(set.colour_frames(), colour, "{version}");
+            assert_eq!(set.depth_frame(0), depth, "{version}");
+            assert_eq!(set.depth_frame(1), depth.map(|d| d + 1), "{version}");
+            // Past the colour frames there is no companion.
+            assert_eq!(set.depth_frame(colour), None, "{version}");
+        }
+        // An odd count leaves the last frame out (n / 2 cut toward zero).
+        let set = LegacySpriteSet::parse(&set_bytes(503, &frames[..3])).unwrap();
+        assert_eq!(set.colour_frames(), 1);
+        assert_eq!(set.depth_frame(0), Some(1));
+    }
+
+    #[test]
+    fn a_bad_palette_index_is_reported_before_a_later_bad_row() {
+        // Row 0 names index 5 of a 1-colour palette; row 1 is not a row
+        // command. The check pass meets the index first.
+        let mut frame = Vec::new();
+        for w in [0i16, 0, 2, 1, 0] {
+            frame.extend_from_slice(&w.to_le_bytes());
+        }
+        frame.extend_from_slice(&[4, 6, 3, 1, 5, 0, 7, 0]);
+        let data = set_bytes(502, &[frame]);
+        let set = LegacySpriteSet::parse(&data).unwrap();
+        let palette = Palette(vec![[0; 3]]);
+        let error = set.decode_with_palette(&data, 0, &palette).unwrap_err();
+        assert!(error.to_string().contains("palette index 5"), "{error}");
+    }
+
+    #[test]
+    fn a_drawn_frame_carries_its_depth_companion() {
+        let palette = Palette((0..=255u8).map(|i| [i, 0, 0]).collect());
+        // Colour: two literal pixels 10 and 11. Depth: the first pixel
+        // skipped (left 255), the second 150, and a third past the colour
+        // width that is cut.
+        let colour = frame_bytes(2, &[3, 2, 10, 11]);
+        let depth = frame_bytes(3, &[1, 1, 3, 2, 150, 160]);
+        let data = set_bytes(503, &[colour.clone(), depth]);
+        let set = LegacySpriteSet::parse(&data).unwrap();
+        let frame = set.decode_drawn(&data, 0, &palette).unwrap();
+        assert_eq!(frame.flags & 2, 2);
+        assert_eq!(frame.depth, [255, 150]);
+        // The pixel with no depth draws nothing (0x4ca62e skips 0xff).
+        assert_eq!(frame.rgba, [10, 0, 0, 0, 11, 0, 0, 255]);
+        // The companion itself is not a frame the game draws.
+        assert!(set.decode_drawn(&data, 1, &palette).is_err());
+        // Without a companion (502) the frame is colour only.
+        let data = set_bytes(502, &[colour.clone(), colour]);
+        let set = LegacySpriteSet::parse(&data).unwrap();
+        let frame = set.decode_drawn(&data, 1, &palette).unwrap();
+        assert_eq!(frame.flags & 2, 0);
+        assert_eq!(frame.depth, [255, 255]);
+    }
+
+    /// An old-layout DGRP (20000 to 20002): one view, direction 1 at zoom
+    /// 3, of sprites (type, id, z); z written only when `with_z`.
+    fn old_group(version: u16, with_z: bool, sprites: &[(i16, u16, f32)]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&version.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&(sprites.len() as u16).to_le_bytes());
+        bytes.extend_from_slice(&[1, 3]);
+        for &(kind, id, z) in sprites {
+            for w in [kind, id as i16, 2, 0, -4, 6] {
+                bytes.extend_from_slice(&w.to_le_bytes());
+            }
+            if with_z {
+                bytes.extend_from_slice(&z.to_le_bytes());
+            }
+        }
+        bytes
+    }
+
+    #[test]
+    fn a_loaded_group_keeps_only_type_minus_three_sprites() {
+        // 0x4079d9 keeps a sprite only when its type word is -3.
+        let data = old_group(20001, true, &[(-3, 5, 1.5), (-5, 0, 0.0), (0, 9, 2.0)]);
+        let loaded = DrawGroup::load(&data).unwrap();
+        let ids: Vec<u32> = loaded.views[0].sprites.iter().map(|s| s.id).collect();
+        assert_eq!(ids, [5]);
+        assert_eq!(loaded.views[0].sprites[0].object, [0.0, 0.0, 1.5]);
+        assert_eq!(loaded.views[0].sprites[0].frame, 2);
+        assert_eq!(loaded.views[0].sprites[0].x, -4);
+        // The file layout keeps them all.
+        assert_eq!(DrawGroup::parse(&data).unwrap().views[0].sprites.len(), 3);
+        // 20000 has no z; the filter is the same.
+        let data = old_group(20000, false, &[(-5, 0, 0.0), (-3, 7, 0.0)]);
+        let ids: Vec<u32> = DrawGroup::load(&data).unwrap().views[0]
+            .sprites
+            .iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(ids, [7]);
+    }
+
+    #[test]
+    fn a_loaded_20002_group_reads_z_like_20001() {
+        // 0x4079c2 reads the float z from 20001 up, so a 20002 sprite is
+        // 16 bytes as the game loads it.
+        let data = old_group(20002, true, &[(-3, 5, 3.0), (-3, 6, 4.0)]);
+        let loaded = DrawGroup::load(&data).unwrap();
+        let z: Vec<f32> = loaded.views[0]
+            .sprites
+            .iter()
+            .map(|s| s.object[2])
+            .collect();
+        assert_eq!(z, [3.0, 4.0]);
+        // The file layout reads 12-byte sprites, which this data is not.
+        let data = old_group(20002, false, &[(0, 5, 0.0)]);
+        assert_eq!(DrawGroup::parse(&data).unwrap().views[0].sprites[0].id, 5);
     }
 }

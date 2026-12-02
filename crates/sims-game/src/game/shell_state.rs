@@ -867,10 +867,17 @@ impl Game {
             .map(|n| n >> 4);
         let level = u8::try_from(camera.level).unwrap_or(0);
         let world = self.lot.world();
-        sims_audio::ambience::view(self.view.size, camera.zoom.level(), corner, |tile| {
-            let tile = camera.unrotate_tile(tile.map(i32::from));
-            world.outside(level, tile).unwrap_or(false)
-        })
+        let bounds = sims_audio::ambience::view_bounds(world.size, camera.rotation);
+        sims_audio::ambience::view(
+            self.view.size,
+            camera.zoom.level(),
+            corner,
+            &bounds,
+            |tile| {
+                let tile = camera.unrotate_tile(tile.map(i32::from));
+                world.outside(level, tile).unwrap_or(false)
+            },
+        )
     }
 
     /// What of the camera sends the sound's kind 33 when it changes

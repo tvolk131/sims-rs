@@ -209,8 +209,7 @@ pub(super) fn legacy_spr_frame_left(
     set: &LegacySpriteSet,
     frame: usize,
 ) -> Option<i32> {
-    let raw_version = u32::from_le_bytes(data.get(0..4)?.try_into().ok()?);
-    let big_endian = !matches!(raw_version, 502..=505);
+    let big_endian = set.big_endian();
     let range = set.frames.get(frame)?;
     let left_bytes: [u8; 2] = data
         .get(range.start + 2..range.start + 4)?
@@ -233,7 +232,7 @@ pub(super) fn load_group_cached(
     let Some(chunk) = iff.get(b"DGRP", group) else {
         return Vec::new();
     };
-    let Ok(dgrp) = DrawGroup::parse(iff.data(chunk)) else {
+    let Ok(dgrp) = DrawGroup::load(iff.data(chunk)) else {
         return Vec::new();
     };
     // 0x407847: the first view whose direction mask holds the asked
@@ -261,6 +260,12 @@ pub(super) fn view_parts(
         };
         // 0x4c8e0d looks for the id's SPR# (0x4c8e64) before its SPR2
         // (0x4c8ed4); an SPR# that is there but unreadable draws nothing.
+        // An SPR# frame with a depth companion (501, 503 and 506) draws
+        // through the depth blitters (0x4c738b..0x4c73ce, 0x4ca62e and
+        // 0x4ca78f flipped): the companion's byte b gives the pixel depth
+        // T[b] + w10, drawn if not deeper than what is there, and 255 draws
+        // nothing. That is the SPR2 depth sprite's rule, so such a part
+        // becomes one. Without a companion it stays colour only (0x4c27c6).
         let (frame, left, legacy_no_depth) = if let Some(chunk) = iff.get(b"SPR#", id) {
             let data = iff.data(chunk);
             let Ok(set) = LegacySpriteSet::parse(data) else {
@@ -275,10 +280,10 @@ pub(super) fn view_parts(
             let Some(palette) = cached_iff_palette(iff, palt_id, palettes) else {
                 continue;
             };
-            let Ok(f) = set.decode_with_palette(data, s.frame as usize, &palette) else {
+            let Ok(f) = set.decode_drawn(data, s.frame as usize, &palette) else {
                 continue;
             };
-            (f, left, true)
+            (f, left, set.depth_frame(s.frame as usize).is_none())
         } else if let Some(chunk) = iff.get(b"SPR2", id) {
             let Some(f) = decode_spr2_with_cache(iff.data(chunk), s.frame as usize, iff, palettes)
             else {
