@@ -479,6 +479,7 @@ impl Game {
         if !self.mode_enabled(mode) {
             return;
         }
+        self.forget_pie_repress();
         self.hud.close_camera_strip();
         if self.coop.is_active()
             && let Some(net_mode) = match mode {
@@ -711,7 +712,15 @@ impl Game {
     /// / help balloons, cancels active Buy cursors or Build drags/tools, or
     /// closes Options subpanels. Never quits the desktop application directly.
     /// Returns `true` if any transient lot UI or tool state changed.
+    ///
+    /// An open pie menu takes Escape first ([`Game::pie_key`], answer -1):
+    /// it goes back from a submenu or closes, and the key goes no further
+    /// (the lot's handler `0x4d12b1` never sees it while the menu runs).
     pub fn escape_lot(&mut self) -> bool {
+        if let Some(outcome) = self.pie_key(PieKey::Escape) {
+            return outcome.redraw;
+        }
+        self.forget_pie_repress();
         let hid = self.hide_tutorial_marker();
         if self.close_menu() || self.close_camera_strip() || self.dismiss_help() {
             return true;

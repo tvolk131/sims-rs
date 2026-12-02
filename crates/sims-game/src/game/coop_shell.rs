@@ -1194,9 +1194,11 @@ impl Game {
         if report.stepped && self.coop.is_host() {
             self.commit_tick_outfits();
         }
+        self.resolve_pie_repress(report);
     }
 
     pub(super) fn sync_after_coop_snapshot_restore(&mut self, audio_paused_before: bool) {
+        self.forget_pie_repress();
         let _ = self.close_budget();
         self.close_edit_bio();
         self.forget_event_icon();

@@ -289,6 +289,9 @@ impl App {
             // is never persisted to disk.
             redraw |= self.pump_auto_save();
         }
+        // A pie a co-op batch opened (Space's press again once the next
+        // Sim's selection applied) moves the pointer where placement put it.
+        self.move_pointer();
         redraw |= self.reconcile_camera_drag();
         // Edge-scrolling, smooth camera pan, and active UI / 400 ms pie animations
         // use display-refresh cadence, while pure simulation ticks / plumb-bob spin /

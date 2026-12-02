@@ -556,3 +556,82 @@ fn focus_loss_clears_held_modifiers() {
     assert!(!app.ctrl_or_cmd_held, "blur must clear Ctrl/Cmd modifier");
     assert!(!app.alt_held, "blur must clear Alt modifier");
 }
+
+/// An open pie menu takes Tab and Space before the lot's hotkeys
+/// (`cWinLive` key handler `0x51ba1c` while the menu runs modally): Tab
+/// pages it instead of stepping the floor, Space cycles the Sim and opens
+/// the pie again at the same press, and a held key's repeats do nothing.
+/// With no pie open both are the lot's floor and next-Sim keys again.
+#[test]
+fn an_open_pie_takes_tab_and_space_before_the_lot_hotkeys() {
+    let (mut app, _) = open_pack_standalone_app();
+    let unid = PhysicalKey::Unidentified(winit::keyboard::NativeKeyCode::Unidentified);
+    let error = |game: &mut Game| {
+        game.take_sounds()
+            .iter()
+            .any(|s| matches!(s, sims_vm::SoundEvent::Play { name, .. } if name == "UI_error"))
+    };
+    let point = {
+        let game = app.session.game_mut().expect("standalone game");
+        assert_eq!(game.run(1), 1);
+        game.render();
+        let point = (40..440)
+            .step_by(8)
+            .flat_map(|y| (40..760).step_by(8).map(move |x| [x, y]))
+            .find(|&pt| {
+                game.under(pt)
+                    .is_some_and(|id| game.lot().world().objects[&id].person.is_none())
+            })
+            .expect("an object on the open-pack lot");
+        let _ = game.press(point);
+        let _ = game.release(point);
+        assert!(game.menu().is_some(), "the press opens the object's pie");
+        let _ = game.take_sounds();
+        point
+    };
+    let level = app.session.game_mut().unwrap().view.camera.level;
+
+    // Tab, and its repeats, stay with the pie: no floor step, no UI_error
+    // from the floor-up test.
+    app.key(&Key::Named(NamedKey::Tab), unid, false);
+    app.key(&Key::Named(NamedKey::Tab), unid, true);
+    {
+        let game = app.session.game_mut().unwrap();
+        assert!(game.menu().is_some(), "Tab keeps the pie open");
+        assert_eq!(game.view.camera.level, level);
+        assert!(!error(game), "Tab with a pie open reached the floor key");
+    }
+
+    // Space: the next Sim, and the same press opens the pie for them.
+    let first = app.session.game_mut().unwrap().lot().world().selected();
+    app.key(&Key::Named(NamedKey::Space), unid, true);
+    assert_eq!(
+        app.session.game_mut().unwrap().lot().world().selected(),
+        first,
+        "a repeated Space with a pie open does nothing"
+    );
+    app.key(&Key::Named(NamedKey::Space), unid, false);
+    let second = {
+        let game = app.session.game_mut().unwrap();
+        let second = game.lot().world().selected();
+        assert_ne!(second, first, "Space selects the next Sim");
+        let menu = game.menu().expect("the press opens the pie again");
+        assert_eq!((Some(menu.person), menu.opened_at()), (second, point));
+        assert!(game.close_menu());
+        let _ = game.take_sounds();
+        second
+    };
+
+    // No pie: Tab is the floor key again (Live Mode's floor-up test plays
+    // UI_error on the open pack's one-storey lot), Space the next-Sim key.
+    app.key(&Key::Named(NamedKey::Tab), unid, false);
+    assert!(error(app.session.game_mut().unwrap()));
+    app.key(&Key::Named(NamedKey::Space), unid, false);
+    let game = app.session.game_mut().unwrap();
+    assert_ne!(
+        game.lot().world().selected(),
+        second,
+        "Space cycles the Sim"
+    );
+    assert!(game.menu().is_none(), "Space with no pie opens none");
+}

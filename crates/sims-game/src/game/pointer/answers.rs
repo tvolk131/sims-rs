@@ -203,6 +203,7 @@ impl Game {
     /// on a press on the selected Sim's portrait (0x51ea7a, behind a
     /// check of global 0x6f6bac) whose effect has not been read.
     pub fn select(&mut self, sim: u16) {
+        self.forget_pie_repress();
         let world = self.lot.world();
         let current_selected = self.local_selected_sim();
         let same_neighbor = current_selected == Some(sim)

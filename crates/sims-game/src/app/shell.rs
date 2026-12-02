@@ -266,7 +266,7 @@ impl App {
 
     /// Moves the pointer where the game asks, as the original moves it
     /// to the middle of a pie menu.
-    fn move_pointer(&mut self) {
+    pub(super) fn move_pointer(&mut self) {
         let Some([x, y]) = self.session.game_mut().and_then(Game::take_pointer) else {
             return;
         };
@@ -565,12 +565,15 @@ impl App {
                 // tools, never exiting the window or discarding unsaved work.
                 let changed = game.escape_lot();
                 self.changed(changed, true);
+                // Going back from a pie submenu can move the pointer.
+                self.move_pointer();
                 false
             }
             Session::Shell(shell) => {
                 if let Some(game) = shell.game_mut() {
                     let changed = game.escape_lot();
                     self.changed(changed, true);
+                    self.move_pointer();
                     false
                 } else {
                     let out = shell.escape();

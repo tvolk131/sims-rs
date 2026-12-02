@@ -36,6 +36,23 @@ const DOUBLE_CLICK_DISTANCE_SQ: i32 = 16;
 
 impl App {
     pub(super) fn key(&mut self, logical_key: &Key, physical_key: PhysicalKey, repeat: bool) {
+        // An open pie menu takes Tab and Space before the lot's hotkeys
+        // (`0x51ba1c`; Escape reaches it through `Game::escape_lot`).
+        if let Some(key) = pie_menu_key(logical_key, self.alt_held)
+            && let Some(game) = self.session.game_mut()
+            && game.menu().is_some()
+        {
+            // A held key's repeats are used up without paging or cycling
+            // again, and never fall through to the floor or Sim hotkeys.
+            let outcome = if repeat { None } else { game.pie_key(key) };
+            if let Some(outcome) = outcome {
+                self.changed(outcome.redraw, true);
+                self.move_pointer();
+            }
+            if repeat || outcome.is_some() {
+                return;
+            }
+        }
         let Some(action) = classify_lot_hotkey(
             logical_key,
             physical_key,
@@ -302,6 +319,13 @@ impl App {
                 } else {
                     self.live_point_in(window_size)
                 };
+                // The pick reads Shift as it is now (`0x48dd67`,
+                // `GetKeyState(VK_SHIFT)`), even for a game attached
+                // after the modifiers last changed.
+                let shift = self.shift_held;
+                if let Some(game) = self.session.game_mut() {
+                    game.set_shift(shift);
+                }
                 match &mut self.session {
                     Session::Starting(_) => {}
                     Session::Standalone { game, .. } => {
@@ -531,6 +555,23 @@ pub(super) enum LotHotkey {
     OpenTravelDialog,
     ReturnHome,
     OpenShop,
+}
+
+/// The pie-menu key `logical_key` is (`cWinLive` key handler `0x51ba1c`:
+/// `VK_TAB`, `VK_SPACE`; Escape goes through the lot's Escape path). The
+/// handler reads no modifier, but Alt chords stay the system's, as for the
+/// lot hotkeys.
+pub(super) fn pie_menu_key(logical_key: &Key, alt: bool) -> Option<sims_game::game::PieKey> {
+    use sims_game::game::PieKey;
+    if alt {
+        return None;
+    }
+    match logical_key {
+        Key::Named(NamedKey::Tab) => Some(PieKey::Tab),
+        Key::Named(NamedKey::Space) => Some(PieKey::Space),
+        Key::Character(c) if c.as_str() == " " => Some(PieKey::Space),
+        _ => None,
+    }
 }
 
 /// Maps a pressed `winit` key event in Lot mode to its authentic `Sims.exe`

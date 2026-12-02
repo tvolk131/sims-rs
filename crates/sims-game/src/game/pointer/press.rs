@@ -13,6 +13,7 @@ impl Game {
         if self.travel_splash.is_some() {
             return Outcome::default();
         }
+        self.forget_pie_repress();
         // Only a press that reaches the panel's portraits names one for a
         // double-click ([`Game::double_click`]).
         self.hud.forget_pressed_portrait();

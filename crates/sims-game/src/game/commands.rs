@@ -950,9 +950,21 @@ impl Game {
         {
             return false;
         }
+        self.cycle_next_sim(false).is_some()
+    }
+
+    /// The body of [`Game::select_next_sim`] without its hotkey guards, as
+    /// the open pie's Space runs it (`0x51ba53` calls `0x445501` with no
+    /// check of its own): the next resident after the selected one, in the
+    /// panel's order, selected (in co-op, the selection sent). The Sim
+    /// selected, or `None` when the lot has no residents. With `from_pie`,
+    /// a next Sim that is already the selected one is left alone, as
+    /// `0x445501`'s select (`0x445449`) returns at once when the selected
+    /// person is its target (`0x445460`..`0x445465`): no centring, no click.
+    pub(in crate::game) fn cycle_next_sim(&mut self, from_pie: bool) -> Option<u16> {
         let residents = self.hud.resident_object_ids(self.lot.world());
         if residents.is_empty() {
-            return false;
+            return None;
         }
         let world = self.lot.world();
         let current = self.local_selected_sim();
@@ -967,11 +979,14 @@ impl Game {
             Some(idx) => residents[(idx + 1) % residents.len()],
             None => residents[0],
         };
+        if from_pie && current == Some(next) {
+            return Some(next);
+        }
         self.close_menu();
         self.select(next);
         self.save_selected_sign();
         self.flush_hud_sounds();
-        true
+        Some(next)
     }
 
     /// The person the camera follows (`[0x6f6bac]`), if any.

@@ -501,6 +501,20 @@ impl Pie {
         self.page = if self.count() >= next { next } else { 0 };
     }
 
+    /// Leaves the open submenu for the first menu, back on the first
+    /// menu's list at its first page (0x48d901), as a press in the
+    /// submenu's dead zone does (0x48db04) and as Escape does with the
+    /// pointer there (answer -1, 0x48daf4..0x48db38). False, changing
+    /// nothing, when no submenu is open.
+    pub fn back(&mut self) -> bool {
+        if self.submenu.take().is_none() {
+            return false;
+        }
+        self.page = 0;
+        self.first_page = 0;
+        true
+    }
+
     /// The menus on the screen, the first menu first. While a submenu is
     /// open, the first menu stays with its entries hidden (0x48dbe1) and
     /// the submenu, titled with its name, opens over it.
@@ -576,11 +590,7 @@ impl Pie {
             let dx = f64::from(point[0]) - f64::from(top.center[0]);
             let dy = f64::from(point[1]) - f64::from(top.center[1]);
             if (dx * dx + dy * dy).sqrt() as f32 <= DEAD_ZONE as f32 {
-                // Back on the first menu's list: its first page
-                // (0x48d901).
-                self.submenu = None;
-                self.page = 0;
-                self.first_page = 0;
+                self.back();
                 return Pressed::Back;
             }
             return Pressed::Closed;
