@@ -9,6 +9,11 @@ pub const DELETED: u16 = 4;
 
 const FILE_HEADER_SIZE: usize = 64;
 const CHUNK_HEADER_SIZE: usize = 76;
+/// Upper bound on distinct 4-byte chunk type groups in a resource map.
+/// Real Maxis IFFs use at most a few dozen types; capping here prevents
+/// hostile sparse maps with millions of empty type groups from exhausting
+/// memory in `types` / `seen_tags`.
+const MAX_RSMP_TYPES: usize = 65_536;
 const SIGNATURE_25: &[u8; 60] = b"IFF FILE 2.5:TYPE FOLLOWED BY SIZE\0 JAMIE DOORNBOS & MAXIS 1";
 
 /// A chunk's header fields and payload, independent of an IFF's layout.
@@ -140,6 +145,9 @@ fn parse_rsmp_raw(data: &[u8]) -> Result<Option<RawRsmp>> {
     }
     let _unused_bytes = r.u32()?;
     let count = r.u32()? as usize;
+    if count > MAX_RSMP_TYPES {
+        return r.fail("resource map exceeds type-group limit");
+    }
     r.count(count, 8)?;
     let mut types: Vec<([u8; 4], Range<usize>)> = Vec::with_capacity(count);
     let mut seen_tags: Option<BTreeSet<[u8; 4]>> = (count > 32).then(BTreeSet::new);
@@ -326,9 +334,17 @@ impl Resources {
         stubs: &[ChunkStub],
         tags: &[[u8; 4]],
     ) -> Result<Option<Self>> {
-        let Some(RawRsmp { types, entries }) = parse_rsmp_raw(rsmp_payload)? else {
+        let Some(raw) = parse_rsmp_raw(rsmp_payload)? else {
             return Ok(None);
         };
+        Self::mapped_stubs_raw(raw, stubs, tags)
+    }
+
+    fn mapped_stubs_raw(
+        RawRsmp { types, entries }: RawRsmp,
+        stubs: &[ChunkStub],
+        tags: &[[u8; 4]],
+    ) -> Result<Option<Self>> {
         let mut resources = Self::default();
         let mut skipped_keys: BTreeSet<(u16, u8)> = BTreeSet::new();
         let mut hint = 0usize;
@@ -654,7 +670,11 @@ impl Iff {
                 if dst.is_empty() {
                     return Ok(());
                 }
-                if offset >= self.win_start && offset + dst.len() <= self.win_start + self.win_len {
+                if offset >= self.win_start
+                    && offset
+                        .checked_add(dst.len())
+                        .is_some_and(|end| end <= self.win_start + self.win_len)
+                {
                     let rel = offset - self.win_start;
                     dst.copy_from_slice(&self.window[rel..rel + dst.len()]);
                     return Ok(());
@@ -788,11 +808,206 @@ impl Iff {
                     ..Resources::physical_stubs(&stubs, tags)
                 },
                 Some(stub) => {
-                    let mut rsmp_buf = vec![0u8; stub.payload_end - stub.payload_start];
-                    reader
-                        .read_exact(stub.payload_start, &mut rsmp_buf, false)
-                        .map_err(ScanError::Io)?;
-                    match Resources::mapped_stubs(&rsmp_buf, &stubs, tags) {
+                    const SMALL_RSMP: usize = 64 * 1024;
+                    let rsmp_len = stub.payload_end - stub.payload_start;
+                    let mapped = if rsmp_len <= SMALL_RSMP {
+                        let mut rsmp_buf = vec![0u8; rsmp_len];
+                        reader
+                            .read_exact(stub.payload_start, &mut rsmp_buf, false)
+                            .map_err(ScanError::Io)?;
+                        Resources::mapped_stubs(&rsmp_buf, &stubs, tags)
+                    } else {
+                        // Validate the 20-byte header and stream large rsmp chunks
+                        // through the sliding window instead of allocating up to
+                        // 128 MiB before inspecting the signature.
+                        let mut stream_raw =
+                            || -> std::result::Result<Result<Option<RawRsmp>>, E> {
+                                let mut head = [0u8; 20];
+                                reader.read_exact(stub.payload_start, &mut head, true)?;
+                                if head[0..8] != [0; 8] {
+                                    return Ok(Err(crate::Error::new(
+                                        8,
+                                        "unsupported resource-map stream header",
+                                    )));
+                                }
+                                if &head[8..12] != b"pmsr" {
+                                    return Ok(Err(crate::Error::new(
+                                        12,
+                                        "unsupported resource-map stream header",
+                                    )));
+                                }
+                                let count =
+                                    u32::from_le_bytes(head[16..20].try_into().unwrap()) as usize;
+                                let mut pos = 20usize;
+                                if count > MAX_RSMP_TYPES {
+                                    return Ok(Err(crate::Error::new(
+                                        pos,
+                                        "resource map exceeds type-group limit",
+                                    )));
+                                }
+                                if count == 0 {
+                                    return Ok(Err(crate::Error::new(
+                                        pos,
+                                        "unconsumed resource-map bytes",
+                                    )));
+                                }
+                                let remaining = rsmp_len - pos;
+                                if count.checked_mul(8).is_none_or(|need| need > remaining) {
+                                    return Ok(Err(crate::Error::new(
+                                        pos,
+                                        format!(
+                                            "count {count} exceeds remaining {remaining} bytes"
+                                        ),
+                                    )));
+                                }
+                                let mut types: Vec<([u8; 4], Range<usize>)> =
+                                    Vec::with_capacity(count.min(4096));
+                                let mut seen_tags: Option<BTreeSet<[u8; 4]>> =
+                                    (count > 32).then(BTreeSet::new);
+                                let mut entries: Vec<RawRsmpEntry> = Vec::new();
+                                let mut seen_in_group: BTreeSet<(u16, u8)> = BTreeSet::new();
+                                let mut excess_entries = false;
+                                let mut lists_rsmp_zero = false;
+                                let mut group_head = [0u8; 8];
+                                let mut entry_head = [0u8; 8];
+                                let mut scan_buf = [0u8; 64];
+                                for _ in 0..count {
+                                    if rsmp_len - pos < 8 {
+                                        return Ok(Err(crate::Error::new(
+                                            pos,
+                                            format!("need 8 bytes; only {} remain", rsmp_len - pos),
+                                        )));
+                                    }
+                                    reader.read_exact(
+                                        stub.payload_start + pos,
+                                        &mut group_head,
+                                        true,
+                                    )?;
+                                    pos += 8;
+                                    let tag =
+                                        u32::from_le_bytes(group_head[0..4].try_into().unwrap())
+                                            .to_be_bytes();
+                                    let n = u32::from_le_bytes(group_head[4..8].try_into().unwrap())
+                                        as usize;
+                                    let rem = rsmp_len - pos;
+                                    if n.checked_mul(10).is_none_or(|need| need > rem) {
+                                        return Ok(Err(crate::Error::new(
+                                            pos,
+                                            format!("count {n} exceeds remaining {rem} bytes"),
+                                        )));
+                                    }
+                                    let start = entries.len();
+                                    seen_in_group.clear();
+                                    for _ in 0..n {
+                                        if rsmp_len - pos < 8 {
+                                            return Ok(Err(crate::Error::new(
+                                                pos,
+                                                format!(
+                                                    "need 8 bytes; only {} remain",
+                                                    rsmp_len - pos
+                                                ),
+                                            )));
+                                        }
+                                        reader.read_exact(
+                                            stub.payload_start + pos,
+                                            &mut entry_head,
+                                            true,
+                                        )?;
+                                        pos += 8;
+                                        let offset = u32::from_le_bytes(
+                                            entry_head[0..4].try_into().unwrap(),
+                                        );
+                                        let id = u16::from_le_bytes(
+                                            entry_head[4..6].try_into().unwrap(),
+                                        );
+                                        let flags = u16::from_le_bytes(
+                                            entry_head[6..8].try_into().unwrap(),
+                                        );
+                                        // Scan NUL-terminated label in stack chunks.
+                                        let label_start = pos;
+                                        let mut found_nul = false;
+                                        while pos < rsmp_len {
+                                            let step = scan_buf.len().min(rsmp_len - pos);
+                                            reader.read_exact(
+                                                stub.payload_start + pos,
+                                                &mut scan_buf[..step],
+                                                true,
+                                            )?;
+                                            if let Some(nul) =
+                                                scan_buf[..step].iter().position(|&b| b == 0)
+                                            {
+                                                pos += nul + 1;
+                                                found_nul = true;
+                                                break;
+                                            }
+                                            pos += step;
+                                        }
+                                        if !found_nul {
+                                            return Ok(Err(crate::Error::new(
+                                                label_start,
+                                                "unterminated C string",
+                                            )));
+                                        }
+                                        if pos & 1 != 0 {
+                                            if pos >= rsmp_len {
+                                                return Ok(Err(crate::Error::new(
+                                                    pos,
+                                                    "need 1 bytes; only 0 remain",
+                                                )));
+                                            }
+                                            pos += 1;
+                                        }
+                                        if tag == *b"rsmp" && id == 0 && (flags >> 8) == 0 {
+                                            lists_rsmp_zero = true;
+                                        }
+                                        if !excess_entries
+                                            && seen_in_group.insert((id, (flags >> 8) as u8))
+                                        {
+                                            if entries.len() >= stubs.len() {
+                                                excess_entries = true;
+                                                seen_in_group.clear();
+                                            } else {
+                                                entries.push(RawRsmpEntry { offset, id, flags });
+                                            }
+                                        }
+                                    }
+                                    let duplicate = match &mut seen_tags {
+                                        Some(set) => !set.insert(tag),
+                                        None => types.iter().any(|(existing, _)| *existing == tag),
+                                    };
+                                    if duplicate {
+                                        return Ok(Err(crate::Error::new(
+                                            pos,
+                                            "duplicate resource-map type",
+                                        )));
+                                    }
+                                    types.push((tag, start..entries.len()));
+                                }
+                                if pos != rsmp_len {
+                                    return Ok(Err(crate::Error::new(
+                                        pos,
+                                        "unconsumed resource-map bytes",
+                                    )));
+                                }
+                                if lists_rsmp_zero {
+                                    return Ok(Ok(None));
+                                }
+                                if excess_entries {
+                                    return Ok(Err(crate::Error::new(
+                                        0,
+                                        "resource map entry disagrees with chunk header",
+                                    )));
+                                }
+                                types.sort_unstable_by_key(|(tag, _)| *tag);
+                                Ok(Ok(Some(RawRsmp { types, entries })))
+                            };
+                        match stream_raw().map_err(ScanError::Io)? {
+                            Ok(Some(raw)) => Resources::mapped_stubs_raw(raw, &stubs, tags),
+                            Ok(None) => Ok(None),
+                            Err(error) => Err(error),
+                        }
+                    };
+                    match mapped {
                         Ok(Some(res)) => res,
                         Ok(None) => Resources::physical_stubs(&stubs, tags),
                         Err(error) => Resources {
@@ -955,6 +1170,9 @@ impl ResourceMap {
         }
         let unused_bytes = r.u32()?;
         let count = r.u32()? as usize;
+        if count > MAX_RSMP_TYPES {
+            return r.fail("resource map exceeds type-group limit");
+        }
         r.count(count, 8)?;
         let mut types = std::collections::BTreeMap::new();
         for _ in 0..count {

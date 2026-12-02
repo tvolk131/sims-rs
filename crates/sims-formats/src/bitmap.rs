@@ -136,8 +136,9 @@ pub fn bmp(data: &[u8]) -> Result<Image> {
         if count > 256 {
             return r.fail(format!("BMP palette of {count} colors"));
         }
-        let table = data
-            .get(headers_end..headers_end + count * 4)
+        let table = headers_end
+            .checked_add(count * 4)
+            .and_then(|end| data.get(headers_end..end))
             .ok_or_else(|| Error::new(headers_end, "BMP palette outside file"))?;
         palette = table
             .as_chunks::<4>()
@@ -162,8 +163,41 @@ pub fn bmp(data: &[u8]) -> Result<Image> {
         })
     };
     let (w, h) = (width as usize, height as usize);
+    // Validate format, compression, and compressed/uncompressed pixel data
+    // BEFORE allocating the full RGB buffer (up to 48 MiB for 4096x4096) so
+    // malformed headers or truncated RLE8 streams cannot trigger large upfront
+    // allocations.
+    let mut rows = match (depth, compression) {
+        (8, 0) | (24, 0) => {
+            let bytes = usize::from(depth / 8);
+            let stride = w
+                .checked_mul(bytes)
+                .map(|n| n.div_ceil(4) * 4)
+                .ok_or_else(|| Error::new(18, "BMP row stride overflows"))?;
+            let needed = stride
+                .checked_mul(h)
+                .ok_or_else(|| Error::new(18, "BMP pixel data size overflows"))?;
+            if body.len() < needed {
+                return Err(Error::new(offset, "BMP pixel data is short"));
+            }
+            vec![0u8; w * h * 3]
+        }
+        (8, 1) => {
+            if top_down {
+                return Err(Error::new(22, "top-down RLE8 BMP"));
+            }
+            let _ = color(0, headers_end)?;
+            decode_rle8(body, offset, w, h, &color, |_, _, _| {})?;
+            vec![0u8; w * h * 3]
+        }
+        _ => {
+            return Err(Error::new(
+                28,
+                format!("unsupported BMP: {depth} bits per pixel, compression {compression}"),
+            ));
+        }
+    };
     // Rows top-down; a stored row is bottom-up unless the height is negative.
-    let mut rows = vec![0u8; w * h * 3];
     let row_of = |stored_row: usize| {
         if top_down {
             stored_row
@@ -179,9 +213,6 @@ pub fn bmp(data: &[u8]) -> Result<Image> {
         (8, 0) | (24, 0) => {
             let bytes = usize::from(depth / 8);
             let stride = (w * bytes).div_ceil(4) * 4;
-            if body.len() < stride * h {
-                return Err(Error::new(offset, "BMP pixel data is short"));
-            }
             for stored_row in 0..h {
                 let start = stored_row * stride;
                 let line = &body[start..start + w * bytes];
@@ -197,9 +228,6 @@ pub fn bmp(data: &[u8]) -> Result<Image> {
             }
         }
         (8, 1) => {
-            if top_down {
-                return Err(Error::new(22, "top-down RLE8 BMP"));
-            }
             // Pixels a run never reaches keep palette color 0.
             let background = color(0, headers_end)?;
             for stored_row in 0..h {
@@ -207,66 +235,9 @@ pub fn bmp(data: &[u8]) -> Result<Image> {
                     put(x, stored_row, background);
                 }
             }
-            let mut r = Reader::new(body);
-            let (mut x, mut y) = (0usize, 0usize);
-            // Whether (x, y) can take `n` more pixels on its row.
-            let fits = |x: usize, y: usize, n: usize| y < h && x + n <= w;
-            loop {
-                let count = usize::from(r.u8()?);
-                let value = r.u8()?;
-                if count > 0 {
-                    if !fits(x, y, count) {
-                        return r.fail("RLE8 run leaves the image");
-                    }
-                    let rgb = color(value, offset + r.pos)?;
-                    for _ in 0..count {
-                        put(x, y, rgb);
-                        x += 1;
-                    }
-                    continue;
-                }
-                match value {
-                    // End of line. The last row's may come just before the
-                    // end of the bitmap.
-                    0 => {
-                        if y >= h {
-                            return r.fail("RLE8 end of line past the image");
-                        }
-                        x = 0;
-                        y += 1;
-                    }
-                    1 => break,
-                    2 => {
-                        x += usize::from(r.u8()?);
-                        y += usize::from(r.u8()?);
-                        if !fits(x, y, 0) {
-                            return r.fail("RLE8 jump leaves the image");
-                        }
-                    }
-                    n => {
-                        let n = usize::from(n);
-                        if !fits(x, y, n) {
-                            return r.fail("RLE8 run leaves the image");
-                        }
-                        let at = offset + r.pos;
-                        let run = r.take(n)?;
-                        for (i, &index) in run.iter().enumerate() {
-                            put(x, y, color(index, at + i)?);
-                            x += 1;
-                        }
-                        if n % 2 == 1 {
-                            r.skip(1)?;
-                        }
-                    }
-                }
-            }
+            decode_rle8(body, offset, w, h, &color, &mut put)?;
         }
-        _ => {
-            return Err(Error::new(
-                28,
-                format!("unsupported BMP: {depth} bits per pixel, compression {compression}"),
-            ));
-        }
+        _ => unreachable!("validated above"),
     }
     let mut rgba = Vec::with_capacity(w * h * 4);
     for rgb in rows.as_chunks::<3>().0 {
@@ -277,6 +248,70 @@ pub fn bmp(data: &[u8]) -> Result<Image> {
         height,
         rgba,
     })
+}
+
+fn decode_rle8(
+    body: &[u8],
+    offset: usize,
+    w: usize,
+    h: usize,
+    color: &impl Fn(u8, usize) -> Result<[u8; 3]>,
+    mut put: impl FnMut(usize, usize, [u8; 3]),
+) -> Result<()> {
+    let mut r = Reader::new(body);
+    let (mut x, mut y) = (0usize, 0usize);
+    // Whether (x, y) can take `n` more pixels on its row.
+    let fits = |x: usize, y: usize, n: usize| y < h && x + n <= w;
+    loop {
+        let count = usize::from(r.u8()?);
+        let value = r.u8()?;
+        if count > 0 {
+            if !fits(x, y, count) {
+                return r.fail("RLE8 run leaves the image");
+            }
+            let rgb = color(value, offset + r.pos)?;
+            for _ in 0..count {
+                put(x, y, rgb);
+                x += 1;
+            }
+            continue;
+        }
+        match value {
+            // End of line. The last row's may come just before the
+            // end of the bitmap.
+            0 => {
+                if y >= h {
+                    return r.fail("RLE8 end of line past the image");
+                }
+                x = 0;
+                y += 1;
+            }
+            1 => break,
+            2 => {
+                x += usize::from(r.u8()?);
+                y += usize::from(r.u8()?);
+                if !fits(x, y, 0) {
+                    return r.fail("RLE8 jump leaves the image");
+                }
+            }
+            n => {
+                let n = usize::from(n);
+                if !fits(x, y, n) {
+                    return r.fail("RLE8 run leaves the image");
+                }
+                let at = offset + r.pos;
+                let run = r.take(n)?;
+                for (i, &index) in run.iter().enumerate() {
+                    put(x, y, color(index, at + i)?);
+                    x += 1;
+                }
+                if n % 2 == 1 {
+                    r.skip(1)?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Decodes an uncompressed 32-bit TGA file (image type 2), the only kind

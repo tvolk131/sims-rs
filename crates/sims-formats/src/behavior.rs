@@ -190,7 +190,9 @@ impl ObjectDefinition {
     pub fn parse(data: &[u8]) -> Result<Self> {
         let mut r = Reader::new(data);
         let version = r.u32()?;
-        if !matches!(version, 136 | 138 | 139 | 140 | 141 | 142) {
+        // 0x431759 in Sims.exe 1.91 upgrades versions 136 (0x88) and 137 (0x89)
+        // to 138 (0x8a); early custom content uses 137.
+        if !(136..=142).contains(&version) {
             return r.fail(format!("unsupported OBJD version {version}"));
         }
         r.skip(2)?;
@@ -280,10 +282,23 @@ impl InteractionTable {
             bit: 0,
             compressed,
         };
-        if count > data.len() {
+        let remaining = data.len() - r.pos;
+        let min_entry_bytes = if compressed {
+            // Even a fully zero-compressed interaction takes >= 8 field bits
+            // (1 byte) for action, test, motives, flags, string_index,
+            // attenuation, autonomy, and joining_index.
+            1
+        } else if version > 9 {
+            36
+        } else if version > 6 {
+            32
+        } else {
+            28
+        };
+        if count > remaining / min_entry_bytes {
             return r.fail("impossible TTAB entry count");
         }
-        let mut interactions = Vec::with_capacity(count);
+        let mut interactions = Vec::with_capacity(count.min(4096));
         for _ in 0..count {
             let action = fields.read(16)? as u16;
             let test = fields.read(16)? as u16;

@@ -20,15 +20,39 @@ pub struct ImportWardrobe {
     pub(crate) textures: Vec<Vec<u8>>,
 }
 
+/// A mounted directory entry carrying both its exact [`MountedFiles`] key
+/// (raw bytes ending in `\`) and a human-readable label for diagnostics.
+#[derive(Debug, Clone)]
+pub(crate) struct MountedDir {
+    pub(crate) key: Vec<u8>,
+    pub(crate) label: String,
+}
+
+impl MountedDir {
+    pub(crate) fn from_path(files: &MountedFiles, path: &str) -> Result<Self> {
+        Ok(Self {
+            key: files.mount_key(path)?,
+            label: path.to_owned(),
+        })
+    }
+
+    pub(crate) fn from_raw_key(key: Vec<u8>) -> Self {
+        let trimmed = key.strip_suffix(b"\\").unwrap_or(&key);
+        let label = String::from_utf8_lossy(trimmed).replace('\\', "/");
+        Self { key, label }
+    }
+}
+
 /// Mounted startup directories and the original's avatar search paths
 /// (`0x43ae81`, `0x5835ed`): `appearance` holds the folders scanned eagerly
 /// by `0x59f844`, `indexed` holds the folders whose `.ndx` catalogs are
 /// registered by `0x584562` → `0x5a0212` → `0x59fc48`.
 pub(crate) struct AvatarPaths {
     pub(crate) files: MountedFiles,
-    pub(crate) appearance: Vec<String>,
-    pub(crate) indexed: Vec<String>,
-    pub(crate) texture_paths: Vec<String>,
+    pub(crate) appearance: Vec<MountedDir>,
+    pub(crate) indexed: Vec<MountedDir>,
+    pub(crate) texture_paths: Vec<MountedDir>,
+    pub(crate) provider_diagnostics: BTreeMap<String, String>,
 }
 
 /// Replays the startup file mounts (`0x43ae81`), download providers
@@ -42,7 +66,7 @@ pub(crate) fn mount_avatar_paths(
     strict_archives: bool,
     pool: &ArchivePool,
 ) -> Result<AvatarPaths> {
-    let mut files = MountedFiles::default();
+    let mut files = MountedFiles::new(strict_archives);
     let root = &install.root;
     for directory in ["GameData/Global", "GameData/Objects", Install::USER_OBJECTS] {
         files.register(root, directory, true, strict_archives)?;
@@ -57,11 +81,15 @@ pub(crate) fn mount_avatar_paths(
         files.register(root, "TemplateNPCs", false, strict_archives)?;
     }
     files.register(root, "Downloads", true, strict_archives)?;
-    let providers = download_providers(&files, root, pool)?;
+    let mut provider_diagnostics = BTreeMap::new();
+    let providers = download_providers(
+        &files,
+        root,
+        pool,
+        strict_archives,
+        &mut provider_diagnostics,
+    )?;
     let mut texture_paths = texture_paths(&mut files, install, strict_archives)?;
-    for path in &providers {
-        files.register(&install.root, path, true, strict_archives)?;
-    }
     texture_paths.extend(providers.iter().cloned());
     let (appearance, indexed) = appearance_paths(&mut files, install, providers, strict_archives)?;
     Ok(AvatarPaths {
@@ -69,6 +97,7 @@ pub(crate) fn mount_avatar_paths(
         appearance,
         indexed,
         texture_paths,
+        provider_diagnostics,
     })
 }
 
@@ -107,6 +136,7 @@ impl ImportWardrobe {
             appearance,
             indexed,
             texture_paths,
+            provider_diagnostics: _,
         } = mount_avatar_paths(install, true, &pool)?;
 
         // 0x59f844 loads all CMX before BCF. 0x584562 then adds the indexed
@@ -197,10 +227,11 @@ impl ImportWardrobe {
             appearance,
             indexed,
             texture_paths,
+            provider_diagnostics,
         } = mount_avatar_paths(install, false, pool)?;
 
         let mut registry = Table::default();
-        let mut errors = BTreeMap::new();
+        let mut errors = provider_diagnostics;
         for extension in [b".cmx", b".bcf"] {
             let sources = resources(&files, &appearance, extension)?;
             let is_cmx = extension == b".cmx";
@@ -595,56 +626,76 @@ fn download_providers(
     files: &MountedFiles,
     root: &Path,
     pool: &ArchivePool,
-) -> Result<Vec<String>> {
+    strict: bool,
+    diagnostics: &mut BTreeMap<String, String>,
+) -> Result<Vec<MountedDir>> {
     let mut providers = Vec::new();
     let mut seen = BTreeSet::new();
-    for source in files.objects("Downloads")? {
+    for (dir_key, source) in files.objects_with_dir_keys("Downloads")? {
         if !source.file_name().to_ascii_lowercase().ends_with(".iff") {
             continue;
         }
-        let fail = |error| Error::format(&format!("0x43b89c {}", source.location(root)), error);
-        let iff = Iff::parse(source.read_with(pool)?).map_err(fail)?;
-        let definitions = iff.resource_order(b"OBJD").map_err(fail)?;
+        let location = source.location(root);
+        let fail = |error| Error::format(&format!("0x43b89c {location}"), error);
+        let bytes = match source.read_with(pool) {
+            Ok(bytes) => bytes,
+            Err(error) if !strict => {
+                diagnostics
+                    .entry(location)
+                    .or_insert_with(|| error.to_string());
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        let iff = match Iff::parse(bytes) {
+            Ok(iff) => iff,
+            Err(error) if !strict => {
+                diagnostics
+                    .entry(location)
+                    .or_insert_with(|| error.to_string());
+                continue;
+            }
+            Err(error) => return Err(fail(error)),
+        };
+        let definitions = match iff.resource_order(b"OBJD") {
+            Ok(definitions) => definitions,
+            Err(error) if !strict => {
+                diagnostics
+                    .entry(location)
+                    .or_insert_with(|| error.to_string());
+                continue;
+            }
+            Err(error) => return Err(fail(error)),
+        };
         if definitions.len() >= i16::MAX as usize {
-            return Err(Error::Unsupported(format!(
-                "0x43b89c OBJD ordinal overflow in {}",
-                source.location(root)
-            )));
+            let reason = format!("0x43b89c OBJD ordinal overflow in {location}");
+            if !strict {
+                diagnostics.entry(location).or_insert(reason);
+                continue;
+            }
+            return Err(Error::Unsupported(reason));
         }
         let mut registered = false;
+        let mut bad_objd = false;
         for definition in definitions {
             let data = iff.data(definition);
             if data.len() < 4 {
-                return Err(Error::Unsupported(format!(
-                    "0x43b89c short OBJD in {}",
-                    source.location(root)
-                )));
+                let reason = format!("0x43b89c short OBJD in {location}");
+                if !strict {
+                    diagnostics.entry(location.clone()).or_insert(reason);
+                    bad_objd = true;
+                    break;
+                }
+                return Err(Error::Unsupported(reason));
             }
             // The definition loader zero-fills bytes past the original end.
             registered |= data.iter().skip(0x20).take(2).all(|&byte| byte == 0);
         }
-        if !registered {
+        if bad_objd || !registered {
             continue;
         }
-        let disk = source
-            .path
-            .strip_prefix(root)
-            .expect("mounted below install");
-        let disk = disk
-            .to_str()
-            .expect("validated Windows filename")
-            .replace('\\', "/");
-        let (parent, _) = disk.rsplit_once('/').expect("Downloads contains the file");
-        let mut directory = parent.to_owned();
-        if let Some(member) = source.member
-            && let Some((inner, _)) = member.name.rsplit_once(['/', '\\'])
-        {
-            directory.push('/');
-            directory.push_str(&inner.replace('\\', "/"));
-        }
-        directory.make_ascii_lowercase();
-        if seen.insert(directory.clone()) {
-            providers.push(directory);
+        if seen.insert(dir_key.clone()) {
+            providers.push(MountedDir::from_raw_key(dir_key));
         }
     }
     Ok(providers)
@@ -654,7 +705,7 @@ fn texture_paths(
     files: &mut MountedFiles,
     install: &Install,
     strict_archives: bool,
-) -> Result<Vec<String>> {
+) -> Result<Vec<MountedDir>> {
     let mut paths = Vec::new();
     if install.expansions.0 > 3 {
         paths.extend(
@@ -676,6 +727,7 @@ fn texture_paths(
         paths.push("ExpansionPack/ExpansionPackAssets".into());
     }
     paths.extend(["GameData/Skins", "GameData/Textures2", "GameData/Textures"].map(str::to_owned));
+    let mut mounted = Vec::with_capacity(paths.len());
     for path in &paths {
         files.register(
             &install.root,
@@ -683,18 +735,19 @@ fn texture_paths(
             path == "GameData/Skins",
             strict_archives,
         )?;
+        mounted.push(MountedDir::from_path(files, path)?);
     }
-    Ok(paths)
+    Ok(mounted)
 }
 
 fn appearance_paths(
     files: &mut MountedFiles,
     install: &Install,
-    providers: Vec<String>,
+    providers: Vec<MountedDir>,
     strict_archives: bool,
-) -> Result<(Vec<String>, Vec<String>)> {
+) -> Result<(Vec<MountedDir>, Vec<MountedDir>)> {
     let root = &install.root;
-    let mut appearance = vec!["GameData/Skins".to_owned()];
+    let mut static_appearance = vec!["GameData/Skins".to_owned()];
     for name in ["cmx".to_owned()]
         .into_iter()
         .chain((2..=10).map(|i| format!("cmx{i}")))
@@ -711,11 +764,11 @@ fn appearance_paths(
     {
         let path = format!("GameData/{name}");
         if files.exists(root, &path)? {
-            appearance.push(path);
+            static_appearance.push(path);
         }
     }
     if install.expansions.0 > 3 {
-        appearance.extend(
+        static_appearance.extend(
             [
                 "ExpansionShared/Skins",
                 "ExpansionShared/SkinsBuy",
@@ -729,34 +782,57 @@ fn appearance_paths(
     }
     for (bit, directory, _) in Expansions::ALL.into_iter().skip(1).rev() {
         if install.expansions.contains(bit) {
-            appearance.extend(
+            static_appearance.extend(
                 ["Skins", "Animations", "Accessories"].map(|child| format!("{directory}/{child}")),
             );
         }
     }
     if install.expansions.contains(1) {
-        appearance
+        static_appearance
             .extend(["ExpansionPack", "ExpansionPack/ExpansionPackAssets"].map(str::to_owned));
     }
-    let mut indexed = Vec::new();
+    let mut static_indexed = Vec::new();
     if files.exists(root, "GameData/Animation")? {
-        indexed.push("GameData/Animation".to_owned());
+        static_indexed.push("GameData/Animation".to_owned());
+    }
+    for path in static_appearance.iter().chain(&static_indexed) {
+        files.register(root, path, true, strict_archives)?;
+    }
+    let mut appearance = Vec::with_capacity(static_appearance.len() + providers.len());
+    for path in &static_appearance {
+        appearance.push(MountedDir::from_path(files, path)?);
+    }
+    let mut indexed = Vec::with_capacity(static_indexed.len() + providers.len());
+    for path in &static_indexed {
+        indexed.push(MountedDir::from_path(files, path)?);
     }
     let mut loose = Vec::new();
-    for path in providers {
-        let name = path.rsplit('/').next().expect("provider name");
-        let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
-        if files.exists(root, &format!("{path}/{stem}.ndx"))? {
-            indexed.push(path);
+    for provider in providers {
+        let trimmed = provider.key.strip_suffix(b"\\").unwrap_or(&provider.key);
+        let name = trimmed.rsplit(|&b| b == b'\\').next().unwrap_or(trimmed);
+        let stem = match name.iter().rposition(|&b| b == b'.') {
+            Some(dot) => &name[..dot],
+            None => name,
+        };
+        let mut ndx = Vec::with_capacity(stem.len() + 4);
+        ndx.extend_from_slice(stem);
+        ndx.extend_from_slice(b".ndx");
+        if files.entry_exists_in_key(&provider.key, &ndx) {
+            indexed.push(provider);
         } else {
-            loose.push(path);
+            loose.push(provider);
         }
     }
     appearance.extend(loose.into_iter().rev());
-    for path in appearance.iter().chain(&indexed) {
-        files.register(root, path, true, strict_archives)?;
-    }
     Ok((appearance, indexed))
+}
+
+fn is_numeric_id_prefix(text: &[u8]) -> bool {
+    let digits = match text.first() {
+        Some(b'-' | b'+') => &text[1..],
+        _ => text,
+    };
+    !digits.is_empty() && digits.iter().all(u8::is_ascii_digit)
 }
 
 /// 0x5c1a7d walks the file map of each path in precedence order. Within
@@ -764,33 +840,41 @@ fn appearance_paths(
 /// (0x5c11d6); the extension remains part of equality across types.
 pub(crate) fn resources_with_dir(
     files: &MountedFiles,
-    paths: &[String],
+    paths: &[MountedDir],
     extension: &[u8],
-) -> Result<Vec<(String, Vec<u8>, Resource)>> {
+) -> Result<Vec<(MountedDir, Vec<u8>, Resource)>> {
     let mut seen = BTreeSet::new();
     let mut result = Vec::new();
-    for path in paths {
-        for (filename, source) in files.files(path)? {
+    for dir in paths {
+        for (filename, source) in files.files_by_key(&dir.key) {
             let Some(mut name) = filename.strip_suffix(extension) else {
                 continue;
             };
             let mut identity = 0x8000_0000;
             if let Some(prefix) = name.strip_prefix(b"_") {
-                let end = prefix
+                let parsed = prefix
                     .iter()
                     .position(|&byte| byte == b'_')
-                    .filter(|&end| end <= 11)
-                    .ok_or_else(|| {
-                        Error::Unsupported(format!(
+                    .filter(|&end| end <= 11);
+                if files.is_strict() {
+                    if let Some(end) = parsed {
+                        identity = atoi(&prefix[..end]) as u32;
+                        name = &prefix[end + 1..];
+                    } else {
+                        return Err(Error::Unsupported(format!(
                             "0x5c17a3 invalid resource ID prefix: {}",
                             source.name()
-                        ))
-                    })?;
-                identity = atoi(&prefix[..end]) as u32;
-                name = &prefix[end + 1..];
+                        )));
+                    }
+                } else if let Some(end) = parsed
+                    && is_numeric_id_prefix(&prefix[..end])
+                {
+                    identity = atoi(&prefix[..end]) as u32;
+                    name = &prefix[end + 1..];
+                }
             }
             if seen.insert((name.to_vec(), identity)) {
-                result.push((path.clone(), name.to_vec(), source));
+                result.push((dir.clone(), name.to_vec(), source));
             }
         }
     }
@@ -799,7 +883,7 @@ pub(crate) fn resources_with_dir(
 
 fn resources(
     files: &MountedFiles,
-    paths: &[String],
+    paths: &[MountedDir],
     extension: &[u8],
 ) -> Result<Vec<(Vec<u8>, Resource)>> {
     Ok(resources_with_dir(files, paths, extension)?

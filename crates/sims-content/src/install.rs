@@ -175,6 +175,9 @@ pub(crate) fn resolve(root: &Path, relative: &str) -> Result<Option<PathBuf>> {
             path.symlink_metadata().map_err(|e| Error::io(&path, e))?;
             continue;
         }
+        if !is_directory(&path)? {
+            return Ok(None);
+        }
         let entries = sorted_entries(&path)?;
         let name = |p: &PathBuf| {
             p.file_name()
@@ -198,8 +201,30 @@ pub(crate) fn resolve(root: &Path, relative: &str) -> Result<Option<PathBuf>> {
     Ok(Some(path))
 }
 
+/// Returns `Ok(true)` if `path` resolves (following symlinks) to a directory,
+/// `Ok(false)` if it is absent or not a directory, and propagates real I/O
+/// errors such as `PermissionDenied`.
+pub(crate) fn is_directory(path: &Path) -> Result<bool> {
+    match std::fs::metadata(path) {
+        Ok(meta) => Ok(meta.is_dir()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(Error::io(path, e)),
+    }
+}
+
+/// Returns `Ok(true)` if `path` resolves (following symlinks) to a regular
+/// file, `Ok(false)` if it is absent or not a regular file (e.g. a directory
+/// or FIFO), and propagates real I/O errors such as `PermissionDenied`.
+pub(crate) fn is_regular_file(path: &Path) -> Result<bool> {
+    match std::fs::metadata(path) {
+        Ok(meta) => Ok(meta.is_file()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(Error::io(path, e)),
+    }
+}
+
 fn holds_archive(directory: &Path) -> Result<bool> {
-    if !directory.is_dir() {
+    if !is_directory(directory)? {
         return Ok(false);
     }
     Ok(sorted_entries(directory)?.iter().any(|path| {

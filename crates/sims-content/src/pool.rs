@@ -46,7 +46,7 @@ struct OpenArchive {
 impl OpenArchive {
     fn open(path: &Path, stamp: u64) -> Result<Self> {
         let io = |e| Error::io(path, e);
-        let file = File::open(path).map_err(io)?;
+        let file = crate::index::open_regular_nonblocking(path).map_err(io)?;
         let file_len = file.metadata().map_err(io)?.len();
         Ok(Self {
             #[cfg(unix)]
@@ -185,9 +185,31 @@ impl ArchivePool {
     /// Used by [`crate::ui_graphics::UiGraphics`].
     pub(crate) fn read_range(&self, path: &Path, offset: u64, size: u64) -> Result<Vec<u8>> {
         let archive = self.get_or_open(path)?;
-        let io = |e| Error::io(path, e);
+        let invalid = |message: String| {
+            Error::io(
+                path,
+                std::io::Error::new(std::io::ErrorKind::InvalidData, message),
+            )
+        };
+        if size > far::MAX_MEMBER {
+            return Err(invalid(format!(
+                "{} range exceeds the 128 MiB resource limit",
+                path.display()
+            )));
+        }
+        if offset
+            .checked_add(size)
+            .is_none_or(|end| end > archive.file_len)
+        {
+            return Err(invalid(format!("{} range outside file", path.display())));
+        }
         let mut bytes = vec![0u8; size as usize];
-        archive.read_exact_at(offset, &mut bytes).map_err(io)?;
+        if let Err(err) = archive.read_exact_at(offset, &mut bytes) {
+            if err.kind() == std::io::ErrorKind::UnexpectedEof {
+                return Err(invalid(format!("{} ends early", path.display())));
+            }
+            return Err(Error::io(path, err));
+        }
         Ok(bytes)
     }
 

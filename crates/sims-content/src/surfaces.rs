@@ -151,11 +151,11 @@ fn parse_surface(
     collect_plugins: bool,
 ) -> Result<Option<ParsedSurface>> {
     let location = resource.location(root);
-    // A file the original cannot open is left out too. Which files our
-    // reader refuses that the original opens, or the reverse, is not
-    // known, so a refusal stops the build.
     let iff = Iff::parse(resource.read_with(pool)?).map_err(|e| Error::format(&location, e))?;
-    let count = iff.all(&sprite).count() as i16 / 3;
+    if let Some(error) = iff.map_error() {
+        return Err(Error::format(&location, error.clone()));
+    }
+    let count = (iff.all(&sprite).count() / 3).min(i16::MAX as usize) as i16;
     if count < 1 {
         return Ok(None);
     }
@@ -186,9 +186,9 @@ fn scan_surface_directory(
     directory: &str,
     at: &'static str,
 ) -> Result<SurfaceDirectoryListing> {
-    match resolve(&install.root, directory)?.filter(|p| p.is_dir()) {
-        Some(path) => Index::listing(&path, at.as_bytes()),
-        None => Ok((Vec::new(), Vec::new())),
+    match resolve(&install.root, directory)? {
+        Some(path) if crate::install::is_directory(&path)? => Index::listing(&path, at.as_bytes()),
+        _ => Ok((Vec::new(), Vec::new())),
     }
 }
 
@@ -223,6 +223,18 @@ impl SurfaceCatalog {
         Self::build_with_pool(install, kind, &ArchivePool::new())
     }
 
+    /// Builds the catalog of `kind` for an install and returns non-fatal
+    /// diagnostics for any corrupt `.flr`/`.wll` files or unreadable archives
+    /// that were skipped cleanly.
+    pub fn build_with_diagnostics(
+        install: &Install,
+        kind: SurfaceKind,
+    ) -> Result<(Self, Vec<String>)> {
+        let (catalog, _, diagnostics) =
+            Self::scan_with_pool(install, kind, false, &ArchivePool::new())?;
+        Ok((catalog, diagnostics))
+    }
+
     /// Scans the plug-in floor (`.flr`) or wall (`.wll`) patterns of `kind`
     /// for `install`, keyed by their exact catalog keys (`0x4a01cb`,
     /// `0x4c512d`).
@@ -236,7 +248,7 @@ impl SurfaceCatalog {
         kind: SurfaceKind,
         pool: &ArchivePool,
     ) -> Result<BTreeMap<u16, SurfacePlugin>> {
-        let (_, plugins) = Self::scan_with_pool(install, kind, true, pool)?;
+        let (_, plugins, _) = Self::scan_with_pool(install, kind, true, pool)?;
         Ok(plugins)
     }
 
@@ -245,16 +257,17 @@ impl SurfaceCatalog {
         kind: SurfaceKind,
         pool: &ArchivePool,
     ) -> Result<Self> {
-        let (catalog, _) = Self::scan_with_pool(install, kind, false, pool)?;
+        let (catalog, _, _) = Self::scan_with_pool(install, kind, false, pool)?;
         Ok(catalog)
     }
 
+    #[allow(clippy::type_complexity)]
     fn scan_with_pool(
         install: &Install,
         kind: SurfaceKind,
         collect_plugins: bool,
         pool: &ArchivePool,
-    ) -> Result<(Self, BTreeMap<u16, SurfacePlugin>)> {
+    ) -> Result<(Self, BTreeMap<u16, SurfacePlugin>, Vec<String>)> {
         let Profile { own, .. } = kind.profile();
         let mut directories = shared_surface_directories(install);
         directories.push((own.to_owned(), ""));
@@ -274,6 +287,7 @@ impl SurfaceCatalog {
         Self::from_listings(install, kind, &refs, trailing_err, collect_plugins, pool)
     }
 
+    #[allow(clippy::type_complexity)]
     fn from_listings(
         install: &Install,
         kind: SurfaceKind,
@@ -281,7 +295,7 @@ impl SurfaceCatalog {
         trailing_error: Option<Error>,
         collect_plugins: bool,
         pool: &ArchivePool,
-    ) -> Result<(Self, BTreeMap<u16, SurfacePlugin>)> {
+    ) -> Result<(Self, BTreeMap<u16, SurfacePlugin>, Vec<String>)> {
         let Profile {
             builtin,
             suffix,
@@ -289,14 +303,13 @@ impl SurfaceCatalog {
             seeds,
             ..
         } = kind.profile();
-        // Collect matching files only up to the first directory with a skipped
-        // archive so later directories never mask an earlier directory's parse
-        // or scan error, while still parsing all reachable files in parallel.
+        // Collect every matching pattern file across all scanned directories.
+        // Unreadable FAR archives (`skipped`) and malformed `.flr`/`.wll` files
+        // are recorded as diagnostics and skipped cleanly (matching native
+        // `0x5ba8d6` / `0x4a0744` / `0x4c552e`) so a single corrupt custom
+        // content file does not abort catalog loading.
         let mut matching: Vec<(usize, &[u8], &Resource)> = Vec::new();
-        for (dir_idx, (listed, skipped)) in listings.iter().enumerate() {
-            if !skipped.is_empty() {
-                break;
-            }
+        for (dir_idx, (listed, _)) in listings.iter().enumerate() {
             for (name, resource) in listed {
                 if name.ends_with(suffix) {
                     matching.push((dir_idx, name.as_slice(), resource));
@@ -357,20 +370,24 @@ impl SurfaceCatalog {
             price: None,
         }];
         let mut plugins = BTreeMap::new();
+        let mut diagnostics = Vec::new();
         // The free list: 0x58055b puts each range at the front, and a key
         // is taken from the front range (0x4a1a08).
         let mut free: Vec<(u16, u16)> = seeds.iter().rev().copied().collect();
         for (dir_idx, (_, skipped)) in listings.iter().enumerate() {
-            if let Some(reason) = skipped.first() {
-                return Err(Error::Unsupported(reason.clone()));
-            }
+            diagnostics.extend(skipped.iter().cloned());
             while let Some((item_dir, _, _)) = parsed_iter.peek() {
                 if *item_dir != dir_idx {
                     break;
                 }
                 let (_, resource, item) = parsed_iter.next().expect("peeked above");
-                let Some(surface) = item? else {
-                    continue;
+                let surface = match item {
+                    Ok(Some(surface)) => surface,
+                    Ok(None) => continue,
+                    Err(error) => {
+                        diagnostics.push(error.to_string());
+                        continue;
+                    }
                 };
                 let mut keys = BTreeMap::new();
                 let mut present_idx = 0usize;
@@ -415,7 +432,7 @@ impl SurfaceCatalog {
         if let Some(error) = trailing_error {
             return Err(error);
         }
-        Ok((Self { files }, plugins))
+        Ok((Self { files }, plugins, diagnostics))
     }
     /// The first file whose name is `name`, ignoring ASCII case, as the
     /// load matches a house's map entry (0x4a1d25, comparing at 0x46f891).
@@ -460,8 +477,24 @@ impl Surfaces {
     /// `WallsAndFloors` directories once and parsing pattern IFFs in parallel
     /// through `pool`.
     pub fn build_with_pool(install: &Install, pool: &ArchivePool) -> Result<Self> {
-        let (surfaces, _, _) = Self::build_all_with_pool(install, false, pool)?;
+        let (surfaces, _, _, _) = Self::build_all_with_pool(install, false, pool)?;
         Ok(surfaces)
+    }
+
+    /// Builds both floor and wall catalogs and returns non-fatal diagnostics
+    /// collected while scanning shared and surface-specific directories.
+    pub fn build_with_diagnostics(install: &Install) -> Result<(Self, Vec<String>)> {
+        Self::build_with_diagnostics_and_pool(install, &ArchivePool::new())
+    }
+
+    /// Like [`Self::build_with_diagnostics`], reusing open FAR archive handles
+    /// from `pool`.
+    pub fn build_with_diagnostics_and_pool(
+        install: &Install,
+        pool: &ArchivePool,
+    ) -> Result<(Self, Vec<String>)> {
+        let (surfaces, _, _, diagnostics) = Self::build_all_with_pool(install, false, pool)?;
+        Ok((surfaces, diagnostics))
     }
 
     /// Builds both floor and wall catalogs together with their plug-in metadata
@@ -475,7 +508,9 @@ impl Surfaces {
         BTreeMap<u16, SurfacePlugin>,
         BTreeMap<u16, SurfacePlugin>,
     )> {
-        Self::build_all_with_pool(install, true, pool)
+        let (surfaces, floor_plugins, wall_plugins, _) =
+            Self::build_all_with_pool(install, true, pool)?;
+        Ok((surfaces, floor_plugins, wall_plugins))
     }
 
     /// Scans plug-in floor and wall metadata maps in one shared parallel scan
@@ -487,8 +522,8 @@ impl Surfaces {
     ) -> (BTreeMap<u16, SurfacePlugin>, BTreeMap<u16, SurfacePlugin>) {
         let (floors, walls) = Self::scan_both_with_pool(install, true, pool, false);
         (
-            floors.map(|(_, plugins)| plugins).unwrap_or_default(),
-            walls.map(|(_, plugins)| plugins).unwrap_or_default(),
+            floors.map(|(_, plugins, _)| plugins).unwrap_or_default(),
+            walls.map(|(_, plugins, _)| plugins).unwrap_or_default(),
         )
     }
 
@@ -501,11 +536,23 @@ impl Surfaces {
         Self,
         BTreeMap<u16, SurfacePlugin>,
         BTreeMap<u16, SurfacePlugin>,
+        Vec<String>,
     )> {
         let (floors, walls) = Self::scan_both_with_pool(install, collect_plugins, pool, true);
-        let (floors, floor_plugins) = floors?;
-        let (walls, wall_plugins) = walls?;
-        Ok((Self { floors, walls }, floor_plugins, wall_plugins))
+        let (floors, floor_plugins, floor_diagnostics) = floors?;
+        let (walls, wall_plugins, wall_diagnostics) = walls?;
+        let mut diagnostics = floor_diagnostics;
+        for entry in wall_diagnostics {
+            if !diagnostics.contains(&entry) {
+                diagnostics.push(entry);
+            }
+        }
+        Ok((
+            Self { floors, walls },
+            floor_plugins,
+            wall_plugins,
+            diagnostics,
+        ))
     }
 
     #[allow(clippy::type_complexity)]
@@ -515,8 +562,8 @@ impl Surfaces {
         pool: &ArchivePool,
         fail_fast_wall_on_floor_err: bool,
     ) -> (
-        Result<(SurfaceCatalog, BTreeMap<u16, SurfacePlugin>)>,
-        Result<(SurfaceCatalog, BTreeMap<u16, SurfacePlugin>)>,
+        Result<(SurfaceCatalog, BTreeMap<u16, SurfacePlugin>, Vec<String>)>,
+        Result<(SurfaceCatalog, BTreeMap<u16, SurfacePlugin>, Vec<String>)>,
     ) {
         let shared = shared_surface_directories(install);
         let shared_len = shared.len();
@@ -559,7 +606,10 @@ impl Surfaces {
                 collect_plugins,
                 pool,
             );
-            return (floors, Ok((SurfaceCatalog::default(), BTreeMap::new())));
+            return (
+                floors,
+                Ok((SurfaceCatalog::default(), BTreeMap::new(), Vec::new())),
+            );
         }
         let (floor_own_ok, floor_err) = match floor_own {
             Ok(dir) => (Some(dir), None),

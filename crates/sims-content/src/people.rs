@@ -3,7 +3,7 @@
 //! skeletons and the profiles their resets read.
 
 use crate::file_table::SuitTable;
-use crate::import_wardrobe::{AvatarPaths, mount_avatar_paths, resources_with_dir};
+use crate::import_wardrobe::{AvatarPaths, MountedDir, mount_avatar_paths, resources_with_dir};
 use crate::pool::{ArchivePool, worker_count};
 use crate::{Catalog, Error, Index, Install, Resource, Result};
 use sims_formats::avatar::catalog::{Asset, Binary};
@@ -213,7 +213,7 @@ enum SkeletonEntry {
     /// `0x59e60e`.
     Indexed {
         ndx_location: String,
-        directory: String,
+        directory: MountedDir,
         catalog_bcf: Vec<u8>,
     },
     /// Attempted lazy lookup that did not populate the entry (`0x5a389b`):
@@ -265,6 +265,7 @@ pub struct AvatarRegistry {
     head_suits: BTreeSet<String>,
     head_mesh_bones: BTreeMap<String, Vec<Vec<String>>>,
     suit_errors: BTreeMap<String, String>,
+    diagnostics: BTreeMap<String, String>,
     suit_table: SuitTable,
     textures: Vec<String>,
 }
@@ -294,6 +295,7 @@ impl AvatarRegistry {
         let mut suit_table = SuitTable::default();
         let mut head_bindings: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut suit_errors = BTreeMap::new();
+        let mut diagnostics = paths.provider_diagnostics.clone();
         let mut step = 0usize;
 
         let register_eager_suit =
@@ -319,16 +321,36 @@ impl AvatarRegistry {
 
         // 0x59f844: all eager `.cmx` catalogs first, then all eager `.bcf`.
         let cmx_sources = resources_with_dir(&paths.files, &paths.appearance, b".cmx")?;
-        type CmxResult = Result<(
-            String,
-            Vec<(String, Vec<String>)>,
-            std::result::Result<(), (bool, sims_formats::Error)>,
-        )>;
+        enum CmxStatus {
+            Ok,
+            ReadError(String),
+            DecodeError {
+                blocks_skeletons: bool,
+                error: String,
+            },
+        }
+        type CmxResult = (String, Vec<(String, Vec<String>)>, CmxStatus);
         let parse_cmx = |source: &Resource| -> CmxResult {
             let location = source.location(&install.root);
-            let bytes = source.read_with(pool)?;
+            let bytes = match source.read_with(pool) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    return (
+                        location,
+                        Vec::new(),
+                        CmxStatus::ReadError(error.to_string()),
+                    );
+                }
+            };
             let (local_appearances, status) = parse_cmx_catalog(&bytes);
-            Ok((location, local_appearances, status))
+            let status = match status {
+                Ok(()) => CmxStatus::Ok,
+                Err((blocks_skeletons, error)) => CmxStatus::DecodeError {
+                    blocks_skeletons,
+                    error: error.to_string(),
+                },
+            };
+            (location, local_appearances, status)
         };
         let cmx_workers = worker_count(cmx_sources.len());
         let cmx_decoded: Vec<CmxResult> = if cmx_workers <= 1 {
@@ -354,8 +376,7 @@ impl AvatarRegistry {
                 out
             })
         };
-        for item in cmx_decoded {
-            let (location, local_appearances, status) = item?;
+        for (location, local_appearances, status) in cmx_decoded {
             for (name, meshes) in local_appearances {
                 register_eager_suit(
                     name,
@@ -367,36 +388,74 @@ impl AvatarRegistry {
                     &mut head_bindings,
                 );
             }
-            if let Err((blocks_skeletons, error)) = status {
-                suit_errors.insert(location.clone(), error.to_string());
-                if blocks_skeletons && first_skeleton_error.is_none() {
-                    step += 1;
-                    first_skeleton_error = Some((
-                        step,
-                        format!("the skeletons of {location} do not decode ({error})"),
-                    ));
+            match status {
+                CmxStatus::Ok => {}
+                CmxStatus::ReadError(error) => {
+                    // Unreadable eager CMX (e.g. FIFO or oversized custom file)
+                    // is skipped with diagnostics without blocking later valid
+                    // BCF skeletons.
+                    diagnostics.insert(location.clone(), error.clone());
+                    suit_errors.insert(location, error);
+                }
+                CmxStatus::DecodeError {
+                    blocks_skeletons,
+                    error,
+                } => {
+                    suit_errors.insert(location.clone(), error.clone());
+                    if blocks_skeletons && first_skeleton_error.is_none() {
+                        step += 1;
+                        first_skeleton_error = Some((
+                            step,
+                            format!("the skeletons of {location} do not decode ({error})"),
+                        ));
+                    }
                 }
             }
         }
 
         let bcf_sources = resources_with_dir(&paths.files, &paths.appearance, b".bcf")?;
-        type BcfResult = Result<(
+        type BcfResult = (
             String,
             DecodedSkeletons,
-            Option<sims_formats::Error>,
+            Option<String>,
             Vec<(String, Vec<String>)>,
-            Option<sims_formats::Error>,
-        )>;
+            Option<String>,
+            Option<String>,
+        );
         let parse_bcf = |source: &Resource| -> BcfResult {
             let location = source.location(&install.root);
             // Animation-only `.bcf` files start with 0 skeletons and 0
             // appearances (`[0; 8]`); neither `read_bcf_skeletons` nor
             // `read_bcf_appearances` reads past byte 8 in that case.
-            let head = source.read_head_with(pool, 8)?;
+            let head = match source.read_head_with(pool, 8) {
+                Ok(head) => head,
+                Err(error) => {
+                    return (
+                        location,
+                        Vec::new(),
+                        None,
+                        Vec::new(),
+                        None,
+                        Some(error.to_string()),
+                    );
+                }
+            };
             if head.len() == 8 && head == [0; 8] {
-                return Ok((location, Vec::new(), None, Vec::new(), None));
+                return (location, Vec::new(), None, Vec::new(), None, None);
             }
-            let bytes = source.read_with(pool)?;
+            let bytes = match source.read_with(pool) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    return (
+                        location,
+                        Vec::new(),
+                        None,
+                        Vec::new(),
+                        None,
+                        Some(error.to_string()),
+                    );
+                }
+            };
             let mut binary = Binary::new(&bytes);
             let (decoded, skeleton_error) = read_bcf_skeletons(&mut binary);
             let (local_appearances, appearance_error) = if skeleton_error.is_none() {
@@ -404,13 +463,14 @@ impl AvatarRegistry {
             } else {
                 (Vec::new(), None)
             };
-            Ok((
+            (
                 location,
                 decoded,
-                skeleton_error,
+                skeleton_error.map(|e| e.to_string()),
                 local_appearances,
-                appearance_error,
-            ))
+                appearance_error.map(|e| e.to_string()),
+                None,
+            )
         };
         let bcf_workers = worker_count(bcf_sources.len());
         let bcf_decoded: Vec<BcfResult> = if bcf_workers <= 1 {
@@ -436,8 +496,14 @@ impl AvatarRegistry {
                 out
             })
         };
-        for item in bcf_decoded {
-            let (location, decoded, skeleton_error, local_appearances, appearance_error) = item?;
+        for (location, decoded, skeleton_error, local_appearances, appearance_error, read_error) in
+            bcf_decoded
+        {
+            if let Some(error) = read_error {
+                diagnostics.insert(location.clone(), error.clone());
+                suit_errors.insert(location, error);
+                continue;
+            }
             let all_scales: Vec<Vec<i32>> = decoded
                 .iter()
                 .map(|(_, scales, _)| scales.clone())
@@ -457,7 +523,7 @@ impl AvatarRegistry {
                 });
             }
             if let Some(error) = skeleton_error {
-                suit_errors.insert(location.clone(), error.to_string());
+                suit_errors.insert(location.clone(), error.clone());
                 if first_skeleton_error.is_none() {
                     step += 1;
                     first_skeleton_error = Some((
@@ -479,7 +545,7 @@ impl AvatarRegistry {
                 );
             }
             if let Some(error) = appearance_error {
-                suit_errors.insert(location, error.to_string());
+                suit_errors.insert(location, error);
             }
         }
 
@@ -492,10 +558,19 @@ impl AvatarRegistry {
         // Keep the first appearance registration (0x59fe53) and export each
         // referenced `.bcf` catalog so runtime lookups (`0x5a044d` → `0x5a38da`
         // → `0x59f35f`) can fill unloaded sibling entries in call order.
-        let mut indexed_suit_entries: BTreeMap<String, (String, String, Vec<u8>)> = BTreeMap::new();
+        let mut indexed_suit_entries: BTreeMap<String, (String, MountedDir, Vec<u8>)> =
+            BTreeMap::new();
         for (directory, _, source) in resources_with_dir(&paths.files, &paths.indexed, b".ndx")? {
             let location = source.location(&install.root);
-            let bytes = source.read_with(pool)?;
+            let bytes = match source.read_with(pool) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    let reason = error.to_string();
+                    diagnostics.insert(location.clone(), reason.clone());
+                    suit_errors.insert(location, reason);
+                    continue;
+                }
+            };
             let mut reader = IndexReader::new(&bytes);
             while let Some(item) = reader.next() {
                 match item {
@@ -568,9 +643,9 @@ impl AvatarRegistry {
             BTreeMap::new();
         let mut by_catalog: BTreeMap<String, (Resource, Vec<String>, bool)> = BTreeMap::new();
         for (name, (ndx_location, directory, catalog_bcf)) in indexed_suit_entries {
-            match paths.files.lookup(&directory, &catalog_bcf) {
-                Ok(Some(resource)) => {
-                    let location = resource.location(&install.root);
+            match paths.files.lookup_by_key(&directory.key, &catalog_bcf) {
+                Some(resource) => {
+                    let location = resource.catalog_key(&install.root);
                     indexed_suits.insert(name.clone(), Ok(location.clone()));
                     let entry = by_catalog
                         .entry(location)
@@ -578,20 +653,16 @@ impl AvatarRegistry {
                     entry.1.push(name);
                     entry.2 = true;
                 }
-                Ok(None) => {
+                None => {
                     let catalog_name = decode(&catalog_bcf, 1);
                     indexed_suits.insert(
                         name.clone(),
                         Err(format!(
                             "0x5a38da: {ndx_location} points appearance {name:?} to \
-                             {directory}/{catalog_name}, which is missing"
+                             {}/{catalog_name}, which is missing",
+                            directory.label
                         )),
                     );
-                }
-                Err(error) => {
-                    let reason = error.to_string();
-                    suit_errors.insert(ndx_location, reason.clone());
-                    indexed_suits.insert(name, Err(reason));
                 }
             }
         }
@@ -601,9 +672,9 @@ impl AvatarRegistry {
                 catalog_bcf,
                 ..
             } = entry
-                && let Ok(Some(resource)) = paths.files.lookup(directory, catalog_bcf)
+                && let Some(resource) = paths.files.lookup_by_key(&directory.key, catalog_bcf)
             {
-                let location = resource.location(&install.root);
+                let location = resource.catalog_key(&install.root);
                 by_catalog
                     .entry(location)
                     .or_insert_with(|| (resource, Vec::new(), false));
@@ -864,9 +935,16 @@ impl AvatarRegistry {
             head_suits,
             head_mesh_bones,
             suit_errors,
+            diagnostics,
             suit_table,
             textures,
         })
+    }
+
+    /// Non-fatal diagnostics recorded for skipped unreadable avatar catalogs
+    /// and malformed download provider `.iff` files during [`Self::load`].
+    pub fn diagnostics(&self) -> &BTreeMap<String, String> {
+        &self.diagnostics
     }
 
     /// Whether every skeleton lookup performed so far on this registry is
@@ -927,11 +1005,12 @@ impl AvatarRegistry {
         };
         self.used_indexed_skeleton = true;
 
-        let Some(resource) = self.paths.files.lookup(&directory, &catalog_bcf)? else {
+        let Some(resource) = self.paths.files.lookup_by_key(&directory.key, &catalog_bcf) else {
             let catalog = decode(&catalog_bcf, 1);
             let reason = format!(
                 "0x5a3810: {ndx_location} points skeleton {name:?} to {catalog:?}, \
-                 which is missing in {directory}"
+                 which is missing in {}",
+                directory.label
             );
             if let Some((_, entry)) = self.skeletons.get_mut(name) {
                 *entry = SkeletonEntry::Failed(reason.clone());
@@ -1054,23 +1133,21 @@ impl AvatarRegistry {
                     ndx_location,
                     directory,
                     catalog_bcf,
-                } => match self.paths.files.lookup(directory, catalog_bcf) {
-                    Ok(Some(resource)) => {
-                        let location = resource.location(&self.root);
+                } => match self.paths.files.lookup_by_key(&directory.key, catalog_bcf) {
+                    Some(resource) => {
+                        let location = resource.catalog_key(&self.root);
                         indexed.insert(name.clone(), Ok(location));
                     }
-                    Ok(None) => {
+                    None => {
                         let catalog_name = decode(catalog_bcf, 1);
                         indexed.insert(
                             name.clone(),
                             Err(format!(
                                 "0x5a3810: {ndx_location} points skeleton {name:?} to \
-                                 {directory}/{catalog_name}, which is missing"
+                                 {}/{catalog_name}, which is missing",
+                                directory.label
                             )),
                         );
-                    }
-                    Err(error) => {
-                        indexed.insert(name.clone(), Err(error.to_string()));
                     }
                 },
             }
@@ -1773,7 +1850,7 @@ fn valid_mesh_bones_uncached(
     let mut found_bmf = false;
     let mut bones = None;
     for dir in paths.appearance.iter().chain(&paths.indexed) {
-        if let Ok(Some(resource)) = paths.files.lookup(dir, &bmf_name) {
+        if let Some(resource) = paths.files.lookup_by_key(&dir.key, &bmf_name) {
             found_bmf = true;
             if let Ok(bytes) = resource.read_with(pool)
                 && let Ok(decoded) = read_bmf(&bytes)
@@ -1787,7 +1864,7 @@ fn valid_mesh_bones_uncached(
         let mut skn_name = base;
         skn_name.extend_from_slice(b".skn");
         for dir in paths.appearance.iter().chain(&paths.indexed) {
-            if let Ok(Some(resource)) = paths.files.lookup(dir, &skn_name) {
+            if let Some(resource) = paths.files.lookup_by_key(&dir.key, &skn_name) {
                 if let Ok(bytes) = resource.read_with(pool)
                     && let Ok(decoded) = read_skn(&bytes)
                 {

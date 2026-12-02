@@ -83,7 +83,7 @@ impl<'a> Fields<'a> {
             .position(|&b| b == 0)
             .ok_or_else(|| Error::new(start, "unterminated field string"))?;
         let end = start + len + 1;
-        let padded = end + ((self.origin + end) & 1);
+        let padded = end + (self.origin.wrapping_add(end) & 1);
         if padded > self.data.len() {
             return Err(Error::new(end, "missing field string padding"));
         }

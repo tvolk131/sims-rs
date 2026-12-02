@@ -221,19 +221,30 @@ fn map_padding(bytes: &[u8]) -> Result<Vec<u8>> {
         .get(60..64)
         .ok_or_else(|| Error::new(0, "missing IFF header"))?;
     let offset = u32::from_be_bytes(header.try_into().unwrap()) as usize;
-    let size = bytes
-        .get(offset + 4..offset + 8)
+    if offset < 64 || bytes.get(offset..offset.saturating_add(4)) != Some(b"rsmp") {
+        return Err(Error::new(offset, "invalid resource map"));
+    }
+    let size = offset
+        .checked_add(4)
+        .and_then(|start| start.checked_add(4).and_then(|end| bytes.get(start..end)))
         .map(|size| u32::from_be_bytes(size.try_into().unwrap()) as usize)
-        .filter(|&size| size >= 76 && offset + size <= bytes.len())
+        .filter(|&size| {
+            size >= 76
+                && offset
+                    .checked_add(size)
+                    .is_some_and(|end| end <= bytes.len())
+        })
         .ok_or_else(|| Error::new(offset, "invalid resource map"))?;
     let map = &bytes[offset + 76..offset + size];
     let mut r = Reader::new(map);
     r.take(16)?;
-    let types = r.u32()?;
+    let types = r.u32()? as usize;
+    r.count(types, 8)?;
     let mut padding = Vec::new();
     for _ in 0..types {
         r.u32()?;
-        let entries = r.u32()?;
+        let entries = r.u32()? as usize;
+        r.count(entries, 10)?;
         for _ in 0..entries {
             r.take(8)?;
             r.cstr()?;

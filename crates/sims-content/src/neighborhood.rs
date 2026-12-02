@@ -1,5 +1,5 @@
-use crate::index::sorted_entries;
-use crate::install::resolve;
+use crate::index::{open_regular_nonblocking, sorted_entries};
+use crate::install::{is_directory, is_regular_file, resolve};
 use crate::{Catalog, Error, Result};
 use sims_formats::iff::Iff;
 use sims_formats::lot::{
@@ -11,6 +11,7 @@ use sims_formats::saved_objects::Objects;
 use sims_formats::strings::StringTable;
 use sims_formats::tatt::Tatt;
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// A neighborhood directory (`UserData`, `UserData2`, ...): its families,
@@ -64,7 +65,7 @@ impl Neighborhood {
             root: directory.to_path_buf(),
             path: "Neighborhood.iff".into(),
         })?;
-        let bytes = std::fs::read(&path).map_err(|e| Error::io(&path, e))?;
+        let bytes = read_regular_file(&path)?;
         let iff =
             Iff::parse(bytes.clone()).map_err(|e| Error::format(&path.display().to_string(), e))?;
         let mut families = BTreeMap::new();
@@ -228,6 +229,9 @@ impl Neighborhood {
         let Some(path) = resolve(&self.directory, "LotZoning.iff")? else {
             return Ok(None);
         };
+        if !is_regular_file(&path)? {
+            return Ok(None);
+        }
         let iff = read_iff(&path)?;
         let Some(chunk) = iff.get(b"STR#", 1) else {
             return Ok(None);
@@ -249,13 +253,23 @@ impl Neighborhood {
         Ok(Some(rows))
     }
 
-    /// The files in the neighborhood's `Patch` folder, in name order:
+    /// The regular files in the neighborhood's `Patch` folder, in name order:
     /// the order the import's scan (0x42bca4) lists them in, as NTFS
-    /// returns them. Empty when there is no such folder.
+    /// returns them. Non-regular entries (directories, FIFOs) are skipped so
+    /// downstream patch readers never block on special files. Empty when there
+    /// is no such folder.
     pub fn patches(&self) -> Result<Vec<PathBuf>> {
         match resolve(&self.directory, "Patch")? {
-            Some(directory) => sorted_entries(&directory),
-            None => Ok(Vec::new()),
+            Some(directory) if is_directory(&directory)? => {
+                let mut files = Vec::new();
+                for path in sorted_entries(&directory)? {
+                    if is_regular_file(&path)? {
+                        files.push(path);
+                    }
+                }
+                Ok(files)
+            }
+            _ => Ok(Vec::new()),
         }
     }
 
@@ -265,7 +279,13 @@ impl Neighborhood {
         let Some(directory) = resolve(&self.directory, "Houses")? else {
             return Ok(houses);
         };
+        if !is_directory(&directory)? {
+            return Ok(houses);
+        }
         for path in sorted_entries(&directory)? {
+            if !is_regular_file(&path)? {
+                continue;
+            }
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             let lower = name.to_ascii_lowercase();
             if let Some(number) = lower
@@ -494,8 +514,16 @@ fn leading_number(text: &str) -> i32 {
     value.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
 }
 
+fn read_regular_file(path: &Path) -> Result<Vec<u8>> {
+    let mut file = open_regular_nonblocking(path).map_err(|e| Error::io(path, e))?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|e| Error::io(path, e))?;
+    Ok(bytes)
+}
+
 fn read_iff(path: &Path) -> Result<Iff> {
-    let bytes = std::fs::read(path).map_err(|e| Error::io(path, e))?;
+    let bytes = read_regular_file(path)?;
     Iff::parse(bytes).map_err(|e| Error::format(&path.display().to_string(), e))
 }
 
