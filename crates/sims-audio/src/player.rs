@@ -237,11 +237,11 @@ mod vm;
 use ambient::ambient_gains;
 pub use hosts::{MIDDLE, NoSources, Samples, Sources};
 use registration::{
-    PatchMeta, Place, add_station_lists, entry_points, hit_lists, owners, registry, splitmix,
+    PatchMeta, Place, add_station_lists, entry_points, hit_lists, owners, registry,
 };
 pub use render::resample;
 use render::step;
-use threads::xorshift;
+use threads::{splitmix, xorshift};
 use tracks::place_itself;
 
 /// The output sample rate: that of nearly every sample in the install.

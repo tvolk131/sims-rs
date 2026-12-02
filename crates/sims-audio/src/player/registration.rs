@@ -1,10 +1,8 @@
 //! Registering modules: which module owns each track, patch, entry point and
-//! hit list, and the seed hit lists choose with.
+//! hit list.
 
 use super::*;
 
-/// Spreads a seed over all 64 bits (splitmix64), so nearby seeds start
-/// far apart. Never 0, which xorshift cannot leave.
 /// The registry of patch and track objects as the original fills it at
 /// startup: the base game's tables, then the station patches, then the
 /// expansions' and the downloads' tables ([`Registry::rank`]), each
@@ -186,11 +184,4 @@ pub(super) fn add_station_lists(
     for (&id, list) in stations {
         lists.entry(id).or_default().extend(list);
     }
-}
-
-pub(super) fn splitmix(seed: u64) -> u64 {
-    let mut z = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    (z ^ (z >> 31)).max(1)
 }

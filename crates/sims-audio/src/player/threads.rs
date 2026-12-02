@@ -643,3 +643,12 @@ pub(super) fn xorshift(state: &mut u64, below: u32) -> u32 {
     let value = state.wrapping_mul(0x2545_f491_4f6c_dd1d);
     ((value >> 32) % u64::from(below.max(1))) as u32
 }
+
+/// Spreads a seed over all 64 bits (splitmix64), so nearby seeds start
+/// far apart. Never 0, which xorshift cannot leave.
+pub(super) fn splitmix(seed: u64) -> u64 {
+    let mut z = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    (z ^ (z >> 31)).max(1)
+}

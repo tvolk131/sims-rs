@@ -1,4 +1,5 @@
-//! Pausing and unpausing, focus, the day and night loops, and killing sounds.
+//! Pausing and unpausing, focus, the day and night loops, and killing and
+//! ending tracks.
 
 use super::*;
 
@@ -394,32 +395,43 @@ impl<S: Samples> Player<S> {
         self.forget_ended();
     }
 
-    /// Kind 30 (`kTurnOnTv`, which radios use too): *(code)* lets go of
-    /// whatever the object (the first argument) had playing, records it
-    /// as an instance of the track, and starts the track for it. A track
-    /// started anew is left held (the start ends by holding it, 0x57dbd6)
-    /// and let go only when the sound is not paused (0x573d71), so a
-    /// television turned on during a pause is silent until the unpause.
-    pub(super) fn turn_on_tv(&mut self, track: u32, args: [u32; 3], sources: &dyn Sources) {
-        self.kill_instance(args[0], sources);
-        if !self.registered(track) {
-            self.no_track(track);
-            return;
+    /// Ends a track at once (vtable +0x38, 0x57dd3e): *(code)* its
+    /// threads and its notes, whether or not they were fading. A track
+    /// that is not running is left alone.
+    pub(super) fn kill_track(&mut self, track: u32) {
+        self.end_track(track, None);
+    }
+
+    /// [`Player::kill_track`], sparing the thread running (`kill_trk`
+    /// ends it on its own).
+    pub(super) fn end_track(&mut self, track: u32, running: Option<u32>) {
+        let spared = |id: u32| running == Some(id);
+        let ended: Vec<Thread> = self
+            .threads
+            .iter()
+            .filter(|t| t.track == track && !spared(t.id))
+            .cloned()
+            .collect();
+        let ended_ids: Vec<u32> = ended.iter().map(|t| t.id).collect();
+        // *(code)* 0x57dd87..0x57dda5 removes the track from the running list
+        // before 0x57ddd8 refreshes voices, so surviving voices never follow
+        // the ending thread's stale `target`.
+        self.threads.retain(|t| !ended_ids.contains(&t.id));
+        self.notes
+            .retain(|n| !(n.track == track && !spared(n.thread)));
+        for thread in &ended {
+            self.save_stopped(thread);
         }
-        // The instance is recorded before the object's start (0x573d36,
-        // 0x573d5a), which for a patch object does nothing.
-        self.record(track, args[0]);
-        if self.owner(track).is_none() {
-            return;
+        if ended.is_empty()
+            && !self.threads.iter().any(|t| t.track == track)
+            && self.owner(track).is_some()
+        {
+            // *(code)* 0x57dd3e runs unconditionally on registered track
+            // objects even when already stopped (clearing PATCH, idle voice,
+            // hold, and main_duckpri); unregistered IDs return NULL and
+            // patch objects' vtable +0x38 (0x57bfa6) is a no-op.
+            self.kill_stopped_track(track);
         }
-        let placed = self.placed(track, sources);
-        let started = self.start(args, track);
-        if started.fresh && (self.paused || !self.active) {
-            self.held.insert(track);
-        }
-        self.place(track, &started.threads, placed);
-        if !self.paused && self.active {
-            self.let_go_track(track, &started.threads);
-        }
+        self.forget_ended();
     }
 }

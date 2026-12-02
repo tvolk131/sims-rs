@@ -437,7 +437,7 @@ impl<S: Samples> Player<S> {
 
     /// Loads a patch's samples into the cache, if they are not there.
     /// False (reported) when it has none. An MP3 is resampled to [`RATE`]
-    /// (see the module notes).
+    /// (see [the player module notes](super)).
     pub(super) fn load_patch(&mut self, patch: u32) -> bool {
         if !self.cache.contains_key(&patch) {
             let pcm = match self.patches.get(&patch).map(|p| p.path.clone()) {
@@ -860,5 +860,20 @@ impl<S: Samples> Player<S> {
             other => return Err(format!("{other} is not supported")),
         };
         Ok(flow)
+    }
+
+    /// *(code)* `0x57d929..0x57d951`: stops a track's active voice and clears
+    /// its persistent timed-`note` deadline (`[esi + 0x194]`) once
+    /// `saved_clock >= deadline` (unsigned).
+    fn expire_note_off(&mut self, thread: &mut Thread, saved_clock: u32) {
+        if let Some(&deadline) = self.note_off.get(&thread.track)
+            && deadline != 0
+            && saved_clock >= deadline
+        {
+            let id = thread.id;
+            self.notes.retain(|n| n.thread != id);
+            thread.last_note = 0;
+            self.note_off.remove(&thread.track);
+        }
     }
 }

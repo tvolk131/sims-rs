@@ -144,13 +144,6 @@ impl<S: Samples> Player<S> {
         }
     }
 
-    /// Ends a track at once (vtable +0x38, 0x57dd3e): *(code)* its
-    /// threads and its notes, whether or not they were fading. A track
-    /// that is not running is left alone.
-    pub(super) fn kill_track(&mut self, track: u32) {
-        self.end_track(track, None);
-    }
-
     /// Stops HIT's music controller and loop tracks (`516`, `517`, `519`,
     /// `515`) immediately without changing `music_started`, `music_mode`,
     /// `ambience`, or `day_night`. Killing the launcher tracks (`516`/`517`)
@@ -161,38 +154,5 @@ impl<S: Samples> Player<S> {
         self.kill_track(music::SET_MAIN_KILL_FIRST);
         self.kill_track(music::FADE_AND_KILL_SLOW);
         self.kill_track(music::MAIN_MUSIC_LOOP);
-    }
-
-    /// [`Player::kill_track`], sparing the thread running (`kill_trk`
-    /// ends it on its own).
-    pub(super) fn end_track(&mut self, track: u32, running: Option<u32>) {
-        let spared = |id: u32| running == Some(id);
-        let ended: Vec<Thread> = self
-            .threads
-            .iter()
-            .filter(|t| t.track == track && !spared(t.id))
-            .cloned()
-            .collect();
-        let ended_ids: Vec<u32> = ended.iter().map(|t| t.id).collect();
-        // *(code)* 0x57dd87..0x57dda5 removes the track from the running list
-        // before 0x57ddd8 refreshes voices, so surviving voices never follow
-        // the ending thread's stale `target`.
-        self.threads.retain(|t| !ended_ids.contains(&t.id));
-        self.notes
-            .retain(|n| !(n.track == track && !spared(n.thread)));
-        for thread in &ended {
-            self.save_stopped(thread);
-        }
-        if ended.is_empty()
-            && !self.threads.iter().any(|t| t.track == track)
-            && self.owner(track).is_some()
-        {
-            // *(code)* 0x57dd3e runs unconditionally on registered track
-            // objects even when already stopped (clearing PATCH, idle voice,
-            // hold, and main_duckpri); unregistered IDs return NULL and
-            // patch objects' vtable +0x38 (0x57bfa6) is a no-op.
-            self.kill_stopped_track(track);
-        }
-        self.forget_ended();
     }
 }

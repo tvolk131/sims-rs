@@ -258,21 +258,6 @@ impl<S: Samples> Player<S> {
         }
         self.forget_ended();
     }
-
-    /// *(code)* `0x57d929..0x57d951`: stops a track's active voice and clears
-    /// its persistent timed-`note` deadline (`[esi + 0x194]`) once
-    /// `saved_clock >= deadline` (unsigned).
-    pub(super) fn expire_note_off(&mut self, thread: &mut Thread, saved_clock: u32) {
-        if let Some(&deadline) = self.note_off.get(&thread.track)
-            && deadline != 0
-            && saved_clock >= deadline
-        {
-            let id = thread.id;
-            self.notes.retain(|n| n.thread != id);
-            thread.last_note = 0;
-            self.note_off.remove(&thread.track);
-        }
-    }
 }
 
 /// Source frames per output frame, 16.16 fixed point, at a playback rate.

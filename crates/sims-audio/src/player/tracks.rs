@@ -1,5 +1,5 @@
-//! Playing tracks: starting them from events, placing them, and their owners,
-//! instances and fades.
+//! Playing tracks: starting them from events, turning on televisions and
+//! radios, placing them, and their owners, instances and fades.
 
 use super::*;
 
@@ -132,6 +132,35 @@ impl<S: Samples> Player<S> {
         self.let_go_track(track, &started.threads);
     }
 
+    /// Kind 30 (`kTurnOnTv`, which radios use too): *(code)* lets go of
+    /// whatever the object (the first argument) had playing, records it
+    /// as an instance of the track, and starts the track for it. A track
+    /// started anew is left held (the start ends by holding it, 0x57dbd6)
+    /// and let go only when the sound is not paused (0x573d71), so a
+    /// television turned on during a pause is silent until the unpause.
+    fn turn_on_tv(&mut self, track: u32, args: [u32; 3], sources: &dyn Sources) {
+        self.kill_instance(args[0], sources);
+        if !self.registered(track) {
+            self.no_track(track);
+            return;
+        }
+        // The instance is recorded before the object's start (0x573d36,
+        // 0x573d5a), which for a patch object does nothing.
+        self.record(track, args[0]);
+        if self.owner(track).is_none() {
+            return;
+        }
+        let placed = self.placed(track, sources);
+        let started = self.start(args, track);
+        if started.fresh && (self.paused || !self.active) {
+            self.held.insert(track);
+        }
+        self.place(track, &started.threads, placed);
+        if !self.paused && self.active {
+            self.let_go_track(track, &started.threads);
+        }
+    }
+
     /// A track's volume and pan from where its objects are, as the sum
     /// over them (0x57473b) works them out: before the start, with the
     /// track's `Spl` read from its newest thread through its `target`.
@@ -139,7 +168,7 @@ impl<S: Samples> Player<S> {
     /// its last run's registers, and before its first run reads the
     /// default, but no script writes `Spl`. A fault is reported, and
     /// gives `None`.
-    pub(super) fn placed(&mut self, track: u32, sources: &dyn Sources) -> Option<(i32, i32)> {
+    fn placed(&mut self, track: u32, sources: &dyn Sources) -> Option<(i32, i32)> {
         let spl = self.spl(track);
         self.placed_with(track, spl, sources)
     }
@@ -235,7 +264,7 @@ impl<S: Samples> Player<S> {
     /// thread too. Also updates any playing notes of the written thread
     /// at once, matching the original's immediate voice update
     /// (0x57df13 → 0x57f759). With no placement both stay as they were.
-    pub(super) fn place(&mut self, track: u32, threads: &[u32], placed: Option<(i32, i32)>) {
+    fn place(&mut self, track: u32, threads: &[u32], placed: Option<(i32, i32)>) {
         let Some((vol, pan)) = placed else {
             return;
         };
