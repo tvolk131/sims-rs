@@ -159,12 +159,10 @@ impl Machine<'_, '_> {
         }
         let flags = operands[6];
         let origin = if flags & 8 != 0 {
-            let scope = u8::try_from(word(operands, 4)).map_err(|_| {
-                Trap::unsupported(format!(
-                    "Find Best Object for Function scope {}",
-                    word(operands, 4)
-                ))
-            })?;
+            // 0x44f3fa..0x44f401 passes word 4 to 0x453141 (resolve), where
+            // any value outside 0..=0x26 throws native error 9.
+            let scope = u8::try_from(word(operands, 4))
+                .map_err(|_| Trap::native(9, "invalid memory scope"))?;
             let id = self.read(scope, word(operands, 2))?;
             u16::try_from(id)
                 .ok()
@@ -313,16 +311,13 @@ impl Machine<'_, '_> {
     /// once on my stack, as the walk does.
     fn check(&mut self, object: u16, resource: usize, tree: u16) -> Result<bool, Trap> {
         match self.program.tree(resource, tree) {
-            Tree::Missing => {
-                // The original finds the tree missing only after it has
-                // written its mark above the top frame.
+            // 0x4749b5 -> 0x47484a -> 0x401ffb -> 0x402154: IDs below 0x100
+            // (primitives) return null from GetFile, so the synchronous runner
+            // writes its mark above the top frame and returns false, just like
+            // a missing BHAV.
+            Tree::Missing | Tree::Primitive(_) => {
                 self.write_mark()?;
                 return Ok(false);
-            }
-            Tree::Primitive(id) => {
-                return Err(Trap::unsupported(format!(
-                    "check tree {id:#06x} of object {object}, which names a primitive"
-                )));
             }
             Tree::Behavior(..) => {}
         }

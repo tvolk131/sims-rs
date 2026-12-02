@@ -126,10 +126,13 @@ fn square_root() {
     assert_eq!(apply(0, 20, 15), (true, 3));
     assert_eq!(apply(0, 20, 16), (true, 4));
     assert_eq!(apply(0, 20, 32767), (true, 181));
-    assert!(matches!(
-        fails(0, 20, -1),
-        sims_vm::TrapKind::Unsupported(_)
-    ));
+    // 0x453096..0x4530c8: with x87 invalid-op masked, fsqrt on a negative
+    // input yields QNaN and __ftol (0x636128) returns eax = 0.
+    assert_eq!(apply(7, 20, -1), (true, 0));
+    assert_eq!(apply(7, 20, i16::MIN), (true, 0));
+    // A non-writable destination still raises native error 0x13 first.
+    let mut fx = Fixture::new();
+    assert_eq!(code(fx.expression(LITERAL, 1, 20, LITERAL, -1)), Some(0x13));
 }
 
 #[test]

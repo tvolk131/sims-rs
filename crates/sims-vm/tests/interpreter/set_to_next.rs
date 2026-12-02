@@ -420,16 +420,23 @@ fn an_object_s_container_slot_and_id_words_are_refused_before_any_mode() {
 }
 
 #[test]
-fn modes_over_state_the_lot_lacks_fail_loudly() {
-    // Mode 10 is here because the fixture's program has no career list.
-    for mode in [10, 13, 127] {
+fn modes_over_state_the_lot_lacks_and_unknown_modes() {
+    // Mode 10 traps as unsupported when the program has no career list.
+    let mut fx = Fixture::new();
+    let text = trap(step(&mut fx, 10, 0)).to_string();
+    assert!(text.contains("Set To Next mode 10 "), "{text}");
+    assert_eq!(fx.lamp().temps[0], 0);
+
+    // Modes >= 13 enter the registration-order scan (0x44f19a): when exhausted
+    // (0x44f1e7), they return false keeping the cursor; when a candidate
+    // exists, 0x44f205 throws native error 0x1e.
+    for mode in [13, 127] {
         let mut fx = Fixture::new();
-        let text = trap(step(&mut fx, mode, 0)).to_string();
-        assert!(
-            text.contains(&format!("Set To Next mode {mode} ")),
-            "{text}"
-        );
+        assert_eq!(code(step(&mut fx, mode, 0)), Some(0x1e));
         assert_eq!(fx.lamp().temps[0], 0);
+        // Exhausted cursor returns false without throwing.
+        assert_eq!(step(&mut fx, mode, SIM as i16), Ok(false));
+        assert_eq!(fx.lamp().temps[0], SIM as i16);
     }
 }
 

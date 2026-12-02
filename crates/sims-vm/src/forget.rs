@@ -75,16 +75,6 @@ impl Interpreter<'_> {
             };
             return outer.drop_references(world, id);
         };
-        if let Some(making) = self.making_person {
-            return Err(Fault {
-                object: id,
-                at: None,
-                trap: Trap::unsupported(format!(
-                    "people letting go of object {id} while the factory makes person {making}; \
-                     when in the making the original appends a person is not read (0x444306)"
-                )),
-            });
-        }
         let person_target = world.objects.get(&id).is_some_and(|o| o.person.is_some());
         // The original's cursor reads the list's end again at each step.
         let mut at = 0;

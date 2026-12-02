@@ -772,12 +772,18 @@ fn go_to_routing_slot_numbers_its_slot_across_the_whole_chunk() {
                 [i0, i1, 1, 0, 0, 0, 0, 0],
             )]),
         );
-        // The route then stops at a step not ported for this person; the
-        // context it made first holds the slot's record.
-        assert!(fx.run_with(me, TREE, LAMP as i16, &[], 1).is_err());
-        let contexts = &fx.world.routing.routes[&me].contexts;
-        let numbers: Vec<i32> = contexts.iter().map(|c| c.slot.number).collect();
-        assert_eq!(numbers, [number], "routing slot {routing}");
+        // Without bit 3 of data word 8, CANDIDATES jumps directly to LOST ->
+        // FAILED (0x45b117 -> 0x45afc4) and ends the route with Ok(false),
+        // keeping the slot-flag entry recorded before route_steps ran.
+        assert_eq!(fx.run_with(me, TREE, LAMP as i16, &[], 1), Ok(false));
+        assert!(fx.world.routing.routes[&me].contexts.is_empty());
+        assert_eq!(
+            fx.program
+                .routing_slot(LAMP_FILE, 128, routing as usize)
+                .map(|(n, _)| n + 1),
+            Some(number),
+            "routing slot {routing}"
+        );
         let keys: Vec<_> = fx.world.routing.slot_flags.keys().copied().collect();
         assert_eq!(keys, [(LAMP, routing as u16)], "routing slot {routing}");
     }
@@ -834,16 +840,17 @@ fn go_to(number: i16, source: i16, args: &[i16]) -> GoTo {
 
 #[test]
 fn go_to_routing_slot_names_its_slot_by_parameter_or_from_the_global_slots() {
-    // Source 0: routing slot 1 of the lamp, from parameter 2. The route
-    // stops at a step not ported for this person, after its context.
+    // Source 0: routing slot 1 of the lamp, from parameter 2. Without bit 3 of
+    // data word 8, CANDIDATES jumps to LOST -> FAILED (0x45b117 -> 0x45afc4)
+    // and returns Ok(false) cleanly after recording the slot's flag key.
     let (result, numbers, keys) = go_to(2, 0, &[0, 0, 1, 0]);
-    assert!(result.is_err());
-    assert_eq!((numbers, keys), (vec![5], vec![(LAMP, 1)]));
-    // Source 2: global routing slot 1, the chunk's entry 2, numbered 3;
-    // its flags are the lot's, kept under object 0.
+    assert_eq!(result, Ok(false));
+    assert_eq!((numbers, keys), (vec![], vec![(LAMP, 1)]));
+    // Source 2: global routing slot 1, the chunk's entry 2; its flags are the
+    // lot's, kept under object 0.
     let (result, numbers, keys) = go_to(1, 2, &[]);
-    assert!(result.is_err());
-    assert_eq!((numbers, keys), (vec![3], vec![(0, 1)]));
+    assert_eq!(result, Ok(false));
+    assert_eq!((numbers, keys), (vec![], vec![(0, 1)]));
 }
 
 #[test]

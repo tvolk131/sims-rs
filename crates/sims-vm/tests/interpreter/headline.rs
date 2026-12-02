@@ -224,14 +224,22 @@ fn what_is_not_ported_fails() {
     );
     // Clearing needs no sprite.
     assert_eq!(run(&mut fx, SIM, 0, headline(false, 0)), Ok(true));
-    // A negative sprite ID.
+    // A negative sprite ID looks up its raw 16-bit chunk ID (`sprite as u16`,
+    // 0x4c8deb -> 0x41caf9 -> 0x41bab1): absent shows nothing, present shows.
     let mut fx = fixture();
     fx.sim_mut().temps[0] = -600;
-    let fault = run(&mut fx, SIM, 0, icon(false, 5, 0, 10, 0x1000)).unwrap_err();
-    assert!(
-        matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(m) if m.contains("0x4c8deb")),
-        "{fault}"
+    assert_eq!(
+        run(&mut fx, SIM, 0, icon(false, 5, 0, 10, 0x1000)),
+        Ok(true)
     );
+    assert!(fx.world.headlines.is_empty());
+    let mut fx = with_sprites(&[((-100i16) as u16, 6)]);
+    fx.sim_mut().temps[0] = -600;
+    assert_eq!(
+        run(&mut fx, SIM, 0, icon(false, 5, 0, 10, 0x1000)),
+        Ok(true)
+    );
+    assert_eq!(fx.world.headlines, BTreeMap::from([(SIM, shown(1, 10))]));
 }
 
 #[test]

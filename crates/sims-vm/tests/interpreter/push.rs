@@ -1903,11 +1903,14 @@ fn an_action_pushed_to_the_front_while_one_runs_at_once_is_queued() {
     assert_eq!(queued(&fx), [(1, 3)]);
 }
 
-/// An action run at once whose tree fails puts my priority back.
+/// An action run at once whose tree names a primitive is skipped like a
+/// missing tree (`0x47484a` -> `0x401ffb` -> `0x402154`), while one whose
+/// tree faults puts my priority back.
 #[test]
 fn an_action_run_at_once_that_fails_puts_my_priority_back() {
     let mut fx = menu_lot(vec![entry(3, 0x100), entry(4, 4)]);
-    // The tree names a primitive.
+    // The tree names a primitive (ID 4 < 0x100): 0x402154 returns null, so
+    // the synchronous call writes its mark and returns false cleanly.
     fx.program
         .libraries
         .get_mut(&LAMP_FILE)
@@ -1920,7 +1923,7 @@ fn an_action_run_at_once_that_fails_puts_my_priority_back() {
         .interactions[1]
         .action = 4;
     let interpreter = sims_vm::Interpreter::new(&fx.program, &fx.catalog, fx.stream);
-    assert!(interpreter.order(&mut fx.world, SIM, LAMP, 4).is_err());
+    assert_eq!(interpreter.order(&mut fx.world, SIM, LAMP, 4), Ok(Some(1)));
     assert_eq!(fx.sim().person.as_ref().unwrap().data[33], 7);
 
     // The tree ends in an error.

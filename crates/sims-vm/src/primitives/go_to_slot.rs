@@ -265,9 +265,9 @@ fn unsupported(at: &str, what: &str) -> Trap {
 ///   with a greatest distance of 32 (0x45c701).
 ///
 /// The facing is the direction byte for 0 to 7, -2 for 0xfe and -3 for
-/// 0xff. Any other direction is an error the original reports (0x4544dc)
-/// before it takes the false branch; that fails loudly.
-pub(crate) fn relative_slot(operands: &[u8; 8]) -> Result<RouteSlot, Trap> {
+/// 0xff. Any other direction logs the stack trace (0x4544dc) and returns
+/// `None`, so Go To Relative Position takes the false branch (0x45c768).
+pub(crate) fn relative_slot(operands: &[u8; 8]) -> Option<RouteSlot> {
     const SIXTEENTH: i32 = 16;
     let mut slot = RouteSlot {
         offset: [0; 3],
@@ -307,14 +307,9 @@ pub(crate) fn relative_slot(operands: &[u8; 8]) -> Result<RouteSlot, Trap> {
         0xfe => -2,
         0xff => -3,
         facing @ 0..=7 => i32::from(facing),
-        other => {
-            return Err(Trap::unsupported(format!(
-                "Go To Relative Position facing {other}, an error the original reports \
-                 (0x4544dc), which is not ported"
-            )));
-        }
+        _ => return None,
     };
-    Ok(slot)
+    Some(slot)
 }
 
 impl Machine<'_, '_> {
@@ -433,7 +428,9 @@ impl Machine<'_, '_> {
         if self.frame()?.primitive_state != NEW {
             return self.route_steps(None);
         }
-        let slot = relative_slot(operands)?;
+        let Some(slot) = relative_slot(operands) else {
+            return Ok(Flow::Branch(false));
+        };
         self.route_steps(Some(slot))
     }
 
@@ -553,11 +550,11 @@ impl Machine<'_, '_> {
         loop {
             match state {
                 CANDIDATES => {
+                    // 0x45b117..0x45b11b: bit 3 of data word 8 clear jumps
+                    // directly to LOST (0x45afc4 -> FAILED).
                     if self.me()?.data.get(FLAGS).copied().unwrap_or(0) & 8 == 0 {
-                        return Err(unsupported(
-                            "0x45afc4",
-                            "for a person without bit 3 of data word 8",
-                        ));
+                        state = LOST;
+                        continue;
                     }
                     if self.person_word(NO_ROOM)? & 1 != 1
                         && self.room(ctx.target)? != self.room(me)?
@@ -610,31 +607,19 @@ impl Machine<'_, '_> {
                         if !interpreter.has_function(self.world, seat, SIT) || tree == 0 {
                             continue;
                         }
-                        // 0x45b6d4: the route waits at step 5 while the
-                        // seat's Stand tree runs, person word 37 takes the
-                        // context's third start word and word 72 is
-                        // cleared (0x45b962). As for the Sit tree, the
-                        // step and the context's saved words are written
-                        // before the tree is pushed, and put back if it
-                        // cannot be.
+                        // 0x45b26a..0x45b275 / 0x45b6d4: push the seat's Stand
+                        // tree. If PushTree returns false, state remains FAILED
+                        // (0x45aee2). Otherwise the routing frame waits at
+                        // STANDING, person word 37 takes `side`, and word 72 is
+                        // cleared (0x45b962).
                         let side = ctx.start[2] as i16;
-                        let kept = (
-                            self.me()?.clone(),
-                            self.world.routing.routes.get(&me).cloned(),
-                        );
+                        if !self.stand_up(seat, tree, side)? {
+                            continue;
+                        }
                         ctx.word_58 = i32::from(retry as i16);
                         ctx.saved = spot;
                         self.store_route(&ctx, &path);
-                        self.frame_mut()?.primitive_state = STANDING;
-                        if let Err(trap) = self.stand_up(seat, tree, side) {
-                            let (object, route) = kept;
-                            self.world.objects.insert(me, object);
-                            match route {
-                                Some(route) => self.world.routing.routes.insert(me, route),
-                                None => self.world.routing.routes.remove(&me),
-                            };
-                            return Err(trap);
-                        }
+                        self.set_below_state(STANDING)?;
                         self.set_person_word(WORD_37, side)?;
                         self.world.forget_unknown_word(me, WORD_37);
                         self.set_person_word(WORD_72, 0)?;
@@ -660,52 +645,36 @@ impl Machine<'_, '_> {
                         .route_to_slot(self.world, &mut ctx, &mut path)
                         .map_err(inner)?;
                     match planned {
-                        SlotRoute::Answer(0) => {
+                        SlotRoute::NoWay => {
                             // 0x45b2ab: no way.
                             result = 0;
                             state = RETRY;
                             continue;
                         }
                         // 0x45b1e3: already in the seat.
-                        SlotRoute::Answer(1) => {
+                        SlotRoute::InSeat => {
                             result = 1;
                             state = SUCCEEDED;
                         }
-                        SlotRoute::Answer(2) => {
+                        SlotRoute::Walk => {
                             result = 2;
                             state = START;
                         }
-                        SlotRoute::Answer(other) => {
-                            return Err(unsupported(
-                                "0x45b285",
-                                &format!("whose planning gave {other}"),
-                            ));
-                        }
                         SlotRoute::Sit { seat, tree } => {
-                            // 0x45b96b: the route waits at step 4 while the
-                            // seat's Sit tree runs, and person word 72 is
-                            // cleared (0x45b962). The step and the
-                            // context's saved words are written before the
-                            // tree is pushed, as the frame changes with it.
-                            // A Sit tree that cannot be pushed fails loudly,
-                            // so what was written for it is put back first.
-                            let kept = (
-                                self.me()?.clone(),
-                                self.world.routing.routes.get(&me).cloned(),
-                            );
+                            // 0x45c49d..0x45c4d3 / 0x45b96b: push the seat's Sit
+                            // tree. If PushTree returns false, 0x45c4a8 sets
+                            // ctx.result = 5 and returns 0 (RETRY, with
+                            // candidates already dropped in route_to_slot).
+                            if !self.sit(seat, tree)? {
+                                ctx.result = 5;
+                                result = 0;
+                                state = RETRY;
+                                continue;
+                            }
                             ctx.word_58 = i32::from(retry as i16);
                             ctx.saved = spot;
                             self.store_route(&ctx, &path);
-                            self.frame_mut()?.primitive_state = SITTING;
-                            if let Err(trap) = self.sit(seat, tree) {
-                                let (object, route) = kept;
-                                self.world.objects.insert(me, object);
-                                match route {
-                                    Some(route) => self.world.routing.routes.insert(me, route),
-                                    None => self.world.routing.routes.remove(&me),
-                                };
-                                return Err(trap);
-                            }
+                            self.set_below_state(SITTING)?;
                             self.set_person_word(WORD_72, 0)?;
                             return Ok(Flow::Pushed);
                         }
@@ -756,16 +725,20 @@ impl Machine<'_, '_> {
                         state = GIVE_UP;
                         continue;
                     };
-                    // 0x45b954: the route stays at this step, and person
-                    // word 72 is cleared, while the door's tree runs. The
-                    // step and the context's saved words are written before
-                    // the tree is pushed, as the frame changes with it.
+                    // 0x45c822..0x45c83c / 0x45b036: if the door tree cannot be
+                    // pushed, choose_door returns false and PORTAL gives up
+                    // with result 2 without recording the portal or clearing
+                    // word 72.
+                    if !self.enter_door(door, tree)? {
+                        ctx.result = 2;
+                        state = GIVE_UP;
+                        continue;
+                    }
                     ctx.word_68 = i32::from(door);
                     ctx.word_58 = i32::from(retry as i16);
                     ctx.saved = spot;
                     self.store_route(&ctx, &path);
-                    self.frame_mut()?.primitive_state = PORTAL;
-                    self.enter_door(door, tree)?;
+                    self.set_below_state(PORTAL)?;
                     interpreter.try_portal(self.world, me, door)?;
                     self.set_person_word(WORD_72, 0)?;
                     return Ok(Flow::Pushed);
@@ -790,18 +763,21 @@ impl Machine<'_, '_> {
                         state = INTERRUPTED;
                         continue;
                     }
+                    // 0x45b303..0x45b317 -> 0x45b2f7: an empty path transitions
+                    // to INTERRUPTED.
                     if path.is_empty() {
-                        return Err(unsupported("0x45b2f7", "with no path"));
+                        state = INTERRUPTED;
+                        continue;
                     }
-                    // 0x589d47: the animator's route result; 1 if it
+                    // 0x589d47: the animator's route result; Arrived if it
                     // reached the path's end and the person was put there.
                     match interpreter.route_result(self.world, me)? {
-                        2 => {
+                        crate::animator::RouteResult::Moving => {
                             result = 2;
                             break;
                         }
-                        1 => state = ARRIVED,
-                        _ => state = STOPPED,
+                        crate::animator::RouteResult::Arrived => state = ARRIVED,
+                        crate::animator::RouteResult::Stopped => state = STOPPED,
                     }
                 }
                 ARRIVED | STOPPED | INTERRUPTED => {
@@ -897,17 +873,21 @@ impl Machine<'_, '_> {
                         state = RETRY;
                         continue;
                     };
-                    // The step stays 14 while the tree runs. The context
-                    // and the step are written before the tree is pushed,
-                    // as the frame changes with it.
+                    // 0x45b51b..0x45b520 / 0x45b5c9..0x45b5dd: if the Ask/Wait
+                    // tree cannot be pushed, clear ctx.time and transition to
+                    // RETRY.
+                    if !self.play(tree, stack_object)? {
+                        ctx.time = 0;
+                        state = RETRY;
+                        continue;
+                    }
                     if stack_object.is_some() {
                         ctx.time = clock;
                     }
                     ctx.word_58 = i32::from(retry as i16);
                     ctx.saved = spot;
                     self.store_route(&ctx, &path);
-                    self.frame_mut()?.primitive_state = ASK;
-                    self.play(tree, stack_object)?;
+                    self.set_below_state(ASK)?;
                     return Ok(Flow::Pushed);
                 }
                 GIVE_UP => {
@@ -923,34 +903,22 @@ impl Machine<'_, '_> {
                     if ctx.slot.flags & NEAR != 0
                         && let Some((object, tree)) = self.feedback_tree()?
                     {
-                        // 0x45af2a: the slot's object's "Route failure
+                        // 0x45af2a..0x45afb2: the slot's object's "Route failure
                         // feedback" tree, with the result and word +0x8c
                         // as its first two arguments (0x45afac). Only
                         // once it is pushed does the step become 17 and
                         // person word 72 get cleared (0x45b6ba), and the
-                        // context get written (0x45b9a0), so a tree that
-                        // cannot be pushed leaves the route as it was.
-                        // The routing frame is now the one below the top.
+                        // context get written (0x45b9a0); if PushTree returns
+                        // false, 0x45afb2 loops straight into FAILED.
                         let args = [ctx.result as i16, ctx.word_8c, 0, 0];
-                        self.give_feedback(object, tree, &args)?;
-                        self.set_person_word(WORD_72, 0)?;
-                        ctx.word_58 = i32::from(retry as i16);
-                        ctx.saved = spot;
-                        self.store_route(&ctx, &path);
-                        let stack = &mut self.me_mut()?.stack;
-                        let below = stack.len().checked_sub(2);
-                        let below_depth = below.ok_or_else(|| {
-                            Trap::invalid("no routing frame below the feedback tree".into())
-                        })?;
-                        stack
-                            .get_mut(below_depth)
-                            .ok_or_else(|| {
-                                Trap::invalid("no routing frame below the feedback tree".into())
-                            })?
-                            .primitive_state = FEEDBACK;
-                        let me = self.me;
-                        crate::interpreter::mark_frame_dirty(self.world, me, below_depth);
-                        return Ok(Flow::Pushed);
+                        if self.give_feedback(object, tree, &args)? {
+                            self.set_person_word(WORD_72, 0)?;
+                            ctx.word_58 = i32::from(retry as i16);
+                            ctx.saved = spot;
+                            self.store_route(&ctx, &path);
+                            self.set_below_state(FEEDBACK)?;
+                            return Ok(Flow::Pushed);
+                        }
                     }
                 }
                 FEEDBACK => {
@@ -981,9 +949,9 @@ impl Machine<'_, '_> {
                 // 0x45afc4.
                 LOST => state = FAILED,
                 FAILED | SUCCEEDED => return self.end_route(state, ctx, &path),
-                other => {
-                    return Err(unsupported("0x45aef0", &format!("at step {other}")));
-                }
+                // 0x45aef0 -> 0x45b6a4: any unrecognised step transitions to
+                // FAILED (7) and ends the route on the next iteration.
+                _ => state = FAILED,
             }
         }
         // 0x45b9a0: the step is kept in the frame, and the run's retry
@@ -1189,78 +1157,80 @@ impl Machine<'_, '_> {
         Ok((tree != 0).then_some((door, tree)))
     }
 
+    /// Sets `primitive_state` on the routing frame immediately below the newly
+    /// pushed child frame and marks it dirty in frame storage.
+    fn set_below_state(&mut self, state: i32) -> Result<(), Trap> {
+        let me = self.me;
+        let stack = &mut self.me_mut()?.stack;
+        let below_depth = stack
+            .len()
+            .checked_sub(2)
+            .ok_or_else(|| Trap::invalid("no routing frame below pushed route tree".into()))?;
+        stack
+            .get_mut(below_depth)
+            .ok_or_else(|| Trap::invalid("no routing frame below pushed route tree".into()))?
+            .primitive_state = state;
+        crate::interpreter::mark_frame_dirty(self.world, me, below_depth);
+        Ok(())
+    }
+
     /// Runs the door's tree on the person's thread, as the person's virtual
     /// function 0x34 does (0x45e59b) with no arguments given: the person is
     /// woken, the tree of the door's type is pushed with the door as its
     /// stack object and the person's temps as its arguments (0x452b98,
-    /// 0x47484a), and the person starts using the door. A tree that cannot
-    /// be pushed, where the original would go on without the door, fails
-    /// loudly.
-    fn enter_door(&mut self, door: u16, tree: u16) -> Result<(), Trap> {
+    /// 0x47484a), and the person starts using the door. Returns `Ok(false)`
+    /// when `0x47484a` returns false (missing/empty/primitive/negative kind-4
+    /// tree), matching `0x45c827`.
+    fn enter_door(&mut self, door: u16, tree: u16) -> Result<bool, Trap> {
         let temps = self.me()?.temps.clone();
         self.wake(self.me)?;
-        self.enter_on(door, tree, &temps).map_err(|fault| {
-            Trap::unsupported(format!(
-                "a door tree {tree:#06x} of object {door} that cannot be pushed, where the \
-                 original goes on without the door (0x45c827): {fault}"
-            ))
-        })?;
-        self.count_use(door, false)
+        if !self.try_enter_on(door, tree, &temps)? {
+            return Ok(false);
+        }
+        self.count_use(door, false)?;
+        Ok(true)
     }
 
-    /// Runs a seat's Sit tree on the person's thread, as the person's
-    /// virtual function 0x34 does (0x45e59b) with no arguments given and
-    /// no flag (0x45c49d): the person is woken, the tree of the seat's
-    /// type is pushed with the seat as its stack object and the person's
-    /// temps as its arguments, and the person starts using the seat. A
-    /// tree that cannot be pushed, where the original's route gives the
-    /// context's result 5 and plans again (0x45c4a8), fails loudly.
-    fn sit(&mut self, seat: u16, tree: u16) -> Result<(), Trap> {
+    /// Runs a seat's Sit tree on the person's thread, as the person's virtual
+    /// function 0x34 does (0x45e59b) with no arguments given and no flag
+    /// (0x45c49d): the person is woken, the tree of the seat's type is pushed
+    /// with the seat as its stack object and the person's temps as its
+    /// arguments, and the person starts using the seat. Returns `Ok(false)`
+    /// when `0x47484a` returns false (`0x45c4a8`).
+    fn sit(&mut self, seat: u16, tree: u16) -> Result<bool, Trap> {
         let temps = self.me()?.temps.clone();
         self.wake(self.me)?;
-        self.enter_on(seat, tree, &temps).map_err(|fault| {
-            Trap::unsupported(format!(
-                "a Sit tree {tree:#06x} of seat {seat} that cannot be pushed, where the \
-                 original's route gives result 5 (0x45c4a8): {fault}"
-            ))
-        })?;
-        self.count_use(seat, false)
+        if !self.try_enter_on(seat, tree, &temps)? {
+            return Ok(false);
+        }
+        self.count_use(seat, false)?;
+        Ok(true)
     }
 
     /// Runs a seat's Stand tree on the person's thread, as the person's
     /// virtual function 0x34 does (0x45e59b) with no flag (0x45b26a): the
     /// person is woken, the tree of the seat's type is pushed with the
     /// seat as its stack object and the arguments `side`, 0, 0, 0
-    /// (0x45b247), and the person starts using the seat. A tree that
-    /// cannot be pushed, where the original's route fails (step 7), fails
-    /// loudly, as does one with more than four arguments (0x47484a would
-    /// read them past the four it is given).
-    fn stand_up(&mut self, seat: u16, tree: u16, side: i16) -> Result<(), Trap> {
-        self.push_on(seat, tree, &[side, 0, 0, 0], "0x45b26f")
+    /// (0x45b247), and the person starts using the seat. Returns `Ok(false)`
+    /// when `0x47484a` returns false (`0x45b26f`); a tree taking more than
+    /// four arguments still traps (OOB read in `0x47484a`).
+    fn stand_up(&mut self, seat: u16, tree: u16, side: i16) -> Result<bool, Trap> {
+        self.push_on(seat, tree, &[side, 0, 0, 0])
     }
 
     /// Runs tree `tree` of object `target`'s type on the person's thread
     /// with the arguments `args`, as the person's virtual function 0x34
     /// does (0x45e59b) with no flag: the person is woken, the tree pushed
     /// with `target` as its stack object, and the person starts using
-    /// `target`. A tree that cannot be pushed, where the original's route
-    /// fails (at `address`), fails loudly, as does one with more
-    /// arguments than `args` holds (0x47484a would read past them).
-    fn push_on(
-        &mut self,
-        target: u16,
-        tree: u16,
-        args: &[i16; 4],
-        address: &str,
-    ) -> Result<(), Trap> {
+    /// `target`. Returns `Ok(false)` when `0x47484a` returns false; a tree
+    /// taking more arguments than `args` holds traps (OOB read in `0x47484a`).
+    fn push_on(&mut self, target: u16, tree: u16, args: &[i16; 4]) -> Result<bool, Trap> {
         self.wake(self.me)?;
-        self.enter_on(target, tree, args).map_err(|fault| {
-            Trap::unsupported(format!(
-                "a tree {tree:#06x} of object {target} that cannot be pushed, where the \
-                 original's route fails ({address}): {fault}"
-            ))
-        })?;
-        self.count_use(target, false)
+        if !self.try_enter_on(target, tree, args)? {
+            return Ok(false);
+        }
+        self.count_use(target, false)?;
+        Ok(true)
     }
 
     /// Plays a tree of the person's own on its thread, as its virtual
@@ -1268,23 +1238,20 @@ impl Machine<'_, '_> {
     /// woken, the tree pushed with the person as its stack object and its
     /// temps as the arguments, and the person counts a use of itself. Then
     /// the new frame's stack object becomes `stack_object` if given
-    /// (0x45b53a). A tree that cannot be pushed, where the original goes
-    /// on to step 6, fails loudly.
-    fn play(&mut self, tree: u16, stack_object: Option<u16>) -> Result<(), Trap> {
+    /// (0x45b53a). Returns `Ok(false)` when `0x47484a` returns false
+    /// (`0x45b51e`/`0x45b5ce`).
+    fn play(&mut self, tree: u16, stack_object: Option<u16>) -> Result<bool, Trap> {
         let me = self.me;
         let temps = self.me()?.temps.clone();
         self.wake(me)?;
-        self.enter_on(me, tree, &temps).map_err(|fault| {
-            Trap::unsupported(format!(
-                "a route's tree {tree:#06x} that cannot be pushed, where the original goes on \
-                 to step 6 (0x45b51e): {fault}"
-            ))
-        })?;
+        if !self.try_enter_on(me, tree, &temps)? {
+            return Ok(false);
+        }
         self.count_use(me, false)?;
         if let Some(id) = stack_object {
             self.frame_mut()?.stack_object = id as i16;
         }
-        Ok(())
+        Ok(true)
     }
 
     /// The "Route failure feedback" tree of the frame's stack object, the
@@ -1315,19 +1282,11 @@ impl Machine<'_, '_> {
     /// the person's virtual function 0x34 does (0x45e59b) with arguments
     /// and no flag: the person is woken, the tree of the object's type is
     /// pushed with the object as its stack object and the four arguments
-    /// (0x452b98, 0x47484a), and the person starts using the object. A
-    /// tree that cannot be pushed, where the original goes on to step 7
-    /// (0x45afb2), fails loudly, as does one with more than four
-    /// arguments (0x47484a would read past the four it is given).
-    fn give_feedback(&mut self, object: u16, tree: u16, args: &[i16; 4]) -> Result<(), Trap> {
-        self.wake(self.me)?;
-        self.enter_on(object, tree, args).map_err(|fault| {
-            Trap::unsupported(format!(
-                "a Route failure feedback tree {tree:#06x} of object {object} that cannot be \
-                 pushed, where the original goes on to step 7 (0x45afb2): {fault}"
-            ))
-        })?;
-        self.count_use(object, false)
+    /// (0x452b98, 0x47484a), and the person starts using the object. Returns
+    /// `Ok(false)` when `0x47484a` returns false (`0x45afb2`); a tree taking
+    /// more than four arguments still traps (OOB read in `0x47484a`).
+    fn give_feedback(&mut self, object: u16, tree: u16, args: &[i16; 4]) -> Result<bool, Trap> {
+        self.push_on(object, tree, args)
     }
 
     /// Sets person data word `index` of the running object.
@@ -1433,6 +1392,6 @@ mod tests {
         assert_eq!(slot(0, 4).unwrap().flags, NEAR | 0x8000);
         assert_eq!(slot(0xff, 0).unwrap().facing, -3);
         assert_eq!(slot(7, 0).unwrap().facing, 7);
-        assert!(slot(8, 0).is_err());
+        assert!(slot(8, 0).is_none());
     }
 }

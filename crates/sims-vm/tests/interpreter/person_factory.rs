@@ -97,30 +97,25 @@ pub fn equip(fx: &mut Fixture, guid: u32, name: &str, record_word: i16) {
 }
 
 #[test]
-fn a_walk_of_the_person_vector_while_a_person_is_made_traps() {
-    // When in the making the original appends the person to the vector
-    // is not read, so an Init that walks it (Set To Next mode 1) is
-    // refused rather than shown the person or not.
+fn a_walk_of_the_person_vector_while_a_person_is_made_sees_the_new_person() {
+    // 0x440e05 calls RegisterObject (0x4434cd -> 0x4436b8..0x4436d9) before
+    // Init (0x440e22), so Init walking the person vector (Set To Next mode 1)
+    // already sees the new person appended at the end.
     const INIT: u16 = 4098;
     let (mut fx, file) = lot_with_init(11, INIT);
     fx.add(
         file,
         INIT,
-        tree(vec![ins(
-            31,
-            RETURN_TRUE,
-            RETURN_FALSE,
-            [0, 0, 0, 0, 0x81, scope::TEMPS, 0, 0],
-        )]),
+        tree(vec![
+            // Step from 0 -> SIM (2), then from SIM (2) -> new person (3),
+            // and record it in my data word 20.
+            ins(31, 1, RETURN_FALSE, [0, 0, 0, 0, 0x81, scope::TEMPS, 0, 0]),
+            ins(31, 2, RETURN_FALSE, [0, 0, 0, 0, 0x81, scope::TEMPS, 0, 0]),
+            assign(scope::MY_DATA, 20, scope::TEMPS, 0, RETURN_TRUE),
+        ]),
     );
-    let fault = create(&mut fx, ADULT).unwrap_err();
-    assert!(
-        matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(m) if m.contains("person vector")),
-        "{fault}"
-    );
-    // A walk once the person is made sees it at the end.
-    let mut fx = lot(11);
     let id = create(&mut fx, ADULT).unwrap();
+    assert_eq!(fx.world.objects[&id].data[20], id as i16);
     assert_eq!(fx.world.people.last(), Some(&id));
 }
 

@@ -117,10 +117,6 @@ pub struct Interpreter<'a> {
     /// the end of the update (0x466c3c, at 0x466ef6), at the zoom of the
     /// moment, so the view reads it ([`crate::tick::Update::masks_rebuilt`]).
     pub masks_rebuilt: Option<&'a Cell<u8>>,
-    /// The person the factory is making, while its scripts run. When in
-    /// the making the original appends a person to the person vector is
-    /// not read, so a walk of the vector meanwhile is refused.
-    pub(crate) making_person: Option<u16>,
     /// How many creations this run is nested in: factories running a new
     /// object's Init or first turn, and the scripts a creation runs after
     /// its factory returns ([`crate::factory::MAX_CREATION_DEPTH`]). 0 for
@@ -289,7 +285,6 @@ impl<'a> Interpreter<'a> {
             sounds: None,
             ui_effects: None,
             masks_rebuilt: None,
-            making_person: None,
             creation_depth: 0,
             menu: None,
             running_at_once: None,
@@ -475,7 +470,6 @@ impl<'a> Interpreter<'a> {
             masks_rebuilt: self.masks_rebuilt,
             base,
             synchronous,
-            making_person: self.making_person,
             creation_depth: self.creation_depth,
             menu: self.menu,
             running_at_once: self.running_at_once,
@@ -626,8 +620,6 @@ pub(crate) struct Machine<'a, 'w> {
     /// 0x458319 for a queued or picked action), an action's tree run at
     /// once (0x45d2d3, 0x474afb), and any tree these run by name.
     pub checking: bool,
-    /// See [`Interpreter::making_person`].
-    pub making_person: Option<u16>,
     /// See [`Interpreter::creation_depth`].
     pub creation_depth: u16,
     /// See [`Interpreter::menu`].
@@ -702,7 +694,6 @@ impl<'a> Machine<'a, '_> {
             sounds: self.sounds,
             ui_effects: self.ui_effects,
             masks_rebuilt: self.masks_rebuilt,
-            making_person: self.making_person,
             creation_depth: self.creation_depth,
             menu: self.menu,
             running_at_once: self.running_at_once,
@@ -1092,12 +1083,10 @@ impl<'a> Machine<'a, '_> {
         let owner = self.definition(guid)?.resource;
         let behavior = match self.program.tree(owner, tree) {
             Tree::Behavior(_, behavior) => behavior,
-            Tree::Missing => return Ok(false),
-            Tree::Primitive(_) => {
-                return Err(Trap::invalid(format!(
-                    "tree ID {tree} names a primitive, not a BHAV"
-                )));
-            }
+            // 0x47484a -> 0x401ffb -> 0x402154: IDs below 0x100 return null
+            // from GetFile, so PushTree returns false identically to a missing
+            // BHAV.
+            Tree::Missing | Tree::Primitive(_) => return Ok(false),
         };
         if behavior.instructions.is_empty()
             || (behavior.kind == 4 && args.first().copied().unwrap_or(0) < 0)
@@ -1124,7 +1113,11 @@ impl<'a> Machine<'a, '_> {
         let behavior = self.behavior(owner, tree)?;
         let (argc, locals) = dimensions(behavior)?;
         let parameters = InlineWords::from(args.get(..argc).ok_or_else(|| {
-            Trap::unsupported("a named tree with more than eight arguments".into())
+            Trap::unsupported(format!(
+                "tree {tree:#06x} of object {target} takes {argc} arguments, more than the {} \
+                 supplied (0x47484a reads past the caller's argument buffer)",
+                args.len()
+            ))
         })?);
         let node = entry_node(behavior, args.first().copied().unwrap_or(0))?;
         if self.me()?.stack.len() >= MAX_STACK {

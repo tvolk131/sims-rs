@@ -733,13 +733,11 @@ impl Machine<'_, '_> {
     ) -> Result<(), Trap> {
         let tree = action.action;
         match self.program.tree(resource, tree) {
-            crate::program::Tree::Missing => {
+            // 0x4749b5 -> 0x47484a -> 0x401ffb -> 0x402154: IDs below 0x100
+            // (primitives) return null from GetFile, so the synchronous runner
+            // writes its mark above the top frame and returns false.
+            crate::program::Tree::Missing | crate::program::Tree::Primitive(_) => {
                 self.write_mark()?;
-            }
-            crate::program::Tree::Primitive(id) => {
-                return Err(Trap::unsupported(format!(
-                    "an action run at once whose tree {id:#06x} names a primitive"
-                )));
             }
             crate::program::Tree::Behavior(..) => {
                 let [a, b, c, d] = action.args;

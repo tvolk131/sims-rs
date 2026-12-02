@@ -300,9 +300,10 @@ fn the_place_itself_comes_first_when_standing_weighs_at_least_as_much() {
 }
 
 #[test]
-fn a_sit_tree_that_cannot_be_pushed_fails_loudly_and_leaves_the_route_as_it_was() {
-    // The seat's Sit callback names a tree its file lacks. The route's
-    // step 4 and its saved context are put back before the failure.
+fn a_missing_sit_tree_sets_result_5_and_retries_until_giving_up() {
+    // 0x45c49d..0x45c4d3: when PushTree returns false for a missing Sit tree,
+    // the route sets ctx.result = 5, drops candidates, and retries until it
+    // gives up (Ok(false), route_result == 5, no child frame pushed).
     let (mut fx, me) = lot([56, 40], 4, 1 << 2);
     let file = fx.catalog.object(SEAT_GUID).unwrap().resource;
     fx.program
@@ -313,16 +314,11 @@ fn a_sit_tree_that_cannot_be_pushed_fails_loudly_and_leaves_the_route_as_it_was(
         .get_mut(&128)
         .unwrap()[SIT]
         .action = SIT_TREE + 1;
-    let result = go_to(&mut fx, me);
-    eprintln!(
-        "{result:?} {} {:?}",
-        route_result(&fx, me),
-        fx.world.routing.routes[&me].contexts.len()
-    );
-    assert!(matches!(trap(result), sims_vm::TrapKind::Unsupported(m) if m.contains("0x45c4a8")),);
+    assert_eq!(go_to(&mut fx, me), Ok(false));
+    assert_eq!(route_result(&fx, me), 5);
+    assert!(fx.world.routing.routes[&me].contexts.is_empty());
     let sim = &fx.world.objects[&me];
     assert!(sim.stack.iter().all(|frame| frame.tree != SIT_TREE + 1));
-    assert!(sim.stack.iter().all(|frame| frame.primitive_state != 4));
     assert!(!sat(&fx));
 }
 
@@ -447,7 +443,7 @@ fn a_feedback_tree_that_cannot_be_pushed_fails_loudly() {
     );
     let fault = trap(go_to(&mut fx, me));
     assert!(
-        matches!(&fault, sims_vm::TrapKind::Unsupported(m) if m.contains("0x45afb2")),
+        matches!(&fault, sims_vm::TrapKind::Unsupported(m) if m.contains("0x47484a")),
         "{fault:?}"
     );
     // Nothing was pushed and step 17 was not written: the original
@@ -457,6 +453,16 @@ fn a_feedback_tree_that_cannot_be_pushed_fails_loudly() {
     let routing = person.stack.last().unwrap();
     assert_eq!(routing.tree, TREE);
     assert_eq!(routing.primitive_state, 4);
+
+    // An empty feedback tree (0 instructions) makes 0x47484a return false, so
+    // 0x45afb2 falls straight through to FAILED without pushing FEEDBACK.
+    let (mut fx, me) = lot([56, 40], 4, 1 << 2);
+    refuse_to_sit(&mut fx);
+    give_feedback_tree(&mut fx);
+    fx.add(LAMP_FILE, FEEDBACK_TREE, shaped(0x8002, 0, 2, 0, vec![]));
+    assert_eq!(go_to(&mut fx, me), Ok(false));
+    assert_eq!(route_result(&fx, me), 5);
+    assert!(fx.world.routing.routes[&me].contexts.is_empty());
 }
 
 #[test]

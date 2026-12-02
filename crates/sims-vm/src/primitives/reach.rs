@@ -372,11 +372,22 @@ impl Machine<'_, '_> {
             self.world.animators.insert(me, a);
             return Ok(false);
         };
-        let clip = self
-            .program
-            .animations
-            .clip(&name)
-            .map_err(|e| Trap::unsupported(format!("Reach: {e}")))?;
+        // 0x589f3a..0x589f45 -> 0x59dcd4 -> 0x59dc32: a missing clip logs and
+        // returns null, causing start_reach to return false cleanly (with
+        // `profile_stale` already cleared). Content-integrity errors (missing
+        // `.cfp` samples, conflicting clip definitions, or case-only
+        // ambiguity) still trap as unsupported.
+        let clip = match self.program.animations.clip(&name) {
+            Ok(clip) => clip,
+            Err(sims_content::Error::Unsupported(message))
+                if message.starts_with("no animation file defines the clip ")
+                    && !message.contains("differ from it only in case") =>
+            {
+                self.world.animators.insert(me, a);
+                return Ok(false);
+            }
+            Err(e) => return Err(Trap::unsupported(format!("Reach: {e}"))),
+        };
         a.events.clear();
         let now = a.clock_at(self.world.ticks as i32);
         let layer = Layer::start(
