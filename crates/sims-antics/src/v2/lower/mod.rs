@@ -1067,9 +1067,13 @@ struct TreeLowerer<'a> {
     inline_call_stack: Vec<String>,
     inline_expansions: usize,
     active_inline_fn: Option<ActiveInlineFn>,
-    /// Nonzero while lowering code that is only checked and then discarded (a folded-away
-    /// branch or loop body); `raw` blocks are syntax-checked there.
+    /// Nonzero while lowering code whose emitted `.air` is discarded (either a dead folded branch
+    /// or a live second-iteration loop fixpoint recheck); suppresses duplicate declarations/pins.
     checking_discarded: usize,
+    /// Nonzero only inside a dead/unreachable folded branch (`check_discarded`), NOT inside a live
+    /// loop fixpoint recheck (`check_loop_recheck`); suppresses nested loop rechecks and enclosing
+    /// jump/alias widening only for dead code.
+    checking_dead: usize,
     /// Arguments in this tree's call frame (`param[0..frame_args]` are addressable).
     frame_args: usize,
     /// Where this tree first uses `push_interaction(object: <handle>)` (the pinned slot) and a

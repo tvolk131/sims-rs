@@ -10327,18 +10327,46 @@ fn first_unassigned_read(
         }
         let mut enum_name: Option<&str> = None;
         let mut seen: BTreeSet<&str> = BTreeSet::new();
-        for arm in arms {
-            if !collect_enum_variants(&arm.pattern, &mut enum_name, &mut seen) {
-                return false;
+        if arms
+            .iter()
+            .all(|arm| collect_enum_variants(&arm.pattern, &mut enum_name, &mut seen))
+            && let Some(en) = enum_name
+            && let Some(Some(variants)) = enums.get(en)
+            && !variants.is_empty()
+            && variants.iter().all(|v| seen.contains(v.as_str()))
+        {
+            return true;
+        }
+        fn collect_i16_ranges(pat: &MatchPattern, out: &mut Vec<(i32, i32)>) {
+            match pat {
+                MatchPattern::Int(_, n) => out.push((i32::from(*n), i32::from(*n))),
+                MatchPattern::Range(_, lo, hi) => out.push((i32::from(*lo), i32::from(*hi))),
+                MatchPattern::Or(_, alts) => {
+                    for p in alts {
+                        collect_i16_ranges(p, out);
+                    }
+                }
+                _ => {}
             }
         }
-        let Some(en) = enum_name else {
-            return false;
-        };
-        let Some(Some(variants)) = enums.get(en) else {
-            return false;
-        };
-        !variants.is_empty() && variants.iter().all(|v| seen.contains(v.as_str()))
+        let mut ranges = Vec::new();
+        for arm in arms {
+            collect_i16_ranges(&arm.pattern, &mut ranges);
+        }
+        if !ranges.is_empty() {
+            ranges.sort_unstable();
+            let mut next = i32::from(i16::MIN);
+            for (lo, hi) in ranges {
+                if lo > next {
+                    break;
+                }
+                next = next.max(hi + 1);
+            }
+            if next > i32::from(i16::MAX) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Whether every path through `s` leaves the current statement list (`return`, `panic!()`,
@@ -11142,11 +11170,22 @@ fn first_unassigned_read(
                         &mut defer_breaks,
                     );
                     if nested {
-                        if matches!(summarize_events(&events), Some(Event::Write)) {
+                        // A `defer`'s reads are not ordered against the enclosing list, so ignore
+                        // any deferred `Read` before an unconditional `Write` when checking
+                        // whether the cleanup definitely assigns `name` on scope exit.
+                        let has_def_write = events
+                            .iter()
+                            .take_while(|e| !matches!(e, Event::Shadow))
+                            .any(|e| matches!(e, Event::Write));
+                        if has_def_write {
                             deferred_def_write = true;
-                        } else if events.iter().any(|e| {
-                            matches!(e, Event::Write | Event::GuardWrite | Event::MayWrite)
-                        }) {
+                        } else if events
+                            .iter()
+                            .take_while(|e| !matches!(e, Event::Shadow))
+                            .any(|e| {
+                                matches!(e, Event::Write | Event::GuardWrite | Event::MayWrite)
+                            })
+                        {
                             deferred_may_write = true;
                         }
                     }

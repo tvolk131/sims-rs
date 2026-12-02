@@ -553,8 +553,21 @@ impl<'a> TreeLowerer<'a> {
         let sets_stack_obj = self.sets_stack_obj;
         let stack_obj_may_be_self = self.stack_obj_may_be_self;
         let cursor_moved_here = self.cursor_moved_here;
-        let self_alias_locals = self.self_alias_locals.clone();
-        let saved_self_locals = self.saved_self_locals.clone();
+        let mut self_alias_locals = self.self_alias_locals.clone();
+        let mut saved_self_locals = self.saved_self_locals.clone();
+        let preexisting_air_names: BTreeSet<String> = if preserve_enclosing_jumps {
+            self.var_scopes
+                .iter()
+                .flat_map(|s| s.values())
+                .filter_map(|b| match b {
+                    Binding::Local { air_name, .. } => Some(air_name.clone()),
+                    Binding::Operand { air, .. } => Some(air.clone()),
+                    _ => None,
+                })
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
         let (event_local, sleep_span) = (self.event_local, self.sleep_span);
         let expansions = self.inline_expansions;
         let next_id = self.next_id;
@@ -576,7 +589,13 @@ impl<'a> TreeLowerer<'a> {
                 .collect()
         };
         self.checking_discarded += 1;
+        if !preserve_enclosing_jumps {
+            self.checking_dead += 1;
+        }
         let r = f(self);
+        if !preserve_enclosing_jumps {
+            self.checking_dead -= 1;
+        }
         self.checking_discarded -= 1;
         if !preserve_enclosing_jumps {
             for (frame, (bs, bc, cs, cc)) in self.cleanup_scopes.iter_mut().zip(saved_scope_jumps) {
@@ -585,6 +604,16 @@ impl<'a> TreeLowerer<'a> {
                 frame.continue_stack_obj_may_be_self = cs;
                 frame.continue_cursor_moved_here = cc;
             }
+        } else {
+            // Preserve any widened self-alias facts discovered on pre-existing bindings or fixed
+            // engine slots (`temp[N]`, `local[N]`, `param[N]`) during the live recheck, and
+            // drop any `saved_self_locals` invalidated on the second iteration.
+            for name in &self.self_alias_locals {
+                if name.contains('[') || preexisting_air_names.contains(name) {
+                    self_alias_locals.insert(name.clone());
+                }
+            }
+            saved_self_locals.retain(|name| self.saved_self_locals.contains(name));
         }
         self.em.truncate(out_len);
         self.em.set_depth(indent);

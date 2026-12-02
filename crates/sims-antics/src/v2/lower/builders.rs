@@ -673,7 +673,7 @@ impl<'a> TreeLowerer<'a> {
             || cont_cursor_moved;
         let mut exit_stack_self = backedge_stack_self || break_stack_self;
         let mut exit_cursor_moved = backedge_cursor_moved || break_cursor_moved;
-        if self.checking_discarded == 0
+        if self.checking_dead == 0
             && ((!before_loop_stack_self && backedge_stack_self)
                 || (!before_loop_cursor_moved && backedge_cursor_moved))
         {

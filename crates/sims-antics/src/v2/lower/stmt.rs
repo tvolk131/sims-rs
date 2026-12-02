@@ -460,120 +460,135 @@ impl<'a> TreeLowerer<'a> {
                 {
                     self.cursor_moved_here = true;
                 }
-                let (break_stack_self, break_cursor_moved, cont_stack_self, cont_cursor_moved) =
-                    if let Some(simple_cond) = header {
-                        let continue_ignores = if simple_cond == "true" {
-                            self.stmts_ignore_last_result(body, false)
-                        } else {
-                            self.expr_starts_with_infallible_test(cond)
-                        };
-                        self.line(format!("{lp}while {simple_cond} {{"));
-                        self.em.indent();
-                        self.push_scope(ScopeFrame {
-                            cleanups: Vec::new(),
-                            is_loop_body: true,
-                            is_fn_root: false,
-                            is_air_while: true,
-                            owner_defer_id: self.current_defer_id,
-                            cancel_flag: cancel_flag.clone(),
-                            restore_stack_on_break: false,
-                            continue_step: None,
-                            jump: jump.clone(),
-                            break_ignores_last_result: after_loop,
-                            continue_ignores_last_result: continue_ignores,
-                            ..ScopeFrame::block()
-                        });
-                        if let Some(flag) = &cancel_flag {
-                            self.line("if my.person.priority == 0 {".to_owned());
-                            self.em.indent();
-                            self.emit_store(flag, ":=", "1");
-                            self.line("break;".to_owned());
-                            self.em.dedent();
-                            self.line("}".to_owned());
-                        }
-                        self.next_ignores_last_result = continue_ignores;
-                        let res = self.lower_stmts(body);
-                        self.next_ignores_last_result = after_loop;
-                        let jf = self.cleanup_scopes.last().expect("while scope balanced");
-                        let jumps = (
-                            jf.break_stack_obj_may_be_self,
-                            jf.break_cursor_moved_here,
-                            jf.continue_stack_obj_may_be_self,
-                            jf.continue_cursor_moved_here,
-                        );
-                        let pop_res = self.pop_scope_and_run_cleanups();
-                        self.em.dedent();
-                        self.line("}".to_owned());
-                        res.and(pop_res)?;
-                        jumps
+                let (
+                    break_stack_self,
+                    break_cursor_moved,
+                    cont_stack_self,
+                    cont_cursor_moved,
+                    cond_exit_stack_self,
+                    cond_exit_cursor_moved,
+                ) = if let Some(simple_cond) = header {
+                    let continue_ignores = if simple_cond == "true" {
+                        self.stmts_ignore_last_result(body, false)
                     } else {
-                        self.line(format!("{lp}while true {{"));
+                        self.expr_starts_with_infallible_test(cond)
+                    };
+                    self.line(format!("{lp}while {simple_cond} {{"));
+                    self.em.indent();
+                    self.push_scope(ScopeFrame {
+                        cleanups: Vec::new(),
+                        is_loop_body: true,
+                        is_fn_root: false,
+                        is_air_while: true,
+                        owner_defer_id: self.current_defer_id,
+                        cancel_flag: cancel_flag.clone(),
+                        restore_stack_on_break: false,
+                        continue_step: None,
+                        jump: jump.clone(),
+                        break_ignores_last_result: after_loop,
+                        continue_ignores_last_result: continue_ignores,
+                        ..ScopeFrame::block()
+                    });
+                    if let Some(flag) = &cancel_flag {
+                        self.line("if my.person.priority == 0 {".to_owned());
                         self.em.indent();
-                        self.push_scope(ScopeFrame {
-                            cleanups: Vec::new(),
-                            is_loop_body: true,
-                            is_fn_root: false,
-                            is_air_while: true,
-                            owner_defer_id: self.current_defer_id,
-                            cancel_flag: cancel_flag.clone(),
-                            restore_stack_on_break: false,
-                            continue_step: None,
-                            jump: jump.clone(),
-                            break_ignores_last_result: after_loop,
-                            continue_ignores_last_result: false,
-                            ..ScopeFrame::block()
-                        });
-                        if let Some(flag) = &cancel_flag {
-                            self.line("if my.person.priority == 0 {".to_owned());
-                            self.em.indent();
-                            self.emit_store(flag, ":=", "1");
-                            self.line("break;".to_owned());
-                            self.em.dedent();
-                            self.line("}".to_owned());
-                        }
-                        // The condition is tested at the top of every pass. One that lowers to a
-                        // single `.air` condition (a call, `!f()`) needs no local to hold it. The
-                        // exit swaps the test's exits rather than inverting it, so the body starts
-                        // after the test came out as the source wrote it.
-                        let mut continue_ignores = false;
-                        let cond_res = match self.try_lower_simple_air_cond(cond) {
-                            Ok(Some(test)) => {
-                                continue_ignores = self.expr_starts_with_infallible_test(cond);
-                                self.line(format!("if {} {{", swap_exits(&test)));
-                                Ok(())
-                            }
-                            Ok(None) => {
-                                let cond_loc = self.fresh("wcond");
-                                self.line(format!("let {cond_loc} = 0;"));
-                                let r = self.emit_bool_into_local(cond, &cond_loc);
-                                self.line(format!("if {cond_loc} == 0 {{"));
-                                r
-                            }
-                            Err(e) => Err(e),
-                        };
-                        if let Some(frame) = self.cleanup_scopes.last_mut() {
-                            frame.continue_ignores_last_result = continue_ignores;
-                        }
-                        self.em.indent();
+                        self.emit_store(flag, ":=", "1");
                         self.line("break;".to_owned());
                         self.em.dedent();
                         self.line("}".to_owned());
-                        self.next_ignores_last_result = continue_ignores;
-                        let body_res = cond_res.and_then(|()| self.lower_stmts(body));
-                        self.next_ignores_last_result = after_loop;
-                        let jf = self.cleanup_scopes.last().expect("while scope balanced");
-                        let jumps = (
-                            jf.break_stack_obj_may_be_self,
-                            jf.break_cursor_moved_here,
-                            jf.continue_stack_obj_may_be_self,
-                            jf.continue_cursor_moved_here,
-                        );
-                        let pop_res = self.pop_scope_and_run_cleanups();
+                    }
+                    self.next_ignores_last_result = continue_ignores;
+                    let res = self.lower_stmts(body);
+                    self.next_ignores_last_result = after_loop;
+                    let jf = self.cleanup_scopes.last().expect("while scope balanced");
+                    let jumps = (
+                        jf.break_stack_obj_may_be_self,
+                        jf.break_cursor_moved_here,
+                        jf.continue_stack_obj_may_be_self,
+                        jf.continue_cursor_moved_here,
+                        false,
+                        false,
+                    );
+                    let pop_res = self.pop_scope_and_run_cleanups();
+                    self.em.dedent();
+                    self.line("}".to_owned());
+                    res.and(pop_res)?;
+                    jumps
+                } else {
+                    self.line(format!("{lp}while true {{"));
+                    self.em.indent();
+                    self.push_scope(ScopeFrame {
+                        cleanups: Vec::new(),
+                        is_loop_body: true,
+                        is_fn_root: false,
+                        is_air_while: true,
+                        owner_defer_id: self.current_defer_id,
+                        cancel_flag: cancel_flag.clone(),
+                        restore_stack_on_break: false,
+                        continue_step: None,
+                        jump: jump.clone(),
+                        break_ignores_last_result: after_loop,
+                        continue_ignores_last_result: false,
+                        ..ScopeFrame::block()
+                    });
+                    if let Some(flag) = &cancel_flag {
+                        self.line("if my.person.priority == 0 {".to_owned());
+                        self.em.indent();
+                        self.emit_store(flag, ":=", "1");
+                        self.line("break;".to_owned());
                         self.em.dedent();
                         self.line("}".to_owned());
-                        body_res.and(pop_res)?;
-                        jumps
+                    }
+                    // The condition is tested at the top of every pass. One that lowers to a
+                    // single `.air` condition (a call, `!f()`) needs no local to hold it. The
+                    // exit swaps the test's exits rather than inverting it, so the body starts
+                    // after the test came out as the source wrote it.
+                    let mut continue_ignores = false;
+                    let cond_res = match self.try_lower_simple_air_cond(cond) {
+                        Ok(Some(test)) => {
+                            continue_ignores = self.expr_starts_with_infallible_test(cond);
+                            self.line(format!("if {} {{", swap_exits(&test)));
+                            Ok(())
+                        }
+                        Ok(None) => {
+                            let cond_loc = self.fresh("wcond");
+                            self.line(format!("let {cond_loc} = 0;"));
+                            let r = self.emit_bool_into_local(cond, &cond_loc);
+                            self.line(format!("if {cond_loc} == 0 {{"));
+                            r
+                        }
+                        Err(e) => Err(e),
                     };
+                    // When the condition evaluates to false, the `break` below exits the loop
+                    // carrying the cursor state produced by evaluating `cond` (even if `body`
+                    // always diverges).
+                    let cond_exit_stack_self = self.stack_obj_may_be_self;
+                    let cond_exit_cursor_moved = self.cursor_moved_here;
+                    if let Some(frame) = self.cleanup_scopes.last_mut() {
+                        frame.continue_ignores_last_result = continue_ignores;
+                    }
+                    self.em.indent();
+                    self.line("break;".to_owned());
+                    self.em.dedent();
+                    self.line("}".to_owned());
+                    self.next_ignores_last_result = continue_ignores;
+                    let body_res = cond_res.and_then(|()| self.lower_stmts(body));
+                    self.next_ignores_last_result = after_loop;
+                    let jf = self.cleanup_scopes.last().expect("while scope balanced");
+                    let jumps = (
+                        jf.break_stack_obj_may_be_self,
+                        jf.break_cursor_moved_here,
+                        jf.continue_stack_obj_may_be_self,
+                        jf.continue_cursor_moved_here,
+                        cond_exit_stack_self,
+                        cond_exit_cursor_moved,
+                    );
+                    let pop_res = self.pop_scope_and_run_cleanups();
+                    self.em.dedent();
+                    self.line("}".to_owned());
+                    body_res.and(pop_res)?;
+                    jumps
+                };
                 let body_falls_through = !self.stmts_always_leave(body);
                 let backedge_stack_self = before_loop_stack_self
                     || (body_falls_through && self.stack_obj_may_be_self)
@@ -581,14 +596,16 @@ impl<'a> TreeLowerer<'a> {
                 let backedge_cursor_moved = before_loop_cursor_moved
                     || (body_falls_through && self.cursor_moved_here)
                     || cont_cursor_moved;
-                let mut exit_stack_self = backedge_stack_self || break_stack_self;
-                let mut exit_cursor_moved = backedge_cursor_moved || break_cursor_moved;
+                let mut exit_stack_self =
+                    backedge_stack_self || break_stack_self || cond_exit_stack_self;
+                let mut exit_cursor_moved =
+                    backedge_cursor_moved || break_cursor_moved || cond_exit_cursor_moved;
                 // Fixpoint pass for loops: if the body (or condition, or a `continue` edge)
                 // restored `stack_obj` to a self alias or moved the cursor, re-check the loop
                 // condition & body under the widened post-iteration state so second-iteration
-                // `&self` / cursor violations and widened break edges are caught even when the
-                // loop entered with `stack_obj` moved off `self`.
-                if self.checking_discarded == 0
+                // `&self` / cursor violations and widened break/condition exit edges are caught
+                // even when the loop entered with `stack_obj` moved off `self`.
+                if self.checking_dead == 0
                     && ((!before_loop_stack_self && backedge_stack_self)
                         || (!before_loop_cursor_moved && backedge_cursor_moved))
                 {
@@ -615,6 +632,10 @@ impl<'a> TreeLowerer<'a> {
                         } else {
                             Ok(())
                         };
+                        if folded.is_none() {
+                            exit_stack_self |= this.stack_obj_may_be_self;
+                            exit_cursor_moved |= this.cursor_moved_here;
+                        }
                         let r_body = r_cond.and_then(|()| this.lower_stmts(body));
                         let recheck_jf = this.cleanup_scopes.last().expect("while recheck scope");
                         exit_stack_self |= recheck_jf.break_stack_obj_may_be_self;
@@ -913,7 +934,7 @@ impl<'a> TreeLowerer<'a> {
                 let mut backedge_cursor_moved = before_foreach_cursor_moved
                     || (body_falls_through && self.cursor_moved_here)
                     || cont_cursor_moved;
-                if self.checking_discarded == 0
+                if self.checking_dead == 0
                     && ((!before_foreach_stack_self && backedge_stack_self)
                         || (!before_foreach_cursor_moved && backedge_cursor_moved))
                 {
@@ -1819,7 +1840,7 @@ impl<'a> TreeLowerer<'a> {
             || cont_cursor_moved;
         let mut exit_stack_self = backedge_stack_self || break_stack_self;
         let mut exit_cursor_moved = backedge_cursor_moved || break_cursor_moved;
-        if self.checking_discarded == 0
+        if self.checking_dead == 0
             && ((!before_loop_stack_self && backedge_stack_self)
                 || (!before_loop_cursor_moved && backedge_cursor_moved))
         {
@@ -2093,7 +2114,7 @@ impl<'a> TreeLowerer<'a> {
             || cont_cursor_moved;
         let mut exit_stack_self = backedge_stack_self || break_stack_self;
         let mut exit_cursor_moved = backedge_cursor_moved || break_cursor_moved;
-        if self.checking_discarded == 0
+        if self.checking_dead == 0
             && ((!before_loop_stack_self && backedge_stack_self)
                 || (!before_loop_cursor_moved && backedge_cursor_moved))
         {
@@ -3853,6 +3874,7 @@ impl TreeLowerer<'_> {
         {
             return true;
         }
+        // Closed user enum covering every declared variant.
         fn collect_variants<'a>(
             pat: &'a MatchPattern,
             enum_name: &mut Option<&'a str>,
@@ -3876,21 +3898,49 @@ impl TreeLowerer<'_> {
         }
         let mut enum_name: Option<&str> = None;
         let mut seen: BTreeSet<&str> = BTreeSet::new();
-        for arm in arms {
-            if !collect_variants(&arm.pattern, &mut enum_name, &mut seen) {
-                return false;
+        if arms
+            .iter()
+            .all(|arm| collect_variants(&arm.pattern, &mut enum_name, &mut seen))
+            && let Some(en) = enum_name
+            && let Some(def) = self
+                .env
+                .lookup_enum(&self.owner_module, en, self.in_object_scope)
+            && !def.variants.is_empty()
+            && def.variants.keys().all(|v| seen.contains(v.as_str()))
+        {
+            return true;
+        }
+        // Full `i16` range coverage (`-32768..=32767`), matching `match_lower.rs`.
+        fn collect_i16_ranges(pat: &MatchPattern, out: &mut Vec<(i32, i32)>) {
+            match pat {
+                MatchPattern::Int(_, n) => out.push((i32::from(*n), i32::from(*n))),
+                MatchPattern::Range(_, lo, hi) => out.push((i32::from(*lo), i32::from(*hi))),
+                MatchPattern::Or(_, alts) => {
+                    for p in alts {
+                        collect_i16_ranges(p, out);
+                    }
+                }
+                _ => {}
             }
         }
-        let Some(en) = enum_name else {
-            return false;
-        };
-        let Some(def) = self
-            .env
-            .lookup_enum(&self.owner_module, en, self.in_object_scope)
-        else {
-            return false;
-        };
-        !def.variants.is_empty() && def.variants.keys().all(|v| seen.contains(v.as_str()))
+        let mut ranges: Vec<(i32, i32)> = Vec::new();
+        for arm in arms {
+            collect_i16_ranges(&arm.pattern, &mut ranges);
+        }
+        if !ranges.is_empty() {
+            ranges.sort_unstable();
+            let mut next = i32::from(i16::MIN);
+            for (lo, hi) in ranges {
+                if lo > next {
+                    break;
+                }
+                next = next.max(hi + 1);
+            }
+            if next > i32::from(i16::MAX) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Conservatively returns `true` when every path through `stmts` leaves the enclosing block

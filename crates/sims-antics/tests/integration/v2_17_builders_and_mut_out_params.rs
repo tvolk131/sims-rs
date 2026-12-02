@@ -1700,3 +1700,154 @@ object "Synth R6 Match Break Else Safe" {
         "conditional write followed by definite write in a match arm must not falsely warn"
     );
 }
+
+#[test]
+fn round7_review_p1_and_p2_regressions() {
+    // R7-P1-1: `while` condition evaluating `SetToNext::all().step(&mut stack_obj)` carries its
+    // cursor state onto the false-exit path even when the loop body always returns.
+    let while_cond_exit = r#"
+object "Synth R7 While Cond Exit" {
+    guid: 0x7E17_0070;
+    price: 1;
+    state v: i16;
+    #[bhav]
+    fn probe(&self, sim: Sim, ready: bool) {
+        let _ = SetToNext::all().step(&mut stack_obj);
+        stack_obj = sim;
+        while ready && !SetToNext::all().step(&mut stack_obj) {
+            return;
+        }
+        stack_obj.attr[0] = 1;
+    }
+}
+"#;
+    let err = compile_err(while_cond_exit);
+    assert!(
+        err.contains("&self") || err.contains("immutable"),
+        "expected &self rejection when while condition can select self on false exit: {err}"
+    );
+
+    // R7-P1-2a: Nested loop recheck inside a live outer loop recheck must run and propagate
+    // `break 'outer` cursor state out of `'outer`.
+    let nested_loop_recheck = r#"
+object "Synth R7 Nested Loop Recheck" {
+    guid: 0x7E17_0071;
+    price: 1;
+    state v: i16;
+    #[bhav]
+    fn probe(&self, sim: Sim) {
+        let _ = SetToNext::all().step(&mut stack_obj);
+        stack_obj = sim;
+        'outer: {
+            for _i in 0..2 {
+                let saved = stack_obj;
+                stack_obj = sim;
+                let again = false;
+                for _j in 0..2 {
+                    if again {
+                        break 'outer;
+                    }
+                    again = true;
+                    stack_obj = saved;
+                }
+                stack_obj = self;
+            }
+            stack_obj = sim;
+        }
+        stack_obj.attr[0] = 1;
+    }
+}
+"#;
+    let err = compile_err(nested_loop_recheck);
+    assert!(
+        err.contains("&self") || err.contains("immutable"),
+        "expected &self rejection from nested loop recheck break 'outer: {err}"
+    );
+
+    // R7-P1-2b: Pre-existing local widened to self-alias during a live loop recheck must retain
+    // its self-alias fact after the loop.
+    let outer_local_alias_recheck = r#"
+object "Synth R7 Outer Local Alias Recheck" {
+    guid: 0x7E17_0072;
+    price: 1;
+    state v: i16;
+    #[bhav]
+    fn probe(&self, sim: Sim) {
+        let _ = SetToNext::all().step(&mut stack_obj);
+        stack_obj = sim;
+        let saved = sim;
+        for _i in 0..2 {
+            saved = stack_obj;
+            stack_obj = self;
+        }
+        stack_obj = saved;
+        stack_obj.attr[0] = 1;
+    }
+}
+"#;
+    let err = compile_err(outer_local_alias_recheck);
+    assert!(
+        err.contains("&self") || err.contains("immutable"),
+        "expected &self rejection when outer local aliases self on second iteration: {err}"
+    );
+
+    // R7-P2-2: Exhaustive full `i16` range match (`-32768..=32767`) whose arms all `break`
+    // leaves the `for` body and does not poison `else`.
+    let full_i16_range_match_else_safe = r#"
+object "Synth R7 Full I16 Match Else" {
+    guid: 0x7E17_0073;
+    price: 1;
+    state v: i16;
+    #[bhav]
+    fn probe(&self, sim: Sim, tag: i16) {
+        let _ = SetToNext::all().step(&mut stack_obj);
+        stack_obj = sim;
+        for _o in lot.objects() {
+            match tag {
+                -32768..=32767 => {
+                    stack_obj = self;
+                    break;
+                }
+            }
+        } else {
+            stack_obj.attr[0] = 1;
+        }
+    }
+}
+"#;
+    let _ = compile_ok(full_i16_range_match_else_safe);
+
+    // R7-P2-1: Deferred read before an unconditional deferred write does not hide the definite
+    // deferred write covering `break` in `for ... else`.
+    let defer_read_then_write = r#"
+object "Synth R7 Defer Read Then Write" {
+    guid: 0x7E17_0074;
+    price: 1;
+    state v: i16;
+    #[bhav]
+    fn probe(&mut self, sim: Sim, ready: bool) -> bool {
+        let x: i16;
+        for _o in lot.objects() {
+            defer {
+                if ready {
+                    self.v = x;
+                }
+                x = 1;
+            }
+            if ready {
+                x = 2;
+            }
+            break;
+        } else {
+            x = 3;
+        }
+        x > 0
+    }
+}
+"#;
+    let diags = lint_v2_source(defer_read_then_write, "r7_defer.antics").expect("lint ok");
+    assert!(
+        !diags.iter().any(|d| d.rule == "uninitialized_local_read"),
+        "deferred unconditional write after deferred read must cover break: {diags:?}"
+    );
+}

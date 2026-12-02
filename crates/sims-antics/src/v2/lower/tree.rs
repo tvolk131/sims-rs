@@ -52,6 +52,7 @@ impl<'a> TreeLowerer<'a> {
             inline_expansions: 0,
             active_inline_fn: None,
             checking_discarded: 0,
+            checking_dead: 0,
             frame_args: 0,
             pin_span: None,
             raw_span: None,
@@ -729,7 +730,7 @@ impl<'a> TreeLowerer<'a> {
 
     /// Records `me` / `stack_obj` mutations when lowering a `context = inherit` tree.
     pub(super) fn note_inherit_target_mutation(&mut self, expr: &V2Expr, is_place: bool) {
-        if !self.inherit_tree || self.checking_discarded > 0 {
+        if !self.inherit_tree || self.checking_dead > 0 {
             return;
         }
         if is_place && !matches!(expr, V2Expr::Field { .. } | V2Expr::Index { .. }) {
@@ -818,7 +819,7 @@ impl<'a> TreeLowerer<'a> {
             PrimSelfEffect::MutatesStackObj | PrimSelfEffect::MutatesBoth
         );
         if self.inherit_tree {
-            if self.checking_discarded == 0 {
+            if self.checking_dead == 0 {
                 if mutates_me {
                     self.inherit_mutates_me = true;
                 }
