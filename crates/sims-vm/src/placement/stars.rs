@@ -1,0 +1,309 @@
+//! Star pools, marks and the head slots.
+
+use super::*;
+
+impl Interpreter<'_> {
+    /// The available pool's last star (`pool_avail.back()`, 0x447b22,
+    /// 0x446ce0): [`sims_sim::IndicatorQueues::available_stars`].
+    fn available_star(world: &World) -> Option<u16> {
+        world.indicator_queues.available_stars.last().copied()
+    }
+
+    /// Ensures the Superstar star-marker pool (`self + 0xdc` in `Sims.exe`,
+    /// 0x446356) has an available `STAR_MARKER` (`0xE933_7020`) instance.
+    ///
+    /// When the available pool is empty and Superstar (`0x40`) is
+    /// installed with `STAR_MARKER` present in the catalog, creates 4
+    /// hidden (`data[8] |= 0x4000`) instances if the in-use pool is empty
+    /// too (0x4463f3..0x446421), or 2 more otherwise (0x44642a), and
+    /// appends each to the available pool in the order made (0x4464c9).
+    /// A star in neither pool (one lost on a border tile) counts in
+    /// neither.
+    fn ensure_star_pool(&self, world: &mut World) -> Result<Option<u16>, Fault> {
+        if let Some(star) = Self::available_star(world) {
+            return Ok(Some(star));
+        }
+        if self.program.expansions & EXPANSION_SUPERSTAR == 0 {
+            return Ok(None);
+        }
+        if self.catalog.object(STAR_MARKER).is_none() {
+            return Ok(None);
+        }
+        let count = if world.indicator_queues.stars_in_use.is_empty() {
+            4
+        } else {
+            2
+        };
+        for _ in 0..count {
+            let star_id = self.create(world, STAR_MARKER)?;
+            if let Some(obj) = world.objects.get_mut(&star_id)
+                && obj.data.len() > data::FLAGS
+            {
+                // Hidden: flag 0x4000 of data word 8 (0x446489..0x4464b1).
+                obj.data[data::FLAGS] |= 0x4000;
+            }
+            world.indicator_queues.available_stars.push(star_id);
+        }
+        Ok(Self::available_star(world))
+    }
+
+    /// 0x4481eb (0x448338..0x4483d1): a star marker let go from a head
+    /// moves from the in-use pool to the end of the available pool
+    /// (0x4483bd), if it was in use. One in neither pool stays there.
+    pub(crate) fn release_star(world: &mut World, star: u16) {
+        let pools = &mut world.indicator_queues;
+        if let Some(index) = pools.stars_in_use.iter().position(|&s| s == star) {
+            pools.available_stars.push(star);
+            pools.stars_in_use.remove(index);
+        }
+    }
+
+    /// Places a pooled Superstar star marker (`STAR_MARKER`, `0xE933_7020`)
+    /// into the head slot (slot 1, record 2) of a non-selected famous Sim
+    /// (`person.data[81] >= 10`; 0x447a2d..0x447d27 and 0x446bf0..0x446ee5).
+    ///
+    /// Requires bit `0x40` (`EXPANSION_SUPERSTAR`) in [`crate::Program::expansions`].
+    /// Skips silently if Superstar is not installed, `STAR_MARKER` is absent
+    /// from the catalog, or the Sim stands on a border tile (`0x422632`).
+    ///
+    /// `pops_first`: whether the caller takes the star from the available
+    /// pool before it checks the tile. A star refresh (0x447012) and a
+    /// famous Sim's arrival (0x447b63) do, and for a Sim on a border tile
+    /// stop without putting it in the in-use pool, so the star is lost (in
+    /// neither [`sims_sim::IndicatorQueues::available_stars`] nor
+    /// [`sims_sim::IndicatorQueues::stars_in_use`]) and the next famous Sim
+    /// gets another. A deselection (0x446ce0..0x446ed9) reads the pool's
+    /// last star, checks the tile, and pops the pool's last star only after
+    /// it is placed, so a border tile leaves it available. Not modeled: the
+    /// popping paths also lose the star when the head slot's flags lack
+    /// bit 2 (0x447094..0x4470a8); the port does not keep slot flags.
+    pub(crate) fn mark_star(
+        &self,
+        world: &mut World,
+        id: u16,
+        pops_first: bool,
+    ) -> Result<(), Fault> {
+        if self.program.expansions & EXPANSION_SUPERSTAR == 0 {
+            return Ok(());
+        }
+        let fail = |trap| Fault {
+            object: id,
+            at: None,
+            trap,
+        };
+        let Some(star) = self.ensure_star_pool(world)? else {
+            return Ok(());
+        };
+        if pops_first {
+            world.indicator_queues.available_stars.pop();
+        }
+        let [p0, p1, level] = position(world, id).map_err(fail)?;
+        if off_lot(world, [p0, p1]) {
+            // Popped first, the star is now in neither pool: lost.
+            return Ok(());
+        }
+        let object = world.objects.get(&id).ok_or_else(|| fail(missing()))?;
+        let definition = crate::interpreter::object_definition(self.catalog, world, object.guid)
+            .ok_or_else(|| fail(Trap::invalid("object has no definition".into())))?;
+        let own = self
+            .program
+            .slots(definition.resource, definition.chunk)
+            .iter()
+            .filter(|entry| entry.kind == CONTAINER_SLOT)
+            .count();
+        if own != 0 {
+            return Err(fail(Trap::unsupported(format!(
+                "famous Sim {id} comes onto the lot with {own} container slots of its \
+                 own: its slot 1 (0x447b96) is then one of them, whose flags are not read"
+            ))));
+        }
+        let Some(slot) = object.slots.get(2) else {
+            return Ok(());
+        };
+        let held = slot.object;
+        if let Some(held) = registered(world, held) {
+            self.release_from_head(world, held)?;
+        }
+        self.put(
+            world,
+            star,
+            Place {
+                on_lot: on_lot([p0, p1]),
+                position: [p0, p1],
+                container: Some(id),
+                slot: 1,
+                level,
+            },
+            true,
+        )?;
+        // Into the in-use pool (0x4471b0, 0x447d22, 0x446eba); a
+        // deselection then pops the available pool's last star (0x446ed9).
+        world.indicator_queues.stars_in_use.push(star);
+        if !pops_first {
+            world.indicator_queues.available_stars.pop();
+        }
+        Ok(())
+    }
+
+    /// The selected Sim `id` has come onto the lot (0x4475d2 to 0x4477bb),
+    /// with the lot's first indicator (the marker over the selected Sim;
+    /// none, nothing happens):
+    ///
+    /// 1. An indicator that is not in the person (0x43265e) leaves the lot
+    ///    (its virtual function 0x50 with 1, [`Interpreter::take_off`]).
+    /// 2. A person on the lot's border tiles (0x422632: a tile below 1 or
+    ///    at the lot's size less 1 or more) stops here.
+    /// 3. The person's slot 1 as scripts count it (record 2) is its head
+    ///    slot, when its definition has no container slots of its own
+    ///    (the person's records, 0x45962b); one with any fails loudly.
+    ///    The head slot has flag 2 (record +0x1c), so the step goes on.
+    /// 4. The object the head slot holds, if any, is let go
+    ///    ([`Interpreter::release_from_head`], 0x4481eb).
+    /// 5. The indicator is put into the head slot with the lot told
+    ///    (virtual function 0x58: the person's position and level, slot 1,
+    ///    last argument 1).
+    ///
+    /// The rest (0x447719 to 0x4477bb) is drawing: the indicator's sprite
+    /// is told the person's draw group and shown.
+    pub(super) fn mark_selected(&self, world: &mut World, id: u16) -> Result<(), Fault> {
+        let fail = |trap| Fault {
+            object: id,
+            at: None,
+            trap,
+        };
+        let indicator = world.indicators[0];
+        if indicator == 0 || !world.objects.contains_key(&indicator) {
+            return Ok(());
+        }
+        if capture(world, indicator).map_err(fail)?.container != Some(id) {
+            self.take_off(world, indicator, true)?;
+        }
+        self.put_in_head(world, indicator, id)
+    }
+
+    /// Puts `indicator` into the head slot of `id`, as the interface does
+    /// with each of its markers (0x4475d2 for the selected Sim's,
+    /// 0x446924, 0x4477c8 and 0x447376 for a date's):
+    ///
+    /// 1. An object on the lot's border tiles (0x422632) stops here.
+    /// 2. Its slot 1 as scripts count it (record 2) is its head slot, when
+    ///    its definition has no container slots of its own (the person's
+    ///    records, 0x45962b); one with any fails loudly. The head slot has
+    ///    flag 2 (record +0x1c), so the step goes on.
+    /// 3. The object the head slot holds, if any, is let go
+    ///    ([`Interpreter::release_from_head`], 0x4481eb).
+    /// 4. The indicator is put into the head slot with the lot told
+    ///    (virtual function 0x58: the object's position and level, slot 1,
+    ///    last argument 1).
+    ///
+    /// The rest is drawing: the indicator's sprite is told the object's
+    /// draw group and shown.
+    pub(crate) fn put_in_head(
+        &self,
+        world: &mut World,
+        indicator: u16,
+        id: u16,
+    ) -> Result<(), Fault> {
+        let fail = |trap| Fault {
+            object: id,
+            at: None,
+            trap,
+        };
+        let [p0, p1, level] = position(world, id).map_err(fail)?;
+        if off_lot(world, [p0, p1]) {
+            return Ok(());
+        }
+        let Some(held) = self.head_slot(world, id)? else {
+            return Err(fail(Trap::invalid(format!("object {id} has no head slot"))));
+        };
+        if let Some(held) = registered(world, held) {
+            self.release_from_head(world, held)?;
+        }
+        self.put(
+            world,
+            indicator,
+            Place {
+                on_lot: on_lot([p0, p1]),
+                position: [p0, p1],
+                container: Some(id),
+                slot: 1,
+                level,
+            },
+            true,
+        )
+    }
+
+    /// What the head slot of `id` holds (record 2, slot 1 as scripts count
+    /// it): an object ID or 0, or None when `id` has no such record. The
+    /// record is the head slot only when the definition has no container
+    /// slots of its own; one with any fails loudly, since its slot 1 is
+    /// then one of them, whose flags are not read.
+    pub(crate) fn head_slot(&self, world: &World, id: u16) -> Result<Option<i16>, Fault> {
+        let fail = |trap| Fault {
+            object: id,
+            at: None,
+            trap,
+        };
+        let object = world.objects.get(&id).ok_or_else(|| fail(missing()))?;
+        let definition = crate::interpreter::object_definition(self.catalog, world, object.guid)
+            .ok_or_else(|| fail(Trap::invalid("object has no definition".into())))?;
+        let own = self
+            .program
+            .slots(definition.resource, definition.chunk)
+            .iter()
+            .filter(|entry| entry.kind == CONTAINER_SLOT)
+            .count();
+        if own != 0 {
+            return Err(fail(Trap::unsupported(format!(
+                "object {id} has {own} container slots of its own: its slot 1 (0x4476a2, and \
+                 for a date 0x446a4a, 0x4478d0) is then one of them, whose flags are not read"
+            ))));
+        }
+        Ok(object.slots.get(2).map(|slot| slot.object))
+    }
+
+    /// The date indicator (the lot's second indicator) onto `target`'s head
+    /// ([`Interpreter::put_in_head`]). The callers have looked `target` up
+    /// by its ID (0x40743b) from the dating person's word 77.
+    pub(crate) fn mark_date(&self, world: &mut World, target: u16) -> Result<(), Fault> {
+        let indicator = world.indicators[1];
+        self.put_in_head(world, indicator, target)
+    }
+
+    /// 0x4481eb, for an object in a Sim's head slot: reads the argument's GUID
+    /// FIRST, then for a person resolves its head slot (record 2; none, nothing
+    /// happens). Matching native `0x4481eb` (`legacy/crates/sims-vm/src/indicator_pools.rs:229`),
+    /// the GUID check tests the argument's GUID, not the resolved occupant's:
+    /// an indicator or pooled star marker (`STAR_MARKER`, `0xE933_7020`) leaves
+    /// the lot unannounced (virtual function 0x50 with 0), after a star marker
+    /// in use goes back to the available pool (`0x448338..0x4483d1`,
+    /// [`Interpreter::release_star`]); any other
+    /// object (including a person passed directly) does nothing.
+    pub(crate) fn release_from_head(&self, world: &mut World, id: u16) -> Result<(), Fault> {
+        let fail = |trap| Fault {
+            object: id,
+            at: None,
+            trap,
+        };
+        let object = world.objects.get(&id).ok_or_else(|| fail(missing()))?;
+        let guid = object.guid;
+        let target = if self.words(world, id).map_err(fail)?[word::TYPE] == 2 {
+            object
+                .slots
+                .get(2)
+                .and_then(|s| registered(world, s.object))
+        } else {
+            Some(id)
+        };
+        let Some(target) = target else {
+            return Ok(());
+        };
+        if guid == STAR_MARKER {
+            Self::release_star(world, target);
+        }
+        if guid == STAR_MARKER || INDICATORS.contains(&guid) {
+            self.take_off(world, target, false)?;
+        }
+        Ok(())
+    }
+}
