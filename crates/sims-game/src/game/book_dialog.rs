@@ -19,7 +19,10 @@ impl Game {
 
     /// Active [`ReferenceBookSnapshot`], when the reference book modal is open.
     pub fn book_snapshot(&self) -> Option<&ReferenceBookSnapshot> {
-        self.book_snapshot.as_ref()
+        self.book_dialog
+            .is_open()
+            .then_some(self.book_snapshot.as_ref())
+            .flatten()
     }
 
     /// Navigates to the previous page of the open reference book.
@@ -103,8 +106,10 @@ impl Game {
         let snapshot = self.build_reference_book_snapshot(self.lot.world(), caller, is_cookbook);
         self.book_snapshot = Some(snapshot);
         self.book_dialog.open();
+        let _ = self.release_background_captures();
         self.close_menu();
         self.hud.close_camera_strip();
+        self.sync_do_modal();
     }
 
     /// Closes the open reference book modal and delivers
@@ -119,23 +124,26 @@ impl Game {
         if !self.book_dialog.is_open() && !is_book_panel {
             return Outcome::default();
         }
-        self.book_dialog.close();
         if is_book_panel {
             if self.answer_special_panel(SpecialPanelResponse::Dismissed) {
                 self.hud.play(crate::hud::CLICK);
             } else {
                 self.hud.play(crate::hud::ERROR);
-                if self.book_snapshot.is_some() {
-                    self.book_dialog.open();
+                if self.book_snapshot.is_some() && self.active_special_panel.is_some() {
+                    self.book_dialog.reopen_preserving_state();
                 } else {
+                    self.book_dialog.close();
+                    self.book_snapshot = None;
                     self.active_special_panel = None;
                     self.sync_special_panel();
                 }
             }
         } else {
+            self.book_dialog.close();
             self.book_snapshot = None;
             self.hud.play(crate::hud::CLICK);
         }
+        self.sync_do_modal();
         let sounds = self.hud.take_sounds();
         self.keep_sounds(sounds);
         Outcome::redraw()

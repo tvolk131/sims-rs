@@ -735,6 +735,7 @@ impl Game {
         self.hud.set_clock_us(self.clock_us);
         self.close_budget_for_coop();
         self.close_edit_bio_for_coop();
+        self.close_cheat_console_for_coop();
         self.sync_do_modal();
         self.check_travel_splash_fallback();
         if let Some(dialog) = self.help_dialog.as_mut().filter(|dialog| dialog.is_open())

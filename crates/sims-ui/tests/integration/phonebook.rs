@@ -162,4 +162,12 @@ fn resize_keeps_the_selected_contact_on_screen() {
         dlg.submit(&snapshot),
         Some(PhoneBookCommand::Call(snapshot.entries[8].neighbor_id))
     );
+
+    // Reopen after transient close keeps current page and selection intact.
+    assert_eq!(dlg.escape(), Some(PhoneBookCommand::Cancel));
+    assert!(!dlg.is_open());
+    dlg.reopen_preserving_state();
+    assert!(dlg.is_open());
+    assert_eq!(dlg.page(), 1);
+    assert_eq!(dlg.selected_index(), Some(8));
 }

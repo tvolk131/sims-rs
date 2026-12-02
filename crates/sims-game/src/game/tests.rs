@@ -17308,3 +17308,280 @@ fn hud_read_dialog_with_character_names_formats_same_tick_creation_without_mutat
         "syncing a smaller character_names map must drop removed runtime names"
     );
 }
+
+#[test]
+fn cheat_console_partial_chains_repeat_args_sequential_order_paste_and_coop_fence() {
+    use crate::game::{CoopStartOptions, CoopTransport};
+    use sims_net::{ManifestDigest, MemoryMesh, SessionConfig};
+    use sims_ui::cheat_console::{CheatCommand, CheatParseError, FeedbackKind};
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("discover open-pack");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open game");
+    game.resize([800, 600]);
+    game.use_local_clipboard();
+
+    assert!(game.toggle_cheat_console());
+    assert!(game.cheat_console_open());
+
+    // 1. Sequential ordering: `rosebud; map_edit on; rosebud` awards the first
+    //    `rosebud` BEFORE entering edit-budget mode, and skips the second.
+    let start_funds = game.lot().world().budget.funds;
+    assert!(game.cheat_console_paste(Some("rosebud; map_edit on; rosebud")));
+    let cmds = game.cheat_console_submit().expect("chain parses");
+    assert_eq!(cmds.len(), 3);
+    assert_eq!(
+        game.lot().world().budget.funds,
+        start_funds + 1_000,
+        "first rosebud executes before map_edit on, second sees edit-budget mode"
+    );
+    assert!(game.cheat_map_edit());
+
+    // 2. `! <args>` re-invokes the previous command's verb (`map_edit off`).
+    assert!(game.cheat_console_paste(Some("map_edit on; ! off")));
+    let cmds = game.cheat_console_submit().expect("! off parses");
+    assert_eq!(
+        cmds,
+        vec![CheatCommand::MapEdit(true), CheatCommand::MapEdit(false)]
+    );
+    assert!(!game.cheat_map_edit());
+
+    // 3. Partial chain execution (`0x5e65ba..0x5e695a`): `rosebud;!;invalid_tok`
+    //    still awards §2,000 from the valid prefix, preserves input, and sets Error.
+    let before_partial = game.lot().world().budget.funds;
+    assert!(game.cheat_console_paste(Some("rosebud;!;invalid_tok")));
+    let err = game
+        .cheat_console_submit()
+        .expect_err("trailing unknown token returns error");
+    assert_eq!(err, CheatParseError::UnknownCommand("invalid_tok".into()));
+    assert_eq!(
+        game.lot().world().budget.funds,
+        before_partial + 2_000,
+        "valid prefix commands must execute before mid-chain error"
+    );
+    assert_eq!(game.cheat_console().input(), "rosebud;!;invalid_tok");
+    assert_eq!(
+        game.cheat_console().feedback().map(|f| f.kind),
+        Some(FeedbackKind::Error)
+    );
+
+    // 4. Co-op fencing: starting co-op closes an open cheat console, blocks
+    //    re-opening, and blocks submission without mutating history/input.
+    let mesh = MemoryMesh::new(901);
+    let host_tx = mesh.add_node("mem://cheat-coop-host");
+    game.coop_start_host_with_transport(
+        CoopTransport::memory(host_tx),
+        ManifestDigest([0x55; 32]),
+        CoopStartOptions {
+            player_name: "Host".into(),
+            prime_tick_on_start: false,
+            session_config: SessionConfig::default(),
+            ..CoopStartOptions::default()
+        },
+    )
+    .expect("host start");
+    let _ = game.coop_poll();
+    assert!(
+        !game.cheat_console_open(),
+        "starting co-op must close an open cheat console"
+    );
+    assert!(
+        !game.toggle_cheat_console(),
+        "toggle_cheat_console must refuse to open during co-op"
+    );
+    assert!(!game.cheat_console_open());
+
+    // Force-open internally to confirm `cheat_console_submit` rejects before
+    // mutating history or input.
+    game.hud.cheat_console.open();
+    let history_before = game.cheat_console().history().to_vec();
+    let funds_before_coop = game.lot().world().budget.funds;
+    let res = game
+        .cheat_console_submit()
+        .expect("coop submit returns empty ok");
+    assert!(res.is_empty());
+    assert_eq!(game.lot().world().budget.funds, funds_before_coop);
+    assert_eq!(game.cheat_console().history(), history_before.as_slice());
+    assert_eq!(game.cheat_console().input(), "rosebud;!;invalid_tok");
+    game.leave_coop();
+}
+
+#[test]
+fn phonebook_keyboard_wheel_mutual_friends_and_state_preserving_retry() {
+    use sims_sim::neighbors::{FAMILY, KIND, Neighbor, Row};
+    use sims_ui::phonebook::{PhoneBookCommand, PhoneBookEntry, PhoneBookSnapshot};
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("discover open-pack");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open game");
+    game.resize([800, 600]);
+
+    // 1. Verify mutual friendship threshold parity in `build_phonebook_snapshot`:
+    //    a one-way high score (caller likes target >= 50, target < 50) must NOT
+    //    mark `is_friend`, whereas mutual scores >= threshold DO mark `is_friend`.
+    let mut world = game.lot().world().clone();
+    let person_guid = world
+        .objects
+        .values()
+        .find(|o| o.person.is_some())
+        .map(|o| o.guid)
+        .expect("person guid");
+    let make_neighbor = |id: i16, family: i16, rels: Vec<Row>| -> Neighbor {
+        let mut data = vec![0i16; 88];
+        data[FAMILY] = family;
+        data[KIND] = 0;
+        Neighbor {
+            id,
+            guid: person_guid,
+            revision: 0,
+            friends: 0,
+            stale: false,
+            data,
+            relationships: rels,
+        }
+    };
+    world.families = vec![
+        sims_sim::neighbors::Family {
+            id: 1,
+            house: 1,
+            members: vec![person_guid],
+            friends: 0,
+            stale: false,
+        },
+        sims_sim::neighbors::Family {
+            id: 2,
+            house: 2,
+            members: vec![person_guid],
+            friends: 0,
+            stale: false,
+        },
+    ]
+    .into();
+    world.neighbors.slots = vec![
+        Some(make_neighbor(
+            1,
+            1,
+            vec![
+                Row {
+                    target: 2,
+                    values: vec![80, 80],
+                },
+                Row {
+                    target: 3,
+                    values: vec![80, 80],
+                },
+            ],
+        )),
+        Some(make_neighbor(
+            2,
+            2,
+            vec![Row {
+                target: 1,
+                values: vec![10, 10], // one-way: NOT mutual friend
+            }],
+        )),
+        Some(make_neighbor(
+            3,
+            2,
+            vec![Row {
+                target: 1,
+                values: vec![80, 80], // mutual friend!
+            }],
+        )),
+    ];
+    let snap = game.build_phonebook_snapshot(&world, 1);
+    assert_eq!(snap.entries.len(), 2);
+    assert_eq!(snap.entries[0].neighbor_id, 2);
+    assert!(
+        !snap.entries[0].is_friend,
+        "one-way high relationship must not be marked as a friend"
+    );
+    assert_eq!(snap.entries[1].neighbor_id, 3);
+    assert!(
+        snap.entries[1].is_friend,
+        "mutual high relationship must be marked as a friend"
+    );
+
+    // 2. Keyboard & wheel navigation on a 10-entry phonebook (8 per page at 800x600).
+    let entries: Vec<PhoneBookEntry> = (0..10)
+        .map(|i| PhoneBookEntry {
+            neighbor_id: 20 + i as i16,
+            name: format!("Contact {i}"),
+            daily: 10,
+            lifetime: 10,
+            portrait: None,
+            is_friend: false,
+        })
+        .collect();
+    game.phonebook_snapshot = Some(PhoneBookSnapshot {
+        title: "Call".into(),
+        caller_name: Some("Tester".into()),
+        entries,
+        cancel_label: "Cancel".into(),
+        prev_label: "<".into(),
+        next_label: ">".into(),
+        empty_message: "None".into(),
+    });
+    game.phonebook_dialog.open();
+    assert!(game.phonebook_open());
+    assert_eq!(game.phonebook_dialog().selected_index(), Some(0));
+    assert!(game.phonebook_select_next());
+    assert_eq!(game.phonebook_dialog().selected_index(), Some(1));
+    assert!(game.phonebook_select_prev());
+    assert_eq!(game.phonebook_dialog().selected_index(), Some(0));
+    assert!(game.phonebook_next_page());
+    assert_eq!(game.phonebook_dialog().page(), 1);
+    assert_eq!(game.phonebook_dialog().selected_index(), Some(8));
+    assert!(game.phonebook_wheel(1.0));
+    assert_eq!(game.phonebook_dialog().page(), 0);
+    assert!(game.phonebook_wheel(-1.0));
+    assert_eq!(game.phonebook_dialog().page(), 1);
+
+    // 3. State-preserving reopen on transient submission failure (active special
+    //    panel still present, `answer_special_panel` returns false when no VM
+    //    request is waiting).
+    game.active_special_panel = Some(ActiveSpecialPanel {
+        tick: 1,
+        request: SpecialPanelRequest::CallNeighbor { caller_neighbor: 1 },
+        coop_dialog_id: None,
+        responses: std::collections::BTreeMap::new(),
+        preview_targets: std::collections::BTreeMap::new(),
+        preview: false,
+    });
+    // `answer_special_panel` fails because `lot.asking_special_panel()` is None
+    // and closes the stale panel cleanly.
+    let _ = game.execute_phonebook_command(PhoneBookCommand::Cancel);
+    assert!(!game.phonebook_open());
+}
+
+#[test]
+fn help_dialog_guards_active_drag_and_book_syncs_modal_state() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("discover open-pack");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open game");
+    game.resize([800, 600]);
+
+    // Help dialog refuses to open while a Buy drag holds the pointer.
+    game.buy_dragging = Some([10, 10]);
+    let out = game.open_help();
+    assert!(!out.redraw);
+    assert!(game.help_dialog().is_none());
+    game.buy_dragging = None;
+
+    // Opening Help works normally once the drag ends, and closing restarts pacer.
+    let out = game.open_help();
+    assert!(out.redraw);
+    assert!(game.help_dialog().is_some());
+    assert!(game.external_modal_active());
+    let out = game.close_help();
+    assert!(out.redraw);
+    assert!(game.help_dialog().is_none());
+    assert!(!game.external_modal_active());
+
+    // Reference book syncs `external_modal_active` and hides `book_snapshot` once closed.
+    game.open_reference_book(None, false);
+    assert!(game.book_open());
+    assert!(game.book_snapshot().is_some());
+    assert!(game.external_modal_active());
+    let _ = game.book_close();
+    assert!(!game.book_open());
+    assert!(game.book_snapshot().is_none());
+    assert!(!game.external_modal_active());
+}

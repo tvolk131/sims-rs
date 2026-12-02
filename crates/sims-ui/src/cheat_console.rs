@@ -141,6 +141,25 @@ impl fmt::Display for CheatParseError {
 
 impl std::error::Error for CheatParseError {}
 
+impl CheatCommand {
+    /// Canonical lowercase command verb used when `! <args>` re-invokes the
+    /// previous command with replacement arguments (`0x5e6706..0x5e672a`).
+    pub const fn verb(&self) -> &'static str {
+        match self {
+            Self::AddFunds(_) => "rosebud",
+            Self::MoveObjects(_) => "move_objects",
+            Self::MapEdit(_) => "map_edit",
+            Self::WaterTool => "water_tool",
+            Self::Autonomy(_) => "autonomy",
+            Self::Interests => "interests",
+            Self::PrepareLot => "prepare_lot",
+            Self::SetHour(_) => "set_hour",
+            Self::SimSpeed(_) => "sim_speed",
+            Self::Help => "help",
+        }
+    }
+}
+
 /// Parses a single Sims 1 cheat console line (including `;`-separated chains
 /// and `!` repetition of the previous command).
 pub fn parse_cheat_line(input: &str) -> std::result::Result<Vec<CheatCommand>, CheatParseError> {
@@ -148,14 +167,36 @@ pub fn parse_cheat_line(input: &str) -> std::result::Result<Vec<CheatCommand>, C
 }
 
 /// Parses a cheat console line with an optional `previous` command so a
-/// standalone `!;!;` line can repeat the last executed command.
+/// standalone `!;!;` or `! <args>` line can repeat the last executed command.
 pub fn parse_cheat_line_with_previous(
     input: &str,
     previous: Option<&CheatCommand>,
 ) -> std::result::Result<Vec<CheatCommand>, CheatParseError> {
+    let (commands, error) = parse_cheat_line_partial(input, previous);
+    match error {
+        Some(err) => Err(err),
+        None => Ok(commands),
+    }
+}
+
+/// Parses a `;`-separated cheat line sequentially (`0x5e65ba..0x5e695a`),
+/// returning every valid prefix command parsed before the first error (if any).
+///
+/// Matches Complete Collection 1.91 semantics:
+/// - Bare `!` repeats the previous command verbatim (`0x5e6706`).
+/// - `! <args>` substitutes the previous command's verb with `<args>`
+///   (`0x5e6706..0x5e672a`, e.g. `set_hour 6; ! 18` or `move_objects on` then
+///   `! off`).
+/// - On error mid-chain (e.g. `rosebud;!;!;1`), all preceding valid commands
+///   are still returned so the caller can execute them before reporting the
+///   error.
+pub fn parse_cheat_line_partial(
+    input: &str,
+    previous: Option<&CheatCommand>,
+) -> (Vec<CheatCommand>, Option<CheatParseError>) {
     let trimmed = input.trim();
     if trimmed.is_empty() {
-        return Err(CheatParseError::Empty);
+        return (Vec::new(), Some(CheatParseError::Empty));
     }
 
     let mut commands = Vec::new();
@@ -166,40 +207,53 @@ pub fn parse_cheat_line_with_previous(
         if segment.is_empty() {
             continue;
         }
-        if segment == "!" {
-            let Some(prev) = last.clone() else {
-                return Err(CheatParseError::NothingToRepeat);
-            };
-            if commands.len() >= MAX_CHAIN_COMMANDS {
-                return Err(CheatParseError::ChainTooLong {
-                    max: MAX_CHAIN_COMMANDS,
-                });
-            }
-            commands.push(prev);
+        let mut parts = segment.split_whitespace();
+        let Some(head) = parts.next() else {
             continue;
-        }
-        let cmd = parse_single_command(segment)?;
+        };
+        let rest: Vec<&str> = parts.collect();
+
+        let cmd = if head == "!" {
+            let Some(prev) = last.as_ref() else {
+                return (commands, Some(CheatParseError::NothingToRepeat));
+            };
+            if rest.is_empty() {
+                prev.clone()
+            } else {
+                match parse_command_parts(prev.verb(), &rest) {
+                    Ok(cmd) => cmd,
+                    Err(err) => return (commands, Some(err)),
+                }
+            }
+        } else {
+            match parse_command_parts(head, &rest) {
+                Ok(cmd) => cmd,
+                Err(err) => return (commands, Some(err)),
+            }
+        };
+
         if commands.len() >= MAX_CHAIN_COMMANDS {
-            return Err(CheatParseError::ChainTooLong {
-                max: MAX_CHAIN_COMMANDS,
-            });
+            return (
+                commands,
+                Some(CheatParseError::ChainTooLong {
+                    max: MAX_CHAIN_COMMANDS,
+                }),
+            );
         }
         last = Some(cmd.clone());
         commands.push(cmd);
     }
 
     if commands.is_empty() {
-        return Err(CheatParseError::Empty);
+        return (Vec::new(), Some(CheatParseError::Empty));
     }
-    Ok(commands)
+    (commands, None)
 }
 
-fn parse_single_command(segment: &str) -> std::result::Result<CheatCommand, CheatParseError> {
-    let mut parts = segment.split_whitespace();
-    let Some(head) = parts.next() else {
-        return Err(CheatParseError::Empty);
-    };
-    let rest: Vec<&str> = parts.collect();
+fn parse_command_parts(
+    head: &str,
+    rest: &[&str],
+) -> std::result::Result<CheatCommand, CheatParseError> {
     let lower = head.to_ascii_lowercase();
 
     match lower.as_str() {
@@ -215,8 +269,8 @@ fn parse_single_command(segment: &str) -> std::result::Result<CheatCommand, Chea
             }
             Ok(CheatCommand::AddFunds(ROSEBUD_AMOUNT))
         }
-        "move_objects" => parse_on_off("move_objects", &rest).map(CheatCommand::MoveObjects),
-        "map_edit" => parse_on_off("map_edit", &rest).map(CheatCommand::MapEdit),
+        "move_objects" => parse_on_off("move_objects", rest).map(CheatCommand::MoveObjects),
+        "map_edit" => parse_on_off("map_edit", rest).map(CheatCommand::MapEdit),
         "water_tool" => {
             if !rest.is_empty() {
                 return Err(CheatParseError::UnexpectedArguments {
@@ -226,7 +280,7 @@ fn parse_single_command(segment: &str) -> std::result::Result<CheatCommand, Chea
             Ok(CheatCommand::WaterTool)
         }
         "autonomy" => {
-            let val = parse_int_range("autonomy", &rest, 0, 100)?;
+            let val = parse_int_range("autonomy", rest, 0, 100)?;
             Ok(CheatCommand::Autonomy(val as u8))
         }
         "interests" => {
@@ -246,11 +300,11 @@ fn parse_single_command(segment: &str) -> std::result::Result<CheatCommand, Chea
             Ok(CheatCommand::PrepareLot)
         }
         "set_hour" => {
-            let val = parse_int_range("set_hour", &rest, 0, 23)?;
+            let val = parse_int_range("set_hour", rest, 0, 23)?;
             Ok(CheatCommand::SetHour(val as u8))
         }
         "sim_speed" => {
-            let val = parse_int_range("sim_speed", &rest, -1000, 1000)?;
+            let val = parse_int_range("sim_speed", rest, -1000, 1000)?;
             Ok(CheatCommand::SimSpeed(val as i16))
         }
         "help" => {
@@ -629,14 +683,15 @@ impl CheatConsole {
     }
 
     /// Parses and submits the current input line (`Enter`), updating command
-    /// history and the feedback line. Returns the parsed [`CheatCommand`] list
-    /// on success, or [`CheatParseError::Closed`] when the console is closed.
-    pub fn submit(&mut self) -> std::result::Result<Vec<CheatCommand>, CheatParseError> {
+    /// history, `last_command`, and the feedback line. Returns all valid prefix
+    /// commands parsed before any error (`0x5e65ba..0x5e695a`), plus the first
+    /// [`CheatParseError`] if any segment failed.
+    pub fn submit_partial(&mut self) -> (Vec<CheatCommand>, Option<CheatParseError>) {
         if !self.open {
-            return Err(CheatParseError::Closed);
+            return (Vec::new(), Some(CheatParseError::Closed));
         }
         let raw = self.input.trim().to_owned();
-        let parsed = parse_cheat_line_with_previous(&raw, self.last_command.as_ref());
+        let (commands, error) = parse_cheat_line_partial(&raw, self.last_command.as_ref());
 
         if !raw.is_empty() && self.history.last().map(String::as_str) != Some(raw.as_str()) {
             self.history.push(raw);
@@ -647,25 +702,37 @@ impl CheatConsole {
         self.history_index = None;
         self.draft_backup.clear();
 
-        match parsed {
-            Ok(commands) => {
-                if let Some(last) = commands.last() {
-                    self.last_command = Some(last.clone());
-                }
+        if let Some(last) = commands.last() {
+            self.last_command = Some(last.clone());
+        }
+
+        match error {
+            None => {
                 self.feedback = Some(summarize_commands(&commands));
                 self.input.clear();
                 self.cursor = 0;
                 self.reset_blink();
-                Ok(commands)
+                (commands, None)
             }
-            Err(err) => {
+            Some(err) => {
                 self.feedback = Some(ConsoleFeedback {
                     kind: FeedbackKind::Error,
                     message: err.to_string(),
                 });
                 self.reset_blink();
-                Err(err)
+                (commands, Some(err))
             }
+        }
+    }
+
+    /// Parses and submits the current input line (`Enter`), updating command
+    /// history and the feedback line. Returns the parsed [`CheatCommand`] list
+    /// on success, or [`CheatParseError::Closed`] when the console is closed.
+    pub fn submit(&mut self) -> std::result::Result<Vec<CheatCommand>, CheatParseError> {
+        let (commands, error) = self.submit_partial();
+        match error {
+            Some(err) => Err(err),
+            None => Ok(commands),
         }
     }
 

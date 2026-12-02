@@ -71,7 +71,8 @@ impl PhoneBookStrings {
         let mut strings = Self::default();
         let read = |id: u16, index: usize| -> Option<String> {
             let chunk = iff.get(b"STR#", id)?;
-            let table = StringTable::parse(iff.data(chunk)).ok()?;
+            let table =
+                StringTable::parse_chunk(iff.data(chunk), iff.resource_flags(chunk)).ok()?;
             table
                 .get(index, language)
                 .or_else(|| table.get(index, 1))
@@ -232,6 +233,15 @@ impl PhoneBookDialog {
         self.open = true;
         self.page = 0;
         self.selected_index = Some(0);
+        self.hovered = None;
+        self.pressed = None;
+    }
+
+    /// Re-opens the Phonebook modal without resetting the current page or
+    /// selected entry (used when a co-op submission fails so the player keeps
+    /// their place).
+    pub fn reopen_preserving_state(&mut self) {
+        self.open = true;
         self.hovered = None;
         self.pressed = None;
     }

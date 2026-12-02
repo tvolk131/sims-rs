@@ -536,7 +536,7 @@ impl Game {
     /// macOS that is `pbpaste`'s text, and nothing when it has none (an
     /// image, say), never older text. Elsewhere it is the process's own
     /// buffer, so text copied in other programs is not seen.
-    fn clipboard_text(&self) -> Option<String> {
+    pub(super) fn clipboard_text(&self) -> Option<String> {
         if let Some(local) = &self.local_clipboard {
             return Some(local.clone()).filter(|t| !t.is_empty());
         }

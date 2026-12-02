@@ -292,3 +292,55 @@ fn console_layout_and_rendering_across_viewports_and_live_install() {
         );
     }
 }
+
+#[test]
+fn repeat_with_new_arguments_and_partial_chain_execution_match_191() {
+    use sims_ui::cheat_console::parse_cheat_line_partial;
+
+    // `! <args>` substitutes the previous command's verb with new arguments (`0x5e6706..0x5e672a`).
+    assert_eq!(
+        parse_cheat_line("set_hour 6; ! 18; ! 23"),
+        Ok(vec![
+            CheatCommand::SetHour(6),
+            CheatCommand::SetHour(18),
+            CheatCommand::SetHour(23),
+        ])
+    );
+    assert_eq!(
+        parse_cheat_line("move_objects on; ! off"),
+        Ok(vec![
+            CheatCommand::MoveObjects(true),
+            CheatCommand::MoveObjects(false),
+        ])
+    );
+
+    // Mid-chain error still returns all valid prefix commands (`0x5e65ba..0x5e695a`).
+    let (cmds, err) = parse_cheat_line_partial("set_hour 6; ! 18; unknown_token; ! 20", None);
+    assert_eq!(
+        cmds,
+        vec![CheatCommand::SetHour(6), CheatCommand::SetHour(18)]
+    );
+    assert_eq!(
+        err,
+        Some(CheatParseError::UnknownCommand("unknown_token".into()))
+    );
+
+    // `submit_partial` preserves input on error, updates `last_command` from the
+    // valid prefix, and allows `! <args>` on the next submission.
+    let mut console = CheatConsole::new();
+    console.open();
+    assert!(console.paste_text("move_objects on; bad_seg"));
+    let (prefix, err) = console.submit_partial();
+    assert_eq!(prefix, vec![CheatCommand::MoveObjects(true)]);
+    assert_eq!(err, Some(CheatParseError::UnknownCommand("bad_seg".into())));
+    assert_eq!(console.input(), "move_objects on; bad_seg");
+    assert_eq!(
+        console.feedback().map(|f| f.kind),
+        Some(FeedbackKind::Error)
+    );
+
+    // Clear and issue `! off` reusing `move_objects` from the partial prefix!
+    while console.backspace() {}
+    assert!(console.paste_text("! off"));
+    assert_eq!(console.submit(), Ok(vec![CheatCommand::MoveObjects(false)]));
+}

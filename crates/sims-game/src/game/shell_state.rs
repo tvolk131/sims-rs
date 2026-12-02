@@ -163,8 +163,25 @@ impl Game {
     }
 
     /// Toggles the classic cheat console (`Ctrl+Shift+C` / `Cmd+Shift+C`).
+    ///
+    /// Refuses to open during co-op multiplayer sessions (matching
+    /// [`Game::execute_cheat_commands`]); closing an already-open console is
+    /// still allowed.
     pub fn toggle_cheat_console(&mut self) -> bool {
+        if self.coop.is_active_or_starting() {
+            if self.hud.cheat_console.is_open() {
+                self.hud.cheat_console.close();
+            }
+            return false;
+        }
         self.hud.cheat_console.toggle()
+    }
+
+    /// Closes the cheat console once co-op is starting or active.
+    pub(super) fn close_cheat_console_for_coop(&mut self) {
+        if self.hud.cheat_console.is_open() && self.coop.is_active_or_starting() {
+            self.hud.cheat_console.close();
+        }
     }
 
     /// Closes the cheat console if open; returns `true` if it was open.
@@ -175,6 +192,26 @@ impl Game {
         } else {
             false
         }
+    }
+
+    /// Pastes `text` (or the active clipboard when `None`) into the open cheat
+    /// console.
+    pub fn cheat_console_paste(&mut self, text: Option<&str>) -> bool {
+        if !self.hud.cheat_console.is_open() {
+            return false;
+        }
+        let owned;
+        let text = match text {
+            Some(text) => text,
+            None => {
+                owned = self.clipboard_text();
+                let Some(text) = owned.as_deref() else {
+                    return false;
+                };
+                text
+            }
+        };
+        self.hud.cheat_console.paste_text(text)
     }
 
     pub fn cheat_console_char(&mut self, ch: char) -> bool {
@@ -215,17 +252,44 @@ impl Game {
 
     /// Submits the current cheat console input line and executes every emitted
     /// [`sims_ui::cheat_console::CheatCommand`] against the active lot.
+    ///
+    /// Matches Complete Collection 1.91 (`0x5e65ba..0x5e695a`): in a
+    /// `;`-separated chain that ends with an invalid segment (e.g.
+    /// `rosebud;!;!;1`), every valid prefix command executes in order before
+    /// the error is reported, and the input stays populated for editing or
+    /// re-submission. During co-op multiplayer, submission is rejected without
+    /// mutating console history, `last_command`, or the input buffer.
     pub fn cheat_console_submit(
         &mut self,
     ) -> Result<Vec<sims_ui::cheat_console::CheatCommand>, sims_ui::cheat_console::CheatParseError>
     {
-        let commands = self.hud.cheat_console.submit()?;
-        self.execute_cheat_commands(&commands);
+        use sims_ui::cheat_console::{CheatParseError, FeedbackKind};
+
+        if !self.hud.cheat_console.is_open() {
+            return Err(CheatParseError::Closed);
+        }
+        if self.coop.is_active_or_starting() {
+            self.hud.cheat_console.set_feedback(
+                FeedbackKind::Error,
+                "Cheats are disabled during co-op multiplayer sessions.",
+            );
+            return Ok(Vec::new());
+        }
+        let (commands, error) = self.hud.cheat_console.submit_partial();
+        if !commands.is_empty() {
+            self.execute_cheat_commands(&commands);
+        }
+        if let Some(err) = error {
+            self.hud
+                .cheat_console
+                .set_feedback(FeedbackKind::Error, err.to_string());
+            return Err(err);
+        }
         Ok(commands)
     }
 
     /// Executes a batch of parsed [`sims_ui::cheat_console::CheatCommand`]s
-    /// cleanly against `self` and updates console feedback.
+    /// sequentially against `self` and updates console feedback.
     pub fn execute_cheat_commands(&mut self, commands: &[sims_ui::cheat_console::CheatCommand]) {
         use sims_ui::cheat_console::{CheatCommand, FeedbackKind};
 
@@ -237,19 +301,64 @@ impl Game {
             return;
         }
 
-        let mut total_funds_delta: i32 = 0;
-        let mut target_hour: Option<u8> = None;
         let mut messages: Vec<String> = Vec::new();
         let mut saw_help = false;
+        let mut i = 0;
 
-        for cmd in commands {
-            match *cmd {
-                CheatCommand::AddFunds(amount) => {
-                    total_funds_delta = total_funds_delta.saturating_add(amount);
+        while i < commands.len() {
+            match commands[i] {
+                CheatCommand::AddFunds(first) => {
+                    // Combine immediately adjacent `AddFunds` commands (such as
+                    // `rosebud;!;!`) into one atomic fund delta while keeping
+                    // strict sequential order relative to intervening commands
+                    // like `map_edit on|off`.
+                    let mut delta = first;
+                    while let Some(&CheatCommand::AddFunds(next)) = commands.get(i + 1) {
+                        delta = delta.saturating_add(next);
+                        i += 1;
+                    }
+                    if delta != 0 {
+                        let edit_budget =
+                            self.lot.world().globals.get(32).copied().unwrap_or(0) != 0;
+                        match self.lot.add_funds(delta) {
+                            Ok(_) => {
+                                if edit_budget {
+                                    messages.push("Funds unchanged in edit-budget mode".into());
+                                } else {
+                                    self.world_sound_rev = self.world_sound_rev.wrapping_add(1);
+                                    self.dirty = true;
+                                    messages.push(format!("Added ${delta}"));
+                                }
+                            }
+                            Err(err) => {
+                                self.hud.cheat_console.set_feedback(
+                                    FeedbackKind::Error,
+                                    format!("Cheat failed: {err}"),
+                                );
+                                return;
+                            }
+                        }
+                    }
                 }
-                CheatCommand::SetHour(hour) => {
-                    target_hour = Some(hour);
-                }
+                CheatCommand::SetHour(hour) => match self.lot.set_hour(hour) {
+                    Ok(()) => {
+                        self.world_sound_rev = self.world_sound_rev.wrapping_add(1);
+                        self.dirty = true;
+                        self.clear_lot_cache();
+                        let world = self.lot.world();
+                        if let Ok(shape) = sims_render::Lot::from_world(world) {
+                            self.lot_shape = shape.with_floor_rotation(self.lot.floor_rotation());
+                        }
+                        self.hud.sync_clock_blink(self.lot.world(), self.clock_us);
+                        messages.push(format!("Hour set to {hour:02}:00"));
+                    }
+                    Err(err) => {
+                        self.hud
+                            .cheat_console
+                            .set_feedback(FeedbackKind::Error, format!("Cheat failed: {err}"));
+                        return;
+                    }
+                },
                 CheatCommand::MoveObjects(on) => {
                     self.lot.set_move_objects(on);
                     messages.push(format!("move_objects {}", if on { "on" } else { "off" }));
@@ -307,49 +416,7 @@ impl Game {
                     saw_help = true;
                 }
             }
-        }
-
-        if total_funds_delta != 0 {
-            let edit_budget = self.lot.world().globals.get(32).copied().unwrap_or(0) != 0;
-            match self.lot.add_funds(total_funds_delta) {
-                Ok(_) => {
-                    if edit_budget {
-                        messages.push("Funds unchanged in edit-budget mode".into());
-                    } else {
-                        self.world_sound_rev = self.world_sound_rev.wrapping_add(1);
-                        self.dirty = true;
-                        messages.push(format!("Added ${total_funds_delta}"));
-                    }
-                }
-                Err(err) => {
-                    self.hud
-                        .cheat_console
-                        .set_feedback(FeedbackKind::Error, format!("Cheat failed: {err}"));
-                    return;
-                }
-            }
-        }
-
-        if let Some(hour) = target_hour {
-            match self.lot.set_hour(hour) {
-                Ok(()) => {
-                    self.world_sound_rev = self.world_sound_rev.wrapping_add(1);
-                    self.dirty = true;
-                    self.clear_lot_cache();
-                    let world = self.lot.world();
-                    if let Ok(shape) = sims_render::Lot::from_world(world) {
-                        self.lot_shape = shape.with_floor_rotation(self.lot.floor_rotation());
-                    }
-                    self.hud.sync_clock_blink(self.lot.world(), self.clock_us);
-                    messages.push(format!("Hour set to {hour:02}:00"));
-                }
-                Err(err) => {
-                    self.hud
-                        .cheat_console
-                        .set_feedback(FeedbackKind::Error, format!("Cheat failed: {err}"));
-                    return;
-                }
-            }
+            i += 1;
         }
 
         if !messages.is_empty() {

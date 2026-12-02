@@ -3047,6 +3047,7 @@ impl ApplicationHandler for App {
                 );
                 let shop_open = self.session.game().is_some_and(Game::shop_open)
                     || matches!(&self.session, Session::Shell(shell) if shell.import_picker_open());
+                let phonebook_open = self.session.game().is_some_and(Game::phonebook_open);
                 let book_open = self.session.game().is_some_and(Game::book_open)
                     || matches!(&self.session, Session::Shell(shell) if shell.credits_open());
                 let destination_picker_open = self
@@ -3066,6 +3067,7 @@ impl ApplicationHandler for App {
                     album_open,
                     travel_dialog_open,
                     shop_open,
+                    phonebook_open,
                     book_open,
                     destination_picker_open,
                     coop_lobby_open,
@@ -3167,8 +3169,9 @@ impl ApplicationHandler for App {
                     && cheat_toggle_allowed(kbd_focus)
                     && let Some(game) = self.session.game_mut()
                 {
-                    game.toggle_cheat_console();
-                    self.changed(true, true);
+                    let was_open = game.cheat_console_open();
+                    let is_open = game.toggle_cheat_console();
+                    self.changed(was_open != is_open, true);
                     return;
                 }
                 if save_manager_open && let Session::Shell(shell) = &mut self.session {
@@ -3258,6 +3261,46 @@ impl ApplicationHandler for App {
                         }
                     };
                     self.handle_shell_outcome(event_loop, out);
+                    return;
+                }
+                if phonebook_open {
+                    let route_phonebook = |game: &mut Game| match &event.logical_key {
+                        Key::Named(NamedKey::ArrowUp) => sims_game::Outcome {
+                            redraw: game.phonebook_select_prev(),
+                            ..sims_game::Outcome::default()
+                        },
+                        Key::Named(NamedKey::ArrowDown) => sims_game::Outcome {
+                            redraw: game.phonebook_select_next(),
+                            ..sims_game::Outcome::default()
+                        },
+                        Key::Named(NamedKey::ArrowLeft | NamedKey::PageUp) => sims_game::Outcome {
+                            redraw: game.phonebook_prev_page(),
+                            ..sims_game::Outcome::default()
+                        },
+                        Key::Named(NamedKey::ArrowRight | NamedKey::PageDown) => {
+                            sims_game::Outcome {
+                                redraw: game.phonebook_next_page(),
+                                ..sims_game::Outcome::default()
+                            }
+                        }
+                        Key::Named(NamedKey::Enter) if !event.repeat => game.phonebook_submit(),
+                        Key::Named(NamedKey::Escape) if !event.repeat => game.phonebook_escape(),
+                        _ => sims_game::Outcome::default(),
+                    };
+                    match &mut self.session {
+                        Session::Starting(_) => {}
+                        Session::Standalone { game, .. } => {
+                            let out = route_phonebook(game);
+                            self.handle_standalone_outcome(event_loop, out);
+                        }
+                        Session::Shell(shell) => {
+                            if let Some(game) = shell.game_mut() {
+                                let out = route_phonebook(game);
+                                let shell_out = shell.handle_lot_outcome(out);
+                                self.handle_shell_outcome(event_loop, shell_out);
+                            }
+                        }
+                    }
                     return;
                 }
                 if book_open {
@@ -3424,48 +3467,56 @@ impl ApplicationHandler for App {
                     && self.session.game().is_some_and(Game::cheat_console_open)
                     && let Some(game) = self.session.game_mut()
                 {
+                    let is_paste = !event.repeat
+                        && self.ctrl_or_cmd_held
+                        && !self.shift_held
+                        && matches!(&event.logical_key, Key::Character(c) if c.eq_ignore_ascii_case("v"));
                     let mut changed = false;
-                    match &event.logical_key {
-                        Key::Named(NamedKey::Escape) if !event.repeat => {
-                            changed = game.close_cheat_console();
-                        }
-                        Key::Named(NamedKey::Enter) if !event.repeat => {
-                            let _ = game.cheat_console_submit();
-                            changed = true;
-                        }
-                        Key::Named(NamedKey::Backspace) => {
-                            changed = game.cheat_console_backspace();
-                        }
-                        Key::Named(NamedKey::Delete) => {
-                            changed = game.cheat_console_delete();
-                        }
-                        Key::Named(NamedKey::ArrowLeft) => {
-                            changed = game.cheat_console_left();
-                        }
-                        Key::Named(NamedKey::ArrowRight) => {
-                            changed = game.cheat_console_right();
-                        }
-                        Key::Named(NamedKey::ArrowUp) => {
-                            changed = game.cheat_console_history_up();
-                        }
-                        Key::Named(NamedKey::ArrowDown) => {
-                            changed = game.cheat_console_history_down();
-                        }
-                        Key::Named(NamedKey::Home) => {
-                            changed = game.cheat_console_home();
-                        }
-                        Key::Named(NamedKey::End) => {
-                            changed = game.cheat_console_end();
-                        }
-                        Key::Named(NamedKey::Space) => {
-                            changed = game.cheat_console_char(' ');
-                        }
-                        _ => {
-                            if !self.ctrl_or_cmd_held
-                                && let Some(text) = &event.text
-                            {
-                                for ch in text.chars() {
-                                    changed |= game.cheat_console_char(ch);
+                    if is_paste {
+                        changed = game.cheat_console_paste(None);
+                    } else {
+                        match &event.logical_key {
+                            Key::Named(NamedKey::Escape) if !event.repeat => {
+                                changed = game.close_cheat_console();
+                            }
+                            Key::Named(NamedKey::Enter) if !event.repeat => {
+                                let _ = game.cheat_console_submit();
+                                changed = true;
+                            }
+                            Key::Named(NamedKey::Backspace) => {
+                                changed = game.cheat_console_backspace();
+                            }
+                            Key::Named(NamedKey::Delete) => {
+                                changed = game.cheat_console_delete();
+                            }
+                            Key::Named(NamedKey::ArrowLeft) => {
+                                changed = game.cheat_console_left();
+                            }
+                            Key::Named(NamedKey::ArrowRight) => {
+                                changed = game.cheat_console_right();
+                            }
+                            Key::Named(NamedKey::ArrowUp) => {
+                                changed = game.cheat_console_history_up();
+                            }
+                            Key::Named(NamedKey::ArrowDown) => {
+                                changed = game.cheat_console_history_down();
+                            }
+                            Key::Named(NamedKey::Home) => {
+                                changed = game.cheat_console_home();
+                            }
+                            Key::Named(NamedKey::End) => {
+                                changed = game.cheat_console_end();
+                            }
+                            Key::Named(NamedKey::Space) => {
+                                changed = game.cheat_console_char(' ');
+                            }
+                            _ => {
+                                if !self.ctrl_or_cmd_held
+                                    && let Some(text) = &event.text
+                                {
+                                    for ch in text.chars() {
+                                        changed |= game.cheat_console_char(ch);
+                                    }
                                 }
                             }
                         }
@@ -3719,6 +3770,13 @@ impl ApplicationHandler for App {
                 // Neither the Budget dialog nor its rows take the wheel
                 // (`+0x104` not overridden), and it holds the lot.
                 if self.session.game().is_some_and(Game::budget_open) {
+                    return;
+                }
+                if let Some(game) = self.session.game_mut()
+                    && game.phonebook_open()
+                {
+                    let redraw = game.phonebook_wheel(y);
+                    self.changed(redraw, true);
                     return;
                 }
                 if let Some(game) = self.session.game_mut()
@@ -4171,6 +4229,7 @@ struct KeyboardFocus {
     album_open: bool,
     travel_dialog_open: bool,
     shop_open: bool,
+    phonebook_open: bool,
     book_open: bool,
     destination_picker_open: bool,
     coop_lobby_open: bool,
@@ -4187,6 +4246,7 @@ fn coop_toggle_allowed(focus: KeyboardFocus) -> bool {
         && !focus.album_open
         && !focus.travel_dialog_open
         && !focus.shop_open
+        && !focus.phonebook_open
         && !focus.book_open
         && !focus.destination_picker_open
         && !focus.cheat_console_open
@@ -4201,6 +4261,7 @@ fn cheat_toggle_allowed(focus: KeyboardFocus) -> bool {
         && !focus.album_open
         && !focus.travel_dialog_open
         && !focus.shop_open
+        && !focus.phonebook_open
         && !focus.book_open
         && !focus.destination_picker_open
         && !focus.coop_lobby_open
@@ -4216,6 +4277,7 @@ fn lot_hotkeys_blocked(focus: KeyboardFocus) -> bool {
         || focus.album_open
         || focus.travel_dialog_open
         || focus.shop_open
+        || focus.phonebook_open
         || focus.book_open
         || focus.destination_picker_open
         || focus.coop_lobby_open
@@ -5608,6 +5670,10 @@ mod tests {
             },
             KeyboardFocus {
                 shop_open: true,
+                ..none
+            },
+            KeyboardFocus {
+                phonebook_open: true,
                 ..none
             },
             KeyboardFocus {

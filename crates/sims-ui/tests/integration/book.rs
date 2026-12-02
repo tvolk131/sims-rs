@@ -255,3 +255,282 @@ fn reference_book_renders_across_viewports_and_live_install() {
             > 200_000
     );
 }
+
+fn synthetic_str_chunk(id: u16, entries: &[&str]) -> Vec<u8> {
+    let mut body = Vec::new();
+    body.extend_from_slice(&(-3i16).to_le_bytes());
+    body.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    for text in entries {
+        body.push(1u8); // US English
+        body.extend_from_slice(text.as_bytes());
+        body.push(0);
+        body.push(0); // empty comment
+    }
+    let total = 76 + body.len();
+    let mut chunk = Vec::with_capacity(total);
+    chunk.extend_from_slice(b"STR#");
+    chunk.extend_from_slice(&(total as u32).to_be_bytes());
+    chunk.extend_from_slice(&id.to_be_bytes());
+    chunk.extend_from_slice(&0x0010u16.to_be_bytes());
+    chunk.resize(76, 0);
+    chunk.extend_from_slice(&body);
+    chunk
+}
+
+fn synthetic_iff(chunks: &[Vec<u8>]) -> sims_formats::iff::Iff {
+    let mut bytes =
+        Vec::from(&b"IFF FILE 2.5:TYPE FOLLOWED BY SIZE\0 JAMIE DOORNBOS & MAXIS 1"[..]);
+    bytes.resize(64, 0);
+    for c in chunks {
+        bytes.extend_from_slice(c);
+    }
+    sims_formats::iff::Iff::parse(bytes).expect("parse synthetic iff")
+}
+
+#[test]
+fn magic_book_modes_ordering_filtering_and_locked_masking_match_191() {
+    use sims_ui::book::{
+        BookArtCategory, MagicBookMode, MagicBookOptions, collect_magic_book_entries,
+        magic_history_has_made,
+    };
+
+    // Mode selection from caller age (`0x5109a1..0x5109dd`).
+    assert_eq!(
+        MagicBookMode::for_caller(true, Some(10)),
+        MagicBookMode::Cookbook
+    );
+    assert_eq!(
+        MagicBookMode::for_caller(false, Some(10)),
+        MagicBookMode::KidCharmBook
+    );
+    assert_eq!(
+        MagicBookMode::for_caller(false, Some(17)),
+        MagicBookMode::KidCharmBook
+    );
+    assert_eq!(
+        MagicBookMode::for_caller(false, Some(18)),
+        MagicBookMode::AdultSpellBook
+    );
+    assert_eq!(
+        MagicBookMode::for_caller(false, Some(0)),
+        MagicBookMode::AdultSpellBook
+    );
+    assert_eq!(
+        MagicBookMode::for_caller(false, None),
+        MagicBookMode::AdultSpellBook
+    );
+
+    // Magic history bit mapping (`0x511775` -> BHAV `#0x1005`).
+    let words = [
+        (1u16 << 0) | (1u16 << 14), // adult #1 and #15
+        (1u16 << 0) | (1u16 << 6),  // adult #16 and #22
+        (1u16 << 0) | (1u16 << 8),  // kid #1 and #9
+        (1u16 << 2),                // cat 2 #3
+        (1u16 << 3),                // nectar #4 (secret recipe)
+        (1u16 << 4),                // baker #5 (secret recipe)
+    ]
+    .map(|w| w as i16);
+    assert!(magic_history_has_made(words, 0, 1));
+    assert!(magic_history_has_made(words, 0, 15));
+    assert!(magic_history_has_made(words, 0, 16));
+    assert!(magic_history_has_made(words, 0, 22));
+    assert!(!magic_history_has_made(words, 0, 2));
+    assert!(!magic_history_has_made(words, 0, 17));
+    assert!(magic_history_has_made(words, 1, 1));
+    assert!(magic_history_has_made(words, 1, 9));
+    assert!(!magic_history_has_made(words, 1, 2));
+    assert!(magic_history_has_made(words, 2, 3));
+    assert!(magic_history_has_made(words, 4, 4));
+    assert!(magic_history_has_made(words, 3, 5));
+    assert!(!magic_history_has_made(words, 0, 0));
+
+    // Build synthetic clean-room magic.iff (`STR# 8, 9, 10, 12, 13, 14`) and order iff (`STR# 15, 16`).
+    let adult_titles: Vec<String> = (0..25)
+        .map(|i| match i {
+            0 => "Locked Charm".into(),
+            24 => "Locked Spell".into(),
+            n => format!("Adult Entry {n}"),
+        })
+        .collect();
+    let adult_descs: Vec<String> = (0..25)
+        .map(|i| match i {
+            0 => "Undiscovered charm.".into(),
+            24 => "Undiscovered spell.".into(),
+            n => format!("Adult Desc {n}"),
+        })
+        .collect();
+    let kid_titles: Vec<String> = (0..10)
+        .map(|i| {
+            if i == 0 {
+                "Locked Kid".into()
+            } else {
+                format!("Kid Entry {i}")
+            }
+        })
+        .collect();
+    let kid_descs: Vec<String> = (0..10)
+        .map(|i| {
+            if i == 0 {
+                "Undiscovered kid.".into()
+            } else {
+                format!("Kid Desc {i}")
+            }
+        })
+        .collect();
+    let cook_titles: Vec<String> = (0..10)
+        .map(|i| {
+            if i == 0 {
+                "Default Recipe".into()
+            } else {
+                format!("Recipe {i}")
+            }
+        })
+        .collect();
+    let cook_descs: Vec<String> = (0..10)
+        .map(|i| {
+            if i == 0 {
+                "Default Desc".into()
+            } else {
+                format!("Recipe Desc {i}")
+            }
+        })
+        .collect();
+
+    fn as_refs(v: &[String]) -> Vec<&str> {
+        v.iter().map(String::as_str).collect()
+    }
+    let magic_iff = synthetic_iff(&[
+        synthetic_str_chunk(12, &as_refs(&adult_titles)),
+        synthetic_str_chunk(8, &as_refs(&adult_descs)),
+        synthetic_str_chunk(13, &as_refs(&kid_titles)),
+        synthetic_str_chunk(9, &as_refs(&kid_descs)),
+        synthetic_str_chunk(14, &as_refs(&cook_titles)),
+        synthetic_str_chunk(10, &as_refs(&cook_descs)),
+    ]);
+    // Custom order: adult puts 22 first, 10 second, 12 at slot 12 (skipped), 1 third.
+    let mut adult_order: Vec<String> = (0..=22).map(|i| i.to_string()).collect();
+    adult_order[0] = "unused".into();
+    adult_order[1] = "22".into();
+    adult_order[2] = "10".into();
+    adult_order[3] = "1".into();
+    adult_order[10] = "2".into();
+    adult_order[22] = "3".into();
+    let kid_order = ["unused", "9", "2", "3", "4", "5", "6", "7", "8", "1"];
+    let order_iff = synthetic_iff(&[
+        synthetic_str_chunk(15, &as_refs(&adult_order)),
+        synthetic_str_chunk(16, &kid_order),
+    ]);
+
+    // Adult Spellbook with all expansions and only #1 and #22 unlocked:
+    let adult = collect_magic_book_entries(
+        &magic_iff,
+        Some(&order_iff),
+        MagicBookMode::AdultSpellBook,
+        MagicBookOptions {
+            expansions_mask: 0xff,
+            magic_history: words,
+            mask_locked: true,
+        },
+        1,
+    );
+    // 22 slots minus skipped slot 12 = 21 pages.
+    assert_eq!(adult.len(), 21);
+    assert_eq!(adult[0].index, 22);
+    assert!(!adult[0].locked);
+    assert_eq!(adult[0].title, "Adult Entry 22");
+    assert_eq!(adult[0].category, BookArtCategory::AdultSpell);
+    // Slot 2 is entry 10 (locked charm -> index 0 placeholder).
+    assert_eq!(adult[1].index, 10);
+    assert!(adult[1].locked);
+    assert_eq!(adult[1].title, "Locked Charm");
+    assert_eq!(adult[1].description, "Undiscovered charm.");
+    assert_eq!(adult[1].category, BookArtCategory::AdultCharm);
+    // Locked adult spell (>= 12, e.g. entry 13) uses index 24 placeholder.
+    let spell13 = adult.iter().find(|e| e.index == 13).expect("entry 13");
+    assert!(spell13.locked);
+    assert_eq!(spell13.title, "Locked Spell");
+    assert_eq!(spell13.description, "Undiscovered spell.");
+    assert_eq!(spell13.category, BookArtCategory::AdultSpell);
+    // Slot 12 is omitted.
+    assert!(!adult.iter().any(|e| e.index == 12));
+
+    // Without Unleashed (0x20) and Superstar (0x40), adult entries 22 and 10 are skipped.
+    let adult_no_eps = collect_magic_book_entries(
+        &magic_iff,
+        Some(&order_iff),
+        MagicBookMode::AdultSpellBook,
+        MagicBookOptions {
+            expansions_mask: 0,
+            magic_history: [0; 6],
+            mask_locked: true,
+        },
+        1,
+    );
+    assert_eq!(adult_no_eps.len(), 19);
+    assert!(!adult_no_eps.iter().any(|e| e.index == 22 || e.index == 10));
+
+    // Kid Charm Book uses STR# 16 order (`9` first) and KidCharm art.
+    let kid = collect_magic_book_entries(
+        &magic_iff,
+        Some(&order_iff),
+        MagicBookMode::KidCharmBook,
+        MagicBookOptions {
+            expansions_mask: 0xff,
+            magic_history: words,
+            mask_locked: true,
+        },
+        1,
+    );
+    assert_eq!(kid.len(), 9);
+    assert_eq!(kid[0].index, 9);
+    assert!(!kid[0].locked);
+    assert_eq!(kid[0].title, "Kid Entry 9");
+    assert_eq!(kid[0].category, BookArtCategory::KidCharm);
+    assert_eq!(kid[1].index, 2);
+    assert!(kid[1].locked);
+    assert_eq!(kid[1].title, "Locked Kid");
+
+    // Cookbook hides secret recipes 4 and 9 until crafted, and hides 7 without Unleashed.
+    let cook_locked = collect_magic_book_entries(
+        &magic_iff,
+        Some(&order_iff),
+        MagicBookMode::Cookbook,
+        MagicBookOptions {
+            expansions_mask: 0,
+            magic_history: [0; 6],
+            mask_locked: true,
+        },
+        1,
+    );
+    assert_eq!(
+        cook_locked.iter().map(|e| e.index).collect::<Vec<_>>(),
+        vec![1, 2, 3, 5, 6, 8]
+    );
+    let cook_unlocked = collect_magic_book_entries(
+        &magic_iff,
+        Some(&order_iff),
+        MagicBookMode::Cookbook,
+        MagicBookOptions {
+            expansions_mask: 0x20,
+            magic_history: words,
+            mask_locked: true,
+        },
+        1,
+    );
+    assert_eq!(
+        cook_unlocked.iter().map(|e| e.index).collect::<Vec<_>>(),
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
+    );
+    assert_eq!(cook_unlocked[3].category, BookArtCategory::NectarPress);
+    assert_eq!(cook_unlocked[4].category, BookArtCategory::BakerOven);
+
+    // State-preserving reopen keeps current page & scroll offset.
+    let snap = sample_snapshot();
+    let mut dlg = ReferenceBookDialog::new();
+    dlg.open();
+    assert!(dlg.next_page(&snap).is_some());
+    assert_eq!(dlg.page(), 1);
+    dlg.reopen_preserving_state();
+    assert!(dlg.is_open());
+    assert_eq!(dlg.page(), 1);
+}
