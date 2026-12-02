@@ -144,10 +144,10 @@ All lifts use the `cd-complete-collection` install.
 | | v45 | v46 |
 | --- | --- | --- |
 | Strict lift | 1191/1191, 0 failed: 4807 identical, 2739 equivalent, 18659 inconclusive, 1 omitted, 0 different | the same |
-| Behavioral lift | 1191/1191, 0 failed: 1153 identical, 6393 equivalent, 18659 inconclusive, 1 omitted, 0 different | BEH_TOTALS |
-| `raw { }` blocks (strict / beh) | 13190 / BEH_RAW_OLD | 13190 / BEH_RAW_NEW, no file up |
+| Behavioral lift | 1191/1191, 0 failed: 1153 identical, 6393 equivalent, 18659 inconclusive, 1 omitted, 0 different | the same |
+| `raw { }` blocks (strict / beh) | 13190 / 2687 | 13190 / 2687, no file up |
 | Lint, strict (today's linter on both) | 897 (`prefer_std_sim` 549, `prefer_std_time` 61, other 287) | 287 (0 `prefer_std_*`), 0 errors, no file up |
-| Lint, beh (today's linter on both) | BEH_LINT_OLD | BEH_LINT_NEW, 0 errors, no file up |
+| Lint, beh (today's linter on both) | 723 (`prefer_std_sim` 583, `prefer_std_time` 77, other 63) | 65 (0 `prefer_std_*`), 0 errors, no file up against the committed baseline |
 | `fmt --check` / standalone `check` | 1191 / 1191 | 1191 / 1191 |
 
 `std` call sites in v46:
@@ -156,14 +156,22 @@ All lifts use the `cd-complete-collection` install.
   - `std::sim`, imported by 246 files: `is_person` 208, `is_child` 193, `is_adult` 80,
     `is_visitor` 42, `is_pet` 26.
   - `std::time`, imported by 42 files: `is_day` 40, `is_night` 15, `is_dusk` 6.
-- **Behavioral:** BEH_CALLS.
+- **Behavioral:** 700 in total.
+  - `std::sim`, imported by 253 files: `is_child` 231, `is_person` 206, `is_adult` 82,
+    `is_visitor` 42, `is_pet` 26.
+  - `std::time`, imported by 42 files: `is_day` 56, `is_night` 15, `is_dusk` 6.
+  - `std::rng`, imported by 30 files: `coin_flip` 24, `one_in` 12. These are the draws whose
+    trees still prove after the rewrite; `chance_percent` is 0.
 
 Every `prefer_std_*` finding that today's linter makes on v45 is taken up in v46.
 
-Two notes on the comparison:
+Notes on the comparison:
 
+- **Two more behavioral findings:** Both are `prefer_method_syntax` in one file. The lines read
+  the same in v45, where `lint`'s per-file trial budget ran out on the `prefer_std_*` findings
+  before it reached them. The committed v45 baseline counts them too.
 - **`unused_decl`:** The committed v45 lint baseline (`verify_*_lint.json`) also counts 698
-  `unused_decl` findings in strict. Today's linter reports none on the v45 files either, so
+  `unused_decl` findings in strict (844 in beh). Today's linter reports none on the v45 files either, so
   that difference comes from the linter, not the lift.
 - **open-pack:** 7/7. `build` gives 65/65 files SHA-256-identical to the v41 baseline, and
   `check`, `fmt --check`, `lint --deny-warnings` (0), `lint --fix --dry-run` (0), `verify` and
