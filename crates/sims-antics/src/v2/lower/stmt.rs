@@ -460,113 +460,137 @@ impl<'a> TreeLowerer<'a> {
                 {
                     self.cursor_moved_here = true;
                 }
-                if let Some(simple_cond) = header {
-                    let continue_ignores = if simple_cond == "true" {
-                        self.stmts_ignore_last_result(body, false)
+                let (break_stack_self, break_cursor_moved, cont_stack_self, cont_cursor_moved) =
+                    if let Some(simple_cond) = header {
+                        let continue_ignores = if simple_cond == "true" {
+                            self.stmts_ignore_last_result(body, false)
+                        } else {
+                            self.expr_starts_with_infallible_test(cond)
+                        };
+                        self.line(format!("{lp}while {simple_cond} {{"));
+                        self.em.indent();
+                        self.push_scope(ScopeFrame {
+                            cleanups: Vec::new(),
+                            is_loop_body: true,
+                            is_fn_root: false,
+                            is_air_while: true,
+                            owner_defer_id: self.current_defer_id,
+                            cancel_flag: cancel_flag.clone(),
+                            restore_stack_on_break: false,
+                            continue_step: None,
+                            jump: jump.clone(),
+                            break_ignores_last_result: after_loop,
+                            continue_ignores_last_result: continue_ignores,
+                            ..ScopeFrame::block()
+                        });
+                        if let Some(flag) = &cancel_flag {
+                            self.line("if my.person.priority == 0 {".to_owned());
+                            self.em.indent();
+                            self.emit_store(flag, ":=", "1");
+                            self.line("break;".to_owned());
+                            self.em.dedent();
+                            self.line("}".to_owned());
+                        }
+                        self.next_ignores_last_result = continue_ignores;
+                        let res = self.lower_stmts(body);
+                        self.next_ignores_last_result = after_loop;
+                        let jf = self.cleanup_scopes.last().expect("while scope balanced");
+                        let jumps = (
+                            jf.break_stack_obj_may_be_self,
+                            jf.break_cursor_moved_here,
+                            jf.continue_stack_obj_may_be_self,
+                            jf.continue_cursor_moved_here,
+                        );
+                        let pop_res = self.pop_scope_and_run_cleanups();
+                        self.em.dedent();
+                        self.line("}".to_owned());
+                        res.and(pop_res)?;
+                        jumps
                     } else {
-                        self.expr_starts_with_infallible_test(cond)
-                    };
-                    self.line(format!("{lp}while {simple_cond} {{"));
-                    self.em.indent();
-                    self.push_scope(ScopeFrame {
-                        cleanups: Vec::new(),
-                        is_loop_body: true,
-                        is_fn_root: false,
-                        is_air_while: true,
-                        owner_defer_id: self.current_defer_id,
-                        cancel_flag: cancel_flag.clone(),
-                        restore_stack_on_break: false,
-                        continue_step: None,
-                        jump: jump.clone(),
-                        break_ignores_last_result: after_loop,
-                        continue_ignores_last_result: continue_ignores,
-                        ..ScopeFrame::block()
-                    });
-                    if let Some(flag) = &cancel_flag {
-                        self.line("if my.person.priority == 0 {".to_owned());
+                        self.line(format!("{lp}while true {{"));
                         self.em.indent();
-                        self.emit_store(flag, ":=", "1");
+                        self.push_scope(ScopeFrame {
+                            cleanups: Vec::new(),
+                            is_loop_body: true,
+                            is_fn_root: false,
+                            is_air_while: true,
+                            owner_defer_id: self.current_defer_id,
+                            cancel_flag: cancel_flag.clone(),
+                            restore_stack_on_break: false,
+                            continue_step: None,
+                            jump: jump.clone(),
+                            break_ignores_last_result: after_loop,
+                            continue_ignores_last_result: false,
+                            ..ScopeFrame::block()
+                        });
+                        if let Some(flag) = &cancel_flag {
+                            self.line("if my.person.priority == 0 {".to_owned());
+                            self.em.indent();
+                            self.emit_store(flag, ":=", "1");
+                            self.line("break;".to_owned());
+                            self.em.dedent();
+                            self.line("}".to_owned());
+                        }
+                        // The condition is tested at the top of every pass. One that lowers to a
+                        // single `.air` condition (a call, `!f()`) needs no local to hold it. The
+                        // exit swaps the test's exits rather than inverting it, so the body starts
+                        // after the test came out as the source wrote it.
+                        let mut continue_ignores = false;
+                        let cond_res = match self.try_lower_simple_air_cond(cond) {
+                            Ok(Some(test)) => {
+                                continue_ignores = self.expr_starts_with_infallible_test(cond);
+                                self.line(format!("if {} {{", swap_exits(&test)));
+                                Ok(())
+                            }
+                            Ok(None) => {
+                                let cond_loc = self.fresh("wcond");
+                                self.line(format!("let {cond_loc} = 0;"));
+                                let r = self.emit_bool_into_local(cond, &cond_loc);
+                                self.line(format!("if {cond_loc} == 0 {{"));
+                                r
+                            }
+                            Err(e) => Err(e),
+                        };
+                        if let Some(frame) = self.cleanup_scopes.last_mut() {
+                            frame.continue_ignores_last_result = continue_ignores;
+                        }
+                        self.em.indent();
                         self.line("break;".to_owned());
                         self.em.dedent();
                         self.line("}".to_owned());
-                    }
-                    self.next_ignores_last_result = continue_ignores;
-                    let res = self.lower_stmts(body);
-                    self.next_ignores_last_result = after_loop;
-                    let pop_res = self.pop_scope_and_run_cleanups();
-                    self.em.dedent();
-                    self.line("}".to_owned());
-                    res.and(pop_res)?;
-                } else {
-                    self.line(format!("{lp}while true {{"));
-                    self.em.indent();
-                    self.push_scope(ScopeFrame {
-                        cleanups: Vec::new(),
-                        is_loop_body: true,
-                        is_fn_root: false,
-                        is_air_while: true,
-                        owner_defer_id: self.current_defer_id,
-                        cancel_flag: cancel_flag.clone(),
-                        restore_stack_on_break: false,
-                        continue_step: None,
-                        jump: jump.clone(),
-                        break_ignores_last_result: after_loop,
-                        continue_ignores_last_result: false,
-                        ..ScopeFrame::block()
-                    });
-                    if let Some(flag) = &cancel_flag {
-                        self.line("if my.person.priority == 0 {".to_owned());
-                        self.em.indent();
-                        self.emit_store(flag, ":=", "1");
-                        self.line("break;".to_owned());
+                        self.next_ignores_last_result = continue_ignores;
+                        let body_res = cond_res.and_then(|()| self.lower_stmts(body));
+                        self.next_ignores_last_result = after_loop;
+                        let jf = self.cleanup_scopes.last().expect("while scope balanced");
+                        let jumps = (
+                            jf.break_stack_obj_may_be_self,
+                            jf.break_cursor_moved_here,
+                            jf.continue_stack_obj_may_be_self,
+                            jf.continue_cursor_moved_here,
+                        );
+                        let pop_res = self.pop_scope_and_run_cleanups();
                         self.em.dedent();
                         self.line("}".to_owned());
-                    }
-                    // The condition is tested at the top of every pass. One that lowers to a
-                    // single `.air` condition (a call, `!f()`) needs no local to hold it. The
-                    // exit swaps the test's exits rather than inverting it, so the body starts
-                    // after the test came out as the source wrote it.
-                    let mut continue_ignores = false;
-                    let cond_res = match self.try_lower_simple_air_cond(cond) {
-                        Ok(Some(test)) => {
-                            continue_ignores = self.expr_starts_with_infallible_test(cond);
-                            self.line(format!("if {} {{", swap_exits(&test)));
-                            Ok(())
-                        }
-                        Ok(None) => {
-                            let cond_loc = self.fresh("wcond");
-                            self.line(format!("let {cond_loc} = 0;"));
-                            let r = self.emit_bool_into_local(cond, &cond_loc);
-                            self.line(format!("if {cond_loc} == 0 {{"));
-                            r
-                        }
-                        Err(e) => Err(e),
+                        body_res.and(pop_res)?;
+                        jumps
                     };
-                    if let Some(frame) = self.cleanup_scopes.last_mut() {
-                        frame.continue_ignores_last_result = continue_ignores;
-                    }
-                    self.em.indent();
-                    self.line("break;".to_owned());
-                    self.em.dedent();
-                    self.line("}".to_owned());
-                    self.next_ignores_last_result = continue_ignores;
-                    let body_res = cond_res.and_then(|()| self.lower_stmts(body));
-                    self.next_ignores_last_result = after_loop;
-                    let pop_res = self.pop_scope_and_run_cleanups();
-                    self.em.dedent();
-                    self.line("}".to_owned());
-                    body_res.and(pop_res)?;
-                }
-                self.stack_obj_may_be_self |= before_loop_stack_self;
-                self.cursor_moved_here |= before_loop_cursor_moved;
-                // Fixpoint pass for loops: if the body (or condition) restored `stack_obj` to a
-                // self alias or moved the cursor, re-check the loop condition & body under the
-                // widened post-iteration state so second-iteration `&self` / cursor violations
-                // are caught even when the loop entered with `stack_obj` moved off `self`.
+                let backedge_stack_self =
+                    before_loop_stack_self || self.stack_obj_may_be_self || cont_stack_self;
+                let backedge_cursor_moved =
+                    before_loop_cursor_moved || self.cursor_moved_here || cont_cursor_moved;
+                let exit_stack_self = backedge_stack_self || break_stack_self;
+                let exit_cursor_moved = backedge_cursor_moved || break_cursor_moved;
+                // Fixpoint pass for loops: if the body (or condition, or a `continue` edge)
+                // restored `stack_obj` to a self alias or moved the cursor, re-check the loop
+                // condition & body under the widened post-iteration state so second-iteration
+                // `&self` / cursor violations are caught even when the loop entered with
+                // `stack_obj` moved off `self`.
                 if self.checking_discarded == 0
-                    && ((!before_loop_stack_self && self.stack_obj_may_be_self)
-                        || (!before_loop_cursor_moved && self.cursor_moved_here))
+                    && ((!before_loop_stack_self && backedge_stack_self)
+                        || (!before_loop_cursor_moved && backedge_cursor_moved))
                 {
+                    self.stack_obj_may_be_self = backedge_stack_self;
+                    self.cursor_moved_here = backedge_cursor_moved;
                     self.check_discarded(|this| {
                         this.push_scope(ScopeFrame {
                             is_loop_body: true,
@@ -593,6 +617,8 @@ impl<'a> TreeLowerer<'a> {
                         r_body.and(r_pop)
                     })?;
                 }
+                self.stack_obj_may_be_self = exit_stack_self;
+                self.cursor_moved_here = exit_cursor_moved;
                 if let Some(inner_flag) = &cancel_flag
                     && let Some((_, outer_flag)) = self.enclosing_cancel_flag()
                 {
@@ -1116,7 +1142,12 @@ impl<'a> TreeLowerer<'a> {
                     ..ScopeFrame::block()
                 });
                 let res = self.lower_stmts(body);
+                let jf = self.cleanup_scopes.last().expect("block scope balanced");
+                let break_stack_self = jf.break_stack_obj_may_be_self;
+                let break_cursor_moved = jf.break_cursor_moved_here;
                 let pop_res = self.pop_scope_and_run_cleanups();
+                self.stack_obj_may_be_self |= break_stack_self;
+                self.cursor_moved_here |= break_cursor_moved;
                 if air.is_some() {
                     self.em.dedent();
                     self.line("}".to_owned());

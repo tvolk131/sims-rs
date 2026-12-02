@@ -823,6 +823,12 @@ struct ScopeFrame {
     /// Whether jumping back to this loop's next iteration (`continue`) immediately overwrites
     /// `last_result` before anything can read it.
     continue_ignores_last_result: bool,
+    /// Cursor facts joined across every `break` targeting this loop or labelled block.
+    break_stack_obj_may_be_self: bool,
+    break_cursor_moved_here: bool,
+    /// Cursor facts joined across every `continue` targeting this loop.
+    continue_stack_obj_may_be_self: bool,
+    continue_cursor_moved_here: bool,
 }
 
 /// A loop's or block's label: the source name, and the `.air` label its `while` / block
@@ -864,6 +870,10 @@ impl ScopeFrame {
             loop_saved_cursor: None,
             break_ignores_last_result: false,
             continue_ignores_last_result: false,
+            break_stack_obj_may_be_self: false,
+            break_cursor_moved_here: false,
+            continue_stack_obj_may_be_self: false,
+            continue_cursor_moved_here: false,
         }
     }
 }

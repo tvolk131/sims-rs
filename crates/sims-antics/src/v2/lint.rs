@@ -10244,38 +10244,161 @@ fn first_unassigned_read(
             .any(|a| matches!(&a.value, V2Expr::MutRef { inner, .. } if is_ident(inner, name)))
     }
 
-    /// `Anim::play(&mut x)` / `Anim::play_events(&mut x, ..)` loops until `animate` returns true.
-    /// Per `sims-vm/src/primitives/animate.rs`, `animate` only guarantees at least one event write
-    /// before completing when it plays a literal non-zero foreground clip (`clip > 0`, no base /
-    /// carry / param-clip flags `0x15`) with a positive literal `.events(n > 0)`.
-    fn anim_play_always_writes(chain: &crate::v2::lower::BuilderChain<'_>) -> bool {
-        if chain.noun != "Anim" || !matches!(chain.terminal, "play" | "play_events") {
-            return false;
-        }
-        let positive_clip = matches!(
-            chain.ctor_args,
-            [a] if matches!(a.value, V2Expr::Int(_, c) if c > 0)
-        );
-        if !positive_clip {
-            return false;
-        }
-        let mut positive_events = false;
-        for &(m, margs, _, _) in &chain.modifiers {
-            match m {
-                "events" => {
-                    positive_events =
-                        matches!(margs, [a] if matches!(a.value, V2Expr::Int(_, n) if n > 0));
-                }
-                "flags" => {
-                    let ok = matches!(margs, [a] if matches!(a.value, V2Expr::Int(_, f) if (f & 0x15) == 0));
-                    if !ok {
-                        return false;
-                    }
-                }
-                _ => {}
+    /// Outcome of a condition edge for definite-initialization analysis of `name`.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum CondWrite {
+        /// This boolean outcome cannot be reached (e.g., `false` evaluating to `true`, or a
+        /// diverging `if`/`match` arm). Acts as the identity element for path merges without
+        /// pretending an unreachable edge actually wrote `name`.
+        Unreachable,
+        /// Every reachable path yielding this outcome definitely wrote `name`.
+        Written,
+        /// Some reachable path yielding this outcome may leave `name` unwritten.
+        Unknown,
+    }
+
+    impl CondWrite {
+        /// Sequential conjunction along one execution path (`a` then `b`).
+        fn seq(self, other: Self) -> Self {
+            match (self, other) {
+                (Self::Unreachable, _) | (_, Self::Unreachable) => Self::Unreachable,
+                (Self::Written, _) | (_, Self::Written) => Self::Written,
+                (Self::Unknown, Self::Unknown) => Self::Unknown,
             }
         }
-        positive_events
+
+        /// Merge across two alternative paths reaching the same boolean outcome.
+        fn merge(self, other: Self) -> Self {
+            match (self, other) {
+                (Self::Unreachable, x) | (x, Self::Unreachable) => x,
+                (Self::Written, Self::Written) => Self::Written,
+                _ => Self::Unknown,
+            }
+        }
+    }
+
+    fn cond_write_on(cond: &V2Expr, name: &str, on_true: bool, flags: &FlagWrites) -> CondWrite {
+        match cond {
+            V2Expr::Bool(_, b) => {
+                if *b == on_true {
+                    CondWrite::Unknown
+                } else {
+                    CondWrite::Unreachable
+                }
+            }
+            // A diverging branch of an `if` / `match` expression never yields `on_true`.
+            V2Expr::Block { .. } => CondWrite::Unreachable,
+            V2Expr::Ident(_, id) => {
+                if flags
+                    .get(id.as_str())
+                    .is_some_and(|&(on_t, on_f)| if on_true { on_t } else { on_f })
+                {
+                    CondWrite::Written
+                } else {
+                    CondWrite::Unknown
+                }
+            }
+            V2Expr::Unary {
+                op: V2UnaryOp::Not,
+                inner,
+                ..
+            } => cond_write_on(inner, name, !on_true, flags),
+            V2Expr::Binary {
+                lhs,
+                op: V2BinOp::And,
+                rhs,
+                ..
+            } => {
+                let mut rhs_flags = flags.clone();
+                invalidate_mutated_expr_flags(lhs, &mut rhs_flags);
+                if on_true {
+                    cond_write_on(lhs, name, true, flags)
+                        .seq(cond_write_on(rhs, name, true, &rhs_flags))
+                } else {
+                    let short_circuit = cond_write_on(lhs, name, false, flags);
+                    let fallthrough = cond_write_on(lhs, name, true, flags)
+                        .seq(cond_write_on(rhs, name, false, &rhs_flags));
+                    short_circuit.merge(fallthrough)
+                }
+            }
+            V2Expr::Binary {
+                lhs,
+                op: V2BinOp::Or,
+                rhs,
+                ..
+            } => {
+                let mut rhs_flags = flags.clone();
+                invalidate_mutated_expr_flags(lhs, &mut rhs_flags);
+                if on_true {
+                    let short_circuit = cond_write_on(lhs, name, true, flags);
+                    let fallthrough = cond_write_on(lhs, name, false, flags)
+                        .seq(cond_write_on(rhs, name, true, &rhs_flags));
+                    short_circuit.merge(fallthrough)
+                } else {
+                    cond_write_on(lhs, name, false, flags)
+                        .seq(cond_write_on(rhs, name, false, &rhs_flags))
+                }
+            }
+            V2Expr::If {
+                cond: inner_cond,
+                then_value,
+                else_value,
+                ..
+            } => {
+                let mut arm_flags = flags.clone();
+                invalidate_mutated_expr_flags(inner_cond, &mut arm_flags);
+                let then_path = cond_write_on(inner_cond, name, true, flags)
+                    .seq(cond_write_on(then_value, name, on_true, &arm_flags));
+                let else_path = cond_write_on(inner_cond, name, false, flags)
+                    .seq(cond_write_on(else_value, name, on_true, &arm_flags));
+                then_path.merge(else_path)
+            }
+            V2Expr::Match {
+                scrutinee, arms, ..
+            } => {
+                let mut arm_flags = flags.clone();
+                invalidate_mutated_expr_flags(scrutinee, &mut arm_flags);
+                if arms.is_empty() {
+                    return CondWrite::Unknown;
+                }
+                let mut acc = CondWrite::Unreachable;
+                for a in arms {
+                    acc = acc.merge(cond_write_on(&a.value, name, on_true, &arm_flags));
+                }
+                acc
+            }
+            V2Expr::Try { inner, .. } => cond_write_on(inner, name, true, flags),
+            V2Expr::MutRef { inner, .. } if is_ident(inner, name) => CondWrite::Written,
+            V2Expr::Call { args, .. }
+                if args.iter().any(
+                    |a| matches!(&a.value, V2Expr::MutRef { inner, .. } if is_ident(inner, name)),
+                ) =>
+            {
+                CondWrite::Written
+            }
+            other => {
+                if let Some(chain) = crate::v2::lower::extract_builder_chain(other)
+                    && builder_has_mut_out(&chain, name)
+                {
+                    let writes = match (chain.noun, chain.terminal) {
+                        ("Rel", "try_get") => on_true,
+                        ("Rel", "get") => true,
+                        // `Anim::step(&mut x)` writes `x` only when an event fires (`false` edge);
+                        // `Anim::play` / `play_events` can complete without firing an event (e.g.,
+                        // clip 0 or resuming an already-playing clip whose events were consumed).
+                        ("Anim", "step") => !on_true,
+                        ("Anim", "play" | "play_events") => false,
+                        _ => true,
+                    };
+                    return if writes {
+                        CondWrite::Written
+                    } else {
+                        CondWrite::Unknown
+                    };
+                }
+                CondWrite::Unknown
+            }
+        }
     }
 
     /// Whether evaluating `cond` to `on_true` guarantees that `name` has been written.
@@ -10285,69 +10408,7 @@ fn first_unassigned_read(
         on_true: bool,
         flags: &FlagWrites,
     ) -> bool {
-        match cond {
-            V2Expr::Ident(_, id) => flags
-                .get(id.as_str())
-                .is_some_and(|&(on_t, on_f)| if on_true { on_t } else { on_f }),
-            V2Expr::Unary {
-                op: V2UnaryOp::Not,
-                inner,
-                ..
-            } => cond_guarantees_write_on(inner, name, !on_true, flags),
-            V2Expr::Binary {
-                lhs,
-                op: V2BinOp::And,
-                rhs,
-                ..
-            } => {
-                if on_true {
-                    cond_guarantees_write_on(lhs, name, true, flags)
-                        || cond_guarantees_write_on(rhs, name, true, flags)
-                } else {
-                    cond_guarantees_write_on(lhs, name, false, flags)
-                        && (cond_guarantees_write_on(lhs, name, true, flags)
-                            || cond_guarantees_write_on(rhs, name, false, flags))
-                }
-            }
-            V2Expr::Binary {
-                lhs,
-                op: V2BinOp::Or,
-                rhs,
-                ..
-            } => {
-                if on_true {
-                    cond_guarantees_write_on(lhs, name, true, flags)
-                        && (cond_guarantees_write_on(lhs, name, false, flags)
-                            || cond_guarantees_write_on(rhs, name, true, flags))
-                } else {
-                    cond_guarantees_write_on(lhs, name, false, flags)
-                        || cond_guarantees_write_on(rhs, name, false, flags)
-                }
-            }
-            V2Expr::Try { inner, .. } => cond_guarantees_write_on(inner, name, true, flags),
-            V2Expr::MutRef { inner, .. } if is_ident(inner, name) => true,
-            V2Expr::Call { args, .. }
-                if args.iter().any(
-                    |a| matches!(&a.value, V2Expr::MutRef { inner, .. } if is_ident(inner, name)),
-                ) =>
-            {
-                true
-            }
-            other => {
-                if let Some(chain) = crate::v2::lower::extract_builder_chain(other)
-                    && builder_has_mut_out(&chain, name)
-                {
-                    return match (chain.noun, chain.terminal) {
-                        ("Rel", "try_get") => on_true,
-                        ("Rel", "get") => true,
-                        ("Anim", "step") => !on_true,
-                        ("Anim", "play" | "play_events") => anim_play_always_writes(&chain),
-                        _ => true,
-                    };
-                }
-                false
-            }
-        }
+        cond_write_on(cond, name, on_true, flags) == CondWrite::Written
     }
 
     fn scan_builder_non_out_args(
@@ -10437,7 +10498,8 @@ fn first_unassigned_read(
         out: &mut Vec<Event>,
     ) {
         // Short-circuit `&&` / `||`: `rhs` runs only when `lhs` takes its continuing edge, so
-        // writes on `rhs` are not unconditional, and reads on `rhs` see writes guaranteed by `lhs`.
+        // writes on `rhs` are not unconditional unless BOTH boolean exits of the whole expression
+        // guarantee a write, and `rhs` sees flags after `lhs`'s mutations.
         if let V2Expr::Binary {
             lhs,
             op: op @ (V2BinOp::And | V2BinOp::Or),
@@ -10448,11 +10510,18 @@ fn first_unassigned_read(
             expr_events(lhs, name, user, flags, out);
             let rhs_runs_when = matches!(op, V2BinOp::And);
             if !cond_guarantees_write_on(lhs, name, rhs_runs_when, flags) {
+                let mut rhs_flags = flags.clone();
+                invalidate_mutated_expr_flags(lhs, &mut rhs_flags);
                 let mut rhs_ev = Vec::new();
-                expr_events(rhs, name, user, flags, &mut rhs_ev);
+                expr_events(rhs, name, user, &rhs_flags, &mut rhs_ev);
                 if let Some(Event::Read(at)) = rhs_ev.first() {
                     out.push(Event::Read(*at));
                 }
+            }
+            if cond_write_on(e, name, true, flags).merge(cond_write_on(e, name, false, flags))
+                == CondWrite::Written
+            {
+                out.push(Event::Write);
             }
             return;
         }
@@ -10464,7 +10533,8 @@ fn first_unassigned_read(
             }
             return;
         }
-        // Expression `if c { a } else { b }`: each arm sees the condition edge that enters it.
+        // Expression `if c { a } else { b }`: each arm sees the condition edge that enters it
+        // and flags after `cond`'s mutations.
         if let V2Expr::If {
             cond,
             then_value,
@@ -10473,11 +10543,13 @@ fn first_unassigned_read(
         } = e
         {
             expr_events(cond, name, user, flags, out);
+            let mut arm_flags = flags.clone();
+            invalidate_mutated_expr_flags(cond, &mut arm_flags);
             let then_w = if cond_guarantees_write_on(cond, name, true, flags) {
                 true
             } else {
                 let mut ev = Vec::new();
-                expr_events(then_value, name, user, flags, &mut ev);
+                expr_events(then_value, name, user, &arm_flags, &mut ev);
                 if let Some(Event::Read(at)) = ev.first() {
                     out.push(Event::Read(*at));
                 }
@@ -10487,7 +10559,7 @@ fn first_unassigned_read(
                 true
             } else {
                 let mut ev = Vec::new();
-                expr_events(else_value, name, user, flags, &mut ev);
+                expr_events(else_value, name, user, &arm_flags, &mut ev);
                 if let Some(Event::Read(at)) = ev.first() {
                     out.push(Event::Read(*at));
                 }
@@ -10553,17 +10625,14 @@ fn first_unassigned_read(
                 scan_builder_non_out_args(&chain, name, user, flags, out);
                 return;
             }
-            // `Anim::...step(&mut x)` writes `x` only when an event fires (`false` branch);
-            // `Anim::...play(&mut x)` / `.play_events(&mut x, ..)` writes `x` on completion only
-            // when a literal non-zero foreground clip has positive `.events(n > 0)`.
+            // `Anim::...step(&mut x)` / `.play(&mut x)` / `.play_events(&mut x, ..)` only write
+            // `x` when an event actually fires; completion can occur without writing `x` (e.g.,
+            // clip 0, `events(0)`, or resuming an already-playing clip whose events were consumed).
             if chain.noun == "Anim"
                 && matches!(chain.terminal, "step" | "play" | "play_events")
                 && builder_has_mut_out(&chain, name)
             {
                 scan_builder_non_out_args(&chain, name, user, flags, out);
-                if anim_play_always_writes(&chain) {
-                    out.push(Event::Write);
-                }
                 return;
             }
             // Any other builder chain with `&mut name`: scan arguments before recording the write.
@@ -10641,10 +10710,14 @@ fn first_unassigned_read(
         });
         for (param, body) in closures {
             if param != name && !anim_writes_name_on_entry {
-                // An animation handler may run zero times: forward an unassigned read, never a
-                // guaranteed post-call write.
+                // An animation handler may run zero or multiple times: invalidate flags mutated
+                // anywhere in the handler before scanning, and forward only an unassigned read
+                // (never a guaranteed post-call write).
                 let mut body_ev = Vec::new();
                 let mut sub_flags = flags.clone();
+                for bs in body {
+                    invalidate_mutated_flags(bs, &mut sub_flags);
+                }
                 stmt_events(body, true, cx, &mut sub_flags, &mut body_ev);
                 if let Some(Event::Read(at)) = body_ev.first() {
                     out.push(Event::Read(*at));
@@ -10776,6 +10849,8 @@ fn first_unassigned_read(
                     expr_events(cond, name, user, flags, out);
                     let on_t = cond_guarantees_write_on(cond, name, true, flags);
                     let on_f = cond_guarantees_write_on(cond, name, false, flags);
+                    let mut branch_flags = flags.clone();
+                    invalidate_mutated_expr_flags(cond, &mut branch_flags);
                     match (on_t, on_f) {
                         (true, true) => {
                             out.push(Event::Write);
@@ -10783,7 +10858,7 @@ fn first_unassigned_read(
                         (true, false) | (false, true) => {
                             let unwritten_branch = if on_t { else_body } else { then_body };
                             let mut branch_events = Vec::new();
-                            let mut sub_flags = flags.clone();
+                            let mut sub_flags = branch_flags;
                             stmt_events(
                                 unwritten_branch,
                                 true,
@@ -10803,9 +10878,9 @@ fn first_unassigned_read(
                             }
                         }
                         (false, false) => {
-                            let mut t_flags = flags.clone();
+                            let mut t_flags = branch_flags.clone();
                             stmt_events(then_body, true, cx, &mut t_flags, out);
-                            let mut e_flags = flags.clone();
+                            let mut e_flags = branch_flags;
                             stmt_events(else_body, true, cx, &mut e_flags, out);
                         }
                     }
@@ -10818,6 +10893,7 @@ fn first_unassigned_read(
                     cond, body, label, ..
                 } => {
                     let mut loop_flags = flags.clone();
+                    invalidate_mutated_expr_flags(cond, &mut loop_flags);
                     for bs in body {
                         invalidate_mutated_flags(bs, &mut loop_flags);
                     }
@@ -10841,6 +10917,23 @@ fn first_unassigned_read(
                     } else {
                         let mut sub_flags = loop_flags;
                         stmt_events(body, true, cx, &mut sub_flags, out);
+                    }
+                    invalidate_mutated_flags(s, flags);
+                }
+                V2Stmt::ForEach {
+                    body, else_body, ..
+                } => {
+                    for e in stmt_exprs(s) {
+                        expr_events(e, name, user, flags, out);
+                    }
+                    let mut loop_flags = flags.clone();
+                    for bs in body {
+                        invalidate_mutated_flags(bs, &mut loop_flags);
+                    }
+                    stmt_events(body, true, cx, &mut loop_flags, out);
+                    if let Some(eb) = else_body {
+                        let mut else_flags = flags.clone();
+                        stmt_events(eb, true, cx, &mut else_flags, out);
                     }
                     invalidate_mutated_flags(s, flags);
                 }

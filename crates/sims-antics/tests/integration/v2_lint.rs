@@ -631,13 +631,21 @@ fn a_slot_pinned_local_is_neither_unread_nor_uninitialized() {
 
 #[test]
 fn builtins_that_write_a_local_assign_it() {
-    // `Anim::...play(&mut event)` and `random(&mut x, n)` write their target: no
-    // read-before-assign, and the target is not unused.
+    // `!Anim::...step(&mut event)` writes `event` on the event edge, and `random(&mut x, n)`
+    // writes its target unconditionally: no read-before-assign, and the target is not unused.
     let source = sim_tree(
-        "        let event: i16;\n        Anim::new(1).events(2).play(&mut event);\n        if event == 0 { sim.person[1] = 1; }\n        let roll: i16;\n        random(&mut roll, 5)?;\n        self.level = roll;",
+        "        let event: i16;\n        while !Anim::new(1).events(2).step(&mut event) {\n            if event == 0 { sim.person[1] = 1; }\n        }\n        let roll: i16;\n        random(&mut roll, 5)?;\n        self.level = roll;",
     );
     none(&source, "uninitialized_local_read");
     none(&source, "unused_decl");
+    // `Anim::...play(&mut event)` can finish without writing `event` (e.g., resuming an
+    // already-playing clip whose events were consumed), so reading `event` after `play` warns.
+    one(
+        &sim_tree(
+            "        let event: i16;\n        Anim::new(1).events(2).play(&mut event);\n        if event == 0 { sim.person[1] = 1; }",
+        ),
+        "uninitialized_local_read",
+    );
     // `Headline::new(0, 0).local().run()` reads its local.
     one(
         &sim_tree(

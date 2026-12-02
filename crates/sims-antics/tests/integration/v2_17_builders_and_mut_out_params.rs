@@ -1073,3 +1073,120 @@ object "Legacy Rel Between Ok" {
 "#,
     );
 }
+
+#[test]
+fn round3_review_p1_and_p2_regressions() {
+    // R3-P1: Animation handler `break` and `continue` propagate cursor facts past later
+    // `stack_obj = sim;` reassignments (both after loop exit and on the next event iteration).
+    let err_break = compile_err(
+        r#"
+object "Anim Break Cursor" {
+    guid: 0x7E00_0470;
+    #[bhav(id = 4096)]
+    fn probe(&self, sim: Sim, cond: bool) {
+        stack_obj = sim;
+        Anim::new(1).events(2).play_events(|_ev| {
+            if cond {
+                stack_obj = self;
+                break;
+            }
+            stack_obj = sim;
+        });
+        stack_obj.attr[0] = 1;
+    }
+}
+"#,
+    );
+    assert!(
+        err_break.contains("&self") || err_break.contains("immutable"),
+        "expected &self rejection after handler `break` with `stack_obj = self`: {err_break}"
+    );
+
+    let err_continue = compile_err(
+        r#"
+object "Anim Continue Cursor" {
+    guid: 0x7E00_0471;
+    #[bhav(id = 4096)]
+    fn probe(&self, sim: Sim, cond: bool) {
+        stack_obj = sim;
+        Anim::new(1).events(2).play_events(|_ev| {
+            stack_obj.attr[0] = 1;
+            if cond {
+                stack_obj = self;
+                continue;
+            }
+            stack_obj = sim;
+        });
+    }
+}
+"#,
+    );
+    assert!(
+        err_continue.contains("&self") || err_continue.contains("immutable"),
+        "expected &self rejection on next event after handler `continue` with `stack_obj = self`: {err_continue}"
+    );
+
+    // R3-P2-1, R3-P2-2, R3-P2-3: Lint definite-init regressions.
+    let lint_has_uninit = |extra: &str, body: &str| {
+        let src = format!(
+            "{extra}\nobject \"R3 Lint Probe\" {{\n    guid: 0x7E00_0472;\n    #[bhav(id = 4096)]\n    fn probe(&mut self, sim: Sim, ready: bool) -> bool {{\n{body}\n    }}\n}}\n"
+        );
+        lint_v2_source(&src, "r3_lint.antics")
+            .expect("lint ok")
+            .iter()
+            .any(|d| d.rule == "uninitialized_local_read")
+    };
+
+    // R3-P2-1a: `reset(&mut ok) && ok` invalidates `ok` before RHS `ok` is checked.
+    assert!(
+        lint_has_uninit(
+            "fn reset(v: &mut bool) -> bool { *v = true; true }",
+            "        let x: i16;\n        let ok = Rel::from_me().try_get(&mut x);\n        if reset(&mut ok) && ok {\n            return x > 0;\n        }\n        false"
+        ),
+        "mutating ok on LHS of && must invalidate ok on RHS"
+    );
+
+    // R3-P2-1b: Handler setting `ok = true` on one event must invalidate `ok` on the next event.
+    assert!(
+        lint_has_uninit(
+            "",
+            "        let x: i16;\n        let ok = Rel::from_me().try_get(&mut x);\n        Anim::new(1).events(2).play_events(|_ev| {\n            if ok {\n                sim.person[1] = x;\n            }\n            ok = true;\n        });\n        false"
+        ),
+        "mutating ok inside play_events closure must invalidate ok across iterations"
+    );
+
+    // R3-P2-2a: `try_get(&mut x) || get(&mut x)` writes `x` on both boolean exits.
+    assert!(
+        !lint_has_uninit(
+            "",
+            "        let x: i16;\n        let _ = Rel::from_me().try_get(&mut x) || Rel::from_me().get(&mut x);\n        x > 0"
+        ),
+        "try_get || get writes x on every path and must not warn"
+    );
+
+    // R3-P2-2b: `let ok = if ready { try_get(&mut x) } else { false }; if ok { return x > 0; }`.
+    assert!(
+        !lint_has_uninit(
+            "",
+            "        let x: i16;\n        let ok = if ready { Rel::from_me().try_get(&mut x) } else { false };\n        if ok {\n            return x > 0;\n        }\n        false"
+        ),
+        "if-expr joining try_get with false guarantees x when ok is true"
+    );
+
+    // R3-P2-3: Positive `.events(1)` on `Anim::play(&mut x)` / `.play_events(&mut x, ..)` does
+    // not guarantee a write after resuming an already-playing clip.
+    assert!(
+        lint_has_uninit(
+            "",
+            "        let prior: i16;\n        let _ = Anim::new(1).events(1).step(&mut prior);\n        let x: i16;\n        Anim::new(1).events(1).play(&mut x);\n        x > 0"
+        ),
+        "reading x after Anim::play(&mut x) must warn"
+    );
+    assert!(
+        lint_has_uninit(
+            "",
+            "        let x: i16;\n        Anim::new(1).events(1).play_events(&mut x, |_ev| {});\n        x > 0"
+        ),
+        "reading x after Anim::play_events(&mut x, ..) must warn"
+    );
+}

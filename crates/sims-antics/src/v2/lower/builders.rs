@@ -649,19 +649,33 @@ impl<'a> TreeLowerer<'a> {
         self.next_ignores_last_result = false;
         let res = self.lower_stmts(body);
         self.next_ignores_last_result = prev_next;
+        let jump_frame = self
+            .cleanup_scopes
+            .last()
+            .expect("anim handler scope balanced");
+        let break_stack_self = jump_frame.break_stack_obj_may_be_self;
+        let break_cursor_moved = jump_frame.break_cursor_moved_here;
+        let cont_stack_self = jump_frame.continue_stack_obj_may_be_self;
+        let cont_cursor_moved = jump_frame.continue_cursor_moved_here;
         let pop_res = self.pop_scope_and_run_cleanups();
         self.em.dedent();
         self.line("}".to_owned());
         res.and(pop_res)?;
-        // An animation may complete with zero events (skipping the handler) or fire multiple
-        // events (re-entering the handler with its post-iteration cursor state). Join the
-        // pre-loop cursor facts and recheck widened facts on a second event iteration.
-        self.stack_obj_may_be_self |= before_loop_stack_self;
-        self.cursor_moved_here |= before_loop_cursor_moved;
+        // An animation may complete with zero events (skipping the handler), exit via `break`,
+        // or re-enter on a later event via fallthrough or `continue`. Join both backedge and exit
+        // cursor facts, and recheck the handler if the backedge widened cursor state.
+        let backedge_stack_self =
+            before_loop_stack_self || self.stack_obj_may_be_self || cont_stack_self;
+        let backedge_cursor_moved =
+            before_loop_cursor_moved || self.cursor_moved_here || cont_cursor_moved;
+        let exit_stack_self = backedge_stack_self || break_stack_self;
+        let exit_cursor_moved = backedge_cursor_moved || break_cursor_moved;
         if self.checking_discarded == 0
-            && ((!before_loop_stack_self && self.stack_obj_may_be_self)
-                || (!before_loop_cursor_moved && self.cursor_moved_here))
+            && ((!before_loop_stack_self && backedge_stack_self)
+                || (!before_loop_cursor_moved && backedge_cursor_moved))
         {
+            self.stack_obj_may_be_self = backedge_stack_self;
+            self.cursor_moved_here = backedge_cursor_moved;
             self.check_discarded(|this| {
                 this.push_scope(ScopeFrame {
                     cleanups: Vec::new(),
@@ -693,6 +707,8 @@ impl<'a> TreeLowerer<'a> {
                 r_body.and(r_pop)
             })?;
         }
+        self.stack_obj_may_be_self = exit_stack_self;
+        self.cursor_moved_here = exit_cursor_moved;
         self.emit_inline_fn_return_propagation(None)?;
         self.emit_cancel_propagation(None)?;
         Ok(())
