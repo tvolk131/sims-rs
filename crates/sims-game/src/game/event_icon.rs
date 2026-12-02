@@ -144,6 +144,7 @@ impl Game {
                 self.view.masks_rebuilt(trigger.masks_rebuilt);
                 self.keep_sounds(trigger.sounds);
                 self.keep_ui_effects(trigger.ui_effects);
+                self.hud.sync_character_names(self.lot.character_names());
                 if !trigger.non_modal_shown.is_empty() {
                     self.hud.read_non_modal_shown(
                         self.lot.world(),

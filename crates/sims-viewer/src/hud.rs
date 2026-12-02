@@ -147,6 +147,7 @@ impl Hud {
                 let labels = Labels::load(&install).map_err(|e| e.to_string())?;
                 let mut ctx = dialog::DialogContext {
                     faces: Some(&faces),
+                    character_names: None,
                     thumbnails: Some(&mut thumbnails),
                     art: Some(&art),
                     careers: Some(&careers),

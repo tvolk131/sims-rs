@@ -1059,6 +1059,7 @@ impl Game {
             match step {
                 Ok(update) => {
                     ran += 1;
+                    self.hud.sync_character_names(self.lot.character_names());
                     self.commit_tick_outfits();
                     if cleared_direct_answer {
                         self.hud.read_shown_dialogs(self.lot.world(), &self.assets);
@@ -1112,7 +1113,11 @@ impl Game {
                     // The widget, and so its 40 s timer (0x436c89), is
                     // made now, not at the next frame drawn.
                     if let Some(asking) = self.lot.asking() {
-                        self.hud.read_dialog(&asking.world, &self.assets);
+                        self.hud.read_dialog_with_character_names(
+                            &asking.world,
+                            &self.assets,
+                            &asking.character_names,
+                        );
                     }
                     self.sync_do_modal();
                     break;

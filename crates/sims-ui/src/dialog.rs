@@ -17,12 +17,12 @@ use crate::art::{Art, KEY};
 use crate::command::Command;
 use crate::font::Font;
 use crate::frame::{Frame, Rect};
-use crate::household::{Acquaintances, Careers, Faces, Fame};
+use crate::household::{Acquaintances, Careers, Faces, Fame, loaded_us_english};
 use crate::hud::{LABEL, rgb565};
 use crate::thumbnail::Thumbnails;
 use crate::{Error, Result};
 use sims_content::ui_graphics::{US_ENGLISH, UiGraphics};
-use sims_content::{Catalog, Index, Install};
+use sims_content::{Catalog, CatalogText, Index, Install};
 use sims_formats::bitmap::{self, Image};
 use sims_formats::iff::Iff;
 use sims_formats::strings::StringTable;
@@ -379,11 +379,15 @@ pub struct FamilyInfo {
 
 /// Optional cached UI context passed into [`Message::read_with_context`] so
 /// ordinary VM dialogs (`0..=4`) resolve `$Me`/`$Object`/`$Neighbor`/`$Job`/
-/// `$FameTitleLocal`/`$Family`/`$FamilyAssets` tokens and icon modes `0, 2`
-/// and 4 without re-reading character or career archives from disk.
+/// `$FameTitleLocal`/`$Family`/`$FamilyAssets`/`$TokenNameLocal`/`$CatalogLocal`
+/// tokens and icon modes `0, 2` and 4 without re-reading character or career
+/// archives from disk.
 #[derive(Default)]
 pub struct DialogContext<'a> {
     pub faces: Option<&'a Faces>,
+    /// Runtime character names assigned by Make New Character (`0x44b0a8`),
+    /// checked before `faces` so same-tick creations format immediately.
+    pub character_names: Option<&'a std::collections::BTreeMap<u32, String>>,
     pub thumbnails: Option<&'a mut Thumbnails>,
     pub art: Option<&'a Art>,
     pub careers: Option<&'a Careers>,
@@ -408,52 +412,75 @@ const PERSON_KIND: u16 = 2;
 const PORTRAIT_BMP_ID: u16 = 2002;
 const FACE_SIZE: u32 = 45;
 
-/// Reads a localized catalog display name (`CATS` -> `CTSS[0]` -> `OBJD` chunk
-/// label, `0x457d3b` / `0x4061e3`) for `guid`.
-fn catalog_display_name(
-    guid: u32,
-    world: &World,
-    index: &Index,
-    catalog: &Catalog,
-    faces: Option<&Faces>,
-) -> Option<String> {
-    if let Some(name) = faces.and_then(|f| f.name(guid)).filter(|s| !s.is_empty()) {
-        return Some(name.to_owned());
-    }
-    let resolved_guid = world
-        .characters
-        .made
-        .get(&guid)
-        .map_or(guid, |made| made.template);
+/// Reads the definition's localized catalog name and description via 1.91's
+/// `0x457d3b` / `0x4061e3` rules (`CATS` `description\0name\0`, `CTSS` in
+/// loader order, person multi-language fallback, `*<OBJD label>` fallback).
+fn catalog_text(guid: u32, world: &World, index: &Index, catalog: &Catalog) -> Option<CatalogText> {
+    let resolved_guid = world.characters.definition(guid);
     let obj = catalog.object(resolved_guid)?;
     let res = index.resources.get(obj.resource)?;
     let bytes = res.read().ok()?;
     let iff = Iff::parse(bytes).ok()?;
     let chunk = iff.get(b"OBJD", obj.chunk)?;
     let data = iff.data(chunk);
-    if data.len() >= OBJD_CTSS_OFFSET + 2 {
-        let ctss_id = u16::from_le_bytes([data[OBJD_CTSS_OFFSET], data[OBJD_CTSS_OFFSET + 1]]);
-        if ctss_id != 0 {
-            if let Some(cats) = iff.get(b"CATS", ctss_id) {
-                let raw = iff.data(cats);
-                let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
-                let name = sims_formats::strings::decode(&raw[..end], US_ENGLISH);
-                if !name.is_empty() {
-                    return Some(name);
-                }
-            }
-            if let Some(ctss) = iff.get(b"CTSS", ctss_id)
-                && let Ok(table) = StringTable::parse(iff.data(ctss))
-                && let Some(name) = table
-                    .get(0, US_ENGLISH)
-                    .or_else(|| table.entries.first().map(|e| e.text.as_str()))
-                && !name.is_empty()
-            {
-                return Some(name.to_owned());
-            }
-        }
+    let ctss_id = if data.len() >= OBJD_CTSS_OFFSET + 2 {
+        u16::from_le_bytes([data[OBJD_CTSS_OFFSET], data[OBJD_CTSS_OFFSET + 1]])
+    } else {
+        0
+    };
+    let cats = iff.get(b"CATS", ctss_id).map(|c| iff.data(c));
+    let ctss = iff
+        .get(b"CTSS", ctss_id)
+        .map(|c| (iff.data(c), iff.resource_flags(c)));
+    CatalogText::read(
+        cats,
+        ctss,
+        iff.label_bytes(chunk),
+        US_ENGLISH,
+        obj.kind == PERSON_KIND,
+    )
+    .ok()
+}
+
+/// Reads a localized catalog display name (`0x4573d9` / `0x457d3b` / `0x4061e3`)
+/// for `guid`, honoring runtime Make New Character names and cached `Faces`.
+fn catalog_display_name(
+    guid: u32,
+    world: &World,
+    index: &Index,
+    catalog: &Catalog,
+    faces: Option<&Faces>,
+    character_names: Option<&std::collections::BTreeMap<u32, String>>,
+) -> Option<String> {
+    if let Some(name) = character_names
+        .and_then(|m| m.get(&guid))
+        .filter(|s| !s.is_empty())
+    {
+        return Some(name.clone());
     }
-    (!chunk.label.is_empty()).then(|| chunk.label.clone())
+    if let Some(name) = faces.and_then(|f| f.name(guid)).filter(|s| !s.is_empty()) {
+        return Some(name.to_owned());
+    }
+    let text = catalog_text(guid, world, index, catalog)?;
+    let name = sims_formats::strings::decode(&text.name, US_ENGLISH);
+    (!name.is_empty()).then_some(name)
+}
+
+/// Reads the localized catalog description (`0x4573de` / `0x457d3b` +0xc /
+/// `0x4061e3`, `CTSS` slot 2 or `CATS` first C-string) for `guid`. Returns
+/// `""` when the definition has no description.
+fn catalog_description(guid: u32, world: &World, index: &Index, catalog: &Catalog) -> String {
+    catalog_text(guid, world, index, catalog)
+        .map(|text| sims_formats::strings::decode(&text.description, US_ENGLISH))
+        .unwrap_or_default()
+}
+
+/// Whether `guid` is in the interface's table of person types (`0x4e9753`,
+/// `OBJD` type 2 at startup or created by Make New Character), matching
+/// `sims_vm`'s `listed_person_type` used by `$NeighborLocal` (`0x44c616`).
+fn is_listed_person(guid: u32, world: &World, catalog: &Catalog) -> bool {
+    world.characters.made.contains_key(&guid)
+        || catalog.object(guid).is_some_and(|o| o.kind == PERSON_KIND)
 }
 
 /// Resolves the master GUID for a multi-tile object (`0x45728d..0x43ae0a`).
@@ -815,7 +842,7 @@ fn resolve_named_icon(
         }
         NamedIcon::Mine(id) => {
             let id = u16::try_from(id).ok()?;
-            let object = catalog.object(caller_guid)?;
+            let object = catalog.object(world.characters.definition(caller_guid))?;
             let iff = Iff::parse(index.resources.get(object.resource)?.read().ok()?).ok()?;
             let mut image = bitmap::bmp(iff.data(iff.get(b"BMP_", id)?)).ok()?;
             image.key(KEY);
@@ -890,21 +917,94 @@ fn parse_token_numbers(bytes: &[u8], mut end: usize) -> (i32, i32, usize) {
     (numbers[0], numbers[1], end)
 }
 
-/// Replaces each occurrence of `token` in `text` with `replacement`, advancing
-/// past the substituted bytes so names containing `$` cannot loop forever.
+/// Whether `replacement` contains `token` past its first character, which
+/// would never terminate under 1.91's `inc` rescanning (`0x4558a0`, `0x44caf6`).
+fn never_ends(token: &str, replacement: &str) -> bool {
+    replacement
+        .char_indices()
+        .skip(1)
+        .any(|(i, _)| replacement[i..].starts_with(token))
+}
+
+/// Next search offset after visiting a match at `place` in `text`: matches
+/// 1.91's `inc` rescanning (`place + 1` char boundary), falling back to
+/// advancing past `replacement` only when `never_ends(token, replacement)`
+/// would otherwise loop forever in the UI.
+fn advance_after(text: &str, place: usize, token: &str, replacement: Option<&str>) -> usize {
+    if let Some(rep) = replacement
+        && never_ends(token, rep)
+    {
+        return place + rep.len();
+    }
+    place + text[place..].chars().next().map_or(1, char::len_utf8)
+}
+
+/// Replaces each occurrence of `token` in `text` with `replacement` using
+/// 1.91's `0x4558a0` + `inc` rescanning while guaranteeing termination on
+/// self-referential replacements.
 fn replace_token_safe(text: &str, token: &str, replacement: &str) -> String {
     if !text.contains(token) {
         return text.to_owned();
     }
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find(token) {
-        out.push_str(&rest[..at]);
-        out.push_str(replacement);
-        rest = &rest[at + token.len()..];
+    let mut out = text.to_owned();
+    let mut from = 0;
+    while let Some(place) = out
+        .get(from..)
+        .and_then(|s| s.find(token))
+        .map(|i| i + from)
+    {
+        out.replace_range(place..place + token.len(), replacement);
+        from = advance_after(&out, place, token, Some(replacement));
     }
-    out.push_str(rest);
     out
+}
+
+/// Action taken for one match inside [`local_pass`].
+enum LocalAction {
+    /// Replace `place..end` with the string (empty strings are written as-is).
+    Replace(String),
+    /// Leave the token intact and continue searching from `place + 1`.
+    Keep,
+    /// Leave the token intact and terminate this pass (`$NeighborLocal`
+    /// `0x44c616: je 0x44c653` when a neighbor type is not listed).
+    Stop,
+}
+
+/// Runs one `0x44caf6`-parsed token pass over `text` with exact 1.91 `inc`
+/// rescanning and non-looping termination guard.
+fn local_pass(
+    mut text: String,
+    token: &str,
+    mut with: impl FnMut(i32, i32) -> LocalAction,
+) -> String {
+    if !text.contains(token) {
+        return text;
+    }
+    let mut from = 0;
+    while let Some(place) = text
+        .get(from..)
+        .and_then(|s| s.find(token))
+        .map(|i| i + from)
+    {
+        let (first, second, end) = parse_token_numbers(text.as_bytes(), place + token.len());
+        match with(first, second) {
+            LocalAction::Replace(rep) => {
+                text.replace_range(place..end, &rep);
+                from = advance_after(&text, place, token, Some(&rep));
+            }
+            LocalAction::Keep => {
+                from = advance_after(&text, place, token, None);
+            }
+            LocalAction::Stop => break,
+        }
+    }
+    text
+}
+
+/// Returns `n` as a valid local index in `0..count`, matching 1.91's signed
+/// bounds check (`0x44bf1a`).
+fn in_locals(n: i32, count: usize) -> Option<usize> {
+    usize::try_from(n).ok().filter(|&i| i < count)
 }
 
 /// Formats an hour in `[0, 24)` in US English (`0x4a6ab1` -> `0x5fe51e`:
@@ -922,10 +1022,11 @@ pub(crate) fn format_hour(hour: i16) -> String {
 }
 
 /// Formats one ordinary dialog string through the Complete Collection 1.91
-/// `0x44bf1a` pass order without mutating `world`.
+/// `0x44bf1a` pass order without mutating `world` or trapping.
 ///
-/// Updates `portrait_guid` whenever `$Object`, `$NeighborLocal`, or `$Neighbor`
-/// resolves a valid entity (matching `[ebp+0x14]` in `0x44bf1a`).
+/// Updates `portrait_guid` whenever `$Object` (`0x44c1af`) or `$Neighbor`
+/// (`0x44c69f`) resolves a valid entity (matching `[ebp+0x14]` in `0x44bf1a`;
+/// `$NeighborLocal` at `0x44c590` does not write `[ebp+0x14]`).
 #[allow(clippy::too_many_arguments)]
 fn format_dialog_text(
     input: &str,
@@ -934,6 +1035,7 @@ fn format_dialog_text(
     index: &Index,
     catalog: &Catalog,
     faces: Option<&Faces>,
+    character_names: Option<&std::collections::BTreeMap<u32, String>>,
     careers: Option<&Careers>,
     fame: Option<&Fame>,
     families: Option<&std::collections::BTreeMap<i32, FamilyInfo>>,
@@ -949,243 +1051,204 @@ fn format_dialog_text(
     let stack_object = top_frame.map_or(0, |f| f.stack_object);
     let stack_obj = u16::try_from(stack_object)
         .ok()
+        .filter(|&id| id > 0)
         .and_then(|id| world.objects.get(&id));
     let neighbor_rec = world.neighbors.get(stack_object);
+    let display_name =
+        |guid: u32| catalog_display_name(guid, world, index, catalog, faces, character_names);
 
-    // Pass 1: `$FamilyAssets:N` (`0x44bf66`: family ID in local `N`) and
-    // `$Family` (`0x44c034`: family name of the stack neighbor record).
-    if text.contains("$FamilyAssets") {
-        let mut out = text.clone();
-        let mut from = 0;
-        let active_family_id = i32::from(world.globals.get(9).copied().unwrap_or(0));
-        while let Some(at) = out
-            .get(from..)
-            .and_then(|s| s.find("$FamilyAssets"))
-            .map(|i| i + from)
-        {
-            let (n, _, end) = parse_token_numbers(out.as_bytes(), at + "$FamilyAssets".len());
-            if let Ok(idx) = usize::try_from(n)
-                && idx < locals.len()
-            {
-                let fam_id = i32::from(locals[idx]);
-                let assets = families
-                    .and_then(|f| f.get(&fam_id))
-                    .map(|info| info.assets)
-                    .or_else(|| {
-                        (fam_id != 0 && fam_id == active_family_id).then_some(world.budget.funds)
-                    });
-                if let Some(assets) = assets {
-                    let s = assets.to_string();
-                    out.replace_range(at..end, &s);
-                    from = at + s.len();
-                    continue;
-                }
-            }
-            from = at + "$FamilyAssets".len();
+    // Pass 1: `$FamilyAssets:N` (`0x44bf66`: family ID in local `N`).
+    let active_family_id = i32::from(world.globals.get(9).copied().unwrap_or(0));
+    text = local_pass(text, "$FamilyAssets", |n, _| {
+        let Some(idx) = in_locals(n, locals.len()) else {
+            return LocalAction::Keep;
+        };
+        let fam_id = i32::from(locals[idx]);
+        let assets = families
+            .and_then(|f| f.get(&fam_id))
+            .map(|info| info.assets)
+            .or_else(|| (fam_id != 0 && fam_id == active_family_id).then_some(world.budget.funds));
+        match assets {
+            Some(assets) => LocalAction::Replace(assets.to_string()),
+            None => LocalAction::Keep,
         }
-        text = out;
-    }
+    });
+
+    // Pass 2: `$Family` (`0x44c034`: family name of the stack neighbor record;
+    // 1.91 searches plainly for `"$Family"` so any unresolved `$FamilyAssets`
+    // prefix is also matched).
     if text.contains("$Family")
         && let Some(rec) = neighbor_rec
     {
         let fam_id = i32::from(rec.data.get(61).copied().unwrap_or(0));
-        if let Some(info) = families.and_then(|f| f.get(&fam_id))
-            && !info.name.is_empty()
-        {
-            // Do not corrupt an unresolved `$FamilyAssets` token into `<Name>Assets`.
-            let mut out = String::with_capacity(text.len());
-            let mut rest = text.as_str();
-            while let Some(at) = rest.find("$Family") {
-                out.push_str(&rest[..at]);
-                let after = &rest[at + "$Family".len()..];
-                if after.starts_with("Assets") {
-                    out.push_str("$Family");
-                } else {
-                    out.push_str(&info.name);
-                }
-                rest = after;
-            }
-            out.push_str(rest);
-            text = out;
+        if let Some(info) = families.and_then(|f| f.get(&fam_id)) {
+            text = replace_token_safe(&text, "$Family", &info.name);
         }
     }
 
-    // Pass 2: `$Me` (`0x44c0fc`).
+    // Pass 3: `$Me` (`0x44c0fc`).
     if text.contains("$Me")
         && let Some(obj) = caller_obj
-        && let Some(name) = catalog_display_name(obj.guid, world, index, catalog, faces)
+        && let Some(name) = display_name(obj.guid)
     {
         text = replace_token_safe(&text, "$Me", &name);
     }
 
-    // Pass 3: `$Object` (`0x44c155`).
+    // Pass 4: `$Object` (`0x44c155`).
     if text.contains("$Object")
         && let Some(obj) = stack_obj
     {
         *portrait_guid = Some(obj.guid);
-        if let Some(name) = catalog_display_name(obj.guid, world, index, catalog, faces) {
+        if let Some(name) = display_name(obj.guid) {
             text = replace_token_safe(&text, "$Object", &name);
         }
     }
 
-    // Pass 4: `$Local:N` (`0x44c1f2`; `$$Local:N` naturally preserves the leading `$`).
-    if text.contains("$Local") {
-        let mut out = text.clone();
-        let mut from = 0;
-        while let Some(at) = out
-            .get(from..)
-            .and_then(|s| s.find("$Local"))
-            .map(|i| i + from)
-        {
-            let (n, _, end) = parse_token_numbers(out.as_bytes(), at + "$Local".len());
-            if let Ok(idx) = usize::try_from(n)
-                && idx < locals.len()
-            {
-                let val = locals[idx].to_string();
-                out.replace_range(at..end, &val);
-                from = at + val.len();
-            } else {
-                from = at + "$Local".len();
-            }
-        }
-        text = out;
+    // Pass 5: `$Local:N` (`0x44c1f2`; `$$Local:N` naturally preserves the leading `$`).
+    text = local_pass(text, "$Local", |n, _| {
+        in_locals(n, locals.len()).map_or(LocalAction::Keep, |idx| {
+            LocalAction::Replace(locals[idx].to_string())
+        })
+    });
+
+    // Pass 6: `$Attrib:N` (`0x44c280`).
+    if let Some(obj) = stack_obj {
+        text = local_pass(text, "$Attrib", |n, _| {
+            usize::try_from(n)
+                .ok()
+                .and_then(|idx| obj.attributes.get(idx))
+                .map_or(LocalAction::Keep, |val| {
+                    LocalAction::Replace(val.to_string())
+                })
+        });
     }
 
-    // Pass 5: `$Attrib:N`, `$NameAttrib:N`, `$NameLocal:N`, `$TokenNameLocal:N`.
-    if text.contains("$Attrib")
-        && let Some(obj) = stack_obj
-    {
-        let mut out = text.clone();
-        let mut from = 0;
-        while let Some(at) = out
-            .get(from..)
-            .and_then(|s| s.find("$Attrib"))
-            .map(|i| i + from)
-        {
-            let (n, _, end) = parse_token_numbers(out.as_bytes(), at + "$Attrib".len());
-            if let Ok(idx) = usize::try_from(n)
-                && let Some(&val) = obj.attributes.get(idx)
-            {
-                let s = val.to_string();
-                out.replace_range(at..end, &s);
-                from = at + s.len();
-            } else {
-                from = at + "$Attrib".len();
-            }
-        }
-        text = out;
-    }
-    if text.contains("$NameAttrib")
-        && let Some(obj) = stack_obj
-    {
-        let mut out = text.clone();
-        let mut from = 0;
-        while let Some(at) = out
-            .get(from..)
-            .and_then(|s| s.find("$NameAttrib"))
-            .map(|i| i + from)
-        {
-            let (n, _, end) = parse_token_numbers(out.as_bytes(), at + "$NameAttrib".len());
-            if let Ok(idx) = usize::try_from(n)
-                && let Some(&attr_val) = obj.attributes.get(idx)
-                && let Ok(oid) = u16::try_from(attr_val)
-                && let Some(target) = world.objects.get(&oid)
-                && let Some(name) = catalog_display_name(target.guid, world, index, catalog, faces)
-            {
-                out.replace_range(at..end, &name);
-                from = at + name.len();
-            } else {
-                from = at + "$NameAttrib".len();
-            }
-        }
-        text = out;
-    }
-    if text.contains("$NameLocal") {
-        let mut out = text.clone();
-        let mut from = 0;
-        while let Some(at) = out
-            .get(from..)
-            .and_then(|s| s.find("$NameLocal"))
-            .map(|i| i + from)
-        {
-            let (n, _, end) = parse_token_numbers(out.as_bytes(), at + "$NameLocal".len());
-            if let Ok(idx) = usize::try_from(n)
-                && idx < locals.len()
-                && let Ok(oid) = u16::try_from(locals[idx])
-                && let Some(target) = world.objects.get(&oid)
-                && let Some(name) = catalog_display_name(target.guid, world, index, catalog, faces)
-            {
-                out.replace_range(at..end, &name);
-                from = at + name.len();
-            } else {
-                from = at + "$NameLocal".len();
-            }
-        }
-        text = out;
+    // Pass 7: `$NameAttrib:N` (`0x44c330`).
+    if let Some(obj) = stack_obj {
+        text = local_pass(text, "$NameAttrib", |n, _| {
+            let Some(name) = usize::try_from(n)
+                .ok()
+                .and_then(|idx| obj.attributes.get(idx))
+                .and_then(|&attr_val| u16::try_from(attr_val).ok())
+                .filter(|&oid| oid > 0)
+                .and_then(|oid| world.objects.get(&oid))
+                .and_then(|target| display_name(target.guid))
+            else {
+                return LocalAction::Keep;
+            };
+            LocalAction::Replace(name)
+        });
     }
 
-    // Pass 6: `$NeighborLocal:N` (`0x44c590`).
-    if text.contains("$NeighborLocal") {
-        let mut out = text.clone();
-        let mut from = 0;
-        while let Some(at) = out
-            .get(from..)
-            .and_then(|s| s.find("$NeighborLocal"))
-            .map(|i| i + from)
-        {
-            let (n, _, end) = parse_token_numbers(out.as_bytes(), at + "$NeighborLocal".len());
-            if let Ok(idx) = usize::try_from(n)
-                && idx < locals.len()
-                && let Some(rec) = world.neighbors.get(locals[idx])
-            {
-                *portrait_guid = Some(rec.guid);
-                if let Some(name) = catalog_display_name(rec.guid, world, index, catalog, faces) {
-                    out.replace_range(at..end, &name);
-                    from = at + name.len();
-                    continue;
-                }
-            }
-            from = at + "$NeighborLocal".len();
-        }
-        text = out;
-    }
+    // Pass 8: `$NameLocal:N` (`0x44c3ff`).
+    text = local_pass(text, "$NameLocal", |n, _| {
+        let Some(name) = in_locals(n, locals.len())
+            .and_then(|idx| u16::try_from(locals[idx]).ok())
+            .filter(|&oid| oid > 0)
+            .and_then(|oid| world.objects.get(&oid))
+            .and_then(|target| display_name(target.guid))
+        else {
+            return LocalAction::Keep;
+        };
+        LocalAction::Replace(name)
+    });
 
-    // Pass 7: `$Neighbor` (`0x44c65f`).
+    // Pass 9: `$TokenNameLocal:N` (`0x44c490..0x44c590`): caller person's
+    // inventory item at index `locals[N]` resolves its catalog display name.
+    text = local_pass(text, "$TokenNameLocal", |n, _| {
+        let Some(idx) = in_locals(n, locals.len()) else {
+            return LocalAction::Keep;
+        };
+        let Some(person) = caller_obj.and_then(|o| o.person.as_ref()) else {
+            return LocalAction::Keep;
+        };
+        let neighbor_id = person.data.get(31).copied().unwrap_or(0);
+        let Some(inventory) = world
+            .neighbors
+            .inventories
+            .iter()
+            .find(|inv| inv.neighbor == neighbor_id)
+        else {
+            return LocalAction::Keep;
+        };
+        let guid = usize::try_from(locals[idx])
+            .ok()
+            .and_then(|slot| inventory.items.get(slot))
+            .map_or(0, |item| item.guid);
+        if catalog.object(guid).is_none() && !world.characters.made.contains_key(&guid) {
+            return LocalAction::Keep;
+        }
+        match display_name(guid) {
+            Some(name) => LocalAction::Replace(name),
+            None => LocalAction::Keep,
+        }
+    });
+
+    // Pass 10: `$NeighborLocal:N` (`0x44c590..0x44c65a` -> `0x4e9c46`). Does
+    // NOT write `portrait_guid` (`[ebp+0x14]`), terminates the pass (`0x44c616`)
+    // when a resolved neighbor's type is not in the person-type table, and
+    // joins the person's catalog name with their family surname (`0x4ea662`
+    // word 61 -> `0x425d69` -> `" " + family.name` at `0x4e9cd0..0x4e9d40`).
+    text = local_pass(text, "$NeighborLocal", |n, _| {
+        let Some(idx) = in_locals(n, locals.len()) else {
+            return LocalAction::Keep;
+        };
+        let Some(rec) = world.neighbors.get(locals[idx]) else {
+            return LocalAction::Keep;
+        };
+        if !is_listed_person(rec.guid, world, catalog) {
+            return LocalAction::Stop;
+        }
+        let Some(mut full_name) = display_name(rec.guid) else {
+            return LocalAction::Keep;
+        };
+        let fam_id = i32::from(
+            crate::household::person_data_for_guid(world, rec.guid)
+                .and_then(|d| d.get(61).copied())
+                .unwrap_or(0),
+        );
+        if let Some(fam) = families.and_then(|f| f.get(&fam_id)) {
+            full_name.push(' ');
+            full_name.push_str(&fam.name);
+        }
+        LocalAction::Replace(full_name)
+    });
+
+    // Pass 11: `$Neighbor` (`0x44c65f`). Runs after `$Object` and
+    // `$NeighborLocal`, so it overwrites `portrait_guid` and matches any
+    // `$NeighborLocal` prefix left unresolved by Pass 10.
     if text.contains("$Neighbor")
         && let Some(rec) = neighbor_rec
     {
         *portrait_guid = Some(rec.guid);
-        if let Some(name) = catalog_display_name(rec.guid, world, index, catalog, faces) {
+        if let Some(name) = display_name(rec.guid) {
             text = replace_token_safe(&text, "$Neighbor", &name);
         }
     }
 
-    // Pass 8: `$FameTitleLocal:N` and `$Grade`.
-    if text.contains("$FameTitleLocal")
-        && let Some(fame) = fame
-    {
-        let mut out = text.clone();
-        let mut from = 0;
-        while let Some(at) = out
-            .get(from..)
-            .and_then(|s| s.find("$FameTitleLocal"))
-            .map(|i| i + from)
-        {
-            let (n, _, end) = parse_token_numbers(out.as_bytes(), at + "$FameTitleLocal".len());
-            if let Ok(idx) = usize::try_from(n)
-                && idx < locals.len()
-            {
-                let title = fame.level_title(locals[idx]);
-                if !title.is_empty() {
-                    out.replace_range(at..end, title);
-                    from = at + title.len();
-                    continue;
-                }
-            }
-            from = at + "$FameTitleLocal".len();
-        }
-        text = out;
-    }
+    // Pass 12: `$CatalogLocal:N` (`0x44c6ea..0x44c795`): catalog description
+    // (`0x4573de`, `CTSS` slot 2 / `CATS` first C-string), writing `""` as-is.
+    text = local_pass(text, "$CatalogLocal", |n, _| {
+        let Some(target) = in_locals(n, locals.len())
+            .and_then(|idx| u16::try_from(locals[idx]).ok())
+            .filter(|&oid| oid > 0)
+            .and_then(|oid| world.objects.get(&oid))
+        else {
+            return LocalAction::Keep;
+        };
+        LocalAction::Replace(catalog_description(target.guid, world, index, catalog))
+    });
+
+    // Pass 13: `$FameTitleLocal:N` (`0x44c797..0x44c85c`): `0x405241` maps
+    // `0..=10` to `fame.iff STR# 1[1..=11]` and anything else to `""`,
+    // unconditionally replacing the token whenever `N` is in locals range.
+    text = local_pass(text, "$FameTitleLocal", |n, _| {
+        let Some(idx) = in_locals(n, locals.len()) else {
+            return LocalAction::Keep;
+        };
+        let title = fame.map_or("", |f| f.dialog_title(locals[idx]));
+        LocalAction::Replace(title.to_owned())
+    });
 
     // Lazily load `work.iff` careers only if a `$Grade` or `$Job*` token is present
     // and the caller did not supply a cached `&Careers`.
@@ -1200,109 +1263,68 @@ fn format_dialog_text(
     };
     let careers_ref = careers.or(loaded_careers.as_ref());
 
-    // `$Grade:N` (`0x44c861..0x44c8c4`): parses `:N`, validates `0 <= N < locals.len()`,
-    // passes the parsed index `N` directly to `0x4034ce` (`Careers::grade`), and
-    // consumes the full token including `:N`.
-    if text.contains("$Grade")
-        && let Some(c) = careers_ref
-    {
-        let mut out = text.clone();
-        let mut from = 0;
-        while let Some(at) = out
-            .get(from..)
-            .and_then(|s| s.find("$Grade"))
-            .map(|i| i + from)
-        {
-            let (n, _, end) = parse_token_numbers(out.as_bytes(), at + "$Grade".len());
-            if let Ok(idx) = usize::try_from(n)
-                && idx < locals.len()
-            {
-                let grade = c.grade(n as i16);
-                if !grade.is_empty() {
-                    out.replace_range(at..end, grade);
-                    from = at + grade.len();
-                    continue;
-                }
-            }
-            from = at + "$Grade".len();
-        }
-        text = out;
-    }
+    // Pass 14: `$Grade:N` (`0x44c861..0x44c8c4`): validates `0 <= N < locals.len()`,
+    // passes `N` directly to `0x4034ce` (`Careers::grade`), and unconditionally
+    // replaces the token (including `""` when past table end or table missing).
+    text = local_pass(text, "$Grade", |n, _| {
+        let Some(idx) = in_locals(n, locals.len()) else {
+            return LocalAction::Keep;
+        };
+        let grade = careers_ref.map_or("", |c| c.grade(idx as i16));
+        LocalAction::Replace(grade.to_owned())
+    });
 
-    // Pass 9: `$TimeLocal:N` (`0x44c8c4`).
-    if text.contains("$TimeLocal") {
-        let mut out = text.clone();
-        let mut from = 0;
-        while let Some(at) = out
-            .get(from..)
-            .and_then(|s| s.find("$TimeLocal"))
-            .map(|i| i + from)
-        {
-            let (n, _, end) = parse_token_numbers(out.as_bytes(), at + "$TimeLocal".len());
-            if let Ok(idx) = usize::try_from(n)
-                && idx < locals.len()
-                && (0..24).contains(&locals[idx])
-            {
-                let formatted = format_hour(locals[idx]);
-                out.replace_range(at..end, &formatted);
-                from = at + formatted.len();
-            } else {
-                from = at + "$TimeLocal".len();
-            }
+    // Pass 15: `$TimeLocal:N` (`0x44c8c4..0x44c965`).
+    text = local_pass(text, "$TimeLocal", |n, _| {
+        let Some(idx) = in_locals(n, locals.len()) else {
+            return LocalAction::Keep;
+        };
+        if (0..24).contains(&locals[idx]) {
+            LocalAction::Replace(format_hour(locals[idx]))
+        } else {
+            LocalAction::Keep
         }
-        text = out;
-    }
+    });
 
-    // Pass 10: `$JobOffer`, `$JobDesc`, `$Job` (`0x44c966`).
+    // Passes 16..18: `$JobOffer`, `$JobDesc`, `$Job` (`0x44c966..0x44cadf`).
     if let Some(c) = careers_ref
         && let Some(person) = caller_obj.and_then(|o| o.person.as_ref())
     {
         let default_career = person.data.get(56).copied().unwrap_or(0);
         let default_level = i32::from(person.data.get(57).copied().unwrap_or(0));
         let female = (person.data.get(65).copied().unwrap_or(0) & 1) != 0;
+        let mut stored_level: Option<i32> = None;
         for token in ["$JobOffer", "$JobDesc", "$Job"] {
-            if !text.contains(token) {
-                continue;
-            }
-            let mut out = text.clone();
-            let mut from = 0;
-            while let Some(at) = out
-                .get(from..)
-                .and_then(|s| s.find(token))
-                .map(|i| i + from)
-            {
-                let (n1, n2, end) = parse_token_numbers(out.as_bytes(), at + token.len());
-                // 0x44c9c4..0x44ca23: use the caller's career & level whenever
-                // EITHER suffix is absent (`-1`); only when BOTH suffixes are
-                // present read `(locals[n1], locals[n2])` (leaving unmatched if
-                // either index is out of range).
-                let resolved = if n1 == -1 || n2 == -1 {
-                    Some((default_career, default_level))
-                } else if let (Ok(i1), Ok(i2)) = (usize::try_from(n1), usize::try_from(n2))
-                    && i1 < locals.len()
-                    && i2 < locals.len()
-                {
-                    Some((locals[i1], i32::from(locals[i2])))
+            text = local_pass(text, token, |n1, n2| {
+                // 0x44c9c4..0x44ca23: if both suffixes are present and both are
+                // valid local indices, use `(locals[n1], locals[n2])`; if both
+                // are present but not both in range, career is `0` and level
+                // reuses the last stored level; if either suffix is absent (`-1`),
+                // use the caller person's career and level.
+                let (career_id, level) = if n1 != -1 && n2 != -1 {
+                    if let (Some(i1), Some(i2)) =
+                        (in_locals(n1, locals.len()), in_locals(n2, locals.len()))
+                    {
+                        (locals[i1], Some(i32::from(locals[i2])))
+                    } else {
+                        (0, stored_level)
+                    }
                 } else {
-                    None
+                    (default_career, Some(default_level))
                 };
-                let replacement = resolved.and_then(|(career_id, level)| match token {
-                    "$JobOffer" => c
-                        .offer(career_id)
-                        .or_else(|| c.title(career_id, level, female)),
-                    "$JobDesc" => c.description(career_id, level),
-                    _ => c.title(career_id, level, female),
-                });
-                if let Some(rep) = replacement
-                    && !rep.is_empty()
-                {
-                    out.replace_range(at..end, rep);
-                    from = at + rep.len();
-                } else {
-                    from = at + token.len();
+                if level.is_some() {
+                    stored_level = level;
                 }
-            }
-            text = out;
+                let replacement = level.and_then(|lvl| match token {
+                    "$JobOffer" => c.dialog_offer(career_id, lvl, female),
+                    "$JobDesc" => c.dialog_description(career_id, lvl),
+                    _ => c.dialog_title(career_id, lvl, female),
+                });
+                match replacement {
+                    Some(rep) => LocalAction::Replace(rep.to_owned()),
+                    None => LocalAction::Keep,
+                }
+            });
         }
     }
 
@@ -1327,11 +1349,41 @@ pub fn format_text(
         index,
         catalog,
         ctx.faces,
+        ctx.character_names,
         ctx.careers,
         ctx.fame,
         ctx.families,
         &mut ignored,
     )
+}
+
+/// Loads `STR# 301` in 1.91 US English loader order (`0x47028b`, `0x46ffcc`),
+/// falling back to legacy `\0CST 301` (`^...^`-delimited strings at
+/// `0x4702c7`, `0x470178..0x470209`) when `STR# 301` is absent.
+fn load_dialog_strings(iff: &Iff) -> Result<Option<Vec<String>>> {
+    if let Some(chunk) = iff.get(b"STR#", STRINGS) {
+        let table = StringTable::parse_chunk(iff.data(chunk), iff.resource_flags(chunk))
+            .map_err(Error::Format)?;
+        return Ok(Some(loaded_us_english(&table.entries)));
+    }
+    if let Some(chunk) = iff.get(b"\0CST", STRINGS) {
+        let data = iff.data(chunk);
+        let mut entries = Vec::new();
+        let mut start: Option<usize> = None;
+        for (i, &b) in data.iter().enumerate() {
+            if b == b'^' {
+                if let Some(s) = start.take() {
+                    let raw = &data[s..i];
+                    let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+                    entries.push(sims_formats::strings::decode(&raw[..end], US_ENGLISH));
+                } else {
+                    start = Some(i + 1);
+                }
+            }
+        }
+        return Ok(Some(entries));
+    }
+    Ok(None)
 }
 
 impl Message {
@@ -1513,7 +1565,8 @@ impl Message {
             .last()
             .and_then(|f| u16::try_from(f.code_owner_type).ok())
             .and_then(|t| world.types.get(&t))
-            .and_then(|&guid| catalog.object(guid))
+            .map(|&guid| world.characters.definition(guid))
+            .and_then(|guid| catalog.object(guid))
             .and_then(|o| index.resources.get(o.resource))
         else {
             return Ok(None);
@@ -1527,8 +1580,14 @@ impl Message {
         // 0x457d3b: when operand 6 is 0 (or yields an empty title), fall back
         // to the caller object's localized catalog display name (`CTSS[0]`).
         if msg.title.is_empty()
-            && let Some(caller_name) =
-                catalog_display_name(caller_obj.guid, world, index, catalog, ctx.faces)
+            && let Some(caller_name) = catalog_display_name(
+                caller_obj.guid,
+                world,
+                index,
+                catalog,
+                ctx.faces,
+                ctx.character_names,
+            )
         {
             msg.title = caller_name;
         }
@@ -1544,6 +1603,7 @@ impl Message {
                 index,
                 catalog,
                 ctx.faces,
+                ctx.character_names,
                 ctx.careers,
                 ctx.fame,
                 ctx.families,
@@ -1557,6 +1617,7 @@ impl Message {
             index,
             catalog,
             ctx.faces,
+            ctx.character_names,
             ctx.careers,
             ctx.fame,
             ctx.families,
@@ -1569,6 +1630,7 @@ impl Message {
             index,
             catalog,
             ctx.faces,
+            ctx.character_names,
             ctx.careers,
             ctx.fame,
             ctx.families,
@@ -1615,11 +1677,10 @@ impl Message {
                         .and_then(|g| resolve_person_portrait(g, world, index, catalog, ctx.faces));
                 }
                 4 => {
-                    if let Some(chunk) = iff.get(b"STR#", STRINGS)
-                        && let Ok(table) = StringTable::parse(iff.data(chunk))
+                    if let Ok(Some(entries)) = load_dialog_strings(&iff)
                         && let Some(op1_str) = usize::from(dialog.operands[1])
                             .checked_sub(1)
-                            .and_then(|i| table.get(i, 1))
+                            .and_then(|i| entries.get(i))
                             .filter(|s| !s.is_empty())
                     {
                         let mut ignored = None;
@@ -1630,6 +1691,7 @@ impl Message {
                             index,
                             catalog,
                             ctx.faces,
+                            ctx.character_names,
                             ctx.careers,
                             ctx.fame,
                             ctx.families,
@@ -1669,14 +1731,11 @@ impl Message {
         caller: u16,
         operands: &[u8; 8],
     ) -> Result<Option<Self>> {
-        let table = match iff.get(b"STR#", STRINGS) {
-            Some(chunk) => Some(StringTable::parse(iff.data(chunk)).map_err(Error::Format)?),
-            None => None,
-        };
+        let entries = load_dialog_strings(iff)?;
         let entry = |n: u8| {
             usize::from(n)
                 .checked_sub(1)
-                .and_then(|i| table.as_ref()?.get(i, 1))
+                .and_then(|i| entries.as_ref()?.get(i).map(String::as_str))
                 .filter(|s| !s.is_empty())
         };
         let text = |n: u8, default: &str| entry(n).unwrap_or(default).to_owned();
@@ -5691,6 +5750,796 @@ mod tests {
         assert!(
             white_pixels > 10,
             "Save Card description should draw white ink on black fill"
+        );
+    }
+
+    /// Builds a clean-room synthetic `STR#` / `CTSS` version -3 chunk from `(language, text)` pairs.
+    fn synthetic_str_table(entries: &[(u8, &str)]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&(-3i16).to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        for &(lang, text) in entries {
+            out.push(lang);
+            out.extend_from_slice(text.as_bytes());
+            out.push(0);
+            out.push(0); // empty comment
+        }
+        out
+    }
+
+    /// Builds a minimal synthetic `OBJD` payload with `guid`, `kind`, and `ctss_id`.
+    fn synthetic_objd(guid: u32, kind: u16, ctss_id: u16) -> Vec<u8> {
+        let mut data = vec![0u8; 0x60];
+        data[0x12..0x14].copy_from_slice(&kind.to_le_bytes());
+        data[0x1e..0x22].copy_from_slice(&guid.to_le_bytes());
+        data[0x52..0x54].copy_from_slice(&ctss_id.to_le_bytes());
+        data
+    }
+
+    /// Builds an in-memory `Index` + `Catalog` from `(filename, iff_bytes)` pairs
+    /// without touching the filesystem.
+    fn synthetic_catalog(files: &[(&str, Vec<u8>)]) -> (Index, Catalog) {
+        let mut map = std::collections::BTreeMap::new();
+        for (name, bytes) in files {
+            map.insert((*name).to_owned(), bytes.clone());
+        }
+        let mut index = Index {
+            root: std::path::PathBuf::new(),
+            mounts: Vec::new(),
+            resources: Vec::new(),
+            diagnostics: Vec::new(),
+        };
+        index.add_character_files(&map).expect("inline index");
+        let mut objects = Vec::new();
+        let mut by_guid = std::collections::BTreeMap::new();
+        for (res_idx, res) in index.resources.iter().enumerate() {
+            let iff = Iff::parse(res.read().expect("read inline")).expect("parse inline iff");
+            for chunk in &iff.chunks {
+                if &chunk.tag == b"OBJD" {
+                    let data = iff.data(chunk);
+                    let kind = u16::from_le_bytes([data[0x12], data[0x13]]);
+                    let guid = u32::from_le_bytes([data[0x1e], data[0x1f], data[0x20], data[0x21]]);
+                    let slot = objects.len();
+                    objects.push(sims_content::Object {
+                        guid,
+                        resource: res_idx,
+                        chunk: chunk.id,
+                        kind,
+                        master: 0,
+                    });
+                    by_guid.insert(guid, slot);
+                }
+            }
+        }
+        let catalog = Catalog {
+            global: 0,
+            objects,
+            by_guid,
+            semi_globals: std::collections::BTreeMap::new(),
+            diagnostics: Vec::new(),
+        };
+        (index, catalog)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn synthetic_person_obj(
+        id: u16,
+        guid: u32,
+        neighbor_id: i16,
+        career: i16,
+        level: i16,
+        female: bool,
+        stack_object: i16,
+        locals: Vec<i16>,
+        code_owner_type: i16,
+    ) -> sims_sim::Object {
+        let mut obj = crate::house::tests::object(id, guid, 0, 0);
+        let mut data = vec![0i16; 88];
+        data[31] = neighbor_id;
+        data[56] = career;
+        data[57] = level;
+        data[65] = i16::from(female);
+        let idle = sims_formats::saved_objects::Interaction {
+            join: 0,
+            uid: 0,
+            caller: 0,
+            target: 0,
+            icon: 0,
+            table_index: -1,
+            args: [0; 4],
+            priority: 0,
+            action: 0,
+            attenuation: 0.0,
+            flags: 0,
+        };
+        obj.person = Some(Box::new(sims_formats::saved_objects::Person {
+            animation_events: 0,
+            engaged: 0,
+            appearance: Default::default(),
+            accessories: Vec::new(),
+            animations: Default::default(),
+            routing_state: 0,
+            floats: [0.0; 9],
+            previous_motives: [0.0; 16],
+            motives: [0.0; 16],
+            data,
+            routing_frames: 0,
+            active: idle.clone(),
+            last: idle,
+            queue: Vec::new(),
+            object_uses: Vec::new(),
+            motive_deltas: Vec::new(),
+        }));
+        obj.stack.push(sims_formats::saved_objects::Frame {
+            stack_object,
+            tree: 4096,
+            node: 0,
+            parameters: Default::default(),
+            locals: locals.into(),
+            primitive_state: 0,
+            code_owner_type,
+        });
+        obj
+    }
+
+    #[test]
+    fn format_dialog_text_matches_191_all_passes_order_empty_strings_and_portraits() {
+        const GUID_CALLER: u32 = 0x1100_0001;
+        const GUID_PROP: u32 = 0x1100_0002;
+        const GUID_TOKEN: u32 = 0x1100_0003;
+        const GUID_LEGACY_CATS: u32 = 0x1100_0004;
+        const GUID_EMPTY_DESC: u32 = 0x1100_0005;
+        const GUID_NEIGHBOR_A: u32 = 0x1100_0006;
+        const GUID_NEIGHBOR_B: u32 = 0x1100_0007;
+        const GUID_UNLISTED: u32 = 0x1100_0008;
+        const GUID_MADE: u32 = 0x1100_0099;
+
+        let make_iff = |chunks: &[sims_formats::iff::ChunkData]| {
+            sims_formats::iff::write(chunks).expect("write iff")
+        };
+        let chunk =
+            |tag: [u8; 4], id: u16, label: &str, data: Vec<u8>| sims_formats::iff::ChunkData {
+                tag,
+                id,
+                flags: 0x10,
+                label: label.to_owned(),
+                data,
+            };
+
+        // Caller person file also serves as code owner with a multi-run STR# 301
+        // (testing 1.91 loader order: second US English run inserts at the front!).
+        let caller_iff = make_iff(&[
+            chunk(
+                *b"OBJD",
+                100,
+                "caller_obj",
+                synthetic_objd(GUID_CALLER, 2, 200),
+            ),
+            chunk(
+                *b"CTSS",
+                200,
+                "",
+                synthetic_str_table(&[(1, "River"), (1, "Traveler bio")]),
+            ),
+            chunk(
+                *b"STR#",
+                STRINGS,
+                "",
+                synthetic_str_table(&[
+                    (1, "OLD_1"),
+                    (2, "NON_US"),
+                    (1, "Btn:$TokenNameLocal:0"),
+                    (1, "Title:$CatalogLocal:1|$FameTitleLocal:2|$Grade:3"),
+                    (1, "Body:$Object/$NeighborLocal:4/$JobOffer/$JobDesc/$Job"),
+                    (1, "gz 17"),
+                ]),
+            ),
+        ]);
+        // Prop object with CTSS name + description.
+        let prop_iff = make_iff(&[
+            chunk(*b"OBJD", 101, "prop_obj", synthetic_objd(GUID_PROP, 4, 201)),
+            chunk(
+                *b"CTSS",
+                201,
+                "",
+                synthetic_str_table(&[(1, "Stone Lantern"), (1, "Warm glow on dusk paths.")]),
+            ),
+        ]);
+        // Inventory token object.
+        let token_iff = make_iff(&[
+            chunk(
+                *b"OBJD",
+                102,
+                "token_obj",
+                synthetic_objd(GUID_TOKEN, 4, 202),
+            ),
+            chunk(
+                *b"CTSS",
+                202,
+                "",
+                synthetic_str_table(&[(1, "Pocket Compass"), (1, "Points north.")]),
+            ),
+        ]);
+        // Legacy CATS object: first C-string is description, second is name (`0x40631f..0x406352`).
+        let legacy_iff = make_iff(&[
+            chunk(
+                *b"OBJD",
+                103,
+                "legacy_obj",
+                synthetic_objd(GUID_LEGACY_CATS, 4, 203),
+            ),
+            chunk(
+                *b"CATS",
+                203,
+                "",
+                b"Legacy description.\0Legacy Name\0".to_vec(),
+            ),
+        ]);
+        // Object with name and empty description (writes `""` for `$CatalogLocal`).
+        let empty_desc_iff = make_iff(&[
+            chunk(
+                *b"OBJD",
+                104,
+                "empty_desc_obj",
+                synthetic_objd(GUID_EMPTY_DESC, 4, 204),
+            ),
+            chunk(
+                *b"CTSS",
+                204,
+                "",
+                synthetic_str_table(&[(1, "Plain Crate"), (1, "")]),
+            ),
+        ]);
+        // Two listed neighbors (OBJD kind 2) and one non-person object (kind 4).
+        let neighbor_a_iff = make_iff(&[
+            chunk(
+                *b"OBJD",
+                105,
+                "nb_a",
+                synthetic_objd(GUID_NEIGHBOR_A, 2, 205),
+            ),
+            chunk(*b"CTSS", 205, "", synthetic_str_table(&[(1, "Sage")])),
+        ]);
+        let neighbor_b_iff = make_iff(&[
+            chunk(
+                *b"OBJD",
+                106,
+                "nb_b",
+                synthetic_objd(GUID_NEIGHBOR_B, 2, 206),
+            ),
+            chunk(*b"CTSS", 206, "", synthetic_str_table(&[(1, "Pine")])),
+        ]);
+        let unlisted_iff = make_iff(&[
+            chunk(
+                *b"OBJD",
+                107,
+                "unlisted",
+                synthetic_objd(GUID_UNLISTED, 4, 207),
+            ),
+            chunk(*b"CTSS", 207, "", synthetic_str_table(&[(1, "Statue")])),
+        ]);
+
+        let (index, catalog) = synthetic_catalog(&[
+            ("caller.iff", caller_iff),
+            ("prop.iff", prop_iff),
+            ("token.iff", token_iff),
+            ("legacy.iff", legacy_iff),
+            ("empty_desc.iff", empty_desc_iff),
+            ("nb_a.iff", neighbor_a_iff),
+            ("nb_b.iff", neighbor_b_iff),
+            ("unlisted.iff", unlisted_iff),
+        ]);
+
+        let mut world = World::empty();
+        world.types.insert(1, GUID_CALLER);
+        // Objects: 10 = caller (female, career 1 level 0), 20 = prop (attrs=[30, 77]),
+        // 30 = legacy CATS, 40 = empty desc, 50 = runtime-made character.
+        let mut prop = crate::house::tests::object(20, GUID_PROP, 0, 0);
+        prop.attributes = vec![30, 77];
+        world.objects.insert(20, prop);
+        world
+            .objects
+            .insert(30, crate::house::tests::object(30, GUID_LEGACY_CATS, 0, 0));
+        world
+            .objects
+            .insert(40, crate::house::tests::object(40, GUID_EMPTY_DESC, 0, 0));
+        world
+            .objects
+            .insert(50, crate::house::tests::object(50, GUID_MADE, 0, 0));
+        world.characters.made.insert(
+            GUID_MADE,
+            sims_sim::characters::Character {
+                template: GUID_CALLER,
+                file: 1,
+                strings: Default::default(),
+            },
+        );
+
+        // Neighbors: slot 1 = caller (id 1), slot 2 = Sage (id 2, fam 7),
+        // slot 3 = Pine (id 3, fam 8), slot 4 = unlisted non-person (id 4).
+        let make_nb = |id: i16, guid: u32, fam: i16| {
+            let mut data = vec![0i16; 88];
+            data[61] = fam;
+            sims_sim::neighbors::Neighbor {
+                id,
+                guid,
+                revision: 0,
+                friends: 0,
+                stale: false,
+                data,
+                relationships: Vec::new(),
+            }
+        };
+        world.neighbors.slots = vec![
+            Some(make_nb(1, GUID_CALLER, 7)),
+            Some(make_nb(2, GUID_NEIGHBOR_A, 7)),
+            Some(make_nb(3, GUID_NEIGHBOR_B, 8)),
+            Some(make_nb(4, GUID_UNLISTED, 7)),
+        ];
+        // Caller's inventory (neighbor 1): item 0 = Pocket Compass.
+        world
+            .neighbors
+            .inventories
+            .push(sims_sim::neighbors::Inventory {
+                neighbor: 1,
+                items: vec![sims_sim::neighbors::Item {
+                    kind: 0,
+                    guid: GUID_TOKEN,
+                    count: 1,
+                }],
+            });
+
+        // Locals:
+        // [0] = 0 (inventory slot 0 -> Pocket Compass)
+        // [1] = 20 (prop -> "Warm glow on dusk paths.")
+        // [2] = 1 (fame rank 1 -> "Tier 1")
+        // [3] = 7 (family id 7 -> assets 4200; also grade index 3 -> out of table -> "")
+        // [4] = 2 (neighbor 2 -> Sage)
+        // [5] = 4 (unlisted neighbor 4 -> breaks $NeighborLocal!)
+        // [6] = 3 (neighbor 3 -> Pine)
+        // [7] = 30 (legacy CATS object)
+        // [8] = 40 (empty desc object)
+        // [9] = 99 (out-of-range fame rank -> "")
+        // [10] = 50 (made character object)
+        // [11] = 2 (career 2)
+        // [12] = 0 (level 0)
+        // [13] = 0 (career 0 for stored-level test)
+        let locals = vec![0, 20, 1, 7, 2, 4, 3, 30, 40, 99, 50, 2, 0, 0];
+        let caller = synthetic_person_obj(10, GUID_CALLER, 1, 1, 0, true, 20, locals, 1);
+        world.objects.insert(10, caller);
+
+        let mut careers = Careers::default();
+        let make_level = |carr_title: &str| sims_formats::career::Level {
+            values: [0; 21],
+            strings: [
+                carr_title.to_owned(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+            ],
+        };
+        careers.insert(0, vec![make_level("Zero L0"), make_level("Zero L1")]);
+        careers.insert(1, vec![make_level("C1 L0"), make_level("C1 L1")]);
+        careers.insert_offers(1, ["Offer M".into(), "Offer F".into()]);
+        careers.insert_titles(
+            1,
+            vec![
+                ["Lead M".into(), "Lead F".into()],
+                ["Chief M".into(), "Chief F".into()],
+            ],
+        );
+        careers.insert_descriptions(1, vec!["Sort forms.".into(), String::new()]);
+        // Career 2: male-only offer, no STR# title table (falls back to CARR strings[0]).
+        careers.insert(2, vec![make_level("Carr Fallback")]);
+        careers.insert_offers(2, ["Male Only Offer".into(), String::new()]);
+        careers.insert_grades(vec!["A+".into(), "A".into(), "B".into()]);
+
+        let fame_panel: Vec<String> = std::iter::once("Fame".to_owned())
+            .chain((0..=10).map(|i| format!("Tier {i}")))
+            .collect();
+        let fame = Fame::from_tables(&fame_panel, &[], &[], &[]);
+
+        let mut families = std::collections::BTreeMap::new();
+        families.insert(
+            7,
+            FamilyInfo {
+                name: "Cedar".into(),
+                assets: 4200,
+            },
+        );
+        families.insert(
+            8,
+            FamilyInfo {
+                name: String::new(),
+                assets: 100,
+            },
+        );
+        let mut char_names = std::collections::BTreeMap::new();
+        char_names.insert(GUID_MADE, "Acorn".into());
+
+        let ctx = DialogContext {
+            character_names: Some(&char_names),
+            careers: Some(&careers),
+            fame: Some(&fame),
+            families: Some(&families),
+            ..Default::default()
+        };
+
+        // 1. `$TokenNameLocal`, `$CatalogLocal` (CTSS, CATS, empty desc), `$NameAttrib`, `$Attrib`, `$NameLocal` (including made character).
+        assert_eq!(
+            format_text(
+                "tok=$TokenNameLocal:0 miss=$TokenNameLocal:9 cat=$CatalogLocal:1 cats=$CatalogLocal:7 empty=$CatalogLocal:8 na=$NameAttrib:0 a=$Attrib:1 nl=$NameLocal:7 made=$NameLocal:10",
+                10,
+                &world,
+                &index,
+                &catalog,
+                &ctx,
+            ),
+            "tok=Pocket Compass miss=$TokenNameLocal:9 cat=Warm glow on dusk paths. cats=Legacy description. empty= na=Legacy Name a=77 nl=Legacy Name made=Acorn"
+        );
+
+        // 2. `$FameTitleLocal` & `$Grade`: out-of-range values write `""` (not raw token or level 1);
+        //    adjacent empty `$Grade:3$Grade:0` follows 1.91 `inc` rescanning (`0x44c8b6`).
+        assert_eq!(
+            format_text(
+                "f1=$FameTitleLocal:2 fbad=$FameTitleLocal:9 fout=$FameTitleLocal:99 g0=$Grade:0 gpast=$Grade:3 gout=$Grade:99 adj=$Grade:3$Grade:0",
+                10,
+                &world,
+                &index,
+                &catalog,
+                &ctx,
+            ),
+            "f1=Tier 1 fbad= fout=$FameTitleLocal:99 g0=A+ gpast= gout=$Grade:99 adj=$Grade:0"
+        );
+        // Even with `fame: None` and `careers: None`, in-range `$FameTitleLocal` and `$Grade` replace with `""`.
+        let empty_ctx = DialogContext::default();
+        assert_eq!(
+            format_text(
+                "[$FameTitleLocal:2][$Grade:0]",
+                10,
+                &world,
+                &index,
+                &catalog,
+                &empty_ctx,
+            ),
+            "[][]"
+        );
+
+        // 3. `$JobOffer` (female vs male fallback, never falls back to title), `$JobDesc` (empty writes `""`),
+        //    `$Job` (female title, CARR strings[0] fallback, and out-of-range dual suffixes reusing `stored_level` on career 0).
+        assert_eq!(
+            format_text(
+                "off=$JobOffer off2=$JobOffer:11:12 desc=$JobDesc job=$Job job2=$Job:11:12 reuse=$Job:99:99",
+                10,
+                &world,
+                &index,
+                &catalog,
+                &ctx,
+            ),
+            "off=Offer F off2=Male Only Offer desc=Sort forms. job=Lead F job2=Carr Fallback reuse=Zero L0"
+        );
+        // Career with empty offer replaces `$JobOffer` with `""` on a valid
+        // career/level (`0x4035d0`, `0x44cab9`), never leaking into `$Job`;
+        // an invalid career/level leaves `$JobOffer` / `$JobDesc` intact for
+        // Pass 18 (`$Job`) to match when the caller has a valid career.
+        let mut no_offer_careers = careers.clone();
+        no_offer_careers.insert_offers(1, [String::new(), String::new()]);
+        let no_offer_ctx = DialogContext {
+            careers: Some(&no_offer_careers),
+            ..Default::default()
+        };
+        assert_eq!(
+            format_text(
+                "[$JobOffer]|$JobOffer:1:1|$JobDesc:1:1",
+                10,
+                &world,
+                &index,
+                &catalog,
+                &no_offer_ctx
+            ),
+            "[]|Lead FOffer:1:1|Lead FDesc:1:1"
+        );
+        let mut unemployed_world = world.clone();
+        unemployed_world
+            .objects
+            .get_mut(&10)
+            .unwrap()
+            .person
+            .as_mut()
+            .unwrap()
+            .data[56] = 0;
+        assert_eq!(
+            format_text(
+                "$JobOffer:11:12|$JobDesc:1:1",
+                10,
+                &unemployed_world,
+                &index,
+                &catalog,
+                &no_offer_ctx,
+            ),
+            "Male Only Offer|Zero L0Desc:1:1"
+        );
+        // With no career 0 and unemployed caller, invalid `$JobOffer` and `$JobDesc` stay literal.
+        let mut no_zero_careers = no_offer_careers.clone();
+        no_zero_careers.insert(0, Vec::new());
+        let no_zero_ctx = DialogContext {
+            careers: Some(&no_zero_careers),
+            ..Default::default()
+        };
+        assert_eq!(
+            format_text(
+                "$JobOffer|$JobDesc:1:1",
+                10,
+                &unemployed_world,
+                &index,
+                &catalog,
+                &no_zero_ctx,
+            ),
+            "$JobOffer|$JobDesc:1:1"
+        );
+        // Level 1 of career 1 has empty description: `$JobDesc` replaces it with `""`.
+        let mut level1_world = world.clone();
+        level1_world
+            .objects
+            .get_mut(&10)
+            .unwrap()
+            .person
+            .as_mut()
+            .unwrap()
+            .data[57] = 1;
+        assert_eq!(
+            format_text(
+                "[$JobDesc][$Job]",
+                10,
+                &level1_world,
+                &index,
+                &catalog,
+                &ctx
+            ),
+            "[][Chief F]"
+        );
+
+        // 4. `$NeighborLocal` joins catalog name + `" " + family.name` (`0x4e9c46`),
+        //    does NOT write `portrait_guid`, breaks on unlisted person (`0x44c616`),
+        //    and leaves later `$NeighborLocal` tokens intact (where `$Neighbor` can
+        //    match if stack_object is a neighbor).
+        let mut portrait = None;
+        let out = format_dialog_text(
+            "$NeighborLocal:4|$NeighborLocal:5|$NeighborLocal:6",
+            10,
+            &world,
+            &index,
+            &catalog,
+            None,
+            Some(&char_names),
+            Some(&careers),
+            Some(&fame),
+            Some(&families),
+            &mut portrait,
+        );
+        assert_eq!(out, "Sage Cedar|$NeighborLocal:5|$NeighborLocal:6");
+        assert_eq!(
+            portrait, None,
+            "$NeighborLocal must NOT write portrait_guid (0x44c590)"
+        );
+        // Without a matching family in `families`, `$NeighborLocal` omits the surname;
+        // with an empty surname in `families` (`fam 8`), `0x4e9d26` still appends `' '`.
+        let no_fam_ctx = DialogContext {
+            character_names: Some(&char_names),
+            ..Default::default()
+        };
+        assert_eq!(
+            format_text(
+                "$NeighborLocal:4",
+                10,
+                &world,
+                &index,
+                &catalog,
+                &no_fam_ctx
+            ),
+            "Sage"
+        );
+        assert_eq!(
+            format_text("[$NeighborLocal:6]", 10, &world, &index, &catalog, &ctx),
+            "[Pine ]"
+        );
+
+        // `$Object` writes portrait_guid, and `$Neighbor` overwrites it when stack_object is a neighbor.
+        let mut nb_stack_world = world.clone();
+        nb_stack_world.objects.get_mut(&10).unwrap().stack[0].stack_object = 2;
+        // Also insert an object with ID 2 so BOTH `$Object` and `$Neighbor` match!
+        nb_stack_world
+            .objects
+            .insert(2, crate::house::tests::object(2, GUID_PROP, 0, 0));
+        let mut portrait = None;
+        let out = format_dialog_text(
+            "fam=$Family assets=$FamilyAssets:3 left=$FamilyAssets:99 obj=$Object nb=$Neighbor",
+            10,
+            &nb_stack_world,
+            &index,
+            &catalog,
+            None,
+            Some(&char_names),
+            Some(&careers),
+            Some(&fame),
+            Some(&families),
+            &mut portrait,
+        );
+        assert_eq!(
+            out,
+            "fam=Cedar assets=4200 left=CedarAssets:99 obj=Stone Lantern nb=Sage"
+        );
+        assert_eq!(
+            portrait,
+            Some(GUID_NEIGHBOR_A),
+            "$Neighbor runs after $Object and wins portrait_guid"
+        );
+
+        // Empty family name still replaces `$Family` with `""`.
+        nb_stack_world.objects.get_mut(&10).unwrap().stack[0].stack_object = 3;
+        assert_eq!(
+            format_text("[$Family]", 10, &nb_stack_world, &index, &catalog, &ctx),
+            "[]"
+        );
+
+        // 5. Pass-order chaining (`$Me` expanding to `$Local:0` is expanded by Pass 5) + `never_ends` loop guard.
+        let mut chain_names = std::collections::BTreeMap::new();
+        chain_names.insert(GUID_CALLER, "Val=$Local:1".into());
+        let chain_ctx = DialogContext {
+            character_names: Some(&chain_names),
+            ..Default::default()
+        };
+        assert_eq!(
+            format_text("$Me", 10, &world, &index, &catalog, &chain_ctx),
+            "Val=20"
+        );
+        let mut self_ref_names = std::collections::BTreeMap::new();
+        self_ref_names.insert(GUID_CALLER, "loop_$Me".into());
+        let self_ref_ctx = DialogContext {
+            character_names: Some(&self_ref_names),
+            ..Default::default()
+        };
+        assert_eq!(
+            format_text("$Me!", 10, &world, &index, &catalog, &self_ref_ctx),
+            "loop_$Me!"
+        );
+
+        // 6. Full `Message::read_with_context`: multi-run STR# 301 loader order,
+        //    button -> title -> body formatting, and icon mode 4 (`gz 17`).
+        let mut art = art();
+        art.insert(
+            17,
+            Image {
+                width: 16,
+                height: 4,
+                rgba: vec![200; 16 * 4 * 4],
+            },
+        );
+        let mut msg_ctx = DialogContext {
+            character_names: Some(&char_names),
+            art: Some(&art),
+            careers: Some(&careers),
+            fame: Some(&fame),
+            families: Some(&families),
+            ..Default::default()
+        };
+        // STR# 301 loaded_order puts the second US English run first:
+        // [0] = "Btn:$TokenNameLocal:0" (op3 = 1)
+        // [1] = "Title:$CatalogLocal:1|$FameTitleLocal:2|$Grade:3" (op6 = 2)
+        // [2] = "Body:$Object/$NeighborLocal:4/$JobOffer/$JobDesc/$Job" (op2 = 3)
+        // [3] = "gz 17" (op1 = 4, icon mode 4)
+        let record = Dialog {
+            caller: 10,
+            operands: [0, 4, 3, 1, 0, 0, 2, 4 << 1],
+            status: 0,
+        };
+        let labels = Labels::new(vec!["OK".into()]);
+        let msg =
+            Message::read_with_context(&world, &index, &catalog, &labels, &record, &mut msg_ctx)
+                .expect("read_with_context")
+                .expect("dialog message");
+        assert_eq!(msg.buttons, vec!["Btn:Pocket Compass"]);
+        assert_eq!(msg.title, "Title:Warm glow on dusk paths.|Tier 1|");
+        assert_eq!(
+            msg.text,
+            "Body:Stone Lantern/Sage Cedar/Offer F/Sort forms./Lead F"
+        );
+        assert_eq!(
+            msg.icon.as_ref().map(|i| (i.width, i.height)),
+            Some((4, 4)),
+            "mode 4 `gz 17` crops first quarter of 16x4 strip"
+        );
+
+        // 7. Runtime-made character as frame `code_owner_type` resolves through
+        //    `world.characters.definition(guid)` (`Message::read_with_context` does
+        //    not drop the dialog while the VM waits on it).
+        let mut made_owner_world = world.clone();
+        made_owner_world.types.insert(2, GUID_MADE);
+        made_owner_world.objects.get_mut(&10).unwrap().stack[0].code_owner_type = 2;
+        let made_msg = Message::read_with_context(
+            &made_owner_world,
+            &index,
+            &catalog,
+            &labels,
+            &record,
+            &mut msg_ctx,
+        )
+        .expect("read_with_context for made code owner")
+        .expect("modal owned by runtime-made character must still render");
+        assert_eq!(made_msg.buttons, vec!["Btn:Pocket Compass"]);
+        assert_eq!(
+            made_msg.text,
+            "Body:Stone Lantern/Sage Cedar/Offer F/Sort forms./Lead F"
+        );
+
+        // 8. Legacy `\0CST 301` fallback (`0x4702c7`, `0x470178..0x470209`) works
+        //    for buttons, title, body, AND icon mode 4.
+        let cst_iff = make_iff(&[
+            chunk(*b"OBJD", 108, "cst_obj", synthetic_objd(0x1100_0009, 4, 0)),
+            chunk(
+                *b"\0CST",
+                STRINGS,
+                "",
+                b"^OK $Local:0\0tail^^Title $Me^^Body $Object^^gz 17\0padding^".to_vec(),
+            ),
+        ]);
+        let (cst_index, cst_catalog) = synthetic_catalog(&[
+            ("cst.iff", cst_iff),
+            (
+                "prop.iff",
+                make_iff(&[
+                    chunk(*b"OBJD", 101, "prop_obj", synthetic_objd(GUID_PROP, 4, 201)),
+                    chunk(
+                        *b"CTSS",
+                        201,
+                        "",
+                        synthetic_str_table(&[(1, "Stone Lantern"), (1, "Warm glow.")]),
+                    ),
+                ]),
+            ),
+        ]);
+        let mut cst_world = World::empty();
+        cst_world.types.insert(1, 0x1100_0009);
+        cst_world
+            .objects
+            .insert(20, crate::house::tests::object(20, GUID_PROP, 0, 0));
+        let mut cst_caller = crate::house::tests::object(10, GUID_PROP, 0, 0);
+        cst_caller.stack.push(sims_formats::saved_objects::Frame {
+            stack_object: 20,
+            tree: 4096,
+            node: 0,
+            parameters: Default::default(),
+            locals: vec![42].into(),
+            primitive_state: 0,
+            code_owner_type: 1,
+        });
+        cst_world.objects.insert(10, cst_caller);
+        let cst_rec = Dialog {
+            caller: 10,
+            operands: [0, 4, 3, 1, 0, 0, 2, 4 << 1],
+            status: 0,
+        };
+        let mut cst_ctx = DialogContext {
+            art: Some(&art),
+            ..Default::default()
+        };
+        let cst_msg = Message::read_with_context(
+            &cst_world,
+            &cst_index,
+            &cst_catalog,
+            &labels,
+            &cst_rec,
+            &mut cst_ctx,
+        )
+        .expect("read_with_context on legacy CST")
+        .expect("legacy CST dialog");
+        assert_eq!(cst_msg.buttons, vec!["OK 42"]);
+        assert_eq!(cst_msg.title, "Title Stone Lantern");
+        assert_eq!(cst_msg.text, "Body Stone Lantern");
+        assert_eq!(
+            cst_msg.icon.as_ref().map(|i| (i.width, i.height)),
+            Some((4, 4))
         );
     }
 }

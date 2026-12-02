@@ -16741,3 +16741,203 @@ fn coop_build_commit_enforces_horizontal_walls_split_floors_and_shift_wallpaper(
         "refused batch must leave queue headroom untouched (zero partial prefix)"
     );
 }
+
+#[test]
+fn hud_read_dialog_with_character_names_formats_same_tick_creation_without_mutating_faces() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open");
+
+    // Pick an existing caller object and a code owner file containing STR# 301.
+    let mut world = game.lot.world().clone();
+    let (code_owner_guid, str_id, raw_template) = game
+        .assets
+        .catalog()
+        .by_guid
+        .iter()
+        .find_map(|(&guid, &idx)| {
+            let obj = &game.assets.catalog().objects[idx];
+            let res = game.assets.index().resources.get(obj.resource)?;
+            let iff = sims_formats::iff::Iff::parse(res.read().ok()?).ok()?;
+            let chunk = iff.get(b"STR#", sims_ui::dialog::STRINGS)?;
+            let table = sims_formats::strings::StringTable::parse_chunk(
+                iff.data(chunk),
+                iff.resource_flags(chunk),
+            )
+            .ok()?;
+            table
+                .entries
+                .iter()
+                .enumerate()
+                .find(|(_, e)| e.language == 1 && !e.text.is_empty())
+                .map(|(i, e)| (guid, (i + 1) as u8, e.text.clone()))
+        })
+        .expect("open-pack must have at least one STR# 301 entry");
+    let template_guid = world
+        .objects
+        .values()
+        .find(|o| o.person.is_some())
+        .map(|o| o.guid)
+        .expect("open-pack lot has a person");
+    const MADE_GUID: u32 = 0x3300_7777;
+    const CALLER_ID: u16 = 777;
+    let type_slot: u16 = 9998;
+    world.types.insert(type_slot, code_owner_guid);
+    world.characters.made.insert(
+        MADE_GUID,
+        sims_sim::characters::Character {
+            template: template_guid,
+            file: 1,
+            strings: Default::default(),
+        },
+    );
+    let mut caller = world
+        .objects
+        .values()
+        .find(|o| o.person.is_some())
+        .unwrap()
+        .clone();
+    caller.id = CALLER_ID;
+    caller.guid = MADE_GUID;
+    caller.stack.push(sims_formats::saved_objects::Frame {
+        stack_object: CALLER_ID as i16,
+        tree: 4096,
+        node: 0,
+        parameters: Default::default(),
+        locals: Vec::new().into(),
+        primitive_state: 0,
+        code_owner_type: type_slot as i16,
+    });
+    world.objects.insert(CALLER_ID, caller);
+    world.dialogs.records.push(sims_sim::Dialog {
+        caller: CALLER_ID,
+        // operands[6] == 0 -> title falls back to caller's display name (`MADE_GUID`).
+        operands: [0, 0, str_id, 0, 0, 0, 0, 1 << 1],
+        status: 0,
+    });
+
+    let mut asking_names = std::collections::BTreeMap::new();
+    asking_names.insert(MADE_GUID, "Birch".to_owned());
+
+    assert!(
+        game.hud.portrait_name(MADE_GUID).is_none(),
+        "speculative character name must not be in HUD faces beforehand"
+    );
+    game.hud
+        .read_dialog_with_character_names(&world, &game.assets, &asking_names);
+    let shown = game
+        .hud
+        .active_message()
+        .expect("Hud must display modal dialog");
+    assert_eq!(
+        shown.title, "Birch",
+        "title fallback must use same-tick Asking.character_names"
+    );
+    assert!(
+        !raw_template.is_empty() && !shown.text.is_empty(),
+        "dialog body must render"
+    );
+    assert!(
+        game.hud.portrait_name(MADE_GUID).is_none(),
+        "reading an Asking dialog must not pollute committed HUD faces"
+    );
+
+    // Co-op modal open sequence on a kind-3 text prompt: `read_dialog` first
+    // caches the message before `Asking.character_names` is passed on the next
+    // draw, and the player may already have typed a reply into `Message::entry`.
+    // The subsequent `read_dialog_with_character_names` must re-format the
+    // same-key title in place while preserving the player's typed entry!
+    let mut prompt_world = world.clone();
+    prompt_world.dialogs.records[0].operands[5] = 3; // kind 3 text prompt
+    game.hud.clear_vm_dialog();
+    game.hud.read_dialog(&prompt_world, &game.assets);
+    let pre_title = game
+        .hud
+        .active_message()
+        .expect("pre-name modal dialog")
+        .title
+        .clone();
+    assert_ne!(pre_title, "Birch");
+    assert!(game.hud.type_dialog_char('Z'));
+    assert_eq!(
+        game.hud.active_message().and_then(|m| m.entry.as_deref()),
+        Some("Z"),
+        "typing into kind-3 prompt replaces initial selection"
+    );
+    game.hud
+        .read_dialog_with_character_names(&prompt_world, &game.assets, &asking_names);
+    let refreshed = game.hud.active_message().expect("refreshed modal");
+    assert_eq!(
+        refreshed.title, "Birch",
+        "same-key modal must refresh when Asking.character_names arrives"
+    );
+    assert_eq!(
+        refreshed.entry.as_deref(),
+        Some("Z"),
+        "same-key modal refresh must preserve the player's typed entry"
+    );
+
+    // Co-op non-modal capture before `sync_character_names`:
+    // (a) When the caller is still in the exact same stack frame, syncing names refreshes it.
+    game.hud.clear_vm_dialog();
+    game.hud.forget_non_modal_text();
+    let mut non_modal_world = world.clone();
+    non_modal_world.dialogs.records = vec![sims_sim::Dialog {
+        caller: CALLER_ID,
+        operands: [0, 0, str_id, 0, 0, 0, 0, 0x80 | (1 << 1)],
+        status: 1,
+    }];
+    game.hud
+        .read_non_modal_shown(&non_modal_world, &game.assets, &[CALLER_ID]);
+    assert_ne!(
+        game.hud.active_message().expect("pre-sync non-modal").title,
+        "Birch"
+    );
+    game.hud.sync_character_names(&asking_names);
+    game.hud.read_shown_dialogs(&non_modal_world, &game.assets);
+    assert_eq!(
+        game.hud
+            .active_message()
+            .expect("post-sync non-modal")
+            .title,
+        "Birch",
+        "non-modal dialog must refresh once committed character names sync in the same frame"
+    );
+    // (b) When the caller has already exited into a different frame (e.g. an
+    //     informing dialog moved on), a later name sync must RETAIN the captured
+    //     message instead of re-reading from the unrelated parent/later frame.
+    let captured_title = game
+        .hud
+        .active_message()
+        .expect("captured non-modal")
+        .title
+        .clone();
+    let mut moved_frame_world = non_modal_world.clone();
+    moved_frame_world
+        .objects
+        .get_mut(&CALLER_ID)
+        .unwrap()
+        .stack
+        .last_mut()
+        .unwrap()
+        .node = 99;
+    let mut renamed_map = std::collections::BTreeMap::new();
+    renamed_map.insert(MADE_GUID, "Maple".to_owned());
+    game.hud.sync_character_names(&renamed_map);
+    game.hud
+        .read_shown_dialogs(&moved_frame_world, &game.assets);
+    assert_eq!(
+        game.hud
+            .active_message()
+            .expect("retained non-modal after frame change")
+            .title,
+        captured_title,
+        "non-modal refresh must not re-read from a different stack frame"
+    );
+    // World replacement (snapshot restore) with empty character_names drops stale names.
+    game.hud
+        .sync_character_names(&std::collections::BTreeMap::new());
+    assert!(
+        game.hud.portrait_name(MADE_GUID).is_none(),
+        "syncing a smaller character_names map must drop removed runtime names"
+    );
+}
