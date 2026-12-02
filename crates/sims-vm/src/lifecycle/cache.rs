@@ -1,0 +1,264 @@
+//! The install cache the VM keeps across lot transitions.
+
+use super::*;
+
+/// Reusable install-wide VM asset cache shared across lot entries.
+///
+/// Loading an install once into `VmInstallCache` keeps the immutable base
+/// [`Install`], [`ArchivePool`], base [`Index`], base [`Catalog`], base
+/// [`Program`] libraries (Global, semi-globals, and base objects),
+/// [`Animations`], [`AvatarRegistry`], base [`People`], [`Surfaces`],
+/// [`sims_content::Wardrobe`], sprite frame counts, and default character name
+/// warm in memory. Each [`enter_lot_with_cache`] call only splices and links
+/// the neighborhood's `Characters` files instead of re-reading the entire
+/// install from disk.
+///
+/// The cache holds what it read when it was loaded (the install's detected
+/// expansions, archives, index, catalog and linked base program), plus
+/// what it reads once when first needed (the ordered wardrobe). Cached
+/// calls use those, and the `*_with_cache` travel transitions check
+/// expansions against them. Other files a call reads, such as a
+/// destination's description, still come from disk at the time. Load the
+/// cache again after the install changes.
+#[derive(Clone)]
+pub struct VmInstallCache {
+    pub(super) inner: Arc<VmInstallCacheInner>,
+}
+
+pub(super) struct VmInstallCacheInner {
+    pub(super) install: Install,
+    pub(super) pool: ArchivePool,
+    pub(super) base_index: Arc<Index>,
+    pub(super) base_first_by_name: BTreeMap<String, usize>,
+    pub(super) base_qualified_names: BTreeSet<String>,
+    pub(super) base_missing_unqualified_semi_globals: BTreeSet<String>,
+    pub(super) base_missing_qualified_semi_globals: BTreeSet<String>,
+    pub(super) base_catalog: Catalog,
+    pub(super) base_program: Option<Program>,
+    pub(super) animations: Animations,
+    pub(super) avatar_registry: AvatarRegistry,
+    pub(super) base_people: Option<(People, BTreeMap<u32, String>)>,
+    pub(super) icon_frames: Option<BTreeMap<u16, i32>>,
+    pub(super) wardrobe: sims_content::Wardrobe,
+    pub(super) surfaces: Surfaces,
+    pub(super) tuning: Option<NeighborhoodTuning>,
+    pub(super) default_character_name: String,
+    /// The appearance inputs a travel arrival refreshes outfits from
+    /// (`ImportWardrobe::load_lenient`), read at the first transition that
+    /// asks: a lot entry does not need them.
+    ordered_wardrobe: std::sync::OnceLock<Result<sims_content::ImportWardrobe, String>>,
+}
+
+/// What a REDB lot transition boots from, built from a [`VmInstallCache`]
+/// for [`crate::travel`]: the same values the travel module's uncached
+/// load reads from disk.
+pub(crate) struct CachedTransition {
+    pub(crate) install: Install,
+    pub(crate) index: Arc<Index>,
+    pub(crate) catalog: Catalog,
+    pub(crate) program: Program,
+    pub(crate) surfaces: Surfaces,
+    pub(crate) stored: StoredNeighborhood,
+}
+
+impl fmt::Debug for VmInstallCache {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VmInstallCache")
+            .field("install_root", &self.inner.install.root)
+            .field("base_objects", &self.inner.base_catalog.objects.len())
+            .field(
+                "base_libraries",
+                &self
+                    .inner
+                    .base_program
+                    .as_ref()
+                    .map_or(0, |p| p.libraries.len()),
+            )
+            .finish()
+    }
+}
+
+impl VmInstallCache {
+    /// Scans and links all immutable install-wide VM assets under `install_root`
+    /// once so subsequent [`enter_lot_with_cache`] calls avoid re-reading base
+    /// archives from disk.
+    pub fn load(install_root: &Path) -> Result<Self, LifecycleError> {
+        let install =
+            Install::detect(install_root).map_err(|e| LifecycleError::Lot(e.to_string()))?;
+        let pool = ArchivePool::new();
+        let base_index = Index::build(&install).map_err(|e| LifecycleError::Lot(e.to_string()))?;
+        let base_catalog = Catalog::build_with_pool(&base_index, &pool)
+            .map_err(|e| LifecycleError::Lot(e.to_string()))?;
+
+        let (
+            program_res,
+            animations_res,
+            registry_res,
+            surfaces_res,
+            icon_frames_res,
+            wardrobe,
+            default_character_name,
+        ) = std::thread::scope(|scope| {
+            let program_handle = scope.spawn(|| {
+                Program::link_with_pool(
+                    &base_index,
+                    &base_catalog,
+                    base_catalog.objects.iter().map(|o| o.guid),
+                    &pool,
+                )
+            });
+            let animations_handle =
+                scope.spawn(|| Animations::load_with_pool(&install, &base_index, &pool));
+            let registry_handle = scope.spawn(|| AvatarRegistry::load_with_pool(&install, &pool));
+            let surfaces_handle = scope.spawn(|| Surfaces::build_with_pool(&install, &pool));
+            let icon_frames_handle = scope.spawn(|| crate::program::icon_frames(&install));
+            let wardrobe_handle = scope.spawn(|| match sims_content::Assets::scan(&install.root) {
+                Ok(assets) => sims_content::Wardrobe::load_with_pool(&assets, &pool),
+                Err(error) => sims_content::Wardrobe::unread(error),
+            });
+            let default_name_handle =
+                scope.spawn(|| crate::boot::read_default_character_name(&install));
+
+            (
+                program_handle
+                    .join()
+                    .expect("vm cache program worker panicked"),
+                animations_handle
+                    .join()
+                    .expect("vm cache animations worker panicked"),
+                registry_handle
+                    .join()
+                    .expect("vm cache avatar registry worker panicked"),
+                surfaces_handle
+                    .join()
+                    .expect("vm cache surfaces worker panicked"),
+                icon_frames_handle
+                    .join()
+                    .expect("vm cache icon_frames worker panicked"),
+                wardrobe_handle
+                    .join()
+                    .expect("vm cache wardrobe worker panicked"),
+                default_name_handle
+                    .join()
+                    .expect("vm cache default_character_name worker panicked"),
+            )
+        });
+
+        // Defer base `Program` or `People` load failures to per-neighborhood
+        // full linking so a malformed base BHAV or base person that is shadowed
+        // by a valid neighborhood `Characters` definition still opens cleanly,
+        // matching uncached `enter_lot`.
+        let base_program = program_res.ok();
+        let animations = animations_res.map_err(|e| LifecycleError::Lot(e.to_string()))?;
+        let avatar_registry = registry_res.map_err(|e| LifecycleError::Lot(e.to_string()))?;
+        let surfaces = surfaces_res.map_err(|e| LifecycleError::Lot(e.to_string()))?;
+        let icon_frames = icon_frames_res.map_err(|e| LifecycleError::Lot(e.to_string()))?;
+
+        let base_person_types = base_catalog
+            .objects
+            .iter()
+            .filter(|o| o.kind == 2)
+            .map(|o| o.guid);
+        let base_people = People::load_each_with_registry(
+            &base_index,
+            &base_catalog,
+            base_person_types,
+            &avatar_registry,
+            &pool,
+        )
+        .ok();
+
+        let tuning = base_program.as_ref().map(NeighborhoodTuning::from_program);
+        let base_first_by_name = base_index.first_by_file_name();
+        let base_qualified_names: BTreeSet<String> = base_index
+            .resources
+            .iter()
+            .map(|r| r.name().replace('\\', "/").to_ascii_lowercase())
+            .collect();
+        let mut base_missing_unqualified_semi_globals = BTreeSet::new();
+        let mut base_missing_qualified_semi_globals = BTreeSet::new();
+        for diag in &base_catalog.diagnostics {
+            if let Some(rest) = diag.rsplit(": semi-global ").next()
+                && let Some(file) = rest.strip_suffix(" not found")
+            {
+                if file.contains(['\\', '/']) {
+                    base_missing_qualified_semi_globals
+                        .insert(file.replace('\\', "/").to_ascii_lowercase());
+                } else {
+                    base_missing_unqualified_semi_globals.insert(file.to_ascii_lowercase());
+                }
+            }
+        }
+
+        Ok(Self {
+            inner: Arc::new(VmInstallCacheInner {
+                install,
+                pool,
+                base_index: Arc::new(base_index),
+                base_first_by_name,
+                base_qualified_names,
+                base_missing_unqualified_semi_globals,
+                base_missing_qualified_semi_globals,
+                base_catalog,
+                base_program,
+                animations,
+                avatar_registry,
+                base_people,
+                icon_frames,
+                wardrobe,
+                surfaces,
+                tuning,
+                default_character_name,
+                ordered_wardrobe: std::sync::OnceLock::new(),
+            }),
+        })
+    }
+
+    /// The neighborhood's install, index, catalog, linked program and
+    /// surfaces for a REDB lot transition, spliced from the cache as
+    /// [`enter_lot_with_cache`] does. The program carries no travel-only
+    /// fields; [`crate::travel`] sets those.
+    pub(crate) fn transition(
+        &self,
+        stored: StoredNeighborhood,
+        character_files: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<CachedTransition, LifecycleError> {
+        let runtime = StoreRuntime::from_snapshot_with_cache(self, stored, character_files)?;
+        Ok(CachedTransition {
+            install: runtime.install,
+            index: runtime.index,
+            catalog: runtime.catalog,
+            program: runtime.program,
+            surfaces: runtime.surfaces,
+            stored: runtime.stored,
+        })
+    }
+
+    /// The install's ordered appearance inputs, read once.
+    pub(crate) fn ordered_wardrobe(&self) -> Result<sims_content::ImportWardrobe, String> {
+        self.inner
+            .ordered_wardrobe
+            .get_or_init(|| crate::travel::ordered_wardrobe(&self.inner.install))
+            .clone()
+    }
+
+    /// Root directory of the cached installation.
+    pub fn install_root(&self) -> &Path {
+        &self.inner.install.root
+    }
+
+    /// Cached install metadata.
+    pub fn install(&self) -> &Install {
+        &self.inner.install
+    }
+
+    /// Cached base object catalog (without neighborhood `Characters`).
+    pub fn base_catalog(&self) -> &Catalog {
+        &self.inner.base_catalog
+    }
+
+    /// Cached install-wide animations.
+    pub fn animations(&self) -> &Animations {
+        &self.inner.animations
+    }
+}
