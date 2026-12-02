@@ -633,7 +633,8 @@ fn ordinary_dialogs_format_tokens_resolve_icon_modes_and_caller_title_fallback()
 
     // 2. Native 1.91 token semantics (`0x44bf66`, `0x44c034`, `0x44c861`, `0x44c9c4`):
     //    - `$FamilyAssets:N` uses family ID in local `N` and consumes `:N`
-    //    - `$Family` resolves stack neighbor's family name (not caller display name)
+    //    - `$Family` resolves stack neighbor's family name (and matches the
+    //      `$Family` prefix of any unresolved `$FamilyAssets:99`, `0x44c034`)
     //    - `$Grade:N` validates `N < locals.len()` and passes `N` to `Careers::grade`
     //    - `$Job` / `$Job:0` (single suffix -> caller career+level) vs `$Job:4:5` (both locals)
     let mut fmt_world = world.clone();
@@ -663,8 +664,27 @@ fn ordinary_dialogs_format_tokens_resolve_icon_modes_and_caller_title_fallback()
     assert_eq!(
         formatted_all,
         format!(
-            "fam=Newbie assets=12345 unresolved=$FamilyAssets:99 grade={grade_2} time= 1:00 pm cost=$500 cur={caller_job} single={caller_job} both={local_job}"
+            "fam=Newbie assets=12345 unresolved=NewbieAssets:99 grade={grade_2} time= 1:00 pm cost=$500 cur={caller_job} single={caller_job} both={local_job}"
         )
+    );
+    // Without a matching family for `$Family`, an unresolved `$FamilyAssets:99` stays intact.
+    let no_fam_ctx = dialog::DialogContext {
+        families: None,
+        faces: ctx.faces,
+        careers: ctx.careers,
+        fame: ctx.fame,
+        ..Default::default()
+    };
+    assert_eq!(
+        dialog::format_text(
+            "unresolved=$FamilyAssets:99",
+            sim_id,
+            &fmt_world,
+            &index,
+            lot.catalog(),
+            &no_fam_ctx,
+        ),
+        "unresolved=$FamilyAssets:99"
     );
 
     // 3. Exact 1.91 icon-mode dispatch (`0x436279..0x4363b5`) + caller title
@@ -783,4 +803,431 @@ fn ordinary_dialogs_format_tokens_resolve_icon_modes_and_caller_title_fallback()
         "mode 0 with no token portrait and stack_object=0 must leave icon None"
     );
     assert!(!other_name.is_empty());
+}
+
+/// Clean-room VM-to-UI parity test (no `SIMS_INSTALL` required): runs the real
+/// `sims_vm::Interpreter` `0x44bf1a` formatter (via `Add/Change Action String`)
+/// and `sims_ui::dialog::format_text` / `Message::read_with_context` over the
+/// exact same synthetic `World`, `Catalog`, `Careers`, and `Fame`, verifying
+/// character-for-character equality across every ported 1.91 token pass.
+#[test]
+fn vm_and_ui_dialog_formatters_match_across_all_191_token_passes() {
+    use sims_formats::behavior::{
+        Behavior, Instruction, Interaction as TtabEntry, InteractionTable,
+    };
+    use sims_formats::career::Level;
+    use sims_formats::iff::{ChunkData, Iff};
+    use sims_formats::saved_objects::{Frame as StackFrame, Interaction, Person};
+    use sims_sim::{Object, World};
+    use sims_vm::{Career as VmCareer, Careers as VmCareers, LoadedStrings, Program, Stream};
+    use std::collections::BTreeMap;
+
+    const SIM_GUID: u32 = 0x2200_0001;
+    const PROP_GUID: u32 = 0x2200_0002;
+    const EMPTY_DESC_GUID: u32 = 0x2200_0003;
+    const TOKEN_GUID: u32 = 0x2200_0004;
+    const SIM_ID: u16 = 1;
+    const PROP_ID: u16 = 2;
+    const EMPTY_ID: u16 = 3;
+    const CTSS_ID: u16 = 200;
+    const TTAB_ID: u16 = 1;
+
+    let str_table = |entries: &[(u8, &str)]| {
+        let mut out = Vec::new();
+        out.extend_from_slice(&(-3i16).to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        for &(lang, text) in entries {
+            out.push(lang);
+            out.extend_from_slice(text.as_bytes());
+            out.push(0);
+            out.push(0);
+        }
+        out
+    };
+    let objd_bytes = |guid: u32, kind: u16, ctss: u16, ttab: u16| {
+        let mut data = vec![0u8; 0x90];
+        data[0x0e..0x10].copy_from_slice(&ttab.to_le_bytes());
+        data[0x12..0x14].copy_from_slice(&kind.to_le_bytes());
+        data[0x1e..0x22].copy_from_slice(&guid.to_le_bytes());
+        data[0x52..0x54].copy_from_slice(&ctss.to_le_bytes());
+        data
+    };
+    let chunk = |tag: [u8; 4], id: u16, data: Vec<u8>| ChunkData {
+        tag,
+        id,
+        flags: 0x10,
+        label: String::new(),
+        data,
+    };
+    let templates = [
+        "$Me/$Object/$Local:0/$Attrib:0/$NameAttrib:1/$NameLocal:1",
+        "$TokenNameLocal:2|$TokenNameLocal:6|$CatalogLocal:1|$CatalogLocal:3",
+        "$FameTitleLocal:4|$FameTitleLocal:5|$Grade:0|$Grade:5|$Grade:5$Grade:0",
+        "$TimeLocal:0|$JobOffer|$JobDesc|$Job|$Job:7:8|$Job:99:99",
+    ];
+    let mut str_entries: Vec<(u8, &str)> = templates.iter().map(|&t| (1, t)).collect();
+    // Entry 5 (1-based) is a button label for `Message::read_with_context`.
+    str_entries.push((1, "Go $TokenNameLocal:2"));
+    let sim_iff = sims_formats::iff::write(&[
+        chunk(*b"OBJD", 10, objd_bytes(SIM_GUID, 2, CTSS_ID, 0)),
+        chunk(
+            *b"CTSS",
+            CTSS_ID,
+            str_table(&[(1, "Wren"), (1, "Bright traveler")]),
+        ),
+    ])
+    .unwrap();
+    let prop_iff = sims_formats::iff::write(&[
+        chunk(*b"OBJD", 11, objd_bytes(PROP_GUID, 4, CTSS_ID, TTAB_ID)),
+        chunk(
+            *b"CTSS",
+            CTSS_ID,
+            str_table(&[(1, "Cedar Bench"), (1, "Carved oak seat.")]),
+        ),
+        chunk(*b"STR#", dialog::STRINGS, str_table(&str_entries)),
+    ])
+    .unwrap();
+    let empty_iff = sims_formats::iff::write(&[
+        chunk(*b"OBJD", 12, objd_bytes(EMPTY_DESC_GUID, 4, CTSS_ID, 0)),
+        chunk(*b"CTSS", CTSS_ID, str_table(&[(1, "Plain Box"), (1, "")])),
+    ])
+    .unwrap();
+    let token_iff = sims_formats::iff::write(&[
+        chunk(*b"OBJD", 13, objd_bytes(TOKEN_GUID, 4, CTSS_ID, 0)),
+        chunk(
+            *b"CTSS",
+            CTSS_ID,
+            str_table(&[(1, "Silver Whistle"), (1, "Clear tone.")]),
+        ),
+    ])
+    .unwrap();
+
+    let mut files = BTreeMap::new();
+    files.insert("a_sim.iff".into(), sim_iff);
+    files.insert("b_prop.iff".into(), prop_iff);
+    files.insert("c_empty.iff".into(), empty_iff);
+    files.insert("d_token.iff".into(), token_iff);
+    let mut index = Index {
+        root: std::path::PathBuf::new(),
+        mounts: Vec::new(),
+        resources: Vec::new(),
+        diagnostics: Vec::new(),
+    };
+    index.add_character_files(&files).unwrap();
+    let mut objects = Vec::new();
+    let mut by_guid = BTreeMap::new();
+    let mut res_by_guid = BTreeMap::new();
+    for (res_idx, res) in index.resources.iter().enumerate() {
+        let iff = Iff::parse(res.read().unwrap()).unwrap();
+        for c in &iff.chunks {
+            if &c.tag == b"OBJD" {
+                let d = iff.data(c);
+                let kind = u16::from_le_bytes([d[0x12], d[0x13]]);
+                let guid = u32::from_le_bytes([d[0x1e], d[0x1f], d[0x20], d[0x21]]);
+                let slot = objects.len();
+                objects.push(sims_content::Object {
+                    guid,
+                    resource: res_idx,
+                    chunk: c.id,
+                    kind,
+                    master: 0,
+                });
+                by_guid.insert(guid, slot);
+                res_by_guid.insert(guid, (res_idx, c.id));
+            }
+        }
+    }
+    let catalog = sims_content::Catalog {
+        global: 0,
+        objects,
+        by_guid,
+        semi_globals: BTreeMap::new(),
+        diagnostics: Vec::new(),
+    };
+
+    // Build matching `sims_vm::Program` careers & fame tables and `sims_ui` Careers & Fame.
+    let make_level = |title: &str| Level {
+        values: [0; 21],
+        strings: [
+            title.to_owned(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+        ],
+    };
+    let mut career1_strings = vec![String::new(); 33];
+    career1_strings[0] = "Track One".into();
+    career1_strings[1] = "Offer Male One".into();
+    career1_strings[2] = "Offer Female One".into();
+    let mut career1_titles = vec![String::new(); 33];
+    for k in 0..10 {
+        career1_strings[3 + 2 * k] = format!("ListM{k}");
+        career1_strings[4 + 2 * k] = if k == 0 {
+            "First duty.".into()
+        } else {
+            String::new()
+        };
+        career1_strings[23 + k] = format!("ListF{k}");
+        career1_titles[3 + 2 * k] = format!("RoleM{k}");
+        career1_titles[23 + k] = format!("RoleF{k}");
+    }
+    let vm_career1 = VmCareer {
+        id: 1,
+        levels: (0..10).map(|k| make_level(&format!("CarrM{k}"))).collect(),
+        strings: LoadedStrings::Loaded(career1_strings),
+        titles: LoadedStrings::Loaded(career1_titles),
+    };
+    let vm_career0 = VmCareer {
+        id: 0,
+        levels: vec![make_level("ZeroLevel0"), make_level("ZeroLevel1")],
+        strings: LoadedStrings::Missing,
+        titles: LoadedStrings::Missing,
+    };
+    let fame_entries: Vec<String> = std::iter::once("Fame".to_owned())
+        .chain((0..=10).map(|i| format!("StarRank{i}")))
+        .collect();
+    let grade_entries = vec!["A+".to_owned(), "A".to_owned(), "B".to_owned()];
+
+    let mut ui_careers = sims_ui::household::Careers::default();
+    ui_careers.insert(0, vm_career0.levels.clone());
+    ui_careers.insert(1, vm_career1.levels.clone());
+    ui_careers.insert_offers(1, ["Offer Male One".into(), "Offer Female One".into()]);
+    ui_careers.insert_titles(
+        1,
+        (0..10)
+            .map(|k| [format!("RoleM{k}"), format!("RoleF{k}")])
+            .collect(),
+    );
+    ui_careers.insert_descriptions(
+        1,
+        (0..10)
+            .map(|k| {
+                if k == 0 {
+                    "First duty.".into()
+                } else {
+                    String::new()
+                }
+            })
+            .collect(),
+    );
+    ui_careers.insert_grades(grade_entries.clone());
+    let ui_fame = sims_ui::household::Fame::from_tables(&fame_entries, &[], &[], &[]);
+
+    // Link real `Program` from our synthetic in-memory IFFs, then attach careers,
+    // STR# 300, TTAB entries, and check trees that set the exact locals.
+    // Locals: [0]=14 (2pm), [1]=PROP_ID, [2]=0 (inventory slot 0), [3]=EMPTY_ID,
+    //         [4]=3 (fame rank 3), [5]=99 (out-of-range fame rank), [6]=9 (missing slot),
+    //         [7]=1 (career 1), [8]=1 (level 1, empty desc).
+    let locals: [i16; 9] = [14, PROP_ID as i16, 0, EMPTY_ID as i16, 3, 99, 9, 1, 1];
+    let mut program = Program::link(
+        &index,
+        &catalog,
+        [SIM_GUID, PROP_GUID, EMPTY_DESC_GUID, TOKEN_GUID],
+    )
+    .expect("link synthetic program");
+    program.expansions = 0x20;
+    program.careers = Some(VmCareers {
+        list: vec![vm_career1, vm_career0],
+        grades: LoadedStrings::Loaded(grade_entries),
+        fame: LoadedStrings::Loaded(fame_entries),
+        list_unknown: false,
+    });
+    let (prop_res, _) = res_by_guid[&PROP_GUID];
+    {
+        let lib = program.libraries.get_mut(&prop_res).unwrap();
+        lib.strings
+            .insert(300, templates.iter().map(|&s| s.to_owned()).collect());
+        let mut entries = Vec::new();
+        for (i, _) in templates.iter().enumerate() {
+            let check_tree = 4300 + i as u16;
+            let mut instructions: Vec<Instruction> = locals
+                .iter()
+                .enumerate()
+                .map(|(slot, &val)| {
+                    // Expression (opcode 2): local[slot] = literal(val)
+                    let [l0, l1] = (slot as i16).to_le_bytes();
+                    let [r0, r1] = val.to_le_bytes();
+                    Instruction {
+                        opcode: 2,
+                        on_true: (slot + 1) as u8,
+                        on_false: (slot + 1) as u8,
+                        operands: [l0, l1, r0, r1, 0, 5, 25, 7],
+                    }
+                })
+                .collect();
+            // Add/Change Action String (opcode 50): table 300 in [0..2], 1-based entry in [4].
+            let mut op = [0u8; 8];
+            op[..2].copy_from_slice(&300u16.to_le_bytes());
+            op[4] = (i + 1) as u8;
+            instructions.push(Instruction {
+                opcode: 50,
+                on_true: 254,
+                on_false: 255,
+                operands: op,
+            });
+            lib.behaviors.insert(
+                check_tree,
+                Behavior {
+                    format: 0x8002,
+                    kind: 0,
+                    args: 4,
+                    locals: locals.len() as u16,
+                    revision: 0,
+                    instructions,
+                },
+            );
+            entries.push(TtabEntry {
+                action: 4096,
+                test: check_tree,
+                string_index: i as u32,
+                flags: 0,
+                autonomy: 50,
+                attenuation_code: 0,
+                attenuation: 0.25,
+                joining_index: -1,
+                motives: Vec::new(),
+                flags2: 0,
+            });
+        }
+        lib.interactions.insert(
+            TTAB_ID,
+            Some(InteractionTable {
+                version: 7,
+                interactions: entries,
+            }),
+        );
+    }
+
+    // Build `World` with female Sim (caller, career 1 level 0) and prop (attributes=[-7, SIM_ID]).
+    let make_obj = |id: u16, guid: u32| Object {
+        id,
+        guid,
+        footprint: [0; 4],
+        position: [0; 3],
+        unknown_short: 0,
+        attributes: Vec::new(),
+        temps: Default::default(),
+        data: vec![0; 128],
+        obsolete_word: 0,
+        stack_capacity_bytes: 0,
+        stack: Vec::new(),
+        relationship_flag: 0,
+        relationships: Vec::new(),
+        slots: Vec::new(),
+        dynamic_sprites: Vec::new(),
+        multipart: None,
+        portal: None,
+        person: None,
+        registry_word: None,
+        last_result: false,
+        removal_skips_resets: false,
+        selected: false,
+    };
+    let mut world = World::empty();
+    world.types.insert(1, PROP_GUID);
+    let mut sim = make_obj(SIM_ID, SIM_GUID);
+    let mut pdata = vec![0i16; 88];
+    pdata[31] = 1; // neighbor ID 1
+    pdata[56] = 1; // career 1
+    pdata[57] = 0; // level 0
+    pdata[65] = 1; // female
+    let idle = Interaction {
+        join: 0,
+        uid: 0,
+        caller: 0,
+        target: 0,
+        icon: 0,
+        table_index: -1,
+        args: [0; 4],
+        priority: 0,
+        action: 0,
+        attenuation: 0.0,
+        flags: 0,
+    };
+    sim.person = Some(Box::new(Person {
+        animation_events: 0,
+        engaged: 0,
+        appearance: Default::default(),
+        accessories: Vec::new(),
+        animations: Default::default(),
+        routing_state: 0,
+        floats: [0.0; 9],
+        previous_motives: [0.0; 16],
+        motives: [0.0; 16],
+        data: pdata,
+        routing_frames: 0,
+        active: idle.clone(),
+        last: idle,
+        queue: Vec::new(),
+        object_uses: Vec::new(),
+        motive_deltas: Vec::new(),
+    }));
+    world.objects.insert(SIM_ID, sim);
+    let mut prop = make_obj(PROP_ID, PROP_GUID);
+    prop.attributes = vec![-7, SIM_ID as i16];
+    world.objects.insert(PROP_ID, prop);
+    world
+        .objects
+        .insert(EMPTY_ID, make_obj(EMPTY_ID, EMPTY_DESC_GUID));
+    world
+        .neighbors
+        .inventories
+        .push(sims_sim::neighbors::Inventory {
+            neighbor: 1,
+            items: vec![sims_sim::neighbors::Item {
+                kind: 0,
+                guid: TOKEN_GUID,
+                count: 1,
+            }],
+        });
+
+    // 1. Run the real VM `0x44bf1a` formatter via `Interpreter::pie_menu`.
+    let interpreter = sims_vm::Interpreter::new(&program, &catalog, Stream::Global);
+    let vm_menu = interpreter
+        .pie_menu(&mut world, SIM_ID, PROP_ID)
+        .expect("VM pie_menu formats all templates");
+    assert_eq!(vm_menu.len(), templates.len());
+
+    // 2. Push the matching dialog stack frame onto `SIM_ID` and compare `sims-ui`
+    //    `format_text` and `Message::read_with_context` byte-for-byte with `sims-vm`!
+    world
+        .objects
+        .get_mut(&SIM_ID)
+        .unwrap()
+        .stack
+        .push(StackFrame {
+            stack_object: PROP_ID as i16,
+            tree: 4300,
+            node: 0,
+            parameters: Default::default(),
+            locals: locals.to_vec().into(),
+            primitive_state: 0,
+            code_owner_type: 1,
+        });
+    let mut ctx = dialog::DialogContext {
+        careers: Some(&ui_careers),
+        fame: Some(&ui_fame),
+        ..Default::default()
+    };
+    let labels = Labels::new(vec!["OK".into()]);
+    for (i, (&raw, entry)) in templates.iter().zip(&vm_menu).enumerate() {
+        let vm_text = entry.name.as_deref().expect("VM formatted text");
+        let ui_text = dialog::format_text(raw, SIM_ID, &world, &index, &catalog, &ctx);
+        assert_eq!(
+            ui_text, vm_text,
+            "sims-ui format_text drifted from sims-vm 0x44bf1a on template #{i}: {raw:?}"
+        );
+        let rec = sims_sim::Dialog {
+            caller: SIM_ID,
+            operands: [0, 0, (i + 1) as u8, 5, 0, 0, (i + 1) as u8, 1 << 1],
+            status: 0,
+        };
+        let msg = Message::read_with_context(&world, &index, &catalog, &labels, &rec, &mut ctx)
+            .unwrap()
+            .expect("rendered dialog message");
+        assert_eq!(msg.title, vm_text, "dialog title mismatch on template #{i}");
+        assert_eq!(msg.text, vm_text, "dialog body mismatch on template #{i}");
+        assert_eq!(msg.buttons, vec!["Go Silver Whistle"]);
+    }
 }

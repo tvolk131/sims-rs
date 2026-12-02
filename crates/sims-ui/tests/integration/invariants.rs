@@ -180,6 +180,7 @@ fn resize_continuity_across_1024_to_1025_never_teleports_hud_buy_build_options_o
                 subcategory: 0,
                 page: 0,
                 selected: None,
+                ..Default::default()
             };
             let la = buy::layout([1024, 768], &buy_cat, &state, &art, 5000);
             let lb = buy::layout([1025, 768], &buy_cat, &state, &art, 5000);

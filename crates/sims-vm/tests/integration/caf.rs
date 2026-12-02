@@ -200,11 +200,41 @@ fn validation_rejects_empty_names_child_only_over_eight_and_over_budget_traits()
         Err(CafError::InvalidPersonality(_))
     ));
     // Valid 1 adult + 7 children (max 8) passes
-    let mut full = vec![adult];
+    let mut full = vec![adult.clone()];
     full.extend(std::iter::repeat_n(child, 7));
     FamilySpec::new("FullHouse", "Eight Sims.", full)
         .validate()
         .unwrap();
+
+    // Native 1.91 text length caps: 24 family last name (`0x5488f4`), 25 first
+    // name (`0x5465f6`), 2048 bio (`0x546773`).
+    assert_eq!(sims_vm::caf::MAX_FAMILY_NAME_LEN, 24);
+    assert_eq!(sims_vm::caf::MAX_FIRST_NAME_LEN, 25);
+    assert_eq!(sims_vm::caf::MAX_BIO_LEN, 2048);
+
+    let mut max_sim = adult.clone();
+    max_sim.first_name = "A".repeat(25);
+    max_sim.bio = "B".repeat(2048);
+    FamilySpec::new("F".repeat(24), "C".repeat(2048), vec![max_sim.clone()])
+        .validate()
+        .unwrap();
+
+    assert!(matches!(
+        FamilySpec::new("F".repeat(25), "", vec![adult.clone()]).validate(),
+        Err(CafError::InvalidText(_))
+    ));
+    let mut long_first = adult.clone();
+    long_first.first_name = "A".repeat(26);
+    assert!(matches!(
+        FamilySpec::new("Ok", "", vec![long_first]).validate(),
+        Err(CafError::InvalidText(_))
+    ));
+    let mut long_bio = adult;
+    long_bio.bio = "B".repeat(2049);
+    assert!(matches!(
+        FamilySpec::new("Ok", "", vec![long_bio]).validate(),
+        Err(CafError::InvalidText(_))
+    ));
 }
 
 #[test]

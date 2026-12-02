@@ -1007,6 +1007,51 @@ pub fn money(amount: i32) -> String {
     crate::currency::simoleons(i64::from(amount))
 }
 
+/// US English (`language == 1`) entries of a string table in the original's
+/// loader order (`0x46ffcc`, `0x470482`), matching `sims_vm::loaded_order`.
+pub(crate) fn loaded_us_english(entries: &[sims_formats::strings::TextEntry]) -> Vec<String> {
+    loaded_us_english_entries(entries)
+        .into_iter()
+        .map(|e| e.text.clone())
+        .collect()
+}
+
+/// US English (`language == 1`) entry references in 1.91 loader order
+/// (`0x46ffcc`, `0x470482`), preserving `raw_text` for fixed-buffer copies.
+fn loaded_us_english_entries(
+    entries: &[sims_formats::strings::TextEntry],
+) -> Vec<&sims_formats::strings::TextEntry> {
+    let mut loaded = Vec::new();
+    let mut run = None;
+    let mut place = 0;
+    for entry in entries {
+        if run != Some(entry.language) {
+            run = Some(entry.language);
+            place = 0;
+        }
+        if entry.language == sims_content::ui_graphics::US_ENGLISH {
+            loaded.insert(place.min(loaded.len()), entry);
+            place += 1;
+        }
+    }
+    loaded
+}
+
+/// Decodes a `STR#` entry truncated to at most `max_bytes` bytes in its
+/// source single-byte encoding, matching 1.91's bounded string copies
+/// (`0x46f748`, e.g. 127 bytes for 128-byte career title buffers at
+/// `0x40413b` and `0x4041d4..0x404310`).
+fn decode_bounded_entry(entry: &sims_formats::strings::TextEntry, max_bytes: usize) -> String {
+    if entry.raw_text.len() <= max_bytes {
+        entry.text.clone()
+    } else {
+        sims_formats::strings::decode(&entry.raw_text[..max_bytes], entry.language)
+    }
+}
+
+/// Maximum source bytes copied into a 128-byte career title buffer (`0x40413b`).
+const CAREER_TITLE_MAX_BYTES: usize = 0x7f;
+
 /// The careers of `work.iff`, by the ID of their `CARR` resource, as
 /// the original looks a person's career up (0x404cb3), with the levels'
 /// titles and the Child Report Card grade strings (`STR# 4097`, `0x403f43`).
@@ -1021,8 +1066,9 @@ pub struct Careers {
     list_titles: BTreeMap<i16, Vec<[String; 2]>>,
     /// Each career's levels' descriptions (`STR#` entry `4 + 2*k`).
     descriptions: BTreeMap<i16, Vec<String>>,
-    /// Each career's track/offer name (`STR#` entry `0` / `1`).
-    offers: BTreeMap<i16, String>,
+    /// Each career's male and female offers (`STR#` entries `1` and `2`,
+    /// `+0x5c` and `+0x68`, read by `0x4035d0` for `$JobOffer`).
+    offers: BTreeMap<i16, [String; 2]>,
     /// School grade strings (`work.iff STR# 4097`, `"A+"` .. `"F (off to military school)"`).
     grades: Vec<String>,
 }
@@ -1067,14 +1113,9 @@ impl Careers {
         let iff =
             Iff::parse(file.read_with(pool).map_err(Error::Content)?).map_err(Error::Format)?;
         if let Some(chunk) = iff.get(b"STR#", GRADE_STRINGS) {
-            let table = StringTable::parse(iff.data(chunk)).map_err(Error::Format)?;
-            out.grades = (0..table.entries.len())
-                .map_while(|i| {
-                    table
-                        .get(i, sims_content::ui_graphics::US_ENGLISH)
-                        .map(str::to_owned)
-                })
-                .collect();
+            let table = StringTable::parse_chunk(iff.data(chunk), iff.resource_flags(chunk))
+                .map_err(Error::Format)?;
+            out.grades = loaded_us_english(&table.entries);
         }
         for (n, chunk) in iff
             .resource_order(b"CARR")
@@ -1087,43 +1128,73 @@ impl Careers {
             if n != UNTITLED
                 && let Some(strings) = iff.get(b"STR#", chunk.id)
             {
-                let table = StringTable::parse(iff.data(strings)).map_err(Error::Format)?;
-                let text = |i: usize| {
-                    table
-                        .get(i, sims_content::ui_graphics::US_ENGLISH)
-                        .unwrap_or_default()
-                        .to_owned()
+                let table =
+                    StringTable::parse_chunk(iff.data(strings), iff.resource_flags(strings))
+                        .map_err(Error::Format)?;
+                let loaded = loaded_us_english_entries(&table.entries);
+                let text = |i: usize| loaded.get(i).map_or_else(String::new, |e| e.text.clone());
+                let bounded_text = |i: usize| {
+                    loaded.get(i).map_or_else(String::new, |e| {
+                        decode_bounded_entry(e, CAREER_TITLE_MAX_BYTES)
+                    })
                 };
-                let shown = match iff.get(b"STR#", chunk.id.wrapping_add(1000)) {
-                    Some(chunk) => {
-                        Some(StringTable::parse(iff.data(chunk)).map_err(Error::Format)?)
-                    }
+                let shown_table = match iff.get(b"STR#", chunk.id.wrapping_add(1000)) {
+                    Some(chunk) => Some(
+                        StringTable::parse_chunk(iff.data(chunk), iff.resource_flags(chunk))
+                            .map_err(Error::Format)?,
+                    ),
                     None => None,
                 };
-                let title = |i: usize| match &shown {
-                    Some(table) => table
-                        .get(i, sims_content::ui_graphics::US_ENGLISH)
-                        .unwrap_or_default()
-                        .to_owned(),
-                    None => text(i + 1000),
+                let shown_entries = shown_table
+                    .as_ref()
+                    .map(|t| loaded_us_english_entries(&t.entries));
+                let title = |i: usize| match &shown_entries {
+                    Some(entries) => entries.get(i).map_or_else(String::new, |e| {
+                        decode_bounded_entry(e, CAREER_TITLE_MAX_BYTES)
+                    }),
+                    None => bounded_text(i + 1000),
                 };
-                let titles = (0..career.levels.len())
-                    .map(|k| [title(3 + 2 * k), title(23 + k)])
+                // 0x404347 fills only the first 10 levels from `STR#` (with
+                // 128-byte title copies at `0x40413b..0x404310`); levels past
+                // the tenth keep `CARR`'s male title (`strings[0]`) and empty
+                // female title / description.
+                let titles = career
+                    .levels
+                    .iter()
+                    .enumerate()
+                    .map(|(k, level)| {
+                        if k < 10 {
+                            [title(3 + 2 * k), title(23 + k)]
+                        } else {
+                            [level.strings[0].clone(), String::new()]
+                        }
+                    })
                     .collect();
                 let list_titles = (0..career.levels.len())
-                    .map(|k| [text(3 + 2 * k), text(23 + k)])
+                    .map(|k| {
+                        if k < 10 {
+                            [bounded_text(3 + 2 * k), bounded_text(23 + k)]
+                        } else {
+                            [String::new(), String::new()]
+                        }
+                    })
                     .collect();
-                let descriptions = (0..career.levels.len()).map(|k| text(4 + 2 * k)).collect();
-                let offer = {
-                    let s1 = text(1);
-                    if !s1.is_empty() { s1 } else { text(0) }
-                };
+                let descriptions = (0..career.levels.len())
+                    .map(|k| {
+                        if k < 10 {
+                            text(4 + 2 * k)
+                        } else {
+                            String::new()
+                        }
+                    })
+                    .collect();
+                // 0x4040b0..0x4040fb: male offer is entry 1 (`+0x5c`), female
+                // offer is entry 2 (`+0x68`), never falling back to entry 0.
+                let offers = [text(1), text(2)];
                 out.titles.insert(id, titles);
                 out.list_titles.insert(id, list_titles);
                 out.descriptions.insert(id, descriptions);
-                if !offer.is_empty() {
-                    out.offers.insert(id, offer);
-                }
+                out.offers.insert(id, offers);
             }
             out.careers.insert(id, career.levels);
         }
@@ -1144,6 +1215,12 @@ impl Careers {
     /// Adds or replaces a career's levels' descriptions, as tests do.
     pub fn insert_descriptions(&mut self, id: i16, descriptions: Vec<String>) {
         self.descriptions.insert(id, descriptions);
+    }
+
+    /// Adds or replaces a career's male and female offers (`STR#` entries 1
+    /// and 2), as tests do.
+    pub fn insert_offers(&mut self, id: i16, offers: [String; 2]) {
+        self.offers.insert(id, offers);
     }
 
     /// Sets the school grade strings (`work.iff STR# 4097`), as tests do.
@@ -1192,10 +1269,63 @@ impl Careers {
             .filter(|s| !s.is_empty())
     }
 
-    /// The career offer/track title for `career` (`STR#` entry `1` / `0`),
-    /// used by `$JobOffer` (`0x44c966`).
-    pub fn offer(&self, career: i16) -> Option<&str> {
-        self.offers.get(&career).map(String::as_str)
+    /// The career offer text for `career` (`0x4035d0`: female offer entry 2
+    /// when `female` and non-empty, else male offer entry 1).
+    pub fn offer(&self, career: i16, female: bool) -> Option<&str> {
+        let [man, woman] = self.offers.get(&career)?;
+        let picked = if female && !woman.is_empty() {
+            woman
+        } else {
+            man
+        };
+        (!picked.is_empty()).then_some(picked.as_str())
+    }
+
+    /// Level `level` (from 0) of career `career` as `0x404cb3` + `0x44ca42`
+    /// look it up (matching any registered `CARR` ID, including `0`).
+    pub(crate) fn dialog_level(&self, career: i16, level: i32) -> Option<&Level> {
+        self.careers.get(&career)?.get(usize::try_from(level).ok()?)
+    }
+
+    /// `$JobOffer` replacement (`0x44ca42..0x44ca65`, `0x4035d0`, `0x44cab9`):
+    /// validates that `career` and `level` exist first, then selects the female
+    /// offer when `female` and non-empty else the male offer (returning `Some("")`
+    /// when the selected offer is empty, since native career construction
+    /// initializes both offer strings with NUL-terminated empty buffers).
+    pub fn dialog_offer(&self, career: i16, level: i32, female: bool) -> Option<&str> {
+        self.dialog_level(career, level)?;
+        let picked = self.offers.get(&career).map_or("", |[man, woman]| {
+            if female && !woman.is_empty() {
+                woman.as_str()
+            } else {
+                man.as_str()
+            }
+        });
+        Some(picked)
+    }
+
+    /// `$JobDesc` replacement (`0x44ca42..0x44ca9f`): returns `Some(desc)`
+    /// (including `""`) whenever `career` and `level` exist.
+    pub fn dialog_description(&self, career: i16, level: i32) -> Option<&str> {
+        self.dialog_level(career, level)?;
+        let desc = self
+            .descriptions
+            .get(&career)
+            .and_then(|descs| descs.get(usize::try_from(level).ok()?))
+            .map_or("", String::as_str);
+        Some(desc)
+    }
+
+    /// `$Job` replacement (`0x44ca42..0x44ca8f`, `0x4033d2`): returns the
+    /// loaded title (female when `female` and non-empty, else male), or the
+    /// `CARR` level's `strings[0]` when the career's `STR#` was not loaded
+    /// (including `""`), whenever `career` and `level` exist.
+    pub fn dialog_title(&self, career: i16, level: i32, female: bool) -> Option<&str> {
+        let lvl = self.dialog_level(career, level)?;
+        Some(
+            pick_title(&self.titles, career, level, female)
+                .unwrap_or_else(|| lvl.strings[0].as_str()),
+        )
     }
 
     /// Level `level` (from 0) of career `career`, if both exist.
@@ -1240,13 +1370,9 @@ impl Fame {
             let Some(chunk) = iff.get(b"STR#", id) else {
                 return Ok(Vec::new());
             };
-            let st = StringTable::parse(iff.data(chunk)).map_err(Error::Format)?;
-            Ok((0..st.entries.len())
-                .map_while(|i| {
-                    st.get(i, sims_content::ui_graphics::US_ENGLISH)
-                        .map(str::to_owned)
-                })
-                .collect())
+            let st = StringTable::parse_chunk(iff.data(chunk), iff.resource_flags(chunk))
+                .map_err(Error::Format)?;
+            Ok(loaded_us_english(&st.entries))
         };
         let panel = table(1)?;
         let friend_needed = table(4)?;
@@ -1292,6 +1418,17 @@ impl Fame {
         let idx = usize::try_from(level).ok().filter(|&i| i < 11);
         idx.and_then(|i| self.level_titles.get(i))
             .or_else(|| self.level_titles.get(1))
+            .map_or("", String::as_str)
+    }
+
+    /// The fame rank title returned by `0x405241` for `$FameTitleLocal:N`
+    /// (`0x44c797`): entries `0..=10` map to `STR# 1[1..=11]`, and any value
+    /// outside `0..=10` (or absent from the table) returns `""`.
+    pub fn dialog_title(&self, level: i16) -> &str {
+        usize::try_from(level)
+            .ok()
+            .filter(|&i| i < 11)
+            .and_then(|i| self.level_titles.get(i))
             .map_or("", String::as_str)
     }
 
@@ -1656,8 +1793,7 @@ impl Faces {
             };
             let iff = Iff::parse(resource.read_with(pool).map_err(Error::Content)?)
                 .map_err(Error::Format)?;
-            let name = first_name(&iff, object.chunk);
-            let bio = catalog_string(&iff, object.chunk, BIO);
+            let (name, bio) = catalog_name_and_bio(&iff, object.chunk);
             let mood = match iff.get(b"BMP_", MOODS) {
                 Some(chunk) => Some(bitmap::bmp(iff.data(chunk)).map_err(Error::Format)?),
                 None => None,
@@ -1813,26 +1949,72 @@ impl Faces {
     }
 }
 
-/// The first string, in US English, of the catalog strings that the
-/// definition `OBJD` `chunk` of `iff` names. None if any of it is missing
-/// or the string is empty.
-fn first_name(iff: &Iff, chunk: u16) -> Option<String> {
-    catalog_string(iff, chunk, 0)
-}
-
-/// The catalog strings' entry the portrait's balloon reads: the second,
-/// after the name (`0x457d3b` reads both, the second to `+0xc`).
-const BIO: usize = 1;
-
-/// Entry `n` of the catalog strings of the definition in `chunk`, in
-/// English, if it is there and not empty.
-fn catalog_string(iff: &Iff, chunk: u16, n: usize) -> Option<String> {
-    let definition = iff.data(iff.get(b"OBJD", chunk)?);
+/// Reads the catalog name and bio (`0x457d3b` / `0x4061e3`) of `OBJD` `chunk`
+/// in `iff` via [`sims_content::CatalogText::read`], matching 1.91's `CATS`
+/// (`description\0name\0`), multi-run `CTSS` loader order (`0x46ffcc`), and
+/// person multi-language fallback. Returns `name = None` when neither `CATS`
+/// nor `CTSS` provided a non-empty name (so dialog formatting falls through to
+/// `CatalogText::read`'s `*<OBJD label>` while unnamed portraits keep `None`).
+fn catalog_name_and_bio(iff: &Iff, chunk: u16) -> (Option<String>, Option<String>) {
+    let Some(objd) = iff.get(b"OBJD", chunk) else {
+        return (None, None);
+    };
+    let definition = iff.data(objd);
     let at = CATALOG_STRINGS * 2;
-    let id = u16::from_le_bytes(definition.get(at..at + 2)?.try_into().ok()?);
-    let table = StringTable::parse(iff.data(iff.get(b"CTSS", id)?)).ok()?;
-    let text = table.get(n, sims_content::ui_graphics::US_ENGLISH)?;
-    (!text.is_empty()).then(|| text.to_owned())
+    let Some(id_bytes) = definition.get(at..at + 2).and_then(|b| b.try_into().ok()) else {
+        return (None, None);
+    };
+    let id = u16::from_le_bytes(id_bytes);
+    let kind = definition
+        .get(0x12..0x14)
+        .and_then(|b| b.try_into().ok())
+        .map_or(PERSON_KIND, u16::from_le_bytes);
+    let cats = iff.get(b"CATS", id).map(|c| iff.data(c));
+    let ctss = iff
+        .get(b"CTSS", id)
+        .map(|c| (iff.data(c), iff.resource_flags(c)));
+    // Use an empty sentinel label to detect whether `CatalogText::read` fell
+    // back to `*<label>` because no `CATS`/`CTSS` name existed.
+    let Ok(text) = sims_content::CatalogText::read(
+        cats,
+        ctss,
+        b"",
+        sims_content::ui_graphics::US_ENGLISH,
+        kind == PERSON_KIND,
+    ) else {
+        return (None, None);
+    };
+    let has_catalog_name = if cats.is_some() || ctss.is_some() {
+        // `CatalogText::read` writes `"*"` only when `text.name` was empty before
+        // the `*<label>` fallback; re-check whether a real `"*"` came from CATS/CTSS.
+        if text.name == b"*" {
+            if let Some(cats) = cats {
+                cats.iter().position(|&b| b == 0).is_some_and(|first| {
+                    cats.get(first + 1..).is_some_and(|r| r.starts_with(b"*\0"))
+                })
+            } else {
+                // Check whether `CTSS` actually held `"*"`.
+                sims_content::CatalogText::read(
+                    None,
+                    ctss,
+                    b"x",
+                    sims_content::ui_graphics::US_ENGLISH,
+                    kind == PERSON_KIND,
+                )
+                .is_ok_and(|probe| probe.name == b"*")
+            }
+        } else {
+            !text.name.is_empty()
+        }
+    } else {
+        false
+    };
+    let name = has_catalog_name
+        .then(|| sims_formats::strings::decode(&text.name, sims_content::ui_graphics::US_ENGLISH));
+    let bio = (!text.description.is_empty()).then(|| {
+        sims_formats::strings::decode(&text.description, sims_content::ui_graphics::US_ENGLISH)
+    });
+    (name, bio)
 }
 
 #[cfg(test)]
@@ -2736,5 +2918,167 @@ mod tests {
         assert!(Snapshot::read(&world, &[]).emergency_active);
         world.fires.clear();
         assert!(!Snapshot::read(&world, &[]).emergency_active);
+    }
+
+    #[test]
+    fn dialog_career_and_fame_helpers_match_191_rules() {
+        let mut lvl0 = Level {
+            values: [0; 21],
+            strings: ["", "", "", "", ""].map(str::to_owned),
+        };
+        lvl0.strings[0] = "Fallback Title".into();
+        let mut careers = Careers::default();
+        careers.insert(1, vec![lvl0.clone()]);
+        careers.insert_offers(1, ["Offer Male".into(), "Offer Female".into()]);
+        careers.insert_titles(1, vec![["Lead M".into(), "Lead F".into()]]);
+        careers.insert_descriptions(1, vec![String::new()]);
+        // Career 2 has only a male offer and no STR# titles (uses CARR strings[0]).
+        careers.insert(2, vec![lvl0]);
+        careers.insert_offers(2, ["Solo Offer".into(), String::new()]);
+
+        // `$JobOffer` (`0x4035d0`, `0x44cab9`): female selects entry 2 if non-empty
+        // else entry 1; valid career/level with empty offer returns `Some("")`;
+        // invalid level returns None.
+        assert_eq!(careers.dialog_offer(1, 0, false), Some("Offer Male"));
+        assert_eq!(careers.dialog_offer(1, 0, true), Some("Offer Female"));
+        assert_eq!(careers.dialog_offer(1, 1, false), None);
+        assert_eq!(careers.dialog_offer(2, 0, true), Some("Solo Offer"));
+        let mut empty_offer_careers = careers.clone();
+        empty_offer_careers.insert_offers(1, [String::new(), String::new()]);
+        assert_eq!(empty_offer_careers.dialog_offer(1, 0, true), Some(""));
+        assert_eq!(empty_offer_careers.dialog_offer(1, 1, true), None);
+        // `$JobDesc`: empty description returns `Some("")`, not `None`.
+        assert_eq!(careers.dialog_description(1, 0), Some(""));
+        assert_eq!(careers.dialog_description(2, 0), Some(""));
+        assert_eq!(careers.dialog_description(1, 1), None);
+        // `$Job`: falls back to CARR `strings[0]` when no STR# title table exists.
+        assert_eq!(careers.dialog_title(1, 0, true), Some("Lead F"));
+        assert_eq!(careers.dialog_title(2, 0, true), Some("Fallback Title"));
+        assert_eq!(careers.dialog_title(2, 1, false), None);
+
+        // `Fame::dialog_title` (`0x405241`): `0..=10` only, empty outside range.
+        let panel: Vec<String> = std::iter::once("Panel".to_owned())
+            .chain((0..=10).map(|i| format!("Tier {i}")))
+            .collect();
+        let fame = Fame::from_tables(&panel, &[], &[], &[]);
+        assert_eq!(fame.dialog_title(0), "Tier 0");
+        assert_eq!(fame.dialog_title(10), "Tier 10");
+        assert_eq!(fame.dialog_title(-1), "");
+        assert_eq!(fame.dialog_title(11), "");
+        // Panel button helper still falls back to level 1 (`0x52c014`).
+        assert_eq!(fame.level_title(-1), "Tier 1");
+        assert_eq!(fame.level_title(11), "Tier 1");
+
+        // 127-byte career title truncation (`0x40413b`, `0x46f748`).
+        let long_raw = vec![b'A'; 140];
+        let long_entry = sims_formats::strings::TextEntry {
+            language: sims_content::ui_graphics::US_ENGLISH,
+            text: "A".repeat(140),
+            comment: String::new(),
+            raw_text: long_raw,
+            raw_comment: Vec::new(),
+        };
+        assert_eq!(
+            decode_bounded_entry(&long_entry, CAREER_TITLE_MAX_BYTES).len(),
+            127
+        );
+
+        // `Faces::load` matches `CatalogText::read` for both `CATS`+`CTSS` and
+        // multi-run US-English `CTSS` (`0x457d3b`, `0x4061e3`, `0x46ffcc`).
+        let str_table = |entries: &[(u8, &str)]| {
+            let mut out = Vec::new();
+            out.extend_from_slice(&(-3i16).to_le_bytes());
+            out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+            for &(lang, text) in entries {
+                out.push(lang);
+                out.extend_from_slice(text.as_bytes());
+                out.push(0);
+                out.push(0);
+            }
+            out
+        };
+        let objd = |guid: u32, ctss: u16| {
+            let mut d = vec![0u8; 0x60];
+            d[0x12..0x14].copy_from_slice(&PERSON_KIND.to_le_bytes());
+            d[0x1e..0x22].copy_from_slice(&guid.to_le_bytes());
+            d[0x52..0x54].copy_from_slice(&ctss.to_le_bytes());
+            d
+        };
+        let mk_chunk = |tag: [u8; 4], id: u16, data: Vec<u8>| sims_formats::iff::ChunkData {
+            tag,
+            id,
+            flags: 0x10,
+            label: String::new(),
+            data,
+        };
+        const G_CATS: u32 = 0x1200_0001;
+        const G_MULTI: u32 = 0x1200_0002;
+        let cats_iff = sims_formats::iff::write(&[
+            mk_chunk(*b"OBJD", 1, objd(G_CATS, 200)),
+            mk_chunk(*b"CATS", 200, b"Cats Bio\0Cats Name\0".to_vec()),
+            mk_chunk(
+                *b"CTSS",
+                200,
+                str_table(&[(1, "Ignored Ctss"), (1, "Ignored Bio")]),
+            ),
+        ])
+        .unwrap();
+        let multi_iff = sims_formats::iff::write(&[
+            mk_chunk(*b"OBJD", 2, objd(G_MULTI, 201)),
+            mk_chunk(
+                *b"CTSS",
+                201,
+                str_table(&[
+                    (1, "Older Name"),
+                    (1, "Older Bio"),
+                    (2, "Other Lang"),
+                    (1, "Latest Run Name"),
+                    (1, "Latest Run Bio"),
+                ]),
+            ),
+        ])
+        .unwrap();
+        let mut files = BTreeMap::new();
+        files.insert("a_cats.iff".into(), cats_iff);
+        files.insert("b_multi.iff".into(), multi_iff);
+        let mut index = Index {
+            root: std::path::PathBuf::new(),
+            mounts: Vec::new(),
+            resources: Vec::new(),
+            diagnostics: Vec::new(),
+        };
+        index.add_character_files(&files).unwrap();
+        let mut objects = Vec::new();
+        let mut by_guid = BTreeMap::new();
+        for (res_idx, res) in index.resources.iter().enumerate() {
+            let iff = Iff::parse(res.read().unwrap()).unwrap();
+            for c in &iff.chunks {
+                if &c.tag == b"OBJD" {
+                    let d = iff.data(c);
+                    let guid = u32::from_le_bytes([d[0x1e], d[0x1f], d[0x20], d[0x21]]);
+                    let slot = objects.len();
+                    objects.push(sims_content::Object {
+                        guid,
+                        resource: res_idx,
+                        chunk: c.id,
+                        kind: PERSON_KIND,
+                        master: 0,
+                    });
+                    by_guid.insert(guid, slot);
+                }
+            }
+        }
+        let catalog = Catalog {
+            global: 0,
+            objects,
+            by_guid,
+            semi_globals: BTreeMap::new(),
+            diagnostics: Vec::new(),
+        };
+        let faces = Faces::load(&index, &catalog, &[G_CATS, G_MULTI]).unwrap();
+        assert_eq!(faces.name(G_CATS), Some("Cats Name"));
+        assert_eq!(faces.bio(G_CATS), Some("Cats Bio"));
+        assert_eq!(faces.name(G_MULTI), Some("Latest Run Name"));
+        assert_eq!(faces.bio(G_MULTI), Some("Latest Run Bio"));
     }
 }

@@ -1787,6 +1787,11 @@ impl App {
                     self.changed(redraw, true);
                 }
             }
+            LotHotkey::CycleHeldSlot => {
+                if game.cycle_held_slot() {
+                    self.changed(true, true);
+                }
+            }
             LotHotkey::Move(mv) => {
                 let redraw = game.apply(mv);
                 self.changed(redraw, true);
@@ -2233,7 +2238,11 @@ impl App {
                             return self.handle_standalone_outcome_inner(out);
                         }
                         Session::Shell(shell) => {
-                            let out = if is_double && shell.screen() == ScreenKind::FamilyBin {
+                            let out = if is_double
+                                && matches!(
+                                    shell.screen(),
+                                    ScreenKind::FamilyBin | ScreenKind::CreateFamily
+                                ) {
                                 shell.double_click(point)
                             } else {
                                 // Only this press, if it reaches the
@@ -4232,6 +4241,8 @@ enum LotHotkey {
     StepFloor(bool),
     StepWalls(bool),
     RotateHeldOrCamera(bool),
+    /// `/` or `?`: the held object's next surface slot (`0x486bd7`).
+    CycleHeldSlot,
     Move(Move),
     Photo,
     CatalogPage(i32),
@@ -4329,6 +4340,7 @@ fn classify_lot_hotkey(
             "-" | "_" => Some(LotHotkey::Move(Move::ZoomOut)),
             "," | "<" | "[" => Some(LotHotkey::RotateHeldOrCamera(false)),
             "." | ">" | "]" => Some(LotHotkey::RotateHeldOrCamera(true)),
+            "/" | "?" => Some(LotHotkey::CycleHeldSlot),
             "c" | "C" => (!repeat).then_some(LotHotkey::Photo),
             "z" | "Z" => Some(LotHotkey::CatalogPage(-1)),
             "x" | "X" => Some(LotHotkey::CatalogPage(1)),
@@ -5508,6 +5520,14 @@ mod tests {
         assert_eq!(
             classify_lot_hotkey(&ch("]"), unid, false, false, false, false),
             Some(LotHotkey::RotateHeldOrCamera(true))
+        );
+        assert_eq!(
+            classify_lot_hotkey(&ch("/"), unid, false, false, false, false),
+            Some(LotHotkey::CycleHeldSlot)
+        );
+        assert_eq!(
+            classify_lot_hotkey(&ch("?"), unid, false, true, false, false),
+            Some(LotHotkey::CycleHeldSlot)
         );
         assert_eq!(
             classify_lot_hotkey(&ch("c"), unid, false, false, false, false),

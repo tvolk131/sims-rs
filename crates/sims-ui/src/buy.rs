@@ -35,17 +35,18 @@ impl BuyZone {
     /// Selects the authentic Complete Collection Buy Mode catalog zone for a
     /// lot ID (`globals[10]`) and neighborhood zoning (`1` residential, `2`
     /// community).
+    ///
+    /// Only zoning `2` selects the community catalog: a lot missing from the
+    /// zoning table reads `0` (`0x42b9e3`), so `0x40747c` is false and Buy
+    /// Mode entry falls through to the residential catalog (`0x4cebf4`),
+    /// whatever the lot's number.
     pub const fn for_lot(lot_id: i16, zoning: Option<i32>) -> Self {
         match lot_id {
             21..=30 => Self::Downtown,
             40..=49 => Self::Vacation,
             81..=89 => Self::StudioTown,
             93..=98 => Self::MagicTown,
-            _ if matches!(zoning, Some(2))
-                || (zoning.is_none() && lot_id >= 58 && lot_id <= 68) =>
-            {
-                Self::Community
-            }
+            _ if matches!(zoning, Some(2)) => Self::Community,
             _ => Self::Residential,
         }
     }
@@ -106,6 +107,45 @@ pub enum BuySort {
     ByFunction,
 }
 
+/// The Buy Mode controller's remembered catalog page per category and
+/// subcategory: 64 dwords at `[ui + 0xec]`, indexed `category * 8 +
+/// subcategory` and shared by every sort and zone. The controller zeroes it
+/// when it is built (`0x4ce1e5..0x4ce25c`) and on F2 or a Buy button press
+/// in Buy Mode (`0x4cfe1c`, called from `0x4d17db` and `0x53a4eb`); entering
+/// Buy Mode keeps it (`0x4cebfc` only clears the inside-a-category flag).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BuyPageMemory([usize; 64]);
+
+impl Default for BuyPageMemory {
+    fn default() -> Self {
+        Self([0; 64])
+    }
+}
+
+impl BuyPageMemory {
+    const fn slot(category: usize, subcategory: usize) -> Option<usize> {
+        let index = category * 8 + subcategory;
+        if subcategory < 8 && index < 64 {
+            Some(index)
+        } else {
+            None
+        }
+    }
+
+    /// The page remembered for `category`/`subcategory` (`0x4cf47a`).
+    pub fn get(&self, category: usize, subcategory: usize) -> usize {
+        Self::slot(category, subcategory).map_or(0, |i| self.0[i])
+    }
+
+    /// Remembers `page` for `category`/`subcategory` (`0x4cf4eb`,
+    /// `0x4cf8c5`).
+    pub fn set(&mut self, category: usize, subcategory: usize, page: usize) {
+        if let Some(i) = Self::slot(category, subcategory) {
+            self.0[i] = page;
+        }
+    }
+}
+
 /// Interactive state of the Buy Mode catalog strip.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BuyState {
@@ -121,17 +161,37 @@ pub struct BuyState {
     pub page: usize,
     /// Currently selected catalog master GUID, if any.
     pub selected: Option<u32>,
+    /// Remembered page per category and subcategory (`[ui + 0xec]`).
+    pub pages: BuyPageMemory,
 }
 
 impl BuyState {
     /// Resets the panel to top-level By-Function categories on the current zone,
-    /// as entering Buy Mode does (`0x4cebf4`).
+    /// as entering Buy Mode does (`0x4cebf4`). The page memory survives:
+    /// `0x4cebfc` only clears the inside-a-category flag.
     pub fn reset(&mut self) {
         let zone = self.zone;
+        let pages = self.pages;
         *self = Self {
             zone,
+            pages,
             ..Self::default()
         };
+    }
+
+    /// Forgets every remembered category page (`0x4cfe1c`, and the
+    /// controller's construction at `0x4ce1e5..0x4ce25c`).
+    pub fn clear_page_memory(&mut self) {
+        self.pages = BuyPageMemory::default();
+    }
+
+    /// Whether the Buy button pressed in Buy Mode toggles the catalog sort:
+    /// `0x53a4c2..0x53a4e0` calls `0x4cf3af` for catalog modes 0 to 2
+    /// (residential by room or by function, and Downtown) and skips it for
+    /// modes 3 to 6 (Vacation, Old Town, Studio Town and Magic Town). F2
+    /// toggles every zone (`0x4d17e5..0x4d181f`).
+    pub const fn buy_button_toggles_sort(zone: BuyZone) -> bool {
+        matches!(zone, BuyZone::Residential | BuyZone::Downtown)
     }
 
     /// Switches the active Buy Mode catalog zone, clearing category/selection
@@ -151,23 +211,45 @@ impl BuyState {
     /// changed.
     pub fn apply(&mut self, command: &Command) -> bool {
         match *command {
+            // `0x5064fb..0x5065b1`: set the inside-a-category flag
+            // (`0x4cf3c8(1)`), the category (`0x4cf48c` and its per-mode
+            // twins, which zero the subcategory only when the category
+            // changes) and then subcategory 0 (`0x4cf4c4`/`0x4cf547`/...).
+            // Each step reloads the page from the memory (`0x4cf3da`), and
+            // the subcategory setter's save writes back the page it just
+            // loaded, so the press always lands on the category's
+            // subcategory-0 entry and leaves the memory unchanged.
             Command::BuyCategory(cat) if cat < self.zone.category_count() => {
                 self.category = Some(cat);
                 self.subcategory = 0;
-                self.page = 0;
+                self.page = self.pages.get(cat, 0);
                 self.selected = None;
                 true
             }
+            // `0x4cf4c4`/`0x4cf547`/`0x4cf6aa`/...: unchanged is a no-op;
+            // otherwise remember the current page under the old subcategory,
+            // switch, and load the new one's page (`0x4cf3da`, `0x4cf47a`).
             Command::BuySubcategory(sub) if sub < 8 => {
-                if self.subcategory != sub || self.page != 0 {
-                    self.subcategory = sub;
-                    self.page = 0;
-                    self.selected = None;
-                    true
-                } else {
-                    false
+                if self.subcategory == sub {
+                    return false;
                 }
+                match self.category {
+                    Some(cat) => {
+                        self.pages.set(cat, self.subcategory, self.page);
+                        self.subcategory = sub;
+                        self.page = self.pages.get(cat, sub);
+                    }
+                    None => {
+                        // Outside a category `0x4cf3da` shows page 0.
+                        self.subcategory = sub;
+                        self.page = 0;
+                    }
+                }
+                self.selected = None;
+                true
             }
+            // `0x4cf3c8(0)`: leave the category; `0x4cf3da` shows page 0
+            // without remembering the current one.
             Command::BuyBack => {
                 if self.category.is_some() {
                     self.category = None;
@@ -178,6 +260,11 @@ impl BuyState {
                     false
                 }
             }
+            // F2 (`0x4d17e5..0x4d181f`) → `0x4cf3af`: swap residential
+            // by room/by function, or return a commercial zone to its top
+            // level; page 0, nothing remembered. The Buy button skips this
+            // on Vacation, Old Town, Studio Town and Magic Town lots
+            // ([`BuyState::buy_button_toggles_sort`]).
             Command::BuyToggleSort => {
                 if self.zone != BuyZone::Residential {
                     if self.category.is_some() {
@@ -199,6 +286,8 @@ impl BuyState {
                 self.selected = None;
                 true
             }
+            // `0x4cf83f`: remember the page being left under the current
+            // category/subcategory, then show the new one.
             Command::BuyPage(delta) => {
                 let next = if delta < 0 {
                     self.page.saturating_sub(delta.unsigned_abs() as usize)
@@ -206,6 +295,9 @@ impl BuyState {
                     self.page.saturating_add(delta as usize)
                 };
                 if next != self.page {
+                    if let Some(cat) = self.category {
+                        self.pages.set(cat, self.subcategory, self.page);
+                    }
                     self.page = next;
                     true
                 } else {
@@ -410,13 +502,13 @@ impl RatingLabels {
 pub struct SellLabels {
     /// Entry 0: Buy Mode free disposal (`can_delete && refund == 0`).
     pub dispose: String,
-    /// Entry 1: Buy Mode paid sale (`can_delete && refund > 0`).
+    /// Entry 1: Buy Mode paid sale (`can_delete && refund != 0`).
     pub sell: String,
     /// Entry 2: Buy Mode non-deletable (`!can_delete`).
     pub cannot_delete: String,
     /// Entry 3: Build Mode free disposal (`can_delete && refund == 0`).
     pub build_dispose: String,
-    /// Entry 4: Build Mode paid sale (`can_delete && refund > 0`).
+    /// Entry 4: Build Mode paid sale (`can_delete && refund != 0`).
     pub build_sell: String,
     /// Entry 5: Build Mode non-deletable (`!can_delete`).
     pub build_cannot_delete: String,
@@ -527,7 +619,7 @@ impl SellLabels {
         };
         let template = if !info.can_delete {
             cannot_delete
-        } else if info.refund > 0 {
+        } else if info.refund != 0 {
             sell
         } else {
             dispose
@@ -1168,13 +1260,17 @@ impl BuyCatalog {
         }
         match state.zone {
             BuyZone::Residential => match state.sort {
+                // The fill loop (`0x5077bb..0x5079b2`) first requires a
+                // nonzero room word (`0x4cb905` at `0x5078a3`), then the
+                // function bit and subsort (`0x4cb93b`).
                 BuySort::ByFunction => {
                     let cat_bit = FUNCTION_BITS[cat];
                     let sub_mask = FUNCTION_SUB_MASKS[state.subcategory];
                     self.items
                         .iter()
                         .filter(|item| {
-                            (item.function_sort & cat_bit) != 0
+                            item.room_sort != 0
+                                && (item.function_sort & cat_bit) != 0
                                 && ((item.function_subsort & sub_mask) != 0
                                     || (sub_mask == 0xff && item.function_subsort == 0))
                         })
@@ -1191,16 +1287,18 @@ impl BuyCatalog {
                         .collect()
                 }
             },
+            // Every commercial zone: zone word & category bit (`0x4cb9cd`),
+            // then function word & subcategory bit (`0x4cb91d` at
+            // `0x5078f4`). Subcategory 7 has no "function word == 0"
+            // fallback; that belongs to the residential subsort (`0x4cb93b`).
             zone => {
                 let cat_bit = COMMERCIAL_BITS[cat];
                 let func_bit = FUNCTION_BITS[state.subcategory];
-                let is_misc_sub = state.subcategory == 7;
                 self.items
                     .iter()
                     .filter(|item| {
                         (item.sort_word(zone) & cat_bit) != 0
-                            && ((item.function_sort & func_bit) != 0
-                                || (is_misc_sub && item.function_sort == 0))
+                            && (item.function_sort & func_bit) != 0
                     })
                     .collect()
             }
@@ -2160,6 +2258,9 @@ mod tests {
             "sell Item for $1,234,567."
         );
         assert_eq!(labels.format(&info(0, true, false)), ["gone: Item"]);
+        // `0x50ce27` tests the refund against 0, so a negative value still
+        // reads as a sale.
+        assert!(labels.format(&info(-5, true, false))[0].starts_with("sell Item for "));
         assert_eq!(labels.format(&info(6500, false, false)), ["keep Item"]);
         // Build Mode items (`OBJD + 0x8a != 0`, `0x50cdf1`) use entries 3..=5.
         assert_eq!(
@@ -2493,34 +2594,146 @@ mod tests {
     }
 
     #[test]
-    fn function_only_residential_item_is_retained_and_filtered_by_function() {
-        // An object with `room_sort == 0`, `function_sort != 0`, and
-        // `function_subsort != 0` must be included in Residential ByFunction
-        // (`0x50765c`) and `items_for_zone(BuyZone::Residential)`.
-        let item = make_item(
-            0x3333_3333,
-            150,
-            "Function-Only Chair",
-            "No room bits set",
-            0,      // room_sort == 0
-            0x0001, // Seating
-            0x0001, // Dining chairs subsort
-            [2, 0, 0, 0, 0, 0, 0],
-            0,
-        );
-        let cat = BuyCatalog::from_items(vec![item]);
-        assert_eq!(cat.items_for_zone(BuyZone::Residential).len(), 1);
-        let state = BuyState {
-            zone: BuyZone::Residential,
-            sort: BuySort::ByFunction,
-            category: Some(0),
-            subcategory: 0,
-            page: 0,
-            selected: None,
-        };
-        let filtered = cat.filtered(&state);
-        assert_eq!(filtered.len(), 1);
-        assert_eq!(filtered[0].guid, 0x3333_3333);
+    fn function_only_residential_item_is_left_out_of_by_function() {
+        // The fill loop (`0x5077bb..0x5079b2`) checks the room word
+        // (`0x4cb905` at `0x5078a3`) before the function subsort
+        // (`0x4cb93b`), so an object with `room_sort == 0` is not listed
+        // by function even though its function bits match.
+        let function_only = make_item(0x3333_3333, 150, "Item A", "", 0, 0x01, 0x01, [0; 7], 0);
+        let roomed = make_item(0x4444_4444, 160, "Item B", "", 0x08, 0x01, 0x01, [0; 7], 0);
+        let cat = BuyCatalog::from_items(vec![function_only, roomed]);
+        // Zone membership is unchanged.
+        assert_eq!(cat.items_for_zone(BuyZone::Residential).len(), 2);
+        let mut state = BuyState::default();
+        assert!(state.apply(&Command::BuyCategory(0)));
+        let shown: Vec<u32> = cat.filtered(&state).iter().map(|i| i.guid).collect();
+        assert_eq!(shown, [0x4444_4444]);
+        assert!(state.apply(&Command::BuySubcategory(7))); // 0xff: every subsort
+        let shown: Vec<u32> = cat.filtered(&state).iter().map(|i| i.guid).collect();
+        assert_eq!(shown, [0x4444_4444]);
+    }
+
+    #[test]
+    fn commercial_subcategory_seven_needs_a_function_bit() {
+        // `0x4cb91d` at `0x5078f4`: commercial subcategory 7 lists only
+        // objects whose function word has bit 0x40; a zero function word
+        // is not a fallback.
+        let mut no_function = make_item(1, 10, "Item A", "", 0, 0, 0, [0; 7], 0);
+        let mut misc = make_item(2, 20, "Item B", "", 0, 0x40, 0, [0; 7], 0);
+        for item in [&mut no_function, &mut misc] {
+            item.downtown_sort = 0x01;
+            item.vacation_sort = 0x01;
+            item.community_sort = 0x01;
+            item.studio_sort = 0x01;
+            item.magic_sort = 0x01;
+        }
+        let cat = BuyCatalog::from_items(vec![no_function, misc]);
+        for zone in [
+            BuyZone::Downtown,
+            BuyZone::Vacation,
+            BuyZone::Community,
+            BuyZone::StudioTown,
+            BuyZone::MagicTown,
+        ] {
+            let mut state = BuyState::default();
+            state.set_zone(zone);
+            state.apply(&Command::BuyCategory(0));
+            state.apply(&Command::BuySubcategory(7));
+            let shown: Vec<u32> = cat.filtered(&state).iter().map(|i| i.guid).collect();
+            assert_eq!(shown, [2], "{zone:?}");
+        }
+    }
+
+    #[test]
+    fn reselecting_the_current_subcategory_does_nothing() {
+        // `0x4cf4c4`/`0x4cf547`/`0x4cf6aa` return early when unchanged.
+        let mut state = BuyState::default();
+        state.apply(&Command::BuyCategory(0));
+        state.apply(&Command::BuySubcategory(2));
+        state.apply(&Command::BuyPage(1));
+        state.selected = Some(7);
+        let before = state;
+        assert!(!state.apply(&Command::BuySubcategory(2)));
+        assert_eq!(state, before);
+        assert_eq!(state.page, 1);
+    }
+
+    #[test]
+    fn category_pages_are_remembered_across_back_and_buy_entry() {
+        let mut state = BuyState::default();
+        state.apply(&Command::BuyCategory(0));
+        assert!(state.apply(&Command::BuyPage(1)));
+        assert!(state.apply(&Command::BuyPage(1)));
+        assert_eq!(state.page, 2);
+        // `0x4cf3c8(0)`: Back shows page 0 and saves nothing.
+        assert!(state.apply(&Command::BuyBack));
+        assert_eq!(state.page, 0);
+        // `0x4cf83f` stored the page each change left, so the second page
+        // turn remembered page 1.
+        assert!(state.apply(&Command::BuyCategory(0)));
+        assert_eq!(state.page, 1);
+
+        // Entering Buy Mode again (`0x4cebfc`) keeps the memory.
+        state.reset();
+        assert_eq!(state.category, None);
+        assert_eq!(state.page, 0);
+        state.apply(&Command::BuyCategory(0));
+        assert_eq!(state.page, 1);
+
+        // Subcategories: the old one's page is saved and the new one's
+        // loaded (`0x4cf3da`, `0x4cf47a`).
+        state.apply(&Command::BuyPage(2)); // saves 1 under (0, 0), shows 3
+        state.apply(&Command::BuySubcategory(3)); // saves 3 under (0, 0)
+        assert_eq!(state.page, 0);
+        state.apply(&Command::BuyPage(1)); // saves 0 under (0, 3)
+        state.apply(&Command::BuySubcategory(0)); // saves 1 under (0, 3)
+        assert_eq!(state.page, 3);
+        state.apply(&Command::BuySubcategory(3));
+        assert_eq!(state.page, 1);
+
+        // A category press forces subcategory 0 and shows its page; the
+        // memory is shared by every sort.
+        state.apply(&Command::BuyBack);
+        state.apply(&Command::BuyToggleSort);
+        assert_eq!(state.sort, BuySort::ByRoom);
+        state.apply(&Command::BuyCategory(0));
+        assert_eq!((state.subcategory, state.page), (0, 3));
+        state.apply(&Command::BuyCategory(1));
+        assert_eq!((state.subcategory, state.page), (0, 0));
+
+        // `0x4cfe1c` forgets everything.
+        state.clear_page_memory();
+        state.apply(&Command::BuyCategory(0));
+        assert_eq!(state.page, 0);
+    }
+
+    #[test]
+    fn buy_button_toggles_sort_only_on_residential_and_downtown_lots() {
+        // `0x53a4c2..0x53a4e0`: catalog modes 3 to 6 skip `0x4cf3af`.
+        assert!(BuyState::buy_button_toggles_sort(BuyZone::Residential));
+        assert!(BuyState::buy_button_toggles_sort(BuyZone::Downtown));
+        for zone in [
+            BuyZone::Vacation,
+            BuyZone::Community,
+            BuyZone::StudioTown,
+            BuyZone::MagicTown,
+        ] {
+            assert!(!BuyState::buy_button_toggles_sort(zone), "{zone:?}");
+        }
+    }
+
+    #[test]
+    fn unzoned_lots_get_the_residential_catalog() {
+        // `0x42b9e3` returns 0 → `0x40747c` false → `0x4cebf4`.
+        for lot in [1, 58, 60, 68, 69] {
+            assert_eq!(BuyZone::for_lot(lot, None), BuyZone::Residential, "{lot}");
+            assert_eq!(BuyZone::for_lot(lot, Some(1)), BuyZone::Residential);
+            assert_eq!(BuyZone::for_lot(lot, Some(2)), BuyZone::Community);
+        }
+        assert_eq!(BuyZone::for_lot(25, None), BuyZone::Downtown);
+        assert_eq!(BuyZone::for_lot(42, None), BuyZone::Vacation);
+        assert_eq!(BuyZone::for_lot(85, None), BuyZone::StudioTown);
+        assert_eq!(BuyZone::for_lot(95, None), BuyZone::MagicTown);
     }
 
     /// Encodes a minimal TTAB v7 chunk from `(string_index, flags, joining_index)` tuples.

@@ -631,8 +631,13 @@ impl Game {
         // it was shown. Read it before the pie menu so a newly opened dialog
         // suppresses the pie's dark backdrop and head on the frame it closes
         // the menu.
+        self.hud.sync_character_names(self.lot.character_names());
         match self.lot.asking() {
-            Some(asking) => self.hud.read_dialog(&asking.world, &self.assets),
+            Some(asking) => self.hud.read_dialog_with_character_names(
+                &asking.world,
+                &self.assets,
+                &asking.character_names,
+            ),
             None => self.hud.read_shown_dialogs(world, &self.assets),
         }
         if self.hud.has_dialog() {

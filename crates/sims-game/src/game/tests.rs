@@ -16222,6 +16222,178 @@ fn coop_blocks_local_shop_and_preserves_pause_and_speed_queue_order() {
     assert_eq!(peer.lot.world().speed(), pace::level(Speed::Normal));
 }
 
+/// Releasing a valid new Buy-catalog object plays `UI_object_place`
+/// (`0x48652b`), and a commit that moved money `UI_buy_moneyback`
+/// (`0x4867dc` → `0x492aa3`). An item the household cannot afford, armed on
+/// entering the house view, makes no preview and no sound and stays armed
+/// (`0x486fb6..0x486fc6`).
+#[test]
+fn buy_commit_sounds_and_unaffordable_entry_stays_armed() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    game.render();
+    game.set_mode(Mode::Buy);
+    let names = |sounds: &[SoundEvent]| -> Vec<String> {
+        sounds
+            .iter()
+            .filter_map(|s| match s {
+                SoundEvent::Play { name, .. } => Some(name.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let funds = sims_vm::available_funds(game.lot.world());
+    let guids: Vec<u32> = {
+        let catalog = game.hud.ensure_buy_catalog(&game.assets);
+        let mut guids: Vec<u32> = game
+            .lot
+            .world()
+            .objects
+            .values()
+            .filter(|o| {
+                o.person.is_none()
+                    && o.multipart.is_none()
+                    && catalog
+                        .get(o.guid)
+                        .is_some_and(|item| item.price > 0 && item.price <= funds)
+            })
+            .map(|o| o.guid)
+            .collect();
+        guids.sort_unstable();
+        guids.dedup();
+        guids
+    };
+    // Under strict rules `buy_move` finds no spot for these items on the
+    // open pack's lot, so the `move_objects` override places the preview;
+    // the sounds do not depend on how the spot was found.
+    game.lot.set_move_objects(true);
+    let mut placed = None;
+    'items: for &guid in &guids {
+        let Some(mut cursor) = game.lot.buy_start(guid, 1, 0).expect("buy start") else {
+            continue;
+        };
+        if game
+            .lot
+            .build_list(cursor.held)
+            .expect("build list")
+            .is_some()
+        {
+            game.lot.buy_cancel(&cursor).expect("cancel");
+            continue;
+        }
+        let size = i32::from(game.lot.world().size);
+        for tx in 2..size - 2 {
+            for ty in 2..size - 2 {
+                if game
+                    .lot
+                    .buy_move(&mut cursor, [tx * 16 + 8, ty * 16 + 8], 1)
+                    .expect("buy move")
+                    && cursor.valid
+                {
+                    placed = Some((guid, cursor));
+                    break 'items;
+                }
+            }
+        }
+        game.lot.buy_cancel(&cursor).expect("cancel");
+    }
+    let (guid, cursor) = placed.expect("a paid Buy object that fits somewhere on the lot");
+    let price = cursor.price;
+    assert!(price > 0);
+    game.buy_cursor = Some(cursor);
+    game.buy_in_house = true;
+    game.take_sounds();
+    let before = game.lot.world().budget.funds;
+    let _ = game.commit_buy([0, 0]);
+    game.lot.set_move_objects(false);
+    assert!(game.buy_cursor().is_none());
+    assert_eq!(game.lot.world().budget.funds, before - price);
+    let played = names(&game.take_sounds());
+    let place = played.iter().position(|n| n == crate::hud::OBJECT_PLACE);
+    let money = played.iter().position(|n| n == crate::hud::BUY_MONEYBACK);
+    assert!(place.is_some() && money.is_some(), "{played:?}");
+    assert!(place < money, "{played:?}");
+    assert!(!played.iter().any(|n| n == crate::hud::ERROR), "{played:?}");
+
+    // Broke: arming the same item and entering the house view is silent and
+    // keeps it armed without a preview.
+    let all = game.lot.world().budget.funds;
+    game.lot.add_funds(-all).expect("empty the funds");
+    game.buy_selected = Some(guid);
+    game.hud.buy_state.selected = Some(guid);
+    game.buy_in_house = false;
+    game.take_sounds();
+    let _ = game.hover_buy([400, 250]);
+    assert!(game.buy_cursor().is_none());
+    assert_eq!(game.buy_selected(), Some(guid));
+    assert_eq!(game.hud.buy_state.selected, Some(guid));
+    assert!(names(&game.take_sounds()).is_empty());
+}
+
+/// Pressing the subcategory that is already selected does nothing
+/// (`0x4cf4c4` and its twins return at once), so an armed item stays armed;
+/// another subcategory still switches and disarms it.
+#[test]
+fn reselecting_the_current_buy_subcategory_keeps_the_armed_item() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    game.render();
+    game.set_mode(Mode::Buy);
+    if !game.hud.controls.expanded {
+        game.toggle_panel();
+    }
+    game.render();
+    let centre = |game: &Game, want: &Command| {
+        game.hud
+            .buy_layout()
+            .widgets
+            .iter()
+            .find(|w| w.command.as_ref() == Some(want))
+            .map(|w| [w.rect.x + w.rect.width / 2, w.rect.y + w.rect.height / 2])
+    };
+    let category = centre(&game, &Command::BuyCategory(0)).expect("a category button");
+    let _ = game.press(category);
+    game.render();
+    let subs: Vec<usize> = game
+        .hud
+        .buy_layout()
+        .widgets
+        .iter()
+        .filter_map(|w| match w.command {
+            Some(Command::BuySubcategory(sub)) => Some(sub),
+            _ => None,
+        })
+        .collect();
+    let current = game.hud.buy_state.subcategory;
+    let other = *subs
+        .iter()
+        .find(|&&s| s != current)
+        .expect("a second subcategory button");
+    let guid = 0x1234_5678;
+    game.buy_selected = Some(guid);
+    game.hud.buy_state.selected = Some(guid);
+    let point = centre(&game, &Command::BuySubcategory(current)).expect("the current one");
+    let _ = game.press(point);
+    assert_eq!(game.buy_selected(), Some(guid));
+    assert_eq!(game.hud.buy_state.selected, Some(guid));
+    assert_eq!(game.hud.buy_state.subcategory, current);
+    let point = centre(&game, &Command::BuySubcategory(other)).expect("its button");
+    let _ = game.press(point);
+    assert_eq!(game.hud.buy_state.subcategory, other);
+    assert_eq!(game.buy_selected(), None);
+    assert_eq!(game.hud.buy_state.selected, None);
+    // Pressed again, the new subcategory is the current one: still a no-op.
+    game.render();
+    game.buy_selected = Some(guid);
+    game.hud.buy_state.selected = Some(guid);
+    let point = centre(&game, &Command::BuySubcategory(other)).expect("its button");
+    let _ = game.press(point);
+    assert_eq!(game.buy_selected(), Some(guid));
+    assert_eq!(game.hud.buy_state.selected, Some(guid));
+}
+
 #[test]
 fn build_ground_tools_refuse_level_two_and_fire_blocks_press_build() {
     let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
@@ -16935,4 +17107,204 @@ fn coop_object_removed_and_session_ended_clear_transient_ui_state() {
     assert!(peer.submitted_coop_special_panel.is_none());
     assert!(peer.coop_last_submitted_mode.is_none());
     assert!(peer.coop_overlay_buttons.leave_rect.is_none());
+}
+
+#[test]
+fn hud_read_dialog_with_character_names_formats_same_tick_creation_without_mutating_faces() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open");
+
+    // Pick an existing caller object and a code owner file containing STR# 301.
+    let mut world = game.lot.world().clone();
+    let (code_owner_guid, str_id, raw_template) = game
+        .assets
+        .catalog()
+        .by_guid
+        .iter()
+        .find_map(|(&guid, &idx)| {
+            let obj = &game.assets.catalog().objects[idx];
+            let res = game.assets.index().resources.get(obj.resource)?;
+            let iff = sims_formats::iff::Iff::parse(res.read().ok()?).ok()?;
+            let chunk = iff.get(b"STR#", sims_ui::dialog::STRINGS)?;
+            let table = sims_formats::strings::StringTable::parse_chunk(
+                iff.data(chunk),
+                iff.resource_flags(chunk),
+            )
+            .ok()?;
+            table
+                .entries
+                .iter()
+                .enumerate()
+                .find(|(_, e)| e.language == 1 && !e.text.is_empty())
+                .map(|(i, e)| (guid, (i + 1) as u8, e.text.clone()))
+        })
+        .expect("open-pack must have at least one STR# 301 entry");
+    let template_guid = world
+        .objects
+        .values()
+        .find(|o| o.person.is_some())
+        .map(|o| o.guid)
+        .expect("open-pack lot has a person");
+    const MADE_GUID: u32 = 0x3300_7777;
+    const CALLER_ID: u16 = 777;
+    let type_slot: u16 = 9998;
+    world.types.insert(type_slot, code_owner_guid);
+    world.characters.made.insert(
+        MADE_GUID,
+        sims_sim::characters::Character {
+            template: template_guid,
+            file: 1,
+            strings: Default::default(),
+        },
+    );
+    let mut caller = world
+        .objects
+        .values()
+        .find(|o| o.person.is_some())
+        .unwrap()
+        .clone();
+    caller.id = CALLER_ID;
+    caller.guid = MADE_GUID;
+    caller.stack.push(sims_formats::saved_objects::Frame {
+        stack_object: CALLER_ID as i16,
+        tree: 4096,
+        node: 0,
+        parameters: Default::default(),
+        locals: Vec::new().into(),
+        primitive_state: 0,
+        code_owner_type: type_slot as i16,
+    });
+    world.objects.insert(CALLER_ID, caller);
+    world.dialogs.records.push(sims_sim::Dialog {
+        caller: CALLER_ID,
+        // operands[6] == 0 -> title falls back to caller's display name (`MADE_GUID`).
+        operands: [0, 0, str_id, 0, 0, 0, 0, 1 << 1],
+        status: 0,
+    });
+
+    let mut asking_names = std::collections::BTreeMap::new();
+    asking_names.insert(MADE_GUID, "Birch".to_owned());
+
+    assert!(
+        game.hud.portrait_name(MADE_GUID).is_none(),
+        "speculative character name must not be in HUD faces beforehand"
+    );
+    game.hud
+        .read_dialog_with_character_names(&world, &game.assets, &asking_names);
+    let shown = game
+        .hud
+        .active_message()
+        .expect("Hud must display modal dialog");
+    assert_eq!(
+        shown.title, "Birch",
+        "title fallback must use same-tick Asking.character_names"
+    );
+    assert!(
+        !raw_template.is_empty() && !shown.text.is_empty(),
+        "dialog body must render"
+    );
+    assert!(
+        game.hud.portrait_name(MADE_GUID).is_none(),
+        "reading an Asking dialog must not pollute committed HUD faces"
+    );
+
+    // Co-op modal open sequence on a kind-3 text prompt: `read_dialog` first
+    // caches the message before `Asking.character_names` is passed on the next
+    // draw, and the player may already have typed a reply into `Message::entry`.
+    // The subsequent `read_dialog_with_character_names` must re-format the
+    // same-key title in place while preserving the player's typed entry!
+    let mut prompt_world = world.clone();
+    prompt_world.dialogs.records[0].operands[5] = 3; // kind 3 text prompt
+    game.hud.clear_vm_dialog();
+    game.hud.read_dialog(&prompt_world, &game.assets);
+    let pre_title = game
+        .hud
+        .active_message()
+        .expect("pre-name modal dialog")
+        .title
+        .clone();
+    assert_ne!(pre_title, "Birch");
+    assert!(game.hud.type_dialog_char('Z'));
+    assert_eq!(
+        game.hud.active_message().and_then(|m| m.entry.as_deref()),
+        Some("Z"),
+        "typing into kind-3 prompt replaces initial selection"
+    );
+    game.hud
+        .read_dialog_with_character_names(&prompt_world, &game.assets, &asking_names);
+    let refreshed = game.hud.active_message().expect("refreshed modal");
+    assert_eq!(
+        refreshed.title, "Birch",
+        "same-key modal must refresh when Asking.character_names arrives"
+    );
+    assert_eq!(
+        refreshed.entry.as_deref(),
+        Some("Z"),
+        "same-key modal refresh must preserve the player's typed entry"
+    );
+
+    // Co-op non-modal capture before `sync_character_names`:
+    // (a) When the caller is still in the exact same stack frame, syncing names refreshes it.
+    game.hud.clear_vm_dialog();
+    game.hud.forget_non_modal_text();
+    let mut non_modal_world = world.clone();
+    non_modal_world.dialogs.records = vec![sims_sim::Dialog {
+        caller: CALLER_ID,
+        operands: [0, 0, str_id, 0, 0, 0, 0, 0x80 | (1 << 1)],
+        status: 1,
+    }];
+    game.hud
+        .read_non_modal_shown(&non_modal_world, &game.assets, &[CALLER_ID]);
+    assert_ne!(
+        game.hud.active_message().expect("pre-sync non-modal").title,
+        "Birch"
+    );
+    game.hud.sync_character_names(&asking_names);
+    game.hud.read_shown_dialogs(&non_modal_world, &game.assets);
+    assert_eq!(
+        game.hud
+            .active_message()
+            .expect("post-sync non-modal")
+            .title,
+        "Birch",
+        "non-modal dialog must refresh once committed character names sync in the same frame"
+    );
+    // (b) When the caller has already exited into a different frame (e.g. an
+    //     informing dialog moved on), a later name sync must RETAIN the captured
+    //     message instead of re-reading from the unrelated parent/later frame.
+    let captured_title = game
+        .hud
+        .active_message()
+        .expect("captured non-modal")
+        .title
+        .clone();
+    let mut moved_frame_world = non_modal_world.clone();
+    moved_frame_world
+        .objects
+        .get_mut(&CALLER_ID)
+        .unwrap()
+        .stack
+        .last_mut()
+        .unwrap()
+        .node = 99;
+    let mut renamed_map = std::collections::BTreeMap::new();
+    renamed_map.insert(MADE_GUID, "Maple".to_owned());
+    game.hud.sync_character_names(&renamed_map);
+    game.hud
+        .read_shown_dialogs(&moved_frame_world, &game.assets);
+    assert_eq!(
+        game.hud
+            .active_message()
+            .expect("retained non-modal after frame change")
+            .title,
+        captured_title,
+        "non-modal refresh must not re-read from a different stack frame"
+    );
+    // World replacement (snapshot restore) with empty character_names drops stale names.
+    game.hud
+        .sync_character_names(&std::collections::BTreeMap::new());
+    assert!(
+        game.hud.portrait_name(MADE_GUID).is_none(),
+        "syncing a smaller character_names map must drop removed runtime names"
+    );
 }

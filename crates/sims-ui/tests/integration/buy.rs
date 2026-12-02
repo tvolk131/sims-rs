@@ -82,6 +82,7 @@ fn buy_catalog_loads_residential_and_all_five_expansion_commercial_zones() {
                 subcategory: 7,
                 page: 0,
                 selected: None,
+                ..Default::default()
             };
             let _ = buy_cat.filtered(&state);
         }

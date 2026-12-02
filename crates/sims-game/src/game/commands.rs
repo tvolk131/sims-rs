@@ -628,8 +628,22 @@ impl Game {
                 self.layout_buy();
                 Outcome::redraw()
             }
+            // The Buy button pressed in Buy Mode (`0x53a4c2..0x53a4eb`):
+            // toggle the sort only for catalog modes 0 to 2, then forget
+            // the remembered category pages (`0x4cfe1c`) in every zone. A
+            // collapsed panel expands first (`0x53a49e..0x53a4ae`,
+            // `0x4cfc75(0, 0)`).
             Command::BuyToggleSort => {
-                self.toggle_buy_sort();
+                if self.hud.controls.mode == Mode::Buy && !self.hud.controls.expanded {
+                    self.toggle_panel();
+                }
+                let zone = sims_ui::buy::BuyZone::for_lot(self.lot.lot_id(), self.lot.lot_zoning());
+                if sims_ui::buy::BuyState::buy_button_toggles_sort(zone) {
+                    self.toggle_buy_sort();
+                }
+                if self.hud.controls.mode == Mode::Buy {
+                    self.hud.buy_state.clear_page_memory();
+                }
                 self.submit_coop_same_mode_if_needed(NetPlayerMode::Buy);
                 Outcome::redraw()
             }
@@ -881,17 +895,31 @@ impl Game {
                     self.set_mode(Mode::Live);
                 }
             }
+            // F2 (`0x4d179a..0x4d17e5`): a collapsed panel expands
+            // (`0x4cfc75(0,0)`) and then falls through to the sort toggle
+            // (`0x4cf3af`) like an expanded one; outside Buy Mode it enters
+            // Buy Mode (`0x4cea5d`). Both end at `0x4d17d5`, which forgets
+            // the remembered category pages (`0x4cfe1c`).
             Mode::Buy => {
                 if self.hud.controls.mode == Mode::Buy && !self.hud.camera_strip_open() {
                     if !self.hud.controls.expanded {
-                        self.toggle_panel();
-                    } else if self.toggle_buy_sort() {
-                        self.hud.play(crate::hud::CLICK);
-                        self.flush_hud_sounds();
+                        if self.toggle_panel() {
+                            self.toggle_buy_sort();
+                            self.hud.buy_state.clear_page_memory();
+                        }
+                    } else {
+                        if self.toggle_buy_sort() {
+                            self.hud.play(crate::hud::CLICK);
+                            self.flush_hud_sounds();
+                        }
+                        self.hud.buy_state.clear_page_memory();
                     }
                     self.submit_coop_same_mode_if_needed(NetPlayerMode::Buy);
                 } else {
                     self.set_mode(Mode::Buy);
+                    if self.hud.controls.mode == Mode::Buy {
+                        self.hud.buy_state.clear_page_memory();
+                    }
                 }
             }
             Mode::Build => {

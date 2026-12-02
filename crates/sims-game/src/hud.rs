@@ -108,6 +108,11 @@ impl FadingBalloon {
 }
 /// Selling an object with nonzero refund (`0x487e18` → `0x492ad4`).
 pub const MONEYBACK: &str = "UI_moneyback";
+/// Played after a paid Buy Mode placement (`0x492aa3`, `0x6c60f0`).
+pub const BUY_MONEYBACK: &str = "UI_buy_moneyback";
+/// Played on releasing a valid new Buy-catalog object (`0x48652b`,
+/// `0x6c5ec8`).
+pub const OBJECT_PLACE: &str = "UI_object_place";
 /// Disposing of a zero-value object (`0x487e18` → `0x492b05`).
 pub const ARCHTOOL_DELETE: &str = "UI_archtool_delete";
 /// Build Mode drag tool press (`0x48b000`, `0x488800`, `0x48a100`).
@@ -273,7 +278,20 @@ pub struct Hud {
     /// Each non-modal dialog still shown, read at the end of the update
     /// that showed it, while its caller's frame (and so its `$Local`
     /// text) was still there: one queued behind another keeps its text.
-    non_modal_read: Vec<((u16, [u8; 8]), Message)>,
+    /// Stores the `dialog_context_rev` and captured caller frame so a later
+    /// `sync_character_names` (e.g. in co-op) only refreshes when the caller
+    /// is still in that exact same frame.
+    non_modal_read: Vec<CapturedNonModal>,
+    /// Revision incremented whenever committed runtime character names or
+    /// neighborhood families change, invalidating stale cached dialog text.
+    dialog_context_rev: u64,
+    /// Last complete committed `lot.character_names()` map synced into `faces`,
+    /// so world replacements that drop names reset `faces` back to `boot_faces`.
+    synced_character_names: std::collections::BTreeMap<u32, String>,
+    /// `(dialog_context_rev, asking_character_names)` used when `message` was
+    /// last formatted, preventing a same-key early return from keeping stale
+    /// pre-sync / pre-`Asking` names (such as co-op modal open before draw).
+    message_names_key: (u64, std::collections::BTreeMap<u32, String>),
     dialog: Option<dialog::Layout>,
     /// Active Sound volume slider being dragged (`0x5f6245..0x5f6336`).
     dragging_slider: Option<VolumeChannel>,
@@ -459,6 +477,39 @@ pub struct Hud {
     families: std::collections::BTreeMap<i32, dialog::FamilyInfo>,
     /// The interface's sounds, until the game takes them.
     sounds: Vec<SoundEvent>,
+}
+
+#[derive(PartialEq, Eq)]
+struct FrameSnapshot {
+    depth: usize,
+    code_owner_type: i16,
+    tree: u16,
+    node: u16,
+    stack_object: i16,
+    locals: Vec<i16>,
+}
+
+/// Captured non-modal dialog entry held in [`Hud::non_modal_read`]: keeps the
+/// caller's stack depth and top frame at capture time so a later context-name
+/// refresh only re-reads when the caller is still in that exact same frame.
+struct CapturedNonModal {
+    key: (u16, [u8; 8]),
+    message: Message,
+    rev: u64,
+    frame_snapshot: Option<FrameSnapshot>,
+}
+
+fn caller_frame_snapshot(world: &World, caller: u16) -> Option<FrameSnapshot> {
+    let obj = world.objects.get(&caller)?;
+    let top = obj.stack.last()?;
+    Some(FrameSnapshot {
+        depth: obj.stack.len(),
+        code_owner_type: top.code_owner_type,
+        tree: top.tree,
+        node: top.node,
+        stack_object: top.stack_object,
+        locals: top.locals.to_vec(),
+    })
 }
 
 /// Install-only HUD assets (art, UI strings, options defaults) that depend
@@ -863,6 +914,9 @@ impl Hud {
             auto_answer: AutoAnswer::default(),
             auto_answer_status: None,
             non_modal_read: Vec::new(),
+            dialog_context_rev: 0,
+            synced_character_names: std::collections::BTreeMap::new(),
+            message_names_key: (0, std::collections::BTreeMap::new()),
             dialog: None,
             dragging_slider: None,
             pressed_options_action: None,
@@ -944,7 +998,10 @@ impl Hud {
     /// Replaces the cached neighborhood family table used for ordinary VM dialog
     /// `$Family` / `$FamilyAssets:N` formatting and Spellbook/Cookbook titles.
     pub fn set_families(&mut self, families: std::collections::BTreeMap<i32, dialog::FamilyInfo>) {
-        self.families = families;
+        if self.families != families {
+            self.families = families;
+            self.dialog_context_rev = self.dialog_context_rev.wrapping_add(1);
+        }
     }
 
     /// Returns the household's localized family surname (`FAMs`) for `family_id`,
@@ -1005,6 +1062,9 @@ impl Hud {
         self.controls.pause_lit = false;
         self.controls.ultra_lit = false;
         self.buy_state.reset();
+        // A new lot gets a new Buy Mode controller, whose page memory
+        // starts zeroed (`0x4ce1e5..0x4ce25c`).
+        self.buy_state.clear_page_memory();
         self.buy_layout = BuyLayout::default();
         self.dispose_popup = None;
         self.dispose_slide.reset();
@@ -2751,6 +2811,11 @@ impl Hud {
         &self.labels
     }
 
+    #[cfg(test)]
+    pub(crate) fn portrait_name(&self, guid: u32) -> Option<&str> {
+        self.faces.name(guid)
+    }
+
     pub(crate) fn portrait_bio(&self, guid: u32) -> Option<&str> {
         self.faces.bio(guid)
     }
@@ -2763,10 +2828,24 @@ impl Hud {
     /// Syncs runtime character names assigned by Make New Character
     /// (`0x44b0a8..0x44b0fc`, `0x44b18a..0x44b1cc`) into the HUD's `Faces`
     /// cache so newly created children and pets display their submitted names.
+    /// When a world replacement (e.g. co-op snapshot restore) drops previously
+    /// synced GUIDs, resets `faces` back to `boot_faces` before re-applying.
     pub fn sync_character_names(&mut self, names: &std::collections::BTreeMap<u32, String>) {
+        if names == &self.synced_character_names {
+            return;
+        }
+        if self
+            .synced_character_names
+            .keys()
+            .any(|guid| !names.contains_key(guid))
+        {
+            self.faces = self.boot_faces.clone();
+        }
         for (&guid, name) in names {
             self.faces.insert_name(guid, name);
         }
+        self.synced_character_names = names.clone();
+        self.dialog_context_rev = self.dialog_context_rev.wrapping_add(1);
     }
 
     /// Resets the HUD `Faces` cache back to its boot-time character names and
@@ -2774,7 +2853,12 @@ impl Hud {
     /// created after that snapshot.
     pub fn reset_character_names(&mut self, names: &std::collections::BTreeMap<u32, String>) {
         self.faces = self.boot_faces.clone();
-        self.sync_character_names(names);
+        self.synced_character_names.clear();
+        for (&guid, name) in names {
+            self.faces.insert_name(guid, name);
+        }
+        self.synced_character_names = names.clone();
+        self.dialog_context_rev = self.dialog_context_rev.wrapping_add(1);
     }
 
     /// Recomputes the active modal dialog's layout for a resized canvas
@@ -3196,7 +3280,7 @@ impl Hud {
     /// it go, as `0x4370be` destroys it, so the caller's next identical
     /// prompt is a new widget with fresh input state.
     pub fn close_non_modal(&mut self, key: (u16, [u8; 8])) {
-        self.non_modal_read.retain(|(k, _)| *k != key);
+        self.non_modal_read.retain(|entry| entry.key != key);
         if self.message.as_ref().is_some_and(|(_, k)| *k == key) {
             self.clear_vm_dialog();
         }
@@ -3211,7 +3295,19 @@ impl Hud {
     /// or can be read now, so one whose caller's frame is gone does not
     /// hide the others.
     pub fn read_dialog(&mut self, world: &World, assets: &Assets) {
-        self.read_dialog_inner(world, assets, true);
+        self.read_dialog_inner(world, assets, true, None);
+    }
+
+    /// Like [`Hud::read_dialog`], passing runtime Make New Character names
+    /// captured alongside an `Asking` snapshot so same-tick creations format
+    /// immediately without mutating the committed `Faces` cache.
+    pub fn read_dialog_with_character_names(
+        &mut self,
+        world: &World,
+        assets: &Assets,
+        character_names: &std::collections::BTreeMap<u32, String>,
+    ) {
+        self.read_dialog_inner(world, assets, true, Some(character_names));
     }
 
     /// Reads only already-shown non-modal dialogs (`status == 1`, `operands[7]
@@ -3219,19 +3315,25 @@ impl Hud {
     /// so an un-promoted `status == 0` (`NEW`) record created mid-command while
     /// paused is never displayed as an un-answerable dialog.
     pub fn read_shown_dialogs(&mut self, world: &World, assets: &Assets) {
-        self.read_dialog_inner(world, assets, false);
+        self.read_dialog_inner(world, assets, false, None);
     }
 
-    fn read_dialog_inner(&mut self, world: &World, assets: &Assets, include_new: bool) {
+    fn read_dialog_inner(
+        &mut self,
+        world: &World,
+        assets: &Assets,
+        include_new: bool,
+        character_names: Option<&std::collections::BTreeMap<u32, String>>,
+    ) {
         // What was read of a dialog no longer shown is dropped.
-        self.non_modal_read.retain(|(key, _)| {
+        self.non_modal_read.retain(|entry| {
             world.dialogs.records.iter().any(|r| {
                 (if include_new {
                     r.status <= 1
                 } else {
                     r.status == 1
                 }) && r.operands[7] & 0x80 != 0
-                    && (r.caller, r.operands) == *key
+                    && (r.caller, r.operands) == entry.key
             })
         });
         let waiting = || {
@@ -3256,17 +3358,93 @@ impl Hud {
             }
             return;
         }
+        let rev = self.dialog_context_rev;
+        let same_names = self.message_names_key.0 == rev
+            && match character_names {
+                Some(names) => &self.message_names_key.1 == names,
+                None => self.message_names_key.1.is_empty(),
+            };
         for pending in candidates {
             let key = (pending.caller, pending.operands);
+            let is_non_modal = pending.operands[7] & 0x80 != 0;
             if self.message.as_ref().is_some_and(|(_, k)| *k == key) {
+                if same_names {
+                    return;
+                }
+                // Context names changed since this dialog was first read (e.g.,
+                // co-op opened the modal before `drawing.rs` passed
+                // `asking.character_names`, or committed names synced after
+                // non-modal capture): re-format in place while preserving any
+                // typed reply (`entry` / `secondary_entry`), input state, and
+                // auto-answer timer. For a captured non-modal dialog, only
+                // re-read if the caller is still in the exact same stack frame
+                // so an exited informing dialog never picks up a parent or
+                // later frame's `$Local`s or code owner.
+                let cached_idx = self.non_modal_read.iter().position(|e| e.key == key);
+                let frame_matches = if is_non_modal {
+                    match cached_idx {
+                        Some(idx) => {
+                            let snap = caller_frame_snapshot(world, pending.caller);
+                            snap.is_some() && snap == self.non_modal_read[idx].frame_snapshot
+                        }
+                        None => true,
+                    }
+                } else {
+                    true
+                };
+                if frame_matches
+                    && let Some(mut fresh) =
+                        self.read_message(world, assets, pending, character_names)
+                {
+                    if let Some(idx) = cached_idx {
+                        self.non_modal_read[idx].message = fresh.clone();
+                        self.non_modal_read[idx].rev = rev;
+                    }
+                    if let Some((shown, _)) = &mut self.message {
+                        if shown.entry.is_some() && fresh.entry.is_some() {
+                            fresh.entry = shown.entry.clone();
+                        }
+                        if shown.secondary_entry.is_some() && fresh.secondary_entry.is_some() {
+                            fresh.secondary_entry = shown.secondary_entry.clone();
+                        }
+                        let changed = !same_dialog(shown, &fresh);
+                        *shown = fresh;
+                        if changed && self.ui_dialog.is_none() {
+                            self.dialog = None;
+                        }
+                    }
+                } else if let Some(idx) = cached_idx {
+                    self.non_modal_read[idx].rev = rev;
+                }
+                self.message_names_key = (rev, character_names.cloned().unwrap_or_default());
                 return;
             }
-            let read = match self.non_modal_read.iter().find(|(k, _)| *k == key) {
-                Some((_, m)) => Some(m.clone()),
-                None => self.read_message(world, assets, pending),
+            let cached_idx = self.non_modal_read.iter().position(|e| e.key == key);
+            let read = match cached_idx {
+                Some(idx) if self.non_modal_read[idx].rev == rev => {
+                    Some(self.non_modal_read[idx].message.clone())
+                }
+                Some(idx) => {
+                    let snap = caller_frame_snapshot(world, pending.caller);
+                    let frame_matches =
+                        snap.is_some() && snap == self.non_modal_read[idx].frame_snapshot;
+                    if frame_matches
+                        && let Some(fresh) =
+                            self.read_message(world, assets, pending, character_names)
+                    {
+                        self.non_modal_read[idx].message = fresh.clone();
+                        self.non_modal_read[idx].rev = rev;
+                        Some(fresh)
+                    } else {
+                        self.non_modal_read[idx].rev = rev;
+                        Some(self.non_modal_read[idx].message.clone())
+                    }
+                }
+                None => self.read_message(world, assets, pending, character_names),
             };
             if let Some(m) = read {
                 self.show_message(m, key);
+                self.message_names_key = (rev, character_names.cloned().unwrap_or_default());
                 return;
             }
         }
@@ -3284,9 +3462,11 @@ impl Hud {
         world: &World,
         assets: &Assets,
         record: &sims_sim::Dialog,
+        character_names: Option<&std::collections::BTreeMap<u32, String>>,
     ) -> Option<Message> {
         let mut ctx = dialog::DialogContext {
             faces: Some(&self.faces),
+            character_names,
             thumbnails: Some(&mut self.thumbnails),
             art: Some(&self.art),
             careers: Some(&self.careers),
@@ -3342,19 +3522,31 @@ impl Hud {
                 continue;
             }
             let key = (record.caller, record.operands);
-            let Some(m) = self.read_message(world, assets, record) else {
+            let Some(m) = self.read_message(world, assets, record, None) else {
                 continue;
             };
+            let rev = self.dialog_context_rev;
+            let frame_snapshot = caller_frame_snapshot(world, record.caller);
             if self
                 .message
                 .as_ref()
                 .is_some_and(|(shown, k)| *k == key && !same_dialog(shown, &m))
             {
                 self.show_message(m.clone(), key);
+                self.message_names_key = (rev, std::collections::BTreeMap::new());
             }
-            match self.non_modal_read.iter_mut().find(|(k, _)| *k == key) {
-                Some((_, kept)) => *kept = m,
-                None => self.non_modal_read.push((key, m)),
+            match self.non_modal_read.iter_mut().find(|e| e.key == key) {
+                Some(kept) => {
+                    kept.message = m;
+                    kept.rev = rev;
+                    kept.frame_snapshot = frame_snapshot;
+                }
+                None => self.non_modal_read.push(CapturedNonModal {
+                    key,
+                    message: m,
+                    rev,
+                    frame_snapshot,
+                }),
             }
         }
         self.read_shown_dialogs(world, assets);
@@ -5134,7 +5326,13 @@ impl Hud {
             && self.controls.expanded
             && let Some(command) = self.buy_layout.press(point)
         {
-            self.buy_state.apply(&command);
+            let changed = self.buy_state.apply(&command);
+            // Re-selecting the current subcategory does nothing at all
+            // (`0x4cf4c4` and its twins return before anything else), so
+            // it leaves an armed item armed.
+            if !changed && matches!(command, Command::BuySubcategory(_)) {
+                return None;
+            }
             return Some(command);
         }
         if self.controls.mode == Mode::Build

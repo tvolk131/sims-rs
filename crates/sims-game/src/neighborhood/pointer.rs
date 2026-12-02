@@ -454,11 +454,18 @@ impl NeighborhoodShell {
             || self.import_picker.is_open()
             || self.credits.is_some()
             || self.dialog.is_some()
-            || !matches!(self.screen, ActiveScreen::FamilyBin)
         {
             return self.press(point);
         }
         let frame_size = self.frame_size_u32();
+        if let ActiveScreen::CreateFamily(caf) = &mut self.screen {
+            let outcome = caf.double_click(point, frame_size);
+            self.drain_caf_voice_previews();
+            return self.handle_caf_outcome(outcome);
+        }
+        if !matches!(self.screen, ActiveScreen::FamilyBin) {
+            return self.press(point);
+        }
         let view = FamilyBinView {
             mode: if self.kind == NeighborhoodKind::MagicTown {
                 FamilyBinMode::MagicTown
