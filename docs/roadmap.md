@@ -7374,8 +7374,213 @@ through their public interfaces only; the simulation never depends on it.
   - **Follow-ups:** see Next and the ADRs' residuals. These are #637's routine
     31/24/29/30 portrait reset and its four review P2s, and #639's strict
     definite-init promotion (Track 8 next).
+- **Done (Batch 53 — `sims-formats` / `sims-content` Resilience, Live Mode Pie Menu / Autonomy / Action Queue / Routing Parity, `.antics` Explicit `bool` & Definite-Init Strictness, `.antics` `std::{sim,time,rel,rng}` & Shared `std` Idiom Lints, VM Parity Residuals of #634 / #637, and the Correctness-Neutral Workspace Modularization Wave, #642, #643, #645–#664):**
+  - **`sims-formats` / `sims-content` Resilience Against the Full 1.91
+    Install (#643, `73ca814b9`,
+    `docs/decisions/20261201-formats-and-content-cc-resilience.md`):**
+    - **Validate before allocating:** zero-allocation dry runs of BMP RLE8,
+      `SPR2`, `SPR#` and CFP; a streaming `rsmp` reader capped at
+      `MAX_RSMP_TYPES = 65_536`; tighter `DGRP`, `CARR`, `TTAB` and `STR#`
+      bounds.
+    - Removed the `Preview::channel` divide-by-zero, its depth out-of-bounds
+      panic and unchecked offset arithmetic.
+    - `OBJD` version 137 (`0x89`) is accepted, as `0x431759` does (136..=142).
+    - **`sims-content`:**
+      - Lenient startup loaders skip a corrupt `.iff`, `.far`, `.flr`,
+        `.wll`, `.bcf`, `.cfp`, `.cmx` or `.ndx` file with a diagnostic.
+        Strict `ImportWardrobe::load` is unchanged.
+      - Files open with `open_regular_nonblocking`, and FIFOs are filtered
+        out of `Neighborhood::patches`.
+      - `MountedDir` keeps exact directory keys, including non-UTF-8
+        names. Lenient `resources_with_dir` strips only numeric `_<id>_`
+        prefixes.
+      - `is_directory` / `is_regular_file` are fallible, and
+        `ArchivePool::read_range` checks its bounds.
+    - Shipped parse results, `Saved::FORMAT` 18, `PROTOCOL_VERSION` 12 and
+      hashes are unchanged.
+  - **Live Mode Pie Menu, Autonomy, Action Queue & Routing 1.91 Parity
+    (#645, `0c3ec308e`,
+    `docs/decisions/20261201-live-mode-pie-autonomy-queue-parity.md`):**
+    - **Autonomy:**
+      - With free will off, a resident pet still chooses as with free will
+        on (`0x45dd5e..0x45dd82`, flag `0x6e4f68` taken as clear).
+      - Check tree IDs 1..=0xff count as a missing tree (`0x402154`, scope
+        0x100..=0x2328).
+      - The scan walks `1..=registry_len()` live (`0x45dedc`), so an object
+        made mid-scan in a free slot ahead is scanned.
+      - 13 autonomy, selection, visit and daily sites are kept (undefined
+        behaviour, unmodelled state, or unverified native behaviour such as
+        selecting a multi-tile person).
+    - **Pie menu:**
+      - Tab paging: answer -3, 12 entries per page (`0x48dac2`,
+        `Pie::page` / `first_page` / `next_page`).
+      - Picking an action with target 0 returns `Ok(None)` (`0x41f0ff`).
+    - **Routing:**
+      - A person of kind above 1 drops seats (`0x45c3a4`, sitting = 0).
+      - Slot flag `0x10000` measures from the group centre (`0x4071a3`,
+        `group_centre`).
+      - A path of fewer than 2 points answers 0 (`0x45c4ba`).
+      - A goal reached with no path gives result 3 (`take_path`).
+      - A slot in another room has no way when the person is not going
+        through everything (`0x4824a0`). A person in no room has no way
+        even when going through everything (`0x4824b4`).
+    - Format, protocol and recordings are unchanged.
+  - **`.antics` Milestone 2 — Explicit `bool` & Definite-Init Strictness
+    (#651, `af884077d`,
+    `docs/decisions/20261201-antics-explicit-bool-and-init-strictness.md`):**
+    - **Language:**
+      - Bare `#[bhav] fn` and bare `impl Object` lifecycle hooks are
+        genuinely `void`. Guard hooks stay boolean.
+      - An explicit `-> bool` body must return a boolean on every reachable
+        path unless marked `empty` or `no_trailing_return`. A `void` callee
+        in a boolean context is a compile error.
+      - Definite-init is a hard compile error in every body kind, with the
+        escape hatches `#[slot(N)]` and `raw { local[N] }`.
+      - `GuardJump::ReturnVoid`, and decompiler-invariant `-> bool`
+        signatures.
+    - **Soundness:** eliding a live `= 0` is unsound because `push_frame`
+      copies `frame_storage`. Dead `= 0` stores are still dropped.
+    - **Lint:** `separate_let_init` with an autofix (`MachineApplicable`
+      when `SameBytes`, otherwise `MaybeIncorrect`).
+    - **Corpus (v45, 1,191 objects, 0 errors, 0 DIFFERENT):**
+      - `raw { }` blocks unchanged at 2,687 behavioral and 13,190 strict.
+      - Explicit `-> bool` went from 0 to 18,246 behavioral and 18,330
+        strict.
+      - Separate `let x; x =` went from 2,413 to 0 behavioral and from 2,249
+        to 0 strict.
+      - Lint warnings unchanged at 909 behavioral and 985 strict.
+    - **`open-pack/`:** 65/65 outputs SHA-identical to the v41 golden,
+      156/156 specs and 28 lock invariants pass. Two review rounds; every P1
+      fixed.
+  - **`.antics` Milestone 3 — `std::{sim,time,rel,rng}` & Shared `std`
+    Idiom Lints (#663, `200eca6fd`,
+    `docs/decisions/20261202-antics-std-expansion-and-idiom-lints.md`):**
+    - **Standard library:** four plain `.antics` modules with no compiler
+      special cases. `std::sim` has age, kind, person, visitor and hidden
+      predicates; `std::time` has tick constants, time-of-day and hour-range
+      predicates and minute/hour sleeps; `std::rel` has relationship reads,
+      mutual adjusts and `is_friend` (a `try_get` read that creates no row);
+      `std::rng` has `next`, `range`, `one_in`, `coin_flip` and `jitter`.
+      A `std` predicate on `me`, a Sim handle or `stack_obj` builds the one
+      compare node the inline test does.
+    - **Lints:** `prefer_std_sim` and `prefer_std_time` are `SameBytes`
+      `MachineApplicable` fixes, applied by `lint --fix` and both lift
+      modes. `prefer_std_rng` builds different bytes, so it is a
+      `MaybeIncorrect` candidate that only a behavioral lift applies where
+      its proof holds, on plain locals only (temps are observed). New
+      imports merge into an existing same-module `use` and keep `use`
+      order around globs. There is no `std::rel` lint.
+    - **Corpus (v46, 1,191 objects, 0 DIFFERENT):** lift totals the same as
+      v45; `raw { }` blocks unchanged at 13,190 strict and 2,687 behavioral.
+      Lint (today's linter on both) went from 897 to 287 strict and from 723
+      to 65 behavioral, with 0 `prefer_std_*` left. `std` call sites: 610
+      strict, 700 behavioral (including 36 `std::rng`).
+    - **`open-pack/`:** 65/65 outputs SHA-256-identical to the v41 baseline,
+      156/156 specs. Two review rounds; every P0 and P1 fixed with a
+      regression test.
+  - **VM Parity Residuals of #634 and #637 (#653, `f26849b4d`,
+    `docs/decisions/20261202-vm-parity-residuals-634-637.md`):**
+    - **Wall demolition refund (#634):**
+      - Demolishing a wall sells a type-8 portal on the segment's edge for
+        `ftol(value * 0.8 + 0.5)`, with no build-list test (`0x496f84` via
+        `0x4960dc`). The native routine sells at most one per segment (the
+        first in tile order). The port sells every matching portal.
+      - The refund folds into the wall's `net_cost` on the architecture
+        budget. Undo records price 0, Undo/Redo balance, and a refused Redo
+        leaves every portal record as it was.
+    - **Primitive residuals (#637):**
+      - UI Effect trials carry their own `character_names` copy.
+      - A fault location is passed on whole (`TileFault::pass_on`,
+        `Trap::within`, `0x4e9652`).
+      - Routine 33 checks the record, then the family, before the held
+        family.
+      - Routine 13 re-entry skips `letting_go`, and its NaN attenuation is
+        compared by bits.
+      - The outfit editor fails loudly with no wardrobe (routines 16, 24, 29,
+        30 and 31).
+      - Portraits: routines 30 and 31 reset and mark dirty (`0x45810c(1)`);
+        24 and 29 drop the portrait and clear dirty (`0x4eb0cc`), gated on
+        `in_portrait_table`.
+    - Hashes, recordings, Scenarios 1–4 / 3B, `wire_golden` and the 28
+      ratchet scenes are unchanged. `Saved::FORMAT` 18, `PROTOCOL_VERSION`
+      12.
+  - **Correctness-Neutral Workspace Modularization Wave (#642, #646–#650,
+    #652, #654–#662, #664):** each file listed below became a slim root plus
+    topic submodules. Public paths are preserved, with some items kept in
+    their roots, and no test logic changed. `Saved::FORMAT` 18,
+    `PROTOCOL_VERSION` 12, hashes and the 28 ratchet scenes are unchanged.
+    - **`sims-vm`:**
+      - `travel.rs` (#642, `1cb42ff24`,
+        `docs/decisions/20261202-modularize-vm-travel.md`): 18,698 lines →
+        260-line root and 17 modules. Recorded active in Batch 52, merged
+        before it.
+      - `coop.rs`, `lifecycle.rs`, `boot.rs` (#649, `93c1e91a1`,
+        `docs/decisions/20261202-modularize-sims-vm-core.md`): 9,813 → 153,
+        7,547 → 180, 7,928 → 81.
+      - `caf.rs`, `boot/save.rs`, `animator.rs` (#657, `13749a9c4`,
+        `docs/decisions/20261202-modularize-sims-vm-secondary.md`): 3,809 →
+        180, 3,776 → 105, 3,580 → 345.
+      - `build.rs`, `buy.rs`, `placement.rs` (#658, `4051b0130`,
+        `docs/decisions/20261202-modularize-sims-vm-build-buy.md`): 5,398 →
+        152, 3,101 → 91, 2,904 → 257.
+      - Interpreter tests `ui_effect`, `tick`, `animate` (#659,
+        `f8f8f0e42`,
+        `docs/decisions/20261202-modularize-sims-vm-interpreter-tests.md`):
+        8,338 → 58, 4,305 → 95, 3,299 → 137; 1,103 interpreter tests.
+      - Integration tests `resize`, `boot`, `build_terrain_pool_roof` (#661,
+        `24619168a`,
+        `docs/decisions/20261202-modularize-sims-vm-integration-tests.md`):
+        3,234 → 104, 2,937 → 184, 2,651 → 265.
+      - Interpreter tests `portrait`, `push`, `neighbors` (#664,
+        `ff52e1aea`,
+        `docs/decisions/20261202-modularize-sims-vm-interpreter-tests-2.md`):
+        2,460 → 122, 2,347 → 126, 2,141 → 91; 144 tests renamed. It also
+        fixes the Manage Inventory test filter in
+        `docs/repository-workflow.md`.
+    - **`sims-game`:**
+      - `game/tests.rs`, `hud.rs`, `main.rs` (#648, `e3b94067c`,
+        `docs/decisions/20261202-modularize-sims-game.md`): 17,700 → 69,
+        6,876 → 170, 6,377 → a 35-line `main.rs` plus `app/` (a root, 10
+        production modules and five test files).
+      - Integration tests and `ratchet.rs` (#652, `0acf99308`,
+        `docs/decisions/20261202-modularize-sims-game-tests.md`): 10,507 →
+        165, 4,777 → 250; `ratchet.txt` untouched.
+      - `coop.rs`, `game/mod.rs`, `sound.rs`, `game/pointer.rs` (#660,
+        `a8f727ae8`,
+        `docs/decisions/20261202-modularize-sims-game-core.md`): 2,862 → 73,
+        2,523 → 661, 2,430 → 133, 2,183 → 33.
+    - **`sims-ui`:**
+      - `hud.rs`, `dialog.rs` (#646, `e44873480`,
+        `docs/decisions/20261202-modularize-sims-ui.md`): 8,369 → 227,
+        6,545 → 126.
+      - Household, Create-a-Family, Buy and Build panels (#656, `fae36ebdd`,
+        `docs/decisions/20261202-modularize-sims-ui-panels.md`): 3,084 →
+        437, 2,980 → 589, 2,794 → 407, 2,360 → 438.
+    - **`sims-render`:** `scene.rs`, `neighborhood.rs`, `canvas.rs` (#647,
+      `cd65e1e07`, `docs/decisions/20261202-modularize-sims-render.md`):
+      10,860 → 216, 7,262 → 209, 4,430 → 249.
+    - **`sims-audio`:** `player.rs` and its integration tests (#650,
+      `e13a4ae83`, `docs/decisions/20261202-modularize-sims-audio.md`):
+      4,434 → 695, 6,980 → 433.
+    - **`sims-net` / `sims-people`:** `lockstep.rs`, `lockstep_memory.rs`,
+      `lot.rs` (#654, `4a6e20b35`,
+      `docs/decisions/20261202-modularize-sims-net-and-people.md`): 3,459 →
+      346, 4,119 → 184, 3,824 → 275. `BUILD_ID` changes by design.
+    - **`sims-sim`:** neighborhood, album and autosave stores (#655,
+      `7f43f087e`, `docs/decisions/20261202-modularize-sims-sim-stores.md`):
+      3,383 → 177, 2,708 → 169, 2,301 → 130.
+    - **Tail:** `sims-content` `people.rs`, `sims-render` `build_preview.rs`
+      and `assets.rs`, `sims-ui` `album.rs` (#662, `8f2d64f9d`,
+      `docs/decisions/20261202-modularize-content-render-ui-tail.md`): 2,955
+      → 294, 2,873 → 140, 2,233 → 275, 2,336 → 276.
+  - **Follow-ups:** see Next and the ADRs' residuals. These are #645's host
+    Tab / Escape / Space wiring and its stale routing docs, #653's remaining
+    build-over-door and portrait residuals, and the modularization waves'
+    P2/P3 residuals (#656's two misplaced doc comments, #660's `type_name`
+    strings, #662's `ANIMATED` placement), and #663's open P2 on the `std::sim`
+    age thresholds.
 - **Next (in flight, in order of player impact):**
-  - **Closed parity waves (Batches 46–52):**
+  - **Closed parity waves (Batches 46–53):**
     - **1.91 VM→UI parity audit:** **100% complete** across all 79 `cWin*` /
       `cTSWin*` RTTI window classes (#601–#617) and all 16 `cTSOptions`
       controls (#618).
@@ -7398,27 +7603,51 @@ through their public interfaces only; the simulation never depends on it.
       (#640)**, **1.91 Live Sub-Panels, Reference Books, Phonebook & Cheat
       Console Parity (#641)**, and **Track 8 `.antics` Noun Builders, `&mut`
       Out-Params, Zero Named Args & `std::prelude` (#639)**: all landed.
+    - **`sims-formats` / `sims-content` Resilience (#643)**, **1.91 Live
+      Mode Pie Menu, Autonomy, Action Queue & Routing Parity (#645)**,
+      **Track 8 `.antics` Explicit `bool` & Definite-Init Strictness
+      (#651)**, **Track 8 `.antics` `std::{sim,time,rel,rng}` & Shared `std`
+      Idiom Lints (#663)**, and **VM Parity Residuals of #634 / #637
+      (#653)**: all landed.
+    - **Correctness-neutral workspace modularization:** `sims-vm`
+      (#642, #649, #657, #658, #659, #661, #664), `sims-game` (#648, #652, #660),
+      `sims-ui` (#646, #656), `sims-render` (#647), `sims-audio` (#650),
+      `sims-net` / `sims-people` (#654), `sims-sim` (#655) and the tail
+      (#662): all landed.
   - **Active / queued waves:**
-    - **`sims-vm` `travel.rs` modularization (#642, in CI):** a
-      correctness-neutral split of the 18,698-line `travel.rs` into a
-      260-line root and 17 modules under `travel/` (tests in `travel/tests/`),
-      with every public path, `Saved::FORMAT` 18 and `PROTOCOL_VERSION` 12
-      unchanged.
-    - **Track A — `sims-formats` / `sims-content` resilience against the
-      full 1.91 install:** parsing and loading hardening across every
-      content file in the install.
-    - **Track 7 — Live mode pie menu, autonomy, action queue and routing
-      parity:** the next 1.91 live-mode pass.
-    - **Track 8 — `.antics` type and initialization strictness:** promoting
-      `uninitialized_local_read` from may-init to strict definite-init
-      (including `let mut` initialization), the follow-up #639 scoped.
-    - **VM primitive residuals (#637):** routines 24, 29, 30 and 31 do not
-      reset the portrait (`0x45810c(1)`) as natively, kept for recorded
-      hashes; routine 16's control-panel redraw is not a UI effect; and the
-      review's four P2s (UI Effect trials and `character_names`, routine 33's
-      family-lookup order, routine 16 with unread wardrobe data, routine 13
-      re-entry) and two P3s (routine 13 NaN equality, UI Effect fault
-      location).
+    - **Track 8 — `.antics` Milestone 4, purity pass:** the
+      `direct_temp_access` and `raw_stack_obj` lints and the `std`
+      follow-ups #663 leaves: `std::sim` age predicates that match the VM's
+      own classifications (an age-0 Sim is `is_child` today, its open P2),
+      temp draws for `prefer_std_rng`, foreign-handle predicates, and a
+      `try_get` form in `std::rel`.
+    - **Final core-engine modularization waves:** the remaining files over
+      2,000 lines, on `t3/modularize-sims-vm-runtime` and
+      `t3/modularize-final-2k-tail`. `sims-ui`
+      `balloon.rs` (2,011 lines) and `options.rs` (2,041) are also still
+      over 2,000 lines.
+    - **`sims-antics` modularization (`decompile.rs`, `lint.rs`):** queued
+      until the `.antics` syntax and purity milestones are complete.
+    - **Live mode residuals (#645):** the host does not wire Tab, Escape or
+      Space to the pie menu (`0x51ba1c`), so a desktop player cannot reach
+      page 2; Shift keeping the menu open; queued and error sounds; the
+      cancel-cross latch; uncatalogued icons; tree IDs above 0x2328;
+      primitive-ID check trees in Find Best Object and in-the-way checks;
+      `TTAB` v4–v6 parsing; the visitor held-family P2 (needs `game +0x10`);
+      the sparse-registry P3; and the person/door class-cast equivalence.
+      `docs/decisions/20261115-route-slot-sitting-weight-looks-seats-diagonal.md`,
+      `docs/decisions/20261115-seated-route-drop-pets-runs-route-failure.md`
+      and `docs/legacy-mining-audit.md` still describe the sites #645 closed
+      as unported.
+    - **VM parity residuals (#653):** build-over-door removal (`0x496050`)
+      is not ported; per-segment refund rounding; portrait-image deletion is
+      not modelled; the control-panel redraw for routines 16, 24, 29, 30
+      and 31; native sells one portal per segment while the port sells
+      each, and pick-up before sale; the portrait setup factory
+      still runs on the live cell (needs `Cells` in `both_ways.rs`); the
+      explicit view-centre search path is untested. Routines 13, 24, 29, 30
+      and 31 and UI Effect name handling were verified from disassembly and
+      synthetic fixtures, with no capture comparison.
     - **Interactive tick residual (#599, #614):** Batch 48 (#614) closed
       the `World` deep-copy and small-buffer allocation overhead (`World`
       clone `< 0.7 µs`); remaining interactive vs. headless gap is
