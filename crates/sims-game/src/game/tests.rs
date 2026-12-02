@@ -16915,6 +16915,201 @@ fn coop_build_commit_enforces_horizontal_walls_split_floors_and_shift_wallpaper(
 }
 
 #[test]
+fn coop_object_removed_and_session_ended_clear_transient_ui_state() {
+    use sims_net::Transport;
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("workspace open-pack/");
+    let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host open");
+    let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer open");
+    host.resize([800, 600]);
+    peer.resize([800, 600]);
+    assert_eq!(host.run(1), 1);
+    assert_eq!(peer.run(1), 1);
+
+    let (lamp_id, lamp_guid, lamp_pos) = host
+        .lot
+        .world()
+        .objects
+        .iter()
+        .find(|(_, o)| o.guid == 0x7F00_0040)
+        .map(|(&id, o)| (id, o.guid, o.position))
+        .expect("open-pack lamp");
+    {
+        let saved = host.lot.save().expect("save");
+        let mut world = saved.world().clone();
+        if let Some(o) = world.objects.get_mut(&lamp_id) {
+            if o.data.len() <= 62 {
+                o.data.resize(63, 0);
+            }
+            o.data[8] &= !0x20;
+            o.data[43] |= 0x0a;
+            o.data[62] = 0;
+        }
+        host.lot
+            .restore(saved.with_world(world))
+            .expect("restore deletable lamp");
+    }
+
+    let mesh = sims_net::MemoryMesh::new(9210);
+    let h_tx = mesh.add_node("h");
+    let h_addr = h_tx.local_address().clone();
+    let p_tx = mesh.add_node("p");
+    let manifest = sims_net::ManifestDigest([0x61; 32]);
+
+    host.coop_start_host_with_transport(
+        crate::coop::CoopTransport::memory(h_tx),
+        manifest,
+        crate::coop::CoopStartOptions {
+            player_name: "Host".into(),
+            session_config: sims_net::SessionConfig {
+                tick_delay: 1,
+                ..sims_net::SessionConfig::default()
+            },
+            prime_tick_on_start: true,
+            ..crate::coop::CoopStartOptions::default()
+        },
+    )
+    .expect("start host");
+    peer.coop_start_join_with_transport(
+        crate::coop::CoopTransport::memory(p_tx),
+        h_addr.clone(),
+        manifest,
+        "Peer",
+    )
+    .expect("start peer");
+
+    for _ in 0..24 {
+        let _ = mesh.step_n(4);
+        host.coop_pump(true, true).expect("host pump");
+        let _ = mesh.step_n(4);
+        peer.coop_pump(false, true).expect("peer pump");
+        if host.coop.session().unwrap().players.len() == 2
+            && peer.coop.snapshot_restore_count() >= 1
+        {
+            break;
+        }
+    }
+
+    // Enter Buy mode on both and stage a Hand Tool preview of the lamp on peer.
+    host.set_mode(Mode::Buy);
+    peer.set_mode(Mode::Buy);
+    for _ in 0..8 {
+        let _ = mesh.step_n(4);
+        host.coop_pump(true, true).expect("host pump");
+        let _ = mesh.step_n(4);
+        peer.coop_pump(false, true).expect("peer pump");
+    }
+    peer.coop_buy_preview = Some(CoopBuyPreview {
+        guid: lamp_guid,
+        existing_object_id: Some(lamp_id),
+        position: lamp_pos,
+        facing: 0,
+    });
+    peer.buy_dragging = Some([400, 300]);
+    peer.buy_in_house = true;
+
+    // Host sells the lamp -> peer's deliver_lot_removals/object_removed clears
+    // peer's held coop_buy_preview immediately.
+    host.coop_submit_buy_build(sims_net::BuyBuildEdit::SellObject { object_id: lamp_id })
+        .expect("sell lamp");
+    for _ in 0..8 {
+        let _ = mesh.step_n(4);
+        host.coop_pump(true, true).expect("host pump");
+        let _ = mesh.step_n(4);
+        peer.coop_pump(false, true).expect("peer pump");
+    }
+    assert!(
+        peer.coop_buy_preview.is_none(),
+        "remote deletion of held object must clear peer's coop_buy_preview"
+    );
+    assert!(peer.buy_dragging.is_none());
+    assert!(!peer.buy_in_house);
+
+    // Stage transient co-op UI state on peer and verify the REAL network
+    // `SessionEnded` event path (host disconnects before peer's retry succeeds
+    // or closes session via Goodbye(SessionClosed)) clears EVERY transient
+    // co-op UI field and detaches `peer.lot.coop()`.
+    peer.coop_buy_preview = Some(CoopBuyPreview {
+        guid: lamp_guid,
+        existing_object_id: None,
+        position: lamp_pos,
+        facing: 0,
+    });
+    peer.submitted_coop_special_panel = Some((sims_net::DialogId(7), 3));
+    peer.coop_last_submitted_mode = Some((sims_net::PlayerMode::Buy, sims_net::Tick(5)));
+    peer.coop_overlay_buttons.leave_rect = Some(sims_ui::frame::Rect::new(0, 0, 40, 20));
+
+    // Trigger a genuine network `SessionEnded` on a newly joining peer whose
+    // host disconnects before `PlayerJoined` commits (hits `out.ended == true`
+    // inside `coop_poll_with_replay`).
+    let mut mid_peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("mid peer");
+    mid_peer.resize([800, 600]);
+    assert_eq!(mid_peer.run(1), 1);
+    let mp_tx = mesh.add_node("mp");
+    mid_peer
+        .coop_start_join_with_transport(
+            crate::coop::CoopTransport::memory(mp_tx),
+            h_addr,
+            manifest,
+            "MidPeer",
+        )
+        .expect("start mid_peer join");
+    for _ in 0..8 {
+        let _ = mesh.step_n(4);
+        host.coop_poll();
+        mid_peer.coop_poll();
+        if mid_peer.coop_local_player_id().is_some() {
+            break;
+        }
+    }
+    assert!(mid_peer.coop_local_player_id().is_some());
+    mid_peer.coop_buy_preview = Some(CoopBuyPreview {
+        guid: lamp_guid,
+        existing_object_id: None,
+        position: lamp_pos,
+        facing: 0,
+    });
+    mid_peer.submitted_coop_special_panel = Some((sims_net::DialogId(8), 2));
+    mid_peer.coop_last_submitted_mode = Some((sims_net::PlayerMode::Buy, sims_net::Tick(6)));
+    mid_peer.coop_overlay_buttons.leave_rect = Some(sims_ui::frame::Rect::new(0, 0, 40, 20));
+    host.leave_coop();
+    let mut saw_ended = false;
+    for _ in 0..8 {
+        let _ = mesh.step_n(4);
+        let out = mid_peer.coop_poll();
+        if out.ended {
+            saw_ended = true;
+            break;
+        }
+    }
+    assert!(saw_ended, "mid-join peer must observe network SessionEnded");
+    assert!(mid_peer.coop_buy_preview.is_none());
+    assert!(mid_peer.submitted_coop_special_panel.is_none());
+    assert!(mid_peer.coop_last_submitted_mode.is_none());
+    assert!(mid_peer.coop_overlay_buttons.leave_rect.is_none());
+
+    // Also verify fatal restage detach on an already-attached original `Game`:
+    // when a failed/inactive controller is reinstalled back onto an attached
+    // lot (`install_coop_controller`), `lot.coop()` MUST be detached and all
+    // transient co-op UI state cleared.
+    assert!(peer.lot.coop().is_some());
+    let mut detached_ctrl = peer.take_coop_controller();
+    let mut dummy_lot = Game::open_open_pack(&pack, &[], true, Frames::default())
+        .expect("dummy")
+        .lot;
+    detached_ctrl.fail_pending_restage(&mut dummy_lot, "simulated fatal candidate error".into());
+    peer.install_coop_controller(detached_ctrl, false);
+    assert!(
+        peer.lot.coop().is_none(),
+        "installing a failed controller back onto an attached lot must detach Lot::coop"
+    );
+    assert!(peer.coop_buy_preview.is_none());
+    assert!(peer.submitted_coop_special_panel.is_none());
+    assert!(peer.coop_last_submitted_mode.is_none());
+    assert!(peer.coop_overlay_buttons.leave_rect.is_none());
+}
+
+#[test]
 fn hud_read_dialog_with_character_names_formats_same_tick_creation_without_mutating_faces() {
     let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
     let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open");

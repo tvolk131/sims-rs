@@ -97,6 +97,7 @@ impl Game {
         self.camera_dragging = false;
         self.buy_selected = None;
         self.buy_cursor = None;
+        self.coop_buy_preview = None;
         self.buy_in_house = false;
         self.buy_last_guid = None;
         self.buy_facing = None;
@@ -109,6 +110,9 @@ impl Game {
         self.live_panel_expanded = true;
         self.submitted_coop_special_panel = None;
         self.coop_last_submitted_mode = None;
+        if !self.coop.is_active_or_starting() {
+            self.coop_remote_world = false;
+        }
         self.close_special_panel_ui();
         if let Some(dialog) = &mut self.help_dialog {
             dialog.close();
@@ -509,7 +513,14 @@ impl Game {
                     );
                     return Outcome::redraw();
                 }
-                let can_save = self.lot_visibility().can_save;
+                if self.coop_blocks_local_save() && matches!(action, OptionsAction::Save) {
+                    self.note = Some(
+                        "Cannot save a remote co-op host's lot locally; return to Neighborhood for local saves."
+                            .into(),
+                    );
+                    return Outcome::redraw();
+                }
+                let can_save = self.lot_visibility().can_save && !self.coop_blocks_local_save();
                 match action {
                     // `0x516874`: calls `0x517c03(0)` (shows the save card only
                     // when `[lot + 0x50] == 1` edit mode at `0x517c21`) and
@@ -536,7 +547,7 @@ impl Game {
                     // - ordinary dirty & savable -> 3-button `STR# 153[5..6]` (`0x4f298e`)
                     // - clean or non-savable -> 2-button `STR# 153[1..2]` (`0x4f29f1`/`0x4f2a46`)
                     OptionsAction::Quit => {
-                        let dialog = if self.edit_mode && self.dirty {
+                        let dialog = if self.edit_mode && self.dirty && can_save {
                             OptionsDialog::SaveCardQuit
                         } else if self.dirty && can_save {
                             OptionsDialog::ConfirmSaveBeforeQuit

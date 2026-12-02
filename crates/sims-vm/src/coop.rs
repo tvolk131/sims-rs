@@ -1614,6 +1614,48 @@ impl Lot {
         result
     }
 
+    /// Reconciles out-of-band lockstep host failover (`HostPromoted` /
+    /// `HostChanged`) into the attached [`CoopVmContext`] immediately when the
+    /// session epoch advances, BEFORE any failover snapshot is captured or the
+    /// next lockstep tick runs.
+    ///
+    /// Keeps `ctx.session`, `ctx.activity_owners`, and `self.view_rotation`
+    /// aligned with the promoted host's [`SessionState`] so:
+    /// - A failover snapshot captured before `T + 1` produces the exact same
+    ///   [`Self::coop_world_hash`] on the promoted host and on the restoring
+    ///   peer (even when the old and new hosts had different camera rotations).
+    /// - Departed players' `activity_owners` entries are pruned identically on
+    ///   both the promoted host and peers resuming via snapshot or same-tick
+    ///   continuation.
+    pub fn reconcile_coop_failover(&mut self, session: &SessionState) {
+        let Some(ctx) = self.coop.as_mut() else {
+            return;
+        };
+        if session.epoch <= ctx.session.epoch {
+            return;
+        }
+        let old_host = ctx.session.host_id;
+        if session.host_id == old_host || !ctx.session.players.contains_key(&session.host_id) {
+            return;
+        }
+        let _ = ctx.session.promote_host(session.host_id);
+        ctx.activity_owners.retain(|_, owner| *owner != old_host);
+        let failover_removed: Vec<PlayerId> = ctx
+            .session
+            .players
+            .keys()
+            .copied()
+            .filter(|pid| !session.players.contains_key(pid))
+            .collect();
+        for gone in failover_removed {
+            ctx.session.players.remove(&gone);
+            ctx.session.clear_focus_pause_owned_by(gone);
+            ctx.activity_owners.retain(|_, owner| *owner != gone);
+        }
+        ctx.session.epoch = session.epoch;
+        self.view_rotation = ctx.host_camera_rotation();
+    }
+
     /// Convenience wrapper when this [`Lot`] owns its [`SessionState`]
     /// directly: applies `batch` to `self.coop.session` and executes it.
     pub fn apply_coop_tick_batch(
@@ -2800,6 +2842,47 @@ impl Lot {
     ) -> CoopCommandStatus {
         if let Err(err) = self.ready() {
             return CoopCommandStatus::Refused(err.to_string());
+        }
+        match edit {
+            BuyBuildEdit::BuyObject { position, .. }
+            | BuyBuildEdit::MoveObject { position, .. } => {
+                let limit = i32::from(self.world.size).saturating_sub(1);
+                let tx = position[0] >> 4;
+                let ty = position[1] >> 4;
+                if !(1..=2).contains(&position[2])
+                    || tx <= 0
+                    || tx >= limit
+                    || ty <= 0
+                    || ty >= limit
+                {
+                    return CoopCommandStatus::Refused(format!(
+                        "Buy/Move target position {position:?} is out of lot placement bounds"
+                    ));
+                }
+            }
+            BuyBuildEdit::PlaceWall { x, y, level, .. }
+            | BuyBuildEdit::RemoveWall { x, y, level }
+            | BuyBuildEdit::SetFloorTile { x, y, level, .. }
+            | BuyBuildEdit::SetWallpaper { x, y, level, .. } => {
+                if !(1..=2).contains(level)
+                    || *x < 0
+                    || *y < 0
+                    || *x >= self.world.size
+                    || *y >= self.world.size
+                {
+                    return CoopCommandStatus::Refused(format!(
+                        "Build edit tile ({x}, {y}) level {level} is out of lot bounds"
+                    ));
+                }
+            }
+            BuyBuildEdit::SetTerrainHeight { x, y, .. } => {
+                if *x < 0 || *y < 0 || *x > self.world.size || *y > self.world.size {
+                    return CoopCommandStatus::Refused(format!(
+                        "Terrain edit vertex ({x}, {y}) is out of lot bounds"
+                    ));
+                }
+            }
+            BuyBuildEdit::SellObject { .. } => {}
         }
         let sounds = RefCell::new(Vec::new());
         let character_names = RefCell::new(self.character_names.clone());
@@ -9495,5 +9578,236 @@ mod tests {
         assert!(peer.non_modal_dialogs().is_empty());
         assert_eq!(r2_h.world_hash, r2_p.world_hash);
         assert_eq!(r2_h.state_fingerprint, r2_p.state_fingerprint);
+    }
+
+    #[test]
+    fn reconcile_coop_failover_preserves_snapshot_fingerprint_and_activity_owners_parity() {
+        let make_lot = || {
+            let (mut program, catalog, mut world) = run_expr_world();
+            let lib_data = program.libraries.get_mut(&0).unwrap();
+            for chunk in 1..=4 {
+                lib_data
+                    .definitions
+                    .insert(chunk, [0i16; crate::DEFINITION_WORDS]);
+            }
+            world.globals[19] = 2; // Live
+            for obj in world.objects.values_mut() {
+                obj.registry_word = Some(0);
+                obj.set_flags(SCHEDULER_READY, false);
+            }
+            synthetic_coop_lot(program, catalog, world, Frames::parse("none").unwrap())
+        };
+
+        // 3 players: P1 (Host, rotation 0), P2 (Peer, rotation 2), P3 (Peer, rotation 1).
+        let mut session_p2 = two_player_session(Some(10), Some(20));
+        session_p2.players.insert(
+            PlayerId(3),
+            sims_net::PerPlayerState {
+                player_id: PlayerId(3),
+                name: "P3".into(),
+                role: sims_net::PlayerRole::Peer,
+                mode: PlayerMode::Live,
+                selected_sim: None,
+                camera_rotation: sims_net::CameraRotation::new(1),
+                endpoint_hint: None,
+                transport_addr: None,
+            },
+        );
+        session_p2
+            .players
+            .get_mut(&PlayerId(1))
+            .unwrap()
+            .camera_rotation = sims_net::CameraRotation::new(0);
+        session_p2
+            .players
+            .get_mut(&PlayerId(2))
+            .unwrap()
+            .camera_rotation = sims_net::CameraRotation::new(2);
+
+        let mut p2_lot = make_lot();
+        let mut p3_lot = make_lot();
+
+        let mut p2_ctx = CoopVmContext::new(session_p2.clone())
+            .with_frames(Frames::parse("none").unwrap())
+            .with_play_mode(true);
+        // Departed host P1 owns an active Sim interaction, while P2 owns another.
+        p2_ctx.activity_owners.insert(10, PlayerId(1));
+        p2_ctx.activity_owners.insert(20, PlayerId(2));
+        p2_lot
+            .attach_coop_context(p2_ctx.clone())
+            .expect("p2 attach");
+        p3_lot.attach_coop_context(p2_ctx).expect("p3 attach");
+
+        // P1 crashes; P2 promotes to Host in `session_p2` (epoch 2, host_id = P2, P1 removed).
+        session_p2.promote_host(PlayerId(2)).expect("promote P2");
+        assert_eq!(session_p2.epoch, sims_net::Epoch(2));
+        assert_eq!(session_p2.host_id, PlayerId(2));
+
+        // Immediately reconcile P2's Lot BEFORE capturing the failover snapshot!
+        p2_lot.reconcile_coop_failover(&session_p2);
+        assert_eq!(p2_lot.view_rotation(), 2);
+        assert_eq!(
+            p2_lot.coop().unwrap().activity_owners.get(&10),
+            None,
+            "departed host P1 must be pruned from activity_owners before snapshot capture"
+        );
+        assert_eq!(
+            p2_lot.coop().unwrap().activity_owners.get(&20),
+            Some(&PlayerId(2))
+        );
+
+        // Capture failover snapshot on P2 and restore with strict fingerprint verification on P3.
+        let snap = p2_lot
+            .coop_snapshot_bytes()
+            .expect("failover snapshot bytes");
+        let expected_fp = p2_lot.coop_state_fingerprint(&session_p2);
+        let mut session_p3 = session_p2.clone();
+        p3_lot
+            .restore_coop_snapshot_verified(&snap, session_p3.clone(), expected_fp)
+            .expect("P3 failover snapshot verification must succeed with different host/peer camera rotations");
+
+        // Step next epoch-2 tick on both P2 and P3: hashes must remain bit-exact!
+        let next_batch = TickBatch {
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
+            epoch: session_p2.epoch,
+            tick: session_p2.current_tick.next(),
+            pacing_hint_ms: 0,
+            host_fingerprint: None,
+            commands: Vec::new(),
+        };
+        let a2 = session_p2.apply_batch(&next_batch).expect("p2 apply");
+        let a3 = session_p3.apply_batch(&next_batch).expect("p3 apply");
+        let r2 = p2_lot
+            .apply_coop_batch(&a2, &mut session_p2)
+            .expect("p2 step");
+        let r3 = p3_lot
+            .apply_coop_batch(&a3, &mut session_p3)
+            .expect("p3 step");
+        assert_eq!(r2.world_hash, r3.world_hash);
+        assert_eq!(r2.state_fingerprint, r3.state_fingerprint);
+    }
+
+    #[test]
+    fn out_of_bounds_buy_build_edits_are_refused_deterministically() {
+        let make_lot = || {
+            let (mut program, catalog, mut world) = run_expr_world();
+            let lib_data = program.libraries.get_mut(&0).unwrap();
+            for chunk in 1..=4 {
+                lib_data
+                    .definitions
+                    .insert(chunk, [0i16; crate::DEFINITION_WORDS]);
+            }
+            world.globals[19] = 2; // Live
+            for obj in world.objects.values_mut() {
+                obj.registry_word = Some(0);
+                obj.set_flags(SCHEDULER_READY, false);
+            }
+            synthetic_coop_lot(program, catalog, world, Frames::parse("none").unwrap())
+        };
+
+        let mut host = make_lot();
+        let mut peer = make_lot();
+        let mut host_session = two_player_session(Some(10), Some(20));
+        host_session.players.get_mut(&PlayerId(1)).unwrap().mode = PlayerMode::Buy;
+        host_session.players.get_mut(&PlayerId(2)).unwrap().mode = PlayerMode::Build;
+        let mut peer_session = host_session.clone();
+        host.attach_coop_context(
+            CoopVmContext::new(host_session.clone())
+                .with_frames(Frames::parse("none").unwrap())
+                .with_play_mode(true),
+        )
+        .expect("host attach");
+        peer.attach_coop_context(
+            CoopVmContext::new(peer_session.clone())
+                .with_frames(Frames::parse("none").unwrap())
+                .with_play_mode(true),
+        )
+        .expect("peer attach");
+
+        let batch = TickBatch {
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
+            epoch: host_session.epoch,
+            tick: Tick(1),
+            pacing_hint_ms: 0,
+            host_fingerprint: None,
+            commands: vec![
+                StampedCommand {
+                    tick: Tick(1),
+                    sequence: 0,
+                    issuer: PlayerId(1),
+                    command: Command::BuyBuild(BuyBuildEdit::BuyObject {
+                        guid: 0x2001,
+                        position: [-128, 320, 1],
+                        facing: 0,
+                        container: None,
+                    }),
+                },
+                StampedCommand {
+                    tick: Tick(1),
+                    sequence: 1,
+                    issuer: PlayerId(1),
+                    command: Command::BuyBuild(BuyBuildEdit::MoveObject {
+                        object_id: 40,
+                        position: [320, 320, 3],
+                        facing: 0,
+                        container: None,
+                    }),
+                },
+                StampedCommand {
+                    tick: Tick(1),
+                    sequence: 2,
+                    issuer: PlayerId(2),
+                    command: Command::BuyBuild(BuyBuildEdit::PlaceWall {
+                        x: -1,
+                        y: 5,
+                        level: 1,
+                        style: 1,
+                        pattern: 0,
+                    }),
+                },
+                StampedCommand {
+                    tick: Tick(1),
+                    sequence: 3,
+                    issuer: PlayerId(2),
+                    command: Command::BuyBuild(BuyBuildEdit::SetFloorTile {
+                        x: 5,
+                        y: 5,
+                        level: 0,
+                        pattern: 1,
+                    }),
+                },
+                StampedCommand {
+                    tick: Tick(1),
+                    sequence: 4,
+                    issuer: PlayerId(2),
+                    command: Command::BuyBuild(BuyBuildEdit::SetTerrainHeight {
+                        x: 500,
+                        y: 500,
+                        height: 10,
+                    }),
+                },
+            ],
+        };
+        let a_h = host_session.apply_batch(&batch).expect("host batch");
+        let a_p = peer_session.apply_batch(&batch).expect("peer batch");
+        let r_h = host
+            .apply_coop_batch(&a_h, &mut host_session)
+            .expect("host step");
+        let r_p = peer
+            .apply_coop_batch(&a_p, &mut peer_session)
+            .expect("peer step");
+
+        assert_eq!(r_h.command_results.len(), 5);
+        for (i, (_, status)) in r_h.command_results.iter().enumerate() {
+            assert!(
+                matches!(status, CoopCommandStatus::Refused(_)),
+                "out-of-bounds edit #{i} must be Refused, got {status:?}"
+            );
+            assert_eq!(status, &r_p.command_results[i].1);
+        }
+        assert_eq!(r_h.world_hash, r_p.world_hash);
+        assert_eq!(r_h.state_fingerprint, r_p.state_fingerprint);
     }
 }

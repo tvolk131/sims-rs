@@ -1589,6 +1589,17 @@ impl Game {
     /// ([`Game::follow`]). The house view then takes down its
     /// picture-in-picture window if it shows `id` (0x4d2db4 → 0x525390).
     pub(super) fn object_removed(&mut self, id: u16) {
+        if self
+            .coop_buy_preview
+            .as_ref()
+            .is_some_and(|preview| preview.existing_object_id == Some(id))
+        {
+            self.coop_buy_preview = None;
+            self.buy_dragging = None;
+            self.buy_commit_on_release = false;
+            self.buy_in_house = false;
+            self.dirty = true;
+        }
         if self.picker_lists(id) {
             self.close_menu();
             self.highlighted = None;

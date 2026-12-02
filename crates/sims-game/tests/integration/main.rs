@@ -8,6 +8,7 @@ mod bobs_and_pets;
 mod budget;
 mod cheats_cache_and_open_pack;
 mod common;
+mod coop_hardening;
 mod coop_modals_and_travel;
 mod coop_soak;
 mod dialog_timer;

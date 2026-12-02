@@ -145,7 +145,14 @@ impl Game {
             self.coop_remote_world = true;
         }
         if !self.coop.is_active_or_starting() {
-            self.reconcile_offline_blur_fallback();
+            let local_mode = match self.hud.controls.mode {
+                Mode::Live => Some(sims_vm::PanelMode::Live),
+                Mode::Buy => Some(sims_vm::PanelMode::Buy),
+                Mode::Build => Some(sims_vm::PanelMode::Build),
+                Mode::Options => None,
+            };
+            let detached_lot = self.lot.detach_coop_with_local_mode(local_mode).is_some();
+            self.finish_coop_teardown(detached_lot, true);
         }
     }
 
@@ -162,10 +169,11 @@ impl Game {
         let note = match res {
             Ok(note) => note,
             Err(err) => {
-                if detached_lot {
-                    self.sync_hud_mode_after_coop_disconnect();
+                if matches!(err, crate::coop::RestageAttemptError::Fatal(_)) || detached_lot {
+                    self.finish_coop_teardown(detached_lot, true);
+                } else {
+                    self.reconcile_offline_blur_fallback();
                 }
-                self.reconcile_offline_blur_fallback();
                 return Err(err);
             }
         };
@@ -186,10 +194,7 @@ impl Game {
         let note = match res {
             Ok(note) => note,
             Err(err) => {
-                if detached_lot {
-                    self.sync_hud_mode_after_coop_disconnect();
-                }
-                self.reconcile_offline_blur_fallback();
+                self.finish_coop_teardown(detached_lot, true);
                 return Err(err);
             }
         };
@@ -201,13 +206,10 @@ impl Game {
 
     /// Fails and cleans up a parked host-lot restage with an actionable message.
     pub fn fail_pending_coop_restage(&mut self, reason: String) {
-        if self
+        let detached_lot = self
             .coop
-            .fail_pending_restage(&mut self.lot, reason.clone())
-        {
-            self.sync_hud_mode_after_coop_disconnect();
-        }
-        self.reconcile_offline_blur_fallback();
+            .fail_pending_restage(&mut self.lot, reason.clone());
+        self.finish_coop_teardown(detached_lot, true);
         self.note = Some(reason);
     }
 
@@ -459,6 +461,13 @@ impl Game {
         if let Some(note) = &out.note {
             self.note = Some(note.clone());
         }
+        if self.coop.is_peer() && self.coop.local_player_id().is_some() && self.lot.coop().is_some()
+        {
+            // Even a tick-0 peer join without a snapshot shares the host's
+            // remote lot once attached and must keep local save/travel fences
+            // active after disconnecting.
+            self.coop_remote_world = true;
+        }
         if !was_active && self.coop.is_active() && self.coop.is_host() {
             self.coop_last_submitted_mode = self.coop.local_player_id().and_then(|pid| {
                 self.coop
@@ -466,8 +475,25 @@ impl Game {
                     .and_then(|s| s.players.get(&pid).map(|p| (p.mode, s.current_tick)))
             });
         }
+        if out.joined_no_snapshot
+            && let Some(session) = self.coop.session()
+        {
+            self.hud.controls.options.play.free_will = session.config.free_will;
+            if let Some(speed) = pace::shown(self.lot.world()) {
+                self.pace.speed = speed;
+            }
+            self.hud.sync_clock_blink(self.lot.world(), self.clock_us);
+            self.blink_dirty = true;
+        }
         // An `iroh` host that finished starting ran its prime tick here.
         self.apply_coop_prime_report(audio_paused_before);
+        if out.epoch_changed || out.command_dropped {
+            self.coop_last_submitted_mode = None;
+            self.submitted_coop_special_panel = None;
+            if !out.snapshot_restored && !out.ended {
+                self.resync_pending_coop_modals();
+            }
+        }
         if out.snapshot_restored {
             self.sync_after_coop_snapshot_restore(audio_paused_before);
         } else if self.coop.is_active() {
@@ -478,10 +504,11 @@ impl Game {
                 self.mark_audio_pause_boundary();
             }
         }
-        if out.detached_lot {
-            self.sync_hud_mode_after_coop_disconnect_with_replay(allow_disconnect_replay);
+        if out.ended || out.detached_lot {
+            self.finish_coop_teardown(out.detached_lot, allow_disconnect_replay);
+        } else {
+            self.reconcile_offline_blur_fallback();
         }
-        self.reconcile_offline_blur_fallback();
         out
     }
 
@@ -576,18 +603,44 @@ impl Game {
         false
     }
 
-    /// Gracefully leaves any active co-op session, detaching `Lot::coop` and
-    /// closing any `iroh` endpoint and background Tokio runtime cleanly.
-    pub fn leave_coop(&mut self) {
-        let was_remote = self.coop_remote_world;
+    /// Unified co-op teardown cleanup shared across explicit leaves,
+    /// `SessionEnded` / `JoinRejected` / `SessionClosed` disconnects, and
+    /// failed restages so no stale buy preview, overlay button hit-rect,
+    /// suppressed special panel, or hidden blocking modal leaks into offline play.
+    fn finish_coop_teardown(&mut self, detached_lot: bool, allow_replay: bool) {
         self.coop_buy_preview = None;
         self.coop_overlay_buttons = CoopOverlayButtons::default();
         self.submitted_coop_special_panel = None;
         self.coop_last_submitted_mode = None;
-        if self.coop.leave_and_shutdown(&mut self.lot) {
-            self.sync_hud_mode_after_coop_disconnect();
+        if detached_lot {
+            self.sync_hud_mode_after_coop_disconnect_with_replay(allow_replay);
         }
+        self.resync_pending_coop_modals();
         self.reconcile_offline_blur_fallback();
+    }
+
+    /// Re-opens any still-pending blocking VM dialog or special panel if its
+    /// local UI widget was hidden optimistically while awaiting a co-op command
+    /// that was dropped or invalidated by failover/disconnect.
+    fn resync_pending_coop_modals(&mut self) {
+        if let Some(asking) = self.lot.asking()
+            && !self.hud.has_modal_vm_dialog()
+        {
+            self.hud.read_dialog(&asking.world, &self.assets);
+            self.blink_dirty = true;
+        }
+        if self.lot.asking_special_panel().is_some() {
+            self.sync_special_panel();
+            self.blink_dirty = true;
+        }
+    }
+
+    /// Gracefully leaves any active co-op session, detaching `Lot::coop` and
+    /// closing any `iroh` endpoint and background Tokio runtime cleanly.
+    pub fn leave_coop(&mut self) {
+        let was_remote = self.coop_remote_world;
+        let detached_lot = self.coop.leave_and_shutdown(&mut self.lot);
+        self.finish_coop_teardown(detached_lot, true);
         self.note = Some(if was_remote {
             "Disconnected from co-op session (read-only remote lot; return to Neighborhood for local saves)."
                 .into()
@@ -600,14 +653,8 @@ impl Game {
     /// and runtime shutdown never stall the `winit` UI thread.
     pub fn leave_coop_nonblocking(&mut self) {
         let was_remote = self.coop_remote_world;
-        self.coop_buy_preview = None;
-        self.coop_overlay_buttons = CoopOverlayButtons::default();
-        self.submitted_coop_special_panel = None;
-        self.coop_last_submitted_mode = None;
-        if self.coop.leave_nonblocking(&mut self.lot) {
-            self.sync_hud_mode_after_coop_disconnect();
-        }
-        self.reconcile_offline_blur_fallback();
+        let detached_lot = self.coop.leave_nonblocking(&mut self.lot);
+        self.finish_coop_teardown(detached_lot, true);
         self.note = Some(if was_remote {
             "Disconnected from co-op session (read-only remote lot; return to Neighborhood for local saves)."
                 .into()
@@ -989,6 +1036,12 @@ impl Game {
                     self.hud.close_non_modal((*caller, *operands));
                     answered_non_modal = true;
                 }
+                (
+                    NetCommand::SetFreeWill { enabled },
+                    sims_vm::coop::CoopCommandStatus::Applied,
+                ) => {
+                    self.hud.controls.options.play.free_will = *enabled;
+                }
                 (_, sims_vm::coop::CoopCommandStatus::DialogAnswered { .. }) => {
                     answered_modal = true;
                 }
@@ -1188,6 +1241,16 @@ impl Game {
         self.hud.clear_overheads();
         self.hud.clear_needs_trend();
         self.hud.sync_character_names(self.lot.character_names());
+        self.edit_mode = self.lot.world().globals.get(32).copied().unwrap_or(0) == 1;
+        if let Some(session) = self.coop.session() {
+            self.hud.controls.options.play.free_will = session.config.free_will;
+        }
+        if let Some(speed) = pace::shown(self.lot.world()) {
+            self.pace.speed = speed;
+        }
+        self.hud
+            .set_idle_speed(self.lot.world().return_speed() >= 0);
+        self.hud.sync_clock_blink(self.lot.world(), self.clock_us);
         // The dialog the restored lot shows gets its widget, and so its
         // 40 s timer, now, as when it opens: no dialog-open report comes
         // for one already open, and a peer promoted to host before it
@@ -1204,8 +1267,18 @@ impl Game {
         if let Ok(shape) = sims_render::Lot::from_world(self.lot.world()) {
             self.lot_shape = shape.with_floor_rotation(self.lot.floor_rotation());
         }
+        self.drop_to_ground_floor();
         self.clear_lot_cache();
         if !self.sync_coop_hud_mode() {
+            self.hud.relayout_panel(
+                self.view.size,
+                self.lot.world(),
+                self.lot.residential(),
+                self.lot.lot_zoning(),
+                self.lot_visibility(),
+                &self.assets,
+                None,
+            );
             if self.hud.controls.mode == Mode::Buy {
                 self.layout_buy();
             } else if self.hud.controls.mode == Mode::Build {

@@ -563,6 +563,12 @@ pub struct CoopPollOutput {
     pub ended: bool,
     /// Whether teardown actually detached an attached co-op `Lot` (`lot.coop().is_some()`).
     pub detached_lot: bool,
+    /// Whether host failover (`HostPromoted` / `HostChanged`) advanced the session epoch.
+    pub epoch_changed: bool,
+    /// Whether the host dropped at least one local peer command at ingress (`CommandDropped`).
+    pub command_dropped: bool,
+    /// Whether this poll completed a tick-0 peer join without a snapshot transfer.
+    pub joined_no_snapshot: bool,
     /// Set when the host's verified `"SCOP"` v2 snapshot belongs to a different
     /// `(house, family)` than the currently booted guest lot so the shell can
     /// stage the matching house before completing verified restore & ACK.
@@ -1914,6 +1920,7 @@ impl CoopController {
                                     ctx.frames = frames.clone();
                                 }
                             }
+                            out.joined_no_snapshot = true;
                             out.note = Some(format!("Joined co-op session as {player_id}."));
                         }
                     }
@@ -2116,6 +2123,7 @@ impl CoopController {
                         new_host,
                         new_epoch,
                     } => {
+                        lot.reconcile_coop_failover(active.node.session());
                         let ticket = active.transport.invite_ticket_string();
                         active.invite_ticket = ticket.clone();
                         active.connection = ConnectionState::Hosting {
@@ -2123,8 +2131,11 @@ impl CoopController {
                                 .unwrap_or_else(|| "local-memory-session".to_owned()),
                         };
                         active.pending_restage = None;
+                        active.resync_reason = None;
+                        active.resync_progress_ticks = 0;
                         active.reconcile_focus_pause_after_epoch_change();
                         active.refresh_known_names();
+                        out.epoch_changed = true;
                         out.note = Some(format!(
                             "Previous host left; you ({new_host}) are now Host ({new_epoch})."
                         ));
@@ -2134,6 +2145,9 @@ impl CoopController {
                         new_epoch,
                     } => {
                         active.pending_restage = None;
+                        if !active.node.is_syncing() {
+                            lot.reconcile_coop_failover(active.node.session());
+                        }
                         active.reconcile_focus_pause_after_epoch_change();
                         active.refresh_known_names();
                         if Some(new_host) != active.node.local_player_id() {
@@ -2148,6 +2162,7 @@ impl CoopController {
                                 active.resync_progress_ticks = 0;
                             }
                         }
+                        out.epoch_changed = true;
                         let name = active.player_name(new_host);
                         out.note = Some(format!(
                             "Host migrated to {name} ({new_host}, {new_epoch})."
@@ -2160,6 +2175,7 @@ impl CoopController {
                         out.note = Some(format!("{name} ({player_id}) joined the lot."));
                     }
                     NodeEvent::CommandDropped { seq } => {
+                        out.command_dropped = true;
                         if let Some(pos) = active
                             .pending_local_pauses
                             .iter()
@@ -2796,7 +2812,10 @@ impl CoopController {
                         PlayerMode::Live => {}
                     }
                 }
-                if !raw_reasons.unanswered_dialogs.is_empty() || lot.asking().is_some() {
+                if !raw_reasons.unanswered_dialogs.is_empty()
+                    || lot.asking().is_some()
+                    || lot.asking_special_panel().is_some()
+                {
                     pause_reasons.push(PauseReason::BlockingDialog);
                 }
 
