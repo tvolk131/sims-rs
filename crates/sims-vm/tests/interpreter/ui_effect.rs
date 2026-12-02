@@ -16,6 +16,7 @@ use sims_sim::PortraitFile;
 use sims_sim::neighbors::{Family, Neighbor};
 use std::collections::BTreeMap;
 
+mod character_names;
 mod dialogs;
 mod modes;
 mod new_character;

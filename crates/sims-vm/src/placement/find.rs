@@ -129,7 +129,7 @@ fn against_walls(
 /// (0x6f4670, filled by 0x53ba5f) turns an edge bit one place up per turn,
 /// 8 becoming 1. A facing whose half is outside 0 to 3 would read past
 /// the table's four turns and fails.
-fn wall_side(world: &World, id: u16) -> Result<u16, Trap> {
+pub(super) fn wall_side(world: &World, id: u16) -> Result<u16, Trap> {
     let rules = datum(world, id, word::WALL_RULES)?;
     let facing = datum(world, id, data::FACING)?;
     side_of(rules, facing).ok_or_else(|| {

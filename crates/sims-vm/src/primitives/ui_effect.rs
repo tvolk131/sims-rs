@@ -74,7 +74,6 @@
 use crate::fault::Trap;
 use crate::interpreter::{Machine, word};
 use sims_sim::PortraitFile;
-use std::cell::RefCell;
 
 /// The icon shown inside an object's headline (`0x44b724` -> `0x4380f3`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -831,25 +830,18 @@ impl Machine<'_, '_> {
             .on(&tail)
             .portrait_put_plan(&mut copy, id, caller)
             .map_err(within)?;
-        // Each run keeps its own copy of the character names a callback's
-        // Make New Character writes (`Interpreter::character_names`), so a
-        // run that is tried and dropped leaves no name behind; the kept
-        // run's names are put back with its cells.
-        let names = || {
-            interpreter
-                .character_names
-                .map(|live| RefCell::new(live.borrow().clone()))
-        };
+        // Each run keeps its own copy of the cells, the character names a
+        // callback's Make New Character writes among them
+        // (`Interpreter::character_names`), so a run that is tried and
+        // dropped leaves no name behind, nor does the factory or the
+        // overlap probe above when the setup is dropped; the kept run's
+        // cells are put back.
         let finish_at = |tile: Option<[i32; 2]>,
                          placed: bool,
                          mut lot: sims_sim::World,
-                         run_cells: crate::both_ways::Cells,
-                         run_names: Names|
+                         run_cells: crate::both_ways::Cells|
          -> Result<Trial, TileFault> {
-            let run = crate::Interpreter {
-                character_names: run_names.as_ref(),
-                ..run_cells.on(&tail)
-            };
+            let run = run_cells.on(&tail);
             if let Some(pos) = tile {
                 // `put_person`, keeping where a callback faulted so that
                 // tiles faulting at different places are told apart.
@@ -917,33 +909,27 @@ impl Machine<'_, '_> {
                 ))
                 .into());
             }
-            Ok((lot, run_cells, run_names))
+            Ok((lot, run_cells))
         };
         // A fault in the put's scripts unwinds past the removal, passed on
         // whole with where it happened and its own kind.
         let pass_on = |fault: TileFault| fault.pass_on(within);
-        let (final_world, final_cells, final_names) = match plan {
+        let (final_world, final_cells) = match plan {
             crate::placement::PortraitPutPlan::NoTile => {
-                finish_at(None, false, copy, cells, names()).map_err(pass_on)?
+                finish_at(None, false, copy, cells).map_err(pass_on)?
             }
             crate::placement::PortraitPutPlan::FastPlaced => {
-                finish_at(None, true, copy, cells, names()).map_err(pass_on)?
+                finish_at(None, true, copy, cells).map_err(pass_on)?
             }
             crate::placement::PortraitPutPlan::Exact(pos) => {
-                finish_at(Some(pos), true, copy, cells, names()).map_err(pass_on)?
+                finish_at(Some(pos), true, copy, cells).map_err(pass_on)?
             }
             crate::placement::PortraitPutPlan::Candidates(positions) => {
                 // Which tile the search picks depends on the camera: every
                 // candidate must give the same outcome, a fault included.
-                let first = finish_at(
-                    Some(positions[0]),
-                    true,
-                    copy.clone(),
-                    cells.copy(),
-                    names(),
-                );
+                let first = finish_at(Some(positions[0]), true, copy.clone(), cells.copy());
                 for &pos in &positions[1..] {
-                    let next = finish_at(Some(pos), true, copy.clone(), cells.copy(), names());
+                    let next = finish_at(Some(pos), true, copy.clone(), cells.copy());
                     if !same_outcome(&first, &next) {
                         return Err(Trap::unsupported(format!(
                             "{caller} puts a person on a tile searched for from the house view's \
@@ -959,20 +945,14 @@ impl Machine<'_, '_> {
                 let run_start = |from: [i32; 2]| -> Result<Trial, TileFault> {
                     let mut lot = copy.clone();
                     let run_cells = cells.copy();
-                    let run_names = names();
-                    let tile = crate::Interpreter {
-                        character_names: run_names.as_ref(),
-                        ..run_cells.on(&tail)
-                    }
-                    .search(
+                    let tile = run_cells.on(&tail).search(
                         &mut lot,
                         id,
                         from,
                         1,
                         crate::placement::PORTRAIT_SEARCH_RULES,
                     )?;
-                    let (mut lot, run_cells, run_names) =
-                        finish_at(tile, tile.is_some(), lot, run_cells, run_names)?;
+                    let (mut lot, run_cells) = finish_at(tile, tile.is_some(), lot, run_cells)?;
                     // After a dirty rebuild (`0x4e92f2`, `save_bitmap == false`),
                     // `0x4e931c -> 0x4e9338` immediately reloads `BMP_` 2002 into
                     // slot 1 when empty, so placed and unput starts converge.
@@ -983,7 +963,7 @@ impl Machine<'_, '_> {
                         lot.portraits.insert(guid);
                         lot.dirty_portraits.remove(&guid);
                     }
-                    Ok((lot, run_cells, run_names))
+                    Ok((lot, run_cells))
                 };
                 // As above: every start must give the same outcome, a fault
                 // included.
@@ -996,21 +976,14 @@ impl Machine<'_, '_> {
                 first.map_err(pass_on)?
             }
         };
-        if let (Some(live), Some(kept)) = (interpreter.character_names, final_names) {
-            *live.borrow_mut() = kept.into_inner();
-        }
         final_cells.keep(&interpreter, self.world, final_world);
         Ok(())
     }
 }
 
-/// The character names one run of the temporary person's put writes to
-/// (`Interpreter::character_names`), when the caller keeps any.
-type Names = Option<RefCell<std::collections::BTreeMap<u32, String>>>;
-
-/// What one run of the temporary person's put ends with: the lot, the
-/// cells and the character names.
-type Trial = (sims_sim::World, crate::both_ways::Cells, Names);
+/// What one run of the temporary person's put ends with: the lot and the
+/// cells, the character names among them.
+type Trial = (sims_sim::World, crate::both_ways::Cells);
 
 /// A fault in one tile's run of the temporary person's put, with the
 /// object, tree and node it happened at when it came from a script, so
@@ -1053,14 +1026,12 @@ impl From<crate::fault::Fault> for TileFault {
 }
 
 /// Whether two runs of the temporary person's put, from different tiles,
-/// end the same way: the same lot, cells and character names, or the
-/// same fault at the same place.
+/// end the same way: the same lot and cells (the character names among
+/// them), or the same fault at the same place.
 fn same_outcome(a: &Result<Trial, TileFault>, b: &Result<Trial, TileFault>) -> bool {
     alike_or_same_fault(a, b, |a, b| {
         crate::both_ways::LotSnapshot::of(&a.0) == crate::both_ways::LotSnapshot::of(&b.0)
             && a.1.same(&b.1)
-            && a.2.as_ref().map(RefCell::borrow).as_deref()
-                == b.2.as_ref().map(RefCell::borrow).as_deref()
     })
 }
 

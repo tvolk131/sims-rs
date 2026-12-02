@@ -40,6 +40,12 @@ impl Interpreter<'_> {
                         trap,
                     })?;
                 }
+                // The walls as they stood before the edit, which win over
+                // the styles the portals' puts give below (the original
+                // restores its wall snapshot after the child Undo records,
+                // `0x492f82`, `0x493f2d..0x493f65`).
+                let walls = WALLS[usize::from(level.saturating_sub(1)).min(1)];
+                let restored = world.arrays.get(&walls).cloned();
                 // The records are staged with the world: a portal that
                 // refuses leaves every record as it was, so a later retry
                 // puts back every portal the wall's cost pays for.
@@ -51,6 +57,15 @@ impl Interpreter<'_> {
                     {
                         return Ok(false);
                     }
+                }
+                // A portal's put gives its walls its own style (`0x463159`),
+                // which need not be the style the lot had saved there, on
+                // the dragged walls or any other: the walls as they stood
+                // before the edit win.
+                if !staged.is_empty()
+                    && let Some(restored) = restored
+                {
+                    world.arrays.insert(walls, restored);
                 }
                 *removed_objects = staged;
                 Ok(true)

@@ -552,6 +552,59 @@ fn generic_calls_24_and_29_drop_the_portrait_and_clear_its_dirty_mark() {
 }
 
 #[test]
+fn generic_calls_24_and_29_delete_the_bmp_portraits_of_a_writable_file() {
+    // 0x450178 (24) and 0x4503ad (29): 0x4e90c9 deletes `BMP_` 2002 to
+    // 2007 from the person type's file when it is writable, so the
+    // portrait a put wrote there (`generated_portrait_2002`,
+    // `saved_portraits`) is gone, for every type of that file (`SHARED`
+    // is another type in the person's file); a type of another file
+    // (`OTHER`) and a file that is not writable keep theirs.
+    const SHARED: u32 = 0x5252_5252;
+    const OTHER: u32 = 0x5151_5151;
+    for (routine, writable) in [(24, true), (29, true), (24, false), (29, false)] {
+        let mut fx = dressed_sim();
+        let resource = fx.catalog.object(SIM_GUID).unwrap().resource;
+        for (guid, resource) in [(SHARED, resource), (OTHER, resource + 1000)] {
+            let mut object = fx.catalog.object(SIM_GUID).unwrap().clone();
+            object.guid = guid;
+            object.resource = resource;
+            fx.catalog.by_guid.insert(guid, fx.catalog.objects.len());
+            fx.catalog.objects.push(object);
+        }
+        fx.program.libraries.get_mut(&resource).unwrap().writable = writable;
+        let file = sims_sim::PortraitFile::Resource(resource);
+        let elsewhere = sims_sim::PortraitFile::Resource(resource + 1000);
+        fx.world.generated_portrait_2002 = [file, elsewhere].into();
+        fx.world.saved_portraits = [SIM_GUID, SHARED, OTHER].into();
+        let result = match routine {
+            24 => generic_24(&mut fx, SIM, 0, 1),
+            _ => on_sim(&mut fx, routine, 0, 1),
+        };
+        assert_eq!(result, Ok(true), "{routine}");
+        let name = format!("{routine}, writable {writable}");
+        if writable {
+            assert_eq!(
+                fx.world.generated_portrait_2002,
+                [elsewhere].into(),
+                "{name}"
+            );
+            assert_eq!(fx.world.saved_portraits, [OTHER].into(), "{name}");
+        } else {
+            assert_eq!(
+                fx.world.generated_portrait_2002,
+                [file, elsewhere].into(),
+                "{name}"
+            );
+            assert_eq!(
+                fx.world.saved_portraits,
+                [SIM_GUID, SHARED, OTHER].into(),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
 fn the_outfit_editor_fails_loudly_without_a_wardrobe_to_list() {
     // With no texture list and a native-ordered wardrobe that did not
     // load, the editor's lists cannot be built: each routine fails loudly

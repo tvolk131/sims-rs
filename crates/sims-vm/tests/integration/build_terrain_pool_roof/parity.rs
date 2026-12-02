@@ -456,6 +456,11 @@ fn build_parity_locked_tiles_sloped_fences_upper_perimeter_and_wall_object_block
     // (putting 104 in `removed_objects`), then move 104 to a different tile!
     world.objects.get_mut(&104).unwrap().data[43] = 0x0008;
     world.objects.get_mut(&104).unwrap().data[13] = 0x0001;
+    // A portal's put gives its wall a portal style (`0x463159`); the wall
+    // tool sells only under one (`0x4960af..0x4960cc`).
+    let north_style = cell(14, 6) * 14 + 4;
+    world.arrays.get_mut(&2).unwrap().data[north_style..north_style + 2]
+        .copy_from_slice(&3u16.to_le_bytes());
     let portal_demo = plan_wall_drag(
         &world,
         [14, 6],

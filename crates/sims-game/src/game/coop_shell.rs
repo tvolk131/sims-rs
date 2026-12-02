@@ -1600,6 +1600,16 @@ impl Game {
                                 changed_north_segments.push((x, y));
                             }
                         }
+                        // A wall built over an existing door or window
+                        // keeps its segment and sells the portal
+                        // (`0x496050`): send it as a wall placement, which
+                        // the peers plan the same way.
+                        for &([x, y], bit) in &plan.sold_segments {
+                            let at = (i16::from(x), i16::from(y));
+                            if bit == WALL_NORTH && !changed_north_segments.contains(&at) {
+                                changed_north_segments.push(at);
+                            }
+                        }
                     }
                     if has_unsupported_segment {
                         err_msg = Some(

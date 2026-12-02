@@ -952,15 +952,22 @@ impl Game {
                         self.world_sound_rev = self.world_sound_rev.wrapping_add(1);
                         self.wall_cursor = Some(cur);
                     }
-                    let computed = sims_vm::plan_wall_drag_with_catalog(
+                    let computed = sims_vm::plan_wall_drag_in_view(
                         self.lot.world(),
                         Some(self.lot.catalog()),
-                        *start_corner,
-                        *end_corner,
+                        [*start_corner, *end_corner],
                         level,
                         *style,
                         *mode,
                         &prices,
+                        // Co-op peers plan their wall edits in rotation 0
+                        // (`plan_wall_drag_with_catalog`), so the preview
+                        // does too.
+                        if self.coop.is_active() {
+                            0
+                        } else {
+                            self.lot.view_rotation()
+                        },
                     );
                     if computed.valid {
                         let mut preview_world = self.lot.world().clone();

@@ -165,15 +165,25 @@ impl Interpreter<'_> {
     /// `0x4970c5`) keeps price 0, so the wall's cost alone carries the
     /// money through Undo and Redo.
     ///
-    /// Returns what [`Self::buy_sell`] does, with the refund the caller
-    /// must add to the wall's cost: `Ok(None)` changes nothing.
+    /// `value` is the portal's value as the caller read it before picking
+    /// it up: the native sale reads it first (`0x49707a`), before the
+    /// take-off. Returns what [`Self::buy_sell`] does, with the refund the
+    /// caller must add to the wall's cost: `Ok(None)` changes nothing.
     pub(crate) fn wall_sell(
         &self,
         world: &mut World,
         cursor: &BuyCursor,
+        value: i32,
     ) -> Result<Option<(Option<BuyPurchase>, i32)>, Fault> {
         let refund = std::cell::Cell::new(0);
-        let sold = self.sell_held(world, cursor, Sale::WallTool(&refund))?;
+        let sold = self.sell_held(
+            world,
+            cursor,
+            Sale::WallTool {
+                refund: &refund,
+                value,
+            },
+        )?;
         Ok(sold.map(|record| (record, refund.get())))
     }
 
@@ -183,7 +193,9 @@ impl Interpreter<'_> {
         cursor: &BuyCursor,
         sale: Sale<'_>,
     ) -> Result<Option<Option<BuyPurchase>>, Fault> {
-        if !self.can_delete(world, cursor.held)? {
+        // The wall tool's sale deletes without Buy Mode's check
+        // (`0x496f84`); demolition asked `CanDelete` before (`0x495128`).
+        if !matches!(sale, Sale::WallTool { .. }) && !self.can_delete(world, cursor.held)? {
             return Ok(None);
         }
         if !cursor.is_existing() {
@@ -199,18 +211,20 @@ impl Interpreter<'_> {
         // `0x487e71`: the value is read from the held object (`0x43219a`
         // resolves a tile to its group's lead) and the refund mode from its
         // catalog master before both leave the lot.
-        let value = self.resale_value(world, cursor.held)?;
         let (refund, price) = match sale {
-            Sale::BuyTool => (
-                self.sell_refund_mode(world, cursor.held)?.refund(value),
-                value,
-            ),
-            Sale::WallTool(_) => (SellRefund::Scaled.refund(value), 0),
+            Sale::BuyTool => {
+                let value = self.resale_value(world, cursor.held)?;
+                (
+                    self.sell_refund_mode(world, cursor.held)?.refund(value),
+                    value,
+                )
+            }
+            Sale::WallTool { value, .. } => (SellRefund::Scaled.refund(value), 0),
         };
         self.remove_cursor_and_held(world, cursor)?;
         match sale {
             Sale::BuyTool => spend(world, cursor.budget_category, -refund).map_err(fail)?,
-            Sale::WallTool(out) => out.set(refund),
+            Sale::WallTool { refund: out, .. } => out.set(refund),
         }
         self.remove_now(world, self.lead_object(world, cursor.cursor))?;
         let mut origin = cursor.origin.clone().unwrap_or(BuyPlacement {

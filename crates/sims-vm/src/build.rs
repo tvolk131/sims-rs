@@ -65,10 +65,11 @@ pub use preview::{
 };
 pub use support::is_buildable_tile;
 use support::{
-    cardinal_wall_blocked_by_objects, cardinal_wall_demolish_blocked_by_objects,
-    detached_wall_objects_on_tile, is_flat_tile, is_pool_or_water_tile, object_definition_type,
-    tile_has_blocking_object, tile_objects, tile_objects_allow_floor_lay,
-    tile_objects_allow_floor_remove, tile_supports_build, tile_supports_wall_segment,
+    PORTAL_WALL_STYLES, camera_face, cardinal_wall_blocked_by_objects,
+    cardinal_wall_demolish_blocked_by_objects, cardinal_wall_occupied, is_flat_tile,
+    is_pool_or_water_tile, object_definition_type, tile_has_blocking_object, tile_objects,
+    tile_objects_allow_floor_lay, tile_objects_allow_floor_remove, tile_supports_build,
+    tile_supports_wall_segment, wall_tool_portal,
 };
 pub use terrain::{
     is_grass_tile_editable, is_pool_tile, is_terrain_vertex_editable, is_water_tile,
@@ -83,10 +84,11 @@ pub use types::{
     BuildHistory, BuildPrices, FloorDragMode, FloorPlan, PoolMode, PoolPlan, RoofPitch, RoofPlan,
     RoofState, TerrainMode, TerrainPlan, ToolPrices, WallCursor, WallDragMode, WallFace, WallPlan,
     WallSegment, WallStyle, WallpaperDragMode, WallpaperPlan, WaterMode, WaterPlan, build_refund,
+    wall_segment_refund,
 };
 use wallpaper::{diagonal_side_to_triangle, diagonal_triangle_to_side};
 pub use wallpaper::{plan_wallpaper_edit, room_wallpaper_faces};
-pub use walls::{plan_wall_drag, plan_wall_drag_with_catalog};
+pub use walls::{plan_wall_drag, plan_wall_drag_in_view, plan_wall_drag_with_catalog};
 pub use water::plan_water_edit;
 use water::{
     recompute_water_pool_masks_around, tile_supports_water_paint, tile_supports_water_remove,
