@@ -24,7 +24,32 @@ pub(crate) fn decode_frame(data: &[u8], big_endian: bool, palette: &Palette) -> 
         .checked_mul(height)
         .filter(|&n| n <= 16 * 1024 * 1024)
         .ok_or_else(|| Error::new(0, "SPR# exceeds pixel limit"))?;
+    // Validate the entire compressed SPR# row stream before allocating up to
+    // 64 MiB of RGBA + depth buffers so malformed payloads fail fast.
+    decode_spr1_rows(data, r.pos, width, height, palette, None)?;
     let mut rgba = vec![0; pixels * 4];
+    decode_spr1_rows(data, r.pos, width, height, palette, Some(&mut rgba))?;
+    Ok(Frame {
+        width: width as u32,
+        height: height as u32,
+        x: i32::from(left),
+        y: i32::from(top),
+        flags: 0,
+        rgba,
+        depth: vec![255; pixels],
+    })
+}
+
+fn decode_spr1_rows(
+    data: &[u8],
+    start_pos: usize,
+    width: usize,
+    height: usize,
+    palette: &Palette,
+    mut rgba: Option<&mut [u8]>,
+) -> Result<()> {
+    let mut r = Reader::new(data);
+    r.pos = start_pos;
     let mut row = 0;
     loop {
         let start = r.pos;
@@ -48,7 +73,10 @@ pub(crate) fn decode_frame(data: &[u8], big_endian: bool, palette: &Palette) -> 
                 if row >= height {
                     return r.fail("SPR# row exceeds image");
                 }
-                let length = if count == 2 && r.data.get(r.pos..r.pos + 2) == Some(&[5, 255]) {
+                let length = if count == 2
+                    && r.pos.checked_add(2).and_then(|end| r.data.get(r.pos..end))
+                        == Some(&[5, 255])
+                {
                     r.skip(2)?;
                     usize::from(r.be16()?)
                 } else {
@@ -82,9 +110,11 @@ pub(crate) fn decode_frame(data: &[u8], big_endian: bool, palette: &Palette) -> 
                                         format!("SPR# palette index {index} out of range"),
                                     )
                                 })?;
-                                let dst = ((row * width) + col + i) * 4;
-                                rgba[dst..dst + 3].copy_from_slice(rgb);
-                                rgba[dst + 3] = 255;
+                                if let Some(rgba) = rgba.as_deref_mut() {
+                                    let dst = ((row * width) + col + i) * 4;
+                                    rgba[dst..dst + 3].copy_from_slice(rgb);
+                                    rgba[dst + 3] = 255;
+                                }
                             }
                             if op == 3 && n % 2 != 0 {
                                 line.skip(1)?;
@@ -99,13 +129,5 @@ pub(crate) fn decode_frame(data: &[u8], big_endian: bool, palette: &Palette) -> 
             _ => return r.fail(format!("unsupported SPR# row command {op}")),
         }
     }
-    Ok(Frame {
-        width: width as u32,
-        height: height as u32,
-        x: i32::from(left),
-        y: i32::from(top),
-        flags: 0,
-        rgba,
-        depth: vec![255; pixels],
-    })
+    Ok(())
 }

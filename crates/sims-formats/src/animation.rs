@@ -247,22 +247,40 @@ pub fn read_cfp(data: &[u8], translations: u32, rotations: u32) -> Result<Sample
             "CFP sample count exceeds limit",
         ));
     }
-    let mut r = Reader::new(data);
-    let deltas = &SAMPLE_DELTAS;
-    let channel = |r: &mut Reader<'_>, n: usize| -> Result<Vec<f32>> {
-        let mut out = Vec::with_capacity(n);
+    let t_count = translations as usize;
+    let r_count = rotations as usize;
+    // Lower bound on bytes required to encode `n` samples on one component:
+    // repeat opcode `254` encodes up to 65,536 samples in 3 bytes; 1 or 2
+    // trailing samples take 1 or 2 delta bytes. Reject impossible streams
+    // before walking opcodes or allocating up to 28 MiB of output buffers.
+    let min_axis_bytes = |n: usize| (n / 65_536) * 3 + (n % 65_536).min(3);
+    let min_bytes = 3 * min_axis_bytes(t_count) + 4 * min_axis_bytes(r_count);
+    if data.len() < min_bytes {
+        return Err(crate::reader::Error::new(
+            data.len(),
+            "CFP sample stream is shorter than minimum encoded size",
+        ));
+    }
+    fn walk_channel(
+        r: &mut Reader<'_>,
+        n: usize,
+        mut emit: impl FnMut(usize, usize, f32),
+    ) -> Result<()> {
+        let deltas = &SAMPLE_DELTAS;
+        let mut produced = 0usize;
         let mut last = 0.0f32;
-        while out.len() < n {
+        while produced < n {
             let code = r.u8()?;
             match code {
                 255 => last = finite(r)?,
                 254 => {
                     // The count is additional copies; the opcode also emits one value.
                     let copies = usize::from(r.u16()?) + 1;
-                    if copies > n - out.len() {
+                    if copies > n - produced {
                         return r.fail("CFP repetition crosses a component boundary");
                     }
-                    out.resize(out.len() + copies, last);
+                    emit(produced, copies, last);
+                    produced += copies;
                     continue;
                 }
                 253 => return r.fail("reserved CFP opcode 0xFD"),
@@ -275,34 +293,41 @@ pub fn read_cfp(data: &[u8], translations: u32, rotations: u32) -> Result<Sample
                     }
                 }
             }
-            out.push(last);
+            emit(produced, 1, last);
+            produced += 1;
         }
-        Ok(out)
-    };
+        Ok(())
+    }
+    // Dry-run validation pass: verifies every opcode, repeat count, finite
+    // value, and absence of trailing bytes with zero heap allocations.
+    let mut check = Reader::new(data);
+    for _ in 0..3 {
+        walk_channel(&mut check, t_count, |_, _, _| {})?;
+    }
+    for _ in 0..4 {
+        walk_channel(&mut check, r_count, |_, _, _| {})?;
+    }
+    if check.remaining() != 0 {
+        return check.fail("trailing CFP bytes");
+    }
     let mut result = Samples {
-        translations: vec![[0.0; 3]; translations as usize],
-        rotations: vec![[0.0; 4]; rotations as usize],
+        translations: vec![[0.0; 3]; t_count],
+        rotations: vec![[0.0; 4]; r_count],
     };
+    let mut r = Reader::new(data);
     for axis in 0..3 {
-        for (point, value) in result
-            .translations
-            .iter_mut()
-            .zip(channel(&mut r, translations as usize)?)
-        {
-            point[axis] = value;
-        }
+        walk_channel(&mut r, t_count, |start, count, value| {
+            for point in &mut result.translations[start..start + count] {
+                point[axis] = value;
+            }
+        })?;
     }
     for axis in 0..4 {
-        for (point, value) in result
-            .rotations
-            .iter_mut()
-            .zip(channel(&mut r, rotations as usize)?)
-        {
-            point[axis] = value;
-        }
-    }
-    if r.remaining() != 0 {
-        return r.fail("trailing CFP bytes");
+        walk_channel(&mut r, r_count, |start, count, value| {
+            for point in &mut result.rotations[start..start + count] {
+                point[axis] = value;
+            }
+        })?;
     }
     Ok(result)
 }

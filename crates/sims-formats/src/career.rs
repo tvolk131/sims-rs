@@ -69,10 +69,16 @@ impl Career {
         };
         let name = stream.string()?;
         let count = stream.int()?;
-        if count < 0 || count as usize > bytes.len() {
+        let remaining = bytes.len().saturating_sub(stream.position());
+        // Unpacked levels carry 21 i32s (84 bytes) plus 5 even-aligned NUL
+        // strings (>= 10 bytes); packed levels carry 21 field bits plus 5
+        // even-aligned NUL strings (>= 10 bytes). Bound count before
+        // allocating and cap upfront capacity to avoid OOM amplification.
+        let min_level_bytes = if packed { 10 } else { 94 };
+        if count < 0 || count as usize > remaining / min_level_bytes {
             return Err(Error::new(stream.position(), "invalid CARR level count"));
         }
-        let mut levels = Vec::with_capacity(count as usize);
+        let mut levels = Vec::with_capacity((count as usize).min(64));
         for _ in 0..count {
             let mut values = [0; 21];
             for value in &mut values {

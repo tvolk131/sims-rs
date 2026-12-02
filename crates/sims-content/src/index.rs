@@ -92,6 +92,34 @@ impl Resource {
         }
     }
 
+    /// Collision-free catalog key relative to `root`. Identical to
+    /// [`Self::location`] for all valid UTF-8 paths; when the on-disk path
+    /// contains non-UTF-8 OS bytes, encodes them injectively so distinct
+    /// non-UTF-8 directories never collide in catalog lookup maps.
+    pub(crate) fn catalog_key(&self, root: &Path) -> String {
+        let rel = self.path.strip_prefix(root).unwrap_or(&self.path);
+        let path = match rel.to_str() {
+            Some(utf8) => utf8.replace('\\', "/"),
+            None => {
+                use std::fmt::Write;
+                let bytes = rel.as_os_str().as_encoded_bytes();
+                let mut out = String::with_capacity(bytes.len() * 3 + 5);
+                out.push_str("raw://");
+                for &b in bytes {
+                    let _ = write!(out, "{b:02x}");
+                }
+                out
+            }
+        };
+        match &self.member {
+            Some(member) if member.name.contains('\u{FFFD}') => {
+                format!("{path}/{}@{}", member.name, member.offset)
+            }
+            Some(member) => format!("{path}/{}", member.name),
+            None => path,
+        }
+    }
+
     /// Case- and separator-canonical install-relative location (ASCII
     /// lowercase, `/` separators), suitable for deterministic co-op hashing,
     /// persistence, and cross-case install lookup.
@@ -127,7 +155,7 @@ impl Resource {
             }
             return Ok(bytes.clone());
         }
-        let mut file = File::open(&self.path).map_err(io)?;
+        let mut file = open_regular_nonblocking(&self.path).map_err(io)?;
         let len = file.metadata().map_err(io)?.len();
         let (offset, size) = match &self.member {
             None => (0, len),
@@ -194,7 +222,7 @@ impl Resource {
                         std::io::Error::new(std::io::ErrorKind::InvalidData, message),
                     )
                 };
-                let file = File::open(&self.path).map_err(io)?;
+                let file = open_regular_nonblocking(&self.path).map_err(io)?;
                 let len = file.metadata().map_err(io)?.len();
                 if len > far::MAX_MEMBER {
                     return Err(invalid(format!(
@@ -642,6 +670,71 @@ impl Index {
             }
         }
     }
+
+    /// Like [`Index::list`], also carrying each resource's exact mounted
+    /// directory key (`at`, ending in `\`) so non-UTF-8 directory names keep
+    /// their exact mounted identity without lossy string conversion.
+    fn list_with_dir_keys(
+        resources: &mut Vec<(Vec<u8>, Resource)>,
+        mount: usize,
+        directories: &Directories,
+        at: &[u8],
+    ) {
+        let Some(directory) = directories.get(at) else {
+            return;
+        };
+        for name in directory.table().iter() {
+            match directory.entries.get(name) {
+                Some(Entry::Directory) => {
+                    if !name.ends_with(b".dir") {
+                        Self::list_with_dir_keys(
+                            resources,
+                            mount,
+                            directories,
+                            &[at, name, b"\\"].concat(),
+                        );
+                    }
+                }
+                Some(Entry::File(path)) => resources.push((
+                    at.to_vec(),
+                    Resource {
+                        mount,
+                        path: path.clone(),
+                        member: None,
+                        inline: None,
+                    },
+                )),
+                Some(Entry::Member(path, member)) => resources.push((
+                    at.to_vec(),
+                    Resource {
+                        mount,
+                        path: path.clone(),
+                        member: Some(member.clone()),
+                        inline: None,
+                    },
+                )),
+                Some(Entry::InlineFile(path, bytes)) => resources.push((
+                    at.to_vec(),
+                    Resource {
+                        mount,
+                        path: path.clone(),
+                        member: None,
+                        inline: Some(bytes.clone()),
+                    },
+                )),
+                Some(Entry::InlineMember(path, member, bytes)) => resources.push((
+                    at.to_vec(),
+                    Resource {
+                        mount,
+                        path: path.clone(),
+                        member: Some(member.clone()),
+                        inline: Some(bytes.clone()),
+                    },
+                )),
+                Some(Entry::Archive) | None => {}
+            }
+        }
+    }
 }
 
 /// Directory tables shared by the startup mounts and the later avatar paths.
@@ -649,13 +742,31 @@ impl Index {
 pub(crate) struct MountedFiles {
     directories: Directories,
     diagnostics: Vec<String>,
+    strict: bool,
 }
 
 impl MountedFiles {
+    pub(crate) fn new(strict: bool) -> Self {
+        Self {
+            directories: Directories::new(),
+            diagnostics: Vec::new(),
+            strict,
+        }
+    }
+
+    pub(crate) fn is_strict(&self) -> bool {
+        self.strict
+    }
+
+    pub(crate) fn mount_key(&self, path: &str) -> Result<Vec<u8>> {
+        mount_key(path, self.strict)
+    }
+
     /// Register a root-relative path once, preserving any existing virtual
     /// directory supplied by an earlier FAR mount (0x5ba5d8, 0x5b9dbc).
     /// When `strict_archives` is false, unreadable FAR archives are recorded in
-    /// `diagnostics` and skipped so the directory scan continues (`0x5ba8d6`).
+    /// `diagnostics` and skipped so the directory scan continues (`0x5ba8d6`),
+    /// and non-Windows-1252 filenames are sorted leniently instead of aborting.
     pub(crate) fn register(
         &mut self,
         root: &Path,
@@ -663,12 +774,17 @@ impl MountedFiles {
         recursive: bool,
         strict_archives: bool,
     ) -> Result<()> {
-        let at = mount_key(path)?;
+        let at = mount_key(path, strict_archives)?;
         if !self.directories.contains_key(&at)
             && let Some(directory) = resolve(root, path)?
-            && directory.is_dir()
+            && crate::install::is_directory(&directory)?
         {
-            self.scan(&at, &directory, recursive, ntfs_entries)?;
+            let entries = if strict_archives {
+                ntfs_entries
+            } else {
+                ntfs_entries_lenient
+            };
+            self.scan(&at, &directory, recursive, entries)?;
             if strict_archives && let Some(reason) = self.diagnostics.first() {
                 return Err(Error::Unsupported(format!(
                     "0x5b9dbc wardrobe FAR mount: {reason}"
@@ -680,7 +796,7 @@ impl MountedFiles {
 
     pub(crate) fn exists(&self, root: &Path, path: &str) -> Result<bool> {
         if let Some((parent, name)) = path.rsplit_once('/') {
-            let at = mount_key(parent)?;
+            let at = mount_key(parent, self.strict)?;
             let name = key(&disk_name(name.as_ref()));
             if self
                 .directories
@@ -693,14 +809,19 @@ impl MountedFiles {
         Ok(resolve(root, path)?.is_some())
     }
 
-    /// One directory, in its file-map order. Appearance searches at
-    /// 0x5c1a7d do not recurse into its subdirectories.
-    pub(crate) fn files(&self, path: &str) -> Result<Vec<(Vec<u8>, Resource)>> {
-        let Some(dir) = self.directories.get(&mount_key(path)?) else {
-            return Ok(Vec::new());
+    pub(crate) fn entry_exists_in_key(&self, dir_key: &[u8], name: &[u8]) -> bool {
+        let name = key(name);
+        self.directories
+            .get(dir_key)
+            .is_some_and(|dir| dir.entries.contains_key(&name))
+    }
+
+    /// One directory by exact mounted key, in its file-map order.
+    pub(crate) fn files_by_key(&self, dir_key: &[u8]) -> Vec<(Vec<u8>, Resource)> {
+        let Some(dir) = self.directories.get(dir_key) else {
+            return Vec::new();
         };
-        Ok(dir
-            .table()
+        dir.table()
             .iter()
             .filter_map(|name| {
                 let (path, member, inline) = match &dir.entries[name] {
@@ -722,36 +843,37 @@ impl MountedFiles {
                     },
                 ))
             })
-            .collect())
+            .collect()
     }
 
-    pub(crate) fn objects(&self, path: &str) -> Result<Vec<Resource>> {
+    pub(crate) fn objects_with_dir_keys(&self, path: &str) -> Result<Vec<(Vec<u8>, Resource)>> {
         let mut resources = Vec::new();
-        Index::list(&mut resources, 0, &self.directories, &mount_key(path)?);
+        Index::list_with_dir_keys(
+            &mut resources,
+            0,
+            &self.directories,
+            &mount_key(path, self.strict)?,
+        );
         Ok(resources)
     }
 
-    /// Looks up `relative` (raw Windows-1252 bytes) under mounted `directory`,
+    /// Looks up `relative` (raw Windows-1252 bytes) under mounted `dir_key`,
     /// matching how `0x5a3810` opens an `.ndx` entry's `dir + catalog.bcf`
     /// through the virtual file system (`0x5b8f64` → `0x5b94ae`).
-    pub(crate) fn lookup(&self, directory: &str, relative: &[u8]) -> Result<Option<Resource>> {
-        let at = mount_key(directory)?;
+    pub(crate) fn lookup_by_key(&self, dir_key: &[u8], relative: &[u8]) -> Option<Resource> {
         let rel = key(relative);
         let mut rel = rel.as_slice();
         while let Some(rest) = rel.strip_prefix(b"\\") {
             rel = rest;
         }
-        let full = [at.as_slice(), rel].concat();
+        let full = [dir_key, rel].concat();
         let split = full.iter().rposition(|&b| b == b'\\').map_or(0, |n| n + 1);
-        let (dir_key, name) = full.split_at(split);
-        let Some(entry) = self
+        let (target_dir, name) = full.split_at(split);
+        let entry = self
             .directories
-            .get(dir_key)
-            .and_then(|dir| dir.entries.get(name))
-        else {
-            return Ok(None);
-        };
-        Ok(match entry {
+            .get(target_dir)
+            .and_then(|dir| dir.entries.get(name))?;
+        match entry {
             Entry::File(path) => Some(Resource {
                 mount: 0,
                 path: path.clone(),
@@ -777,7 +899,7 @@ impl MountedFiles {
                 inline: Some(bytes.clone()),
             }),
             Entry::Directory | Entry::Archive => None,
-        })
+        }
     }
 
     /// Gathers entries the way the original's directory scan does
@@ -824,12 +946,20 @@ impl MountedFiles {
     }
 }
 
-fn mount_key(path: &str) -> Result<Vec<u8>> {
-    let name = far::encode_name(path).ok_or_else(|| {
-        Error::Unsupported(format!(
-            "0x5b96c8 mount path is outside Windows-1252: {path}"
-        ))
-    })?;
+fn mount_key(path: &str, strict: bool) -> Result<Vec<u8>> {
+    let name = match far::encode_name(path) {
+        Some(encoded) => encoded,
+        None if !strict => path
+            .split(['/', '\\'])
+            .map(|part| disk_name(std::ffi::OsStr::new(part)))
+            .collect::<Vec<_>>()
+            .join(&b'\\'),
+        None => {
+            return Err(Error::Unsupported(format!(
+                "0x5b96c8 mount path is outside Windows-1252: {path}"
+            )));
+        }
+    };
     let mut at = key(&name);
     at.push(b'\\');
     Ok(at)
@@ -864,6 +994,35 @@ fn ntfs_entries(directory: &Path) -> Result<Vec<PathBuf>> {
                 }
             })
             .collect::<Vec<_>>()
+    });
+    Ok(paths)
+}
+
+/// Like [`ntfs_entries`], preserving identical NTFS upcase ordering on every
+/// Windows-1252 filename while tolerating Unicode or non-UTF-8 custom content
+/// filenames without aborting startup.
+fn ntfs_entries_lenient(directory: &Path) -> Result<Vec<PathBuf>> {
+    let mut paths = sorted_entries(directory)?;
+    paths.sort_by_cached_key(|path| {
+        let raw = path.file_name().unwrap_or_default();
+        if let Some(text) = raw.to_str() {
+            let folded = text
+                .chars()
+                .map(|ch| {
+                    let mut upper = ch.to_uppercase();
+                    let first = upper.next().unwrap_or(ch);
+                    if upper.next().is_some() {
+                        ch as u32
+                    } else {
+                        first as u32
+                    }
+                })
+                .collect::<Vec<_>>();
+            (0u8, folded, Vec::new())
+        } else {
+            let bytes = raw.as_encoded_bytes();
+            (1u8, Vec::new(), bytes.to_ascii_uppercase())
+        }
     });
     Ok(paths)
 }

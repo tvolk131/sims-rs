@@ -13,12 +13,12 @@
 //! with that is not ported.
 
 use crate::index::{all_far_members, sorted_entries};
-use crate::install::resolve;
+use crate::install::{is_directory, is_regular_file, resolve};
 use crate::people::{Bone, Skeleton};
 use crate::pool::{ArchivePool, worker_count};
 use crate::{Error, Index, Install, Resource, Result};
 use sims_formats::animation::{Samples, read_bcf, read_cfp};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 /// What the animator reads of one clip.
@@ -154,8 +154,9 @@ pub struct Animations {
     by_lower: Arc<BTreeMap<String, Vec<String>>>,
     /// The sample files (`.cfp`), by name in lowercase, without the
     /// extension or any directory an archive member's name holds: each
-    /// distinct content a file of that name has.
-    samples: Arc<BTreeMap<String, BTreeSet<Vec<u8>>>>,
+    /// distinct content a file of that name has, mapped to the first source
+    /// location that supplied it for diagnostics.
+    samples: Arc<BTreeMap<String, BTreeMap<Vec<u8>, String>>>,
     /// Monotonic revision bumped on every mutation so memoized stride entries
     /// stay sound even if tests mutate `Animations` in place.
     revision: u64,
@@ -166,6 +167,9 @@ pub struct Animations {
     /// Memoized decoded `.cfp` sample curves keyed by lowercased skill name
     /// and `(translation_count, rotation_count)`, validated against `revision`.
     samples_cache: Arc<Mutex<BTreeMap<String, Vec<DecodedSamplesEntry>>>>,
+    /// Non-fatal diagnostics recorded when skipping unreadable animation or
+    /// sample files during [`Animations::load_with_pool`].
+    diagnostics: Arc<Vec<String>>,
 }
 
 /// A clone shares the clips, the resolved lookups and the sample files
@@ -181,13 +185,22 @@ impl Clone for Animations {
             revision: self.revision,
             strides_cache: Arc::new(Mutex::new(BTreeMap::new())),
             samples_cache: Arc::new(Mutex::new(BTreeMap::new())),
+            diagnostics: Arc::clone(&self.diagnostics),
         }
     }
 }
 
 impl PartialEq for Animations {
     fn eq(&self, other: &Self) -> bool {
-        self.clips == other.clips && self.samples == other.samples
+        self.clips == other.clips
+            && self.samples.len() == other.samples.len()
+            && self
+                .samples
+                .iter()
+                .zip(other.samples.iter())
+                .all(|((k1, m1), (k2, m2))| {
+                    k1 == k2 && m1.len() == m2.len() && m1.keys().eq(m2.keys())
+                })
     }
 }
 
@@ -275,17 +288,26 @@ impl Animations {
             Bcf { resource: Resource },
         }
         enum Decoded {
-            Cfp { skill: String, bytes: Vec<u8> },
-            Bcf { location: String, clips: Vec<Clip> },
-            Skip,
+            Cfp {
+                skill: String,
+                location: String,
+                bytes: Vec<u8>,
+            },
+            Bcf {
+                location: String,
+                clips: Vec<Clip>,
+            },
+            Skip(Option<String>),
         }
         let mut resources = Vec::new();
-        if let Some(directory) = resolve(&install.root, "GameData/Animation")? {
+        if let Some(directory) = resolve(&install.root, "GameData/Animation")?
+            && is_directory(&directory)?
+        {
             for path in sorted_entries(&directory)? {
                 let is_archive = path
                     .extension()
                     .is_some_and(|e| e.eq_ignore_ascii_case("far"));
-                if is_archive && path.is_file() {
+                if is_archive && is_regular_file(&path)? {
                     for member in all_far_members(&path)? {
                         resources.push(Resource {
                             mount: 0,
@@ -314,22 +336,42 @@ impl Animations {
                 items.push(Item::Bcf { resource });
             }
         }
-        let decode_item = |item: &Item| -> Result<Decoded> {
+        let decode_item = |item: &Item| -> Decoded {
             match item {
-                Item::Cfp { skill, resource } => Ok(Decoded::Cfp {
-                    skill: skill.clone(),
-                    bytes: resource.read_with(pool)?,
-                }),
-                Item::Bcf { resource } => {
-                    let head = resource.read_head_with(pool, 8)?;
-                    if head.len() < 8 || head != [0; 8] {
-                        return Ok(Decoded::Skip);
-                    }
-                    let bytes = resource.read_with(pool)?;
-                    let Ok(parsed) = read_bcf(&bytes) else {
-                        return Ok(Decoded::Skip);
-                    };
+                Item::Cfp { skill, resource } => {
                     let location = resource.location(&install.root);
+                    match resource.read_with(pool) {
+                        Ok(bytes) => Decoded::Cfp {
+                            skill: skill.clone(),
+                            location,
+                            bytes,
+                        },
+                        Err(error) => Decoded::Skip(Some(error.to_string())),
+                    }
+                }
+                Item::Bcf { resource } => {
+                    let location = resource.location(&install.root);
+                    let head = match resource.read_head_with(pool, 8) {
+                        Ok(head) => head,
+                        Err(error) => return Decoded::Skip(Some(error.to_string())),
+                    };
+                    if head.len() < 8 {
+                        return Decoded::Skip(Some(format!(
+                            "{location}: truncated BCF header ({} bytes)",
+                            head.len()
+                        )));
+                    }
+                    if head != [0; 8] {
+                        return Decoded::Skip(None);
+                    }
+                    let bytes = match resource.read_with(pool) {
+                        Ok(bytes) => bytes,
+                        Err(error) => return Decoded::Skip(Some(error.to_string())),
+                    };
+                    let parsed = match read_bcf(&bytes) {
+                        Ok(parsed) => parsed,
+                        Err(error) => return Decoded::Skip(Some(format!("{location}: {error}"))),
+                    };
                     let clips = parsed
                         .into_iter()
                         .map(|animation| Clip {
@@ -359,12 +401,12 @@ impl Animations {
                             name: animation.name,
                         })
                         .collect();
-                    Ok(Decoded::Bcf { location, clips })
+                    Decoded::Bcf { location, clips }
                 }
             }
         };
         let workers = worker_count(items.len());
-        let decoded: Vec<Result<Decoded>> = if workers <= 1 {
+        let decoded: Vec<Decoded> = if workers <= 1 {
             items.iter().map(decode_item).collect()
         } else {
             let chunk_size = items.len().div_ceil(workers);
@@ -384,12 +426,17 @@ impl Animations {
         };
         let mut animations = Self::default();
         for item in decoded {
-            match item? {
-                Decoded::Cfp { skill, bytes } => {
+            match item {
+                Decoded::Cfp {
+                    skill,
+                    location,
+                    bytes,
+                } => {
                     Arc::make_mut(&mut animations.samples)
                         .entry(skill)
                         .or_default()
-                        .insert(bytes);
+                        .entry(bytes)
+                        .or_insert(location);
                 }
                 Decoded::Bcf { location, clips } => {
                     for clip in clips {
@@ -400,12 +447,20 @@ impl Animations {
                             .insert(location.clone(), Arc::new(clip));
                     }
                 }
-                Decoded::Skip => {}
+                Decoded::Skip(Some(reason)) => {
+                    Arc::make_mut(&mut animations.diagnostics).push(reason);
+                }
+                Decoded::Skip(None) => {}
             }
         }
         animations.rebuild_resolved();
         animations.revision = animations.revision.wrapping_add(1);
         Ok(animations)
+    }
+
+    /// Non-fatal diagnostics recorded while loading animation/sample files.
+    pub fn diagnostics(&self) -> &[String] {
+        &self.diagnostics
     }
 
     fn resolve_definitions(&self, definitions: &BTreeMap<String, Arc<Clip>>) -> ResolvedClip {
@@ -523,7 +578,8 @@ impl Animations {
         Arc::make_mut(&mut self.samples)
             .entry(skill.to_ascii_lowercase())
             .or_default()
-            .insert(bytes);
+            .entry(bytes)
+            .or_default();
         self.rebuild_resolved();
         self.invalidate_caches();
     }
@@ -535,8 +591,10 @@ impl Animations {
     /// re-decoding immutable `.cfp` RLE streams. Errors are never cached.
     ///
     /// Fails when no sample file has the clip's skill as its name, when
-    /// two such files differ (which one the original would read is not
-    /// known), and when the file does not decode.
+    /// two valid such files differ (which one the original would read is not
+    /// known), and when no candidate file decodes cleanly. A corrupt custom
+    /// `.cfp` sharing a skill name with a valid sample file is ignored rather
+    /// than poisoning the valid clip.
     pub fn samples(&self, clip: &Clip) -> std::result::Result<Arc<Samples>, Error> {
         let rev = self.revision;
         let cached = with_ascii_lowercase(&clip.skill, |lower| {
@@ -553,21 +611,51 @@ impl Animations {
             return Ok(samples);
         }
         let unsupported = |message: String| Err(Error::Unsupported(message));
-        let mut files = with_ascii_lowercase(&clip.skill, |lower| self.samples.get(lower))
-            .into_iter()
-            .flatten();
-        let (Some(bytes), None) = (files.next(), files.next()) else {
+        let Some(candidates) = with_ascii_lowercase(&clip.skill, |lower| self.samples.get(lower))
+            .filter(|map| !map.is_empty())
+        else {
             return unsupported(format!(
                 "there is not exactly one sample file for the skill {:?}",
                 clip.skill
             ));
         };
-        let decoded = read_cfp(bytes, clip.samples[0], clip.samples[1]).map_err(|e| {
-            Error::Unsupported(format!(
-                "the sample file of the skill {:?} does not decode: {e}",
+        let mut valid: Option<(Samples, &str)> = None;
+        let mut first_error: Option<(&str, sims_formats::Error)> = None;
+        for (bytes, location) in candidates {
+            match read_cfp(bytes, clip.samples[0], clip.samples[1]) {
+                Ok(decoded) => {
+                    if let Some((_, first_loc)) = &valid {
+                        let detail = if first_loc.is_empty() && location.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" ({first_loc} vs {location})")
+                        };
+                        return unsupported(format!(
+                            "there is not exactly one sample file for the skill {:?}{detail}",
+                            clip.skill
+                        ));
+                    }
+                    valid = Some((decoded, location.as_str()));
+                }
+                Err(error) => {
+                    if first_error.is_none() {
+                        first_error = Some((location.as_str(), error));
+                    }
+                }
+            }
+        }
+        let Some((decoded, _)) = valid else {
+            let (location, error) = first_error.expect("candidates is non-empty");
+            let loc = if location.is_empty() {
+                String::new()
+            } else {
+                format!(" ({location})")
+            };
+            return unsupported(format!(
+                "the sample file of the skill {:?}{loc} does not decode: {error}",
                 clip.skill
-            ))
-        })?;
+            ));
+        };
         let arc = Arc::new(decoded);
         if let Ok(mut cache) = self.samples_cache.lock() {
             let entries = cache.entry(clip.skill.to_ascii_lowercase()).or_default();
@@ -893,9 +981,29 @@ mod tests {
         assert_eq!(first.translations, vec![[1.25, -2.5, 3.75]]);
         assert!(first.rotations.is_empty());
 
-        // Adding a second conflicting sample blob bumps revision and must
-        // invalidate the cached entry rather than returning stale samples.
+        // A corrupt same-name custom CFP must not disable the valid candidate.
         animations.insert_sample_file("xskill-a2o-clip", vec![0u8]);
+        let recovered = animations.samples(&c).unwrap();
+        assert_eq!(recovered.translations, vec![[1.25, -2.5, 3.75]]);
+
+        // Adding a second *valid* conflicting sample blob bumps revision and
+        // must invalidate the cached entry rather than returning stale samples.
+        animations.insert_sample_file("xskill-a2o-clip", vec![0u8, 0, 0]);
         assert!(animations.samples(&c).is_err());
+    }
+
+    #[test]
+    fn equality_ignores_sample_source_locations() {
+        let mut a = library(&[("a.bcf", 10)]);
+        let mut b = library(&[("a.bcf", 10)]);
+        Arc::make_mut(&mut a.samples)
+            .entry("xskill-a2o-clip".into())
+            .or_default()
+            .insert(vec![1, 2, 3], "Downloads/one.cfp".into());
+        Arc::make_mut(&mut b.samples)
+            .entry("xskill-a2o-clip".into())
+            .or_default()
+            .insert(vec![1, 2, 3], "GameData/Animation/two.cfp".into());
+        assert_eq!(a, b);
     }
 }

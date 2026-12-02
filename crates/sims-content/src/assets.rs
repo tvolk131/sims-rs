@@ -76,32 +76,50 @@ pub struct Assets {
     /// catalog's file name and source. Built on first use
     /// (sims-people's `load_appearance`).
     appearances: OnceLock<BTreeMap<String, (String, Resource)>>,
+    /// Non-fatal problems recorded while scanning (such as an unreadable FAR
+    /// archive or compressed/oversized member skipped during [`Assets::scan`]).
+    diagnostics: Vec<String>,
 }
 
 impl Assets {
     /// Lists the person files under `root` ([`SOURCES`]). A source that is
-    /// missing adds nothing; an archive that cannot be read is an error.
+    /// missing (or not a directory) adds nothing; an unreadable FAR archive is
+    /// recorded in [`Assets::diagnostics`] and skipped so a single corrupt
+    /// custom-content archive does not abort startup.
     pub fn scan(root: &Path) -> Result<Self, String> {
-        let scan_one = |(mount, source): (usize, &str)| -> Result<Vec<Resource>, String> {
-            let Some(directory) = resolve(root, source) else {
-                return Ok(Vec::new());
+        type SourceBatch = Result<(Vec<Resource>, Vec<String>), String>;
+        let scan_one = |(mount, source): (usize, &str)| -> SourceBatch {
+            let Some(directory) =
+                crate::install::resolve(root, source).map_err(|e| e.to_string())?
+            else {
+                return Ok((Vec::new(), Vec::new()));
             };
+            if !crate::install::is_directory(&directory).map_err(|e| e.to_string())? {
+                return Ok((Vec::new(), Vec::new()));
+            }
             let mut paths = Vec::new();
             list(&directory, &mut paths)?;
             let mut found = Vec::new();
+            let mut diagnostics = Vec::new();
             for path in paths {
                 let name = path
                     .file_name()
                     .map(|n| n.to_string_lossy().to_ascii_lowercase())
                     .unwrap_or_default();
                 if name.ends_with(".far") {
-                    for member in far_members(&path)? {
-                        found.push(Resource {
-                            mount,
-                            path: path.clone(),
-                            member: Some(member),
-                            inline: None,
-                        });
+                    match crate::far_members(&path) {
+                        Ok((members, skipped)) => {
+                            diagnostics.extend(skipped);
+                            for member in members {
+                                found.push(Resource {
+                                    mount,
+                                    path: path.clone(),
+                                    member: Some(member),
+                                    inline: None,
+                                });
+                            }
+                        }
+                        Err(error) => diagnostics.push(error.to_string()),
                     }
                 } else {
                     found.push(Resource {
@@ -112,11 +130,11 @@ impl Assets {
                     });
                 }
             }
-            Ok(found)
+            Ok((found, diagnostics))
         };
         let indexed: Vec<(usize, &str)> = SOURCES.iter().copied().enumerate().collect();
         let workers = worker_count(indexed.len());
-        let per_source: Vec<Result<Vec<Resource>, String>> = if workers <= 1 {
+        let per_source: Vec<SourceBatch> = if workers <= 1 {
             indexed.into_iter().map(scan_one).collect()
         } else {
             let chunk_size = indexed.len().div_ceil(workers);
@@ -139,11 +157,18 @@ impl Assets {
             ..Self::default()
         };
         for batch in per_source {
-            for resource in batch? {
+            let (resources, diagnostics) = batch?;
+            assets.diagnostics.extend(diagnostics);
+            for resource in resources {
                 assets.add(resource);
             }
         }
         Ok(assets)
+    }
+
+    /// Non-fatal diagnostics collected during [`Assets::scan`].
+    pub fn diagnostics(&self) -> &[String] {
+        &self.diagnostics
     }
 
     fn add(&mut self, resource: Resource) {
@@ -231,7 +256,8 @@ impl Assets {
         {
             let far_rel = parts[..=far_idx].join("/");
             let member_want = parts[far_idx + 1..].join("/");
-            let far_path = resolve(&self.root, &far_rel)
+            let far_path = crate::install::resolve(&self.root, &far_rel)
+                .map_err(|e| e.to_string())?
                 .ok_or_else(|| format!("catalog archive {far_rel:?} not found for {location:?}"))?;
             let members = far_members(&far_path)?;
             let member = members
@@ -247,7 +273,8 @@ impl Assets {
             return resource.read().map_err(|e| format!("{location}: {e}"));
         }
         let rel = parts.join("/");
-        let path = resolve(&self.root, &rel)
+        let path = crate::install::resolve(&self.root, &rel)
+            .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("catalog location {location:?} not found"))?;
         let resource = Resource {
             mount: 0,
@@ -318,33 +345,12 @@ fn key(name: &str) -> String {
         .to_ascii_lowercase()
 }
 
-/// Finds `relative` under `root`, matching each component without regard
-/// to ASCII case, as the original's file system does.
-fn resolve(root: &Path, relative: &str) -> Option<PathBuf> {
-    let mut path = root.to_path_buf();
-    for part in relative.split('/') {
-        let exact = path.join(part);
-        if exact.exists() {
-            path = exact;
-            continue;
-        }
-        // The first match in name order, so the choice doesn't depend on
-        // the order the filesystem lists names in.
-        let entries = crate::index::sorted_entries(&path).ok()?;
-        path = entries.into_iter().find(|p| {
-            p.file_name()
-                .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(part))
-        })?;
-    }
-    Some(path)
-}
-
 /// Every file under `directory`, depth first, each directory's entries in
 /// ASCII-uppercase name order.
 fn list(directory: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     let paths = crate::index::sorted_entries(directory).map_err(|e| e.to_string())?;
     for path in paths {
-        if path.is_dir() {
+        if crate::install::is_directory(&path).map_err(|e| e.to_string())? {
             list(&path, out)?;
         } else {
             out.push(path);

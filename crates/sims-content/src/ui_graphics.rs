@@ -17,7 +17,6 @@ use crate::{Error, Install, Result};
 use sims_formats::bitmap::{self, Image};
 use sims_formats::{far, ui_table};
 use std::collections::BTreeMap;
-use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -122,17 +121,25 @@ impl UiGraphics {
     fn read_directory(&mut self, path: PathBuf) -> Result<()> {
         let io = |e| Error::io(&path, e);
         let location = |e| Error::format(&path.display().to_string(), e);
-        let mut file = File::open(&path).map_err(io)?;
+        let mut file = crate::index::open_regular_nonblocking(&path).map_err(io)?;
         let length = file.metadata().map_err(io)?.len();
         let mut header = [0; 16];
         file.read_exact(&mut header).map_err(io)?;
         let offset = far::manifest_offset(&header, length).map_err(location)?;
+        let dir_len = far::directory_len(offset, length).map_err(location)?;
+        if dir_len as u64 > MAX_FILE {
+            return Err(Error::Unsupported(format!(
+                "{}: FAR directory is larger than 32 MiB",
+                path.display()
+            )));
+        }
         file.seek(SeekFrom::Start(u64::from(offset))).map_err(io)?;
-        let mut directory = Vec::new();
-        file.take(MAX_FILE)
-            .read_to_end(&mut directory)
-            .map_err(io)?;
+        let mut directory = vec![0u8; dir_len];
+        file.read_exact(&mut directory).map_err(io)?;
         for entry in far::directory(&directory, length).map_err(location)? {
+            if entry.stored_size != entry.unpacked_size {
+                continue;
+            }
             // The first member of a name wins, as in a lookup that stops
             // at the first match.
             self.members.entry(normal(&entry.name)).or_insert(Stored {
@@ -169,6 +176,9 @@ impl UiGraphics {
                 path.push(component);
                 path.symlink_metadata().map_err(|e| Error::io(&path, e))?;
                 continue;
+            }
+            if !crate::install::is_directory(&path)? {
+                return Ok(None);
             }
             let entries = self.cached_entries(&path)?;
             let name = |p: &PathBuf| {
@@ -207,10 +217,10 @@ impl UiGraphics {
         }
         let too_large = || Error::Unsupported(format!("{relative} is larger than 32 MiB"));
         if let Some(loose) = self.resolve_cached(&rel_slash)?
-            && loose.is_file()
+            && crate::install::is_regular_file(&loose)?
         {
             let io = |e| Error::io(&loose, e);
-            let file = File::open(&loose).map_err(io)?;
+            let file = crate::index::open_regular_nonblocking(&loose).map_err(io)?;
             if file.metadata().map_err(io)?.len() > MAX_FILE {
                 return Err(too_large());
             }

@@ -134,78 +134,20 @@ impl Frame {
         if pixels > MAX_PIXELS {
             return r.fail("sprite exceeds 16 megapixel decode limit");
         }
+        // Validate the entire compressed SPR2 row stream before allocating up
+        // to 80 MiB of RGBA + depth buffers so malformed payloads fail fast.
+        decode_spr2_rows(data, r.pos, width, height, flags, palette, None)?;
         let mut rgba = vec![0; pixels * 4];
         let mut depth = vec![255; pixels];
-        let mut row = 0;
-        loop {
-            // Some shipped frames end immediately after their final complete row.
-            if r.remaining() == 0 && row == height {
-                break;
-            }
-            let marker = r.u16()?;
-            let command = marker >> 13;
-            let count = (marker & 0x1FFF) as usize;
-            match command {
-                5 => break,
-                4 => {
-                    if count == 0 || count > height.saturating_sub(row) {
-                        return r.fail("transparent row run outside sprite");
-                    }
-                    row += count;
-                }
-                0 => {
-                    if row >= height || count < 2 {
-                        return r.fail("pixel row outside sprite or invalid row size");
-                    }
-                    let row_data = r.take(count - 2)?;
-                    let mut line = Reader::new(row_data);
-                    let mut col = 0;
-                    while line.remaining() > 0 {
-                        let run = line.u16()?;
-                        let op = run >> 13;
-                        let n = (run & 0x1FFF) as usize;
-                        if n > width - col {
-                            return r.fail("pixel run exceeds row width");
-                        }
-                        if !matches!(op, 1 | 2 | 3 | 6) {
-                            return r.fail(format!("unknown SPR2 pixel command {op}"));
-                        }
-                        if op == 3 {
-                            col += n;
-                            continue;
-                        }
-                        for _ in 0..n {
-                            let z = if op == 6 { 0 } else { line.u8()? };
-                            let color = line.u8()? as usize;
-                            let alpha = if op == 2 {
-                                let a = line.u8()?;
-                                if a > 31 {
-                                    return r.fail("SPR2 alpha exceeds 5-bit range");
-                                }
-                                ((u16::from(a) * 255) / 31) as u8
-                            } else {
-                                255
-                            };
-                            let rgb = palette.0.get(color).ok_or_else(|| {
-                                Error::new(r.pos, format!("palette index {color} out of range"))
-                            })?;
-                            let i = row * width + col;
-                            rgba[i * 4..i * 4 + 3].copy_from_slice(rgb);
-                            rgba[i * 4 + 3] = alpha;
-                            if flags & 2 != 0 {
-                                depth[i] = z;
-                            }
-                            col += 1;
-                        }
-                        if matches!(op, 2 | 6) && !n.is_multiple_of(2) {
-                            line.skip(1)?;
-                        }
-                    }
-                    row += 1;
-                }
-                _ => return r.fail(format!("unknown SPR2 row command {command}")),
-            }
-        }
+        decode_spr2_rows(
+            data,
+            r.pos,
+            width,
+            height,
+            flags,
+            palette,
+            Some((&mut rgba, &mut depth)),
+        )?;
         Ok(Self {
             width: width as u32,
             height: height as u32,
@@ -216,6 +158,92 @@ impl Frame {
             depth,
         })
     }
+}
+
+fn decode_spr2_rows(
+    data: &[u8],
+    start_pos: usize,
+    width: usize,
+    height: usize,
+    flags: u32,
+    palette: &Palette,
+    mut out: Option<(&mut [u8], &mut [u8])>,
+) -> Result<()> {
+    let mut r = Reader::new(data);
+    r.pos = start_pos;
+    let mut row = 0;
+    loop {
+        // Some shipped frames end immediately after their final complete row.
+        if r.remaining() == 0 && row == height {
+            break;
+        }
+        let marker = r.u16()?;
+        let command = marker >> 13;
+        let count = (marker & 0x1FFF) as usize;
+        match command {
+            5 => break,
+            4 => {
+                if count == 0 || count > height.saturating_sub(row) {
+                    return r.fail("transparent row run outside sprite");
+                }
+                row += count;
+            }
+            0 => {
+                if row >= height || count < 2 {
+                    return r.fail("pixel row outside sprite or invalid row size");
+                }
+                let row_data = r.take(count - 2)?;
+                let mut line = Reader::new(row_data);
+                let mut col = 0;
+                while line.remaining() > 0 {
+                    let run = line.u16()?;
+                    let op = run >> 13;
+                    let n = (run & 0x1FFF) as usize;
+                    if n > width - col {
+                        return r.fail("pixel run exceeds row width");
+                    }
+                    if !matches!(op, 1 | 2 | 3 | 6) {
+                        return r.fail(format!("unknown SPR2 pixel command {op}"));
+                    }
+                    if op == 3 {
+                        col += n;
+                        continue;
+                    }
+                    for _ in 0..n {
+                        let z = if op == 6 { 0 } else { line.u8()? };
+                        let color = line.u8()? as usize;
+                        let alpha = if op == 2 {
+                            let a = line.u8()?;
+                            if a > 31 {
+                                return r.fail("SPR2 alpha exceeds 5-bit range");
+                            }
+                            ((u16::from(a) * 255) / 31) as u8
+                        } else {
+                            255
+                        };
+                        let rgb = palette.0.get(color).ok_or_else(|| {
+                            Error::new(r.pos, format!("palette index {color} out of range"))
+                        })?;
+                        if let Some((rgba, depth)) = out.as_mut() {
+                            let i = row * width + col;
+                            rgba[i * 4..i * 4 + 3].copy_from_slice(rgb);
+                            rgba[i * 4 + 3] = alpha;
+                            if flags & 2 != 0 {
+                                depth[i] = z;
+                            }
+                        }
+                        col += 1;
+                    }
+                    if matches!(op, 2 | 6) && !n.is_multiple_of(2) {
+                        line.skip(1)?;
+                    }
+                }
+                row += 1;
+            }
+            _ => return r.fail(format!("unknown SPR2 row command {command}")),
+        }
+    }
+    Ok(())
 }
 #[derive(Debug, Clone)]
 pub struct DrawSprite {
@@ -249,7 +277,15 @@ impl DrawGroup {
         } else {
             r.u32()? as usize
         };
-        r.count(count, 4)?;
+        let view_min = if version < 20003 { 4 } else { 12 };
+        let sprite_min = match version {
+            20000 | 20002 => 12,
+            20001 => 16,
+            20003 => 24,
+            20004 => 32,
+            _ => unreachable!("validated above"),
+        };
+        r.count(count, view_min)?;
         let mut views = Vec::with_capacity(count);
         for _ in 0..count {
             let (n, direction, zoom) = if version < 20003 {
@@ -260,7 +296,7 @@ impl DrawGroup {
                 let z = r.u32()?;
                 (r.u32()? as usize, d, z)
             };
-            r.count(n, 12)?;
+            r.count(n, sprite_min)?;
             let mut sprites = Vec::with_capacity(n);
             for _ in 0..n {
                 let (id, frame, x, y, flags, object) = if version < 20003 {
@@ -341,13 +377,17 @@ impl Preview {
                     p.copy_from_slice(&[a, a, a, 255]);
                 }
                 Channel::Depth => {
-                    let d = self.depth[i];
+                    let d = self.depth.get(i).copied().unwrap_or(255);
                     p.copy_from_slice(&[d, d, d, 255]);
                 }
                 Channel::Color => {
                     if checker {
-                        let x = i % self.width as usize;
-                        let y = i / self.width as usize;
+                        let width = self.width as usize;
+                        let (x, y) = if width > 0 {
+                            (i % width, i / width)
+                        } else {
+                            (0, 0)
+                        };
                         let bg = if (x / 8 + y / 8).is_multiple_of(2) {
                             38
                         } else {

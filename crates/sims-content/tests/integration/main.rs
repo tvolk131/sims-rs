@@ -7,6 +7,7 @@
 mod animations;
 mod buy_catalog;
 mod catalog;
+mod cc_resilience;
 mod common;
 mod family_import;
 mod install;

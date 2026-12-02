@@ -6,6 +6,7 @@
 
 mod avatar_codecs;
 mod boundaries;
+mod cc_resilience;
 mod family_file;
 mod iff_write;
 mod neighborhood_file;

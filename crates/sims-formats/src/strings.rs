@@ -49,8 +49,13 @@ impl StringTable {
             _ if r.remaining() == 0 => 0,
             _ => usize::from(r.u16()?),
         };
-        r.count(count, 1)?;
-        let mut entries = Vec::with_capacity(count);
+        let min_entry_bytes = match format {
+            Format::Localized => 3,
+            Format::Commented => 2,
+            Format::Pascal | Format::Terminated | Format::MacResource => 1,
+        };
+        r.count(count, min_entry_bytes)?;
+        let mut entries = Vec::with_capacity(count.min(4096));
         for _ in 0..count {
             let language = match format {
                 Format::Localized => r.u8()?.max(1),

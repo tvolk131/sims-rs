@@ -52,32 +52,42 @@ impl Array {
             .and_then(|n| n.checked_mul(stride))
             .filter(|&n| n > 0 && n <= 64 * 1024 * 1024)
             .ok_or_else(|| Error::new(4, "invalid/oversized array dimensions"))?;
-        let mut data = Vec::with_capacity(len);
-        if encoding == 0 {
-            data.extend_from_slice(r.take(len)?);
-        } else if encoding != 1 {
-            return r.fail(format!("unsupported array encoding {encoding}"));
-        }
-        while data.len() < len {
-            let command = r.u16()?;
-            let count = usize::from(command & 0x7fff);
-            if count == 0 {
-                return r.fail("zero-length array run");
-            }
-            if count > len - data.len() {
-                return r.fail("array run exceeds dimensions");
-            }
-            if command & 0x8000 != 0 {
-                let value = r.u8()?;
-                r.skip(1)?;
-                data.resize(data.len() + count, value);
-            } else {
-                data.extend_from_slice(r.take(count)?);
-                if count & 1 != 0 {
-                    r.skip(1)?;
+        let data = match encoding {
+            0 => r.take(len)?.to_vec(),
+            1 => {
+                // Each 4-byte RLE repeat command emits at most 32,767 bytes.
+                // Reject impossible streams before allocating, and grow
+                // incrementally past 64 KiB so truncated RLE headers cannot
+                // force a 64 MiB upfront allocation.
+                let min_bytes = len.div_ceil(0x7fff).saturating_mul(4);
+                if r.remaining() < min_bytes {
+                    return r.fail("truncated RLE array stream");
                 }
+                let mut data = Vec::with_capacity(len.min(65_536));
+                while data.len() < len {
+                    let command = r.u16()?;
+                    let count = usize::from(command & 0x7fff);
+                    if count == 0 {
+                        return r.fail("zero-length array run");
+                    }
+                    if count > len - data.len() {
+                        return r.fail("array run exceeds dimensions");
+                    }
+                    if command & 0x8000 != 0 {
+                        let value = r.u8()?;
+                        r.skip(1)?;
+                        data.resize(data.len() + count, value);
+                    } else {
+                        data.extend_from_slice(r.take(count)?);
+                        if count & 1 != 0 {
+                            r.skip(1)?;
+                        }
+                    }
+                }
+                data
             }
-        }
+            _ => return r.fail(format!("unsupported array encoding {encoding}")),
+        };
         if r.remaining() != 0 {
             return r.fail("trailing array data");
         }
@@ -93,8 +103,12 @@ impl Array {
         if x >= self.width || y >= self.height {
             return None;
         }
-        let start = (x * self.height + y) * self.stride;
-        self.data.get(start..start + self.stride)
+        let start = x
+            .checked_mul(self.height)?
+            .checked_add(y)?
+            .checked_mul(self.stride)?;
+        let end = start.checked_add(self.stride)?;
+        self.data.get(start..end)
     }
 }
 
