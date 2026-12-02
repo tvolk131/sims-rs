@@ -2,7 +2,7 @@
 //! strings it writes, and the body and head it draws.
 
 use crate::support::*;
-use sims_content::{Profile, Wardrobe};
+use sims_content::{Profile, Skeleton, Wardrobe};
 use sims_core::CrtRng;
 use sims_sim::characters::{self, Character};
 use sims_sim::neighbors::{Inventory, Item, Row};
@@ -17,6 +17,20 @@ const TEMPLATE_CAT: u32 = 0x7bea_0977;
 /// from them with template byte `species`. On true it puts `stack_object`
 /// in global 34; on false it puts `stack_object` in temp 0.
 fn fixture(skin: i16, age: i16, sex: i16, species: u8, tones: &[&str]) -> Fixture {
+    fixture_with_person_trees(skin, age, sex, species, tones, false)
+}
+
+/// [`fixture`], and with `trees` the person template gets the Init and Main
+/// trees the pet templates have, so a temporary person of a type cloned
+/// from it can be made (0x4e9652).
+fn fixture_with_person_trees(
+    skin: i16,
+    age: i16,
+    sex: i16,
+    species: u8,
+    tones: &[&str],
+    trees: bool,
+) -> Fixture {
     let mut fx = Fixture::new();
     fx.add(
         LAMP_FILE,
@@ -31,7 +45,27 @@ fn fixture(skin: i16, age: i16, sex: i16, species: u8, tones: &[&str]) -> Fixtur
             assign(scope::TEMPS, 0, scope::STACK_OBJECT, 0, RETURN_FALSE),
         ]),
     );
-    fx.add_type(TEMPLATE_PERSON, 2, 0, 0);
+    if trees {
+        let file = fx.add_type(TEMPLATE_PERSON, 2, 4096, 4097);
+        fx.add(
+            file,
+            4096,
+            tree(vec![
+                assign(scope::MY_DATA, 4, scope::LITERAL, 1, 1),
+                assign(scope::MY_DATA, 42, scope::LITERAL, 2, RETURN_TRUE),
+            ]),
+        );
+        fx.add(
+            file,
+            4097,
+            tree(vec![
+                assign(scope::PARAMETERS, 0, scope::LITERAL, 100, 1),
+                ins(0, 0, 0, [0; 8]),
+            ]),
+        );
+    } else {
+        fx.add_type(TEMPLATE_PERSON, 2, 0, 0);
+    }
     fx.world.neighbors.make_record(TEMPLATE_PERSON).unwrap();
     fx.program.people.profiles.insert(
         TEMPLATE_PERSON,
@@ -345,11 +379,102 @@ fn a_skin_tone_with_no_name_throws_native_error_0x3b_after_the_clone() {
     }
 }
 
+/// The person skeletons the cat-path pet portrait's temporary person
+/// (0x44b126 -> 0x4e9652) is built on.
+fn add_person_skeletons(fx: &mut Fixture) {
+    for (guid, name) in [(0x0e00_0001, "adult"), (0x0e00_0002, "child")] {
+        fx.program.people.skeletons.insert(
+            guid,
+            Skeleton {
+                name: name.into(),
+                file: format!("{name}.bcf"),
+                place: 0,
+                scales: vec![vec![1]],
+                bones: Vec::new(),
+            },
+        );
+    }
+}
+
+/// Runs the fixture with the house view centred on tile (1, 1), which the
+/// pet portrait's temporary person is put from (0x4e96dd).
+fn run_centred(fx: &mut Fixture) -> Result<bool, sims_vm::Fault> {
+    let mut interpreter = sims_vm::Interpreter::new(&fx.program, &fx.catalog, fx.stream);
+    interpreter.view_centre = Some([1, 1]);
+    interpreter.run_tree(&mut fx.world, LAMP, 4096, SIM as i16, &[], 1000)
+}
+
+/// A template byte past 2 (0x44afa6) clones the person template but hands
+/// the Character helper a pointer as the gender code: 0x40ce41 writes an
+/// empty gender and keeps the skeleton, and 0x40ccac reads "" as code 5, so
+/// the type takes the cat path (cat bodies, one draw or the dialog's
+/// answer). The age and skeleton follow the age test (0x44af6c).
 #[test]
-fn a_template_byte_past_two_with_non_negative_age_fails_loudly_after_the_clone() {
+fn a_template_byte_past_two_makes_a_person_type_on_the_cat_path() {
+    for species in [3, 255] {
+        for sex in [0, 1] {
+            for (age, years, skeleton) in [(30, "27", "adult"), (5, "9", "child")] {
+                let mut fx = fixture_with_person_trees(0, age, sex, species, &TONES, true);
+                add_pet_templates(&mut fx);
+                add_person_skeletons(&mut fx);
+                let mut lot = fx.world.lot_rng;
+                assert_eq!(
+                    run_centred(&mut fx),
+                    Ok(true),
+                    "byte {species}, sex {sex}, age {age}"
+                );
+                let guid = expected_guid();
+                let made = &fx.world.characters.made[&guid];
+                assert_eq!(made.template, TEMPLATE_PERSON);
+                assert_eq!(
+                    made.strings,
+                    BTreeMap::from([
+                        (characters::SKELETON, skeleton.into()),
+                        (characters::GENDER, String::new()),
+                        (characters::AGE, years.into()),
+                        (characters::SKIN, "lgt".into()),
+                    ])
+                );
+                lot.next_u32();
+                assert_eq!(fx.world.lot_rng, lot);
+                assert_eq!(fx.world.dialogs.declined, -1);
+                let record = fx.world.neighbors.first_of(guid).unwrap();
+                assert_eq!(fx.world.globals[34], record.id);
+            }
+        }
+    }
+
+    // The dialog's answer: no draw, and word 0x100 goes back to -1.
+    let mut fx = fixture_with_person_trees(0, 30, 0, 3, &TONES, true);
+    add_pet_templates(&mut fx);
+    add_person_skeletons(&mut fx);
+    fx.world.dialogs.declined = 0;
+    let lot_before = fx.world.lot_rng;
+    assert_eq!(run_centred(&mut fx), Ok(true));
+    assert_eq!(fx.world.lot_rng, lot_before);
+    assert_eq!(fx.world.dialogs.declined, -1);
+
+    // No cat bodies: the made type and its record are discarded, no draw,
+    // and word 0x100 is left alone.
     let mut fx = fixture(0, 30, 0, 3, &TONES);
-    unsupported(trap(fx.run()), "0x44afa6");
-    assert!(fx.world.characters.made.contains_key(&expected_guid()));
+    add_pet_templates(&mut fx);
+    fx.program
+        .wardrobe
+        .as_mut()
+        .unwrap()
+        .suits
+        .retain(|s| !s.contains("cat"));
+    fx.world.dialogs.declined = 2;
+    let lot_before = fx.world.lot_rng;
+    assert_eq!(fx.run(), Ok(false));
+    assert!(fx.world.characters.made.is_empty());
+    assert_eq!(fx.world.lot_rng, lot_before);
+    assert_eq!(fx.world.dialogs.declined, 2);
+
+    // The skin tone is still checked first (native error 0x3b).
+    let mut fx = fixture(9, 30, 0, 3, &TONES);
+    add_pet_templates(&mut fx);
+    assert_eq!(code(fx.run()), Some(0x3b));
 }
 
 fn add_pet_templates(fx: &mut Fixture) {

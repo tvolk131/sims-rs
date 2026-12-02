@@ -2,8 +2,9 @@
 //! picked by operand word 0.
 //!
 //! Ported from the old prototype's `generic_person_call`
-//! (legacy/crates/sims-vm/src/person.rs:627). Only the routines scripts have
-//! reached so far are here; the rest fail loudly with their number.
+//! (legacy/crates/sims-vm/src/person.rs:627). Routines 0, 1, 5, 8, 9, 27,
+//! 34 and 36 are not ported and fail loudly with their number
+//! (`docs/decisions/20261201-vm-primitives-make-char-ui-generic-parity.md`).
 //!
 //! - 28: classify a lot. Temp 0 holds a lot number and receives 0 for a
 //!   residential lot, 1 for a community lot and -1 for a lot the zoning
@@ -93,7 +94,20 @@
 //!   sends the interface window `[0x6f3b2c]` is presentation.
 //! - 20 (0x45087d): routine 19 with kind 3, the token naming whom a
 //!   traveler takes home. See [`Machine::bring_back`].
-//! - 22 (0x45141f, routine 7's entry): native error 0x2a.
+//! - 22 (0x45141f, routine 7's entry): native error 0x2a, as for 7 and
+//!   any number past 43 or below 0 (the bound check at 0x44f7c6).
+//! - 41: nothing; the table at 0x45143a sends it to the exit (0x44f7f0)
+//!   and it takes the true branch.
+//! - 13 (0x44fdd6): every person lets go of the stack object (0x444306).
+//!   See [`Machine::release_stack_object`].
+//! - 16 (0x44fea8): the running person wears the next body of its list,
+//!   through the outfit editor. See [`outfit_editor`].
+//! - 33 (0x450f8a): routine 4 for the family temp 0 names. See
+//!   [`Machine::join_family_in_temp`].
+//! - 37 (0x4511a2): the stack object must be a person (native error
+//!   0x1c); nothing else happens and the routine takes the true branch.
+//! - 38 (0x451204): read up to seven numbers from a string of the running
+//!   code's file into temps 1 onwards. See [`Machine::read_number_string`].
 //! - 23 (0x450b2b): read the arrival clock back. See
 //!   [`Machine::read_arrival_clock`].
 //! - 25 (0x450c02): the running object, which must be a person (error
@@ -290,6 +304,31 @@ impl Machine<'_, '_> {
                 0x2a,
                 "Generic Sims Call 22 (routine 7's entry)",
             )),
+            // The table at 0x45143a sends routine 7 to 0x45141f too, and so
+            // does the unsigned bound check (`cmp 0x2b; ja` at 0x44f7c6)
+            // for any number past 43 or below 0.
+            7 | 44.. | ..0 => Err(Trap::native(
+                0x2a,
+                "Generic Sims Call 7, past 43 or negative (0x45141f)",
+            )),
+            // 0x45143a sends routine 41 straight to the exit (0x44f7f0).
+            41 => Ok(true),
+            13 => {
+                self.release_stack_object()?;
+                Ok(true)
+            }
+            16 => {
+                self.next_body()?;
+                Ok(true)
+            }
+            33 => self.join_family_in_temp(),
+            37 => {
+                // 0x4511a2..0x4511ff: the stack object is cast to a person,
+                // and that is all.
+                self.stack_person()?;
+                Ok(true)
+            }
+            38 => self.read_number_string(),
             23 => {
                 self.read_arrival_clock()?;
                 Ok(true)
@@ -379,19 +418,9 @@ impl Machine<'_, '_> {
     ///    friend count stale (+0x124 = 1).
     /// 8. Broadcasts signal 0xe8 (control panel redraw, presentation only).
     fn join_family(&mut self) -> Result<bool, Trap> {
-        use sims_sim::neighbors::FAMILY;
-        const UNSET_ON_JOIN: usize = 67;
         let id = self.frame()?.stack_object;
-        let (guid, current_family) = {
-            let record = self
-                .world
-                .neighbors
-                .get(id)
-                .ok_or(Trap::native(0x37, "the stack object names no neighbor"))?;
-            (record.guid, record.data[FAMILY])
-        };
+        self.stack_record(id)?;
         let active_id = self.world.globals.get(9).copied().unwrap_or(0);
-        let target_id = i32::from(active_id);
         if active_id == 0 {
             let fam0 = self.world.families.iter().find(|f| f.id == 0);
             let holds_family_zero = fam0.is_some_and(|f| {
@@ -410,9 +439,64 @@ impl Machine<'_, '_> {
             // observe the mutated family 0 roster live.
             self.active_family = None;
         }
+        self.join_family_with_id(id, active_id)
+    }
+
+    /// Routine 33 (0x450f8a): routine 4 with the family temp 0 names
+    /// (0x425d69: the first family in the neighborhood's order whose ID,
+    /// +0x10c, is temp 0) in place of the active one. No such record
+    /// throws native error 0x37 (0x450fbd), no such family takes the false
+    /// branch (0x450fd3), and the rest is routine 4's from the leave on
+    /// (0x450fd9, joining 0x450ffb).
+    ///
+    /// Temp 0 of 0 names family 0, which the port keeps only as the held
+    /// family's roster ([`crate::person_factory::family_zero_members`]),
+    /// not as a family of the neighborhood's list: that fails loudly.
+    fn join_family_in_temp(&mut self) -> Result<bool, Trap> {
+        let id = self.frame()?.stack_object;
+        self.stack_record(id)?;
+        let family = *self
+            .me()?
+            .temps
+            .first()
+            .ok_or_else(|| Trap::invalid("object has no temps".into()))?;
+        if family == 0 {
+            return Err(Trap::unsupported(
+                "Generic Sims Call 33 with temp 0 at 0: family 0 in the neighborhood's list \
+                 (0x425d69) is not kept"
+                    .into(),
+            ));
+        }
+        self.join_family_with_id(id, family)
+    }
+
+    /// The neighbor record the stack object names (0x4256f4), or native
+    /// error 0x37.
+    fn stack_record(&self, id: i16) -> Result<(), Trap> {
+        match self.world.neighbors.get(id) {
+            Some(_) => Ok(()),
+            None => Err(Trap::native(0x37, "the stack object names no neighbor")),
+        }
+    }
+
+    /// Routines 4 and 33 once the record is found: the neighbor of
+    /// record `id` joins family `family_id`. See [`Self::join_family`].
+    fn join_family_with_id(&mut self, id: i16, family_id: i16) -> Result<bool, Trap> {
+        use sims_sim::neighbors::FAMILY;
+        const UNSET_ON_JOIN: usize = 67;
+        let active_id = family_id;
+        let target_id = i32::from(family_id);
         if !self.world.families.iter().any(|f| f.id == target_id) {
             return Ok(false);
         }
+        let (guid, current_family) = {
+            let record = self
+                .world
+                .neighbors
+                .get(id)
+                .ok_or(Trap::native(0x37, "the stack object names no neighbor"))?;
+            (record.guid, record.data[FAMILY])
+        };
         if current_family != 0 && !self.leave_family()? {
             return Ok(false);
         }
@@ -716,26 +800,159 @@ impl Machine<'_, '_> {
     }
 }
 
+impl Machine<'_, '_> {
+    /// Routine 13 (0x44fdd6..0x44fe1d): the stack object, which must be in
+    /// the lot's object table (native error 0xa otherwise, 0x44fe0b), is
+    /// let go of by every person on the lot but itself (0x444306,
+    /// [`crate::Interpreter::drop_references`]), and the routine takes the
+    /// true branch.
+    ///
+    /// When the running object is a person that would end or reset its
+    /// own running action (it uses the object, or its running action
+    /// names it as target or icon: 0x45e814, 0x45ec3d), the port fails
+    /// loudly: the original goes on in the thread that reset, which the
+    /// port's frames do not model. A cancel that deletes the running
+    /// object fails loudly too.
+    fn release_stack_object(&mut self) -> Result<(), Trap> {
+        let stack = self.frame()?.stack_object;
+        let target = u16::try_from(stack)
+            .ok()
+            .filter(|&id| id > 0 && self.world.objects.contains_key(&id))
+            .ok_or_else(|| Trap::native(0xa, "the stack object is not on the lot"))?;
+        let t = target as i16;
+        let me = self.me;
+        if me != target
+            && let Some(person) = self.me()?.person.as_ref()
+            && (person.object_uses.iter().any(|u| u.target == t)
+                || person.active.target == t
+                || person.active.icon == t)
+        {
+            return Err(Trap::unsupported(format!(
+                "Generic Sims Call 13: running person {me} lets go of object {target}, which \
+                 ends or resets its own running action mid-tree (0x45e814, 0x45ec3d)"
+            )));
+        }
+        self.interpreter()
+            .drop_references(self.world, target)
+            .map_err(|fault| fault.unsupported_in("Generic Sims Call 13 (0x444306)"))?;
+        if !self.world.objects.contains_key(&me) {
+            return Err(Trap::unsupported(format!(
+                "Generic Sims Call 13: a cancel deleted the running object {me}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Routine 38 (0x451204..0x4512fa): read numbers from a string. Temp 0
+    /// names a string table of the running code's file and temp 1 the
+    /// place, from 0, of the string read. Temp 0 becomes 0 first; if it was 0
+    /// already the routine takes the true branch there (0x45121f).
+    ///
+    /// Otherwise the table is loaded (0x47028b) and string temp 1 + 1, a
+    /// 16-bit sum, is read (0x4704fa: 1 to the table's length, or null;
+    /// an empty or missing table has length 0, 0x46fae6). With no string
+    /// temp 0 becomes -1 and the routine takes the false branch
+    /// (0x451261..0x451276).
+    ///
+    /// Otherwise each run of ASCII digits, up to seven, is read as a
+    /// decimal number (a 32-bit sum that wraps) into temps 1 onwards,
+    /// kept to its low 16 bits, and the character after a run, or a
+    /// character that starts none, is skipped (0x4512a8..0x4512e2). Temp 0
+    /// becomes the count of numbers (0x4512f2) and the routine takes the
+    /// true branch.
+    fn read_number_string(&mut self) -> Result<bool, Trap> {
+        const MOST: usize = 7;
+        let (table, before) = match self.me()?.temps[..] {
+            [table, before, ..] => (table, before),
+            _ => return Err(Trap::invalid("object has fewer than two temps".into())),
+        };
+        if self.me()?.temps.len() < MOST + 1 {
+            return Err(Trap::invalid(format!(
+                "object has fewer than {} temps",
+                MOST + 1
+            )));
+        }
+        self.me_mut()?.temps[0] = 0;
+        if table == 0 {
+            return Ok(true);
+        }
+        let index = i32::from(before.wrapping_add(1));
+        let string = self
+            .string_table(table as u16, "Generic Sims Call 38's")?
+            .and_then(|strings| {
+                usize::try_from(index - 1)
+                    .ok()
+                    .and_then(|place| strings.get(place))
+            })
+            .cloned();
+        let Some(string) = string else {
+            self.me_mut()?.temps[0] = -1;
+            return Ok(false);
+        };
+        let numbers = numbers_in(&crate::outfits::encode_cp1252(&string), MOST);
+        let temps = &mut self.me_mut()?.temps;
+        for (slot, number) in numbers.iter().enumerate() {
+            temps[slot + 1] = *number;
+        }
+        temps[0] = numbers.len() as i16;
+        Ok(true)
+    }
+}
+
+/// Routine 38's scan (0x4512a8..0x4512e2): up to `most` runs of ASCII
+/// digits, each a wrapping 32-bit decimal sum kept to its low 16 bits.
+fn numbers_in(bytes: &[u8], most: usize) -> Vec<i16> {
+    let mut numbers = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() && bytes[at] != 0 && numbers.len() < most {
+        if bytes[at].is_ascii_digit() {
+            let mut sum: i32 = 0;
+            while at < bytes.len() && bytes[at].is_ascii_digit() {
+                sum = sum
+                    .wrapping_mul(10)
+                    .wrapping_add(i32::from(bytes[at] - b'0'));
+                at += 1;
+            }
+            numbers.push(sum as i16);
+        }
+        if at < bytes.len() && bytes[at] != 0 {
+            at += 1;
+        }
+    }
+    numbers
+}
+
 /// A tile's coordinates as the house view at `rotation` sees them
 /// (0x434f58): the table at 0x6de86c that 0x407704 builds, 64 by 64 for
-/// each of rotations 1 to 3; rotation 0 leaves them. The original reads a
-/// coordinate outside 0 to 63 from outside the rotation's table, so that
-/// fails.
+/// each of rotations 1 to 3 (12,288 entries, every one written by
+/// 0x40770e..0x4077a4); rotation 0 leaves them.
+///
+/// The original indexes the table with `((rotation - 1) * 64 + x) * 64 +
+/// y` from the signed bytes, unchecked. A coordinate outside 0 to 63
+/// whose index still falls in the table reads another rotation's or
+/// tile's entry, which is that tile turned by that rotation; an index
+/// outside the table reads other memory, which fails loudly.
 pub(crate) fn turn_tile([x, y]: [i8; 2], rotation: u8) -> Result<[i8; 2], Trap> {
     if rotation == 0 {
         return Ok([x, y]);
     }
-    if !(0..64).contains(&x) || !(0..64).contains(&y) {
+    if !(1..=3).contains(&rotation) {
+        return Err(Trap::invalid(format!("the view's rotation {rotation}")));
+    }
+    let index = ((i32::from(rotation) - 1) * 64 + i32::from(x)) * 64 + i32::from(y);
+    if !(0..3 * 64 * 64).contains(&index) {
         return Err(Trap::unsupported(format!(
             "turning tile ({x}, {y}) by the view's rotation {rotation} (0x434f58) reads outside \
              its table, which is not ported"
         )));
     }
-    match rotation {
+    // In range, the entry is that of tile (index / 64 % 64, index % 64)
+    // at rotation index / 4096 + 1.
+    let (x, y) = ((index / 64 % 64) as i8, (index % 64) as i8);
+    match index / 4096 + 1 {
         1 => Ok([63 - y, x]),
         2 => Ok([63 - x, 63 - y]),
-        3 => Ok([y, 63 - x]),
-        _ => Err(Trap::invalid(format!("the view's rotation {rotation}"))),
+        _ => Ok([y, 63 - x]),
     }
 }
 

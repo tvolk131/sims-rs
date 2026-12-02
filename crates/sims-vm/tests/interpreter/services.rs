@@ -832,3 +832,212 @@ fn neighborhood_requests_are_neither_encoded_nor_hashed() {
     fx.world = World::decode(&with_request.encode()).unwrap();
     assert!(fx.world.neighborhood_requests.is_empty());
 }
+
+/// Runs Generic Sims Call `routine` (any operand word) as `me`, with
+/// `stack` the stack object.
+fn generic_as(fx: &mut Fixture, me: u16, routine: i16, stack: i16) -> Result<bool, sims_vm::Fault> {
+    let file = if me == SIM { SIM_FILE } else { LAMP_FILE };
+    let [lo, hi] = routine.to_le_bytes();
+    fx.add(
+        file,
+        4096,
+        tree(vec![ins(
+            1,
+            RETURN_TRUE,
+            RETURN_FALSE,
+            [lo, hi, 0, 0, 0, 0, 0, 0],
+        )]),
+    );
+    fx.run_with(me, 4096, stack, &[], 10)
+}
+
+#[test]
+fn generic_call_41_does_nothing() {
+    // 0x45143a sends routine 41 to the exit (0x44f7f0), result 1.
+    let mut fx = Fixture::new();
+    let mut expected = fx.world.clone();
+    expected.objects.get_mut(&LAMP).unwrap().last_result = true;
+    assert_eq!(generic(&mut fx, 41), Ok(true));
+    assert_eq!(hash_without_frames(&fx.world), expected.hash());
+}
+
+#[test]
+fn generic_call_7_and_numbers_past_the_table_throw_0x2a() {
+    // Routine 7 shares 0x45141f with 22, and the unsigned bound check
+    // (0x44f7c6) sends anything past 43, or negative, there too.
+    let mut fx = Fixture::new();
+    for routine in [7, 22, 44, 255, 0x7fff, -1, -0x8000] {
+        assert_eq!(
+            code(generic_as(&mut fx, LAMP, routine, 0)),
+            Some(0x2a),
+            "{routine}"
+        );
+    }
+}
+
+#[test]
+fn generic_call_13_has_every_person_let_go_of_the_stack_object() {
+    // The Sim's last action names the lamp: the lamp's own call lets go
+    // of it (0x444306 → 0x45ebfb), and the queue keeps what does not name
+    // it.
+    let mut fx = Fixture::new();
+    let mut other = fx.sim().person.as_ref().unwrap().last.clone();
+    (other.target, other.icon, other.uid) = (99, 0, 3);
+    {
+        let person = fx.sim_mut().person.as_mut().unwrap();
+        person.last.target = LAMP as i16;
+        person.last.uid = 5;
+        person.queue = vec![other.clone()];
+    }
+    assert_eq!(generic_as(&mut fx, LAMP, 13, LAMP as i16), Ok(true));
+    let person = fx.sim().person.as_ref().unwrap();
+    assert_eq!(person.last.target, 0);
+    assert_eq!(person.last.uid, 0);
+    assert_eq!(person.queue, [other]);
+    // A last action whose icon is the lamp keeps all but the icon.
+    let mut fx = Fixture::new();
+    fx.sim_mut().person.as_mut().unwrap().last.icon = LAMP as i16;
+    fx.sim_mut().person.as_mut().unwrap().last.uid = 5;
+    assert_eq!(generic_as(&mut fx, SIM, 13, LAMP as i16), Ok(true));
+    let person = fx.sim().person.as_ref().unwrap();
+    assert_eq!((person.last.icon, person.last.uid), (0, 5));
+}
+
+#[test]
+fn generic_call_13_needs_a_stack_object_on_the_lot() {
+    let mut fx = Fixture::new();
+    for stack in [0, -3, 999] {
+        assert_eq!(code(generic_as(&mut fx, LAMP, 13, stack)), Some(0xa));
+    }
+}
+
+#[test]
+fn generic_call_13_refuses_a_running_person_ending_its_own_action() {
+    // The running Sim's own action names the lamp: letting go of it would
+    // end or reset the action running this tree (0x45e814, 0x45ec3d).
+    for (target, icon) in [(LAMP as i16, 0), (0, LAMP as i16)] {
+        let mut fx = Fixture::new();
+        let active = &mut fx.sim_mut().person.as_mut().unwrap().active;
+        (active.target, active.icon, active.uid) = (target, icon, 7);
+        let person = |fx: &Fixture| {
+            let person = fx.sim().person.as_ref().unwrap();
+            (
+                person.active.clone(),
+                person.last.clone(),
+                person.queue.clone(),
+            )
+        };
+        let before = person(&fx);
+        let text = trap(generic_as(&mut fx, SIM, 13, LAMP as i16)).to_string();
+        assert!(text.contains("0x45e814"), "{text}");
+        assert_eq!(person(&fx), before);
+    }
+}
+
+/// Runs routine 38 as the lamp with temps 0 and 1 at `table` and
+/// `before`, its file holding STR# 200.
+fn numbers(fx: &mut Fixture, table: i16, before: i16) -> Result<bool, sims_vm::Fault> {
+    let lamp = fx.world.objects.get_mut(&LAMP).unwrap();
+    lamp.temps[..8].copy_from_slice(&[table, before, 11, 12, 13, 14, 15, 16]);
+    generic_as(fx, LAMP, 38, 0)
+}
+
+fn number_strings(fx: &mut Fixture, strings: &[&str]) {
+    let library = fx.program.libraries.get_mut(&LAMP_FILE).unwrap();
+    library
+        .strings
+        .insert(200, strings.iter().map(|s| (*s).to_owned()).collect());
+}
+
+#[test]
+fn generic_call_38_reads_numbers_from_a_string() {
+    let mut fx = Fixture::new();
+    number_strings(
+        &mut fx,
+        &[
+            "12 x 34,5",
+            "a1b22c333d4444e5f6g7h8",
+            "",
+            "70000;4294967297",
+        ],
+    );
+    // String temp 1 + 1 is read, counting from 1 (0x451211, 0x4704fa):
+    // temp 1 is its place from 0.
+    assert_eq!(numbers(&mut fx, 200, 0), Ok(true));
+    assert_eq!(fx.lamp().temps[..8], [3, 12, 34, 5, 13, 14, 15, 16]);
+    // At most seven numbers (0x4512a8).
+    assert_eq!(numbers(&mut fx, 200, 1), Ok(true));
+    assert_eq!(fx.lamp().temps[..8], [7, 1, 22, 333, 4444, 5, 6, 7]);
+    // An empty string: no numbers, the true branch.
+    assert_eq!(numbers(&mut fx, 200, 2), Ok(true));
+    assert_eq!(fx.lamp().temps[..8], [0, 2, 11, 12, 13, 14, 15, 16]);
+    // Each a 32-bit sum that wraps, kept to 16 bits.
+    assert_eq!(numbers(&mut fx, 200, 3), Ok(true));
+    assert_eq!(
+        fx.lamp().temps[..3],
+        [2, 70000_i32 as i16, 4_294_967_297_u64 as u32 as i16]
+    );
+}
+
+#[test]
+fn generic_call_38_with_no_string_answers_minus_one() {
+    let mut fx = Fixture::new();
+    number_strings(&mut fx, &["1 2"]);
+    // Past the end, before the first (temp 1 + 1 below 1), or a table the
+    // file does not hold: temp 0 becomes -1 and the false branch.
+    for (table, before) in [(200, 1), (200, -1), (200, -0x8000), (201, 0), (-1, 0)] {
+        assert_eq!(
+            numbers(&mut fx, table, before),
+            Ok(false),
+            "{table} {before}"
+        );
+        assert_eq!(fx.lamp().temps[..8], [-1, before, 11, 12, 13, 14, 15, 16]);
+    }
+    // Temp 1 of 0x7fff wraps to entry -0x8000.
+    assert_eq!(numbers(&mut fx, 200, 0x7fff), Ok(false));
+    // Temp 0 of 0: nothing is read, temp 0 stays 0, the true branch.
+    assert_eq!(numbers(&mut fx, 0, 0), Ok(true));
+    assert_eq!(fx.lamp().temps[..8], [0, 0, 11, 12, 13, 14, 15, 16]);
+}
+
+#[test]
+fn generic_call_38_fails_loudly_on_a_legacy_table() {
+    let mut fx = Fixture::new();
+    fx.program
+        .libraries
+        .get_mut(&LAMP_FILE)
+        .unwrap()
+        .legacy_strings
+        .insert(200);
+    let text = trap(numbers(&mut fx, 200, 0)).to_string();
+    assert!(text.contains("0x4702c7"), "{text}");
+}
+
+#[test]
+fn generic_call_12_off_the_lot_reads_the_neighbouring_table_entry() {
+    // 0x434f58 indexes 0x6de86c by ((rotation - 1) * 64 + x) * 64 + y,
+    // unchecked: in the 3 * 64 * 64 entries 0x407704 fills, a tile off
+    // the lot reads another tile's or rotation's entry.
+    let depth = |[x, y]: [i32; 2], rotation: u8| {
+        let mut fx = Fixture::new();
+        fx.lamp_mut().position = [x * 16 + 8, y * 16 + 8, 1];
+        let result = generic_as_sim(&mut fx, 12, LAMP as i16, rotation);
+        result.map(|_| fx.sim().temps[0])
+    };
+    // (-1, 5) at rotation 2 is entry 4037: (63, 5) at rotation 1, (58, 63).
+    assert_eq!(depth([-1, 5], 2), Ok(-(58 + 63)));
+    // (64, 0) at rotation 1 is entry 4096: (0, 0) at rotation 2.
+    assert_eq!(depth([64, 0], 1), Ok(-(63 + 63)));
+    // (0, 70) at rotation 1 is entry 70: (1, 6) at rotation 1, (57, 1).
+    assert_eq!(depth([0, 70], 1), Ok(-(57 + 1)));
+    // The last entry, (63, 63) at rotation 3, is (63, 0).
+    assert_eq!(depth([63, 63], 3), Ok(-63));
+    // Past the table's end, or before its start, fails loudly.
+    for (tile, rotation) in [([63, 64], 3), ([0, -1], 1), ([-1, -1], 1)] {
+        let fault = depth(tile, rotation).unwrap_err();
+        assert!(
+            matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(m) if m.contains("0x434f58")),
+            "{tile:?} {rotation}"
+        );
+    }
+}

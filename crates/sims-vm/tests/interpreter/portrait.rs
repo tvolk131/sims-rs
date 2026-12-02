@@ -2431,3 +2431,30 @@ fn a_dirty_no_tile_build_succeeds_when_reset_populates_slot_1() {
     // `0x4e938c` (`save = 1`) path and saves `BMP_` 2002.
     assert_eq!(fx.world.saved_portraits, [WIDGET].into());
 }
+
+/// With no view centre, which tile the temporary person is put on depends
+/// on the camera (0x4e96dd), so every candidate tile is tried. A fault that
+/// every tile gives (here a Reset tree, run by the removal at 0x4e8fdb,
+/// that always errors) does not depend on the camera and is passed on as
+/// the temporary person's fault (0x4e9652), with or without a centre.
+#[test]
+fn a_portrait_whose_removal_faults_on_every_tile_passes_the_fault_on() {
+    for centre in [None, Some([4, 2]), Some([1, 1])] {
+        let (mut fx, file, record) = visitors();
+        indoors_and_out(&mut fx);
+        // A person of kind 2 does not mark the room it lands in occupied,
+        // so the tiles end the same but for the fault.
+        fx.world.neighbors.slots[record as usize - 1]
+            .as_mut()
+            .unwrap()
+            .data[65] = 2;
+        crate::visits::function(&mut fx, file, 3, 4100);
+        fx.add(file, 4100, tree(vec![ins(2, ERROR, ERROR, [0; 8])]));
+        let fault = inform_from(&mut fx, 2, record, centre)
+            .expect_err(&format!("{centre:?}"))
+            .to_string();
+        assert!(fault.contains("0x4e9652"), "{centre:?}: {fault}");
+        assert!(!fault.contains("0x4e96dd"), "{centre:?}: {fault}");
+        assert!(fx.world.portraits.is_empty());
+    }
+}

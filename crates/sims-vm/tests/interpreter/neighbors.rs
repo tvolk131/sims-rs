@@ -2013,3 +2013,80 @@ fn generic_call_4_and_32_resolve_known_family_0_and_clear_source_family_bit_3() 
         "{err32}"
     );
 }
+
+/// Runs Generic Sims Call routine 33 as the Sim, with `stack` naming a
+/// record and temp 0 naming the family it joins.
+fn join_family_in_temp(fx: &mut Fixture, stack: i16, family: i16) -> Result<bool, sims_vm::Fault> {
+    fx.sim_mut().temps[0] = family;
+    sim_runs(fx, 1, [33, 0, 0, 0, 0, 0, 0, 0], stack)
+}
+
+#[test]
+fn generic_call_33_adds_a_neighbor_to_the_family_temp_0_names() {
+    // 0x450f8a: routine 4 with the family 0x425d69 finds by temp 0, not
+    // the active one (global 9 is 5 here).
+    let mut fx = leaving();
+    fx.world.neighbors.get_mut(2).unwrap().data[FAMILY] = 0;
+    fx.world.neighbors.get_mut(2).unwrap().data[67] = 9;
+    fx.world.families[0].members = vec![ANNE];
+    fx.world.families[1].members = vec![ANNE];
+    fx.world.family_flags.insert(7, 0x0f);
+    {
+        let sim = fx.sim_mut().person.as_mut().unwrap();
+        sim.data[FAMILY] = 0;
+        sim.data[67] = 9;
+    }
+    assert_eq!(join_family_in_temp(&mut fx, 2, 7), Ok(true));
+    assert_eq!(fx.world.families[0].members, [ANNE, SIM_GUID]);
+    assert!(fx.world.families[0].stale);
+    assert_eq!(fx.world.families[1].members, [ANNE]);
+    assert!(!fx.world.families[1].stale);
+    assert_eq!(fx.world.family_flags[&7], 0x07);
+    let rec = fx.world.neighbors.get(2).unwrap();
+    assert_eq!((rec.data[FAMILY], rec.data[67]), (7, 0));
+    let sim = fx.sim().person.as_ref().unwrap();
+    assert_eq!((sim.data[FAMILY], sim.data[67]), (7, 0));
+
+    // Leaving the current family first (family 5 → family 7).
+    let mut fx = leaving();
+    fx.world.families[0].members = vec![ANNE];
+    assert_eq!(join_family_in_temp(&mut fx, 2, 7), Ok(true));
+    assert_eq!(fx.world.families[1].members, [ANNE, SIM_GUID]);
+    assert_eq!(fx.world.families[0].members, [ANNE, SIM_GUID]);
+    assert_eq!(fx.world.neighbors.get(2).unwrap().data[FAMILY], 7);
+
+    // Already a member: the false branch (0x451008 is skipped).
+    let mut fx = leaving();
+    fx.world.neighbors.get_mut(2).unwrap().data[FAMILY] = 0;
+    assert_eq!(join_family_in_temp(&mut fx, 2, 7), Ok(false));
+    assert_eq!(fx.world.families[0].members, [SIM_GUID]);
+}
+
+#[test]
+fn generic_call_33_checks_the_record_then_the_family() {
+    // No record: native error 0x37 (0x450fbd), before the family.
+    let mut fx = leaving();
+    for stack in [0, 3, -1] {
+        assert_eq!(
+            code(join_family_in_temp(&mut fx, stack, 9)),
+            Some(0x37),
+            "{stack}"
+        );
+    }
+    // No family with that ID: the false branch, nothing changes
+    // (0x450fd3).
+    let families = fx.world.families.clone();
+    let record = fx.world.neighbors.get(2).unwrap().data.clone();
+    let person = fx.sim().person.as_ref().unwrap().data.clone();
+    for family in [9, -1, 0x7fff] {
+        assert_eq!(join_family_in_temp(&mut fx, 2, family), Ok(false));
+    }
+    assert_eq!(fx.world.families, families);
+    assert_eq!(fx.world.neighbors.get(2).unwrap().data, record);
+    assert_eq!(fx.sim().person.as_ref().unwrap().data, person);
+    // Family 0 is not kept as a family of the neighborhood's list.
+    assert!(matches!(
+        trap(join_family_in_temp(&mut fx, 2, 0)),
+        sims_vm::TrapKind::Unsupported(m) if m.contains("0x425d69")
+    ));
+}

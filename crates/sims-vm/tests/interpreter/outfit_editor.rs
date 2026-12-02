@@ -437,3 +437,71 @@ fn generic_call_31_counts_clothing_for_an_unknown_gender() {
     }
     assert!(fx.world.made_outfits.is_empty());
 }
+
+#[test]
+fn generic_call_16_puts_on_the_next_body_and_wraps() {
+    // 0x44fea8: the body after the one worn (0x40d0a4 + 1, modulo the
+    // count 0x40d077) goes into row 1 (0x40d10b), then the commit.
+    let mut fx = dressed_sim();
+    assert_eq!(generic(&mut fx, 16, SIM, 0, 7, 7), Ok(true));
+    assert_eq!(row(&fx, 1), Some(BODY_1));
+    // The temps are not touched.
+    assert_eq!(fx.sim().temps[..2], [7, 7]);
+    assert_eq!(generic(&mut fx, 16, SIM, 0, 7, 7), Ok(true));
+    assert_eq!(row(&fx, 1), Some(BODY_0));
+    // A body in no place of the list counts as -1: the first is next.
+    let mut fx = dressed_sim();
+    fx.program.people.profiles.get_mut(&SIM_GUID).unwrap().body =
+        Some("b100mafit_x,BODY=b100mafitlgt_gone".into());
+    assert_eq!(generic(&mut fx, 16, SIM, 0, 0, 0), Ok(true));
+    assert_eq!(row(&fx, 1), Some(BODY_0));
+}
+
+#[test]
+fn generic_call_16_with_no_bodies_commits_nothing() {
+    // A gender the editor does not know has a null body list, counted as
+    // 0: the commit with 0 changes nothing (0x44ff2c).
+    let mut fx = dressed_sim();
+    fx.program
+        .people
+        .profiles
+        .get_mut(&SIM_GUID)
+        .unwrap()
+        .gender = Some("robot".into());
+    assert_eq!(generic(&mut fx, 16, SIM, 0, 0, 0), Ok(true));
+    assert_eq!(row(&fx, 1), None);
+    // As does an empty list.
+    let mut fx = dressed_sim();
+    fx.program.people.textures.retain(|t| !t.starts_with('b'));
+    assert_eq!(generic(&mut fx, 16, SIM, 0, 0, 0), Ok(true));
+    assert_eq!(row(&fx, 1), None);
+}
+
+#[test]
+fn generic_call_16_needs_a_running_person() {
+    let mut fx = dressed_sim();
+    assert_eq!(
+        trap(generic(&mut fx, 16, LAMP, SIM as i16, 0, 0)).code(),
+        Some(0x1c)
+    );
+    assert!(fx.world.made_outfits.is_empty());
+}
+
+#[test]
+fn generic_call_37_only_checks_the_stack_object_is_a_person() {
+    // 0x4511a2: the cast, then the true branch.
+    let mut fx = dressed_sim();
+    let lamp = fx.world.objects.get_mut(&LAMP).unwrap();
+    (lamp.temps[0], lamp.temps[1]) = (3, 4);
+    let mut expected = fx.world.clone();
+    expected.objects.get_mut(&LAMP).unwrap().last_result = true;
+    assert_eq!(generic(&mut fx, 37, LAMP, SIM as i16, 3, 4), Ok(true));
+    assert_eq!(hash_without_frames(&fx.world), expected.hash());
+    for stack in [LAMP as i16, 0, -3, 999] {
+        assert_eq!(
+            trap(generic(&mut fx, 37, SIM, stack, 0, 0)).code(),
+            Some(0x1c),
+            "{stack}"
+        );
+    }
+}

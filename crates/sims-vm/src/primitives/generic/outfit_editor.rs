@@ -346,6 +346,39 @@ impl Machine<'_, '_> {
         self.set_outfit(24, guid, 5)
     }
 
+    /// Routine 16 (0x44fea8..0x44ff69): the running person, which must be
+    /// a person (native error 0x1c, 0x44fed5), wears the next body of its
+    /// list. After the editor's load (0x409315), with the body count
+    /// (0x40d077) not 0, the body after the one it wears (0x40d0a4; the
+    /// first when it wears none of the list), wrapping to the first, is
+    /// written into row 1 without committing (0x40d10b with 0), and the
+    /// editor commits with 1 (0x409492, [`commit`]). With no bodies (or a
+    /// null list, as for an unknown gender) it commits with 0, which puts
+    /// back the strings the load left. The portrait refresh (0x45810c)
+    /// and the control panel's redraw (0x4ceceb) are presentation. The
+    /// routine takes the true branch (0x450656).
+    pub(super) fn next_body(&mut self) -> Result<(), Trap> {
+        let me = self.me()?;
+        if me.person.is_none() {
+            return Err(Trap::native(0x1c, "object is not a person"));
+        }
+        let guid = me.guid;
+        let (profile, wearer) = self.wearer(guid);
+        let profile = profile.as_ref();
+        // 0x44fefa: the editor's load.
+        outfits::init_clothing_rows(self.program, self.world, guid, profile);
+        let bodies = entries(self.program, self.world, &wearer, List::Body).unwrap_or_default();
+        if bodies.is_empty() {
+            return Ok(());
+        }
+        let now = outfits::read_character_row(self.world, guid, profile, 1);
+        let next = place(&bodies, now.as_deref()).map_or(0, |p| p + 1) % bodies.len();
+        write_row(self.world, guid, 1, bodies[next].row.clone());
+        // 0x44ff38: 0x409492(1) → 0x40a588.
+        commit(self.program, self.world, guid, profile, &wearer);
+        Ok(())
+    }
+
     /// Routine 29 (0x4501bd): routine 24 for the stack object, with
     /// categories 0 to 4 only. See the module notes.
     pub(super) fn change_stack_outfit(&mut self) -> Result<(), Trap> {
@@ -413,7 +446,7 @@ impl Machine<'_, '_> {
     /// The stack object as a person (0x635abe on the object the frame's
     /// stack object word names, by its place plus one), or native error
     /// 0x1c.
-    fn stack_person(&self) -> Result<u32, Trap> {
+    pub(super) fn stack_person(&self) -> Result<u32, Trap> {
         let id = self.frame()?.stack_object;
         let object = u16::try_from(id)
             .ok()
