@@ -117,10 +117,7 @@ fn ttab_uncompressed_and_compressed_roundtrip_across_versions() {
         flags2: 0x0000_0003,
     };
 
-    // Versions 4..=6: sims-formats now reads them as 1.91 does (0x47603d,
-    // 0x475f57); aligning encode.rs/lift.rs to that layout is a Track 8
-    // follow-up (decision 20261202-ttab-and-autonomy-residuals).
-    for version in 7..=10u16 {
+    for version in 0..=10u16 {
         for compressed in [false, true] {
             if compressed && version < 9 {
                 continue;
@@ -133,25 +130,211 @@ fn ttab_uncompressed_and_compressed_roundtrip_across_versions() {
             assert_eq!(parsed.version, version);
             assert_eq!(parsed.interactions.len(), 1);
             let got = &parsed.interactions[0];
+            // Before version 6 each field a version lacks keeps the entry
+            // constructor's default (0x475e23), and 16 motive slots hold the
+            // deltas with minimum and personality 0 (0x47603d).
             assert_eq!(got.action, 4096);
-            assert_eq!(got.test, 4097);
-            assert_eq!(got.flags, 5);
+            assert_eq!(got.test, if version > 0 { 4097 } else { 0 });
+            assert_eq!(got.string_index, 0);
+            assert_eq!(got.flags, if version > 2 { 5 } else { 0 });
             assert_eq!(got.autonomy, 50);
             assert_eq!(got.joining_index, -1);
-            assert_eq!(got.attenuation.to_bits(), 0.025f32.to_bits());
-            assert_eq!(got.motives.len(), 2);
+            assert_eq!(
+                got.attenuation.to_bits(),
+                if version > 1 { 0.025f32 } else { 0.0 }.to_bits()
+            );
+            let code = match version {
+                0 | 1 => 3,
+                2..=5 => 0,
+                _ => 1,
+            };
+            assert_eq!(got.attenuation_code, code);
+            assert_eq!(got.motives.len(), if version > 5 { 2 } else { 16 });
             assert_eq!(got.motives[0].delta, 45);
             assert_eq!(got.motives[1].delta, -10);
-            if version > 6 {
-                assert_eq!(got.attenuation_code, 1);
-                assert_eq!(got.motives[0].minimum, -100);
-                assert_eq!(got.motives[1].personality, 2);
-            }
-            if version > 9 {
-                assert_eq!(got.flags2, 3);
-            }
+            let (minimum, personality) = if version > 5 { (-100, 2) } else { (0, 0) };
+            assert_eq!(got.motives[0].minimum, minimum);
+            assert_eq!(got.motives[1].personality, personality);
+            assert!(got.motives[2..].iter().all(|m| m.delta == 0));
+            assert_eq!(got.flags2, if version > 9 { 3 } else { 0 });
+            // And the encoded table lifts and encodes back byte for byte.
+            let lifted = lift_ttab(128, "Actions", &bytes).unwrap();
+            assert_eq!(encode_ttab(&lifted).unwrap(), bytes, "version {version}");
         }
     }
+    // An entry before version 6 has 16 motive slots; from 6 the count is
+    // the file's.
+    let mut wide = interaction.clone();
+    wide.motives = vec![interaction.motives[0].clone(); 17];
+    for version in 0..=10u16 {
+        let mut chunk = TtabChunk::new(128, "Actions", vec![wide.clone()]);
+        chunk.version = version;
+        assert_eq!(
+            encode_ttab(&chunk).is_ok(),
+            version > 5,
+            "version {version}"
+        );
+    }
+}
+
+/// Builds a `TTAB` chunk from its header and little-endian words.
+fn ttab_bytes(count: u16, version: u16, words: &[u16]) -> Vec<u8> {
+    [count, version]
+        .iter()
+        .chain(words)
+        .flat_map(|w| w.to_le_bytes())
+        .collect()
+}
+
+#[test]
+fn ttab_compressed_with_wide_zero_fields_and_padding_bits_round_trips() {
+    // Version 10, compressed: the action written as a zero 5-bit field
+    // rather than one zero bit, nonzero padding bits, and a trailing byte.
+    let bytes = [0x01, 0x00, 0x0a, 0x00, 0x01, 0x80, 0x00, 0x55, 0xee];
+    let parsed = InteractionTable::parse(&bytes).unwrap();
+    assert_eq!(parsed.interactions[0].action, 0);
+    let lifted = lift_ttab(1, "T", &bytes).unwrap();
+    assert_eq!(encode_ttab(&lifted).unwrap(), bytes);
+}
+
+#[test]
+fn ttab_before_version_6_lifts_and_encodes_byte_for_byte() {
+    let float = 0.5f32.to_bits();
+    let (lo, hi) = (float as u16, (float >> 16) as u16);
+    let tables: Vec<(&str, Vec<u8>)> = vec![
+        // Version 0: action, count, then (motive, value) pairs, out of
+        // order and repeated; a negative count reads no pairs.
+        (
+            "v0",
+            ttab_bytes(2, 0, &[7, 3, 5, 9, 2, 0xfffe, 5, 11, 8, 0xffff]),
+        ),
+        // Version 1 adds the test word; trailing bytes are kept.
+        ("v1", ttab_bytes(1, 1, &[7, 8, 1, 15, 0x8000, 0xabcd])),
+        // Version 2: attenuation float, a dropped word, then 18 values,
+        // of which 1.91 keeps 16.
+        ("v2", {
+            let mut w = vec![7, 8, 18, lo, hi, 0x1234];
+            w.extend(1..=18);
+            ttab_bytes(1, 2, &w)
+        }),
+        // Version 3: a negative flags word, which 1.91 sign-extends.
+        (
+            "v3",
+            ttab_bytes(1, 3, &[7, 8, 2, 0xfff0, lo, hi, 4, 0xfffc]),
+        ),
+        // Version 4: a word count and no joining index; count 0.
+        (
+            "v4",
+            ttab_bytes(1, 4, &[7, 8, 0, 9, 0, 3, 0, lo, hi, 40, 0]),
+        ),
+        // Version 5 as the install stores it, with a dword count: 1.91
+        // reads the count's high word as the low half of the flags, and
+        // every later field two bytes on, so the last value word is left
+        // over as trailing bytes.
+        (
+            "v5",
+            ttab_bytes(
+                1,
+                5,
+                &[7, 8, 1, 0, 5, 0, 2, 0, lo, hi, 50, 0, 0xffff, 0xffff, 45],
+            ),
+        ),
+        // Version 6 has the full layout 0x475f57 reads.
+        (
+            "v6",
+            ttab_bytes(
+                1,
+                6,
+                &[
+                    7, 8, 1, 0, 3, 0, 2, 0, 0, 0, lo, hi, 50, 0, 0xffff, 0xffff, 0xff9c, 45, 2,
+                ],
+            ),
+        ),
+    ];
+    for (name, bytes) in &tables {
+        InteractionTable::parse(bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let lifted = lift_ttab(1, name, bytes).unwrap();
+        assert_eq!(&encode_ttab(&lifted).unwrap(), bytes, "{name}");
+    }
+
+    let v0 = lift_ttab(1, "v0", &tables[0].1).unwrap();
+    assert_eq!(v0.motive_words.len(), 2);
+    assert_eq!(v0.motive_words[0].words, [5, 9, 2, -2, 5, 11]);
+    assert_eq!(v0.motive_words[1].count, -1);
+    assert_eq!(v0.interactions[0].motives[5].delta, 11);
+    assert_eq!(v0.interactions[1].string_index, 1);
+    let v1 = lift_ttab(1, "v1", &tables[1].1).unwrap();
+    assert_eq!(v1.trailing, 0xabcd_u16.to_le_bytes());
+    let v2 = lift_ttab(1, "v2", &tables[2].1).unwrap();
+    assert_eq!(v2.motive_words[0].dropped, 0x1234);
+    assert_eq!(v2.motive_words[0].words.len(), 18);
+    assert_eq!(v2.interactions[0].motives[15].delta, 16);
+    let v3 = lift_ttab(1, "v3", &tables[3].1).unwrap();
+    assert_eq!(v3.interactions[0].flags, 0xffff_fff0);
+    let v5 = lift_ttab(1, "v5", &tables[5].1).unwrap();
+    let entry = &v5.interactions[0];
+    assert_eq!(entry.flags, 0x0005_0000);
+    assert_eq!(entry.string_index, 0x0002_0000);
+    assert_eq!(entry.autonomy, (50 << 16) | u32::from(hi));
+    assert_eq!(entry.joining_index, 0xffff_0000_u32 as i32);
+    assert_eq!(entry.motives[0].delta, -1);
+    assert_eq!(v5.trailing, 45u16.to_le_bytes());
+
+    // An edit to a motive that the kept words no longer fold into writes
+    // the motives instead, and the edit reads back.
+    let mut edited = v2.clone();
+    edited.interactions[0].motives[3].delta = 99;
+    let bytes = encode_ttab(&edited).unwrap();
+    let reparsed = InteractionTable::parse(&bytes).unwrap();
+    assert_eq!(reparsed.interactions[0].motives[3].delta, 99);
+    assert_eq!(reparsed.interactions[0].motives[15].delta, 16);
+    // The words 1.91 reads and drops are kept through the edit.
+    let relifted = lift_ttab(1, "v2", &bytes).unwrap();
+    assert_eq!(relifted.motive_words[0].dropped, 0x1234);
+    assert_eq!(relifted.motive_words[0].words[16..], [17, 18]);
+    let mut edited = v0;
+    edited.interactions[0].motives[2].delta = 1;
+    let bytes = encode_ttab(&edited).unwrap();
+    let reparsed = InteractionTable::parse(&bytes).unwrap();
+    assert_eq!(reparsed.interactions[0].motives[2].delta, 1);
+    assert_eq!(reparsed.interactions[0].motives[5].delta, 11);
+    // Shortening the motives keeps the values past the 16th, after zeros.
+    let mut shortened = v2.clone();
+    shortened.interactions[0].motives.truncate(15);
+    let relifted = lift_ttab(1, "v2", &encode_ttab(&shortened).unwrap()).unwrap();
+    assert_eq!(relifted.motive_words[0].words[14..], [15, 0, 17, 18]);
+    // A seventeenth motive is refused rather than stored as a value 1.91
+    // reads and drops.
+    let mut widened = v2.clone();
+    let first = widened.interactions[0].motives[0].clone();
+    widened.interactions[0].motives.push(first);
+    assert!(encode_ttab(&widened).is_err());
+    // Kept words that disagree with their count are not reused.
+    let mut malformed = v2.clone();
+    malformed.interactions[0].motives[0].delta = 5;
+    malformed.motive_words[0].count = 0;
+    malformed.motive_words[0].words = vec![1; 32_768];
+    let relifted = lift_ttab(1, "v2", &encode_ttab(&malformed).unwrap()).unwrap();
+    assert_eq!(relifted.motive_words[0].count, 16);
+    // Kept words are matched to interactions by place, so they are not used
+    // once an interaction is removed.
+    let mut pair = lift_ttab(
+        1,
+        "pair",
+        &ttab_bytes(2, 2, &[7, 8, 0, lo, hi, 0x1111, 7, 8, 0, lo, hi, 0x2222]),
+    )
+    .unwrap();
+    pair.interactions.remove(0);
+    let relifted = lift_ttab(1, "pair", &encode_ttab(&pair).unwrap()).unwrap();
+    assert_eq!(relifted.motive_words[0].dropped, 0);
+    // Other fields are written from the interaction whatever the words.
+    let mut edited = v5;
+    edited.interactions[0].joining_index = 4;
+    let bytes = encode_ttab(&edited).unwrap();
+    assert_eq!(
+        InteractionTable::parse(&bytes).unwrap().interactions[0].joining_index,
+        4
+    );
 }
 
 #[test]
