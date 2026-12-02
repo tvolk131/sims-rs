@@ -114,6 +114,17 @@ not change (see the header for the one case that differs).
   advertiser in a free slot ahead (which the old scan missed and the new one scans) has no
   dedicated test yet; `an_object_a_check_tree_makes_is_scanned_only_in_a_free_slot_ahead` covers
   the slot-ahead and past-the-length cases with a live object after the maker.
+- **Review round 2 (cap reached).** Three findings were left as residuals:
+  - *Visitor held family with a family 0 record (P2).* The restored visitor guard infers the
+    held family from the family records, because 0x4278f6 zeroes global 9 but leaves
+    `game +0x10`. When a family 0 record exists while global 9 was cleared and family 200 is
+    held, the guard can pick the wrong held family. This is the behaviour before this change;
+    closing it needs `game +0x10` carried into the interpreter.
+  - *Check trees above 0x2328 still run (P3).* As in the first residual above.
+  - *Sparse registry (P3).* The scan walks every slot in `1..=registry_len()` and probes empty
+    ones. The result is the same, but a sparse registry costs extra lookups. The scheduler's
+    `next_key_from` walk (tick.rs), with the same bound captured at the start of the scan,
+    would skip them.
 
 ## Pie menu, interaction queue and cancel
 
@@ -153,7 +164,7 @@ Scope: `crates/sims-vm/src/{pick,orders,cancel}.rs` and `crates/sims-ui/src/{pie
 - **Icon press (0x4cb126).**
   - It is refused for a pet (word 65 > 1) unless 0x6e4f68 is set.
   - Once-latch: `+0xf1`.
-  - It calls 0x4ea3e3, then plays `UI_queue_delete` / `UI_error`. The host handles this.
+  - It calls 0x4ea3e3, then plays the queue-delete sound or the error sound. The host handles this.
 - **Pie listing (0x48d392 / 0x45859c / 0x458705).**
   - It runs only in mode `+0x3c` 0.
   - When the clicked object lists nothing, the tile walk skips:
@@ -196,14 +207,14 @@ Scope: `crates/sims-vm/src/{pick,orders,cancel}.rs` and `crates/sims-ui/src/{pie
     should send Tab to the open menu, rebuild its cached layout before the
     next hover or press, and keep the floor shortcut when no menu is open.
 - **Shift held keeps the menu open after a pick** (0x48dd67: `GetKeyState(0x10) < 0` → 0x587cba). This is host code (`menu.rs` / `pointer.rs`), out of scope.
-- **`UI_queued` is not played after a successful pick** (0x4d2cb7, string 0x6c7c94). It is a host sound and out of scope; adding it would also change recorded audio.
-- **`UI_error` is not played on a failed pick** (0x492a72, rate-limited to one per 400 ms). Host, out of scope.
+- **The queued sound is not played after a successful pick** (0x4d2cb7, string 0x6c7c94). It is a host sound and out of scope; adding it would also change recorded audio.
+- **The error sound is not played on a failed pick** (0x492a72, rate-limited to one per 400 ms). Host, out of scope.
 - **The cancel cross comes from the icon's latch, not the live flag.**
   - `+0xf1` is initialised from action flag 0x100 when the icon is made (0x4e88cb at 0x4cab7b), set by the press, and drawn at 0x4cb3a4.
   - The host draws the cross from `cancelled ||` the latch, which agrees only for icons made after the flag was set. This is on recorded paths (the icon ratchet), so it is not changed.
 - **Uncatalogued icon objects.** 0x4ea203 hides an action whose icon object has no catalog item (0x45728d returns 0, 0x4ea29e). The port shows a dark square. That is on the queue/ratchet path, so it is left as is.
 - **A new icon starts grey for one frame** (`+0x120 = 1`, 0x4cab24) before the next refresh sets yellow. This is visual and on the ratchet path.
-- **Cancel of a non-household person.** 0x4ea3e3 returns false (press does not count, `UI_error`) when 0x4e9608 finds no household member with the person's GUID. `Interpreter::cancel` faults for a missing or non-person object and otherwise cancels any person. The host only presses icons of the selected household member, so the case cannot be reached. Changing Err to Ok(false) would alter the host's icon-release handling, so it is left.
+- **Cancel of a non-household person.** 0x4ea3e3 returns false (press does not count, error sound) when 0x4e9608 finds no household member with the person's GUID. `Interpreter::cancel` faults for a missing or non-person object and otherwise cancels any person. The host only presses icons of the selected household member, so the case cannot be reached. Changing Err to Ok(false) would alter the host's icon-release handling, so it is left.
 - **Picking an action whose target object is gone** still faults ("missing object"). The original dereferences a stale pointer there, so it has no defined behaviour to match.
 - **Sprite pick view bounds.** The view's tile bounds (scene `+0x70..+0x7c`) are taken as the lot's inner tiles turned into the view. This is still **unverified**, as already noted in `pick.rs`.
 
