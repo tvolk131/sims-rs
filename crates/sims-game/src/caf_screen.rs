@@ -8,10 +8,11 @@ use sims_content::Install;
 use sims_content::ui_graphics::{US_ENGLISH, UiGraphics};
 use sims_core::CrtRng;
 use sims_formats::bitmap::Image;
+use sims_people::animation::{Clip, Library};
 use sims_people::appearance::Body;
 use sims_people::caf_preview::{
-    self, CafCatalog, PortraitKind as PreviewPortraitKind, SimConfig, TURNTABLE_BASE_YAW,
-    TurntableParams,
+    self, ADULT_IDLE_CLIPS, CHILD_IDLE_CLIPS, CafCatalog, PortraitKind as PreviewPortraitKind,
+    SimConfig, TURNTABLE_BASE_YAW, TurntableParams,
 };
 use sims_people::suit::Wardrobe;
 use sims_sim::neighborhood_store::NeighborhoodStore;
@@ -70,6 +71,8 @@ pub struct CafSession {
         usize,
     )>,
     active_body: Option<Body>,
+    adult_idle_clip: Option<Clip>,
+    child_idle_clip: Option<Clip>,
     preview_image: Option<Image>,
     clock_us: u64,
     turntable_ms: u64,
@@ -88,6 +91,15 @@ impl CafSession {
         let texts = CafTexts::load(install, US_ENGLISH).unwrap_or_default();
         let people_assets = sims_people::Assets::scan(install_root)?;
         let wardrobe = Wardrobe::of(&people_assets);
+        let (adult_idle_clip, child_idle_clip) = Library::scan(&people_assets)
+            .ok()
+            .map(|lib| {
+                (
+                    lib.load(&people_assets, ADULT_IDLE_CLIPS[0]).ok(),
+                    lib.load(&people_assets, CHILD_IDLE_CLIPS[0]).ok(),
+                )
+            })
+            .unwrap_or((None, None));
         Ok(Self {
             install_root: install_root.to_path_buf(),
             controller: CafController::new(texts),
@@ -98,6 +110,8 @@ impl CafSession {
             catalog: CafCatalog::default(),
             body_key: None,
             active_body: None,
+            adult_idle_clip,
+            child_idle_clip,
             preview_image: None,
             clock_us: 0,
             turntable_ms: 0,
@@ -182,12 +196,26 @@ impl CafSession {
         self.preview_image.as_ref()
     }
 
-    /// Advances the caret blink timer and the 3D turntable sweep when editing a
-    /// Sim. Returns `true` when the screen should redraw.
+    fn active_idle_clip(&self) -> Option<&Clip> {
+        let age = self.controller.editing_sim()?.appearance.age;
+        match age {
+            ui_caf::Age::Adult => self.adult_idle_clip.as_ref(),
+            ui_caf::Age::Child => self.child_idle_clip.as_ref(),
+        }
+    }
+
+    fn animates_preview(&self) -> bool {
+        self.controller.screen() == CafScreen::EditSim
+            && (!self.manual_yaw || self.active_idle_clip().is_some())
+    }
+
+    /// Advances the caret blink timer and the 3D turntable sweep / idle
+    /// breathing animation when editing a Sim. Returns `true` when the screen
+    /// should redraw.
     pub fn tick(&mut self, delta_us: u64) -> bool {
         self.clock_us = self.clock_us.saturating_add(delta_us);
         let mut redraw = self.controller.tick(self.clock_us);
-        if self.controller.screen() == CafScreen::EditSim && !self.manual_yaw && delta_us > 0 {
+        if self.animates_preview() && delta_us > 0 {
             let next_ms = self.clock_us / 1_000;
             if next_ms.saturating_sub(self.turntable_ms) >= 33 {
                 self.turntable_ms = next_ms;
@@ -199,10 +227,10 @@ impl CafSession {
     }
 
     /// Exact microseconds until the Create-a-Family screen next needs a wakeup
-    /// (33 ms turntable sweep in `EditSim`, or 100 ms caret-blink poll).
+    /// (33 ms turntable / idle animation step in `EditSim`, or 100 ms caret-blink poll).
     pub fn next_wake_us(&self) -> u64 {
         const CARET_POLL_US: u64 = 100_000;
-        if self.controller.screen() == CafScreen::EditSim && !self.manual_yaw {
+        if self.animates_preview() {
             let next_ms = self.clock_us / 1_000;
             let elapsed_ms = next_ms.saturating_sub(self.turntable_ms);
             33u64
@@ -222,6 +250,14 @@ impl CafSession {
     pub fn pointer_down(&mut self, point: [i32; 2], frame_size: [u32; 2]) -> CafOutcome {
         self.note = None;
         let cmd = self.controller.pointer_down(point[0], point[1], frame_size);
+        self.handle_command(cmd, true)
+    }
+
+    pub fn double_click(&mut self, point: [i32; 2], frame_size: [u32; 2]) -> CafOutcome {
+        self.note = None;
+        let cmd = self
+            .controller
+            .pointer_double_click(point[0], point[1], frame_size);
         self.handle_command(cmd, true)
     }
 
@@ -440,9 +476,22 @@ impl CafSession {
             yaw,
             ..TurntableParams::default()
         };
-        self.preview_image = caf_preview::render_turntable(body, None, &params)
-            .ok()
-            .map(canvas_to_image);
+        let idle_clip = match appearance.age {
+            ui_caf::Age::Adult => self.adult_idle_clip.as_ref(),
+            ui_caf::Age::Child => self.child_idle_clip.as_ref(),
+        };
+        let phase = idle_clip.map_or(0.0, |clip| {
+            let dur = clip.animation.duration_ms;
+            if dur.is_finite() && dur > 0.0 {
+                ((self.turntable_ms as f32) % dur) / dur
+            } else {
+                0.0
+            }
+        });
+        self.preview_image =
+            caf_preview::render_turntable_clip(body, idle_clip, phase, true, &params)
+                .ok()
+                .map(canvas_to_image);
     }
 
     fn render_roster_portrait(&self, appearance: &SimAppearance) -> Option<Image> {
@@ -467,6 +516,12 @@ impl CafSession {
     }
 
     fn build_sim_spec(&self, draft: &SimDraft) -> Result<SimSpec, String> {
+        if draft.kind != ui_caf::MemberKind::Sim {
+            return Err(format!(
+                "Create-a-Family only commits human Sims (got {:?}); pets are adopted in-game",
+                draft.kind
+            ));
+        }
         let p_age = to_preview_age(draft.appearance.age);
         let p_gender = to_preview_gender(draft.appearance.gender);
         let p_skin = to_preview_skin(draft.appearance.skin_tone);

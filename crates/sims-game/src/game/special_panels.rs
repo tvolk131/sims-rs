@@ -227,11 +227,7 @@ impl Game {
             SpecialPanelRequest::PetPicker { pet } => {
                 let shopper = self.person_display_name(world, *pet);
                 let (items, responses, preview_targets) = self.build_pet_picker_items(world, *pet);
-                let skeleton = world
-                    .objects
-                    .get(pet)
-                    .and_then(|o| self.person_body_string(o.guid, 0))
-                    .filter(|s| !s.trim().is_empty());
+                let skeleton = self.pet_preview_skeleton(world, *pet);
                 let current = self.current_look(world, *pet, 1, skeleton);
                 // Pets' arrows skip no body shape (`0x40d265`: kind 2 and up).
                 self.open_special_picker(
@@ -395,14 +391,10 @@ impl Game {
         pet_skeleton: Option<String>,
     ) -> Option<ShopPreviewTarget> {
         let guid = world.objects.get(&person)?.guid;
-        let raw = world
-            .characters
-            .made
-            .get(&guid)
-            .and_then(|c| c.strings.get(&row))
-            .or_else(|| world.made_outfits.get(&guid).and_then(|m| m.get(&row)))
-            .cloned()
-            .or_else(|| self.person_body_string(guid, row))?;
+        let raw = self.person_body_string_matching(world, guid, row, |raw| {
+            let trimmed = raw.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        })?;
         let (suit, _) = outfit_key(&raw);
         Some(ShopPreviewTarget {
             person,
@@ -893,28 +885,8 @@ impl Game {
                 None
             }
         };
-        if let Some(outfits) = world.made_outfits.get(&obj.guid)
-            && let Some(raw) = outfits.get(&14)
-            && let Some(tone) = normalize(raw)
-        {
-            return tone;
-        }
-        let catalog = self.assets.catalog();
-        if let Some(entry) = catalog
-            .by_guid
-            .get(&obj.guid)
-            .and_then(|&idx| catalog.objects.get(idx))
-            && let Some(res) = self.assets.index().resources.get(entry.resource)
-            && let Ok(bytes) = res.read()
-            && let Ok(iff) = sims_formats::iff::Iff::parse(bytes)
-            && let Some(chunk) = iff.get(b"STR#", 200)
-            && let Ok(table) = sims_formats::strings::StringTable::parse(iff.data(chunk))
-            && let Some(raw) = table.get(14, US_ENGLISH).or_else(|| table.get(14, 1))
-            && let Some(tone) = normalize(raw)
-        {
-            return tone;
-        }
-        "lgt".into()
+        self.person_body_string_matching(world, obj.guid, 14, normalize)
+            .unwrap_or_else(|| "lgt".into())
     }
 
     pub(super) fn ensure_ordered_wardrobe(&mut self) -> Option<&sims_content::ImportWardrobe> {
@@ -1031,11 +1003,7 @@ impl Game {
         let species = sims_ui::household::PetKind::from_kind(kind);
         let is_cat = species == Some(sims_ui::household::PetKind::Cat);
         let female = kind & 1 == 1;
-        let skeleton = world
-            .objects
-            .get(&pet)
-            .and_then(|o| self.person_body_string(o.guid, 0))
-            .filter(|s| !s.trim().is_empty());
+        let skeleton = self.pet_preview_skeleton(world, pet);
         let sex_species = match (female, is_cat) {
             (false, false) => "Male Dog",
             (true, false) => "Female Dog",
@@ -1094,13 +1062,68 @@ impl Game {
         (items, responses, preview_targets)
     }
 
-    /// Body string `index` (`STR# 200`) of the person type `guid`, preferring
-    /// strings Make New Character wrote.
-    pub(super) fn person_body_string(&self, guid: u32, index: usize) -> Option<String> {
+    /// Resolves the pet skeleton name (`"dog"` / `"kat"`) for `pet`, checking
+    /// `STR# 200` row 0 (including runtime-made characters cloned by `Make New
+    /// Character`) and validating that the skeleton loads when people assets are
+    /// available, falling back to the native species skeleton (`"dog"` at
+    /// `0x40ce8a`, `"kat"` at `0x40ce61..0x40ce70`) when row 0 is absent, blank,
+    /// or unloadable.
+    pub(super) fn pet_preview_skeleton(
+        &mut self,
+        world: &sims_sim::World,
+        pet: u16,
+    ) -> Option<String> {
+        let _ = self.ensure_shop_preview_assets();
+        let assets = self.shop_preview_assets.as_ref();
+        let obj = world.objects.get(&pet)?;
+        let valid_skeleton = |name: &str| {
+            !name.is_empty()
+                && assets.is_none_or(|a| sims_people::appearance::load_skeleton(a, name).is_ok())
+        };
+        if let Some(skel) = self.person_body_string_matching(world, obj.guid, 0, |raw| {
+            let trimmed = raw.trim();
+            valid_skeleton(trimmed).then(|| trimmed.to_owned())
+        }) {
+            return Some(skel);
+        }
+        let kind = obj
+            .person
+            .as_ref()
+            .and_then(|p| p.data.get(sims_sim::neighbors::KIND).copied())
+            .unwrap_or(0);
+        let fallback = match sims_ui::household::PetKind::from_kind(kind)? {
+            sims_ui::household::PetKind::Dog => "dog",
+            sims_ui::household::PetKind::Cat => "kat",
+        };
+        valid_skeleton(fallback).then(|| fallback.to_owned())
+    }
+
+    /// Resolves `STR# 200` row `index` for `guid`, testing runtime overrides in
+    /// precedence order (`world.characters.string` -> `world.made_outfits` ->
+    /// resolved base definition `world.characters.definition(guid)`) and
+    /// continuing to the next source whenever `parse` rejects an unusable value.
+    pub(super) fn person_body_string_matching<T>(
+        &self,
+        world: &sims_sim::World,
+        guid: u32,
+        index: usize,
+        mut parse: impl FnMut(&str) -> Option<T>,
+    ) -> Option<T> {
+        if let Some(raw) = world.characters.string(guid, index)
+            && let Some(val) = parse(raw)
+        {
+            return Some(val);
+        }
+        if let Some(raw) = world.made_outfits.get(&guid).and_then(|m| m.get(&index))
+            && let Some(val) = parse(raw)
+        {
+            return Some(val);
+        }
+        let def_guid = world.characters.definition(guid);
         let catalog = self.assets.catalog();
         let entry = catalog
             .by_guid
-            .get(&guid)
+            .get(&def_guid)
             .and_then(|&idx| catalog.objects.get(idx))?;
         let bytes = self
             .assets
@@ -1112,10 +1135,10 @@ impl Game {
         let iff = sims_formats::iff::Iff::parse(bytes).ok()?;
         let chunk = iff.get(b"STR#", 200)?;
         let table = sims_formats::strings::StringTable::parse(iff.data(chunk)).ok()?;
-        table
+        let raw = table
             .get(index, US_ENGLISH)
-            .or_else(|| table.get(index, 1))
-            .map(|s| s.trim().to_owned())
+            .or_else(|| table.get(index, 1))?;
+        parse(raw)
     }
 
     /// `Dialog` kind 14 (`cWinCharmDlg`, `0x536a6b`): the Charm's eight

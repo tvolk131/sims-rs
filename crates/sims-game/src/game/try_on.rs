@@ -168,34 +168,14 @@ impl Game {
         &self,
         world: &sims_sim::World,
         person: u16,
+        assets: &sims_people::Assets,
     ) -> Option<(String, String)> {
         let obj = world.objects.get(&person)?;
-        if let Some(outfits) = world.made_outfits.get(&obj.guid)
-            && let Some(raw) = outfits.get(&2)
-        {
+        self.person_body_string_matching(world, obj.guid, 2, |raw| {
             let (app, tex) = sims_people::appearance::body_string(raw);
-            if !app.is_empty() {
-                return Some((app, tex));
-            }
-        }
-        let catalog = self.assets.catalog();
-        if let Some(entry) = catalog
-            .by_guid
-            .get(&obj.guid)
-            .and_then(|&idx| catalog.objects.get(idx))
-            && let Some(res) = self.assets.index().resources.get(entry.resource)
-            && let Ok(bytes) = res.read()
-            && let Ok(iff) = sims_formats::iff::Iff::parse(bytes)
-            && let Some(chunk) = iff.get(b"STR#", 200)
-            && let Ok(table) = sims_formats::strings::StringTable::parse(iff.data(chunk))
-            && let Some(raw) = table.get(2, US_ENGLISH).or_else(|| table.get(2, 1))
-        {
-            let (app, tex) = sims_people::appearance::body_string(raw);
-            if !app.is_empty() {
-                return Some((app, tex));
-            }
-        }
-        None
+            (!app.is_empty() && sims_people::appearance::load_appearance(assets, &app).is_ok())
+                .then_some((app, tex))
+        })
     }
 
     pub(super) fn render_shop_try_on_image(
@@ -206,6 +186,13 @@ impl Game {
         let target = target?;
         if let Some(skeleton) = target.pet_skeleton.clone() {
             return self.render_pet_try_on_image(item_id, target, &skeleton);
+        }
+        let needs_load = self
+            .shop_preview_body
+            .as_ref()
+            .is_none_or(|(id, _)| id != item_id);
+        if needs_load {
+            let _ = self.ensure_shop_preview_assets();
         }
         let world = self
             .lot
@@ -224,7 +211,6 @@ impl Game {
             })
             .unwrap_or((false, false));
         let skin_code = self.person_skin_tone(world, person);
-        let head_override = self.person_head_binding(world, person);
         let p_age = if child {
             sims_people::caf_preview::Age::Child
         } else {
@@ -241,18 +227,14 @@ impl Game {
             _ => sims_people::caf_preview::SkinTone::Light,
         };
 
-        if self
-            .shop_preview_body
-            .as_ref()
-            .is_none_or(|(id, _)| id != item_id)
-        {
-            let assets = self.ensure_shop_preview_assets()?;
+        if needs_load {
+            let assets = self.shop_preview_assets.as_ref()?;
             let wardrobe = sims_people::suit::Wardrobe::of(assets);
             let catalog = sims_people::caf_preview::enumerate_catalog_from_wardrobe(
                 &wardrobe, p_age, p_gender, p_skin,
             );
-            let head = head_override
-                .filter(|(app, _)| sims_people::appearance::load_appearance(assets, app).is_ok())
+            let head = self
+                .person_head_binding(world, person, assets)
                 .or_else(|| {
                     catalog
                         .heads

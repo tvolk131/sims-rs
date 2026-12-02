@@ -1337,3 +1337,67 @@ fn a_world_snapshot_slot_does_not_inherit_open_lots_deferred_joiners() {
         "WorldSnapshot restore must not consume the off-lot member's kind-2 token"
     );
 }
+
+#[test]
+fn caf_session_animates_idle_clip_and_rejects_non_human_draft_members() {
+    let Some(install) = install_dir() else {
+        return;
+    };
+    let detected = sims_content::Install::detect(&install).unwrap();
+    let ui = sims_content::ui_graphics::UiGraphics::open(&detected).unwrap();
+    let mut caf = sims_game::caf_screen::CafSession::open(&install, &detected, &ui).unwrap();
+
+    // Enter EditSim and lock manual yaw via RotateRight so automatic turntable
+    // oscillation is disabled; any pixel change across time then strictly proves
+    // the loaded idle breathing clip is animating the 3D pose.
+    let mut frame = sims_ui::frame::Frame::new(800, 600, [0, 0, 0]);
+    let layout = sims_ui::caf::CafLayout::compute(800, 600);
+    caf.controller_mut().begin_add_sim();
+    let rx = layout.rotate_right.x + layout.rotate_right.width / 2;
+    let ry = layout.rotate_right.y + layout.rotate_right.height / 2;
+    caf.pointer_down([rx, ry], [800, 600]);
+    caf.pointer_up();
+    caf.draw(&mut frame);
+    let initial = caf
+        .preview_image()
+        .expect("CAF turntable preview rendered")
+        .clone();
+    assert_eq!([initial.width, initial.height], [100, 220]);
+
+    // Advance by 500 ms at fixed manual yaw and redraw -> idle clip animates pose.
+    assert!(caf.tick(500_000));
+    caf.draw(&mut frame);
+    let advanced = caf
+        .preview_image()
+        .expect("CAF turntable preview updated")
+        .clone();
+    assert_ne!(
+        initial.rgba, advanced.rgba,
+        "CAF 3D preview must animate via the idle clip even when manual yaw is locked"
+    );
+
+    // Committing a draft containing a non-human MemberKind must be rejected cleanly.
+    let dir = crate::common::TempDir::new("caf-nonhuman-guard");
+    let store = sims_sim::NeighborhoodStore::open(&dir.join("nh.redb")).unwrap();
+    let pet_draft = sims_ui::caf::FamilyDraft {
+        last_name: "Rivera".into(),
+        bio: String::new(),
+        members: vec![
+            SimDraft {
+                first_name: "Sam".into(),
+                kind: sims_ui::caf::MemberKind::Sim,
+                ..SimDraft::default()
+            },
+            SimDraft {
+                first_name: "Spot".into(),
+                kind: sims_ui::caf::MemberKind::Dog,
+                ..SimDraft::default()
+            },
+        ],
+    };
+    assert!(
+        caf.commit_family_draft(&store, "UserData", &pet_draft)
+            .is_err(),
+        "CafSession::commit_family_draft must reject non-human MemberKind entries"
+    );
+}
