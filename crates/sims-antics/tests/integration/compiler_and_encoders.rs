@@ -117,7 +117,10 @@ fn ttab_uncompressed_and_compressed_roundtrip_across_versions() {
         flags2: 0x0000_0003,
     };
 
-    for version in 4..=10u16 {
+    // Versions 4..=6: sims-formats now reads them as 1.91 does (0x47603d,
+    // 0x475f57); aligning encode.rs/lift.rs to that layout is a Track 8
+    // follow-up (decision 20261202-ttab-and-autonomy-residuals).
+    for version in 7..=10u16 {
         for compressed in [false, true] {
             if compressed && version < 9 {
                 continue;

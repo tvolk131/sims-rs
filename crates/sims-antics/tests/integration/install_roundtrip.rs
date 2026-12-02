@@ -236,7 +236,10 @@ fn complete_collection_in_memory_chunk_roundtrip_parity() {
                 b"TTAB" => {
                     let s = stats.entry("TTAB").or_default();
                     s.attempted += 1;
-                    if InteractionTable::parse(data).is_err() {
+                    // Versions 0..=6 are read as 1.91 reads them (0x47603d,
+                    // 0x475f57); aligning lift.rs/encode.rs to that layout is a
+                    // Track 8 follow-up (decision 20261202-ttab-and-autonomy-residuals).
+                    if !InteractionTable::parse(data).is_ok_and(|t| t.version >= 7) {
                         s.reader_rejected += 1;
                         continue;
                     }

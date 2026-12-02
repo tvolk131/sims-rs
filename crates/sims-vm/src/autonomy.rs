@@ -772,6 +772,8 @@ impl Machine<'_, '_> {
     }
 
     /// An object's interaction table, as its definition names it (0x457cb0).
+    /// Every version the parser takes (0..=10) is read as 1.91 reads it
+    /// (0x475cc0), so a table before version 7 is used as any other.
     pub(crate) fn table(&self, id: u16) -> Result<Option<&'_ InteractionTable>, Trap> {
         let object = self
             .world
@@ -779,20 +781,9 @@ impl Machine<'_, '_> {
             .get(&id)
             .ok_or_else(|| Trap::native(0x15, "missing object"))?;
         let definition = self.definition(object.guid)?;
-        let table = self
-            .program
+        self.program
             .interactions(definition.resource, definition.chunk)
-            .map_err(Trap::unsupported)?;
-        if let Some(table) = table
-            && table.version < 7
-        {
-            return Err(Trap::unsupported(format!(
-                "an interaction table of version {}, whose advertisements the original's \
-                 loader may fill in differently",
-                table.version
-            )));
-        }
-        Ok(table)
+            .map_err(Trap::unsupported)
     }
 
     /// The entries of `target`'s table a person may choose by itself
