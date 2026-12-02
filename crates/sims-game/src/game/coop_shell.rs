@@ -1390,9 +1390,7 @@ impl Game {
             self.keep_sounds(sounds);
             return Outcome::redraw();
         }
-        self.hud.play(crate::hud::ERROR);
-        let sounds = self.hud.take_sounds();
-        self.keep_sounds(sounds);
+        // A refused pickup is silent (`0x435315`, `0x4863ba(code, -1)`).
         Outcome::redraw()
     }
 

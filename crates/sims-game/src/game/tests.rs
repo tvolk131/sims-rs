@@ -16221,3 +16221,112 @@ fn coop_blocks_local_shop_and_preserves_pause_and_speed_queue_order() {
     assert_eq!(host.lot.world().speed(), pace::level(Speed::Normal));
     assert_eq!(peer.lot.world().speed(), pace::level(Speed::Normal));
 }
+
+/// Releasing a valid new Buy-catalog object plays `UI_object_place`
+/// (`0x48652b`), and a commit that moved money `UI_buy_moneyback`
+/// (`0x4867dc` → `0x492aa3`). An item the household cannot afford, armed on
+/// entering the house view, makes no preview and no sound and stays armed
+/// (`0x486fb6..0x486fc6`).
+#[test]
+fn buy_commit_sounds_and_unaffordable_entry_stays_armed() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    game.render();
+    game.set_mode(Mode::Buy);
+    let names = |sounds: &[SoundEvent]| -> Vec<String> {
+        sounds
+            .iter()
+            .filter_map(|s| match s {
+                SoundEvent::Play { name, .. } => Some(name.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let funds = sims_vm::available_funds(game.lot.world());
+    let guids: Vec<u32> = {
+        let catalog = game.hud.ensure_buy_catalog(&game.assets);
+        let mut guids: Vec<u32> = game
+            .lot
+            .world()
+            .objects
+            .values()
+            .filter(|o| {
+                o.person.is_none()
+                    && o.multipart.is_none()
+                    && catalog
+                        .get(o.guid)
+                        .is_some_and(|item| item.price > 0 && item.price <= funds)
+            })
+            .map(|o| o.guid)
+            .collect();
+        guids.sort_unstable();
+        guids.dedup();
+        guids
+    };
+    // Under strict rules `buy_move` finds no spot for these items on the
+    // open pack's lot, so the `move_objects` override places the preview;
+    // the sounds do not depend on how the spot was found.
+    game.lot.set_move_objects(true);
+    let mut placed = None;
+    'items: for &guid in &guids {
+        let Some(mut cursor) = game.lot.buy_start(guid, 1, 0).expect("buy start") else {
+            continue;
+        };
+        if game
+            .lot
+            .build_list(cursor.held)
+            .expect("build list")
+            .is_some()
+        {
+            game.lot.buy_cancel(&cursor).expect("cancel");
+            continue;
+        }
+        let size = i32::from(game.lot.world().size);
+        for tx in 2..size - 2 {
+            for ty in 2..size - 2 {
+                if game
+                    .lot
+                    .buy_move(&mut cursor, [tx * 16 + 8, ty * 16 + 8], 1)
+                    .expect("buy move")
+                    && cursor.valid
+                {
+                    placed = Some((guid, cursor));
+                    break 'items;
+                }
+            }
+        }
+        game.lot.buy_cancel(&cursor).expect("cancel");
+    }
+    let (guid, cursor) = placed.expect("a paid Buy object that fits somewhere on the lot");
+    let price = cursor.price;
+    assert!(price > 0);
+    game.buy_cursor = Some(cursor);
+    game.buy_in_house = true;
+    game.take_sounds();
+    let before = game.lot.world().budget.funds;
+    let _ = game.commit_buy([0, 0]);
+    game.lot.set_move_objects(false);
+    assert!(game.buy_cursor().is_none());
+    assert_eq!(game.lot.world().budget.funds, before - price);
+    let played = names(&game.take_sounds());
+    let place = played.iter().position(|n| n == crate::hud::OBJECT_PLACE);
+    let money = played.iter().position(|n| n == crate::hud::BUY_MONEYBACK);
+    assert!(place.is_some() && money.is_some(), "{played:?}");
+    assert!(place < money, "{played:?}");
+    assert!(!played.iter().any(|n| n == crate::hud::ERROR), "{played:?}");
+
+    // Broke: arming the same item and entering the house view is silent and
+    // keeps it armed without a preview.
+    let all = game.lot.world().budget.funds;
+    game.lot.add_funds(-all).expect("empty the funds");
+    game.buy_selected = Some(guid);
+    game.hud.buy_state.selected = Some(guid);
+    game.buy_in_house = false;
+    game.take_sounds();
+    let _ = game.hover_buy([400, 250]);
+    assert!(game.buy_cursor().is_none());
+    assert_eq!(game.buy_selected(), Some(guid));
+    assert_eq!(game.hud.buy_state.selected, Some(guid));
+    assert!(names(&game.take_sounds()).is_empty());
+}

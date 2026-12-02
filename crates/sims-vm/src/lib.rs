@@ -101,8 +101,8 @@ pub use build::{
     wall_room_box_segments, wallpaper_cursor_facing, wallpaper_cursor_fine,
 };
 pub use buy::{
-    BuyActionKind, BuyCursor, BuyPlacement, BuyPurchase, COMEANDSEE_GUID, TILE_CURSOR_GUID,
-    available_funds, default_buy_direction, panel_mode, snap_to_tile_centre,
+    BuyActionKind, BuyCursor, BuyPlacement, BuyPurchase, COMEANDSEE_GUID, SellRefund,
+    TILE_CURSOR_GUID, available_funds, default_buy_direction, panel_mode, snap_to_tile_centre,
 };
 pub use coop::{
     CoopBatchReport, CoopCommandStatus, CoopError, CoopFork, CoopVmContext,

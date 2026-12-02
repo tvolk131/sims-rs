@@ -632,6 +632,9 @@ pub struct Game {
     /// (`0x492b05`) played, enforcing the native 400 ms sound cooldown.
     buy_moneyback_us: Option<u64>,
     buy_delete_us: Option<u64>,
+    /// Last `clock_us` when a paid placement played `UI_buy_moneyback`
+    /// (`0x492aa3`, its own 400 ms cooldown at `tool + 8`).
+    buy_purchase_us: Option<u64>,
     /// The time the window has passed in, in microseconds: the clock
     /// that spins the plumb bob and drives the pause button's 500 ms blink.
     clock_us: u64,

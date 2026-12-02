@@ -108,6 +108,11 @@ impl FadingBalloon {
 }
 /// Selling an object with nonzero refund (`0x487e18` → `0x492ad4`).
 pub const MONEYBACK: &str = "UI_moneyback";
+/// Played after a paid Buy Mode placement (`0x492aa3`, `0x6c60f0`).
+pub const BUY_MONEYBACK: &str = "UI_buy_moneyback";
+/// Played on releasing a valid new Buy-catalog object (`0x48652b`,
+/// `0x6c5ec8`).
+pub const OBJECT_PLACE: &str = "UI_object_place";
 /// Disposing of a zero-value object (`0x487e18` → `0x492b05`).
 pub const ARCHTOOL_DELETE: &str = "UI_archtool_delete";
 /// Build Mode drag tool press (`0x48b000`, `0x488800`, `0x48a100`).
@@ -1005,6 +1010,9 @@ impl Hud {
         self.controls.pause_lit = false;
         self.controls.ultra_lit = false;
         self.buy_state.reset();
+        // A new lot gets a new Buy Mode controller, whose page memory
+        // starts zeroed (`0x4ce1e5..0x4ce25c`).
+        self.buy_state.clear_page_memory();
         self.buy_layout = BuyLayout::default();
         self.dispose_popup = None;
         self.dispose_slide.reset();

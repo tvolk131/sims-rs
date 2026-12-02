@@ -7344,6 +7344,142 @@ fn buy_mode_move_and_sell_replays_recorded_goth_session() {
     assert_eq!(game.caught(), 0, "{:?}", game.errors());
 }
 
+/// Selling a build object from the Hand Tool (`0x487e18`) refunds by the
+/// build-object list its catalog master is in (`0x485870`, `0x487ae6`):
+/// 80 % for build types 1, 2, 3, 5 and 6, nothing for 4, the whole value
+/// otherwise; the Undo record keeps the unscaled value (`0x487e85`), which
+/// Undo charges back and Redo refunds.
+#[test]
+fn buy_mode_build_object_sell_refund_scale() {
+    use sims_vm::SellRefund;
+    let Some(install) = install() else {
+        return;
+    };
+    let mut lot = Lot::load(&install, &goth_house(&install), &[3], Frames::default()).unwrap();
+    for _ in 0..60 {
+        lot.step().unwrap();
+    }
+    lot.set_mode(sims_vm::PanelMode::Buy).unwrap();
+    let master = |lot: &Lot, id: u16| {
+        let guid = lot.world().objects[&id].guid;
+        let index = *lot.catalog().by_guid.get(&guid)?;
+        let def = lot.catalog().objects.get(index)?;
+        lot.program()
+            .master_definition(def.resource, def.chunk)
+            .ok()
+            .flatten()
+            .copied()
+    };
+    let mut ids: Vec<u16> = lot.world().objects.keys().copied().collect();
+    ids.sort_unstable();
+    let mut scaled = None;
+    for &id in &ids {
+        let Some(words) = master(&lot, id) else {
+            continue;
+        };
+        let (value, mode) = lot.sell_refund(id).unwrap();
+        let expected = if words[0x4e / 2] != 0 {
+            SellRefund::Full
+        } else {
+            match words[0x8a / 2] {
+                1 | 2 | 3 | 5 | 6 => SellRefund::Scaled,
+                4 => SellRefund::Nothing,
+                _ => SellRefund::Full,
+            }
+        };
+        assert_eq!(mode, expected, "object {id}");
+        if mode == SellRefund::Scaled
+            && value > 2
+            && scaled.is_none()
+            && lot.can_pick_up(id).unwrap()
+            && lot.can_delete(id).unwrap()
+        {
+            scaled = Some((id, value));
+        }
+    }
+    let (id, value) = scaled.expect("a sellable 80 % build object on the Goth lot");
+    let refund = SellRefund::Scaled.refund(value);
+    assert_ne!(refund, value);
+    let funds = lot.world().budget.funds;
+    let held = lot.buy_pick_up(id).unwrap().expect("picked up");
+    assert_eq!(held.budget_category, 7);
+    assert!(lot.buy_sell(&held).unwrap());
+    assert_eq!(lot.world().budget.funds, funds + refund);
+    assert!(lot.buy_undo().unwrap());
+    assert_eq!(lot.world().budget.funds, funds + refund - value);
+    assert!(lot.buy_redo().unwrap());
+    assert_eq!(lot.world().budget.funds, funds + refund);
+}
+
+/// `/` and `?` (`0x486b9e` → `0x486bd7`) move the held object to the next
+/// slot of the surface it sits on that takes it, wrapping, when the surface
+/// has at least two container slots; elsewhere they do nothing.
+#[test]
+fn buy_mode_slash_cycles_the_held_surface_slot() {
+    let Some(install) = install() else {
+        return;
+    };
+    let mut lot = Lot::load(&install, &goth_house(&install), &[3], Frames::default()).unwrap();
+    for _ in 0..60 {
+        lot.step().unwrap();
+    }
+    lot.set_mode(sims_vm::PanelMode::Buy).unwrap();
+    let mut ids: Vec<u16> = lot.world().objects.keys().copied().collect();
+    ids.sort_unstable();
+    let mut tested = false;
+    for &id in &ids {
+        if !lot.can_pick_up(id).unwrap() {
+            continue;
+        }
+        let Some(mut held) = lot.buy_pick_up(id).unwrap() else {
+            continue;
+        };
+        let Some((container, slot)) = held.container else {
+            // Not on a surface: the key does nothing.
+            if !tested {
+                assert!(!lot.buy_cycle_slot(&mut held).unwrap());
+            }
+            lot.buy_cancel(&held).unwrap();
+            continue;
+        };
+        let slots = lot.world().objects[&container].slots.len() - 1;
+        if slots < 2 {
+            assert!(!lot.buy_cycle_slot(&mut held).unwrap());
+            assert_eq!(held.container, Some((container, slot)));
+            lot.buy_cancel(&held).unwrap();
+            continue;
+        }
+        let mut seen = vec![slot];
+        for _ in 0..slots {
+            assert!(lot.buy_cycle_slot(&mut held).unwrap());
+            let (now_in, now_slot) = held.container.expect("still on the surface");
+            assert_eq!(now_in, container);
+            assert!(usize::try_from(now_slot).unwrap() < slots);
+            assert_eq!(lot.world().objects[&held.held].data[2], container as i16);
+            seen.push(now_slot);
+        }
+        // The slots that take the object form one cycle, so a round of at
+        // most `slots` presses comes back to the starting slot.
+        assert!(seen[1..].contains(&slot), "{seen:?}");
+        lot.buy_cancel(&held).unwrap();
+        if seen.iter().any(|&s| s != slot) {
+            // Until it is back, each press moves on to a later slot, wrapping
+            // past the last only once.
+            let back = 1 + seen[1..].iter().position(|&s| s == slot).unwrap();
+            let round = &seen[..=back];
+            assert!(round.windows(2).all(|w| w[0] != w[1]), "{seen:?}");
+            assert_eq!(
+                round.windows(2).filter(|w| w[1] < w[0]).count(),
+                1,
+                "{seen:?}"
+            );
+            tested = true;
+            break;
+        }
+    }
+    assert!(tested, "an object that moves between slots of its surface");
+}
+
 /// Hand Tool guards (`CanPickUp`, `CanDelete`), cancel-move snapback & save,
 /// surface-container move/Undo/Redo with children, depreciation (`0x43219a`),
 /// catalog-strip sell, drag-to-drop vs click-to-pick-up, Shift no-duplicate on
@@ -8437,11 +8573,19 @@ fn buy_mode_hand_tool_guards_depreciation_undo_redo_and_followups() {
             assert!(lot5.buy_move(&mut blocker, [552, 472], 1).unwrap());
             assert!(!lot5.buy_redo().unwrap()); // lamp move refused
             assert!(!lot5.buy_redo().unwrap()); // desk1 sell refused
-            // Expensive item Buy Redo must refuse instead of overdrawing funds!
-            assert!(!lot5.buy_redo().unwrap());
+            // Expensive item Buy Redo charges the price again with no test of
+            // the funds (`0x48be6b` → `0x48bdbd`), overdrawing the household.
+            assert!(lot5.buy_redo().unwrap());
+            assert_eq!(lot5.world().objects[&exp_id].position, [584, 424, 1]);
+            assert_eq!(
+                lot5.world().budget.funds,
+                funds_before_desk_sell - item.price
+            );
+            assert!(lot5.world().budget.funds < 0);
+            // Undo refunds it, restoring the funds the later steps spend.
+            assert!(lot5.buy_undo().unwrap());
             assert!(lot5.world().objects[&exp_id].position[0] < 0);
             assert_eq!(lot5.world().budget.funds, funds_before_desk_sell);
-            assert!(lot5.world().budget.funds >= 0);
             lot5.buy_cancel(&blocker).unwrap();
             tested_overdraw = true;
             break;

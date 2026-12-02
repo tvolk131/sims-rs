@@ -616,9 +616,9 @@ impl Game {
                         return Outcome::redraw();
                     }
                     Ok(None) => {
-                        self.hud.play(crate::hud::ERROR);
-                        let sounds = self.hud.take_sounds();
-                        self.keep_sounds(sounds);
+                        // `0x435315` / `0x43532e` / `0x43542b`: a refused
+                        // pickup only shows its reason (`0x4863ba(code, -1)`),
+                        // with no sound.
                         return Outcome::redraw();
                     }
                     Err(e) => {
@@ -691,9 +691,7 @@ impl Game {
                             return Outcome::redraw();
                         }
                         Ok(None) => {
-                            self.hud.play(crate::hud::ERROR);
-                            let sounds = self.hud.take_sounds();
-                            self.keep_sounds(sounds);
+                            // A refused pickup is silent, as in Buy Mode.
                             return Outcome::redraw();
                         }
                         Err(e) => {
