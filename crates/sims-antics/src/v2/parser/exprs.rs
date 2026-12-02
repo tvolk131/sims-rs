@@ -1,0 +1,542 @@
+//! Expressions: binary, unary, prefix, postfix, calls, primaries, tuples and arrays.
+
+use super::*;
+
+impl Parser {
+    pub(super) fn parse_expr(&mut self) -> Result<V2Expr> {
+        self.parse_bin_expr(1)
+    }
+
+    /// Parses binary expressions using precedence climbing so deeply parenthesized expressions
+    /// do not stack 8 recursive-descent frames per `(` in unoptimized debug builds.
+    fn parse_bin_expr(&mut self, min_prec: u8) -> Result<V2Expr> {
+        let mut lhs = self.parse_unary_expr()?;
+        let mut chain = 0usize;
+        let mut max_prec = u8::MAX;
+        while let Some((op, prec)) = Self::peek_bin_op(&self.peek().kind) {
+            if prec < min_prec || prec > max_prec {
+                break;
+            }
+            let span = self.bump().span;
+            if prec != 3 {
+                chain += 1;
+                if self.depth + chain > MAX_NESTING_DEPTH {
+                    return Err(expr_nesting_err(span));
+                }
+            }
+            let rhs = self.parse_bin_expr(prec + 1)?;
+            lhs = V2Expr::Binary {
+                span,
+                lhs: Box::new(lhs),
+                op,
+                rhs: Box::new(rhs),
+            };
+            // Comparison operators (precedence 3) are non-associative.
+            max_prec = if prec == 3 { 2 } else { prec };
+        }
+        if matches!(&self.peek().kind, TokenKind::Ident(s) if s == "flag_test") {
+            return Err(Error::at(
+                self.span(),
+                "the infix 'flag_test' operator was removed: use 'lhs.has_bit(rhs)' instead",
+            ));
+        }
+        Ok(lhs)
+    }
+
+    fn peek_bin_op(kind: &TokenKind) -> Option<(V2BinOp, u8)> {
+        match kind {
+            TokenKind::OrOr => Some((V2BinOp::Or, 1)),
+            TokenKind::AndAnd => Some((V2BinOp::And, 2)),
+            TokenKind::EqEq => Some((V2BinOp::Eq, 3)),
+            TokenKind::BangEq => Some((V2BinOp::Ne, 3)),
+            TokenKind::Lt => Some((V2BinOp::Lt, 3)),
+            TokenKind::LtEq => Some((V2BinOp::Le, 3)),
+            TokenKind::Gt => Some((V2BinOp::Gt, 3)),
+            TokenKind::GtEq => Some((V2BinOp::Ge, 3)),
+            TokenKind::Pipe => Some((V2BinOp::BitOr, 4)),
+            TokenKind::Caret => Some((V2BinOp::BitXor, 5)),
+            TokenKind::Amp => Some((V2BinOp::BitAnd, 6)),
+            TokenKind::Plus => Some((V2BinOp::Add, 7)),
+            TokenKind::Minus => Some((V2BinOp::Sub, 7)),
+            TokenKind::Star => Some((V2BinOp::Mul, 8)),
+            TokenKind::Slash => Some((V2BinOp::Div, 8)),
+            TokenKind::Percent => Some((V2BinOp::Mod, 8)),
+            _ => None,
+        }
+    }
+
+    /// A prefix-unary expression followed by any number of `as i16` casts. As in Rust, `as`
+    /// binds looser than the prefix operators (`-x as i16` is `(-x) as i16`) and tighter than
+    /// every binary operator.
+    fn parse_unary_expr(&mut self) -> Result<V2Expr> {
+        let mut expr = self.parse_prefix_expr()?;
+        // Each cast nests the expression one level deeper, so it counts toward the limit.
+        let mut casts = 0;
+        while matches!(&self.peek().kind, TokenKind::Ident(s) if s == "as") {
+            let span = self.span();
+            self.bump();
+            self.enter_nesting(span)?;
+            casts += 1;
+            if !self.eat_ident("i16") {
+                return Err(Error::at(
+                    self.span(),
+                    "expected 'i16' after 'as' (only 'as i16' casts are supported; use 'T::from_raw(..)' to build an enum or bitflags value)",
+                ));
+            }
+            // `x as i16 as i16` is `x as i16`: a chain adds one node, however long.
+            if !matches!(
+                expr,
+                V2Expr::Unary {
+                    op: V2UnaryOp::AsI16,
+                    ..
+                }
+            ) {
+                expr = V2Expr::Unary {
+                    span,
+                    op: V2UnaryOp::AsI16,
+                    inner: Box::new(expr),
+                };
+            }
+        }
+        for _ in 0..casts {
+            self.leave_nesting();
+        }
+        Ok(expr)
+    }
+
+    fn parse_prefix_expr(&mut self) -> Result<V2Expr> {
+        let span = self.span();
+        match self.peek().kind {
+            TokenKind::Bang => {
+                self.bump();
+                self.enter_nesting(span)?;
+                let inner = self.parse_prefix_expr();
+                self.leave_nesting();
+                Ok(V2Expr::Unary {
+                    span,
+                    op: V2UnaryOp::Not,
+                    inner: Box::new(inner?),
+                })
+            }
+            TokenKind::Minus => {
+                self.bump();
+                self.enter_nesting(span)?;
+                let inner = self.parse_prefix_expr();
+                self.leave_nesting();
+                Ok(V2Expr::Unary {
+                    span,
+                    op: V2UnaryOp::Neg,
+                    inner: Box::new(inner?),
+                })
+            }
+            TokenKind::Star => {
+                self.bump();
+                self.enter_nesting(span)?;
+                let inner = self.parse_prefix_expr();
+                self.leave_nesting();
+                Ok(V2Expr::Deref {
+                    span,
+                    inner: Box::new(inner?),
+                })
+            }
+            TokenKind::Amp => {
+                self.bump();
+                if !self.eat_ident("mut") {
+                    return Err(Error::at(
+                        span,
+                        "expected '&mut <place>' for mutable reference argument",
+                    ));
+                }
+                self.enter_nesting(span)?;
+                let inner = self.parse_prefix_expr();
+                self.leave_nesting();
+                Ok(V2Expr::MutRef {
+                    span,
+                    inner: Box::new(inner?),
+                })
+            }
+            _ => self.parse_postfix_expr(),
+        }
+    }
+
+    fn parse_turbofish_type_args(&mut self) -> Result<Vec<V2Type>> {
+        self.expect(&TokenKind::ColonColon, "'::'")?;
+        self.expect(&TokenKind::Lt, "'<'")?;
+        let mut types = Vec::new();
+        while !self.eat(&TokenKind::Gt) {
+            types.push(self.parse_type()?);
+            if !self.eat(&TokenKind::Comma) {
+                self.expect(&TokenKind::Gt, "'>'")?;
+                break;
+            }
+        }
+        if types.is_empty() {
+            return Err(Error::at(
+                self.span(),
+                "turbofish '::<...>' requires at least one type argument",
+            ));
+        }
+        Ok(types)
+    }
+
+    fn parse_postfix_expr(&mut self) -> Result<V2Expr> {
+        let mut expr = self.parse_primary_expr()?;
+        let mut chain = 0usize;
+        loop {
+            match self.peek().kind {
+                TokenKind::Dot => {
+                    let span = self.bump().span;
+                    chain += 1;
+                    if self.depth + chain > MAX_NESTING_DEPTH {
+                        return Err(Error::at(
+                            span,
+                            format!(
+                                "expression nesting depth exceeds limit of {MAX_NESTING_DEPTH}"
+                            ),
+                        ));
+                    }
+                    let (field, _) = self.expect_ident("field or method name")?;
+                    if self.peek().kind == TokenKind::ColonColon
+                        && self.peek_at(1).kind == TokenKind::Lt
+                    {
+                        if field == "has_bit" {
+                            return Err(Error::at(
+                                span,
+                                "'.has_bit(bit)' does not take type arguments",
+                            ));
+                        }
+                        let type_args = self.parse_turbofish_type_args()?;
+                        let args = if FLAG_LIST_METHODS.contains(&field.as_str()) {
+                            self.parse_flag_list_args(&field)?
+                        } else {
+                            self.parse_call_args()?
+                        };
+                        expr = V2Expr::MethodCall {
+                            span,
+                            receiver: Box::new(expr),
+                            method: field,
+                            type_args,
+                            args,
+                        };
+                    } else if self.peek().kind == TokenKind::LParen {
+                        let args = if FLAG_LIST_METHODS.contains(&field.as_str()) {
+                            self.parse_flag_list_args(&field)?
+                        } else {
+                            self.parse_call_args()?
+                        };
+                        if field == "has_bit" {
+                            let [arg] = args.as_slice() else {
+                                return Err(Error::at(
+                                    span,
+                                    "'.has_bit(bit)' takes exactly 1 positional argument",
+                                ));
+                            };
+                            expr = V2Expr::Binary {
+                                span,
+                                lhs: Box::new(expr),
+                                op: V2BinOp::FlagTest,
+                                rhs: Box::new(arg.value.clone()),
+                            };
+                        } else {
+                            expr = V2Expr::MethodCall {
+                                span,
+                                receiver: Box::new(expr),
+                                method: field,
+                                type_args: Vec::new(),
+                                args,
+                            };
+                        }
+                    } else if matches!(&expr, V2Expr::Ident(_, w) if w == "world") {
+                        // `world.hour` is the engine global it names: `global[0]`.
+                        let Some(index) = world_global(&field) else {
+                            return Err(unknown_world_global_err(span, &field));
+                        };
+                        expr = V2Expr::Index {
+                            span,
+                            base: Box::new(V2Expr::Ident(span, "global".to_owned())),
+                            index: Box::new(V2Expr::Int(span, i64::from(index))),
+                        };
+                    } else {
+                        expr = V2Expr::Field {
+                            span,
+                            base: Box::new(expr),
+                            field,
+                        };
+                    }
+                }
+                TokenKind::ColonColon if self.peek_at(1).kind == TokenKind::Lt => {
+                    let span = self.span();
+                    chain += 1;
+                    if self.depth + chain > MAX_NESTING_DEPTH {
+                        return Err(Error::at(
+                            span,
+                            format!(
+                                "expression nesting depth exceeds limit of {MAX_NESTING_DEPTH}"
+                            ),
+                        ));
+                    }
+                    let type_args = self.parse_turbofish_type_args()?;
+                    let args = self.parse_call_args()?;
+                    expr = V2Expr::Call {
+                        span,
+                        callee: Box::new(expr),
+                        type_args,
+                        args,
+                    };
+                }
+                TokenKind::LBracket => {
+                    let span = self.bump().span;
+                    chain += 1;
+                    if self.depth + chain > MAX_NESTING_DEPTH {
+                        return Err(Error::at(
+                            span,
+                            format!(
+                                "expression nesting depth exceeds limit of {MAX_NESTING_DEPTH}"
+                            ),
+                        ));
+                    }
+                    self.enter_nesting(span)?;
+                    let index = self.parse_expr();
+                    self.leave_nesting();
+                    let index = index?;
+                    self.expect(&TokenKind::RBracket, "']'")?;
+                    expr = V2Expr::Index {
+                        span,
+                        base: Box::new(expr),
+                        index: Box::new(index),
+                    };
+                }
+                TokenKind::Question => {
+                    let span = self.bump().span;
+                    chain += 1;
+                    if self.depth + chain > MAX_NESTING_DEPTH {
+                        return Err(Error::at(
+                            span,
+                            format!(
+                                "expression nesting depth exceeds limit of {MAX_NESTING_DEPTH}"
+                            ),
+                        ));
+                    }
+                    expr = V2Expr::Try {
+                        span,
+                        inner: Box::new(expr),
+                    };
+                }
+                TokenKind::LParen => {
+                    let span = self.span();
+                    chain += 1;
+                    if self.depth + chain > MAX_NESTING_DEPTH {
+                        return Err(Error::at(
+                            span,
+                            format!(
+                                "expression nesting depth exceeds limit of {MAX_NESTING_DEPTH}"
+                            ),
+                        ));
+                    }
+                    let args = self.parse_call_args()?;
+                    expr = V2Expr::Call {
+                        span,
+                        callee: Box::new(expr),
+                        type_args: Vec::new(),
+                        args,
+                    };
+                }
+                _ => break,
+            }
+        }
+        Ok(expr)
+    }
+
+    /// Parses the `([A, B, ..])` argument of a bitflags list method (`set_all`, `clear_all`,
+    /// `contains_all`, `contains_any`). The list is a parse-level form: each element becomes a
+    /// positional argument of the method call, and `[..]` is accepted nowhere else.
+    fn parse_flag_list_args(&mut self, method: &str) -> Result<Vec<CallArg>> {
+        let open_span = self.expect(&TokenKind::LParen, "'('")?;
+        if self.peek().kind != TokenKind::LBracket {
+            return Err(Error::at(
+                self.span(),
+                format!("'.{method}(...)' takes a bracketed list of flags: '.{method}([A, B])'"),
+            ));
+        }
+        self.bump(); // '['
+        self.enter_nesting(open_span)?;
+        let mut args = Vec::new();
+        let res = loop {
+            if self.eat(&TokenKind::RBracket) {
+                break Ok(());
+            }
+            let aspan = self.span();
+            // The list folds into a union nested one level per flag, so it shares the
+            // nesting limit a written-out union has.
+            if args.len() == MAX_NESTING_DEPTH {
+                break Err(Error::at(
+                    aspan,
+                    format!("'.{method}([..])' lists more than {MAX_NESTING_DEPTH} flags"),
+                ));
+            }
+            match self.parse_expr() {
+                Ok(value) => args.push(CallArg { span: aspan, value }),
+                Err(e) => break Err(e),
+            }
+            if !self.eat(&TokenKind::Comma) {
+                break self.expect(&TokenKind::RBracket, "']'").map(|_| ());
+            }
+        };
+        self.leave_nesting();
+        res?;
+        if self.peek().kind != TokenKind::RParen {
+            return Err(Error::at(
+                self.span(),
+                format!("'.{method}(...)' takes exactly one argument: the list of flags"),
+            ));
+        }
+        self.bump(); // ')'
+        Ok(args)
+    }
+
+    fn parse_call_args(&mut self) -> Result<Vec<CallArg>> {
+        let open_span = self.expect(&TokenKind::LParen, "'('")?;
+        self.enter_nesting(open_span)?;
+        let mut args = Vec::new();
+        let res = loop {
+            if self.eat(&TokenKind::RParen) {
+                break Ok(args);
+            }
+            let aspan = self.span();
+            let parsed = if matches!(&self.peek().kind, TokenKind::Ident(_))
+                && self.peek_at(1).kind == TokenKind::Colon
+            {
+                let name = match &self.peek().kind {
+                    TokenKind::Ident(n) => n.clone(),
+                    _ => unreachable!(),
+                };
+                Err(Error::at(
+                    aspan,
+                    format!(
+                        "named call argument '{name}: ...' is not supported in .antics v2; use positional arguments or a builder method"
+                    ),
+                ))
+            } else if self.peek().kind == TokenKind::LBracket {
+                let bspan = self.bump().span;
+                self.enter_nesting(bspan)?;
+                let arr = self.parse_array_expr(bspan);
+                self.leave_nesting();
+                arr
+            } else if self.eat(&TokenKind::Pipe) {
+                (|| -> Result<V2Expr> {
+                    let (param, _) = self.expect_binding_ident("closure parameter name")?;
+                    self.expect(&TokenKind::Pipe, "'|'")?;
+                    let body = self.parse_block()?;
+                    Ok(V2Expr::Closure {
+                        span: aspan,
+                        param,
+                        body,
+                    })
+                })()
+            } else {
+                self.parse_expr()
+            };
+            match parsed {
+                Ok(value) => args.push(CallArg { span: aspan, value }),
+                Err(e) => break Err(e),
+            }
+            if !self.eat(&TokenKind::Comma) {
+                if let Err(e) = self.expect(&TokenKind::RParen, "')'") {
+                    break Err(e);
+                }
+                break Ok(args);
+            }
+        };
+        self.leave_nesting();
+        res
+    }
+
+    fn parse_primary_expr(&mut self) -> Result<V2Expr> {
+        let tok = self.peek().clone();
+        match tok.kind {
+            TokenKind::Int(v) => {
+                self.bump();
+                Ok(V2Expr::Int(tok.span, v))
+            }
+            TokenKind::Str(s) => {
+                self.bump();
+                Ok(V2Expr::Str(tok.span, s))
+            }
+            TokenKind::Ident(s) => {
+                self.bump();
+                match s.as_str() {
+                    "true" => Ok(V2Expr::Bool(tok.span, true)),
+                    "false" => Ok(V2Expr::Bool(tok.span, false)),
+                    "_" => Err(Error::at(
+                        tok.span,
+                        "'_' is not a value: it only discards one ('let _ = expr;')",
+                    )),
+                    "panic" if self.peek().kind == TokenKind::Bang => Err(Error::at(
+                        tok.span,
+                        "'panic!()' is not a value: it is a statement ('panic!();') or a diverging branch ('else { panic!() }', '_ => panic!(),')",
+                    )),
+                    "match" => self.parse_match_expr(tok.span),
+                    "if" => self.parse_if_expr(tok.span),
+                    _ => {
+                        if self.peek().kind == TokenKind::ColonColon
+                            && self.peek_at(1).kind != TokenKind::Lt
+                        {
+                            let mut segs = vec![s];
+                            while self.peek().kind == TokenKind::ColonColon
+                                && self.peek_at(1).kind != TokenKind::Lt
+                            {
+                                self.bump();
+                                let (seg, _) = self.expect_ident("path segment")?;
+                                segs.push(seg);
+                            }
+                            Ok(V2Expr::Path(tok.span, segs))
+                        } else {
+                            Ok(V2Expr::Ident(tok.span, s))
+                        }
+                    }
+                }
+            }
+            TokenKind::LParen => {
+                self.bump();
+                self.enter_nesting(tok.span)?;
+                let res = self.parse_paren_or_tuple_expr(tok.span);
+                self.leave_nesting();
+                res
+            }
+            other => Err(Error::at(
+                tok.span,
+                format!("expected expression, found {other:?}"),
+            )),
+        }
+    }
+
+    fn parse_paren_or_tuple_expr(&mut self, span: Span) -> Result<V2Expr> {
+        let first = self.parse_expr()?;
+        if self.eat(&TokenKind::Comma) {
+            let mut elems = vec![first];
+            while !self.eat(&TokenKind::RParen) {
+                elems.push(self.parse_expr()?);
+                if !self.eat(&TokenKind::Comma) {
+                    self.expect(&TokenKind::RParen, "')'")?;
+                    break;
+                }
+            }
+            Ok(V2Expr::Tuple(span, elems))
+        } else {
+            self.expect(&TokenKind::RParen, "')'")?;
+            Ok(first)
+        }
+    }
+
+    fn parse_array_expr(&mut self, span: Span) -> Result<V2Expr> {
+        let mut elems = Vec::new();
+        while !self.eat(&TokenKind::RBracket) {
+            elems.push(self.parse_expr()?);
+            if !self.eat(&TokenKind::Comma) {
+                self.expect(&TokenKind::RBracket, "']'")?;
+                break;
+            }
+        }
+        Ok(V2Expr::Array(span, elems))
+    }
+}

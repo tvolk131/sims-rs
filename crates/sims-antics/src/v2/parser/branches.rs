@@ -1,0 +1,508 @@
+//! `if`, `match`, value branches, `panic!`, bare exits and match patterns.
+
+use super::*;
+
+impl Parser {
+    pub(super) fn parse_if_stmt(&mut self, span: Span) -> Result<V2Stmt> {
+        self.bump(); // 'if'
+        // `if let Some(name [: Type]) = expr { .. } [else ..]`. A pattern follows `let`; a
+        // variable named `let` (`if let { .. }`, `if let == 1 { .. }`) is still a condition.
+        let let_some = if self.is_ident("let")
+            && matches!(
+                self.peek_at(1).kind,
+                TokenKind::Ident(_) | TokenKind::LParen
+            ) {
+            self.bump(); // 'let'
+
+            if !self.eat_ident("Some") {
+                return Err(Error::at(
+                    self.span(),
+                    "'if let' takes only the pattern 'Some(name)' ('if let Some(v) = f() { .. }')",
+                ));
+            }
+            self.expect(&TokenKind::LParen, "'('")?;
+            let (name, _) = self.expect_binding_ident("binding name")?;
+            let ty = if self.eat(&TokenKind::Colon) {
+                Some(self.parse_type()?)
+            } else {
+                None
+            };
+            self.expect(&TokenKind::RParen, "')'")?;
+            self.expect(&TokenKind::Assign, "'='")?;
+            Some((name, ty))
+        } else {
+            None
+        };
+        let cond = self.parse_expr()?;
+        let then_body = self.parse_block()?;
+        let else_body = if self.eat_ident("else") {
+            if self.is_ident("if") {
+                let elif_span = self.span();
+                self.enter_nesting(elif_span)?;
+                let elif = self.parse_if_stmt(elif_span);
+                self.leave_nesting();
+                vec![elif?]
+            } else {
+                self.parse_block()?
+            }
+        } else {
+            Vec::new()
+        };
+        if let Some((name, ty)) = let_some {
+            return Ok(V2Stmt::IfLetSome {
+                span,
+                name,
+                ty,
+                init: cond,
+                then_body,
+                else_body,
+            });
+        }
+        Ok(V2Stmt::If {
+            span,
+            cond,
+            then_body,
+            else_body,
+        })
+    }
+
+    /// A match arm's body without braces: a statement (`return x;`), or an expression or
+    /// assignment ended by `,` or by the match's closing `}` (`0 => f(),`, `1 => x = 2,`).
+    fn parse_arm_stmt(&mut self) -> Result<V2Stmt> {
+        let (saved_pos, saved_depth, saved_tails, saved_arm_tails) =
+            (self.pos, self.depth, self.tails.len(), self.arm_tails.len());
+        let stmt_err = match self.parse_stmt() {
+            Ok(s) => {
+                // `_ => f() }`: the last arm's expression ends at the match's `}`.
+                // Only one without ';' is the arm's value (`_ => f() }`).
+                if let V2Stmt::Expr { span, .. } = &s
+                    && self.tails.contains(span)
+                {
+                    self.tails.retain(|t| t != span);
+                    self.arm_tails.push(*span);
+                }
+                let _ = self.eat(&TokenKind::Comma);
+                return Ok(s);
+            }
+            Err(e) => e,
+        };
+        self.pos = saved_pos;
+        self.depth = saved_depth;
+        self.tails.truncate(saved_tails);
+        self.arm_tails.truncate(saved_arm_tails);
+        let short = self.parse_short_arm();
+        // Neither form fits: the statement's diagnostic is the one to report.
+        short.map_err(|_| stmt_err)
+    }
+
+    /// A match arm's short form, ended by `,` or the match's `}`: a bare exit (`1 => break,`,
+    /// `_ => return false,`), an assignment (`1 => x = 2,`, also to a binding named `break` or
+    /// `return`), or an expression (the arm's value). The expression is parsed once.
+    fn parse_short_arm(&mut self) -> Result<V2Stmt> {
+        let span = self.span();
+        let at = (self.pos, self.depth, self.tails.len(), self.arm_tails.len());
+        let restore = |p: &mut Self| {
+            p.pos = at.0;
+            p.depth = at.1;
+            p.tails.truncate(at.2);
+            p.arm_tails.truncate(at.3);
+        };
+        let ends_arm =
+            |p: &mut Self| p.eat(&TokenKind::Comma) || p.peek().kind == TokenKind::RBrace;
+        // A bare exit must end the arm; otherwise the keyword is a binding's name.
+        if self.is_ident("break")
+            || self.is_ident("continue")
+            || self.is_ident("return")
+            || self.is_ident("panic")
+        {
+            if let Ok(Some(exit)) = self.parse_bare_exit()
+                && ends_arm(self)
+            {
+                return Ok(exit);
+            }
+            restore(self);
+        }
+        let lhs = self.parse_expr()?;
+        if let TokenKind::Ident(op) = &self.peek().kind
+            && matches!(op.as_str(), "flag_set" | "flag_clear")
+        {
+            let replacement = if op == "flag_set" {
+                "lhs.set_bit(rhs);"
+            } else {
+                "lhs.clear_bit(rhs);"
+            };
+            return Err(Error::at(
+                self.span(),
+                format!("the infix '{op}' operator was removed: use '{replacement}' instead"),
+            ));
+        }
+        let stmt = if let Some(op) = self.try_eat_assign_op() {
+            let value = self.parse_expr()?;
+            V2Stmt::Assign {
+                span,
+                target: lhs,
+                op,
+                value,
+                pad4: None,
+            }
+        } else if let Some(bit_stmt) = Self::try_bit_assign_stmt(span, &lhs)? {
+            bit_stmt
+        } else {
+            self.arm_tails.push(span);
+            V2Stmt::Expr { span, expr: lhs }
+        };
+        if ends_arm(self) {
+            Ok(stmt)
+        } else {
+            Err(Error::at(
+                self.span(),
+                "expected ',' or '}' after a match arm",
+            ))
+        }
+    }
+
+    pub(super) fn parse_match_stmt(&mut self, span: Span) -> Result<V2Stmt> {
+        self.bump(); // 'match'
+        let scrutinee = self.parse_expr()?;
+        let open_span = self.expect(&TokenKind::LBrace, "'{'")?;
+        self.enter_nesting(open_span)?;
+        let mut arms = Vec::new();
+        let res = loop {
+            if self.eat(&TokenKind::RBrace) {
+                break Ok(arms);
+            }
+            if self.peek().kind == TokenKind::Eof {
+                break Err(Error::at(open_span, "unterminated 'match { ... }' block"));
+            }
+            let arm_span = self.span();
+            let pattern = match self.parse_match_pattern() {
+                Ok(p) => p,
+                Err(e) => break Err(e),
+            };
+            if let Err(e) = self.expect(&TokenKind::FatArrow, "'=>'") {
+                break Err(e);
+            }
+            let body = if self.peek().kind == TokenKind::LBrace {
+                match self.parse_block() {
+                    Ok(b) => {
+                        let _ = self.eat(&TokenKind::Comma);
+                        b
+                    }
+                    Err(e) => break Err(e),
+                }
+            } else {
+                match self.parse_arm_stmt() {
+                    Ok(s) => vec![s],
+                    Err(e) => break Err(e),
+                }
+            };
+            arms.push(MatchArm {
+                span: arm_span,
+                pattern,
+                body,
+            });
+        };
+        self.leave_nesting();
+        let arms = res?;
+        if arms.is_empty() {
+            return Err(Error::at(span, "'match' must have at least one arm"));
+        }
+        Ok(V2Stmt::Match {
+            span,
+            scrutinee,
+            arms,
+        })
+    }
+
+    /// Expression `match s { P => value, ... }` (the `match` keyword is already consumed).
+    pub(super) fn parse_match_expr(&mut self, span: Span) -> Result<V2Expr> {
+        // Entered before the scrutinee, so `match match match ... x {..} {..}` is bounded too. A
+        // match level costs about two expression levels of stack (scrutinee and arm parses), so
+        // it counts twice: the depth budget is sized for the default 2 MiB test-thread stack.
+        self.enter_nesting(span)?;
+        if let Err(e) = self.enter_nesting(span) {
+            self.leave_nesting();
+            return Err(e);
+        }
+        let mut arms = Vec::new();
+        let mut scrutinee = None;
+        let res = (|| {
+            scrutinee = Some(self.parse_expr()?);
+            let open_span = self.expect(&TokenKind::LBrace, "'{'")?;
+            loop {
+                if self.eat(&TokenKind::RBrace) {
+                    return Ok(());
+                }
+                if self.peek().kind == TokenKind::Eof {
+                    return Err(Error::at(
+                        open_span,
+                        "unterminated 'match { ... }' expression",
+                    ));
+                }
+                let arm_span = self.span();
+                let pattern = self.parse_match_pattern()?;
+                self.expect(&TokenKind::FatArrow, "'=>'")?;
+                let braced = self.peek().kind == TokenKind::LBrace;
+                let value = if braced {
+                    self.parse_value_branch()?
+                } else if let Some(stmt) = self.parse_bare_exit()? {
+                    V2Expr::Block {
+                        span: arm_span,
+                        body: vec![stmt],
+                    }
+                } else {
+                    self.parse_expr()?
+                };
+                arms.push(MatchExprArm {
+                    span: arm_span,
+                    pattern,
+                    value,
+                });
+                // A `{ .. }` arm needs no `,` before the next arm (as in Rust).
+                if !self.eat(&TokenKind::Comma) && !braced {
+                    self.expect(&TokenKind::RBrace, "',' or '}'")?;
+                    return Ok(());
+                }
+            }
+        })();
+        self.leave_nesting();
+        self.leave_nesting();
+        res?;
+        let scrutinee = scrutinee.expect("set before the arms parse");
+        if arms.is_empty() {
+            return Err(Error::at(span, "'match' must have at least one arm"));
+        }
+        Ok(V2Expr::Match {
+            span,
+            scrutinee: Box::new(scrutinee),
+            arms,
+        })
+    }
+
+    /// Expression `if c { a } else { b }` (the `if` keyword is already consumed). Like a
+    /// `match` level, it counts twice against the nesting budget.
+    pub(super) fn parse_if_expr(&mut self, span: Span) -> Result<V2Expr> {
+        self.enter_nesting(span)?;
+        if let Err(e) = self.enter_nesting(span) {
+            self.leave_nesting();
+            return Err(e);
+        }
+        let res = (|| {
+            let cond = self.parse_expr()?;
+            let then_value = self.parse_if_expr_branch()?;
+            if !self.eat_ident("else") {
+                return Err(Error::at(
+                    span,
+                    "an 'if' expression needs an 'else' branch (every path yields a value)",
+                ));
+            }
+            let else_value = if self.is_ident("if") {
+                let elif_span = self.bump().span;
+                self.parse_if_expr(elif_span)?
+            } else {
+                self.parse_if_expr_branch()?
+            };
+            Ok(V2Expr::If {
+                span,
+                cond: Box::new(cond),
+                then_value: Box::new(then_value),
+                else_value: Box::new(else_value),
+            })
+        })();
+        self.leave_nesting();
+        self.leave_nesting();
+        res
+    }
+
+    /// One branch of an `if` expression.
+    fn parse_if_expr_branch(&mut self) -> Result<V2Expr> {
+        if self.peek().kind != TokenKind::LBrace {
+            return Err(Error::at(self.span(), "expected '{'"));
+        }
+        self.parse_value_branch()
+    }
+
+    /// `{ value }`, or a diverging block `{ ..; return x; }` (a `V2Expr::Block`, which lowering
+    /// accepts only in a `let` initializer and checks leaves on every path). A block that starts
+    /// with a statement keyword is a block; otherwise a lone expression before `}` is a value.
+    /// Keywords that can name a binding (`loop`, `animate`, ..) are a value when they alone fill
+    /// the braces (`{ loop }`); a statement falls back to a block below.
+    fn parse_value_branch(&mut self) -> Result<V2Expr> {
+        let span = self.span();
+        let (saved_pos, saved_depth, saved_tails, saved_arm_tails) =
+            (self.pos, self.depth, self.tails.len(), self.arm_tails.len());
+        self.expect(&TokenKind::LBrace, "'{'")?;
+        let alone = self.peek_at(1).kind == TokenKind::RBrace;
+        let starts_stmt = matches!(
+            &self.peek().kind,
+            TokenKind::Ident(k) if matches!(k.as_str(), "break" | "continue" | "return")
+                || (!alone && matches!(k.as_str(), "let" | "while" | "loop" | "for"))
+        ) || matches!(
+            self.peek().kind,
+            TokenKind::RawBlock(_) | TokenKind::HashBracket | TokenKind::Label(_)
+        );
+        if !starts_stmt {
+            match self.parse_expr() {
+                Ok(value) if self.eat(&TokenKind::RBrace) => return Ok(value),
+                Ok(_) => {}
+                // Not a lone value: a block of statements (`if a { return 1; } return 2;`)
+                // may still parse; if it does not, the value's error is the one to show.
+                Err(e) => {
+                    self.pos = saved_pos;
+                    self.depth = saved_depth;
+                    self.tails.truncate(saved_tails);
+                    self.arm_tails.truncate(saved_arm_tails);
+                    return match self.parse_block() {
+                        Ok(body) => self.diverging_block(span, body),
+                        Err(_) => Err(e),
+                    };
+                }
+            }
+        }
+        self.pos = saved_pos;
+        self.depth = saved_depth;
+        self.tails.truncate(saved_tails);
+        self.arm_tails.truncate(saved_arm_tails);
+        let body = self.parse_block()?;
+        self.diverging_block(span, body)
+    }
+
+    /// A branch block, which yields no value: one ending in an expression without `;` is
+    /// rejected (blocks that compute a value are not supported).
+    fn diverging_block(&mut self, span: Span, body: Vec<V2Stmt>) -> Result<V2Expr> {
+        if let Some(V2Stmt::Expr { span: tail, .. }) = body.last()
+            && self.tails.contains(tail)
+        {
+            return Err(Error::at(
+                *tail,
+                "a branch value is one expression ('{ expr }'), not a block of statements ending in a value (a block branch must leave: '{ ..; return x; }')",
+            ));
+        }
+        Ok(V2Expr::Block { span, body })
+    }
+
+    /// `panic!()`: the SimAntics error exit (253). The exit carries no message, so arguments
+    /// are refused.
+    pub(super) fn parse_panic_macro(&mut self) -> Result<Option<V2Stmt>> {
+        if !(self.is_ident("panic") && self.peek_at(1).kind == TokenKind::Bang) {
+            return Ok(None);
+        }
+        let span = self.span();
+        self.bump(); // 'panic'
+        self.bump(); // '!'
+        self.expect(&TokenKind::LParen, "'(' after 'panic!'")?;
+        if self.peek().kind != TokenKind::RParen {
+            return Err(Error::at(
+                self.span(),
+                "'panic!()' takes no arguments: the SimAntics error exit (253) carries no message",
+            ));
+        }
+        self.bump(); // ')'
+        Ok(Some(V2Stmt::ReturnError { span, panic: true }))
+    }
+
+    /// A bare `break`, `continue`, `return`, `panic!()` or `return value` as a `match` arm
+    /// (`_ => return false,`), ending before the arm's `,` / `}`.
+    pub(super) fn parse_bare_exit(&mut self) -> Result<Option<V2Stmt>> {
+        let span = self.span();
+        if let Some(stmt) = self.parse_panic_macro()? {
+            return Ok(Some(stmt));
+        }
+        Ok(Some(if self.eat_ident("break") {
+            V2Stmt::Break {
+                span,
+                label: self.parse_jump_label(),
+            }
+        } else if self.eat_ident("continue") {
+            V2Stmt::Continue {
+                span,
+                label: self.parse_jump_label(),
+            }
+        } else if self.eat_ident("return") {
+            if matches!(self.peek().kind, TokenKind::Comma | TokenKind::RBrace) {
+                V2Stmt::Return {
+                    span,
+                    value: None,
+                    bare_error: false,
+                }
+            } else {
+                let bare_error = self.is_ident("error")
+                    && matches!(self.peek_at(1).kind, TokenKind::Comma | TokenKind::RBrace);
+                V2Stmt::Return {
+                    span,
+                    value: Some(self.parse_expr()?),
+                    bare_error,
+                }
+            }
+        } else {
+            return Ok(None);
+        }))
+    }
+
+    /// A match pattern, with `A | B | ..` alternatives.
+    pub(super) fn parse_match_pattern(&mut self) -> Result<MatchPattern> {
+        let span = self.span();
+        let first = self.parse_single_match_pattern()?;
+        if self.peek().kind != TokenKind::Pipe {
+            return Ok(first);
+        }
+        let mut alts = vec![first];
+        while self.eat(&TokenKind::Pipe) {
+            alts.push(self.parse_single_match_pattern()?);
+        }
+        // Identifiers stay: `match dialog(..)` names its buttons (`Yes | Cancel`).
+        if let Some(MatchPattern::Wildcard(s)) =
+            alts.iter().find(|a| matches!(a, MatchPattern::Wildcard(_)))
+        {
+            return Err(Error::at(
+                *s,
+                "'_' cannot be an alternative of an OR-pattern (it would match everything)",
+            ));
+        }
+        Ok(MatchPattern::Or(span, alts))
+    }
+
+    fn parse_single_match_pattern(&mut self) -> Result<MatchPattern> {
+        let span = self.span();
+        match &self.peek().kind {
+            TokenKind::Ident(s) if s == "_" => {
+                self.bump();
+                Ok(MatchPattern::Wildcard(span))
+            }
+            TokenKind::Ident(s) => {
+                let first = s.clone();
+                self.bump();
+                if self.peek().kind == TokenKind::ColonColon {
+                    let mut segs = vec![first];
+                    while self.eat(&TokenKind::ColonColon) {
+                        let (seg, _) = self.expect_ident("pattern path segment")?;
+                        segs.push(seg);
+                    }
+                    Ok(MatchPattern::Path(span, segs))
+                } else {
+                    Ok(MatchPattern::Ident(span, first))
+                }
+            }
+            TokenKind::Int(_) | TokenKind::Minus | TokenKind::Plus => {
+                let val = self.expect_i16("match integer pattern")?;
+                let inclusive = self.eat(&TokenKind::DotDotEq);
+                if !inclusive && !self.eat(&TokenKind::DotDot) {
+                    return Ok(MatchPattern::Int(span, val));
+                }
+                let (hi, hspan) = self.parse_signed_int("range pattern end")?;
+                let hi = if inclusive { hi } else { hi - 1 };
+                let hi = i16::try_from(hi).map_err(|_| {
+                    Error::at(hspan, format!("range pattern end {hi} out of i16 range"))
+                })?;
+                if hi < val {
+                    return Err(Error::at(span, "empty range pattern"));
+                }
+                Ok(MatchPattern::Range(span, val, hi))
+            }
+            other => Err(Error::at(
+                span,
+                format!("expected match pattern, found {other:?}"),
+            )),
+        }
+    }
+}
