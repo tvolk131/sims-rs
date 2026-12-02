@@ -1,0 +1,641 @@
+//! The personality, relationships and zodiac sub-panels, and text placement.
+
+use super::*;
+
+#[test]
+fn the_personality_panel_shows_the_selected_sims_traits() {
+    let mut s = snapshot();
+    s.residents[0].personality = [250, -5, 1500, 0, 999];
+    s.residents[0].zodiac = Some(9);
+    let controls = Controls {
+        expanded: true,
+        panel: Some(Panel::Personality),
+        ..Controls::default()
+    };
+    let items = layout([800, 600], &s, &controls);
+    let panels: Vec<&Item> = items
+        .iter()
+        .filter(|i| matches!(i.kind, Kind::Personality { .. }))
+        .collect();
+    // The subpanel, as the needs' is.
+    assert_eq!(panels.len(), 1);
+    assert_eq!(panels[0].rect, Rect::new(520, 500, 280, 100));
+    assert_eq!(
+        panels[0].kind,
+        Kind::Personality {
+            traits: [250, -5, 1500, 0, 999],
+            zodiac: Some(9),
+            pet: false,
+        }
+    );
+    // Presses go through it; nobody selected, no panel.
+    assert_eq!(press(&items, [700, 520]), None);
+    s.selected = None;
+    let items = layout([800, 600], &s, &controls);
+    assert!(
+        !items
+            .iter()
+            .any(|i| matches!(i.kind, Kind::Personality { .. }))
+    );
+
+    // Drawn with a font whose labels are 0 wide: every bar's label is
+    // 3 wide and its bar starts 3 after, so the 40-pixel bars run from
+    // 159, and 3 more pixels end the bar's gadget at 202.
+    let (empty, full) = ([1, 1, 1], [2, 2, 2]);
+    let mut art = Art::default();
+    art.insert_font(TRAIT_FONT, crate::font::tests::font());
+    art.insert(id::TRAIT_EMPTY, solid(40, 14, empty));
+    art.insert(id::TRAIT_FULL, solid(40, 16, full));
+    let line = art.font(TRAIT_FONT).unwrap().line_height;
+    assert!(line < 14);
+    let mut frame = Frame::new(220, 110, [0; 3]);
+    draw_personality(
+        &mut frame,
+        &art,
+        Rect::new(0, 0, 220, 100),
+        &[250, -5, 1500, 0, 999],
+        false,
+    );
+    // 4 pixels a point: 2, none, 10 (all 40), none, 9.
+    for (n, points) in [2, 0, 10, 0, 9].into_iter().enumerate() {
+        let y = 8 + 18 * n as i32;
+        let row: Vec<_> = (150..210).map(|x| frame.pixel(x, y).unwrap()).collect();
+        let filled = row.iter().filter(|&&p| p == full).count();
+        assert_eq!(filled, 4 * points, "bar {n}");
+        assert_eq!(row[159 - 150], if points > 0 { full } else { empty });
+        assert_eq!(row[158 - 150], [0; 3]);
+        assert_eq!(row[198 - 150], if points == 10 { full } else { empty });
+        assert_eq!(row[199 - 150], [0; 3]);
+        // The empty bar is 14 high from the row's top; the full one,
+        // 16 high, starts a pixel above it (0x5212b2).
+        let top = 8 + 18 * n as i32;
+        let filled = if points > 0 { full } else { [0; 3] };
+        assert_eq!(frame.pixel(159, top - 1), Some(filled), "bar {n}");
+        assert_eq!(frame.pixel(159, top + 14), Some(filled), "bar {n}");
+        assert_eq!(frame.pixel(159, top + 15), Some([0; 3]), "bar {n}");
+        assert_eq!(frame.pixel(198, top + 13), Some(row[198 - 150]));
+        assert_eq!(
+            frame.pixel(198, top - 1),
+            Some(if points == 10 { full } else { [0; 3] })
+        );
+    }
+    // Coordinates at the edge of i32 draw nothing rather than panic.
+    let far = Rect::new(i32::MAX, i32::MAX, 220, 100);
+    draw_personality(&mut frame, &art, far, &[1000; 5], false);
+    let near = Rect::new(i32::MIN, i32::MIN, 220, 100);
+    draw_personality(&mut frame, &art, near, &[1000; 5], false);
+}
+
+#[test]
+fn a_text_box_centres_its_line_by_the_rows_an_a_inks() {
+    // `A` inks rows 0 and 1 of the hanging font's 4-high line: a box
+    // 13 high from 10 puts its top at 10 + (13 - 2) / 2.
+    let font = crate::font::tests::hanging_font();
+    assert_eq!(text_box_y(&font, 10, 13), 15);
+    assert_eq!(text_box_y(&font, 10, 12), 15);
+    // The odd pixel is cut toward zero, not floored: (1 - 2) / 2 is 0.
+    assert_eq!(text_box_y(&font, 10, 1), 10);
+    // Without an `A` glyph its slot is empty, zero high at the line's
+    // top, as the original's table keeps it: 10 + 13 / 2.
+    let without_a = crate::font::tests::without_a();
+    assert_eq!(text_box_y(&without_a, 10, 13), 16);
+}
+
+#[test]
+fn the_relationship_panel_lists_a_page_of_people() {
+    let mut s = snapshot();
+    s.relations = (1..=7)
+        .map(|n| relation(n, 10 * i32::from(n), n <= 2, n % 2 == 1))
+        .collect();
+    let mut controls = Controls {
+        expanded: true,
+        panel: Some(Panel::Relationships),
+        ..Controls::default()
+    };
+    let panel = Rect::new(520, 500, 280, 100);
+    let entries = |items: &[Item]| -> Vec<(Rect, i16)> {
+        items
+            .iter()
+            .filter_map(|i| match &i.kind {
+                Kind::Relation { relation, .. } => Some((i.rect, relation.id)),
+                _ => None,
+            })
+            .collect()
+    };
+    let items = layout([800, 600], &s, &controls);
+    // The title, in the 7-point font at the measured place.
+    assert!(items.iter().any(|i| matches!(
+        &i.kind,
+        Kind::Text { text, size: RELATION_FONT, .. } if text == "Relationships"
+    ) && (i.rect.x, i.rect.y) == (520 + 7, 500 + 2)));
+    // The buttons down the left: everyone chosen, the Superstar one
+    // disabled.
+    let buttons: Vec<_> = items
+        .iter()
+        .filter_map(|i| match i.kind {
+            Kind::Button { id, selected, .. } if (4108..=4111).contains(&id) => {
+                Some((id, i.rect, selected, i.command.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        buttons,
+        [
+            (
+                id::FAMILY,
+                // Under the title, a font-slot-6 line (13) plus one (`0x51dd1d`).
+                panel.offset(3, 14).with_size(20, 20),
+                false,
+                Some(Command::ShowRelations(Relations::Family))
+            ),
+            (
+                id::FRIENDS,
+                panel.offset(2, 35).with_size(20, 20),
+                false,
+                Some(Command::ShowRelations(Relations::Friends))
+            ),
+            (
+                id::STARS,
+                panel.offset(2, 56).with_size(20, 20),
+                false,
+                None
+            ),
+            (
+                id::EVERYONE,
+                panel.offset(2, 77).with_size(20, 20),
+                true,
+                Some(Command::ShowRelations(Relations::Everyone))
+            ),
+        ]
+    );
+    // Five a page, 45 apart from (35, 18); the arrow on.
+    let row = |ids: &[i16]| -> Vec<(Rect, i16)> {
+        ids.iter()
+            .enumerate()
+            .map(|(n, id)| (panel.offset(35 + 45 * n as i32, 18).with_size(45, 90), *id))
+            .collect()
+    };
+    assert_eq!(entries(&items), row(&[1, 2, 3, 4, 5]));
+    let arrows = |items: &[Item]| -> Vec<(i32, Rect, Option<Command>)> {
+        items
+            .iter()
+            .filter_map(|i| match i.kind {
+                Kind::Button { id, .. } if id == id::PAGE_BACK || id == id::PAGE_ON => {
+                    Some((id, i.rect, i.command.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    // The arrows centred below the 13-high line (`0x51ddec`), the
+    // right one 2 in from the panel's edge.
+    let on = (
+        id::PAGE_ON,
+        panel.offset(269, 32).with_size(9, 49),
+        Some(Command::RelationsPage(1)),
+    );
+    let back = (
+        id::PAGE_BACK,
+        panel.offset(24, 32).with_size(9, 49),
+        Some(Command::RelationsPage(0)),
+    );
+    assert_eq!(arrows(&items), std::slice::from_ref(&on));
+    assert_eq!(press(&items, [520 + 270, 540]), on.2.clone());
+    controls.apply(&Command::RelationsPage(1));
+    let items = layout([800, 600], &s, &controls);
+    assert_eq!(entries(&items), row(&[6, 7]));
+    assert_eq!(arrows(&items), std::slice::from_ref(&back));
+    // A page past the end shows the last.
+    controls.relations_page = 9;
+    assert_eq!(entries(&layout([800, 600], &s, &controls)), row(&[6, 7]));
+    // The family's list, and the friends'.
+    controls.apply(&Command::ShowRelations(Relations::Family));
+    let items = layout([800, 600], &s, &controls);
+    assert_eq!(entries(&items), row(&[1, 2]));
+    assert!(arrows(&items).is_empty());
+    controls.relations = Relations::Friends;
+    let items = layout([800, 600], &s, &controls);
+    assert_eq!(entries(&items), row(&[1, 3, 5, 7]));
+    // With the Superstar pack its button can be pressed, and lists
+    // those with fame.
+    s.superstar = true;
+    let items = layout([800, 600], &s, &controls);
+    let stars = items
+        .iter()
+        .find(|i| matches!(i.kind, Kind::Button { id, .. } if id == id::STARS));
+    assert_eq!(
+        stars.and_then(|i| i.command.clone()),
+        Some(Command::ShowRelations(Relations::Stars))
+    );
+    controls.apply(&Command::ShowRelations(Relations::Stars));
+    assert_eq!(entries(&layout([800, 600], &s, &controls)), row(&[4]));
+    s.superstar = false;
+    controls.relations = Relations::Friends;
+    // The pointer on an entry lights it.
+    controls.pointer = Some([520 + 35 + 45 + 10, 540]);
+    let lit: Vec<bool> = layout([800, 600], &s, &controls)
+        .iter()
+        .filter_map(|i| match i.kind {
+            Kind::Relation { lit, .. } => Some(lit),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lit, [false, true, false, false]);
+    // Moving between entries, or off them, changes what is lit, and each
+    // card takes a press to open its Relationships card balloon.
+    let items = layout([800, 600], &s, &controls);
+    let second = lit_relation(&items, controls.pointer).expect("an entry under the pointer");
+    assert!(matches!(
+        items[second].kind,
+        Kind::Relation { lit: true, .. }
+    ));
+    assert_eq!(hovered(&items, controls.pointer), Some(second));
+    assert_eq!(
+        press(&items, controls.pointer.unwrap()),
+        Some(Command::Help(Help::Relation(1)))
+    );
+    let first = lit_relation(&items, Some([520 + 35 + 10, 540]));
+    assert!(first.is_some_and(|n| n != second));
+    assert_eq!(lit_relation(&items, Some([0, 0])), None);
+    // Nobody selected, no panel.
+    s.selected = None;
+    let items = layout([800, 600], &s, &controls);
+    assert!(entries(&items).is_empty());
+    assert!(arrows(&items).is_empty());
+}
+
+#[test]
+fn relationship_bars_lean_from_the_panels_color_to_green_and_red() {
+    // From the original's blend table: none of the lean is the base
+    // (green losing its low bit), all of it the color.
+    assert_eq!(blend565(BAR_BASE, BAR_GREEN, 0), 0x42cb);
+    assert_eq!(blend565(BAR_BASE, BAR_GREEN, 31), BAR_GREEN);
+    assert_eq!(relation_colors(-100, false), ([66, 89, 90], [214, 0, 0]));
+    assert_eq!(relation_colors(0, false), ([33, 146, 74], [140, 40, 41]));
+    assert_eq!(relation_colors(0, true), ([33, 170, 49], [165, 40, 41]));
+    assert_eq!(relation_colors(100, false), ([0, 203, 57], [66, 89, 90]));
+}
+
+#[test]
+fn a_personality_label_is_centred_on_its_bar_by_the_row_under_an_a() {
+    // The hanging font's line is 4 high but its `A` ends at row 2:
+    // on an 8-high bar the label goes (8 - 2) / 2 = 3 down, so the `g`
+    // of "Outgoing" (rows 2 and 3) first inks row 8 + 18 + 3 + 2.
+    let mut art = Art::default();
+    art.insert_font(TRAIT_FONT, crate::font::tests::hanging_font());
+    let bar = |rgb: [u8; 3]| Image {
+        width: 40,
+        height: 8,
+        rgba: [rgb[0], rgb[1], rgb[2], 255].repeat(40 * 8),
+    };
+    art.insert(id::TRAIT_EMPTY, bar([1, 1, 1]));
+    art.insert(id::TRAIT_FULL, bar([2, 2, 2]));
+    let mut frame = Frame::new(220, 110, [0; 3]);
+    draw_personality(&mut frame, &art, Rect::new(0, 0, 220, 100), &[0; 5], false);
+    let top = (0..110)
+        .find(|&y| (0..220).any(|x| frame.pixel(x, y) == Some(LABEL)))
+        .expect("the `g` is drawn");
+    assert_eq!(top, 8 + 18 + 3 + 2);
+}
+
+#[test]
+fn right_aligned_and_centred_text_moves_by_the_fonts_measure() {
+    use crate::font::tests::{digit_font, hanging_font_plus};
+    let solid = |w: u32, h: u32| Image {
+        width: w,
+        height: h,
+        rgba: [1, 1, 1, 255].repeat((w * h) as usize),
+    };
+    // Two fonts with the same advances, one with a `width_extra` of
+    // 1: what is right aligned by the measure (`+0x68`) moves a pixel
+    // left; what is drawn from the left does not.
+    let shifted = |narrow: &[[i32; 2]], by: i32| -> Vec<[i32; 2]> {
+        narrow.iter().map(|&[x, y]| [x - by, y]).collect()
+    };
+    let house = |font| {
+        let mut art = Art::default();
+        art.insert_font(HOUSE_FONT, font);
+        art.insert(id::RATING_EMPTY, solid(40, 14));
+        art.insert(id::TRAIT_FULL, solid(40, 16));
+        let mut frame = Frame::new(220, 110, [0; 3]);
+        let mut s = snapshot();
+        s.house.bathrooms = 1;
+        draw_house(&mut frame, &art, Rect::new(0, 0, 220, 100), &s.house);
+        inked(&frame, 156)
+    };
+    // The facts ("Bathrooms", "Bedrooms": a `B`) and a rating label
+    // ("Furnishings": a `g`).
+    let narrow = house(hanging_font_plus(0));
+    assert!(narrow.iter().any(|&[x, _]| x < 80), "a fact is drawn");
+    assert!(narrow.iter().any(|&[x, _]| x > 80), "a label is drawn");
+    assert_eq!(house(hanging_font_plus(3)), shifted(&narrow, 1));
+    let skills = |font| {
+        let mut art = Art::default();
+        art.insert_font(SKILL_FONT, font);
+        art.insert(id::SKILL_EMPTY, solid(40, 11));
+        art.insert(id::SKILL_FULL, solid(40, 11));
+        let mut frame = Frame::new(220, 110, [0; 3]);
+        let panel = Rect::new(0, 0, 220, 100);
+        draw_skills(&mut frame, &art, panel, &[0; 6], &[0; 6]);
+        inked(&frame, 156)
+    };
+    let narrow = skills(hanging_font_plus(0));
+    assert!(!narrow.is_empty(), "\"Cooking\" and \"Logic\" draw a `g`");
+    assert_eq!(skills(hanging_font_plus(3)), shifted(&narrow, 1));
+    // A relationship's number, "7", centred in the 45-wide box: at
+    // 22 - 1 / 2 = 22 measured 1 wide, at 22 - 2 / 2 = 21 measured 2.
+    let number = |font| {
+        let mut art = Art::default();
+        art.insert_font(RELATION_FONT, font);
+        let relation = Relation {
+            guid: 7,
+            id: 1,
+            daily: 7,
+            lifetime: 0,
+            friends: false,
+            pink_heart: false,
+            red_heart: false,
+            star: false,
+            family: false,
+            ..Relation::default()
+        };
+        let mut frame = Frame::new(60, 120, [0; 3]);
+        let r = Rect::new(0, 10, 45, 90);
+        draw_relation(&mut frame, &art, &Faces::default(), r, &relation, false);
+        (0..45)
+            .find(|&x| frame.pixel(x, 8) == Some(LABEL))
+            .expect("the number is drawn")
+    };
+    assert_eq!(number(digit_font(0)), 22);
+    assert_eq!(number(digit_font(6)), 21);
+}
+
+#[test]
+fn a_relationship_entry_follows_the_originals_edges() {
+    let r = Rect::new(10, 10, 45, 90);
+    let relation = |daily: i32, lifetime: i32| Relation {
+        guid: 7,
+        id: 1,
+        daily,
+        lifetime,
+        friends: false,
+        pink_heart: false,
+        red_heart: true,
+        star: false,
+        family: false,
+        ..Relation::default()
+    };
+    // The face: lifetime plus 100 over the strip's cell width, as the
+    // original divides. With 40-pixel cells (the install's) 0 is the
+    // middle face; with 4-pixel ones, the last.
+    let strip = |cell: u32| {
+        let mut moods = solid(cell * 5, 2, [0; 3]);
+        for face in 0..5 {
+            for x in 0..cell {
+                let i = ((face * cell + x) * 4) as usize;
+                moods.rgba[i..i + 3].copy_from_slice(&[10 * (face as u8 + 1); 3]);
+            }
+        }
+        moods
+    };
+    for (cell, lifetime, face) in [(40, 0, 2), (40, -61, 0), (40, 60, 4), (4, 0, 4)] {
+        let mut faces = Faces::default();
+        faces.insert_moods(7, strip(cell));
+        let mut frame = Frame::new(80, 120, [0; 3]);
+        draw_relation(
+            &mut frame,
+            &Art::default(),
+            &faces,
+            r,
+            &relation(0, lifetime),
+            false,
+        );
+        let x = 10 + (45 - cell as i32) / 2;
+        assert_eq!(
+            frame.pixel(x, 10),
+            Some([10 * (face + 1); 3]),
+            "{cell} {lifetime}"
+        );
+    }
+    // An empty bar still gets its dark line, a pixel left of the bar
+    // (0x5287e9 asks only for room on the right); a full one none.
+    let back = [5; 3];
+    let mut frame = Frame::new(80, 120, back);
+    let faces = Faces::default();
+    draw_relation(
+        &mut frame,
+        &Art::default(),
+        &faces,
+        r,
+        &relation(-97, 100),
+        false,
+    );
+    let (green, red) = relation_colors(100, false);
+    assert_eq!(frame.pixel(11, 10), Some([0; 3]));
+    assert_eq!(frame.pixel(12, 10), Some(red));
+    assert_eq!(frame.pixel(11, 14), Some(back));
+    assert_eq!(frame.pixel(51, 14), Some(green));
+    assert_eq!(frame.pixel(52, 14), Some(back));
+    // A heart without the smiley's art goes where the install's
+    // 9-wide smiley would put it.
+    let mut art = Art::default();
+    art.insert(id::RED_HEART, solid(9, 9, [2, 2, 2]));
+    let mut frame = Frame::new(80, 120, [0; 3]);
+    draw_relation(&mut frame, &art, &faces, r, &relation(0, 0), false);
+    assert_eq!(frame.pixel(23, 18), Some([0; 3]));
+    assert_eq!(frame.pixel(24, 18), Some([2; 3]));
+}
+
+#[test]
+fn a_relationship_entry_shows_the_face_numbers_bars_and_icons() {
+    // Five 4 by 6 faces, each its own color.
+    let mut moods = solid(20, 6, [0; 3]);
+    for face in 0..5u32 {
+        for y in 0..6 {
+            for x in 0..4 {
+                let i = ((y * 20 + face * 4 + x) * 4) as usize;
+                moods.rgba[i..i + 3].copy_from_slice(&[10 * (face as u8 + 1); 3]);
+            }
+        }
+    }
+    let mut faces = Faces::default();
+    faces.insert_moods(7, moods);
+    let mut art = Art::default();
+    art.insert(id::FRIENDS_ICON, solid(9, 9, [1, 1, 1]));
+    art.insert(id::RED_HEART, solid(9, 9, [2, 2, 2]));
+    art.insert(id::PINK_HEART, solid(9, 9, [3, 3, 3]));
+    let r = Rect::new(10, 10, 45, 90);
+    let draw = |relation: &Relation, art: &Art| {
+        let mut frame = Frame::new(80, 120, [0; 3]);
+        draw_relation(&mut frame, art, &faces, r, relation, false);
+        frame
+    };
+    let mut relation = Relation {
+        guid: 7,
+        id: 1,
+        daily: 50,
+        lifetime: 100,
+        friends: true,
+        pink_heart: true,
+        red_heart: true,
+        star: false,
+        family: false,
+        ..Relation::default()
+    };
+    // No font: no numbers, and the bars right under the face.
+    let frame = draw(&relation, &art);
+    // The face for 100 is the last, centred: x 30 to 33.
+    assert_eq!(frame.pixel(30, 10), Some([50; 3]));
+    assert_eq!(frame.pixel(29, 10), Some([0; 3]));
+    let (green, red) = relation_colors(100, false);
+    // The daily bar, 2 high at y 16 from x 12: 30 green, then red,
+    // with the dark line on the last green pixel.
+    assert_eq!(frame.pixel(12, 16), Some(green));
+    assert_eq!(frame.pixel(40, 17), Some(green));
+    assert_eq!(frame.pixel(41, 16), Some([0; 3]));
+    assert_eq!(frame.pixel(42, 16), Some(red));
+    assert_eq!(frame.pixel(51, 17), Some(red));
+    assert_eq!(frame.pixel(52, 16), Some([0; 3]));
+    assert_eq!(frame.pixel(12, 18), Some([0; 3]));
+    // The lifetime bar, 4 high from y 20, all of it green.
+    assert_eq!(frame.pixel(12, 20), Some(green));
+    assert_eq!(frame.pixel(51, 23), Some(green));
+    assert_eq!(frame.pixel(51, 24), Some([0; 3]));
+    // The icons at y 16 + 8 - 2: the smiley, and the red heart 3 on.
+    assert_eq!(frame.pixel(12, 22), Some([1; 3]));
+    assert_eq!(frame.pixel(24, 22), Some([2; 3]));
+    relation.red_heart = false;
+    assert_eq!(draw(&relation, &art).pixel(24, 22), Some([3; 3]));
+    // A font: the number over the face's last two rows, the bars
+    // under it.
+    let font = crate::font::tests::font();
+    let fh = font.line_height;
+    art.insert_font(RELATION_FONT, font);
+    let frame = draw(&relation, &art);
+    let back = rgb565(NUMBER_BACK);
+    assert_eq!(frame.pixel(10, 14), Some(back));
+    assert_eq!(frame.pixel(54, 14 + fh - 1), Some(back));
+    assert_eq!(frame.pixel(30, 13), Some([50; 3]));
+    assert_eq!(frame.pixel(12, 14 + fh), Some(green));
+    assert_eq!(frame.pixel(40, 14 + fh + 8), Some(back));
+    assert_eq!(frame.pixel(11, 14 + fh + 8), Some([0; 3]));
+    // Far coordinates do not overflow.
+    let mut frame = Frame::new(4, 4, [0; 3]);
+    for at in [i32::MAX - 10, i32::MIN + 10] {
+        draw_relation(
+            &mut frame,
+            &art,
+            &faces,
+            Rect::new(at, at, 45, 90),
+            &relation,
+            true,
+        );
+    }
+}
+
+#[test]
+fn the_sign_of_the_zodiac_goes_at_the_panels_bottom_left() {
+    let mut art = Art::default();
+    art.insert_font(ZODIAC_FONT, crate::font::tests::font());
+    let line = art.font(ZODIAC_FONT).unwrap().line_height;
+    // "Aries": only its `A` is in the test font, drawn a pixel in
+    // (its bearing) from 5 in, at 100 - line - 5 down.
+    let mut frame = Frame::new(40, 110, [0; 3]);
+    draw_zodiac(&mut frame, &art, Rect::new(0, 0, 280, 100), 1);
+    let top = 100 - line - 5;
+    assert_eq!(frame.pixel(6, top), Some(LABEL));
+    assert_eq!(frame.pixel(5, top), Some([0; 3]));
+    assert_eq!(frame.pixel(6, top - 1), Some([0; 3]));
+    // Without the font nothing is drawn, and far places do not
+    // overflow.
+    let mut frame = Frame::new(4, 4, [0; 3]);
+    draw_zodiac(&mut frame, &Art::default(), Rect::new(0, 0, 280, 100), 1);
+    assert!(frame.rgb().iter().all(|p| *p == [0; 3]));
+    for at in [i32::MAX - 2, i32::MIN + 2] {
+        draw_zodiac(&mut frame, &art, Rect::new(at, at, 280, 100), 12);
+    }
+}
+
+#[test]
+fn pressing_the_sign_opens_its_balloon_over_the_panel() {
+    let mut s = snapshot();
+    s.residents[0].zodiac = Some(1);
+    let mut controls = Controls {
+        expanded: true,
+        panel: Some(Panel::Personality),
+        ..Controls::default()
+    };
+    let mut art = Art::default();
+    art.insert_font(ZODIAC_FONT, crate::font::tests::font());
+    let line = art.font(ZODIAC_FONT).unwrap().line_height;
+    let texts = Texts::signs(&[], &[], &[]);
+    // Before fit the sign cannot be pressed; after, its name can.
+    let mut items = layout([800, 600], &s, &controls);
+    let bottom_left = [525, 600 - 5 - line];
+    assert_eq!(press(&items, bottom_left), None);
+    fit(&mut items, &art, &texts, &Faces::default());
+    let sign = items
+        .iter()
+        .find(|i| matches!(i.kind, Kind::Sign { .. }))
+        .unwrap();
+    // Only the test font's `A` has width.
+    let width = art.font(ZODIAC_FONT).unwrap().width("Aries");
+    assert_eq!(sign.rect, Rect::new(525, 600 - 5 - line, width, line));
+    let command = press(&items, bottom_left).unwrap();
+    assert_eq!(command, Command::Help(Help::Sign(1)));
+    assert!(!command.changes_simulation());
+
+    // Open, the balloon is the last item, flush right on the strip.
+    controls.apply(&command);
+    assert_eq!(controls.help, Some(Help::Sign(1)));
+    let mut items = layout([800, 600], &s, &controls);
+    fit(&mut items, &art, &texts, &Faces::default());
+    let last = items.last().unwrap();
+    assert!(matches!(last.kind, Kind::Balloon(_)));
+    assert_eq!(last.rect, Rect::new(241, 373, 559, 127));
+    // It takes presses over the lot, and asks for nothing.
+    assert!(covers(&items, [300, 400]));
+    assert_eq!(press(&items, [300, 400]), None);
+    draw(
+        &mut Frame::new(800, 600, [0; 3]),
+        &art,
+        &Faces::default(),
+        &items,
+        &controls,
+    );
+
+    // Another panel closes it; so does pressing the sign again.
+    let mut other = controls;
+    other.apply(&Command::OpenPanel(Panel::Needs));
+    assert_eq!(other.help, None);
+    let mut same = controls;
+    same.apply(&Command::OpenPanel(Panel::Personality));
+    assert_eq!(same.help, Some(Help::Sign(1)));
+    let mut again = controls;
+    again.apply(&command);
+    assert_eq!(again.help, None);
+    // Even another Sim's sign: the panel has one balloon (0x51c025).
+    let mut again = controls;
+    again.apply(&Command::Help(Help::Sign(4)));
+    assert_eq!(again.help, None);
+    again.apply(&Command::Help(Help::Sign(4)));
+    assert_eq!(again.help, Some(Help::Sign(4)));
+    let mut closed = controls;
+    closed.apply(&Command::TogglePanel);
+    assert_eq!(closed.help, None);
+    // A sign outside 1 to 12 does nothing, open or not.
+    for sign in [0, 13] {
+        let mut odd = controls;
+        odd.apply(&Command::Help(Help::Sign(sign)));
+        assert_eq!(odd.help, Some(Help::Sign(1)));
+        odd.help = None;
+        odd.apply(&Command::Help(Help::Sign(sign)));
+        assert_eq!(odd.help, None);
+    }
+    // With another panel showing, no balloon is laid out.
+    let mut elsewhere = controls;
+    elsewhere.panel = Some(Panel::Needs);
+    let items = layout([800, 600], &s, &elsewhere);
+    assert!(!items.iter().any(|i| matches!(i.kind, Kind::Help { .. })));
+}
