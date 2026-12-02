@@ -430,6 +430,10 @@ fn finish_finalize_lift(
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
+    let (text, recompiled, checks) = model.std_rng_idioms(text, (recompiled, checks), cache);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     let (text, recompiled, checks) = model.flip_negations(text, (recompiled, checks), cache);
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
@@ -1959,13 +1963,17 @@ fn reserved_tree_names() -> &'static BTreeSet<&'static str> {
         include_str!("lower/tree.rs"),
         include_str!("lower/trees.rs"),
     ];
-    const STD: [&str; 6] = [
+    const STD: [&str; 10] = [
         include_str!("std/budget.antics"),
         include_str!("std/engine.antics"),
         include_str!("std/flags.antics"),
         include_str!("std/globals.antics"),
         include_str!("std/math.antics"),
         include_str!("std/motives.antics"),
+        include_str!("std/rel.antics"),
+        include_str!("std/rng.antics"),
+        include_str!("std/sim.antics"),
+        include_str!("std/time.antics"),
     ];
     static NAMES: std::sync::OnceLock<BTreeSet<&'static str>> = std::sync::OnceLock::new();
     NAMES.get_or_init(|| {
@@ -2011,6 +2019,10 @@ fn reserved_tree_names() -> &'static BTreeSet<&'static str> {
             "flags",
             "math",
             "motives",
+            "rel",
+            "rng",
+            "sim",
+            "time",
             "tree",
         ]);
         names
@@ -5820,6 +5832,99 @@ fn token_trees(tokens: &[crate::v2::lexer::Token]) -> Vec<Option<u16>> {
 /// `if !(a op b) && c {`), with one comparison inside the parentheses and nothing else at their
 /// top level, as the flipped comparison. `raw { }` bodies are one token, so `.air` is never
 /// touched.
+/// The edit dropping the `locals = N` pin from tree `tree`'s attributes (its
+/// `#[bhav(.., id = N, ..)]` or `#[id(N)]` run, a lone `#[frame(locals = N)]` whole), so a
+/// rewrite that inlines a helper with a local of its own can take one more local slot.
+/// `None` when the tree pins no count or its attributes are not found.
+fn unpin_tree_locals(
+    text: &str,
+    tokens: &[crate::v2::lexer::Token],
+    offsets: &TokenOffsets,
+    tree: u16,
+) -> Option<crate::v2::lint::TextEdit> {
+    use crate::v2::lexer::TokenKind as K;
+    let close_of = |open: usize| -> Option<usize> {
+        let mut nest = 0usize;
+        for (k, t) in tokens.iter().enumerate().skip(open + 1) {
+            match t.kind {
+                K::LBracket | K::HashBracket => nest += 1,
+                K::RBracket if nest == 0 => return Some(k),
+                K::RBracket => nest -= 1,
+                _ => {}
+            }
+        }
+        None
+    };
+    let word = |k: usize, w: &str| matches!(tokens.get(k).map(|t| &t.kind), Some(K::Ident(x)) if x == w);
+    let int = |k: usize| match tokens.get(k).map(|t| &t.kind) {
+        Some(K::Int(n)) => Some(*n),
+        _ => None,
+    };
+    let mut k = 0;
+    while k < tokens.len() {
+        if !matches!(tokens[k].kind, K::HashBracket) {
+            k += 1;
+            continue;
+        }
+        // A run of attributes, one after another.
+        let mut run: Vec<(usize, usize)> = Vec::new();
+        let mut at = k;
+        while matches!(tokens.get(at).map(|t| &t.kind), Some(K::HashBracket)) {
+            let close = close_of(at)?;
+            run.push((at, close));
+            at = close + 1;
+        }
+        k = at;
+        let names_tree = run.iter().any(|&(open, close)| {
+            (word(open + 1, "bhav")
+                && (open + 2..close)
+                    .any(|j| word(j, "id") && matches!(tokens[j + 1].kind, K::Assign) && int(j + 2) == Some(i64::from(tree))))
+                || (word(open + 1, "id") && int(open + 3) == Some(i64::from(tree)))
+        });
+        if !names_tree {
+            continue;
+        }
+        for &(open, close) in &run {
+            for j in open + 1..close.saturating_sub(2) {
+                if !(word(j, "locals") && matches!(tokens[j + 1].kind, K::Assign) && int(j + 2).is_some()) {
+                    continue;
+                }
+                let prev_comma = matches!(tokens[j - 1].kind, K::Comma);
+                let next_comma = j + 3 < close && matches!(tokens[j + 3].kind, K::Comma);
+                let (from, to) = if !prev_comma && !next_comma && word(open + 1, "frame") {
+                    (open, close)
+                } else if prev_comma {
+                    (j - 1, j + 2)
+                } else if next_comma {
+                    (j, j + 3)
+                } else {
+                    (j, j + 2)
+                };
+                let start = offsets.of(&tokens[from])?;
+                // The last token's end: one character for `]` and `,`, the literal for the int.
+                let last = offsets.of(&tokens[to])?;
+                let end = match tokens[to].kind {
+                    K::Int(_) => last + text[last..].find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(text.len() - last),
+                    _ => last + 1,
+                };
+                // A `, ` after a dropped `locals = N,` goes too.
+                let end = if matches!(tokens[to].kind, K::Comma) && text[end..].starts_with(' ') {
+                    end + 1
+                } else {
+                    end
+                };
+                return Some(crate::v2::lint::TextEdit {
+                    start,
+                    end,
+                    replacement: String::new(),
+                });
+            }
+        }
+        return None;
+    }
+    None
+}
+
 fn negated_comparisons(text: &str) -> Vec<Flip> {
     use crate::v2::lexer::{TokenKind as K, tokenize};
     let Ok(tokens) = tokenize(text) else {
@@ -7322,8 +7427,8 @@ impl Model {
     fn lint_spellings(&self, text: String, recompiled: &RecompiledFile) -> String {
         use crate::v2::lint::{
             PREFER_ANIMATE_SHORTHAND, PREFER_METHOD_SYNTAX, PREFER_QUESTION_MARK,
-            PREFER_ROUTE_TO_SHORTHAND, PREFER_SNAP_SHORTHAND, SEPARATE_LET_INIT,
-            UNTYPED_ENGINE_CONSTANT,
+            PREFER_ROUTE_TO_SHORTHAND, PREFER_SNAP_SHORTHAND, PREFER_STD_SIM, PREFER_STD_TIME,
+            SEPARATE_LET_INIT, UNTYPED_ENGINE_CONSTANT,
         };
         self.apply_verified_lint_fixes(
             text,
@@ -7341,6 +7446,8 @@ impl Model {
                                 | PREFER_ANIMATE_SHORTHAND
                                 | PREFER_ROUTE_TO_SHORTHAND
                                 | PREFER_SNAP_SHORTHAND
+                                | PREFER_STD_SIM
+                                | PREFER_STD_TIME
                                 | SEPARATE_LET_INIT
                         )
                     })
@@ -8303,6 +8410,197 @@ impl Model {
             (edited, rebuilt, new_checks, true)
         } else {
             (text, recompiled, checks, false)
+        }
+    }
+
+    /// In behavioral mode, the final `text` with `prefer_std_rng`'s rewrites
+    /// ([`crate::v2::lint::lint_v2_behavioral_idioms`], the rule `lint` shares): a draw into a
+    /// plain local only the next `if` reads is written `if one_in(n)` / `coin_flip()` /
+    /// `chance_percent(p)`. The helper draws into a local of its own, so the bytes differ (and
+    /// the tree's `locals = N` pin goes, so it can take the slot): a rewrite is kept only as
+    /// [`Self::flip_negations`] keeps a flip (never in a tree reported `Identical`, only in a
+    /// tree whose BHAV code proves `Equivalent` or `Identical` before and after, per-tree
+    /// bisection, every tree's reported verdict unchanged), and only if no lint rule reports
+    /// more.
+    fn std_rng_idioms(
+        &self,
+        text: String,
+        (recompiled, checks): (RecompiledFile, BTreeMap<u16, TreeCheck>),
+        cache: &mut TreeCheckCache,
+    ) -> (String, RecompiledFile, BTreeMap<u16, TreeCheck>) {
+        use crate::v2::lexer::tokenize;
+        use crate::v2::lint::{
+            LintFix, PREFER_STD_RNG, apply_fix_plan_raw, lint_v2_behavioral_idioms,
+            lint_v2_source,
+        };
+        if !self.behavioral || !text.contains("random(&mut ") {
+            return (text, recompiled, checks);
+        }
+        let fixes: Vec<LintFix> = lint_v2_behavioral_idioms(&text, "decompiled.antics")
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|d| d.rule == PREFER_STD_RNG)
+            .filter_map(|d| d.fix)
+            .collect();
+        if fixes.is_empty() {
+            return (text, recompiled, checks);
+        }
+        let Ok(tokens) = tokenize(&text) else {
+            return (text, recompiled, checks);
+        };
+        let offsets = TokenOffsets::new(&text);
+        let trees = token_trees(&tokens);
+        let tree_at: BTreeMap<usize, u16> = tokens
+            .iter()
+            .zip(&trees)
+            .filter_map(|(t, tree)| Some((offsets.of(t)?, (*tree)?)))
+            .collect();
+        self.refresh_incremental_base(&text, &recompiled.iff_bytes);
+        let mut by_tree: BTreeMap<u16, Vec<LintFix>> = BTreeMap::new();
+        for fix in fixes {
+            // The test's edit starts at a token of the tree.
+            if let Some(&tree) = fix
+                .edits
+                .iter()
+                .find(|e| !e.replacement.is_empty())
+                .and_then(|e| tree_at.get(&e.start))
+            {
+                by_tree.entry(tree).or_default().push(fix);
+            }
+        }
+        let mut todo: BTreeMap<u16, Vec<Vec<LintFix>>> = BTreeMap::new();
+        for (id, fixes) in by_tree {
+            if matches!(checks.get(&id), Some(TreeCheck::Identical) | None) {
+                continue;
+            }
+            let Some(t) = self.tree(id).filter(|t| t.omitted.is_none()) else {
+                continue;
+            };
+            if matches!(
+                self.check_tree(t, &recompiled, cache),
+                TreeCheck::Equivalent | TreeCheck::Identical
+            ) {
+                todo.insert(id, vec![fixes]);
+            }
+        }
+        if todo.is_empty() {
+            return (text, recompiled, checks);
+        }
+        // The helper's local is one more than a tree may pin: each tree tried drops its pin.
+        let unpins: BTreeMap<u16, LintFix> = todo
+            .keys()
+            .filter_map(|&id| {
+                unpin_tree_locals(&text, &tokens, &offsets, id).map(|e| {
+                    (
+                        id,
+                        LintFix {
+                            edits: vec![e],
+                            imports: Vec::new(),
+                            applicability: crate::v2::lint::Applicability::MachineApplicable,
+                        },
+                    )
+                })
+            })
+            .collect();
+        let apply = |fixes: &[&LintFix], trees: &mut dyn Iterator<Item = u16>| -> Option<String> {
+            let mut all = fixes.to_vec();
+            all.extend(trees.filter_map(|id| unpins.get(&id)));
+            apply_fix_plan_raw(&text, &all).ok().map(|p| p.source)
+        };
+        let lint_counts = |t: &str| -> Option<BTreeMap<&'static str, usize>> {
+            let diags = lint_v2_source(t, "decompiled.antics").ok()?;
+            let mut m = BTreeMap::new();
+            for d in diags {
+                *m.entry(d.rule).or_insert(0) += 1;
+            }
+            Some(m)
+        };
+        let split = |todo: &mut BTreeMap<u16, Vec<Vec<LintFix>>>, id: u16, chunk: Vec<LintFix>| {
+            if chunk.len() > 1 {
+                let mid = chunk.len() / 2;
+                let (a, b) = chunk.split_at(mid);
+                let stack = todo.entry(id).or_default();
+                stack.push(b.to_vec());
+                stack.push(a.to_vec());
+            }
+        };
+        let mut kept: BTreeMap<u16, Vec<LintFix>> = BTreeMap::new();
+        for _ in 0..NEGATION_BUILDS {
+            let mut active: Vec<(u16, Vec<LintFix>)> = Vec::new();
+            let ids: Vec<u16> = todo.keys().copied().collect();
+            for id in ids {
+                if let Some(stack) = todo.get_mut(&id) {
+                    if let Some(chunk) = stack.pop() {
+                        active.push((id, chunk));
+                    }
+                    if stack.is_empty() {
+                        todo.remove(&id);
+                    }
+                }
+            }
+            if active.is_empty() {
+                break;
+            }
+            let mut trial: Vec<&LintFix> = kept.values().flatten().collect();
+            for (_, chunk) in &active {
+                trial.extend(chunk.iter());
+            }
+            let Some(rebuilt) = apply(
+                &trial,
+                &mut kept.keys().chain(active.iter().map(|(id, _)| id)).copied(),
+            )
+            .and_then(|t| self.compile(&t).ok()) else {
+                for (id, chunk) in active {
+                    split(&mut todo, id, chunk);
+                }
+                continue;
+            };
+            for (id, chunk) in active {
+                let ok = self.tree(id).is_some_and(|t| {
+                    matches!(
+                        self.check_tree(t, &rebuilt, cache),
+                        TreeCheck::Equivalent | TreeCheck::Identical
+                    )
+                });
+                if ok {
+                    kept.entry(id).or_default().extend(chunk);
+                } else {
+                    split(&mut todo, id, chunk);
+                }
+            }
+        }
+        let final_fixes: Vec<&LintFix> = kept.values().flatten().collect();
+        if final_fixes.is_empty() {
+            return (text, recompiled, checks);
+        }
+        let Some(edited) = apply(&final_fixes, &mut kept.keys().copied()) else {
+            return (text, recompiled, checks);
+        };
+        let lint_ok = match (lint_counts(&text), lint_counts(&edited)) {
+            (Some(before), Some(after)) => after
+                .iter()
+                .all(|(rule, &n)| n <= before.get(rule).copied().unwrap_or(0)),
+            _ => false,
+        };
+        if !lint_ok {
+            return (text, recompiled, checks);
+        }
+        let Ok(rebuilt) = self.compile(&edited) else {
+            return (text, recompiled, checks);
+        };
+        let (new_checks, _) = self.check_all(&rebuilt, cache);
+        let codes_proven = kept.keys().all(|&id| {
+            self.tree(id).is_some_and(|t| {
+                matches!(
+                    self.check_tree(t, &rebuilt, cache),
+                    TreeCheck::Equivalent | TreeCheck::Identical
+                )
+            })
+        });
+        if new_checks == checks && codes_proven {
+            (edited, rebuilt, new_checks)
+        } else {
+            (text, recompiled, checks)
         }
     }
 

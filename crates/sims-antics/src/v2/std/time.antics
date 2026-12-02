@@ -1,0 +1,52 @@
+// Built-in `std::time`: the clock and sleeping, inlined at each call site like any `pub fn`.
+//
+// One tick is two game seconds (`crates/sims-vm` `tick.rs` adds 2 to the seconds global each
+// tick), so a game minute is 30 ticks and a game hour 1800. The engine keeps the time of day in
+// global 4 (`world.time_of_day`) from the hour (`world.hour`, 0 to 23): night before 6, dawn at 6,
+// day from 7 to 17, dusk at 18 and night again from 19.
+
+/// Ticks in one game minute.
+pub const TICKS_PER_MINUTE = 30;
+
+/// Ticks in one game hour.
+pub const TICKS_PER_HOUR = 1800;
+
+/// Whether it is day: the time of day is 0 (hours 7 to 17). One compare node.
+pub fn is_day() -> bool {
+    world.time_of_day == 0
+}
+
+/// Whether it is dusk: the time of day is 1 (hour 18). One compare node.
+pub fn is_dusk() -> bool {
+    world.time_of_day == 1
+}
+
+/// Whether it is night: the time of day is 2 (hours 19 to 5). One compare node.
+pub fn is_night() -> bool {
+    world.time_of_day == 2
+}
+
+/// Whether it is dawn: the time of day is 3 (hour 6). One compare node.
+pub fn is_dawn() -> bool {
+    world.time_of_day == 3
+}
+
+/// Whether the hour (`world.hour`, 0 to 23) is from `start` to `end`, both included. Two compare
+/// nodes. A range that wraps past midnight (`start > end`) holds no hour: test
+/// `!is_between_hours(end + 1, start - 1)` for one.
+pub fn is_between_hours(start: i16, end: i16) -> bool {
+    world.hour >= start && world.hour <= end
+}
+
+/// Sleeps `minutes` game minutes (`minutes * 30` ticks): three nodes, the product into a local
+/// and the sleep. The product wraps as an `i16`, so more than 1092 minutes wraps: sleep longer in
+/// steps.
+pub fn sleep_minutes(minutes: i16) {
+    sleep(minutes * TICKS_PER_MINUTE);
+}
+
+/// Sleeps `hours` game hours (`hours * 1800` ticks): three nodes, as `sleep_minutes`. The product
+/// wraps as an `i16`, so more than 18 hours wraps: sleep longer in steps.
+pub fn sleep_hours(hours: i16) {
+    sleep(hours * TICKS_PER_HOUR);
+}

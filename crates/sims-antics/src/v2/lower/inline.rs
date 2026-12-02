@@ -326,6 +326,58 @@ impl<'a> TreeLowerer<'a> {
         })
     }
 
+    /// Whether `param` of `decl` (an `Object`) takes a bare `stack_obj` argument by name: the
+    /// helper's body then reads the cursor itself, as the caller would spelling it out, instead of
+    /// a snapshot of it. Only when that is the same object at every read: the body neither
+    /// assigns, borrows nor rebinds the parameter, runs no `raw { }` code or closure, and
+    /// nothing the call runs (the body, an omitted default, any argument) may move the cursor.
+    #[allow(clippy::too_many_arguments)]
+    fn binds_cursor_by_name(
+        &self,
+        module: &str,
+        allow_local: bool,
+        decl: &FnDecl,
+        param: &crate::v2::ast::FnParam,
+        arg: &V2Expr,
+        args: &[&V2Expr],
+        supplied: &[bool],
+    ) -> bool {
+        if param.ty != V2Type::Object
+            || param.is_const
+            || !matches!(arg, V2Expr::Ident(_, n) if n == "stack_obj")
+            || self.lookup_var("stack_obj").is_some()
+        {
+            return false;
+        }
+        let active = self.local_writing_builtins_in(module, allow_local);
+        let name = param.name.as_str();
+        let rebinds_or_opaque = |s: &V2Stmt| match s {
+            V2Stmt::RawAir { .. } => true,
+            V2Stmt::LetUninit { name: n, .. }
+            | V2Stmt::LetSome { name: n, .. }
+            | V2Stmt::IfLetSome { name: n, .. } => n == name,
+            V2Stmt::ForEach { binding, .. } => binding == name,
+            _ => super::specialize::stmt_exprs(s).into_iter().any(|e| {
+                let mut closure = false;
+                super::specialize::visit_expr(e, &mut |x| {
+                    closure |= matches!(x, V2Expr::Closure { .. });
+                });
+                closure
+            }),
+        };
+        if stmts_mutate_or_borrow_ident_in(&decl.body, name, &active)
+            || super::specialize::stmts_any(&decl.body, &rebinds_or_opaque)
+        {
+            return false;
+        }
+        // The body as it would run: its reads of the parameter are reads of the cursor, which
+        // (unlike a snapshot's) do not move it.
+        let mut renamed = decl.clone();
+        let pair = [(param.name.clone(), arg.clone())];
+        super::specialize::subst_stmts(&mut renamed.body, &pair).is_ok()
+            && !self.call_may_retarget_cursor(module, allow_local, &renamed, args, supplied)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn bind_helper_arg(
         &mut self,
@@ -690,6 +742,17 @@ impl<'a> TreeLowerer<'a> {
                 {
                     self.check_self_readable(ident, *ispan)?;
                     Binding::SelfHandle
+                } else if let V2Expr::Ident(_, ident) = arg_expr
+                    && self.is_my_ident(ident)
+                    && !stmts_mutate_or_borrow_ident_in(
+                        &fn_decl.body,
+                        &param.name,
+                        &self.local_writing_builtins_in(fn_mod, is_local_fn),
+                    )
+                {
+                    // The running Sim (`me` where it is one, or a Sim handle): one object for
+                    // the whole frame, so the helper names it as the caller does (`my.` cells).
+                    Binding::SimHandle
                 } else {
                     let (air, ty) = self.lower_value_expr(arg_expr)?;
                     if !ty.is_object_handle() {
@@ -1107,8 +1170,21 @@ impl<'a> TreeLowerer<'a> {
         // `inline_call_stack` (so finite explicit nesting like `f(f(1))` succeeds).
         let mut bound_params: BTreeMap<String, Binding> = BTreeMap::new();
         let arg_values: Vec<&V2Expr> = args.iter().map(|a| &a.value).collect();
+        let mut by_name: Vec<(String, V2Expr)> = Vec::new();
         for (param_idx, arg) in call_order {
             let param = &fn_decl.params[param_idx];
+            if self.binds_cursor_by_name(
+                fn_mod,
+                is_local_fn,
+                fn_decl,
+                param,
+                &arg.value,
+                &arg_values,
+                &supplied,
+            ) {
+                by_name.push((param.name.clone(), arg.value.clone()));
+                continue;
+            }
             let binding = self.bind_helper_arg(
                 fn_mod,
                 is_local_fn,
@@ -1121,6 +1197,17 @@ impl<'a> TreeLowerer<'a> {
             )?;
             bound_params.insert(param.name.clone(), binding);
         }
+
+        // A parameter taken by name is its argument throughout the body.
+        let renamed;
+        let fn_decl = if by_name.is_empty() {
+            fn_decl
+        } else {
+            let mut decl = fn_decl.clone();
+            super::specialize::subst_stmts(&mut decl.body, &by_name)?;
+            renamed = decl;
+            &renamed
+        };
 
         // Register `fqn` on `inline_call_stack` BEFORE evaluating omitted default expressions
         // so recursive default parameters (e.g. `fn f(x: i16 = f())`) trigger cycle/depth detection.

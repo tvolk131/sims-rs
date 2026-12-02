@@ -1,0 +1,51 @@
+// Built-in `std::sim`: person and object predicates, inlined at each call site like any
+// `pub fn`.
+//
+// Each takes the object to test as an `Object`: `stack_obj`, `me` or a Sim handle, a local
+// handle, or `self`. `stack_obj`, `me` and a Sim handle are read in place, so `is_child(stack_obj)`
+// builds the one compare node `stack_obj.age < 18` does; any other handle is copied first, and
+// read through the cursor as every foreign handle is.
+//
+// The person words read here (age, kind, visitor kind) are the person data of a Sim; on an object
+// that is not a person they read its person data all the same, as the engine's own trees do.
+
+use std::flags::ObjectFlags;
+
+/// Whether `who` is a child: its age (person data 58) is under 18. One compare node.
+pub fn is_child(who: Object) -> bool {
+    who.age < 18
+}
+
+/// Whether `who` is an adult: its age (person data 58) is 18 or more. One compare node.
+pub fn is_adult(who: Object) -> bool {
+    who.age >= 18
+}
+
+/// Whether `who` is a pet: its kind (person data 65, `std::engine::PersonKind`) is a dog or a cat
+/// (2 and up), as the engine's family friend count tells people from pets. One compare node.
+pub fn is_pet(who: Object) -> bool {
+    who.kind > 1
+}
+
+/// Whether `who` is a person (a Sim or a pet): its definition's object type (word 9) is
+/// `std::engine::ObjectType::Person` (2). One compare node.
+pub fn is_person(who: Object) -> bool {
+    who.object_type == 2
+}
+
+/// Whether `who` is a visitor: its visitor kind (person data 32) is set (above 0). One compare
+/// node.
+pub fn is_visitor(who: Object) -> bool {
+    who.visitor_kind > 0
+}
+
+/// Whether `who` lives on the lot: its visitor kind (person data 32) is 0. One compare node.
+pub fn is_resident(who: Object) -> bool {
+    who.visitor_kind == 0
+}
+
+/// Whether `who` is hidden: its object flags (data word 8) have `ObjectFlags::Hidden`. One
+/// compare node.
+pub fn is_hidden(who: Object) -> bool {
+    who.flags.contains(ObjectFlags::Hidden)
+}
