@@ -6,7 +6,7 @@ use sims_antics::v2::lint::{
 };
 use sims_antics::v2::{
     DecompileV2Options, PackResolverConfig, compile_v2_source, decompile_iff_to_v2_report,
-    format_v2_source, lint_v2_source,
+    expand_v2_source_to_objects, format_v2_source, lint_v2_source,
 };
 use sims_formats::iff::Iff;
 
@@ -14,6 +14,15 @@ fn compile_ok(src: &str) -> Vec<u8> {
     compile_v2_source("test.antics", src, &PackResolverConfig::default())
         .unwrap_or_else(|e| panic!("expected compile ok, got: {e}\n{src}"))
         .iff_bytes
+}
+
+fn lower_air(src: &str) -> String {
+    expand_v2_source_to_objects("test.antics", src, &PackResolverConfig::default())
+        .unwrap_or_else(|e| panic!("expected lower ok, got: {e}\n{src}"))
+        .into_iter()
+        .next()
+        .expect("at least one object")
+        .air_source
 }
 
 fn compile_err(src: &str) -> String {
@@ -825,6 +834,240 @@ object "Reach Cond Probe" {
         if !ok {
             self.n = 2;
         }
+    }
+}
+"#,
+    );
+}
+
+#[test]
+fn round2_review_p1_and_p2_regressions() {
+    // R2-P1: Animation handler loop joins pre-loop cursor facts (0-event completion) and
+    // rechecks widened cursor facts on a second event iteration.
+    // Case A: zero-event clip skips handler -> `stack_obj` still aliases `&self` after loop.
+    let err_zero_ev = compile_err(
+        r#"
+object "Anim Zero Event Cursor" {
+    guid: 0x7E00_0460;
+    #[bhav(id = 4096)]
+    fn probe(&self, sim: Sim) {
+        let _ = Anim::new(0).play_events(|_ev| {
+            stack_obj = sim;
+        });
+        stack_obj.attr[0] = 1;
+    }
+}
+"#,
+    );
+    assert!(
+        err_zero_ev.contains("&self") || err_zero_ev.contains("immutable"),
+        "expected &self mutability rejection after 0-event anim handler: {err_zero_ev}"
+    );
+
+    // Case B: handler starts with foreign cursor, mutates `stack_obj`, then restores `stack_obj = self`
+    // -> second event iteration would mutate `&self`!
+    let err_second_ev = compile_err(
+        r#"
+object "Anim Second Event Cursor" {
+    guid: 0x7E00_0461;
+    #[bhav(id = 4096)]
+    fn probe(&self, sim: Sim) {
+        stack_obj = sim;
+        Anim::new(1).events(2).play_events(|_ev| {
+            stack_obj.attr[0] = 1;
+            stack_obj = self;
+        });
+    }
+}
+"#,
+    );
+    assert!(
+        err_second_ev.contains("&self") || err_second_ev.contains("immutable"),
+        "expected &self mutability rejection on second event iteration: {err_second_ev}"
+    );
+
+    // R2-P2-1: Relationship initialization analysis across short-circuit `&&`/`||` and stored flags.
+    let lint_has_uninit = |body: &str| {
+        let src = format!(
+            "object \"Rel Init Probe\" {{\n    guid: 0x7E00_0462;\n    #[bhav(id = 4096)]\n    fn probe(&mut self, sim: Sim, ready: bool) -> bool {{\n{body}\n    }}\n}}\n"
+        );
+        lint_v2_source(&src, "rel_init.antics")
+            .expect("lint ok")
+            .iter()
+            .any(|d| d.rule == "uninitialized_local_read")
+    };
+    // Valid: `ready && try_get(&mut x)` guarantees `x` in `then` branch and later `&&` RHS.
+    assert!(
+        !lint_has_uninit(
+            "        let x: i16;\n        if ready && Rel::from_me().try_get(&mut x) && x > 0 {\n            return true;\n        }\n        false"
+        ),
+        "ready && try_get(&mut x) && x > 0 must not warn"
+    );
+    // Valid: `!try_get(&mut x) || x == 0` guarantees `x` on RHS of `||` and after early return.
+    assert!(
+        !lint_has_uninit(
+            "        let x: i16;\n        if !Rel::from_me().try_get(&mut x) || x == 0 {\n            return false;\n        }\n        x > 0"
+        ),
+        "!try_get(&mut x) || x == 0 must not warn"
+    );
+    // Valid: `!ready || !try_get(&mut x)` guarantees `x` on false edge after early return.
+    assert!(
+        !lint_has_uninit(
+            "        let x: i16;\n        if !ready || !Rel::from_me().try_get(&mut x) {\n            return true;\n        }\n        x > 0"
+        ),
+        "!ready || !try_get(&mut x) early return must not warn"
+    );
+    // Valid: stored flag `let ok = Rel::from_me().try_get(&mut x); if ok { return x > 0; }`.
+    assert!(
+        !lint_has_uninit(
+            "        let x: i16;\n        let ok = Rel::from_me().try_get(&mut x);\n        if ok {\n            return x > 0;\n        }\n        false"
+        ),
+        "stored try_get flag guarded by `if ok` must not warn"
+    );
+    // Invalid: `let ok = ready && Rel::from_me().get(&mut x); return x > 0;` skips `get` when `!ready`.
+    assert!(
+        lint_has_uninit(
+            "        let x: i16;\n        let ok = ready && Rel::from_me().get(&mut x);\n        let _ = ok;\n        x > 0"
+        ),
+        "short-circuited RHS Rel::get must warn when read unconditionally"
+    );
+    // Invalid: `try_get(&mut x) || ready` may enter `then` via `ready` with `x` unwritten.
+    assert!(
+        lint_has_uninit(
+            "        let x: i16;\n        if Rel::from_me().try_get(&mut x) || ready {\n            return x > 0;\n        }\n        false"
+        ),
+        "try_get || ready must warn in `then` branch"
+    );
+    // Invalid: mutating `ok` invalidates its tracked write fact.
+    assert!(
+        lint_has_uninit(
+            "        let x: i16;\n        let ok = Rel::from_me().try_get(&mut x);\n        ok = ready;\n        if ok {\n            return x > 0;\n        }\n        false"
+        ),
+        "reassigned flag must not suppress uninitialized_local_read"
+    );
+
+    // R2-P2-2: Animation event writes and closure bodies are conditional.
+    assert!(
+        lint_has_uninit(
+            "        let x: i16;\n        let _ = Anim::new(0).play_events(|_ev| {\n            x = 1;\n        });\n        x > 0"
+        ),
+        "play_events closure write must not suppress uninitialized_local_read"
+    );
+    assert!(
+        lint_has_uninit(
+            "        let x: i16;\n        let _ = Anim::new(1).events(2).step(&mut x);\n        x > 0"
+        ),
+        "Anim::step(&mut x) completion does not guarantee x was written"
+    );
+    assert!(
+        lint_has_uninit(
+            "        let x: i16;\n        if Anim::new(1).events(2).step(&mut x) {\n            return x > 0;\n        }\n        false"
+        ),
+        "Anim::step(&mut x) true branch (completion) leaves x unwritten"
+    );
+    assert!(
+        !lint_has_uninit(
+            "        let x: i16;\n        while !Anim::new(1).events(2).step(&mut x) {\n            if x > 0 {\n                return true;\n            }\n        }\n        false"
+        ),
+        "`while !Anim::step(&mut x)` writes x on every loop iteration"
+    );
+
+    // R2-P2-3: Receiver-taking `#[bhav]` methods named `route_to`/`animate`/`snap` leave bare
+    // `std::prelude` calls reachable while `self.<method>(...)` still calls the BHAV.
+    let air_r2_p2_3 = lower_air(
+        r#"
+object "Method Prelude Coexist" {
+    guid: 0x7E00_0463;
+    #[bhav(id = 4096)]
+    fn route_to(&self, sim: Sim) -> bool {
+        true
+    }
+    #[bhav(id = 4097)]
+    fn animate(&self, sim: Sim) -> bool {
+        true
+    }
+    #[bhav(id = 4098)]
+    fn snap(&self, sim: Sim) -> bool {
+        true
+    }
+    interaction "Use Both" {
+        run(&mut self, sim) {
+            route_to(0)?;
+            animate(1);
+            snap(0)?;
+            let _ = self.route_to(sim);
+            let _ = self.animate(sim);
+            let _ = self.snap(sim);
+        }
+    }
+}
+"#,
+    );
+    assert!(
+        air_r2_p2_3.contains("if route_to(0)"),
+        "bare route_to should call prelude verb:\n{air_r2_p2_3}"
+    );
+    assert!(
+        air_r2_p2_3.contains("animate(clip: 1"),
+        "bare animate should call prelude verb:\n{air_r2_p2_3}"
+    );
+    assert!(
+        air_r2_p2_3.contains("snap("),
+        "bare snap should call prelude verb:\n{air_r2_p2_3}"
+    );
+    assert!(
+        air_r2_p2_3.contains("call 4096")
+            && air_r2_p2_3.contains("call 4097")
+            && air_r2_p2_3.contains("call 4098"),
+        "self.method(...) should still call the receiver-taking BHAVs:\n{air_r2_p2_3}"
+    );
+
+    // R2-P2-4: Two-argument `random(&mut x, n)` works in bool value position.
+    let air_r2_p2_4 = lower_air(
+        r#"
+object "Random Two Arg Value" {
+    guid: 0x7E00_0464;
+    state n: i16;
+    #[bhav(id = 4096)]
+    fn probe(&mut self, sim: Sim) {
+        let x: i16 = 0;
+        let ok: bool = random(&mut x, 5);
+        if ok {
+            self.n = x;
+        }
+    }
+}
+"#,
+    );
+    assert!(
+        air_r2_p2_4.contains("random("),
+        "expected random primitive in bool value position:\n{air_r2_p2_4}"
+    );
+
+    // R2-P2-5: `Rel::legacy()` rejects `.local(...)`, while `Rel::between(stack_obj, param[0]).legacy()`
+    // still compiles.
+    let err_legacy_local = compile_err(
+        r#"
+object "Legacy Rel Local Reject" {
+    guid: 0x7E00_0465;
+    #[bhav(id = 4096, args = 1)]
+    fn probe(&mut self, sim: Sim) {
+        Rel::from_me().local(unknown_var).legacy().get(&mut param[0]);
+    }
+}
+"#,
+    );
+    assert!(
+        err_legacy_local.contains("does not take '.local()'"),
+        "expected Rel::legacy() to reject .local(): {err_legacy_local}"
+    );
+    compile_ok(
+        r#"
+object "Legacy Rel Between Ok" {
+    guid: 0x7E00_0466;
+    #[bhav(id = 4096, args = 2)]
+    fn probe(&mut self, sim: Sim) {
+        Rel::between(stack_obj, param[0]).legacy().get(&mut param[1]);
     }
 }
 "#,

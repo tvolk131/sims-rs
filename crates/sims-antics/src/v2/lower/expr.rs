@@ -1052,7 +1052,10 @@ impl<'a> TreeLowerer<'a> {
                     {
                         return self.lower_distance_to(args, *span);
                     }
+                    let is_random_mut_pair = fname == "random"
+                        && matches!(args.as_slice(), [first, _] if matches!(first.value, V2Expr::MutRef { .. }));
                     if fname == "random"
+                        && !is_random_mut_pair
                         && self
                             .env
                             .lookup_fn(&self.owner_module, fname, self.in_object_scope)
@@ -1066,6 +1069,12 @@ impl<'a> TreeLowerer<'a> {
                         "can_afford" | "debit_funds" | "credit_funds"
                     ) || (matches!(fname.as_str(), "find_best_object" | "expr")
                         && !self.user_callable_named(callee, *span)?)
+                        || (is_random_mut_pair
+                            && self
+                                .env
+                                .lookup_fn(&self.owner_module, fname, self.in_object_scope)
+                                .is_none()
+                            && !self.user_callable_named(callee, *span)?)
                     {
                         let tmp = self.fresh("call");
                         self.line(format!("let {tmp} = 0;"));

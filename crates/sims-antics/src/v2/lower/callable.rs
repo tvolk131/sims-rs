@@ -152,6 +152,19 @@ impl<'a> TreeLowerer<'a> {
                 if self.in_object_scope
                     && let Some(sig) = self.env.trees.get(name)
                 {
+                    // Methods with `&self`/`&mut self` are called via `self.<name>(...)` and
+                    // leave bare `std::prelude` verbs (`animate`, `route_to`, `snap`) reachable.
+                    if !self.inherit_tree
+                        && sig.receiver != SelfReceiver::None
+                        && self
+                            .env
+                            .lookup_fn(&self.owner_module, name, self.in_object_scope)
+                            .is_some_and(|(m, decl, local)| {
+                                !local && m == "std::prelude" && decl.receiver == SelfReceiver::None
+                            })
+                    {
+                        return Ok(None);
+                    }
                     self.check_receiver_call(name, sig.receiver, false, span)?;
                     return Ok(Some(sig.clone()));
                 }

@@ -616,6 +616,8 @@ impl<'a> TreeLowerer<'a> {
             ));
         }
         let (prim, local) = self.format_anim_builder(chain, out_arg)?;
+        let before_loop_stack_self = self.stack_obj_may_be_self;
+        let before_loop_cursor_moved = self.cursor_moved_here;
         self.line(format!("while !{prim} {{"));
         self.em.indent();
         self.push_scope(ScopeFrame {
@@ -631,9 +633,9 @@ impl<'a> TreeLowerer<'a> {
             ..ScopeFrame::block()
         });
         if let Some(name) = event {
-            let binding = match local {
+            let binding = match &local {
                 Some(air_name) => Binding::Local {
-                    air_name,
+                    air_name: air_name.clone(),
                     ty: ValueType::I16,
                 },
                 None => Binding::BhavParam {
@@ -651,6 +653,46 @@ impl<'a> TreeLowerer<'a> {
         self.em.dedent();
         self.line("}".to_owned());
         res.and(pop_res)?;
+        // An animation may complete with zero events (skipping the handler) or fire multiple
+        // events (re-entering the handler with its post-iteration cursor state). Join the
+        // pre-loop cursor facts and recheck widened facts on a second event iteration.
+        self.stack_obj_may_be_self |= before_loop_stack_self;
+        self.cursor_moved_here |= before_loop_cursor_moved;
+        if self.checking_discarded == 0
+            && ((!before_loop_stack_self && self.stack_obj_may_be_self)
+                || (!before_loop_cursor_moved && self.cursor_moved_here))
+        {
+            self.check_discarded(|this| {
+                this.push_scope(ScopeFrame {
+                    cleanups: Vec::new(),
+                    is_loop_body: true,
+                    is_fn_root: false,
+                    is_air_while: true,
+                    owner_defer_id: this.current_defer_id,
+                    cancel_flag: None,
+                    restore_stack_on_break: false,
+                    continue_step: None,
+                    is_handler: true,
+                    ..ScopeFrame::block()
+                });
+                if let Some(name) = event {
+                    let binding = match &local {
+                        Some(air_name) => Binding::Local {
+                            air_name: air_name.clone(),
+                            ty: ValueType::I16,
+                        },
+                        None => Binding::BhavParam {
+                            index: 0,
+                            ty: ValueType::I16,
+                        },
+                    };
+                    this.bind_var(name.to_owned(), binding);
+                }
+                let r_body = this.lower_stmts(body);
+                let r_pop = this.pop_scope_and_run_cleanups();
+                r_body.and(r_pop)
+            })?;
+        }
         self.emit_inline_fn_return_propagation(None)?;
         self.emit_cancel_propagation(None)?;
         Ok(())
@@ -1056,6 +1098,7 @@ impl<'a> TreeLowerer<'a> {
         let mut legacy = false;
         let mut extra_flags_arg: Option<&CallArg> = None;
         let mut local_arg: Option<&CallArg> = other_arg;
+        let mut explicit_local_arg: Option<&CallArg> = None;
         for &(m, args, targs, mspan) in &chain.modifiers {
             reject_type_args(targs, mspan, &format!("Rel::{m}()"))?;
             match m {
@@ -1090,6 +1133,7 @@ impl<'a> TreeLowerer<'a> {
                         unreachable!()
                     };
                     set_once(&mut local_arg, a, mspan, "Rel", "local")?;
+                    explicit_local_arg = Some(a);
                 }
                 other => {
                     return Err(Error::at(
@@ -1182,6 +1226,12 @@ impl<'a> TreeLowerer<'a> {
 
         if legacy {
             // Old Relationship (opcode 24): dir 2/3 always read param[0]; value goes through param[N].
+            if let Some(larg) = explicit_local_arg {
+                return Err(Error::at(
+                    larg.span,
+                    "Rel::legacy() (old_relationship) does not take '.local()'",
+                ));
+            }
             if let Some(oarg) = other_arg {
                 let ok = self.builtin_param_index(&oarg.value)? == Some(0);
                 if !ok {
