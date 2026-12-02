@@ -438,7 +438,7 @@ impl Interpreter<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     //! A synthetic lot, built in memory: no game data. Three rooms, 1 to
     //! 3, joined by three doors of two tiles each: A (10 in room 1, 11 in
     //! room 2), B (12 in room 1, 13 in room 3) and C (14 in room 3, 15 in
@@ -452,12 +452,12 @@ mod tests {
     use sims_sim::Object;
     use std::collections::BTreeMap;
 
-    const PERSON: u16 = 2;
-    const TARGET: u16 = 3;
+    pub(in crate::routing) const PERSON: u16 = 2;
+    pub(in crate::routing) const TARGET: u16 = 3;
     const DOORS: [(u16, u16); 3] = [(10, 11), (12, 13), (14, 15)];
     const GUIDS: [(u32, i16); 3] = [(0x100, 2), (0x200, 4), (0x300, DOOR)];
 
-    fn program() -> Program {
+    pub(in crate::routing) fn program() -> Program {
         let mut libraries = BTreeMap::new();
         for (resource, &(guid, kind)) in GUIDS.iter().enumerate() {
             let mut words = [0; DEFINITION_WORDS];
@@ -502,7 +502,7 @@ mod tests {
         }
     }
 
-    fn catalog() -> Catalog {
+    pub(in crate::routing) fn catalog() -> Catalog {
         Catalog {
             global: 0,
             objects: GUIDS
@@ -571,7 +571,7 @@ mod tests {
         }
     }
 
-    fn world() -> World {
+    pub(in crate::routing) fn world() -> World {
         let mut world = World::empty();
         let mut person = object(PERSON, GUIDS[0].0, 1, 0, 0);
         person.person = Some(Box::new(Person {
