@@ -6,11 +6,16 @@ pub(super) fn decompile_iff_to_v2_report_inner(
     iff: &Iff,
     options: &DecompileV2Options,
 ) -> Result<DecompileV2Report> {
+    // The generated text names argument words `param[N]` until its last pass names them
+    // (`name_param_words`): every build before then accepts them.
+    let _ambient = crate::v2::AmbientParamsGuard::set(true);
     let mut model = Model::build(iff, options)?;
     let mut plan = Plan::initial(&model);
     if !options.validate {
         // No `polish` runs here, so a GUID constant kept for its raw-block step goes.
         let text = clear_unused_guid_consts(&model.generate(&plan).text, &model.guid_consts, &[]);
+        // Unbuilt, so unproven: the names lower as the words do.
+        let text = apply_groups(&text, &params::param_word_groups(&text));
         let source = format_v2_source(&text)?;
         let trees = model
             .trees
@@ -198,7 +203,19 @@ pub(super) fn finish_finalize_lift(
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
+    let (text, recompiled, checks) = model.const_slot_params(text, (recompiled, checks), cache);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    let (text, recompiled, checks) = model.demote_scratch_params(text, (recompiled, checks), cache);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     let (text, recompiled, checks) = model.if_same_collapses(text, (recompiled, checks), cache);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    let (text, recompiled, checks) = model.needless_ifs(text, (recompiled, checks), cache);
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
@@ -218,24 +235,30 @@ pub(super) fn finish_finalize_lift(
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
+    let text = model.name_param_words(text, &recompiled.iff_bytes);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     // Final full-file compile + full-file verify check: unconditionally verify the exact emitted
     // source via an end-to-end full build (even when only byte-checked polish/lint passes edited
     // `text` after a prior full compile) and fail loudly instead of emitting uncompilable output.
     drop(checks);
     drop(recompiled);
-    let recompiled = model
-        .compile_full_unchecked(&text)
-        .map_err(|err| match err {
-            Failure::Budget => Error::new("trial build budget exhausted"),
-            Failure::V2 { line, message } => Error::new(format!(
-                "final full-file compile check failed{}: {message}",
-                line.map(|l| format!(" at line {l}")).unwrap_or_default()
-            )),
-            Failure::Air { tree, message } => Error::new(format!(
-                "final full-file .air compile check failed{}: {message}",
-                tree.map(|t| format!(" in tree {t}")).unwrap_or_default()
-            )),
-        })?;
+    // Built as the user's file is: an ambient `param[N]` left outside `raw { }` fails it.
+    let strict_params = crate::v2::AmbientParamsGuard::set(false);
+    let recompiled = model.compile_full_unchecked(&text);
+    drop(strict_params);
+    let recompiled = recompiled.map_err(|err| match err {
+        Failure::Budget => Error::new("trial build budget exhausted"),
+        Failure::V2 { line, message } => Error::new(format!(
+            "final full-file compile check failed{}: {message}",
+            line.map(|l| format!(" at line {l}")).unwrap_or_default()
+        )),
+        Failure::Air { tree, message } => Error::new(format!(
+            "final full-file .air compile check failed{}: {message}",
+            tree.map(|t| format!(" in tree {t}")).unwrap_or_default()
+        )),
+    })?;
     let (mut checks, _) = model.check_all(&recompiled, cache);
     let source = format_v2_source(&text)?;
     let mut trees: Vec<DecompiledTree> = model

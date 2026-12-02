@@ -163,10 +163,11 @@ fn set_to_next_writes_locals_params_and_temps() {
     guid: 0x7E00_0153;
     #[bhav(id = 4300, args = 4, locals = 1)]
     fn count(&mut self) {
+        #[param(1)] let mut p1: i16;
         while SetToNext::person().step(&mut temp[2]) {
             temp[3] += 1;
         }
-        if SetToNext::non_person().step(&mut param[1]) {
+        if SetToNext::non_person().step(&mut p1) {
             temp[4] = 1;
         }
     }
@@ -177,7 +178,7 @@ fn set_to_next_writes_locals_params_and_temps() {
             &lifted,
             &[
                 "while SetToNext::person().step(&mut temp[2]) {",
-                "SetToNext::non_person().step(&mut param[1])",
+                "SetToNext::non_person().step(&mut param_1)",
             ],
         );
         lacks(&lifted, &["raw"]);

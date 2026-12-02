@@ -215,7 +215,7 @@ fn scope_cells_get_their_names() {
             0x0311,
             ", args = 2, locals = 0",
             "scope(22, 1) := temp[2];",
-            "stack_obj.attr[param[1]] = temp[2];",
+            "stack_obj.attr[p1] = temp[2];",
         ),
         (
             0x0312,

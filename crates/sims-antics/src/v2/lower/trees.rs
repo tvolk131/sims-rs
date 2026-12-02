@@ -231,11 +231,14 @@ pub(super) fn lower_standalone_tree(
     for p in &sig.params {
         match p.slot {
             AbiParamSlot::Positional => {
+                ctx.positional_params
+                    .insert(positional, (p.name.clone(), p.is_mut));
                 ctx.bind_var(
                     p.name.clone(),
                     Binding::BhavParam {
                         index: positional,
                         ty: p.ty.clone(),
+                        mutable: p.is_mut,
                     },
                 );
                 positional += 1;
@@ -532,6 +535,7 @@ pub(super) fn emit_guard_tree(
     }
     match &guard.kind {
         GuardBody::Expr(expr) => {
+            ctx.reject_ambient_param_exprs(&[expr])?;
             ctx.emit_return_bool_expr(expr)?;
         }
         GuardBody::Block(stmts) => {

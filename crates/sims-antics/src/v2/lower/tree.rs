@@ -55,6 +55,7 @@ impl<'a> TreeLowerer<'a> {
             checking_discarded: 0,
             checking_dead: 0,
             frame_args: 0,
+            positional_params: BTreeMap::new(),
             pin_span: None,
             raw_span: None,
             raw_declared: BTreeSet::new(),
@@ -78,7 +79,7 @@ impl<'a> TreeLowerer<'a> {
             staged_in_place: false,
             temp_loops: 0,
             fixed_entry: false,
-            param_words_used: 0,
+            param_words_used: std::cell::Cell::new(0),
             frame_locals: None,
             frame_format: None,
             event_local: None,
@@ -434,11 +435,13 @@ impl<'a> TreeLowerer<'a> {
                     ),
                 )
             })?;
+        self.positional_params.insert(idx, (name.to_owned(), false));
         self.bind_var(
             name.to_owned(),
             Binding::BhavParam {
                 index: idx,
                 ty: vty,
+                mutable: false,
             },
         );
         Ok(())
@@ -655,6 +658,11 @@ impl<'a> TreeLowerer<'a> {
                     {
                         return true;
                     }
+                    Some(Binding::BhavParam { index, .. })
+                        if self.self_alias_locals.contains(&format!("param[{index}]")) =>
+                    {
+                        return true;
+                    }
                     _ => {}
                 }
                 if !self.inherit_tree
@@ -673,6 +681,21 @@ impl<'a> TreeLowerer<'a> {
                 false
             }
             V2Expr::Field { base, field, .. } if field == "id" => self.expr_may_alias_self(base),
+            // `*dest` in an inline helper reads the caller's word `dest` refers to.
+            V2Expr::Deref { inner, .. } => match inner.as_ref() {
+                V2Expr::Ident(_, name) => match self.lookup_var(name) {
+                    Some(Binding::MutRef {
+                        target: LValue::Direct { air, .. },
+                    }) => {
+                        self.local_air_name_is_self_alias(air)
+                            || (!self.inherit_tree
+                                && air == "stack_obj"
+                                && self.stack_obj_may_be_self)
+                    }
+                    _ => self.expr_may_alias_self(inner),
+                },
+                _ => self.expr_may_alias_self(inner),
+            },
             V2Expr::Index { base, index, .. }
                 if matches!(base.as_ref(), V2Expr::Field { field, .. } if field == "data")
                     && self.eval_const_i16(index).is_ok_and(|k| k == 11) =>
@@ -682,7 +705,7 @@ impl<'a> TreeLowerer<'a> {
                 };
                 self.expr_may_alias_self(obj)
             }
-            V2Expr::Index { base, index, .. } if matches!(base.as_ref(), V2Expr::Ident(_, b) if (b == "temp" || b == "local") && self.lookup_var(b).is_none()) =>
+            V2Expr::Index { base, index, .. } if matches!(base.as_ref(), V2Expr::Ident(_, b) if (b == "temp" || b == "local" || b == "param") && self.lookup_var(b).is_none()) =>
             {
                 let V2Expr::Ident(_, b) = base.as_ref() else {
                     unreachable!()
@@ -749,6 +772,11 @@ impl<'a> TreeLowerer<'a> {
                 Binding::Local { air_name, .. } | Binding::ForeignObject { air_name },
             ) = self.lookup_var(root)
                 && self.self_alias_locals.contains(air_name)
+            {
+                self.inherit_mutates_me = true;
+                self.inherit_mutates_stack_obj = true;
+            } else if let Some(Binding::BhavParam { index, .. }) = self.lookup_var(root)
+                && self.self_alias_locals.contains(&format!("param[{index}]"))
             {
                 self.inherit_mutates_me = true;
                 self.inherit_mutates_stack_obj = true;
@@ -903,8 +931,15 @@ impl<'a> TreeLowerer<'a> {
         }
     }
 
+    /// Notes that the tree names argument word `index` (see `param_words_used`).
+    pub(super) fn note_param_word(&self, index: usize) {
+        self.param_words_used
+            .set(self.param_words_used.get().max(index + 1));
+    }
+
     /// The `.air` operand holding an object-handle binding (`ObjectId`/typed locals, params, and
     /// `Object` helper params), plus whether it may be a Sim (only untyped handles may).
+    /// A parameter's word counts among the words the tree names.
     pub(super) fn object_handle_air(&self, name: &str) -> Option<(String, bool)> {
         // `stack_obj` is the frame's stack object (it cannot be bound as a name).
         if name == "stack_obj" {
@@ -914,7 +949,8 @@ impl<'a> TreeLowerer<'a> {
             Binding::Local { air_name, ty } if ty.is_object_handle() => {
                 Some((air_name.clone(), *ty == ValueType::ObjectId))
             }
-            Binding::BhavParam { index, ty } if ty.is_object_handle() => {
+            Binding::BhavParam { index, ty, .. } if ty.is_object_handle() => {
+                self.note_param_word(*index);
                 Some((format!("param[{index}]"), *ty == ValueType::ObjectId))
             }
             Binding::ForeignObject { air_name } => Some((air_name.clone(), true)),
@@ -986,15 +1022,35 @@ impl<'a> TreeLowerer<'a> {
                     if r == "neighborhood" && self.lookup_var(r).is_none()))
     }
 
-    /// Whether `base[index]` is `stack_obj.attr[param[N]]` (scope 22) with a constant `N` and
-    /// `param` naming no binding.
+    /// Whether `base[index]` is `stack_obj.attr[param[N]]` (scope 22): the index is a word of
+    /// the frame's parameters ([`Self::param_word_index`]).
     pub(super) fn is_param_attr_place(&self, base: &V2Expr, index: &V2Expr) -> bool {
         matches!(base, V2Expr::Field { base: root, field, .. }
             if field == "attr" && matches!(root.as_ref(), V2Expr::Ident(_, r) if r == "stack_obj"))
-            && matches!(index, V2Expr::Index { base: p, index: n, .. }
-                if matches!(p.as_ref(), V2Expr::Ident(_, p) if p == "param")
-                    && self.lookup_var("param").is_none()
-                    && self.eval_const_i16(n).is_ok())
+            && self.param_word_index(index).is_some()
+    }
+
+    /// The parameter word `expr` names: `param[N]` with a constant `N` (and `param` naming no
+    /// binding), or an `i16` name bound to one (a tree's parameter, a `#[param(N)]` binding).
+    /// The index of an ambient `param[N]` is not range-checked here.
+    pub(super) fn param_word_index(&self, expr: &V2Expr) -> Option<i64> {
+        match expr {
+            V2Expr::Ident(_, name) => match self.lookup_var(name) {
+                Some(Binding::BhavParam {
+                    index,
+                    ty: ValueType::I16,
+                    ..
+                }) => i64::try_from(*index).ok(),
+                _ => None,
+            },
+            V2Expr::Index { base, index, .. }
+                if matches!(base.as_ref(), V2Expr::Ident(_, p) if p == "param")
+                    && self.lookup_var("param").is_none() =>
+            {
+                self.eval_const_i16(index).ok().map(i64::from)
+            }
+            _ => None,
+        }
     }
 
     /// `obj.sprite_flags[i]`: scope 27 reads the stack object's dynamic-sprite flag whose index

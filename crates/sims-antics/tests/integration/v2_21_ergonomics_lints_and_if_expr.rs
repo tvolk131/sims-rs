@@ -392,11 +392,21 @@ fn twin_branches_are_reported_with_help_by_the_condition_s_purity() {
         "    #[bhav(id = 4300)]\n    fn work(&mut self) {\n        stack_obj = 0;\n        if stack_obj.attr[0] == 0 {\n            self.m = 1;\n        } else {\n            self.m = 1;\n        }\n    }",
     );
     let faulting = lint(&faulting);
-    assert_eq!(
-        of_rule(&faulting, IF_SAME_THEN_ELSE)[0].help,
-        found[0].help,
+    let faulting_help = &of_rule(&faulting, IF_SAME_THEN_ELSE)[0].help;
+    assert_ne!(
+        faulting_help,
+        &of_rule(&lint(&pure), IF_SAME_THEN_ELSE)[0].help,
         "{faulting:#?}"
     );
+    // A call's test runs for its effects: the help keeps it as `let _ = call;` (v2.22).
+    assert!(
+        found[0]
+            .help
+            .as_deref()
+            .is_some_and(|h| h.contains("let _ = self.ready();")),
+        "{found:#?}"
+    );
+    assert_ne!(faulting_help, &found[0].help, "{faulting:#?}");
     // `--fix` never touches it.
     assert_eq!(fix(&pure), pure);
 }

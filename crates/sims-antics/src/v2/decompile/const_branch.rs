@@ -137,6 +137,16 @@ fn anti_unify_bodies(bodies: &[&[String]], syms: &BranchSymbols) -> Option<AntiU
             if next == Some("=>") && has_bool_or_str {
                 return None;
             }
+            // An argument word keeps its literal index: the last lift pass names each word
+            // (`param[N]` outside `raw { }` does not build), which a word picked by a
+            // constant would not allow.
+            if prev == Some("[")
+                && ui >= 2
+                && &arm0_line[arm0_units[ui - 2].range.clone()] == "param"
+                && (ui < 3 || !matches!(&arm0_line[arm0_units[ui - 3].range.clone()], "." | "::"))
+            {
+                return None;
+            }
             // Do not hide a literal `attr[N]` index on a foreign receiver (`stack_obj.attr[N]`)
             // when the object has an unreferenced `#[slot(N)] state` whose lint cleanliness
             // depends on that literal token (lint only credits specialized `self`/`me` attrs).

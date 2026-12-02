@@ -68,8 +68,8 @@ const PROBE: &str = r#"object "Runner Probe" {
     }
 
     #[bhav(id = 4404, label = "Look", args = 1)]
-    fn look(&mut self) {
-        self.seen = param[0];
+    fn look(&mut self, seen: i16) {
+        self.seen = seen;
     }
 
     #[bhav(id = 4405, label = "Pay")]

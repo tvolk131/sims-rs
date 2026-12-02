@@ -148,7 +148,7 @@ fn set_to_next_dest_writes_the_next_cursor() {
 #[test]
 fn set_to_next_dest_into_param_and_temp_is_no_local() {
     let source = obj(
-        "    #[bhav(label = \"Probe\", args = 2)] fn probe(&mut self) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        if SetToNext::part().step(&mut param[1]) {\n            self.level = 1;\n        }\n        SetToNext::neighbor().step(&mut temp[2]);\n    }",
+        "    #[bhav(label = \"Probe\", args = 2)] fn probe(&mut self, _a: i16, mut b: i16) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        if SetToNext::part().step(&mut b) {\n            self.level = 1;\n        }\n        SetToNext::neighbor().step(&mut temp[2]);\n    }",
     );
     assert!(compiles(&source));
     clean(&source);

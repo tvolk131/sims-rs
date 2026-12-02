@@ -683,7 +683,7 @@ object "Discard Closure Cursor Probe" {
     );
 
     // P2-1: `Rel::legacy().get(&mut score)` rejects immutable named BHAV parameter `score`, while
-    // `Rel::legacy().get(&mut param[0])` compiles cleanly.
+    // the same call on `mut score` compiles cleanly.
     let err_p2_1 = compile_err(
         r#"
 object "Legacy Rel Param Mut" {
@@ -696,7 +696,7 @@ object "Legacy Rel Param Mut" {
 "#,
     );
     assert!(
-        err_p2_1.contains("immutable") && err_p2_1.contains("&mut param[0]"),
+        err_p2_1.contains("immutable") && err_p2_1.contains("mut score"),
         "expected immutable named param refusal, got: {err_p2_1}"
     );
     compile_ok(
@@ -704,8 +704,8 @@ object "Legacy Rel Param Mut" {
 object "Legacy Rel Explicit Param" {
     guid: 0x7E00_0458;
     #[bhav(id = 4096)]
-    fn probe(&mut self, sim: Sim, score: i16) {
-        Rel::from_me().legacy().get(&mut param[0]);
+    fn probe(&mut self, sim: Sim, mut score: i16) {
+        Rel::from_me().legacy().get(&mut score);
     }
 }
 "#,
@@ -1049,15 +1049,15 @@ object "Random Two Arg Value" {
         "expected random primitive in bool value position:\n{air_r2_p2_4}"
     );
 
-    // R2-P2-5: `Rel::legacy()` rejects `.local(...)`, while `Rel::between(stack_obj, param[0]).legacy()`
+    // R2-P2-5: `Rel::legacy()` rejects `.local(...)`, while `Rel::between(stack_obj, who).legacy()`
     // still compiles.
     let err_legacy_local = compile_err(
         r#"
 object "Legacy Rel Local Reject" {
     guid: 0x7E00_0465;
     #[bhav(id = 4096, args = 1)]
-    fn probe(&mut self, sim: Sim) {
-        Rel::from_me().local(unknown_var).legacy().get(&mut param[0]);
+    fn probe(&mut self, sim: Sim, mut out: i16) {
+        Rel::from_me().local(unknown_var).legacy().get(&mut out);
     }
 }
 "#,
@@ -1071,8 +1071,8 @@ object "Legacy Rel Local Reject" {
 object "Legacy Rel Between Ok" {
     guid: 0x7E00_0466;
     #[bhav(id = 4096, args = 2)]
-    fn probe(&mut self, sim: Sim) {
-        Rel::between(stack_obj, param[0]).legacy().get(&mut param[1]);
+    fn probe(&mut self, sim: Sim, who: i16, mut out: i16) {
+        Rel::between(stack_obj, who).legacy().get(&mut out);
     }
 }
 "#,

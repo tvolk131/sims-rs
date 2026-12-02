@@ -196,7 +196,15 @@ fn behavioral_arguments_are_named_where_only_read() {
     let strict = lift(source, false);
     has(
         &strict,
-        &["fn pick(&self) {", "temp[0] = param[1];", "param[0] += 1;"],
+        &[
+            "fn pick(&self) {",
+            // v2.22: a word outside `raw { }` is named (`#[param(k)]`), its number the
+            // attribute's.
+            "#[param(1)] let param_1: i16;",
+            "temp[0] = param_1;",
+            "#[param(0)] let mut param_0: i16;",
+            "param_0 += 1;",
+        ],
     );
     let behavioral = lift(source, true);
     has(
@@ -206,17 +214,17 @@ fn behavioral_arguments_are_named_where_only_read() {
             "temp[0] = p1;",
             // An argument the tree writes keeps its number.
             "fn bump(&self) {",
-            "param[0] += 1;",
-            "temp[0] = param[0];",
+            "param_0 += 1;",
+            "temp[0] = param_0;",
         ],
     );
-    lacks(&behavioral, &["param[1]"]);
+    lacks(&behavioral, &["param[1]", "param_1"]);
     same_bytes_as(
         &behavioral,
-        &[
-            ("fn pick(&self, _p0: i16, p1: i16) {", "fn pick(&self) {"),
-            ("p1", "param[1]"),
-        ],
+        &[(
+            "fn pick(&self, _p0: i16, p1: i16) {",
+            "fn pick(&self) {\n#[param(1)] let p1: i16;",
+        )],
     );
 }
 
@@ -272,7 +280,7 @@ fn raw_code_keeps_its_own_syntax() {
         return temp[2] == 3;
     }
 }"#;
-    for (lifted, p) in lift_both(source).iter().zip(["param[0]", "p0"]) {
+    for (lifted, p) in lift_both(source).iter().zip(["param_0", "p0"]) {
         // The raw blocks are `.air`, left as they are.
         has(
             lifted,
@@ -305,45 +313,50 @@ fn behavioral_arguments_a_primitive_writes_keep_their_numbers() {
     }
     #[bhav(id = 4301, label = "Roll", args = 1, locals = 0)]
     fn roll(&mut self) {
-        random(&mut param[0], 10);
-        temp[0] = param[0];
+        #[param(0)] let mut param_0: i16;
+        random(&mut param_0, 10);
+        temp[0] = param_0;
     }
     #[bhav(id = 4302, label = "Wave", args = 1, locals = 0)]
     fn wave(&mut self, sim: Sim) {
+        #[param(0)] let param_0: i16;
         Anim::new(3).table(1).events(2).play();
-        temp[0] = param[0];
+        temp[0] = param_0;
     }
 }"#;
     let lifted = lift(source, true);
     lacks(&lifted, &["p0: i16", "= p0;"]);
-    has(&lifted, &["temp[0] = param[0];"]);
+    has(&lifted, &["temp[0] = param_0;"]);
 }
 
 #[test]
 fn behavioral_sleeping_trees_keep_their_argument_numbers() {
     // Sleep counts down in argument 0. The build restores it only for a tree that reads it,
-    // and that tree lifts with the restore written out (`param[0] = slot_0;`).
+    // and that tree lifts with the restore written out (`param_0 = slot_0;`).
     let source = r#"object "Fable Polish Sleepers" {
     guid: 0x7E00_017F;
     #[bhav(id = 4300, label = "Probe", args = 2, locals = 1)]
     fn probe(&mut self, sim: Sim) {
+        #[param(1)] let param_1: i16;
         sleep(3);
-        temp[0] = param[1];
+        temp[0] = param_1;
     }
     #[bhav(id = 4301, label = "Nap", args = 2, locals = 1)]
     fn nap(&mut self, sim: Sim) {
+        #[param(0)] let param_0: i16;
+        #[param(1)] let param_1: i16;
         sleep(3);
-        temp[0] = param[0];
-        temp[1] = param[1];
+        temp[0] = param_0;
+        temp[1] = param_1;
     }
 }"#;
     let lifted = lift(source, true);
     has(
         &lifted,
         &[
-            "temp[0] = param[1];",
-            "param[0] = slot_0;",
-            "temp[1] = param[1];",
+            "temp[0] = param_1;",
+            "param_0 = slot_0;",
+            "temp[1] = param_1;",
         ],
     );
     lacks(&lifted, &["p0: i16", "p1: i16"]);

@@ -58,6 +58,9 @@ pub struct AbiParam {
     pub name: String,
     pub ty: V2Type,
     pub slot: AbiParamSlot,
+    /// `mut name: T` on a `#[bhav] fn`: the body may assign the parameter's word (`param[i]`,
+    /// the callee's own copy of the argument) or pass it as `&mut`.
+    pub is_mut: bool,
 }
 
 /// Explicit SimAntics return ABI of an `extern mod` function or standalone `#[bhav] fn`.
@@ -892,6 +895,9 @@ pub enum V2Stmt {
         ty: V2Type,
         /// `#[slot(N)] let ..`: the frame word (`local[N]`) the variable lives in.
         slot: Option<u8>,
+        /// `#[param(N)] let [mut] name: i16;`: the name is the frame's argument word
+        /// `param[N]` (holding what the caller passed); nothing is emitted.
+        param: Option<u8>,
     },
 }
 

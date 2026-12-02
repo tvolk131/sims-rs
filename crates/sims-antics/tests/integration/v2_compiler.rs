@@ -8674,11 +8674,11 @@ object "Gap Probe" {
     }
 
     #[bhav(id = 4303, label = "Counters")]
-    fn counters(&mut self, sim: Sim, n: i16) {
+    fn counters(&mut self, sim: Sim, mut n: i16) {
         self.counter = 0;
         while inc_lt(&mut self.counter, 4) {
         }
-        param[0] += 5;
+        n += 5;
         self.twice = n;
         if dec_gt(&mut self.counter, 3) {
             self.seen = 1;
@@ -8750,7 +8750,7 @@ fn pr_e_zero_raw_gaps_run_live() {
     assert_eq!(
         vm.obj_attr(o, 6),
         7,
-        "param[0] += 5 is seen through the named param"
+        "n += 5 writes the argument word the next read sees"
     );
     assert_eq!(vm.obj_attr(o, 7), 0, "dec_gt(4 -> 3, 3) is false");
 
@@ -9087,7 +9087,8 @@ object "Pr E Review" {
     functional prep(a: i16) {
         score: 10,
         run(&mut self, sim) {
-            self.n = param[3];
+            #[param(3)] let p3: i16;
+            self.n = p3;
         }
     }
 }
@@ -9124,7 +9125,7 @@ object "Pr E Review" {
         "the index snapshot is taken before the helper runs:\n{sprite}"
     );
     assert!(tree("Pinned").contains("local[0] := stack_obj;"), "{air}");
-    // `param[3]` is inside a functional's frame, and its header declares the four words.
+    // `#[param(3)]` is inside a functional's frame, and its header declares the four words.
     assert!(air.contains("param[3]"), "{air}");
     assert!(air.contains("(args: 4)"), "{air}");
     compile_v2_source("review.antics", src, &PackResolverConfig::default())
@@ -9169,7 +9170,8 @@ object "Pr E Layout" {
 
     #[bhav(id = 4410, label = "Wide", args = 6, format = 0x8002)]
     fn wide(&mut self, a: i16) {
-        self.n = param[5] + a;
+        #[param(5)] let p5: i16;
+        self.n = p5 + a;
     }
 
     #[bhav(id = 4411, label = "With Raw")]

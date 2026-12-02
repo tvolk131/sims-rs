@@ -445,10 +445,11 @@ fn job_data_comparisons_keep_their_copy() {
 fn dialog_entry_save_stays_when_text_may_read_the_idle_scratch_word() {
     let members = r#"    #[bhav(args = 1)]
     fn a(&mut self, sim: Sim) -> bool {
+        #[param(0)] let word: i16;
         if !SetToNext::guid(0x7F40_0903).step(&mut stack_obj) {
             return false;
         }
-        stack_obj.attr[0] = param[0];
+        stack_obj.attr[0] = word;
         sleep(1);
         Dialog::ok(NOTES[0], NOTES[1]).show();
             return true;
@@ -488,10 +489,11 @@ fn frame_locals_sets_no_allocation_floor() {
     let members = r#"    #[bhav(args = 1, locals = 8)]
     fn a(&mut self, sim: Sim) -> bool {
         #[slot(7)] let spare: i16;
+        #[param(0)] let word: i16;
         if !SetToNext::guid(0x7F40_0903).step(&mut stack_obj) {
             return false;
         }
-        temp[2] = param[0];
+        temp[2] = word;
         sleep(1);
         Dialog::ok(NOTES[0], NOTES[1]).show();
             return true;

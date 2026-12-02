@@ -12,6 +12,8 @@ pub(super) const POLISH_NAME_BUILDS: usize = 8;
 /// The most builds [`Model::polish`] may take to find the `if f() {}` statements it can write
 /// `let _ = f();` with the same bytes.
 pub(super) const POLISH_DISCARD_BUILDS: usize = 8;
+/// Builds the `if f() { A } else { A }` -> `let _ = f(); A` rewrites may spend per pass.
+pub(super) const POLISH_TWIN_BUILDS: usize = 16;
 
 /// The most builds [`Model::polish`] may take to find the cells and flag operations it can
 /// write by name with the same bytes.

@@ -53,6 +53,54 @@ impl Model {
         )
     }
 
+    /// In behavioral mode, the final `text` with `constant_slot_param`'s folds
+    /// ([`crate::v2::lint::lint_v2_behavioral_idioms`], the rule `lint` shares): each
+    /// argument word's slot-parameter uses that only `param[i] = K;` reaches are `to(K)`, and
+    /// its writes go when nothing else reads it. The operand mode changes, so the bytes
+    /// differ: each word's fold is kept as [`Self::std_rng_idioms`] keeps a rewrite (per-tree
+    /// proof, `Identical` trees untouched, every reported verdict unchanged, no lint rule
+    /// reporting more).
+    pub(super) fn const_slot_params(
+        &self,
+        text: String,
+        (recompiled, checks): (RecompiledFile, BTreeMap<u16, TreeCheck>),
+        cache: &mut TreeCheckCache,
+    ) -> (String, RecompiledFile, BTreeMap<u16, TreeCheck>) {
+        if !self.behavioral || !text.contains("::to") {
+            return (text, recompiled, checks);
+        }
+        self.behavioral_rewrites(
+            text,
+            (recompiled, checks),
+            cache,
+            crate::v2::lint::CONSTANT_SLOT_PARAM,
+            false,
+        )
+    }
+
+    /// In behavioral mode, the final `text` with `needless_if`'s deletions
+    /// ([`crate::v2::lint::lint_v2_behavioral_idioms`], the rule `lint` shares): `if c {}` with
+    /// a pure `c` and no `else` goes. The test node goes, so the bytes differ: each is kept as
+    /// [`Self::std_rng_idioms`] keeps a rewrite (per-tree proof, `Identical` trees untouched,
+    /// every reported verdict unchanged, no lint rule reporting more).
+    pub(super) fn needless_ifs(
+        &self,
+        text: String,
+        (recompiled, checks): (RecompiledFile, BTreeMap<u16, TreeCheck>),
+        cache: &mut TreeCheckCache,
+    ) -> (String, RecompiledFile, BTreeMap<u16, TreeCheck>) {
+        if !self.behavioral || !text.contains("if ") {
+            return (text, recompiled, checks);
+        }
+        self.behavioral_rewrites(
+            text,
+            (recompiled, checks),
+            cache,
+            crate::v2::lint::NEEDLESS_IF,
+            false,
+        )
+    }
+
     /// In behavioral mode, the final `text` with closed always-`true` trees made void `fn`s
     /// ([`crate::v2::lint::void_helper_candidates`]; the `lint` rule `always_returns_const`
     /// reports them): `-> bool` goes, `return true;` is `return;` (or goes where it ends the
@@ -235,16 +283,29 @@ impl Model {
         rule: &'static str,
         unpin: bool,
     ) -> (String, RecompiledFile, BTreeMap<u16, TreeCheck>) {
-        use crate::v2::lexer::tokenize;
-        use crate::v2::lint::{
-            LintFix, apply_fix_plan_raw, lint_v2_behavioral_idioms, lint_v2_source,
-        };
+        use crate::v2::lint::{LintFix, lint_v2_behavioral_idioms};
         let fixes: Vec<LintFix> = lint_v2_behavioral_idioms(&text, "decompiled.antics")
             .unwrap_or_default()
             .into_iter()
             .filter(|d| d.rule == rule)
             .filter_map(|d| d.fix)
             .collect();
+        self.behavioral_fixes(text, (recompiled, checks), cache, fixes, unpin)
+    }
+
+    /// [`Self::behavioral_rewrites`] for the candidate `fixes` given: each in the tree its
+    /// first edit that writes text starts in (a deletion from the end of the statement before,
+    /// just after one of its tokens), kept per tree as that keeps a rewrite.
+    pub(super) fn behavioral_fixes(
+        &self,
+        text: String,
+        (recompiled, checks): (RecompiledFile, BTreeMap<u16, TreeCheck>),
+        cache: &mut TreeCheckCache,
+        fixes: Vec<crate::v2::lint::LintFix>,
+        unpin: bool,
+    ) -> (String, RecompiledFile, BTreeMap<u16, TreeCheck>) {
+        use crate::v2::lexer::tokenize;
+        use crate::v2::lint::{LintFix, apply_fix_plan_raw, lint_v2_source};
         if fixes.is_empty() {
             return (text, recompiled, checks);
         }

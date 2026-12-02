@@ -935,16 +935,17 @@ fn slot_lets_reuse_across_scopes_and_survive_fmt() {
 
 /// `init`, `main` and the OBJf hooks take `#[frame(...)]` like a standalone tree, so an object
 /// whose main declares four arguments is written as `main { }` (no extra stub tree), and
-/// `param[N]` below the declared count is addressable.
+/// an argument word below the declared count can be named (`#[param(N)]`).
 #[test]
 fn lifecycle_blocks_take_frames() {
     let src = obj(r#"    impl Object {
         #[id(4100)]
         #[frame(args = 4, locals = 2)]
         fn run(&mut self) {
+            #[param(3)] let p3: i16;
             loop {
                 sleep(10);
-                self.n += param[3];
+                self.n += p3;
             }
         }
 

@@ -68,8 +68,8 @@ mod lowering {
             ("local[0] = 7;", "#[pad4(0xff)] local[0] = 7;"),
             // A computed index writes through the stack object's scope, still one node.
             (
-                "stack_obj.attr[param[0]] = 7;",
-                "#[pad4(0xab)] stack_obj.attr[param[0]] = 7;",
+                "stack_obj.attr[k] = 7;",
+                "#[pad4(0xab)] stack_obj.attr[k] = 7;",
             ),
             (
                 "self.n = 1;\n        while !expr(self.n == 3, 0xff) { self.n += 1; }",
@@ -230,7 +230,7 @@ mod lift {
     #[test]
     fn a_padded_assignment_lifts_back_identical() {
         let src = object(
-            "    #[strings(id = 301, label = \"Synth dialog set\")]\n    const DLG: &[&str] = &[\"Try it?\"];\n    #[bhav(id = 4370)] fn t(&mut self, k: i16) -> bool {\n        #[pad4(0xff)] self.n = 1;\n        if Dialog::custom(6, 0, 1).show() {\n            #[pad4(0xff)] self.m.set_bit(3);\n            while !expr(self.n == k, 0xff) {\n                #[pad4(0x06)] self.n += 1;\n            }\n            #[pad4(0xab)] stack_obj.attr[param[0]] = 7;\n            return true;\n        }\n        #[pad4(0xff)] temp[0] = self.m;\n        return false;\n     return true; }",
+            "    #[strings(id = 301, label = \"Synth dialog set\")]\n    const DLG: &[&str] = &[\"Try it?\"];\n    #[bhav(id = 4370)] fn t(&mut self, k: i16) -> bool {\n        #[pad4(0xff)] self.n = 1;\n        if Dialog::custom(6, 0, 1).show() {\n            #[pad4(0xff)] self.m.set_bit(3);\n            while !expr(self.n == k, 0xff) {\n                #[pad4(0x06)] self.n += 1;\n            }\n            #[pad4(0xab)] stack_obj.attr[k] = 7;\n            return true;\n        }\n        #[pad4(0xff)] temp[0] = self.m;\n        return false;\n     return true; }",
         );
         let report = lift(&src);
         for want in [

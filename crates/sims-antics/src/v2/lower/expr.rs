@@ -639,7 +639,12 @@ impl<'a> TreeLowerer<'a> {
                             self.line("}".to_owned());
                             Ok((tmp, ValueType::Bool))
                         }
-                        Binding::BhavParam { index, ty } => Ok((format!("param[{index}]"), ty)),
+                        Binding::BhavParam { index, ty, .. } => {
+                            // Counted as an ambient `param[index]` read is (a functional's
+                            // header declares every word its body names).
+                            self.note_param_word(index);
+                            Ok((format!("param[{index}]"), ty))
+                        }
                         Binding::ForeignObject { air_name } => Ok((air_name, ValueType::ObjectId)),
                         Binding::MutRef { .. } => Err(Error::at(
                             *span,

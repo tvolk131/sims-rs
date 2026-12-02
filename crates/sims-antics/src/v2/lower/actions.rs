@@ -819,8 +819,33 @@ impl<'a> TreeLowerer<'a> {
                         self.env.display_value_type(ty)
                     ))),
                 },
-                Some(Binding::BhavParam { index, .. }) => Err(refuse(format!(
-                    "SetToNext::step(&mut {name}): parameter '{name}' is immutable; step its word with '&mut param[{index}]'"
+                Some(Binding::BhavParam {
+                    index,
+                    ty,
+                    mutable: true,
+                }) => {
+                    // As for a local: the word must be able to hold any object id.
+                    match ty {
+                        ValueType::I16 | ValueType::ObjectId => {}
+                        ty if is_engine_flags(ty) => {}
+                        ValueType::ObjectRef(_) => {
+                            return Err(refuse(format!(
+                                "SetToNext::step(&mut {name}): '{name}' is a typed object handle, and the next object need not be of its type; step an untyped 'ObjectId' parameter"
+                            )));
+                        }
+                        _ => {
+                            return Err(refuse(format!(
+                                "SetToNext::step(&mut {name}) needs an i16 or ObjectId parameter, not '{}'",
+                                self.env.display_value_type(ty)
+                            )));
+                        }
+                    }
+                    let index = *index;
+                    self.note_param_word(index);
+                    Ok(format!("param[{index}]"))
+                }
+                Some(Binding::BhavParam { .. }) => Err(refuse(format!(
+                    "SetToNext::step(&mut {name}): parameter '{name}' is immutable; declare it 'mut {name}' to step its word"
                 ))),
                 _ => Err(refuse(format!(
                     "SetToNext::step(&mut ...) steps 'stack_obj', a local, 'param[N]', or 'temp[N]', not '{name}'"
