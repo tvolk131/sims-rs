@@ -1,0 +1,384 @@
+//! Integration tests for the `std::{sim, time, rel, rng}` modules and the idiom lints `lint`
+//! and the lifter share: `prefer_std_sim` and `prefer_std_time` (byte-identical, proposed by
+//! `lint` and applied by `lint --fix` and both lift modes) and `prefer_std_rng` (different
+//! bytes, offered only to behavioral lifts, which keep it where the tree's equivalence check
+//! proves it). Covers the helpers' bytes, import insertion and merging, shadowing, idempotence
+//! and the lifter round trip.
+//!
+//! Every object, identifier, string and GUID (`0x7E19_xxxx`) here is synthetic.
+
+use sims_antics::v2::decompile::{DecompileV2Options, TreeCheck, decompile_iff_to_v2_report};
+use sims_antics::v2::fmt::{format_v2_source, is_v2_formatted};
+use sims_antics::v2::lint::{
+    Applicability, LINT_RULES, LintDiagnostic, LintInput, PREFER_STD_RNG, PREFER_STD_SIM,
+    PREFER_STD_TIME, apply_fix_plan, fix_v2_input, lint_v2_behavioral_idioms, lint_v2_source,
+};
+use sims_antics::v2::{PackResolverConfig, compile_v2_source, expand_v2_source_to_objects};
+use sims_formats::iff::Iff;
+
+fn compile(src: &str) -> Vec<u8> {
+    compile_v2_source("v2_19.antics", src, &PackResolverConfig::default())
+        .unwrap_or_else(|e| panic!("expected compile ok, got: {e}\n--- source ---\n{src}"))
+        .iff_bytes
+}
+
+fn air(src: &str) -> String {
+    expand_v2_source_to_objects("v2_19.antics", src, &PackResolverConfig::default())
+        .unwrap_or_else(|e| panic!("expected expand ok, got: {e}\n--- source ---\n{src}"))
+        .remove(0)
+        .air_source
+}
+
+/// An object with `uses` above it and `members` in it.
+fn object(uses: &str, members: &str) -> String {
+    format!(
+        "{uses}object \"Synth Std Idioms\" {{\n    guid: 0x7E19_0001;\n    price: 10;\n    state n: i16 = 0;\n    state m: i16 = 0;\n{members}\n}}\n"
+    )
+}
+
+/// A Sim tree (`me` is the Sim) whose body tests `cond`.
+fn sim_tree(cond: &str) -> String {
+    format!(
+        "    #[bhav(id = 4300)]\n    fn probe(&mut self, sim: Sim) -> bool {{\n        if {cond} {{\n            self.n = 1;\n        }}\n        return true;\n    }}"
+    )
+}
+
+fn input(name: &str, source: &str) -> LintInput {
+    LintInput {
+        name: name.to_owned(),
+        source: source.to_owned(),
+        path: None,
+        pack_dir: None,
+    }
+}
+
+fn of_rule<'a>(diags: &'a [LintDiagnostic], rule: &str) -> Vec<&'a LintDiagnostic> {
+    diags.iter().filter(|d| d.rule == rule).collect()
+}
+
+#[test]
+fn std_sim_predicates_build_the_compare_they_name() {
+    let cases = [
+        ("is_child(sim)", "sim.age < 18"),
+        ("is_child(stack_obj)", "stack_obj.age < 18"),
+        ("is_child(me)", "me.age < 18"),
+        ("is_adult(stack_obj)", "stack_obj.age >= 18"),
+        ("is_pet(stack_obj)", "stack_obj.kind > 1"),
+        ("is_person(stack_obj)", "stack_obj.object_type == 2"),
+        ("is_visitor(sim)", "sim.visitor_kind > 0"),
+        ("is_resident(stack_obj)", "stack_obj.visitor_kind == 0"),
+        ("!is_child(stack_obj)", "!(stack_obj.age < 18)"),
+        (
+            "stack_obj == 0 || is_pet(stack_obj)",
+            "stack_obj == 0 || stack_obj.kind > 1",
+        ),
+    ];
+    for (helper, inline) in cases {
+        let with = object("use std::sim::*;\n\n", &sim_tree(helper));
+        let without = object("", &sim_tree(inline));
+        assert_eq!(
+            compile(&with),
+            compile(&without),
+            "`{helper}` must build the bytes of `{inline}`"
+        );
+    }
+    // `is_hidden` is the typed flag test.
+    let with = object(
+        "use std::sim::is_hidden;\n\n",
+        &sim_tree("is_hidden(stack_obj)"),
+    );
+    let without = object(
+        "use std::flags::ObjectFlags;\n\n",
+        &sim_tree("stack_obj.flags.contains(ObjectFlags::Hidden)"),
+    );
+    assert_eq!(compile(&with), compile(&without));
+}
+
+#[test]
+fn std_time_predicates_hours_and_sleeps() {
+    let cases = [
+        ("is_day()", "world.time_of_day == 0"),
+        ("is_dusk()", "world.time_of_day == 1"),
+        ("is_night()", "world.time_of_day == 2"),
+        ("is_dawn()", "world.time_of_day == 3"),
+        ("!is_night()", "!(world.time_of_day == 2)"),
+        (
+            "is_between_hours(7, 17)",
+            "world.hour >= 7 && world.hour <= 17",
+        ),
+    ];
+    for (helper, inline) in cases {
+        let with = object("use std::time::*;\n\n", &sim_tree(helper));
+        let without = object("", &sim_tree(inline));
+        assert_eq!(
+            compile(&with),
+            compile(&without),
+            "`{helper}` must build the bytes of `{inline}`"
+        );
+    }
+    // A tick is two game seconds: `sleep_minutes(m)` sleeps `m * 30` ticks, `sleep_hours(h)`
+    // `h * 1800`, each the multiply and one Idle node (no constant folding).
+    let sleeps = object(
+        "use std::time::{TICKS_PER_HOUR, TICKS_PER_MINUTE, sleep_hours, sleep_minutes};\n\n",
+        "    #[bhav(id = 4300)]\n    fn nap(&mut self) {\n        sleep_minutes(self.n);\n        sleep_hours(2);\n        self.m = TICKS_PER_MINUTE + TICKS_PER_HOUR;\n    }",
+    );
+    let text = air(&sleeps);
+    assert!(text.contains("*= 30"), "{text}");
+    assert!(text.contains("*= 1800"), "{text}");
+    // Two sleeps in `nap`, one in the generated `Main` loop.
+    assert_eq!(text.matches("idle(").count(), 3, "{text}");
+    let _ = compile(&sleeps);
+}
+
+#[test]
+fn std_rel_and_rng_helpers_compile_to_their_primitives() {
+    let rel = object(
+        "use std::rel::*;\n\n",
+        "    #[bhav(id = 4300)]\n    fn rel(&mut self, sim: Sim) -> bool {\n        adjust_mutual(5);\n        adjust_mutual_lifetime(-2);\n        self.n = daily() + lifetime() + daily_to_me() + lifetime_to_me();\n        if is_friend(50) {\n            self.m = 1;\n        }\n        return true;\n    }",
+    );
+    let _ = compile(&rel);
+    let text = air(&rel);
+    // Each read and write is one Relationship node: 2 + 2 + 2 + 2 adjust, 4 reads, 2 tests.
+    assert_eq!(text.matches("relationship(").count(), 14, "{text}");
+
+    let rng = object(
+        "use std::rng::*;\n\n",
+        "    #[bhav(id = 4300)]\n    fn roll(&mut self) {\n        self.n = next(6);\n        self.m = range(2, 5) + jitter(10, 3);\n        if one_in(4) || coin_flip() {\n            self.n = 0;\n        }\n    }",
+    );
+    let _ = compile(&rng);
+    let text = air(&rng);
+    assert_eq!(text.matches("random(").count(), 5, "{text}");
+
+    // In a test, `one_in(n)` is the draw and the compare: the bytes of a draw into a fresh
+    // local tested at once, as written by hand.
+    let with = object(
+        "use std::rng::one_in;\n\n",
+        "    #[bhav(id = 4300)]\n    fn roll(&mut self) {\n        if one_in(3) {\n            self.n = 1;\n        }\n    }",
+    );
+    let without = object(
+        "",
+        "    #[bhav(id = 4300)]\n    fn roll(&mut self) {\n        let r: i16;\n        random(&mut r, 3);\n        if r == 0 {\n            self.n = 1;\n        }\n    }",
+    );
+    assert_eq!(compile(&with), compile(&without));
+}
+
+#[test]
+fn prefer_std_sim_and_time_fix_merge_imports_and_keep_bytes() {
+    for rule in [PREFER_STD_SIM, PREFER_STD_TIME, PREFER_STD_RNG] {
+        assert!(LINT_RULES.iter().any(|r| r.name == rule), "{rule}");
+    }
+    let src = object(
+        "use std::sim::is_pet;\n\n",
+        "    #[bhav(id = 4300)]\n    fn probe(&mut self, sim: Sim) -> bool {\n        if sim.age < 18 {\n            self.n = 1;\n        }\n        if !(stack_obj.age >= 18) {\n            self.n = 2;\n        }\n        if stack_obj == 0 || stack_obj.object_type == 2 {\n            self.n = 3;\n        }\n        if world.time_of_day == 2 {\n            self.n = 4;\n        }\n        if is_pet(stack_obj) {\n            self.n = 5;\n        }\n        return stack_obj.visitor_kind > 0;\n    }",
+    );
+    let diags = lint_v2_source(&src, "idioms.antics").expect("lint");
+    let sim = of_rule(&diags, PREFER_STD_SIM);
+    let time = of_rule(&diags, PREFER_STD_TIME);
+    assert_eq!(sim.len(), 4, "{diags:#?}");
+    assert_eq!(time.len(), 1, "{diags:#?}");
+    for d in sim.iter().chain(&time) {
+        assert_eq!(
+            d.fix.as_ref().map(|f| f.applicability),
+            Some(Applicability::MachineApplicable),
+            "{d:#?}"
+        );
+    }
+    assert!(of_rule(&diags, PREFER_STD_RNG).is_empty(), "{diags:#?}");
+
+    let fixed = fix_v2_input(&input("idioms.antics", &src)).expect("fix");
+    assert!(fixed.changed);
+    let out = &fixed.fixed_source;
+    assert!(
+        out.contains("use std::sim::{is_adult, is_child, is_person, is_pet, is_visitor};"),
+        "imports merge into the existing `std::sim` line:\n{out}"
+    );
+    assert!(out.contains("use std::time::is_night;"), "{out}");
+    for call in [
+        "if is_child(sim) {",
+        "if !is_adult(stack_obj) {",
+        "if stack_obj == 0 || is_person(stack_obj) {",
+        "if is_night() {",
+        "return is_visitor(stack_obj);",
+    ] {
+        assert!(out.contains(call), "missing `{call}`:\n{out}");
+    }
+    assert_eq!(compile(&src), compile(out), "the fixes keep the bytes");
+    // Idempotent: nothing left to fix.
+    let again = fix_v2_input(&input("idioms.antics", out)).expect("fix again");
+    assert!(!again.changed, "{}", again.fixed_source);
+    let after = lint_v2_source(out, "idioms.antics").expect("lint after");
+    assert!(
+        of_rule(&after, PREFER_STD_SIM).is_empty() && of_rule(&after, PREFER_STD_TIME).is_empty(),
+        "{after:#?}"
+    );
+}
+
+#[test]
+fn prefer_std_predicates_respect_shadowing_handles_and_constants() {
+    let quiet = |src: &str| {
+        let diags = lint_v2_source(src, "quiet.antics").expect("lint");
+        assert!(
+            of_rule(&diags, PREFER_STD_SIM).is_empty()
+                && of_rule(&diags, PREFER_STD_TIME).is_empty(),
+            "{diags:#?}\n{src}"
+        );
+    };
+    // A member of the same name takes the bare call.
+    quiet(&object(
+        "",
+        &format!(
+            "{}\n    fn is_child(&self) -> bool {{\n        return false;\n    }}",
+            sim_tree("stack_obj.age < 18")
+        ),
+    ));
+    // Another import of the name.
+    quiet(&object(
+        "use std::math::chance_percent as is_night;\n\n",
+        &sim_tree("world.time_of_day == 2 && is_night(5)"),
+    ));
+    // A binding of the name.
+    quiet(&object(
+        "",
+        "    #[bhav(id = 4300)]\n    fn probe(&mut self, sim: Sim) -> bool {\n        let is_day: i16 = 1;\n        if world.time_of_day == 0 {\n            self.n = is_day;\n        }\n        return true;\n    }",
+    ));
+    // Another handle, another constant, another operator.
+    quiet(&object(
+        "",
+        "    #[bhav(id = 4300)]\n    fn probe(&mut self, sim: Sim) -> bool {\n        for o in lot.objects() {\n            if o.age < 18 {\n                self.n = 1;\n            }\n        }\n        if stack_obj.age < 12 || stack_obj.age <= 18 || world.time_of_day == 4 {\n            self.n = 2;\n        }\n        return true;\n    }",
+    ));
+    // A `raw { }` block is `.air`, not v2: never rewritten.
+    let raw = object(
+        "",
+        "    #[bhav(id = 4300)]\n    fn probe(&mut self, sim: Sim) -> bool {\n        raw {\n            expr(local:0 := 1);\n        }\n        return true;\n    }",
+    );
+    quiet(&raw);
+}
+
+#[test]
+fn prefer_std_rng_is_offered_to_behavioral_lifts_only() {
+    let src = object(
+        "",
+        "    #[bhav(id = 4300)]\n    fn roll(&mut self) {\n        let a: i16;\n        random(&mut a, 3);\n        if a == 0 {\n            self.n = 1;\n        }\n        let b: i16;\n        random(&mut b, 2);\n        if !(b == 0) {\n            self.n = 2;\n        }\n        let c: i16;\n        random(&mut c, 100);\n        if c < 40 {\n            self.n = 3;\n        }\n        let d: i16;\n        random(&mut d, 5);\n        if d != 0 {\n            self.n = 4;\n        }\n    }",
+    );
+    let _ = compile(&src);
+    // Plain `lint` never reports it: the rewrite builds other bytes.
+    let plain = lint_v2_source(&src, "rng.antics").expect("lint");
+    assert!(of_rule(&plain, PREFER_STD_RNG).is_empty(), "{plain:#?}");
+
+    let found = lint_v2_behavioral_idioms(&src, "rng.antics").expect("idioms");
+    let rng = of_rule(&found, PREFER_STD_RNG);
+    let suggestions: Vec<&str> = rng.iter().filter_map(|d| d.suggestion.as_deref()).collect();
+    assert_eq!(
+        suggestions,
+        [
+            "one_in(3)",
+            "!coin_flip()",
+            "chance_percent(40)",
+            "!one_in(5)"
+        ],
+        "{found:#?}"
+    );
+    let fixes: Vec<_> = rng.iter().filter_map(|d| d.fix.as_ref()).collect();
+    let plan = apply_fix_plan(&src, &fixes).expect("apply");
+    let out = &plan.source;
+    assert!(out.contains("use std::math::chance_percent;"), "{out}");
+    assert!(out.contains("use std::rng::{coin_flip, one_in};"), "{out}");
+    assert!(
+        !out.contains("random("),
+        "the draws and their `let`s go:\n{out}"
+    );
+    assert!(!out.contains("let a: i16;"), "{out}");
+    let _ = compile(out);
+    assert!(
+        lint_v2_behavioral_idioms(out, "rng.antics")
+            .expect("idioms again")
+            .is_empty()
+    );
+
+    // Not offered: a temp (observed at every primitive), a value read after the test, a
+    // `#[slot(N)]` local named nowhere else, a test that is not the next statement.
+    let kept = object(
+        "",
+        "    #[bhav(id = 4300)]\n    fn roll(&mut self) {\n        random(&mut temp[0], 3);\n        if temp[0] == 0 {\n            self.n = 1;\n        }\n        let a: i16;\n        random(&mut a, 3);\n        if a == 0 {\n            self.n = 2;\n        }\n        self.m = a;\n        #[slot(3)] let s: i16;\n        random(&mut s, 3);\n        if s == 0 {\n            self.n = 3;\n        }\n        let b: i16;\n        random(&mut b, 3);\n        self.m = 1;\n        if b == 0 {\n            self.n = 4;\n        }\n    }",
+    );
+    let _ = compile(&kept);
+    let found = lint_v2_behavioral_idioms(&kept, "kept.antics").expect("idioms");
+    assert!(of_rule(&found, PREFER_STD_RNG).is_empty(), "{found:#?}");
+}
+
+#[test]
+fn lifter_spells_std_idioms_in_both_modes_and_rng_only_behaviorally() {
+    let src = r#"object "Synth Std Lift" {
+    guid: 0x7E19_0002;
+    price: 25;
+    state level: i16 = 0;
+
+    #[bhav(id = 4300, label = "Pick")]
+    fn pick(&mut self, sim: Sim) -> bool {
+        if sim.age < 18 {
+            self.level = 1;
+        }
+        if world.time_of_day == 2 {
+            self.level = 2;
+        }
+        let r: i16;
+        random(&mut r, 3);
+        if r == 0 {
+            self.level = 3;
+        }
+        return true;
+    }
+
+    interaction "Use" {
+        autonomy: 10,
+        guard(&self, sim) => stack_obj.object_type == 2,
+        run(&mut self, sim) {
+            self.level += 1;
+        }
+    }
+}
+"#;
+    let iff = Iff::parse(compile(src)).expect("parse iff");
+    for behavioral in [false, true] {
+        let report = decompile_iff_to_v2_report(
+            &iff,
+            &DecompileV2Options {
+                behavioral,
+                ..DecompileV2Options::default()
+            },
+        )
+        .expect("decompile");
+        let out = &report.source;
+        assert!(report.compiled, "behavioral={behavioral}:\n{out}");
+        assert!(
+            report
+                .trees
+                .iter()
+                .all(|t| matches!(t.check, TreeCheck::Identical | TreeCheck::Equivalent)),
+            "behavioral={behavioral}: {:?}\n{out}",
+            report.trees
+        );
+        for spelled in ["is_child(sim)", "is_night()", "is_person(stack_obj)"] {
+            assert!(
+                out.contains(spelled),
+                "behavioral={behavioral}: `{spelled}`\n{out}"
+            );
+        }
+        assert!(
+            out.contains("use std::sim::{is_child, is_person};"),
+            "{out}"
+        );
+        assert_eq!(
+            out.contains("one_in(3)"),
+            behavioral,
+            "the draw is `one_in` only behaviorally:\n{out}"
+        );
+        let formatted = format_v2_source(out).expect("fmt");
+        assert!(is_v2_formatted(&formatted).expect("is_v2_formatted"));
+        let diags = lint_v2_source(&formatted, "lifted.antics").expect("lint");
+        assert!(
+            diags.is_empty(),
+            "behavioral={behavioral}: {diags:#?}\n{formatted}"
+        );
+    }
+}

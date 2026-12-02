@@ -1,0 +1,169 @@
+# `sims-antics`: `std::{sim, time, rel, rng}` and Shared `std` Idiom Lints
+
+*Decided 2026-12-02.*
+
+- **Status:** Accepted
+- **Scope:**
+  - Four new plain `.antics` standard-library modules, registered like the other seven:
+    `crates/sims-antics/src/v2/std/{sim,time,rel,rng}.antics`,
+    `crates/sims-antics/src/v2/loader.rs` (`STD_MODULES`, `std_module_source`),
+    `crates/sims-antics/src/v2/decompile.rs` (reserved tree names).
+  - Inlining a `std` predicate on `me`, a Sim handle or `stack_obj` in place (so
+    `is_child(stack_obj)` builds the one compare node the inline test does):
+    `crates/sims-antics/src/v2/lower/inline.rs`, `crates/sims-antics/src/v2/lower/specialize.rs`.
+  - Three idiom lints with `MachineApplicable` fixes (`prefer_std_sim`, `prefer_std_time`,
+    `prefer_std_rng`), merging of a new `use` into a same-module one, and
+    `lint_v2_behavioral_idioms`: `crates/sims-antics/src/v2/lint.rs`.
+  - The lifter applies them through the same lint code, with no second copy of the patterns:
+    `crates/sims-antics/src/v2/decompile.rs` (`lint_spellings`, `std_rng_idioms`,
+    `unpin_tree_locals`).
+  - Tests: `crates/sims-antics/tests/integration/v2_19_std_expansion_and_idiom_lints.rs`.
+- **Track:** Track 8 `.antics` v2 language, `std` and lifter.
+- **Builds on:**
+  [`20261201-antics-explicit-bool-and-init-strictness.md`](20261201-antics-explicit-bool-and-init-strictness.md)
+  (#651),
+  [`20261201-antics-builders-and-mut-out-params.md`](20261201-antics-builders-and-mut-out-params.md)
+  (`std::prelude`),
+  [`20261201-antics-structured-autofix-and-lint-fix.md`](20261201-antics-structured-autofix-and-lint-fix.md)
+  (`lint --fix`), and
+  [`20261125-antics-v2-typed-std.md`](20261125-antics-v2-typed-std.md).
+
+Every source, name, GUID and string in the tests and in this document is synthetic.
+
+## 1. Decision
+
+The standard library gains four modules of ordinary `.antics` code. They have no compiler
+special cases: each `pub fn` is inlined at its call site like any other and builds the nodes
+its body spells.
+
+Three lints spell the matching low-level tests as calls to these modules. `lint` reports
+them, `lint --fix` applies them, and the lifter uses the same lint code to spell its output.
+
+## 2. The modules
+
+| Module | Items | Bytes |
+| --- | --- | --- |
+| `std::sim` | `is_child`, `is_adult` (age, person data 58, below or at least 18); `is_pet` (kind, person data 65, above 1); `is_person` (definition word 9 is `ObjectType::Person`); `is_visitor` / `is_resident` (visitor kind, person data 32, above 0 / 0); `is_hidden` (`ObjectFlags::Hidden`) | One compare node each. `me`, a Sim handle and `stack_obj` are read in place; another handle is copied first, as every foreign handle is. |
+| `std::time` | `TICKS_PER_MINUTE` (30) and `TICKS_PER_HOUR` (1800); `is_day` / `is_dusk` / `is_night` / `is_dawn` (`world.time_of_day` is 0 / 1 / 2 / 3); `is_between_hours(start, end)` (`world.hour` from `start` to `end`, both included); `sleep_minutes(m)` and `sleep_hours(h)` | A tick is two game seconds (`sims-vm` `tick.rs`). Each predicate is one compare node, and `is_between_hours` is two. A sleep is a multiply into a local followed by one Idle node. The product wraps as an `i16`, so more than 1092 minutes or 18 hours wraps. A wrapping hour range holds no hour; the doc comment shows how to negate one. |
+| `std::rel` | `daily()`, `lifetime()` (`me` toward `stack_obj`); `daily_to_me()`, `lifetime_to_me()`; `adjust_mutual(delta)` and `adjust_mutual_lifetime(delta)` (both directions, `me`'s first); `is_friend(threshold)` (each direction's daily value is at least `threshold`) | One Relationship node per read or write. The VM does not clamp, so sums wrap as `i16`s, and a missing row reads 0. |
+| `std::rng` | `next(n)`, `range(lo, hi)`, `one_in(n)`, `coin_flip()`, `jitter(base, spread)` | One Random Number node per draw, into a local of the helper's own, in call order. As a condition, `one_in(n)` (and `std::math::chance_percent`) is the draw plus one compare, the bytes of a hand-written draw into a fresh local that is tested at once. |
+
+The other modules (`std::{motives, flags, math, budget, prelude}`) get no additions. The
+corpus survey found no new idiom common enough to justify one. The percent-roll predicate
+already exists as `std::math::chance_percent`, and the rng lint uses it.
+
+## 3. The lints
+
+All three are `Warning` with a `MachineApplicable` fix. They add their `use std::<module>::<name>;`
+import, merged into an existing plain import of the same module (`use std::sim::{is_child,
+is_pet};`) and never duplicated. A file that is fixed once reports nothing a second time.
+
+- **`prefer_std_sim` and `prefer_std_time`:** Byte-identical (`SameBytes`), proposed by plain
+  `lint`, and applied by `lint --fix` and by both lift modes.
+  - **Matches:** age `< 18` / `>= 18`, kind `> 1`, object type `== 2`, visitor kind `> 0` /
+    `== 0`, and time of day `== 0..=3`. The handle must be the running Sim (`me`, unless `me` is
+    rebound or BCON-typed), a `Sim` parameter, or `stack_obj`. A parent `!(...)` becomes
+    `!helper(..)`.
+  - **No rewrite** when the helper's name is taken: by a member, a binding, a constant, a
+    template, a non-`std` import, or another glob that provides it. A `raw { }` block is never
+    rewritten.
+- **`prefer_std_rng`:** Builds different bytes, so plain `lint` never reports it.
+  - `lint_v2_behavioral_idioms` returns it, and only a behavioral lift (`lift --v2
+    --behavioral`) applies it.
+  - **Shape:** `let c: i16;`, then `random(&mut c, R)[?];` with the `if` on the next line. The
+    `if` tests `c == 0` / `c != 0` / `!(c == 0)` (giving `one_in(R)`, `coin_flip()` for 2, and
+    their negations), or `c < p` / `c >= p` with `R == 100` (giving `chance_percent(p)`).
+  - **The cell's next mention**, in source order after the test, must be a write, or there must
+    be none.
+  - **The `let`** goes with the draw when nothing else names the cell. A `#[slot(N)]` local
+    keeps its `let`, so it is rewritten only where the body names it elsewhere.
+
+### Why the rng rule is behavioral and local-only
+
+`one_in(n)` draws into a fresh local of the helper's own. The original wrote another frame
+word, or a temp.
+
+- **Frame words:** The behavioral verifier does not compare frame storage, so a dead local
+  draw is provably the same run.
+- **Temps:** Temps are observed at every primitive event, because a caller or callback may read
+  them. A draw into a temp is therefore never dead to the checker. Rewriting temps made every
+  candidate `Inconclusive` in the pilot, so the rule leaves temps alone.
+
+The lifter keeps a rewrite only where the tree's check proves it.
+
+- **Steps:**
+  - Group the fixes by tree.
+  - Drop the tree's `locals = N` pin, since the helper's local is one more than the tree
+    declares.
+  - Bisect each tree's fixes within the same build budget as `flip_negations` (12 builds).
+  - Keep a tree only if it is still `Equivalent` or `Identical`. A tree reported `Identical`
+    keeps a rewrite only if it stays `Identical`.
+  - Keep the whole pass only if no lint count rises and the final check of every tree equals
+    the check before the pass.
+- **Inconclusive candidates:** The Random Number primitive also sets the scratch-pointer state
+  (`primitives/random.rs`), so some candidates stay `Inconclusive` and are left as written.
+
+### Why there is no `std::rel` lint
+
+Out of the context of the rest of a tree, none of the 2,099 `Rel::` uses in the strict lifts is
+a safe rewrite.
+
+- **Reads into temps:** The reads go through temps, as in `Rel::to_me().get(&mut temp[N])`, and
+  temps are observed, as described above.
+- **`try_get` reads:** Most reads are `try_get`, whose false branch (no row) the helpers hide.
+- **Raw blocks:** 442 of the Relationship calls are in `raw { }` blocks with explicit
+  transitions.
+
+The rel helpers are for new code.
+
+### Handles not covered
+
+The predicate lints match only the handles they can prove are read in place. A neighbor or
+other foreign handle reads through the cursor, so its rewrite is not byte-identical.
+`neighbor.age < 18` and similar tests on such handles stay as written. The survey counted 29
+`neighbor` and 9 other local-handle sites.
+
+## 4. Metrics: v46 compared with v45 (1,191 objects)
+
+All lifts use the `cd-complete-collection` install.
+
+| | v45 | v46 |
+| --- | --- | --- |
+| Strict lift | 1191/1191, 0 failed: 4807 identical, 2739 equivalent, 18659 inconclusive, 1 omitted, 0 different | the same |
+| Behavioral lift | 1191/1191, 0 failed: 1153 identical, 6393 equivalent, 18659 inconclusive, 1 omitted, 0 different | BEH_TOTALS |
+| `raw { }` blocks (strict / beh) | 13190 / BEH_RAW_OLD | 13190 / BEH_RAW_NEW, no file up |
+| Lint, strict (today's linter on both) | 897 (`prefer_std_sim` 549, `prefer_std_time` 61, other 287) | 287 (0 `prefer_std_*`), 0 errors, no file up |
+| Lint, beh (today's linter on both) | BEH_LINT_OLD | BEH_LINT_NEW, 0 errors, no file up |
+| `fmt --check` / standalone `check` | 1191 / 1191 | 1191 / 1191 |
+
+`std` call sites in v46:
+
+- **Strict:** 610 in total.
+  - `std::sim`, imported by 246 files: `is_person` 208, `is_child` 193, `is_adult` 80,
+    `is_visitor` 42, `is_pet` 26.
+  - `std::time`, imported by 42 files: `is_day` 40, `is_night` 15, `is_dusk` 6.
+- **Behavioral:** BEH_CALLS.
+
+Every `prefer_std_*` finding that today's linter makes on v45 is taken up in v46.
+
+Two notes on the comparison:
+
+- **`unused_decl`:** The committed v45 lint baseline (`verify_*_lint.json`) also counts 698
+  `unused_decl` findings in strict. Today's linter reports none on the v45 files either, so
+  that difference comes from the linter, not the lift.
+- **open-pack:** 7/7. `build` gives 65/65 files SHA-256-identical to the v41 baseline, and
+  `check`, `fmt --check`, `lint --deny-warnings` (0), `lint --fix --dry-run` (0), `verify` and
+  `test` (156/156) all pass.
+
+## 5. What would reopen this
+
+- **Temps:** A verifier that can prove a temp dead past a primitive (no caller or callback reads
+  it) would let `prefer_std_rng` take temp draws, which are most of the corpus's draws.
+- **Foreign handles:** Reading them in place without the cursor copy would let the predicate
+  lints cover `neighbor` and local handles.
+- **`std::rel`:** A `try_get` form in `std::rel` (`Option<i16>`) could make the relationship
+  reads in lifted code a lint target.
+
+## 6. Review notes
+
+REVIEW_NOTES

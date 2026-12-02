@@ -326,7 +326,7 @@ pub const LINT_RULES: &[LintRule] = &[
     ),
     warn(
         PREFER_STD_RNG,
-        "a draw into a local only the next test reads (`random(&mut r, n)?; if r == 0`) is `std::rng::one_in(n)`; offered to behavioural lifts only",
+        "a draw into a local only the next test reads (`random(&mut r, n)?; if r == 0`) is `std::rng::one_in(n)`; offered to behavioral lifts only",
     ),
     warn(
         PREFER_SNAP_SHORTHAND,
@@ -405,7 +405,7 @@ enum LintMode {
     /// Pure AST + token walk with zero lowering or compilation (for purely syntactic rules
     /// such as `COLLAPSIBLE_ELSE_IF`).
     AstOnly,
-    /// [`Self::AstOnly`]'s walk, returning only the rewrites a behavioural lift may verify and
+    /// [`Self::AstOnly`]'s walk, returning only the rewrites a behavioral lift may verify and
     /// apply (`prefer_std_rng`): changes that build different bytes, never reported by `lint`.
     BehavioralIdioms,
 }
@@ -458,15 +458,14 @@ pub(crate) fn lint_v2_no_byte_trials(source: &str, filename: &str) -> Result<Vec
     )
 }
 
-/// Runs pure AST/token lint rules on one file without lowering or compiling (used by lifter
-/// passes for purely syntactic rules such as `COLLAPSIBLE_ELSE_IF`).
-/// The behavioural-only idiom rewrites of one file (`prefer_std_rng`), each with its fix: they
-/// build different bytes, so a behavioural lift applies them only where its equivalence check
+/// The behavioral-only idiom rewrites of one file (`prefer_std_rng`), each with its fix: they
+/// build different bytes, so a behavioral lift applies them only where its equivalence check
 /// proves the tree unchanged. `lint` never reports them.
-pub(crate) fn lint_v2_behavioral_idioms(
-    source: &str,
-    filename: &str,
-) -> Result<Vec<LintDiagnostic>> {
+///
+/// # Errors
+///
+/// When the file does not parse or tokenize.
+pub fn lint_v2_behavioral_idioms(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
     lint_v2_sources_inner(
         &[LintInput {
             name: filename.to_owned(),
@@ -478,6 +477,8 @@ pub(crate) fn lint_v2_behavioral_idioms(
     )
 }
 
+/// Runs pure AST/token lint rules on one file without lowering or compiling (used by lifter
+/// passes for purely syntactic rules such as `COLLAPSIBLE_ELSE_IF`).
 pub(crate) fn lint_v2_ast_only(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
     lint_v2_sources_inner(
         &[LintInput {
@@ -568,64 +569,64 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                 .filter(|i| matches!(i, V2Item::Object(_)))
                 .count()
                 == 1;
-        let (lower_error, lowers, frames, self_attr_indices, compiled) = if matches!(
-            mode,
-            LintMode::AstOnly | LintMode::BehavioralIdioms
-        ) {
-            (None, false, None, BTreeMap::new(), None)
-        } else if fast_single
-            && let Ok(built) =
-                crate::v2::lower::IncrementalV2Base::build_with_compile(&input.name, &input.source)
-        {
-            let frames = BTreeMap::from([(
-                built.compiled.name.clone(),
-                parse_air_frames(&built.air_source),
-            )]);
-            let self_attr_indices =
-                BTreeMap::from([(built.compiled.name.clone(), built.self_attr_indices)]);
-            inc_base = built.base;
-            (
-                None,
-                true,
-                Some(frames),
-                self_attr_indices,
-                Some(vec![built.compiled]),
-            )
-        } else {
-            let lowered = expand_for_lint(input);
-            let lower_error = lowered.as_ref().err().copied();
-            let expanded = lowered.ok();
-            let lowers = expanded.is_some();
-            let frames = expanded.as_ref().map(|objects| {
-                objects
-                    .iter()
-                    .map(|e| (e.name.clone(), parse_air_frames(&e.air_source)))
-                    .collect()
-            });
-            let self_attr_indices: BTreeMap<String, BTreeSet<i64>> = expanded
-                .as_ref()
-                .map(|objects| {
+        let (lower_error, lowers, frames, self_attr_indices, compiled) =
+            if matches!(mode, LintMode::AstOnly | LintMode::BehavioralIdioms) {
+                (None, false, None, BTreeMap::new(), None)
+            } else if fast_single
+                && let Ok(built) = crate::v2::lower::IncrementalV2Base::build_with_compile(
+                    &input.name,
+                    &input.source,
+                )
+            {
+                let frames = BTreeMap::from([(
+                    built.compiled.name.clone(),
+                    parse_air_frames(&built.air_source),
+                )]);
+                let self_attr_indices =
+                    BTreeMap::from([(built.compiled.name.clone(), built.self_attr_indices)]);
+                inc_base = built.base;
+                (
+                    None,
+                    true,
+                    Some(frames),
+                    self_attr_indices,
+                    Some(vec![built.compiled]),
+                )
+            } else {
+                let lowered = expand_for_lint(input);
+                let lower_error = lowered.as_ref().err().copied();
+                let expanded = lowered.ok();
+                let lowers = expanded.is_some();
+                let frames = expanded.as_ref().map(|objects| {
                     objects
                         .iter()
-                        .map(|e| (e.name.clone(), e.self_attr_indices.clone()))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let compiled: Option<Vec<crate::compile::CompiledObject>> =
-                expanded.and_then(|objects| {
-                    objects
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, e)| {
-                            if i > 0 && !crate::v2::take_trial_build() {
-                                return None;
-                            }
-                            crate::v2::compile_expanded_v2_object_for_check(e).ok()
-                        })
+                        .map(|e| (e.name.clone(), parse_air_frames(&e.air_source)))
                         .collect()
                 });
-            (lower_error, lowers, frames, self_attr_indices, compiled)
-        };
+                let self_attr_indices: BTreeMap<String, BTreeSet<i64>> = expanded
+                    .as_ref()
+                    .map(|objects| {
+                        objects
+                            .iter()
+                            .map(|e| (e.name.clone(), e.self_attr_indices.clone()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let compiled: Option<Vec<crate::compile::CompiledObject>> =
+                    expanded.and_then(|objects| {
+                        objects
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, e)| {
+                                if i > 0 && !crate::v2::take_trial_build() {
+                                    return None;
+                                }
+                                crate::v2::compile_expanded_v2_object_for_check(e).ok()
+                            })
+                            .collect()
+                    });
+                (lower_error, lowers, frames, self_attr_indices, compiled)
+            };
         if crate::v2::trial_exhausted() {
             return Ok(Vec::new());
         }
@@ -2375,7 +2376,7 @@ struct FileLinter<'a> {
     /// holds: the lexer counts a string's characters, everything else by bytes.
     wide: BTreeMap<usize, Vec<(usize, usize)>>,
     diags: Vec<LintDiagnostic>,
-    /// Rewrites only a behavioural lift may apply ([`lint_v2_behavioral_idioms`]): they build
+    /// Rewrites only a behavioral lift may apply ([`lint_v2_behavioral_idioms`]): they build
     /// different bytes, so `lint` never reports them.
     behavioral: Vec<LintDiagnostic>,
     /// In the body being linted, where each local a draw may fill is named ([`draw_sites`]).
@@ -10397,9 +10398,8 @@ impl FileLinter<'_> {
                 // The running Sim or the stack object: a handle the helper binds by name.
                 let sim = self.sims.iter().any(|s| s == h)
                     && (h != "me" || !(self.me_bcon || self.bound.contains("me")));
-                let stack = h == "stack_obj"
-                    && !self.bound.contains(h)
-                    && !self.sim_bindings.contains(h);
+                let stack =
+                    h == "stack_obj" && !self.bound.contains(h) && !self.sim_bindings.contains(h);
                 if !(sim || stack) {
                     return;
                 }
@@ -10461,10 +10461,11 @@ impl FileLinter<'_> {
             return;
         }
         let after_op = op_off + op_text.len();
-        let digits_at = after_op + (src[after_op..].len() - src[after_op..].trim_start_matches([' ', '\t']).len());
+        let digits_at = after_op
+            + (src[after_op..].len() - src[after_op..].trim_start_matches([' ', '\t']).len());
         let digits = src[digits_at..]
             .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-            .map_or(src.len() - digits_at, |n| n);
+            .unwrap_or(src.len() - digits_at);
         if src[digits_at..digits_at + digits] != value.to_string() {
             return;
         }
@@ -10479,7 +10480,9 @@ impl FileLinter<'_> {
             ..
         }) = parent
             && let Some(not_off) = self.offset(*not_at)
-            && src[not_off..start].chars().all(|c| matches!(c, '!' | '(' | ' '))
+            && src[not_off..start]
+                .chars()
+                .all(|c| matches!(c, '!' | '(' | ' '))
             && src[not_off..start].replace(' ', "") == "!("
             && src[end..].trim_start_matches(' ').starts_with(')')
         {
@@ -10498,7 +10501,9 @@ impl FileLinter<'_> {
             Some(line) => format!(
                 "write `{replacement}` and add `{line}`; `std::{module}::{name}` builds the same compare"
             ),
-            None => format!("write `{replacement}`; `std::{module}::{name}` builds the same compare"),
+            None => {
+                format!("write `{replacement}`; `std::{module}::{name}` builds the same compare")
+            }
         };
         self.propose(
             rule_name,
@@ -10515,7 +10520,7 @@ impl FileLinter<'_> {
         );
     }
 
-    /// `prefer_std_rng`, offered to behavioural lifts only: a draw into a plain local whose
+    /// `prefer_std_rng`, offered to behavioral lifts only: a draw into a plain local whose
     /// value only the next statement's `if` test reads (`random(&mut r, 3)?; if r == 0 {`) is
     /// `if one_in(3) {` (`coin_flip()` for a range of 2, `chance_percent(p)` for `r < p` on a
     /// range of 100; `!(..)`, `r != 0` and `r >= p` as the negations). The helper draws into a
@@ -10634,12 +10639,11 @@ impl FileLinter<'_> {
         else {
             return;
         };
-        let (mut negated, bare) = match cond.strip_prefix("!(").and_then(|c| c.strip_suffix(')'))
-        {
+        let (mut negated, bare) = match cond.strip_prefix("!(").and_then(|c| c.strip_suffix(')')) {
             Some(inner) => (true, inner),
             None => (false, cond),
         };
-        // `t != 0` and `t >= p` are the negations, as a behavioural lift may flip them.
+        // `t != 0` and `t >= p` are the negations, as a behavioral lift may flip them.
         let flipped = [(" != ", " == "), (" >= ", " < ")]
             .iter()
             .find_map(|(from, to)| {
@@ -10676,7 +10680,11 @@ impl FileLinter<'_> {
         let Some(import) = self.std_fn_scope(module, name) else {
             return;
         };
-        let replacement = if negated { format!("!{helper}") } else { helper };
+        let replacement = if negated {
+            format!("!{helper}")
+        } else {
+            helper
+        };
         let cond_start = if_start + indent + "if ".len();
         let mut edits = vec![
             TextEdit {
@@ -10695,7 +10703,8 @@ impl FileLinter<'_> {
                 return;
             };
             let decl = decl_line.trim();
-            if decl != format!("let {cell_text}: i16;") && decl != format!("let mut {cell_text}: i16;")
+            if decl != format!("let {cell_text}: i16;")
+                && decl != format!("let mut {cell_text}: i16;")
             {
                 return;
             }
@@ -14278,7 +14287,9 @@ fn merge_use_lines(lines: &BTreeSet<&str>, added: &BTreeSet<&str>) -> BTreeSet<S
                 .collect(),
             None => vec![tail.to_owned()],
         };
-        (module.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':')
+        (module
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':')
             && !names.is_empty()
             && names.iter().all(|n| plain(n)))
         .then(|| (module.to_owned(), names))

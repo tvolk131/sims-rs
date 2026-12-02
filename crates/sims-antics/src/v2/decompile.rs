@@ -5855,7 +5855,8 @@ fn unpin_tree_locals(
         }
         None
     };
-    let word = |k: usize, w: &str| matches!(tokens.get(k).map(|t| &t.kind), Some(K::Ident(x)) if x == w);
+    let word =
+        |k: usize, w: &str| matches!(tokens.get(k).map(|t| &t.kind), Some(K::Ident(x)) if x == w);
     let int = |k: usize| match tokens.get(k).map(|t| &t.kind) {
         Some(K::Int(n)) => Some(*n),
         _ => None,
@@ -5877,8 +5878,11 @@ fn unpin_tree_locals(
         k = at;
         let names_tree = run.iter().any(|&(open, close)| {
             (word(open + 1, "bhav")
-                && (open + 2..close)
-                    .any(|j| word(j, "id") && matches!(tokens[j + 1].kind, K::Assign) && int(j + 2) == Some(i64::from(tree))))
+                && (open + 2..close).any(|j| {
+                    word(j, "id")
+                        && matches!(tokens[j + 1].kind, K::Assign)
+                        && int(j + 2) == Some(i64::from(tree))
+                }))
                 || (word(open + 1, "id") && int(open + 3) == Some(i64::from(tree)))
         });
         if !names_tree {
@@ -5886,7 +5890,10 @@ fn unpin_tree_locals(
         }
         for &(open, close) in &run {
             for j in open + 1..close.saturating_sub(2) {
-                if !(word(j, "locals") && matches!(tokens[j + 1].kind, K::Assign) && int(j + 2).is_some()) {
+                if !(word(j, "locals")
+                    && matches!(tokens[j + 1].kind, K::Assign)
+                    && int(j + 2).is_some())
+                {
                     continue;
                 }
                 let prev_comma = matches!(tokens[j - 1].kind, K::Comma);
@@ -5904,7 +5911,11 @@ fn unpin_tree_locals(
                 // The last token's end: one character for `]` and `,`, the literal for the int.
                 let last = offsets.of(&tokens[to])?;
                 let end = match tokens[to].kind {
-                    K::Int(_) => last + text[last..].find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(text.len() - last),
+                    K::Int(_) => {
+                        last + text[last..]
+                            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                            .unwrap_or(text.len() - last)
+                    }
                     _ => last + 1,
                 };
                 // A `, ` after a dropped `locals = N,` goes too.
@@ -8430,8 +8441,7 @@ impl Model {
     ) -> (String, RecompiledFile, BTreeMap<u16, TreeCheck>) {
         use crate::v2::lexer::tokenize;
         use crate::v2::lint::{
-            LintFix, PREFER_STD_RNG, apply_fix_plan_raw, lint_v2_behavioral_idioms,
-            lint_v2_source,
+            LintFix, PREFER_STD_RNG, apply_fix_plan_raw, lint_v2_behavioral_idioms, lint_v2_source,
         };
         if !self.behavioral || !text.contains("random(&mut ") {
             return (text, recompiled, checks);
@@ -8469,8 +8479,15 @@ impl Model {
             }
         }
         let mut todo: BTreeMap<u16, Vec<Vec<LintFix>>> = BTreeMap::new();
+        // A tree reported `Identical` takes a rewrite only where it stays `Identical` (the
+        // helper's frame word lands where the draw's was).
+        let identical: BTreeSet<u16> = checks
+            .iter()
+            .filter(|(_, c)| matches!(c, TreeCheck::Identical))
+            .map(|(&id, _)| id)
+            .collect();
         for (id, fixes) in by_tree {
-            if matches!(checks.get(&id), Some(TreeCheck::Identical) | None) {
+            if !checks.contains_key(&id) {
                 continue;
             }
             let Some(t) = self.tree(id).filter(|t| t.omitted.is_none()) else {
@@ -8556,12 +8573,13 @@ impl Model {
                 continue;
             };
             for (id, chunk) in active {
-                let ok = self.tree(id).is_some_and(|t| {
-                    matches!(
-                        self.check_tree(t, &rebuilt, cache),
-                        TreeCheck::Equivalent | TreeCheck::Identical
-                    )
-                });
+                let ok = self
+                    .tree(id)
+                    .is_some_and(|t| match self.check_tree(t, &rebuilt, cache) {
+                        TreeCheck::Identical => true,
+                        TreeCheck::Equivalent => !identical.contains(&id),
+                        _ => false,
+                    });
                 if ok {
                     kept.entry(id).or_default().extend(chunk);
                 } else {
