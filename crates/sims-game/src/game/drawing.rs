@@ -375,9 +375,12 @@ impl Game {
             self.lot_depth_from_cache = false;
         }
         // The plumb bob spins by the game's clock in milliseconds (the
-        // original's 0x6e54e0); here the time passed in, which runs on
-        // while the lot is paused or a dialog waits (**unverified**
-        // whether the original's does).
+        // original's 0x6e54e0, read at 0x585fca); here the time passed in.
+        // *(code)* The original's runs on while the lot is paused or a
+        // dialog waits too: its only writer (0x473509, from the system
+        // time) is the first thing OnIdle does (0x5d5e51), and OnIdle runs
+        // from the main loop and from a modal dialog's loop (0x5dac72).
+        // It moves at most 2000 ms a pass, which is not ported.
         self.drawn_us = self.clock_us;
         let milliseconds = (self.clock_us / 1000) as u32;
         self.people.set_clock(milliseconds);

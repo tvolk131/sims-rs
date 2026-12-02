@@ -27,8 +27,9 @@ pub(super) fn registry(modules: &[Module], station_patches: &[(u32, String)]) ->
 }
 
 /// The modules in the original's order of registration
-/// ([`Registry::rank`]), as indices.
-fn registration_order(modules: &[Module]) -> Vec<usize> {
+/// ([`Registry::rank`]), as indices: the order it loads them in, too
+/// (0x5715fa, 0x414392..0x414477).
+pub(super) fn registration_order(modules: &[Module]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..modules.len()).collect();
     order.sort_by_key(|&m| Registry::rank(&modules[m].name));
     order

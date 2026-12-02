@@ -58,30 +58,38 @@ impl<S: Samples> Player<S> {
                     thread.wake = self.hit_clock.wrapping_add(POLL_TICKS);
                     yielded = true;
                 }
-                Ok(Flow::End) => match thread.stack.pop() {
-                    Some(place) => (thread.module, thread.pc) = place,
-                    None => {
-                        // *(code)* 0x57e3ee → 0x57edc8 → vtable +0x34 (0x57dca3):
-                        // with nothing to return to, `end` (and `return`) calls
-                        // fade-out-and-kill. With a note still playing, the track
-                        // writes FADE_DEST=0, FADE_VAR=EXTVOL, FADE_SPEED=100
-                        // through `target`, sets its own `kill_after_fade` (+0x1cf),
-                        // writes FADE_ON=1 through `target`, and stays running with
-                        // its wait deadline (+0x198) untouched, so the run loop
-                        // (0x57d8b3) continues at `next`. With no note playing, it
-                        // kills the track at once (vtable +0x38, 0x57dd3e).
-                        if self.notes.iter().any(|n| n.thread == thread.id) {
-                            self.write(thread, i64::from(FADE_DEST), 0);
-                            self.write(thread, i64::from(FADE_VAR), i32::from(EXTVOL));
-                            self.write(thread, i64::from(FADE_SPEED), 100);
-                            thread.kill_after_fade = true;
-                            self.write(thread, i64::from(FADE_ON), 1);
-                            thread.pc = next;
-                        } else {
-                            alive = false;
+                Ok(flow @ (Flow::End | Flow::FadeKill)) => {
+                    // `error` and `assert` fade and kill without returning,
+                    // so their frames stay for a `return` run during the fade.
+                    let back = match flow {
+                        Flow::End => thread.stack.pop(),
+                        _ => None,
+                    };
+                    match back {
+                        Some(place) => (thread.module, thread.pc) = place,
+                        None => {
+                            // *(code)* 0x57e3ee → 0x57edc8 → vtable +0x34 (0x57dca3):
+                            // with nothing to return to, `end` (and `return`) calls
+                            // fade-out-and-kill. With a note still playing, the track
+                            // writes FADE_DEST=0, FADE_VAR=EXTVOL, FADE_SPEED=100
+                            // through `target`, sets its own `kill_after_fade` (+0x1cf),
+                            // writes FADE_ON=1 through `target`, and stays running with
+                            // its wait deadline (+0x198) untouched, so the run loop
+                            // (0x57d8b3) continues at `next`. With no note playing, it
+                            // kills the track at once (vtable +0x38, 0x57dd3e).
+                            if self.notes.iter().any(|n| n.thread == thread.id) {
+                                self.write(thread, i64::from(FADE_DEST), 0);
+                                self.write(thread, i64::from(FADE_VAR), i32::from(EXTVOL));
+                                self.write(thread, i64::from(FADE_SPEED), 100);
+                                thread.kill_after_fade = true;
+                                self.write(thread, i64::from(FADE_ON), 1);
+                                thread.pc = next;
+                            } else {
+                                alive = false;
+                            }
                         }
                     }
-                },
+                }
                 Ok(Flow::Kill) => {
                     let id = thread.id;
                     self.notes.retain(|n| n.thread != id);
@@ -660,11 +668,40 @@ impl<S: Samples> Player<S> {
                 }
             }
             "jump" => {
-                let id = match instruction.operands[0].0 {
-                    Operand::Register => self.read(thread, arg(0)) as u32,
-                    _ => arg(0) as u32,
-                };
+                // *(code)* 0x57e3ae: always a 4-byte track data ID; an
+                // unknown one faults and kills the track (0x57d8e5).
+                let id = self.modules[thread.module]
+                    .program
+                    .jump_target(instruction.address)
+                    .ok_or("jump: operand runs past the end")?;
                 Flow::Jump(self.target(id)?)
+            }
+            "error" => Flow::FadeKill,
+            "assert" => {
+                // *(code)* 0x57edad: reads its register (1..=127), then
+                // fades out and kills whatever the value.
+                if !(1..=127).contains(&arg(0)) {
+                    return Err("assert: bad register".into());
+                }
+                let _ = self.read(thread, arg(0));
+                Flow::FadeKill
+            }
+            "add_to_group" | "remove_from_group" | "seqgroup_wait" => Flow::Next,
+            "max" | "min" => {
+                // *(code)* 0x57ed67 (opcode 45, `max`) writes the smaller
+                // of the register and the number, 0x57ed21 (46, `min`)
+                // the larger.
+                if !(1..=127).contains(&arg(0)) {
+                    return Err(format!("{}: bad register", instruction.name()));
+                }
+                let (value, number) = (self.read(thread, arg(0)), arg(1) as i32);
+                let result = if instruction.opcode == 45 {
+                    value.min(number)
+                } else {
+                    value.max(number)
+                };
+                self.write(thread, arg(0), result);
+                Flow::Next
             }
             "test" => {
                 thread.kept = i64::from(self.read(thread, arg(0)));

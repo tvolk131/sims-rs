@@ -20,7 +20,7 @@
 //!   separate Music (`kGroupMusic`) vs FX (`kGroupFx`) volume steps matching
 //!   1.91's [`VOLUME_STEPS`] curve.
 
-use crate::files::{SoundFiles, Source, key};
+use crate::files::{SoundFiles, key};
 use crate::levels;
 use crate::music::{MAX_VOLUME, StreamDeck, TrackSource, splitmix64, xorshift};
 use crate::placement::{self, CENTRE, FULL, Projection};
@@ -332,10 +332,7 @@ impl RadioCatalog {
 
         let mut tracks: BTreeMap<StationId, Vec<String>> = BTreeMap::new();
 
-        for entry in files.iter() {
-            if !matches!(entry.source, Source::Loose(_)) {
-                continue;
-            }
+        for entry in files.loose() {
             let ext = entry.extension();
             if !matches!(ext.as_str(), "mp3" | "wav" | "xa") {
                 continue;

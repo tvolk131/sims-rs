@@ -476,23 +476,23 @@ fn sequenced_patches_on_a_track_with_no_thread_chain_to_each_other() {
 }
 
 #[test]
-fn event_numbers_past_32_bits_are_faults() {
+fn event_numbers_clamp_to_32_bits_as_strtol_does() {
+    // 0x5d82c6 reads with `strtol`, which clamps; `-1` is an equate (0).
     let events = "seq=53,10,0,4294967302\nplay=1,4294967306\nok=53,10,0,-1\n";
     let module = module_with(&[&GENERIC], 1, 10, events);
     let mut player = Player::new(vec![module], samples(), 1);
     play(&mut player, "seq");
     play(&mut player, "play");
-    assert!(player.is_idle());
-    assert_eq!(player.faults.len(), 2, "{:?}", player.faults);
-    assert!(
-        player
-            .faults
-            .iter()
-            .all(|f| f.contains("does not fit 32 bits"))
-    );
-    // -1 fits (as 0xffffffff): no such hit list.
     play(&mut player, "ok");
-    assert!(player.faults[2].contains("no hit list 4294967295"));
+    assert!(player.is_idle());
+    assert_eq!(
+        player.faults,
+        [
+            "no hit list 2147483647",
+            "no track 2147483647",
+            "no hit list 0"
+        ]
+    );
 }
 
 #[test]

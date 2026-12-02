@@ -24,10 +24,11 @@ use sims_ui::command::Speed;
 
 /// The most ticks one call owes. Time beyond that is dropped, so a slow
 /// tick, a stall or a long pause in the window never makes the lot race
-/// to catch up; the lot then runs slower than the clock. The original
-/// keeps a cap of its own (`0x4732de`), whose size is not ported
-/// (**unverified**).
-pub const CATCH_UP: u32 = 20;
+/// to catch up; the lot then runs slower than the clock. *(code)* The
+/// original's update clock (+0xc4 of its simulator) holds at most 30
+/// periods (0x46ce67 → 0x473325): each add (0x4732de) cuts the time owed
+/// to 30 periods of the current speed when it is more, fraction and all.
+pub const CATCH_UP: u32 = 30;
 
 /// The simulation's speed (global 16) the panel's button for `speed`
 /// sets.
@@ -94,15 +95,15 @@ impl Pace {
 
     /// The ticks owed after `elapsed_us` more microseconds at the
     /// simulation's speed `level` (global 16), at most [`CATCH_UP`]. The
-    /// remainder carries to the next call.
+    /// time owed is first cut to [`CATCH_UP`] periods (0x473302..0x47330c),
+    /// and what is left after whole ticks carries to the next call.
     pub fn due(&mut self, elapsed_us: u64, level: i16) -> u32 {
         let period = period_us(level);
-        self.owed = self.owed.saturating_add(elapsed_us);
+        self.owed = self
+            .owed
+            .saturating_add(elapsed_us)
+            .min(period * u64::from(CATCH_UP));
         let ticks = self.owed / period;
-        if ticks > u64::from(CATCH_UP) {
-            self.owed = 0;
-            return CATCH_UP;
-        }
         self.owed -= ticks * period;
         ticks as u32
     }
@@ -155,5 +156,17 @@ mod tests {
         pace.restart();
         assert_eq!(pace.due(41_000, NORMAL), 0);
         assert_eq!(pace.due(1_000, NORMAL), 1);
+    }
+
+    #[test]
+    fn the_cap_drops_the_fraction_beyond_30_periods_as_0x4732de_does() {
+        let mut pace = Pace::default();
+        // 30.5 periods: 30 ticks and nothing carried.
+        assert_eq!(pace.due(30 * 42_000 + 21_000, NORMAL), 30);
+        assert_eq!(pace.due(41_999, NORMAL), 0);
+        // 29.5 periods: 29 ticks, the half carried.
+        pace.restart();
+        assert_eq!(pace.due(29 * 42_000 + 21_000, NORMAL), 29);
+        assert_eq!(pace.due(21_000, NORMAL), 1);
     }
 }

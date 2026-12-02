@@ -1,6 +1,7 @@
 //! The feed from the game to the mixer: the world key, focus and blur, volumes and the per-frame update, and events, shots and voices.
 
 use super::*;
+use sims_render::{Focus, Walls, Zoom};
 
 /// Bridges a [`crate::Game`] into a [`Mixer`] (or [`crate::output::Output`]):
 /// sends object sources, live-mode entry ([`enter_live`]), live-mode
@@ -27,8 +28,10 @@ pub(crate) struct SoundWorldKey {
 }
 
 pub struct Feed {
-    /// The hour, speed and ambience view the sound was last told.
-    heard: Option<(u32, Speed, i32)>,
+    /// The hour and ambience view the sound was last told.
+    heard: Option<(u32, i32)>,
+    /// The game's speed the sound was last told ([`Feed::tell_speed`]).
+    speed: Option<i16>,
     /// The object answers the sound was last told, shared zero-copy with the
     /// audio mixer thread via `Arc`.
     told: Option<Arc<Snapshot>>,
@@ -82,6 +85,7 @@ impl Default for Feed {
     fn default() -> Self {
         Self {
             heard: None,
+            speed: None,
             told: None,
             told_world_key: None,
             told_shot: None,
@@ -107,6 +111,7 @@ impl Feed {
     /// to the neighborhood map, while preserving window focus and volume steps.
     pub fn reset_for_lot(&mut self) {
         self.heard = None;
+        self.speed = None;
         self.told = None;
         self.told_world_key = None;
         self.told_shot = None;
@@ -306,6 +311,7 @@ impl Feed {
         } else {
             let first = self.told.is_none();
             self.sync_sources(game, &mut send);
+            self.tell_speed(game, &mut send);
             if first {
                 send(Input::Events(enter_live()));
                 let desired_ambience_mode = ambience_mode_for_lot(game.lot().lot_id());
@@ -366,6 +372,19 @@ impl Feed {
         pause_changed
     }
 
+    /// Tells the sound the game's speed before any event that follows it.
+    /// The original sets its speed register from the game's speed (global
+    /// 16) just before each event (0x57365f), so an event, the `Unpause`
+    /// of a press of a speed button among them, sees the speed in force
+    /// when it is sent, not the one before.
+    fn tell_speed(&mut self, game: &crate::Game, send: &mut impl FnMut(Input)) {
+        let speed = game.lot().world().speed();
+        if self.speed != Some(speed) {
+            send(Input::Speed(speed));
+            self.speed = Some(speed);
+        }
+    }
+
     /// Flushes prior game sources, sounds, and camera moves before focus loss
     /// without flushing pending pause changes (both manual toggles at
     /// `0x53a5bf` and focus changes at `0x4f7655` write the same deferred
@@ -374,6 +393,7 @@ impl Feed {
     fn flush_before_blur(&mut self, game: &mut crate::Game, mut send: impl FnMut(Input)) {
         let first = self.told.is_none();
         self.sync_sources(game, &mut send);
+        self.tell_speed(game, &mut send);
         if first {
             send(Input::Events(enter_live()));
             let desired_ambience_mode = ambience_mode_for_lot(game.lot().lot_id());
@@ -396,11 +416,10 @@ impl Feed {
         for voice_input in game.take_voice_inputs() {
             send(voice_input);
         }
-        let now = (game.hour(), game.pace.speed, game.ambience_view());
+        let now = (game.hour(), game.ambience_view());
         if self.heard != Some(now) {
-            send(Input::View(now.2));
+            send(Input::View(now.1));
             send(Input::Hour(now.0));
-            send(Input::Speed(now.1));
             self.heard = Some(now);
         }
         let shot = game.shot();
@@ -408,10 +427,10 @@ impl Feed {
             send(Input::Zoom(shot.zoom));
             self.zoom = Some(shot.zoom);
         }
-        if self.shot != Some(shot) {
+        if self.shot.is_none_or(|told| told.moved(&shot)) {
             send(Input::Camera);
-            self.shot = Some(shot);
         }
+        self.shot = Some(shot);
         self.sync_volumes(game, &mut send);
     }
 
@@ -480,6 +499,7 @@ impl Feed {
         // pans reuse `objects`/`positions`.
         let first = self.told.is_none();
         self.sync_sources(game, &mut send);
+        self.tell_speed(game, &mut send);
         if first {
             send(Input::Events(enter_live()));
         }
@@ -538,11 +558,10 @@ impl Feed {
         for voice_input in game.take_voice_inputs() {
             send(voice_input);
         }
-        let now = (game.hour(), game.pace.speed, game.ambience_view());
+        let now = (game.hour(), game.ambience_view());
         if self.heard != Some(now) {
-            send(Input::View(now.2));
+            send(Input::View(now.1));
             send(Input::Hour(now.0));
-            send(Input::Speed(now.1));
             self.heard = Some(now);
         }
         // Kind 33, after the sources and the view the moved camera shows.
@@ -551,10 +570,10 @@ impl Feed {
             send(Input::Zoom(shot.zoom));
             self.zoom = Some(shot.zoom);
         }
-        if self.shot != Some(shot) {
+        if self.shot.is_none_or(|told| told.moved(&shot)) {
             send(Input::Camera);
-            self.shot = Some(shot);
         }
+        self.shot = Some(shot);
     }
 }
 
@@ -578,10 +597,10 @@ pub fn event(event: sims_vm::SoundEvent) -> SoundEvent {
     }
 }
 
-/// What of the camera, when it changes, sends kind 33
-/// ([`Input::Camera`]): where the view is, its zoom, turn and floor, and
-/// the screen's size. The walls and what the cutaway looks at leave
-/// every object where it is on the screen, so they are not in it.
+/// The camera as the sound placement sees it: where the view is, its
+/// zoom, turn and floor, and the screen's size. The walls and what the
+/// cutaway looks at leave every object where it is on the screen, so
+/// they are not in it. Only some changes send kind 33 ([`Shot::moved`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shot {
     pub origin: [i32; 2],
@@ -592,6 +611,46 @@ pub struct Shot {
 }
 
 impl Shot {
+    /// Whether going from `self` to `next` sends kind 33
+    /// ([`Input::Camera`]). *(code)* The original sends it from five
+    /// places: a turn that changes the rotation (0x4a80bb, end of
+    /// 0x4a7dfe), a frame that applied a scroll (0x4a8d38; drags, arrow
+    /// and edge scrolls and glides), a zoom (0x4ce50a, 0x4ced58) and the
+    /// clock ([`Input::Hour`]). A floor change (0x4cee08 → 0x4a80c7) and
+    /// the screen's size send nothing, so the tracks keep their placing
+    /// until the next of those. A resize keeps the lot point in the middle
+    /// by moving the origin ([`crate::view::View::resize`]), so the origin
+    /// is compared with the one a resize alone gives: a scroll in the
+    /// same frame still counts. (Several resizes between two looks can
+    /// round differently from one, which then counts as a move.)
+    pub fn moved(&self, next: &Self) -> bool {
+        (self.zoom, self.rotation) != (next.zoom, next.rotation)
+            || next.origin != self.resized(next.size)
+    }
+
+    /// The origin this shot's camera has after a resize alone to `size`
+    /// ([`crate::view::View::resize`]).
+    fn resized(&self, size: [i32; 2]) -> [i32; 2] {
+        let zoom = Zoom::ALL.into_iter().find(|zoom| zoom.level() == self.zoom);
+        let (Some(zoom), false) = (zoom, self.size == size) else {
+            return self.origin;
+        };
+        let camera = Camera {
+            zoom,
+            rotation: self.rotation,
+            level: self.level,
+            origin: self.origin,
+            walls: Walls::Cutaway,
+            focus: Focus::default(),
+        };
+        let mut view = crate::view::View {
+            camera,
+            size: self.size,
+        };
+        view.resize(size);
+        view.camera.origin
+    }
+
     /// The shot of `camera` on a screen `size` pixels wide and high.
     pub fn of(camera: &Camera, size: [i32; 2]) -> Self {
         Self {

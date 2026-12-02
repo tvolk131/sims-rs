@@ -7,27 +7,29 @@
 //! Two of the player's inputs come from the game, not the simulation:
 //!
 //! - Global register 100, which the sound scripts read as the game's
-//!   speed (`SimSpeed`). Which value the original gives at each speed is
-//!   **unverified**: normal is 1, as `sims-audio`'s `play` example uses,
-//!   fast 2 and ultra 3.
+//!   speed (`SimSpeed`): 0 at normal speed, 1 at fast and 2 at ultra (and
+//!   at the idle loop's 1000), set from the game's speed (global 16)
+//!   before the next sound event, as the original's handler does
+//!   (0x57365f..0x5736a9, [`speed_register`]).
 //! - The ambience's view, the share of the screen's tiles that are
 //!   outdoors, which the original works out from the camera each frame
 //!   (0x570c3e, `sims_audio::ambience::view`; the game sends
 //!   `Game::ambience_view`).
 //!
 //! The game sends [`Input::Camera`] for its first view and whenever the
-//! camera moves: scrolled, zoomed, turned, to another floor, or the
-//! window resized (a [`Shot`] that changes). The mixer then does what
-//! the original's kind 33 does (`sims_audio::player::Player::camera_moved`):
-//! every track is placed again from where its objects are on the moved
-//! screen, the ambience's cursor moves, and the day and night loop
-//! updates (`0x574978`). When the hour changes (`Input::Hour`, after
-//! the initial hour), the mixer also runs kind 33, as the original's
-//! clock does at minute zero (`0x46d4d3` → `0x4f66bc`..`0x4f66c6` →
-//! `0x57aac5`). The original sends kind 33 from five places in its view
-//! and clock code; that the camera moves above cover the other four is
-//! **unverified**. The ambience's cursor also follows the latest hour
-//! and view before each block the mixer renders.
+//! camera is scrolled, zoomed or turned ([`Shot::moved`]). The mixer then
+//! does what the original's kind 33 does
+//! (`sims_audio::player::Player::camera_moved`): every track is placed
+//! again from where its objects are on the moved screen, the ambience's
+//! cursor moves, and the day and night loop updates (`0x574978`). When
+//! the hour changes to any but 0 (`Input::Hour`, after the initial hour),
+//! the mixer also runs kind 33, as the original's clock does at minute
+//! zero (`0x46d4d3` → `0x4f66bc`..`0x4f66c6` → `0x57aac5`). *(code)* Those
+//! are the original's five senders of kind 33 (0x4a80bb, 0x4a8d38,
+//! 0x4ce50a, 0x4ced58, 0x4f66c6); a floor change and the window's size
+//! send none. The ambience's cursor moves only then: the ambience's own
+//! update reads neither the hour nor the camera (0x577ab9), so a score
+//! made current keeps its cursor until the next kind 33.
 //!
 //! The game pauses the sound as the original's does (its mode handler,
 //! 0x4ce470): it sends `sims_audio::SoundEvent::Pause` (in
@@ -63,7 +65,7 @@ use sims_audio::voices::{VoiceAgeGender, VoiceCatalog, VoicePitch, VoiceStream};
 use sims_core::F32;
 use sims_render::camera::Camera;
 use sims_sim::World;
-use sims_ui::command::{Mode, Speed};
+use sims_ui::command::Mode;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;

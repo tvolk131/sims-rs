@@ -21,17 +21,73 @@ pub struct Module {
     pub program: Program,
     pub symbols: Symbols,
     pub hot: Hot,
+    /// The values of the `@name` symbols its `[Track]` lines use, as the
+    /// original reads them when it loads this module's HOT file: from one
+    /// symbol map of every HSM file loaded so far, this one last
+    /// (manager +0xb4: set at 0x57d151, read at 0x57d1b2, cleared only at
+    /// shutdown, 0x572e34). Alone, a module sees its own symbols; a
+    /// player links its modules in load order ([`Module::link`]).
+    pub linked: Symbols,
 }
 
 impl Module {
     /// Parses one module from its three files' bytes.
     pub fn parse(name: &str, hit: &[u8], hsm: &[u8], hot: &[u8]) -> Result<Self> {
-        Ok(Self {
+        let mut module = Self {
             name: name.to_owned(),
             program: Program::parse(hit)?,
             symbols: Symbols::parse(hsm)?,
             hot: Hot::parse(hot)?,
+            linked: Symbols::default(),
+        };
+        let own = module.symbols.clone();
+        module.link_to(&own);
+        Ok(module)
+    }
+
+    /// The `@name`s its `[Track]` lines use.
+    fn symbol_names(&self) -> impl Iterator<Item = &str> {
+        self.hot.tracks.values().flat_map(|track| {
+            [
+                &track.volume,
+                &track.args,
+                &track.duck_priority,
+                &track.group,
+                &track.loudness,
+                &track.entry,
+                &track.patch,
+            ]
+            .into_iter()
+            .filter_map(|value| match value {
+                Value::Symbol(name) => Some(name.as_str()),
+                _ => None,
+            })
         })
+    }
+
+    fn link_to(&mut self, symbols: &Symbols) {
+        let mut linked = Symbols::default();
+        for name in self.symbol_names() {
+            if let Some(value) = symbols.get(name) {
+                linked.insert(name, value);
+            }
+        }
+        self.linked = linked;
+    }
+
+    /// Links each module's `@name`s as the original loads them: each
+    /// module's HSM file goes into one symbol map, a name given again
+    /// replacing its value, and then its HOT file is read from that map
+    /// (0x572470: HSM 0x57258f, HIT 0x5725ed, then HOT). `order` is the
+    /// order the modules load in (see [`crate::registry`]).
+    pub fn link(modules: &mut [Module], order: &[usize]) {
+        let mut map = Symbols::default();
+        for &m in order {
+            for (name, value) in &modules[m].symbols.lines {
+                map.insert(name, *value);
+            }
+            modules[m].link_to(&map);
+        }
     }
 
     /// Whether a number is one of this program's track data IDs.
@@ -44,10 +100,10 @@ impl Module {
         self.hot.track_data.get(&id).copied()
     }
 
-    /// The number a HOT value names, with this module's equates and
-    /// symbols.
+    /// The number a HOT value names, with this module's equates and its
+    /// linked symbols ([`Module::linked`]).
     pub fn number(&self, value: &Value) -> Option<i64> {
-        self.hot.number(value, &self.symbols)
+        self.hot.number(value, &self.linked)
     }
 
     /// The track data ID of a track's entry point.

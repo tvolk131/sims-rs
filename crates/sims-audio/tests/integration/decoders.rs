@@ -19,8 +19,8 @@ fn xa_file(channels: u16, rate: u32, decoded_bytes: u32, body: &[u8]) -> Vec<u8>
 
 #[test]
 fn xa_with_no_predictor_and_shift_twelve_returns_the_nibbles() {
-    // Predictor 0 adds nothing; shift 12 scales a nibble by 2^8, and the
-    // rounding division by 256 takes it back.
+    // Predictor 0 adds nothing; at shift 12 the step table (0x6d7cdc)
+    // holds the nibble itself.
     let mut body = vec![0x0c, 0x78, 0xf1];
     body.extend([0; 12]);
     let pcm = xa::decode(&xa_file(1, 22050, 8, &body)).unwrap();
@@ -31,41 +31,60 @@ fn xa_with_no_predictor_and_shift_twelve_returns_the_nibbles() {
 
 #[test]
 fn xa_predictors_weigh_the_two_previous_outputs() {
-    // A low nibble of 0 in the frame header shifts by 20: one step is 4096
-    // after the division. Predictor 1 adds 240/256 of the last output;
-    // predictor 2 adds 460/256 of it and -208/256 of the one before.
+    // Shift 0: one step is 4096. Predictor 1 adds 0.9375 of the last
+    // output; predictor 2 adds 1.796875 of it and -0.8125 of the one
+    // before. Sums round to nearest, halves to even (0x5fc323).
     let mut body = vec![0x10, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     body.extend([0x20, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     let pcm = xa::decode(&xa_file(1, 11025, 4 * 28 * 2 / 2, &body)).unwrap();
-    // Frame 1: 0, 4096, then 4096 decays by 240/256 per sample...
     let mut want = vec![0i32, 4096];
     let (mut current, mut previous) = (4096i32, 0i32);
+    let step = |w0: f64, w1: f64, current: &mut i32, previous: &mut i32| {
+        let next = (f64::from(*current) * w0 + f64::from(*previous) * w1).round_ties_even() as i32;
+        *previous = *current;
+        *current = next;
+        next
+    };
     for _ in 2..28 {
-        let next = (current * 240 + 128) >> 8;
-        previous = current;
-        current = next;
-        want.push(next);
+        want.push(step(0.9375, 0.0, &mut current, &mut previous));
     }
-    // ...and frame 2 starts from the last two outputs with predictor 2.
     for _ in 0..28 {
-        let next = (current * 460 + previous * -208 + 128) >> 8;
-        previous = current;
-        current = next;
-        want.push(next);
+        want.push(step(1.796875, -0.8125, &mut current, &mut previous));
     }
     let want: Vec<i16> = want.into_iter().map(|s| s as i16).collect();
     assert_eq!(pcm.samples, want);
 }
 
 #[test]
-fn xa_clamps_to_sixteen_bits() {
-    // Shift 20, nibble 7: 7 * 4096 = 28672, then predictor 1 pushes past
-    // 32767; nibble 8 (-8) pulls below -32768.
-    let mut body = vec![0x10, 0x77, 0x77];
-    body.extend([0x88; 12]);
-    let pcm = xa::decode(&xa_file(1, 22050, 56, &body)).unwrap();
-    assert_eq!(&pcm.samples[..4], [28672, 32767, 32767, 32767]);
-    assert!(pcm.samples.contains(&i16::MIN));
+fn xa_rounds_halves_to_even() {
+    // -8, then -8 * 0.9375 = -7.5: to even is -8 (rounding halves up
+    // would give -7).
+    let mut body = vec![0x1c, 0x80];
+    body.extend([0; 13]);
+    let pcm = xa::decode(&xa_file(1, 22050, 4, &body)).unwrap();
+    assert_eq!(pcm.samples, [-8, -8]);
+}
+
+#[test]
+fn xa_shifts_above_twelve_step_by_nothing() {
+    // The step table's rows for shifts 13 to 15 are all 0.
+    let mut body = vec![0x0d, 0x77];
+    body.extend([0; 13]);
+    body.extend([0x0f, 0x81]);
+    body.extend([0; 13]);
+    let pcm = xa::decode(&xa_file(1, 22050, 56 * 2, &body)).unwrap();
+    assert!(pcm.samples.iter().all(|&s| s == 0), "{:?}", pcm.samples);
+}
+
+#[test]
+fn xa_wraps_to_sixteen_bits_and_keeps_the_whole_output() {
+    // Shift 0, nibble 7: 28672; then 28672 * 0.9375 + 28672 = 55552,
+    // whose low 16 bits are -9984; the predictor keeps 55552, so the next
+    // is 55552 * 0.9375 + 28672 = 80752, low bits 15216 (0x5fc387).
+    let mut body = vec![0x10, 0x77, 0x70];
+    body.extend([0; 12]);
+    let pcm = xa::decode(&xa_file(1, 22050, 8, &body)).unwrap();
+    assert_eq!(pcm.samples, [28672, -9984, 15216, 10169]);
 }
 
 #[test]
@@ -80,17 +99,56 @@ fn xa_stereo_alternates_left_and_right_by_nibble() {
 }
 
 #[test]
+fn xa_stereo_reads_one_frame_header_per_block() {
+    // The count is 13 after a header and drops by 2 per pair, so it never
+    // comes back to 0 (0x5fc461, 0x5fc5e0): the second frame's header pair
+    // (0x1c, 0x1c) is decoded as samples with the first frame's predictor
+    // and shift: 1, 1, then 0xc = -4, -4.
+    let mut body = vec![0x0c, 0x0c];
+    body.extend([0x11; 28]);
+    body.extend([0x1c, 0x1c]);
+    body.extend([0; 28]);
+    let pcm = xa::decode(&xa_file(2, 22050, 64 * 2, &body)).unwrap();
+    assert!(pcm.samples[..56].iter().all(|&s| s == 1));
+    assert_eq!(pcm.samples[56..], [1, 1, -4, -4, 0, 0, 0, 0]);
+}
+
+#[test]
+fn xa_decodes_past_the_end_from_the_block_buffer() {
+    // One whole block of frames that each decode to 1s, then a second
+    // block of one frame of 2s: the second block's read leaves the rest
+    // of the buffer as the first block left it (0x5fc602), so its second
+    // frame decodes the first block's again.
+    let mut body = Vec::new();
+    for _ in 0..xa::BLOCK / 15 {
+        body.push(0x0c);
+        body.extend([0x11; 14]);
+    }
+    body.push(0x0c);
+    body.extend([0x22; 14]);
+    let frames = xa::BLOCK / 15 + 2;
+    let pcm = xa::decode(&xa_file(1, 22050, (frames * 28 * 2) as u32, &body)).unwrap();
+    let second = &pcm.samples[(frames - 2) * 28..];
+    assert!(second[..28].iter().all(|&s| s == 2));
+    assert!(second[28..].iter().all(|&s| s == 1));
+}
+
+#[test]
 fn xa_decodes_a_partial_last_frame_and_cuts_to_the_decoded_size() {
-    // One full frame, then a frame with its header and two of its groups.
+    // One full frame, then a frame with its header and two of its groups;
+    // past the end the first block's buffer holds zeros.
     let mut body = vec![0x0c];
     body.extend([0x11; 14]);
     body.extend([0x0c, 0x23, 0x45]);
     let pcm = xa::decode(&xa_file(1, 22050, (28 + 3) * 2, &body)).unwrap();
     assert_eq!(pcm.samples.len(), 31);
     assert_eq!(&pcm.samples[27..], [1, 2, 3, 4]);
-    // Asking for more than the data holds fails.
-    let error = xa::decode(&xa_file(1, 22050, (28 + 5) * 2, &body)).unwrap_err();
-    assert!(error.to_string().contains("32 of 33"), "{error}");
+    let pcm = xa::decode(&xa_file(1, 22050, (28 + 6) * 2, &body)).unwrap();
+    assert_eq!(&pcm.samples[27..], [1, 2, 3, 4, 5, 0, 0]);
+    // Asking for more than the file's last block holds fails.
+    let block = (xa::BLOCK / 15 * 28) as u32;
+    let error = xa::decode(&xa_file(1, 22050, (block + 2) * 2, &body)).unwrap_err();
+    assert!(error.to_string().contains("7168 of 7170"), "{error}");
 }
 
 #[test]
@@ -108,9 +166,19 @@ fn xa_rejects_bad_headers() {
     odd[4] = 8;
     assert!(xa::decode(&odd).is_ok());
     assert!(xa::decode(&ok[..20]).is_err());
-    let mut bad_filter = xa_file(1, 22050, 56, &[0; 15]);
-    bad_filter[24] = 0x40;
-    assert!(xa::decode(&bad_filter).is_err());
+}
+
+#[test]
+fn xa_predictors_above_three_read_on_into_the_next_tables() {
+    // Predictor 6 takes its weights from the floats after the table:
+    // -0.8125 (the second table's third) and 8192 (the step table's
+    // third, shift 0 nibble 2). Shift 12: 1, then -0.8125 → -1, then
+    // 1 * 8192 + -1 * -0.8125 = 8192.8125 → 8193, then 8193 * -0.8125 +
+    // -1 * 8192 = -14848.8125 → -14849.
+    let mut body = vec![0x6c, 0x10, 0x00];
+    body.extend([0; 12]);
+    let pcm = xa::decode(&xa_file(1, 22050, 8, &body)).unwrap();
+    assert_eq!(pcm.samples, [1, -1, 8193, -14849]);
 }
 
 /// An XA encoder written apart from the decoder: per frame it tries every
@@ -136,10 +204,20 @@ fn encode(input: &[i16]) -> (Vec<u8>, Vec<i16>) {
                     let want = i64::from(frame.get(i).copied().unwrap_or(0));
                     let mut pick = (0u8, 0i64, i64::MAX);
                     for n in -8i64..8 {
-                        let v = ((n << (20 - shift)) + c * w0 + p * w1 + 128) >> 8;
-                        let v = v.clamp(-32768, 32767);
-                        if (v - want).abs() < pick.2 {
-                            pick = ((n & 15) as u8, v, (v - want).abs());
+                        // In 256ths: the step is 0 above shift 12; the
+                        // sum rounds halves to even and the output is
+                        // its low 16 bits.
+                        let step = if shift > 12 { 0 } else { n << (12 - shift) };
+                        let sum = (step << 8) + c * w0 + p * w1;
+                        let (q, r) = (sum.div_euclid(256), sum.rem_euclid(256));
+                        let v = if r > 128 || (r == 128 && q & 1 == 1) {
+                            q + 1
+                        } else {
+                            q
+                        };
+                        let heard = i64::from(v as i16);
+                        if (heard - want).abs() < pick.2 {
+                            pick = ((n & 15) as u8, v, (heard - want).abs());
                         }
                     }
                     p = c;
@@ -316,7 +394,8 @@ fn sound_files_mount_archives_in_their_directory() {
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("SoundData")).unwrap();
     // An archive with a member in a subdirectory, a duplicate, and a
-    // member a loose file replaces.
+    // member that wins over a loose file with its path (0x5b94ae looks
+    // members up first).
     let members: [(&str, &[u8]); 4] = [
         ("Phone\\Ring.XA", b"one"),
         ("Phone\\Ring.XA", b"two"),
@@ -350,10 +429,19 @@ fn sound_files_mount_archives_in_their_directory() {
     assert_eq!(ring.source.read_head(2).unwrap(), b"on");
     assert_eq!(ring.extension(), "xa");
     let hit = files.get("SOUNDDATA\\LOOSE.HIT").unwrap();
-    assert!(matches!(hit.source, Source::Loose(_)));
-    assert_eq!(hit.read().unwrap(), b"loose");
+    assert!(matches!(hit.source, Source::Member { .. }));
+    assert_eq!(hit.read().unwrap(), b"member");
     let shadowed: Vec<_> = files.shadowed.iter().map(Entry::read).collect();
     assert_eq!(shadowed.len(), 2);
+    assert!(
+        files
+            .shadowed
+            .iter()
+            .any(|e| matches!(e.source, Source::Loose(_)))
+    );
+    // A directory listing still finds the loose file the member shadows.
+    let loose: Vec<&str> = files.loose().iter().map(|e| e.path.as_str()).collect();
+    assert_eq!(loose, ["SoundData\\loose.hit"]);
     assert!(files.problems.is_empty());
     std::fs::remove_dir_all(&root).unwrap();
 }
@@ -364,10 +452,15 @@ fn xa_checks_the_claimed_size_against_the_payload_before_allocating() {
     // without reserving memory for the claim.
     let error = xa::decode(&xa_file(1, 22050, 0xffff_fffc, &[])).unwrap_err();
     assert!(error.to_string().contains("at most 0 of"), "{error}");
-    // Stereo: one whole frame (30 bytes) holds 56 samples.
-    assert!(xa::decode(&xa_file(2, 22050, 56 * 2, &[0; 30])).is_ok());
-    let error = xa::decode(&xa_file(2, 22050, 58 * 2, &[0; 30])).unwrap_err();
-    assert!(error.to_string().contains("at most 56 of 58"), "{error}");
+    // Stereo: the original decodes on through the block the file ends in
+    // (one header pair, then 1919 byte pairs of 4 samples), so 30 bytes
+    // reach 7676 samples and no more.
+    assert!(xa::decode(&xa_file(2, 22050, 7676 * 2, &[0; 30])).is_ok());
+    let error = xa::decode(&xa_file(2, 22050, 7680 * 2, &[0; 30])).unwrap_err();
+    assert!(
+        error.to_string().contains("at most 7676 of 7680"),
+        "{error}"
+    );
 }
 
 #[test]

@@ -161,10 +161,16 @@
 //!
 //! The radio, television and music hit lists are built from directories
 //! (see [`crate::stations`] and [`Player::add_stations`]). An MP3 is
-//! resampled to [`RATE`] when loaded: the original decodes MP3s through
-//! a data source and then sets the buffer's rate from `pitch` as for any
-//! sound, so a 44.1 kHz song at pitch 3600 would otherwise play an octave
-//! low. That the data source delivers 22,050 Hz is **unverified**.
+//! resampled to [`RATE`] when loaded, so at pitch 3600 it plays at its
+//! own speed. *(code)* The original's MP3 source reports the file's own
+//! rate (0x5f7faf, from the rate table 0x67606c; 44,100 Hz in the
+//! install), and its buffer starts at that rate. A pitch sets an absolute
+//! rate, `22050 * 2^((pitch - 3600) / 1200)` (0x57ffba, 22,050.0 at
+//! 0x671d50), through the voice (vtable 0x6763e0 +0x8c, 0x5facef) to the
+//! buffer's `SetFrequency` (0x5f96b4, clamped to 100..100,000), whatever
+//! the source's rate. Whether a note playing an MP3 has its pitch set,
+//! which would play a 44.1 kHz song an octave low, is not settled here;
+//! the port plays it at its own speed.
 //!
 //! *(code)* The original has one track object per track number, shared
 //! by every object playing it; here a track runs one thread at most. A
@@ -190,11 +196,16 @@
 //! Left out: priorities, and the limit of 16 voices kind 1 checks first
 //! (0x574a87); the track group's own volume beyond the host's [`Player::set_group_volume`], and
 //! the second pitch the original adds (taken as 3600).
-//! `seqgroup_wait`, `add_to_group`, `remove_from_group` and `test1` to
-//! `test4` are not ported: a thread that reaches one ends with a fault.
-//! (The original does nothing for the first three; no program in the
-//! install uses them. The tests are debug routines.) `setll`, `setlt` and
-//! `settl` copy like `set`.
+//! *(code)* `seqgroup_wait`, `add_to_group` and `remove_from_group` do
+//! nothing and take no operands (0x57f408); `error` and `assert` fade the
+//! track out and kill it (0x57edc8, 0x57edad), even inside a call;
+//! `max` (45) writes the smaller of a register and a number and `min`
+//! (46) the larger, the other way round from their names (0x57ed67,
+//! 0x57ed21). `test1` to `test4`, `smart_add` (35,
+//! 0x5803e4) and `chain_patch` (83, 0x57e116) are decoded but not
+//! ported: a thread that reaches one ends with a fault. (The tests are
+//! debug routines; no program in the install runs the other two.)
+//! `setll`, `setlt` and `settl` copy like `set`.
 //!
 //! Limits, so no script can hang or exhaust the host: *(code)* one thread runs
 //! at most [`STEPS`] (102) instructions per 20 ms timer tick before
@@ -212,7 +223,7 @@
 use crate::ambience::{self, Fresh, Host, Key, Voice};
 use crate::files::SoundFiles;
 use crate::fsc::Score;
-use crate::hit::{Instruction, Operand};
+use crate::hit::Instruction;
 use crate::hot::Object;
 use crate::levels::{self, Inputs, Levels};
 use crate::module::Module;
@@ -237,7 +248,8 @@ mod vm;
 use ambient::ambient_gains;
 pub use hosts::{MIDDLE, NoSources, Samples, Sources};
 use registration::{
-    PatchMeta, Place, add_station_lists, entry_points, hit_lists, owners, registry,
+    PatchMeta, Place, add_station_lists, entry_points, hit_lists, owners, registration_order,
+    registry,
 };
 pub use render::resample;
 use render::step;
@@ -563,6 +575,10 @@ enum Flow {
     /// (`0x57e6bd..0x57e6c7`, `0x57efc8..0x57efd2`).
     Block,
     End,
+    /// Fade the track out and kill it, whatever called it, as `end` with
+    /// nothing to return to does (`error`, `assert`: 0x57edc8 → vtable
+    /// +0x34).
+    FadeKill,
     /// End the thread, whatever called it, and stop its notes.
     Kill,
 }

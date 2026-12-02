@@ -27,9 +27,15 @@
 //! (`20261115-people-are-drawn-over-finished-lot-against-depth.md`). So
 //! the sprite pick unprojects the depth `sims_render::draw_lot` left,
 //! before the people and the objects that hold one were drawn
-//! ([`Depth::unproject`]). That the dumped buffer is the one the pick
-//! reads at the pointer (0x4a97c3 locks the view's depth surface), at the
-//! time it reads it, is **unverified**. Each tile of a multi-tile object is its
+//! ([`Depth::unproject`]). *(code)* The pick (from the mouse handler,
+//! 0x48c924) locks the depth of the view's working buffer
+//! (`[[view+0x70]+0x5c]`, 0x4a97c3), which each frame takes the lot from
+//! the lot-only cache (`[view+0x74]`, 0x4b0388) and then has the people,
+//! the plumb bob and the moving sprites drawn into it; nothing copies the
+//! lot alone back after the frame. Whether the 3D people write that depth
+//! (the dumps above say not; the plumb bob's own pick note, 0x4a973a,
+//! says the mesh draw changes it) is not settled statically: reading
+//! both buffers at 0x4a97c3 with a Sim under the pointer would. Each tile of a multi-tile object is its
 //! own object and is picked as itself, not as its group's lead: that is
 //! the object the pie menu is listed on, and the simulation sends the
 //! interactions of a tile on to the tile that takes them, as the

@@ -52,12 +52,16 @@
 //!
 //! The original draws on the C library's `rand()`; this player draws on
 //! the host player's own random numbers in the same order and range, so
-//! a seed replays but the draws are not the original's. Panning: the
-//! original places the sound in 3D at `(x, 0, y) * 100`, with `x` from
-//! `LR` and `y` from `FB` (each `(v - 512) / 512`, or at random), at its
-//! minimum distance of 100; here `x` alone sets a stereo pan (`512 +
-//! 512 * x` on the HIT pan scale), which is **unverified**: how
-//! DirectSound renders that position was not modeled.
+//! a seed replays but the draws are not the original's. Panning:
+//! *(code)* the original plays a cell as a DirectSound 3D sound with a
+//! minimum distance of 100 and a maximum of 100,000 (0x579acd, 0x579ae2)
+//! and places it at `(x, 0, y) * 100` (0x579d01), with `x` from `LR` and
+//! `y` from `FB` (each `(v - 512) / 512`, or at random), so it is at
+//! most `100 * sqrt 2` away and loses at most about 3 dB to distance.
+//! What a listener hears from that position is the sound card's or
+//! DirectSound's 3D rendering (without 3D hardware, its own software
+//! version, 0x5faf0b), which is not modelled: here `x` alone sets a
+//! stereo pan, `512 + 512 * x` on the HIT pan scale, an approximation.
 //!
 //! Not ported, as no score in the install uses them: fading in and out
 //! (`fin`, `fout`: a cell plays and stops at once), the `fast?` cells'

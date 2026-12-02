@@ -10,11 +10,16 @@ pub enum Input {
     /// The hour of the game's clock (global 0), sent after
     /// [`Input::Sources`] and [`Input::View`]. Once set, a change of
     /// hour runs kind 33 (`camera_moved`), as the original's clock does
-    /// at minute zero (`0x46d4d3` → `0x4f66bc`..`0x4f66c6` → `0x57aac5`).
+    /// at minute zero (`0x46d4d3` → `0x4f66bc`..`0x4f66c6` → `0x57aac5`),
+    /// except to hour 0: at midnight the clock's signal is the day's
+    /// (0xdc, `0x46d3fe`), whose case sends nothing.
     Hour(u32),
     /// The ambience's camera value (see the module documentation).
     View(i32),
-    Speed(Speed),
+    /// The game's speed (global 16). The mixer sets the scripts' speed
+    /// register from it ([`speed_register`]) when the next event comes, as
+    /// the original does ([`Mixer::input`]).
+    Speed(i16),
     /// What the sound scripts may ask about the lot's objects, shared zero-copy
     /// between the UI thread's [`Feed`] and the mixer thread.
     Sources(Arc<Snapshot>),
@@ -40,18 +45,11 @@ pub enum Input {
     /// [`sims_render::Zoom::level`]) for environmental ambience attenuation.
     Zoom(u32),
     /// Tunes an in-lot stereo or TV emitter (`object_id`) to `station`.
-    RadioTune {
-        emitter: u32,
-        station: StationId,
-    },
+    RadioTune { emitter: u32, station: StationId },
     /// Skips to the next shuffled track on an active stereo/TV emitter.
-    RadioSkip {
-        emitter: u32,
-    },
+    RadioSkip { emitter: u32 },
     /// Turns off one active stereo/TV emitter.
-    RadioStop {
-        emitter: u32,
-    },
+    RadioStop { emitter: u32 },
     /// Stops all active stereo/TV emitters.
     RadioStopAll,
     /// Plays a Simlish voice clip from [`VoiceCatalog`] (for Sim speech/reactions
@@ -211,6 +209,11 @@ pub struct Mixer {
     active: bool,
     /// Whether live gameplay audio is paused (`SoundEvent::Pause` / `Unpause`).
     paused_by_game: bool,
+    /// The game's speed (global 16) last sent ([`Input::Speed`]).
+    speed: i16,
+    /// The speed the speed register was last set from, or −1 before the
+    /// first (the original's 0x6ceb18, −1 in its image).
+    speed_set: i16,
     /// Whether an active lot has enabled the streaming environmental ambience bed.
     ambience_active: bool,
     /// Faults already reported, so each is reported once.
@@ -248,7 +251,6 @@ impl Mixer {
         let mut player = Player::new(modules, Arc::clone(&files), SEED);
         player.add_stations(&lists);
         player.add_scores(&files);
-        player.set_global(SPEED_REGISTER, speed_register(Speed::Normal));
         Ok(Self {
             player,
             music,
@@ -263,6 +265,8 @@ impl Mixer {
             sources: Arc::new(Snapshot::default()),
             active: true,
             paused_by_game: false,
+            speed: sims_sim::speed::NORMAL,
+            speed_set: -1,
             ambience_active: false,
             reported: BTreeSet::new(),
         })
@@ -273,8 +277,7 @@ impl Mixer {
     pub fn open_pack(wavs: &BTreeMap<String, Vec<u8>>) -> Self {
         let files = Arc::new(SoundFiles::default());
         let (music, radio, ambience, voices) = streamed_players(&files);
-        let mut player = Player::new(Vec::new(), Arc::clone(&files), SEED);
-        player.set_global(SPEED_REGISTER, speed_register(Speed::Normal));
+        let player = Player::new(Vec::new(), Arc::clone(&files), SEED);
         Self {
             player,
             music,
@@ -289,6 +292,8 @@ impl Mixer {
             sources: Arc::new(Snapshot::default()),
             active: true,
             paused_by_game: false,
+            speed: sims_sim::speed::NORMAL,
+            speed_set: -1,
             ambience_active: false,
             reported: BTreeSet::new(),
         }
@@ -393,8 +398,48 @@ impl Mixer {
         }
     }
 
+    /// The scripts' speed register as it stands.
+    #[cfg(test)]
+    pub(super) fn speed_global(&self) -> i32 {
+        self.player.global(SPEED_REGISTER)
+    }
+
+    /// Sets the scripts' speed register from the game's speed if it was
+    /// last set from another (0x57367c..0x5736a9).
+    fn sync_speed(&mut self) {
+        if self.speed != self.speed_set {
+            self.speed_set = self.speed;
+            self.player
+                .set_global(SPEED_REGISTER, speed_register(self.speed));
+        }
+    }
+
     /// Takes one input.
+    ///
+    /// *(code)* Before each sound event of any kind, the original's
+    /// handler (0x573338) sets the scripts' speed register when the game's
+    /// speed is not the one it last set it from (0x57365f..0x5736a9,
+    /// 0x6ceb18), unless its application object's state (0x6f6374 +0xe8,
+    /// set to 5 at 0x5e3c2b) is 5, which this port does not have. So a
+    /// change of speed reaches the scripts with the next event, not at
+    /// once; the inputs here that are events do the same
+    /// ([`Mixer::sync_speed`]).
     pub fn input(&mut self, input: Input) {
+        let event = match &input {
+            Input::Events(events) => !events.is_empty(),
+            Input::Hour(hour) => self.hour != u32::MAX && self.hour != *hour && *hour != 0,
+            Input::Camera
+            | Input::Active(_)
+            | Input::FxVolume(_)
+            | Input::MusicVolume(_)
+            | Input::VoxVolume(_)
+            | Input::MusicMode(_)
+            | Input::AmbienceMode(_) => true,
+            _ => false,
+        };
+        if event {
+            self.sync_speed();
+        }
         match input {
             Input::Events(events) => {
                 // Placed where the last snapshot has their objects, which
@@ -474,7 +519,7 @@ impl Mixer {
                 }
             }
             Input::Hour(hour) => {
-                let changed = self.hour != u32::MAX && self.hour != hour;
+                let changed = self.hour != u32::MAX && self.hour != hour && hour != 0;
                 self.hour = hour;
                 if self.ambience_active {
                     self.ambience.set_hour((hour % 24) as u8);
@@ -516,9 +561,7 @@ impl Mixer {
                 self.radio.set_music_volume_step(idx);
             }
             Input::VoxVolume(step) => self.player.set_vox_volume_step(usize::from(step)),
-            Input::Speed(speed) => self
-                .player
-                .set_global(SPEED_REGISTER, speed_register(speed)),
+            Input::Speed(speed) => self.speed = speed,
             Input::MusicMode(mode) => {
                 self.music.set_mode(mode);
                 if self.music.is_playing() {
@@ -632,7 +675,6 @@ impl Mixer {
     /// and the mixer's internal voice scratch buffer for zero steady-state
     /// per-block heap allocations.
     pub fn render_into(&mut self, frames: usize, out: &mut Vec<i16>) {
-        self.player.set_ambience_view(self.view, self.hour);
         self.player.render_stereo_into(frames, &*self.sources, out);
         self.music.mix_into_stereo(out);
         self.radio.mix_into_stereo(out);

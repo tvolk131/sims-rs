@@ -24,7 +24,7 @@
 //! and here. Every expansion's stations are registered, as they are in
 //! that image (every expansion bit set).
 
-use crate::files::{SoundFiles, Source, key};
+use crate::files::{SoundFiles, key};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The first number given to a generated sub list or patch.
@@ -87,10 +87,7 @@ impl StationLists {
         // so archive members are not station files.)
         let mut contents: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut subdirectories: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        for entry in files.iter() {
-            if !matches!(entry.source, Source::Loose(_)) {
-                continue;
-            }
+        for entry in files.loose() {
             let path = key(&entry.path);
             let Some((directory, _)) = path.rsplit_once('\\') else {
                 continue;

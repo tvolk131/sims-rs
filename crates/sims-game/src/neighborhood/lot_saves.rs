@@ -1345,7 +1345,54 @@ impl NeighborhoodShell {
     /// intact (so a newer F5 commit is never shadowed by a stale manual mirror)
     /// and falling back non-destructively to [`SaveManagerDialog`] if either
     /// the manual slot or `SAVED_LOTS` is corrupt.
+    ///
+    /// *(code)* The original reloads the lot through its lot clear
+    /// (0x44279a), which stops each object's sounds (kind 23) and not every
+    /// sound, as [`Game::restore`] does: the stop of every sound entering
+    /// the lot queued gives way to the lot left's stops
+    /// ([`Game::lot_clear_stops`], [`NeighborhoodShell::restored_in_place`]).
     pub fn restore_current_lot(&mut self) -> Result<(), String> {
+        let stops = match &self.screen {
+            ActiveScreen::Lot(session) => session.game.lot_clear_stops(),
+            _ => std::collections::VecDeque::new(),
+        };
+        let generation = self.lot_generation;
+        let queued = self.audio_queue.len();
+        let restored = self.reload_current_lot();
+        if restored.is_ok() && self.lot_generation != generation {
+            self.clear_lot_in_place(queued, stops);
+        }
+        restored
+    }
+
+    /// Whether the last lot change was an F9 restore, whose lot clear
+    /// stopped each object's sounds rather than every sound, so the window
+    /// sends no `StopAll` for it.
+    pub fn restored_in_place(&self) -> bool {
+        self.lot_clear_generation == Some(self.lot_generation)
+    }
+
+    /// Puts the lot left's stops where entering the lot queued the stop of
+    /// every sound, among what the restore queued after the `queued`
+    /// inputs before it (an earlier exit's `StopAll` stays).
+    fn clear_lot_in_place(
+        &mut self,
+        queued: usize,
+        stops: std::collections::VecDeque<sims_vm::SoundEvent>,
+    ) {
+        let stops = Input::Events(stops.into_iter().map(crate::sound::event).collect());
+        let queued = queued.min(self.audio_queue.len());
+        let stop_all = self.audio_queue[queued..].iter().rposition(
+            |input| matches!(input, Input::Events(events) if matches!(events.as_slice(), [SoundEvent::StopAll])),
+        );
+        match stop_all {
+            Some(at) => self.audio_queue[queued + at] = stops,
+            None => self.audio_queue.insert(queued, stops),
+        }
+        self.lot_clear_generation = Some(self.lot_generation);
+    }
+
+    fn reload_current_lot(&mut self) -> Result<(), String> {
         self.flush_background_saves();
         let (neighborhood_id, house) = match &mut self.screen {
             ActiveScreen::Lot(session) => {

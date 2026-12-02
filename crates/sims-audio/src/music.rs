@@ -272,10 +272,7 @@ impl ModeCatalog {
     /// directory, matching 1.91's disk scan at `0x574c37`).
     pub fn from_sound_files(files: &SoundFiles, us_english: bool, expansions: u8) -> Self {
         let mut by_dir: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for entry in files.iter() {
-            if !matches!(entry.source, Source::Loose(_)) {
-                continue;
-            }
+        for entry in files.loose() {
             let normalized = key(&entry.path);
             let Some((dir, _)) = normalized.rsplit_once('\\') else {
                 continue;

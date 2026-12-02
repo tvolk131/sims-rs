@@ -66,6 +66,37 @@ impl Game {
         restored.is_ok()
     }
 
+    /// The stops the lot clear (0x44279a) sends for the lot this window
+    /// leaves: first the stops not yet taken (an object deleted just
+    /// before has already sent its own, which the original dispatched at
+    /// once), then a stop for each object of the lot, in the order of its
+    /// ID (the clear's own order is not settled). See [`Game::restore`].
+    pub fn lot_clear_stops(&self) -> VecDeque<SoundEvent> {
+        let held = self.pre_pause_audio.iter().filter_map(|audio| match audio {
+            PrePauseAudio::Sound(sound) => Some(sound),
+            PrePauseAudio::Pause(_) => None,
+        });
+        held.chain(&self.sounds)
+            .filter(|sound| matches!(sound, SoundEvent::Stop { .. }))
+            .cloned()
+            .chain(
+                self.lot
+                    .world()
+                    .objects
+                    .keys()
+                    .map(|&id| SoundEvent::Stop { object: id as i16 }),
+            )
+            .collect()
+    }
+
+    /// Whether the last change of [`Game::restore_generation`] was a
+    /// [`Game::restore`], whose lot clear stops each object's sounds
+    /// ([`Game::lot_clear_stops`]) rather than every sound, so the window
+    /// sends no `StopAll` for it.
+    pub fn restored_in_place(&self) -> bool {
+        self.lot_clear_generation == Some(self.restore_generation)
+    }
+
     /// Goes back to `saved`, a save of this house ([`Lot::restore`]). The
     /// lot then steps as the saved one would have. What the window kept
     /// of the lot before is dropped: why it stopped, the errors caught,
@@ -73,18 +104,30 @@ impl Game {
     /// pressed and the dialog read. The panel's speed follows the saved
     /// lot's ([`pace::shown`]), the view turns to the saved lot's
     /// rotation, which the lot's code reads, and its people and rooms are
-    /// read again. Sounds already playing are not stopped (**unverified** what a long one does once
-    /// its object is gone).
+    /// read again.
+    ///
+    /// *(code)* The original loads a lot through its lot clear
+    /// (0x44279a), which deletes every object, and each deletion stops
+    /// the object's sounds (kind 23, 0x4323c9); it sends no stop of every
+    /// sound (kind 20, 0x57a45b, only at shutdown and for signal 0xfa).
+    /// So the sounds not yet taken are dropped but their stops, and each
+    /// object of the lot left sends its stop ([`Game::lot_clear_stops`]).
+    /// A track an object let go of fades out and ends (0x574688 →
+    /// 0x57dca3) unless another object still has it; one that no object
+    /// holds plays on. The window sends no stop of every sound for it
+    /// ([`Game::restored_in_place`]).
     pub fn restore(&mut self, saved: Saved) -> Result<(), String> {
+        let stops = self.lot_clear_stops();
         self.lot.restore(saved).map_err(|e| e.to_string())?;
         self.world_mutated_via_restore = true;
         self.restore_generation = self.restore_generation.wrapping_add(1);
+        self.lot_clear_generation = Some(self.restore_generation);
         self.clear_lot_cache();
         self.stopped = None;
         self.errors = Errors::default();
         self.pre_pause_audio.clear();
         self.pending_audio_pause = false;
-        self.sounds.clear();
+        self.sounds = stops;
         self.ui_effects.clear();
         self.highlighted_buttons.clear();
         self.highlighted_portraits.clear();
@@ -232,7 +275,12 @@ impl Game {
                     self.apply(Move::ZoomOut);
                     Outcome::redraw()
                 }
-                // Which way the original turns for each is unverified.
+                // *(code)* The control panel's handler (0x53a2c3): the
+                // kRotRight button (x 9) adds 1 to the view's rotation
+                // (0x53a369 → 0x4cedac) and the one beside it (x 43) takes
+                // 1 off (0x53a383 → 0x4ced90), both through the view's
+                // setter (0x4a7dfe, global 0x6f00dc, the port's
+                // `Camera::rotation`).
                 UiCamera::RotateRight => {
                     self.apply(Move::Rotate(true));
                     Outcome::redraw()

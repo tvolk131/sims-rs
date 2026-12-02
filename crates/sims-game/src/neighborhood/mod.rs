@@ -723,6 +723,10 @@ pub struct NeighborhoodShell {
     /// Monotonic generation bumped whenever a lot is entered or restored in
     /// place so the host app resets error counters and lot-scoped audio.
     lot_generation: u64,
+    /// The [`Self::lot_generation`] an F9 restore last left: the lot
+    /// clear stopped each object's sounds, not every sound
+    /// ([`NeighborhoodShell::restored_in_place`]).
+    lot_clear_generation: Option<u64>,
     size: [i32; 2],
     canvas: Canvas,
     pointer: Option<[i32; 2]>,

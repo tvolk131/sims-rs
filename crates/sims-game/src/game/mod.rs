@@ -592,6 +592,9 @@ pub struct Game {
     /// Monotonic counter bumped whenever `Game::restore` resets `self.errors`
     /// and live lot state, so `App` resets its error-log index and audio feed.
     restore_generation: u64,
+    /// The [`Self::restore_generation`] a restore through the lot clear
+    /// last left ([`Game::restored_in_place`]).
+    lot_clear_generation: Option<u64>,
     /// `restore_generation` of the frame last drawn into `lot_depth`,
     /// `people_ids`, and `canvas` object IDs.
     drawn_restore_generation: u64,

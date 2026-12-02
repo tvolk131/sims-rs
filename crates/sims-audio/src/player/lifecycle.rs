@@ -59,9 +59,8 @@ impl<S: Samples> Player<S> {
     /// order.
     ///
     /// A track no module lists has no place in the registry; such
-    /// tracks go last, by number. **Unverified:** the order the original
-    /// takes the files of one directory in, and the downloads' order
-    /// (here, by name).
+    /// tracks go last, by number. The downloads register by name here,
+    /// not in the content list's order (see [`crate::registry`]).
     pub fn unpause(&mut self, sources: &dyn Sources) {
         self.paused = false;
         if !self.active {
