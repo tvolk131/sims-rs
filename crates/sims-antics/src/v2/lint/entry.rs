@@ -1,0 +1,474 @@
+//! Lint entry points: single sources, spellings, engine fields, behavioral idioms, paths and the file-set driver.
+
+use super::*;
+
+/// Controls which byte-checked proof stages [`lint_v2_sources_inner`] runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LintMode {
+    /// All lint rules and all byte-checked proof stages.
+    Full,
+    /// Only `UNTYPED_ENGINE_FIELD` byte proofs (isolated `field_budget`/`joint_budget`).
+    EngineFieldsOnly,
+    /// Only non-`UNTYPED_ENGINE_FIELD` `verified` byte proofs (isolated `TRIAL_BUDGET`),
+    /// skipping `unwrap_proofs`, `layout_pins`, and `UNTYPED_ENGINE_FIELD`.
+    SpellingsOnly,
+    /// Skips all `same_bytes` proof trials (`unwrap_proofs`, `layout_pins`, `verified`);
+    /// preserves every AST/frame diagnostic (`FRAME_HEADROOM`, `UNBOUNDED_LOOP_WITHOUT_YIELD`,
+    /// `NEGATED_COMPARISON`, and `STALE_LINT_ALLOW` on non-byte-checked rules).
+    NoByteTrials,
+    /// Pure AST + token walk with zero lowering or compilation (for purely syntactic rules
+    /// such as `COLLAPSIBLE_ELSE_IF`).
+    AstOnly,
+    /// [`Self::AstOnly`]'s walk, returning only the rewrites a behavioral lift may verify and
+    /// apply (`prefer_std_rng`): changes that build different bytes, never reported by `lint`.
+    BehavioralIdioms,
+}
+
+/// Runs only the `untyped_engine_field` verification path of [`lint_v2_source`] on one file,
+/// avoiding unrelated `same_bytes` proof compiles (`untyped_engine_constant`, `prefer_method_syntax`,
+/// `prefer_question_mark`, `unused_label`, `redundant_keep_layout`) that `engine_field_fixes`
+/// discards. Produces the exact same `UNTYPED_ENGINE_FIELD` diagnostics because their proof groups
+/// and budget in [`verified`] are isolated from every other rule.
+pub(crate) fn lint_v2_engine_fields(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
+    lint_v2_sources_inner(
+        &[LintInput {
+            name: filename.to_owned(),
+            source: source.to_owned(),
+            path: None,
+            pack_dir: None,
+        }],
+        LintMode::EngineFieldsOnly,
+    )
+}
+
+/// Runs only the non-`UNTYPED_ENGINE_FIELD` `verified` proof path of [`lint_v2_source`] on one
+/// file, producing the exact same `UNTYPED_ENGINE_CONSTANT`, `PREFER_METHOD_SYNTAX`, and
+/// `PREFER_QUESTION_MARK` suggestions while skipping unrelated `unwrap_proofs`, `layout_pins`,
+/// and `UNTYPED_ENGINE_FIELD` byte checks.
+pub(crate) fn lint_v2_spellings(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
+    lint_v2_sources_inner(
+        &[LintInput {
+            name: filename.to_owned(),
+            source: source.to_owned(),
+            path: None,
+            pack_dir: None,
+        }],
+        LintMode::SpellingsOnly,
+    )
+}
+
+/// Runs [`lint_v2_source`] without byte-checked `same_bytes` proof trials (used by lifter passes
+/// that only inspect non-byte-checked rules such as `FRAME_HEADROOM`, `UNBOUNDED_LOOP_WITHOUT_YIELD`,
+/// `NEGATED_COMPARISON`, and their `STALE_LINT_ALLOW` directives).
+pub(crate) fn lint_v2_no_byte_trials(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
+    lint_v2_sources_inner(
+        &[LintInput {
+            name: filename.to_owned(),
+            source: source.to_owned(),
+            path: None,
+            pack_dir: None,
+        }],
+        LintMode::NoByteTrials,
+    )
+}
+
+/// The behavioral-only idiom rewrites of one file (`prefer_std_rng`), each with a
+/// `MaybeIncorrect` fix: they build different bytes and are candidates, which a behavioral lift
+/// applies only where its equivalence check proves the tree unchanged. `lint` never reports
+/// them.
+///
+/// # Errors
+///
+/// When the file does not parse or tokenize.
+pub fn lint_v2_behavioral_idioms(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
+    lint_v2_sources_inner(
+        &[LintInput {
+            name: filename.to_owned(),
+            source: source.to_owned(),
+            path: None,
+            pack_dir: None,
+        }],
+        LintMode::BehavioralIdioms,
+    )
+}
+
+/// Runs pure AST/token lint rules on one file without lowering or compiling (used by lifter
+/// passes for purely syntactic rules such as `COLLAPSIBLE_ELSE_IF`).
+pub(crate) fn lint_v2_ast_only(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
+    lint_v2_sources_inner(
+        &[LintInput {
+            name: filename.to_owned(),
+            source: source.to_owned(),
+            path: None,
+            pack_dir: None,
+        }],
+        LintMode::AstOnly,
+    )
+}
+
+/// Lints the `.antics` files named by `paths` (directories walked for `*.antics`)
+/// together. Returns the diagnostics and each file's source, keyed by its shown name.
+pub fn lint_v2_paths(paths: &[PathBuf]) -> Result<(Vec<LintDiagnostic>, BTreeMap<String, String>)> {
+    let files = crate::v2::fmt::collect_antics_files(paths)?;
+    let mut inputs = Vec::new();
+    for path in files {
+        let source = std::fs::read_to_string(&path)
+            .map_err(|e| Error::new(format!("failed to read {}: {e}", path.display())))?;
+        // `.air` shares the extension; it is not v2.
+        if !crate::v2::is_v2_source(&source) {
+            continue;
+        }
+        inputs.push(LintInput {
+            name: path.display().to_string(),
+            pack_dir: pack_dir_of(&path),
+            path: Some(path),
+            source,
+        });
+    }
+    let diagnostics = lint_v2_sources(&inputs)?;
+    let sources = inputs.into_iter().map(|i| (i.name, i.source)).collect();
+    Ok((diagnostics, sources))
+}
+
+/// The nearest ancestor directory of `path` holding a `pack.toml`.
+#[must_use]
+pub fn pack_dir_of(path: &Path) -> Option<PathBuf> {
+    let abs = std::fs::canonicalize(path).ok()?;
+    abs.ancestors()
+        .skip(1)
+        .find(|d| d.join("pack.toml").is_file())
+        .map(Path::to_path_buf)
+}
+
+/// Lints a set of files sharing one symbol table.
+pub fn lint_v2_sources(inputs: &[LintInput]) -> Result<Vec<LintDiagnostic>> {
+    lint_v2_sources_inner(inputs, LintMode::Full)
+}
+
+fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<LintDiagnostic>> {
+    let mut parsed = Vec::with_capacity(inputs.len());
+    for input in inputs {
+        let ast = parse_v2_file(&input.source).map_err(|e| {
+            let at = e
+                .span
+                .map(|s| format!(":{}:{}", s.line, s.column))
+                .unwrap_or_default();
+            Error::new(format!("{}{at}: {}", input.name, e.message))
+        })?;
+        let tokens = tokenize(&input.source)?;
+        parsed.push((input, ast, tokens));
+    }
+    let mut symbols = Symbols::default();
+    for (input, ast, tokens) in &parsed {
+        symbols.add_file(ast, tokens);
+        symbols
+            .bcon_paths
+            .extend(bcon_path_reads(input, ast, tokens));
+    }
+
+    let mut out = Vec::new();
+    for (input, ast, tokens) in &parsed {
+        if !crate::v2::take_trial_build() {
+            return Ok(Vec::new());
+        }
+        let directives = Directives::scan(&input.source, tokens);
+        let mut inc_base: Option<crate::v2::lower::IncrementalV2Base> = None;
+        let fast_single = input.pack_dir.is_none()
+            && !matches!(
+                mode,
+                LintMode::NoByteTrials | LintMode::AstOnly | LintMode::BehavioralIdioms
+            )
+            && ast
+                .items
+                .iter()
+                .filter(|i| matches!(i, V2Item::Object(_)))
+                .count()
+                == 1;
+        let (lower_error, lowers, frames, self_attr_indices, compiled) =
+            if matches!(mode, LintMode::AstOnly | LintMode::BehavioralIdioms) {
+                (None, false, None, BTreeMap::new(), None)
+            } else if fast_single
+                && let Ok(built) = crate::v2::lower::IncrementalV2Base::build_with_compile(
+                    &input.name,
+                    &input.source,
+                )
+            {
+                let frames = BTreeMap::from([(
+                    built.compiled.name.clone(),
+                    parse_air_frames(&built.air_source),
+                )]);
+                let self_attr_indices =
+                    BTreeMap::from([(built.compiled.name.clone(), built.self_attr_indices)]);
+                inc_base = built.base;
+                (
+                    None,
+                    true,
+                    Some(frames),
+                    self_attr_indices,
+                    Some(vec![built.compiled]),
+                )
+            } else {
+                let lowered = expand_for_lint(input);
+                let lower_error = lowered.as_ref().err().copied();
+                let expanded = lowered.ok();
+                let lowers = expanded.is_some();
+                let frames = expanded.as_ref().map(|objects| {
+                    objects
+                        .iter()
+                        .map(|e| (e.name.clone(), parse_air_frames(&e.air_source)))
+                        .collect()
+                });
+                let self_attr_indices: BTreeMap<String, BTreeSet<i64>> = expanded
+                    .as_ref()
+                    .map(|objects| {
+                        objects
+                            .iter()
+                            .map(|e| (e.name.clone(), e.self_attr_indices.clone()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let compiled: Option<Vec<crate::compile::CompiledObject>> =
+                    expanded.and_then(|objects| {
+                        objects
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, e)| {
+                                if i > 0 && !crate::v2::take_trial_build() {
+                                    return None;
+                                }
+                                crate::v2::compile_expanded_v2_object_for_check(e).ok()
+                            })
+                            .collect()
+                    });
+                (lower_error, lowers, frames, self_attr_indices, compiled)
+            };
+        if crate::v2::trial_exhausted() {
+            return Ok(Vec::new());
+        }
+        let compiles = compiled.is_some();
+        let frames = frames.map(|f| verified_frames(f, compiled.as_deref()));
+        let mut cx = FileLinter {
+            file: &input.name,
+            inline_helpers: file_inline_helpers(ast),
+            extern_mods: file_extern_mods(ast),
+            foreign_uses: file_has_foreign_uses(ast),
+            slot_names: file_slot_names(ast),
+            lines: input.source.lines().collect(),
+            symbols: &symbols,
+            callables: file_callables(ast, &symbols, None),
+            own_callables: file_callables_with(ast, &symbols, None, false),
+            sure_callables: file_sure_callables(ast),
+            std_rel_try: file_std_rel_try(ast),
+            std_rel_column: file_std_rel_column(ast),
+            enums: file_enums(input, ast),
+            states: file_states(ast),
+            body_scope: None,
+            frames,
+            self_attr_indices,
+            object: None,
+            object_template: None,
+            object_template_params: None,
+            object_template_states: None,
+            template_lifecycle_hooks: BTreeMap::new(),
+            foreign_template: false,
+            string_tables_by_name: BTreeMap::new(),
+            dialog_strings: Vec::new(),
+            tables: BTreeMap::new(),
+            tree: None,
+            self_handles: BTreeSet::new(),
+            sim_body: false,
+            body_has_defer: false,
+            void_tail: None,
+            in_block: 0,
+            in_cancel_loop: 0,
+            consts: file_consts(ast),
+            raw_bodies: directives.raw_bodies.clone(),
+            raw_ends: directives.raw_ends.clone(),
+            pin_sites: pin_sites(tokens),
+            layout_pin: None,
+            layout_trials: Vec::new(),
+            unwrap_trials: Vec::new(),
+            unwrap_tried: BTreeSet::new(),
+            brace_pairs: brace_pairs(tokens),
+            line_starts: directives.line_starts.clone(),
+            sims: Vec::new(),
+            sim_bindings: BTreeSet::new(),
+            object_me: false,
+            object_tree: false,
+            me_bcon: symbols.bcon_names.contains("me"),
+            bound: BTreeSet::new(),
+            loop_handles: BTreeSet::new(),
+            raw_declared: BTreeSet::new(),
+            raw_blocks: Vec::new(),
+            raw_edges: false,
+            written: BTreeSet::new(),
+            assigned: None,
+            air_consts: BTreeMap::new(),
+            source: &input.source,
+            tokens,
+            else_named: else_named(tokens),
+            uses: &ast.uses,
+            item_names: ast
+                .items
+                .iter()
+                .filter_map(item_name)
+                .map(str::to_owned)
+                .collect(),
+            std_globals: ast.uses.iter().any(|u| {
+                (u.module_path == ["std", "globals"] && u.items.iter().any(|i| i.name == "*"))
+                    || (u.module_path == ["std"]
+                        && u.items
+                            .iter()
+                            .any(|i| i.name == "globals" && i.alias.is_none()))
+            }),
+            pending: Vec::new(),
+            secondary: false,
+            stmt: None,
+            stmt_flows: false,
+            body: 0,
+            unbuilt: false,
+            in_template: false,
+            const_names: const_bindings(tokens)
+                .into_iter()
+                .flat_map(|b| b.names.into_iter().map(|(_, n)| n))
+                .collect(),
+            block_const_names: block_const_names(tokens),
+            guid_scope: BTreeMap::new(),
+            wide: wide_strings(tokens),
+            diags: Vec::new(),
+            behavioral: Vec::new(),
+            draw_sites: BTreeMap::new(),
+            draw_opaque: false,
+        };
+        cx.lint_file(ast);
+        cx.const_scopes(ast, tokens);
+        cx.duplicate_std_globals(ast);
+        cx.frame_headroom(ast, compiled.as_deref());
+        let pending = std::mem::take(&mut cx.pending);
+        let layout_trials = std::mem::take(&mut cx.layout_trials);
+        let unwrap_trials = std::mem::take(&mut cx.unwrap_trials);
+        let behavioral = std::mem::take(&mut cx.behavioral);
+        let mut diags = if mode == LintMode::BehavioralIdioms {
+            behavioral
+        } else {
+            cx.diags
+        };
+        // The two errors that cannot be allowed stand only where `check` rejects the file
+        // (the lint reads lowering's rules approximately): lowering stops on the line of one
+        // of them, or the `.air` it emits does not compile.
+        let stops_at = |rule: &str, diags: &[LintDiagnostic]| {
+            lower_error
+                .flatten()
+                .is_some_and(|at| diags.iter().any(|d| d.rule == rule && d.line == at.line))
+        };
+        let me_stands = stops_at(OBJECT_TREE_ME_FIELD, &diags);
+        let raw_stands = (lowers && !compiles) || stops_at(RAW_SYNTAX, &diags);
+        diags.retain(|d| match d.rule {
+            OBJECT_TREE_ME_FIELD => me_stands,
+            RAW_SYNTAX => raw_stands,
+            _ => true,
+        });
+        for (line, column, name) in &directives.unknown {
+            diags.push(LintDiagnostic {
+                rule: UNKNOWN_LINT_RULE,
+                severity: Severity::Warning,
+                file: input.name.clone(),
+                line: *line,
+                column: *column,
+                message: format!("unknown lint rule `{name}`"),
+                help: Some(format!(
+                    "known rules: {}",
+                    LINT_RULES
+                        .iter()
+                        .filter(|r| r.name != UNKNOWN_LINT_RULE)
+                        .map(|r| r.name)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )),
+                suggestion: None,
+                note: None,
+                fix: None,
+            });
+        }
+        if let Some(original) = compiled.as_deref() {
+            match mode {
+                LintMode::AstOnly | LintMode::BehavioralIdioms => {}
+                LintMode::EngineFieldsOnly => {
+                    let pending: Vec<Pending> = pending
+                        .into_iter()
+                        .filter(|p| p.diag.rule == UNTYPED_ENGINE_FIELD)
+                        .collect();
+                    let (stand, _) = verified(input, original, pending, &diags, inc_base.as_ref());
+                    if crate::v2::trial_exhausted() {
+                        return Ok(Vec::new());
+                    }
+                    diags.extend(stand);
+                }
+                LintMode::SpellingsOnly => {
+                    let pending: Vec<Pending> = pending
+                        .into_iter()
+                        .filter(|p| p.diag.rule != UNTYPED_ENGINE_FIELD)
+                        .collect();
+                    let (stand, _) = verified(input, original, pending, &diags, inc_base.as_ref());
+                    if crate::v2::trial_exhausted() {
+                        return Ok(Vec::new());
+                    }
+                    diags.extend(stand);
+                }
+                LintMode::NoByteTrials => {
+                    let seen: Vec<LintDiagnostic> = diags
+                        .iter()
+                        .chain(pending.iter().map(|p| &p.diag))
+                        .cloned()
+                        .collect();
+                    diags.extend(stale_allows(&directives, &seen, &input.name));
+                }
+                LintMode::Full => {
+                    let shown: Vec<UnwrapTrial> = unwrap_trials
+                        .into_iter()
+                        .filter(|t| !directives.allows(UNUSED_LABEL, t.at.line))
+                        .collect();
+                    unwrap_proofs(input, original, &shown, &mut diags, inc_base.as_ref());
+                    if crate::v2::trial_exhausted() {
+                        return Ok(Vec::new());
+                    }
+                    let mut untried = layout_pins(
+                        input,
+                        original,
+                        &layout_trials,
+                        &mut diags,
+                        inc_base.as_ref(),
+                    );
+                    if crate::v2::trial_exhausted() {
+                        return Ok(Vec::new());
+                    }
+                    let (stand, later) =
+                        verified(input, original, pending, &diags, inc_base.as_ref());
+                    if crate::v2::trial_exhausted() {
+                        return Ok(Vec::new());
+                    }
+                    untried.extend(later);
+                    diags.extend(stand);
+                    let seen: Vec<LintDiagnostic> = diags.iter().chain(&untried).cloned().collect();
+                    diags.extend(stale_allows(&directives, &seen, &input.name));
+                }
+            }
+        }
+        for mut d in diags {
+            if !directives.allows(d.rule, d.line) {
+                out.push(d);
+                continue;
+            }
+            if rule(d.rule).is_some_and(|r| r.suppressible) {
+                continue;
+            }
+            d.note = Some(unsuppressible_note(d.rule));
+            out.push(d);
+        }
+    }
+    out.sort_by(|a, b| {
+        (&a.file, a.line, a.column, a.rule).cmp(&(&b.file, b.line, b.column, b.rule))
+    });
+    out.dedup();
+    Ok(out)
+}
