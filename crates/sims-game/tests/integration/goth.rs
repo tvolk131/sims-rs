@@ -9837,16 +9837,29 @@ fn build_mode_walls_floors_wallpaper_doors_windows_and_undo_redo() {
         );
         assert!(!unbuildable_l2.valid);
 
-        // P2 #4: Wall and floor planners reject pool/water tiles (arrays 9 & 10 < 16).
+        // P2 #4: Floor planner rejects pool/water tiles, and wall planner rejects
+        // diagonal walls over pool/water and cardinal walls between two pool/water
+        // tiles (`0x4957ad..0x4957e6`), while permitting a cardinal wall along a
+        // dry-land / pool edge (`0x4954af`).
         {
             let mut pool_world = rlot.world().clone();
             let cell = 24 * 64 + 38;
+            let west_cell = 23 * 64 + 38;
             pool_world.arrays.get_mut(&9).unwrap().data[cell] = 0;
             pool_world.arrays.get_mut(&10).unwrap().data[cell] = 0;
-            let pool_wall = plan_wall_drag(
+            let edge_wall = plan_wall_drag(
                 &pool_world,
                 [24, 38],
                 [24, 39],
+                1,
+                WallStyle::Standard,
+                WallDragMode::Build,
+                &prices,
+            );
+            let diag_pool_wall = plan_wall_drag(
+                &pool_world,
+                [24, 38],
+                [25, 39],
                 1,
                 WallStyle::Standard,
                 WallDragMode::Build,
@@ -9862,10 +9875,32 @@ fn build_mode_walls_floors_wallpaper_doors_windows_and_undo_redo() {
                 &prices,
                 None,
             );
-            assert!(!pool_wall.valid, "wall planner must reject pool/water tile");
+            assert!(
+                edge_wall.valid,
+                "cardinal wall along dry-land / pool boundary must be allowed (`0x4957ad`)"
+            );
+            assert!(
+                !diag_pool_wall.valid,
+                "diagonal wall across pool/water tile must be rejected"
+            );
             assert!(
                 !pool_floor.valid,
                 "floor planner must reject pool/water tile"
+            );
+            pool_world.arrays.get_mut(&9).unwrap().data[west_cell] = 0;
+            pool_world.arrays.get_mut(&10).unwrap().data[west_cell] = 0;
+            let between_pool_wall = plan_wall_drag(
+                &pool_world,
+                [24, 38],
+                [24, 39],
+                1,
+                WallStyle::Standard,
+                WallDragMode::Build,
+                &prices,
+            );
+            assert!(
+                !between_pool_wall.valid,
+                "cardinal wall between two pool/water tiles must be rejected (`0x4957ad`)"
             );
         }
 

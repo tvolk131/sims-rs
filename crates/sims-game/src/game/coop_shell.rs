@@ -1502,43 +1502,51 @@ impl Game {
                     && plan.valid
                     && plan.affordable
                 {
-                    let (x0, x1) = (
-                        start_corner[0].min(end_corner[0]),
-                        start_corner[0].max(end_corner[0]),
-                    );
-                    let y = start_corner[1] as i16;
-                    let count = usize::try_from(x1.saturating_sub(x0)).unwrap_or(0);
-                    if count > MAX_COOP_BUILD_DRAG_COMMANDS {
-                        err_msg = Some(format!(
-                            "Co-op wall drag ({count} segments) exceeds {MAX_COOP_BUILD_DRAG_COMMANDS}-segment limit; drag a smaller section."
-                        ));
-                    } else if x1 > x0 {
-                        for x in x0..x1 {
-                            let edit = if mode.is_demolish() {
-                                BuyBuildEdit::RemoveWall {
-                                    x: x as i16,
-                                    y,
-                                    level,
-                                }
-                            } else {
-                                BuyBuildEdit::PlaceWall {
-                                    x: x as i16,
-                                    y,
-                                    level,
-                                    style: style.style_id(),
-                                    pattern: style.default_pattern(),
-                                }
-                            };
-                            if let Err(e) = self.coop.submit_command(NetCommand::BuyBuild(edit)) {
-                                err_msg = Some(e);
-                                break;
-                            }
-                            sent += 1;
-                        }
-                    } else {
+                    let is_horizontal_line =
+                        matches!(mode, WallDragMode::Build | WallDragMode::Demolish)
+                            && start_corner[1] == end_corner[1]
+                            && start_corner[0] != end_corner[0];
+                    if !is_horizontal_line {
                         err_msg = Some(
-                            "Co-op wall edits currently support horizontal wall segments.".into(),
+                            "Co-op wall edits currently support straight horizontal wall segments."
+                                .into(),
                         );
+                    } else {
+                        let (x0, x1) = (
+                            start_corner[0].min(end_corner[0]),
+                            start_corner[0].max(end_corner[0]),
+                        );
+                        let y = start_corner[1] as i16;
+                        let count = usize::try_from(x1.saturating_sub(x0)).unwrap_or(0);
+                        if count > MAX_COOP_BUILD_DRAG_COMMANDS {
+                            err_msg = Some(format!(
+                                "Co-op wall drag ({count} segments) exceeds {MAX_COOP_BUILD_DRAG_COMMANDS}-segment limit; drag a smaller section."
+                            ));
+                        } else {
+                            for x in x0..x1 {
+                                let edit = if mode.is_demolish() {
+                                    BuyBuildEdit::RemoveWall {
+                                        x: x as i16,
+                                        y,
+                                        level,
+                                    }
+                                } else {
+                                    BuyBuildEdit::PlaceWall {
+                                        x: x as i16,
+                                        y,
+                                        level,
+                                        style: style.style_id(),
+                                        pattern: style.default_pattern(),
+                                    }
+                                };
+                                if let Err(e) = self.coop.submit_command(NetCommand::BuyBuild(edit))
+                                {
+                                    err_msg = Some(e);
+                                    break;
+                                }
+                                sent += 1;
+                            }
+                        }
                     }
                 }
             }
@@ -1552,7 +1560,11 @@ impl Game {
                     && plan.valid
                     && plan.affordable
                 {
-                    if plan.floor_changes.len() > MAX_COOP_BUILD_DRAG_COMMANDS {
+                    if !plan.wall_changes.is_empty() {
+                        err_msg = Some(
+                            "Co-op floor edits do not yet support split diagonal tiles.".into(),
+                        );
+                    } else if plan.floor_changes.len() > MAX_COOP_BUILD_DRAG_COMMANDS {
                         err_msg = Some(format!(
                             "Co-op floor drag ({} tiles) exceeds {MAX_COOP_BUILD_DRAG_COMMANDS}-tile limit; drag a smaller area.",
                             plan.floor_changes.len()
@@ -1587,14 +1599,51 @@ impl Game {
                     && plan.valid
                     && plan.affordable
                 {
-                    if faces.len() > MAX_COOP_BUILD_DRAG_COMMANDS {
+                    let target_faces: Vec<sims_vm::WallFace> = if mode.is_room_fill()
+                        && let Some(&first) = faces.first()
+                    {
+                        let world = self.lot.world();
+                        let level_idx = usize::from(level.saturating_sub(1)).min(1);
+                        let idx = usize::from(first.tile[0]) * FULL_GRID_STRIDE
+                            + usize::from(first.tile[1]);
+                        let room_id = world
+                            .rooms
+                            .halves
+                            .get(&[level, first.tile[0], first.tile[1]])
+                            .and_then(|halves| halves.get(usize::from(first.side)).map(|h| h.room))
+                            .unwrap_or_else(|| {
+                                world.rooms.map[level_idx].get(idx).copied().unwrap_or(-1)
+                            });
+                        if room_id < 0 {
+                            faces
+                        } else {
+                            sims_vm::room_wallpaper_faces(world, room_id, level)
+                        }
+                    } else {
+                        faces
+                    };
+                    let mut unique_faces = Vec::new();
+                    let mut has_diagonal = false;
+                    for face in target_faces {
+                        if matches!(face.bit, sims_vm::WALL_DESCENDING | sims_vm::WALL_ASCENDING) {
+                            has_diagonal = true;
+                            continue;
+                        }
+                        if !unique_faces.contains(&face) {
+                            unique_faces.push(face);
+                        }
+                    }
+                    if has_diagonal && unique_faces.is_empty() {
+                        err_msg =
+                            Some("Co-op wallpaper edits do not yet support diagonal walls.".into());
+                    } else if unique_faces.len() > MAX_COOP_BUILD_DRAG_COMMANDS {
                         err_msg = Some(format!(
                             "Co-op wallpaper drag ({} faces) exceeds {MAX_COOP_BUILD_DRAG_COMMANDS}-face limit; drag a smaller section.",
-                            faces.len()
+                            unique_faces.len()
                         ));
                     } else {
                         let pattern = if mode.is_strip() { 0 } else { pattern_id };
-                        for face in faces {
+                        for face in unique_faces {
                             let side = match face.bit {
                                 WALL_NORTH => 0,
                                 WALL_EAST => 1,

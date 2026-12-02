@@ -207,7 +207,7 @@ fn wave2_build_mode_part2_terrain_water_pool_roof_and_previews() {
     );
     let funds_after_water = sims_vm::available_funds(game.lot().world());
 
-    // Ctrl-remove refunds 80% of the painted water tile.
+    // Ctrl-remove removes the painted water tile with $0 refund (1.91 `0x497dd5..0x497dfe`).
     // Re-project after water paint because painting water depresses the tile's height.
     let t0_water = project_tile_center(&game, tile);
     game.set_ctrl(true);
@@ -215,8 +215,13 @@ fn wave2_build_mode_part2_terrain_water_pool_roof_and_previews() {
     game.release(t0_water);
     game.set_ctrl(false);
     assert!(
-        sims_vm::available_funds(game.lot().world()) > funds_after_water,
-        "Ctrl-Water remove must refund part of pond cost"
+        !sims_vm::is_water_tile(game.lot().world(), tile[0] as usize, tile[1] as usize),
+        "Ctrl-Water remove must clear the pond tile"
+    );
+    assert_eq!(
+        sims_vm::available_funds(game.lot().world()),
+        funds_after_water,
+        "Ctrl-Water remove must yield $0 refund per 1.91 (`0x497dd5`)"
     );
     assert!(game.undo_buy());
     assert!(game.undo_buy());

@@ -16221,3 +16221,208 @@ fn coop_blocks_local_shop_and_preserves_pause_and_speed_queue_order() {
     assert_eq!(host.lot.world().speed(), pace::level(Speed::Normal));
     assert_eq!(peer.lot.world().speed(), pace::level(Speed::Normal));
 }
+
+#[test]
+fn build_ground_tools_refuse_level_two_and_fire_blocks_press_build() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    let _ = game.render();
+    game.set_mode(Mode::Build);
+
+    // Move camera to level 2: Terrain, Pool, and Water tools must refuse drags
+    // and overlays (`0x490a5c`, `0x48f00d`, `0x497786`) and play the error cue.
+    game.view.camera.level = 2;
+    game.select_build_tool(BuildTool::Terrain);
+    let _ = game.take_sounds();
+    assert!(!game.hover_build([400, 220]));
+    assert!(game.terrain_hover_overlay.is_none());
+    let _ = game.press_build([400, 220]);
+    assert!(game.build_drag.is_none());
+    assert!(
+        played(&mut game, crate::hud::ERROR),
+        "Terrain tool on level 2 must play ERROR"
+    );
+
+    game.select_build_tool(BuildTool::Water);
+    let _ = game.take_sounds();
+    assert!(!game.hover_build([400, 220]));
+    assert!(game.water_hover_overlay.is_none());
+    let _ = game.press_build([400, 220]);
+    assert!(game.build_drag.is_none());
+    assert!(
+        played(&mut game, crate::hud::ERROR),
+        "Water/Pool tool on level 2 must play ERROR"
+    );
+
+    // Back on level 1: Terrain hover and drag work normally until a fire starts.
+    game.view.camera.level = 1;
+    game.select_build_tool(BuildTool::Terrain);
+    assert!(game.hover_build([400, 220]));
+    assert!(game.terrain_hover_overlay.is_some());
+
+    // Inject an active fire: press_build must refuse starting any Build drag.
+    let saved = game.save().expect("save");
+    let mut world = saved.world().clone();
+    world.fires.push(99);
+    game.restore(saved.with_world(world)).expect("restore");
+    game.hud.controls.mode = Mode::Build;
+    game.hud.build_state.tool = Some(BuildTool::Wall);
+    let _ = game.take_sounds();
+    let _ = game.press_build([400, 220]);
+    assert!(
+        game.build_drag.is_none(),
+        "active fire emergency must prevent starting a Build drag"
+    );
+    assert!(played(&mut game, crate::hud::ERROR));
+}
+
+#[test]
+fn coop_build_commit_enforces_horizontal_walls_split_floors_and_shift_wallpaper() {
+    use sims_net::Transport;
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open host");
+    let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open peer");
+    let mesh = sims_net::MemoryMesh::new(4301);
+    let h_tx = mesh.add_node("mem://build-coop-host");
+    let h_addr = h_tx.local_address().clone();
+    let p_tx = mesh.add_node("mem://build-coop-peer");
+    let manifest = sims_net::ManifestDigest([0x44; 32]);
+    host.coop_start_host_with_transport(
+        crate::coop::CoopTransport::memory(h_tx),
+        manifest,
+        crate::coop::CoopStartOptions {
+            player_name: "Host".into(),
+            prime_tick_on_start: true,
+            ..crate::coop::CoopStartOptions::default()
+        },
+    )
+    .expect("start host");
+    peer.coop_start_join_with_transport(
+        crate::coop::CoopTransport::memory(p_tx),
+        h_addr,
+        manifest,
+        "Peer",
+    )
+    .expect("start peer");
+    for _ in 0..40 {
+        let _ = mesh.step_n(4);
+        let need_host_tick = peer.coop.session().is_none_or(|s| s.players.len() < 2);
+        host.coop_pump(need_host_tick, true).expect("host pump");
+        let _ = mesh.step_n(4);
+        peer.coop_pump(false, true).expect("peer pump");
+        if host.coop.session().is_some_and(|s| s.players.len() == 2)
+            && peer.coop.session().is_some_and(|s| s.players.len() == 2)
+        {
+            break;
+        }
+    }
+    host.set_mode(Mode::Build);
+    for _ in 0..10 {
+        let _ = mesh.step_n(4);
+        host.coop_pump(true, true).expect("host pump");
+        let _ = mesh.step_n(4);
+        peer.coop_pump(false, true).expect("peer pump");
+    }
+    assert_eq!(host.mode(), Mode::Build);
+
+    // 1. Diagonal wall drag (`start_corner[1] != end_corner[1]`) must be refused
+    //    cleanly instead of being misrouted as horizontal `PlaceWall` commands!
+    let dummy_wall_plan = sims_vm::WallPlan {
+        level: 1,
+        wall_changes: vec![(0, [0; 14], [1; 14])],
+        floor_changes: Vec::new(),
+        net_cost: 70,
+        valid: true,
+        affordable: true,
+        removed_objects: Vec::new(),
+    };
+    host.note = None;
+    let _ = host.take_sounds();
+    let _ = host.commit_build_coop(BuildDrag::Wall {
+        start_corner: [4, 4],
+        end_corner: [6, 6],
+        style: WallStyle::Standard,
+        mode: WallDragMode::Build,
+        plan: Some(dummy_wall_plan.clone()),
+    });
+    assert!(
+        host.note
+            .as_deref()
+            .is_some_and(|n| n.contains("horizontal wall")),
+        "diagonal co-op wall drag must report unsupported note"
+    );
+    assert!(played(&mut host, crate::hud::ERROR));
+
+    // RoomBox drag must also be refused cleanly.
+    host.note = None;
+    let _ = host.take_sounds();
+    let _ = host.commit_build_coop(BuildDrag::Wall {
+        start_corner: [4, 4],
+        end_corner: [6, 4],
+        style: WallStyle::Standard,
+        mode: WallDragMode::RoomBox,
+        plan: Some(dummy_wall_plan),
+    });
+    assert!(
+        host.note
+            .as_deref()
+            .is_some_and(|n| n.contains("horizontal wall")),
+        "RoomBox co-op wall drag must report unsupported note"
+    );
+
+    // 2. Split-diagonal floor edit (non-empty `wall_changes`) must report an error
+    //    note rather than silently submitting 0 edits.
+    host.note = None;
+    let _ = host.take_sounds();
+    let _ = host.commit_build_coop(BuildDrag::Floor {
+        start_tile: [5, 5],
+        end_tile: [5, 5],
+        floor_id: 1,
+        mode: FloorDragMode::Lay,
+        split_half: Some(0),
+        plan: Some(sims_vm::FloorPlan {
+            level: 1,
+            floor_changes: Vec::new(),
+            wall_changes: vec![(5 * 64 + 5, [0; 14], [1; 14])],
+            net_cost: 5,
+            valid: true,
+            affordable: true,
+        }),
+    });
+    assert!(
+        host.note
+            .as_deref()
+            .is_some_and(|n| n.contains("split diagonal")),
+        "split diagonal co-op floor edit must report unsupported note"
+    );
+    assert!(played(&mut host, crate::hud::ERROR));
+
+    // 3. Diagonal-only wallpaper drag must report an error note cleanly.
+    host.note = None;
+    let _ = host.take_sounds();
+    let _ = host.commit_build_coop(BuildDrag::Wallpaper {
+        faces: vec![WallFace {
+            tile: [5, 5],
+            bit: sims_vm::WALL_ASCENDING,
+            side: 0,
+        }],
+        pattern_id: 1,
+        mode: WallpaperDragMode::Apply,
+        plan: Some(sims_vm::WallpaperPlan {
+            level: 1,
+            wall_changes: vec![(5 * 64 + 5, [0; 14], [1; 14])],
+            net_cost: 10,
+            valid: true,
+            affordable: true,
+        }),
+    });
+    assert!(
+        host.note
+            .as_deref()
+            .is_some_and(|n| n.contains("diagonal walls")),
+        "diagonal co-op wallpaper edit must report unsupported note"
+    );
+    assert!(played(&mut host, crate::hud::ERROR));
+}

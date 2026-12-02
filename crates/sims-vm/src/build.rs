@@ -621,10 +621,14 @@ fn is_road_tile(world: &World, x: usize, y: usize) -> bool {
 }
 
 /// Whether tile `(x, y)` on `level` (`1` or `2`) is inside the buildable area
-/// (`0x4887a4`: `1 <= x <= active - 2`, `1 <= y <= active - 2`, off-road).
+/// (`0x4887a4`: `1 <= x <= active - 2`, `1 <= y <= active - 2`, unlocked
+/// `!(Arry 8 & 0x20)`, and off-road on level 1).
 pub fn is_buildable_tile(world: &World, x: usize, y: usize, level: u8) -> bool {
     let active = usize::try_from(world.size).unwrap_or(0);
     if active < 4 || x < 1 || y < 1 || x + 1 >= active || y + 1 >= active {
+        return false;
+    }
+    if is_locked_tile(world, x, y) {
         return false;
     }
     if level == 1 && is_road_tile(world, x, y) {
@@ -653,9 +657,9 @@ fn has_upper_support(world: &World, x: usize, y: usize) -> bool {
             .is_some_and(|r| !r.outdoors)
 }
 
-/// Whether tile `(x, y)` on `level` can currently accept new wall or floor
-/// construction (bounds, off-road, flat terrain, dry land on level 1, and
-/// rebuilt `BUILDABLE` support on level 2).
+/// Whether tile `(x, y)` on `level` can currently accept new floor construction
+/// (bounds, unlocked, off-road, flat dry land on level 1, and rebuilt
+/// `BUILDABLE` support on level 2).
 fn tile_supports_build(world: &World, x: usize, y: usize, level: u8) -> bool {
     if !is_buildable_tile(world, x, y, level) {
         return false;
@@ -665,6 +669,148 @@ fn tile_supports_build(world: &World, x: usize, y: usize, level: u8) -> bool {
     } else {
         has_upper_support(world, x, y)
     }
+}
+
+/// Whether a new owned wall segment `seg` (`WEST`, `NORTH`, `DESCENDING`, or
+/// `ASCENDING`) of `style_id` is supported on `level` (`0x494efc..0x4954d7`,
+/// `0x4957ad..0x4957e6`):
+///
+/// - Tile `(x, y)` must be buildable (`1 <= x, y <= active - 2`, unlocked
+///   `!(Arry 8 & 0x20)`, and off-road on level 1).
+/// - On level 1, fences (`styles 2, 12, 13, 14`) bypass terrain flatness and
+///   `FLAG_BUILDABLE` (`0x49533d..0x495355`, `0x4953dc..0x4953fe`), while
+///   standard walls require `(x, y)` (and, for cardinal walls, the adjacent
+///   tile across the wall) to be flat at the same elevation (`0x494efc`).
+/// - Diagonal walls require dry land on level 1 and `has_upper_support(x, y)`
+///   on level 2 (`0x495414..0x49543a`).
+/// - Cardinal walls (`WEST` / `NORTH`) cannot sit between two pool/water tiles
+///   (`0x4957ad..0x4957e6`), require at least one dry buildable side on level 1
+///   (for non-fences), and on level 2 accept `has_upper_support` on either
+///   `(x, y)` or the adjacent tile across the wall (`0x49543f..0x4954b9`).
+fn tile_supports_wall_segment(world: &World, seg: WallSegment, level: u8, style_id: u16) -> bool {
+    let x = usize::from(seg.tile[0]);
+    let y = usize::from(seg.tile[1]);
+    if !is_buildable_tile(world, x, y, level) {
+        return false;
+    }
+    let neighbor = match seg.bit {
+        WALL_WEST => x.checked_sub(1).map(|nx| (nx, y)),
+        WALL_NORTH => y.checked_sub(1).map(|ny| (x, ny)),
+        WALL_DESCENDING | WALL_ASCENDING => None,
+        _ => return false,
+    };
+    let is_diag = seg.bit == WALL_DESCENDING || seg.bit == WALL_ASCENDING;
+    let is_fence = WallStyle::is_fence_style(style_id);
+
+    // Native `0x496dc0..0x496e41`: cardinal wall segments also require the
+    // adjacent tile across the wall to be unlocked (`!(Arry 8 & 0x20)`).
+    if let Some((nx, ny)) = neighbor
+        && is_locked_tile(world, nx, ny)
+    {
+        return false;
+    }
+
+    if level == 1 {
+        if is_diag {
+            if is_pool_or_water_tile(world, x, y) {
+                return false;
+            }
+            return is_fence || is_flat_tile(world, x, y);
+        }
+        let Some((nx, ny)) = neighbor else {
+            return false;
+        };
+        let here_wet = is_pool_or_water_tile(world, x, y);
+        let adj_wet = is_pool_or_water_tile(world, nx, ny);
+        if here_wet && adj_wet {
+            return false;
+        }
+        if is_fence {
+            return true;
+        }
+        let Some(elev) = tile_flat_elevation(world, x, y) else {
+            return false;
+        };
+        if tile_flat_elevation(world, nx, ny) != Some(elev) {
+            return false;
+        }
+        !here_wet || (is_buildable_tile(world, nx, ny, 1) && !adj_wet)
+    } else if is_diag {
+        has_upper_support(world, x, y)
+    } else {
+        let Some((nx, ny)) = neighbor else {
+            return false;
+        };
+        has_upper_support(world, x, y)
+            || (is_buildable_tile(world, nx, ny, 2) && has_upper_support(world, nx, ny))
+    }
+}
+
+/// Whether `obj` is a top-level, visible, non-cursor lot object standing on
+/// tile `(tx, ty)` at `level` (matching `0x43f331(..., include_slots = 0)`).
+fn is_tile_root_object(obj: &sims_sim::Object, tx: i32, ty: i32, lvl: i32) -> bool {
+    if obj.guid == WALL_CURSOR_GUID || obj.guid == crate::buy::TILE_CURSOR_GUID {
+        return false;
+    }
+    if !on_lot([obj.position[0], obj.position[1]]) || obj.position[2] != lvl {
+        return false;
+    }
+    if (obj.position[0] >> 4) != tx || (obj.position[1] >> 4) != ty {
+        return false;
+    }
+    // Skip objects contained inside another object's slot (`data[2] != 0`),
+    // hidden controller/marker instances (`data[8] & 0x4000 != 0`), and
+    // off-lot/away persons (`data[34] != 0`).
+    if obj.data.get(2).copied().unwrap_or(0) != 0
+        || (obj.data.get(8).copied().unwrap_or(0) as u16 & 0x4000) != 0
+        || obj.data.get(34).copied().unwrap_or(0) != 0
+    {
+        return false;
+    }
+    true
+}
+
+/// Native `cNewFloorTool::CanLayFloor` object placement-flag check (`0x48921d`..
+/// `0x48924c`): every uncontained on-lot object standing on `(x, y, level)`
+/// must allow floor placement (`data[42] & 0x0001 != 0`).
+fn tile_objects_allow_floor_lay(world: &World, x: usize, y: usize, level: u8) -> bool {
+    let tx = x as i32;
+    let ty = y as i32;
+    let lvl = i32::from(level);
+    for obj in world.objects.values() {
+        if !is_tile_root_object(obj, tx, ty, lvl) {
+            continue;
+        }
+        let placement = obj.data.get(42).copied().unwrap_or(0) as u16;
+        if (placement & 0x0001) == 0 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Native `cNewFloorTool::CanRemoveFloor` object placement-flag check
+/// (`0x4892e4`..`0x489326`): every uncontained on-lot object standing on
+/// `(x, y, level)` must allow bare-ground/floor removal (`data[42] & 0x0002`),
+/// and on level 2 (`level > 1`) must also allow second-floor removal
+/// (`data[42] & 0x0200`).
+fn tile_objects_allow_floor_remove(world: &World, x: usize, y: usize, level: u8) -> bool {
+    let tx = x as i32;
+    let ty = y as i32;
+    let lvl = i32::from(level);
+    for obj in world.objects.values() {
+        if !is_tile_root_object(obj, tx, ty, lvl) {
+            continue;
+        }
+        let placement = obj.data.get(42).copied().unwrap_or(0) as u16;
+        if (placement & 0x0002) == 0 {
+            return false;
+        }
+        if level > 1 && (placement & 0x0200) == 0 {
+            return false;
+        }
+    }
+    true
 }
 
 /// Evaluates ONLY the wall-requirement bits of an object's `data[13]` rules
@@ -758,29 +904,96 @@ fn detached_wall_objects_on_tile(
     leads.into_iter().collect()
 }
 
-/// Checks if a non-wall-mounted object blocks building a diagonal or crossing
-/// wall on tile `(tx, ty)`.
+/// Native `cNewWallTool` diagonal wall object check (`0x495543`..`0x495578`):
+/// any visible, uncontained, non-cursor object on tile `(tx, ty)` at `level`
+/// blocks building a diagonal wall across that tile.
 fn tile_has_blocking_object(world: &World, tile: [u8; 2], level: u8) -> bool {
     let tx = i32::from(tile[0]);
     let ty = i32::from(tile[1]);
     let lvl = i32::from(level);
+    world
+        .objects
+        .values()
+        .any(|obj| is_tile_root_object(obj, tx, ty, lvl))
+}
+
+/// Evaluates whether a non-person object on `(tx, ty, level)` forbids a
+/// cardinal wall on its `edge_bit` (`WALL_WEST`, `WALL_NORTH`, `WALL_EAST`, or
+/// `WALL_SOUTH`) via `data[13]` forbid bits (`0x100`, `0x200`, `0x400`, `0x800`)
+/// rotated into object-local space (`0x4955bb`..`0x4957a7`).
+fn tile_forbids_cardinal_wall(world: &World, tx: i32, ty: i32, level: u8, edge_bit: u8) -> bool {
+    let side_index = match edge_bit {
+        WALL_WEST => 0usize,
+        WALL_NORTH => 1,
+        WALL_EAST => 2,
+        WALL_SOUTH => 3,
+        _ => return false,
+    };
+    let lvl = i32::from(level);
     for obj in world.objects.values() {
-        if obj.guid == WALL_CURSOR_GUID || obj.guid == crate::buy::TILE_CURSOR_GUID {
+        if obj.person.is_some() || !is_tile_root_object(obj, tx, ty, lvl) {
             continue;
         }
-        if !on_lot([obj.position[0], obj.position[1]]) || obj.position[2] != lvl {
+        let rules = obj.data.get(13).copied().unwrap_or(0) as u16;
+        if (rules & 0x0f00) == 0 {
             continue;
         }
-        if (obj.position[0] >> 4) == tx && (obj.position[1] >> 4) == ty {
-            // Allow if it's a tiny decorative/non-blocking marker (data[8] & 1 == 0
-            // or wall-attachable object), otherwise block diagonal wall across it.
-            let wall_rules = obj.data.get(13).copied().unwrap_or(0);
-            if wall_rules == 0 && obj.person.is_some() {
-                return true;
-            }
+        let facing = obj.data.get(1).copied().unwrap_or(0);
+        let rotation = (((-i32::from(facing)) & 7) >> 1) as usize;
+        let local_side = (side_index + rotation) & 3;
+        let forbid = match local_side {
+            0 => 0x0800u16, // local WEST
+            1 => 0x0100,    // local NORTH
+            2 => 0x0200,    // local EAST
+            3 => 0x0400,    // local SOUTH
+            _ => 0,
+        };
+        if (rules & forbid) != 0 {
+            return true;
         }
     }
     false
+}
+
+/// Native `0x496ea8..0x496f4b`: refuses building a wall adjacent to any
+/// visible, uncontained person (`type == 2`) or in-use object (`data[62] > 0`).
+fn tile_has_person_or_in_use_object(world: &World, tx: i32, ty: i32, level: u8) -> bool {
+    let lvl = i32::from(level);
+    for obj in world.objects.values() {
+        if !is_tile_root_object(obj, tx, ty, lvl) {
+            continue;
+        }
+        if obj.person.is_some() || obj.data.get(62).copied().unwrap_or(0) > 0 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Checks both sides of a cardinal wall segment (`WALL_WEST` or `WALL_NORTH`)
+/// for persons, in-use objects (`0x496ea8`), or objects forbidding that edge
+/// (`0x4955b0`..`0x4957a7`).
+fn cardinal_wall_blocked_by_objects(world: &World, seg: WallSegment, level: u8) -> bool {
+    let tx = i32::from(seg.tile[0]);
+    let ty = i32::from(seg.tile[1]);
+    if tile_has_person_or_in_use_object(world, tx, ty, level) {
+        return true;
+    }
+    match seg.bit {
+        WALL_WEST => {
+            tile_forbids_cardinal_wall(world, tx, ty, level, WALL_WEST)
+                || (tx > 0
+                    && (tile_has_person_or_in_use_object(world, tx - 1, ty, level)
+                        || tile_forbids_cardinal_wall(world, tx - 1, ty, level, WALL_EAST)))
+        }
+        WALL_NORTH => {
+            tile_forbids_cardinal_wall(world, tx, ty, level, WALL_NORTH)
+                || (ty > 0
+                    && (tile_has_person_or_in_use_object(world, tx, ty - 1, level)
+                        || tile_forbids_cardinal_wall(world, tx, ty - 1, level, WALL_SOUTH)))
+        }
+        _ => false,
+    }
 }
 
 /// Plans a wall build or demolition operation without mutating `world`.
@@ -849,7 +1062,7 @@ pub fn plan_wall_drag(
                 ..empty
             };
         }
-        if !mode.is_demolish() && !tile_supports_build(world, x, y, level) {
+        if !mode.is_demolish() && !tile_supports_wall_segment(world, seg, level, new_style) {
             return WallPlan {
                 valid: false,
                 ..empty
@@ -977,7 +1190,9 @@ pub fn plan_wall_drag(
                     cell.styles[0] = Some(cur_floor);
                     cell.patterns[0] = cur_floor;
                 }
-            } else if (cell.segments & (WALL_DESCENDING | WALL_ASCENDING)) != 0 {
+            } else if (cell.segments & (WALL_DESCENDING | WALL_ASCENDING)) != 0
+                || cardinal_wall_blocked_by_objects(world, seg, level)
+            {
                 return WallPlan {
                     valid: false,
                     ..empty
@@ -1223,7 +1438,13 @@ pub fn plan_floor_edit(
     let mut affordable = true;
 
     for (x, y, half) in targets {
-        if !mode.is_remove() && !tile_supports_build(world, x, y, level) {
+        if mode.is_remove() {
+            if !tile_objects_allow_floor_remove(world, x, y, level) {
+                continue;
+            }
+        } else if !tile_supports_build(world, x, y, level)
+            || !tile_objects_allow_floor_lay(world, x, y, level)
+        {
             continue;
         }
         let idx = cell_index(x, y);
@@ -1248,11 +1469,11 @@ pub fn plan_floor_edit(
             if old_half == target_id {
                 continue;
             }
-            let delta = if mode.is_remove() {
-                -build_refund(prices.floor_price(old_half) / 2)
-            } else {
-                new_price / 2
-            };
+            // Native `cNewFloorTool` (`0x488e2f..0x488e4e`): split-half pricing
+            // looks up `floor_price(new_floor_id) / 2` (so removing a split half
+            // with `new_floor_id == 0` yields `$0`, unlike full-tile removal at
+            // `0x488fb2` which refunds 80% of `old_floor`).
+            let delta = if mode.is_remove() { 0 } else { new_price / 2 };
             if net_cost + delta > funds {
                 affordable = false;
                 if !mode.is_room_fill() {
@@ -1480,11 +1701,13 @@ pub fn plan_wallpaper_edit(
             .get(&[level, first.tile[0], first.tile[1]])
             .and_then(|halves| halves.get(usize::from(first.side)).map(|h| h.room))
             .unwrap_or_else(|| world.rooms.map[level_idx].get(idx).copied().unwrap_or(-1));
-        if room_id < 0 || world.rooms.rooms.get(&room_id).is_some_and(|r| r.outdoors) {
-            // Native room-fill on outdoor walls applies to connected exterior wall
-            // faces along the same line; fall back to the clicked face(s).
+        if room_id < 0 {
             faces.to_vec()
         } else {
+            // Native `cNewWallpaperTool::ShiftFill` (`0x48a933..0x48ad67`)
+            // walks every tile of the clicked face's room—including outdoor
+            // room `0`—so Shift-clicking an exterior wall paints/strips all
+            // exterior house faces on `level` (skipping fences and locked tiles).
             room_wallpaper_faces(world, room_id, level)
         }
     } else {
@@ -1854,16 +2077,39 @@ impl Interpreter<'_> {
         {
             return Ok(None);
         }
-        // Re-validate live buildability/support for every tile gaining a new
-        // owned wall segment (`WEST`, `NORTH`, `DESCENDING`, `ASCENDING`),
-        // rejecting stale plans whose support or terrain changed.
+        // Re-validate live buildability, support, and object rules for every
+        // tile gaining a new owned wall segment (`WEST`, `NORTH`, `DESCENDING`,
+        // `ASCENDING`), rejecting stale plans whose support, terrain, or
+        // objects changed since planning.
         for &(idx, before, after) in &plan.wall_changes {
+            let x = idx / FULL_SIZE;
+            let y = idx % FULL_SIZE;
             let added = (after[0] & !before[0])
                 & (WALL_WEST | WALL_NORTH | WALL_DESCENDING | WALL_ASCENDING);
-            if added != 0 {
-                let x = idx / FULL_SIZE;
-                let y = idx % FULL_SIZE;
-                if !tile_supports_build(world, x, y, plan.level) {
+            if added == 0 {
+                continue;
+            }
+            for bit in [WALL_WEST, WALL_NORTH, WALL_DESCENDING, WALL_ASCENDING] {
+                if (added & bit) == 0 {
+                    continue;
+                }
+                let style_id = if bit == WALL_WEST {
+                    u16::from_le_bytes([after[2], after[3]])
+                } else {
+                    u16::from_le_bytes([after[4], after[5]])
+                };
+                let seg = WallSegment {
+                    tile: [x as u8, y as u8],
+                    bit,
+                };
+                if !tile_supports_wall_segment(world, seg, plan.level, style_id) {
+                    return Ok(None);
+                }
+                if matches!(bit, WALL_DESCENDING | WALL_ASCENDING) {
+                    if tile_has_blocking_object(world, seg.tile, plan.level) {
+                        return Ok(None);
+                    }
+                } else if cardinal_wall_blocked_by_objects(world, seg, plan.level) {
                     return Ok(None);
                 }
             }
@@ -1992,12 +2238,18 @@ impl Interpreter<'_> {
             } else {
                 after_floor != before_floor
             };
+            let x = idx / FULL_SIZE;
+            let y = idx % FULL_SIZE;
             if laying {
-                let x = idx / FULL_SIZE;
-                let y = idx % FULL_SIZE;
-                if !tile_supports_build(world, x, y, plan.level) {
+                if !tile_supports_build(world, x, y, plan.level)
+                    || !tile_objects_allow_floor_lay(world, x, y, plan.level)
+                {
                     return Ok(None);
                 }
+            } else if !is_buildable_tile(world, x, y, plan.level)
+                || !tile_objects_allow_floor_remove(world, x, y, plan.level)
+            {
+                return Ok(None);
             }
         }
         if plan.net_cost != 0 {
@@ -2038,6 +2290,13 @@ impl Interpreter<'_> {
             || !cell_diffs_match(world, plan.level, &plan.wall_changes, &[], true)
         {
             return Ok(None);
+        }
+        for &(idx, _, _) in &plan.wall_changes {
+            let x = idx / FULL_SIZE;
+            let y = idx % FULL_SIZE;
+            if !is_buildable_tile(world, x, y, plan.level) {
+                return Ok(None);
+            }
         }
         if plan.net_cost != 0 {
             spend(world, ARCHITECTURE_BUDGET, plan.net_cost).map_err(|trap| Fault {
@@ -2198,8 +2457,9 @@ impl Interpreter<'_> {
                     false,
                 )?;
                 apply_terrain_diffs(&mut staged, height_changes, grass_changes, false)?;
+                self.rebuild_architecture_rooms(&mut staged)?;
                 if !height_changes.is_empty() {
-                    self.rebuild_architecture_rooms(&mut staged)?;
+                    self.heights_changed(&mut staged)?;
                 }
                 if *net_cost != 0 {
                     spend(&mut staged, ARCHITECTURE_BUDGET, -*net_cost).map_err(|trap| Fault {
@@ -2235,6 +2495,7 @@ impl Interpreter<'_> {
                     false,
                 )?;
                 self.rebuild_architecture_rooms(&mut staged)?;
+                self.heights_changed(&mut staged)?;
                 if *net_cost != 0 {
                     spend(&mut staged, ARCHITECTURE_BUDGET, -*net_cost).map_err(|trap| Fault {
                         object: 0,
@@ -2392,8 +2653,9 @@ impl Interpreter<'_> {
                     true,
                 )?;
                 apply_terrain_diffs(&mut staged, height_changes, grass_changes, true)?;
+                self.rebuild_architecture_rooms(&mut staged)?;
                 if !height_changes.is_empty() {
-                    self.rebuild_architecture_rooms(&mut staged)?;
+                    self.heights_changed(&mut staged)?;
                 }
                 if *net_cost != 0 {
                     spend(&mut staged, ARCHITECTURE_BUDGET, *net_cost).map_err(|trap| Fault {
@@ -2429,6 +2691,7 @@ impl Interpreter<'_> {
                     true,
                 )?;
                 self.rebuild_architecture_rooms(&mut staged)?;
+                self.heights_changed(&mut staged)?;
                 if *net_cost != 0 {
                     spend(&mut staged, ARCHITECTURE_BUDGET, *net_cost).map_err(|trap| Fault {
                         object: 0,
@@ -2541,7 +2804,7 @@ pub struct TerrainPlan {
 pub enum WaterMode {
     /// Paint pond water tiles (`+$15` per tile) with basin terrain depression.
     Paint,
-    /// Ctrl-remove pond water tiles (`-$12`, 80% refund per tile).
+    /// Ctrl-remove pond water tiles (`$0` refund in 1.91 `0x497dd5..0x497dfe` / `0x497aab`).
     Remove,
 }
 
@@ -3668,9 +3931,12 @@ pub fn plan_water_edit(
     }
 
     let count = changed_tiles.len() as i32;
+    // Native `cWaterTool` (`0x497dd5..0x497dfe`) and `cWaterUndoable::Undo`
+    // (`0x497aab..0x497ac4`): painting pond water charges `$15/tile`, while
+    // Ctrl-removing pond water issues no refund (`$0`).
     let net_cost = match mode {
         WaterMode::Paint => count.saturating_mul(prices.water.max(0)),
-        WaterMode::Remove => -count.saturating_mul(build_refund(prices.water)),
+        WaterMode::Remove => 0,
     };
     let affordable = net_cost <= 0 || net_cost <= available_funds(world);
     WaterPlan {
@@ -3707,9 +3973,33 @@ fn tile_supports_pool_dig(world: &World, x: usize, y: usize) -> bool {
         && !tile_has_non_cursor_object(world, x, y, Some(1))
 }
 
+/// Native `cPoolTool::CanDemolish` (`0x49000b..0x490085`): refuses demolishing
+/// any tile of a pool room while any on-lot person is currently assigned to
+/// that pool room (`person.data[29] == room_id`, error `0x2c`).
+fn pool_room_has_swimmer(world: &World, x: usize, y: usize) -> bool {
+    let idx = cell_index(x, y);
+    let room_id = world.rooms.map[0].get(idx).copied().unwrap_or(-1);
+    if room_id < 0
+        || !world
+            .rooms
+            .rooms
+            .get(&room_id)
+            .is_some_and(|room| room.pool)
+    {
+        return false;
+    }
+    world.objects.values().any(|obj| {
+        obj.person.is_some()
+            && on_lot([obj.position[0], obj.position[1]])
+            && obj.data.get(34).copied().unwrap_or(0) == 0
+            && obj.data.get(29).copied().unwrap_or(-1) == room_id
+    })
+}
+
 fn tile_supports_pool_demolish(world: &World, x: usize, y: usize) -> bool {
     is_buildable_tile(world, x, y, 1)
         && !is_locked_tile(world, x, y)
+        && !pool_room_has_swimmer(world, x, y)
         && !tile_has_non_cursor_object(world, x, y, Some(1))
 }
 
@@ -4467,8 +4757,9 @@ impl Interpreter<'_> {
             true,
         )?;
         apply_terrain_diffs(&mut staged, &plan.height_changes, &plan.grass_changes, true)?;
+        self.rebuild_architecture_rooms(&mut staged)?;
         if !plan.height_changes.is_empty() {
-            self.rebuild_architecture_rooms(&mut staged)?;
+            self.heights_changed(&mut staged)?;
         }
         if plan.net_cost != 0 {
             spend(&mut staged, ARCHITECTURE_BUDGET, plan.net_cost).map_err(|trap| Fault {
@@ -4519,6 +4810,7 @@ impl Interpreter<'_> {
             true,
         )?;
         self.rebuild_architecture_rooms(&mut staged)?;
+        self.heights_changed(&mut staged)?;
         if plan.net_cost != 0 {
             spend(&mut staged, ARCHITECTURE_BUDGET, plan.net_cost).map_err(|trap| Fault {
                 object: 0,

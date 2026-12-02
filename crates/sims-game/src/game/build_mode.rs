@@ -1059,6 +1059,10 @@ impl Game {
                 } => {
                     self.water_hover_overlay = None;
                     self.build_preview_shape = None;
+                    if level > 1 {
+                        self.terrain_hover_overlay = None;
+                        return true;
+                    }
                     *mode = self.current_terrain_mode();
                     let fine = self.unproject_build_fine(point);
                     *end = terrain_coord_for_mode(fine, active, *mode);
@@ -1081,6 +1085,10 @@ impl Game {
                 } => {
                     self.terrain_hover_overlay = None;
                     self.build_preview_shape = None;
+                    if level > 1 {
+                        self.water_hover_overlay = None;
+                        return true;
+                    }
                     *mode = self.current_water_mode();
                     let fine = self.unproject_build_fine(point);
                     let tile = [fine[0] >> 4, fine[1] >> 4];
@@ -1112,6 +1120,10 @@ impl Game {
                 } => {
                     self.terrain_hover_overlay = None;
                     self.build_preview_shape = None;
+                    if level > 1 {
+                        self.water_hover_overlay = None;
+                        return true;
+                    }
                     *mode = self.current_pool_mode();
                     let fine = self.unproject_build_fine(point);
                     let tile = [fine[0] >> 4, fine[1] >> 4];
@@ -1225,14 +1237,14 @@ impl Game {
                 }
                 false
             }
-            Some(BuildTool::Terrain) => {
+            Some(BuildTool::Terrain) if level == 1 => {
                 let mode = self.current_terrain_mode();
                 let fine = self.unproject_build_fine(point);
                 let coord = terrain_coord_for_mode(fine, active, mode);
                 self.terrain_hover_overlay = Some(terrain_overlay_for_drag(coord, coord, mode));
                 true
             }
-            Some(BuildTool::Water) => {
+            Some(BuildTool::Water) if level == 1 => {
                 let fine = self.unproject_build_fine(point);
                 let tile = [fine[0] >> 4, fine[1] >> 4];
                 let (wtool, action) = match self.hud.build_state.water_subtool {
@@ -1286,6 +1298,12 @@ impl Game {
     }
 
     pub(super) fn press_build(&mut self, point: [i32; 2]) -> Outcome {
+        if self.lot.has_active_emergency() {
+            self.hud.play(crate::hud::ERROR);
+            let sounds = self.hud.take_sounds();
+            self.keep_sounds(sounds);
+            return Outcome::redraw();
+        }
         let level = u8::try_from(self.view.camera.level)
             .unwrap_or(1)
             .clamp(1, 2);
@@ -1420,6 +1438,14 @@ impl Game {
                 Outcome::redraw()
             }
             Some(BuildTool::Terrain) => {
+                // Native `cDirtTool::OnMouseDown` (`0x490a5c..0x490a9b`): ground
+                // terrain tools refuse on upper floors (`level > 1`) with an error cue.
+                if level > 1 {
+                    self.hud.play(crate::hud::ERROR);
+                    let sounds = self.hud.take_sounds();
+                    self.keep_sounds(sounds);
+                    return Outcome::redraw();
+                }
                 let mode = self.current_terrain_mode();
                 let fine = self.unproject_build_fine(point);
                 let coord = terrain_coord_for_mode(fine, active, mode);
@@ -1439,6 +1465,14 @@ impl Game {
                 Outcome::redraw()
             }
             Some(BuildTool::Water) => {
+                // Native `cPoolTool::OnMouseDown` (`0x48f00d`) and
+                // `cWaterTool::OnMouseDown` (`0x497786`): refuse on `level > 1`.
+                if level > 1 {
+                    self.hud.play(crate::hud::ERROR);
+                    let sounds = self.hud.take_sounds();
+                    self.keep_sounds(sounds);
+                    return Outcome::redraw();
+                }
                 let fine = self.unproject_build_fine(point);
                 let tile = [fine[0] >> 4, fine[1] >> 4];
                 let tool_prices = self.hud.tool_prices(&self.assets);
