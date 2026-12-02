@@ -42,10 +42,12 @@ impl Library {
     ///   holding it (0x5c11d6 skips a name the list already has), and in
     ///   one folder in name order.
     /// - Then the animation index ([`Search::Index`], 0x5a0212, 0x59fc48):
-    ///   `GameData/Animation`, whose clips are added only under names the
-    ///   registry does not hold yet (0x59fd07, 0x59fe4e). So of two
-    ///   definitions of a clip, an expansion's wins over the base game's
-    ///   archive.
+    ///   `GameData/Animation`, then each download folder that holds an
+    ///   index named after itself ([`Assets::path_of`], 0x584166..0x5842b4;
+    ///   such a folder is off the registry's path), whose clips are added
+    ///   only under names the registry does not hold yet (0x59fd07,
+    ///   0x59fe4e). So of two definitions of a clip, an expansion's wins
+    ///   over the base game's archive.
     /// - Any other folder last.
     pub fn scan(assets: &Assets) -> Result<Self, String> {
         Self::scan_with_pool(assets, &ArchivePool::new())
@@ -125,12 +127,8 @@ impl Library {
         for name in assets.names().filter(|n| n.ends_with(".bcf")) {
             for (place, resource) in assets.sources(name).iter().enumerate() {
                 let folder = assets.folder(resource);
-                let search = if Search::Index.rank(&folder) == 0 {
-                    Search::Index
-                } else {
-                    Search::Skins
-                };
-                let rank = Search::Skins.rank(&folder);
+                let search = assets.path_of(&folder);
+                let rank = assets.rank(Search::Skins, &folder);
                 files.push((rank, name, resource, search, place == 0));
             }
         }
@@ -777,5 +775,99 @@ mod tests {
         assert_eq!(assets.sources(name).len(), 1);
         write("GameData/Animation/animation.far", &far[..16]);
         assert!(Library::scan(&assets).is_err());
+    }
+
+    /// A download folder holding an index named after itself is on the
+    /// index's path (0x584166..0x5842b4): its clips come after
+    /// `GameData/Animation`'s, and look their samples up on that path.
+    /// One without such an index is on the registry's path, first.
+    #[test]
+    fn an_indexed_download_folder_is_read_on_the_index_path() {
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Scratch(std::env::temp_dir().join(format!(
+            "sims-people-animation-indexed-{}",
+            std::process::id()
+        )));
+        let write = |rel: &str, bytes: &[u8]| {
+            let path = dir.0.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        };
+        let bcf = |clips: &[(&str, &str)]| {
+            let push = |out: &mut Vec<u8>, s: &str| {
+                out.push(s.len() as u8);
+                out.extend_from_slice(s.as_bytes());
+            };
+            let mut b = [0u32, 0, clips.len() as u32]
+                .iter()
+                .flat_map(|w| w.to_le_bytes())
+                .collect::<Vec<u8>>();
+            for (name, skill) in clips {
+                push(&mut b, name);
+                push(&mut b, skill);
+                for word in [1000f32.to_bits(), 0, 0, 1, 0, 0] {
+                    b.extend_from_slice(&word.to_le_bytes());
+                }
+            }
+            b
+        };
+        let cfp = |x: f32| {
+            let mut out = Vec::new();
+            for value in [x, 0.0, 0.0] {
+                out.push(255);
+                out.extend_from_slice(&value.to_le_bytes());
+            }
+            out
+        };
+        let mut far = b"FAR!byAZ".to_vec();
+        let member = bcf(&[("a2o-shared", "xskill-animation")]);
+        far.extend_from_slice(&1u32.to_le_bytes());
+        far.extend_from_slice(&(16 + member.len() as u32).to_le_bytes());
+        far.extend_from_slice(&member);
+        far.extend_from_slice(&1u32.to_le_bytes());
+        let name = "shared.bcf";
+        for word in [
+            member.len() as u32,
+            member.len() as u32,
+            16,
+            name.len() as u32,
+        ] {
+            far.extend_from_slice(&word.to_le_bytes());
+        }
+        far.extend_from_slice(name.as_bytes());
+        write("GameData/Animation/animation.far", &far);
+        write("GameData/Skins/xskill-animation.cfp", &cfp(1.0));
+        write("Downloads/Pets/Pets.ndx", b"");
+        write(
+            "Downloads/Pets/pets.bcf",
+            &bcf(&[("a2o-shared", "xskill-pets"), ("a2o-pets", "xskill-pet")]),
+        );
+        write("Downloads/Pets/xskill-pet.cfp", &cfp(2.0));
+        write("GameData/Skins/xskill-pet.cfp", &cfp(3.0));
+        write(
+            "Downloads/Plain/plain.bcf",
+            &bcf(&[("a2o-plain", "xskill-plain")]),
+        );
+        write("Downloads/Plain/xskill-plain.cfp", &cfp(4.0));
+        write("Downloads/Pets/xskill-plain.cfp", &cfp(5.0));
+        let assets = Assets::scan(&dir.0).unwrap();
+        let library = Library::scan(&assets).unwrap();
+        let x = |clip: &str| library.load(&assets, clip).unwrap().samples.translations[0][0];
+        // The archive's clip wins over the indexed folder's; its samples
+        // fall back past the index's path, as `Search::Index` allows.
+        assert_eq!(
+            library.load(&assets, "a2o-shared").unwrap().animation.skill,
+            "xskill-animation"
+        );
+        assert_eq!(x("a2o-shared"), 1.0);
+        // The indexed folder's own copy beats the registry's.
+        assert_eq!(x("a2o-pets"), 2.0);
+        // The unindexed folder's clip looks on the registry's path.
+        assert_eq!(x("a2o-plain"), 4.0);
     }
 }

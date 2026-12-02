@@ -75,7 +75,7 @@ impl People {
     ) -> Drawn {
         let depth = Depth::new(camera);
         self.draw_in_viewport(world, camera, viewport, canvas, |fine, elevation, level| {
-            depth.point(fine, elevation, level)
+            person_depth(&depth, fine, elevation, level)
         })
     }
 
@@ -127,7 +127,7 @@ impl People {
             camera,
             viewport,
             &mut tracked,
-            |fine, elevation, level| depth.point(fine, elevation, level),
+            |fine, elevation, level| person_depth(&depth, fine, elevation, level),
         );
         tracked.flush();
         drawn
@@ -156,7 +156,7 @@ impl People {
             camera,
             viewport,
             &mut tracked,
-            |fine, elevation, level| depth.point(fine, elevation, level),
+            |fine, elevation, level| person_depth(&depth, fine, elevation, level),
             &mut |id, points, target: &mut TrackedLotCanvas| {
                 held(id, person_attach(&view, points), target.canvas);
             },

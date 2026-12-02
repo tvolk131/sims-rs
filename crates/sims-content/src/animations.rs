@@ -12,14 +12,26 @@
 //! samples are missing is still refused, since how the original copes
 //! with that is not ported.
 
+use crate::assets::{self, SKIN_FOLDERS, SOURCES, names_index};
 use crate::index::{all_far_members, sorted_entries};
 use crate::install::{is_directory, is_regular_file, resolve};
 use crate::people::{Bone, Skeleton};
 use crate::pool::{ArchivePool, worker_count};
 use crate::{Error, Index, Install, Resource, Result, Search};
 use sims_formats::animation::{Samples, read_bcf, read_cfp};
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
+
+/// The last place on [`Search::Skins`] the library reads clips from
+/// ([`Search::rank_indexed`]): the registry's folders, the `Downloads`
+/// folders without an index, `GameData/Animation`, then the `Downloads`
+/// folders with one. A folder ranked after it is read by neither pass.
+const LAST_READ: usize = SKIN_FOLDERS.len() + 2;
+
+/// The last place on [`Search::Skins`] of the registry's own path: a
+/// folder ranked after it is on the index's path or on neither.
+const LAST_REGISTRY: usize = SKIN_FOLDERS.len();
 
 /// What the animator reads of one clip.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,7 +136,15 @@ impl Track {
 
 type StridesKey = (String, String, usize, String);
 type StridesEntry = (u64, Vec<Bone>, [u32; 2]);
-type DecodedSamplesEntry = ([u32; 2], u64, Arc<Samples>);
+type DecodedSamplesEntry = (([u32; 2], Search), u64, Arc<Samples>);
+
+/// Each distinct content of one sample file name, with every location that
+/// holds it, in the order read.
+type SampleContents = BTreeMap<Vec<u8>, Vec<String>>;
+
+/// A file's place in the walk `Assets` lists files in: each path component
+/// as its `sorted_entries` key.
+type WalkKey = Vec<(Vec<u8>, Vec<u8>)>;
 
 #[derive(Debug, Clone)]
 enum ResolvedClip {
@@ -154,9 +174,16 @@ pub struct Animations {
     by_lower: Arc<BTreeMap<String, Vec<String>>>,
     /// The sample files (`.cfp`), by name in lowercase, without the
     /// extension or any directory an archive member's name holds: each
-    /// distinct content a file of that name has, mapped to the first source
-    /// location that supplied it for diagnostics.
-    samples: Arc<BTreeMap<String, BTreeMap<Vec<u8>, String>>>,
+    /// distinct content a file of that name has, with every location that
+    /// holds it, in the order read.
+    samples: Arc<BTreeMap<String, SampleContents>>,
+    /// The folder ([`crate::Assets::folder`]) of each location
+    /// [`Animations::load`] read a clip or sample file from.
+    folders: Arc<BTreeMap<String, String>>,
+    /// The download folders that hold an index named after themselves
+    /// (`names_index`), which puts them on the index's
+    /// path.
+    indexed: Arc<BTreeSet<String>>,
     /// Monotonic revision bumped on every mutation so memoized stride entries
     /// stay sound even if tests mutate `Animations` in place.
     revision: u64,
@@ -164,8 +191,9 @@ pub struct Animations {
     /// `(skeleton.file, skeleton.name, skeleton.place, clip.name)`, validated
     /// against `revision` and `skeleton.bones`.
     strides_cache: Arc<Mutex<BTreeMap<StridesKey, StridesEntry>>>,
-    /// Memoized decoded `.cfp` sample curves keyed by lowercased skill name
-    /// and `(translation_count, rotation_count)`, validated against `revision`.
+    /// Memoized decoded `.cfp` sample curves keyed by lowercased skill name,
+    /// `(translation_count, rotation_count)` and the search path the
+    /// samples were looked up on, validated against `revision`.
     samples_cache: Arc<Mutex<BTreeMap<String, Vec<DecodedSamplesEntry>>>>,
     /// Non-fatal diagnostics recorded when skipping unreadable animation or
     /// sample files during [`Animations::load_with_pool`].
@@ -182,6 +210,8 @@ impl Clone for Animations {
             resolved: Arc::clone(&self.resolved),
             by_lower: Arc::clone(&self.by_lower),
             samples: Arc::clone(&self.samples),
+            folders: Arc::clone(&self.folders),
+            indexed: Arc::clone(&self.indexed),
             revision: self.revision,
             strides_cache: Arc::new(Mutex::new(BTreeMap::new())),
             samples_cache: Arc::new(Mutex::new(BTreeMap::new())),
@@ -229,20 +259,30 @@ fn with_ascii_lowercase<R>(s: &str, f: impl FnOnce(&str) -> R) -> R {
 }
 
 impl Animations {
-    /// Reads every animation file (`.bcf` members whose skeleton and
-    /// appearance counts are 0) of the archives in `GameData/Animation`
-    /// and of the indexed object directories, and notes every sample file
+    /// Reads every animation file (`.bcf` files and members whose skeleton
+    /// and appearance counts are 0) of the archives in `GameData/Animation`,
+    /// of the base game's person folders on the registry's path
+    /// ([`SKIN_FOLDERS`]' `GameData` ones, which no object mount holds) and
+    /// of the indexed object directories, and notes every sample file
     /// (`.cfp`) there. A file that does not decode as an animation file is
     /// skipped, as [`crate::People`] skips skeleton files.
     ///
-    /// The original's library reads the `.cmx` and then the `.bcf` files
-    /// of the registry's path (0x5835ed, 0x59f844; a name two folders
-    /// hold is read from the first, 0x5c11d6), then the animation index
-    /// (0x5a0212, 0x59fc48), and keeps the first clip of each name
-    /// ([`Self::search_path_rank`]). Here every file is read and a name is
-    /// settled when it is asked for, by the same order. A directory on
-    /// neither path still contributes clips the original would not hold;
-    /// one whose definition differs from another's is refused.
+    /// The original's library reads the `.cmx` and `.bcf` files of the
+    /// registry's path (0x5835ed, 0x59f844), a file name two of its
+    /// folders hold from the first only (0x5c11d6); so a `.bcf` name is
+    /// read here only from the first registry folder holding it. Then the
+    /// index pass (0x5a0212) reads each `.ndx` file of the index's path
+    /// (`GameData/Animation`, then the download folders that hold an
+    /// index named after themselves): its skeleton, suit and clip entries
+    /// name the `.bcf` file that holds each (0x59fc48), and only names the
+    /// registry does not hold yet are added (0x59fd07, 0x59fe4e). Here the
+    /// index's `.bcf` files are read whole; the Complete Collection's one
+    /// index (`Animation.ndx`) names every `.bcf` file of its archive and
+    /// nothing else. The first clip of each name is kept
+    /// ([`Self::first_on_search_path`]); a name is settled when it is
+    /// asked for. A directory on neither path still contributes clips the
+    /// original would not hold; one whose definition differs from
+    /// another's is refused.
     pub fn load(install: &Install, index: &Index) -> Result<Self> {
         Self::load_with_pool(install, index, &ArchivePool::new())
     }
@@ -287,10 +327,96 @@ impl Animations {
                 }
             }
         }
-        resources.extend(index.resources.iter().cloned());
+        let mut diagnostics = Vec::new();
+        // The base game's person folders: on the registry's path, but not
+        // object mounts, so the index does not hold them.
+        for (mount, source) in SOURCES.iter().enumerate() {
+            let lower = source.to_ascii_lowercase();
+            if lower.starts_with("gamedata/") && SKIN_FOLDERS.contains(&lower.as_str()) {
+                // The registry reads the folder itself (0x5c1ab3), not the
+                // folders under it, which `Assets` ranks off both paths.
+                match assets::scan_source(&install.root, mount, source, false) {
+                    Ok((found, skipped)) => {
+                        resources.extend(
+                            found
+                                .into_iter()
+                                .filter(|r| assets::folder(&install.root, r) == lower),
+                        );
+                        diagnostics.extend(skipped);
+                    }
+                    Err(error) => diagnostics.push(error),
+                }
+            }
+        }
+        // Only animation, sample and index files matter here.
+        let wanted = |resource: &Resource| {
+            let name = resource.file_name_cow();
+            [".bcf", ".cfp", ".ndx"].iter().any(|kind| {
+                name.len() >= kind.len()
+                    && name.as_bytes()[name.len() - kind.len()..]
+                        .eq_ignore_ascii_case(kind.as_bytes())
+            })
+        };
+        resources.retain(|resource| wanted(resource));
+        resources.extend(index.resources.iter().filter(|r| wanted(r)).cloned());
+        let folders: Vec<String> = resources
+            .iter()
+            .map(|resource| assets::folder(&install.root, resource))
+            .collect();
+        let indexed: BTreeSet<String> = resources
+            .iter()
+            .zip(&folders)
+            .filter(|(resource, folder)| names_index(folder, &resource.name()))
+            .map(|(_, folder)| folder.clone())
+            .collect();
+        let rank = |folder: &str| Search::Skins.rank_indexed(folder, indexed.contains(folder));
+        // 0x5c11d6: of a file name several registry folders hold, only the
+        // first folder's file is read.
+        // Download folders share a rank here; of two files that share a
+        // name, the first in the walk `Assets` lists them in (each
+        // directory's entries in `sorted_entries` order, depth first) is
+        // read, as `Assets` finds it and `sims-people`'s library takes it.
+        let walk = |resource: &Resource| -> WalkKey {
+            let path = resource
+                .path
+                .strip_prefix(&install.root)
+                .unwrap_or(&resource.path);
+            path.components()
+                .map(|c| {
+                    let name = c.as_os_str().as_encoded_bytes();
+                    (name.to_ascii_uppercase(), name.to_vec())
+                })
+                .collect()
+        };
+        let mut first_registry: BTreeMap<String, (usize, WalkKey, usize)> = BTreeMap::new();
+        for (at, (resource, folder)) in resources.iter().zip(&folders).enumerate() {
+            let name = resource.file_name().to_ascii_lowercase();
+            let rank = rank(folder);
+            if name.ends_with(".bcf") && rank <= LAST_REGISTRY {
+                let candidate = (rank, walk(resource), at);
+                match first_registry.get_mut(&name) {
+                    Some(best) if candidate < *best => *best = candidate,
+                    Some(_) => {}
+                    None => {
+                        first_registry.insert(name, candidate);
+                    }
+                }
+            }
+        }
+        let read_first: BTreeSet<usize> =
+            first_registry.into_values().map(|(_, _, at)| at).collect();
         let mut items = Vec::new();
-        for resource in resources {
+        let mut located = BTreeMap::new();
+        for (at, (resource, folder)) in resources.into_iter().zip(folders).enumerate() {
+            let rank = rank(&folder);
+            let file = resource.file_name().to_ascii_lowercase();
+            if rank <= LAST_REGISTRY && file.ends_with(".bcf") && !read_first.contains(&at) {
+                continue;
+            }
             let name = resource.name().to_ascii_lowercase();
+            if name.ends_with(".cfp") || name.ends_with(".bcf") {
+                located.insert(resource.location(&install.root), folder);
+            }
             if let Some(stem) = name.strip_suffix(".cfp") {
                 // An archive member's name can hold a directory, as
                 // ExpansionShared.far's "Animations\xskill-....cfp" does;
@@ -392,7 +518,12 @@ impl Animations {
                 out
             })
         };
-        let mut animations = Self::default();
+        let mut animations = Self {
+            folders: Arc::new(located),
+            indexed: Arc::new(indexed),
+            diagnostics: Arc::new(diagnostics),
+            ..Self::default()
+        };
         for item in decoded {
             match item {
                 Decoded::Cfp {
@@ -426,7 +557,7 @@ impl Animations {
     }
 
     fn resolve_definitions(&self, definitions: &BTreeMap<String, Arc<Clip>>) -> ResolvedClip {
-        match Self::first_on_search_path(definitions) {
+        match self.first_on_search_path(definitions) {
             Ok(Some(clip)) => {
                 if with_ascii_lowercase(&clip.skill, |lower| self.samples.contains_key(lower)) {
                     ResolvedClip::Ready(Arc::clone(clip))
@@ -535,18 +666,16 @@ impl Animations {
     }
 
     /// Adds a sample file of `skill` (lowercase) read at `location`. Copies
-    /// with the same bytes are one file, at the location read first on the
-    /// path, which [`Animations::samples`] ranks.
+    /// with the same bytes are one file, held at every location;
+    /// [`Animations::samples`] ranks it by the best of them on the clip's
+    /// path.
     fn add_sample_copy(&mut self, skill: String, bytes: Vec<u8>, location: String) {
-        let held = Arc::make_mut(&mut self.samples)
+        Arc::make_mut(&mut self.samples)
             .entry(skill)
             .or_default()
             .entry(bytes)
-            .or_insert_with(|| location.clone());
-        let rank = |l: &str| Self::search_path_rank(l).unwrap_or(usize::MAX);
-        if rank(&location) < rank(held) {
-            *held = location;
-        }
+            .or_default()
+            .push(location);
     }
 
     /// Adds a sample file's content, by its name without the extension.
@@ -567,29 +696,36 @@ impl Animations {
     /// validated against `self.revision` so repeated clip starts avoid
     /// re-decoding immutable `.cfp` RLE streams. Errors are never cached.
     ///
-    /// Of several valid sample files that differ, the one in the
-    /// directory the library reads first wins ([`Self::search_path_rank`]),
-    /// as 0x5972a2 looks the skill up on the clip's search path (clip
-    /// +0x58) and takes the first hit (0x5c1c65). That path is the
-    /// registry's for every clip here; a clip the index pass reads looks
-    /// on the index's path instead. The sample files the Complete
-    /// Collection holds twice with different bytes are all in registry
-    /// folders.
+    /// Of several valid sample files that differ, the one first on the
+    /// clip's search path wins ([`Self::sample_rank`]): 0x5972a2 looks the
+    /// skill up on the path the clip was read from (clip +0x58: the
+    /// registry's, or the index's for a clip the index pass read, 0x5a24c7)
+    /// and takes the first hit (0x5c1c65), as a `cfp` file and then as a
+    /// `bin` one. The original looks nowhere else; here a file only the
+    /// other path holds is taken after the clip's own path. The sample
+    /// files the Complete Collection holds twice with different bytes are
+    /// all in registry folders.
     ///
     /// Fails when no sample file has the clip's skill as its name, when
     /// two valid such files differ at the same rank or where one is in a
     /// directory the library does not read, and when no candidate file
     /// decodes cleanly. A corrupt custom
     /// `.cfp` sharing a skill name with a valid sample file is ignored rather
-    /// than poisoning the valid clip.
+    /// than poisoning the valid clip. Decoded samples are cached by skill,
+    /// sample counts and search path ([`Animations::clip_path`]), so a
+    /// registry clip and an index clip of one skill keep their own.
     pub fn samples(&self, clip: &Clip) -> std::result::Result<Arc<Samples>, Error> {
         let rev = self.revision;
+        // A registry clip and an index clip of one skill can take different
+        // sample files, so the path is part of the key.
+        let path = self.clip_path(clip);
+        let key = (clip.samples, path);
         let cached = with_ascii_lowercase(&clip.skill, |lower| {
             self.samples_cache.lock().ok().and_then(|cache| {
                 cache.get(lower).and_then(|entries| {
                     entries
                         .iter()
-                        .find(|(counts, entry_rev, _)| *counts == clip.samples && *entry_rev == rev)
+                        .find(|(entry_key, entry_rev, _)| *entry_key == key && *entry_rev == rev)
                         .map(|(_, _, samples)| Arc::clone(samples))
                 })
             })
@@ -606,35 +742,43 @@ impl Animations {
                 clip.skill
             ));
         };
-        // 0x5972a2 reads the first sample file on the search path: of
+        // 0x5972a2 reads the first sample file on the clip's path: of
         // several that differ, the one in the directory read first
-        // ([`Self::search_path_rank`]). Only the best decoded file so far is
+        // ([`Self::sample_rank`]). Only the best decoded file so far is
         // kept, as one can be large.
         let mut best: Option<(Samples, &str, Option<usize>)> = None;
         let mut valid_locations: Vec<&str> = Vec::new();
         // Two at the best rank so far, or any file off the checked path.
         let (mut tied, mut off_path) = (false, false);
         let mut first_error: Option<(&str, sims_formats::Error)> = None;
-        for (bytes, location) in candidates {
+        for (bytes, locations) in candidates {
+            let ranked = locations
+                .iter()
+                .filter_map(|location| Some((self.sample_rank(location, path)?, location)))
+                .min();
+            let location = ranked
+                .map(|(_, location)| location)
+                .or(locations.first())
+                .map_or("", String::as_str);
+            let rank = ranked.map(|(rank, _)| rank);
             let decoded = match read_cfp(bytes, clip.samples[0], clip.samples[1]) {
                 Ok(decoded) => decoded,
                 Err(error) => {
                     if first_error.is_none() {
-                        first_error = Some((location.as_str(), error));
+                        first_error = Some((location, error));
                     }
                     continue;
                 }
             };
             if valid_locations.len() < 2 {
-                valid_locations.push(location.as_str());
+                valid_locations.push(location);
             }
-            let rank = Self::search_path_rank(location);
             off_path |= rank.is_none();
             match &best {
-                None => best = Some((decoded, location.as_str(), rank)),
+                None => best = Some((decoded, location, rank)),
                 Some((_, _, held)) => match (rank, *held) {
                     (Some(rank), Some(held)) if rank < held => {
-                        best = Some((decoded, location.as_str(), Some(rank)));
+                        best = Some((decoded, location, Some(rank)));
                         tied = false;
                     }
                     (Some(rank), Some(held)) if rank == held => tied = true,
@@ -671,12 +815,12 @@ impl Animations {
             let entries = cache.entry(clip.skill.to_ascii_lowercase()).or_default();
             if let Some(slot) = entries
                 .iter_mut()
-                .find(|(counts, _, _)| *counts == clip.samples)
+                .find(|(entry_key, _, _)| *entry_key == key)
             {
                 slot.1 = rev;
                 slot.2 = Arc::clone(&arc);
             } else {
-                entries.push((clip.samples, rev, Arc::clone(&arc)));
+                entries.push((key, rev, Arc::clone(&arc)));
             }
         }
         Ok(arc)
@@ -701,7 +845,7 @@ impl Animations {
     /// the entry there is a placeholder with no clip yet (entry byte
     /// +0x2c clear, 0x5a2207), and every entry a file's clip makes has it
     /// set (0x5a2171). It reads the directories in the order
-    /// [`Self::search_path_rank`] gives, so of two directories that define
+    /// [`Self::library_rank`] gives, so of two directories that define
     /// a clip differently, the one read first wins. A recording agrees:
     /// a community lot of Scenario 1 plays a clip that packs 4 and 7 both
     /// define, and an object there holds, in a local, an event only pack
@@ -711,9 +855,10 @@ impl Animations {
     /// does not read, or two that differ at the same rank (in one
     /// directory, or in two `Downloads` folders, whose order is the
     /// file system's), are still refused.
-    fn first_on_search_path(
-        definitions: &BTreeMap<String, Arc<Clip>>,
-    ) -> std::result::Result<Option<&Arc<Clip>>, (&String, &String)> {
+    fn first_on_search_path<'a>(
+        &self,
+        definitions: &'a BTreeMap<String, Arc<Clip>>,
+    ) -> std::result::Result<Option<&'a Arc<Clip>>, (&'a String, &'a String)> {
         let Some(first) = definitions.iter().next() else {
             return Ok(None);
         };
@@ -722,7 +867,7 @@ impl Animations {
         };
         let ranked: Option<Vec<_>> = definitions
             .iter()
-            .map(|entry| Self::search_path_rank(entry.0).map(|rank| (rank, entry)))
+            .map(|entry| self.library_rank(entry.0).map(|rank| (rank, entry)))
             .collect();
         let Some(ranked) = ranked else {
             return Err((first.0, other.0));
@@ -741,37 +886,82 @@ impl Animations {
         Ok(Some(winner.1))
     }
 
+    /// The folder a location is in, as [`crate::Assets::folder`] names it.
+    /// A location [`Animations::load`] read has the folder its file was
+    /// found in, so a real directory named like an archive (`x.far/`) is a
+    /// directory. Any other location (one [`Animations::insert`] adds) is
+    /// taken apart by its spelling: a part ending `.far` is an archive,
+    /// read as part of the directory it is in, so a member's directory is
+    /// the archive's directory followed by the directory in the member's
+    /// name: "ExpansionPack7.far" in "ExpansionPack7" holds
+    /// "Animations\…", which is "ExpansionPack7/Animations".
+    fn folder_of<'a>(&'a self, location: &str) -> Cow<'a, str> {
+        if let Some(folder) = self.folders.get(location) {
+            return Cow::Borrowed(folder);
+        }
+        let mut parts: Vec<&str> = location.split(['/', '\\']).collect();
+        parts.pop();
+        Cow::Owned(
+            parts
+                .into_iter()
+                .filter(|part| {
+                    !part.is_empty()
+                        && !part
+                            .rsplit_once('.')
+                            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("far"))
+                })
+                .collect::<Vec<_>>()
+                .join("/")
+                .to_ascii_lowercase(),
+        )
+    }
+
     /// Where a file's directory stands in the order the library reads
-    /// clips ([`Search::Skins`]'s rank of the directory), or None for a
-    /// directory the library does not read. An archive is read as part of
-    /// the directory it is in, so a member's directory is the archive's
-    /// directory followed by the directory in the member's name:
-    /// "ExpansionPack7.far" in "ExpansionPack7" holds "Animations\…",
-    /// which is "ExpansionPack7/Animations".
+    /// clips ([`Search::Skins`]'s rank of the directory, knowing which
+    /// download folders hold an index), or None for a directory the
+    /// library does not read.
     ///
     /// The registry reads the files of its path first (0x5835ed: the base
     /// game's skin folders, the expansions in the order 0x583800 adds
     /// them, then the `Downloads` folders without an index), and the
     /// index pass after it (0x5a0212: `GameData/Animation`, then the
-    /// `Downloads` folders with an index) only adds clips not yet held
-    /// (0x59fd07, 0x59fe4e). So `Downloads` comes after every expansion
-    /// and `GameData/Animation` last.
-    fn search_path_rank(file: &str) -> Option<usize> {
-        let mut parts: Vec<&str> = file.split(['/', '\\']).collect();
-        parts.pop();
-        let directory = parts
-            .into_iter()
-            .filter(|part| {
-                !part.is_empty()
-                    && !part
-                        .rsplit_once('.')
-                        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("far"))
-            })
-            .collect::<Vec<_>>()
-            .join("/")
-            .to_ascii_lowercase();
-        let rank = Search::Skins.rank(&directory);
-        (rank <= Search::Skins.rank("gamedata/animation")).then_some(rank)
+    /// `Downloads` folders with an index, 0x5843cb..0x584468) only adds
+    /// clips not yet held (0x59fd07, 0x59fe4e). So `Downloads` without an
+    /// index comes after every expansion, then `GameData/Animation`, then
+    /// `Downloads` with an index.
+    fn library_rank(&self, location: &str) -> Option<usize> {
+        let folder = self.folder_of(location);
+        let rank = Search::Skins.rank_indexed(&folder, self.indexed.contains(&*folder));
+        (rank <= LAST_READ).then_some(rank)
+    }
+
+    /// Where a sample file at `location` stands on `path`, the search path
+    /// of the clip it is looked up for ([`Self::clip_path`]), or None for
+    /// a directory the library does not read. The folders of the other
+    /// path come after the clip's own.
+    fn sample_rank(&self, location: &str, path: Search) -> Option<usize> {
+        let folder = self.folder_of(location);
+        let indexed = self.indexed.contains(&*folder);
+        (Search::Skins.rank_indexed(&folder, indexed) <= LAST_READ)
+            .then(|| path.rank_indexed(&folder, indexed))
+    }
+
+    /// The search path `clip` was read from, on which its samples are
+    /// looked up: the index's when the first location that defines it so
+    /// ([`Self::library_rank`]) is on the index's path, the registry's
+    /// otherwise (and for a clip no file defines).
+    fn clip_path(&self, clip: &Clip) -> Search {
+        let first = self.clips.get(&clip.name).and_then(|definitions| {
+            definitions
+                .iter()
+                .filter(|(_, defined)| ***defined == *clip)
+                .filter_map(|(location, _)| self.library_rank(location))
+                .min()
+        });
+        match first {
+            Some(rank) if rank > LAST_REGISTRY => Search::Index,
+            _ => Search::Skins,
+        }
     }
 
     /// The clip named `name`, or why it cannot be told.
@@ -1039,7 +1229,7 @@ mod tests {
                 .entry("xskill-a2o-clip".into())
                 .or_default();
             for &(location, values) in files {
-                skill.insert(literal(values), location.into());
+                skill.insert(literal(values), vec![location.into()]);
             }
             animations.samples(&c).map(|s| s.translations[0])
         };
@@ -1104,11 +1294,11 @@ mod tests {
         Arc::make_mut(&mut a.samples)
             .entry("xskill-a2o-clip".into())
             .or_default()
-            .insert(vec![1, 2, 3], "Downloads/one.cfp".into());
+            .insert(vec![1, 2, 3], vec!["Downloads/one.cfp".into()]);
         Arc::make_mut(&mut b.samples)
             .entry("xskill-a2o-clip".into())
             .or_default()
-            .insert(vec![1, 2, 3], "GameData/Animation/two.cfp".into());
+            .insert(vec![1, 2, 3], vec!["GameData/Animation/two.cfp".into()]);
         assert_eq!(a, b);
     }
 }

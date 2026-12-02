@@ -73,7 +73,7 @@
 //! the lot's draw lights and blends the bob by them. The date and star
 //! bobs, and the tints, were not compared with a capture.
 
-use crate::appearance::{Part, load_appearance, load_mesh};
+use crate::appearance::{Part, load_appearance_on_path, load_mesh_in};
 use crate::assets::Assets;
 use crate::math::{Transform, Vec3};
 use crate::rig;
@@ -140,10 +140,10 @@ impl Bob {
                 wiggle: Default::default(),
             }],
         };
-        let appearance = load_appearance(assets, suit)?;
+        let (appearance, path) = load_appearance_on_path(assets, suit)?;
         let mut parts = Vec::new();
         for binding in &appearance.bindings {
-            let mesh = load_mesh(assets, &binding.mesh)?;
+            let mesh = load_mesh_in(assets, &binding.mesh, path)?;
             let bones = mesh
                 .bones
                 .iter()
