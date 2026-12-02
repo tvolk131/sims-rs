@@ -339,6 +339,71 @@ fn an_objects_room_is_its_tiles_unless_it_is_on_the_border() {
     assert_eq!(world.room_at([40, 40, 3]), Err(RoomError::Level(3)));
 }
 
+/// 0x433bc5 on a split tile, with the room map written by hand so that
+/// every neighbour has its own room: which neighbour is read, in which
+/// order, and where the bounds stop the search.
+#[test]
+fn an_object_on_a_split_tile_takes_a_neighbours_room() {
+    let mut world = lot(8);
+    world.rooms.map = [vec![0; 64 * 64], vec![0; 64 * 64]];
+    let set = |world: &mut World, x: usize, y: usize, room: i16| {
+        world.rooms.map[0][x * 64 + y] = room;
+    };
+    // The split tile (3, 3) and its four neighbours.
+    set(&mut world, 3, 3, NO_ROOM);
+    set(&mut world, 2, 3, 12);
+    set(&mut world, 4, 3, 14);
+    set(&mut world, 3, 2, 21);
+    set(&mut world, 3, 4, 23);
+    let at = |fx: i32, fy: i32| [3 * 16 + fx, 3 * 16 + fy, 1];
+
+    cell(&mut world, 2, 3, 3)[0] = DESCENDING;
+    // fx + fy < 16 goes down both axes, anything else up both.
+    assert_eq!(world.room_at(at(7, 8)), Ok(12));
+    assert_eq!(world.room_at(at(8, 8)), Ok(14));
+    // The first coordinate's neighbour comes first; only if it has no
+    // room is the second coordinate's read.
+    set(&mut world, 2, 3, NO_ROOM);
+    assert_eq!(world.room_at(at(0, 0)), Ok(21));
+    set(&mut world, 4, 3, NO_ROOM);
+    assert_eq!(world.room_at(at(15, 15)), Ok(23));
+    set(&mut world, 2, 3, 12);
+    set(&mut world, 4, 3, 14);
+
+    cell(&mut world, 2, 3, 3)[0] = ASCENDING;
+    // fx < fy steps (-1, +1), anything else (+1, -1): a tie is the second.
+    assert_eq!(world.room_at(at(4, 5)), Ok(12));
+    assert_eq!(world.room_at(at(5, 5)), Ok(14));
+    assert_eq!(world.room_at(at(9, 2)), Ok(14));
+    set(&mut world, 2, 3, NO_ROOM);
+    assert_eq!(world.room_at(at(4, 5)), Ok(23));
+    set(&mut world, 4, 3, NO_ROOM);
+    assert_eq!(world.room_at(at(5, 5)), Ok(21));
+
+    // A tile with no diagonal reads itself again.
+    cell(&mut world, 2, 3, 3)[0] = 0;
+    assert_eq!(world.room_at(at(5, 5)), Ok(NO_ROOM));
+
+    // On the ring inside the border the first neighbour is off bounds
+    // (tile 0), which ends the search even though the second has a room.
+    set(&mut world, 1, 3, NO_ROOM);
+    set(&mut world, 1, 2, 31);
+    cell(&mut world, 2, 1, 3)[0] = DESCENDING;
+    assert_eq!(world.room_at([16, 3 * 16, 1]), Ok(NO_ROOM));
+    // At the far edge (size 8: tiles 1 to 6) the step to 7 is off bounds
+    // too.
+    set(&mut world, 6, 3, NO_ROOM);
+    set(&mut world, 6, 4, 64);
+    cell(&mut world, 2, 6, 3)[0] = DESCENDING;
+    assert_eq!(world.room_at([6 * 16 + 15, 3 * 16 + 15, 1]), Ok(NO_ROOM));
+    // The second neighbour's own bounds apply as well.
+    set(&mut world, 5, 1, NO_ROOM);
+    set(&mut world, 4, 1, NO_ROOM);
+    cell(&mut world, 2, 5, 1)[0] = DESCENDING;
+    set(&mut world, 5, 0, 50);
+    assert_eq!(world.room_at([5 * 16, 16, 1]), Ok(NO_ROOM));
+}
+
 #[test]
 fn lots_the_port_does_not_cover_are_refused_and_left_alone() {
     let fresh = lot(6);

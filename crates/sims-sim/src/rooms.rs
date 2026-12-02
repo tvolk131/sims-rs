@@ -815,12 +815,28 @@ impl World {
     /// first the neighbour in the first coordinate, and if that is split
     /// too, the neighbour in the second.
     ///
-    /// For the Goth house every object's room was compared with a trace
-    /// of the original. None of its objects stands on a split tile, so the
-    /// rule for split tiles is **unverified** against the running game. It
-    /// follows the old prototype's `object_room_in_active`
-    /// (legacy/crates/sims-sim/src/lot_rooms.rs), which was compared with
-    /// the original's 0x433bc5 run alone on 32,780 positions.
+    /// Checked against the 1.91 code. The caller (0x4426f5) passes the
+    /// object's position at +0xf4 and its level at +0x110. 0x433bc5 takes
+    /// the tile from +0xf8 >> 4 and +0xf4 >> 4, each cut to a signed byte.
+    /// +0xf8 is the first coordinate here: 0x434238 stores `+0xf8 >> 4` as
+    /// the tile's first byte (+0xfc), which is [`World::tile`]'s first
+    /// coordinate. A tile is looked up only when `1 <= n < size - 1` for
+    /// both coordinates, and 0xfffb is returned otherwise. The map is read
+    /// as `map[first][second]` (0x435b25) for the level. The split rule
+    /// starts when that gives [`NO_ROOM`]. It reads the cell's wall
+    /// segments (0x4795c5) and then works on the position's low nibbles,
+    /// with fx the first coordinate's and fy the second's:
+    /// - segment 0x10 ([`wall::DESCENDING`]) steps -1 on both axes when
+    ///   `fx + fy < 16`, and +1 on both otherwise;
+    /// - segment 0x20 ([`wall::ASCENDING`]) steps (-1, +1) when `fx < fy`,
+    ///   and (+1, -1) otherwise, so a tie takes the second.
+    ///
+    /// The neighbour in the first coordinate is tried first, if it is
+    /// inside the bounds above. The neighbour in the second coordinate is
+    /// tried only when the first gives [`NO_ROOM`] and is inside its
+    /// bounds. A first neighbour outside the bounds ends the search. For
+    /// the Goth house every object's room also equals a trace of the
+    /// original.
     pub fn room_at(&self, position: [i32; 3]) -> Result<i16, RoomError> {
         let level = usize::try_from(position[2] - 1)
             .ok()
@@ -1339,9 +1355,16 @@ impl Tuning {
     /// (0x46740f): all of it by day (0), half at dawn and dusk (1 and 3),
     /// none at night (2). The value stays in an FPU register.
     ///
-    /// The original multiplies this by a setting that is 1.0 in a trace
-    /// of the running game. What changes that setting is not known, so it
-    /// is taken to be 1.0: **unverified**.
+    /// The original multiplies this by the float at 0x6f015c (`fmul` at
+    /// 0x46742f). That is field +0xc of a static object at 0x6f0150.
+    /// Only the C runtime's static constructor writes the field
+    /// (0x4b4565 → 0x4b457c, `fld1; fstp [eax+0xc]` at 0x4b45af), and it
+    /// never keeps the object's address. No other instruction writes
+    /// +0xc: the others that name the object's first fields only read
+    /// them (+4 at 0x4b4ca4, +0 at 0x4b4caa and 0x4b4cb3, and this
+    /// multiply), and the one write by address, at 0x4e5fb6, is to +0x38
+    /// (0x6f0188). So the factor is always 1.0, and leaving it out
+    /// changes no bit.
     pub fn daylight(period: i16) -> Ext {
         match period {
             1 | 3 => F32::from_bits(HALF).ext(),

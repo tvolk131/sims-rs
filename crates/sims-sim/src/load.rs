@@ -47,17 +47,35 @@ pub struct Context {
 
 impl Context {
     /// The values the original has when it loads a lot from the
-    /// neighborhood on a Complete Collection install: mode 1, global 25
-    /// zero, free will on, every expansion, top performance class.
+    /// neighborhood on a Complete Collection install with the default
+    /// options: mode 1, global 25 zero, free will on, every expansion, top
+    /// performance class. Free will is the option's current value in the
+    /// original (0x46d24c), which saved options can set to 0 (0x4e6704);
+    /// the host applies its preference after the load.
     ///
     /// A capture of the original, taken by the old prototype's harness as
     /// it began to load a house whose saved global 15 is 0, has global 15
     /// at 1, global 20 at 0xff and global 33 at 2 before any script has
     /// run. The mode is 1 on that evidence; the old prototype's headless
-    /// profile had 0. Global 25 and free will are **unverified**: the
-    /// capture agrees with them but the house saved the same values. The
-    /// performance class comes from the machine's memory and CPU speed, so
-    /// a comparison harness must read it from the running original.
+    /// profile had 0. The performance class comes from the machine's
+    /// memory and CPU speed, so a comparison harness must read it from the
+    /// running original.
+    ///
+    /// Global 25 and free will, checked against the 1.91 code:
+    /// - The SIMI reader (0x46cfb3) keeps global 25 (simulator +0x42)
+    ///   across the read of the saved words (0x46cff4, 0x46d00c). The lot
+    ///   load makes a new simulator (0x415cc0, then 0x46ceb9 zeroes its
+    ///   globals) before that read. So on a first load global 25 is 0.
+    /// - The only setter of global 25 by number is an interface command
+    ///   (0x4f97dc), which sets or clears its mask 0x2 by the command's
+    ///   value (0x4f97e9, 0x4f97f0) while a lot is open.
+    /// - The reader sets global 30 from the free-will option, the byte at
+    ///   0x6c2980 (0x46d24c), which is 1 in the program's data. The
+    ///   option's setter (0x432220) also writes global 30 on a running
+    ///   lot. The options record's reader passes the saved byte to that
+    ///   setter (0x4e66eb to 0x4e6704).
+    /// - The same reader sets global 29 from 0x473544, which always
+    ///   returns 30.
     pub const COMPLETE_COLLECTION: Self = Self {
         mode: 1,
         global25: 0,
@@ -588,7 +606,11 @@ impl World {
     /// step 10 and at the end of the load: every cell of both levels'
     /// walls and flags, the ground level's object grid, the pool and the
     /// water, and of the others the cells the trace holds, was equal.
-    /// Arrays 4, 6 and 7 are **unverified**.
+    /// Arrays 4, 6 and 7 are not in those captures. They are read by the
+    /// same reader (0x431005) as the arrays that are, whole, into the
+    /// lot's +0x18, +0x1c and +0x20 (0x4785d2, 0x47888e and 0x4788a1).
+    /// Array 4 is read for every version; arrays 6 and 7 from version 0x11
+    /// (0x47887d). A failed read ends the step there.
     ///
     /// From version 63 the floors and walls are saved as the lot holds
     /// them, and the original reads each into the lot's array whole, as it
@@ -901,14 +923,22 @@ impl World {
     /// finds wrong with the object's container or tile. That pass changes
     /// nothing and is not ported.
     ///
-    /// This follows the original's code, read for this port, and the old
-    /// prototype's `repair_ground_object_heads_in_active`
-    /// (legacy/crates/sims-vm/src/loading.rs), which was compared with the
-    /// original's 0x443cb3 run alone on made-up grids. For the Goth house
-    /// a capture of the original taken after this step has the same grid
-    /// as before it, and here too nothing is cleared. So no capture shows
-    /// a cell being cleared: that is **unverified** against the running
-    /// game.
+    /// Checked against the 1.91 code:
+    /// - 0x443cb3 walks level 1 only (its level loop runs from 1 while
+    ///   below 2). Within it, column by column, it walks the cells below
+    ///   the lot's size (scene +0x10).
+    /// - It reads each cell through 0x432500 (`grid[first][second]`).
+    /// - It looks the ID up in the registry's table: none for an ID of 0
+    ///   or less, past the table, or in a freed slot.
+    /// - It compares the object's stored tile bytes (+0xfc to +0xfe) with
+    ///   the cell's column, row and level 1.
+    /// - It clears a cell that does not match at once, through 0x4327d9.
+    ///   A cleared cell is never read again, so clearing at the end, as
+    ///   here, gives the same grid.
+    ///
+    /// The log lines it writes are not kept. For the Goth house a capture
+    /// taken after this step has the same grid as before it, and here too
+    /// nothing is cleared.
     pub fn repair_grid(&mut self) -> Result<Vec<GridRepair>, LoadError> {
         let full = FULL_SIZE as usize;
         let active = usize::try_from(self.size).unwrap_or(0).min(full);
@@ -1003,8 +1033,25 @@ impl World {
     /// six magic words were compared with a trace of the original taken
     /// when the funds setter returns, and were equal. The house saved its
     /// own number in global 10, so the trace does not show that global
-    /// being written. Family 0 and a family record older than version 9
-    /// are **unverified**.
+    /// being written.
+    ///
+    /// Family 0 and older records, checked against the 1.91 code:
+    /// - 0x428041's second argument is a family ID to move in. Four
+    ///   callers pass -1 (0x4273e7, 0x4278d9, 0x428844, 0x4e2fb3). The
+    ///   fifth, the interface's 0x4f1ae9, passes its own. Only a positive
+    ///   ID takes the move-in branches (0x4280b3, which moves the family
+    ///   in, and 0x4282ba, which charges it for the lot). Neither is
+    ///   ported here.
+    /// - With no family in the house, or for house 0, the family is the
+    ///   record whose ID (+0x10c) is 0 (0x42827c). Global 9 takes that
+    ///   ID, global 10 the house (0x42830d, 0x42831c). The funds are 0
+    ///   for ID 0, else the family's money +0x118 (0x428328).
+    /// - The family's history is used only when its +0x14c byte is set
+    ///   (0x410af9). The FAMI reader sets that byte only for a record of
+    ///   version 9 or later read without error (0x410618 to 0x410647).
+    ///   The constructor clears it (0x4100d2). The use also needs an ID
+    ///   that is not 0 (0x410b02). So family 0 and an older record have
+    ///   no history, which is None here.
     pub fn select_family(
         &mut self,
         family: i16,

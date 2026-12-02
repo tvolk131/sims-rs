@@ -1586,7 +1586,10 @@ fn the_selected_sim_is_the_first_marked_person() {
         sim.person = Some(Box::new(person()));
         world.objects.insert(id, sim);
     }
-    world.order = vec![5, 2, 9, 7];
+    // 2 and 9 were read with the lot; 7 was made since, so it heads the
+    // registration list but comes last in the person vector.
+    world.order = vec![7, 5, 2, 9];
+    world.people = vec![2, 9, 7];
     assert_eq!(world.selected(), None, "a person must be marked");
     for id in [7, 9] {
         let sim = world.objects.get_mut(&id).unwrap();
@@ -1594,8 +1597,13 @@ fn the_selected_sim_is_the_first_marked_person() {
         sim.position = [-40, 600, 2];
         sim.data[29] = 1025;
     }
-    // The registration order decides between two marked people.
+    // The person vector decides between two marked people (0x4456e4),
+    // not the registration list.
     assert_eq!(world.selected(), Some(9));
+    // A marked person who is not in the vector is not found.
+    world.people = vec![2, 7];
+    assert_eq!(world.selected(), Some(7));
+    world.people = vec![2, 9, 7];
     assert_eq!(
         world.selected_whereabouts(),
         Some(Whereabouts {

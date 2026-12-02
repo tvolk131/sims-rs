@@ -306,15 +306,18 @@ impl World {
         Ok(true)
     }
 
-    /// The selected Sim: the first person in registration order with
+    /// The selected Sim: the first person in [`World::people`] with
     /// [`Object::selected`] set (0x4456e4). None while nobody is selected,
     /// as after a load.
     ///
-    /// The original walks its list of people. Here that is the registration
-    /// order. Which order the original's list has is **unverified**; it
-    /// matters only if two people are marked.
+    /// 0x4456e4 walks the lot's person vector (lot +0x84), the same vector
+    /// Set To Next walks (0x44efbd), and takes the first whose +0x114 has
+    /// mask 0x2 (0x44572a). RegisterObject appends each person to that vector
+    /// (0x4436b8..0x4436d9), so it is [`World::people`]. It is not the
+    /// registration order: a new object goes to the head of that list.
+    /// The two orders differ only if two people are marked.
     pub fn selected(&self) -> Option<u16> {
-        self.order.iter().copied().find(|id| {
+        self.people.iter().copied().find(|id| {
             self.objects
                 .get(id)
                 .is_some_and(|object| object.person.is_some() && object.selected)
