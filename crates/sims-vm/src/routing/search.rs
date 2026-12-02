@@ -711,6 +711,29 @@ mod tests {
     }
 
     #[test]
+    fn a_goal_reached_always_has_a_path_of_at_least_two_points() {
+        // The planner's "no path" answer for a goal reached (0x482b8e)
+        // and the route's for fewer than two points (0x45c4c2) are never
+        // taken through this search: the path is the start's point, then
+        // each rectangle's crossing, then the goal's centre. A goal at the
+        // start itself, in the start's rectangle, still gives both.
+        let border = [
+            Region([-7, -7, 7, 300, HARD]),
+            Region([-7, -7, 300, 7, HARD]),
+            Region([200, -7, 300, 300, HARD]),
+            Region([-7, 200, 300, 300, HARD]),
+        ];
+        for goal in [[20, 20], [21, 20], [100, 20], [150, 150]] {
+            let goals = [Region([goal[0], goal[1], goal[0] + 1, goal[1] + 1, 0])];
+            let found = search(query(&goals, &border)).unwrap();
+            assert_eq!(found.goal, Some(0), "{goal:?}");
+            assert!(found.points.len() >= 2, "{goal:?}: {:?}", found.points);
+            assert_eq!(found.points.first(), Some(&[20, 20]), "{goal:?}");
+            assert_eq!(found.points.last(), Some(&goal), "{goal:?}");
+        }
+    }
+
+    #[test]
     fn a_goal_inside_a_hard_obstacle_is_never_reached() {
         let fixed = [Region([90, 0, 110, 40, HARD])];
         let goals = [Region([100, 20, 101, 21, 0])];

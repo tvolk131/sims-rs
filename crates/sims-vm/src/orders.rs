@@ -253,7 +253,8 @@ impl Interpreter<'_> {
     ///
     /// As for [`Self::highlight`], the action is taken with flag 0x80
     /// clear, as the menu's window leaves it. An action without a caller
-    /// is not queued (0x48ddc6) and None comes back.
+    /// (0x48ddc6) or without a target (0x41f10a) is not queued and None
+    /// comes back.
     pub fn pick(
         &self,
         world: &mut World,
@@ -264,12 +265,17 @@ impl Interpreter<'_> {
         if action.caller == 0 {
             return Ok(None);
         }
+        // An action without a target has no entry: the queue's lookup
+        // (0x45d225, 0x41f0ff) finds none for a null target (0x41f10a), and
+        // the action is not queued (0x45d22c). The picker lists no such
+        // action (0x48d5bb).
+        if action.target == 0 {
+            return Ok(None);
+        }
         let mut machine = self.machine(world, person, 0, false);
         let result = (|| {
             let target = u16::try_from(action.target)
-                .ok()
-                .filter(|t| *t != 0)
-                .ok_or_else(|| Trap::invalid("a picked action has no target".into()))?;
+                .map_err(|_| Trap::invalid("a picked action's target is no object".into()))?;
             // No entry: the action is not queued (0x45d22a).
             let at_once = machine
                 .table(target)?

@@ -973,3 +973,221 @@ fn free_will_off_visitor_and_global_9_zero_follow_active_family() {
         Status::Yielded
     );
 }
+
+#[test]
+fn free_will_off_lets_a_resident_pet_choose_as_with_free_will_on() {
+    // 0x45dd5e..0x45dd82: with free will off a resident pet (word 65 bit 1
+    // or 2) fails only while the cheat-console flag 0x6e4f68 is set, which
+    // is taken as clear; otherwise it goes on to 0x45ddb0 as with free
+    // will on. Flags 0x400 (dogs) and 0x200 (cats) on menu 5 let a pet
+    // take it; menu 3 has neither, so menu 5 is the only candidate.
+    for kind in [2, 4] {
+        let choose = |free_will: i16| {
+            let mut fx = lot(0x100 | 0x400 | 0x200);
+            fx.world.globals[30] = free_will;
+            fx.sim_mut().person.as_mut().unwrap().data[65] = kind;
+            let status = turn(&mut fx);
+            (status, fx.sim().data[20], fx.world.lot_rng)
+        };
+        let on = choose(1);
+        assert_eq!((on.0, on.1), (Status::Yielded, 5));
+        assert_eq!(choose(0), on);
+    }
+    // A resident that is not a pet still fails with free will off.
+    let mut fx = lot(0x100 | 0x400 | 0x200);
+    fx.world.globals[30] = 0;
+    assert_eq!(turn(&mut fx), Status::Returned(false));
+}
+
+#[test]
+fn free_will_off_visitor_with_global_9_at_0_and_no_held_family_fails_loudly() {
+    // 0x45dd87..0x45ddaa compares the visitor's word 61 with the held
+    // family's number (`game +0x10 -> +0x10c`). Global 9 can be 0 while
+    // the game still holds another family (0x4278f6), so with no held
+    // family known the gate is not decided.
+    for family in [0, 200] {
+        let mut fx = lot(0x100 | 1);
+        fx.world.globals[30] = 0;
+        fx.world.globals[9] = 0;
+        let person = fx.sim_mut().person.as_mut().unwrap();
+        person.data[32] = 1;
+        person.data[61] = family;
+        let err = Interpreter::new(&fx.program, &fx.catalog, fx.stream)
+            .turn(&mut fx.world, SIM, 100)
+            .unwrap_err();
+        assert!(
+            matches!(err.trap.kind(), sims_vm::TrapKind::Unsupported(m) if m.contains("game +0x10")),
+            "{family}: {err}"
+        );
+    }
+}
+
+#[test]
+fn a_check_tree_id_below_0x100_rules_its_entry_out_as_a_missing_tree() {
+    // The definition's tree scope resolves only 0x100..=0x2328 (0x402154),
+    // so a check tree ID below 0x100 finds no tree (0x401ffb) and the
+    // synchronous run fails as for a tree the file lacks (0x47484a): its
+    // mark is written and the entry is ruled out.
+    let with_test = |test: u16| {
+        let mut fx = lot(0x100);
+        fx.program
+            .libraries
+            .get_mut(&LAMP_FILE)
+            .unwrap()
+            .interactions
+            .get_mut(&TABLE)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .interactions[1]
+            .test = test;
+        assert_eq!(turn(&mut fx), Status::Yielded);
+        fx
+    };
+    let missing = with_test(4999);
+    for test in [1, 0x42, 0xff] {
+        let primitive = with_test(test);
+        assert_eq!(primitive.sim().data[20], 3);
+        assert_eq!(
+            format!("{:?}", primitive.world.objects),
+            format!("{:?}", missing.world.objects)
+        );
+        assert_eq!(primitive.world.lot_rng, missing.world.lot_rng);
+    }
+}
+
+#[test]
+fn the_pie_menu_s_check_of_a_tree_id_below_0x100_fails_as_a_missing_tree() {
+    // The player's check (0x458319 from the listing) resolves its tree as
+    // autonomy's does (0x402154, 0x401ffb): an ID below 0x100 names no
+    // tree, so the entry is listed with its check failed, as for a tree
+    // the file lacks, and the mark is written the same way.
+    let list = |test: u16| {
+        let mut fx = lot(0x100);
+        fx.program
+            .libraries
+            .get_mut(&LAMP_FILE)
+            .unwrap()
+            .interactions
+            .get_mut(&TABLE)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .interactions[1]
+            .test = test;
+        let listed = Interpreter::new(&fx.program, &fx.catalog, fx.stream)
+            .pie_menu(&mut fx.world, SIM, LAMP)
+            .unwrap_or_else(|f| panic!("{f}"));
+        (listed, format!("{:?}", fx.world.objects))
+    };
+    let missing = list(4999);
+    let passing = list(0);
+    // The entry with the failing check is not offered.
+    assert!(missing.0.len() < passing.0.len());
+    for test in [1, 0x42, 0xff] {
+        assert_eq!(list(test), missing);
+    }
+}
+
+/// Adds a type whose table offers menu 7, which adds 30 to energy with
+/// no attenuation and flag 0x100, so it beats the lamp's entries wherever
+/// it stands. Returns its GUID.
+fn better_type(fx: &mut Fixture) -> u32 {
+    const BETTER: u32 = 0x4444;
+    const INIT: u16 = 4096;
+    const MAIN: u16 = 4097;
+    const SLEEP: u16 = 256;
+    const BETTER_TABLE: u16 = 2000;
+    let file = fx.add_type(BETTER, 4, INIT, MAIN);
+    fx.add(GLOBAL, SLEEP, sleeper());
+    fx.add(
+        file,
+        INIT,
+        tree(vec![assign(
+            scope::MY_ATTRIBUTES,
+            0,
+            scope::LITERAL,
+            7,
+            RETURN_TRUE,
+        )]),
+    );
+    fx.add(
+        file,
+        MAIN,
+        tree(vec![ins(SLEEP, 0, ERROR, [20, 0, 0, 0, 0, 0, 0, 0])]),
+    );
+    fx.words(file)[7] = BETTER_TABLE as i16;
+    let mut best = entry(7, 30000, 0x100);
+    best.attenuation_code = 1;
+    fx.program
+        .libraries
+        .get_mut(&file)
+        .unwrap()
+        .interactions
+        .insert(
+            BETTER_TABLE,
+            Some(InteractionTable {
+                version: 7,
+                interactions: vec![best],
+            }),
+        );
+    BETTER
+}
+
+#[test]
+fn an_object_a_check_tree_makes_is_scanned_only_in_a_free_slot_ahead() {
+    // The scan walks the registry's slots from 1 to the length it read as
+    // it started (0x45de43), reading each slot as it comes to it
+    // (0x45df0e). Menu 5's check tree makes an object (Create New Object
+    // Instance, mode 6) of a type whose menu 7 beats the lamp's, and
+    // fails; the new object takes the lowest free ID.
+    const MAKE: u16 = 4202;
+    let setup = |filler: Option<u16>| {
+        let mut fx = lot(0x100);
+        // Find Best Interaction alone, so the chosen menu stays in word 20.
+        fx.add(
+            SIM_FILE,
+            CHOOSE,
+            tree(vec![ins(3, RETURN_TRUE, RETURN_FALSE, [0; 8])]),
+        );
+        let [g0, g1, g2, g3] = better_type(&mut fx).to_le_bytes();
+        fx.add(
+            LAMP_FILE,
+            MAKE,
+            tree(vec![
+                ins(42, 1, 1, [g0, g1, g2, g3, 6, 0, 0, 0]),
+                expression(scope::LITERAL, 1, op::EQUAL, scope::LITERAL, 2),
+            ]),
+        );
+        fx.program
+            .libraries
+            .get_mut(&LAMP_FILE)
+            .unwrap()
+            .interactions
+            .get_mut(&TABLE)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .interactions[1]
+            .test = MAKE;
+        if let Some(id) = filler {
+            // An object that offers nothing, so the registry's table is
+            // `id` long and slot 3 is free.
+            fx.add_object(id).registry_word = Some(0);
+        }
+        let status = turn(&mut fx);
+        (fx, status)
+    };
+    // Slot 3 is free and after the lamp's (slot 1): the new object takes
+    // ID 3, the scan reaches it, and its menu 7 is chosen.
+    let (fx, status) = setup(Some(4));
+    assert_eq!(status, Status::Returned(true));
+    assert!(fx.world.objects.contains_key(&3));
+    assert_eq!(fx.sim().data[20], 7);
+    // With the table 2 long the new object, ID 3, lies past the length
+    // the scan read: it is not scanned, and the lamp's menu 3 is chosen.
+    let (fx, status) = setup(None);
+    assert_eq!(status, Status::Returned(true));
+    assert!(fx.world.objects.contains_key(&3));
+    assert_eq!(fx.sim().data[20], 3);
+}

@@ -413,10 +413,18 @@ impl Machine<'_, '_> {
     ///
     /// - With free will off (global 30, which the lot's setup copies from
     ///   the option byte 0x6c2980 the original reads, 0x46d24c), a
-    ///   resident that is not a pet fails; a resident pet fails loudly
-    ///   (0x6e4f68). A visitor fails if its family (person word 61) matches
-    ///   the controlled family and its kind (word 65) is `<= 1`
-    ///   (`0x45dd87..0x45ddaa`).
+    ///   resident that is not a pet fails. A resident pet (word 65 bit 1
+    ///   or 2) fails only while 0x6e4f68 is set (0x45dd79); only a
+    ///   cheat-console command writes that flag (case 85 of the switch at
+    ///   0x4f8815, the store at 0x4fa5b6), so it is taken as clear, as the
+    ///   pie menu's pet gate takes it (0x4585b1), and the pet goes on as
+    ///   with free will on (0x45ddb0). A visitor fails if its family
+    ///   (person word 61) matches the controlled family's number (`game
+    ///   +0x10 -> +0x10c`, taken to be global 9 as the lot load writes it,
+    ///   0x42830d) and its kind (word 65) is `<= 1` (`0x45dd87..0x45ddaa`).
+    ///   Global 9 can be 0 while the game still holds another family
+    ///   (0x4278f6 clears it and leaves `game +0x10`), so with global 9 at
+    ///   0 and no held family known this fails loudly.
     /// - The original also fails for the first member of the family the
     ///   player controls when that family's number is 0, and while two
     ///   interface flags are set (0x6f2a54 here, 0x6e5134 in the
@@ -444,30 +452,33 @@ impl Machine<'_, '_> {
         let family = global(FAMILY);
         if global(FREE_WILL) == 0 {
             if !visitor {
+                // 0x45dd5e..0x45dd82: a resident that is not a pet fails; a
+                // resident pet fails only while the cheat-console flag
+                // 0x6e4f68 is set, which is taken as clear (only the store
+                // at 0x4fa5b6, case 85 of 0x4f8815, writes it), so it goes
+                // on to 0x45ddb0 as with free will on.
                 if !dog && !cat {
                     return Ok(Flow::Branch(false));
                 }
-                return Err(Trap::unsupported(
-                    "Find Best Interaction with free will off for a resident pet, which reads \
-                     interface state (0x6e4f68)"
-                        .into(),
-                ));
-            }
-            // 0x45dd87..0x45ddaa: a visitor skips free-will-off unless its
-            // family matches the controlled family (`game +0x10 -> +0x10c`)
-            // and `person.data[65] <= 1`.
-            if family == 0
-                && crate::person_factory::family_zero_members(self.active_family, self.world)
-                    .is_none()
-            {
-                return Err(Trap::unsupported(
-                    "Find Best Interaction with free will off for a visitor with global 9 at 0, \
-                     where the controlled family (game +0x10) is not kept"
-                        .into(),
-                ));
-            }
-            if word(person::FAMILY) == family && kind <= 1 {
-                return Ok(Flow::Branch(false));
+            } else {
+                // 0x45dd87..0x45ddaa: a visitor skips free-will-off unless
+                // its family matches the controlled family (`game +0x10 ->
+                // +0x10c`) and `person.data[65] <= 1`. Global 9 stands in
+                // for that number only while the held family is known:
+                // 0x4278f6 zeroes global 9 but leaves `game +0x10`.
+                if family == 0
+                    && crate::person_factory::family_zero_members(self.active_family, self.world)
+                        .is_none()
+                {
+                    return Err(Trap::unsupported(
+                        "Find Best Interaction with free will off for a visitor with global 9 \
+                         at 0, where the controlled family (game +0x10) is not kept"
+                            .into(),
+                    ));
+                }
+                if word(person::FAMILY) == family && kind <= 1 {
+                    return Ok(Flow::Branch(false));
+                }
             }
         }
         // 0x45ddb0..0x45ddd5: when the controlled family's ID (`+0x10c`) is 0,
@@ -552,12 +563,10 @@ impl Machine<'_, '_> {
         };
         let (posture, selection) = (word(person::POSTURE), word(person::SELECTION));
         let position = object.position;
-        let ids: Vec<u16> = self.world.objects.keys().copied().collect();
         let mut saved = None;
         let mut candidates = Vec::new();
         let scanned = self.scan(
             &chooser,
-            &ids,
             position,
             &curves,
             baseline,
@@ -625,11 +634,20 @@ impl Machine<'_, '_> {
 
     /// The scan (0x45dedc to 0x45e1a7). `saved` takes the person's temps
     /// before the first check tree runs.
+    ///
+    /// The original walks the registry's table of objects by ID (person
+    /// +0xdc, table +0x18, slot `id - 1`) from 1 to the table's length
+    /// read once as the scan starts (0x45de43 to 0x45de55,
+    /// [`sims_sim::World::registry_len`]), reading each slot again as it
+    /// comes to it and passing over a free one (0x45defc to 0x45df1a). So
+    /// an object a check tree makes in a free slot the scan has yet to
+    /// reach is scanned, and one it makes past the length or in a slot
+    /// already passed is not. (A check tree's Remove Object Instance only
+    /// queues the removal, so no slot is freed during the scan.)
     #[allow(clippy::too_many_arguments)]
     fn scan(
         &mut self,
         chooser: &Chooser,
-        ids: &[u16],
         position: [i32; 3],
         curves: &[Curve],
         baseline: F32,
@@ -637,23 +655,11 @@ impl Machine<'_, '_> {
         saved: &mut Option<sims_formats::inline_words::InlineWords>,
         candidates: &mut Vec<Candidate>,
     ) -> Result<(), Trap> {
-        let mut keys_ver = self.world.objects.keys_version();
-        let mut maybe_mutated = false;
-        for &id in ids {
-            if maybe_mutated {
-                if self.world.objects.keys_version() != keys_ver {
-                    if !self.world.objects.keys().copied().eq(ids.iter().copied()) {
-                        return Err(Trap::unsupported(
-                            "a check tree made or removed an object during Find Best Interaction's \
-                             scan"
-                                .into(),
-                        ));
-                    }
-                    keys_ver = self.world.objects.keys_version();
-                }
-                maybe_mutated = false;
-            }
-            let object = &self.world.objects[&id];
+        let end = self.world.registry_len();
+        for id in 1..=end {
+            let Some(object) = self.world.objects.get(&id) else {
+                continue;
+            };
             let words = self.definition_words(object.guid)?;
             if words[TABLE] == 0 || object.flags() & flag::ADVERTISES == 0 {
                 continue;
@@ -727,7 +733,6 @@ impl Machine<'_, '_> {
             let zero = words[TYPE] == 7;
             let distance = distance(position, object.position, zero).to_f32();
             for entry in entries {
-                maybe_mutated = true;
                 let allows = self.autonomy_allows(chooser, entry, saved)?;
                 let Some(ads) = allows else {
                     continue;
@@ -1049,16 +1054,16 @@ impl Machine<'_, '_> {
         let resource = self
             .definition(self.world.objects[&entry.target].guid)?
             .resource;
+        // A check tree ID below 0x100 names no file: the definition's tree
+        // scope (vtable 0x666514, made at 0x43bcd5) resolves only
+        // 0x100..=0x2328 (0x402154), so the lookup (0x401ffb) finds no tree
+        // and the push fails (0x47484a to 0x4749a2), as for a tree the file
+        // lacks.
         let found = record.test == 0
-            || match self.program.tree(resource, record.test) {
-                crate::program::Tree::Missing => false,
-                crate::program::Tree::Behavior(..) => true,
-                crate::program::Tree::Primitive(id) => {
-                    return Err(Trap::unsupported(format!(
-                        "check tree {id:#06x}, which names a primitive"
-                    )));
-                }
-            };
+            || matches!(
+                self.program.tree(resource, record.test),
+                crate::program::Tree::Behavior(..)
+            );
         let allowed = if record.test != 0 && !found {
             // The synchronous run writes its mark above the top frame
             // (0x4749d9), fails to push a tree the file lacks (0x47484a),
@@ -1475,15 +1480,13 @@ impl Machine<'_, '_> {
             match self.program.tree(resource, record.test) {
                 // The synchronous run writes its mark above the top frame
                 // (0x4749d9), fails to push a tree the file lacks
-                // (0x47484a), and returns false.
-                crate::program::Tree::Missing => {
+                // (0x47484a), and returns false. An ID below 0x100 names no
+                // file in the definition's tree scope (0x402154 resolves
+                // only 0x100..=0x2328), so its lookup (0x401ffb) fails the
+                // same way.
+                crate::program::Tree::Missing | crate::program::Tree::Primitive(_) => {
                     self.write_mark_on(caller)?;
                     false
-                }
-                crate::program::Tree::Primitive(id) => {
-                    return Err(Trap::unsupported(format!(
-                        "check tree {id:#06x}, which names a primitive"
-                    )));
                 }
                 crate::program::Tree::Behavior(..) => {
                     let tree = record.test;

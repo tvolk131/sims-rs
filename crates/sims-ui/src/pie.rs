@@ -11,8 +11,9 @@
 //!   label font, the colours, the radii 60 and 30, the dead zone 35 and
 //!   the reach 150.
 //! - **The object picker** (0x48d56c, 0x48d8a0, 0x48dac2): names with a
-//!   `/` make a submenu, at most 12 entries are shown, and a submenu opens
-//!   centered on the entry that opened it.
+//!   `/` make a submenu, at most 12 entries are shown from the menu's page
+//!   ([`Pie::next_page`]), and a submenu opens centered on the entry that
+//!   opened it.
 //!
 //! The positions agree with two menus the input track read from the
 //! running original (`tools/harness/input.py`, "Sit" and "Go Here" on the
@@ -453,6 +454,14 @@ pub struct Pie {
     pub at: [i32; 2],
     /// The open submenu: its node and where it was asked to open.
     pub submenu: Option<(usize, [i32; 2])>,
+    /// The first entry the open menu (the submenu while one is open)
+    /// shows: the picker's `+0x64`. Entry `i` of the menu on the screen
+    /// is entry `i + page` of its list (0x48d93b, 0x48db57).
+    pub page: usize,
+    /// The first menu's page while a submenu is open: the first menu's
+    /// window keeps the entries it was filled with (0x48d90d fills only
+    /// the menu that is open), hidden.
+    pub first_page: usize,
 }
 
 impl Pie {
@@ -463,7 +472,33 @@ impl Pie {
             nodes: group(names),
             at,
             submenu: None,
+            page: 0,
+            first_page: 0,
         }
+    }
+
+    /// How many entries the open menu's list has: the first menu's nodes,
+    /// or the open submenu's entries.
+    fn count(&self) -> usize {
+        match self.submenu {
+            Some((n, _)) => match self.nodes.get(n) {
+                Some(Node::Submenu { entries, .. }) => entries.len(),
+                _ => 0,
+            },
+            None => self.nodes.len(),
+        }
+    }
+
+    /// The menu's answer -3, the next page (0x48dac2): the people panel
+    /// gives it for the Tab key (0x51ba1c). The open menu then shows the
+    /// next [`SHOWN`] entries when its list has at least that many past
+    /// the page shown now, and its first page otherwise. A list of
+    /// exactly twice [`SHOWN`] entries thus goes to an empty page once.
+    /// The page goes back to the first when the menu's list changes, as
+    /// a submenu opening or closing changes it (0x48d901).
+    pub fn next_page(&mut self) {
+        let next = self.page.saturating_add(SHOWN);
+        self.page = if self.count() >= next { next } else { 0 };
     }
 
     /// The menus on the screen, the first menu first. While a submenu is
@@ -471,9 +506,11 @@ impl Pie {
     /// the submenu, titled with its name, opens over it.
     pub fn layout(&self, screen: [i32; 2], art: &Art) -> Option<Vec<Layout>> {
         let open = self.submenu.is_some();
+        let first = if open { self.first_page } else { self.page };
         let entries: Vec<Entry> = self
             .nodes
             .iter()
+            .skip(first)
             .map(|n| Entry {
                 label: n.label().to_owned(),
                 enabled: !open,
@@ -485,6 +522,7 @@ impl Pie {
         {
             let entries: Vec<Entry> = entries
                 .iter()
+                .skip(self.page)
                 .map(|(label, _)| Entry {
                     label: label.clone(),
                     enabled: true,
@@ -505,7 +543,7 @@ impl Pie {
     /// menu of `layouts`: the one a press there would choose. An entry
     /// that opens a submenu is no choice.
     pub fn choice_at(&self, layouts: &[Layout], point: [i32; 2]) -> Option<usize> {
-        let i = Self::hit(layouts, point)?;
+        let i = Self::hit(layouts, point)?.checked_add(self.page)?;
         match self.submenu {
             Some((n, _)) => match self.nodes.get(n) {
                 Some(Node::Submenu { entries, .. }) => entries.get(i).map(|e| e.1),
@@ -524,9 +562,10 @@ impl Pie {
         let Some(top) = layouts.last() else {
             return Pressed::Closed;
         };
-        let hit = hit(top, point);
+        let page = self.page;
+        let hit = hit(top, point).map(|i| (i, i.saturating_add(page)));
         if let Some((n, _)) = self.submenu {
-            let choice = hit.and_then(|i| match self.nodes.get(n) {
+            let choice = hit.and_then(|(_, i)| match self.nodes.get(n) {
                 Some(Node::Submenu { entries, .. }) => entries.get(i).map(|e| e.1),
                 _ => None,
             });
@@ -537,18 +576,25 @@ impl Pie {
             let dx = f64::from(point[0]) - f64::from(top.center[0]);
             let dy = f64::from(point[1]) - f64::from(top.center[1]);
             if (dx * dx + dy * dy).sqrt() as f32 <= DEAD_ZONE as f32 {
+                // Back on the first menu's list: its first page
+                // (0x48d901).
                 self.submenu = None;
+                self.page = 0;
+                self.first_page = 0;
                 return Pressed::Back;
             }
             return Pressed::Closed;
         }
-        match hit.and_then(|i| Some((i, self.nodes.get(i)?))) {
-            Some((_, Node::Choice { choice, .. })) => Pressed::Chose(*choice),
-            Some((i, Node::Submenu { .. })) => {
-                // Centered on the entry that opened it (0x48d9c0).
-                let r = top.labels[i].rect;
+        match hit.and_then(|(on, i)| Some((on, i, self.nodes.get(i)?))) {
+            Some((_, _, Node::Choice { choice, .. })) => Pressed::Chose(*choice),
+            Some((on, i, Node::Submenu { .. })) => {
+                // Centered on the entry that opened it (0x48d9c0), on its
+                // first page (0x48d901).
+                let r = top.labels[on].rect;
                 let center = [r.x + r.width / 2, r.y + r.height / 2];
                 self.submenu = Some((i, center));
+                self.first_page = page;
+                self.page = 0;
                 Pressed::Opened { center }
             }
             None => Pressed::Closed,
@@ -759,6 +805,107 @@ mod tests {
         assert_eq!(pie.clone().press(&layouts, [0, 0]), Pressed::Closed);
         assert_eq!(pie.press(&layouts, layouts[1].center), Pressed::Back);
         assert_eq!(pie.submenu, None);
+    }
+
+    /// Labels "e0", "e1", ... for `n` entries.
+    fn numbered(n: usize) -> Vec<String> {
+        (0..n).map(|i| format!("e{i}")).collect()
+    }
+
+    #[test]
+    fn tab_pages_through_the_first_menu_and_wraps() {
+        let art = art();
+        let names = numbered(14);
+        let mut pie = Pie::new(&names, [1000, 1000]);
+        let first = pie.layout([2000, 2000], &art).unwrap();
+        assert_eq!(first[0].labels.len(), SHOWN);
+        assert_eq!(first[0].labels[0].text, "e0");
+        // 14 >= 0 + 12: the next page starts at entry 12 (0x48dac2).
+        pie.next_page();
+        assert_eq!(pie.page, 12);
+        let second = pie.layout([2000, 2000], &art).unwrap();
+        let texts: Vec<&str> = second[0].labels.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(texts, ["e12", "e13"]);
+        // The first label on this page chooses entry 12.
+        let r = second[0].labels[0].rect;
+        let point = [r.x + 1, r.y + 1];
+        assert_eq!(pie.choice_at(&second, point), Some(12));
+        assert_eq!(pie.clone().press(&second, point), Pressed::Chose(12));
+        // 14 < 12 + 12: back to the first page.
+        pie.next_page();
+        assert_eq!(pie.page, 0);
+        // A menu that fits one page stays on it.
+        let mut short = Pie::new(&numbered(5), [1000, 1000]);
+        short.next_page();
+        assert_eq!(short.page, 0);
+    }
+
+    #[test]
+    fn exactly_two_pages_of_entries_page_to_an_empty_menu_once() {
+        let art = art();
+        let mut pie = Pie::new(&numbered(24), [1000, 1000]);
+        pie.next_page();
+        assert_eq!(pie.page, 12);
+        // 24 >= 12 + 12: the third page is empty (0x48d92c shows none).
+        pie.next_page();
+        assert_eq!(pie.page, 24);
+        let empty = pie.layout([2000, 2000], &art).unwrap();
+        assert!(empty[0].labels.is_empty());
+        assert_eq!(pie.clone().press(&empty, [1000, 1100]), Pressed::Closed);
+        pie.next_page();
+        assert_eq!(pie.page, 0);
+        // Exactly one page of entries pages to an empty one too.
+        let mut twelve = Pie::new(&numbered(12), [1000, 1000]);
+        twelve.next_page();
+        assert_eq!(twelve.page, 12);
+        twelve.next_page();
+        assert_eq!(twelve.page, 0);
+    }
+
+    #[test]
+    fn a_submenu_pages_its_own_entries_and_opening_or_leaving_resets() {
+        let art = art();
+        // Twelve plain entries, a submenu of fourteen thirteenth (on the
+        // second page), and one more plain entry.
+        let mut names = numbered(12);
+        names.extend((0..14).map(|i| format!("sub/s{i}")));
+        names.push("e12".into());
+        let mut pie = Pie::new(&names, [1000, 1000]);
+        assert_eq!(pie.nodes.len(), 14);
+        pie.next_page();
+        let layouts = pie.layout([2000, 2000], &art).unwrap();
+        assert_eq!(layouts[0].labels[0].text, "sub");
+        let r = layouts[0].labels[0].rect;
+        let center = [r.x + r.width / 2, r.y + r.height / 2];
+        // The submenu opens on its label's middle, on its first page.
+        assert_eq!(
+            pie.press(&layouts, [r.x + 1, r.y + 1]),
+            Pressed::Opened { center }
+        );
+        assert_eq!(pie.submenu, Some((12, center)));
+        assert_eq!((pie.page, pie.first_page), (0, 12));
+        let layouts = pie.layout([2000, 2000], &art).unwrap();
+        // The hidden first menu keeps the page it was on.
+        let hidden: Vec<&str> = layouts[0].labels.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(hidden, ["sub", "e12"]);
+        assert_eq!(layouts[1].labels.len(), SHOWN);
+        // The submenu pages its own fourteen entries.
+        pie.next_page();
+        assert_eq!(pie.page, 12);
+        let layouts = pie.layout([2000, 2000], &art).unwrap();
+        let texts: Vec<&str> = layouts[1].labels.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(texts, ["s12", "s13"]);
+        let s13 = layouts[1].labels[1].rect;
+        assert_eq!(
+            pie.clone().press(&layouts, [s13.x + 1, s13.y + 1]),
+            Pressed::Chose(25)
+        );
+        // Back to the first menu: its first page (0x48d901).
+        assert_eq!(pie.press(&layouts, layouts[1].center), Pressed::Back);
+        assert_eq!((pie.page, pie.first_page), (0, 0));
+        let layouts = pie.layout([2000, 2000], &art).unwrap();
+        assert_eq!(layouts.len(), 1);
+        assert_eq!(layouts[0].labels[0].text, "e0");
     }
 
     #[test]

@@ -497,8 +497,8 @@ fn a_pet_looks_for_no_seat() {
         format!("{:?}", fx.world.routing.routes[&me])
     };
     assert_eq!(standing(2), standing(0));
-    // With a sitting weight, the route then drops the slot's seats for
-    // the pet (0x46de84), which is not ported.
+    // With only a sitting weight the pet finds no place, and no way: the
+    // route gives up without the seat.
     let (mut fx, me) = lot([56, 40], 4, 1 << 2);
     let person = fx
         .world
@@ -509,16 +509,117 @@ fn a_pet_looks_for_no_seat() {
         .as_mut()
         .unwrap();
     person.data[KIND] = 2;
-    let result = go_to(&mut fx, me);
-    eprintln!(
-        "{result:?} {} {:?}",
-        route_result(&fx, me),
-        fx.world.routing.routes[&me].contexts.len()
-    );
-    assert!(
-        matches!(trap(result), sims_vm::TrapKind::Unsupported(ref m) if m.contains("0x46de84")),
-    );
+    assert!(gives_up(go_to(&mut fx, me)));
     assert!(!sat(&fx));
+}
+
+#[test]
+fn a_pet_drops_the_seats_of_its_contexts_slot_before_planning() {
+    // 0x45c3a4 to 0x45c3c5: for a person of kind above 1 and a slot with
+    // a sitting weight, 0x46de84(1, 0) writes 0 to the sitting weight
+    // (+0x14) of the context's copy of the slot (+0xc). A person of kind
+    // 0 keeps it. Standing weighs as much as sitting, so both search the
+    // same places and walk to the same one.
+    let route = |kind: i16| {
+        let (mut fx, me) = lot([56, 40], 4, 1 << 2);
+        set_slots(
+            &mut fx,
+            vec![Slot {
+                standing: 5,
+                ..seats_slot()
+            }],
+        );
+        fx.world
+            .objects
+            .get_mut(&me)
+            .unwrap()
+            .person
+            .as_mut()
+            .unwrap()
+            .data[KIND] = kind;
+        let result = go_to(&mut fx, me);
+        assert_eq!(code(result), Some(0x44f), "kind {kind}");
+        assert!(!sat(&fx));
+        fx.world.routing.routes[&me].clone()
+    };
+    let (pet, person) = (route(2), route(0));
+    assert_eq!(pet.contexts.last().unwrap().slot.sitting, 0);
+    assert_eq!(person.contexts.last().unwrap().slot.sitting, 5);
+    let mut seated = pet.clone();
+    seated.contexts.last_mut().unwrap().slot.sitting = 5;
+    assert_eq!(format!("{seated:?}"), format!("{person:?}"));
+}
+
+/// Slot flag 0x10000: the places are measured from the middle of the
+/// slot's object's tiles.
+const GROUP_CENTRE: u32 = 0x1_0000;
+/// The lamp's second tile.
+const PART: u16 = 41;
+
+/// The lot with the lamp's one slot a standing place at the lamp itself
+/// (no flags in the low byte, no offset) with `flags`, and, unless `lead`
+/// is `None`, the lamp one of a group of two tiles, `lead` the group's
+/// lead (+0x190 of the other). The other tile stands at (56, 56), one
+/// tile on in the first coordinate, on no tile of the object grid.
+fn grouped_lot(flags: u32, lead: Option<u16>) -> (Fixture, u16) {
+    use sims_formats::saved_objects::Multipart;
+    let (mut fx, me) = lot([56, 40], 4, 1 << 2);
+    set_slots(
+        &mut fx,
+        vec![Slot {
+            standing: 5,
+            flags,
+            ..slot(0)
+        }],
+    );
+    if let Some(lead) = lead {
+        let other = if lead == LAMP { PART } else { LAMP };
+        let part = fx.add_object(PART);
+        part.position = [56, 56, 1];
+        part.data[29] = 1;
+        for (id, parent) in [(lead, 0), (other, lead as i16)] {
+            fx.world.objects.get_mut(&id).unwrap().multipart = Some(Box::new(Multipart {
+                offset: [0; 3],
+                group: [0; 3],
+                parent,
+            }));
+        }
+        fx.world.next_parts.insert(lead, other);
+    }
+    (fx, me)
+}
+
+/// The places found for the route, as the context keeps them.
+fn places(fx: &Fixture, me: u16) -> Vec<[i32; 2]> {
+    fx.world.routing.routes[&me]
+        .contexts
+        .last()
+        .unwrap()
+        .candidates
+        .iter()
+        .map(|c| c.position)
+        .collect()
+}
+
+#[test]
+fn slot_flag_0x10000_measures_the_place_from_the_middle_of_the_objects_tiles() {
+    // 0x48346f to 0x48348d, 0x4071a3: the lamp at (40, 56) and its part
+    // at (56, 56) average to (48, 56); the place is that point, as
+    // [+0xf4, +0xf8]. The person walks there.
+    // The lamp the lead or the second tile: the group is walked from
+    // its lead (+0x190, else the object itself) either way.
+    for lead in [LAMP, PART] {
+        let (mut fx, me) = grouped_lot(GROUP_CENTRE, Some(lead));
+        assert_eq!(code(go_to(&mut fx, me)), Some(0x44f), "lead {lead}");
+        assert_eq!(places(&fx, me), [[56, 48]], "lead {lead}");
+    }
+    // Without the flag, or for an object of one tile (the cast at
+    // 0x4071b7 fails), the lamp's own place.
+    for (flags, lead) in [(0, Some(LAMP)), (GROUP_CENTRE, None)] {
+        let (mut fx, me) = grouped_lot(flags, lead);
+        assert_eq!(code(go_to(&mut fx, me)), Some(0x44f), "{flags:#x}");
+        assert_eq!(places(&fx, me), [[56, 40]], "{flags:#x}");
+    }
 }
 
 /// The seat's Stand tree (function 27).

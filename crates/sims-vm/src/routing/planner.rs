@@ -1,9 +1,11 @@
 //! The planner (0x4823fa): from a route context's candidates to the
 //! person's path.
 //!
-//! 1. The person's room is the room of the slot's object. A free
-//!    rectangle found while searching costs 3 in a room outdoors on the
-//!    ground, else 0.
+//! 1. The person's room is the room of the slot's object. A slot in
+//!    another room, or a person in a room the lot does not hold, has no
+//!    way: the chosen candidate is forgotten and the planner answers
+//!    false (0x4824c2). A free rectangle found while searching costs 3 in
+//!    a room outdoors on the ground, else 0.
 //! 2. The obstacles of the objects in the room (0x482599 to 0x4827b9):
 //!    each object on the lot's list, but the person, one in another room
 //!    and one [`Interpreter::ignored`] skips, gives its footprint as a
@@ -25,7 +27,8 @@
 //!    without it. If that pass finds no path, the context's result is 3
 //!    and the planner answers false; otherwise the pass is thrown away.
 //! 6. The chosen candidate is the goal reached (context +0x50), and the
-//!    path's points, coordinates swapped, are the person's path.
+//!    path's points, coordinates swapped, are the person's path
+//!    ([`take_path`]).
 //!
 //! A person with bit 0 of person word 84 or 68 set goes through
 //! everything ([`through`]): no slot in another room fails it, and it has
@@ -36,8 +39,10 @@
 //! Ported from the original's code, with the search policy of the old
 //! prototype (legacy/crates/sims-sim/src/lot_route/search.rs:
 //! `Config::prepare`, `Config::steps`, `Config::run`, `goals`;
-//! lot_route/geometry.rs: `dynamic`). Every branch the Goth house's first
-//! route does not take fails.
+//! lot_route/geometry.rs: `dynamic`). What still fails loudly: a route
+//! for an object that is not a person, and an object of the person type
+//! that is not one (the original's class casts at 0x48242b and 0x481867,
+//! which the port's person data is not shown to mirror).
 
 use super::regions::{HARD, ObstacleGrid, Region};
 use super::search::{Query, search_with_grid};
@@ -244,13 +249,21 @@ impl Interpreter<'_> {
             .copied()
             .ok_or_else(|| fail(Trap::invalid(format!("object data has no word {ROOM}"))))?;
         let actor = me.footprint;
+        // 0x4824a0 to 0x4824cb: unless the person goes through everything,
+        // a slot whose object (+0x48) is in another room than the person
+        // (data word 29, +0x84) has no way; and so has a person whose room
+        // the lot's rooms do not hold (0x466fcc gives null). Either way the
+        // chosen candidate is forgotten (0x481745) and the planner answers
+        // false; the context's result (+0x88) is not written.
         if !through && datum(world, ctx.target, ROOM).map_err(fail)? != room {
-            return Err(fail(unsupported("a slot in another room than the person")));
+            forget_chosen(&mut ctx.candidates, &mut ctx.chosen, &mut ctx.best);
+            return Ok(false);
         }
-        let (outdoors, half, objects) = match world.rooms.rooms.get(&room) {
-            Some(r) => (r.outdoors, r.half_tiles, r.objects),
-            None => return Err(fail(unsupported("a person in no room"))),
+        let Some(r) = world.rooms.rooms.get(&room) else {
+            forget_chosen(&mut ctx.candidates, &mut ctx.chosen, &mut ctx.best);
+            return Ok(false);
         };
+        let (outdoors, half, objects) = (r.outdoors, r.half_tiles, r.objects);
         let free_cost = free_cost(room, outdoors, ground);
 
         // The objects' obstacles; none for a person going through
@@ -422,21 +435,40 @@ impl Interpreter<'_> {
         }
         let found =
             search_with_grid(query(bounded.then_some(128)), &obstacle_grid).map_err(fail)?;
-        let Some(goal) = found.goal else {
-            // 0x482b35: no goal reached, so no path. The chosen candidate
-            // is forgotten (0x481745), and with no path the context's
-            // result is 3 and the planner answers false (0x482e6d).
-            forget_chosen(&mut ctx.candidates, &mut ctx.chosen, &mut ctx.best);
-            ctx.result = NO_WAY;
-            return Ok(false);
-        };
-        ctx.chosen = map[goal] as i32;
-        if found.points.is_empty() {
-            return Err(fail(unsupported("a search that finds no path")));
-        }
-        path.extend(found.points.iter().map(|p| [p[1], p[0]]));
-        Ok(true)
+        Ok(take_path(&found, &map, ctx, path))
     }
+}
+
+/// The end of the planner (0x482b2a to 0x482b8e): what the search found
+/// becomes the context's chosen candidate and the person's path.
+///
+/// - No goal reached (-1): no path. The chosen candidate is forgotten
+///   (0x481745), and with no path the context's result is 3 and the
+///   answer false (0x482e6d).
+/// - A goal reached: its candidate is chosen (+0x50, 0x482b44). The
+///   path's points, coordinates swapped, go on the person's path
+///   (0x45f659); with none, the context's result is 3 and the answer
+///   false (0x482b8e to 0x482e6d), the candidate staying chosen. The
+///   port's search never reaches a goal without a path: the goal's centre
+///   follows at least the start ([`super::search`]).
+fn take_path(
+    found: &super::search::Found,
+    map: &[usize],
+    ctx: &mut Context,
+    path: &mut Vec<[i32; 2]>,
+) -> bool {
+    let Some(goal) = found.goal else {
+        forget_chosen(&mut ctx.candidates, &mut ctx.chosen, &mut ctx.best);
+        ctx.result = NO_WAY;
+        return false;
+    };
+    ctx.chosen = map[goal] as i32;
+    if found.points.is_empty() {
+        ctx.result = NO_WAY;
+        return false;
+    }
+    path.extend(found.points.iter().map(|p| [p[1], p[0]]));
+    true
 }
 
 /// Whether a person goes through everything (0x482413 to 0x482451): bit
@@ -504,7 +536,121 @@ fn gives_up(candidates: &[Candidate], result: &mut i32) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::portals::tests::{PERSON as ME, TARGET, catalog, program, world};
+    use super::super::search::Found;
     use super::*;
+    use crate::interpreter::Stream;
+
+    fn place(score: i32) -> Candidate {
+        Candidate {
+            position: [8, 8],
+            score,
+            word_c: 0,
+            word_e: None,
+        }
+    }
+
+    /// A context of the portals' synthetic lot: the person (room 1) to
+    /// the target (room 2), with two candidates, the second chosen, and
+    /// the context's result 1.
+    fn context() -> Context {
+        let mut ctx = super::super::slot::loaded_context();
+        ctx.person = ME;
+        ctx.target = TARGET;
+        ctx.candidates = vec![place(50), place(100)];
+        ctx.chosen = 1;
+        ctx.best = 100;
+        ctx.result = 1;
+        ctx
+    }
+
+    /// What a planner that found no way leaves: the chosen candidate
+    /// forgotten (0x481745), the result as it was, no path.
+    fn forgotten(ctx: &Context, path: &[[i32; 2]]) {
+        assert_eq!((ctx.chosen, ctx.best), (-1, -1));
+        let scores: Vec<i32> = ctx.candidates.iter().map(|c| c.score).collect();
+        assert_eq!(scores, [50, 0]);
+        assert_eq!(ctx.result, 1);
+        assert!(path.is_empty());
+    }
+
+    #[test]
+    fn a_slot_in_another_room_than_the_person_has_no_way() {
+        // 0x4824a0 to 0x4824cb: the target is in room 2, the person in 1.
+        let (program, catalog) = (program(), catalog());
+        let interpreter = Interpreter::new(&program, &catalog, Stream::Lot);
+        let mut world = world();
+        let mut ctx = context();
+        let mut path = Vec::new();
+        assert_eq!(interpreter.plan(&mut world, &mut ctx, &mut path), Ok(false));
+        forgotten(&ctx, &path);
+    }
+
+    #[test]
+    fn a_person_in_a_room_the_lot_does_not_hold_has_no_way() {
+        // 0x4824b4: the lot holds no rooms, so 0x466fcc gives null for the
+        // person's room 1, the target's too. A person going through
+        // everything (person word 68 bit 0) skips the comparison of the
+        // rooms (0x4824a0) but not this.
+        let (program, catalog) = (program(), catalog());
+        let interpreter = Interpreter::new(&program, &catalog, Stream::Lot);
+        for (target_room, through) in [(1, false), (2, true)] {
+            let mut world = world();
+            world.objects.get_mut(&TARGET).unwrap().data[ROOM] = target_room;
+            world
+                .objects
+                .get_mut(&ME)
+                .unwrap()
+                .person
+                .as_mut()
+                .unwrap()
+                .data[NO_ROOM] = i16::from(through);
+            assert!(world.rooms.rooms.is_empty());
+            let mut ctx = context();
+            let mut path = Vec::new();
+            assert_eq!(interpreter.plan(&mut world, &mut ctx, &mut path), Ok(false));
+            forgotten(&ctx, &path);
+        }
+    }
+
+    #[test]
+    fn a_goal_reached_with_no_path_stays_chosen_and_the_result_is_3() {
+        // 0x482b3e to 0x482b8e: the goal's candidate is chosen; with no
+        // point, 0x482e6d sets the result to 3 and answers false.
+        let found = |goal, points| Found {
+            goal,
+            points,
+            iterations: 0,
+        };
+        let map = [1, 0];
+        let mut ctx = context();
+        let mut path = Vec::new();
+        assert!(!take_path(
+            &found(Some(1), vec![]),
+            &map,
+            &mut ctx,
+            &mut path
+        ));
+        assert_eq!((ctx.chosen, ctx.best, ctx.result), (0, 100, NO_WAY));
+        assert_eq!(ctx.candidates[0].score, 50);
+        assert!(path.is_empty());
+        // With no goal the chosen candidate is forgotten (0x482b35).
+        let mut ctx = context();
+        assert!(!take_path(&found(None, vec![]), &map, &mut ctx, &mut path));
+        assert_eq!((ctx.chosen, ctx.best, ctx.result), (-1, -1, NO_WAY));
+        assert_eq!(ctx.candidates[1].score, 0);
+        // A path's points go on the person's path, coordinates swapped.
+        let mut ctx = context();
+        let points = vec![[1, 2], [3, 4]];
+        assert!(take_path(
+            &found(Some(0), points),
+            &map,
+            &mut ctx,
+            &mut path
+        ));
+        assert_eq!((ctx.chosen, ctx.result), (1, 1));
+        assert_eq!(path, [[2, 1], [4, 3]]);
+    }
 
     #[test]
     fn a_person_goes_through_everything_with_bit_0_of_person_word_84_or_68() {

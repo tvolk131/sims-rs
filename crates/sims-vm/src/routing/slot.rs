@@ -2,8 +2,8 @@
 //! the places the person could stand (0x48235a, 0x483414), and the route
 //! there (0x45c38e).
 //!
-//! Ported from the original's code. Only what the Goth house's routes to
-//! update 261, and a player's snack order, reach is ported:
+//! Ported from the original's code, first for what the Goth house's routes
+//! to update 261, and a player's snack order, reach:
 //!
 //! - a slot with no flags in its low byte: one place, the slot's offset
 //!   turned by the object's direction ([`transform`]; the diagonals
@@ -17,11 +17,13 @@
 //!   away from it (-1), on along the path (-3), or one tile in the
 //!   object's direction turned by a set facing (0 to 7);
 //! - for a place chosen beside a seat, the seat's Sit tree instead
-//!   ([`SlotRoute::Sit`]).
+//!   ([`SlotRoute::Sit`]);
+//! - a slot with flag 0x10000, whose places are measured from the middle
+//!   of its object's tiles ([`Interpreter::group_centre`]);
+//! - a slot with a sitting weight, for a person of a kind above 1: the
+//!   context's copy loses its seats before the route is planned.
 //!
-//! Every other branch fails loudly: a slot with flag 0x10000, a person of
-//! a kind above 1, and a refusal of the place test whose placement error
-//! was not read.
+//! What the port does not model fails loudly.
 
 use crate::fault::{Fault, Trap};
 use crate::interpreter::{Interpreter, Stream};
@@ -70,10 +72,6 @@ const SEAT_STEP: [[i32; 2]; 8] = [
     [-16, 0],
     [-16, -16],
 ];
-
-fn unsupported(at: &str, what: &str) -> Trap {
-    Trap::unsupported(format!("{what} ({at}), which is not ported"))
-}
 
 /// A slot record as the object's slot table holds it: the type's entry
 /// with its number (index plus one) and the flags the table now has.
@@ -634,9 +632,11 @@ impl Interpreter<'_> {
             .get(&ctx.target)
             .ok_or_else(|| fail(Trap::native(10, "missing object")))?
             .position;
-        let pos = [target[1], target[0]];
+        let mut pos = [target[1], target[0]];
         if flags & 0x1_0000 != 0 {
-            return Err(fail(unsupported("0x483479", "a slot with flag 0x10000")));
+            // 0x48346f to 0x48348d: the places are measured from the
+            // middle of the object's tiles (0x4071a3).
+            pos = self.group_centre(world, ctx.target).map_err(fail)?;
         }
         if flags & 0xff != 0 {
             return self.search_by_distance(world, ctx, rot, pos, seats);
@@ -666,6 +666,32 @@ impl Interpreter<'_> {
             ctx.best = FREE;
         }
         Ok(())
+    }
+
+    /// The point a slot with flag 0x10000 measures its places from
+    /// (0x4071a3, called at 0x48347e), as `[+0xf4, +0xf8]`: an object of
+    /// the multi-tile class (the cast to 0x6c0ef8 at 0x4071b7; the port's
+    /// [`sims_sim::Object::multipart`]) gives the mean of its group's
+    /// tiles, from the lead (+0x190, or the object itself when that is
+    /// null) along the next tiles (+0x18c), each coordinate summed and
+    /// divided by the count with `idiv` (toward zero); any other object its
+    /// own place. The group is [`Interpreter::parts`]'s, which fails for a
+    /// group that loops (where the original never ends) or that does not
+    /// hold the object.
+    fn group_centre(&self, world: &World, id: u16) -> Result<[i32; 2], Trap> {
+        let parts = self.parts(world, id)?;
+        let (mut first, mut second) = (0i32, 0i32);
+        for part in &parts {
+            let position = world
+                .objects
+                .get(part)
+                .ok_or_else(|| Trap::native(10, "missing object"))?
+                .position;
+            first = first.wrapping_add(position[1]);
+            second = second.wrapping_add(position[0]);
+        }
+        let count = parts.len() as i32;
+        Ok([first / count, second / count])
     }
 
     /// The seat at a point, for a place approached from direction `dir`
@@ -1144,8 +1170,9 @@ impl Interpreter<'_> {
     /// the slot (0x45c38e):
     ///
     /// 1. A slot with a sitting weight, for a person of a kind above 1
-    ///    (person word 65), loses its seats first (0x46de84); that fails
-    ///    loudly.
+    ///    (person word 65), loses its seats first: 0x46de84 with index 1
+    ///    and 0 writes 0 to the sitting weight (+0x14) of the context's
+    ///    copy of the slot (context +0xc, 0x5c354f).
     /// 2. A person in no room has no way (0x466fcc gives null); otherwise
     ///    the route is planned. With no way found the answer is 0
     ///    (0x45c4c7).
@@ -1156,8 +1183,11 @@ impl Interpreter<'_> {
     ///    (0x45c4a8). A person already in the seat (its container,
     ///    0x43265e) gives 1. Otherwise the seat's Sit tree is to be pushed
     ///    on the person's thread ([`SlotRoute::Sit`]).
-    /// 5. Otherwise the last step is added to the path: the answer is 2,
-    ///    or 0 when that step is the path's end itself.
+    /// 5. Otherwise, a path of fewer than two points has no last step: the
+    ///    answer is 0 (0x45c4ba to 0x45c4c7). The planner's search never
+    ///    gives one ([`super::search`]: the goal's centre follows at least
+    ///    the start). Else the last step is added to the path: the answer
+    ///    is 2, or 0 when that step is the path's end itself.
     ///
     /// Every answer but 2 drops the candidates, with the chosen and best
     /// candidates -1 (0x45c4c9, 0x481898).
@@ -1173,13 +1203,12 @@ impl Interpreter<'_> {
             at: None,
             trap,
         };
-        // 0x45c3a4: the slot's seats are dropped for a kind above 1.
+        // 0x45c3a4 to 0x45c3c5: the slot's seats are dropped for a kind
+        // above 1: 0x46de84(1, 0) writes 0 to word 1 after +0x10 of the
+        // context's slot record (+0xc), its sitting weight.
         let kind = person_word(world, person, KIND).map_err(fail)?;
         if ctx.slot.sitting != 0 && kind > 1 {
-            return Err(fail(unsupported(
-                "0x45c3c5",
-                "dropping the seats of a slot for a person of kind above 1 (0x46de84)",
-            )));
+            ctx.slot.sitting = 0;
         }
         // 0x45c3ca to 0x45c3e4: the person's room (data word 29) is looked
         // up in the lot's rooms (0x466fcc, a map's find giving null at its
@@ -1225,11 +1254,12 @@ impl Interpreter<'_> {
             }
             return Ok(answer);
         }
+        // 0x45c4ba to 0x45c4d3: a path of fewer than two points answers 0;
+        // the candidates are dropped (0x481898) and the context's result
+        // is not written.
         let Some(&last) = path.last().filter(|_| path.len() >= 2) else {
-            return Err(fail(unsupported(
-                "0x45c437",
-                "a path of fewer than two points",
-            )));
+            drop_candidates(ctx);
+            return Ok(SlotRoute::NoWay);
         };
         let target = world
             .objects
