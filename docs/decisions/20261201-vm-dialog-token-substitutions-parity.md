@@ -112,10 +112,14 @@ A pass that needs an `Unknown` table fails loudly. It fails only when one of its
 
 `Careers::list_unknown` is set when the Work set is not `work.iff` alone. In that case the career list itself may not be the original's, so every career token fails loudly, including one whose career the list lacks.
 
-The loader fills a whole career before any token reads it. So a filled career's texts are written only when the whole fill is known:
+The loader fills a whole career before any token reads it. So a filled career's texts are written only when the whole fill is known, whatever level the token names:
 - ten levels;
-- entries 1, 2 and 4 + 2k of its table;
-- the title entries for all ten levels;
+- the name, entry 0, below 63 bytes (a 64-byte copy);
+- the offers, entries 1 and 2;
+- for each of the ten levels:
+  - the table's own copies of the titles, entries 3 + 2k and 23 + k, below 127 bytes;
+  - the description, entry 4 + 2k;
+  - the title entries, also below 127 bytes;
 - a title table that is not `Unknown`.
 
 A gap anywhere in the fill fails every career token for that career, not just the one whose entry is missing.
@@ -150,6 +154,14 @@ A `$JobOffer` or `$JobDesc` left for the interface still holds `$Job`, and the l
   - it picks its own offer.
 
   So a dialog that used to fail loudly on these tokens now shows the presenter's text, which can differ from the original's. The fix belongs to the UI track: present the VM's formatted text, or port these rules into the presenter. Exact texts (pie labels, Special Effect captions) use the VM's text and are not affected.
+
+## Residuals that fail loudly where the original may not
+
+These come from the second review. Each makes the port stricter than the original, so it can stop a run but never writes the wrong text:
+
+- **A career text left for the interface, followed by a later `$Job` pass that writes text.** This fails even when the text the later pass writes does not overlap the token that was left. The port does not track which spans were left. A Special Effect caption that fails this way is shown raw.
+- **A replacement that holds its own token past its first character.** This always fails as "never ends", even when the token it holds would stay on the rescan, for example a local number out of range.
+- **The fame table is loaded with the career tables.** An install with a `Careers.txt` has no `Careers`, so `$FameTitleLocal` fails loudly there even when `fame.iff` is readable.
 
 ## Unverified
 

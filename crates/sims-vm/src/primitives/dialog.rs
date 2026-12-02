@@ -2222,12 +2222,6 @@ impl Machine<'_, '_> {
         else {
             return Ok(None);
         };
-        let Some((k, record)) = usize::try_from(level)
-            .ok()
-            .and_then(|k| Some((k, career.levels.get(k)?)))
-        else {
-            return Ok(None);
-        };
         let expansions = self.program.expansions as i16;
         let mut filled = if expansions > 0 { 16 } else { 11 };
         if expansions >= 0x20 {
@@ -2254,9 +2248,26 @@ impl Machine<'_, '_> {
                 )
             })
         };
+        // A copy into a fixed buffer of `size` bytes (0x46f748), which may
+        // cut a text that does not fit with room to spare.
+        let fits = |text: &str, size: usize| {
+            if text.chars().count() >= size - 1 {
+                return Err(format!(
+                    "career {id}'s text {text:?} is {} bytes or more, which the loader's \
+                     {size}-byte copy may cut (0x46f748)",
+                    size - 1
+                ));
+            }
+            Ok(())
+        };
         if let Some(table) = table {
-            // The loader fills the whole career before any token reads it,
-            // so an entry any level lacks is not known for every token.
+            // The loader fills the whole career before any token reads it
+            // (0x403fe5 to 0x404347), so an entry any level lacks is not
+            // known for every token, whatever level the token names. It
+            // reads the name (entry 0, a 64-byte copy), the offers (1 and
+            // 2), and for each of ten levels the table's own titles (3 + 2k
+            // and 23 + k, 128-byte copies), the description (4 + 2k) and
+            // the titles below.
             if career.levels.len() < 10 {
                 return Err(format!(
                     "career {id} has {} levels, and the loader writes the texts of ten \
@@ -2264,8 +2275,13 @@ impl Machine<'_, '_> {
                     career.levels.len()
                 ));
             }
+            fits(&entry(table, 0)?, 0x40)?;
             for at in [1, 2].into_iter().chain((0..10).map(|k| 4 + 2 * k)) {
                 entry(table, at)?;
+            }
+            for k in 0..10 {
+                fits(&entry(table, 3 + 2 * k)?, 0x80)?;
+                fits(&entry(table, 23 + k)?, 0x80)?;
             }
             let (titles, base) = match &career.titles {
                 LoadedStrings::Loaded(titles) => (titles, 0),
@@ -2278,10 +2294,16 @@ impl Machine<'_, '_> {
                 }
             };
             for k in 0..10 {
-                entry(titles, base + 3 + 2 * k)?;
-                entry(titles, base + 23 + k)?;
+                fits(&entry(titles, base + 3 + 2 * k)?, 0x80)?;
+                fits(&entry(titles, base + 23 + k)?, 0x80)?;
             }
         }
+        let Some((k, record)) = usize::try_from(level)
+            .ok()
+            .and_then(|k| Some((k, career.levels.get(k)?)))
+        else {
+            return Ok(None);
+        };
         match kind {
             0 => {
                 let (male, woman) = match table {
@@ -2316,12 +2338,7 @@ impl Machine<'_, '_> {
                     _ => (record.strings[0].clone(), String::new()),
                 };
                 for title in [&male, &woman] {
-                    if title.chars().count() >= 0x7f {
-                        return Err(format!(
-                            "career {id}'s title {title:?} is 127 bytes or more, which the \
-                             loader's copies may cut (0x46f748)"
-                        ));
-                    }
+                    fits(title, 0x80)?;
                 }
                 Ok(Some(if female && !woman.is_empty() {
                     woman

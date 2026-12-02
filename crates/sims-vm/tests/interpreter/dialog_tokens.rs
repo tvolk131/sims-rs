@@ -429,6 +429,22 @@ fn career_texts_not_known_fail_loudly_for_an_exact_label() {
     for text in ["$JobDesc", "$JobOffer", "$Job"] {
         fails(employed(text, &[], vec![short.clone()], 3, 0), "no entry 6");
     }
+    // The table's own titles are read even with a title table.
+    let mut short = career(3);
+    if let LoadedStrings::Loaded(table) = &mut short.strings {
+        table.truncate(24);
+    }
+    fails(employed("$JobOffer", &[], vec![short], 3, 0), "no entry 24");
+    // A name the loader's 64-byte copy may cut.
+    let mut named = career(3);
+    if let LoadedStrings::Loaded(table) = &mut named.strings {
+        table[0] = "x".repeat(0x3f);
+    }
+    fails(employed("$JobOffer", &[], vec![named], 3, 0), "64-byte");
+    // A level past the levels of a career whose fill is not known.
+    let mut few = career(3);
+    few.levels.truncate(9);
+    fails(employed("$Job", &[], vec![few], 3, 9), "ten");
     let mut untitled = career(3);
     untitled.titles = LoadedStrings::Unknown;
     fails(

@@ -2828,8 +2828,26 @@ fn the_installs_career_texts_hold_no_career_token() {
             assert_eq!(career.id, -1);
             continue;
         }
-        assert!(loaded(&career.strings) > 23, "career {}", career.id);
+        assert!(loaded(&career.strings) > 32, "career {}", career.id);
         assert!(loaded(&career.titles) > 32, "career {}", career.id);
+        // And every text the loader copies into a fixed buffer fits it, so
+        // the career tokens write (the name's 64 bytes, the titles' 128).
+        let (sims_vm::LoadedStrings::Loaded(table), sims_vm::LoadedStrings::Loaded(titles)) =
+            (&career.strings, &career.titles)
+        else {
+            unreachable!()
+        };
+        assert!(table[0].chars().count() < 0x3f, "career {}", career.id);
+        for k in 0..10 {
+            for text in [
+                &table[3 + 2 * k],
+                &table[23 + k],
+                &titles[3 + 2 * k],
+                &titles[23 + k],
+            ] {
+                assert!(text.chars().count() < 0x7f, "career {}", career.id);
+            }
+        }
     }
     assert!(loaded(&careers.grades) > 0);
     assert!(loaded(&careers.fame) > 11);
