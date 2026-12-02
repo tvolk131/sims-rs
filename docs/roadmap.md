@@ -7579,8 +7579,206 @@ through their public interfaces only; the simulation never depends on it.
     P2/P3 residuals (#656's two misplaced doc comments, #660's `type_name`
     strings, #662's `ANIMATED` placement), and #663's open P2 on the `std::sim`
     age thresholds.
+- **Done (Batch 54 — Core-Engine Modularization Complete, `sims-antics` Modularization Waves, 1.91 Live Pie Keyboard / Render / Content / UI / Formats / Audio / TTAB / VM Parity Residuals, and `.antics` Milestone 4 Purity Pass & v2.21 Ergonomics, #666–#681):**
+  - **Core-engine modularization complete (#666, #667, #668):** with these
+    three correctness-neutral splits, none of the 13 workspace crates other
+    than `sims-antics` has a `.rs` file of 2,000 lines or more. Each split
+    only moves code: `sims_vm::boot::save::FORMAT` (18) and
+    `PROTOCOL_VERSION` 12 are unchanged, and the 28 ratchet scenes' score
+    lines stay byte-identical.
+    - **`sims-sim` `world.rs` and four integration test files** (#666,
+      `e685607f6`, `docs/decisions/20261202-modularize-final-2k-tail.md`):
+      `world.rs` 2,158 → 450, `neighborhood_store` 2,050 → 82,
+      `neighborhood_shell` 2,360 → 83, `lot_cache_parity` 2,332 → 78 and
+      the `sims-people` `lot` tests 2,157 → 68. 1,088 passed, 0 failed and 6
+      ignored, the same as the base. The 56 moved integration tests each
+      gain one topic segment.
+    - **`sims-vm` dialog primitive, interpreter, program, tick and outfits**
+      (#667, `afcf92115`,
+      `docs/decisions/20261202-modularize-sims-vm-runtime.md`):
+      `primitives/dialog.rs` 2,383 → 98, `interpreter.rs` 2,308 → 643, and
+      the same treatment for `program.rs` (2,305), `tick.rs` (2,124) and
+      `outfits.rs` (2,060). No file in `crates/sims-vm/src/` is over 1,900
+      lines. 2,045 passed, 0 failed and 9 ignored, with the captures unset
+      and set.
+    - **`sims-ui` `options.rs` and `balloon.rs`** (#668, `24f27d834`,
+      `docs/decisions/20261202-modularize-sims-ui-tail.md`): the last two
+      `sims-ui` files over 2,000 lines (2,041 and 2,011). `sims-ui` and
+      `sims-game` give 840 passed, 0 failed and 4 ignored, the same as
+      `main`.
+  - **`sims-antics` modularization waves (#675, #676, #679, #680):** also
+    correctness-neutral. Each keeps `cargo test --release -p sims-antics`
+    at 1,844 passed and `build` at 65 of 65 files SHA-256-identical to the
+    v41 reference pack.
+    - **`v2/decompile.rs`** (#675, `92f2e3dca`,
+      `docs/decisions/20261202-modularize-antics-decompile.md`): 20,222 →
+      a 528-line root.
+    - **`verify.rs`, `verify/live.rs` and `verify/iff.rs`** (#676,
+      `08b732d7a`, `docs/decisions/20261202-modularize-antics-verify.md`):
+      7,768 → 571, plus 5,109 and 2,922.
+    - **The test runner's `harness.rs` and `tests.rs`, and the
+      `live_equiv`, `cli_lift` and `open_pack_behavioral` integration
+      tests** (#679, `03f7840ba`,
+      `docs/decisions/20261202-modularize-antics-test-runner-and-tests.md`):
+      five files of 2,114 to 3,840 lines, every new file under 800 lines.
+      Each moved test gains one topic segment.
+    - **The `sims-antics` binary, `structure_lift.rs`, `parser.rs` and
+      `lower.rs`** (#680, `a71072a40`,
+      `docs/decisions/20261202-modularize-antics-cli-and-core.md`): 5,073 →
+      276 (now `bin/sims-antics/main.rs`), plus 5,024, 3,345 and 2,719.
+    - **Left:** 11 files of 2,000 lines or more remain in the workspace, all
+      in `sims-antics` `v2`: `lint.rs` (16,354), `zero_temp.rs`,
+      `parser.rs`, five `lower/` files, and three `v2` integration test
+      files. They are held while the v2 ergonomics work is active.
+  - **1.91 Live Mode pie menu: Tab, Escape, Space and Shift (#669,
+    `c2c4fd9c9`,
+    `docs/decisions/20261202-live-pie-menu-keyboard-and-shift-parity.md`):**
+    - While a pie is open, the people panel's key handler (`0x51ba1c`)
+      takes the keys before the lot's hotkeys:
+      - Tab pages the open level (answer −3, `0x48dac2`), and the menu runs
+        again from the button.
+      - Escape backs out of a submenu within the dead zone, otherwise
+        closes the pie (answer −1, `0x48daf4`). `Game::escape_lot` asks
+        the pie first.
+      - Space selects the next Sim (`0x445501`) and runs the same click
+        again for that Sim (answer −2, `0x48dc0d`). In a one-Sim household
+        the selection stays the same and the pie opens again for that Sim.
+        In co-op, the press waits for the batch that runs the local
+        `SelectPerson`.
+      - The keys go on to the lot when a dialog or the travel splash is in
+        front, Alt chords stay the system's, and Space does not press again
+        while the pick buffers are stale.
+    - A pick with Shift held (`0x48dd67`) keeps the same menu open on the
+      same level, page and highlight, whether it was queued or refused.
+    - **Residuals:** the zero-length pie-head hold (`0x587cba`), other keys
+      the original swallows (unverified), Z, repeats, and the pick and
+      error sounds.
+  - **Render & content 1.91 parity residuals (#670, `c6e774518`,
+    `docs/decisions/20261202-render-and-content-191-parity-residuals.md`):**
+    - A numbered catalog entry reads its plain twin first (`0x5c1f62`).
+    - The DGRP view matches the direction bitmask and takes the first match
+      (`0x407847`).
+    - `SPR#` is looked up before `SPR2` (`0x4c8e0d`).
+    - Graphic groups follow the signed 16-bit interval, with base group 0
+      skipped (`0x45768a`, `0x43790d`).
+    - The luminous flag, the `SPR2` blit (which skips no rows), avatar
+      diffuse materials and notification colours were already ported, and
+      the sprite pick view bounds are now verified. The preview and
+      dialog-picture items went to `sims-ui` (#674), and the `SPR#` depth
+      path with its row-skip went to #677. Avatar ambient materials and one
+      overhead notification kind are deferred.
+  - **TTAB versions 0–6 and the #645 autonomy residuals (#672,
+    `8adf4ca72`, `docs/decisions/20261202-ttab-and-autonomy-residuals.md`):**
+    - `InteractionTable::parse` reads versions 0–10 as 1.91 does
+      (`0x475cc0`, `0x475f57`, `0x47603d`): version 6 goes through the full
+      reader, and versions 0–5 start from the constructor's defaults
+      (`0x475e23`) with 16 motive slots.
+    - The install's version 2, 3 and 5 tables, which used to be refused,
+      now load. Version 5's dword count is read as a word, as 1.91 does.
+      Before this, the parser refused versions below 4 and misread version
+      5, and `Machine::table` separately refused tables before version 7.
+      Pie menus, autonomy and joins now use them.
+    - Kept as they were: version 10's second flags dword, which 1.91's
+      reader lacks, and unsigned header and motive counts where 1.91
+      sign-extends. No install table is affected.
+    - #645's tree-ID-above-0x2328 and primitive-ID check residuals were
+      already closed by #638 and are now pinned.
+      `docs/legacy-mining-audit.md` marks its closed `go_to_slot` entries.
+  - **VM build-over-door and portrait residuals (#673, `240d1fd9a`,
+    `docs/decisions/20261202-vm-build-door-and-portrait-residuals.md`):**
+    - A door or window group's put gives each tile's wall the tile's style
+      (`0x4630d9` → `0x463159`), and its take-off plains the wall again
+      (`0x4634f2`).
+    - Building over a portal-styled segment sells the portal through the
+      wall tool's sale (`0x496f84`). The sale is valued before the take-off
+      at 80 %, rounded, and sells at most one portal per segment. The
+      segment's own demolish refund truncates (`0x4961f3`).
+    - The UI Effect portrait setup keeps character names in
+      `both_ways::Cells`.
+    - The Outfit Editor deletes the `BMP_` portraits the port wrote
+      (`0x4e90c9`).
+    - The remaining portal place test, plan-side take-off and pick-up
+      residuals went to `t3/vm-portal-pick-and-routing-residuals`.
+  - **`sims-ui` preview, thumbnail and dialog picture parity (#674,
+    `1d5eb142a`,
+    `docs/decisions/20261202-ui-preview-thumbnail-dialog-picture-parity.md`):**
+    - The preview path now has:
+      - the signed facing remainder (`0x4385b7`);
+      - the OBJD preview graphic (word 75, `0x457569`), wrapping to graphic
+        0 at or past the count (`0x438954`);
+      - the signed draw-group interval;
+      - the sign-extended legacy DGRP direction byte (`0x40794e`);
+      - `SPR#` before `SPR2`;
+      - the shadow flag's measured floor diamond (`0x457574`), for rendered
+        catalog thumbnails only. The shadow tile itself is deferred.
+    - In icon mode 0, a dialog's picture of a catalog-backed object that is
+      not a person is 120×120 on navy (`0x436408..0x436533`). Person
+      portraits and the named icon form stay 45×45.
+    - Balloons keep graphic 0 (`0x51035b`, `0x51068b`, verified).
+  - **Render, formats & audio 1.91 residuals (#677, `08404e196`,
+    `docs/decisions/20261202-render-formats-audio-residuals.md`):**
+    - The 16-bit DGRP load filters sprite type −3 (`0x4079d9`) and reads
+      the z float from 20001 up (`0x4079c2`).
+    - `SPR#` versions 501 and 506 are parsed. Versions 501, 503 and 506
+      draw with their depth companions (`0x4c738b..0x4c73ce`, `0x4ca62e`,
+      `0x4ca78f`).
+    - Ambience uses the view bounds (`0x570d05..0x570d2a`).
+    - The 0.8 object dim (`0x437a9f`) is verified dead: nothing sets its
+      flag.
+    - 506's second and third passes are deferred. The port has no default
+      palette, so a 501 part still draws nothing; no shipped chunk is 501.
+  - **`sims-antics` TTAB versions 0–6 round-trip (#678, `664b61f73`,
+    `docs/decisions/20261202-antics-ttab-v0-to-v6-alignment.md`):**
+    - `lift_ttab` and `encode_ttab` follow the 1.91 layouts that #672
+      ported.
+    - The install round-trips byte for byte in 1,853 of 1,855 `TTAB` chunks,
+      up from 1,810. The other 2 are zero-length chunks the reader refuses.
+    - This includes 42 non-empty tables before version 6 and the 43
+      manifest objects below version 7. #672's two test-only bypasses are
+      removed.
+  - **`.antics` Milestone 4 — purity lints & `std` follow-ups (#671,
+    `1f04ecf4d`,
+    `docs/decisions/20261202-antics-purity-pass-and-std-followups.md`):**
+    - **Purity lints:** advisory `direct_temp_access` and `raw_stack_obj`
+      report the raw VM registers named outside `raw { }`.
+    - **`std::rel`:** `try_daily`, `try_lifetime`, `try_daily_to_me` and
+      `try_lifetime_to_me` read without creating a row, and
+      `prefer_std_rel` spells the matching chains with them.
+    - **Other lints:** `prefer_std_sim` now reaches the stack object's
+      neighbor record and local, loop and Sim handles, and
+      `prefer_std_rng` covers draws into temps as behavioral-lifter
+      candidates only. The standalone lint does not report them, and v47
+      accepted none.
+    - **Age 0:** `is_child_native` and `is_adult_native` give the engine's
+      own age-0 classification (an age-0 Sim is an adult). This closes #663's
+      open P2; `is_child` keeps its `< 18` test.
+    - **v47 (1,191 objects):** lift verdicts unchanged from v46, with 0
+      different. `std` call sites rose from 610 to 1,025 strict and from
+      700 to 1,181 behavioral.
+  - **`.antics` v2.21 ergonomics (#681, `f54c64321`,
+    `docs/decisions/20261202-antics-ergonomics-lints-and-if-expr.md`):**
+    - New lints: `needless_return`, `separate_let_init` over runs of
+      declarations, `if_same_then_else` and `always_returns_const`. The
+      last two are advisory; the lifter uses them in behavioral mode only,
+      with a per-tree proof.
+    - Eligible stores assign `if` expressions in place.
+    - **v48 (1,191 objects):** lift verdicts are the same as v47's in both
+      modes, with 0 different. Gated lints went from 6,919 to 910
+      behavioral and from 6,672 to 986 strict. Trailing `return;` went
+      from 5,023 to 7 behavioral and from 4,325 to 39 strict. These
+      numbers come from before the rebase onto #678. After it the verdicts
+      are the same, and 6 trees in 4 objects that #678's TTABs add to the
+      entry set keep `-> bool`.
+  - **Follow-ups:** see Next and the ADRs' residuals. Among others:
+    - the pie menu's sounds and unverified swallowed keys (#669);
+    - `SPR#` 506's later passes (#677);
+    - avatar ambient materials and one overhead notification kind (#670);
+    - the thumbnail shadow tile (#674);
+    - the legacy DGRP encoder;
+    - the wall plan's definitions;
+    - the 11 `sims-antics` `v2` files still over 2,000 lines.
 - **Next (in flight, in order of player impact):**
-  - **Closed parity waves (Batches 46–53):**
+  - **Closed parity waves (Batches 46–54):**
     - **1.91 VM→UI parity audit:** **100% complete** across all 79 `cWin*` /
       `cTSWin*` RTTI window classes (#601–#617) and all 16 `cTSOptions`
       controls (#618).
@@ -7614,40 +7812,47 @@ through their public interfaces only; the simulation never depends on it.
       `sims-ui` (#646, #656), `sims-render` (#647), `sims-audio` (#650),
       `sims-net` / `sims-people` (#654), `sims-sim` (#655) and the tail
       (#662): all landed.
+    - **Batch 54:** core-engine modularization complete (#666, #667,
+      #668), `sims-antics` modularization (#675, #676, #679, #680), 1.91
+      Live pie keyboard / Shift (#669), render / content (#670), TTAB
+      v0–v6 (#672, #678), VM build-over-door (#673), `sims-ui` preview
+      (#674), render / formats / audio (#677), and `.antics` Milestone 4
+      (#671) and v2.21 ergonomics (#681): all landed.
   - **Active / queued waves:**
-    - **Track 8 — `.antics` Milestone 4, purity pass:** the
-      `direct_temp_access` and `raw_stack_obj` lints and the `std`
-      follow-ups #663 leaves: `std::sim` age predicates that match the VM's
-      own classifications (an age-0 Sim is `is_child` today, its open P2),
-      temp draws for `prefer_std_rng`, foreign-handle predicates, and a
-      `try_get` form in `std::rel`.
-    - **Final core-engine modularization waves:** the remaining files over
-      2,000 lines, on `t3/modularize-sims-vm-runtime` and
-      `t3/modularize-final-2k-tail`. `sims-ui`
-      `balloon.rs` (2,011 lines) and `options.rs` (2,041) are also still
-      over 2,000 lines.
-    - **`sims-antics` modularization (`decompile.rs`, `lint.rs`):** queued
-      until the `.antics` syntax and purity milestones are complete.
-    - **Live mode residuals (#645):** the host does not wire Tab, Escape or
-      Space to the pie menu (`0x51ba1c`), so a desktop player cannot reach
-      page 2; Shift keeping the menu open; queued and error sounds; the
-      cancel-cross latch; uncatalogued icons; tree IDs above 0x2328;
-      primitive-ID check trees in Find Best Object and in-the-way checks;
-      `TTAB` v4–v6 parsing; the visitor held-family P2 (needs `game +0x10`);
+    - **Track 8 — `.antics` Milestone 4, purity pass** (landed, Batch 54,
+      #671): the `direct_temp_access` and `raw_stack_obj` lints, the
+      `std::rel` `try_*` reads and foreign-handle `std::sim` predicates.
+      `is_child_native` and `is_adult_native` match the VM's own
+      classification (an age-0 Sim is an adult), closing #663's P2;
+      `is_child` keeps its `< 18` test. Temp draws are behavioral-lifter
+      `prefer_std_rng` candidates only: the standalone lint does not report
+      them, and v47 accepted none.
+    - **Final core-engine modularization waves** (landed, Batch 54, #666,
+      #667, #668): no `.rs` file of 2,000 lines or more remains in any
+      workspace crate other than `sims-antics`.
+    - **`sims-antics` modularization:** `decompile.rs` (#675), `verify`
+      (#676), the test runner and tests (#679), and the binary,
+      `structure_lift`, `parser` and `lower` (#680) landed in Batch 54.
+      `v2/lint.rs` is a later split; it and ten more `v2` files of 2,000
+      lines or more are held while the v2 ergonomics work is active.
+    - **Live mode residuals (#645):** Batch 54 closed Tab, Escape, Space
+      and Shift (#669), pinned the tree-ID and primitive-ID check closures
+      (#638, #672), parsed `TTAB` versions 0–6 and marked the legacy
+      audit's closed entries (#672), and verified the sprite pick bounds
+      (#670). Still open: queued and error sounds; the cancel-cross latch;
+      uncatalogued icons; the other keys the original swallows while a pie
+      runs (unverified); the visitor held-family P2 (needs `game +0x10`);
       the sparse-registry P3; and the person/door class-cast equivalence.
-      `docs/decisions/20261115-route-slot-sitting-weight-looks-seats-diagonal.md`,
-      `docs/decisions/20261115-seated-route-drop-pets-runs-route-failure.md`
-      and `docs/legacy-mining-audit.md` still describe the sites #645 closed
-      as unported.
-    - **VM parity residuals (#653):** build-over-door removal (`0x496050`)
-      is not ported; per-segment refund rounding; portrait-image deletion is
-      not modelled; the control-panel redraw for routines 16, 24, 29, 30
-      and 31; native sells one portal per segment while the port sells
-      each, and pick-up before sale; the portrait setup factory
-      still runs on the live cell (needs `Cells` in `both_ways.rs`); the
-      explicit view-centre search path is untested. Routines 13, 24, 29, 30
-      and 31 and UI Effect name handling were verified from disassembly and
-      synthetic fixtures, with no capture comparison.
+      The two 20261115 route ADRs stay as dated records.
+    - **VM parity residuals (#653):** #673 closed build-over-door removal
+      (`0x496050`), the refund arithmetic, one portal sale per segment, the
+      deletion of the portraits the port writes, the `Cells` names and the
+      view-centre coverage, and moved valuation before the pick-up
+      callback. Still open on `main`: the control-panel redraw for routines
+      16, 24, 29, 30 and 31; deleting portraits already on disk; and the
+      `USER_PICKUP` callback itself. Routines 13, 24, 29, 30 and 31 and UI
+      Effect name handling were verified from disassembly and synthetic
+      fixtures, with no capture comparison.
     - **Interactive tick residual (#599, #614):** Batch 48 (#614) closed
       the `World` deep-copy and small-buffer allocation overhead (`World`
       clone `< 0.7 µs`); remaining interactive vs. headless gap is
