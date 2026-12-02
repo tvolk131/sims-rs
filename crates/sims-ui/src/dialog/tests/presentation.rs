@@ -1,0 +1,461 @@
+//! How a dialog is presented: modal and non-modal, anchored, large, titles, icons, buttons and presses.
+
+use super::*;
+
+#[test]
+fn presentation_reads_the_operands_and_who_asked() {
+    // Operand 7 bit 7 set: non-modal; operand 5 bit 7: large.
+    let mut operands = [0u8; 8];
+    assert_eq!(
+        Presentation::from_operands(&operands),
+        Presentation::default()
+    );
+    assert!(Presentation::default().modal);
+    operands[7] = 0x80 | (3 << 1);
+    operands[5] = 0x80;
+    let p = Presentation::from_operands(&operands);
+    assert!(!p.modal && p.large && !p.anchored && !p.hide_title);
+
+    let mut world = World::empty();
+    world
+        .objects
+        .insert(9, crate::house::tests::object(9, TUTORIAL_CONTROLLER, 0, 0));
+    world
+        .objects
+        .insert(4, crate::house::tests::object(4, 77, 0, 0));
+    let asked = |caller| Dialog {
+        caller,
+        operands,
+        status: 0,
+    };
+    // Neither owning events nor the tutorial controller.
+    let p = Presentation::capture(&asked(4), &world);
+    assert!(!p.anchored && !p.hide_title && !p.modal && p.large);
+    // The event owner's dialog is anchored.
+    world.event_owner = 4;
+    assert!(Presentation::capture(&asked(4), &world).anchored);
+    // The tutorial controller's has no title.
+    let p = Presentation::capture(&asked(9), &world);
+    assert!(p.hide_title && !p.anchored);
+    // No caller: neither, even when no object owns events.
+    world.event_owner = 0;
+    let p = Presentation::capture(&asked(0), &world);
+    assert!(!p.anchored && !p.hide_title);
+}
+
+#[test]
+fn the_pending_dialog_is_the_modal_one_the_lot_waits_on() {
+    let record = |caller, flags, status| sims_sim::Dialog {
+        caller,
+        operands: [0, 0, 0, 0, 0, 0, 0, flags],
+        status,
+    };
+    let mut world = World::empty();
+    world.dialogs.records = vec![record(10, 0x81, 1), record(11, 0x00, 1)];
+    assert_eq!(pending(&world).map(|r| r.caller), Some(11));
+    world.dialogs.records = vec![record(10, 0x81, 1), record(11, 0x00, 5)];
+    assert_eq!(pending(&world).map(|r| r.caller), Some(10));
+    world.dialogs.records = vec![record(12, 0x80, 2)];
+    assert_eq!(pending(&world), None);
+}
+
+#[test]
+fn a_non_modal_dialog_has_a_dismiss_box_and_no_buttons_below() {
+    let art = art();
+    let modal = layout([800, 600], &message("B", 1), &art).unwrap();
+    let laid = layout([800, 600], &presented("B", 1, NON_MODAL), &art).unwrap();
+    // One button: the 12 by 11 box 5 in from the top right corner.
+    assert_eq!(laid.buttons.len(), 1);
+    let r = laid.rect;
+    let dismiss = laid.buttons[0];
+    assert_eq!(dismiss, dismiss_rect(r));
+    assert_eq!(dismiss, Rect::new(r.x + r.width - 12 - 5, r.y + 5, 12, 11));
+    // No button row: the dialog is the button's height and 9 shorter
+    // (INSET + text + 18 + 12, not + 33 + 9 more).
+    assert_eq!(modal.rect.height - r.height, BUTTON_SIZE[1] + PAD);
+    // The box answers with the first button; presses elsewhere on it,
+    // or just outside the box, answer nothing.
+    assert_eq!(
+        press(&laid, [dismiss.x, dismiss.y]),
+        Some(Command::AnswerDialog {
+            caller: 7,
+            button: 0
+        })
+    );
+    assert_eq!(
+        press(&laid, [dismiss.x + 11, dismiss.y + 10]),
+        Some(Command::AnswerDialog {
+            caller: 7,
+            button: 0
+        })
+    );
+    assert_eq!(press(&laid, [dismiss.x + 12, dismiss.y]), None);
+    assert_eq!(press(&laid, [dismiss.x, dismiss.y + 11]), None);
+    assert_eq!(press(&laid, [r.x + 2, r.y + r.height - 2]), None);
+    // A modal dialog's buttons are along its bottom as before.
+    assert_eq!(modal.buttons.len(), 1);
+    assert_eq!(
+        modal.buttons[0].y + modal.buttons[0].height,
+        modal.rect.y + modal.rect.height - 21
+    );
+    // A non-modal dialog with no buttons has no box.
+    let none = layout([800, 600], &presented("B", 0, NON_MODAL), &art).unwrap();
+    assert!(none.buttons.is_empty());
+}
+
+#[test]
+fn a_non_modal_dialog_draws_its_dismiss_box_not_a_button() {
+    let mut art = art();
+    // Cells 0..3 of the dismiss art in distinct colours.
+    let mut sheet = Image {
+        width: 48,
+        height: 11,
+        rgba: vec![0; 48 * 11 * 4],
+    };
+    for (n, px) in sheet.rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let cell = (n % 48) / 12;
+        px.copy_from_slice(&[10 + cell as u8, 20, 30, 255]);
+    }
+    art.insert(DISMISS, sheet);
+    let m = presented("B", 1, NON_MODAL);
+    let laid = layout([800, 600], &m, &art).unwrap();
+    let d = laid.buttons[0];
+    let mut frame = Frame::new(800, 600, [0, 0, 0]);
+    draw(&mut frame, &art, &m, &laid, None);
+    assert_eq!(frame.pixel(d.x, d.y), Some([10, 20, 30]), "normal cell");
+    assert_eq!(frame.pixel(d.x + 11, d.y + 10), Some([10, 20, 30]));
+    let mut frame = Frame::new(800, 600, [0, 0, 0]);
+    draw(&mut frame, &art, &m, &laid, Some([d.x + 1, d.y + 1]));
+    assert_eq!(frame.pixel(d.x, d.y), Some([12, 20, 30]), "hover cell");
+    // Without the art an outline still marks it.
+    let bare = super::tests::art();
+    let mut frame = Frame::new(800, 600, [0, 0, 0]);
+    draw(&mut frame, &bare, &m, &laid, None);
+    assert_eq!(frame.pixel(d.x, d.y), Some(LABEL));
+}
+
+#[test]
+fn an_anchored_dialog_sits_in_the_top_right_corner() {
+    let art = art();
+    let anchored = Presentation {
+        anchored: true,
+        ..NON_MODAL
+    };
+    for size in [[800, 600], [1024, 768]] {
+        let laid = layout(size, &presented("B B B", 1, anchored), &art).unwrap();
+        assert_eq!(laid.rect.x + laid.rect.width, size[0]);
+        assert_eq!(laid.rect.y, 0);
+        // The lines move with it.
+        assert!(
+            laid.lines
+                .iter()
+                .all(|(_, [x, y])| *x >= laid.rect.x && *y >= 0)
+        );
+    }
+    // Taller than the window: kept to its bottom, so its buttons are
+    // reachable.
+    let modal_anchored = Presentation {
+        anchored: true,
+        ..Presentation::default()
+    };
+    let tall = layout(
+        [800, 60],
+        &presented("B B B B B B B B B B", 1, modal_anchored),
+        &art,
+    )
+    .unwrap();
+    assert!(tall.rect.height > 60, "{:?}", tall.rect);
+    assert_eq!(tall.rect.y + tall.rect.height, 60);
+    let b = tall.buttons[0];
+    assert!(b.y >= 0 && b.y + b.height <= 60, "{b:?}");
+    // Non-modal and taller than the window: kept to its top, so its
+    // dismiss box is reachable, anchored or not.
+    for anchored in [true, false] {
+        let p = Presentation {
+            anchored,
+            ..NON_MODAL
+        };
+        let tall = layout([800, 20], &presented("B B B B B B B B B B", 1, p), &art).unwrap();
+        assert!(tall.rect.height > 20, "{:?}", tall.rect);
+        assert_eq!(tall.rect.y, 0);
+        let d = tall.buttons[0];
+        assert!(d.y >= 0 && d.y + d.height <= 20, "{d:?}");
+    }
+    // Not anchored: centered, modal or not.
+    let centered = layout([800, 600], &presented("B", 1, NON_MODAL), &art).unwrap();
+    assert_eq!(
+        centered.rect.x,
+        (800 - centered.rect.width) / 2,
+        "a non-anchored non-modal dialog is centered"
+    );
+}
+
+#[test]
+fn a_large_dialog_aims_at_1_2_not_2() {
+    let art = art();
+    // A long text gives the search room to reach either aim.
+    let text = "B ".repeat(400);
+    let plain = layout(
+        [4000, 4000],
+        &presented(&text, 1, Presentation::default()),
+        &art,
+    )
+    .unwrap();
+    let large = layout(
+        [4000, 4000],
+        &presented(
+            &text,
+            1,
+            Presentation {
+                large: true,
+                ..Presentation::default()
+            },
+        ),
+        &art,
+    )
+    .unwrap();
+    let ratio = |r: Rect| f64::from(r.width) / f64::from(r.height);
+    assert!(
+        (ratio(plain.rect) - ASPECT).abs() < (ratio(plain.rect) - LARGE_ASPECT).abs(),
+        "plain {:?}",
+        plain.rect
+    );
+    assert!(
+        (ratio(large.rect) - LARGE_ASPECT).abs() < (ratio(large.rect) - ASPECT).abs(),
+        "large {:?}",
+        large.rect
+    );
+    assert!(large.rect.width < plain.rect.width);
+}
+
+#[test]
+fn a_hidden_title_takes_no_room_and_is_not_drawn() {
+    let art = art();
+    let hidden = Presentation {
+        hide_title: true,
+        ..Presentation::default()
+    };
+    let mut untitled = message("B", 1);
+    untitled.title.clear();
+    let shown = layout([800, 600], &message("B", 1), &art).unwrap();
+    let laid = layout([800, 600], &presented("B", 1, hidden), &art).unwrap();
+    let none = layout([800, 600], &untitled, &art).unwrap();
+    // Laid out as if it had no title.
+    assert_eq!(laid.rect, none.rect);
+    assert_eq!(laid.lines, none.lines);
+    assert!(laid.rect.height < shown.rect.height);
+    // Nothing drawn where the title would go: the frame is the same
+    // as the untitled dialog's.
+    let m = presented("B", 1, hidden);
+    let mut a = Frame::new(800, 600, [0, 0, 0]);
+    let mut b = Frame::new(800, 600, [0, 0, 0]);
+    draw(&mut a, &art, &m, &laid, None);
+    draw(&mut b, &art, &untitled, &none, None);
+    assert!(a == b, "a hidden title draws nothing");
+}
+
+#[test]
+fn a_picture_icon_is_bmp_5000_plus_operand_1() {
+    // Icon mode 3 (operand 7 bits 1 to 3) loads `BMP_` 5000 + operand 1
+    // from the caller's file; the 5000 to 5024 pictures a tutorial
+    // dialog shows are that range.
+    let picture = |id: u16, w: u16, h: u16| {
+        let mut bmp = Vec::new();
+        let row = (usize::from(w) * 3).div_ceil(4) * 4;
+        let size = 54 + row * usize::from(h);
+        bmp.extend_from_slice(b"BM");
+        bmp.extend_from_slice(&(size as u32).to_le_bytes());
+        bmp.extend_from_slice(&[0; 4]);
+        bmp.extend_from_slice(&54u32.to_le_bytes());
+        bmp.extend_from_slice(&40u32.to_le_bytes());
+        bmp.extend_from_slice(&i32::from(w).to_le_bytes());
+        bmp.extend_from_slice(&i32::from(h).to_le_bytes());
+        bmp.extend_from_slice(&1u16.to_le_bytes());
+        bmp.extend_from_slice(&24u16.to_le_bytes());
+        bmp.extend_from_slice(&[0; 24]);
+        bmp.resize(size, 0x40);
+        sims_formats::iff::ChunkData {
+            tag: *b"BMP_",
+            id,
+            flags: 0x10,
+            label: String::new(),
+            data: bmp,
+        }
+    };
+    let bytes = sims_formats::iff::write(&[picture(5000, 3, 2), picture(5024, 5, 4)]).unwrap();
+    let iff = Iff::parse(bytes).unwrap();
+    let labels = Labels::default();
+    let mut operands = [0u8; 8];
+    operands[7] = 0x80 | (3 << 1);
+    for (n, size) in [(0u8, (3, 2)), (24, (5, 4))] {
+        operands[1] = n;
+        let m = Message::from_file(&iff, &labels, 3, &operands)
+            .unwrap()
+            .unwrap();
+        let icon = m.icon.expect("picture");
+        assert_eq!((icon.width, icon.height), size);
+        assert!(!m.presentation.modal);
+    }
+    // Another icon mode loads no picture.
+    operands[7] = 0x80 | (2 << 1);
+    operands[1] = 0;
+    let m = Message::from_file(&iff, &labels, 3, &operands)
+        .unwrap()
+        .unwrap();
+    assert!(m.icon.is_none());
+    // A picture that is not there: none.
+    operands[7] = 3 << 1;
+    operands[1] = 7;
+    let m = Message::from_file(&iff, &labels, 3, &operands)
+        .unwrap()
+        .unwrap();
+    assert!(m.icon.is_none() && m.presentation.modal);
+}
+
+#[test]
+fn the_title_is_centered_on_the_last_passs_width() {
+    // With no icon the title is centered on the dialog's width as the
+    // search's last pass left it, not the width it ends at (0x5243b5).
+    let laid = layout([800, 600], &message("B", 1), &art()).unwrap();
+    assert_eq!(laid.title[0] - laid.rect.x, 106);
+    assert_eq!(laid.title[1] - laid.rect.y, 21);
+}
+
+#[test]
+fn buttons_spread_evenly_across_the_text() {
+    // The text is at least 130 a button wide: 390 for three, so the
+    // dialog is 432, with gaps of (390 - 300) / 4 = 22 around them.
+    let laid = layout([800, 600], &message("B", 3), &art()).unwrap();
+    let r = laid.rect;
+    assert_eq!(r.width, 432);
+    let starts: Vec<i32> = laid.buttons.iter().map(|b| b.x - r.x).collect();
+    assert_eq!(starts, [21 + 22, 21 + 22 + 100 + 22, 21 + 22 + 200 + 44]);
+    // Two: (260 - 200) / 3 = 20.
+    let laid = layout([800, 600], &message("B", 2), &art()).unwrap();
+    let starts: Vec<i32> = laid.buttons.iter().map(|b| b.x - laid.rect.x).collect();
+    assert_eq!(laid.rect.width, 302);
+    assert_eq!(starts, [41, 161]);
+    // 18 under the text, and 21 from the bottom.
+    for b in &laid.buttons {
+        assert_eq!(b.y + b.height, laid.rect.y + laid.rect.height - 21);
+    }
+}
+
+#[test]
+fn lines_go_beside_the_icon_then_under_it() {
+    let font = crate::font::tests::font();
+    let chars = |t: &str| t.chars().collect::<Vec<char>>();
+    // A 2-high line, a band of one line and 1 across: "B " beside
+    // (2 wide), then "B B" under it at the full 3.
+    let b = text_box(&font, &chars("B B B"), 3, [1, 2]);
+    assert_eq!(
+        (b.beside, b.below, b.height),
+        (vec!["B ".to_owned()], vec!["B B".to_owned()], 4)
+    );
+    // One line left over that fits beside the icon stays there.
+    let b = text_box(&font, &chars("B B"), 3, [1, 2]);
+    assert_eq!(b.beside, ["B ", "B"]);
+    assert!(b.below.is_empty());
+    assert_eq!(b.height, 4);
+    // All of it beside: the band's height.
+    let b = text_box(&font, &chars("B"), 3, [1, 6]);
+    assert_eq!((b.beside.len(), b.height), (1, 6));
+    // No text, no icon: nothing.
+    assert_eq!(text_box(&font, &[], 3, [0, 0]).height, 0);
+}
+
+#[test]
+fn the_icons_band_rounds_to_whole_lines() {
+    // An icon 10 by 7: it reaches 7 + 18 past the text's top, which is
+    // 21 + 2 + 18 down, so 5, which rounds down to 2 lines (4).
+    let mut m = message(&vec!["B"; 2000].join(" "), 1);
+    m.icon = Some(Image {
+        width: 10,
+        height: 7,
+        rgba: vec![255; 10 * 7 * 4],
+    });
+    let laid = layout([800, 600], &m, &art()).unwrap();
+    let at: Vec<[i32; 2]> = laid
+        .lines
+        .iter()
+        .map(|(_, [x, y])| [x - laid.rect.x, y - laid.rect.y])
+        .collect();
+    assert_eq!(&at[..3], [[49, 41], [49, 43], [21, 45]]);
+    assert_eq!(laid.icon, Some([laid.rect.x + 21, laid.rect.y + 21]));
+}
+
+#[test]
+fn the_width_is_searched_for_twice_the_height() {
+    // A dialog of a 2-high line per `B` 1 wide: the search ends within
+    // 20 of where the dialog is twice as wide as tall.
+    let text = vec!["B"; 400].join(" ");
+    let laid = layout([4000, 3000], &message(&text, 1), &art()).unwrap();
+    let r = laid.rect;
+    let ratio = f64::from(r.width) / f64::from(r.height);
+    assert!((1.8..2.4).contains(&ratio), "{r:?}");
+    // A short one grows to it: 21 + 2 + 18 + 2 + 18 + 33 + 21 = 115
+    // high, from 172 wide (the 130 one button needs and 42).
+    let laid = layout([800, 600], &message("B", 1), &art()).unwrap();
+    assert_eq!(laid.rect.height, 115);
+    assert!((210..=250).contains(&laid.rect.width), "{:?}", laid.rect);
+}
+
+#[test]
+fn buttons_at_the_edges_of_i32_do_not_overflow() {
+    let art = art();
+    let mut frame = Frame::new(40, 40, [0, 0, 0]);
+    let layout = Layout {
+        caller: 1,
+        rect: Rect::new(i32::MAX - 5, i32::MIN, i32::MAX, 10),
+        icon: None,
+        title: [0, 0],
+        lines: Vec::new(),
+        entry: None,
+        secondary_entry: None,
+        choices: Vec::new(),
+        buttons: vec![
+            Rect::new(i32::MAX - 5, i32::MAX - 2, i32::MAX, 33),
+            Rect::new(i32::MIN, i32::MIN, i32::MAX, i32::MAX),
+            Rect::new(-50, 0, 100, 33),
+        ],
+    };
+    draw(
+        &mut frame,
+        &art,
+        &message("", 3),
+        &layout,
+        Some([i32::MAX, i32::MAX]),
+    );
+    assert_eq!(frame.pixel(10, 10), Some([255, 255, 255]));
+}
+
+#[test]
+fn labels_count_from_one() {
+    let labels = Labels::new(vec!["OK".into(), "Cancel".into()]);
+    assert_eq!(labels.get(1), "OK");
+    assert_eq!(labels.get(0), MISSING);
+    assert_eq!(labels.get(9), MISSING);
+}
+
+#[test]
+fn a_press_answers_with_the_button_under_it() {
+    let layout = Layout {
+        caller: 15,
+        rect: Rect::new(0, 0, 300, 200),
+        icon: None,
+        title: [0, 0],
+        lines: Vec::new(),
+        entry: None,
+        secondary_entry: None,
+        choices: Vec::new(),
+        buttons: vec![Rect::new(10, 150, 100, 33), Rect::new(128, 150, 100, 33)],
+    };
+    assert_eq!(
+        press(&layout, [130, 160]),
+        Some(Command::AnswerDialog {
+            caller: 15,
+            button: 1
+        })
+    );
+    assert_eq!(press(&layout, [5, 5]), None);
+}
