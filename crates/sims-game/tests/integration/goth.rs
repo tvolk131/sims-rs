@@ -9838,15 +9838,15 @@ fn build_mode_walls_floors_wallpaper_doors_windows_and_undo_redo() {
         assert!(!unbuildable_l2.valid);
 
         // P2 #4: Floor planner rejects pool/water tiles, and wall planner rejects
-        // diagonal walls over pool/water and cardinal walls between two pool/water
-        // tiles (`0x4957ad..0x4957e6`), while permitting a cardinal wall along a
-        // dry-land / pool edge (`0x4954af`).
+        // diagonal walls over pool tiles (`0x495592` -> `IsPoolTile` `0x478f76`)
+        // and cardinal walls between two pool tiles (`0x4957b7`/`0x4957ca`),
+        // while permitting a cardinal wall along a dry-land / pool edge (`0x4954af`).
         {
             let mut pool_world = rlot.world().clone();
             let cell = 24 * 64 + 38;
             let west_cell = 23 * 64 + 38;
+            // Set pool array (`Arry 9`) only — not pond (`Arry 10`) — to verify `0x478f76`.
             pool_world.arrays.get_mut(&9).unwrap().data[cell] = 0;
-            pool_world.arrays.get_mut(&10).unwrap().data[cell] = 0;
             let edge_wall = plan_wall_drag(
                 &pool_world,
                 [24, 38],
@@ -9881,14 +9881,10 @@ fn build_mode_walls_floors_wallpaper_doors_windows_and_undo_redo() {
             );
             assert!(
                 !diag_pool_wall.valid,
-                "diagonal wall across pool/water tile must be rejected"
+                "diagonal wall across pool tile must be rejected (`0x495592`)"
             );
-            assert!(
-                !pool_floor.valid,
-                "floor planner must reject pool/water tile"
-            );
+            assert!(!pool_floor.valid, "floor planner must reject pool tile");
             pool_world.arrays.get_mut(&9).unwrap().data[west_cell] = 0;
-            pool_world.arrays.get_mut(&10).unwrap().data[west_cell] = 0;
             let between_pool_wall = plan_wall_drag(
                 &pool_world,
                 [24, 38],
@@ -9900,7 +9896,24 @@ fn build_mode_walls_floors_wallpaper_doors_windows_and_undo_redo() {
             );
             assert!(
                 !between_pool_wall.valid,
-                "cardinal wall between two pool/water tiles must be rejected (`0x4957ad`)"
+                "cardinal wall between two pool tiles must be rejected (`0x4957ad`)"
+            );
+            // Pond-only tile (`Arry 10 = 0`, `Arry 9 = 0xff`) still rejects floor lay.
+            let mut pond_world = rlot.world().clone();
+            pond_world.arrays.get_mut(&10).unwrap().data[cell] = 0;
+            assert!(
+                !plan_floor_edit(
+                    &pond_world,
+                    [24, 38],
+                    [24, 38],
+                    1,
+                    1,
+                    FloorDragMode::Lay,
+                    &prices,
+                    None,
+                )
+                .valid,
+                "floor planner must reject pond water tile"
             );
         }
 
@@ -10039,8 +10052,26 @@ fn build_mode_walls_floors_wallpaper_doors_windows_and_undo_redo() {
                     .unwrap()
                     .is_some()
             );
-            // Mark tile [22, 38] as pool (unbuildable for laying, still removable).
+            // Native `cNewFloorTool` (`0x488d18`) runs `CanLayFloor` (`0x48913d`,
+            // which rejects pool tiles at `0x4891c3`) before both laying and
+            // removing split halves, so marking [22, 38] as pool refuses removal
+            // until the pool flag is cleared.
             diag_world.arrays.get_mut(&9).unwrap().data[22 * 64 + 38] = 0;
+            let rem_pool = plan_floor_edit(
+                &diag_world,
+                [22, 38],
+                [22, 38],
+                1,
+                0,
+                FloorDragMode::Remove,
+                &prices,
+                Some(0),
+            );
+            assert!(
+                !rem_pool.valid,
+                "1.91 CanLayFloor pre-check (`0x488d18` -> `0x4891c3`) must reject floor removal on pool tile"
+            );
+            diag_world.arrays.get_mut(&9).unwrap().data[22 * 64 + 38] = 0xff;
             let rem0 = plan_floor_edit(
                 &diag_world,
                 [22, 38],
@@ -10052,12 +10083,13 @@ fn build_mode_walls_floors_wallpaper_doors_windows_and_undo_redo() {
                 Some(0),
             );
             assert!(rem0.valid);
+            assert_eq!(rem0.net_cost, 0);
             assert!(
                 interp
                     .build_commit_floor(&mut diag_world, &rem0)
                     .unwrap()
                     .is_some(),
-                "half-tile floor removal must succeed on unbuildable diagonal tile"
+                "half-tile floor removal must succeed on dry buildable diagonal tile"
             );
         }
 

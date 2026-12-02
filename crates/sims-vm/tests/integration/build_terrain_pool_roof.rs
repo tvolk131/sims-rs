@@ -1711,8 +1711,8 @@ fn build_parity_locked_tiles_sloped_fences_upper_perimeter_and_wall_object_block
         "rotated object must block its South edge (`(14, 7) WALL_NORTH`)"
     );
 
-    // 6. In-use object (`data[62] > 0`, `0x496ea8..0x496f4b`) blocks adjacent
-    //    cardinal walls even when `data[13]` has no forbid bits.
+    // 6. In-use object (`data[62] > 0`, `0x496ea8..0x496f4b`) AND multipart
+    //    sibling in-use (`0x496ee0..0x496eff`) block adjacent cardinal walls.
     world.objects.get_mut(&102).unwrap().data[13] = 0;
     world.objects.get_mut(&102).unwrap().data[62] = 1;
     assert!(
@@ -1729,6 +1729,35 @@ fn build_parity_locked_tiles_sloped_fences_upper_perimeter_and_wall_object_block
         "in-use object (data[62] > 0) must block adjacent cardinal wall"
     );
     world.objects.get_mut(&102).unwrap().data[62] = 0;
+    // Place a multipart sibling on a THIRD tile (14, 8) and mark the sibling in use.
+    place_dummy_object(&mut world, 103, [14, 8], 1);
+    world.objects.get_mut(&102).unwrap().multipart =
+        Some(Box::new(sims_formats::saved_objects::Multipart {
+            offset: [0, 0, 0],
+            group: [0, 0, 0],
+            parent: 102,
+        }));
+    world.objects.get_mut(&103).unwrap().multipart =
+        Some(Box::new(sims_formats::saved_objects::Multipart {
+            offset: [0, 2, 0],
+            group: [0, 0, 0],
+            parent: 102,
+        }));
+    world.objects.get_mut(&103).unwrap().data[62] = 1;
+    assert!(
+        !plan_wall_drag(
+            &world,
+            [14, 6],
+            [15, 6],
+            1,
+            WallStyle::Standard,
+            WallDragMode::Build,
+            &prices
+        )
+        .valid,
+        "in-use multipart sibling on a third tile must block cardinal wall (`0x496ee0`)"
+    );
+    world.objects.get_mut(&103).unwrap().data[62] = 0;
     assert!(
         plan_wall_drag(
             &world,
@@ -1742,6 +1771,139 @@ fn build_parity_locked_tiles_sloped_fences_upper_perimeter_and_wall_object_block
         .valid,
         "clearing in-use count allows adjacent cardinal wall again"
     );
+
+    // 7. Lot-border neighbor bounds (`0x496dcb..0x496dee`): cardinal wall at
+    //    `x == 1` (`WALL_WEST`) or `y == 1` (`WALL_NORTH`) has neighbor at `0`
+    //    (outside editable bounds) and must refuse even if tile 0 is unlocked.
+    assert!(
+        !plan_wall_drag(
+            &world,
+            [1, 5],
+            [1, 6],
+            1,
+            WallStyle::Standard,
+            WallDragMode::Build,
+            &prices
+        )
+        .valid,
+        "WEST wall at x == 1 must refuse because neighbor x == 0 is out of editable bounds"
+    );
+    assert!(
+        !plan_wall_drag(
+            &world,
+            [5, 1],
+            [6, 1],
+            1,
+            WallStyle::Standard,
+            WallDragMode::Build,
+            &prices
+        )
+        .valid,
+        "NORTH wall at y == 1 must refuse because neighbor y == 0 is out of editable bounds"
+    );
+
+    // 8. Upper-level standard wall refuses sloped owner even when cardinal
+    //    neighbor is flat and has upper support (`0x49533d..0x495364`).
+    //    Raise corner (7, 4) -> wait: raise a separate flat room on (4..6, 14..16)
+    //    and slope tile (6, 14) on the East perimeter.
+    let slope_room = plan_wall_drag(
+        &world,
+        [4, 14],
+        [6, 16],
+        1,
+        WallStyle::Standard,
+        WallDragMode::RoomBox,
+        &prices,
+    );
+    interp
+        .build_commit_wall(&mut world, &slope_room)
+        .unwrap()
+        .unwrap();
+    // Slope outer NE corner of tile (6, 14) (`Arry 0` corner index 2 = NE of (6, 14),
+    // shared with NW of (7, 14)) so tile (6, 14) (East perimeter) is sloped while
+    // interior tile (5, 14) remains flat and supported!
+    world.arrays.get_mut(&0).unwrap().data[cell(6, 14) * 4 + 2] = 1;
+    world.arrays.get_mut(&0).unwrap().data[cell(7, 14) * 4 + 1] = 1;
+    assert!(
+        !plan_wall_drag(
+            &world,
+            [6, 14],
+            [6, 15],
+            2,
+            WallStyle::Standard,
+            WallDragMode::Build,
+            &prices
+        )
+        .valid,
+        "upper-level standard wall on sloped owner must refuse (`0x49533d`)"
+    );
+
+    // 9. Cardinal wall demolition refuses when an ordinary non-portal object
+    //    on either side requires that edge (`0x49512f..0x49531c`), and live
+    //    `build_commit_wall` rejects stale demolition plans after a lock or
+    //    wall-dependent object appears.
+    let demo_wall = plan_wall_drag(
+        &world,
+        [14, 6],
+        [15, 6],
+        1,
+        WallStyle::Standard,
+        WallDragMode::Build,
+        &prices,
+    );
+    interp
+        .build_commit_wall(&mut world, &demo_wall)
+        .unwrap()
+        .unwrap();
+    // Pre-plan a valid demolition BEFORE placing a wall-requiring object.
+    let stale_demo = plan_wall_drag(
+        &world,
+        [14, 6],
+        [15, 6],
+        1,
+        WallStyle::Standard,
+        WallDragMode::Demolish,
+        &prices,
+    );
+    assert!(stale_demo.valid);
+    // Ordinary non-portal object 102 on (14, 6) facing North (`0`) requiring North wall (`0x0001`).
+    world.objects.get_mut(&102).unwrap().data[1] = 0;
+    world.objects.get_mut(&102).unwrap().data[13] = 0x0001;
+    assert!(
+        !plan_wall_drag(
+            &world,
+            [14, 6],
+            [15, 6],
+            1,
+            WallStyle::Standard,
+            WallDragMode::Demolish,
+            &prices
+        )
+        .valid,
+        "cardinal wall demolition must refuse when ordinary furniture requires that edge"
+    );
+    assert!(
+        interp
+            .build_commit_wall(&mut world, &stale_demo)
+            .unwrap()
+            .is_none(),
+        "live build_commit_wall must reject stale demolition after wall-requiring object appears"
+    );
+    assert!(
+        world.objects.contains_key(&102),
+        "refused demolition must NOT sell ordinary furniture"
+    );
+    world.objects.get_mut(&102).unwrap().data[13] = 0;
+    // Locking the tile must also reject the stale demolition plan on live commit.
+    world.arrays.get_mut(&8).unwrap().data[cell(14, 6)] |= FLAG_LOCKED;
+    assert!(
+        interp
+            .build_commit_wall(&mut world, &stale_demo)
+            .unwrap()
+            .is_none(),
+        "live build_commit_wall must reject stale demolition after tile becomes locked"
+    );
+    world.arrays.get_mut(&8).unwrap().data[cell(14, 6)] &= !FLAG_LOCKED;
 }
 
 #[test]
@@ -1754,10 +1916,10 @@ fn build_parity_floor_object_flags_split_removal_exterior_wallpaper_and_pool_swi
     let tool_prices = ToolPrices::default();
     let mut world = synthetic_world(20, 5000, 0);
 
-    // 1. Floor lay/remove object `data[42]` guards (`0x48921d`, `0x4892e4`).
-    //    Object without `0x0001` blocks laying floor; contained object (`data[2] != 0`) does not.
+    // 1. Floor lay/remove object `data[42]` guards (`0x488d18`, `0x489007`, `0x43f379`).
+    //    `cTileObjectIterator` visits BOTH root and slot-contained objects (`data[2] != 0`).
     place_dummy_object(&mut world, 201, [5, 5], 1);
-    world.objects.get_mut(&201).unwrap().data[42] = 0x0002; // bare ground only, no floor
+    world.objects.get_mut(&201).unwrap().data[42] = 0x0002; // bare ground only, no 0x0001
     assert!(
         !plan_floor_edit(
             &world,
@@ -1774,9 +1936,25 @@ fn build_parity_floor_object_flags_split_removal_exterior_wallpaper_and_pool_swi
     );
     // Allow floor lay (`0x0001`), forbid floor remove (`!0x0002`).
     world.objects.get_mut(&201).unwrap().data[42] = 0x0001;
-    // Also place a contained surface child with `data[42] == 0`: must NOT block.
+    // A contained surface child with `data[42] == 0` MUST block (`0x43f379` walks slots).
     place_dummy_object(&mut world, 202, [5, 5], 1);
     world.objects.get_mut(&202).unwrap().data[2] = 201;
+    world.objects.get_mut(&202).unwrap().data[42] = 0;
+    assert!(
+        !plan_floor_edit(
+            &world,
+            [5, 5],
+            [5, 5],
+            1,
+            1,
+            FloorDragMode::Lay,
+            &prices,
+            None
+        )
+        .valid,
+        "contained slot child lacking data[42] & 0x0001 must block floor lay (`0x43f379`)"
+    );
+    world.objects.get_mut(&202).unwrap().data[42] = 0x0003;
     let lay_ok = plan_floor_edit(
         &world,
         [5, 5],
@@ -1804,8 +1982,26 @@ fn build_parity_floor_object_flags_split_removal_exterior_wallpaper_and_pool_swi
             None
         )
         .valid,
-        "object lacking data[42] & 0x0002 must block removing floor on level 1"
+        "object lacking data[42] & 0x0002 must block whole-tile floor removal on level 1"
     );
+    // Native `0x488d18`: whole-tile removal ALSO requires `0x0001` (`CanLayFloor`),
+    // so an object carrying ONLY `0x0002` must refuse whole-tile removal!
+    world.objects.get_mut(&201).unwrap().data[42] = 0x0002;
+    assert!(
+        !plan_floor_edit(
+            &world,
+            [5, 5],
+            [5, 5],
+            1,
+            0,
+            FloorDragMode::Remove,
+            &prices,
+            None
+        )
+        .valid,
+        "object with only 0x0002 (lacking 0x0001) must refuse whole-tile floor removal (`0x488d18`)"
+    );
+    world.objects.get_mut(&201).unwrap().data[42] = 0x0003;
 
     // Build a 2x2 room so level 2 has support at (4, 4), lay L2 floor, and test `0x0200`.
     let room_box = plan_wall_drag(
@@ -1866,7 +2062,8 @@ fn build_parity_floor_object_flags_split_removal_exterior_wallpaper_and_pool_swi
         .valid
     );
 
-    // 2. Split-diagonal half removal yields `$0` refund (`0x488e2f`).
+    // 2. Split-diagonal half removal yields `$0` refund (`0x488e2f`) AND bypasses
+    //    `CanRemoveFloor` (`0x0002`), requiring only `CanLayFloor` (`0x0001`).
     let diag = plan_wall_drag(
         &world,
         [10, 4],
@@ -1895,6 +2092,8 @@ fn build_parity_floor_object_flags_split_removal_exterior_wallpaper_and_pool_swi
         .build_commit_floor(&mut world, &split_lay)
         .unwrap()
         .unwrap();
+    place_dummy_object(&mut world, 204, [10, 4], 1);
+    world.objects.get_mut(&204).unwrap().data[42] = 0x0001; // ONLY 0x0001, no 0x0002
     let split_rem = plan_floor_edit(
         &world,
         [10, 4],
@@ -1905,11 +2104,21 @@ fn build_parity_floor_object_flags_split_removal_exterior_wallpaper_and_pool_swi
         &prices,
         Some(0),
     );
-    assert!(split_rem.valid);
+    assert!(
+        split_rem.valid,
+        "split-half removal with 0x0001-only object must succeed (`0x488d18` -> `0x488e2f`)"
+    );
     assert_eq!(
         split_rem.net_cost, 0,
         "1.91 split-half floor removal (`0x488e2f`) yields $0 refund"
     );
+    assert!(
+        interp
+            .build_commit_floor(&mut world, &split_rem)
+            .unwrap()
+            .is_some()
+    );
+    world.objects.remove(&204);
 
     // 3. Exterior `Shift` room-fill wallpaper (`0x48a933..0x48ad67`) paints ALL
     //    exterior faces of the 2x2 room (8 faces) plus both faces of the
@@ -1934,8 +2143,79 @@ fn build_parity_floor_object_flags_split_removal_exterior_wallpaper_and_pool_swi
         "Shift-clicking an exterior wall must wallpaper all exterior room faces"
     );
 
-    // 4. Pool demolition refused when ANY person is assigned to that pool room
-    //    (`0x49000b..0x490085`), even if the swimmer stands on another pool tile!
+    // 3B. Enclosing diagonal wall (`0x48ab9c..0x48ac42`): construct a chamfered
+    //     2x2 room covering (7,7), (8,7), (7,8) with `WALL_DESCENDING` on (8,8)
+    //     (`[9,8]->[8,9]`). NW triangle (`triangle == 4`, geometric `side == 0`)
+    //     is INDOORS and SE triangle (`triangle == 2`, geometric `side == 1`) is
+    //     OUTDOORS. Outdoor flood reaches SE (`triangle == 2`) FIRST, so
+    //     `rooms.halves[0]` is geometric side 1 while `rooms.halves[1]` is side 0!
+    for (a, b) in [
+        ([7, 7], [9, 7]),
+        ([7, 7], [7, 9]),
+        ([9, 7], [9, 8]),
+        ([7, 9], [8, 9]),
+        ([9, 8], [8, 9]),
+    ] {
+        let seg = plan_wall_drag(
+            &world,
+            a,
+            b,
+            1,
+            WallStyle::Standard,
+            WallDragMode::Build,
+            &prices,
+        );
+        interp.build_commit_wall(&mut world, &seg).unwrap().unwrap();
+    }
+    let halves = world.rooms.halves[&[1, 8, 8]];
+    assert_eq!(
+        halves[0].triangle, 2,
+        "outdoor flood must populate halves[0] with SE triangle 2 (geometric side 1)"
+    );
+    assert_eq!(
+        halves[1].triangle, 4,
+        "indoor room must populate halves[1] with NW triangle 4 (geometric side 0)"
+    );
+    // Shift-clicking geometric side 0 (NW interior) must paint ONLY the 7 interior
+    // faces of the chamfered room, including DESCENDING side 0 and NOT side 1!
+    let inner_diag_fill = sims_vm::plan_wallpaper_edit(
+        &world,
+        &[sims_vm::WallFace {
+            tile: [8, 8],
+            bit: sims_vm::WALL_DESCENDING,
+            side: 0,
+        }],
+        1,
+        1,
+        sims_vm::WallpaperDragMode::RoomFillApply,
+        &prices,
+    );
+    assert!(inner_diag_fill.valid);
+    assert_eq!(
+        inner_diag_fill.changed_faces.len(),
+        7,
+        "Shift-clicking interior geometric side 0 must fill only the 7 interior chamfered faces"
+    );
+    assert!(
+        inner_diag_fill.changed_faces.contains(&sims_vm::WallFace {
+            tile: [8, 8],
+            bit: sims_vm::WALL_DESCENDING,
+            side: 0,
+        }),
+        "interior fill must paint geometric side 0, not side 1"
+    );
+    assert!(
+        !inner_diag_fill.changed_faces.contains(&sims_vm::WallFace {
+            tile: [8, 8],
+            bit: sims_vm::WALL_DESCENDING,
+            side: 1,
+        }),
+        "interior fill must not paint exterior geometric side 1"
+    );
+
+    // 4. Pool demolition refused when ANY registered person (`world.people`) is
+    //    assigned to that pool room (`0x49000b..0x490085`), enforced on BOTH
+    //    planning and live `build_commit_pool`!
     let pool = plan_pool_edit(&world, [12, 12], [13, 13], PoolMode::Dig, &tool_prices);
     interp
         .build_commit_pool(&mut world, &pool)
@@ -1943,6 +2223,10 @@ fn build_parity_floor_object_flags_split_removal_exterior_wallpaper_and_pool_swi
         .unwrap();
     let pool_room_id = world.rooms.map[0][cell(12, 12)];
     assert!(world.rooms.rooms[&pool_room_id].pool);
+    // Pre-plan a valid demolition BEFORE the swimmer enters the pool room.
+    let stale_demo = plan_pool_edit(&world, [13, 13], [13, 13], PoolMode::Demolish, &tool_prices);
+    assert!(stale_demo.valid && stale_demo.net_cost == -60);
+
     place_dummy_object(&mut world, 300, [12, 12], 1);
     let swimmer = world.objects.get_mut(&300).unwrap();
     let empty_interaction = sims_formats::saved_objects::Interaction {
@@ -1977,14 +2261,28 @@ fn build_parity_floor_object_flags_split_removal_exterior_wallpaper_and_pool_swi
         motive_deltas: Vec::new(),
     }));
     swimmer.data[29] = pool_room_id;
+    world.people.push(300);
     // Try demolishing tile (13, 13) — swimmer is on (12, 12) in the SAME pool room!
     let demo_blocked = plan_pool_edit(&world, [13, 13], [13, 13], PoolMode::Demolish, &tool_prices);
     assert!(
         !demo_blocked.valid,
-        "pool demolition must refuse while a Sim is in the pool room"
+        "pool demolition planner must refuse while a registered Sim is in the pool room"
     );
-    // Once swimmer leaves the pool room, demolition succeeds.
+    assert!(
+        interp
+            .build_commit_pool(&mut world, &stale_demo)
+            .unwrap()
+            .is_none(),
+        "live build_commit_pool must refuse stale demolition once a swimmer enters the pool"
+    );
+    // Once swimmer leaves the pool room, demolition planning & commit succeed.
     world.objects.get_mut(&300).unwrap().data[29] = 0;
     let demo_ok = plan_pool_edit(&world, [13, 13], [13, 13], PoolMode::Demolish, &tool_prices);
     assert!(demo_ok.valid && demo_ok.net_cost == -60);
+    assert!(
+        interp
+            .build_commit_pool(&mut world, &demo_ok)
+            .unwrap()
+            .is_some()
+    );
 }

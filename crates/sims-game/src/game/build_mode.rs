@@ -952,8 +952,9 @@ impl Game {
                         self.world_sound_rev = self.world_sound_rev.wrapping_add(1);
                         self.wall_cursor = Some(cur);
                     }
-                    let computed = sims_vm::plan_wall_drag(
+                    let computed = sims_vm::plan_wall_drag_with_catalog(
                         self.lot.world(),
+                        Some(self.lot.catalog()),
                         *start_corner,
                         *end_corner,
                         level,
