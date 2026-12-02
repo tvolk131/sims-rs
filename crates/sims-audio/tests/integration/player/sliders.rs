@@ -140,17 +140,19 @@ fn kinds_37_38_39_map_slider_steps_to_groups_and_ambience() {
     play(&mut player, "fx5");
 
     // Out-of-range HOT event steps report faults without changing state.
+    // A field starting `-` is an equate, 0 when there is none (0x571161):
+    // `-1` and `-2` set step 0.
     for bad in ["fx_bad", "fx_neg", "mus_bad", "vox_bad"] {
         play(&mut player, bad);
     }
-    assert_eq!(player.faults.len(), 4, "{:?}", player.faults);
+    assert_eq!(player.faults.len(), 2, "{:?}", player.faults);
     assert_eq!(
         (
             player.fx_volume_step(),
             player.music_volume_step(),
             player.vox_volume_step()
         ),
-        (5, 3, 7)
+        (0, 3, 0)
     );
 
     // Direct host methods clamp steps above 10 to 10.

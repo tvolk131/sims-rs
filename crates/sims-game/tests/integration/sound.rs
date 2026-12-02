@@ -6,7 +6,6 @@ use sims_audio::player::RATE;
 use sims_game::sound::{Input, Mixer};
 use sims_game::view::Move;
 use sims_render::Walls;
-use sims_ui::command::Speed;
 use std::sync::Arc;
 
 #[test]
@@ -19,7 +18,7 @@ fn an_event_plays_and_the_inputs_are_taken() {
     // Quiet before anything plays.
     assert!(mixer.render(512).iter().all(|&s| s == 0));
     mixer.input(Input::Hour(12));
-    mixer.input(Input::Speed(Speed::Normal));
+    mixer.input(Input::Speed(sims_sim::speed::NORMAL));
     mixer.input(Input::Events(vec![SoundEvent::Play {
         object: 1,
         name: "Phone_ring".into(),
@@ -168,7 +167,7 @@ fn pausing_the_lot_pauses_live_ambience_and_night_loop() {
     // forwards Pause then Unpause.
     game.toggle_pause();
     feed.update(&mut game, |input| mixer.input(input));
-    game.set_speed(Speed::Fast);
+    game.set_speed(sims_ui::command::Speed::Fast);
     assert!(!game.paused());
     sent.clear();
     feed.update(&mut game, |input| {
@@ -469,7 +468,7 @@ fn the_goths_sounds_play() {
     game.apply(Move::Walls(Walls::Down));
     assert_eq!(game.shot(), shot);
     let mut mixer = Mixer::open(&install).expect("the sound files");
-    mixer.input(Input::Speed(Speed::Normal));
+    mixer.input(Input::Speed(sims_sim::speed::NORMAL));
     let (mut played, mut loud, mut faults) = (Vec::new(), 0, Vec::new());
     // A second of the lot, then a second of its sound, as the window does;
     // the camera scrolls a little each second, so every track is placed

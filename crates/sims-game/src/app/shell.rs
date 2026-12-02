@@ -149,7 +149,7 @@ impl App {
         }
     }
 
-    fn current_lot_generation(&self) -> (u64, u64) {
+    pub(super) fn current_lot_generation(&self) -> (u64, u64) {
         match &self.session {
             Session::Starting(_) => (0, 0),
             Session::Standalone { game, .. } => (0, game.restore_generation()),
@@ -160,14 +160,32 @@ impl App {
         }
     }
 
+    /// Whether the lot change from what the window last saw to
+    /// `screen_now` and `lot_gen` is an F9 restore. That goes through the
+    /// lot clear (0x44279a), which stops each object's sounds (kind 23),
+    /// not every sound: the game or shell queued those stops itself
+    /// ([`Game::lot_clear_stops`]), so the window sends no `StopAll`.
+    pub(super) fn restored_in_place(&self, screen_now: ScreenKind, lot_gen: (u64, u64)) -> bool {
+        screen_now == self.last_screen
+            && match &self.session {
+                Session::Starting(_) => false,
+                Session::Standalone { game, .. } => game.restored_in_place(),
+                Session::Shell(shell) if lot_gen.0 == self.last_lot_generation.0 => {
+                    shell.game().is_some_and(Game::restored_in_place)
+                }
+                Session::Shell(shell) => shell.restored_in_place(),
+            }
+    }
+
     pub(super) fn drain_shell_audio(&mut self) {
         let screen_now = self.session.screen_kind();
         let lot_gen = self.current_lot_generation();
         if screen_now != self.last_screen || lot_gen != self.last_lot_generation {
             let was_lot = self.last_screen == ScreenKind::Lot;
+            let in_place = self.restored_in_place(screen_now, lot_gen);
             self.last_screen = screen_now;
             self.last_lot_generation = lot_gen;
-            if was_lot {
+            if was_lot && !in_place {
                 self.send_sound(sound::Input::Events(vec![sims_audio::SoundEvent::StopAll]));
             }
             self.sound_feed.reset_for_lot();

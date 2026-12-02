@@ -706,8 +706,10 @@ impl Game {
     ///
     /// While a dialog waits for the player, no time is owed: the game
     /// waits, as the original does, and the idle loop's speed is not set
-    /// (the lot takes nothing between ticks then; **unverified** whether
-    /// the original's idle loop sets it while its dialog is up).
+    /// (the lot takes nothing between ticks then). *(code)* Nor does the
+    /// original's: a dialog shown from a tick (0x4f6b95) sets the game's
+    /// hold (0x4d3d98, +0x119), and the dialog's idle pass (0x4d1a90)
+    /// skips the idle loop (0x46d9d6) while it is held.
     ///
     /// Each call is a pass of the original's idle loop, so it first sets
     /// the idle loop's own speed ([`Lot::idle_speed`]), whether a tick is
@@ -715,10 +717,15 @@ impl Game {
     /// stands. The same check runs again before each tick owed. Whenever
     /// it calls the setter, even for the speed the game already has, the
     /// time owed starts again and no more ticks run in this call, as the
-    /// setter restarts the original's clocks. The original may then run
-    /// an update at once, when its second clock (`0x4732de`) is ready
-    /// (`0x46da1b`); here the next tick waits a period of the new speed
-    /// (**unverified**, and the window's timing, not the simulation's).
+    /// setter restarts the original's clocks. *(code)* The setter
+    /// (`0x46d697`) restarts only the first of the original's two clocks,
+    /// which then owes one whole period (`0x46da29`); the second
+    /// (`0x4732de`) keeps what it held and only takes the new period
+    /// (`0x46d6f9`). So the original runs an update at once in that pass
+    /// when the second clock already holds a period of the new speed;
+    /// here the next tick waits a period of the new speed. That is the
+    /// window's timing, not the simulation's, and depends on how long the
+    /// original's passes take.
     pub fn advance(&mut self, elapsed_us: u64) -> u32 {
         self.advance_while(elapsed_us, elapsed_us, |_| true).0
     }

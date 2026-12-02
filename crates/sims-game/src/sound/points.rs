@@ -230,11 +230,18 @@ pub fn fine_point_with_heights(
     ]
 }
 
-/// The sound scripts' speed register for the game's speed (unverified).
-pub fn speed_register(speed: Speed) -> i32 {
-    match speed {
-        Speed::Normal => 1,
-        Speed::Fast => 2,
-        Speed::Ultra => 3,
+/// The value the sound scripts' speed register (`SimSpeed`, 100) takes
+/// for the game's speed `level` (global 16): 0 up to 800, 1 up to 960 and
+/// 2 above. The original's sound event handler buckets the speed so
+/// (0x573686..0x5736a0) before it sets the register (0x5736a9 →
+/// 0x57cd9b): 0 at normal speed (760), 1 at fast (924), 2 at ultra (994)
+/// and at the idle loop's 1000.
+pub fn speed_register(level: i16) -> i32 {
+    if level > 960 {
+        2
+    } else if level > 800 {
+        1
+    } else {
+        0
     }
 }

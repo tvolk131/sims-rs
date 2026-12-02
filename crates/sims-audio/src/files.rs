@@ -8,11 +8,19 @@
 //! members are entries of the directory the archive is in, so that file's
 //! path is `SoundData\Phone\Phone_Ring.XA`.
 //!
-//! Paths compare ignoring ASCII case, with `/` and `\` alike. A loose file
-//! replaces an archive member with the same path, and of two members with
-//! one path the first listed is kept, as in `sims_content::Index`. That
-//! the sound manager resolves paths through the same rules is
-//! **unverified**.
+//! *(code)* The sound decoders open a file through the original's file
+//! system layer (0x5b94ae), and these rules are its:
+//!
+//! - A path is compared in lower case with `/` read as `\` (0x5b983d).
+//! - An archive member wins over a loose file with the same path: the
+//!   member map is looked up first (0x5b9cfd, 0x5b9d77) and the file on
+//!   disk is opened only when no member has the path (0x5be949). (The
+//!   object scan, `sims_content::Index`, lets a loose file win; the sound
+//!   files do not.)
+//! - Of two members with one path, the archive mounted first keeps it
+//!   (0x5ba062). Archives are listed here in name order; which order the
+//!   original mounts them in is not settled, but every path two archives
+//!   share in the install has the same bytes in both.
 
 use crate::{Error, Result};
 use sims_formats::far;
@@ -320,8 +328,9 @@ impl SoundFiles {
         Ok(files)
     }
 
-    /// Adds a file. A loose file replaces a member; otherwise the first
-    /// entry with a path is kept.
+    /// Adds a file. An archive member replaces a loose file (0x5b94ae
+    /// looks members up first); otherwise the first entry with a path is
+    /// kept.
     pub fn insert(&mut self, entry: Entry) {
         let key = key(&entry.path);
         match self.files.get_mut(&key) {
@@ -329,9 +338,9 @@ impl SoundFiles {
                 self.files.insert(key, entry);
             }
             Some(old) => {
-                let loose = matches!(entry.source, Source::Loose(_));
-                let old_loose = matches!(old.source, Source::Loose(_));
-                if loose && !old_loose {
+                let member = matches!(entry.source, Source::Member { .. });
+                let old_member = matches!(old.source, Source::Member { .. });
+                if member && !old_member {
                     let old = std::mem::replace(old, entry);
                     self.shadowed.push(old);
                 } else {
@@ -349,6 +358,20 @@ impl SoundFiles {
     /// Every file, in key order.
     pub fn iter(&self) -> impl Iterator<Item = &Entry> {
         self.files.values()
+    }
+
+    /// Every file on disk, in key order, including those an archive
+    /// member shadows: what a directory listing finds. (Opening one by
+    /// its path still reads the member, [`SoundFiles::get`].) Of two
+    /// with one key, the first listed is kept.
+    pub fn loose(&self) -> Vec<&Entry> {
+        let mut by_key: BTreeMap<String, &Entry> = BTreeMap::new();
+        for entry in self.files.values().chain(&self.shadowed) {
+            if matches!(entry.source, Source::Loose(_)) {
+                by_key.entry(key(&entry.path)).or_insert(entry);
+            }
+        }
+        by_key.into_values().collect()
     }
 
     pub fn len(&self) -> usize {

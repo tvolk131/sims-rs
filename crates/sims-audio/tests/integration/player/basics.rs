@@ -653,18 +653,17 @@ fn interpolating_between_full_scale_samples_does_not_overflow() {
 
 #[test]
 fn unported_instructions_are_faults() {
-    // test1 to test4 take no operand; seqgroup_wait takes one register,
-    // the group instructions three. A seqgroup instruction whose register
-    // is 0 is an error, as in the original.
-    let cases: [(&[u8], &str); 8] = [
+    // test1 to test4 take no operand. A seqgroup instruction whose
+    // register is 0 is an error, as in the original; so are the illegal
+    // instructions (0x57f3f4).
+    let cases: [(&[u8], &str); 7] = [
         (&[58], "test1 is not supported"),
         (&[59], "test2 is not supported"),
         (&[60], "test3 is not supported"),
         (&[61], "test4 is not supported"),
-        (&[70, 5], "seqgroup_wait is not supported"),
-        (&[29, 5, 6, 7], "add_to_group is not supported"),
-        (&[30, 5, 6, 7], "remove_from_group is not supported"),
         (&[SEQGROUP_KILL, 0], "seqgroup_kill: bad register"),
+        (&[52, 5], "push is not supported"),
+        (&[10, 0, 1, 0, 0], "callentrypoint is not supported"),
     ];
     for (code, message) in cases {
         let mut routine = code.to_vec();
@@ -678,6 +677,74 @@ fn unported_instructions_are_faults() {
         assert_eq!(out, [0; 4]);
         assert!(player.is_idle());
     }
+}
+
+#[test]
+fn group_instructions_do_nothing() {
+    // add_to_group, remove_from_group and seqgroup_wait have no operands
+    // and go on to the next instruction (0x57f408).
+    for op in [29u8, 30, 70] {
+        let mut routine = vec![op];
+        routine.extend([NOTE_ON_V1[0], NOTE_ON_V1[1], WAIT_SAMP, END]);
+        let mut player = Player::new(vec![module(&[&routine], 1)], samples(), 1);
+        play(&mut player, "e0");
+        let out = player.render(4, &NoSources);
+        assert!(player.faults.is_empty(), "{op}: {:?}", player.faults);
+        assert_ne!(out, [0; 4], "{op}");
+    }
+}
+
+#[test]
+fn max_writes_the_smaller_and_min_the_larger() {
+    // 0x57ed67 (45, `max`) and 0x57ed21 (46, `min`) take a register and
+    // a 4-byte number, and compute the other way round. v1 (5) holds 3:
+    // `max v1, 1` leaves 1; `min v1, 1` leaves 3. Either way v1 then
+    // picks patch v1 to play: a patch of 1 plays, 3 is no patch.
+    for (op, plays) in [(45u8, true), (46, false)] {
+        let mut routine = loadb(5, 3).to_vec();
+        // `set patch, v1` (6, register 50).
+        routine.extend([op, 5, 1, 0, 0, 0, 6, 50, 5]);
+        routine.extend([NOTE_ON_V1[0], NOTE_ON_V1[1], WAIT_SAMP, END]);
+        let mut player = Player::new(vec![module(&[&routine], 1)], samples(), 1);
+        play(&mut player, "e0");
+        let out = player.render(4, &NoSources);
+        assert_eq!(out != [0; 4], plays, "{op}: {:?}", player.faults);
+    }
+}
+
+#[test]
+fn error_and_assert_fade_out_and_kill_even_inside_a_call() {
+    // 0x57edc8: whatever called it, the track ends (no note plays, so at
+    // once). A routine that calls one doing `error` never plays its note.
+    for code in [[27u8, END, 0], [28, 5, END]] {
+        let mut routine = vec![7, 1, 1, 0, 0];
+        routine.extend([NOTE_ON_V1[0], NOTE_ON_V1[1], WAIT_SAMP, END]);
+        let module = module(&[&routine, &code], 1);
+        let mut player = Player::new(vec![module], samples(), 1);
+        play(&mut player, "e0");
+        assert_eq!(player.render(4, &NoSources), [0; 4]);
+        assert!(player.is_idle());
+    }
+}
+
+#[test]
+fn error_with_a_note_playing_keeps_the_callers_frame_for_the_return() {
+    // 0x57edc8 fades a track with a note playing and runs on without
+    // returning, so the routine's own `end` (0x57e3ee) still returns to
+    // its caller, which then plays patch 2 during the fade.
+    let mut caller = vec![7, 1, 1, 0, 0];
+    caller.extend(loadb(50, 2));
+    caller.extend([2, 6, WAIT_SAMP, END]);
+    let mut routine = loadb(50, 1).to_vec();
+    routine.extend([2, 6, 27, END]);
+    let module = module(&[&caller, &routine], 1);
+    let mut player = Player::new(vec![module], samples(), 1);
+    play(&mut player, "e0");
+    let out = player.render_until_idle(20 * TIMER_FRAMES, &NoSources);
+    assert!(player.faults.is_empty(), "{:?}", player.faults);
+    // Patch 1 never goes over 100; patch 2 is in the thousands.
+    assert!(out.iter().any(|&s| s.abs() > 1000));
+    assert!(player.is_idle());
 }
 
 #[test]

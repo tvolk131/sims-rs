@@ -5,6 +5,7 @@ use sims_audio::files::SoundFiles;
 use sims_audio::fsc::Score;
 use sims_audio::hit::{JUMP, Operand};
 use sims_audio::module::Module;
+use sims_audio::registry::Registry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
@@ -12,15 +13,14 @@ fn install() -> Option<PathBuf> {
     crate::common::install("the install sound tables")
 }
 
+/// Which of two copies of a path wins (`sims_audio::files`) cannot
+/// change what is heard: every copy has the winner's bytes.
 #[test]
-fn shadowed_copies_of_the_tables_are_identical() {
+fn shadowed_copies_of_sound_files_are_identical() {
     let Some(root) = install() else { return };
     let files = crate::common::sound_files(&root);
     let mut compared = 0;
     for shadow in &files.shadowed {
-        if !["hit", "hsm", "hot", "fsc"].contains(&shadow.extension().as_str()) {
-            continue;
-        }
         let winner = files.get(&shadow.path).unwrap();
         assert_eq!(
             shadow.read().unwrap(),
@@ -30,16 +30,21 @@ fn shadowed_copies_of_the_tables_are_identical() {
         );
         compared += 1;
     }
-    assert_eq!(compared, 81);
+    assert_eq!(compared, 321);
 }
 
 #[test]
 fn every_sound_module_parses_and_its_references_resolve() {
     let Some(root) = install() else { return };
     let files = crate::common::sound_files(&root);
-    let modules = crate::common::modules(&root);
+    let mut modules = crate::common::modules(&root);
     let names: Vec<&str> = modules.iter().map(|m| m.name.as_str()).collect();
     assert_eq!(names.len(), 27, "{names:?}");
+    // `@name`s resolve as a player resolves them: from every HSM file
+    // loaded so far, in the order the modules load.
+    let mut order: Vec<usize> = (0..modules.len()).collect();
+    order.sort_by_key(|&m| Registry::rank(&modules[m].name));
+    Module::link(&mut modules, &order);
 
     let mut opcodes: BTreeMap<&str, usize> = BTreeMap::new();
     let mut jumps: BTreeMap<&str, usize> = BTreeMap::new();
@@ -140,7 +145,6 @@ fn every_sound_module_parses_and_its_references_resolve() {
                 }
             }
         }
-        *totals.entry("hit list items unread").or_default() += module.hot.hit_list_unread.len();
         for (patch_id, patch) in &module.hot.patches {
             *totals.entry("patches").or_default() += 1;
             if files.get(&patch.path).is_none() {
@@ -196,7 +200,7 @@ fn every_sound_module_parses_and_its_references_resolve() {
         format!("{totals:?}"),
         concat!(
             r#"{"events": 4494, "events of other kinds": 178, "events that play": 4316, "#,
-            r#""hit list items": 19080, "hit list items unread": 6, "hit lists": 6344, "#,
+            r#""hit list items": 19086, "hit list items naming no patch": 4, "hit lists": 6344, "#,
             r#""instructions": 25353, "patches": 17515, "tkd labels": 4363, "tracks": 4316}"#
         )
     );
@@ -204,12 +208,18 @@ fn every_sound_module_parses_and_its_references_resolve() {
     // even names a build machine's drive), events with an empty track,
     // and entry points named by a symbol the module's HSM file does not
     // define (`tkd_Generic` in one download, `tkd_GenericInterrupt` in two
-    // expansion modules; other modules define both).
+    // expansion modules): the symbol map gives them a module loaded
+    // earlier's value, which is none of their own track data. The 4 hit
+    // list items naming no patch are names that `%ld` reads as 0 (three
+    // lists of a name alone and one `111735,<name>,111737`, all in
+    // expansion modules). Two base tracks name
+    // patch symbols no HSM file defines (two of one kitchen sound's):
+    // a missing symbol reads as 0 (0x57d1b2), so they have no patch.
     assert_eq!(
         format!("{gaps:?}"),
         concat!(
             r#"{"event track names no track": 14, "patch file not in the install": 155, "#,
-            r#""track entry names no track data": 10, "track patch names no patch": 4}"#
+            r#""track entry names no track data": 10, "track patch names no patch": 2}"#
         )
     );
     assert_eq!(

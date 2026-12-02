@@ -276,6 +276,7 @@ impl NeighborhoodShell {
             magic_lot_other_cost,
             screen: ActiveScreen::Neighborhood,
             lot_generation: 0,
+            lot_clear_generation: None,
             size: [800, 600],
             canvas: Canvas::new(800, 600, [0, 0, 0]),
             pointer: None,

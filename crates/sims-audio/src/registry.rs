@@ -16,10 +16,16 @@
 //!    to 0x414458): see [`EXPANSION_DIRECTORIES`];
 //! 4. the tables of downloaded objects (0x414477).
 //!
-//! [`Registry::rank`] gives a module's place in that order. Within a
-//! directory, and among the downloads, the original takes the files in
-//! the order the file system lists them, which is **unverified**; here
-//! they go by name.
+//! [`Registry::rank`] gives a module's place in that order. *(code)*
+//! Within a directory the original takes the `*.hit` files in the order
+//! `FindFirstFile`/`FindNextFile` list them, unsorted (0x572470). NTFS
+//! lists names in upper-case order, which for the install's names (two
+//! in `SoundData`, two in `ExpansionPack`, four in
+//! `ExpansionShared\Sound`) is the lower-case name order used here.
+//! The downloads' directories come in the order the game's
+//! content list names them (0x43bdc5, each once, 0x46f874; the loop at
+//! 0x41446c); that list belongs to the content scan and is not ported
+//! here, so the downloads go by name.
 //!
 //! The map is the SGI `hash_map` the original was built with:
 //! - It starts with 193 buckets (0x57c3ff, 0x580a08).

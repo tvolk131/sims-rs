@@ -486,3 +486,93 @@ fn feed_observe_shell_input_tracks_volumes_music_mode_and_stop_all() {
     feed.observe_shell_input(&Input::Events(vec![SoundEvent::StopAll]));
     assert_eq!(feed.music_mode, None);
 }
+
+#[test]
+fn speed_register_buckets_the_speed_as_0x573686_does() {
+    use sims_sim::speed::{FAST, IDLE, NORMAL, ULTRA};
+    for (level, value) in [
+        (0, 0),
+        (NORMAL, 0),
+        (800, 0),
+        (801, 1),
+        (FAST, 1),
+        (960, 1),
+        (961, 2),
+        (ULTRA, 2),
+        (IDLE, 2),
+    ] {
+        assert_eq!(speed_register(level), value, "level {level}");
+    }
+}
+
+#[test]
+fn the_speed_register_is_set_before_the_next_event_not_at_once() {
+    let mut mixer = Mixer::open_pack(&BTreeMap::new());
+    // Globals start at 0 and nothing sets the register until an event.
+    assert_eq!(mixer.speed_global(), 0);
+    mixer.input(Input::Speed(sims_sim::speed::ULTRA));
+    assert_eq!(mixer.speed_global(), 0, "a speed alone sets nothing");
+    mixer.input(Input::Events(Vec::new()));
+    assert_eq!(mixer.speed_global(), 0, "no events, no handler call");
+    mixer.input(Input::Events(vec![SoundEvent::Pause]));
+    assert_eq!(mixer.speed_global(), 2);
+    mixer.input(Input::Speed(sims_sim::speed::FAST));
+    assert_eq!(mixer.speed_global(), 2);
+    // The first hour is not an event; a changed one is (kind 33).
+    mixer.input(Input::Hour(5));
+    assert_eq!(mixer.speed_global(), 2);
+    mixer.input(Input::Hour(6));
+    assert_eq!(mixer.speed_global(), 1);
+    mixer.input(Input::Speed(sims_sim::speed::NORMAL));
+    mixer.input(Input::Camera);
+    assert_eq!(mixer.speed_global(), 0);
+}
+
+#[test]
+fn midnight_runs_no_kind_33() {
+    let mut mixer = Mixer::open_pack(&BTreeMap::new());
+    mixer.input(Input::Hour(23));
+    mixer.input(Input::Speed(sims_sim::speed::ULTRA));
+    // 0x46d3fe: the day's signal (0xdc) replaces the minute's, and its
+    // case sends nothing; so no event, and the register stays unset.
+    mixer.input(Input::Hour(0));
+    assert_eq!(mixer.speed_global(), 0);
+    mixer.input(Input::Hour(1));
+    assert_eq!(mixer.speed_global(), 2);
+}
+
+#[test]
+fn a_floor_change_or_a_resize_is_no_camera_move() {
+    let shot = Shot {
+        origin: [10, 20],
+        zoom: 1,
+        rotation: 0,
+        level: 1,
+        size: [800, 600],
+    };
+    // 0x4cee08 -> 0x4a80c7 sends no kind 33, nor does a size: a resize
+    // recentres the origin on the lot point in the middle.
+    assert!(!shot.moved(&Shot { level: 2, ..shot }));
+    let mut view = crate::view::View::new([800, 600], [512, 512], 0);
+    let before = Shot::of(&view.camera, view.size);
+    view.resize([1024, 768]);
+    let after = Shot::of(&view.camera, view.size);
+    assert_ne!(before.origin, after.origin);
+    assert!(!before.moved(&after));
+    // A scroll in the same frame as the resize still counts.
+    let scrolled = Shot {
+        origin: [after.origin[0] + 8, after.origin[1]],
+        ..after
+    };
+    assert!(before.moved(&scrolled));
+    // A scroll (0x4a8d38), a zoom (0x4ced58) and a turn (0x4a80bb) do.
+    assert!(shot.moved(&Shot {
+        origin: [11, 20],
+        ..shot
+    }));
+    assert!(shot.moved(&Shot { zoom: 2, ..shot }));
+    assert!(shot.moved(&Shot {
+        rotation: 1,
+        ..shot
+    }));
+}

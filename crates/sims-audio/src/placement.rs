@@ -35,8 +35,12 @@
 //! volume and pan an object leaves as they were are the previous
 //! object's; for the first, the pan is 0 and the volume is whatever a
 //! local held before: the instance lookup (0x576235) leaves the address
-//! of the instance map, the sound manager +0xd4, a heap address. Here it
-//! is [`STALE_VOL`], **unverified**. It is far above full volume, so it
+//! of the instance map, the sound manager +0xd4, a heap address
+//! (0x576235, 0x5762bf; the sum 0x57473b and its use 0x5747bd read it
+//! as the first volume). Here it is [`STALE_VOL`]. The address depends
+//! on where the heap put the manager, so no static reading settles its
+//! value; the one used is from a run of the original's code. It is far
+//! above full volume, so it
 //! is the loudest, and it outweighs every other object in the pan. Both
 //! come out where the 32-bit arithmetic wraps them, so they depend on
 //! where the heap is. The pan: below 0x400000 the weighted sum does not
@@ -66,8 +70,8 @@ pub const FULL: i32 = 1024;
 pub const CENTRE: i32 = 512;
 /// The volume the sum starts from before its first object is placed:
 /// the address of the sound manager's instance map, a heap address (see
-/// the module notes). **Unverified:** an address in the range a heap
-/// holds, the one the review's run of the original's code used.
+/// the module notes). The address a run of the original's code gave; on
+/// another run's heap it would differ (see the module notes).
 pub const STALE_VOL: i32 = 0x0100_00d4;
 
 /// Where an object is on the screen, as the placement reads it when a

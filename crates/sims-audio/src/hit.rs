@@ -7,21 +7,36 @@
 //!
 //! An instruction is one opcode byte and its operands. The opcode names
 //! and numbers are the ones each HSM file lists (`note 1` to `waitle
-//! 82`). The operand layouts come from public notes (the Niotso wiki's
-//! HIT page and FreeSO's HIT interpreter) and were checked against every
-//! HIT file in the install: decoding each file from byte 16 to its end
-//! lands on every entry point its HOT file lists, and every branch and
-//! call names a track data ID whose address is an instruction (the gated
-//! test). Opcodes the install never uses keep the public notes' layouts,
-//! **unverified**.
+//! 82`). *(code)* The operand layouts are the original's: its step
+//! (0x57e0e3) takes the opcode less 1 through an 83-entry table
+//! (0x57f40f), and each handler reads its own operands. Decoding each
+//! install HIT file from byte 16 to its end lands on every entry point
+//! its HOT file lists, and every branch and call names a track data ID
+//! whose address is an instruction (the gated test). Of note:
 //!
-//! Branches, calls and jumps name a track data ID, not an address. `jump`
-//! has two forms: a 4-byte ID, or one register byte holding the target.
-//! Nothing in the opcode tells them apart; here the 4-byte form is taken
-//! when those bytes are a track data ID of the program, as they are for
-//! 399 of the install's 401 jumps. The other two (in
-//! `simsgeneratedhitsource.hit`) only decode as register jumps. How the
-//! original decides is **unverified**.
+//! - `loadb`'s byte is unsigned (0x57e1c6).
+//! - `error` (27) has no operand and fades the track out and kills it
+//!   (0x57edc8); `assert` (28) reads its register and does the same.
+//! - `add_to_group`, `remove_from_group` (29, 30) and `seqgroup_wait`
+//!   (70) do nothing and have no operands (0x57f408).
+//! - `smart_add` (35) has one register (0x57f0a8).
+//! - `max` (45) and `min` (46) take a register and a 4-byte number, and
+//!   compute the other way round: 45 writes the smaller (its error text
+//!   names `Min`, 0x57ed67), 46 the larger (0x57ed21).
+//! - `callentrypoint` (10), 26 and `push` to `pop` (52..57) are illegal
+//!   instructions (0x57f3f4); the track is killed.
+//! - Opcode 83, which no HSM file lists, chains a patch (0x57e116, one
+//!   register); here it is `chain_patch`.
+//!
+//! Branches, calls and jumps name a track data ID, not an address. *(code)*
+//! The original's `jump` (0x57e3ae) always takes a 4-byte ID and looks it
+//! up (0x57cdb0); an unknown one leaves a null address, which faults and
+//! kills the track (0x57d8e5 → 0x57bd45). For a listing, [`Program::decode`]
+//! still takes one register byte when the 4 bytes are not a track data
+//! ID of the program: 399 of the install's 401 jumps name one, and the
+//! other two (in `simsgeneratedhitsource.hit`) only decode in line as
+//! register jumps. The player runs a jump as the original does
+//! ([`Program::jump_target`]).
 
 use crate::{Error, Result};
 
@@ -33,7 +48,7 @@ pub const HEADER: usize = 16;
 pub enum Operand {
     /// A register number (one byte).
     Register,
-    /// A signed byte.
+    /// An unsigned byte (`loadb`, 0x57e1c6).
     Byte,
     /// A signed 32-bit little-endian number.
     Long,
@@ -44,8 +59,8 @@ pub enum Operand {
 use Operand::{Byte, Long, Register as R, Target};
 
 /// The instruction names, by opcode, as the HSM files list them, with
-/// their operands. Opcodes 0, 26 and above 82 are not instructions.
-pub const OPCODES: [Option<(&str, &[Operand])>; 83] = [
+/// their operands. Opcodes 0, 26 and above 83 are not instructions.
+pub const OPCODES: [Option<(&str, &[Operand])>; 84] = [
     None,
     Some(("note", &[R, R])),
     Some(("note_on", &[R])),
@@ -73,15 +88,15 @@ pub const OPCODES: [Option<(&str, &[Operand])>; 83] = [
     Some(("rand", &[R, R, R])),
     Some(("abs", &[R])),
     None,
-    Some(("error", &[R])),
+    Some(("error", &[])),
     Some(("assert", &[R])),
-    Some(("add_to_group", &[R, R, R])),
-    Some(("remove_from_group", &[R, R, R])),
+    Some(("add_to_group", &[])),
+    Some(("remove_from_group", &[])),
     Some(("get_var", &[R, R])),
     Some(("loop", &[])),
     Some(("set_loop", &[])),
     Some(("callback", &[R, R])),
-    Some(("smart_add", &[R, R])),
+    Some(("smart_add", &[R])),
     Some(("smart_remove", &[R])),
     Some(("smart_removeall", &[])),
     Some(("smart_setcrit", &[R])),
@@ -91,8 +106,8 @@ pub const OPCODES: [Option<(&str, &[Operand])>; 83] = [
     Some(("or", &[R, R])),
     Some(("nor", &[R, R])),
     Some(("xor", &[R, R])),
-    Some(("max", &[R, R])),
-    Some(("min", &[R, R])),
+    Some(("max", &[R, Long])),
+    Some(("min", &[R, Long])),
     Some(("inc", &[R])),
     Some(("dec", &[R])),
     Some(("printreg", &[R])),
@@ -116,7 +131,7 @@ pub const OPCODES: [Option<(&str, &[Operand])>; 83] = [
     Some(("ifle", &[Target])),
     Some(("smart_setlist", &[R])),
     Some(("seqgroup_kill", &[R])),
-    Some(("seqgroup_wait", &[R])),
+    Some(("seqgroup_wait", &[])),
     Some(("seqgroup_return", &[R])),
     Some(("getsrcdatafield", &[R, R, R])),
     Some(("seqgroup_trkid", &[R, R])),
@@ -129,6 +144,7 @@ pub const OPCODES: [Option<(&str, &[Operand])>; 83] = [
     Some(("waitlt", &[R, R])),
     Some(("waitge", &[R, R])),
     Some(("waitle", &[R, R])),
+    Some(("chain_patch", &[R])),
 ];
 
 /// The `jump` opcode, whose operand has two forms.
@@ -154,6 +170,18 @@ impl Instruction {
     /// The operand values alone.
     pub fn values(&self) -> Vec<i64> {
         self.operands.iter().map(|(_, v)| *v).collect()
+    }
+}
+
+impl Program {
+    /// The track data ID a `jump` at `address` names: always the 4 bytes
+    /// after the opcode, as the original reads them (0x57e3ae), whatever
+    /// form [`Program::decode`] lists it in. None past the end.
+    pub fn jump_target(&self, address: u32) -> Option<u32> {
+        let at = address as usize + 1;
+        self.code
+            .get(at..at + 4)
+            .map(|b| u32::from_le_bytes(b.try_into().expect("4 bytes")))
     }
 }
 
@@ -209,7 +237,7 @@ impl Program {
             };
             let (value, size) = match kind {
                 R => (self.code.get(pos).map(|&b| i64::from(b)), 1),
-                Byte => (self.code.get(pos).map(|&b| i64::from(b as i8)), 1),
+                Byte => (self.code.get(pos).map(|&b| i64::from(b)), 1),
                 Long => (long(pos).map(i64::from), 4),
                 Target => (long(pos).map(|v| i64::from(v as u32)), 4),
             };

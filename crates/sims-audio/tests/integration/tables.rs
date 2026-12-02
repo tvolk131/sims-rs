@@ -2,7 +2,7 @@
 
 use sims_audio::fsc::Score;
 use sims_audio::hit::{HEADER, Operand, Program};
-use sims_audio::hot::{Hot, Value, number};
+use sims_audio::hot::{Hot, Value, hit_list_items, hot_number, number};
 use sims_audio::hsm::Symbols;
 use sims_audio::module::Module;
 
@@ -90,10 +90,12 @@ const HSM: &str = "note 1 (0x1)\r\nv1 5 (0x5)\r\nSimSpeed 100 (0x64)\r\n\
                    tkd_Generic 999 (0x3e7)\r\nPchRing 7 (0x7)\r\n";
 
 #[test]
-fn hsm_symbols_keep_every_line_and_find_the_first() {
+fn hsm_symbols_keep_every_line_and_find_the_last() {
+    // The original sets each line's name in its map (0x57d151), so the
+    // last of several wins.
     let symbols = Symbols::parse(HSM.as_bytes()).unwrap();
     assert_eq!(symbols.lines.len(), 7);
-    assert_eq!(symbols.get("tkd_Generic"), Some(256));
+    assert_eq!(symbols.get("tkd_Generic"), Some(999));
     assert_eq!(symbols.get("SimSpeed"), Some(100));
     assert_eq!(symbols.get("simspeed"), None);
     assert!(Symbols::parse(b"lonely\n").is_err());
@@ -118,14 +120,12 @@ fn hot_tables_read_every_section() {
     assert_eq!(hot.track_data[&0x101], 0x1e);
     assert_eq!(hot.patches[&7].path, "sounddata\\phone\\ring.xa");
     assert_eq!(hot.patches[&8].path, "sounddata\\step.xa");
+    // `%ld-%ld` (0x57b9f9): `0x7-9` reads 0 and stops at the `x`; a name
+    // reads 0 and `1.2` reads 1.
     assert_eq!(hot.hit_lists[&20], [7, 8]);
-    assert_eq!(hot.hit_lists[&21], [7, 8, 9, 12]);
+    assert_eq!(hot.hit_lists[&21], [0, 12]);
     assert!(hot.hit_lists[&22].is_empty());
-    assert_eq!(hot.hit_lists[&23], [8]);
-    assert_eq!(
-        hot.hit_list_unread,
-        [(23, "a_name".to_owned()), (23, "1.2".to_owned())]
-    );
+    assert_eq!(hot.hit_lists[&23], [8, 0, 1]);
     let ring = &hot.tracks[&30];
     assert_eq!(ring.name, "ring");
     assert_eq!(ring.volume, Value::Number(16));
@@ -142,6 +142,79 @@ fn hot_tables_read_every_section() {
     assert_eq!(hot.number(&event.kind, &symbols), Some(1));
     assert_eq!(hot.number(&ring.patch, &symbols), Some(7));
     assert_eq!(hot.number(&Value::Name("nope".into()), &symbols), None);
+    // A symbol no HSM defines is 0 (0x57d1df).
+    assert_eq!(hot.number(&Value::Symbol("nope".into()), &symbols), Some(0));
+}
+
+#[test]
+fn hit_list_items_read_as_the_original_reads_them() {
+    let items = |value: &str| hit_list_items(value, 1000).unwrap();
+    assert_eq!(items("1,3-5,7"), [1, 3, 4, 5, 7]);
+    // A high bound of 0 is the low one; a range the wrong way adds none.
+    assert_eq!(items("9-0,5-3"), [9]);
+    // Names and dotted pairs.
+    assert_eq!(items("PchName,2370.2376"), [0, 2370]);
+    // An empty item makes the rest one item, read as `%ld-%ld` reads it.
+    assert_eq!(items("1,,4,6"), [1, 4]);
+    assert_eq!(items(",4-5,6"), [4, 5]);
+    // A trailing comma and an empty list add nothing.
+    assert_eq!(items("2,"), [2]);
+    assert!(items("").is_empty());
+    assert!(hit_list_items("1-2000", 1000).is_none());
+    // A list ID given again replaces the list.
+    let hot = Hot::parse(b"[GlobalHitList]\n5=1,2\n5=3\n").unwrap();
+    assert_eq!(hot.hit_lists[&5], [3]);
+}
+
+#[test]
+fn track_fields_read_numbers_as_0x5d82c6_does() {
+    // Hexadecimal after 0x, or with a letter a to f anywhere; else
+    // decimal, up to the first character that is not a digit.
+    assert_eq!(hot_number("0x1F"), 31);
+    assert_eq!(hot_number("1e"), 30);
+    assert_eq!(hot_number("12"), 12);
+    assert_eq!(hot_number("12z"), 12);
+    assert_eq!(hot_number("99999999999"), i64::from(i32::MAX));
+    // A field is a number only when it starts with a digit: `-5` is an
+    // equate (0 here), and `@name` is a symbol in `[Track]` but an equate
+    // in `[EventMapping]`.
+    let hot =
+        Hot::parse(b"[Track]\n1=0,t,-5,1e,0,0,0,@entry,0\n[EventMapping]\nE=@kind,1\n").unwrap();
+    let track = &hot.tracks[&1];
+    assert_eq!(track.volume, Value::Name("-5".into()));
+    assert_eq!(track.args, Value::Number(30));
+    assert_eq!(track.entry, Value::Symbol("entry".into()));
+    assert_eq!(hot.event("E").unwrap().kind, Value::Name("@kind".into()));
+}
+
+#[test]
+fn modules_link_symbols_in_load_order() {
+    // Each module's `@name`s come from one map of every HSM loaded so
+    // far, a later definition replacing an earlier one (0x57d151,
+    // 0x57d1b2): `b` uses a symbol only `a` defines, and `a`'s own
+    // `shared` is replaced by `b`'s for modules loaded after `b`.
+    let hot = |entry: &str| format!("[Track]\n1=0,t,0,0,0,0,0,@{entry},0\n");
+    let a = Module::parse(
+        "a",
+        &program(),
+        b"only_a 7\nshared 1\n",
+        hot("shared").as_bytes(),
+    )
+    .unwrap();
+    let b = Module::parse("b", &program(), b"shared 2\n", hot("only_a").as_bytes()).unwrap();
+    let c = Module::parse("c", &program(), b"", hot("shared").as_bytes()).unwrap();
+    // Alone, a module sees only its own symbols.
+    assert_eq!(b.entry(1), Some(0));
+    let mut modules = vec![a, b, c];
+    Module::link(&mut modules, &[0, 1, 2]);
+    assert_eq!(modules[0].entry(1), Some(1));
+    assert_eq!(modules[1].entry(1), Some(7));
+    assert_eq!(modules[2].entry(1), Some(2));
+    // Loaded the other way, `a` sees `b`'s `shared` before its own.
+    Module::link(&mut modules, &[1, 2, 0]);
+    assert_eq!(modules[1].entry(1), Some(0));
+    assert_eq!(modules[2].entry(1), Some(2));
+    assert_eq!(modules[0].entry(1), Some(1));
 }
 
 #[test]
@@ -153,10 +226,19 @@ fn hot_tables_reject_bad_lines() {
         "[TrackData]\n0x100=far\n",
         "[Patch]\n1=0,name,unquoted\n",
         "[Track]\n1=0,short,1,2\n",
-        "[EventMappingEquate]\nk=one\n",
     ] {
         assert!(Hot::parse(bad.as_bytes()).is_err(), "{bad:?}");
     }
+}
+
+#[test]
+fn equates_read_any_value_as_a_number() {
+    // 0x57baf6 reads an equate's value with 0x5d82c6 whatever it starts
+    // with: `one` has an `e`, so it is hexadecimal, and stops at the `o`.
+    let hot = Hot::parse(b"[EventMappingEquate]\nk=one\nj=0x10\nk2=12\n").unwrap();
+    assert_eq!(hot.equates["k"], 0);
+    assert_eq!(hot.equates["j"], 16);
+    assert_eq!(hot.equates["k2"], 12);
 }
 
 #[test]
@@ -173,7 +255,8 @@ fn numbers_read_decimal_hex_and_signs() {
 #[test]
 fn modules_resolve_tracks_through_symbols() {
     let module = Module::parse("test", &program(), HSM.as_bytes(), HOT.as_bytes()).unwrap();
-    assert_eq!(module.entry(30), Some(0x100));
+    // `tkd_Generic` is given twice; the last (999) wins.
+    assert_eq!(module.entry(30), Some(999));
     assert_eq!(module.entry(31), Some(0x101));
     assert_eq!(module.address(0x101), Some(30));
     assert!(module.is_target(0x100) && !module.is_target(0x10));

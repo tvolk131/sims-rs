@@ -39,10 +39,12 @@ impl Symbols {
         Ok(symbols)
     }
 
-    /// Adds a symbol. Lookups find the first of several with one name.
+    /// Adds a symbol. *(code)* Lookups find the last of several with one
+    /// name: the original sets each line's name in its symbol map
+    /// (0x57d14b..0x57d15d).
     pub fn insert(&mut self, name: &str, value: i64) {
         self.lines.push((name.to_owned(), value));
-        self.by_name.entry(name.to_owned()).or_insert(value);
+        self.by_name.insert(name.to_owned(), value);
     }
 
     /// The value of a symbol. Names compare exactly.

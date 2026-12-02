@@ -254,12 +254,29 @@ fn move_in_rollback_magic_town_magicoins_pace_sync_and_family_bin_clicks() {
         game.set_speed(sims_ui::command::Speed::Fast);
     }
     shell.save_current_lot().expect("save at Fast speed");
+    let _ = shell.take_audio_inputs();
+    let objects = shell.game().unwrap().lot().world().objects.len();
     shell.restore_current_lot().expect("F9 restore");
+    // 0x44279a: the lot clear stops each object's sounds (kind 23), not
+    // every sound, so an unowned track plays on.
+    assert!(shell.restored_in_place());
+    let restore_audio = shell.take_audio_inputs();
+    assert!(!restore_audio.contains(&Input::Events(vec![SoundEvent::StopAll])));
+    let stops = restore_audio
+        .iter()
+        .filter_map(|input| match input {
+            Input::Events(events) => Some(events),
+            _ => None,
+        })
+        .flatten()
+        .filter(|event| matches!(event, SoundEvent::StopObject { .. }))
+        .count();
+    assert!(stops >= objects, "{stops} stops for {objects} objects");
     let mut feed = sound::Feed::default();
     let mut inputs = Vec::new();
     feed.update(shell.game_mut().unwrap(), |input| inputs.push(input));
     assert!(
-        inputs.contains(&Input::Speed(sims_ui::command::Speed::Fast)),
+        inputs.contains(&Input::Speed(sims_sim::speed::FAST)),
         "restoring a Fast-speed save must sync Pace/audio speed to Fast: {inputs:?}"
     );
     shell.leave_lot(false).unwrap();

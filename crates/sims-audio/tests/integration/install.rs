@@ -215,7 +215,7 @@ fn every_sound_file_in_the_install_decodes() {
     // the machine that took it (Apple Silicon, macOS).
     assert_eq!(
         format!("{digests:?}"),
-        r#"{"MP3": "f1f6ff1f48aadff8", "WAV": "acc775684f166799", "XA": "43cb6ad6221535fc"}"#
+        r#"{"MP3": "f1f6ff1f48aadff8", "WAV": "acc775684f166799", "XA": "0f812d43f86b259a"}"#
     );
 }
 
@@ -248,9 +248,9 @@ fn known_samples_decode_to_pinned_pcm() {
         got_all,
         [
             "sounddata\\phone\\Phone_ring.xa: 22050 Hz 1 ch 57583 frames \
-             22df7ed343bda0881d47d6e43465b509b692fb2b0a1f98d87cc823a0ccfb6c58",
+             966eab1cd7dd8f8603632c58cbfebda8b8cabbd15a523c4171c4ff9a7cbe2459",
             "sounddata\\footstep\\footstep_soft1.xa: 22050 Hz 1 ch 10863 frames \
-             533c9bce5b9faaac10413e06c3ce534c3375756d7aae4387a1972b5c7fcbff27",
+             e76bf31c543c7af60ca76d12745ce0efbe96e3399a97846ec71c7f4f75616d59",
             "Music\\Modes\\Load\\loadloop.wav: 22050 Hz 2 ch 847501 frames \
              a8296e919ad936ea4082548633ce1fa785a99adc00740b7cfd9ad349fc5707a1",
         ]

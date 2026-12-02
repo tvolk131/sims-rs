@@ -72,3 +72,26 @@ fn open_pack_standalone_app() -> (App, PhysicalSize<u32>) {
     });
     (app, PhysicalSize::new(800, 600))
 }
+
+#[test]
+fn an_f9_restore_sends_no_stop_of_every_sound() {
+    // 0x44279a: the lot clear stops each object's sounds (kind 23), so
+    // the window sends no StopAll for a restore; a lot change otherwise
+    // still does.
+    let (mut app, _) = open_pack_standalone_app();
+    let game = app.session.game_mut().expect("game");
+    let saved = game.save().expect("save");
+    game.restore(saved).expect("restore");
+    let objects = game.lot().world().objects.len();
+    let stops = game.take_sounds();
+    assert!(
+        stops.len() >= objects,
+        "{} stops for {objects} objects",
+        stops.len()
+    );
+    let generation = app.current_lot_generation();
+    assert_ne!(generation, app.last_lot_generation);
+    assert!(app.restored_in_place(ScreenKind::Lot, generation));
+    app.last_screen = ScreenKind::Neighborhood;
+    assert!(!app.restored_in_place(ScreenKind::Lot, generation));
+}

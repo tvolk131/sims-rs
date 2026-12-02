@@ -6,7 +6,11 @@ impl<S: Samples> Player<S> {
     /// A player over these modules (sorted by name, as
     /// [`Module::load_all`] returns them). `seed` starts its random
     /// numbers.
-    pub fn new(modules: Vec<Module>, samples: S, seed: u64) -> Self {
+    /// Their `@name`s are linked in the original's load order
+    /// ([`Module::link`]).
+    pub fn new(mut modules: Vec<Module>, samples: S, seed: u64) -> Self {
+        let order = registration_order(&modules);
+        Module::link(&mut modules, &order);
         let (tracks, patches) = owners(&modules, &[]);
         let track_data = entry_points(&modules);
         let hit_lists = hit_lists(&modules, &BTreeMap::new());
@@ -57,6 +61,12 @@ impl<S: Samples> Player<S> {
             random: splitmix(seed),
             faults: Vec::new(),
         }
+    }
+
+    /// A global register (100 to 255), as the scripts read it.
+    pub fn global(&self, register: u8) -> i32 {
+        assert!(register >= GLOBALS, "register {register} is not global");
+        self.globals[usize::from(register - GLOBALS)]
     }
 
     /// Sets a global register (100 to 255), such as `SimSpeed`.

@@ -1109,3 +1109,31 @@ fn help_dialog_guards_active_drag_and_book_syncs_modal_state() {
     assert!(game.book_snapshot().is_none());
     assert!(!game.external_modal_active());
 }
+
+#[test]
+fn restoring_stops_each_object_of_the_lot_left_as_the_lot_clear_does() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    let saved = game.save().expect("save");
+    let ids: Vec<i16> = game
+        .lot
+        .world()
+        .objects
+        .keys()
+        .map(|&id| id as i16)
+        .collect();
+    assert!(!ids.is_empty());
+    let _ = game.take_sounds();
+    game.restore(saved).expect("restore");
+    // 0x44279a deletes every object; each deletion sends kind 23
+    // (0x4323c9). No stop of every sound (kind 20).
+    let stops: Vec<i16> = game
+        .take_sounds()
+        .into_iter()
+        .map(|event| match event {
+            SoundEvent::Stop { object } => object,
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect();
+    assert_eq!(stops, ids);
+}

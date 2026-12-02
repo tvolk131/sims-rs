@@ -29,27 +29,21 @@ impl<S: Samples> Player<S> {
         let owner = &self.modules[module];
         let kind = owner.number(&event.kind);
         let track = event.track.as_ref().and_then(|t| owner.number(t));
-        let numbers: Vec<i64> = (0..3)
-            .map(|at| {
-                event
-                    .rest
-                    .get(at)
-                    .and_then(|v| owner.number(v))
-                    .unwrap_or(0)
-            })
-            .collect();
+        let numbers: [i64; 3] = std::array::from_fn(|at| {
+            event
+                .rest
+                .get(at)
+                .and_then(|v| owner.number(v))
+                .unwrap_or(0)
+        });
         let Some(kind) = kind else {
             self.report(format!("event {name}: its kind is not a number"));
             return;
         };
-        // The original's fields are 32 bits; a number that fits neither
-        // signed nor unsigned 32 bits is a fault, not a wrapped value.
-        let fits = |v: i64| (i64::from(i32::MIN)..=i64::from(u32::MAX)).contains(&v);
-        let track_raw = track.unwrap_or(0);
-        if !fits(track_raw) || numbers.iter().any(|&v| !fits(v)) {
-            self.report(format!("event {name}: a number does not fit 32 bits"));
-            return;
-        }
+        // The fields are 32 bits: HOT numbers are read clamped to them
+        // ([`crate::hot::hot_number`]), and a symbol is an HSM value.
+        let track_raw = i64::from(track.unwrap_or(0) as i32);
+        let numbers = numbers.map(|v| i64::from(v as i32));
         let given = |at: usize, caller: u32| match numbers[at] {
             0 => caller,
             v => v as u32,

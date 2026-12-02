@@ -87,7 +87,7 @@ fn the_phone_rings() {
     assert_plays(&out, &decoded(&files, "sounddata\\phone\\Phone_ring.xa"));
     assert_eq!(
         format!("{} {}", out.len(), digest(&out)),
-        "58212 2a49bb418a1bdfcdf948831a8398b3cd0064fa9309f32b9a8fb734e6fa90488a"
+        "58212 51adedd616813da5986c1e4784386007dc378d9eb0f34a23198d9e0f8d52a4b7"
     );
 }
 
@@ -137,14 +137,14 @@ fn a_sim_takes_a_soft_footstep() {
     assert_eq!(
         chosen,
         [
-            "1: footstep_soft4.xa c339b0602e236218",
-            "2: footstep_soft1.xa effad2d961e7eb87",
-            "3: footstep_soft1.xa effad2d961e7eb87",
-            "4: footstep_soft1.xa effad2d961e7eb87",
-            "5: footstep_soft3.xa 46a848e359516648",
-            "6: footstep_soft3.xa 46a848e359516648",
-            "7: footstep_soft1.xa effad2d961e7eb87",
-            "8: footstep_soft4.xa c339b0602e236218",
+            "1: footstep_soft4.xa 53dd5d667cb85cf1",
+            "2: footstep_soft1.xa d9a75108a8460c25",
+            "3: footstep_soft1.xa d9a75108a8460c25",
+            "4: footstep_soft1.xa d9a75108a8460c25",
+            "5: footstep_soft3.xa 5752330daf0ac851",
+            "6: footstep_soft3.xa 5752330daf0ac851",
+            "7: footstep_soft1.xa d9a75108a8460c25",
+            "8: footstep_soft4.xa 53dd5d667cb85cf1",
         ]
     );
 
@@ -231,7 +231,10 @@ fn every_event_definition_runs_without_a_bad_instruction() {
     // events with an empty track field (the original's lookup of track 0
     // finds nothing, as here) and the 2 events of kinds not ported:
     // pausing (103) and reloading (104). The 5 ambience modes (52) start
-    // and stop scores, none of which this test loads. Of the 183 events
+    // and stop scores, none of which this test loads. The 10 tracks whose
+    // entry symbol their own HSM file lacks run the routine an earlier
+    // module's HSM file names (one symbol map, global track data). Of the
+    // 184 events
     // still running after 20 HIT timer ticks (400 ms), 4 change the music
     // mode (36) and start music or a river loop that runs on (`bkground_fade`
     // targets stopped `MainMusicLoop`, where 0x57e059 forces `fade_on` back
@@ -241,21 +244,21 @@ fn every_event_definition_runs_without_a_bad_instruction() {
     // station for ever; and 118 more loop (fires, appliances, voices
     // that loop).
     // (`shoo_tub_inside_vox` waits a random time, which the station
-    // scripts' draws finish within 20 ticks here. `ltub_running` starts
+    // scripts' draws finish within 20 ticks here; one hot tub voice waits
+    // 15 to 95 ticks, which the draws before it leave unfinished. `ltub_running` starts
     // nothing: a later `[Patch]` line registers its track 68262 again as
     // a patch. `playtag_laugh_vox` (track 3928) has only a child hit list
     // (`v1=0, v2=0, v3=0x46b; call 0x103; loop`), so under `NoSources`
     // (gender 0 = adult male) `0x103` returns without waiting and `loop`
     // (`0x57ee33`) legitimately hits our host step limit (`STEPS`).)
     assert_eq!(definitions.len(), 4494);
-    assert_eq!((still_running, format!("{unported:?}")), (183, "{}".into()));
+    assert_eq!((still_running, format!("{unported:?}")), (184, "{}".into()));
     assert_eq!(format!("{kinds:?}"), "{103: 1, 104: 1}");
     assert_eq!(
         format!("{faults:?}"),
         "{\"event names no track\": 14, \"event of a kind not ported\": 2, \
          \"hit list not found\": 1, \"patch not found\": 3, \
-         \"track 3928 (sounddata\\\\simsgeneratedhitsource) at 0x29: ran too long without waiting\": 1, \
-         \"track entry point not found\": 10}"
+         \"track 3928 (sounddata\\\\simsgeneratedhitsource) at 0x29: ran too long without waiting\": 1}"
     );
 }
 
@@ -353,7 +356,7 @@ fn a_television_plays_its_station() {
     assert!(out.iter().any(|&s| s != 0));
     assert_eq!(
         digest(&out),
-        "97ff325be5165800ba4cd9fc40679eb52741fb2cf9e2ddfe06f0d2eaaec5e9c1"
+        "44bc2712b59c086426d86000d071bfe548237f10bbe71a3578c6a4758357e194"
     );
     // The set going off ends it.
     player.handle(&SoundEvent::StopObject { object: 5 }, &NoSources);
@@ -403,7 +406,7 @@ fn the_backyard_ambience_plays() {
             out.len(),
             digest(&out)
         ),
-        "(13, 6) 3 2646000 ea094de0e96af7f418000639cd2698f6dcdcfc383b6eacdb73b866d1c80cec88"
+        "(13, 6) 3 2646000 a5c30221caaeb8fa436108bb1a4d6bf4e0f408fb82799a972538049fffdda73b"
     );
 }
 
