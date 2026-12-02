@@ -717,3 +717,244 @@ fn lifter_emits_explicit_bool_void_returns_and_folded_slot_inits_cleanly() {
         );
     }
 }
+
+#[test]
+fn review_round1_regressions_raw_jumps_lifo_defer_shadow_for_imports_hooks_const_if_and_lint_fix() {
+    // 1. P1: raw jump skipping initialization and raw comment mentioning `x` must both be rejected,
+    //    while a raw jump that lands before initialization still passes.
+    let raw_jump_skip = wrap_obj(
+        r#"    #[bhav(id = 4300)]
+    fn f(&mut self) {
+        let x: i16;
+        raw { expr(temp[0] == 1) -> true: @after, false: true; }
+        x = 5;
+        raw { @after: temp[1] := 1; }
+        self.n = x;
+    }"#,
+    );
+    let err = compile_err(&raw_jump_skip);
+    assert!(
+        err.contains("may be read before it is initialized"),
+        "raw jump skipping init must fail: {err}"
+    );
+
+    let raw_comment_mention = wrap_obj(
+        r#"    #[bhav(id = 4300)]
+    fn f(&mut self) {
+        let x: i16;
+        raw { /* x */ temp[0] := 1; }
+        self.n = x;
+    }"#,
+    );
+    let err = compile_err(&raw_comment_mention);
+    assert!(
+        err.contains("may be read before it is initialized"),
+        "raw comment containing local name must not initialize it: {err}"
+    );
+
+    let raw_jump_before_init = wrap_obj(
+        r#"    #[bhav(id = 4300)]
+    fn f(&mut self) {
+        let x: i16;
+        raw { expr(temp[0] == 1) -> true: @mid, false: true; }
+        raw { @mid: temp[1] := 1; }
+        x = 5;
+        self.n = x;
+    }"#,
+    );
+    let _ = compile_ok(&raw_jump_before_init);
+
+    // 2. P1: `defer` runs in LIFO order: an older deferred write must NOT mask a newer deferred read,
+    //    while a newer deferred write DOES initialize an older deferred read.
+    let defer_lifo_bad = wrap_obj(
+        r#"    #[bhav(id = 4300)]
+    fn f(&mut self) {
+        let x: i16;
+        'b: {
+            defer { x = 123; }
+            defer { self.n = x; }
+        }
+    }"#,
+    );
+    let err = compile_err(&defer_lifo_bad);
+    assert!(
+        err.contains("may be read before it is initialized"),
+        "older deferred write must not mask newer deferred read: {err}"
+    );
+
+    let defer_lifo_good = wrap_obj(
+        r#"    #[bhav(id = 4300)]
+    fn f(&mut self) {
+        let x: i16;
+        'b: {
+            defer { self.n = x; }
+            defer { x = 123; }
+        }
+    }"#,
+    );
+    let _ = compile_ok(&defer_lifo_good);
+
+    // 3. P1: `for x in ...` loop binding shadows outer `x` inside body; writing to loop `x`
+    //    before `break` must NOT initialize outer `x`. Same for `if let Some(x)` break.
+    let shadow_for_break = wrap_obj(
+        r#"    #[bhav(id = 4300)]
+    fn f(&mut self) {
+        let mut x: ObjectId;
+        for x in lot.objects() {
+            x = self.id;
+            break;
+        } else {
+            x = self.id;
+        }
+        temp[0] = x;
+    }"#,
+    );
+    let err = compile_err(&shadow_for_break);
+    assert!(
+        err.contains("may be read before it is initialized"),
+        "shadowed for binding must not initialize outer local: {err}"
+    );
+
+    let shadow_if_let_break = wrap_obj(
+        r#"    #[bhav(id = 4300)]
+    fn f(&mut self) {
+        let mut x: ObjectId;
+        for _o in lot.objects() {
+            if let Some(x) = SetToNext::all().next() {
+                break;
+            } else {
+                x = self.id;
+            }
+        } else {
+            x = self.id;
+        }
+        temp[0] = x;
+    }"#,
+    );
+    let err = compile_err(&shadow_if_let_break);
+    assert!(
+        err.contains("may be read before it is initialized"),
+        "break inside shadowed if-let-some must record unwritten break: {err}"
+    );
+
+    // 4. P2: imported helper checked in its own defining module's namespace, not the importer's.
+    let mut cfg = PackResolverConfig::default();
+    cfg.virtual_modules.insert(
+        "crate::helpers".to_owned(),
+        "pub fn pick() -> i16 {\n    let x: i16;\n    random(&mut x, 2);\n    x\n}\n".to_owned(),
+    );
+    let main_src = r#"use crate::helpers::pick;
+
+fn random(dst: &mut i16, limit: i16) {
+    *dst = limit;
+}
+
+object "Imported Helper Probe" {
+    guid: 0x7E18_0042;
+    state n: i16 = 0;
+
+    #[bhav(id = 4300)]
+    fn f(&mut self) {
+        let mut y: i16 = 0;
+        random(&mut y, 3);
+        self.n = pick() + y;
+    }
+}
+"#;
+    compile_v2_source("main.antics", main_src, &cfg)
+        .expect("imported helper calling builtin random must pass even if importer shadows random");
+
+    // 5. P2: template `-> bool` lifecycle hook + derived void hook must be rejected across all
+    //    merged hooks (`init`, `load`, `reset`, `cleanup`).
+    for hook in ["init", "load", "reset", "cleanup"] {
+        let mixed = format!(
+            r#"template BaseBoolHook {{
+    impl Object {{
+        fn {hook}(&mut self) -> bool {{
+            if temp[0] > 0 {{
+                return false;
+            }}
+        }}
+    }}
+}}
+
+object "Derived Void Hook" from BaseBoolHook {{
+    guid: 0x7E18_0043;
+    state n: i16 = 0;
+    impl Object {{
+        fn {hook}(&mut self) {{
+            self.n = 1;
+        }}
+    }}
+}}
+"#
+        );
+        let err = compile_err(&mixed);
+        assert!(
+            err.contains(&format!("lifecycle hook '{hook}' inherits '-> bool'")),
+            "hook={hook}: expected merged -> bool error, got: {err}"
+        );
+    }
+
+    // 6. P2: literal conditions (`if true`, `if false ... else`) satisfy both all-paths return
+    //    and definite initialization without requiring unreachable branches.
+    let _ = compile_ok(&wrap_obj(
+        r#"    #[bhav(id = 4300)]
+    fn ret_const(&mut self) -> bool {
+        if true {
+            return false;
+        }
+    }
+    #[bhav(id = 4301)]
+    fn ret_const_else(&mut self) -> bool {
+        if false {
+            self.n = 1;
+        } else {
+            return true;
+        }
+    }
+    #[bhav(id = 4302)]
+    fn init_const(&mut self) {
+        let x: i16;
+        if true {
+            x = 1;
+        }
+        let y: i16;
+        if false {
+            self.m = 2;
+        } else {
+            y = 3;
+        }
+        self.n = x + y;
+    }"#,
+    ));
+
+    // 7. P2: `separate_let_init` must not advertise a byte-changing bool-call fold as
+    //    `MachineApplicable`.
+    let bool_call_split = wrap_obj(
+        r#"    #[bhav(id = 4300)]
+    fn check(&self) -> bool {
+        self.n > 0
+    }
+    #[bhav(id = 4301)]
+    fn f(&mut self) {
+        let x: bool;
+        x = self.check();
+        if x {
+            self.n = 2;
+        }
+    }"#,
+    );
+    let _ = compile_ok(&bool_call_split);
+    let diags = lint_v2_source(&bool_call_split, "bool_split.antics").expect("lint ok");
+    let sep: Vec<_> = diags
+        .iter()
+        .filter(|d| d.rule == SEPARATE_LET_INIT)
+        .collect();
+    assert_eq!(sep.len(), 1, "{diags:#?}");
+    assert_eq!(
+        sep[0].fix.as_ref().map(|f| f.applicability),
+        Some(Applicability::MaybeIncorrect),
+        "byte-changing bool call fold must be MaybeIncorrect, not MachineApplicable: {sep:#?}"
+    );
+}

@@ -616,6 +616,38 @@ pub(super) fn stmts_preserve_helper_cell(
     })
 }
 
+fn pure_const_bool_lit(expr: &V2Expr) -> Option<bool> {
+    match expr {
+        V2Expr::Bool(_, b) => Some(*b),
+        V2Expr::Unary {
+            op: V2UnaryOp::Not,
+            inner,
+            ..
+        } => pure_const_bool_lit(inner).map(|b| !b),
+        V2Expr::Binary {
+            op: V2BinOp::And,
+            lhs,
+            rhs,
+            ..
+        } => match pure_const_bool_lit(lhs) {
+            Some(false) => Some(false),
+            Some(true) => pure_const_bool_lit(rhs),
+            None => None,
+        },
+        V2Expr::Binary {
+            op: V2BinOp::Or,
+            lhs,
+            rhs,
+            ..
+        } => match pure_const_bool_lit(lhs) {
+            Some(true) => Some(true),
+            Some(false) => pure_const_bool_lit(rhs),
+            None => None,
+        },
+        _ => None,
+    }
+}
+
 pub(super) fn stmts_always_return(
     stmts: &[V2Stmt],
     env: &ObjectEnv<'_>,
@@ -626,11 +658,33 @@ pub(super) fn stmts_always_return(
         match stmt {
             V2Stmt::Return { .. } | V2Stmt::ReturnError { .. } => return true,
             V2Stmt::If {
+                cond,
                 then_body,
                 else_body,
                 ..
-            }
-            | V2Stmt::IfLetSome {
+            } => match pure_const_bool_lit(cond) {
+                Some(true) => {
+                    if stmts_always_return(then_body, env, owner_module, allow_local) {
+                        return true;
+                    }
+                }
+                Some(false) => {
+                    if !else_body.is_empty()
+                        && stmts_always_return(else_body, env, owner_module, allow_local)
+                    {
+                        return true;
+                    }
+                }
+                None => {
+                    if !else_body.is_empty()
+                        && stmts_always_return(then_body, env, owner_module, allow_local)
+                        && stmts_always_return(else_body, env, owner_module, allow_local)
+                    {
+                        return true;
+                    }
+                }
+            },
+            V2Stmt::IfLetSome {
                 then_body,
                 else_body,
                 ..

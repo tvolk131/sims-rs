@@ -118,7 +118,7 @@ pub fn lower_resolved_module(resolved: &ResolvedModule) -> Result<Vec<ExpandedV2
 }
 
 fn lower_resolved_module_on_stack(resolved: &ResolvedModule) -> Result<Vec<ExpandedV2Object>> {
-    for scope in resolved.module_scopes.values() {
+    for (mod_id, scope) in &resolved.module_scopes {
         let mut enums: BTreeMap<String, Option<Vec<String>>> = BTreeMap::new();
         for (name, (_, decl)) in &scope.enums {
             enums.insert(
@@ -126,7 +126,12 @@ fn lower_resolved_module_on_stack(resolved: &ResolvedModule) -> Result<Vec<Expan
                 Some(decl.variants.iter().map(|v| v.name.clone()).collect()),
             );
         }
-        for (_, fn_decl) in scope.functions.values() {
+        for (def_mod, fn_decl) in scope.functions.values() {
+            // Check each helper only in its defining module's namespace, never in an importer's
+            // scope where a local function of the same name might shadow a builtin (e.g. `random`).
+            if def_mod != mod_id && resolved.module_scopes.contains_key(def_mod) {
+                continue;
+            }
             validate_helper_self_usage(fn_decl, false)?;
             crate::v2::lint::check_stmts_definite_init(&fn_decl.body, &enums, &|f| {
                 scope.functions.contains_key(f)

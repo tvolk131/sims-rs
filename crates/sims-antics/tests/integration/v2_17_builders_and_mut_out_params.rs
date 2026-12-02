@@ -1823,11 +1823,45 @@ object "Synth R7 Full I16 Match Else" {
 "#;
     let _ = compile_ok(full_i16_range_match_else_safe);
 
-    // R7-P2-1: Deferred read before an unconditional deferred write does not hide the definite
-    // deferred write covering `break` in `for ... else`.
-    let defer_read_then_write = r#"
-object "Synth R7 Defer Read Then Write" {
+    // R7-P2-1: Unconditional deferred write covers `break` in `for ... else` (so reading `x`
+    // after the loop is initialized), while an uninitialized deferred read before a deferred
+    // write is NOT masked by the later write (hard definite-init soundness).
+    let defer_write_covers_break = r#"
+object "Synth R7 Defer Write Covers Break" {
     guid: 0x7E17_0074;
+    price: 1;
+    state v: i16;
+    #[bhav]
+    fn probe(&mut self, sim: Sim, ready: bool) -> bool {
+        let x: i16;
+        for _o in lot.objects() {
+            defer {
+                x = 1;
+                if ready {
+                    self.v = x;
+                }
+            }
+            if ready {
+                x = 2;
+            }
+            break;
+        } else {
+            x = 3;
+        }
+        x > 0
+    }
+}
+"#;
+    let _ = compile_ok(defer_write_covers_break);
+    let diags = lint_v2_source(defer_write_covers_break, "r7_defer.antics").expect("lint ok");
+    assert!(
+        !diags.iter().any(|d| d.rule == "uninitialized_local_read"),
+        "deferred unconditional write must cover break: {diags:?}"
+    );
+
+    let defer_read_before_write = r#"
+object "Synth R7 Defer Read Before Write" {
+    guid: 0x7E17_0075;
     price: 1;
     state v: i16;
     #[bhav]
@@ -1851,9 +1885,9 @@ object "Synth R7 Defer Read Then Write" {
     }
 }
 "#;
-    let diags = lint_v2_source(defer_read_then_write, "r7_defer.antics").expect("lint ok");
+    let err = compile_err(defer_read_before_write);
     assert!(
-        !diags.iter().any(|d| d.rule == "uninitialized_local_read"),
-        "deferred unconditional write after deferred read must cover break: {diags:?}"
+        err.contains("may be read before it is initialized"),
+        "uninitialized deferred read before deferred write must be rejected: {err}"
     );
 }

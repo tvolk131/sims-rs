@@ -1507,20 +1507,33 @@ fn lower_object_with(
         }
         // Append template + object `impl Object { fn init(...) }` hooks, each in its own lexical/cleanup scope.
         ctx.tree_display = Some("lifecycle hook 'init'".to_owned());
+        let init_returns_bool = init_blocks.iter().any(|b| b.returns_bool);
+        if init_returns_bool
+            && let Some(last) = init_blocks.last()
+            && !last.returns_bool
+        {
+            return Err(Error::at(
+                last.span,
+                "lifecycle hook 'init' inherits '-> bool' from a template; declare '-> bool' on the derived hook and return a boolean value on all control-flow paths",
+            ));
+        }
+        let init_always_returns = init_blocks
+            .iter()
+            .any(|b| stmts_always_return(&b.stmts, &env, &b.owner_module, true));
         for (idx, blk) in init_blocks.iter().enumerate() {
             let is_last = idx + 1 == init_blocks.len();
-            if blk.returns_bool
+            if init_returns_bool
                 && is_last
                 && !frame.empty
                 && !frame.no_trailing_return
-                && !stmts_always_return(&blk.stmts, &env, &blk.owner_module, true)
+                && !init_always_returns
             {
                 return Err(Error::at(
                     blk.span,
                     "lifecycle hook 'init' declares '-> bool' and must return a boolean value on all control-flow paths",
                 ));
             }
-            ctx.return_mode = if blk.returns_bool {
+            ctx.return_mode = if init_returns_bool {
                 TreeReturnMode::Bool
             } else {
                 TreeReturnMode::Void
@@ -1631,13 +1644,28 @@ fn lower_object_with(
         ctx.reassigns_stack_obj = blocks
             .iter()
             .any(|b| stack_ops.in_stmts(&b.stmts, &env, &b.owner_module, true));
+        let hook_returns_bool = blocks.iter().any(|b| b.returns_bool);
+        if hook_returns_bool
+            && let Some(last) = blocks.last()
+            && !last.returns_bool
+        {
+            return Err(Error::at(
+                last.span,
+                format!(
+                    "lifecycle hook '{hook_name}' inherits '-> bool' from a template; declare '-> bool' on the derived hook and return a boolean value on all control-flow paths"
+                ),
+            ));
+        }
+        let hook_always_returns = blocks
+            .iter()
+            .any(|b| stmts_always_return(&b.stmts, &env, &b.owner_module, true));
         for (idx, blk) in blocks.iter().enumerate() {
             let is_last = idx + 1 == blocks.len();
-            if blk.returns_bool
+            if hook_returns_bool
                 && is_last
                 && !frame.empty
                 && !frame.no_trailing_return
-                && !stmts_always_return(&blk.stmts, &env, &blk.owner_module, true)
+                && !hook_always_returns
             {
                 return Err(Error::at(
                     blk.span,
@@ -1646,7 +1674,7 @@ fn lower_object_with(
                     ),
                 ));
             }
-            ctx.return_mode = if blk.returns_bool {
+            ctx.return_mode = if hook_returns_bool {
                 TreeReturnMode::Bool
             } else {
                 TreeReturnMode::Void

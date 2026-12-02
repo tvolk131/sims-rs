@@ -4369,7 +4369,8 @@ impl FileLinter<'_> {
             self.body_has_defer |= matches!(s, V2Stmt::Defer { .. });
             if let V2Stmt::RawAir { code, .. } = s {
                 self.raw_declared.extend(raw_locals(code));
-                self.raw_edges |= air_code_only(code).contains("->");
+                let clean = air_code_only(code);
+                self.raw_edges |= clean.contains("->") || clean.contains("goto");
             }
         });
         self.raw_blocks.clear();
@@ -7489,7 +7490,11 @@ impl FileLinter<'_> {
     /// does not reference `x`.
     fn separate_let_init(&mut self, list: &[V2Stmt], i: usize) {
         let V2Stmt::LetUninit {
-            span, name, slot, ..
+            span,
+            name,
+            ty,
+            slot,
+            ..
         } = &list[i]
         else {
             return;
@@ -7524,7 +7529,12 @@ impl FileLinter<'_> {
         if self_ref {
             return;
         }
-        let fix = self.separate_let_init_fix(*span, name);
+        let applicability = if separate_let_init_same_bytes(ty, value) {
+            Applicability::MachineApplicable
+        } else {
+            Applicability::MaybeIncorrect
+        };
+        let fix = self.separate_let_init_fix(*span, name, applicability);
         self.emit_with_fix(
             SEPARATE_LET_INIT,
             *span,
@@ -7538,7 +7548,12 @@ impl FileLinter<'_> {
         );
     }
 
-    fn separate_let_init_fix(&self, let_span: Span, name: &str) -> Option<LintFix> {
+    fn separate_let_init_fix(
+        &self,
+        let_span: Span,
+        name: &str,
+        applicability: Applicability,
+    ) -> Option<LintFix> {
         let toks = self.tokens;
         let let_idx = self.token_at(let_span)?;
         let mut semi_idx = None;
@@ -7575,7 +7590,7 @@ impl FileLinter<'_> {
                 replacement: " =".to_owned(),
             }],
             imports: Vec::new(),
-            applicability: Applicability::MachineApplicable,
+            applicability,
         })
     }
 
@@ -10334,9 +10349,186 @@ fn keeps_entry_object(body: &[V2Stmt]) -> bool {
     found
 }
 
+/// Whether folding `let [mut] x: T; x = value;` into `let [mut] x: T = value;` is guaranteed to
+/// produce byte-for-byte identical compiled IFFs (no temp local allocated before `x`, and no
+/// `lower_let`-only direct-destination fast path such as `if`/`match`/inlined calls).
+fn separate_let_init_same_bytes(ty: &V2Type, value: &V2Expr) -> bool {
+    fn is_simple_atom(e: &V2Expr) -> bool {
+        match e {
+            V2Expr::Int(..) | V2Expr::Bool(..) | V2Expr::Ident(..) | V2Expr::Path(..) => true,
+            V2Expr::Unary {
+                op: V2UnaryOp::Neg,
+                inner,
+                ..
+            } => matches!(inner.as_ref(), V2Expr::Int(..)),
+            V2Expr::Unary {
+                op: V2UnaryOp::AsI16,
+                inner,
+                ..
+            } => is_simple_atom(inner),
+            V2Expr::Field { base, .. } => is_simple_atom(base),
+            V2Expr::Index { base, index, .. } => is_simple_atom(base) && is_simple_atom(index),
+            _ => false,
+        }
+    }
+    fn is_simple_arith(e: &V2Expr) -> bool {
+        match e {
+            V2Expr::Unary {
+                op: V2UnaryOp::Neg,
+                inner,
+                ..
+            } => is_simple_atom(inner),
+            V2Expr::Unary {
+                op: V2UnaryOp::AsI16,
+                inner,
+                ..
+            } => is_simple_arith(inner),
+            V2Expr::Binary {
+                op:
+                    V2BinOp::Add
+                    | V2BinOp::Sub
+                    | V2BinOp::Mul
+                    | V2BinOp::Div
+                    | V2BinOp::Mod
+                    | V2BinOp::BitAnd
+                    | V2BinOp::BitOr
+                    | V2BinOp::BitXor,
+                lhs,
+                rhs,
+                ..
+            } => (is_simple_atom(lhs) || is_simple_arith(lhs)) && is_simple_atom(rhs),
+            _ => false,
+        }
+    }
+    if matches!(ty, V2Type::Bool) {
+        return matches!(value, V2Expr::Bool(..) | V2Expr::Ident(..));
+    }
+    if is_simple_atom(value) || is_simple_arith(value) {
+        return true;
+    }
+    if let V2Expr::Call { callee, args, .. } = value
+        && matches!(callee.as_ref(), V2Expr::Ident(_, f) if f == "job_data")
+        && args.iter().all(|a| is_simple_atom(&a.value))
+    {
+        return true;
+    }
+    false
+}
+
+/// Evaluates a pure boolean literal expression (`true`, `false`, `!`, short-circuit `&&`/`||`).
+fn pure_const_bool_lit(expr: &V2Expr) -> Option<bool> {
+    match expr {
+        V2Expr::Bool(_, b) => Some(*b),
+        V2Expr::Unary {
+            op: V2UnaryOp::Not,
+            inner,
+            ..
+        } => pure_const_bool_lit(inner).map(|b| !b),
+        V2Expr::Binary {
+            op: V2BinOp::And,
+            lhs,
+            rhs,
+            ..
+        } => match pure_const_bool_lit(lhs) {
+            Some(false) => Some(false),
+            Some(true) => pure_const_bool_lit(rhs),
+            None => None,
+        },
+        V2Expr::Binary {
+            op: V2BinOp::Or,
+            lhs,
+            rhs,
+            ..
+        } => match pure_const_bool_lit(lhs) {
+            Some(true) => Some(true),
+            Some(false) => pure_const_bool_lit(rhs),
+            None => None,
+        },
+        _ => None,
+    }
+}
+
+/// Inspects comment/string-stripped `.air` code in a `raw { ... }` block and returns:
+/// `(defined_labels, external_target_labels, has_numeric_jump)`.
+fn analyze_raw_air_jumps(code: &str) -> (Vec<String>, Vec<String>, bool) {
+    let clean = air_code_only(code);
+    let bytes = clean.as_bytes();
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut defined: BTreeSet<String> = BTreeSet::new();
+    let mut refs: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'@' {
+            let start = i + 1;
+            let mut end = start;
+            while end < bytes.len() && is_word(bytes[end]) {
+                end += 1;
+            }
+            if end > start {
+                let label = clean[start..end].to_owned();
+                let mut k = end;
+                while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+                    k += 1;
+                }
+                if k < bytes.len() && bytes[k] == b':' {
+                    defined.insert(label);
+                } else {
+                    refs.push(label);
+                }
+                i = end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    let external: Vec<String> = refs.into_iter().filter(|l| !defined.contains(l)).collect();
+    let skip_ws = |mut idx: usize| {
+        while idx < bytes.len() && bytes[idx].is_ascii_whitespace() {
+            idx += 1;
+        }
+        idx
+    };
+    let mut has_numeric = false;
+    let mut j = 0;
+    while j < bytes.len() && !has_numeric {
+        if bytes[j] == b'-' && j + 1 < bytes.len() && bytes[j + 1] == b'>' {
+            let k = skip_ws(j + 2);
+            if k < bytes.len() && bytes[k].is_ascii_digit() {
+                has_numeric = true;
+            }
+            j += 2;
+            continue;
+        }
+        if is_word(bytes[j]) {
+            let start = j;
+            while j < bytes.len() && is_word(bytes[j]) {
+                j += 1;
+            }
+            let word = &clean[start..j];
+            if word == "goto" {
+                let k = skip_ws(j);
+                if k < bytes.len() && bytes[k].is_ascii_digit() {
+                    has_numeric = true;
+                }
+            } else if matches!(word, "true" | "false" | "error") {
+                let k = skip_ws(j);
+                if k < bytes.len() && bytes[k] == b':' {
+                    let t = skip_ws(k + 1);
+                    if t < bytes.len() && bytes[t].is_ascii_digit() {
+                        has_numeric = true;
+                    }
+                }
+            }
+            continue;
+        }
+        j += 1;
+    }
+    (defined.into_iter().collect(), external, has_numeric)
+}
+
 /// The first read of `name` that is not definitely preceded by an initialization on all
-/// control-flow paths (`None` when every reachable read follows a definite assignment, pure-out
-/// builtin write, or `raw` mention).
+/// control-flow paths (`None` when every reachable read follows a definite assignment or pure-out
+/// builtin write).
 /// `raw_edges`: the body has a raw `->` edge, which may land past a statement that leaves.
 pub(crate) fn first_unassigned_read(
     list: &[V2Stmt],
@@ -10362,6 +10554,18 @@ pub(crate) fn first_unassigned_read(
     /// Labels of `break` statements executed while `name` is still unassigned (`None` = unlabelled
     /// `break` targeting the innermost enclosing loop).
     type UnwrittenBreaks = BTreeSet<Option<String>>;
+    /// Active raw jumps executed while `name` was still uninitialized that may skip subsequent
+    /// assignments before landing at a later `@label:` or numeric node target.
+    #[derive(Default)]
+    struct RawBypass {
+        pending_labels: BTreeSet<String>,
+        numeric_jump: bool,
+    }
+    impl RawBypass {
+        fn is_active(&self) -> bool {
+            self.numeric_jump || !self.pending_labels.is_empty()
+        }
+    }
 
     /// Summarizes a sub-block/branch/arm's event stream before any `Shadow`: returns the first
     /// `Read` if no definite write preceded it, otherwise the strongest write guarantee (`Write` >
@@ -10387,6 +10591,21 @@ pub(crate) fn first_unassigned_read(
         best
     }
 
+    /// Evaluates active `defer` blocks in reverse registration (LIFO) order, returning the
+    /// earliest uninitialized read if one runs before any newer defer definitely writes `name`,
+    /// or falling back to `outer` when no defer in `defers` definitely writes `name`.
+    fn effective_defer_read(defers: &[(Option<Span>, bool)], outer: Option<Span>) -> Option<Span> {
+        for &(read, writes) in defers.iter().rev() {
+            if let Some(at) = read {
+                return Some(at);
+            }
+            if writes {
+                return None;
+            }
+        }
+        outer
+    }
+
     #[derive(Clone, Copy)]
     struct Cx<'a> {
         name: &'a str,
@@ -10396,6 +10615,8 @@ pub(crate) fn first_unassigned_read(
         /// Earliest uninitialized read inside an active enclosing `defer` block (runs on early
         /// exits like `return`, `return error`, `?`, `break`, `continue`).
         defer_read: Option<Span>,
+        /// Tree-wide pending raw jumps taken while `name` was still uninitialized.
+        raw_bypass: &'a std::cell::RefCell<RawBypass>,
     }
 
     fn is_exhaustive_match(
@@ -10487,11 +10708,16 @@ pub(crate) fn first_unassigned_read(
             | V2Stmt::Break { .. }
             | V2Stmt::Continue { .. } => true,
             V2Stmt::If {
+                cond,
                 then_body,
                 else_body,
                 ..
-            }
-            | V2Stmt::IfLetSome {
+            } => match pure_const_bool_lit(cond) {
+                Some(true) => all_leave(then_body),
+                Some(false) => !else_body.is_empty() && all_leave(else_body),
+                None => !else_body.is_empty() && all_leave(then_body) && all_leave(else_body),
+            },
+            V2Stmt::IfLetSome {
                 then_body,
                 else_body,
                 ..
@@ -11050,20 +11276,26 @@ pub(crate) fn first_unassigned_read(
             }
         });
         for (param, body) in closures {
-            if param != name && !anim_writes_name_on_entry {
+            if !anim_writes_name_on_entry {
                 // An animation handler may run zero or multiple times: invalidate flags mutated
                 // anywhere in the handler before scanning, and forward only an unassigned read
-                // (never a guaranteed post-call write).
+                // (never a guaranteed post-call write). If `param == name`, shadow `name` inside
+                // `body` while still tracking outer `defer_read`, breaks, and raw jumps.
                 let mut body_ev = Vec::new();
                 let mut sub_flags = flags.clone();
                 for bs in body {
                     invalidate_mutated_flags(bs, &mut sub_flags);
                 }
                 let mut body_breaks = UnwrittenBreaks::new();
+                let body_cx = if param == name {
+                    Cx { name: "", ..*cx }
+                } else {
+                    *cx
+                };
                 stmt_events(
                     body,
                     true,
-                    cx,
+                    &body_cx,
                     &mut sub_flags,
                     &mut body_ev,
                     &mut body_breaks,
@@ -11098,17 +11330,25 @@ pub(crate) fn first_unassigned_read(
             }
             false
         };
-        let mut deferred_def_write = false;
-        let mut deferred_read: Option<Span> = None;
+        // Registered `defer` blocks in this statement list in registration order:
+        // `(first_uninitialized_read, definitely_writes)`. At scope exit they execute in LIFO
+        // (reverse registration) order.
+        let mut defers: Vec<(Option<Span>, bool)> = Vec::new();
+        let mut return_only_exit = false;
         let mut shadowed = false;
         let mut scratch_breaks = UnwrittenBreaks::new();
         for (i, s) in list.iter().enumerate() {
-            let covered = deferred_def_write || is_definitely_written(out);
-            let active_defer_read = if covered {
+            let written_before = is_definitely_written(out);
+            let active_defer_read = if written_before {
                 None
             } else {
-                deferred_read.or(cx.defer_read)
+                effective_defer_read(&defers, cx.defer_read)
             };
+            // For breaks/early exits, a newer defer that writes before any older defer reads
+            // initializes `name` before scope exit completes.
+            let covered_by_defer =
+                !written_before && active_defer_read.is_none() && defers.iter().any(|&(_, w)| w);
+            let covered = written_before || covered_by_defer;
             let step_cx = Cx {
                 defer_read: active_defer_read,
                 ..*cx
@@ -11119,6 +11359,8 @@ pub(crate) fn first_unassigned_read(
             } else {
                 &mut *breaks
             };
+            let before_stmt = out.len();
+            let bypass_before = cx.raw_bypass.borrow().is_active();
             match s {
                 V2Stmt::Break { label, .. } => {
                     if !covered {
@@ -11138,7 +11380,7 @@ pub(crate) fn first_unassigned_read(
                         expr_events(v, &step_cx, flags, out, active_breaks);
                         scan_expr_closures(v, &step_cx, flags, out, active_breaks);
                     }
-                    if !(deferred_def_write || is_definitely_written(out))
+                    if !is_definitely_written(out)
                         && let Some(at) = active_defer_read
                     {
                         out.push(Event::Read(at));
@@ -11167,13 +11409,19 @@ pub(crate) fn first_unassigned_read(
                         flags.insert(dst.clone(), (on_t, on_f));
                     }
                 }
-                V2Stmt::RawAir { code, .. }
-                    if code
-                        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                        .any(|w| w == name) =>
-                {
-                    out.push(Event::Write);
+                V2Stmt::RawAir { code, .. } => {
                     flags.clear();
+                    let (defined, external, has_numeric) = analyze_raw_air_jumps(code);
+                    let mut rb = cx.raw_bypass.borrow_mut();
+                    for lbl in defined {
+                        rb.pending_labels.remove(&lbl);
+                    }
+                    if !written_before {
+                        for lbl in external {
+                            rb.pending_labels.insert(lbl);
+                        }
+                        rb.numeric_jump |= has_numeric;
+                    }
                 }
                 // A new binding of the name ends this one's scope for what follows.
                 // Its initializer, and the diverging branches in it, run first and see this
@@ -11204,13 +11452,13 @@ pub(crate) fn first_unassigned_read(
                     if wrote_in_diverging {
                         out.push(Event::Write);
                     }
-                    if !(deferred_def_write || is_definitely_written(out))
-                        && let Some(at) = deferred_read.or_else(|| {
-                            cx.defer_read
-                                .filter(|_| list[i + 1..].iter().any(stmt_may_exit_scope))
-                        })
-                    {
-                        out.push(Event::Read(at));
+                    if !is_definitely_written(out) {
+                        let outer = cx
+                            .defer_read
+                            .filter(|_| list[i + 1..].iter().any(stmt_may_exit_scope));
+                        if let Some(at) = effective_defer_read(&defers, outer) {
+                            out.push(Event::Read(at));
+                        }
                     }
                     shadowed = true;
                     out.push(Event::Shadow);
@@ -11233,13 +11481,13 @@ pub(crate) fn first_unassigned_read(
                         out,
                         active_breaks,
                     );
-                    if !(deferred_def_write || is_definitely_written(out))
-                        && let Some(at) = deferred_read.or_else(|| {
-                            cx.defer_read
-                                .filter(|_| list[i + 1..].iter().any(stmt_may_exit_scope))
-                        })
-                    {
-                        out.push(Event::Read(at));
+                    if !is_definitely_written(out) {
+                        let outer = cx
+                            .defer_read
+                            .filter(|_| list[i + 1..].iter().any(stmt_may_exit_scope));
+                        if let Some(at) = effective_defer_read(&defers, outer) {
+                            out.push(Event::Read(at));
+                        }
                     }
                     shadowed = true;
                     out.push(Event::Shadow);
@@ -11255,13 +11503,13 @@ pub(crate) fn first_unassigned_read(
                     }
                 }
                 V2Stmt::LetUninit { name: n, .. } if n == name => {
-                    if !(deferred_def_write || is_definitely_written(out))
-                        && let Some(at) = deferred_read.or_else(|| {
-                            cx.defer_read
-                                .filter(|_| list[i + 1..].iter().any(stmt_may_exit_scope))
-                        })
-                    {
-                        out.push(Event::Read(at));
+                    if !is_definitely_written(out) {
+                        let outer = cx
+                            .defer_read
+                            .filter(|_| list[i + 1..].iter().any(stmt_may_exit_scope));
+                        if let Some(at) = effective_defer_read(&defers, outer) {
+                            out.push(Event::Read(at));
+                        }
                     }
                     shadowed = true;
                     out.push(Event::Shadow);
@@ -11296,17 +11544,23 @@ pub(crate) fn first_unassigned_read(
                 } => {
                     expr_events(init, &step_cx, flags, out, active_breaks);
                     let mut t_ev = Vec::new();
-                    if n != name {
-                        let mut t_flags = flags.clone();
-                        stmt_events(
-                            then_body,
-                            true,
-                            &step_cx,
-                            &mut t_flags,
-                            &mut t_ev,
-                            active_breaks,
-                        );
-                    }
+                    let mut t_flags = flags.clone();
+                    let then_cx = if n == name {
+                        Cx {
+                            name: "",
+                            ..step_cx
+                        }
+                    } else {
+                        step_cx
+                    };
+                    stmt_events(
+                        then_body,
+                        true,
+                        &then_cx,
+                        &mut t_flags,
+                        &mut t_ev,
+                        active_breaks,
+                    );
                     let mut e_flags = flags.clone();
                     let mut e_ev = Vec::new();
                     stmt_events(
@@ -11342,9 +11596,7 @@ pub(crate) fn first_unassigned_read(
                     }
                     invalidate_mutated_flags(s, flags);
                 }
-                // A `defer` body runs when its scope ends (on normal exit or any early exit).
-                // Record any uninitialized read inside `body` so early exits or scope exit before
-                // a definite write report it, and record a definite write in `nested` scopes.
+                // A `defer` body runs when its scope ends (in reverse registration / LIFO order).
                 V2Stmt::Defer { body, .. } => {
                     let mut events = Vec::new();
                     let mut sub_flags = flags.clone();
@@ -11361,18 +11613,15 @@ pub(crate) fn first_unassigned_read(
                         &mut events,
                         &mut defer_breaks,
                     );
-                    if let Some(Event::Read(at)) = summarize_events(&events) {
-                        deferred_read.get_or_insert(at);
-                    }
-                    if nested {
-                        let has_def_write = events
-                            .iter()
-                            .take_while(|e| !matches!(e, Event::Shadow))
-                            .any(|e| matches!(e, Event::Write));
-                        if has_def_write {
-                            deferred_def_write = true;
-                        }
-                    }
+                    let d_read = match summarize_events(&events) {
+                        Some(Event::Read(at)) => Some(at),
+                        _ => None,
+                    };
+                    let d_write = events
+                        .iter()
+                        .take_while(|e| !matches!(e, Event::Shadow))
+                        .any(|e| matches!(e, Event::Write));
+                    defers.push((d_read, d_write));
                     invalidate_mutated_flags(s, flags);
                 }
                 // Labelled block `'label: { body }`: isolate `body` so an unassigned `break 'label`
@@ -11405,8 +11654,9 @@ pub(crate) fn first_unassigned_read(
                     invalidate_mutated_flags(s, flags);
                 }
                 // `if cond { then } else { else }`: track separate boolean-exit write facts so
-                // short-circuit `&&`/`||`, stored flags, `Rel::try_get`, and `Anim::step` only
-                // treat `name` as initialized on the branch(es) where a write is guaranteed.
+                // short-circuit `&&`/`||`, stored flags, `Rel::try_get`, `Anim::step`, and
+                // literal conditions (`if true` / `if false`) only treat `name` as initialized
+                // on reachable branch(es) where a write is guaranteed.
                 V2Stmt::If {
                     cond,
                     then_body,
@@ -11414,39 +11664,15 @@ pub(crate) fn first_unassigned_read(
                     ..
                 } => {
                     let (wt, wf) = expr_events(cond, &step_cx, flags, out, active_breaks);
+                    let t_unreach = wt == CondWrite::Unreachable;
+                    let f_unreach = wf == CondWrite::Unreachable;
                     let (on_t, on_f) = (wt == CondWrite::Written, wf == CondWrite::Written);
-                    match (on_t, on_f) {
-                        (true, true) => {
+                    if t_unreach && f_unreach {
+                        // Neither branch is reachable.
+                    } else if f_unreach {
+                        if on_t {
                             out.push(Event::Write);
-                        }
-                        (true, false) | (false, true) => {
-                            let unwritten_branch = if on_t { else_body } else { then_body };
-                            let mut branch_events = Vec::new();
-                            let mut sub_flags = flags.clone();
-                            stmt_events(
-                                unwritten_branch,
-                                true,
-                                &step_cx,
-                                &mut sub_flags,
-                                &mut branch_events,
-                                active_breaks,
-                            );
-                            let b_sum = summarize_events(&branch_events);
-                            if let Some(Event::Read(at)) = b_sum {
-                                out.push(Event::Read(at));
-                            }
-                            let branch_leaves = !unwritten_branch.is_empty()
-                                && !cx.raw_edges
-                                && unwritten_branch
-                                    .iter()
-                                    .any(|st| stmt_leaves_any(st, cx.enums));
-                            if matches!(b_sum, Some(Event::Write)) {
-                                out.push(Event::Write);
-                            } else if branch_leaves || matches!(b_sum, Some(Event::GuardWrite)) {
-                                out.push(Event::GuardWrite);
-                            }
-                        }
-                        (false, false) => {
+                        } else {
                             let mut t_flags = flags.clone();
                             let mut t_ev = Vec::new();
                             stmt_events(
@@ -11457,6 +11683,23 @@ pub(crate) fn first_unassigned_read(
                                 &mut t_ev,
                                 active_breaks,
                             );
+                            let t_sum = summarize_events(&t_ev);
+                            if let Some(Event::Read(at)) = t_sum {
+                                out.push(Event::Read(at));
+                            }
+                            let t_leaves = !then_body.is_empty()
+                                && !cx.raw_edges
+                                && then_body.iter().any(|st| stmt_leaves_any(st, cx.enums));
+                            if matches!(t_sum, Some(Event::Write)) {
+                                out.push(Event::Write);
+                            } else if t_leaves || matches!(t_sum, Some(Event::GuardWrite)) {
+                                out.push(Event::GuardWrite);
+                            }
+                        }
+                    } else if t_unreach {
+                        if on_f {
+                            out.push(Event::Write);
+                        } else {
                             let mut e_flags = flags.clone();
                             let mut e_ev = Vec::new();
                             stmt_events(
@@ -11467,30 +11710,98 @@ pub(crate) fn first_unassigned_read(
                                 &mut e_ev,
                                 active_breaks,
                             );
-                            let t_sum = summarize_events(&t_ev);
                             let e_sum = summarize_events(&e_ev);
-                            if let Some(Event::Read(at)) = t_sum {
-                                out.push(Event::Read(at));
-                            }
                             if let Some(Event::Read(at)) = e_sum {
                                 out.push(Event::Read(at));
                             }
-                            let t_leaves = !then_body.is_empty()
-                                && !cx.raw_edges
-                                && then_body.iter().any(|st| stmt_leaves_any(st, cx.enums));
                             let e_leaves = !else_body.is_empty()
                                 && !cx.raw_edges
                                 && else_body.iter().any(|st| stmt_leaves_any(st, cx.enums));
-                            let t_write = matches!(t_sum, Some(Event::Write));
-                            let e_write = matches!(e_sum, Some(Event::Write));
-                            let t_def =
-                                t_write || matches!(t_sum, Some(Event::GuardWrite)) || t_leaves;
-                            let e_def =
-                                e_write || matches!(e_sum, Some(Event::GuardWrite)) || e_leaves;
-                            if t_write && e_write {
+                            if matches!(e_sum, Some(Event::Write)) {
                                 out.push(Event::Write);
-                            } else if t_def && e_def {
+                            } else if e_leaves || matches!(e_sum, Some(Event::GuardWrite)) {
                                 out.push(Event::GuardWrite);
+                            }
+                        }
+                    } else {
+                        match (on_t, on_f) {
+                            (true, true) => {
+                                out.push(Event::Write);
+                            }
+                            (true, false) | (false, true) => {
+                                let unwritten_branch = if on_t { else_body } else { then_body };
+                                let mut branch_events = Vec::new();
+                                let mut sub_flags = flags.clone();
+                                stmt_events(
+                                    unwritten_branch,
+                                    true,
+                                    &step_cx,
+                                    &mut sub_flags,
+                                    &mut branch_events,
+                                    active_breaks,
+                                );
+                                let b_sum = summarize_events(&branch_events);
+                                if let Some(Event::Read(at)) = b_sum {
+                                    out.push(Event::Read(at));
+                                }
+                                let branch_leaves = !unwritten_branch.is_empty()
+                                    && !cx.raw_edges
+                                    && unwritten_branch
+                                        .iter()
+                                        .any(|st| stmt_leaves_any(st, cx.enums));
+                                if matches!(b_sum, Some(Event::Write)) {
+                                    out.push(Event::Write);
+                                } else if branch_leaves || matches!(b_sum, Some(Event::GuardWrite))
+                                {
+                                    out.push(Event::GuardWrite);
+                                }
+                            }
+                            (false, false) => {
+                                let mut t_flags = flags.clone();
+                                let mut t_ev = Vec::new();
+                                stmt_events(
+                                    then_body,
+                                    true,
+                                    &step_cx,
+                                    &mut t_flags,
+                                    &mut t_ev,
+                                    active_breaks,
+                                );
+                                let mut e_flags = flags.clone();
+                                let mut e_ev = Vec::new();
+                                stmt_events(
+                                    else_body,
+                                    true,
+                                    &step_cx,
+                                    &mut e_flags,
+                                    &mut e_ev,
+                                    active_breaks,
+                                );
+                                let t_sum = summarize_events(&t_ev);
+                                let e_sum = summarize_events(&e_ev);
+                                if let Some(Event::Read(at)) = t_sum {
+                                    out.push(Event::Read(at));
+                                }
+                                if let Some(Event::Read(at)) = e_sum {
+                                    out.push(Event::Read(at));
+                                }
+                                let t_leaves = !then_body.is_empty()
+                                    && !cx.raw_edges
+                                    && then_body.iter().any(|st| stmt_leaves_any(st, cx.enums));
+                                let e_leaves = !else_body.is_empty()
+                                    && !cx.raw_edges
+                                    && else_body.iter().any(|st| stmt_leaves_any(st, cx.enums));
+                                let t_write = matches!(t_sum, Some(Event::Write));
+                                let e_write = matches!(e_sum, Some(Event::Write));
+                                let t_def =
+                                    t_write || matches!(t_sum, Some(Event::GuardWrite)) || t_leaves;
+                                let e_def =
+                                    e_write || matches!(e_sum, Some(Event::GuardWrite)) || e_leaves;
+                                if t_write && e_write {
+                                    out.push(Event::Write);
+                                } else if t_def && e_def {
+                                    out.push(Event::GuardWrite);
+                                }
                             }
                         }
                     }
@@ -11621,6 +11932,7 @@ pub(crate) fn first_unassigned_read(
                     invalidate_mutated_flags(s, flags);
                 }
                 V2Stmt::ForEach {
+                    binding,
                     body,
                     else_body,
                     label,
@@ -11638,12 +11950,23 @@ pub(crate) fn first_unassigned_read(
                     let mut else_flags = loop_flags.clone();
                     // A `for` loop may run zero times: forward an unassigned read, never let a
                     // conditional body write escape as guaranteed post-loop initialization.
+                    // When `binding == name`, the loop variable shadows the outer `name` inside
+                    // `body` (so writes inside `body` target the loop binding, not the outer
+                    // local), while `break`/`return`/raw jumps still affect the outer local.
                     let mut body_ev = Vec::new();
                     let mut b_breaks = UnwrittenBreaks::new();
+                    let body_cx = if binding == name {
+                        Cx {
+                            name: "",
+                            ..step_cx
+                        }
+                    } else {
+                        step_cx
+                    };
                     stmt_events(
                         body,
                         true,
-                        &step_cx,
+                        &body_cx,
                         &mut loop_flags,
                         &mut body_ev,
                         &mut b_breaks,
@@ -11709,36 +12032,54 @@ pub(crate) fn first_unassigned_read(
                     invalidate_mutated_flags(other, flags);
                 }
             }
+            // If an earlier `raw { ... }` jump taken while `name` was uninitialized may skip
+            // past this statement, do not credit any write produced here as definite initialization.
+            if bypass_before || cx.raw_bypass.borrow().is_active() {
+                let mut write_idx = before_stmt;
+                for read_idx in before_stmt..out.len() {
+                    if !matches!(out[read_idx], Event::Write | Event::GuardWrite) {
+                        out.swap(write_idx, read_idx);
+                        write_idx += 1;
+                    }
+                }
+                out.truncate(write_idx);
+            }
             // What follows a statement that always leaves runs only by a raw jump.
             if ends_list(list, i, cx.raw_edges) {
                 // A list no `break` / `continue` leaves (up to and with the statement
                 // that ends it) leaves by `return` (or never): the cleanups run as the tree ends, and
                 // nothing reads after them.
                 if !jumps_out(&list[..=i]) {
-                    deferred_def_write = false;
+                    return_only_exit = true;
                 }
                 break;
             }
         }
         if !shadowed
-            && !(deferred_def_write || is_definitely_written(out))
-            && let Some(at) = deferred_read
+            && !is_definitely_written(out)
+            && let Some(at) = effective_defer_read(&defers, None)
         {
             out.push(Event::Read(at));
         }
-        if deferred_def_write {
+        if nested
+            && !return_only_exit
+            && !cx.raw_bypass.borrow().is_active()
+            && defers.iter().any(|&(_, w)| w)
+        {
             out.push(Event::Write);
         }
     }
     let mut events = Vec::new();
     let mut flags = FlagWrites::new();
     let mut breaks = UnwrittenBreaks::new();
+    let raw_bypass = std::cell::RefCell::new(RawBypass::default());
     let cx = Cx {
         name,
         user,
         raw_edges,
         enums,
         defer_read: None,
+        raw_bypass: &raw_bypass,
     };
     stmt_events(list, false, &cx, &mut flags, &mut events, &mut breaks);
     match events.first()? {
@@ -11760,8 +12101,9 @@ pub(crate) fn check_stmts_definite_init(
     let mut raw_edges = false;
     walk_stmts(stmts, &mut |s| {
         if let V2Stmt::RawAir { code, .. } = s {
-            has_raw_local_slot |= raw_indexes(code, "local");
-            raw_edges |= code.contains("->");
+            let clean = air_code_only(code);
+            has_raw_local_slot |= raw_indexes(&clean, "local");
+            raw_edges |= clean.contains("->") || clean.contains("goto");
         }
     });
     if has_raw_local_slot {

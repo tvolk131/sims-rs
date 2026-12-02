@@ -72,16 +72,22 @@ when an initializer is overwritten before any read.
   - Inside a `void` body, bare `return;` is permitted (lowering to the BHAV `true` exit) while
     `return true;`, `return false;`, and `return expr;` are rejected at compile time.
   - At call sites, calling a `void` `#[bhav]` / hook inside a boolean context (`if`, `!`, `while`,
-    `&&`, `||`, `?`, `let b = ...`, `let _ = ...`, or `return self.void_fn()`) is a hard compile
-    error.
+    `&&`, `||`, `?`, `let b = ...`, or `return self.void_fn()`) is a hard compile error. Bare
+    statement calls (`self.void_fn();`) and discard bindings (`let _ = self.void_fn();`) remain
+    valid.
   - In statement position, calling a `void` callee lowers directly as a statement; its BHAV `true`
     and `false` edges continue to the next statement (or fall through cleanly).
 - **Explicit `-> bool`:**
   - `#[bhav] fn foo(...) -> bool` and optional `impl Object { fn load(&mut self) -> bool }` opt
     into a boolean return value.
   - Every reachable control-flow path in a `-> bool` body must explicitly return a boolean value
-    (unless the body is marked `empty` / `no_trailing_return` or is a `raw { }` tree). Bare
-    `return;` is rejected inside `-> bool` bodies.
+    (unless the body is marked `empty` / `no_trailing_return`; `raw { }` blocks do not satisfy the
+    all-paths return check on their own without `no_trailing_return` or a trailing `return <bool>;`).
+    Bare `return;` is rejected inside `-> bool` bodies.
+  - Merged template + object lifecycle hooks (`init`/`load`/`reset`/`cleanup`) enforce `-> bool`
+    consistency: if a template hook declares `-> bool`, the derived object hook must also declare
+    `-> bool` and return a boolean value on all paths, and early bare `return;` is rejected across
+    all merged blocks of a boolean lifecycle hook.
   - Callers may consume the boolean result in conditions, expressions, `?`, or discard it explicitly
     with `let _ = self.check();`.
   - Guard hooks (`TTAB` `it.test`, `OBJf` `cb.condition`) and `interaction` `guard { ... }` blocks
@@ -121,9 +127,13 @@ Accordingly:
 
 ### 2.4 `separate_let_init` Lint & Autofix (`v2/lint.rs`)
 
-- Added a `MachineApplicable`, `SameBytes` lint rule `separate_let_init` that detects an
-  uninitialized `let [mut] x: T;` immediately followed by `x = expr;` in the same block and
-  rewrites it to `let [mut] x: T = expr;`.
+- Added a lint rule `separate_let_init` that detects an uninitialized `let [mut] x: T;`
+  immediately followed by `x = expr;` in the same block and suggests rewriting it to
+  `let [mut] x: T = expr;`.
+- Marks the fix `Applicability::MachineApplicable` (`SameBytes`) only when `expr` is guaranteed to
+  preserve compiled IFF bytes (simple atoms/places, left-associative arithmetic on simple atoms, or
+  `job_data` with simple args), and `Applicability::MaybeIncorrect` when lowering order could alter
+  local slot indices or take a `lower_let`-only path (e.g. `let x: bool; x = self.check();`).
 - Guards against unsound rewrites: skips when `expr` references `x`, when a `#[slot(N)]` binding's
   initializer reads `local[..]`, or when comments lie between the declaration and assignment
   (emitting the diagnostic without an autofix in the comment case so comments are never dropped).
@@ -180,4 +190,25 @@ baseline = `v44` from PR #639):
 
 ## 4. Independent Cross-Model Review Summary
 
-*(Updated after independent read-only cross-model review.)*
+- **Round 1 (`gpt-6.2-sol`, `high`):** Reported 3 P1, 4 P2, and 1 P3 findings — all fixed with
+  regression tests in `v2_18_explicit_bool_and_init_strictness`:
+  - **P1 (raw jumps & comments):** Replaced token-substring `RawAir` write credit with structured
+    `RawBypass` tracking (`analyze_raw_air_jumps` over `air_code_only`) so raw jumps taken while a
+    local is uninitialized cannot skip subsequent writes and raw comments cannot initialize locals.
+  - **P1 (LIFO `defer` order):** Replaced single-slot `deferred_read`/`deferred_def_write` with a
+    registration-ordered `defers` stack evaluated in LIFO order (`effective_defer_read`).
+  - **P1 (shadowed `for` / `if let Some` / closure bindings):** Shadowed outer `name` inside
+    `ForEach` bodies, `IfLetSome` `then_body`, and `Closure` bodies while preserving unwritten
+    `break` / `defer` / `raw_bypass` propagation.
+  - **P2 (imported helper namespace):** Restricted `lower_resolved_module_on_stack` definite-init
+    validation to each helper's defining module (`def_mod == mod_id`).
+  - **P2 (merged lifecycle hook `-> bool` consistency):** Rejected derived void hooks on templates
+    declaring `-> bool` and enforced `TreeReturnMode::Bool` across all merged blocks of a boolean
+    lifecycle hook.
+  - **P2 (literal `if true` / `if false` conditions):** Honored `pure_const_bool_lit` in
+    `stmts_always_return` and `stmt_leaves_any` and `CondWrite::Unreachable` in `V2Stmt::If`.
+  - **P2 (`separate_let_init` byte-identity):** Gated `Applicability::MachineApplicable` on
+    `separate_let_init_same_bytes` so byte-changing folds (such as `let x: bool; x = self.check();`)
+    are marked `Applicability::MaybeIncorrect`.
+  - **P3 (ADR accuracy):** Aligned Section 2.1 with compiler behavior on `let _ = self.void_fn();`
+    and `raw { }` trees inside `-> bool`.
