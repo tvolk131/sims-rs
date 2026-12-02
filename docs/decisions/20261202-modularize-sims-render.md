@@ -26,7 +26,7 @@ Each file is now a slim root that keeps:
 - the types whose private fields many modules read: `Canvas`, `CanvasBand`, `Image`, `Ids`, `RowSpans` in `canvas`; `NeighborhoodMap` in `neighborhood`; `RenderOptions`, `Stats`, `Painter` in `scene`;
 - the re-exports.
 
-The roots are 182 (`scene`), 191 (`neighborhood`) and 226 (`canvas`) lines. The code lives in these modules:
+The roots are 216 (`scene`), 209 (`neighborhood`) and 249 (`canvas`) lines. The code lives in these modules:
 
 | Root | Modules |
 | --- | --- |
@@ -58,14 +58,14 @@ The inline tests moved to:
 - `<root>/tests.rs`, which holds the shared fixtures;
 - for `scene` and `neighborhood`, files under `<root>/tests/` grouped by subject (each under 1,100 lines).
 
-Every test keeps its name. Only its module path gained one segment. The release test list for `sims-render` and `sims-game` matches name for name, 693 tests in both.
+Every test keeps its name. The `scene` and `neighborhood` tests gained one module path segment (`scene::tests::<file>::<name>`); the `canvas` tests keep their full paths. The release test list for `sims-render` and `sims-game` matches name for name, 693 tests in both.
 
 ## How it was checked
 
 - **Token check.** Every original range was found again, token for token, in the new files. The comparison ignores whitespace, `pub(super)` and trailing commas before a closing bracket. The only differences:
   - the module headers, `mod` lines and re-exports;
   - the impl-block wrappers;
-  - rustfmt's trailing commas where `pub(super)` lengthened a signature;
+  - rustfmt's trailing commas, added where `pub(super)` lengthened a signature and removed from one call in a dedented test;
   - one intra-doc link, `self#which-object-drew-a-pixel`, which became `super#…` so that it still points at the `canvas` module docs.
 - **Paths.** The set of `pub` and `pub(crate)` names at each root is the same before and after.
 - **Docs.** `cargo doc --document-private-items` gives the same warnings as on `main`.
