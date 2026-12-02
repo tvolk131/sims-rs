@@ -715,3 +715,297 @@ fn numbered_catalog_reads_itself_when_its_plain_twin_cannot_be_opened() {
             .any(|s| s.eq_ignore_ascii_case(b"numbered_suit"))
     );
 }
+
+/// An animation file of one clip `name` that plays `skill`, with
+/// `translations` translation samples.
+fn clip_bcf(name: &str, skill: &str, translations: u32) -> Vec<u8> {
+    let mut bcf = minimal_anim_bcf(name, skill);
+    let at = bcf.len() - 12;
+    bcf[at..at + 4].copy_from_slice(&translations.to_le_bytes());
+    bcf
+}
+
+/// A sample file of one literal translation `[x, 0, 0]`.
+fn one_translation_cfp(x: f32) -> Vec<u8> {
+    let mut cfp = Vec::new();
+    for value in [x, 0.0, 0.0] {
+        cfp.push(255);
+        cfp.extend_from_slice(&value.to_le_bytes());
+    }
+    cfp
+}
+
+fn skill_of(animations: &Animations, clip: &str) -> String {
+    animations.clip(clip).unwrap().skill.clone()
+}
+
+fn first_x(animations: &Animations, clip: &str) -> f32 {
+    let clip = animations.clip(clip).unwrap();
+    animations.samples(clip).unwrap().translations[0][0]
+}
+
+#[test]
+fn a_download_folder_with_its_own_index_reads_after_the_animation_archive() {
+    let tree = Tree::new("cc-animations-indexed-downloads");
+    base_install(&tree);
+    let archive = far(&[
+        ("indexed.bcf", &clip_bcf("a2o-indexed", "from-animation", 0)),
+        ("plain.bcf", &clip_bcf("a2o-plain", "from-animation", 0)),
+        ("real.bcf", &clip_bcf("a2o-real", "from-animation", 0)),
+        (
+            "plainfar.bcf",
+            &clip_bcf("a2o-plainfar", "from-animation", 0),
+        ),
+        ("from-animation.cfp", b""),
+    ]);
+    tree.file("GameData/Animation/Animation.far", &archive)
+        // An index named after its folder puts the folder on the index's
+        // path, after `GameData/Animation` (0x584166..0x5842b4).
+        .file("Downloads/Pets/Pets.NDX", b"")
+        .file(
+            "Downloads/Pets/pets.bcf",
+            &clip_bcf("a2o-indexed", "from-pets", 0),
+        )
+        // Without one, the folder is on the registry's path, read first.
+        .file("Downloads/Plain/Other.ndx", b"")
+        .file(
+            "Downloads/Plain/plain.bcf",
+            &clip_bcf("a2o-plain", "from-plain", 0),
+        )
+        // A real folder named like an archive is a folder; 0x41200b drops
+        // its extension, so `Real.ndx` indexes `Real.far/`.
+        .file("Downloads/Real.far/Real.ndx", b"")
+        .file(
+            "Downloads/Real.far/real.bcf",
+            &clip_bcf("a2o-real", "from-real", 0),
+        )
+        .file(
+            "Downloads/PlainFar.far/plainfar.bcf",
+            &clip_bcf("a2o-plainfar", "from-plainfar", 0),
+        );
+    for skill in ["from-pets", "from-plain", "from-real", "from-plainfar"] {
+        tree.file(&format!("Downloads/{skill}.cfp"), b"");
+    }
+
+    let install = Install::detect(&tree.0).unwrap();
+    let index = Index::build(&install).unwrap();
+    let animations = Animations::load(&install, &index).unwrap();
+    assert_eq!(skill_of(&animations, "a2o-indexed"), "from-animation");
+    assert_eq!(skill_of(&animations, "a2o-plain"), "from-plain");
+    assert_eq!(skill_of(&animations, "a2o-real"), "from-animation");
+    assert_eq!(skill_of(&animations, "a2o-plainfar"), "from-plainfar");
+    assert!(
+        animations.diagnostics().is_empty(),
+        "{:?}",
+        animations.diagnostics()
+    );
+}
+
+#[test]
+fn an_index_read_clip_takes_its_samples_from_the_index_path() {
+    let tree = Tree::new("cc-animations-index-samples");
+    base_install(&tree);
+    let archive = far(&[
+        ("sampled.bcf", &clip_bcf("a2o-sampled", "xskill-sampled", 1)),
+        ("xskill-sampled.cfp", &one_translation_cfp(1.0)),
+    ]);
+    tree.file("GameData/Animation/Animation.far", &archive)
+        // The registry's path is searched first for a registry clip, but
+        // an index clip's samples are looked up on the index's path
+        // (0x5972a2 on the clip's path list, 0x59fc48).
+        .file(
+            "Downloads/Plain/xskill-sampled.cfp",
+            &one_translation_cfp(2.0),
+        )
+        .file("Downloads/Pets/Pets.ndx", b"")
+        .file(
+            "Downloads/Pets/pets.bcf",
+            &clip_bcf("a2o-pets-sampled", "xskill-pets-sampled", 1),
+        )
+        .file(
+            "Downloads/Pets/xskill-pets-sampled.cfp",
+            &one_translation_cfp(3.0),
+        )
+        .file(
+            "GameData/Skins/xskill-pets-sampled.cfp",
+            &one_translation_cfp(4.0),
+        )
+        // A registry clip still takes the registry's sample first.
+        .file(
+            "Downloads/Plain/registry.bcf",
+            &clip_bcf("a2o-registry", "xskill-registry", 1),
+        )
+        .file(
+            "Downloads/Plain/xskill-registry.cfp",
+            &one_translation_cfp(5.0),
+        )
+        .file(
+            "Downloads/Pets/xskill-registry.cfp",
+            &one_translation_cfp(6.0),
+        );
+
+    let install = Install::detect(&tree.0).unwrap();
+    let index = Index::build(&install).unwrap();
+    let animations = Animations::load(&install, &index).unwrap();
+    assert_eq!(first_x(&animations, "a2o-sampled"), 1.0);
+    assert_eq!(first_x(&animations, "a2o-pets-sampled"), 3.0);
+    assert_eq!(first_x(&animations, "a2o-registry"), 5.0);
+}
+
+#[test]
+fn a_registry_file_name_is_read_from_its_first_folder_only() {
+    let tree = Tree::new("cc-animations-registry-dedup");
+    base_install(&tree);
+    // 0x5c11d6: `dup.bcf` in two registry folders is read from the first.
+    // `GameData/Skins` is a base person folder no object mount holds.
+    tree.file("GameData/Skins/dup.bcf", &clip_bcf("a2o-first", "first", 0))
+        .file("Downloads/dup.bcf", &clip_bcf("a2o-second", "second", 0))
+        .file("Downloads/own.bcf", &clip_bcf("a2o-own", "own", 0));
+    for skill in ["first", "second", "own"] {
+        tree.file(&format!("Downloads/{skill}.cfp"), b"");
+    }
+
+    let install = Install::detect(&tree.0).unwrap();
+    let index = Index::build(&install).unwrap();
+    let animations = Animations::load(&install, &index).unwrap();
+    assert_eq!(skill_of(&animations, "a2o-first"), "first");
+    assert_eq!(skill_of(&animations, "a2o-own"), "own");
+    assert!(animations.clip("a2o-second").is_err());
+}
+
+#[test]
+fn a_registry_clip_and_an_index_clip_of_one_skill_keep_their_own_samples() {
+    let tree = Tree::new("cc-animations-shared-skill");
+    base_install(&tree);
+    let archive = far(&[
+        ("index.bcf", &clip_bcf("a2o-index", "xskill-shared", 1)),
+        ("xskill-shared.cfp", &one_translation_cfp(2.0)),
+    ]);
+    tree.file("GameData/Animation/Animation.far", &archive)
+        .file(
+            "Downloads/Plain/registry.bcf",
+            &clip_bcf("a2o-registry", "xskill-shared", 1),
+        )
+        .file(
+            "Downloads/Plain/xskill-shared.cfp",
+            &one_translation_cfp(1.0),
+        );
+    let install = Install::detect(&tree.0).unwrap();
+    let index = Index::build(&install).unwrap();
+    // Decoded samples are cached; either order of asking gives each clip
+    // the samples of its own path.
+    for order in [["a2o-registry", "a2o-index"], ["a2o-index", "a2o-registry"]] {
+        let animations = Animations::load(&install, &index).unwrap();
+        for clip in order {
+            let want = if clip == "a2o-registry" { 1.0 } else { 2.0 };
+            assert_eq!(first_x(&animations, clip), want, "{order:?}");
+        }
+    }
+}
+
+#[test]
+fn download_folders_sharing_a_file_name_read_it_from_the_first() {
+    let tree = Tree::new("cc-animations-download-dedup");
+    base_install(&tree);
+    tree.file("Downloads/A/dup.bcf", &clip_bcf("a2o-in-a", "in-a", 0))
+        .file("Downloads/B/dup.bcf", &clip_bcf("a2o-in-b", "in-b", 0))
+        .file("Downloads/A/in-a.cfp", b"")
+        .file("Downloads/B/in-b.cfp", b"");
+    let install = Install::detect(&tree.0).unwrap();
+    let index = Index::build(&install).unwrap();
+    let animations = Animations::load(&install, &index).unwrap();
+    assert_eq!(skill_of(&animations, "a2o-in-a"), "in-a");
+    assert!(animations.clip("a2o-in-b").is_err());
+}
+
+#[test]
+fn download_folders_sharing_a_file_name_read_it_in_the_walk_order() {
+    let tree = Tree::new("cc-animations-download-walk");
+    base_install(&tree);
+    // The walk sorts upper-cased names: `ZED` before `_ALT`, though `_alt`
+    // sorts before `zed`.
+    tree.file(
+        "Downloads/Zed/dup.bcf",
+        &clip_bcf("a2o-in-zed", "in-zed", 0),
+    )
+    .file(
+        "Downloads/_Alt/dup.bcf",
+        &clip_bcf("a2o-in-alt", "in-alt", 0),
+    )
+    .file("Downloads/Zed/in-zed.cfp", b"")
+    .file("Downloads/_Alt/in-alt.cfp", b"");
+    let install = Install::detect(&tree.0).unwrap();
+    let index = Index::build(&install).unwrap();
+    let animations = Animations::load(&install, &index).unwrap();
+    assert_eq!(skill_of(&animations, "a2o-in-zed"), "in-zed");
+    assert!(animations.clip("a2o-in-alt").is_err());
+}
+
+#[test]
+fn archives_of_one_folder_sharing_a_file_name_read_it_from_the_first() {
+    let tree = Tree::new("cc-animations-download-archives");
+    base_install(&tree);
+    tree.file(
+        "Downloads/Pack/b.far",
+        &far(&[("dup.bcf", &clip_bcf("a2o-in-b", "in-b", 0))]),
+    )
+    .file(
+        "Downloads/Pack/a.far",
+        &far(&[("dup.bcf", &clip_bcf("a2o-in-a", "in-a", 0))]),
+    )
+    .file("Downloads/Pack/in-a.cfp", b"")
+    .file("Downloads/Pack/in-b.cfp", b"");
+    let install = Install::detect(&tree.0).unwrap();
+    let index = Index::build(&install).unwrap();
+    let animations = Animations::load(&install, &index).unwrap();
+    assert_eq!(skill_of(&animations, "a2o-in-a"), "in-a");
+    assert!(animations.clip("a2o-in-b").is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_folder_under_a_base_person_folder_is_not_listed() {
+    use std::os::unix::fs::PermissionsExt;
+    let tree = Tree::new("cc-animations-base-unreadable");
+    base_install(&tree);
+    tree.file(
+        "GameData/Skins/walk.bcf",
+        &clip_bcf("a2o-walk", "xskill-walk", 1),
+    )
+    .file("GameData/Skins/xskill-walk.cfp", &one_translation_cfp(1.0))
+    .file("GameData/Skins/old/old.bcf", b"");
+    let install = Install::detect(&tree.0).unwrap();
+    let index = Index::build(&install).unwrap();
+    let old = tree.0.join("GameData/Skins/old");
+    std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let animations = Animations::load(&install, &index);
+    std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let animations = animations.unwrap();
+    assert_eq!(first_x(&animations, "a2o-walk"), 1.0);
+    assert!(animations.diagnostics().is_empty());
+}
+
+#[test]
+fn a_folder_under_a_base_person_folder_is_not_read() {
+    let tree = Tree::new("cc-animations-base-subfolder");
+    base_install(&tree);
+    // The registry reads `GameData/Skins` itself, not `GameData/Skins/old`.
+    tree.file(
+        "GameData/Skins/walk.bcf",
+        &clip_bcf("a2o-walk", "xskill-walk", 1),
+    )
+    .file("GameData/Skins/xskill-walk.cfp", &one_translation_cfp(1.0))
+    .file(
+        "GameData/Skins/old/xskill-walk.cfp",
+        &one_translation_cfp(9.0),
+    )
+    .file(
+        "GameData/Skins/old/old.bcf",
+        &clip_bcf("a2o-old", "xskill-walk", 1),
+    );
+    let install = Install::detect(&tree.0).unwrap();
+    let index = Index::build(&install).unwrap();
+    let animations = Animations::load(&install, &index).unwrap();
+    assert_eq!(first_x(&animations, "a2o-walk"), 1.0);
+    assert!(animations.clip("a2o-old").is_err());
+}

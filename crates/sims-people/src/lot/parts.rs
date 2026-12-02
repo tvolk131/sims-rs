@@ -177,7 +177,7 @@ pub(super) fn censor_boxes(
     skeleton: &sims_formats::avatar::Skeleton,
 ) -> Result<Vec<Part>, String> {
     let name = format!("{}-needs", skeleton.name);
-    let appearance = crate::appearance::load_appearance(assets, &name)?;
+    let (appearance, path) = crate::appearance::load_appearance_on_path(assets, &name)?;
     let mut parts = Vec::new();
     for binding in &appearance.bindings {
         let bone = rig::bone(skeleton, &binding.bone).ok_or_else(|| {
@@ -186,7 +186,7 @@ pub(super) fn censor_boxes(
                 skeleton.name
             )
         })?;
-        let mesh = crate::appearance::load_mesh(assets, &binding.mesh)?;
+        let mesh = crate::appearance::load_mesh_in(assets, &binding.mesh, path)?;
         let bones = mesh
             .bones
             .iter()

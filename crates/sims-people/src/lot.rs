@@ -65,16 +65,29 @@
 //! drawn, as the original does: the lot first (`sims_render::draw_lot`),
 //! then the people, each pixel tested against the lot's depth but never
 //! part of what the lot drew, then the objects that hold a person
-//! (`sims_render::draw_held`), tested against the people's depth. Each vertex takes the lot renderer's [`Depth::point`] (its fine
-//! view position, elevation and level, in the original's depth space),
-//! which the rasterizer interpolates linearly across each triangle.
-//! [`People::draw`] takes any depth function of that shape and any
-//! [`Target`]. The original draws the mesh through Direct3D with the
-//! house camera's orthographic matrix (0x49b0de: turned (45 − 90 ×
-//! rotation) degrees, tilted down 30, its eye 12.5 short of the far
-//! plane, 0x6682f4, as [`View::eye`] places it); how the rasterizer's
-//! depth for that matrix compares with the lot's depth buffer is
-//! **unverified** (decisions entry "Content and people 1.91 parity").
+//! (`sims_render::draw_held`), tested against the people's depth. Each
+//! vertex takes `person_depth` (its fine view position, elevation and
+//! level, in the original's depth space), which the rasterizer
+//! interpolates linearly across each triangle. [`People::draw`] takes any
+//! depth function of that shape and any [`Target`]. The original draws
+//! the mesh through Direct3D into the lot's own 16-bit depth surface:
+//! the software lot pass writes it through the lock at 0x4b017b (the
+//! Z buffer attached at 0x5df919), and the people pass (0x5ce76a) runs
+//! after the unlock 0x4b027d without clearing it, with ZENABLE and
+//! ZFUNC LESSEQUAL (0x5ce959..0x5ce977). The house camera's matrix
+//! (0x49b0de: turned (45 − 90 × rotation) degrees, tilted down 30, its
+//! eye 12.5 short of the far plane, 0x6682f4, as [`View::eye`] places it)
+//! is orthographic with near plane 0 (0x49b506) and far plane 347.2285
+//! (0x49b124), and the viewport's depth range is 0 to 1 (0x5ce2ae), so a
+//! vertex's depth is 65535 × its view depth / far, which is exactly the
+//! lot renderer's [`Depth::point`] on level 1; with w constant, linear
+//! interpolation is exact. Above level 1 the original projects the model
+//! its level's offset moved (0x5922d2..0x592394), so the floor's height
+//! goes through the same linear height term, not the lot's per-level
+//! depth (see `person_depth`). Whether opaque people write the buffer
+//! (ZWRITEENABLE is set for opaque materials at 0x5d3ac6) is not
+//! settled; here they never do. The driver's own rounding to 16 bits is
+//! outside the executable.
 //!
 //! **The plumb bob** ([`crate::bob`]), or any object whose type has its
 //! own 3D graphic, is drawn over the person who holds it in their head
@@ -131,6 +144,17 @@ use sims_sim::animator::{Animator, Base, Layer};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::Path;
+
+/// A person vertex's depth: [`Depth::point`] of the point on level 1,
+/// raised by the floor heights below `level`. [`View::place_on`] takes
+/// those heights off a point's elevation for the lot's own per-level
+/// depth; the original's Direct3D projection (0x49b8c4) has no such term
+/// and sees the model where its level's offset put it, floor height and
+/// all, so they go back into the elevation here.
+pub(crate) fn person_depth(depth: &Depth, fine: [f32; 2], elevation: f32, level: i32) -> f32 {
+    let floors = (level - 1).max(0) as f32 * sims_render::Zoom::Near.floor_height() as f32;
+    depth.point(fine, elevation + floors, 1)
+}
 
 mod canvas;
 mod cast;

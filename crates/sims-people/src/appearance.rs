@@ -276,7 +276,7 @@ impl Body {
         let skeleton = load_skeleton(assets, skeleton)?;
         let mut parts = Vec::new();
         for (name, textures) in &outfit.parts {
-            let appearance = load_appearance(assets, name)?;
+            let (appearance, path) = load_appearance_on_path(assets, name)?;
             for binding in &appearance.bindings {
                 let bone = rig::bone(&skeleton, &binding.bone).ok_or_else(|| {
                     format!(
@@ -285,7 +285,7 @@ impl Body {
                         binding.bone, skeleton.name
                     )
                 })?;
-                let mesh = load_mesh(assets, &binding.mesh)?;
+                let mesh = load_mesh_in(assets, &binding.mesh, path)?;
                 let bones = mesh
                     .bones
                     .iter()
@@ -374,12 +374,12 @@ impl Body {
         let mut first_slot_error: Option<String> = None;
         for (name, textures, catalog, exact_live) in slots {
             let appearance = if exact_live {
-                load_appearance_live(assets, name, catalog)
+                load_appearance_live_on_path(assets, name, catalog)
             } else {
-                load_appearance(assets, name)
+                load_appearance_on_path(assets, name)
             };
-            let appearance = match appearance {
-                Ok(appearance) => appearance,
+            let (appearance, path) = match appearance {
+                Ok(found) => found,
                 Err(e) => {
                     if first_slot_error.is_none() {
                         first_slot_error = Some(e.clone());
@@ -401,7 +401,7 @@ impl Body {
                     warnings.push(msg);
                     continue;
                 };
-                let mesh = match load_mesh(assets, &binding.mesh) {
+                let mesh = match load_mesh_in(assets, &binding.mesh, path) {
                     Ok(mesh) => mesh,
                     Err(e) => {
                         if first_slot_error.is_none() {
@@ -559,21 +559,6 @@ fn skeleton_files(name: &str) -> [String; 2] {
     ]
 }
 
-/// Where a catalog's folder comes in the original's appearance search:
-/// the avatar registry's search path ([`Search::Skins`]), whose folders
-/// are the base game's person folders, then the shared expansion folders,
-/// then each expansion's from the newest back, then the first
-/// expansion's ([`sims_content::assets::SKIN_FOLDERS`]), then `Downloads`.
-/// The archives of `GameData/Animation` are read after all of those,
-/// through their index (0x5843cb..0x584562, 0x5a0212 after 0x59f844), and
-/// any folder neither names comes last.
-fn appearance_rank(folder: &str) -> (bool, usize) {
-    (
-        Search::Skins.rank(folder) > Search::Skins.rank("downloads"),
-        Search::Skins.rank(folder),
-    )
-}
-
 /// The appearance named `name`, from the catalog the original takes it
 /// from.
 ///
@@ -598,15 +583,30 @@ fn appearance_rank(folder: &str) -> (bool, usize) {
 /// (such as an expansion's object folder) are loaded after all the others,
 /// where the original may not load them at all.
 pub fn load_appearance(assets: &Assets, name: &str) -> Result<Appearance, String> {
+    load_appearance_on_path(assets, name).map(|(appearance, _)| appearance)
+}
+
+/// [`load_appearance`], with the search path its meshes are looked up on
+/// ([`load_mesh_in`]): the path its catalog was read on. The original
+/// keeps that path in the appearance (+0x10): the registry's path for one
+/// the registry read (0x59f844 is given 0x6f6bc0), the index's for one
+/// an index named (0x5a0212 is given 0x6f6bbc, and 0x59fc48 records it in
+/// the placeholder, 0x5a2326); its mesh loader 0x59e32a looks the mesh up
+/// on that path (0x59e1b6, 0x59e59b).
+pub(crate) fn load_appearance_on_path(
+    assets: &Assets,
+    name: &str,
+) -> Result<(Appearance, Search), String> {
     let (file, resource) = appearance_index(assets)
         .get(&name.to_ascii_lowercase())
         .ok_or_else(|| format!("no catalog holds the appearance {name:?}"))?;
     let bytes = resource.read().map_err(|e| format!("{file}: {e}"))?;
-    parse_catalog(file, &bytes)?
+    let appearance = parse_catalog(file, &bytes)?
         .appearances
         .into_iter()
         .find(|a| a.name.eq_ignore_ascii_case(name))
-        .ok_or_else(|| format!("{file} no longer holds the appearance {name:?}"))
+        .ok_or_else(|| format!("{file} no longer holds the appearance {name:?}"))?;
+    Ok((appearance, assets.path_of(&assets.folder(resource))))
 }
 
 /// Resolves a live simulation appearance slot (`BoundSlot`), honoring the
@@ -618,12 +618,27 @@ pub fn load_appearance_live(
     name: &str,
     catalog: Option<&str>,
 ) -> Result<Appearance, String> {
+    load_appearance_live_on_path(assets, name, catalog).map(|(appearance, _)| appearance)
+}
+
+/// [`load_appearance_live`], with the search path its meshes are looked
+/// up on, as [`load_appearance_on_path`] gives it: the path of the
+/// catalog's folder.
+pub(crate) fn load_appearance_live_on_path(
+    assets: &Assets,
+    name: &str,
+    catalog: Option<&str>,
+) -> Result<(Appearance, Search), String> {
     if let Some(loc) = catalog {
         let bytes = assets.read_location(loc)?;
-        return parse_vm_appearances(loc, &bytes)?
+        let appearance = parse_vm_appearances(loc, &bytes)?
             .into_iter()
             .find(|a| a.name == name)
-            .ok_or_else(|| format!("{loc} holds no appearance named {name:?}"));
+            .ok_or_else(|| format!("{loc} holds no appearance named {name:?}"))?;
+        let path = assets.find_location(loc).map_or(Search::Skins, |resource| {
+            assets.path_of(&assets.folder(resource))
+        });
+        return Ok((appearance, path));
     }
     if name.bytes().any(|b| b.is_ascii_uppercase()) {
         return Err(format!("no catalog holds the appearance {name:?}"));
@@ -632,10 +647,11 @@ pub fn load_appearance_live(
         .get(name)
         .ok_or_else(|| format!("no catalog holds the appearance {name:?}"))?;
     let bytes = resource.read().map_err(|e| format!("{file}: {e}"))?;
-    parse_vm_appearances(file, &bytes)?
+    let appearance = parse_vm_appearances(file, &bytes)?
         .into_iter()
         .find(|a| a.name == name)
-        .ok_or_else(|| format!("{file} holds no appearance named {name:?}"))
+        .ok_or_else(|| format!("{file} holds no appearance named {name:?}"))?;
+    Ok((appearance, assets.path_of(&assets.folder(resource))))
 }
 
 /// Parses all appearance records from a `.cmx` or `.bcf` catalog using the
@@ -731,7 +747,8 @@ fn build_appearance_index(
     let mut files = Vec::new();
     for file in assets.names().filter(|n| is_catalog(n)) {
         for resource in assets.sources(file) {
-            files.push((file.to_owned(), assets.folder(resource), resource.clone()));
+            let rank = assets.rank(Search::Skins, &assets.folder(resource));
+            files.push((file.to_owned(), rank, resource.clone()));
         }
     }
     let ordered = load_order(files);
@@ -824,14 +841,21 @@ fn is_catalog(name: &str) -> bool {
     (name.ends_with(".cmx") || name.ends_with(".cmx.bcf")) && !name.ends_with("-skeleton.cmx.bcf")
 }
 
-/// Catalog files, each with its lowercase file name and folder
-/// ([`Assets::folder`]), in the order the original loads them: by folder
-/// ([`appearance_rank`]: the registry's path, then the animation index,
-/// then other folders), both kinds of catalog together, and in one folder
-/// by the order given. A file name already taken from an earlier folder
-/// is dropped.
-fn load_order<T>(mut files: Vec<(String, String, T)>) -> Vec<(String, T)> {
-    files.sort_by_key(|(_, folder, _)| appearance_rank(folder));
+/// Catalog files, each with its lowercase file name and its folder's
+/// place on the registry's path ([`Assets::rank`] for [`Search::Skins`]),
+/// in the order the original loads them: by folder, both kinds of catalog
+/// together, and in one folder by the order given. A file name already
+/// taken from an earlier folder is dropped.
+///
+/// The registry's folders are the base game's person folders, then the
+/// shared expansion folders, then each expansion's from the newest back,
+/// then the first expansion's ([`sims_content::assets::SKIN_FOLDERS`]),
+/// then the download folders without an index of their own. The index's
+/// folders are read after all of those (0x5843cb..0x584562, 0x5a0212
+/// after 0x59f844): `GameData/Animation`, then the download folders with
+/// one ([`Assets::path_of`]). Any folder neither names comes last.
+fn load_order<T>(mut files: Vec<(String, usize, T)>) -> Vec<(String, T)> {
+    files.sort_by_key(|(_, rank, _)| *rank);
     let mut seen = std::collections::BTreeSet::new();
     files
         .into_iter()
@@ -871,14 +895,33 @@ fn parse_catalog(file: &str, bytes: &[u8]) -> Result<Catalog, String> {
     }
 }
 
-/// The mesh named `name`, from `<name>.bmf` or `<name>.skn`.
+/// The mesh named `name`, from `<name>.bmf` or `<name>.skn`, on the
+/// registry's search path ([`load_mesh_in`]).
 pub fn load_mesh(assets: &Assets, name: &str) -> Result<Mesh, String> {
+    load_mesh_in(assets, name, Search::Skins)
+}
+
+/// The mesh named `name` on `search`, the path the appearance that binds
+/// it was read on (`load_appearance_on_path`). 0x59e32a looks the binary
+/// group (`.bmf`) up over that path, then the text group (`.skn`), so a
+/// `.skn` on the path wins over a `.bmf` only in the fallback after it.
+/// The original finds nothing past the path; the port then takes
+/// `<name>.bmf`, then `<name>.skn`, from the first folder that holds one
+/// ([`Assets::read_in`]).
+pub fn load_mesh_in(assets: &Assets, name: &str, search: Search) -> Result<Mesh, String> {
     let binary = format!("{name}.bmf");
     let text = format!("{name}.skn");
-    if assets.contains(&binary) {
-        read_bmf(&assets.read(&binary)?).map_err(|e| format!("{binary}: {e}"))
+    let read = |resource: &sims_content::Resource, file: &str| {
+        resource.read().map_err(|e| format!("{file}: {e}"))
+    };
+    if let Some(resource) = assets.find_on_path(&binary, search) {
+        read_bmf(&read(resource, &binary)?).map_err(|e| format!("{binary}: {e}"))
+    } else if let Some(resource) = assets.find_on_path(&text, search) {
+        read_skn(&read(resource, &text)?).map_err(|e| format!("{text}: {e}"))
+    } else if assets.contains(&binary) {
+        read_bmf(&assets.read_in(&binary, search)?).map_err(|e| format!("{binary}: {e}"))
     } else if assets.contains(&text) {
-        read_skn(&assets.read(&text)?).map_err(|e| format!("{text}: {e}"))
+        read_skn(&assets.read_in(&text, search)?).map_err(|e| format!("{text}: {e}"))
     } else {
         Err(format!("no file holds the mesh {name:?}"))
     }
@@ -982,7 +1025,8 @@ mod tests {
 
     #[test]
     fn catalogs_load_by_folder_both_kinds_together() {
-        let file = |name: &str, folder: &str, id: u32| (name.to_owned(), folder.to_owned(), id);
+        let file =
+            |name: &str, folder: &str, id: u32| (name.to_owned(), Search::Skins.rank(folder), id);
         let order = load_order(vec![
             file("a.cmx.bcf", "gamedata/skins", 1),
             file("a.cmx", "deluxe/skins", 2),
@@ -1711,5 +1755,95 @@ mod tests {
             load_appearance(&assets, "people1_only").unwrap().bindings[0].mesh,
             "mesh_people1_only"
         );
+    }
+
+    /// A suit read through an index (a download folder holding an index
+    /// named after itself) looks its meshes up on the index's path, a
+    /// suit the registry read on the registry's (0x59e32a, on the
+    /// appearance's own path, 0x59e1b6 and 0x59e59b): a `.bmf` on the
+    /// path, then a `.skn` on it, before either from the fallback.
+    #[test]
+    fn a_suit_takes_its_meshes_from_the_path_it_was_read_on() {
+        let dir = ScratchInstall::new("mesh_path");
+        let z = |mesh: &Mesh| mesh.vertices[0].position[2];
+        dir.write(
+            "GameData/Skins/test-skeleton.cmx.bcf",
+            &synthetic_skeleton_bcf("test"),
+        );
+        dir.write("Downloads/Pets/Pets.ndx", b"");
+        dir.write(
+            "Downloads/Pets/pets.cmx",
+            &synthetic_cmx(&[("pet_suit", &[("HEAD", "xskin-p-HEAD-HEAD")])]),
+        );
+        dir.write(
+            "GameData/Skins/registry.cmx",
+            &synthetic_cmx(&[("registry_suit", &[("HEAD", "xskin-r-HEAD-HEAD")])]),
+        );
+        for (folder, mesh, at) in [
+            ("Downloads/Pets", "xskin-p-HEAD-HEAD", 1.0),
+            ("GameData/Skins", "xskin-p-HEAD-HEAD", 2.0),
+            ("GameData/Skins", "xskin-r-HEAD-HEAD", 3.0),
+            ("Downloads/Pets", "xskin-r-HEAD-HEAD", 4.0),
+        ] {
+            dir.write(
+                &format!("{folder}/{mesh}.skn"),
+                &synthetic_skn(mesh, "tex", "HEAD", at),
+            );
+        }
+        dir.write(
+            "Downloads/Pets/xskin-q-HEAD-HEAD.skn",
+            &synthetic_skn("xskin-q-HEAD-HEAD", "tex", "HEAD", 5.0),
+        );
+        dir.write("GameData/Skins/xskin-q-HEAD-HEAD.bmf", b"not a mesh");
+        dir.write("GameData/Skins/tex.bmp", &synthetic_bmp_rgb([90, 90, 90]));
+        let assets = Assets::scan(&dir.0).unwrap();
+
+        let (pet, path) = load_appearance_on_path(&assets, "pet_suit").unwrap();
+        assert_eq!(path, Search::Index);
+        let mesh = load_mesh_in(&assets, &pet.bindings[0].mesh, path).unwrap();
+        assert_eq!(z(&mesh), 1.0);
+        // The registry's order would take the base game's copy.
+        assert_eq!(z(&load_mesh(&assets, "xskin-p-HEAD-HEAD").unwrap()), 2.0);
+
+        // 0x59e32a takes a `.skn` on the path before a `.bmf` off it.
+        let mesh = load_mesh_in(&assets, "xskin-q-HEAD-HEAD", Search::Index).unwrap();
+        assert_eq!(z(&mesh), 5.0);
+        // On the registry's path the `.bmf` (not a mesh) is taken first.
+        assert!(load_mesh(&assets, "xskin-q-HEAD-HEAD").is_err());
+
+        let (registry, path) = load_appearance_on_path(&assets, "registry_suit").unwrap();
+        assert_eq!(path, Search::Skins);
+        let mesh = load_mesh_in(&assets, &registry.bindings[0].mesh, path).unwrap();
+        assert_eq!(z(&mesh), 3.0);
+
+        // A live slot's catalog gives the same path.
+        let (_, path) =
+            load_appearance_live_on_path(&assets, "pet_suit", Some("Downloads/Pets/pets.cmx"))
+                .unwrap();
+        assert_eq!(path, Search::Index);
+        let outfit = Outfit {
+            parts: vec![("pet_suit".into(), String::new())],
+        };
+        let body = Body::load(&assets, "test", &outfit).unwrap();
+        assert_eq!(body.parts[0].mesh.vertices[0].position[2], 1.0);
+    }
+
+    /// Without an index of its own, a download folder is on the registry's
+    /// path, before the base game's archives of `GameData/Animation`.
+    #[test]
+    fn an_indexed_download_folders_catalogs_load_after_the_animation_archives() {
+        let file = |name: &str, rank: usize, id: u32| (name.to_owned(), rank, id);
+        let dir = ScratchInstall::new("catalog_order");
+        dir.write("Downloads/Pets/Pets.ndx", b"");
+        let assets = Assets::scan(&dir.0).unwrap();
+        let rank = |folder: &str| assets.rank(Search::Skins, folder);
+        let order = load_order(vec![
+            file("a.cmx", rank("downloads/pets"), 1),
+            file("b.cmx", rank("gamedata/animation"), 2),
+            file("c.cmx", rank("downloads/plain"), 3),
+            file("d.cmx", rank("gamedata/skins"), 4),
+        ]);
+        let ids: Vec<u32> = order.iter().map(|(_, id)| *id).collect();
+        assert_eq!(ids, [4, 3, 2, 1]);
     }
 }

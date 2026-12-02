@@ -23,15 +23,22 @@
 //!   folders, the latest first, then the base game's `Skins`, `Textures2`
 //!   and `Textures`, then `Downloads` ([`TEXTURE_FOLDERS`]).
 //!
+//! A download folder (0x43bdc5: the folder of a downloaded object file)
+//! is on the registry's path unless it holds an index named after itself
+//! (`Downloads/Pets/Pets.ndx`, 0x58413b..0x5842b4); then it is on the
+//! index's path, after `GameData/Animation` ([`Assets::is_indexed`]).
+//!
 //! The Complete Collection has 47 names that two sources hold with
 //! different bytes ([`Assets::conflicts`]): accessory and skin textures,
-//! and some animation, sample and mesh files. Two things stay
+//! and some animation, sample and mesh files. Three things stay
 //! approximate. A folder neither search path names (an expansion's
-//! object folder) is searched after all those they name. And the
-//! `Downloads` folders keep this crate's name order, where the original
-//! takes its object files' order (0x43bdc5). Appearance catalogs are
-//! loaded in the registry's order too (see sims-people's
-//! `load_appearance`).
+//! object folder) is searched after all those they name, where the
+//! original does not search it. A file the index's path lacks is looked
+//! for on the registry's path after it, where the original finds none.
+//! And the `Downloads` folders share one place on each path, where the
+//! original takes its object files' order (0x43bdc5), the registry's path
+//! in reverse. Appearance catalogs are loaded in the registry's order too
+//! (see sims-people's `load_appearance`).
 
 use crate::pool::worker_count;
 use crate::{Member, Resource};
@@ -167,14 +174,17 @@ pub const TEXTURE_FOLDERS: &[&str] = &[
 /// (0x5c1c65 stops at the first folder whose lookup, 0x5c1ec8, finds it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Search {
-    /// The avatar registry's path ([`SKIN_FOLDERS`], then `Downloads`):
-    /// skeletons, appearances and animation files, and the meshes and
-    /// sample files of the suits and clips read from it.
+    /// The avatar registry's path ([`SKIN_FOLDERS`], then the `Downloads`
+    /// folders without an index): skeletons, appearances and animation
+    /// files, and the meshes and sample files of the suits and clips read
+    /// from it.
     Skins,
     /// The animation index's path: `GameData/Animation` and the
     /// `Downloads` folders that hold an index (0x5843cb..0x584556,
     /// loaded by 0x5a0212 after the registry's path), and the sample
-    /// files and meshes of the clips and suits read from it.
+    /// files and meshes of the clips and suits read from it
+    /// (0x59fc48 gives each entry this path, 0x5a2185, 0x5a2326,
+    /// 0x5a24c7).
     Index,
     /// The texture search path ([`TEXTURE_FOLDERS`], then `Downloads`).
     Textures,
@@ -193,25 +203,40 @@ impl Search {
         }
     }
 
-    /// Where `folder` ([`Assets::folder`], lowercase) comes on this path:
-    /// smaller is searched first. A folder the path does not name comes
-    /// after every folder it does, in [`SOURCES`] order.
+    /// Where `folder` ([`Assets::folder`], lowercase) comes on this path,
+    /// taking a download folder to hold no index ([`Search::rank_indexed`]
+    /// for one that may): smaller is searched first. A folder the path
+    /// does not name comes after every folder it does: on the registry's
+    /// path the index's folders and then the others; on the index's path
+    /// the registry's folders in their order, then the others.
     pub fn rank(self, folder: &str) -> usize {
-        let downloads = folder == "downloads" || folder.starts_with("downloads/");
+        self.rank_indexed(folder, false)
+    }
+
+    /// [`Search::rank`] for a folder that, if it is a download folder,
+    /// holds an index named after itself when `indexed` is set: such a
+    /// folder is on the index's path, after `GameData/Animation`, and off
+    /// the registry's (0x584248..0x5842a5 removes it from the registry's
+    /// list; 0x584431..0x584468 adds it to the index's).
+    pub fn rank_indexed(self, folder: &str, indexed: bool) -> usize {
+        let downloads = is_download(folder);
+        let indexed = indexed && downloads;
         let animation = folder == "gamedata/animation";
         let place = |folders: &[&str]| folders.iter().position(|f| *f == folder);
         match self {
-            Self::Skins => place(SKIN_FOLDERS).unwrap_or(if downloads {
+            Self::Skins => place(SKIN_FOLDERS).unwrap_or(if indexed {
+                SKIN_FOLDERS.len() + 2
+            } else if downloads {
                 SKIN_FOLDERS.len()
             } else if animation {
                 SKIN_FOLDERS.len() + 1
             } else {
-                SKIN_FOLDERS.len() + 2
+                SKIN_FOLDERS.len() + 3
             }),
             Self::Index => {
                 if animation {
                     0
-                } else if downloads {
+                } else if indexed {
                     1
                 } else {
                     2 + Self::Skins.rank(folder)
@@ -224,6 +249,44 @@ impl Search {
             }),
         }
     }
+
+    /// Whether a folder of rank `rank` ([`Search::rank_indexed`]) is on
+    /// this path itself rather than in the fallback after it: on the
+    /// registry's path its folders and the download folders without an
+    /// index; on the index's path `GameData/Animation` and the download
+    /// folders with one; on the texture path its folders and the download
+    /// folders.
+    pub fn holds(self, rank: usize) -> bool {
+        rank <= match self {
+            Self::Skins => SKIN_FOLDERS.len(),
+            Self::Index => 1,
+            Self::Textures => TEXTURE_FOLDERS.len(),
+        }
+    }
+}
+
+/// Whether `folder` ([`Assets::folder`], lowercase) is `Downloads` or a
+/// folder under it.
+pub(crate) fn is_download(folder: &str) -> bool {
+    folder == "downloads" || folder.starts_with("downloads/")
+}
+
+/// Whether a file named `file` in `folder` ([`Assets::folder`]) is the
+/// index that puts a download folder on the index's path: the folder's
+/// own name, less any extension, with `.ndx` (0x584175..0x584255 strips
+/// the folder's last separator, splits it with 0x41200b, which takes the
+/// name after the last separator up to the last `.` after it, and appends
+/// that name and `.ndx` to the folder; 0x5b9b92 tests the file is there).
+/// So `Downloads/Pets.far/` is indexed by `Pets.ndx`.
+pub(crate) fn names_index(folder: &str, file: &str) -> bool {
+    let own = folder.rsplit('/').next().unwrap_or(folder);
+    let own = own.rsplit_once('.').map_or(own, |(stem, _)| stem);
+    let file = file.rsplit(['\\', '/']).next().unwrap_or(file);
+    is_download(folder)
+        && file
+            .to_ascii_lowercase()
+            .strip_suffix(".ndx")
+            .is_some_and(|stem| stem.eq_ignore_ascii_case(own))
 }
 
 /// The extensions of the files a person is drawn from.
@@ -237,6 +300,9 @@ pub struct Assets {
     /// The install the files were found under.
     root: PathBuf,
     files: BTreeMap<String, Vec<Resource>>,
+    /// The download folders ([`Assets::folder`]) that hold an index named
+    /// after themselves (`names_index`).
+    indexed: std::collections::BTreeSet<String>,
     /// Where each appearance is loaded from, by lowercase name: the
     /// catalog's file name and source. Built on first use
     /// (sims-people's `load_appearance`).
@@ -254,48 +320,7 @@ impl Assets {
     pub fn scan(root: &Path) -> Result<Self, String> {
         type SourceBatch = Result<(Vec<Resource>, Vec<String>), String>;
         let scan_one = |(mount, source): (usize, &str)| -> SourceBatch {
-            let Some(directory) =
-                crate::install::resolve(root, source).map_err(|e| e.to_string())?
-            else {
-                return Ok((Vec::new(), Vec::new()));
-            };
-            if !crate::install::is_directory(&directory).map_err(|e| e.to_string())? {
-                return Ok((Vec::new(), Vec::new()));
-            }
-            let mut paths = Vec::new();
-            list(&directory, &mut paths)?;
-            let mut found = Vec::new();
-            let mut diagnostics = Vec::new();
-            for path in paths {
-                let name = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_ascii_lowercase())
-                    .unwrap_or_default();
-                if name.ends_with(".far") {
-                    match crate::far_members(&path) {
-                        Ok((members, skipped)) => {
-                            diagnostics.extend(skipped);
-                            for member in members {
-                                found.push(Resource {
-                                    mount,
-                                    path: path.clone(),
-                                    member: Some(member),
-                                    inline: None,
-                                });
-                            }
-                        }
-                        Err(error) => diagnostics.push(error.to_string()),
-                    }
-                } else {
-                    found.push(Resource {
-                        mount,
-                        path,
-                        member: None,
-                        inline: None,
-                    });
-                }
-            }
-            Ok((found, diagnostics))
+            scan_source(root, mount, source, true)
         };
         let indexed: Vec<(usize, &str)> = SOURCES.iter().copied().enumerate().collect();
         let workers = worker_count(indexed.len());
@@ -342,18 +367,54 @@ impl Assets {
     /// folder of the same place.
     fn order_sources(&mut self) {
         let root = &self.root;
+        let indexed = &self.indexed;
         for (name, all) in &mut self.files {
             if all.len() > 1 {
                 let search = Search::for_name(name);
-                all.sort_by_cached_key(|resource| search.rank(&folder(root, resource)));
+                all.sort_by_cached_key(|resource| {
+                    let folder = folder(root, resource);
+                    search.rank_indexed(&folder, indexed.contains(&folder))
+                });
             }
         }
     }
 
     fn add(&mut self, resource: Resource) {
         let name = key(&resource.name());
-        if KINDS.iter().any(|kind| name.ends_with(kind)) {
+        if name.ends_with(".ndx") {
+            let folder = folder(&self.root, &resource);
+            if names_index(&folder, &name) {
+                self.indexed.insert(folder);
+            }
+        } else if KINDS.iter().any(|kind| name.ends_with(kind)) {
             self.files.entry(name).or_default().push(resource);
+        }
+    }
+
+    /// Whether `folder` ([`Assets::folder`]) is a download folder that
+    /// holds an index named after itself (`names_index`), which puts it
+    /// on the index's path instead of the registry's.
+    pub fn is_indexed(&self, folder: &str) -> bool {
+        self.indexed.contains(folder)
+    }
+
+    /// Where `folder` ([`Assets::folder`]) comes on the search path
+    /// `search` ([`Search::rank_indexed`], knowing which download folders
+    /// hold an index).
+    pub fn rank(&self, search: Search, folder: &str) -> usize {
+        search.rank_indexed(folder, self.is_indexed(folder))
+    }
+
+    /// The search path a catalog or animation file in `folder` is read on,
+    /// and so the path its suits' meshes and its clips' sample files are
+    /// looked up on: the index's for `GameData/Animation` and a download
+    /// folder with an index ([`Assets::is_indexed`]), the registry's for
+    /// every other folder.
+    pub fn path_of(&self, folder: &str) -> Search {
+        if self.rank(Search::Index, folder) <= 1 {
+            Search::Index
+        } else {
+            Search::Skins
         }
     }
 
@@ -388,7 +449,14 @@ impl Assets {
     pub fn find_in(&self, name: &str, search: Search) -> Option<&Resource> {
         self.sources(name)
             .iter()
-            .min_by_key(|resource| search.rank(&self.folder(resource)))
+            .min_by_key(|resource| self.rank(search, &self.folder(resource)))
+    }
+
+    /// [`Assets::find_in`], but only a file in a folder the path itself
+    /// holds ([`Search::holds`]), not one from the fallback after it.
+    pub fn find_on_path(&self, name: &str, search: Search) -> Option<&Resource> {
+        self.find_in(name, search)
+            .filter(|resource| search.holds(self.rank(search, &self.folder(resource))))
     }
 
     /// Reads the file chosen for `name` on the search path `search`
@@ -518,8 +586,69 @@ impl Assets {
     }
 }
 
+/// Lists the person files of one source directory, `source`, relative to
+/// the install at `root` ([`SOURCES`] names them): every file under it
+/// (with `recursive`) or in it, and every member of each FAR archive
+/// there. A source that is missing (or not a directory) adds nothing; an
+/// unreadable archive is recorded in the returned diagnostics and skipped.
+pub(crate) fn scan_source(
+    root: &Path,
+    mount: usize,
+    source: &str,
+    recursive: bool,
+) -> Result<(Vec<Resource>, Vec<String>), String> {
+    let Some(directory) = crate::install::resolve(root, source).map_err(|e| e.to_string())? else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+    if !crate::install::is_directory(&directory).map_err(|e| e.to_string())? {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let mut paths = Vec::new();
+    if recursive {
+        list(&directory, &mut paths)?;
+    } else {
+        for path in crate::index::sorted_entries(&directory).map_err(|e| e.to_string())? {
+            if !crate::install::is_directory(&path).map_err(|e| e.to_string())? {
+                paths.push(path);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    let mut diagnostics = Vec::new();
+    for path in paths {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if name.ends_with(".far") {
+            match crate::far_members(&path) {
+                Ok((members, skipped)) => {
+                    diagnostics.extend(skipped);
+                    for member in members {
+                        found.push(Resource {
+                            mount,
+                            path: path.clone(),
+                            member: Some(member),
+                            inline: None,
+                        });
+                    }
+                }
+                Err(error) => diagnostics.push(error.to_string()),
+            }
+        } else {
+            found.push(Resource {
+                mount,
+                path,
+                member: None,
+                inline: None,
+            });
+        }
+    }
+    Ok((found, diagnostics))
+}
+
 /// [`Assets::folder`] for an install at `root`.
-fn folder(root: &Path, resource: &Resource) -> String {
+pub(crate) fn folder(root: &Path, resource: &Resource) -> String {
     let directory = resource
         .path
         .parent()
@@ -712,13 +841,83 @@ mod tests {
             assets.folder(assets.find("walk.cfp").unwrap()),
             "gamedata/skins"
         );
-        // A clip the index read looks on the index's path: its own folder,
-        // then downloads with an index, before the registry's folders.
+        // A clip the index read looks on the index's path: its own folder
+        // first. A download folder without an index is not on it, so the
+        // registry's folders come before it.
         let index = assets.find_in("walk.cfp", Search::Index).unwrap();
         assert_eq!(assets.folder(index), "gamedata/animation");
-        let without = held_in("walk.cfp", &["ExpansionPack3/Skins", "Downloads"]);
+        let without = held_in("walk.cfp", &["Downloads", "ExpansionPack3/Skins"]);
         let index = without.find_in("walk.cfp", Search::Index).unwrap();
-        assert_eq!(without.folder(index), "downloads");
+        assert_eq!(without.folder(index), "expansionpack3/skins");
+        assert_eq!(without.path_of("downloads"), Search::Skins);
+    }
+
+    #[test]
+    fn a_download_folder_with_its_own_index_is_on_the_index_path() {
+        // 0x584175..0x5842a5: a download folder holding `<its name>.ndx`
+        // leaves the registry's path; 0x584431 adds it to the index's,
+        // after GameData/Animation.
+        let mut assets = held_in(
+            "walk.cfp",
+            &[
+                "Downloads/Pets",
+                "Downloads/Plain",
+                "GameData/Animation",
+                "ExpansionPack3/Skins",
+            ],
+        );
+        for file in ["Downloads/Pets/PETS.NDX", "Downloads/Plain/Other.ndx"] {
+            assets.add(Resource {
+                mount: 0,
+                path: PathBuf::from(format!("/install/{file}")),
+                member: None,
+                inline: None,
+            });
+        }
+        assets.order_sources();
+        assert!(assets.is_indexed("downloads/pets"));
+        assert!(!assets.is_indexed("downloads/plain"));
+        assert!(!assets.contains("pets.ndx"));
+        assert_eq!(
+            folders(&assets, "walk.cfp"),
+            [
+                "expansionpack3/skins",
+                "downloads/plain",
+                "gamedata/animation",
+                "downloads/pets",
+            ]
+        );
+        let index = assets.find_in("walk.cfp", Search::Index).unwrap();
+        assert_eq!(assets.folder(index), "gamedata/animation");
+        assert_eq!(assets.path_of("downloads/pets"), Search::Index);
+        assert_eq!(assets.path_of("gamedata/animation"), Search::Index);
+        assert_eq!(assets.path_of("downloads/plain"), Search::Skins);
+        assert_eq!(
+            assets.rank(Search::Index, "downloads/pets"),
+            1,
+            "right after GameData/Animation"
+        );
+        // An index in an archive there counts too (0x5b9b92 asks the file
+        // manager, which holds the archives' members).
+        assets.add(Resource {
+            mount: 0,
+            path: PathBuf::from("/install/Downloads/Toys/Toys.far"),
+            member: Some(Member {
+                name: "toys.ndx".into(),
+                offset: 0,
+                size: 0,
+            }),
+            inline: None,
+        });
+        assert!(assets.is_indexed("downloads/toys"));
+        // An index is named after its own folder only, in any case.
+        assert!(names_index("downloads/a/pets", "PETS.NDX"));
+        assert!(!names_index("downloads/pets", "pets.ndx.bak"));
+        assert!(!names_index("gamedata/animation", "animation.ndx"));
+        assert!(names_index("downloads", "Downloads.ndx"));
+        assert!(names_index("downloads/pets.far", "Pets.ndx"));
+        assert!(!names_index("downloads/pets.far", "pets.far.ndx"));
+        assert!(names_index("downloads/my.pets.v2", "my.pets.ndx"));
     }
 
     #[test]

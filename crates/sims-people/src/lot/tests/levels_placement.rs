@@ -213,6 +213,35 @@ fn a_person_upstairs_takes_the_originals_level_offset() {
     }
 }
 
+/// A person upstairs is as deep as the original's projection of the
+/// model its level's offset moved (0x5922d2..0x592394, 0x49b8c4): the
+/// floor's height goes through the same height term as any other, not
+/// the lot's per-level depth. On level 1 it is the lot's own depth.
+#[test]
+fn a_person_upstairs_is_as_deep_as_their_moved_model() {
+    for zoom in Zoom::ALL {
+        for rotation in 0..4 {
+            let camera = camera(zoom, rotation);
+            let (view, depth) = (View::new(&camera), Depth::new(&camera));
+            let p = Vec3::new(-7.0, 0.25, -11.0);
+            let (fine, up) = view.place_on(p, 1);
+            assert_eq!(person_depth(&depth, fine, up, 1), depth.point(fine, up, 1));
+            for level in 2..=5 {
+                let (fine, up) = view.place_on(p, level);
+                let (moved, moved_up) = view.place(p + view.level_lift(level));
+                let want = depth.point(moved, moved_up, 1);
+                let got = person_depth(&depth, fine, up, level);
+                assert!(
+                    (got - want).abs() < 0.05,
+                    "{zoom:?} {rotation} {level}: {got} {want}"
+                );
+                // Farther than the lot's own per-level depth places it.
+                assert!(got > depth.point(fine, up, level));
+            }
+        }
+    }
+}
+
 /// A step of the lot's altitude lifts a person as far on screen as it
 /// lifts the lot renderer's ground: 16 near-zoom pixels.
 #[test]
