@@ -19,6 +19,41 @@ pub fn slot_height(category: i32, z: f32) -> f32 {
     }
 }
 
+/// Where a definition whose word 20 (byte 0x28) is `slot_id` holds what
+/// it contains ([`Definition::slots`]): the container entries (kind 0) of
+/// its file's SLOT `slot_id`, in order.
+///
+/// The base constructor parses the definition's SLOT (0x46e2b9 → 0x46e2d1)
+/// only when word 20 is not 0 (`cmp word [def+0x28], 0` at 0x431afb, `je`
+/// past it at 0x431aff), so a definition whose word 20 is 0 has no
+/// container records from a SLOT, whatever SLOT 0 of its file holds. (The
+/// constructor's default record, appended at 0x431aee before that test,
+/// is there either way; it is not one of these.) `sims-vm`'s
+/// `slot_chunk` applies the same guard (#723). Of the installed files,
+/// three have such a definition beside a SLOT 0, which holds two
+/// container entries.
+///
+/// Only the kind, the offset and the height are read. 1.91's entry reader
+/// leaves them as stored: its conversions for older versions
+/// (0x46e254..0x46e2b0) touch only the flags, the facing, the proximities
+/// and the gradient, and the entry's constructor starts the height at 0
+/// (0x46e0d6), as [`Slots::parse`] does before version 8.
+pub(super) fn container_slots(iff: &Iff, slot_id: i16) -> Vec<[f32; 3]> {
+    if slot_id == 0 {
+        return Vec::new();
+    }
+    iff.get(b"SLOT", slot_id as u16)
+        .and_then(|c| Slots::parse(iff.data(c)).ok())
+        .map(|s| {
+            s.entries
+                .iter()
+                .filter(|e| e.kind == 0)
+                .map(|e| [e.offset[0], e.offset[1], slot_height(e.height, e.offset[2])])
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Definition words of the floor shadow: the tile's place in its group
 /// (high byte x, low byte y), the word that keeps a tile out of its
 /// neighbours' shadow, the shadow word and the strength.

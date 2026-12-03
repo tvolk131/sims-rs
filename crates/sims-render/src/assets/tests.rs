@@ -1265,3 +1265,50 @@ fn a_persons_headline_is_only_its_zooms_portrait() {
     assert_eq!((picture.width, picture.height), (4, 4));
     assert!(headline_picture_from_iff(&iff, 128, 2, Zoom::Near, None).is_none());
 }
+
+/// A version-8 SLOT whose entries are given as kind, offset and height
+/// category.
+fn synthetic_slot_v8(entries: &[(u16, [f32; 3], i32)]) -> Vec<u8> {
+    let mut bytes = vec![0; 4];
+    bytes.extend(8u32.to_le_bytes());
+    bytes.extend(b"TOLS");
+    bytes.extend((entries.len() as u32).to_le_bytes());
+    for &(kind, offset, height) in entries {
+        bytes.extend(kind.to_le_bytes());
+        for n in offset {
+            bytes.extend(n.to_le_bytes());
+        }
+        // Standing, sitting, ground, flags, snap target; then the
+        // proximities, maximum size and the word after it; the gradient.
+        bytes.extend([0; 4 * 5 + 4 * 5 + 4]);
+        bytes.extend(height.to_le_bytes());
+    }
+    bytes
+}
+
+/// The base constructor reads a definition's SLOT only when its word 20
+/// is not 0 (0x431afb skips 0x46e2d1): a word 20 of 0 gives no container
+/// slots even beside a SLOT 0, while a word 20 of 5 reads SLOT 5's
+/// container entries (kind 0) in order, its routing entry (kind 3) left
+/// out.
+#[test]
+fn a_definition_whose_word_20_is_0_has_no_container_slots() {
+    let mut bytes = iff_header();
+    let slot0 = synthetic_slot_v8(&[(0, [1.0, 2.0, 3.0], 0), (0, [4.0, 5.0, 6.0], 2)]);
+    let slot5 = synthetic_slot_v8(&[
+        (0, [7.0, 8.0, 9.0], 0),
+        (3, [0.0, 0.0, 0.0], 0),
+        (0, [-1.0, 1.0, 9.0], 3),
+    ]);
+    add_iff_chunk(&mut bytes, b"SLOT", 0, &slot0);
+    add_iff_chunk(&mut bytes, b"SLOT", 5, &slot5);
+    let iff = Iff::parse(bytes).expect("a well-formed file");
+    assert!(iff.get(b"SLOT", 0).is_some());
+    assert!(container_slots(&iff, 0).is_empty());
+    assert_eq!(
+        container_slots(&iff, 5),
+        [[7.0, 8.0, 9.0], [-1.0, 1.0, 4.0]]
+    );
+    // A word naming no SLOT gives none.
+    assert!(container_slots(&iff, 6).is_empty());
+}

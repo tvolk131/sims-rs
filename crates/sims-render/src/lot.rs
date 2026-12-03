@@ -476,8 +476,10 @@ impl Lot {
 /// for `fx + fy` at least 17, 15, 14 or 16 at rotations 0 to 3, past an
 /// ascending one (triangle 3) for `fx - fy` at least 1, 2, 0 or -1.
 ///
-/// The same as `sims_people::lot::view::split_light` for every cell but
-/// one that lost its diagonal, which that takes by its triangle.
+/// A person's split-tile light, `sims_people::lot::view::split_light`
+/// (0x467482 too), calls this with the cell's stored segments (from #725),
+/// so people and floors take the same half on every cell, one that lost
+/// its diagonal included.
 pub fn first_half_holds(first_triangle: u8, segments: u8, fine: [i32; 2], rotation: u8) -> bool {
     if first_triangle == 0 {
         return true;
