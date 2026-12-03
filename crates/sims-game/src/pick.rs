@@ -41,6 +41,7 @@
 //! interactions of a tile on to the tile that takes them, as the
 //! original does (`crate::menu::target`, 0x435286).
 
+use sims_people::lot::{LEVEL_OFFSET, NEAR_PIXELS_PER_UNIT};
 use sims_render::depth::{Depth, EMPTY};
 use sims_render::{Camera, Canvas, Ids};
 use sims_sim::World;
@@ -93,6 +94,10 @@ pub fn noted(
 /// alignment (0x4a81cc) use that origin.
 pub(crate) const ORIGIN_COLUMN: i32 = 1;
 
+/// Fine units (sixteenths of a tile) per model unit: three units to a
+/// tile.
+const FINE_PER_UNIT: f64 = 16.0 / 3.0;
+
 /// The sprite pick's object at `point` ([`Lot::sprite_pick`]). Nothing
 /// before the first frame is drawn, or off the canvas.
 fn sprite(
@@ -124,43 +129,53 @@ fn sprite(
 
 /// Where a pixel of depth `depth` at `point` is: its lot position
 /// (sixteenths of a tile, rounded half away from zero as 0x454fb9 rounds)
-/// and the level it is on. The original's 0x4b07b3 classifies a point by
-/// its height above the terrain under it (the mean of its tile's four
-/// corners): two floors' height or more is level 3, one or more level 2,
-/// anything lower level 1. Our depth gives a position only for a level
-/// taken, so each level is tried, and the answer is the highest whose
-/// position and height classify as that level (only an upper floor's
-/// depth carries its level's offset). With none, it is the level the
-/// first level's position classifies as, at that level's position.
+/// and the level it is on, as the house view's point to tile (0x4a97c3)
+/// finds them.
+///
+/// 1. One unprojection, whatever the level: the original builds
+///    (x, y, depth, 1) and multiplies it by the view's inverse matrix
+///    (0x4a98b3..0x4a9900, `[view+0x54]+0xa8`), which is
+///    [`Depth::unproject`] on level 1.
+/// 2. 0x4b07b3 classifies that point by its height above the terrain
+///    under it ([`terrain`], at the point rounded) against the height of
+///    the view's level offset (its table at `+0x170 - 12 * zoom`, word 1:
+///    9.300511 units, [`LEVEL_OFFSET`]): twice that or more is level 3,
+///    once or more level 2, anything lower level 1.
+/// 3. On level 2 only (0x4a990a), it takes off the offset's sideways
+///    part, (0.5, 0, 0.5) turned by minus the view's rotation
+///    (0x4a9913..0x4a99a1). That is half a unit, 8/3 fine, toward the
+///    viewer on each of the view's axes, where `sims_people`'s
+///    `View::place_on` puts it on. Level 3 keeps the point as it is.
+///
+/// The caller takes the position only when the level is the view's
+/// (0x4a99b1). A flat floor upstairs, drawn `floor_height` higher with
+/// the lot's per-level depth and the floor draw's 0x41, unprojects 6.5
+/// near pixels below the threshold at every zoom. So it is level 1
+/// here, as in the original, and the pick falls back to the point on
+/// the view's floor (0x4a99f9).
 fn place(world: &World, camera: &Camera, point: [i32; 2], depth: i32) -> ([i32; 2], i32) {
-    let depths = Depth::new(camera);
-    let floor = f64::from(camera.zoom.floor_height());
+    let near = f64::from(camera.zoom.near_scale());
     let step = f64::from(2i32 << camera.zoom.level());
-    let on = |level: i32| {
-        let (view, height) = depths.unproject(camera, point, depth, level);
-        let fine = to_lot(camera, view).map(round);
-        let above = floor * f64::from(level - 1) + height - terrain(world, fine) * step;
-        (fine, classify(above, floor))
+    let (view, height) = Depth::new(camera).unproject(camera, point, depth, 1);
+    let rise = f64::from(LEVEL_OFFSET[1]) * f64::from(NEAR_PIXELS_PER_UNIT) / near;
+    let above = height - terrain(world, to_lot(camera, view).map(round)) * step;
+    let level = classify(above, rise);
+    let view = if level == 2 {
+        let toward = f64::from(LEVEL_OFFSET[0]) * FINE_PER_UNIT;
+        view.map(|n| n - toward)
+    } else {
+        view
     };
-    (1..=3)
-        .rev()
-        .map(|level| (level, on(level)))
-        .find(|&(level, (_, classified))| level == classified)
-        .map_or_else(
-            || {
-                let (_, level) = on(1);
-                (on(level).0, level)
-            },
-            |(_, place)| place,
-        )
+    (to_lot(camera, view).map(round), level)
 }
 
-/// The level of a point `above` pixels above the terrain, with floors
-/// `floor` pixels high (0x4b07b3).
-fn classify(above: f64, floor: f64) -> i32 {
-    if above >= 2.0 * floor {
+/// The level of a point `above` pixels above the terrain, with the level
+/// offset `rise` pixels high (0x4b0870..0x4b0890): not below twice the
+/// offset is level 3, not below it level 2. A NaN compares below.
+fn classify(above: f64, rise: f64) -> i32 {
+    if above >= 2.0 * rise {
         3
-    } else if above >= floor {
+    } else if above >= rise {
         2
     } else {
         1
@@ -179,10 +194,19 @@ fn to_lot(camera: &Camera, [x, y]: [f64; 2]) -> [f64; 2] {
 }
 
 /// The terrain's height under lot position `fine`, in terrain steps: the
-/// mean of its tile's four corner heights (the lot's array 0), 0 off it.
+/// mean of its tile's four corner heights (the lot's array 0), as
+/// 0x4b07b3 reads it (0x4b0805..0x4b0861). It is read only on the lot's
+/// inner tiles, the test 0x422632 makes: each axis's tile, cut to a
+/// signed byte, from 1 to the lot's size less 2. Anywhere else it is 0.
 fn terrain(world: &World, fine: [i32; 2]) -> f64 {
-    let full = sims_render::lot::FULL;
-    let tile = fine.map(|n| usize::try_from(n >> 4).ok().filter(|&n| n < full));
+    let size = i32::from(world.size);
+    let tile = fine.map(|n| {
+        let t = i32::from((n >> 4) as i8);
+        (t >= 1 && t < size - 1)
+            .then(|| usize::try_from(t).ok())
+            .flatten()
+            .filter(|&t| t < sims_render::lot::FULL)
+    });
     let ([Some(x), Some(y)], Some(heights)) = (tile, world.arrays.get(&0)) else {
         return 0.0;
     };
@@ -227,6 +251,213 @@ fn widen([left, top, right, bottom]: [i32; 4], origin_x: i32) -> [i32; 4] {
 mod tests {
     use super::*;
 
+    use sims_formats::lot::Array;
+    use sims_render::{Focus, Walls, Zoom};
+
+    fn camera(zoom: Zoom, rotation: u8, level: i32) -> Camera {
+        Camera {
+            zoom,
+            rotation,
+            level,
+            origin: [400, 100],
+            walls: Walls::Up,
+            focus: Focus::default(),
+        }
+    }
+
+    /// A lot of `size` tiles whose terrain is `height` steps at every
+    /// corner of every tile.
+    fn world(size: i16, height: u8) -> World {
+        let mut world = World::empty();
+        world.size = size;
+        let full = sims_render::lot::FULL;
+        world.arrays.insert(
+            0,
+            Array {
+                width: full,
+                height: full,
+                stride: 4,
+                encoding: 0,
+                data: vec![height; full * full * 4],
+            },
+        );
+        world
+    }
+
+    /// The screen pixel and depth of fine view position `fine`, `elevation`
+    /// near pixels above `level`'s floor, as the lot renderer puts them.
+    fn drawn(camera: &Camera, fine: [f32; 2], elevation: f32, level: i32) -> ([i32; 2], i32) {
+        let [x, y] = camera.project_fine_f32(fine, level, elevation);
+        let depth = Depth::new(camera).point(fine, elevation, level);
+        ([x.floor() as i32, y.floor() as i32], depth as i32)
+    }
+
+    #[test]
+    fn the_level_offset_is_the_views_table() {
+        // The view's +0x170 - 12 * zoom table, read from the running
+        // original: (0.5, 9.300511, 0.5) at every zoom.
+        assert_eq!(LEVEL_OFFSET[1].to_bits(), 0x4114_CEE5);
+        assert_eq!(LEVEL_OFFSET[0], 0.5);
+        assert_eq!(LEVEL_OFFSET[2], 0.5);
+    }
+
+    /// The screen pixel of fine view position `fine` on `level`'s flat
+    /// floor and the depth the floor draw gives it ([`Depth::floor`]:
+    /// the ground's, the level's −967 and 0x41, row by row from the
+    /// tile's top corner).
+    fn floor_drawn(camera: &Camera, fine: [f32; 2], level: i32) -> ([i32; 2], i32) {
+        let ([x, y], _) = drawn(camera, fine, 0.0, level);
+        let tile = fine.map(|n| (n / 16.0).floor() as i32);
+        let top = camera.project(tile, level, 0)[1];
+        ([x, y], Depth::new(camera).floor(tile, 0, level, top, y))
+    }
+
+    #[test]
+    fn a_flat_floor_upstairs_is_level_one_and_an_object_on_it_level_two() {
+        let world = world(64, 0);
+        for zoom in Zoom::ALL {
+            let scale = zoom.near_scale() as f32;
+            for rotation in 0..4 {
+                let camera = camera(zoom, rotation, 2);
+                let fine = [328.5, 496.5];
+                let (point, depth) = floor_drawn(&camera, fine, 2);
+                assert_eq!(
+                    place(&world, &camera, point, depth).1,
+                    1,
+                    "{zoom:?} {rotation}"
+                );
+                // 16 of this zoom's pixels up something on that floor.
+                let (point, depth) = drawn(&camera, fine, 16.0 * scale, 2);
+                let (at, level) = place(&world, &camera, point, depth);
+                assert_eq!(level, 2, "{zoom:?} {rotation}");
+                let lot = to_lot(&camera, fine.map(f64::from)).map(round);
+                for axis in 0..2 {
+                    assert!(
+                        (at[axis] - lot[axis]).abs() <= 1,
+                        "{zoom:?} {rotation}: {at:?} against {lot:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_flat_floor_upstairs_stands_below_the_offsets_height() {
+        // How far below the offset's 243.00 near pixels a flat floor
+        // upstairs unprojects: the margin its level 1 rests on.
+        let rise = f64::from(LEVEL_OFFSET[1]) * f64::from(NEAR_PIXELS_PER_UNIT);
+        for zoom in Zoom::ALL {
+            let near = f64::from(zoom.near_scale());
+            let camera = camera(zoom, 0, 2);
+            let (point, depth) = floor_drawn(&camera, [328.5, 496.5], 2);
+            let (_, height) = Depth::new(&camera).unproject(&camera, point, depth, 1);
+            let below = rise - height * near;
+            assert!((below - 6.5).abs() < 0.25, "{zoom:?}: {below} below");
+        }
+    }
+
+    #[test]
+    fn level_two_takes_the_half_unit_toward_the_viewer_off_and_level_three_does_not() {
+        // A point drawn as `sims_people` draws a person upstairs: 8/3 fine
+        // toward the viewer of where it stands, the offset's height up. On
+        // level 2 the pick takes the 8/3 off again (0x4a9913..0x4a99a1)
+        // and is back where it stands; the lot's own level step (2.22 fine)
+        // would leave it a fine short. Level 3 is not adjusted (0x4a990d).
+        let world = world(64, 0);
+        // Half a unit, three units to a tile, independent of `place`.
+        let toward = 0.5 * 16.0 / 3.0;
+        let rise = LEVEL_OFFSET[1] * NEAR_PIXELS_PER_UNIT;
+        for zoom in Zoom::ALL {
+            let scale = zoom.near_scale() as f32;
+            for rotation in 0..4 {
+                let camera = camera(zoom, rotation, 2);
+                let fine = [328.25_f32, 496.25];
+                let lot = to_lot(&camera, fine.map(f64::from)).map(round);
+                let upstairs = fine.map(|n| n + toward);
+                let (point, depth) = drawn(&camera, upstairs, rise + 16.0 * scale, 1);
+                assert_eq!(
+                    place(&world, &camera, point, depth),
+                    (lot, 2),
+                    "{zoom:?} {rotation}"
+                );
+                let (point, depth) = drawn(&camera, fine, 2.0 * rise + 16.0 * scale, 1);
+                assert_eq!(
+                    place(&world, &camera, point, depth),
+                    (lot, 3),
+                    "{zoom:?} {rotation}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_threshold_is_the_level_offsets_height_not_the_floors() {
+        // 236 near pixels up something on level 1: above the floor height
+        // (232) but below the offset's 243.00, so still level 1.
+        let world = world(64, 0);
+        let camera = camera(Zoom::Near, 0, 1);
+        let (point, depth) = drawn(&camera, [328.5, 496.5], 236.0, 1);
+        assert_eq!(place(&world, &camera, point, depth).1, 1);
+        let (point, depth) = drawn(&camera, [328.5, 496.5], 250.0, 1);
+        assert_eq!(place(&world, &camera, point, depth).1, 2);
+        let (point, depth) = drawn(&camera, [328.5, 496.5], 490.0, 1);
+        assert_eq!(place(&world, &camera, point, depth).1, 3);
+    }
+
+    #[test]
+    fn the_height_is_taken_above_the_mean_of_the_tiles_four_corners() {
+        // One tile's corners 1, 2, 3 and 5: a mean of 2.75 steps, 44 near
+        // pixels (16 a step: 0.25, 0x454f29's 0.2041 and 3 units,
+        // 0x4b0835..0x4b0861). Its mirror tile stays flat, so reading the
+        // axes the other way round, one corner, or no terrain at all would
+        // call one of these the other level.
+        let rise = LEVEL_OFFSET[1] * NEAR_PIXELS_PER_UNIT;
+        for zoom in Zoom::ALL {
+            for rotation in 0..4 {
+                let camera = camera(zoom, rotation, 1);
+                // The middle of a tile, so the rounded point (0x454fb9) stays on it.
+                let fine = [328.0_f32, 488.0];
+                let [x, y] = to_lot(&camera, fine.map(f64::from)).map(|n| (n / 16.0) as usize);
+                assert_ne!(x, y);
+                let mut world = world(64, 0);
+                let heights = world.arrays.get_mut(&0).unwrap();
+                let at = sims_render::Lot::cell(x, y) * 4;
+                heights.data[at..at + 4].copy_from_slice(&[1, 2, 3, 5]);
+                assert_eq!(
+                    terrain(&world, [x as i32 * 16 + 8, y as i32 * 16 + 8]),
+                    2.75
+                );
+                let scale = zoom.near_scale() as f32;
+                let (point, depth) = drawn(&camera, fine, 44.0 + rise + 6.0 * scale, 1);
+                assert_eq!(
+                    place(&world, &camera, point, depth).1,
+                    2,
+                    "{zoom:?} {rotation}"
+                );
+                let (point, depth) = drawn(&camera, fine, 44.0 + rise - 6.0 * scale, 1);
+                assert_eq!(
+                    place(&world, &camera, point, depth).1,
+                    1,
+                    "{zoom:?} {rotation}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn terrain_is_read_on_the_lots_inner_tiles_only() {
+        let world = world(40, 8);
+        assert_eq!(terrain(&world, [16 * 5 + 3, 16 * 7]), 8.0);
+        assert_eq!(terrain(&world, [16 * 38 + 15, 16 * 38]), 8.0);
+        // The edge rows and columns, and beyond the lot's size.
+        assert_eq!(terrain(&world, [0, 16 * 7]), 0.0);
+        assert_eq!(terrain(&world, [16 * 5, 16 * 39]), 0.0);
+        assert_eq!(terrain(&world, [16 * 50, 16 * 7]), 0.0);
+        assert_eq!(terrain(&world, [-16, 16 * 7]), 0.0);
+        // Each axis's tile is cut to a signed byte first (0x4b07fb).
+        assert_eq!(terrain(&world, [16 * (256 + 5), 16 * 7]), 8.0);
+    }
+
     #[test]
     fn rounding_is_half_away_from_zero() {
         assert_eq!(round(415.5), 416);
@@ -236,7 +467,8 @@ mod tests {
     }
 
     #[test]
-    fn a_point_below_the_first_floor_height_is_on_level_one() {
+    fn a_point_below_the_offsets_height_is_on_level_one() {
+        assert_eq!(classify(f64::NAN, 58.0), 1);
         assert_eq!(classify(-9.6, 58.0), 1);
         assert_eq!(classify(57.9, 58.0), 1);
         assert_eq!(classify(58.0, 58.0), 2);

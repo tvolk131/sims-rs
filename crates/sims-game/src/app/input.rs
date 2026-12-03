@@ -542,6 +542,15 @@ pub(super) enum LotHotkey {
     StepWalls(bool),
     RotateHeldOrCamera(bool),
     /// `/` or `?`: the held object's next surface slot (`0x486bd7`).
+    /// `0x4d0ef0` passes each character its first switch leaves (not
+    /// `+ - 1 2 3 = _`, `` ` `` or `p x z ~`) to the cursor tool
+    /// (`[0x6e54fc]`, virtual `+0x50`) before its own switch. The Buy
+    /// tool's (vtable `0x667cd0`, `0x486b9e`) takes `/` and `?` when an
+    /// object is held on a surface of at least two slots (`0x486c0e`),
+    /// and `,` `<` (`-1`, `0x486caf`) and `.` `>` (`+1`, `0x486ca2`)
+    /// whenever an object is held, turning it. Otherwise it returns
+    /// false: `,` and `.` then turn the camera (`0x4d0fd7..0x4d100f`),
+    /// and `/` and `?` reach the default handler (`0x5dd809`).
     CycleHeldSlot,
     Move(Move),
     Photo,
