@@ -56,7 +56,7 @@ pub struct Multipart {
 /// An action: a person's running one, its last, or one in its queue.
 ///
 /// Its serde encoding folds [`Interaction::join`] into the high half of
-/// the flags, written as one 64-bit integer ([`EncodedInteraction`]).
+/// the flags, written as one 64-bit integer (`EncodedInteraction`).
 /// Postcard writes an integer by its value whatever its width, so an
 /// action that does not join encodes as it did before the word was kept,
 /// and the world's pinned hashes stand.

@@ -21,7 +21,7 @@ pub struct Balloon {
     pub rect: Rect,
     pub title: String,
     pub lines: Vec<String>,
-    /// Left text edge inside `rect` before [`TEXT_INDENT`] (`5` without a left
+    /// Left text edge inside `rect` before `TEXT_INDENT` (`5` without a left
     /// picture, `168` with one, `0x50fc83..0x50fc9c`).
     pub text_left: i32,
     pub pictures: [Option<Picture>; 2],
@@ -45,8 +45,8 @@ impl Balloon {
 /// Lays `text` out in a balloon over `owner`, the subpanel that asked
 /// for it (`0x50fc30`). The body is broken to the text's width (narrowed
 /// by any left or right picture slot); the balloon is as tall as the
-/// title's line and the body's lines, plus [`PADDING`], and at least
-/// [`MIN_HEIGHT`]. Its right edge is the owner's and its bottom the
+/// title's line and the body's lines, plus `PADDING`, and at least
+/// `MIN_HEIGHT`. Its right edge is the owner's and its bottom the
 /// owner's top.
 ///
 /// The owner is taken 50 lower when it is 150 tall: only the live panel,

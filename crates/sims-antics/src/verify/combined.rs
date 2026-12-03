@@ -271,7 +271,7 @@ fn shared_argless(ctx_a: &LiveContext, ctx_b: &LiveContext) -> Option<BTreeSet<u
 /// Lockstep runs with silent steps off (so every `Expression` is matched, which keeps
 /// the scratch pointer and uninitialized-local reads in step) and, when `live` observes
 /// it, with the last branch result compared. Its proof is taken only when it covers
-/// what `live` observes ([`lockstep_suffices`]): among other things it must have paired
+/// what `live` observes (`lockstep_suffices`): among other things it must have paired
 /// every node with the node of the same number, since a fault leaves the node number
 /// behind. A lockstep counterexample is a divergence in the stricter node-for-node
 /// trace and is never reported; only a live-output counterexample, which a `sims-vm`

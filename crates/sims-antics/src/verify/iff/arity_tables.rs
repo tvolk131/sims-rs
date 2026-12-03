@@ -85,7 +85,7 @@ pub(super) fn argless(
     set
 }
 
-/// [`loaded_argless`] of a library file, for [`IffEquivOptions::extra_argless`],
+/// `loaded_argless` of a library file, for [`IffEquivOptions::extra_argless`],
 /// limited to the IDs the VM takes from that library (`program.rs:1015`): 256 to 4095
 /// from the global file, 8192 and up from a semi-global one. The same ID in the other
 /// library's range names a different tree.
@@ -107,7 +107,7 @@ pub fn library_argless_from_iff(iff_bytes: &[u8], semi_global: bool) -> Result<B
         .collect())
 }
 
-/// [`loaded_arities`] of a library file (`--global`, `--semi-global`, or the file a
+/// `loaded_arities` of a library file (`--global`, `--semi-global`, or the file a
 /// source is compared against).
 ///
 /// # Errors

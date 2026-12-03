@@ -448,7 +448,7 @@ const PORTRAITS: usize = 8;
 /// (0x6f3a60, 0x6f3a68; 0x4ebdfa).
 const PORTRAIT_COLUMNS: i32 = 4;
 
-/// The portraits' block ([`PORTRAIT_BLOCK`]) in the laid-out `items`; none
+/// The portraits' block (`PORTRAIT_BLOCK`) in the laid-out `items`; none
 /// without portraits.
 pub fn portrait_block(items: &[Item]) -> Option<Rect> {
     let first = items

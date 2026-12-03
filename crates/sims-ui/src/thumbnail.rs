@@ -26,7 +26,7 @@
 //!   by 37 cells, the object on the catalog's normal background and on
 //!   its highlighted one. Global 0x6f2a3c (0 in our capture) would drop
 //!   it. With no thumbnail kept, a definition with graphics gets one
-//!   rendered (0x4cbf90, 0x4e57a6; see [`rendered`]): the object drawn on
+//!   rendered (0x4cbf90, 0x4e57a6; see `rendered`): the object drawn on
 //!   each of the template's first two cells' centre colours (0x4cbfee),
 //!   cropped to a square around it and shrunk to 37 by 37, side by side.
 //! - **The icon** (0x4ccaa0): a 45 by 45 picture, the first cell of

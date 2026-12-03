@@ -272,7 +272,7 @@ pub(super) fn relation_colors(lifetime: i32, lit: bool) -> ([u8; 3], [u8; 3]) {
 ///
 /// **Kept:** where the lifetime number's box starts. Its x (the bar's
 /// left, 0x52895a), width (40, 0x528960), height (the font's line,
-/// 0x52896d..0x528978) and fill ([0x6f2aa8]) are read; its top sits in
+/// 0x52896d..0x528978) and fill (`[0x6f2aa8]`) are read; its top sits in
 /// bytes the copy protection overwrites with int3 (0x528951..0x528959),
 /// and under the lifetime bar is taken.
 #[allow(clippy::too_many_arguments)]

@@ -199,7 +199,7 @@ fn person_data(world: &World, guid: u32) -> Option<&[i16]> {
 }
 
 /// The person `guid`'s Sim's relationship list starts with, in the
-/// panel's order ([`relations`]): what a `rel` dialog icon shows
+/// panel's order (`relations`): what a `rel` dialog icon shows
 /// (0x436762..0x4367ae takes the first of 0x4e9deb's sorted list).
 pub fn first_relation(
     world: &World,

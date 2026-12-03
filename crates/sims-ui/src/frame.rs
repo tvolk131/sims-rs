@@ -253,8 +253,10 @@ impl Frame {
     /// matching the original's 16-bit 565 alpha blender (`0x4986c6` for
     /// sprites, `0x4999ea` for fonts): `alpha <= 7` is skipped,
     /// `alpha >= 248` copies `rgb` opaquely, and `8..=247` looks up each
-    /// 5-bit channel in [`blend_table`] (`0x6e5eac`) and widens
-    /// `(r5 << 11) | (g5 << 6) | b5` back to 8-bit RGB.
+    /// 5-bit channel in
+    /// [`blend_table`](sims_formats::blend_table::blend_table)
+    /// (`0x6e5eac`) and widens `(r5 << 11) | (g5 << 6) | b5` back to
+    /// 8-bit RGB.
     pub fn blend(&mut self, x: i32, y: i32, rgb: [u8; 3], alpha: u8) {
         let Some(i) = self.index(x, y) else {
             return;

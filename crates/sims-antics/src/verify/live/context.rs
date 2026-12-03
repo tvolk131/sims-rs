@@ -21,7 +21,7 @@ pub struct LiveContext {
     /// call to one reads none of its operand bytes (`interpreter.rs:1539`: no argument
     /// words, and `entry_node` ignores the entry for other kinds), so the checker
     /// compares any spelling of them as `[0xFF; 8]`, when `callee_arities` agrees
-    /// ([`LiveContext::call_reads_no_operands`]).
+    /// (`LiveContext::call_reads_no_operands`).
     pub argless_callees: Option<BTreeSet<u16>>,
     /// Values tree parameters are assumed to hold on entry (`tree -> param -> domain`;
     /// `verify-equiv --param-domain`). Empty by default, which assumes nothing. With
@@ -35,14 +35,14 @@ pub struct LiveContext {
     pub text_locals: Option<TextLocals>,
     /// Private trees (`4096..=8191`) of the tree's own file that are not indexed (kind 4)
     /// and whose first node sets the last branch result before anything can read the
-    /// value the caller left ([`overwrites_last_result_first`]). Used only under
+    /// value the caller left (`overwrites_last_result_first`). Used only under
     /// `LiveOptions::observe_fault_last_result == false`.
     pub last_result_overwriters: Option<BTreeSet<u16>>,
     /// For private trees (`4096..=8191`) of the tree's own file that are not indexed
     /// (kind 4): the parameters the tree overwrites before anything can see what its
-    /// caller passed ([`params_written_first`]). A call from a private tree to one of
+    /// caller passed (`params_written_first`). A call from a private tree to one of
     /// them, with its arguments in its operands (at most 4), compares only the other
-    /// arguments ([`FrameVal::CallArgs`]).
+    /// arguments (`FrameVal::CallArgs`).
     pub dead_args: Option<BTreeMap<u16, BTreeSet<usize>>>,
     /// For private trees (`4096..=8191`) of the tree's own file that are not indexed
     /// (kind 4): `(may_read_temps, may_write_temps)` bitmasks over `me.temps[0..8]`.
