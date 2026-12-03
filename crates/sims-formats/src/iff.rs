@@ -76,23 +76,25 @@ pub struct Iff {
 }
 
 /// The resources an IFF file holds, as the original's IFFResFile3 table
-/// keeps them (`legacy/crates/sims-sim/src/object_catalog/iff.rs`, from
-/// 0x41c252 and 0x41be90). A resource's key is its type, its ID and the
-/// high byte of its flags.
+/// keeps them (the open is 0x41c252, the map reader 0x41be90). A
+/// resource's key is its type, its ID and the high byte of its flags
+/// (0x41d92b compares exactly those).
 ///
-/// - Without a resource map, the live chunks in file order. Deleted chunks
-///   are skipped. A chunk whose key an earlier chunk has replaces it and
-///   takes its place in the order.
-/// - With a version-0 resource map, the map's entries in its order. Of two
-///   entries with one key, the first is kept. A live chunk the map does
-///   not list is not a resource. A map that lists a resource map with ID 0
-///   is ignored, and the chunks are read as if there were none.
+/// - Without a resource map, the live chunks in file order (0x41c506
+///   loop). A deleted chunk is skipped whatever its key: its size only
+///   counts as free space (0x41c542). A chunk whose key an earlier chunk
+///   has replaces it and takes its place in the order: the table insert
+///   hands back the entry already there (0x41b886, 0x41b975), and the
+///   open overwrites its offset, flags and label (0x41c57f..0x41c5db).
+/// - With a version-0 resource map, the map's entries in its order. The
+///   reader empties the table first (0x41bee7). Of two entries with one
+///   key, the first is kept: the second's insert into the type's table
+///   (0x41c032) leaves the first. A live chunk the map does not list is
+///   not a resource. A map that lists a resource map with ID 0 and flags'
+///   high byte 0 is ignored: the open finds that key (0x41c4c2), empties
+///   the table (0x41c4ce) and reads the chunks as if there were no map.
 ///
-/// **Unverified** against the original: deleted chunks with a live twin,
-/// replaced chunks and maps listing a map. These rules follow the frozen
-/// prototype's reader. The game's own files hold no deleted chunk sharing
-/// a key with a live one, and their only chunks sharing a type and ID are
-/// `BMP_` chunks told apart by the flags' high byte.
+/// Either way the open then drops the `rsmp` type (0x41c5f8).
 #[derive(Debug, Clone, Default)]
 struct Resources {
     /// Indices into [`Iff::chunks`] by type, in resource order.
@@ -293,14 +295,18 @@ impl Resources {
                     continue;
                 }
                 // The entry's chunk must be there with the entry's key. Its
-                // low flag bits are the map's to state, as in the
-                // prototype, which reads the payload wherever the map
-                // points and checks only the type there. **Unverified:**
-                // the original looks the resource up by the map's ID and
-                // flags' high byte (0x41bab1, 0x41d92b) and checks only
-                // the chunk's type (0x41d33b), so a chunk whose ID or high
-                // flag byte differs would be read there under the map's;
-                // here the map is refused. No file of the install has one.
+                // low flag bits are the map's to state. Kept stricter than
+                // the original on purpose: 1.91 keys the resource by the
+                // map entry's ID and flags' high byte alone (0x41b7cb,
+                // 0x41bfdd), reads the chunk header wherever the entry's
+                // offset points and checks only its type (0x41d313,
+                // 0x41d33b). So there a chunk whose ID or high flag byte
+                // differs is read under the map's key. An entry whose
+                // offset lands on another type fails when it is read, and
+                // one inside a chunk is read if a header of its type
+                // happens to be there. Here such a map is refused
+                // (`map_error`), and [`Iff::chunks`] keeps each chunk's
+                // own ID. No file of the install has such an entry.
                 let index = at(entry.offset as usize)
                     .filter(|(_, c)| {
                         c.tag == tag && c.id == entry.id && c.flags >> 8 == entry.flags >> 8

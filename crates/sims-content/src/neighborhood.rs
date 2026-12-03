@@ -184,10 +184,23 @@ impl Neighborhood {
     /// Makin' Magic) includes that pack, lots 90 to 92 are added as
     /// residential and 93 to 98 as community.
     ///
-    /// Ported from the old prototype (legacy/crates/sims-vm/src/zoning.rs,
-    /// recovered from 0x424fb9 and 0x42b9e3). **Unverified**: the prototype
-    /// read the install's `GameData/MasterLotZoning.iff` instead; for the
-    /// shipped neighborhoods both files give the same table.
+    /// As 1.91 reads it (0x424eec..0x4250d8):
+    /// - The file is `LotZoning.iff` in the folder of the neighborhood's
+    ///   `Neighborhood.iff` (0x4120af, 0x424ee8). The name table also has
+    ///   a `MasterLotZoning` name, but no code in 1.91 asks for it, so
+    ///   there is no fallback to `GameData`.
+    /// - A missing file, or one without the STR#, gives no table and no
+    ///   pack lots (0x424f25). Not ported: the string loader (0x4702f9)
+    ///   then retries a `CST` chunk of ID 1, and it files a version -3
+    ///   table's strings by language run (0x46ffcc), so a later run of
+    ///   language 1 can come before an earlier one. Here the rows are read
+    ///   in file order and a `CST` table is not read.
+    /// - Each row is cut to 99 bytes, and at its first NUL (0x424fb9). A
+    ///   row without a comma is skipped (0x424fd6).
+    /// - The zone is lowercased and searched for "residential", then
+    ///   "community" (0x424fec..0x424ffa).
+    /// - The lookup 0x42b9e3 returns the first row for a lot. The pack's
+    ///   lots are appended after the file's rows (0x4250d8).
     pub fn zoning(&self, expansions: u16) -> Result<BTreeMap<i16, i32>> {
         let mut table = BTreeMap::new();
         let mut magic = false;
@@ -238,8 +251,15 @@ impl Neighborhood {
         };
         let strings = StringTable::parse(iff.data(chunk))
             .map_err(|e| Error::format(&format!("{} STR# #1", path.display()), e))?;
+        // Language set 0 (0x47030f): the rows of language code 1, and of
+        // code 0, which the parse files as 1.
         for entry in strings.entries.iter().filter(|e| e.language == 1) {
-            let Some((lot, zone)) = entry.text.split_once(',') else {
+            // 0x424fb9 copies at most 99 bytes of a row, up to its first
+            // NUL (`strncpy`).
+            let row = &entry.raw_text[..entry.raw_text.len().min(ZONING_ROW_BYTES)];
+            let row = row.split(|&b| b == 0).next().unwrap_or_default();
+            let text = sims_formats::strings::decode(row, entry.language);
+            let Some((lot, zone)) = text.split_once(',') else {
                 continue;
             };
             let zone = zone.to_ascii_lowercase();
@@ -494,6 +514,9 @@ impl House {
         })
     }
 }
+
+/// The most bytes of a zoning row the original reads (0x424fb9).
+const ZONING_ROW_BYTES: usize = 99;
 
 /// The number a zoning row starts with, read as C's `atoi` reads it:
 /// leading white space, an optional sign, then digits up to the first

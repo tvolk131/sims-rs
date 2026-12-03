@@ -14,9 +14,9 @@ use std::path::{Path, PathBuf};
 pub struct Member {
     pub name: String,
     pub offset: u64,
-    /// The bytes the member takes in the archive, which are its contents:
-    /// a member whose unpacked size differs is compressed, which is not
-    /// supported, so `far_members` leaves it out.
+    /// The bytes the member takes in the archive, which are its contents.
+    /// Its entry's two sizes are equal: a member whose sizes differ is left
+    /// out (see [`far_members`]).
     pub size: u64,
 }
 
@@ -1158,42 +1158,7 @@ fn archive_members_from_bytes(path: &Path, bytes: &[u8]) -> Result<(Vec<RawMembe
             )
         })?;
     let entries = far::directory(directory, len).map_err(invalid)?;
-    let mut members = Vec::with_capacity(entries.len());
-    let mut skipped = Vec::new();
-    for entry in entries {
-        let depth = entry
-            .raw_name
-            .iter()
-            .filter(|&&b| b == b'\\' || b == b'/')
-            .count();
-        if depth > MAX_MEMBER_DEPTH || entry.raw_name.len() > MAX_MEMBER_NAME {
-            skipped.push(format!(
-                "{}: member name of {} bytes in {depth} directories is too long",
-                path.display(),
-                entry.raw_name.len(),
-            ));
-            continue;
-        }
-        if entry.stored_size != entry.unpacked_size {
-            skipped.push(format!(
-                "{}: compressed member {} ({} bytes stored, {} unpacked) is not supported",
-                path.display(),
-                entry.name,
-                entry.stored_size,
-                entry.unpacked_size
-            ));
-            continue;
-        }
-        members.push((
-            Member {
-                name: entry.name,
-                offset: u64::from(entry.offset),
-                size: u64::from(entry.stored_size),
-            },
-            entry.raw_name,
-        ));
-    }
-    Ok((members, skipped))
+    Ok(listed_members(path, entries))
 }
 
 /// Adds an archive's members (0x5b9dbc). A member's name may hold a path,
@@ -1236,11 +1201,14 @@ fn mount_archive(
     }
 }
 
-/// The bytes of a name on disk as the original would see them: in the
-/// Windows-1252 code page, as archive member names are, so a loose file
-/// and a member of one name are one entry. A name that is not valid UTF-8
-/// or has a character the code page lacks keeps the file system's bytes.
-/// **Unverified**: the install holds no name outside ASCII.
+/// The bytes of a name on disk as the original would see them. 1.91 lists
+/// folders with the ANSI calls FindFirstFileA and FindNextFileA (imports
+/// 0x666190 and 0x666194, called at 0x5ba63a and 0x5ba911). So a name
+/// comes in the system's ANSI code page, Windows-1252 on a Western
+/// Windows, which is also how archive member names are stored. A loose
+/// file and a member of one name are then one entry. A name that is not
+/// valid UTF-8, or has a character the code page lacks, keeps the file
+/// system's bytes. The install holds no name outside ASCII.
 fn disk_name(name: &std::ffi::OsStr) -> Vec<u8> {
     name.to_str()
         .and_then(far::encode_name)
@@ -1248,12 +1216,19 @@ fn disk_name(name: &std::ffi::OsStr) -> Vec<u8> {
 }
 
 /// A directory's entries in NTFS name order: ASCII case folded to upper case
-/// (NTFS's upcase table agrees with ASCII there), then raw bytes. This
-/// stands in for the order Windows lists a directory in. That order decides
-/// which of two names sharing a bucket of the original's file table comes
-/// first, and which archive supplies a member two archives both hold.
-/// **Unverified**: the capture the catalog order is checked against holds
-/// no such pair.
+/// (NTFS's upcase table agrees with ASCII there), then raw bytes. Case
+/// outside ASCII is not folded, so names past ASCII can come in another
+/// order than NTFS's; the install has none. This
+/// stands in for the order FindNextFileA returns on NTFS. 1.91 never sorts
+/// a listing: its scan (0x5ba5d8) takes each entry as the system returns
+/// it. That order decides two things:
+/// - Which of two names sharing a bucket of the file table comes first.
+///   The insert puts a new name at the head of its bucket (0x5bb4c1).
+/// - Which archive supplies a member that two archives both hold. A
+///   member whose name is already there is not added (0x5ba062, 0x5bb4a0),
+///   so the archive listed first wins.
+///
+/// The capture the catalog order is checked against holds no such pair.
 pub(crate) fn sorted_entries(directory: &Path) -> Result<Vec<PathBuf>> {
     // The one listing in this crate; it sorts what it reads.
     #[allow(clippy::disallowed_methods)]
@@ -1290,14 +1265,12 @@ pub(crate) fn all_far_members(path: &Path) -> Result<Vec<Member>> {
 
 /// An archive's members, and a diagnostic for each member left out.
 ///
-/// FAR 1a stores members as they are. A member whose unpacked size differs
-/// from its stored size is compressed; reading it as stored bytes would be
-/// wrong, and decompression is not implemented, so it is left out, as the
-/// prototype's reader refused it. Whether the original lists such a member
-/// is unverified: the game's own archives hold none. A member whose name
-/// is longer than 1024 bytes (`MAX_MEMBER_NAME`) or holds more than 32
-/// directories (`MAX_MEMBER_DEPTH`) is left out too. The directory is at
-/// most [`far::MAX_DIRECTORY`] bytes, checked before it is read.
+/// FAR 1a stores members as they are. A member whose two sizes differ is
+/// left out with a diagnostic, though 1.91 lists it and reads it by its
+/// first size (see `listed_members`). A member whose name is longer than
+/// 1024 bytes (`MAX_MEMBER_NAME`) or holds more than 32 directories
+/// (`MAX_MEMBER_DEPTH`) is left out too. The directory is at most
+/// [`far::MAX_DIRECTORY`] bytes, checked before it is read.
 pub fn far_members(path: &Path) -> Result<(Vec<Member>, Vec<String>)> {
     let (members, skipped) = archive_members(path)?;
     Ok((
@@ -1365,33 +1338,16 @@ pub(crate) fn open_regular_nonblocking(path: &Path) -> std::io::Result<File> {
     }
 }
 
-/// [`far_members`], each with the bytes of its name.
-fn archive_members(path: &Path) -> Result<(Vec<RawMember>, Vec<String>)> {
-    let io = |e| Error::io(path, e);
-    // A blocking open of a FIFO (e.g. a `*.far` pipe in Downloads) waits for a
-    // writer. The path is checked first (for targets without a known
-    // O_NONBLOCK), then opened non-blocking and the handle itself checked, so a
-    // FIFO swapped in after the first check cannot block either.
-    if !std::fs::metadata(path).map_err(io)?.is_file() {
-        return Err(io(not_regular_file()));
-    }
-    let mut file = open_regular_nonblocking(path).map_err(io)?;
-    let len = file.metadata().map_err(io)?.len();
-    let mut header = [0; 16];
-    file.read_exact(&mut header).map_err(io)?;
-    let invalid = |e: sims_formats::Error| {
-        Error::io(
-            path,
-            std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()),
-        )
-    };
-    let offset = far::manifest_offset(&header, len).map_err(invalid)?;
-    // Bounded before reading: a sparse file may claim gigabytes.
-    let directory_len = far::directory_len(offset, len).map_err(invalid)?;
-    file.seek(SeekFrom::Start(u64::from(offset))).map_err(io)?;
-    let mut directory = vec![0; directory_len];
-    file.read_exact(&mut directory).map_err(io)?;
-    let entries = far::directory(&directory, len).map_err(invalid)?;
+/// The members of an archive, from its directory `entries`, and a
+/// diagnostic for each member left out.
+///
+/// 1.91's reader (0x5b9dbc) reads each entry's two sizes and keeps the
+/// first (0x5b9faa, stored at 0x5ba1f7). It reads the second at 0x5b9fbf
+/// and never uses it, so it lists a member whose sizes differ and reads
+/// first-size raw bytes. Here such a member is left out, as before: the
+/// port's callers in other crates rely on that, and a first size is not
+/// bounded by [`far::directory`]. No archive of the install has one.
+fn listed_members(path: &Path, entries: Vec<far::Entry>) -> (Vec<RawMember>, Vec<String>) {
     let mut members = Vec::with_capacity(entries.len());
     let mut skipped = Vec::new();
     for entry in entries {
@@ -1427,7 +1383,37 @@ fn archive_members(path: &Path) -> Result<(Vec<RawMember>, Vec<String>)> {
             entry.raw_name,
         ));
     }
-    Ok((members, skipped))
+    (members, skipped)
+}
+
+/// [`far_members`], each with the bytes of its name.
+fn archive_members(path: &Path) -> Result<(Vec<RawMember>, Vec<String>)> {
+    let io = |e| Error::io(path, e);
+    // A blocking open of a FIFO (e.g. a `*.far` pipe in Downloads) waits for a
+    // writer. The path is checked first (for targets without a known
+    // O_NONBLOCK), then opened non-blocking and the handle itself checked, so a
+    // FIFO swapped in after the first check cannot block either.
+    if !std::fs::metadata(path).map_err(io)?.is_file() {
+        return Err(io(not_regular_file()));
+    }
+    let mut file = open_regular_nonblocking(path).map_err(io)?;
+    let len = file.metadata().map_err(io)?.len();
+    let mut header = [0; 16];
+    file.read_exact(&mut header).map_err(io)?;
+    let invalid = |e: sims_formats::Error| {
+        Error::io(
+            path,
+            std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()),
+        )
+    };
+    let offset = far::manifest_offset(&header, len).map_err(invalid)?;
+    // Bounded before reading: a sparse file may claim gigabytes.
+    let directory_len = far::directory_len(offset, len).map_err(invalid)?;
+    file.seek(SeekFrom::Start(u64::from(offset))).map_err(io)?;
+    let mut directory = vec![0; directory_len];
+    file.read_exact(&mut directory).map_err(io)?;
+    let entries = far::directory(&directory, len).map_err(invalid)?;
+    Ok(listed_members(path, entries))
 }
 
 #[cfg(all(test, unix))]
