@@ -71,11 +71,14 @@ impl<'a> Painter<'a> {
                 // both `split_floors` are 0 (`0x4af50b..0x4af518`,
                 // `0x4afb08..0x4afb13`), so each half samples its own room
                 // light and filters lamp pools by room (`0x4af5bc..0x4af6b8`).
-                let has_diagonal = wall.segments & (lot::ASCENDING | lot::DESCENDING) != 0;
-                let split = floor == lot::SPLIT_FLOOR || has_diagonal;
+                // Only the diagonal decides: a tile whose segments byte is 0
+                // (`0x4af4a7`) or holds no diagonal (`0x4afae4..0x4afaef`)
+                // takes the whole-tile path `0x4aff8d`, even with floor
+                // `SPLIT_FLOOR`, whose sprite lookup (`0x4c6383`) finds none.
+                let split = wall.segments & (lot::ASCENDING | lot::DESCENDING) != 0;
                 let halves = if split {
                     let [a, b] = wall.split_floors();
-                    if floor != lot::SPLIT_FLOOR && a == 0 && b == 0 {
+                    if a == 0 && b == 0 {
                         let id = floor_for_rotation(
                             floor,
                             level,

@@ -432,3 +432,84 @@ fn floors_interleave_grass_and_floor_back_to_front_per_tile() {
         "unconditional grass blades on adjoining front_grass tile must overwrite rear_tile diamond seam pixels"
     );
 }
+
+#[test]
+fn only_a_diagonal_wall_splits_a_tile_and_a_whole_split_floor_draws_nothing() {
+    // `0x4af4a7` (segments byte 0) and `0x4afae4..0x4afaef` (no diagonal)
+    // send a tile to the whole-tile path `0x4aff8d`, which looks its floor
+    // up as is (`0x4c6383`): floor `SPLIT_FLOOR` there finds no sprite, so
+    // the halves kept in the wall cell are never drawn. With a diagonal the
+    // same cell draws both halves.
+    let tile = [5usize, 5usize];
+    let cell = Lot::cell(tile[0], tile[1]);
+    let camera = Camera {
+        zoom: Zoom::Near,
+        rotation: 0,
+        level: 1,
+        origin: [0, 0],
+        walls: Walls::Up,
+        focus: crate::cutaway::Focus::default(),
+    };
+    let p = camera.project_fine(camera.rotate_fine([5 * 16, 5 * 16]), 1, 0);
+    let centered = Camera {
+        origin: [96 - p[0], 96 - p[1]],
+        ..camera
+    };
+    let at = centered.project_fine(centered.rotate_fine([5 * 16, 5 * 16]), 1, 0);
+    let red = [248, 0, 0];
+    let blue = [0, 0, 248];
+    let render = |segments: u8, floor: u16| {
+        let mut lot = flat_lot(0);
+        lot.levels[0].floors[cell] = floor;
+        lot.levels[0].walls[cell] = crate::lot::WallCell {
+            segments,
+            // The halves' floors: +8 (`styles[0]`) then +0x14 (`patterns[0]`).
+            styles: [42, 0],
+            patterns: [43, 0, 0, 0],
+            ..Default::default()
+        };
+        let mut assets = Assets::synthetic_for_tests();
+        for (id, [r, g, b]) in [(42, red), (43, blue)] {
+            assets.insert_test_floor(
+                id,
+                Zoom::Near,
+                crate::canvas::Image {
+                    width: 128,
+                    height: 64,
+                    rgba: [r, g, b, 255].repeat(128 * 64),
+                    depth: None,
+                },
+            );
+        }
+        let mut canvas = Canvas::new(192, 192, [0, 0, 0]);
+        draw_lot_with_preview_and_options(
+            &World::empty(),
+            &lot,
+            &mut assets,
+            &centered,
+            (192, 192),
+            None,
+            RenderOptions {
+                lighting: false,
+                ..RenderOptions::default()
+            },
+            &mut canvas,
+        );
+        let rgb = |row: i32| {
+            let px = canvas.color[(at[1] + row) as usize * 192 + at[0] as usize];
+            [(px >> 16) as u8, (px >> 8) as u8, px as u8]
+        };
+        [rgb(16), rgb(48)]
+    };
+    // Descending: half 0 (corner (0, 0), the top of the view) takes 42.
+    assert_eq!(render(lot::DESCENDING, lot::SPLIT_FLOOR), [red, blue]);
+    // No diagonal (a straight wall, or none): the split floor draws nothing.
+    for segments in [0, lot::WEST, lot::NORTH | lot::WEST] {
+        let [top, bottom] = render(segments, lot::SPLIT_FLOOR);
+        for got in [top, bottom] {
+            assert!(got != red && got != blue, "segments {segments}: {got:?}");
+        }
+    }
+    // A plain floor on a tile without a diagonal draws whole.
+    assert_eq!(render(lot::WEST, 43), [blue, blue]);
+}
