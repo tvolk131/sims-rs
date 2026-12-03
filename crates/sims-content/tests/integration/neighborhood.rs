@@ -200,14 +200,30 @@ fn zoning_comes_from_the_neighborhoods_table() {
         (1, "-3, community"),
         (1, "99999, community"), // does not fit a lot number
         (2, "2, community"),     // another language's rows are not read
+        (0, "9, community"),     // language code 0 counts as 1
+        (1, &format!("4,{}community", " ".repeat(97))), // past 99 bytes
+        (1, &format!("6,{}community", " ".repeat(88))), // ends at byte 99
     ]);
     tree.file("Hood/LotZoning.iff", &iff(&[(b"STR#", 1, &table)]));
     let zoning = neighborhood.zoning(0).unwrap();
     let rows: Vec<_> = zoning.into_iter().collect();
-    assert_eq!(rows, [(-3, 2), (0, 2), (1, 1), (5, 2), (7, 1), (8, 1)]);
+    assert_eq!(
+        rows,
+        [
+            (-3, 2),
+            (0, 2),
+            (1, 1),
+            (4, 1),
+            (5, 2),
+            (6, 2),
+            (7, 1),
+            (8, 1),
+            (9, 2)
+        ]
+    );
     // With Makin' Magic installed and no row for its lots, they are added.
     let zoning = neighborhood.zoning(0x80).unwrap();
-    assert_eq!(zoning.len(), 15);
+    assert_eq!(zoning.len(), 18);
     assert_eq!(
         (zoning[&90], zoning[&92], zoning[&93], zoning[&98]),
         (1, 1, 2, 2)
@@ -217,6 +233,17 @@ fn zoning_comes_from_the_neighborhoods_table() {
     tree.file("Hood/LotZoning.iff", &iff(&[(b"STR#", 1, &table)]));
     let zoning = neighborhood.zoning(0x80).unwrap();
     assert_eq!(zoning.into_iter().collect::<Vec<_>>(), [(91, 2)]);
+    // A length-prefixed row is read up to its first NUL, as `strncpy`
+    // copies it (0x424fb9): "7" has no comma, so the row is skipped.
+    let mut table = 0i16.to_le_bytes().to_vec();
+    table.extend(2u16.to_le_bytes());
+    for row in [&b"7\0, community"[..], b"8, community"] {
+        table.push(row.len() as u8);
+        table.extend(row);
+    }
+    tree.file("Hood/LotZoning.iff", &iff(&[(b"STR#", 1, &table)]));
+    let zoning = neighborhood.zoning(0).unwrap();
+    assert_eq!(zoning.into_iter().collect::<Vec<_>>(), [(8, 2)]);
 }
 
 #[test]

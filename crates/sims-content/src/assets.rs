@@ -216,8 +216,19 @@ impl Search {
     /// [`Search::rank`] for a folder that, if it is a download folder,
     /// holds an index named after itself when `indexed` is set: such a
     /// folder is on the index's path, after `GameData/Animation`, and off
-    /// the registry's (0x584248..0x5842a5 removes it from the registry's
-    /// list; 0x584431..0x584468 adds it to the index's).
+    /// the registry's. The registry pass walks the download folders from
+    /// last to first: one with the index is passed over (0x584267), and
+    /// any other is appended to the registry's path and erased from the
+    /// list (0x5842a5). 0x584431..0x584468 then adds the folders left in
+    /// the list to the index's path.
+    ///
+    /// Every download folder ranks alike here. In 1.91 the folders come
+    /// from 0x43bdc5: the distinct folders (compared ignoring case) of the
+    /// `.iff` files the `Downloads` scan loaded an object from (record
+    /// flags +0xb4 & 0xc == 8, set at 0x43bd07), in the order the scan
+    /// first met them. The index path takes them in that order and the
+    /// registry's path in reverse. A folder with no such object is on
+    /// neither path.
     pub fn rank_indexed(self, folder: &str, indexed: bool) -> usize {
         let downloads = is_download(folder);
         let indexed = indexed && downloads;

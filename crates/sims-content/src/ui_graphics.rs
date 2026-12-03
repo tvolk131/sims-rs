@@ -2,14 +2,26 @@
 //! beside it, and the resource tables that name its bitmaps by ID.
 //!
 //! The original's interface asks for a bitmap by resource ID. The four
-//! `.RT` tables map each ID (per language) to a path below `UIGraphics`,
-//! and the path is found as a loose file first, then as a member of the
-//! archive, ignoring case and with `\` and `/` alike. The old prototype
-//! looked paths up the same way
-//! (legacy/crates/sims-content/src/dialog/ui_bitmaps.rs). **Unverified**:
-//! that a loose file wins over an archive member. In this install the only
-//! loose files are the tables and headers, and they are identical to the
-//! archive's copies.
+//! `.RT` tables map each ID (per language) to a path below `UIGraphics`
+//! (0x5a3f89), and the bitmap loader 0x5a578d opens it through the game's
+//! file table. At startup `UIGraphics` is mounted into that table with its
+//! subfolders and archives (0x4f2db4 → 0x5b942d → 0x5ba5d8). The table's
+//! keys ignore ASCII case and take `/` as `\` (0x5b96c8, 0x5b983d).
+//!
+//! A loose file wins over an archive member of the same name, whichever
+//! comes first in the folder's listing:
+//! - A loose file overwrites the entry where it stands and clears its
+//!   in-archive flag (0x5ba8ea).
+//! - A member is added only when its name is not there yet (0x5ba062).
+//! - The open (0x5b94ae) reads from the archive only for an entry with
+//!   that flag. Any other path is opened on disk (0x5b9594).
+//!
+//! In this install the only loose files are the tables and headers, and
+//! they are identical to the archive's copies. 1.91 finds the tables by a
+//! wildcard listing (0x4f2c6f), so it reads them in the table's hash order,
+//! not in [`TABLES`] order. The port refuses an ID that two tables give,
+//! in one language, paths differing beyond case. Table order still picks
+//! the spelling of a path two tables give differing only in case.
 
 use crate::index::sorted_entries;
 use crate::pool::ArchivePool;
@@ -137,11 +149,12 @@ impl UiGraphics {
         let mut directory = vec![0u8; dir_len];
         file.read_exact(&mut directory).map_err(io)?;
         for entry in far::directory(&directory, length).map_err(location)? {
+            // Left out when its two sizes differ, as in `crate::far_members`.
             if entry.stored_size != entry.unpacked_size {
                 continue;
             }
-            // The first member of a name wins, as in a lookup that stops
-            // at the first match.
+            // The first member of a name wins: the file table keeps the
+            // entry already there (0x5ba062, 0x5bb4a0).
             self.members.entry(normal(&entry.name)).or_insert(Stored {
                 offset: u64::from(entry.offset),
                 size: u64::from(entry.stored_size),
