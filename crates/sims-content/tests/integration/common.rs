@@ -67,13 +67,23 @@ pub fn far(members: &[(&str, &[u8])]) -> Vec<u8> {
 
 /// An IFF 2.5 file without a resource map, holding the given chunks.
 pub fn iff(chunks: &[(&[u8; 4], u16, &[u8])]) -> Vec<u8> {
+    let flagged: Vec<_> = chunks
+        .iter()
+        .map(|&(tag, id, data)| (tag, id, 0, data))
+        .collect();
+    iff_flagged(&flagged)
+}
+
+/// [`iff`] with each chunk's flags: 0x10 marks a little-endian resource,
+/// as in every shipped file.
+pub fn iff_flagged(chunks: &[(&[u8; 4], u16, u16, &[u8])]) -> Vec<u8> {
     let mut bytes = vec![0; 64];
     bytes[..13].copy_from_slice(b"IFF FILE 2.5:");
-    for (tag, id, data) in chunks {
+    for (tag, id, flags, data) in chunks {
         bytes.extend(*tag);
         bytes.extend((76 + data.len() as u32).to_be_bytes());
         bytes.extend(id.to_be_bytes());
-        bytes.extend(0u16.to_be_bytes());
+        bytes.extend(flags.to_be_bytes());
         bytes.extend([0; 64]);
         bytes.extend(*data);
     }

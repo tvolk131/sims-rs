@@ -67,6 +67,28 @@ pub struct Clip {
     pub samples: [u32; 2],
 }
 
+impl Clip {
+    /// Whether a layer playing this clip on `skeleton` binds a motion
+    /// (layer +8, 1.91 0x597b41..0x597bb4).
+    ///
+    /// The layer's start walks the clip's motions. A motion binds when its
+    /// bone number (motion +0xc) is below the length of the skin's bone
+    /// vector (skin +0x70..+0x74), and the entry there is not null. The
+    /// bone number comes from the name table [`Skeleton::bone`] describes,
+    /// so that test holds exactly when the skeleton has a bone with the
+    /// motion's name, spelled the same way. A clip with no motions binds
+    /// nothing.
+    ///
+    /// Every clip of the Complete Collection binds a motion on each of its
+    /// skeletons. So this agrees with "the clip has a motion" there, but not
+    /// for a download whose motions all name bones the skeleton lacks.
+    pub fn binds(&self, skeleton: &Skeleton) -> bool {
+        self.channels
+            .iter()
+            .any(|channel| skeleton.bone(&channel.bone).is_some())
+    }
+}
+
 /// Where one motion's samples are in its clip's sample file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Channel {
@@ -1031,8 +1053,47 @@ impl Animations {
 
 #[cfg(test)]
 mod tests {
-    use super::{Animations, Clip, Error};
+    use super::{Animations, Channel, Clip, Error};
+    use crate::people::{Bone, Skeleton};
     use std::sync::Arc;
+
+    #[test]
+    fn a_clip_binds_where_a_motion_names_a_bone_exactly() {
+        let bone = |name: &str| Bone {
+            name: name.into(),
+            parent: None,
+            translation: [0; 3],
+            rotation: [0; 4],
+            blends: false,
+        };
+        let skeleton = Skeleton {
+            name: "test".into(),
+            file: "test.cmx.bcf".into(),
+            place: 0,
+            scales: Vec::new(),
+            bones: vec![bone("ROOT"), bone("HEAD")],
+        };
+        assert_eq!(skeleton.bone("HEAD"), Some(1));
+        // Bone names are compared byte for byte (0x431726).
+        assert_eq!(skeleton.bone("head"), None);
+        let channel = |bone: &str| Channel {
+            bone: bone.into(),
+            translation: None,
+            rotation: Some(0),
+        };
+        let with = |bones: &[&str]| Clip {
+            motions: bones.len(),
+            channels: bones.iter().map(|bone| channel(bone)).collect(),
+            ..clip(1)
+        };
+        // No motions, nothing to bind.
+        assert!(!clip(1).binds(&skeleton));
+        // Every motion names a bone the skeleton lacks, in another case or
+        // not at all, so no layer binds (0x597b41..0x597bb4).
+        assert!(!with(&["head", "TAIL"]).binds(&skeleton));
+        // One motion with a bone of the skeleton is enough.
+        assert!(with(&["TAIL", "HEAD"]).binds(&skeleton));
+    }
 
     #[test]
     fn a_clone_shares_the_clips_and_samples_until_one_side_changes_them() {

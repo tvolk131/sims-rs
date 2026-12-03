@@ -8,7 +8,7 @@ use sims_formats::lot::{
 use sims_formats::neighborhood::Neighborhood as Header;
 use sims_formats::neighborhood::{Family, Inventory, Neighbor, Neighbors};
 use sims_formats::saved_objects::Objects;
-use sims_formats::strings::StringTable;
+use sims_formats::strings::{Format, StringTable};
 use sims_formats::tatt::Tatt;
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -189,12 +189,10 @@ impl Neighborhood {
     ///   `Neighborhood.iff` (0x4120af, 0x424ee8). The name table also has
     ///   a `MasterLotZoning` name, but no code in 1.91 asks for it, so
     ///   there is no fallback to `GameData`.
-    /// - A missing file, or one without the STR#, gives no table and no
-    ///   pack lots (0x424f25). Not ported: the string loader (0x4702f9)
-    ///   then retries a `CST` chunk of ID 1, and it files a version -3
-    ///   table's strings by language run (0x46ffcc), so a later run of
-    ///   language 1 can come before an earlier one. Here the rows are read
-    ///   in file order and a `CST` table is not read.
+    /// - The rows are the file's STR# 1, or, when it has none, its `CST`
+    ///   chunk 1, as the string loader 0x4702f9 reads them. A
+    ///   missing file, or one with neither, gives no table and no pack lots
+    ///   (0x424f25).
     /// - Each row is cut to 99 bytes, and at its first NUL (0x424fb9). A
     ///   row without a comma is skipped (0x424fd6).
     /// - The zone is lowercased and searched for "residential", then
@@ -221,8 +219,8 @@ impl Neighborhood {
         Ok(table)
     }
 
-    /// The lots of the neighborhood's `LotZoning.iff` rows, in the file's
-    /// order: the lot vector the reload builds (neighborhood +0x174,
+    /// The lots of the neighborhood's `LotZoning.iff` rows, in the order
+    /// the string loader leaves them ([`Neighborhood::zoning`]): the lot vector the reload builds (neighborhood +0x174,
     /// 0x424eec to 0x425064), which the view walks, comparing each lot as a
     /// signed double word (0x557125).
     pub fn lot_rows(&self) -> Result<Vec<i32>> {
@@ -234,9 +232,9 @@ impl Neighborhood {
             .collect())
     }
 
-    /// `LotZoning.iff`'s STR# 1 rows in its first language set: each
-    /// row's lot and zone (1 residential, 2 community), in order. `None`
-    /// when there is no such file or table.
+    /// `LotZoning.iff`'s rows ([`zoning_strings`]): each row's lot and
+    /// zone (1 residential, 2 community), in the table's order. `None`
+    /// when there is no such file, or it has neither table.
     fn zoning_rows(&self) -> Result<Option<Vec<(i32, i32)>>> {
         let mut rows = Vec::new();
         let Some(path) = resolve(&self.directory, "LotZoning.iff")? else {
@@ -246,19 +244,15 @@ impl Neighborhood {
             return Ok(None);
         }
         let iff = read_iff(&path)?;
-        let Some(chunk) = iff.get(b"STR#", 1) else {
+        let Some(strings) = zoning_strings(&iff, &path)? else {
             return Ok(None);
         };
-        let strings = StringTable::parse(iff.data(chunk))
-            .map_err(|e| Error::format(&format!("{} STR# #1", path.display()), e))?;
-        // Language set 0 (0x47030f): the rows of language code 1, and of
-        // code 0, which the parse files as 1.
-        for entry in strings.entries.iter().filter(|e| e.language == 1) {
+        for row in strings {
             // 0x424fb9 copies at most 99 bytes of a row, up to its first
             // NUL (`strncpy`).
-            let row = &entry.raw_text[..entry.raw_text.len().min(ZONING_ROW_BYTES)];
+            let row = &row[..row.len().min(ZONING_ROW_BYTES)];
             let row = row.split(|&b| b == 0).next().unwrap_or_default();
-            let text = sims_formats::strings::decode(row, entry.language);
+            let text = sims_formats::strings::decode(row, 1);
             let Some((lot, zone)) = text.split_once(',') else {
                 continue;
             };
@@ -515,6 +509,114 @@ impl House {
     }
 }
 
+/// The strings of `LotZoning.iff` that 1.91's zoning reader walks, in the
+/// order its string table holds them. `None` when the file has neither
+/// table.
+///
+/// The reader asks the string loader 0x4702f9 for table 1 in language set
+/// 0 (0x424f35). The loader tries STR# 1 first (0x47031a). Only when the
+/// file has no such resource does it try a `CST` chunk of ID 1 (type
+/// 0x00435354 and flag +0x5c, 0x47033b). The loader 0x46feac then reads
+/// the table like this:
+///
+/// - **STR#:** the resource is read as [`StringTable::parse_chunk`] reads
+///   it: big-endian without flag 0x10, and with any word other than a
+///   version taken as a count. A table that does not parse is an error
+///   here, since the original has no such failure; it reads whatever
+///   bytes are there.
+/// - **Version -1 and -2** (0x46ff37, 0x46ff7f): each string goes in at
+///   the end, in file order.
+/// - **Version -3** (0x46ffcc..0x470069): each entry has a language code
+///   `c`, filed as language `c - 1`, and code 0 as the table's own
+///   language (+0x5d, which 0x47030f sets to 0). So codes 0 and 1 are both
+///   language set 0. Every other language's entries are skipped. The place
+///   an entry goes in starts again at 1 each time the language changes
+///   from the entry before, and an entry goes in at that place, ahead of
+///   those already there (0x470482). A second run of language set 0 thus
+///   goes in front of the first. Only codes 0 and 1 being one language
+///   means a change between them is not a new run. The loader's second
+///   pass (0x47007c), taken when the first finds nothing, keeps only code
+///   1, which the first pass already took, so it adds nothing here.
+/// - **Count, then length-prefixed strings** (0x4700d7): each string goes
+///   in at the end, after its bytes 0xa1 become `o` and 0xd5 become `'`
+///   (0x4700f5..0x47010b).
+/// - **`CST`** (0x470178..0x470209): the chunk is text, and each string is
+///   what lies between a `^` and the next `^`. Text outside such a pair is
+///   skipped. Each string goes in at the end.
+fn zoning_strings(iff: &Iff, path: &Path) -> Result<Option<Vec<Vec<u8>>>> {
+    if let Some(chunk) = iff.get(b"STR#", 1) {
+        let table = StringTable::parse_chunk(iff.data(chunk), iff.resource_flags(chunk))
+            .map_err(|e| Error::format(&format!("{} STR# #1", path.display()), e))?;
+        return Ok(Some(language_set_zero(&table)));
+    }
+    Ok(iff
+        .get(b"\0CST", 1)
+        .map(|chunk| caret_strings(iff.data(chunk))))
+}
+
+/// The strings of `table` that language set 0 keeps, in the order the
+/// loader 0x46feac files them ([`zoning_strings`]).
+fn language_set_zero(table: &StringTable) -> Vec<Vec<u8>> {
+    match table.format {
+        Format::Localized => {
+            // The parse files code 0 as 1 (`max(1)`), as 1.91 files both
+            // codes as language 0, so the parsed codes change exactly
+            // where 1.91's do.
+            let mut out: Vec<Vec<u8>> = Vec::new();
+            let mut language = None;
+            let mut place = 0;
+            for entry in &table.entries {
+                if language != Some(entry.language) {
+                    language = Some(entry.language);
+                    place = 0;
+                }
+                if entry.language != 1 {
+                    continue;
+                }
+                out.insert(place.min(out.len()), entry.raw_text.clone());
+                place += 1;
+            }
+            out
+        }
+        Format::MacResource | Format::Pascal => table
+            .entries
+            .iter()
+            .map(|entry| {
+                entry
+                    .raw_text
+                    .iter()
+                    .map(|&b| match b {
+                        0xa1 => b'o',
+                        0xd5 => b'\'',
+                        b => b,
+                    })
+                    .collect()
+            })
+            .collect(),
+        Format::Terminated | Format::Commented => table
+            .entries
+            .iter()
+            .map(|entry| entry.raw_text.clone())
+            .collect(),
+    }
+}
+
+/// The strings of a `CST` chunk: each run of bytes between a `^` and the
+/// next `^` (0x470178..0x470209).
+fn caret_strings(data: &[u8]) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut start = None;
+    for (i, &b) in data.iter().enumerate() {
+        if b == b'^' {
+            match start.take() {
+                Some(s) => out.push(data[s..i].to_vec()),
+                None => start = Some(i + 1),
+            }
+        }
+    }
+    out
+}
+
 /// The most bytes of a zoning row the original reads (0x424fb9).
 const ZONING_ROW_BYTES: usize = 99;
 
@@ -553,6 +655,35 @@ fn read_iff(path: &Path) -> Result<Iff> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn length_prefixed_rows_have_two_bytes_replaced() {
+        // A count word, then length-prefixed rows (0x4700f5..0x47010b).
+        let mut data = 2i16.to_le_bytes().to_vec();
+        for row in [&b"a\xa1b"[..], b"\xd5c\xd5"] {
+            data.push(row.len() as u8);
+            data.extend(row);
+        }
+        let table = StringTable::parse_chunk(&data, 0x10).unwrap();
+        assert_eq!(language_set_zero(&table), [&b"aob"[..], b"'c'"]);
+        // Other versions keep the bytes.
+        let mut data = (-1i16).to_le_bytes().to_vec();
+        data.extend(1u16.to_le_bytes());
+        data.extend(b"a\xa1\xd5\0");
+        let table = StringTable::parse_chunk(&data, 0x10).unwrap();
+        assert_eq!(language_set_zero(&table), [b"a\xa1\xd5"]);
+    }
+
+    #[test]
+    fn cst_rows_are_the_text_between_caret_pairs() {
+        // Pairs do not overlap, an empty pair is a row, and an unclosed
+        // tail is dropped (0x470178).
+        assert_eq!(
+            caret_strings(b"x^one^y^^z^two^^tail"),
+            [&b"one"[..], b"", b"two"]
+        );
+        assert!(caret_strings(b"no carets").is_empty());
+    }
 
     fn fams_chunk(entries: &[(u8, &str)]) -> Vec<u8> {
         // Format -3 (0xFFFD) STR# / FAMs table with explicit language byte per entry.
