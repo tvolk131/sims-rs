@@ -111,13 +111,7 @@ impl<S: Samples> Player<S> {
     /// in the order of the instance map.
     pub(super) fn place_all(&mut self, sources: &dyn Sources) {
         self.forget_silent();
-        let mut tracks: Vec<u32> = Vec::new();
-        for &(track, _) in &self.instances {
-            if !tracks.contains(&track) {
-                tracks.push(track);
-            }
-        }
-        for track in tracks {
+        for track in self.instances.tracks() {
             self.place_track(track, sources);
         }
     }
@@ -342,10 +336,12 @@ impl<S: Samples> Host for AmbientHost<'_, S> {
                 thread: 0,
                 track: 0,
                 patch,
+                voice: patch,
+                own: None,
                 position: 0,
                 step: step(voice.rate),
                 gains: ambient_gains(voice.volume, voice.pan, self.master),
-                chain: VecDeque::new(),
+                queued: None,
                 looping: voice.looping,
             },
         });

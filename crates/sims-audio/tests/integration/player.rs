@@ -284,21 +284,32 @@ fn module_of_tracks(tracks: &[(u32, &[u8])], events: &str) -> Module {
 /// As [`module_of_tracks`], each track with its argument kind
 /// (`kArgsVolPan` 1, `kArgsIdVolPan` 2).
 fn module_of_kinds(tracks: &[(u32, u8, &[u8])], events: &str) -> Module {
-    let routines: Vec<&[u8]> = tracks.iter().map(|&(_, _, routine)| routine).collect();
+    let tracks: Vec<Ducked> = tracks.iter().map(|&(t, k, r)| (t, k, 0, 0, r)).collect();
+    module_of_ducks(&tracks, events)
+}
+
+/// A track of [`module_of_ducks`]: its ID, argument kind, `duckpri`,
+/// group and routine.
+type Ducked<'a> = (u32, u8, u32, u32, &'a [u8]);
+
+/// As [`module_of_kinds`], each track with its `duckpri` and group too.
+/// Kind 1 starts no 17th track whose `duckpri` is 0 (0x574a87).
+fn module_of_ducks(tracks: &[Ducked], events: &str) -> Module {
+    let routines: Vec<&[u8]> = tracks.iter().map(|&(.., routine)| routine).collect();
     let (hit, addresses) = assemble(&routines);
     let mut hot = String::from("[EventMappingEquate]\nkSndobPlay=1\n[TrackData]\n");
     for (i, address) in addresses.iter().enumerate() {
         hot.push_str(&format!("{:#x}={address:#x}\n", 0x100 + i));
     }
     hot.push_str("[Patch]\n1=0,one,\"one.xa\"\n[Track]\n");
-    for (i, (track, arguments, _)) in tracks.iter().enumerate() {
+    for (i, (track, arguments, duck, group, _)) in tracks.iter().enumerate() {
         hot.push_str(&format!(
-            "{track}=0,t{track},1024,{arguments},0,0,0,{:#x},1\n",
+            "{track}=0,t{track},1024,{arguments},{duck},{group},0,{:#x},1\n",
             0x100 + i
         ));
     }
     hot.push_str("[EventMapping]\n");
-    for (track, _, _) in tracks {
+    for (track, ..) in tracks {
         hot.push_str(&format!("e{track}=kSndobPlay,{track}\n"));
     }
     hot.push_str(events);

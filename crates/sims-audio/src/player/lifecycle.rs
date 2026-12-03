@@ -328,12 +328,12 @@ impl<S: Samples> Player<S> {
         let tracks: Vec<u32> = self
             .instances
             .iter()
-            .filter(|&&(_, o)| o == object)
-            .map(|&(t, _)| t)
+            .filter(|&(_, o)| o == object)
+            .map(|(t, _)| t)
             .collect();
         for track in tracks {
-            self.instances.retain(|&pair| pair != (track, object));
-            if self.instances.iter().any(|&(t, _)| t == track) {
+            self.instances.retain(|pair| pair != (track, object));
+            if self.instances.has_track(track) {
                 // A fade before may have ended notes.
                 self.forget_silent();
                 self.place_track(track, sources);
@@ -347,15 +347,27 @@ impl<S: Samples> Player<S> {
     /// every instance whose object is above 0 (as a signed number),
     /// fading out and ending its track, then places every track with
     /// remaining instances (`<= 0`) again (0x574647 → 0x57447f).
+    ///
+    /// It goes through the table once, in its order (0x5745a3..0x5745f4).
+    /// An instance above 0 has its track faded out and ended there and
+    /// then (0x5745d9..0x5745e9). Any other is copied into a new table
+    /// made with `hashtable(100)` (0x574584, 0x5745c2, 0x5745d2). The
+    /// table is then cleared, keeping its buckets (0x5745f8), and the
+    /// copies are inserted back in the new table's order (0x5745fd to
+    /// 0x574642).
     pub(super) fn kill_object_sounds(&mut self, sources: &dyn Sources) {
-        let (killed, kept): (Vec<_>, Vec<_>) = self
-            .instances
-            .iter()
-            .copied()
-            .partition(|&(_, object)| (object as i32) > 0);
-        self.instances = kept;
-        for (track, _) in killed {
-            self.fade_and_kill(track);
+        let mut kept = super::instances::Instances::new();
+        let pairs: Vec<(u32, u32)> = self.instances.iter().collect();
+        for (track, object) in pairs {
+            if (object as i32) > 0 {
+                self.fade_and_kill(track);
+            } else {
+                kept.insert((track, object));
+            }
+        }
+        self.instances.clear();
+        for pair in kept.iter() {
+            self.instances.insert(pair);
         }
         self.place_all(sources);
     }

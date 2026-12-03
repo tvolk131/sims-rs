@@ -1211,13 +1211,35 @@ impl World {
     /// or 74; bit 0x10 if it has category 10 and category 75; bit 0x20 if
     /// it has category 10 and category 76, or has category 97.
     ///
-    /// Not ported, though the same pass of the original writes them:
-    /// global 22, the value of the lot's objects and of its architecture
-    /// ([`crate::Budget`]), and two flags in the family's record. They
-    /// stay as they are. **Unverified**: in a trace of a Goth load this
-    /// pass changes global 37 and none of the others, but the others
-    /// already hold what the house saved, so the trace cannot show them
-    /// being written.
+    /// Checked against the 1.91 code. 0x416085 asks 0x444cb9 for six
+    /// results, then writes them:
+    /// - It sets the family record's bits 1 and 2 (+0x138, masks 1 and 2)
+    ///   from two of the results, when the record's ID (+0x10c) is not 0
+    ///   (0x4160d3..0x416110). Bit 1 means an object of category 1
+    ///   stands on the lot (0x444f31, through 0x432595). Bit 2 means
+    ///   there is an object of category 9 (0x444f4b).
+    /// - It writes the objects' value to simulator +0xa0 (0x416118) and
+    ///   the architecture's to +0xa4 (0x416126). The architecture's value
+    ///   is 0x47b006's sum plus the objects 0x444cb9 counts as
+    ///   architecture (0x416121).
+    /// - It writes global 23, the lot's size (0x416137), then global 22
+    ///   (0x416147), then global 37 (0x416154), each through 0x46d9c4,
+    ///   which only stores the word. Global 22 is 1 when 0x47b006 or
+    ///   0x444cb9 counts something built (0x4160bf..0x4160cc), and else 0.
+    ///
+    /// The category switch runs for every object on the registration
+    /// list (+0x30, linked by +0xe0) before anything is passed over
+    /// (0x444d85..0x44500c), so global 37 sees every object, as here.
+    ///
+    /// This function writes only globals 23 and 37. Everything else needs
+    /// the objects' definitions, the catalog, the lot's tiles and the
+    /// architecture's prices, which `World` does not hold. sims-vm's day
+    /// statistics (`daily.rs`, `day_statistics`) and its price and store
+    /// passes port the rest, and call this for globals 23 and 37. A
+    /// caller that runs this alone leaves global 22, the two values
+    /// ([`crate::Budget`]) and the family's bits as they were. In a trace
+    /// of the original loading the first house, this pass changes only
+    /// global 37: the others already hold what the house saved.
     pub fn update_statistics(&mut self) -> Result<(), LoadError> {
         self.context_applied()?;
         let mut mask = 0i16;

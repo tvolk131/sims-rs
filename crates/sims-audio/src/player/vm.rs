@@ -537,10 +537,12 @@ impl<S: Samples> Player<S> {
             thread: thread.id,
             track: thread.track,
             patch,
+            voice: patch,
+            own: None,
             position: 0,
             step: rate_step,
             gains,
-            chain: VecDeque::new(),
+            queued: None,
             looping: false,
         });
         id

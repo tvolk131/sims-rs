@@ -362,16 +362,20 @@ fn starting_a_held_track_gives_its_script_the_new_arguments_and_ends_its_wait() 
 
 #[test]
 fn starting_a_held_track_needs_no_free_thread() {
+    // Each track has a `duckpri`, so kind 1 starts more than 16.
     let routine = waits_a_second();
-    let routines = vec![&routine[..]; sims_audio::player::THREADS];
-    let mut player = Player::new(vec![module(&routines, 1)], samples(), 1);
+    let tracks: Vec<Ducked> = (0..sims_audio::player::THREADS as u32)
+        .map(|i| (10 + i, 2, 1, 0, &routine[..]))
+        .collect();
+    let mut player = Player::new(vec![module_of_ducks(&tracks, "")], samples(), 1);
     for i in 0..sims_audio::player::THREADS {
-        play(&mut player, &format!("e{i}"));
+        play(&mut player, &format!("e{}", 10 + i));
     }
     player.render(TIMER_FRAMES, &NoSources);
     player.handle(&SoundEvent::Pause, &NoSources);
-    // Every thread is taken, but the held e0 is let go, not started.
-    play(&mut player, "e0");
+    // Every thread is taken, but the held track 10 is let go, not
+    // started.
+    play(&mut player, "e10");
     assert!(player.faults.is_empty(), "{:?}", player.faults);
     assert_eq!(
         player.render(10, &NoSources),
@@ -572,12 +576,13 @@ fn a_fresh_start_stops_the_note_kind_53_played_on_the_idle_track() {
 #[test]
 fn threads_stop_at_the_thread_limit() {
     // A track has one thread at most, so it takes more than 256 tracks
-    // that run for ever. The tracks past the limit do not start.
+    // that run for ever, each with a `duckpri` so kind 1 starts more than
+    // 16. The tracks past the limit do not start.
     let forever: &[u8] = &WAIT_FOREVER;
-    let routines = vec![forever; 300];
-    let mut player = Player::new(vec![module(&routines, 0)], samples(), 1);
+    let tracks: Vec<Ducked> = (0..300).map(|i| (10 + i, 2, 1, 0, forever)).collect();
+    let mut player = Player::new(vec![module_of_ducks(&tracks, "")], samples(), 1);
     for i in 0..300 {
-        play(&mut player, &format!("e{i}"));
+        play(&mut player, &format!("e{}", 10 + i));
     }
     player.render(2 * TIMER_FRAMES, &NoSources);
     assert!(
@@ -843,21 +848,39 @@ fn seqgroup_kill_fades_out_the_holder_then_runs_on() {
 }
 
 #[test]
-fn the_first_module_defining_an_event_wins_and_play_from_picks_one() {
-    // The modules' events play tracks 10 and 20.
+fn the_last_module_defining_an_event_wins_and_play_from_picks_one() {
+    // The modules' events play tracks 10 and 20. Both modules have one
+    // rank, so they load in the order given and the second's line
+    // replaces the first's in the one event map (0x5723a1).
     let generic: &[u8] = &[2, 5, WAIT_SAMP, END];
     let first = module(&[generic], 1);
     let second = module_with(&[generic], 2, 20, "");
     let mut player = Player::new(vec![first, second], samples(), 1);
     play(&mut player, "e0");
-    assert_eq!(player.render(3, &NoSources), [1, 2, 3]);
-    player.handle(&SoundEvent::StopAll, &NoSources);
-    player.play_from(1, 9, "e0", &NoSources);
-    player.render(TIMER_FRAMES - 3, &NoSources);
     assert_eq!(player.render(3, &NoSources), [2000, 4000, -2000]);
+    player.handle(&SoundEvent::StopAll, &NoSources);
+    player.play_from(0, 9, "e0", &NoSources);
+    player.render(TIMER_FRAMES - 3, &NoSources);
+    assert_eq!(player.render(3, &NoSources), [1, 2, 3]);
     player.handle(&SoundEvent::StopAll, &NoSources);
     player.play_from(2, 9, "e0", &NoSources);
     assert_eq!(player.faults, ["no event e0"]);
+}
+
+#[test]
+fn the_last_line_naming_an_event_in_a_module_wins_whatever_its_case() {
+    // Events e0 and E0 name one event: the second line, which plays
+    // track 11 (asking about field 8), replaces the first's track 10
+    // (asking about field 7).
+    let mut seven = asks_once(7);
+    seven.push(END);
+    let mut eight = asks_once(8);
+    eight.push(END);
+    let module = module_with(&[&seven, &eight], 1, 10, "E0=kSndobPlay,11\n");
+    let mut player = Player::new(vec![module], samples(), 1);
+    play(&mut player, "e0");
+    assert_eq!(fields_asked_in_order(&mut player), [8]);
+    assert!(player.faults.is_empty(), "{:?}", player.faults);
 }
 
 #[test]
@@ -944,4 +967,119 @@ fn a_fade_near_the_largest_value_stops_at_its_destination() {
     // arms the fade and sleeps until tick 2, tick 1 finishes the fade at
     // i32::MAX, and tick 2 wakes and plays patch 1.
     assert_eq!(&out[2 * TIMER_FRAMES..2 * TIMER_FRAMES + 3], [1, 2, 3]);
+}
+
+#[test]
+fn kind_1_checks_sixteen_running_tracks_before_it_starts_one() {
+    // Tracks 10 to 25 wait forever; track 12 is in group 3 and asks
+    // about field 8 every tick. Track 40 asks about field 7 once. From
+    // 16 running track objects on, a start of a track with `duckpri` 0
+    // starts nothing (0x574ab0..0x574ad0); with more than 16, a start
+    // first fades out and kills the last running thread of group 3
+    // while global 124 is below 0x400 (0x574ade..0x574b9d).
+    let mut asks_each_tick = vec![SET_LOOP];
+    asks_each_tick.extend(asks_once(8));
+    asks_each_tick.extend(WAIT_1_LOOP);
+    let mut asks = asks_once(7);
+    asks.extend(WAIT_FOREVER);
+    let waits: &[u8] = &WAIT_FOREVER;
+    for (running, duck, cut, asked) in [
+        (15, 0, 0, vec![8, 7]),
+        (16, 0, 0, vec![8]),
+        (16, 1, 0, vec![8, 7]),
+        (17, 1, 0x400, vec![8, 7]),
+        (17, 1, 0x3ff, vec![7]),
+    ] {
+        let mut tracks: Vec<Ducked> = (10..10 + running)
+            .map(|track| match track {
+                12 => (track, 0, 1, 3, &asks_each_tick[..]),
+                _ => (track, 0, 1, 1, waits),
+            })
+            .collect();
+        tracks.push((40, 0, duck, 1, &asks));
+        let mut player = Player::new(vec![module_of_ducks(&tracks, "")], samples(), 1);
+        player.set_global(sims_audio::player::VOICE_CUT, cut);
+        for track in 10..10 + running {
+            play(&mut player, &format!("e{track}"));
+        }
+        assert_eq!(fields_asked_in_order(&mut player), [8], "{running}");
+        play(&mut player, "e40");
+        let fields = fields_asked_in_order(&mut player);
+        assert_eq!(
+            fields, asked,
+            "{running} running, duckpri {duck}, cut {cut}"
+        );
+        assert!(player.faults.is_empty(), "{:?}", player.faults);
+    }
+}
+
+#[test]
+fn held_tracks_are_not_counted_against_the_sixteen() {
+    // A hold takes a track object out of the manager's list (0x57dc53 →
+    // 0x57d050) that kind 1 counts (0x574bbf), so 16 paused tracks leave
+    // room for a start of a track with `duckpri` 0.
+    let mut asks = asks_once(7);
+    asks.extend(WAIT_FOREVER);
+    let waits: &[u8] = &WAIT_FOREVER;
+    let mut tracks: Vec<Ducked> = (10..26).map(|track| (track, 0, 1, 1, waits)).collect();
+    tracks.push((40, 0, 0, 1, &asks));
+    for paused in [false, true] {
+        let mut player = Player::new(vec![module_of_ducks(&tracks, "")], samples(), 1);
+        for track in 10..26 {
+            play(&mut player, &format!("e{track}"));
+        }
+        player.render(TIMER_FRAMES, &NoSources);
+        if paused {
+            player.handle(&SoundEvent::Pause, &NoSources);
+        }
+        play(&mut player, "e40");
+        if paused {
+            player.handle(&SoundEvent::Unpause, &NoSources);
+        }
+        let asked = fields_asked_in_order(&mut player);
+        assert_eq!(asked, if paused { vec![7] } else { vec![] }, "{paused}");
+        assert!(player.faults.is_empty(), "{:?}", player.faults);
+    }
+}
+
+#[test]
+fn the_sixteen_check_cuts_the_group_3_track_let_go_last() {
+    // Tracks 12 and 13 are in group 3 and ask about fields 8 and 9 every
+    // tick. Track 12 is played again while global 124 keeps the check
+    // from cutting anything: the let-go puts it last in the manager's
+    // list (0x57dc9a → 0x57d017), though it started first. The start of
+    // track 40 then cuts track 12 (0x574b68), and track 13 runs on.
+    let ask_each_tick = |field: u32| {
+        let mut routine = vec![SET_LOOP];
+        routine.extend(asks_once(field));
+        routine.extend(WAIT_1_LOOP);
+        routine
+    };
+    let (eight, nine) = (ask_each_tick(8), ask_each_tick(9));
+    let mut asks = asks_once(7);
+    asks.extend(WAIT_FOREVER);
+    let waits: &[u8] = &WAIT_FOREVER;
+    let mut tracks: Vec<Ducked> = (10..27)
+        .map(|track| match track {
+            12 => (track, 0, 1, 3, &eight[..]),
+            13 => (track, 0, 1, 3, &nine[..]),
+            _ => (track, 0, 1, 1, waits),
+        })
+        .collect();
+    tracks.push((40, 0, 1, 1, &asks));
+    let mut player = Player::new(vec![module_of_ducks(&tracks, "")], samples(), 1);
+    player.set_global(sims_audio::player::VOICE_CUT, 0x400);
+    for track in 10..27 {
+        play(&mut player, &format!("e{track}"));
+    }
+    assert_eq!(fields_asked_in_order(&mut player), [8, 9]);
+    play(&mut player, "e12");
+    player.set_global(sims_audio::player::VOICE_CUT, 0);
+    play(&mut player, "e40");
+    let asked = fields_asked_in_order(&mut player);
+    assert!(
+        !asked.contains(&8) && asked.contains(&9) && asked.contains(&7),
+        "{asked:?}"
+    );
+    assert!(player.faults.is_empty(), "{:?}", player.faults);
 }

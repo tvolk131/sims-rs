@@ -66,6 +66,32 @@ fn curves_sort_their_points_and_drop_repeats_and_extras() {
 }
 
 #[test]
+fn malformed_curve_groups_read_as_the_c_runtime_scans_them() {
+    // Each group, from `(` to the first `)`, is scanned with "(%d;%d)"
+    // (0x461423, 0x63ed95): space only before a number, a sign, digits
+    // that wrap in 32 bits, and nothing checked after the second number.
+    let points = |text: &str| -> Vec<[f32; 2]> {
+        Curve::parse(7, text, 16)
+            .points
+            .iter()
+            .map(|p| [p[0].to_f32(), p[1].to_f32()])
+            .collect()
+    };
+    assert_eq!(points("( 3;\t4 )"), vec![[3.0, 4.0]]);
+    assert_eq!(points("(3 ;4)"), Vec::<[f32; 2]>::new());
+    assert_eq!(points("(3;4x)(5;6;7)"), vec![[3.0, 4.0], [5.0, 6.0]]);
+    assert_eq!(points("(+3;-4)"), vec![[3.0, -4.0]]);
+    assert_eq!(points("(4294967306;1)"), vec![[10.0, 1.0]]);
+    assert_eq!(points("(;1)(-;1)(1;)(x(5;6)(8;9)"), vec![[8.0, 9.0]]);
+    // The group runs to the first `)`, so an unclosed group takes in the
+    // next one, and still scans.
+    assert_eq!(points("(7;8 (9;9)"), vec![[7.0, 8.0]]);
+    // A `(` with no `)` after it ends the reading; so does a NUL.
+    assert_eq!(points("(1;1)(2;2"), vec![[1.0, 1.0]]);
+    assert_eq!(points("(1;1)\0(2;2)"), vec![[1.0, 1.0]]);
+}
+
+#[test]
 fn a_curve_is_flat_outside_its_points_and_straight_between() {
     let curve = Curve::parse(7, "(-100;3)(0;1)(100;1)", 8);
     let at = |x: f32| curve.weight(F32::from_f32(x)).to_f32().to_f32();

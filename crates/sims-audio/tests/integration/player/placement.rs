@@ -305,29 +305,34 @@ fn a_camera_move_does_not_follow_a_target_a_later_start_reset() {
 
 #[test]
 fn a_camera_move_reaches_a_target_fading_after_end() {
-    // Track 11 (object 8, which stays in the middle) plays a long note,
-    // waits and reaches `end` (running on into `set_loop; loop` while
-    // fading out at speed 100, 0x57dca3). Track 10 (object 9) starts
-    // while it waits, sets its `target` to track 11 and loops. While
-    // track 11 is still running and fading, the camera move writes
-    // through track 10's `target` to track 11: with object 9 at the
-    // right edge, the note turns right.
-    let mut fading = NOTE_ON_V1.to_vec();
-    fading.extend(loadl(5, 10));
-    fading.extend([WAIT, 5, END]);
-    let mut targets = loadl(53, 11);
-    targets.extend(loadl(5, 1000));
-    targets.extend([WAIT, 5]);
+    // The fading track (object 8, which stays in the middle) plays a
+    // long note, waits and reaches `end` (running on into `set_loop;
+    // loop` while fading out at speed 100, 0x57dca3). The targeting
+    // track (object 9) starts while it waits, sets its `target` to the
+    // fading one and loops. While the fading track is still running, the
+    // camera move writes through the other's `target` to it: with object
+    // 9 at the right edge, the note turns right. The move places the
+    // tracks in the instance table's order, by bucket (0x57447f): when
+    // the fading track is 11 and the targeting one 10, the fading track
+    // places itself after, back in the middle.
     let mut hold_pc = loadl(5, 1000);
     hold_pc.extend([WAIT, 5]);
     let start = on_lot(&[(8, 400), (9, 400)]);
     let right = on_lot(&[(8, 400), (9, 800)]);
-    for moved in [true, false] {
-        let mut player = Player::new(
-            vec![module(&[&targets, &fading, &hold_pc], 1)],
-            long_sample("one.xa"),
-            1,
-        );
+    for (moved, fading_first) in [(true, true), (false, true), (true, false)] {
+        let (fading_track, targets_track) = if fading_first { (10, 11) } else { (11, 10) };
+        let mut fading = NOTE_ON_V1.to_vec();
+        fading.extend(loadl(5, 10));
+        fading.extend([WAIT, 5, END]);
+        let mut targets = loadl(53, fading_track);
+        targets.extend(loadl(5, 1000));
+        targets.extend([WAIT, 5]);
+        let routines: [&[u8]; 3] = if fading_first {
+            [&fading, &targets, &hold_pc]
+        } else {
+            [&targets, &fading, &hold_pc]
+        };
+        let mut player = Player::new(vec![module(&routines, 1)], long_sample("one.xa"), 1);
         let play = |player: &mut Player<_>, object: u32, name: &str| {
             player.handle(
                 &SoundEvent::Play {
@@ -337,9 +342,9 @@ fn a_camera_move_reaches_a_target_fading_after_end() {
                 &start,
             );
         };
-        play(&mut player, 8, "e1");
+        play(&mut player, 8, &format!("e{}", fading_track - 10));
         player.render(TIMER_FRAMES, &start);
-        play(&mut player, 9, "e0");
+        play(&mut player, 9, &format!("e{}", targets_track - 10));
         player.render(7 * TIMER_FRAMES, &start);
         if moved {
             player.camera_moved(0, u32::MAX, &right);
@@ -347,29 +352,35 @@ fn a_camera_move_reaches_a_target_fading_after_end() {
         let out = player.render_stereo(2 * TIMER_FRAMES, &right);
         let last = out.len() - 2;
         assert_ne!(out[last], 0);
-        assert_eq!(out[last + 1] > out[last], moved, "{:?}", &out[last..]);
+        assert_eq!(
+            out[last + 1] > out[last],
+            moved && fading_first,
+            "{:?}",
+            &out[last..]
+        );
         assert!(player.faults.is_empty(), "{:?}", player.faults);
     }
 }
 
 #[test]
 fn a_camera_move_goes_no_further_than_a_thread_whose_track_started_again() {
-    // Track 12 (object 7, in the middle) waits 100 ms, then asks with its
+    // Track 10 (object 7, in the middle) waits 100 ms, then asks with its
     // extvol and pan. Track 11 (object 8) plays a long note, waits, sets
-    // its `target` to track 12 and loops; global 110 marks it, so a
-    // second start resets `target` back to itself (0x57d9c3). Track 10
+    // its `target` to track 10 and loops; global 110 marks it, so a
+    // second start resets `target` back to itself (0x57d9c3). Track 12
     // (object 9) starts while track 11 waits, sets its `target` to it
     // and loops. With object 9 at the right edge, the camera move goes
-    // from track 10 through track 11 to track 12, which turns right.
+    // from track 12 through track 11 to track 10, which turns right:
+    // track 12 is placed last, its bucket being the last (0x57447f).
     // Once track 11 has been played again, its `target` points back at
-    // itself and track 12 keeps the centre.
+    // itself and track 10 keeps the centre.
     let mut middle = vec![TEST, 110, IFNE];
     middle.extend(long(0x103));
     middle.extend(loadl(110, 1));
     middle.extend(NOTE_ON_V1);
     middle.extend(loadl(5, 4));
     middle.extend([WAIT, 5]);
-    middle.extend(loadl(53, 12));
+    middle.extend(loadl(53, 10));
     middle.extend(WAIT_FOREVER);
     let mut targets = loadl(53, 11);
     targets.extend(WAIT_FOREVER);
@@ -384,7 +395,7 @@ fn a_camera_move_goes_no_further_than_a_thread_whose_track_started_again() {
             asked: Default::default(),
         };
         let mut player = Player::new(
-            vec![module(&[&targets, &middle, &asks, wait], 1)],
+            vec![module(&[&asks, &middle, &targets, wait], 1)],
             long_sample("one.xa"),
             1,
         );
@@ -397,11 +408,11 @@ fn a_camera_move_goes_no_further_than_a_thread_whose_track_started_again() {
                 &start,
             );
         };
-        play(&mut player, 7, "e2");
+        play(&mut player, 7, "e0");
         player.render(TIMER_FRAMES, &start);
         play(&mut player, 8, "e1");
         player.render(TIMER_FRAMES, &start);
-        play(&mut player, 9, "e0");
+        play(&mut player, 9, "e2");
         player.render(5 * TIMER_FRAMES, &start);
         if restarted {
             play(&mut player, 8, "e1");

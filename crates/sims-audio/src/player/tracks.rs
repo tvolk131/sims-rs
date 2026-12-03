@@ -5,14 +5,14 @@ use super::*;
 
 impl<S: Samples> Player<S> {
     pub(super) fn play(&mut self, object: u32, name: &str, sources: &dyn Sources) {
-        match (0..self.modules.len()).find(|&m| self.modules[m].hot.event(name).is_some()) {
-            Some(module) => self.play_from(module, object, name, sources),
+        match self.events.get(&name.to_ascii_lowercase()) {
+            Some(&module) => self.play_from(module, object, name, sources),
             None => self.report(format!("no event {name}")),
         }
     }
 
     /// Acts on the event of that name as one module defines it, whether
-    /// or not an earlier module's definition would win in
+    /// or not another module's definition, registered later, wins in
     /// [`SoundEvent::Play`]. The module is an index into the modules
     /// given to [`Player::new`]. `sources` is as for [`Player::handle`].
     ///
@@ -90,8 +90,8 @@ impl<S: Samples> Player<S> {
         }
     }
 
-    /// Kind 1: starts a track (0x5736ee). *(code)* When nothing of the
-    /// track runs or plays, the object instances recorded for it are
+    /// Kind 1: starts a track (0x5736ee). *(code)* When the track's
+    /// script does not run, the object instances recorded for it are
     /// dropped first. When the track's arguments are `kArgsIdVolPan`, a
     /// first argument of 0 starts nothing; any other is recorded as an
     /// instance of the track, and the track's `extvol` and `pan` are set
@@ -104,10 +104,15 @@ impl<S: Samples> Player<S> {
             self.no_track(track);
             return;
         }
-        let alive = self.threads.iter().any(|t| t.track == track)
-            || self.notes.iter().any(|n| n.track == track);
-        if !alive {
-            self.instances.retain(|&(t, _)| t != track);
+        // *(code)* Only the track object's running flag counts (0x573719
+        // → 0x57d567, +0x1c4): a note it still plays, such as an idle
+        // kind-53 one, does not keep its instances (0x57372a).
+        let running = self.threads.iter().any(|t| t.track == track);
+        if !running {
+            self.instances.retain(|(t, _)| t != track);
+        }
+        if !self.room_for(track) {
+            return;
         }
         // *(code)* The argument kind is the track object's own (+0x28 on
         // the object looked up, 0x573748 to 0x573756).
@@ -124,6 +129,48 @@ impl<S: Samples> Player<S> {
         let started = self.start(args, track);
         self.place(track, &started.threads, placed);
         self.let_go_track(track, &started.threads);
+    }
+
+    /// *(code)* The voice limit kind 1 checks after dropping stale
+    /// instances and before anything else (0x573734 → 0x574a87). With
+    /// fewer than [`VOICES`] running track objects (the manager's list
+    /// at +0x2c, 0x574bbf) the start goes ahead. Otherwise a track whose
+    /// `duckpri` ([`DUCKPRI`], read from its object through `target`,
+    /// 0x574ab0..0x574ac4 → 0x57de16) is 0 starts nothing, and records
+    /// no instance. Any other starts; but first, with more than
+    /// [`VOICES`] running, the last running thread of group 3 (its
+    /// group, 0x574b40..0x574b53) is faded out and killed (vtable +0x34,
+    /// 0x574b84..0x574b9d), provided global [`VOICE_CUT`] is below
+    /// 0x400 (0x574b55..0x574b66).
+    ///
+    /// The list holds the track objects that run and are not held: a
+    /// hold takes one out (0x57dc53 → 0x57d050), and a fresh start or a
+    /// let-go puts it last (0x57dc9a → 0x57d017). Its order is
+    /// [`Thread::order`], which a start or let-go updates at once.
+    fn room_for(&mut self, track: u32) -> bool {
+        let held = &self.held;
+        let listed = || self.threads.iter().filter(|t| !held.contains(&t.track));
+        let running = listed().count();
+        if running < VOICES {
+            return true;
+        }
+        let duck = match self.newest(track) {
+            Some(at) => self.read(&self.threads[at], i64::from(DUCKPRI)),
+            None => self.read_stopped(track, DUCKPRI),
+        };
+        if duck == 0 {
+            return false;
+        }
+        if running > VOICES && self.global(VOICE_CUT) < 0x400 {
+            let victim = listed()
+                .filter(|t| t.group == 3)
+                .max_by_key(|t| t.order)
+                .map(|t| t.track);
+            if let Some(victim) = victim {
+                self.fade_and_kill(victim);
+            }
+        }
+        true
     }
 
     /// Kind 30 (`kTurnOnTv`, which radios use too): *(code)* lets go of
@@ -174,12 +221,7 @@ impl<S: Samples> Player<S> {
         spl: i32,
         sources: &dyn Sources,
     ) -> Option<(i32, i32)> {
-        let objects: Vec<u32> = self
-            .instances
-            .iter()
-            .filter(|&&(t, _)| t == track)
-            .map(|&(_, object)| object)
-            .collect();
+        let objects = self.instances.objects(track);
         match placement::combine(&objects, spl, sources) {
             Ok(placed) => Some(placed),
             Err(fault) => {
@@ -279,21 +321,18 @@ impl<S: Samples> Player<S> {
     /// [`INSTANCES`] are. *(code)* The original's multimap puts a new
     /// pair right after the first of its track (0x5761c2), so a track's
     /// instances go in the order first recorded, then the others newest
-    /// first; ending one keeps the others' order. **Unverified:** the
-    /// map's growth (0x5762c7) moves its nodes to new buckets, which may
-    /// turn a track's order around; that is not ported.
+    /// first; ending one keeps the others' order. Its growth (0x5762c7),
+    /// at the 194th pair and then at each next prime, turns every
+    /// track's order around ([`instances`]).
     pub(super) fn record(&mut self, track: u32, object: u32) {
-        if self.instances.contains(&(track, object)) {
+        if self.instances.contains((track, object)) {
             return;
         }
         if self.instances.len() >= INSTANCES {
             self.report(format!("track {track}: more than {INSTANCES} instances"));
             return;
         }
-        match self.instances.iter().position(|&(t, _)| t == track) {
-            Some(first) => self.instances.insert(first + 1, (track, object)),
-            None => self.instances.push((track, object)),
-        }
+        self.instances.insert((track, object));
     }
 
     /// The `args` field of a track, as the module it runs from defines
@@ -320,13 +359,22 @@ impl<S: Samples> Player<S> {
     }
 
     /// Forgets everything the object of this ID was doing, as a track and
-    /// as a patch: its threads and notes, any note playing it as a patch,
-    /// and its cached samples. A note playing another patch with this one
-    /// queued plays on without it: releasing a patch releases its samples
-    /// (0x57fd25), not the voice it is queued on (0x57e09e to 0x57e0b6).
-    /// **Unverified:** whether that voice still plays it, from the path it
-    /// copied (0x57ff7e to 0x57ff9a). The manager's instance records stay
-    /// (0x57442d to 0x574473).
+    /// as a patch: its threads and notes, the voices it owns, and its
+    /// cached samples. The manager's instance records stay (0x57442d to
+    /// 0x574473).
+    ///
+    /// *(code)* Releasing a patch (vtable +0xc, 0x57fd25) clears its +0x14
+    /// and +0x1c and calls vtable +0xa8 (0x57fcd2), which stops the voices
+    /// it made (vtable +0x64, when +0xd4 is set) and deletes its own +0xe4
+    /// and +0xe0 buffer. A voice belongs to the patch that made it
+    /// (0x57fdb1 → 0x57ff0f: owner at +0xbc, the owner's buffer at +0xc0).
+    /// Queuing a patch on a voice (0x57e088 → vtable +0xa0, 0x57ff5f)
+    /// copies the queued patch's path (vtable +0x94, 0x57fd42: its +0xbc)
+    /// into the voice's buffer (0x57ff7e to 0x57ff9a), so the queued
+    /// patch has no hold on the voice (0x57e09e to 0x57e0b6). Destroying
+    /// a queued patch therefore leaves it queued, or playing, on a voice
+    /// another patch owns: that voice keeps its samples. Destroying the
+    /// owner stops the voice, whichever patch it is playing.
     pub(super) fn destroy(&mut self, id: u32) {
         self.kill_track(id);
         self.held.remove(&id);
@@ -337,11 +385,21 @@ impl<S: Samples> Player<S> {
         self.update_main_duckpri(true);
         self.track_objects.remove(&id);
         self.last_start.remove(&id);
-        self.notes.retain(|n| n.patch != id);
-        for note in &mut self.notes {
-            note.chain.retain(|&patch| patch != id);
+        self.notes.retain(|n| n.voice != id);
+        let samples = self.cache.remove(&id).flatten().map(Arc::new);
+        if let Some(samples) = samples {
+            for note in &mut self.notes {
+                if note.patch == id && note.own.is_none() {
+                    note.own = Some(samples.clone());
+                }
+                if let Some((patch, own)) = &mut note.queued
+                    && *patch == id
+                    && own.is_none()
+                {
+                    *own = Some(samples.clone());
+                }
+            }
         }
-        self.cache.remove(&id);
     }
 
     /// Whether the registry has an object of this ID (0x573312), a track

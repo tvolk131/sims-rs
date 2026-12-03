@@ -28,8 +28,17 @@
 //! layers each time instead), the draw state (0x434101), the face
 //! (0x58faf6), and what a carried object's position follows (the tail of
 //! 0x58dc72). The base layer's own playback and clock are kept separately
-//! in [`crate::World::base_layers`]. That nothing the simulation reads
-//! depends on the unkept presentation state is **unverified**.
+//! in [`crate::World::base_layers`].
+//!
+//! **Kept, not checked:** that nothing the simulation reads depends on
+//! the unkept presentation state. Proving it from the 1.91 code would
+//! mean following every reader the simulation runs: the person's tick
+//! 0x58dc72, Animate Sim 0x58950b and what they call. That covers the
+//! animator's own virtual calls at vtable +0xd0, +0xf8 and +0xfc, and
+//! 0x5920e8 and 0x598636, all called from 0x58dc72. Each must be shown
+//! never to take a value from the posed bones of the skin's layers
+//! (skin +0x7c), from the draw state (0x434101) or from the face
+//! (0x58faf6). This pass did not trace them.
 
 use crate::head::Head;
 use serde::{Deserialize, Serialize};

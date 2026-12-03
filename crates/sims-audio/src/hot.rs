@@ -412,12 +412,13 @@ impl Hot {
         }
     }
 
-    /// The event of that name, ignoring ASCII case. The first of several
-    /// with one name wins.
+    /// The event of that name, ignoring ASCII case. *(code)* The last of
+    /// several with one name wins: each line replaces the one before in
+    /// the manager's map (0x5723a1).
     pub fn event(&self, name: &str) -> Option<&Event> {
         self.events
             .iter()
-            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .rfind(|(n, _)| n.eq_ignore_ascii_case(name))
             .map(|(_, e)| e)
     }
 }

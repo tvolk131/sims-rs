@@ -193,9 +193,17 @@
 //! nothing for sound are ignored.
 //!
 //! **Unverified** against the original at run time: all of the above.
-//! Left out: priorities, and the limit of 16 voices kind 1 checks first
-//! (0x574a87); the track group's own volume beyond the host's [`Player::set_group_volume`], and
-//! the second pitch the original adds (taken as 3600).
+//! *(code)* Kind 1 checks a limit of [`VOICES`] running track objects
+//! before it starts anything (0x574a87): see [`VOICES`] and [`VOICE_CUT`].
+//! *(code)* A note's pitch adds the patch object's own `pitch` register,
+//! less 3600 (0x57f71d): a patch's registers start unset (0x80000000,
+//! 0x57bec8), which reads as the default 3600 (0x57bf71 → 0x5802a0), and
+//! no `[Patch]` field writes one (0x57b33b). **Kept:** a script that
+//! points `target` at a patch could write it; this player takes it as
+//! 3600. *(code)* A track group's own volume (+0xc0 of the group object,
+//! 0x57bde7, 0x57be6b) starts at 1024 and only the three sliders set it
+//! (0x5740a7, 0x574125 → 0x57c0ea), which is
+//! [`Player::set_group_volume`].
 //! *(code)* `seqgroup_wait`, `add_to_group` and `remove_from_group` do
 //! nothing and take no operands (0x57f408); `error` and `assert` fade the
 //! track out and kill it (0x57edc8, 0x57edad), even inside a call;
@@ -210,15 +218,14 @@
 //! Limits, so no script can hang or exhaust the host: *(code)* one thread runs
 //! at most [`STEPS`] (102) instructions per 20 ms timer tick before
 //! `0x57d909..0x57d91f` kills it as stuck; at most [`THREADS`] threads,
-//! [`NOTES`] notes and [`SEQGROUPS`] sequence groups, [`INSTANCES`] instances,
-//! and [`CHAIN`] patches chained to one note exist at once; calls nest at most
+//! [`NOTES`] notes, [`SEQGROUPS`] sequence groups and [`INSTANCES`] instances
+//! exist at once; calls nest at most
 //! [`CALL_DEPTH`] deep; a newly started other thread from `play_trk` first runs
 //! in the next tick (while a track restarting itself runs on in the same tick,
 //! `0x57dc0d` → `0x57dc8e`); a patch that does not exist is not cached. A
 //! track, patch, hit list or track data ID that several modules define is the
-//! last one registered ([`owners`], [`hit_lists`], [`entry_points`]). How the
-//! original picks among duplicate events is unknown; here the module whose name
-//! sorts first wins.
+//! last one registered ([`owners`], [`hit_lists`], [`entry_points`]), and so
+//! is an event several lines name ([`event_owners`]).
 
 use crate::ambience::{self, Fresh, Host, Key, Voice};
 use crate::files::SoundFiles;
@@ -231,12 +238,13 @@ use crate::placement::{self, Projection};
 use crate::registry::Registry;
 use crate::stations::StationLists;
 use crate::{Pcm, SoundEvent};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 mod ambient;
 mod control;
 mod hosts;
+mod instances;
 mod lifecycle;
 mod music_modes;
 mod registration;
@@ -248,8 +256,8 @@ mod vm;
 use ambient::ambient_gains;
 pub use hosts::{MIDDLE, NoSources, Samples, Sources};
 use registration::{
-    PatchMeta, Place, add_station_lists, entry_points, hit_lists, owners, registration_order,
-    registry,
+    PatchMeta, Place, add_station_lists, entry_points, event_owners, hit_lists, owners,
+    registration_order, registry,
 };
 pub use render::resample;
 use render::step;
@@ -420,8 +428,13 @@ const POLL_TICKS: u32 = 2;
 pub const RENDER_LIMIT: usize = 3600 * RATE as usize;
 /// Frames a resampled sound holds at most: half an hour.
 pub const RESAMPLE_LIMIT: usize = 1800 * RATE as usize;
-/// Patches chained to one note at most.
-pub const CHAIN: usize = 64;
+/// *(code)* The running track objects from which kind 1 checks a new
+/// track's `duckpri` (0x574aa7, 0x574ad5; see `Player::room_for`).
+pub const VOICES: usize = 16;
+/// *(code)* The global register that, at 0x400 or above, keeps kind 1
+/// from cutting a group-3 thread when more than [`VOICES`] run
+/// (0x574b55..0x574b66).
+pub const VOICE_CUT: u8 = 124;
 /// Object instances recorded at most; more are not recorded.
 pub const INSTANCES: usize = 4096;
 
@@ -544,14 +557,37 @@ struct Note {
     /// a track with no thread.
     thread: u32,
     track: u32,
+    /// The patch it is playing now.
     patch: u32,
+    /// The patch whose voice it is: the one it started with. A patch's
+    /// voice is made by that patch (vtable +0xa0, 0x57fdb1 → 0x57ff0f),
+    /// which keeps it as its owner (+0xbc) with the owner's buffer
+    /// (+0xc0, from 0x5f82d8). Destroying the owner stops it (0x57fcd2).
+    voice: u32,
+    /// The samples of `patch` once its object is destroyed while queued
+    /// on this voice: the voice plays on from the path it copied into its
+    /// owner's buffer (0x57ff7e to 0x57ff9a), not from the patch.
+    own: Option<Arc<Pcm>>,
     /// Position in source frames, 16.16 fixed point.
     position: u64,
     step: u64,
     /// Left and right gains, 16.16 fixed point.
     gains: [i32; 2],
-    /// Patches to play after this one, without a gap, first first.
-    chain: VecDeque<u32>,
+    /// The patch to play after this one, without a gap, with its samples
+    /// once its object is destroyed (see `own`). *(code)* The voice's
+    /// buffer holds one pending path (+0x14): queuing a patch assigns it
+    /// (0x57ff9a → vtable +0x18, 0x5f8925 / 0x5fac16), so a later one
+    /// replaces it; at the end of the samples the buffer opens it
+    /// (0x5fa88f → vtable +0x14), which clears it (0x5f895e, 0x5f89ce).
+    ///
+    /// **Kept:** only a streaming buffer's refill opens it (0x5fa606,
+    /// 0x5fa757). A buffer whose +0x25 is clear plays from memory
+    /// (0x5f9865) and never reaches it, so in 1.91 a patch queued on such
+    /// a voice may never play. Which voices stream (+0x25, set from the
+    /// load mode at 0x5f89a0..0x5f89c5: mode 1 streams, mode 2 asks
+    /// vtable +0xd8) is not traced; this player plays the queued patch on
+    /// every voice.
+    queued: Option<(u32, Option<Arc<Pcm>>)>,
     /// Whether it starts again from its beginning when it ends (an
     /// ambience cell's looping sample).
     looping: bool,
@@ -597,6 +633,9 @@ pub struct Player<S> {
     tracks: BTreeMap<u32, usize>,
     /// Track data ID to its place ([`entry_points`]).
     track_data: BTreeMap<u32, Place>,
+    /// Each event's name, in lower case, to the module whose line
+    /// registered it last ([`event_owners`]).
+    events: BTreeMap<String, usize>,
     /// Hit list ID to its entries ([`hit_lists`]).
     hit_lists: BTreeMap<u32, Vec<u32>>,
     /// The stations' hit lists added, merged.
@@ -651,9 +690,9 @@ pub struct Player<S> {
     last_start: BTreeMap<u32, u32>,
     /// *(code)* Object instances: a track and an object it plays for, as
     /// the original records them (its hash multimap at manager +0xd4),
-    /// each pair once, and each track's in the order the original goes
-    /// through them ([`Player::record`]).
-    instances: Vec<(u32, u32)>,
+    /// each pair once, in the order the original goes through them
+    /// ([`Player::record`], [`instances`]).
+    instances: instances::Instances,
     /// *(code)* Each track object's own object (+0xb0, read by vtable
     /// +0x24): set only by a fresh start of a `kArgsIdVolPan` track
     /// (0x57db2e), so a start that lets a held track go or is refused

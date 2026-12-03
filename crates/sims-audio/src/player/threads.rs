@@ -40,7 +40,7 @@ impl<S: Samples> Player<S> {
             Some(_) => self.track_objects.get(&PIANO).copied().unwrap_or(0),
             None => 0x8000_0000,
         };
-        self.instances.retain(|&(t, _)| t != PIANO);
+        self.instances.retain(|(t, _)| t != PIANO);
         self.record(PIANO, object);
         // The skill is asked for before the skill track is looked up.
         let skill = sources.field(args[0] as i32, 5).unwrap_or(0);
@@ -81,7 +81,7 @@ impl<S: Samples> Player<S> {
             Some(at) => {
                 let last = self.threads[at].last_note;
                 if let Some(note) = self.notes.iter().position(|n| n.id == last && last != 0) {
-                    self.chain(note, track, patch);
+                    self.chain(note, patch);
                 } else {
                     self.write_at(at, PATCH, patch as i32);
                     let mut thread = self.threads[at].clone();
@@ -100,7 +100,7 @@ impl<S: Samples> Player<S> {
                     .iter()
                     .rposition(|n| n.thread == 0 && n.track == track);
                 if let Some(note) = idle {
-                    self.chain(note, track, patch);
+                    self.chain(note, patch);
                 } else if let Some((place, fresh, group)) = self.template(owner, track) {
                     // *(code)* 0x57e0cc: kind 53 writes `patch` to the track
                     // object before starting its voice, so the stopped bank
@@ -133,15 +133,18 @@ impl<S: Samples> Player<S> {
         }
     }
 
-    /// Chains a patch to the note at `note`, to play when it ends.
-    fn chain(&mut self, note: usize, track: u32, patch: u32) {
-        if !self.load_patch(patch) {
-            return;
-        }
-        if self.notes[note].chain.len() >= CHAIN {
-            self.report(format!("track {track}: more than {CHAIN} chained"));
-        } else {
-            self.notes[note].chain.push_back(patch);
+    /// Queues a patch on the note at `note`, to play when it ends, in
+    /// place of any patch queued there before ([`Note::queued`]).
+    /// *(code)* The queue copies the patch object's path (0x57ff84 →
+    /// 0x57fd42) and replaces the pending one whenever that path is not
+    /// empty (0x57ff8a), whether or not its file opens; a patch whose
+    /// samples do not load is queued all the same, and the note ends
+    /// where it would have gone on to it.
+    fn chain(&mut self, note: usize, patch: u32) {
+        let loaded = self.load_patch(patch);
+        let named = self.patches.get(&patch).is_some_and(|p| !p.path.is_empty());
+        if loaded || named {
+            self.notes[note].queued = Some((patch, None));
         }
     }
 
