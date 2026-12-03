@@ -78,20 +78,14 @@ impl Hud {
 
     /// Whether the panel or the status band covers `point` (canvas
     /// pixels), or a dialog or a pie menu is shown and takes every press:
-    /// what the pointer is over, for hover, the Buy cursor and the camera.
-    /// An open help balloon counts; for presses see [`Hud::takes_press`].
+    /// whether a press, a release or a move of the pointer there is the
+    /// panel's and not the lot's, for presses, hover, the Buy cursor and the
+    /// camera. An open help balloon does not count: `cWinHelpBalloon` keeps
+    /// the base window's pointer handlers (`0x5dd85f`, `0x5dd89e`,
+    /// `0x5dd948`), which hand each event to its parent, the lot view
+    /// ([`hud::covers`]).
     pub fn covers(&self, point: [i32; 2]) -> bool {
         self.covers_outside_items(point) || hud::covers(&self.items, point)
-    }
-
-    /// Whether a left or right press at `point` is the panel's and not the
-    /// lot's: as [`Hud::covers`], but an open help balloon takes no press.
-    /// `cWinHelpBalloon` keeps the base window's press handlers (`0x5dd85f`,
-    /// `0x5dd89e`), which hand the press to its parent, the lot view, so a
-    /// press on a balloon reaches the lot unless the panel lies under it
-    /// ([`hud::press_covers`]).
-    pub fn takes_press(&self, point: [i32; 2]) -> bool {
-        self.covers_outside_items(point) || hud::press_covers(&self.items, point)
     }
 
     /// Whether something other than the laid-out panel items covers
@@ -575,7 +569,7 @@ impl Hud {
     /// A right press at `point`: the command it asks for, if any. 1.91
     /// sends `WM_RBUTTONDOWN` to the window under the pointer (its `+0xe8`
     /// slot), so a right press on the panel is the panel's, as a left press
-    /// there is ([`Hud::takes_press`]):
+    /// there is ([`Hud::covers`]):
     ///
     /// - A Relationships card centres the view on its person (`0x528bbf`,
     ///   [`Command::CentreOnRelation`]).
@@ -595,8 +589,18 @@ impl Hud {
     /// - A help balloon takes no press (`0x5dd89e` hands it to the lot
     ///   view), and empty space is the lot's: `None`, for the camera drag.
     ///
-    /// A modal dialog, a non-modal dialog under the pointer and an open pie
-    /// menu leave the press to the host (`None`), as before. A card laid
+    /// A non-modal simulation dialog is a child of the lot view, added in
+    /// front of the panel (`0x4f6b95` → `0x4f6c0e`):
+    ///
+    /// - its dismiss box is a plain button (`0x523940..0x523957`), whose
+    ///   right press (`0x5e4bd6`) posts `0x1b`, which the dialog's listener
+    ///   ignores (`0x435d4e` → `0x524811`): taken, and nothing happens;
+    /// - the rest of it keeps the base `+0xe8` (`0x5dd89e`), which hands the
+    ///   press to the lot view, which starts the camera drag (`0x4d1fe4`):
+    ///   `None`.
+    ///
+    /// A modal dialog and an open pie menu leave the press to the host
+    /// (`None`), which starts no drag while they are up. A card laid
     /// out before the strip collapsed, the mode changed or the list changed
     /// is not centred on, and a portrait laid out before the strip
     /// collapsed or the mode changed, or for a Sim no longer in the
@@ -607,10 +611,17 @@ impl Hud {
         world: &World,
         residential: bool,
     ) -> Option<Command> {
-        if self.has_dialog() || self.over_non_modal_dialog(point) || self.menu.is_some() {
+        if self.has_dialog() || self.menu.is_some() {
             return None;
         }
         let swallowed = Some(Command::Refused { error: false });
+        if self.over_non_modal_dialog(point) {
+            let on_button = self
+                .dialog
+                .as_ref()
+                .is_some_and(|l| l.buttons.iter().any(|b| b.contains(point[0], point[1])));
+            return if on_button { swallowed } else { None };
+        }
         let on = |rect: Option<Rect>| rect.is_some_and(|r| r.contains(point[0], point[1]));
         if on(self.band)
             || on(self.camera_strip_rect)
@@ -816,7 +827,7 @@ impl Hud {
                         return None;
                     }
                 } else {
-                    // A balloon takes no press ([`Hud::takes_press`]): one
+                    // A balloon takes no press ([`Hud::covers`]): one
                     // drawn over the panel outside the subpanel is dismissed
                     // as the panel there is.
                     if !hud::in_subpanel(&self.items, point) {

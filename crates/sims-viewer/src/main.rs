@@ -206,27 +206,32 @@ impl Viewer {
         [(position.x / scale) as i32, (position.y / scale) as i32]
     }
 
-    /// A left press: the panel's if it covers the point, else a drag.
+    /// A left press: the panel's if it covers the point, else a drag,
+    /// which shuts an open help balloon. A balloon over the lot is the
+    /// lot's ([`hud::Hud::left_press`]).
     fn left_press(&mut self) {
         let point = self.canvas_point(self.cursor);
         if let Some(hud) = &mut self.hud {
-            if hud.covers(point) {
-                let (command, changed) = hud.press(point, &self.world);
-                if changed {
-                    self.dirty = true;
-                    if let Some(w) = &self.window {
-                        w.request_redraw();
+            match hud.left_press(point, &self.world) {
+                hud::LeftPress::Panel { command, changed } => {
+                    if changed {
+                        self.dirty = true;
+                        if let Some(w) = &self.window {
+                            w.request_redraw();
+                        }
                     }
+                    if let Some(command) = command {
+                        self.command(command);
+                    }
+                    return;
                 }
-                if let Some(command) = command {
-                    self.command(command);
-                }
-                return;
-            }
-            if hud.dismiss_help() {
-                self.dirty = true;
-                if let Some(w) = &self.window {
-                    w.request_redraw();
+                hud::LeftPress::Lot { changed } => {
+                    if changed {
+                        self.dirty = true;
+                        if let Some(w) = &self.window {
+                            w.request_redraw();
+                        }
+                    }
                 }
             }
         }

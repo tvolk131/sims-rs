@@ -386,10 +386,20 @@ impl Hud {
     }
 
     /// Shows `m`, the dialog of `key` (its caller and operands), as a new
-    /// widget: fresh input state and, at `0x436c89`, its timer.
-    fn show_message(&mut self, m: Message, key: (u16, [u8; 8])) {
+    /// widget: fresh input state and, at `0x436c89`, its timer. A
+    /// non-modal dialog that replaces one already laid out is laid out at
+    /// once, at the view size last drawn, so a press before the next draw
+    /// hits the new widget's rect and dismiss box, not those of the one it
+    /// replaced. Any other dialog is laid out when drawn, so a modal one
+    /// takes no answer before it is seen.
+    pub(crate) fn show_message(&mut self, m: Message, key: (u16, [u8; 8])) {
         if self.ui_dialog.is_none() {
             self.dialog_state = DialogState::for_message(&m);
+            if !m.presentation.modal && self.dialog.is_some() {
+                self.dialog = self
+                    .dialog_view_size
+                    .and_then(|size| dialog::layout(size, &m, &self.art));
+            }
             self.start_dialog_fade();
         }
         self.auto_answer_status = dialog_timer::auto_answer_status(&key.1, m.presentation.anchored);

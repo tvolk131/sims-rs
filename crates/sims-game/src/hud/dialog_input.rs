@@ -487,6 +487,7 @@ impl Hud {
     /// Recomputes the active modal dialog's layout for a resized canvas
     /// (`0x5e45d2..0x5e45f3`) so mid-press resizing hit-tests live button bounds.
     pub fn relayout_dialog(&mut self, size: [i32; 2]) {
+        self.dialog_view_size = Some(size);
         self.dialog = self
             .active_message()
             .and_then(|m| dialog::layout(size, m, &self.art));

@@ -482,6 +482,7 @@ impl Hud {
             self.queue
                 .draw(&mut frame, &self.art, &self.faces, &self.thumbnails);
         }
+        self.dialog_view_size = Some(view.size);
         self.dialog = self
             .active_message()
             .and_then(|m| dialog::layout(view.size, m, &self.art));

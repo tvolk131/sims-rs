@@ -1,7 +1,9 @@
 //! Presses on a help balloon and right presses on the panel, as 1.91's
-//! windows take them: a balloon hands both buttons' presses to the lot view
-//! (`0x5dd85f`, `0x5dd89e`), and every window of the panel takes a right
-//! press (`+0xe8`), so no camera drag starts there.
+//! windows take them: a balloon hands both buttons' presses and the
+//! pointer's moves to the lot view (`0x5dd85f`, `0x5dd89e`, `0x5dd948`),
+//! every window of the panel takes a right press (`+0xe8`), so no camera
+//! drag starts there, and so does a non-modal dialog's dismiss box
+//! (`0x5e4bd6`), while the rest of that dialog hands it to the lot view.
 
 use super::*;
 use sims_ui::hud::Kind;
@@ -44,7 +46,7 @@ fn on_balloon_only(game: &Game) -> [i32; 2] {
                 .step_by(4)
                 .map(move |x| [x, y])
         })
-        .find(|&at| sims_ui::hud::covers(items, at) && !sims_ui::hud::press_covers(items, at))
+        .find(|&at| sims_ui::hud::on_balloon(items, at) && !sims_ui::hud::covers(items, at))
         .expect("part of the balloon is over the lot")
 }
 
@@ -65,10 +67,12 @@ fn a_press_on_a_help_balloon_reaches_the_lot() {
     let mut game = open_pack_game();
     open_portrait_tip(&mut game);
     let at = on_balloon_only(&game);
-    // The pointer is over the balloon (hover, cursor and camera count it),
-    // but neither button's press is the panel's.
-    assert!(game.hud.covers(at));
-    assert!(!game.hud.takes_press(at));
+    // Neither button's press is the panel's, and the pointer there is over
+    // the lot for hover, the Buy cursor and the cutaway (`0x5dd948` hands
+    // the move to the lot view, `0x4d2044`). Before, the balloon covered
+    // the lot for the pointer.
+    assert!(!game.hud.covers(at));
+    assert!(!game.over_panel(at));
     // A right press there is the lot's: the host starts the camera drag.
     assert!(game.right_press(at).is_none());
     assert!(game.hud.controls.help.is_some());
@@ -92,7 +96,7 @@ fn a_right_press_on_the_panel_is_taken_and_does_nothing_elsewhere_than_a_portrai
         .step_by(3)
         .flat_map(|y| (0..800).step_by(3).map(move |x| [x, y]))
         .find(|&at| {
-            sims_ui::hud::press_covers(&items, at)
+            sims_ui::hud::covers(&items, at)
                 && sims_ui::hud::press(&items, at).is_none()
                 && sims_ui::hud::portrait_at(&items, at).is_none()
                 && game
@@ -208,4 +212,107 @@ fn a_right_press_on_an_action_icon_cancels_it_as_a_left_press_does() {
         .expect("the icon takes the right press");
     assert!(outcome.redraw);
     assert!(cancelled(&game), "the right press cancels the action");
+}
+
+/// Shows the open pack's phone's non-modal dialog (`0x4f6c0e`), as
+/// `interface_pass.rs` does, and draws it.
+pub(super) fn show_non_modal_dialog(game: &mut Game) {
+    let phone = *game
+        .lot
+        .world()
+        .objects
+        .iter()
+        .find(|(_, o)| o.guid == 0x7F00_0030)
+        .expect("open-pack phone object")
+        .0;
+    let saved = game.lot.save().expect("save");
+    let body = saved.world().encode();
+    let encoded = saved.encode();
+    let tail = encoded[8..]
+        .strip_prefix(body.as_slice())
+        .expect("world first");
+    let mut world = saved.world().clone();
+    if let Some(obj) = world.objects.get_mut(&phone) {
+        obj.set_flags(1, false);
+    }
+    world.dialogs.records.push(sims_sim::Dialog {
+        caller: phone,
+        operands: [0, 0, 2, 0, 0, 1, 0, 0x80],
+        status: 1,
+    });
+    let mut rebuilt = encoded[..8].to_vec();
+    rebuilt.extend_from_slice(&world.encode());
+    rebuilt.extend_from_slice(tail);
+    game.lot
+        .restore(Saved::decode(&rebuilt).expect("decode"))
+        .expect("restore");
+    game.advance_while(1_000_000, 0, |_| true);
+    game.render();
+    assert!(game.hud.has_non_modal_dialog(), "a non-modal dialog shown");
+    let _ = game.take_sounds();
+}
+
+#[test]
+fn a_non_modal_dialogs_dismiss_box_takes_a_right_press_and_the_rest_of_it_is_the_lots() {
+    let mut game = open_pack_game();
+    show_non_modal_dialog(&mut game);
+    let layout = game.dialog().cloned().expect("the dialog's layout");
+    let [dismiss] = layout.buttons[..] else {
+        panic!("a non-modal dialog has one button, its dismiss box");
+    };
+    let on_dismiss = [
+        dismiss.x + dismiss.width / 2,
+        dismiss.y + dismiss.height / 2,
+    ];
+    // The dismiss box is a plain button: its right press posts `0x1b`,
+    // which the dialog ignores, and returns 1 (`0x5e4bd6`).
+    let timer = game.auto_answer_running();
+    let outcome = game
+        .right_press(on_dismiss)
+        .expect("the dismiss box takes the right press");
+    assert!(!outcome.redraw);
+    assert!(game.hud.has_non_modal_dialog(), "the dialog stays");
+    assert_eq!(game.auto_answer_running(), timer, "its timer is as it was");
+    assert!(game.take_sounds().is_empty());
+    // The rest of it keeps the base `+0xe8` (`0x5dd89e`), up to the lot
+    // view, whose right press starts the camera drag: the host's.
+    let body = [layout.rect.x + 4, layout.rect.y + layout.rect.height - 4];
+    assert!(!dismiss.contains(body[0], body[1]));
+    assert!(game.right_press(body).is_none());
+    assert!(game.hud.has_non_modal_dialog());
+}
+
+/// A caller shows its dialog again each tick it runs, closing the old
+/// widget and making a new one (`0x451552` → `0x437058`). A press before
+/// the next draw hits the new widget: its rect and dismiss box, not the
+/// ones of the dialog it replaced.
+#[test]
+fn a_non_modal_dialog_shown_again_with_new_text_is_hit_as_laid_out_before_the_next_draw() {
+    let mut game = open_pack_game();
+    show_non_modal_dialog(&mut game);
+    let old = game.dialog().cloned().expect("the dialog's layout");
+    let mut longer = game.hud.active_message().cloned().expect("the dialog");
+    longer.text = ["a longer text that wraps onto more lines"; 12].join(" ");
+    let key = (longer.caller, [0, 0, 2, 0, 0, 1, 0, 0x80]);
+    game.hud.show_message(longer, key);
+    let shown = game.dialog().cloned().expect("laid out at once");
+    assert_ne!(shown.rect, old.rect, "the new text needs another rect");
+    // Before the next draw: a right press where the old dismiss box was,
+    // now the new dialog's body or the lot, starts the camera drag unless
+    // the new box is there; one on the new box is taken.
+    let centre = |r: sims_ui::frame::Rect| [r.x + r.width / 2, r.y + r.height / 2];
+    let [dismiss] = old.buttons[..] else {
+        panic!("one dismiss box");
+    };
+    let [new_box] = shown.buttons[..] else {
+        panic!("one dismiss box");
+    };
+    let at = centre(dismiss);
+    let on_new_box = new_box.contains(at[0], at[1]);
+    assert_eq!(game.right_press(at).is_some(), on_new_box);
+    assert!(game.right_press(centre(new_box)).is_some());
+    game.render();
+    let drawn = game.dialog().cloned().expect("still shown");
+    assert_eq!(shown.rect, drawn.rect);
+    assert_eq!(shown.buttons, drawn.buttons);
 }

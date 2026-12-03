@@ -649,12 +649,13 @@ impl Game {
     /// - An action icon cancels its action as a left press does
     ///   (`0x4cb406`).
     /// - Anything else on the panel takes the press and does nothing
-    ///   (`0x525be1`).
+    ///   (`0x525be1`), and so does a non-modal dialog's dismiss box
+    ///   (`0x5e4bd6`).
     ///
-    /// A press the panel takes starts no camera drag. `None` when it is
-    /// the host's: the lot, a help balloon (which hands the press to the
-    /// lot view), or a modal, pie menu, co-op window, cheat console or
-    /// travel splash up.
+    /// A press taken starts no camera drag. `None` when it is the host's:
+    /// the lot, a help balloon or the rest of a non-modal dialog (which
+    /// hand the press to the lot view), or a modal, pie menu, co-op window,
+    /// cheat console or travel splash up.
     pub fn right_press(&mut self, point: [i32; 2]) -> Option<Outcome> {
         if self.travel_splash.is_some()
             || self.ui_modal_in_front()

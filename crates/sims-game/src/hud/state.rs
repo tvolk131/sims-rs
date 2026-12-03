@@ -217,6 +217,10 @@ pub struct Hud {
     /// pre-sync / pre-`Asking` names (such as co-op modal open before draw).
     pub(super) message_names_key: (u64, std::collections::BTreeMap<u32, String>),
     pub(super) dialog: Option<dialog::Layout>,
+    /// The view size `dialog` was last laid out for, so a dialog shown
+    /// between draws is laid out at once and its rect and buttons are the
+    /// new widget's, not the one it replaced (`0x437058`).
+    pub(super) dialog_view_size: Option<[i32; 2]>,
     /// Active Sound volume slider being dragged (`0x5f6245..0x5f6336`).
     pub(super) dragging_slider: Option<VolumeChannel>,
     /// Options action button (`Save` / `Neighborhood` / `Quit` / `Reset Tutorial`)

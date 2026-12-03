@@ -65,6 +65,19 @@ pub struct Hud {
     job_help: Option<hud::JobHelpPress>,
 }
 
+/// Whose a left press is ([`Hud::left_press`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LeftPress {
+    /// The panel's or a dialog's: the view command to carry out, if any,
+    /// and whether the panel changed.
+    Panel {
+        command: Option<ViewCommand>,
+        changed: bool,
+    },
+    /// The lot's, for the drag; `changed` if an open help balloon shut.
+    Lot { changed: bool },
+}
+
 impl Hud {
     /// Reads the art, the household of `house` from its neighborhood,
     /// with the portraits from the people's files (everyone `world`'s
@@ -323,9 +336,10 @@ impl Hud {
     }
 
     /// Whether the panel covers `point` (canvas pixels), or a dialog is
-    /// shown and takes every press.
+    /// shown and takes every press: whether a press there is the panel's
+    /// and the pointer there is off the lot. See [`covers`].
     pub fn covers(&self, point: [i32; 2]) -> bool {
-        self.dialog.is_some() || hud::covers(&self.items, point)
+        covers(self.dialog.is_some(), &self.items, point)
     }
 
     /// Moves the pointer; true if what it hovers changed or an open help
@@ -377,6 +391,20 @@ impl Hud {
         live || opts
     }
 
+    /// A left press at `point`: the panel's, as [`Hud::press`] takes it,
+    /// if the panel or a dialog covers it ([`Hud::covers`]); otherwise the
+    /// lot's, which shuts an open help balloon before the viewer's drag
+    /// starts. A balloon over the lot is the lot's.
+    pub fn left_press(&mut self, point: [i32; 2], world: &sims_sim::World) -> LeftPress {
+        if self.covers(point) {
+            let (command, changed) = self.press(point, world);
+            return LeftPress::Panel { command, changed };
+        }
+        LeftPress::Lot {
+            changed: self.dismiss_help(),
+        }
+    }
+
     /// A press at `point`: the view command to carry out, if any, and
     /// whether the panel changed. A gadget button's press is checked
     /// against `world` and the neighborhood's zoning (`0x40745f`) as they
@@ -407,9 +435,10 @@ impl Hud {
                         return (None, false);
                     }
                 } else {
-                    let dismissed = !hud::in_subpanel(&self.items, point)
-                        && !hud::on_balloon(&self.items, point)
-                        && self.dismiss_help();
+                    // A press the panel takes outside the subpanel shuts
+                    // an open balloon, where one lies over the panel too:
+                    // the balloon takes no press ([`hud::covers`]).
+                    let dismissed = !hud::in_subpanel(&self.items, point) && self.dismiss_help();
                     return (None, dismissed);
                 }
             }
@@ -578,6 +607,16 @@ fn friendship(assets: &Assets) -> Result<i32, String> {
     Ok(program.autonomy_constants().friendship_threshold)
 }
 
+/// Whether the panel laid out as `items`, or a dialog shown (`dialog`,
+/// which takes every press), covers `point`. A help balloon does not: in
+/// 1.91 it hands every press, release and move of the pointer to the lot
+/// view, its parent ([`hud::covers`]). So a press on a balloon over the
+/// lot is the lot's (the viewer's drag, which shuts the balloon), and the
+/// cutaway follows the pointer over it, as `sims-game` does.
+fn covers(dialog: bool, items: &[Item], point: [i32; 2]) -> bool {
+    dialog || hud::covers(items, point)
+}
+
 /// Whether a help press is taken: on the strip expanded in Live mode
 /// ([`Controls::takes_help_press`], as the game's HUD checks it), for a
 /// balloon that still fits what the panel shows. A press laid out before
@@ -631,6 +670,94 @@ mod tests {
         world.globals[18] = -1;
         sync_controls(&mut controls, &world, &camera);
         assert_eq!(controls.speed, None);
+    }
+
+    /// A viewer HUD with `items` laid out and nothing read from an
+    /// install.
+    fn bare_hud(items: Vec<Item>) -> Hud {
+        Hud {
+            art: sims_ui::art::Art::default(),
+            faces: Faces::default(),
+            thumbnails: Thumbnails::default(),
+            careers: Careers::default(),
+            fame: Fame::default(),
+            house: house::Tuning::default(),
+            kinds: None,
+            members: Vec::new(),
+            zoning: BTreeMap::new(),
+            known: Acquaintances::default(),
+            family_names: BTreeMap::new(),
+            texts: Texts::default(),
+            options_texts: OptionsTexts::default(),
+            controls: Controls::default(),
+            items,
+            message: None,
+            dialog: None,
+            job_help: None,
+        }
+    }
+
+    /// The viewer routes presses and the cutaway's pointer as `sims-game`
+    /// does: a help balloon over the lot is the lot's (a press there shuts
+    /// it and the drag starts), a balloon over the panel is the panel's (a
+    /// press there shuts it too, outside the subpanel), and a dialog takes
+    /// every press.
+    #[test]
+    fn a_balloon_over_the_lot_is_the_lots_and_a_dialog_takes_every_press() {
+        use sims_ui::frame::Rect;
+        let back = Rect::new(0, 450, 800, 150);
+        let laid = sims_ui::balloon::lay_out(
+            &sims_ui::art::Art::default(),
+            &sims_ui::balloon::Text::default(),
+            Rect::new(400, 500, 400, 100),
+        );
+        let balloon = laid.rect;
+        let items = [
+            Item {
+                rect: back,
+                kind: Kind::Image(1),
+                command: None,
+            },
+            Item {
+                rect: balloon,
+                kind: Kind::Balloon(laid),
+                command: None,
+            },
+        ];
+        assert!(balloon.y < back.y && balloon.y + balloon.height > back.y);
+        let above = [balloon.x + 5, balloon.y + 1];
+        let over_panel = [balloon.x + 5, back.y + 1];
+        assert!(hud::on_balloon(&items, above));
+        assert!(!covers(false, &items, above));
+        assert!(covers(false, &items, over_panel));
+        assert!(!covers(false, &items, [5, 5]));
+        assert!(covers(true, &items, above) && covers(true, &items, [5, 5]));
+
+        let world = sims_sim::World::empty();
+        let mut hud = bare_hud(items.to_vec());
+        let open = Some(Help::Sign(1));
+        // On the balloon over the lot: the lot's, and the balloon shuts.
+        hud.controls.help = open;
+        assert_eq!(
+            hud.left_press(above, &world),
+            LeftPress::Lot { changed: true }
+        );
+        assert_eq!(hud.controls.help, None);
+        assert_eq!(
+            hud.left_press(above, &world),
+            LeftPress::Lot { changed: false }
+        );
+        // On the balloon where the panel lies under it: the panel's, which
+        // shuts it as any press on the panel outside the subpanel does.
+        hud.controls.help = open;
+        assert_eq!(
+            hud.left_press(over_panel, &world),
+            LeftPress::Panel {
+                command: None,
+                changed: true
+            }
+        );
+        assert_eq!(hud.controls.help, None);
     }
 
     #[test]
