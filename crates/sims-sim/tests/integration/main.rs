@@ -8,6 +8,7 @@ mod album_store;
 mod animator;
 mod autosave;
 mod common;
+mod grass;
 mod layout;
 mod load;
 mod motives;
