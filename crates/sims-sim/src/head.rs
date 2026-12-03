@@ -372,7 +372,7 @@ const LEVEL_RISE: [F32; 3] = [
 /// ground level it is [`placement`]'s.
 ///
 /// Above it the original adds to the position the level's rise: the
-/// levels above the ground, as a float, times each of [`LEVEL_RISE`]'s
+/// levels above the ground, as a float, times each of `LEVEL_RISE`'s
 /// three (0x5922d9 to 0x592315), turned about the second axis by minus
 /// the rotation times pi times a half (0x592318, 0x5c3a20, 0x5c39a0). At
 /// rotation 0 the turn is the identity and leaves the rise as it is; any

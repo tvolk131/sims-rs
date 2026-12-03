@@ -471,7 +471,7 @@ impl Depth {
 
     /// The depth of a diagonal wall's pixel on row `y` (0x4c7bce: its
     /// column table is all zero). A diagonal seen edge-on (`edge_on`)
-    /// stands [`EDGE_ON_DEPTH`] nearer: 0x4c7be2 passes it to the row
+    /// stands `EDGE_ON_DEPTH` nearer: 0x4c7be2 passes it to the row
     /// loop (0x4c4907), which adds it to every row's depth.
     pub fn diagonal(&self, anchor: Anchor, y: i32, edge_on: bool) -> i32 {
         let depth = self.stand(anchor, y);

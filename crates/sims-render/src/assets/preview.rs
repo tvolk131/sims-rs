@@ -418,8 +418,8 @@ pub(super) fn fit(x: i64, y: i64, w: i64, h: i64, cell: i64) -> Option<([i64; 4]
 
 /// 0x4e5aee's shrink of a picture `w` by `h` drawn at `(x, y)` on the
 /// 200 by 200 RGBA `surface` into a `cell` wide target: each pixel taken
-/// as its 5-6-5 word ([`pack565`]), as the original's 16-bit surface
-/// holds it, the rect and scale [`fit`] gives, then [`resample`]. The
+/// as its 5-6-5 word (`pack565`), as the original's 16-bit surface
+/// holds it, the rect and scale `fit` gives, then `resample`. The
 /// speech picture (0x4e5cff, cell 16 or 32) and `sims-ui`'s rendered
 /// thumbnail (0x4e57a6, cell 37) both shrink this way. The words and the
 /// output's width and height, which can be a pixel past `cell` (the

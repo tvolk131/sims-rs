@@ -133,7 +133,7 @@ pub(super) fn project_fine_terrain(
 
 /// Where on the screen an unheld object at `position` (fine x, fine y,
 /// level) stands: the point its draw is placed from (`0x4b9613` ->
-/// `0x4b97ea`, as [`place_base`] places an object, plus [`OBJECT_COLUMN`]
+/// `0x4b97ea`, as `place_base` places an object, plus `OBJECT_COLUMN`
 /// because `camera.origin[0]` is `[0x6f00d0] - 1` fitted to the tile art
 /// while objects, people and overhead boxes all project from `[0x6f00d0]`
 /// across all four rotations `0..=3` and all three zooms), which the

@@ -90,8 +90,8 @@ const ENDED_DURATION: F32 = F32::from_bits(0x4cbe_bc20);
 /// frame drawn before the first lot update, and person 18's +0xd8 to
 /// +0xdb already held 0 then. The walking flag is the reset's 0
 /// (0x589262).
-/// Default for [`Animator::offset`] when deserializing older [`World`] snapshots
-/// (`SNAPSHOT_FORMAT` 32 omits `+0x8c..+0x94`).
+/// Default for [`Animator::offset`] when deserializing older
+/// [`crate::World`] snapshots (`SNAPSHOT_FORMAT` 32 omits `+0x8c..+0x94`).
 const fn zero_offset() -> [F32; 3] {
     [F32::ZERO; 3]
 }
