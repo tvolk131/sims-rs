@@ -382,7 +382,7 @@ pub(super) fn upsert_chunk(chunks: &mut Vec<ChunkData>, replacement: ChunkData) 
 /// slot 464 (`user00172`):
 ///
 /// - `version = 10`, `version_extra = Some(9)`, `person_mode = 9`
-/// - 15 default interests drawn via [`Draws::default_traits`] (`0x459a9c`)
+/// - 15 default interests drawn via `Draws::default_traits` (`0x459a9c`)
 /// - 5 personality words (`[7, 6, 3, 5, 2]`) scaled `0..=10 -> 0..=1000`
 /// - `age` (`[58]`), `skin` (`[60]`), `family` (`[61]`), `gender` (`[65]`)
 /// - Child school career `-1` (`[56]`) and starting grade `4` (`[57]`)

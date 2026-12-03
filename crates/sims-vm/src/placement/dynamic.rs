@@ -477,7 +477,7 @@ fn unlink_tile(world: &mut World, id: u16) -> Result<(), Trap> {
 }
 
 /// The position one step in direction `dir` from `position` (0x42228a):
-/// the step's first word goes to +0xf4, which is position[1].
+/// the step's first word goes to +0xf4, which is `position[1]`.
 /// 0x423368, on the group tile `other` with the tile `joining`: the
 /// group `joining` belongs to becomes part of `other`'s.
 ///

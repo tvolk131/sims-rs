@@ -21,7 +21,7 @@ impl Interpreter<'_> {
     ///    pass leaves the queue as it is; one that leaves a person queued
     ///    fails, since that person's animator would live on past the
     ///    refresh its take-off skipped
-    ///    ([`Interpreter::take_off_to_remove`]).
+    ///    (`Interpreter::take_off_to_remove`).
     /// 3. Also after a full pass, on a tick count (already counted for this
     ///    update) that is a multiple of 40, registry byte 0x12
     ///    ([`sims_sim::neighbors::Neighbors::relationships_changed`]) is cleared

@@ -144,7 +144,7 @@ impl From<sims_sim::Error> for LifecycleError {
     }
 }
 
-/// Summary of [`move_in`] / [`move_in_with_multiplier`].
+/// Summary of [`move_in`](fn@crate::lifecycle::move_in) / [`move_in_with_multiplier`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MoveInReport {
     pub family: u16,
@@ -157,7 +157,7 @@ pub struct MoveInReport {
     pub committed_revision: u64,
 }
 
-/// Summary of [`evict`].
+/// Summary of [`evict`](fn@crate::lifecycle::evict).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EvictReport {
     pub house: u32,

@@ -40,7 +40,7 @@
 //! presentation, but the animator's draw writes state the simulation
 //! reads, so it is modeled here, in order:
 //!
-//! 1. Byte +0xd8 ([`Animator::profile_stale`]): if set, it is cleared and
+//! 1. Byte +0xd8 ([`Animator::profile_stale`](sims_sim::animator::Animator::profile_stale)): if set, it is cleared and
 //!    the person's appearance read again (virtual function 0x14,
 //!    0x5888d3), as looking up a clip does.
 //! 2. The body (0x58a178 with 0), ported as dressing
@@ -57,11 +57,11 @@
 //!    skin's +0x94 (0x58a201, 0x58a20a, 0x58a21a) before it compares the
 //!    last suit (0x58a224), so step 4 updates the skin again at the same
 //!    clock. The port keeps neither byte, as below, and its dressing does
-//!    not set the skin's update flag ([`Animator::skin_dirty`], skin
+//!    not set the skin's update flag ([`Animator::skin_dirty`](sims_sim::animator::Animator::skin_dirty), skin
 //!    +0x94), which a later draw would take for an update it cannot place;
 //!    an update at the clock the skin already has poses it from the same
 //!    layers again.
-//! 3. Byte +0xdb ([`Animator::undrawn`]), the first draw since the
+//! 3. Byte +0xdb ([`Animator::undrawn`](sims_sim::animator::Animator::undrawn)), the first draw since the
 //!    animator was made: it is cleared, and the position unset (virtual
 //!    function 0x24, 0x5893a9, calling 0x589361, which also sets +0xd9).
 //! 4. Byte +0xd9: if set, it is cleared, the skin updated at the

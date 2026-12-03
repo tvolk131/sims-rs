@@ -82,10 +82,10 @@ impl Interpreter<'_> {
     ///    if person data word 29 and data word 34 are 0, the motives decay
     ///    ([`Tuning::decay`], 0x45d145).
     /// 3. The person's animator ticks (its virtual function 0x50, 0x58dc72;
-    ///    see [`crate::animator`]).
+    ///    see `crate::animator`).
     /// 4. The room the person was last seen in (person field 0xafc) is
     ///    brought up to date from data word 29 (0x45e43d,
-    ///    [`Interpreter::note_room`]; a walking animator has already done
+    ///    `Interpreter::note_room`; a walking animator has already done
     ///    so when it put the person down). When it changes
     ///    a person whose kind (person word 65) is at most 1 leaves the old
     ///    room, if no other person was last seen there (0x46886c), and

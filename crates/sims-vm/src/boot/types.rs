@@ -381,12 +381,12 @@ pub struct Lot {
     /// established from a recording that the overlapped `code_owner`
     /// (`cObjectModule*`) pointer has a nonzero low 16-bit half
     /// ([`Lot::set_nonzero_low_pointer_checks`]). Empty by default; not
-    /// serialized in [`Saved`].
+    /// serialized in [`Saved`](save::Saved).
     pub(crate) nonzero_low_pointer_checks: BTreeSet<(u16, u16, u16)>,
     /// Newly joined household members whose eager home-lot placement was
     /// deferred to a resuming departure tail expected to run Generic Sims Call
     /// routine 32. Placed and cleaned up automatically if the tail exits early
-    /// without creating them; serialized in [`Saved`] (format 17+).
+    /// without creating them; serialized in [`Saved`](save::Saved) (format 17+).
     pub(crate) deferred_joiners: Option<crate::travel::DeferredJoiners>,
 }
 

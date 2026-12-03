@@ -20,7 +20,7 @@
 //! Co-op in play mode always shows them, whatever the setting, since every
 //! peer must do the same: a player answers one with
 //! `sims_net::Command::AnswerNonModalDialog`, which every peer applies
-//! between the same two ticks ([`Lot::answer_non_modal_in_coop`]).
+//! between the same two ticks (`Lot::answer_non_modal_in_coop`).
 
 use crate::boot::{Lot, OrderError};
 use crate::primitives::dialog::{self, DONE, FIRST, SHOWN};

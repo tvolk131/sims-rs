@@ -74,7 +74,7 @@ pub fn selected(world: &World) -> Option<u16> {
 
 /// Publish the application's wait check (0x4764fe → 0x476548 →
 /// 0x46d9ce, setter 0x46d9c4). A valid button release (0x5e45ed)
-/// records the button in [0x6fe9a4]. The poll reads its bitmap at +0xd8
+/// records the button in `[0x6fe9a4]`. The poll reads its bitmap at +0xd8
 /// and the resource ID at bitmap +0x30, or returns 0 if either pointer
 /// is null. Destroying the button clears the pointer (0x5e39cf).
 pub(crate) fn publish_waited_for(world: &mut World, bitmap_id: i16) -> Result<(), Fault> {
@@ -660,7 +660,7 @@ impl Interpreter<'_> {
     /// 0.
     ///
     /// Then the lot forgets what its routes worked out
-    /// ([`Interpreter::forget_routes`], 0x444805): each person's route
+    /// (`Interpreter::forget_routes`, 0x444805): each person's route
     /// contexts are marked to start again from what they have, and every
     /// portal's costs become 10001.
     ///
@@ -718,7 +718,7 @@ impl Interpreter<'_> {
     ///
     /// The game updates its windows whenever it handles its messages:
     /// between lot updates, and while a dialog that stops the game waits
-    /// for its answer (0x436da0 → 0x4f6b95 → 0x5dab4b). [`crate::Lot`]
+    /// for its answer (0x436da0 → 0x4f6b95 → 0x5dab4b). [`crate::boot::Lot`]
     /// calls this after each lot update and the registry's dialog pass
     /// calls it as it shows each such dialog. A count is cached until the
     /// family is put out of date, so a refresh can change what a later

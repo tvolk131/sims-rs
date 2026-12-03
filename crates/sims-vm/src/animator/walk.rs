@@ -521,10 +521,10 @@ impl Interpreter<'_> {
     /// its events `anchor` = `1` (+0x170) and `anchor` = `2` (+0x174), each
     /// event's time over the clip's duration (0x5885b6), in that order.
     /// The events are found as virtual function 0x128 (0x588df8) finds
-    /// them ([`anchor_event`]).
+    /// them (`anchor_event`).
     ///
     /// The values are worked out here when they are needed, not kept, as
-    /// [`Interpreter::stride`] is.
+    /// `Interpreter::stride` is.
     pub fn footfall_phases(&self, world: &World, id: u16) -> Result<[F32; 2], Trap> {
         let name = self
             .posture_clip(world, id, WALK)?

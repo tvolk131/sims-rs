@@ -440,7 +440,7 @@ impl Interpreter<'_> {
     ///
     /// The object pass also sums values ([`value`], 0x43219a). An object
     /// it does not pass over that stands on the lot (its third ask,
-    /// 0x445112) and is valued ([`valued`], 0x4354d5) adds to the
+    /// 0x445112) and is valued ([`valued`](crate::Interpreter::valued), 0x4354d5) adds to the
     /// objects' value. Any other adds to the architecture's when its
     /// catalog master's word 69 is not 0 or 4 (0x445190 to 0x445223).
     /// The objects' value becomes the budget's

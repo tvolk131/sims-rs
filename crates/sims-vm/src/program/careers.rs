@@ -53,7 +53,7 @@ pub struct Careers {
     pub fame: LoadedStrings,
     /// Whether the list is not known to be the one the original's loader
     /// holds: the `Work` resource set is not `work.iff` alone
-    /// ([`sole_work_file`]), so a career it holds may be missing from the
+    /// (`sole_work_file`), so a career it holds may be missing from the
     /// list, or one it lacks found. The career tokens then fail loudly.
     pub list_unknown: bool,
 }

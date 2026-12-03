@@ -76,7 +76,7 @@ impl Program {
     }
 
     /// The constants Find Best Interaction works with
-    /// ([`crate::autonomy::Constants`]): the global file's tuning table 2,
+    /// (`crate::autonomy::Constants`): the global file's tuning table 2,
     /// read by name, with the original's default for each name the table
     /// lacks.
     ///
@@ -101,7 +101,7 @@ impl Program {
 
     /// A person's score curves: the curves Find Best Interaction weighs
     /// its motives with. They are the entries of a string table, one per
-    /// motive in [`crate::autonomy::SCORE_MOTIVES`] order, each holding up
+    /// motive in `crate::autonomy::SCORE_MOTIVES` order, each holding up
     /// to four points ([`sims_sim::motives::Curve::parse`]). `global` and
     /// `table` say which table ([`crate::curve_table`]); a table that is
     /// not the global file's is the person's own file's, `resource`.

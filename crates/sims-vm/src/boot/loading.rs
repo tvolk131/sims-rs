@@ -364,7 +364,7 @@ impl Lot {
     ///
     /// Synthesizes minimal single-bone clean-room skeletons for any `kind == 2`
     /// clean-room character definitions in the staged catalog and delegates to
-    /// [`Lot::boot_preloaded`], leaving all Complete Collection boot paths
+    /// `Lot::boot_preloaded`, leaving all Complete Collection boot paths
     /// untouched.
     pub fn load_open_pack(
         root: &Path,

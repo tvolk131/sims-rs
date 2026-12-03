@@ -5,7 +5,7 @@
 //! All state transitions follow `Sims.exe` 1.91 disassembly:
 //! - Save & Leave (`0x428687` → `0x41615d` → `0x43fb1b` → `0x4252cc`):
 //!   - Flushes every live person into its neighborhood record via
-//!     [`crate::people::save_to_record`] (`0x425a69`, called from
+//!     `crate::people::save_to_record` (`0x425a69`, called from
 //!     `cXPerson::PreSave` `0x459d8b`).
 //!   - Refreshes lot statistics (`0x416085` → `0x444cb9` + `0x47b006`):
 //!     `world.budget.objects_value`, `world.budget.architecture_value`,

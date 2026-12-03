@@ -9,7 +9,7 @@ pub const LABEL_FILE: &str = "GameData/UIText.iff";
 /// Whether the default button labels a dialog may show hold no `$`
 /// ([`Program::labels_hold_no_token`]), for the install at `root`. They
 /// come from the `UIText` resource set of `GameData`, which the composite
-/// opener makes as it makes `Work`'s ([`career_texts_end_with_pool`]), so this is
+/// opener makes as it makes `Work`'s (`career_texts_end_with_pool`), so this is
 /// false unless that directory holds exactly one entry or archive member
 /// named `UIText` with any extension (a `.dir` that is not a directory
 /// included, as there), the file [`LABEL_FILE`], and every

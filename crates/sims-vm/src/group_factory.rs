@@ -15,7 +15,7 @@
 //!    lead (0x44099b, 0x4227b3), registered at the head of the
 //!    registration list (0x4434cd), given its place in the group
 //!    (vtable +0x3c, 0x422872) and dated (0x431df3); see
-//!    [`Machine::construct_tile`].
+//!    [`Machine::construct_tile`](crate::interpreter::Machine::construct_tile).
 //! 3. The lead takes the catalog master's price in data word 41
 //!    (0x440cd9), which the reset keeps.
 //! 4. The group's reset with 1 (vtable +0x40, 0x423175), as

@@ -81,8 +81,8 @@ impl<'a> GameThread<'a> {
 /// it leaves by the neighborhood view rather than by a trip, for the next
 /// lot's load ([`crate::boot::Handoff::game`]): the skeleton and
 /// appearance files read and the avatar registry's state, the action
-/// serial, the types with instance lists ([`GameThread`],
-/// [`instance_types`]), and the type attributes, which the original
+/// serial, the types with instance lists (`GameThread`,
+/// `instance_types`), and the type attributes, which the original
 /// keeps game-wide, beside its object catalog (scope 36), so that a
 /// lot's objects find the values the lots before left: the help system's
 /// greeting counter (word 15) among them.

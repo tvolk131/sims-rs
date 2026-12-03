@@ -207,7 +207,7 @@ impl Machine<'_, '_> {
     /// In modes 0 and 1 a missing stack object gives None. With no
     /// container the height is 0. Otherwise a slot that is not one of the
     /// container's container slots gives None, and the height is that of
-    /// the slot ([`stacked_height`]) in units: times 1/(2√6) (0x454f29)
+    /// the slot ([`stacked_height`](crate::interpreter::Machine::stacked_height)) in units: times 1/(2√6) (0x454f29)
     /// and 3.
     fn reach_target(&mut self, operands: &[u8; 8]) -> Result<Option<Target>, Trap> {
         let stack_object = self.registered(self.frame()?.stack_object);
