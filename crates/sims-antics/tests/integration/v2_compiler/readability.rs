@@ -178,7 +178,8 @@ fn readability_loops_ranges_consts_fields_and_builtins_run_live() {
     assert_eq!(attr(&vm, 15), 1, "sim.hand is empty");
     assert_eq!(attr(&vm, 17), 1, "stack_obj read + ObjectId.is_type");
 
-    // Proof-friendly shapes: counted loops are one node per iteration, `loop` has no
+    // Proof-friendly shapes: a literal range that runs counts bottom-tested (its step is the
+    // test, last), a non-literal one is one node per iteration, `loop` has no
     // condition node, and tail-return bool helpers inline without a wrapper loop.
     let expanded =
         sims_antics::v2::expand_v2_source_to_objects("counting.antics", READABILITY_LIVE_V2, &cfg)
@@ -186,9 +187,10 @@ fn readability_loops_ranges_consts_fields_and_builtins_run_live() {
     let air = &expanded[0].air_source;
     for needle in [
         // The four `for i` loops share one local (backend coalescing of one source name).
-        "let __v_i_0 = -1;\n    while __v_i_0 inc_lt 5 {",
-        "__v_i_0 := 5;\n    while __v_i_0 dec_gt -1 {",
-        "__v_i_0 := 0;\n    while __v_i_0 inc_lt 3 {",
+        "let __v_i_0 = 0;\n    while true {\n        my.attr[0] += __v_i_0;\n        if !__v_i_0 inc_lt 5 {",
+        "__v_i_0 := 4;\n    while true {",
+        "if !__v_i_0 dec_gt -1 {",
+        "__v_i_0 := 1;\n    while true {\n        my.attr[2] += __v_i_0;\n        if !__v_i_0 inc_lt 3 {",
         "let __range_4 = my.attr[16];\n    __v_i_0 := 2;\n    while __v_i_0 inc_lt __range_4 {",
         // Single-pass helper wrappers unwrap; dead flags go and copies forward.
         "let __v_a_6 = 1;\n    let __v_b_10 = 2;\n    let __v_c_14 = 3;\n    let __v_d_18 = 4;",

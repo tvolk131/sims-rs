@@ -336,7 +336,8 @@ pub(super) fn reads_ident(e: &V2Expr, name: &str, user: &dyn Fn(&str) -> bool) -
 /// then overwritten without being observed: the tree does not end, call, or fault in
 /// between. Conservative: a store to a `let` may be folded or dropped, and a test may
 /// fold away (`if 1 < 2 {}`), so neither counts. A local in the value counts only as a
-/// `const` name (`is_const`): an unwritten local may fault.
+/// `const` name (`is_const`): an unwritten local may fault. A `#[temp(N)] for` over a
+/// literal range that runs at least once counts: it starts with the store `temp[N] := K`.
 pub(super) fn runs_a_quiet_node(
     s: &V2Stmt,
     sim: bool,
@@ -380,6 +381,18 @@ pub(super) fn runs_a_quiet_node(
             _ => false,
         }
     }
+    let int = |e: &V2Expr| match e {
+        V2Expr::Int(_, v) => i32::try_from(*v).ok(),
+        V2Expr::Unary {
+            op: V2UnaryOp::Neg,
+            inner,
+            ..
+        } => match inner.as_ref() {
+            V2Expr::Int(_, v) => i32::try_from(*v).ok().map(|v| -v),
+            _ => None,
+        },
+        _ => None,
+    };
     let V2Stmt::Assign {
         target,
         op,
@@ -387,6 +400,39 @@ pub(super) fn runs_a_quiet_node(
         ..
     } = s
     else {
+        // `#[temp(N)] for i in K..N { .. }` over a literal range that runs at least once and
+        // counts bottom-tested (its one-node form fitting `i16`) starts with the store
+        // `temp[N] := first`. Under a `raw { }` that continues it, the head-tested form starts
+        // with a store too (`temp[N] := first ∓ 1`).
+        if let V2Stmt::ForEach {
+            binding,
+            iter:
+                ForEachIter::Range {
+                    start,
+                    end,
+                    inclusive,
+                    rev,
+                    temp: Some(t),
+                },
+            cancel_on_abort: false,
+            ..
+        } = s
+            && binding != "_"
+            && *t <= 7
+            && let (Some(l), Some(h)) = (int(start), int(end))
+        {
+            let fits = |v: i32| i16::try_from(v).is_ok();
+            let (l_ok, h_ok) = (fits(l), fits(h));
+            return l_ok
+                && h_ok
+                && if *inclusive { l <= h } else { l < h }
+                && match (*rev, *inclusive) {
+                    (false, true) => fits(h + 1),
+                    (false, false) => true,
+                    (true, false) => fits(l - 1),
+                    (true, true) => fits(l - 1) && fits(h + 1),
+                };
+        }
         return false;
     };
     place(target)

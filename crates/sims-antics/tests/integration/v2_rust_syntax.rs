@@ -333,14 +333,15 @@ fn temp_range_loops_count_in_the_temp() {
         "    impl Object {\n        fn run(&mut self) {\n            for i in 0..18 {\n                self.n += i;\n            }\n            for j in (0..self.n).rev() {\n                if j == 3 {\n                    continue;\n                }\n                self.m -= j;\n            }\n            loop { sleep(1); }\n        }\n    }",
     ));
     // The same nodes, with the counters in temps instead of frame locals (a step is spelled
-    // `scope(8, N)`, the same operand as `temp[N]`).
+    // `scope(8, N)`, the same operand as `temp[N]`); the literal range counts bottom-tested.
     let renamed = plain
         .replace("__v_j_2 -= 1;", "scope(8, 1) -= 1;")
         .replace("let __v_i_0 = ", "temp[0] := ")
         .replace("__v_i_0", "temp[0]")
         .replace("__range_1", "__range_0")
         .replace("let __v_j_2 = ", "temp[1] := ")
-        .replace("__v_j_2", "temp[1]");
+        .replace("__v_j_2", "temp[1]")
+        .replace("if !temp[0] inc_lt", "if !scope(8, 0) inc_lt");
     assert_eq!(air, renamed);
     expect_err(
         &obj(

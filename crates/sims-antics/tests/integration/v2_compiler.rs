@@ -29,6 +29,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 mod cli_pack;
+mod for_inversion;
 mod interop;
 mod open_pack;
 mod pr_e;

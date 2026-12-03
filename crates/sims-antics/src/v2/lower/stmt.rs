@@ -84,6 +84,16 @@ fn counter_only_read(air: &str, cell: &str) -> bool {
         "sqrt",
     ];
     air.match_indices(cell).all(|(at, _)| {
+        // A longer name that merely contains `cell` (`__v_i_10` for `__v_i_1`) is not a use.
+        let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        if air[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| is_word(c) || c == '.')
+            || air[at + cell.len()..].chars().next().is_some_and(is_word)
+        {
+            return true;
+        }
         let before = air[..at].trim_end();
         let after = air[at + cell.len()..].trim_start();
         let line = before.rsplit('\n').next().unwrap_or("").trim_start();
@@ -121,7 +131,11 @@ fn air_writes_cell(air: &str, cell: &str) -> bool {
         let before_ok = air[..at]
             .chars()
             .next_back()
-            .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'));
+            .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
+            && air[at + cell.len()..]
+                .chars()
+                .next()
+                .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
         let op = air[at + cell.len()..]
             .split_whitespace()
             .next()

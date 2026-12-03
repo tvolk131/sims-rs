@@ -53,6 +53,7 @@ impl FileLinter<'_> {
         self.raw_blocks.clear();
         (self.draw_sites, self.draw_opaque) = draw_sites(body);
         self.lint_list(body, false, false);
+        self.manual_range_loops(body);
         self.raw_syntax_body();
         if cx.sim && !keeps_entry_object(body) {
             self.self_handles.clear();

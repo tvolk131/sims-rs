@@ -283,6 +283,20 @@ impl<'a> TreeLowerer<'a> {
     pub(super) fn emit_continue_step(&mut self, step: &ContinueStep, brk_label: Option<&str>) {
         match step {
             ContinueStep::Counter(counter) => self.line(format!("{counter} += 1;")),
+            ContinueStep::Bottom { var, op, bound } => {
+                let operand = match var.strip_prefix("temp[").and_then(|r| r.strip_suffix(']')) {
+                    Some(n) => format!("scope(8, {n})"),
+                    None => var.clone(),
+                };
+                self.line(format!("if !{operand} {op} {bound} {{"));
+                self.em.indent();
+                match brk_label {
+                    Some(l) => self.line(format!("break '{l};")),
+                    None => self.line("break;".to_owned()),
+                }
+                self.em.dedent();
+                self.line("}".to_owned());
+            }
             ContinueStep::Range { var, last, step } => {
                 self.line(format!("if {var} == {last} {{"));
                 self.em.indent();

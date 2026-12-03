@@ -120,6 +120,78 @@ impl Model {
         )
     }
 
+    /// The final `text` with each counter that only counts hand-written bottom-tested loops
+    /// `i = K; loop { ..; if !inc_lt(&mut i, N) { break; } }` (or their `dec_gt` form) counting
+    /// range loops `for i in K..N { .. }` instead (`manual_range_loop`), kept where the object
+    /// builds `recompiled`'s bytes. It runs after every pass that reads the hand-written loop's
+    /// counter assignment and step.
+    ///
+    /// A counter's `let` goes with its loops, which may leave the `let` declared next to it
+    /// right before its first assignment: those are then folded (`separate_let_init`), also
+    /// kept where the bytes stay the same. `had_loops` says whether a pass before this one
+    /// (the behavioral [`Model::range_loops_behavioral`]) already wrote range loops.
+    pub(super) fn range_loops(
+        &self,
+        text: String,
+        recompiled: &RecompiledFile,
+        had_loops: bool,
+    ) -> String {
+        use crate::v2::lint::{MANUAL_RANGE_LOOP, SEPARATE_LET_INIT};
+        let before = text.len();
+        let text = if text.contains("inc_lt(&mut ") || text.contains("dec_gt(&mut ") {
+            self.apply_verified_lint_fixes(
+                text,
+                recompiled,
+                |t| {
+                    crate::v2::lint::lint_v2_range_loops(t, "decompiled.antics")
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|d| d.rule == MANUAL_RANGE_LOOP)
+                        .collect()
+                },
+                1,
+                POLISH_RANGE_LOOP_BUILDS,
+            )
+        } else {
+            text
+        };
+        if !had_loops && text.len() == before {
+            return text;
+        }
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                crate::v2::lint::lint_v2_no_byte_trials(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == SEPARATE_LET_INIT)
+                    .collect()
+            },
+            1,
+            POLISH_RANGE_LOOP_BUILDS,
+        )
+    }
+
+    /// The final `text` with each `else { if .. }` that a pass after [`Model::polish`] left
+    /// (or that its all-or-nothing try refused with another) written `else if ..`
+    /// (`collapsible_else_if`), kept where the object builds `recompiled`'s bytes.
+    pub(super) fn final_else_ifs(&self, text: String, recompiled: &RecompiledFile) -> String {
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                crate::v2::lint::lint_v2_ast_only(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == crate::v2::lint::COLLAPSIBLE_ELSE_IF)
+                    .collect()
+            },
+            2,
+            POLISH_ELSE_IF_BUILDS,
+        )
+    }
+
     /// The final `text` with lint wave 3's spellings written: typed `std` constants
     /// (`untyped_engine_constant`), method forms (`prefer_method_syntax`) and `?`
     /// (`prefer_question_mark`), applied through the unified structured [`crate::v2::lint::LintFix`]

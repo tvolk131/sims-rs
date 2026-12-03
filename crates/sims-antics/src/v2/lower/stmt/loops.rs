@@ -330,10 +330,20 @@ impl<'a> TreeLowerer<'a> {
         Ok(())
     }
 
-    /// Every other range (a run-time inclusive or reversed bound, or a literal one at the i16
-    /// edge) uses the edge-safe form `if a < b { i := first; while true { ...; if i == last {
-    /// break; } i ±= 1; } }`, which never steps past the last value. Non-literal bounds are read
-    /// once, start first; the loop variable is read-only.
+    /// Lowers `for binding in start..end` (or `..=`, `.rev()`, `#[temp(N)]`), one of three ways:
+    /// - A literal range that runs at least once, whose one-node form fits `i16`, counts
+    ///   bottom-tested: `i := first; while true { ...; if !i inc_lt|dec_gt bound { break; } }`
+    ///   (`continue` runs the step, [`ContinueStep::Bottom`]). Not under `cancel_on_abort`, in
+    ///   a tree whose layout is kept, nor with a `raw { }` block that continues the loop or
+    ///   branches to a node by number.
+    /// - Otherwise, where the step's bound fits (`..` up; `..=` up below `i16::MAX`; `.rev()`
+    ///   with literal ends off the edges), the one-node head-tested form `i := first ∓ 1; while
+    ///   i inc_lt|dec_gt bound { ... }`.
+    /// - Every other range (a run-time inclusive or reversed bound, or a literal one at the i16
+    ///   edge) uses the edge-safe form `if a < b { i := first; while true { ...; if i == last {
+    ///   break; } i ±= 1; } }`, which never steps past the last value.
+    ///
+    /// Non-literal bounds are read once, start first; the loop variable is read-only.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::v2::lower) fn lower_range_for(
         &mut self,
@@ -437,7 +447,47 @@ impl<'a> TreeLowerer<'a> {
             Bound::Local(l) => l.clone(),
         };
         let mut edge_step = None;
-        if one_node {
+        let mut guarded = false;
+        // A literal range that runs at least once: bottom-tested, `i = first; loop { body;
+        // if !inc_lt|dec_gt(&mut i, bound) { break; } }` (the step's bound must fit i16).
+        //
+        // Only where the head-tested one-node form would serve (so the counter and the
+        // exit node's result after the loop are the same), and not where the loop's node order
+        // shows: a `raw { continue; }` (which jumps to the loop's test, skipping a step at the
+        // bottom), a raw branch to a node by number, or a kept layout.
+        let bottom = match (&lo, &hi, cancel_on_abort) {
+            _ if !one_node
+                || self.keep_layout
+                || self.pinned_layout
+                || stmts_raw_pin_loop_layout(body, false) =>
+            {
+                None
+            }
+            (Bound::Lit(l), Bound::Lit(h), false) => {
+                let (l, h) = (i32::from(*l), i32::from(*h));
+                let nonempty = if inclusive { l <= h } else { l < h };
+                let fits = |v: i32| i16::try_from(v).ok();
+                match (nonempty, rev) {
+                    (false, _) => None,
+                    (true, false) => {
+                        fits(if inclusive { h + 1 } else { h }).map(|b| (l, "inc_lt", b))
+                    }
+                    (true, true) => {
+                        fits(l - 1).map(|b| (if inclusive { h } else { h - 1 }, "dec_gt", b))
+                    }
+                }
+            }
+            _ => None,
+        };
+        if let Some((first, op, bound)) = bottom {
+            set_iter(self, &first.to_string());
+            self.line(format!("{lp}while true {{"));
+            edge_step = Some(ContinueStep::Bottom {
+                var: iter_var.clone(),
+                op,
+                bound,
+            });
+        } else if one_node {
             let lo_adj = adjust(self, &lo, -1);
             let hi_adj = adjust(self, &hi, i16::from(inclusive));
             if rev {
@@ -471,6 +521,7 @@ impl<'a> TreeLowerer<'a> {
             };
             set_iter(self, &first);
             self.line(format!("{lp}while true {{"));
+            guarded = true;
             edge_step = Some(ContinueStep::Range {
                 var: iter_var.clone(),
                 last,
@@ -508,6 +559,7 @@ impl<'a> TreeLowerer<'a> {
                 Binding::Operand {
                     air: iter_var.clone(),
                     ty: ValueType::I16,
+                    temp_counter: true,
                 }
             } else {
                 Binding::Local {
@@ -549,7 +601,7 @@ impl<'a> TreeLowerer<'a> {
         }
         self.em.dedent();
         self.line("}".to_owned());
-        if edge_step.is_some() {
+        if guarded {
             self.em.dedent();
             self.line("}".to_owned());
         }
@@ -578,14 +630,20 @@ impl<'a> TreeLowerer<'a> {
                     ..ScopeFrame::block()
                 });
                 if binding != "_" {
-                    let recheck_var = this.fresh("rng_recheck");
-                    this.bind_var(
-                        binding.to_owned(),
-                        Binding::Local {
-                            air_name: recheck_var,
+                    // A `#[temp]` counter stays its temp (a temp-indexed scope names it).
+                    let counter = if temp.is_some() {
+                        Binding::Operand {
+                            air: iter_var.clone(),
                             ty: ValueType::I16,
-                        },
-                    );
+                            temp_counter: true,
+                        }
+                    } else {
+                        Binding::Local {
+                            air_name: this.fresh("rng_recheck"),
+                            ty: ValueType::I16,
+                        }
+                    };
+                    this.bind_var(binding.to_owned(), counter);
                 }
                 let r = this.lower_stmts(body);
                 let recheck_jf = this.cleanup_scopes.last().expect("range for recheck scope");
