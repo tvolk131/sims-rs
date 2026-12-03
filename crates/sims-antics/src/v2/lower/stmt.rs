@@ -36,7 +36,21 @@ impl<'a> TreeLowerer<'a> {
         let outer = self
             .stmt_span
             .replace(crate::v2::specialize::stmt_span(stmt));
+        // A saved-`self` fact holds past the statement only if the statement itself set it
+        // last, or it held before the statement and nothing in it wrote the word: one a nested
+        // body set (one arm of an `if`, a loop body, a block a `break` may leave early) may not
+        // hold on the other paths.
+        let entry_saved_self = self.saved_self_locals.clone();
+        let outer_own = self.own_saved_self.take();
+        let outer_removed = std::mem::take(&mut self.removed_saved_self);
         let lowered = self.lower_stmt_at(stmt);
+        let own = std::mem::replace(&mut self.own_saved_self, outer_own);
+        let removed = std::mem::replace(&mut self.removed_saved_self, outer_removed);
+        self.saved_self_locals.retain(|name| {
+            own.as_ref() == Some(name)
+                || (entry_saved_self.contains(name) && !removed.contains(name))
+        });
+        self.removed_saved_self.extend(removed);
         self.stmt_span = outer;
         lowered
     }

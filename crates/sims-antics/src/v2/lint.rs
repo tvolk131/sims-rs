@@ -53,6 +53,7 @@ mod fixes;
 mod flow;
 mod if_cleanups;
 mod layout;
+pub(crate) use layout::LAYOUT_BUDGET;
 mod let_init;
 mod linter;
 mod manual_while;
@@ -96,7 +97,7 @@ use directives::{Directives, stale_allows, unsuppressible_note};
 use engine::{data_flags, std_glob_fns};
 pub(crate) use entry::{
     lint_v2_ast_only, lint_v2_engine_fields, lint_v2_no_byte_trials, lint_v2_random_values,
-    lint_v2_range_loops, lint_v2_spellings,
+    lint_v2_range_loops, lint_v2_raw_local_blocks, lint_v2_spellings,
 };
 pub use entry::{lint_v2_behavioral_idioms, lint_v2_paths, lint_v2_sources, pack_dir_of};
 use fields::{
@@ -670,6 +671,12 @@ struct FileLinter<'a> {
     /// The inherited template's `state` declarations `(name, explicit_slot)` in declaration order,
     /// or `None` when the object extends a foreign template not present in this lint run.
     object_template_states: Option<Vec<(String, Option<u16>)>>,
+    /// Whether the object may link a semi-global library (`semi_global: "..";`): it or a
+    /// same-file template it extends does, or it extends a template of another module, whose
+    /// link this file cannot see. That library's trees run as the object and read its private
+    /// BCON tables by number (tables 0 to 63 of a constant operand are the running object's
+    /// own), so an entry no tree of this file names may still be read.
+    object_semi_global: bool,
     /// Same-file inherited template's `impl Object` hooks, by kind (for composed lifecycle pin sites).
     template_lifecycle_hooks:
         BTreeMap<crate::v2::ast::LifecycleKind, (Span, Option<crate::v2::ast::TreeFrame>)>,

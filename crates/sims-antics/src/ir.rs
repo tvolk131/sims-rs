@@ -372,7 +372,8 @@ pub struct TtabMotiveWords {
     pub words: Vec<i16>,
 }
 
-/// A `SLOT` routing/container slot table chunk.
+/// A `SLOT` routing/container slot table chunk (versions `0..=10`, as
+/// [`sims_formats::execution::Slots::parse`] reads them).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SlotChunk {
     pub id: u16,
@@ -380,6 +381,10 @@ pub struct SlotChunk {
     pub reserved: u32,
     pub version: u32,
     pub entries: Vec<Slot>,
+    /// Version 2 only: the word after each entry's kind, which 1.91 reads
+    /// and drops (`0x46e154`), one per entry. Empty for every other
+    /// version, and for a version-2 chunk whose words are all 0.
+    pub dropped: Vec<u16>,
     pub trailing: Vec<u8>,
 }
 
@@ -392,6 +397,7 @@ impl SlotChunk {
             reserved: 0,
             version: 10,
             entries,
+            dropped: Vec::new(),
             trailing: Vec::new(),
         }
     }

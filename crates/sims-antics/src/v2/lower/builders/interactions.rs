@@ -154,6 +154,8 @@ impl<'a> TreeLowerer<'a> {
             [arg] => {
                 let inner = require_mut_ref(arg, "SetToNext::step(&mut cursor)")?;
                 let dest = self.set_to_next_dest(inner)?;
+                // The step writes the next object into `dest`.
+                self.forget_saved_self(&dest);
                 let _ = write!(air, ", dest: {dest}");
                 dest == "stack_obj"
             }

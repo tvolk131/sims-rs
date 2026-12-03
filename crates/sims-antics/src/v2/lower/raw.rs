@@ -131,6 +131,148 @@ pub(super) fn raw_air_stmts_clobber_stack_obj(stmts: &[crate::ast::Stmt]) -> boo
     })
 }
 
+/// The frame words (`local[N]`, scope 25) a raw block may write, read from its parsed `.air`
+/// (so comments, strings, spacing and number spelling do not matter).
+#[derive(Debug, Default)]
+pub(super) struct RawFrameWrites {
+    /// The block may write a frame word it does not name: it does not parse, an encoded `op`
+    /// may store into a local, or a primitive names a local it may write.
+    pub any: bool,
+    /// The words written by number.
+    pub words: BTreeSet<u16>,
+    /// The locals written by `.air` name.
+    pub names: BTreeSet<String>,
+}
+
+impl RawFrameWrites {
+    fn operand(&mut self, op: &crate::ast::OperandRef) {
+        use crate::ast::OperandRef as O;
+        match op {
+            O::Direct(crate::ast::Operand { scope: 25, index }) => match u16::try_from(*index) {
+                Ok(n) => {
+                    self.words.insert(n);
+                }
+                Err(_) => self.any = true,
+            },
+            O::NamedLocal(name) => {
+                self.names.insert(name.clone());
+            }
+            _ => {}
+        }
+    }
+
+    fn primitive(&mut self, prim: &crate::ast::PrimitiveCall) {
+        use crate::ast::PrimitiveCall as P;
+        match prim {
+            P::Padded { call, .. } => self.primitive(call),
+            P::ExprRaw { lhs, .. } => self.operand(lhs),
+            P::Random { dst, .. } | P::GetDirectionTo { dst, .. } => self.operand(dst),
+            P::SetToNext { dest, .. } => {
+                if let Some(dest) = dest {
+                    self.operand(dest);
+                }
+                // Its local names an argument word, which some search kinds write.
+                self.any = true;
+            }
+            // The primitives that name a local by number may store into it (or the words after
+            // it): any word.
+            P::Relationship { .. }
+            | P::FindLocation { .. }
+            | P::SetHeadline { .. }
+            | P::CreateObject { .. }
+            | P::Animate { .. }
+            | P::PushInteraction { .. }
+            | P::MakeNewCharacter { .. } => self.any = true,
+            _ => {}
+        }
+    }
+
+    fn condition(&mut self, cond: &crate::ast::Condition) {
+        use crate::ast::Condition as C;
+        match cond {
+            // `inc_lt` / `dec_gt` store the stepped value back into their left operand.
+            C::Compare { lhs, op, .. } => {
+                if matches!(
+                    op,
+                    crate::ast::CompareOp::IncLt | crate::ast::CompareOp::DecGt
+                ) {
+                    self.operand(lhs);
+                }
+            }
+            C::Call { .. } => {}
+            C::Primitive { prim, .. } => self.primitive(prim),
+            C::RawOp {
+                opcode, operands, ..
+            } => self.raw_op(*opcode, operands),
+            C::Not(inner) => self.condition(inner),
+        }
+    }
+
+    /// An encoded `op <opcode> (bytes)`: a BHAV call never writes its caller's frame; an
+    /// Expression, Random Number or Get Direction To writes a local when its destination scope
+    /// is 25; any other primitive may.
+    fn raw_op(&mut self, opcode: u16, ops: &[u8; 8]) {
+        const LOCAL_SCOPE: u16 = 25;
+        let word = |i: usize| u16::from_le_bytes([ops[i], ops[i + 1]]);
+        let writes = match opcode {
+            0x0100.. => false,
+            0x0002 => u16::from(ops[6]) == LOCAL_SCOPE,
+            0x0008 | 0x000C => word(2) == LOCAL_SCOPE,
+            _ => true,
+        };
+        self.any |= writes;
+    }
+
+    fn stmts(&mut self, stmts: &[crate::ast::Stmt]) {
+        use crate::ast::Stmt;
+        for s in stmts {
+            match s {
+                Stmt::Assign { lhs, .. } => self.operand(lhs),
+                Stmt::RawOp {
+                    opcode, operands, ..
+                }
+                | Stmt::InlineRawOp {
+                    opcode, operands, ..
+                } => self.raw_op(*opcode, operands),
+                Stmt::Primitive { prim, .. } => self.primitive(prim),
+                Stmt::If {
+                    cond,
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    self.condition(cond);
+                    self.stmts(then_body);
+                    self.stmts(else_body);
+                }
+                Stmt::While { cond, body, .. } => {
+                    self.condition(cond);
+                    self.stmts(body);
+                }
+                Stmt::Loop { body, .. } | Stmt::Block { body, .. } => self.stmts(body),
+                Stmt::Label { .. }
+                | Stmt::Let { .. }
+                | Stmt::Call { .. }
+                | Stmt::Idle { .. }
+                | Stmt::Break { .. }
+                | Stmt::Continue { .. }
+                | Stmt::Return { .. } => {}
+            }
+        }
+    }
+}
+
+/// The frame words a `raw { }` block may write ([`RawFrameWrites`]); text that does not parse
+/// may write any.
+pub(super) fn raw_air_frame_writes(code: &str) -> RawFrameWrites {
+    let mut writes = RawFrameWrites::default();
+    match parse_raw_air_stmts(code) {
+        Some(stmts) => writes.stmts(&stmts),
+        None => writes.any = true,
+    }
+    writes
+}
+
 /// The compiler's entry-object locals (`__self_obj`, `__saved_stack_obj`) that a raw block
 /// declares as a local, a constant or a label. A raw block may read them, and may declare them
 /// in a tree whose lowering does not declare them itself (`TreeLowerer::finish` checks that).

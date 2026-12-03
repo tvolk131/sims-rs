@@ -16,6 +16,9 @@ enum LintMode {
     RandomValues,
     /// [`Self::SpellingsOnly`] for `manual_range_loop` alone: the lift's last spelling.
     RangeLoops,
+    /// Only the `manual_raw_has_builtin` findings of raw blocks naming `local[N]`, each with
+    /// the fix its layout trial proved (the lift's raw-block spelling of such a block).
+    RawLocalBlocks,
     /// Skips all `same_bytes` proof trials (`unwrap_proofs`, `layout_pins`, `verified`);
     /// preserves every AST/frame diagnostic (`FRAME_HEADROOM`, `UNBOUNDED_LOOP_WITHOUT_YIELD`,
     /// `NEGATED_COMPARISON`, and `STALE_LINT_ALLOW` on non-byte-checked rules).
@@ -88,6 +91,25 @@ pub(crate) fn lint_v2_range_loops(source: &str, filename: &str) -> Result<Vec<Li
             pack_dir: None,
         }],
         LintMode::RangeLoops,
+    )
+}
+
+/// The `manual_raw_has_builtin` findings of one file's raw blocks naming a frame word
+/// `local[N]`, each with the fix its build proved ([`layout_pins`]): the spelling of such a
+/// block the lint gives (`stack_obj.attr[5] = local[4];`), which the lift writes for the blocks
+/// the locals pass left raw in a tree it blamed as a whole.
+pub(crate) fn lint_v2_raw_local_blocks(
+    source: &str,
+    filename: &str,
+) -> Result<Vec<LintDiagnostic>> {
+    lint_v2_sources_inner(
+        &[LintInput {
+            name: filename.to_owned(),
+            source: source.to_owned(),
+            path: None,
+            pack_dir: None,
+        }],
+        LintMode::RawLocalBlocks,
     )
 }
 
@@ -304,6 +326,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
             object_template: None,
             object_template_params: None,
             object_template_states: None,
+            object_semi_global: false,
             template_lifecycle_hooks: BTreeMap::new(),
             foreign_template: false,
             string_tables_by_name: BTreeMap::new(),
@@ -465,6 +488,18 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                         return Ok(Vec::new());
                     }
                     diags.extend(stand);
+                }
+                LintMode::RawLocalBlocks => {
+                    let trials: Vec<LayoutTrial> = layout_trials
+                        .into_iter()
+                        .filter(|t| t.finding.is_some())
+                        .collect();
+                    // Only the findings a build proved: the others are not reported.
+                    diags.clear();
+                    layout_pins(input, original, &trials, &mut diags, inc_base.as_ref());
+                    if crate::v2::trial_exhausted() {
+                        return Ok(Vec::new());
+                    }
                 }
                 LintMode::NoByteTrials => {
                     let seen: Vec<LintDiagnostic> = diags

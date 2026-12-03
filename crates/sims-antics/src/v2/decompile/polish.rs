@@ -192,6 +192,75 @@ impl Model {
         )
     }
 
+    /// The final `text` with each BCON entry no tree of the file reads, among those the lift
+    /// named itself (`eN` for entry `N`, which has no usable TRCN or STR# label:
+    /// [`bcon_entries`]), named `_eN`: the slot is
+    /// kept, and the name says nothing reads it by name. This is the rename `unused_decl`'s help
+    /// asks for, so the lint reports none of them. It finds only what that rule finds, so an
+    /// object whose semi-global library may read its private tables by number keeps its names.
+    /// Names do not reach the built bytes, which a trial build confirms.
+    pub(super) fn unread_bcon_entries(&self, text: String, recompiled: &RecompiledFile) -> String {
+        use crate::v2::lint::{Applicability, LintFix, TextEdit, UNUSED_DECL};
+        let line_starts = |t: &str| -> Vec<usize> {
+            std::iter::once(0)
+                .chain(t.match_indices('\n').map(|(i, _)| i + 1))
+                .collect()
+        };
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                let starts = line_starts(t);
+                crate::v2::lint::lint_v2_ast_only(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == UNUSED_DECL)
+                    .filter_map(|mut d| {
+                        let name = d
+                            .message
+                            .strip_prefix("BCON entry `")?
+                            .split('`')
+                            .next()?
+                            .to_owned();
+                        let table: u16 = d
+                            .message
+                            .split("of table ")
+                            .nth(1)?
+                            .split(' ')
+                            .next()?
+                            .parse()
+                            .ok()?;
+                        // Only a name the lift gave: entry `i` of the table named `e{i}` (a
+                        // label that reads `e7` sits at another index, or is refused).
+                        let index: usize = name.strip_prefix('e')?.parse().ok()?;
+                        let fallback = self.bcons.iter().any(|b| {
+                            b.id == table && b.entries.get(index).is_some_and(|(n, _)| *n == name)
+                        });
+                        if !fallback || name != format!("e{index}") {
+                            return None;
+                        }
+                        let at = starts.get(d.line.checked_sub(1)?)? + d.column.checked_sub(1)?;
+                        if !t.get(at..)?.starts_with(&name) {
+                            return None;
+                        }
+                        d.fix = Some(LintFix {
+                            edits: vec![TextEdit {
+                                start: at,
+                                end: at,
+                                replacement: "_".to_owned(),
+                            }],
+                            imports: Vec::new(),
+                            applicability: Applicability::MachineApplicable,
+                        });
+                        Some(d)
+                    })
+                    .collect()
+            },
+            1,
+            2,
+        )
+    }
+
     /// The final `text` with lint wave 3's spellings written: typed `std` constants
     /// (`untyped_engine_constant`), method forms (`prefer_method_syntax`) and `?`
     /// (`prefer_question_mark`), applied through the unified structured [`crate::v2::lint::LintFix`]
@@ -299,11 +368,39 @@ impl Model {
         text: &str,
         recompiled: &RecompiledFile,
     ) -> (String, BTreeMap<u16, usize>) {
-        let same = |t: &str| self.same_bytes(t, &recompiled.iff_bytes);
         let mut raw_spelled: BTreeMap<u16, usize> = BTreeMap::new();
+        let mut text = self.raw_builtin_blocks(text, recompiled, &mut raw_spelled);
+        for _ in 0..POLISH_RAW_LOCAL_PASSES {
+            let blocks = raw_blocks_naming_local(&text);
+            if blocks == 0 {
+                break;
+            }
+            let before = text.clone();
+            text = self.raw_local_blocks(text, recompiled, &mut raw_spelled);
+            // A lint run tries at least `LAYOUT_BUDGET` blocks alone, so with no more blocks
+            // than that it tried every one, and a further run would try those it refused.
+            if text == before
+                || blocks <= crate::v2::lint::LAYOUT_BUDGET
+                || crate::v2::trial_exhausted()
+            {
+                break;
+            }
+        }
+        (text, raw_spelled)
+    }
+
+    /// The blocks [`raw_builtin_spellings`] spells, as [`Self::polish_raw_builtins`] writes
+    /// them; adds the raw statements each tree loses to `raw_spelled`.
+    fn raw_builtin_blocks(
+        &self,
+        text: &str,
+        recompiled: &RecompiledFile,
+        raw_spelled: &mut BTreeMap<u16, usize>,
+    ) -> String {
+        let same = |t: &str| self.same_bytes(t, &recompiled.iff_bytes);
         let raws = raw_builtin_spellings(text, &self.guid_consts);
         if raws.is_empty() {
-            return (text.to_owned(), raw_spelled);
+            return text.to_owned();
         }
         let rewrites =
             |r: &[(Rewrite, usize)]| -> Vec<Rewrite> { r.iter().map(|(w, _)| w.clone()).collect() };
@@ -334,7 +431,74 @@ impl Model {
                 *raw_spelled.entry(id).or_default() += n;
             }
         }
-        (apply_rewrites(text, &rewrites(&kept)), raw_spelled)
+        apply_rewrites(text, &rewrites(&kept))
+    }
+
+    /// The raw blocks naming a frame word `local[N]` that [`raw_builtin_spellings`] does not
+    /// spell (a store to `stack_obj.attr[N]` or from `sim.attr[N]`, which the locals pass
+    /// left raw in a tree it blamed as a whole), as lint `manual_raw_has_builtin` spells them
+    /// ([`crate::v2::lint::lint_v2_raw_local_blocks`]), where the file builds `recompiled`'s
+    /// bytes. Adds the raw statements each tree loses to `raw_spelled`.
+    fn raw_local_blocks(
+        &self,
+        text: String,
+        recompiled: &RecompiledFile,
+        raw_spelled: &mut BTreeMap<u16, usize>,
+    ) -> String {
+        use crate::v2::lint::{Applicability, LintFix, MANUAL_RAW_HAS_BUILTIN};
+        let found = crate::v2::lint::lint_v2_raw_local_blocks(&text, "decompiled.antics")
+            .unwrap_or_default();
+        let fixes: Vec<&LintFix> = found
+            .iter()
+            .filter(|d| d.rule == MANUAL_RAW_HAS_BUILTIN)
+            .filter_map(|d| d.fix.as_ref())
+            .filter(|f| f.applicability == Applicability::MachineApplicable)
+            .collect();
+        let fixes: Vec<LintFix> = crate::v2::lint::select_non_overlapping_fixes(&fixes)
+            .into_iter()
+            .cloned()
+            .collect();
+        if fixes.is_empty() {
+            return text;
+        }
+        let apply = |batch: &[LintFix]| {
+            let refs: Vec<&LintFix> = batch.iter().collect();
+            crate::v2::lint::apply_fix_plan_raw(&text, &refs)
+                .ok()
+                .map(|p| p.source)
+        };
+        let ok = |batch: &[LintFix]| {
+            apply(batch).is_some_and(|t| self.same_bytes(&t, &recompiled.iff_bytes))
+        };
+        let kept = keep_joint(&fixes, &ok, POLISH_RAW_BUILDS);
+        let Some(spelled) = apply(&kept) else {
+            return text;
+        };
+        // One native statement (ending in `;`) per raw statement; a `keep_layout` pin has none.
+        for edit in kept.iter().flat_map(|f| &f.edits) {
+            if let Some(id) = tree_id_before(&text, edit.start) {
+                *raw_spelled.entry(id).or_default() += edit.replacement.matches(';').count();
+            }
+        }
+        spelled
+    }
+
+    /// `text` with the engine cells lint `untyped_engine_field` names by their names, where
+    /// the file builds `recompiled`'s bytes.
+    fn engine_field_names(&self, text: String, recompiled: &RecompiledFile) -> String {
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                crate::v2::lint::lint_v2_engine_fields(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == crate::v2::lint::UNTYPED_ENGINE_FIELD)
+                    .collect()
+            },
+            1,
+            POLISH_CELL_BUILDS,
+        )
     }
 
     pub(super) fn polish(
@@ -348,19 +512,7 @@ impl Model {
         // Engine cells lint `untyped_engine_field` names only once lint wave 3 typed what they
         // are used with (a flag test against an `ObjectFlags` constant), where the name keeps
         // the bytes.
-        text = self.apply_verified_lint_fixes(
-            text,
-            recompiled,
-            |t| {
-                crate::v2::lint::lint_v2_engine_fields(t, "decompiled.antics")
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|d| d.rule == crate::v2::lint::UNTYPED_ENGINE_FIELD)
-                    .collect()
-            },
-            1,
-            POLISH_CELL_BUILDS,
-        );
+        text = self.engine_field_names(text, recompiled);
         let renames = self.tree_renames(&text);
         if !renames.is_empty() {
             let base = text.clone();
@@ -435,7 +587,13 @@ impl Model {
         text = self.flag_methods(text, recompiled);
         // `raw { }` blocks of builtins only, as the builtins.
         let (next_text, raw_spelled) = self.polish_raw_builtins(&text, recompiled);
-        text = next_text;
+        // A block written as its statements may hold an engine cell by number
+        // (`stack_obj.data[29]`), which takes its name as the others did.
+        text = if raw_spelled.is_empty() {
+            next_text
+        } else {
+            self.engine_field_names(next_text, recompiled)
+        };
         // The GUID constants kept for a spelling the step refused.
         text = clear_unused_guid_consts(&text, &self.guid_consts, &[]);
         // `if let Some(v) = globals::f()` and `let Some(v) = globals::f() else { .. };`, one
@@ -660,4 +818,15 @@ impl Model {
         }
         keep_joint(&likely, &ok, POLISH_FRAME_BUILDS)
     }
+}
+
+/// The `raw { }` blocks of `text` that name a frame word `local[N]`.
+pub(super) fn raw_blocks_naming_local(text: &str) -> usize {
+    use crate::v2::lexer::{TokenKind, tokenize};
+    tokenize(text).map_or(0, |tokens| {
+        tokens
+            .iter()
+            .filter(|t| matches!(&t.kind, TokenKind::RawBlock(body) if body.contains("local[")))
+            .count()
+    })
 }

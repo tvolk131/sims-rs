@@ -4,7 +4,7 @@ use super::*;
 
 /// The most `keep_layout` trials one file may take of each kind (each takes up to two
 /// builds): trials with their own finding (a block naming `local[N]`), and the others.
-const LAYOUT_BUDGET: usize = 8;
+pub(crate) const LAYOUT_BUDGET: usize = 8;
 
 /// The most joint rounds [`layout_pins`] builds (one build each) for the findings of blocks
 /// naming `local[N]`, before (and apart from) [`LAYOUT_BUDGET`].

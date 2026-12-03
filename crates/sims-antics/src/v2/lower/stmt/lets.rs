@@ -90,8 +90,9 @@ impl<'a> TreeLowerer<'a> {
             }
             if init_restores_self {
                 self.saved_self_locals.insert(air_name.clone());
+                self.own_saved_self = Some(air_name.clone());
             } else {
-                self.saved_self_locals.remove(&air_name);
+                self.forget_saved_self(&air_name);
             }
             self.bind_var(
                 name.to_owned(),

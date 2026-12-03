@@ -109,17 +109,21 @@ impl<'a> TreeLowerer<'a> {
                         let is_frame_word = air.starts_with("temp[")
                             || air.starts_with("local[")
                             || air.starts_with("param[");
-                        if is_local_var || is_frame_word {
-                            if value_aliases_self {
-                                self.record_self_alias(air);
-                            }
-                            if value_restores_self {
-                                self.saved_self_locals.insert(air.clone());
-                            } else {
-                                self.saved_self_locals.remove(air);
-                            }
+                        if (is_local_var || is_frame_word) && value_aliases_self {
+                            self.record_self_alias(air);
+                        }
+                        if (is_local_var || is_frame_word) && value_restores_self {
+                            self.saved_self_locals.insert(air.clone());
+                            self.own_saved_self = Some(air.clone());
+                        } else {
+                            // Also a write through a `&mut` parameter (`*x = ..`), whose word
+                            // is the caller's local.
+                            self.forget_saved_self(air);
                         }
                     }
+                } else if let LValue::Direct { ref air, .. } = lval {
+                    // `x += 1` leaves a number in `x`.
+                    self.forget_saved_self(air);
                 }
                 let target_ty = lval.value_type().clone();
                 // Handle bitflags `flag_set` / `flag_clear` explicitly (1-based bit index!).
@@ -1508,6 +1512,7 @@ impl<'a> TreeLowerer<'a> {
                 self.raw_blocks += 1;
                 let layout_free = raw_block_is_layout_free(code);
                 let raw_moves = raw_air_may_clobber_stack_obj(code);
+                self.forget_saved_self_in_raw(code);
                 if raw_moves {
                     self.cursor_moved_here = true;
                     self.stack_obj_may_be_self = true;

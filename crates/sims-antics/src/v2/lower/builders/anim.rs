@@ -116,7 +116,10 @@ impl<'a> TreeLowerer<'a> {
             Some(a) => {
                 let inner = require_mut_ref(a, "Anim event local")?;
                 flags |= 0x20;
-                Some(self.builtin_local_arg_typed(inner, "Anim event local", false)?)
+                let local = self.builtin_local_arg_typed(inner, "Anim event local", false)?;
+                // The animation stores its events there.
+                self.forget_saved_self(&local);
+                Some(local)
             }
             None if flags & 0x20 != 0 => {
                 let fspan = flags_arg.map_or(chain.terminal_span, |a| a.span);
