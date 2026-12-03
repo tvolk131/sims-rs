@@ -681,6 +681,50 @@ fn numbered_catalog_reads_its_plain_twin_first() {
     assert_eq!(suits(&padded), (false, true));
 }
 
+/// When neither `name.ext` nor `_<id>_name.ext` opens, 0x5c1f62 opens the
+/// pattern `_*_name.ext` itself, which always fails, and the loaders skip
+/// the stream. So a catalog whose ID is not spelled in decimal (`_007_`)
+/// and has no twin is not read; a texture spelled so is still listed, as
+/// the texture names are listed without opening anything (0x40895a).
+#[test]
+fn numbered_catalog_whose_id_is_not_in_decimal_form_is_not_read() {
+    let tree = Tree::new("cc-numbered-padded-alone");
+    base_install(&tree);
+    tree.file("GameData/Skins/rig.bcf", &minimal_skeleton_bcf("adult", 7))
+        .file("GameData/Skins/_007_twin.cmx", &minimal_cmx("padded_suit"))
+        .file("GameData/Skins/_7_other.cmx", &minimal_cmx("decimal_suit"))
+        .file("GameData/Skins/_007_skin.bmp", &minimal_bmp([1, 2, 3]));
+    let install = Install::detect(&tree.0).unwrap();
+    let (lenient, errors) = ImportWardrobe::load_lenient(&install).unwrap();
+    assert!(errors.is_empty(), "{errors:?}");
+    for wardrobe in [ImportWardrobe::load(&install).unwrap(), lenient] {
+        let has = |name: &[u8]| wardrobe.suits().iter().any(|s| s == name);
+        assert!(!has(b"padded_suit"));
+        assert!(has(b"decimal_suit"));
+        assert!(wardrobe.textures().iter().any(|t| t == b"skin"));
+    }
+}
+
+/// A numbered prefix spelling the ID that means none (0x8000_0000) is left
+/// out of both names 0x5c1f62 opens (0x5c200d), so such a catalog without a
+/// plain twin is not read.
+#[test]
+fn numbered_catalog_whose_id_means_none_is_not_read() {
+    let tree = Tree::new("cc-numbered-sentinel");
+    base_install(&tree);
+    tree.file("GameData/Skins/rig.bcf", &minimal_skeleton_bcf("adult", 7))
+        .file(
+            "GameData/Skins/_-2147483648_twin.cmx",
+            &minimal_cmx("sentinel_suit"),
+        );
+    let install = Install::detect(&tree.0).unwrap();
+    let (lenient, errors) = ImportWardrobe::load_lenient(&install).unwrap();
+    assert!(errors.is_empty(), "{errors:?}");
+    for wardrobe in [ImportWardrobe::load(&install).unwrap(), lenient] {
+        assert!(!wardrobe.suits().iter().any(|s| s == b"sentinel_suit"));
+    }
+}
+
 /// A plain twin that cannot be opened leaves the numbered file to be read,
 /// as 0x5c1f62 opens `_<id>_name.ext` after the plain open fails.
 #[test]
@@ -1008,4 +1052,156 @@ fn a_folder_under_a_base_person_folder_is_not_read() {
     let animations = Animations::load(&install, &index).unwrap();
     assert_eq!(first_x(&animations, "a2o-walk"), 1.0);
     assert!(animations.clip("a2o-old").is_err());
+}
+
+fn has_suit(wardrobe: &ImportWardrobe, name: &[u8]) -> bool {
+    wardrobe
+        .suits()
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case(name))
+}
+
+#[test]
+fn a_semicolon_in_a_download_folder_name_splits_the_avatar_search_path() {
+    // 0x5835ed joins the avatar folders with `;` and 0x5c2f41 splits them
+    // again: `.\Downloads\x;Extra\` becomes `.\Downloads\x\` and `.\Extra\`
+    // (mounted and scanned), and `y; Extra2` loses the space after its `;`.
+    let tree = Tree::new("cc-semicolon-provider");
+    base_install(&tree);
+    tree.file(
+        "Downloads/x;Extra/Chair.iff",
+        &iff(&[(b"OBJD", 128, &objd(0x5555_00a0))]),
+    )
+    .file(
+        "Downloads/x;Extra/b400mafit_cc.cmx",
+        &minimal_cmx("b400mafit_cc"),
+    )
+    .file(
+        "Downloads/y; Extra2/Chair.iff",
+        &iff(&[(b"OBJD", 128, &objd(0x5555_00a1))]),
+    )
+    .file(
+        "Downloads/y; Extra2/b402mafit_cc.cmx",
+        &minimal_cmx("b402mafit_cc"),
+    )
+    .file("Extra/b401mafit_cc.cmx", &minimal_cmx("b401mafit_cc"))
+    .file("Extra2/b403mafit_cc.cmx", &minimal_cmx("b403mafit_cc"))
+    .file("Unlisted/b404mafit_cc.cmx", &minimal_cmx("b404mafit_cc"));
+    let install = Install::detect(&tree.0).unwrap();
+    for wardrobe in [
+        ImportWardrobe::load(&install).unwrap(),
+        ImportWardrobe::load_lenient(&install).unwrap().0,
+    ] {
+        assert!(!has_suit(&wardrobe, b"b400mafit_cc"));
+        assert!(!has_suit(&wardrobe, b"b402mafit_cc"));
+        assert!(has_suit(&wardrobe, b"b401mafit_cc"));
+        assert!(has_suit(&wardrobe, b"b403mafit_cc"));
+        assert!(!has_suit(&wardrobe, b"b404mafit_cc"));
+    }
+}
+
+#[test]
+fn a_semicolon_in_an_indexed_download_folder_name_splits_the_index_path() {
+    // 0x5844a2 splits the index folders as 0x5842f1 does the others: an
+    // indexed `w;Extra3` puts `Extra3` on the index path, whose `.ndx`
+    // files are then read; one outside every path is not.
+    let tree = Tree::new("cc-semicolon-indexed");
+    base_install(&tree);
+    tree.file(
+        "Downloads/w;Extra3/Chair.iff",
+        &iff(&[(b"OBJD", 128, &objd(0x5555_00a3))]),
+    )
+    .file("Downloads/w;Extra3/w;Extra3.ndx", b"")
+    .file("Unlisted3/bad.ndx", b"not an index");
+    let install = Install::detect(&tree.0).unwrap();
+    // A `.ndx` that does not decode marks the registry order-dependent.
+    let registry = AvatarRegistry::load(&install).unwrap();
+    assert!(registry.is_order_independent());
+    tree.file("Extra3/bad.ndx", b"not an index");
+    let install = Install::detect(&tree.0).unwrap();
+    let registry = AvatarRegistry::load(&install).unwrap();
+    assert!(!registry.is_order_independent());
+}
+
+#[test]
+fn an_archive_folder_with_a_dot_part_stays_on_the_search_path() {
+    // A member path `pack\.\x` files its folder under a key with a `.`
+    // part. Joined and split, the folder comes back as it went in, so it
+    // is searched as before rather than refused.
+    let tree = Tree::new("cc-dot-part-archive");
+    base_install(&tree);
+    tree.file(
+        "Downloads/Pack.far",
+        &far(&[
+            (
+                "pack\\.\\Chair.iff",
+                &iff(&[(b"OBJD", 128, &objd(0x5555_00a4))]),
+            ),
+            ("pack\\.\\b405mafit_cc.cmx", &minimal_cmx("b405mafit_cc")),
+        ]),
+    );
+    let install = Install::detect(&tree.0).unwrap();
+    let (wardrobe, errors) = ImportWardrobe::load_lenient(&install).unwrap();
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(has_suit(&wardrobe, b"b405mafit_cc"));
+}
+
+#[test]
+fn a_split_piece_already_mounted_is_searched_as_it_is() {
+    // `pack\.\;Split` splits into the archive folder `pack\.\`, mounted
+    // already (with its `.` part), and the new folder `Split`.
+    let tree = Tree::new("cc-semicolon-mounted-piece");
+    base_install(&tree);
+    tree.file(
+        "Downloads/Pack.far",
+        &far(&[
+            ("pack\\.\\b407mafit_cc.cmx", &minimal_cmx("b407mafit_cc")),
+            (
+                "pack\\.\\;Split\\Chair.iff",
+                &iff(&[(b"OBJD", 128, &objd(0x5555_00a5))]),
+            ),
+        ]),
+    )
+    .file("Split/b408mafit_cc.cmx", &minimal_cmx("b408mafit_cc"));
+    let install = Install::detect(&tree.0).unwrap();
+    let (wardrobe, errors) = ImportWardrobe::load_lenient(&install).unwrap();
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(has_suit(&wardrobe, b"b407mafit_cc"));
+    assert!(has_suit(&wardrobe, b"b408mafit_cc"));
+}
+
+#[test]
+fn a_split_piece_outside_windows_1252_is_found_by_a_lenient_load() {
+    // A lenient mount keys a name outside Windows-1252 by its UTF-8 bytes;
+    // the piece after the `;` is found on disk under that same name.
+    let tree = Tree::new("cc-semicolon-utf8-piece");
+    base_install(&tree);
+    tree.file(
+        "Downloads/x;Extra\u{65e5}\u{672c}/Chair.iff",
+        &iff(&[(b"OBJD", 128, &objd(0x5555_00a6))]),
+    )
+    .file(
+        "Extra\u{65e5}\u{672c}/b406mafit_cc.cmx",
+        &minimal_cmx("b406mafit_cc"),
+    );
+    let install = Install::detect(&tree.0).unwrap();
+    let (wardrobe, _) = ImportWardrobe::load_lenient(&install).unwrap();
+    assert!(has_suit(&wardrobe, b"b406mafit_cc"));
+}
+
+#[test]
+fn a_download_folder_name_ending_in_a_semicolon_is_refused() {
+    // `.\Downloads\z;\` splits into `.\Downloads\z\` and `\`, which
+    // normalizes to `.\\`: a folder with an empty part, which the port
+    // cannot mount.
+    let tree = Tree::new("cc-semicolon-tail");
+    base_install(&tree);
+    tree.file(
+        "Downloads/z;/Chair.iff",
+        &iff(&[(b"OBJD", 128, &objd(0x5555_00a2))]),
+    );
+    let install = Install::detect(&tree.0).unwrap();
+    let error = ImportWardrobe::load(&install).unwrap_err().to_string();
+    assert!(error.contains("search path"), "{error}");
+    assert!(AvatarRegistry::load(&install).is_err());
 }

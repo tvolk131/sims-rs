@@ -3,7 +3,9 @@
 //! skeletons and the profiles their resets read.
 
 use crate::file_table::SuitTable;
-use crate::import_wardrobe::{AvatarPaths, MountedDir, mount_avatar_paths, resources_with_dir};
+use crate::import_wardrobe::{
+    AvatarPaths, MountedDir, listed_names, mount_avatar_paths, resources_with_dir,
+};
 use crate::pool::{ArchivePool, worker_count};
 use crate::{Catalog, Error, Index, Install, Resource, Result};
 use sims_formats::avatar::catalog::{Asset, Binary};
