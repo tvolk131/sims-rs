@@ -14,7 +14,8 @@
 //!    branch.
 //! 3. **In front, the walls** of that tile (0x4795c5). The wall bit
 //!    facing back at the stack object is bit 3 turned by its direction
-//!    halved (the table at 0x6f4670, filled at 0x53ba5f: 8, 1, 2, 4). If
+//!    halved (0x6f4690 + 0x100 times the halved direction, column 8 of
+//!    the table at 0x6f4670 filled at 0x53ba5f: 8, 1, 2, 4). If
 //!    the tile has that wall, its style must be one a person can see
 //!    through (3, 5, 6, 0xf or 0x17), or the false branch is taken. A
 //!    diagonal wall (segments 0x30) takes the false branch.
@@ -60,9 +61,19 @@
 //! without the fire type, or a wall the original would read from memory
 //! it never set (0x4795c5), fails loudly.
 //!
-//! **Unverified**: no capture covers a Burn. The base game's trees use it
-//! in the fire itself, the stoves, the fireplace, the grill and the
-//! dragon, when something catches fire.
+//! Checked against the 1.91 disassembly (0x44d96f..0x44e0bb): steps 1
+//! and 2 at 0x44d996..0x44da73 (the fire type is looked up first, at
+//! 0x44d9d6), step 3 at 0x44da79..0x44dafa (the style index 0x43517c
+//! with 0 is the bit's number), step 4 at 0x44dafe..0x44db55, step 5 at
+//! 0x44db57..0x44dbc6, the gathering at 0x44dbcb..0x44dec9 (each
+//! addition restarts it: the group's parts at 0x44dc35..0x44dcc7 through
+//! 0x42344e, which reads function 8; the tile at 0x44dccd..0x44dd58; the
+//! eight tiles at 0x44dd5e..0x44dea6, the person type being definition
+//! word 9 = 2 at 0x44de1e), the tests at 0x44ded5..0x44df1d, the people
+//! at 0x44df1f..0x44df88 and the fires at 0x44df90..0x44e0a5. That is a
+//! check of the code only: no capture covers a Burn. The base game's
+//! trees use it in the fire itself, the stoves, the fireplace, the grill
+//! and the dragon, when something catches fire.
 
 use crate::factory::word::GROUP;
 use crate::fault::Trap;
@@ -329,9 +340,11 @@ impl Machine<'_, '_> {
     /// [`crate::Interpreter::refresh_person`]): its animator's position is
     /// unset and person word 64 says whether it stands on a pool tile.
     ///
-    /// The put is not place-tested first, as the original does not test
-    /// it (**unverified** what the original does when the centre is
-    /// taken).
+    /// The put is not place-tested first: in 1.91 the reset (0x44df51)
+    /// is followed by the put (0x44df73) and then function 0x74
+    /// (0x44df7a), with no test between them and the put's result not
+    /// read. A centre another object takes is left to the put alone
+    /// (0x433340, [`crate::Interpreter::put`]), as in the original.
     ///
     /// A reset that restarts the thread running this Burn, the person's
     /// own or one it sets off, fails loudly after the primitive

@@ -897,6 +897,27 @@ fn a_profile_string_that_is_missing_leaves_its_word() {
 }
 
 #[test]
+fn a_body_strings_age_wraps_as_the_c_runtimes_atoi_does() {
+    // 0x635f9e has no overflow check: the 32-bit total wraps, a `-`
+    // negates it, and the 16-bit field keeps the low word.
+    let reload = |age: &str| {
+        let profile = sims_content::Profile {
+            age: Some(age.into()),
+            ..Default::default()
+        };
+        let mut data: Vec<i16> = (0..256).collect();
+        sims_vm::reload_profile(&mut data, &profile).unwrap();
+        data[58]
+    };
+    assert_eq!(reload("99999"), -31073);
+    assert_eq!(reload("4294967297"), 1);
+    assert_eq!(reload("-4294967296"), 0);
+    assert_eq!(reload("\t -70000"), -4464);
+    assert_eq!(reload("2147483648"), 0);
+    assert_eq!(reload("-2147483649"), -1);
+}
+
+#[test]
 fn a_persons_motive_curves_come_from_its_definition_or_its_age() {
     assert_eq!(sims_vm::curve_table(27, 0), (true, 501));
     assert_eq!(sims_vm::curve_table(18, 0), (true, 501));

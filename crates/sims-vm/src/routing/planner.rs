@@ -33,8 +33,15 @@
 //! A person with bit 0 of person word 84 or 68 set goes through
 //! everything ([`through`]): no slot in another room fails it, and it has
 //! no obstacles in steps 2 and 3, and the width limit in step 5.
-//! **Unverified**: no capture covers it; the first is the Goth house's
-//! tick 30321 (person 36, made at tick 30320 by object 243).
+//! Checked against the disassembly: the bits are person +0x634 and +0x614
+//! (0x482437 to 0x482451, after the person cast at 0x48242b), the room
+//! test is skipped at 0x4824a0, the obstacles at 0x48258f, the room's
+//! rectangles at 0x4827e3, and 0x4828ba goes straight to the 128-wide
+//! limit (0x4828e9). The first such route is the Goth house's tick 30321
+//! (person 36, made at tick 30320 by object 243). The frame-watched Goth
+//! day (`goth-day-frame-20261121`) runs through it, and the port matches
+//! its lot and C runtime streams after every update. That covers the
+//! route only as far as the streams show it: no path was compared.
 //!
 //! Ported from the original's code, with the search policy of the old
 //! prototype (legacy/crates/sims-sim/src/lot_route/search.rs:

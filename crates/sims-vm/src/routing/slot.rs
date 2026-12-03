@@ -336,9 +336,18 @@ fn turn_by_matrix(a: F32, b: F32, dir: i32) -> (Ext, Ext) {
 
 /// The cosine and sine of a facing `dir` as the original's rotation
 /// matrix holds them (0x455070, 0x5c3a20 axis 1): the angle is `dir`
-/// times pi (0x673438) times 1/4 (0x666a48), stored as a float, and its
-/// cosine and sine are stored as floats. They come from libm (see
-/// [`Ext::cos`] for the **unverified** caveat).
+/// times pi (0x673438) times 1/4 (0x666a48), each product rounded to
+/// single precision, stored as a float (0x455074 to 0x455090). 0x5c3a20
+/// takes `FCOS` and `FSIN` of that float inline (0x5c3a38, 0x5c3a3c) and
+/// stores both as floats (0x5c3a48, 0x5c3b5a, 0x5c3b7d). They come from
+/// libm here, rounded to floats. That is the FPU's value at every float
+/// angle up to 32768 in magnitude but `sin` at 0x46199998 ([`Ext::cos`]
+/// has the exhaustive check), and every caller stays inside it. The
+/// direction is either reduced (`(rot + rel) % 8`, within -7 to 7,
+/// 0x483d83; a seat's `& 7`) or a raw 16-bit word: the slot object's
+/// direction for its first place, and Snap's facing word (0x454bae). Any
+/// 16-bit value gives an angle of at most about 25736 in magnitude, and
+/// none gives that one. Verified against the disassembly and that check.
 pub(crate) fn facing_cos_sin(dir: i32) -> (Ext, Ext) {
     const PI: F32 = F32::from_bits(0x4049_0fdb);
     const QUARTER: F32 = F32::from_bits(0x3e80_0000);
