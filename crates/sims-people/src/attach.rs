@@ -70,6 +70,27 @@ pub struct Attach {
     pub pelvis: Option<Vec3>,
 }
 
+impl Attach {
+    /// The points of a body drawn at `scale` about `origin`, the skeleton
+    /// root's position on the terrain ([`crate::person::scale_body`]).
+    ///
+    /// 1.91 places an anchor by the anchor's matrix times the bone's times
+    /// the skin's matrix (`0x59638f`: skin `+0x1c` at `0x5963a5` and
+    /// `0x5963c2..0x5963cb`), and the skin's matrix is the body's scale
+    /// times the model matrix (`0x5a0eac`). So what a person holds moves
+    /// with the scaled hand. Only its position is taken (`0x59640d`); the
+    /// object itself keeps its size. A scale of exactly 1.0 leaves the
+    /// points as they are.
+    pub fn scaled(self, origin: Vec3, scale: f32) -> Self {
+        let at = |p: Option<Vec3>| p.map(|p| crate::person::scale_point(p, origin, scale));
+        Self {
+            palm: at(self.palm),
+            head_top: at(self.head_top),
+            pelvis: at(self.pelvis),
+        }
+    }
+}
+
 /// The attach points of a skeleton posed as `bones` (each bone's world
 /// transform, in the skeleton's order), bound by the person type's body
 /// strings `rows` (in their order: `rows[0]` is entry 1).
@@ -134,5 +155,26 @@ mod tests {
         // Names bind in their exact case only.
         let lower = attach(&skeleton, &bones, &rows("HEAD", "Top", "r_hand", "Palm"));
         assert_eq!(lower.palm, None);
+    }
+
+    /// What a person holds follows their scaled hand: each point is scaled
+    /// about the ground origin, and an unscaled body keeps its points bit
+    /// for bit.
+    #[test]
+    fn a_scaled_body_moves_its_attach_points_with_it() {
+        let origin = Vec3::new(-3.0, 0.5, 6.0);
+        let points = Attach {
+            palm: Some(Vec3::new(-2.0, 3.5, 6.0)),
+            head_top: Some(Vec3::new(-3.0, 5.5, 7.0)),
+            pelvis: None,
+        };
+        assert_eq!(points.scaled(origin, 1.0), points);
+        let half = points.scaled(origin, 0.5);
+        assert_eq!(half.palm, Some(Vec3::new(-2.5, 2.0, 6.0)));
+        assert_eq!(half.head_top, Some(Vec3::new(-3.0, 3.0, 6.5)));
+        assert_eq!(half.pelvis, None);
+        let twice = points.scaled(origin, 2.0);
+        assert_eq!(twice.palm, Some(Vec3::new(-1.0, 6.5, 6.0)));
+        assert_eq!(twice.head_top, Some(Vec3::new(-3.0, 10.5, 8.0)));
     }
 }

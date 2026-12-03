@@ -2,6 +2,16 @@
 
 use super::*;
 
+/// The bits of the unscaled body's drawn scale, 1.0.
+const ONE: u32 = 0x3f80_0000;
+
+/// Person data whose body-scale word (85) is `word`.
+fn body_scale_data(word: i16) -> Vec<i16> {
+    let mut data = vec![0; 256];
+    data[crate::person::BODY_SCALE] = word;
+    data
+}
+
 #[test]
 fn body_cache_key_invalidates_on_authoritative_outfit_changes_and_fallback_transitions() {
     let slot = |suit: &str, texture: &str, has_head: Option<bool>| sims_sim::BoundSlot {
@@ -136,8 +146,20 @@ fn pose_cache_key_and_terrain_height_follow_animator_offset() {
         .to_f32();
     assert_eq!(ground_zero, 0.0);
 
-    let key = PoseCacheKey::from_state(&animator, placed_zero, ground_zero.to_bits(), None, "");
-    assert!(key.matches(&animator, placed_zero, ground_zero.to_bits(), None, ""));
+    let key =
+        PoseCacheKey::from_state(&animator, placed_zero, ground_zero.to_bits(), ONE, None, "");
+    assert!(key.matches(&animator, placed_zero, ground_zero.to_bits(), ONE, None, ""));
+    // A body scale (person data word 85) the parts are skinned at is part
+    // of the key: a new one skins them again.
+    let half = crate::person::drawn_body_scale(&body_scale_data(50)).to_bits();
+    assert!(!key.matches(
+        &animator,
+        placed_zero,
+        ground_zero.to_bits(),
+        half,
+        None,
+        ""
+    ));
 
     // Applying curved-track offset (40, -32, 0) moves placed fine position
     // to (200, 208) -> tile (12, 13), which invalidates the pose cache even
@@ -154,11 +176,19 @@ fn pose_cache_key_and_terrain_height_follow_animator_offset() {
         ground_shifted > 0.0,
         "expected raised ground at shifted tile"
     );
-    assert!(!key.matches(&animator, placed_shifted, ground_zero.to_bits(), None, ""));
+    assert!(!key.matches(
+        &animator,
+        placed_shifted,
+        ground_zero.to_bits(),
+        ONE,
+        None,
+        ""
+    ));
     assert!(!key.matches(
         &animator,
         placed_shifted,
         ground_shifted.to_bits(),
+        ONE,
         None,
         ""
     ));
@@ -190,8 +220,8 @@ fn pose_cache_key_invalidates_when_layer_interpolate_flips_at_unchanged_phase() 
     animator.position = [160.0, 240.0, 0.0].map(F32::from_f32);
     animator.foreground = Some(fg.clone());
     let placed = animator.placed_position().unwrap();
-    let key = PoseCacheKey::from_state(&animator, placed, 0.0f32.to_bits(), None, "");
-    assert!(key.matches(&animator, placed, 0.0f32.to_bits(), None, ""));
+    let key = PoseCacheKey::from_state(&animator, placed, 0.0f32.to_bits(), ONE, None, "");
+    assert!(key.matches(&animator, placed, 0.0f32.to_bits(), ONE, None, ""));
 
     // Zero-delta refresh leaves `phase` identical while setting `previous == current`,
     // flipping `Layer::interpolate()` from `false` to `true`: cache must miss.
@@ -199,5 +229,5 @@ fn pose_cache_key_invalidates_when_layer_interpolate_flips_at_unchanged_phase() 
     fg.phase = F32::from_f32(0.25);
     assert!(fg.interpolate());
     animator.foreground = Some(fg);
-    assert!(!key.matches(&animator, placed, 0.0f32.to_bits(), None, ""));
+    assert!(!key.matches(&animator, placed, 0.0f32.to_bits(), ONE, None, ""));
 }

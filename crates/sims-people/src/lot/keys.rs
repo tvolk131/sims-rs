@@ -244,6 +244,9 @@ impl BasePoseKey {
 pub(super) struct PoseCacheKey {
     pub(super) placed: [F32; 3],
     ground_bits: u32,
+    /// The bits of the body's drawn scale ([`crate::person::drawn_body_scale`]),
+    /// which the skinned parts are scaled by.
+    scale_bits: u32,
     head_turn: F32,
     base: BasePoseKey,
     foreground: Option<LayerKey>,
@@ -255,12 +258,14 @@ impl PoseCacheKey {
         animator: &Animator,
         placed: [F32; 3],
         ground_bits: u32,
+        scale_bits: u32,
         base_layer: Option<&Layer>,
         base: &str,
     ) -> Self {
         Self {
             placed,
             ground_bits,
+            scale_bits,
             head_turn: animator.head.turn,
             base: BasePoseKey::from_state(animator, base_layer, base),
             foreground: animator.foreground.as_ref().map(LayerKey::from_layer),
@@ -273,6 +278,7 @@ impl PoseCacheKey {
         animator: &Animator,
         placed: [F32; 3],
         ground_bits: u32,
+        scale_bits: u32,
         base_layer: Option<&Layer>,
         base: &str,
     ) -> bool {
@@ -283,6 +289,7 @@ impl PoseCacheKey {
         };
         self.placed == placed
             && self.ground_bits == ground_bits
+            && self.scale_bits == scale_bits
             && self.head_turn == animator.head.turn
             && opt_matches(&self.foreground, &animator.foreground)
             && opt_matches(&self.carry, &animator.carry)
@@ -297,6 +304,9 @@ impl PoseCacheKey {
 pub(super) struct CachedPose {
     pub(super) key: PoseCacheKey,
     pub(super) root: Transform,
+    /// The body's drawn scale ([`crate::person::drawn_body_scale`]): the
+    /// skinned parts and the attach points take it, the bones do not.
+    pub(super) scale: f32,
     pub(super) bones: Vec<Transform>,
     pub(super) skinned_parts: Vec<Skinned>,
     pub(super) skinned_ready: bool,

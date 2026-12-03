@@ -183,6 +183,10 @@ impl People {
                 .unwrap_or(0.0);
             root.translation.y = ground;
             let ground_bits = ground.to_bits();
+            // The body's scale from person data word 85 (0x45cd0b,
+            // 0x5a0932): only the drawn parts take it.
+            let scale = crate::person::drawn_body_scale(&person.data);
+            let scale_bits = scale.to_bits();
             let base_layer = world.base_layers.get(&id);
             // Only a filled slot the simulation keeps no playback for
             // needs a clip chosen here: the posture's the base update
@@ -204,7 +208,7 @@ impl People {
 
             let pose_hit = loaded.cached_pose.as_ref().is_some_and(|c| {
                 c.key
-                    .matches(animator, placed, ground_bits, base_layer, &base)
+                    .matches(animator, placed, ground_bits, scale_bits, base_layer, &base)
             });
 
             if !pose_hit {
@@ -214,6 +218,7 @@ impl People {
                             animator,
                             placed,
                             ground_bits,
+                            scale_bits,
                             base_layer,
                             &base,
                         );
@@ -221,12 +226,14 @@ impl People {
                         if let Some(cached) = &mut loaded.cached_pose {
                             cached.key = key;
                             cached.root = root;
+                            cached.scale = scale;
                             cached.bones = bones;
                             cached.skinned_ready = false;
                         } else {
                             loaded.cached_pose = Some(CachedPose {
                                 key,
                                 root,
+                                scale,
                                 bones,
                                 skinned_parts: Vec::new(),
                                 skinned_ready: false,
@@ -261,6 +268,7 @@ impl People {
                     .zip(&mut cached.skinned_parts)
                 {
                     skin_into(part, &cached.bones, out);
+                    crate::person::scale_body(&mut out.positions, cached.root.translation, scale);
                 }
                 cached.skinned_ready = true;
             }
