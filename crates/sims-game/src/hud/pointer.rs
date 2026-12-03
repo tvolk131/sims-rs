@@ -535,6 +535,66 @@ impl Hud {
         }
     }
 
+    /// The relation the Relationships card in `slot` at `point` shows, if
+    /// the card laid out there still shows it by `snapshot`: a card laid
+    /// out before the list changed is not pressed.
+    fn card_relation<'a>(
+        &self,
+        slot: u16,
+        point: [i32; 2],
+        snapshot: &'a Snapshot,
+    ) -> Option<&'a sims_ui::household::Relation> {
+        let (hit_slot, hit_guid) = hud::relation_at(&self.items, point)?;
+        if hit_slot != slot {
+            return None;
+        }
+        let (_, _, visible) =
+            hud::visible_relations(snapshot, &self.controls, self.laid_out_view_size());
+        let relation = visible.get(usize::from(slot)).copied()?;
+        (relation.guid == hit_guid).then_some(relation)
+    }
+
+    /// A right press at `point`: the command it asks for, if any. Only a
+    /// Relationships card answers one (`0x528bbf`, the card's handler for
+    /// `WM_RBUTTONDOWN`), asking to centre on its person
+    /// ([`Command::CentreOnRelation`]); every other right press is the
+    /// host's (`None`). A modal dialog, an open pie menu, or anything drawn
+    /// over the card takes the press from it, and a card laid out before
+    /// the strip collapsed, the mode changed or the list changed is not
+    /// pressed. The press changes nothing on the panel: no balloon opens
+    /// or closes and no sound plays.
+    pub fn right_press(
+        &self,
+        point: [i32; 2],
+        world: &World,
+        residential: bool,
+    ) -> Option<Command> {
+        if self.has_dialog() || self.over_non_modal_dialog(point) || self.menu.is_some() {
+            return None;
+        }
+        let on = |rect: Option<Rect>| rect.is_some_and(|r| r.contains(point[0], point[1]));
+        if on(self.band)
+            || (self.camera_strip_open && on(self.camera_strip_rect))
+            || on(self.saves_button_rect)
+            || on(self.coop_button_rect)
+            || self.queue.at(point).is_some()
+            || !self.controls.takes_help_press()
+        {
+            return None;
+        }
+        let Some(Command::CentreOnRelation { slot, guid }) = hud::right_press(&self.items, point)
+        else {
+            return None;
+        };
+        let household = self.household(world, residential, self.drawn_selection);
+        let snapshot = self.for_panel(household, world);
+        if !hud::help_matches_snapshot(Help::Relation(slot), &snapshot, self.controls.panel) {
+            return None;
+        }
+        let relation = self.card_relation(slot, point, &snapshot)?;
+        (relation.guid == guid).then_some(Command::CentreOnRelation { slot, guid })
+    }
+
     /// A press at `point`: the command it asks for, if any. Commands that
     /// change only the panel are applied here too. A gadget button's
     /// press is checked against `world` and `residential` (whether the lot
@@ -707,19 +767,7 @@ impl Hud {
                     return None;
                 }
                 if let Help::Relation(slot) = help {
-                    let (hit_slot, hit_guid) = hud::relation_at(&self.items, point)?;
-                    if hit_slot != slot {
-                        return None;
-                    }
-                    let (_, _, visible) = hud::visible_relations(
-                        &snapshot,
-                        &self.controls,
-                        self.laid_out_view_size(),
-                    );
-                    let relation = visible.get(usize::from(slot)).copied()?;
-                    if relation.guid != hit_guid {
-                        return None;
-                    }
+                    let relation = self.card_relation(slot, point, &snapshot)?;
                     pressed_relation = Some(relation.clone());
                 }
                 help_snapshot = Some(snapshot);

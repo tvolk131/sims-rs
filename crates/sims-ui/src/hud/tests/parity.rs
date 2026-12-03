@@ -153,6 +153,33 @@ fn relationships_card_balloon_toggles_switches_lights_card_and_dismisses_on_filt
         .expect("slot 1 card")
         .rect;
 
+    // A right press on a card asks to centre on its person (`0x528bbf`);
+    // a right press elsewhere is left to the host.
+    assert_eq!(
+        right_press(&items, [card0.x + 2, card0.y + 2]),
+        Some(Command::CentreOnRelation {
+            slot: 0,
+            guid: 2000
+        })
+    );
+    assert_eq!(
+        right_press(&items, [card1.x + 2, card1.y + 2]),
+        Some(Command::CentreOnRelation {
+            slot: 1,
+            guid: 2001
+        })
+    );
+    assert_eq!(right_press(&items, [400, 100]), None);
+    let not_a_card = items
+        .iter()
+        .find(|i| i.command.is_some() && !matches!(i.kind, Kind::Relation { .. }))
+        .expect("another panel button")
+        .rect;
+    assert_eq!(
+        right_press(&items, [not_a_card.x + 1, not_a_card.y + 1]),
+        None
+    );
+
     // Pressing slot 0 opens its balloon and keeps card 0 lit even with no hover.
     assert_eq!(
         press(&items, [card0.x + 2, card0.y + 2]),

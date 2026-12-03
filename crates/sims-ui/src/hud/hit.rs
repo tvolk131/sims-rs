@@ -53,6 +53,24 @@ pub fn press(items: &[Item], point: [i32; 2]) -> Option<Command> {
     item.command.clone()
 }
 
+/// What a right press at `point` asks for. Only a Relationships card
+/// answers it: the card's right-press handler (`0x528bbf`, reached for
+/// `WM_RBUTTONDOWN` through the window's `+0xe8` slot) centres the view on
+/// its person when that person is on the lot. Any other item, or none,
+/// leaves the press to the host.
+pub fn right_press(items: &[Item], point: [i32; 2]) -> Option<Command> {
+    let item = items.get(topmost(items, point)?)?;
+    match (&item.kind, &item.command) {
+        (Kind::Relation { relation, .. }, Some(Command::Help(Help::Relation(slot)))) => {
+            Some(Command::CentreOnRelation {
+                slot: *slot,
+                guid: relation.guid,
+            })
+        }
+        _ => None,
+    }
+}
+
 /// If the topmost press-taking item at `point` is an Options volume slider,
 /// returns its channel and bounding rectangle (for click-and-drag capture,
 /// `0x5f6245..0x5f6336`).

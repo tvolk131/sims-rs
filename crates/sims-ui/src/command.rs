@@ -273,6 +273,17 @@ pub enum Command {
     /// Open the help balloon `help`, or close it if it is the one open
     /// (presentation only).
     Help(crate::balloon::Help),
+    /// Centre the view on the first person on the lot whose type is the
+    /// Relationships card's `guid`, from a right press on the card in
+    /// `slot` (`0x528bbf`, the card's handler for `WM_RBUTTONDOWN`;
+    /// presentation only). Nothing happens when no such person is on the
+    /// lot.
+    CentreOnRelation {
+        /// The card's slot on the shown page.
+        slot: u16,
+        /// The type GUID of the card's person.
+        guid: u32,
+    },
     /// Open the Help System dialog from the cluster's `?` button
     /// (`0x53aaad -> 0x50e8d3`, presentation only).
     OpenHelp,
@@ -365,5 +376,6 @@ mod tests {
         assert!(!Command::Help(crate::balloon::Help::Sign(2)).changes_simulation());
         assert!(!Command::OpenHelp.changes_simulation());
         assert!(!Command::OpenBudget.changes_simulation());
+        assert!(!Command::CentreOnRelation { slot: 0, guid: 7 }.changes_simulation());
     }
 }

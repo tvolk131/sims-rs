@@ -407,6 +407,20 @@ impl App {
             }
             (MouseButton::Right, ElementState::Pressed) => {
                 let reconciled = self.reconcile_camera_drag();
+                // A Relationships card takes a right press (0x528bbf):
+                // the view centres on its person, and no drag starts.
+                if self.drag.is_none()
+                    && !self.left_pressed
+                    && !matches!(&self.session, Session::Shell(shell) if shell.has_own_window())
+                    && let Some(point) = self.live_point_in(window_size)
+                    && let Some(out) = self
+                        .session
+                        .game_mut()
+                        .and_then(|game| game.right_press(point))
+                {
+                    self.changed(out.redraw || reconciled, true);
+                    return false;
+                }
                 // The event owner's icon takes every press (0x4ffefa), the
                 // right button's too: no camera drag starts on it.
                 if self.drag.is_none()

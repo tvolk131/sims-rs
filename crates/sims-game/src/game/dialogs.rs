@@ -651,6 +651,32 @@ impl Game {
         }
     }
 
+    /// A right press at `point` that a Relationships card takes
+    /// (`0x528bbf`, the card's handler for `WM_RBUTTONDOWN`): the view
+    /// centres on the first person on the lot of the card's type
+    /// ([`Command::CentreOnRelation`]). `None` when nothing on the panel
+    /// takes the press, which is then the host's (the camera drag): no
+    /// card is there, something is drawn over it, or a modal, pie menu,
+    /// co-op window, cheat console or travel splash is up.
+    pub fn right_press(&mut self, point: [i32; 2]) -> Option<Outcome> {
+        if self.travel_splash.is_some()
+            || self.ui_modal_in_front()
+            || self.coop_lobby.is_open()
+            || self.coop_overlay_buttons.contains(point)
+            || self.shell_modal
+            || self.cheat_console_open()
+            || self.hud.has_pointer_capture()
+            // A simulation dialog not yet drawn takes every press.
+            || (self.has_dialog() && !self.hud.has_dialog())
+        {
+            return None;
+        }
+        let command = self
+            .hud
+            .right_press(point, self.lot.world(), self.lot.residential())?;
+        Some(self.command(command, None))
+    }
+
     /// Drops an armed portrait tip while a modal in front of the panel
     /// (the help reader, a special window, a blocking dialog, a special
     /// panel the lot asks for) or the co-op lobby takes the pointer. True
