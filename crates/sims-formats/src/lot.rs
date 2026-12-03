@@ -3,6 +3,7 @@
 use crate::reader::{Reader, western};
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Widened 14-byte wall cell; old saves widen its six byte-sized words on load.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
@@ -147,6 +148,7 @@ mod tests {
     }
 }
 
+/// One entry of a house's type table (`objt`), as 0x43a516 reads it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ObjectType {
     pub guid: u32,
@@ -155,36 +157,98 @@ pub struct ObjectType {
     pub init_signature: u32,
     pub main_signature: u32,
     pub id: u16,
+    /// The saved definition kind. A version-1 table has none, and the
+    /// original then takes -1 (0x43a6cd), kept here as `u16::MAX`.
     pub kind: u16,
     pub name: String,
+    /// The word a version-3 or later table adds; `None` before version 3,
+    /// where the original takes 0 (0x43a6f1).
     pub extra: Option<u32>,
 }
+/// A house's type table (`objt`), read as 1.91's reader 0x43a516 reads it.
+///
+/// The chunk reader 0x464ec1 passes the header's version, read as a
+/// signed little-endian word, and the data after the 12-byte header. The
+/// reader then takes one entry after another for as long as the GUID it
+/// reads is not zero (0x43a67e, 0x43a7f7). Each entry is:
+///
+/// - the GUID;
+/// - the two signatures, when the version is above 0 (0x43a68f);
+/// - the type ID, a 16-bit word;
+/// - the kind, a 16-bit word, when the version is above 1 (0x43a6ba);
+/// - the name, NUL-terminated and padded to an even offset (0x464b96);
+/// - one more 32-bit word when the version is 3 or more (0x43a6dd).
+///
+/// So the zero GUID ends the table, and any bytes after it are not read.
+/// A table that ends without one also ends, between two entries, as the
+/// clean-room house writer's tables do; the original reads on past the
+/// end of its buffer there (0x464970 has no bound).
+///
+/// Every entry is kept, in file order. The original checks no entry
+/// against another: each one sets its definition's ID (0x43a784), so a
+/// GUID's last entry decides its ID, and the lot's ID table is then rebuilt
+/// from the definitions in catalog order (0x43de14..0x43de89). An entry
+/// that repeats an earlier one's GUID and type ID changes nothing there,
+/// and is kept.
+///
+/// **Kept boundaries.** This parser refuses four tables the original reads:
+///
+/// - Entries that repeat a GUID with another type ID, or a type ID with
+///   another GUID. Which definition an ID names then depends on the
+///   GUID's last entry and on catalog order. The VM's type reader
+///   resolves that as the original does, but readers that map IDs in file
+///   order (`World::from_house` in sims-sim) do not. The check is on the
+///   GUIDs as stored: a house's GUID table (`GuidTable`), applied by the
+///   caller, can still make two of them one.
+///
+/// - A version of 0 or below (signed). Such a table has no signatures, and
+///   the original then flags a type changed by its definition alone
+///   (0x4575d2: word +0x12 is 2). The loader's change test compares the
+///   saved signatures, and there is no field to say a table has none.
+/// - A payload whose first byte is not zero. 0x464ec1 takes that byte as
+///   the byte order, and 0x464970/0x464885 then swap every number, but not
+///   the version. Every number here is read little-endian.
+/// - A header tag other than `tjbo`. The original does not check it.
+///
+/// No table of the Complete Collection reaches any of these: its 849
+/// `objt` chunks (798 in houses, 51 in family files) have byte order 0,
+/// version 2 or 3 and the tag, end with one zero GUID and repeat no GUID
+/// or type ID.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ObjectTypes {
     pub version: u32,
     pub entries: Vec<ObjectType>,
 }
 impl ObjectTypes {
+    /// Reads a type table; see [`ObjectTypes`].
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         let mut r = Reader::new(bytes);
+        if bytes.first().is_some_and(|&order| order != 0) {
+            return r.fail("byte-swapped objt tables are not supported");
+        }
         let version = header(&mut r, b"tjbo")?;
-        if !(2..=3).contains(&version) {
+        // 0x43a516 compares the version as a signed word.
+        let layout = version as i32;
+        if layout < 1 {
             return r.fail(format!("unsupported objt version {version}"));
         }
         let mut entries = Vec::new();
+        let (mut id_of, mut guid_of) = (BTreeMap::new(), BTreeMap::new());
         while r.remaining() != 0 {
             let guid = r.u32()?;
             if guid == 0 {
-                continue;
+                break;
             }
             let init_signature = r.u32()?;
             let main_signature = r.u32()?;
             let id = r.u16()?;
-            let kind = r.u16()?;
+            let kind = if layout >= 2 { r.u16()? } else { u16::MAX };
             let name = padded_string(&mut r)?;
-            let extra = if version == 3 { Some(r.u32()?) } else { None };
-            if entries.iter().any(|e: &ObjectType| e.id == id) {
-                return r.fail("duplicate object type id");
+            let extra = if layout >= 3 { Some(r.u32()?) } else { None };
+            // An entry may repeat an earlier one only in both GUID and ID.
+            if *id_of.entry(guid).or_insert(id) != id || *guid_of.entry(id).or_insert(guid) != guid
+            {
+                return r.fail("objt entry repeats a GUID or type ID without the other");
             }
             entries.push(ObjectType {
                 guid,
@@ -197,6 +261,148 @@ impl ObjectTypes {
             });
         }
         Ok(Self { version, entries })
+    }
+}
+
+#[cfg(test)]
+mod object_type_tests {
+    use super::*;
+
+    /// A type table: the header, then each entry as `version` lays it out
+    /// (0x43a516), then `tail`.
+    fn table(version: u32, entries: &[(u32, u16, &str)], tail: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![0; 4];
+        bytes.extend(version.to_le_bytes());
+        bytes.extend(b"tjbo");
+        let layout = version as i32;
+        for &(guid, id, name) in entries {
+            bytes.extend(guid.to_le_bytes());
+            bytes.extend(0x0101_0101u32.to_le_bytes());
+            bytes.extend(0x0202_0202u32.to_le_bytes());
+            bytes.extend(id.to_le_bytes());
+            if layout >= 2 {
+                bytes.extend(4u16.to_le_bytes());
+            }
+            bytes.extend(name.as_bytes());
+            bytes.push(0);
+            if !bytes.len().is_multiple_of(2) {
+                bytes.push(0);
+            }
+            if layout >= 3 {
+                bytes.extend(9u32.to_le_bytes());
+            }
+        }
+        bytes.extend(tail);
+        bytes
+    }
+
+    fn ids(types: &ObjectTypes) -> Vec<(u32, u16)> {
+        types.entries.iter().map(|e| (e.guid, e.id)).collect()
+    }
+
+    #[test]
+    fn a_zero_guid_ends_the_table() {
+        // What follows the zero GUID is not read (0x43a67e, 0x43a7f7),
+        // even bytes that would not read as an entry.
+        let mut tail = 0u32.to_le_bytes().to_vec();
+        tail.extend(table(3, &[(0x30, 3, "c")], &[])[12..].iter());
+        tail.extend([0xff; 3]);
+        let types = ObjectTypes::parse(&table(3, &[(0x10, 1, "a"), (0x20, 2, "bb")], &tail));
+        assert_eq!(ids(&types.unwrap()), [(0x10, 1), (0x20, 2)]);
+        // A zero GUID first is an empty table.
+        let types = ObjectTypes::parse(&table(2, &[], &[0, 0, 0, 0, 1, 2, 3])).unwrap();
+        assert!(types.entries.is_empty());
+    }
+
+    #[test]
+    fn a_table_without_a_zero_guid_ends_between_entries() {
+        // As the clean-room house writer's tables do.
+        let bytes = table(3, &[(0x10, 1, "a"), (0x20, 2, "bb")], &[]);
+        assert_eq!(
+            ids(&ObjectTypes::parse(&bytes).unwrap()),
+            [(0x10, 1), (0x20, 2)]
+        );
+        // Inside an entry, the end is an error.
+        let first = table(3, &[(0x10, 1, "a")], &[]).len();
+        for end in (13..first).chain(first + 1..bytes.len()) {
+            assert!(ObjectTypes::parse(&bytes[..end]).is_err(), "{end}");
+        }
+        assert_eq!(
+            ids(&ObjectTypes::parse(&bytes[..first]).unwrap()),
+            [(0x10, 1)]
+        );
+        assert!(ObjectTypes::parse(&bytes[..12]).unwrap().entries.is_empty());
+    }
+
+    #[test]
+    fn an_entry_may_repeat_both_its_guid_and_its_type_id() {
+        // Setting a definition's ID again (0x43a784) changes nothing.
+        let bytes = table(
+            2,
+            &[(0x10, 7, "a"), (0x20, 8, "b"), (0x10, 7, "a")],
+            &[0; 4],
+        );
+        let types = ObjectTypes::parse(&bytes).unwrap();
+        assert_eq!(ids(&types), [(0x10, 7), (0x20, 8), (0x10, 7)]);
+        // A GUID with another ID, or an ID with another GUID, is a kept
+        // boundary: what it names depends on catalog order.
+        for entries in [
+            &[(0x10, 7, "a"), (0x20, 7, "b")][..],
+            &[(0x10, 7, "a"), (0x10, 8, "a")],
+            &[(0x10, 7, "a"), (0x20, 7, "b"), (0x20, 8, "b")],
+        ] {
+            let error = ObjectTypes::parse(&table(2, entries, &[0; 4])).unwrap_err();
+            assert!(error.message.contains("without the other"), "{error:?}");
+        }
+    }
+
+    #[test]
+    fn each_version_reads_its_own_layout() {
+        let entry = |version| {
+            let types = ObjectTypes::parse(&table(version, &[(0x10, 7, "ab")], &[0; 4])).unwrap();
+            assert_eq!(types.version, version);
+            let e = types.entries.into_iter().next().unwrap();
+            assert_eq!(
+                (
+                    e.guid,
+                    e.init_signature,
+                    e.main_signature,
+                    e.id,
+                    e.name.as_str()
+                ),
+                (0x10, 0x0101_0101, 0x0202_0202, 7, "ab")
+            );
+            (e.kind, e.extra)
+        };
+        // Version 1 has no kind: -1 (0x43a6cd). Before version 3 there is
+        // no extra word (0x43a6f1).
+        assert_eq!(entry(1), (u16::MAX, None));
+        assert_eq!(entry(2), (4, None));
+        assert_eq!(entry(3), (4, Some(9)));
+        // Any later version reads as version 3 (0x43a6dd: `jl`).
+        assert_eq!(entry(4), (4, Some(9)));
+        assert_eq!(entry(i32::MAX as u32), (4, Some(9)));
+    }
+
+    #[test]
+    fn kept_boundaries_are_refused() {
+        // Versions 0 and below have no signatures (0x43a68f is signed).
+        for version in [0, u32::MAX, 0x8000_0000] {
+            let error = ObjectTypes::parse(&table(version, &[], &[0; 4])).unwrap_err();
+            assert!(
+                error.message.contains("unsupported objt version"),
+                "{error:?}"
+            );
+        }
+        // A nonzero first byte asks for swapped numbers (0x464ec1).
+        let mut swapped = table(2, &[], &[0; 4]);
+        swapped[0] = 1;
+        let error = ObjectTypes::parse(&swapped).unwrap_err();
+        assert!(error.message.contains("byte-swapped"), "{error:?}");
+        // The tag is checked.
+        let mut tag = table(2, &[], &[0; 4]);
+        tag[8] = b'x';
+        assert!(ObjectTypes::parse(&tag).is_err());
     }
 }
 

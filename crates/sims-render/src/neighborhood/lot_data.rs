@@ -269,12 +269,7 @@ pub(super) fn parse_lot_locations_table_with(
     max_bytes: Option<usize>,
 ) -> BTreeMap<u16, [i32; 2]> {
     let mut map = BTreeMap::new();
-    for entry in native_us_entries(table) {
-        let raw = if !entry.raw_text.is_empty() {
-            entry.raw_text.as_slice()
-        } else {
-            entry.text.as_bytes()
-        };
+    for raw in native_us_entries(table) {
         let nul_end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
         let cap_end = max_bytes.map_or(nul_end, |cap| nul_end.min(cap));
         let cstr = &raw[..cap_end];
@@ -341,12 +336,7 @@ pub fn parse_lot_zoning_table(table: &StringTable) -> LotZoningTable {
     const NATIVE_BUF_LIMIT: usize = 99;
     let mut rows = Vec::new();
     let mut first_zone = BTreeMap::new();
-    for entry in native_us_entries(table) {
-        let raw = if !entry.raw_text.is_empty() {
-            entry.raw_text.as_slice()
-        } else {
-            entry.text.as_bytes()
-        };
+    for raw in native_us_entries(table) {
         // Stop at the first NUL byte and at 99 bytes (0x424fb9: push 0x63).
         let nul_end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
         let cstr = &raw[..nul_end.min(NATIVE_BUF_LIMIT)];

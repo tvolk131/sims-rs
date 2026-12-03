@@ -4,7 +4,7 @@ use crate::inline_words::InlineWords;
 use crate::{
     Error, Result,
     field::Fields,
-    lot::{ObjectTypes, header},
+    lot::{ObjectType, ObjectTypes, header},
     reader::Reader,
 };
 use serde::{Deserialize, Serialize};
@@ -349,6 +349,7 @@ impl Objects {
             return r.fail("unsupported ObjM compression");
         }
         let mut f = Fields::new(&bytes[r.pos..], r.pos);
+        let saved_types = SavedTypes::new(types);
         let mut types_by_id = BTreeMap::new();
         let mut order = Vec::new();
         loop {
@@ -392,13 +393,9 @@ impl Objects {
             let type_id = *types_by_id
                 .get(&id)
                 .ok_or_else(|| Error::new(origin, format!("record ID {id} missing from table")))?;
-            let typ = types
-                .entries
-                .iter()
-                .find(|t| t.id == type_id)
-                .ok_or_else(|| {
-                    Error::new(origin, format!("missing saved object type {type_id}"))
-                })?;
+            let typ = saved_types
+                .get(type_id)
+                .map_err(|message| Error::new(origin, message))?;
             let result = (|| -> Result<Instance> {
                 let n = f.count(7)?;
                 let stack_capacity_bytes = f.i32()?;
@@ -537,6 +534,67 @@ impl Objects {
     }
 }
 
+/// The saved types object records name, by type ID, for [`Objects::parse`].
+///
+/// A record's kind decides how the rest of it reads, so its type must
+/// have one: a table before version 2 records none (0x43a6cd). The
+/// original reads the kind from the definition, which this layer does not
+/// have.
+///
+/// Each entry sets its GUID's definition's ID (0x43a784), so a GUID's last
+/// entry decides its ID, and an ID names the definition whose last entry
+/// gives it. When two GUIDs end on one ID, the original picks by catalog
+/// order (0x43de14..0x43de89), which needs the catalog. When a GUID's
+/// entries disagree on its kind, the kind is unknown. A record that names
+/// such an ID is refused. [`ObjectTypes::parse`] already refuses tables
+/// whose entries repeat a GUID or an ID without the other; this also
+/// covers tables built by hand.
+struct SavedTypes<'a> {
+    version: u32,
+    /// `None` when the ID is ambiguous without the catalog.
+    by_id: BTreeMap<u16, Option<&'a ObjectType>>,
+}
+
+impl<'a> SavedTypes<'a> {
+    fn new(types: &'a ObjectTypes) -> Self {
+        // Each GUID's last entry, and whether all its entries agree on kind.
+        let mut last = BTreeMap::<u32, (&ObjectType, bool)>::new();
+        for entry in &types.entries {
+            let agree = last
+                .get(&entry.guid)
+                .is_none_or(|&(earlier, agree)| agree && earlier.kind == entry.kind);
+            last.insert(entry.guid, (entry, agree));
+        }
+        let mut by_id = BTreeMap::new();
+        for (entry, agree) in last.into_values() {
+            by_id
+                .entry(entry.id)
+                .and_modify(|found| *found = None)
+                .or_insert(agree.then_some(entry));
+        }
+        Self {
+            version: types.version,
+            by_id,
+        }
+    }
+
+    fn get(&self, type_id: u16) -> std::result::Result<&'a ObjectType, String> {
+        if self.version < 2 {
+            return Err(format!(
+                "type table version {} records no kinds",
+                self.version
+            ));
+        }
+        match self.by_id.get(&type_id) {
+            None => Err(format!("missing saved object type {type_id}")),
+            Some(None) => Err(format!(
+                "saved object type {type_id} is ambiguous without the catalog"
+            )),
+            Some(Some(entry)) => Ok(entry),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -628,7 +686,10 @@ mod tests {
         types.extend(7u16.to_le_bytes());
         types.extend(4u16.to_le_bytes());
         types.extend(b"Chair\0");
-        let types = ObjectTypes::parse(&types)?;
+        objects_with(&ObjectTypes::parse(&types)?, records)
+    }
+
+    fn objects_with(types: &ObjectTypes, records: &[Vec<u8>]) -> Result<Objects> {
         let mut bytes = header(b"MjbO", 0x45);
         bytes.push(1);
         let mut table = Writer::default();
@@ -642,7 +703,7 @@ mod tests {
             bytes.extend(end.to_le_bytes());
             bytes.extend(record);
         }
-        Objects::parse(&bytes, &types, |_| Some(false))
+        Objects::parse(&bytes, types, |_| Some(false))
     }
 
     #[test]
@@ -665,5 +726,69 @@ mod tests {
         let mut short = record(1, Some(0x0002_0005), 0);
         short.truncate(8);
         assert!(objects(&[short]).is_err());
+    }
+
+    fn saved_types(version: u32, entries: &[(u32, u16, u16)]) -> ObjectTypes {
+        ObjectTypes {
+            version,
+            entries: entries
+                .iter()
+                .map(|&(guid, id, kind)| ObjectType {
+                    guid,
+                    init_signature: 0,
+                    main_signature: 0,
+                    id,
+                    kind,
+                    name: String::new(),
+                    extra: None,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_type_id_names_the_definition_whose_last_entry_gives_it() {
+        let guid = |types: &ObjectTypes| {
+            objects_with(types, &[record(1, None, 0)]).map(|o| o.instances[&1].guid)
+        };
+        let ambiguous = |result: Result<u32>| {
+            let error = result.unwrap_err();
+            assert!(error.message.contains("ambiguous"), "{error:?}");
+        };
+        // The same definition twice: the record reads.
+        assert_eq!(
+            guid(&saved_types(2, &[(0x10, 7, 4), (0x10, 7, 4)])).unwrap(),
+            0x10
+        );
+        // A repeat of another type ID does not matter.
+        let other = saved_types(2, &[(0x20, 9, 4), (0x10, 7, 4), (0x30, 9, 4)]);
+        assert_eq!(guid(&other).unwrap(), 0x10);
+        // A GUID's last entry decides its ID (0x43a784): the second
+        // definition moved on to 8, so 7 names the first alone.
+        let moved = saved_types(2, &[(0x10, 7, 4), (0x20, 7, 4), (0x20, 8, 4)]);
+        assert_eq!(guid(&moved).unwrap(), 0x10);
+        // The only definition moved on to 8, so nothing has 7.
+        let gone = saved_types(2, &[(0x10, 7, 4), (0x10, 7, 4), (0x10, 8, 4)]);
+        let error = guid(&gone).unwrap_err();
+        assert!(
+            error.message.contains("missing saved object type 7"),
+            "{error:?}"
+        );
+        // Two definitions end on 7: the original picks by catalog order,
+        // which this layer does not have (0x43de14..0x43de89).
+        ambiguous(guid(&saved_types(2, &[(0x10, 7, 4), (0x20, 7, 4)])));
+        // One definition with two kinds.
+        ambiguous(guid(&saved_types(2, &[(0x10, 7, 4), (0x10, 7, 2)])));
+    }
+
+    #[test]
+    fn a_type_table_without_kinds_reads_no_records() {
+        // Version 1 records no kinds (0x43a6cd), and the kind decides how
+        // a record reads.
+        let types = saved_types(1, &[(0x10, 7, u16::MAX)]);
+        let error = objects_with(&types, &[record(1, None, 0)]).unwrap_err();
+        assert!(error.message.contains("records no kinds"), "{error:?}");
+        // With no records there is nothing to read.
+        assert!(objects_with(&types, &[]).unwrap().instances.is_empty());
     }
 }

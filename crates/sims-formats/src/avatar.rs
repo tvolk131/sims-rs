@@ -72,6 +72,18 @@ pub fn read_bcf(data: &[u8]) -> Result<Catalog> {
         appearances,
     })
 }
+/// Reads one BCF skeleton.
+///
+/// Bone names are compared exactly, case included, as 1.91 compares them.
+/// Each bone added to a skeleton (0x599028) is filed under its name's
+/// number (0x599042 → 0x59875c), and that number comes from a table whose
+/// key comparison (0x59b536 → 0x431726) checks the length, then the bytes.
+/// So names that differ only in case are two bones with two numbers.
+///
+/// A name that repeats exactly is refused. In 1.91 the later bone takes the
+/// name's slot (0x599071), so a lookup by name finds the later one, while
+/// [`Bone`] lookups here (`rig::bone` in sims-people) find the first. No
+/// skeleton of the Complete Collection repeats a name, in any case.
 pub(crate) fn read_skeleton(r: &mut Reader<'_>) -> Result<Skeleton> {
     let name = string(r)?;
     let n = r.u32()? as usize;
@@ -83,7 +95,7 @@ pub(crate) fn read_skeleton(r: &mut Reader<'_>) -> Result<Skeleton> {
     let mut names = BTreeSet::new();
     for _ in 0..n {
         let name = string(r)?;
-        if name.is_empty() || !names.insert(name.to_ascii_lowercase()) {
+        if name.is_empty() || !names.insert(name.clone()) {
             return r.fail("empty or duplicate bone name");
         }
         parents.push(string(r)?);
