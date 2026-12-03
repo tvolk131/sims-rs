@@ -8338,8 +8338,187 @@ through their public interfaces only; the simulation never depends on it.
     - `sims-ui` taking the host's language (#716) and the version-5 `SLOT`
       fields (#717);
     - the rustdoc sweep of `sims-vm`.
+- **Done (Batch 57 — Workspace Modularization, the 1.91 `unverified` Sweep and Workspace Rustdoc Complete: `SLOT` Version 5 & HUD Language, `sims-ui` `shop.rs` Split, `sims-vm` Sweep Batch 4, People Split Light & Content Type-Table Check, Host Language & Pie Keys, Render Word-20 `SLOT` Guard, and Rustdoc Clean-Sweep Batch 3c, #721–#723, #725–#728):**
+  - **Milestones (checked on `78727183c`):**
+    - **Workspace modularization is complete** (#722). `crates/` holds
+      815,838 lines of `.rs` across the 14 crates. The only file of 2,000
+      lines or more is `sims-antics`' `v2/lower/object/expand.rs` (2,336,
+      the one function `lower_object_with`), which stays by decision. The
+      next largest is `sims-game/src/neighborhood/mod.rs` (1,993).
+    - **The 1.91 `unverified` sweep is complete** (#723). `sims-vm/src`
+      holds no such marker. `grep -rni unverified crates/*/src` finds 7
+      lines, none of them an open parity marker:
+      - 2 in `sims-antics` are lint terminology (a fix the lint has not
+        verified);
+      - 5 are scoped caveats: a run-time check of the audio player
+        (`sims-audio/src/player.rs:195`) and float-precision bounds
+        (`sims-core/src/float.rs:570,619,621`,
+        `sims-sim/src/head.rs:34`).
+    - **Workspace rustdoc is clean** (#726). With
+      `RUSTDOCFLAGS="-D warnings"`, `cargo doc --workspace --no-deps`
+      passes, both public and with `--document-private-items`.
+  - **`SLOT` version 5 and the HUD's language (#721, `ec686f0f0`,
+    `docs/decisions/20261202-formats-slot-v5-and-ui-hud-language.md`):**
+    - `Slots::parse` reads the proximity group from version 5 (proximities,
+      maximum size and the word after it), with a 54-byte stride where it
+      read 34 bytes. The new `Slot::container_flags` returns that word.
+    - `sims-antics` keeps in step: `encode_slot` writes the group from
+      version 5, and `lift_slot`'s stride is `4 => 34, 5 | 6 => 54`. The
+      lift stride is checked by inspection only.
+    - No installed `SLOT` is version 5; installed versions are 4 and 6–10.
+    - `Controls` gains `language` (US English by default), and the
+      personality rows draw with it (`0x5213aa`).
+    - Tests:
+      - `slot_version_5_reads_the_proximities_maximum_size_and_container_flags`;
+      - `slot_versions_offsets_and_truncations`, updated;
+      - `the_panel_draws_personality_labels_in_the_controls_language`.
+  - **`sims-ui`'s `shop.rs` split (#722, `df5fc9b56`,
+    `docs/decisions/20261202-modularize-sims-ui-shop.md`):** code movement
+    only.
+    - 2,136 lines became a 139-line root plus seven private modules:
+      `model` (317), `strings` (217), `state` (236), `layout` (287), `input`
+      (208), `draw` (550) and `paint` (275).
+    - A token check finds every original token, and all 53 string and char
+      literals are byte-identical. Each of the 13 `pub(super)` raises is
+      needed.
+    - `sims-ui`: 321 unit and 121 integration tests pass, 1 ignored.
+    - It reopens only if a module grows past about 800 lines.
+  - **`sims-vm` sweep batch 4, the last (#723, `e5a41cd06`,
+    `docs/decisions/20261202-sims-vm-batch-4-final-191-parity.md`):** the
+    last 20 markers are resolved, each row Verified or Kept, mostly
+    against the disassembly and through static sweeps that follow direct
+    calls, and virtual calls only where the vtable was known. Every strict pin stays bit-exact. Two fixes:
+    - **F1, definition word 20 of 0 names no `SLOT` (`0x431afb`).**
+      `program/lookup.rs` `slot_chunk` serves `Program::slots`,
+      `Program::containers` and `routing_slot`, and `head_slot_flag` drops
+      its own check. Three installed files have such a definition beside a
+      `SLOT` 0 holding two container entries (none a person). Test: `a_definition_whose_word_20_is_0_has_no_slots`.
+    - **F2, a layer binds only motions whose bone the skeleton has**
+      (`0x597b41..0x597bb4`, `0x597b7a`), through `Clip::binds`. Timed
+      events dispatch from bound motions only. Tests:
+      - `a_clip_binds_only_a_motion_whose_bone_the_skeleton_has`;
+      - `only_a_bound_motions_timed_events_are_handled`;
+      - `only_a_bound_motions_events_are_reached`.
+    - Kept rows are listed under Follow-ups. F3 (#718's
+      `Interpreter::read_types` doc) was not touched.
+  - **People split light and the content type-table check (#725,
+    `860e76632`,
+    `docs/decisions/20261202-people-split-light-and-content-gtab-check.md`):**
+    - `sims_people::lot::view::split_light` reads the cell's segment byte
+      (byte 0 of an 8- or 14-byte wall cell) and calls
+      `sims_render::lot::first_half_holds` (`0x4675ab`), so people and
+      floors share one rule. Test:
+      `a_person_on_a_lost_diagonal_tile_takes_the_second_half_at_odd_turns`.
+    - `translate_types` refuses a table in which one GUID, after the
+      file's `Gtab` translation, has two type IDs (`0x43a6fb`,
+      `0x43a784`). Both `House::load` and the family import use it, and
+      the import checks both `objt` #0 and the first `objt` in file order.
+    - With the install: 849 type tables (10 in files with a `Gtab` #1) and
+      every `UserData` house (597 load; none of the 51 refused is refused
+      for a conflict) show no conflict.
+    - Tests: `a_translation_that_names_a_guid_by_two_ids_is_refused` and
+      `a_guid_table_that_names_a_guid_by_two_type_ids_is_refused` (house
+      and import).
+    - The ratchet does not move: no shipped house has a lost-diagonal cell.
+  - **Host language and the keys an open pie takes (#727, `68b7429aa`,
+    `docs/decisions/20261202-sims-game-language-and-pie-keys.md`):**
+    - `Hud::draw_for_lot_at_with_selection` sets `controls.language` from
+      `Hud::language`. The byte is still US English, so nothing draws
+      differently. Test: `the_hud_draws_the_panel_in_its_language`.
+    - #716's co-op Space and outsider cases are now tested:
+      `coop_space_centres_once_its_selection_applies` and
+      `space_and_n_leave_an_outsider_selected`.
+    - **An open pie takes every key** (`0x5dab4b`, `0x5d6f87..0x5d6ffe`,
+      `0x5da97f..0x5da99c`, `0x5eb332`, `0x5eb2de`). The lot's key down,
+      character and key up handlers never run while a pie is open.
+      - `pie_has_the_keyboard`: once Tab and Space have gone to the pie,
+        `App::key` returns for every key, so no lot hotkey runs, nor the
+        port-only Ctrl+S, Ctrl+L, Ctrl+T, Ctrl+H, F7, F8 and F9. F6 /
+        Ctrl+M (the co-op lobby, decided before `App::key`) is unchanged,
+        and Escape still reaches the pie.
+      - `App::release_lot_key` leaves the count alone.
+      - Ctrl+Shift+C does not open the cheat console; an open console
+        still closes with it.
+      - Test: `an_open_pie_keeps_every_other_key_from_the_lot`.
+    - **The pie's Space plays no click.** `Game::cycle_next_sim` selects
+      through `Game::step_next_sim` (`0x445501`), as the Live tool's Space
+      does. `UI_click` plays only at `0x4cfa51` and `0x5e48ef`. Test:
+      `the_pie_space_selects_the_next_sim_without_a_click`.
+    - The 28 ratchet scenes are byte-identical.
+  - **`sims-render`'s word-20 `SLOT` guard (#728, `9e5843626`,
+    `docs/decisions/20261202-sims-render-word20-slot-and-doc-sync.md`):**
+    - `container_slots` (`assets/decode.rs`), the crate's one `SLOT` chunk
+      lookup, gives no slots when definition word 20 is 0 (`0x431afb`).
+      Test: `a_definition_whose_word_20_is_0_has_no_container_slots`.
+    - `first_half_holds`' doc now says `split_light` agrees with it on
+      every cell (after #725).
+    - Audit, no change: `sims-render` reads only a `SLOT` entry's kind,
+      offset and height, so the version conversions do not touch it.
+  - **Rustdoc clean sweep batch 3c (#726, `78727183c`):** comment lines
+    only in 43 `sims-vm` files, with no ADR. `sims-vm`, the last crate,
+    goes from 53 public and 78 private-item warnings to 0. One doc fix: a
+    link to a method that does not exist.
+  - **Batch 56 follow-ups closed:**
+    - `shop.rs` (#722);
+    - `sims-ui` taking the host's language: `Controls::language` (#721),
+      set by the host (#727);
+    - the version-5 `SLOT` fields (#717's, fixed by #721);
+    - `sims-vm`'s fourth batch of markers (#723) and its rustdoc sweep
+      (#726);
+    - definition word 20 of 0 outside the selection (#717), in `sims-vm`
+      (#723) and `sims-render` (#728);
+    - `Clip::binds` in Animate Sim (#713, #718), by #723's F2;
+    - `split_light`'s parity rule (#710), by #725;
+    - #718's F7, a type table its `Gtab` makes name one GUID by two IDs,
+      by #725;
+    - #716's co-op Space and outsider tests, its pie Space click and the
+      other keys an open pie takes (#727).
+
+    Within the batch, #727 closes #721's host-language residual, and #728
+    closes #723's `sims-render` word-20 gap and #725's
+    `first_half_holds` doc.
+  - **Follow-ups:** see Next and the ADRs' residuals. Among others:
+    - `sims-vm`'s `SLOT` conversions (#721):
+      - below version 10, 1.91 shifts the proximities left by 4 and scales
+        the gradient by 0.0625 (`0x46e28b..0x46e2b0`);
+      - below version 9, it takes the facing from the flag bits
+        (`0x46e254..0x46e274`).
+
+      `program/loading.rs` drops the version, and `route_slot` copies the
+      stored proximities, so a stored 2 stays 2 where 1.91 uses 32. That
+      may matter for routing. Also open:
+      - the pre-version-5 defaults (1.91 uses proximities 16 and maximum
+        size 0; the port uses 0 and 100);
+      - `selection.rs`'s stale comment on version-5 flags.
+    - `sims-formats`: `Slots::parse` refuses versions 3 and below and a
+      chunk with a non-finite gradient or offset, which 1.91 reads. No
+      installed `SLOT` is below version 4, and the installs were not
+      scanned for non-finite geometry (#728).
+    - The motive read's rounding (`0x453d88`) and new objects' footprints
+      (`0x431aaf`), which would move the strict pins (#711).
+    - #723's kept rows:
+      - the tick budget, which 1.91 recomputes at each registration;
+      - the modal pie with a message waiting;
+      - the idle backlog's batching;
+      - trig precision in the stop-walk and the sidestep;
+      - the body's flag-8 path;
+      - the pose's bones and the draw bounds' +0x109;
+      - the climb's word 14 write, a person or graphic-less object in the
+        head slot, and the scale matrix's readers;
+      - what a removed person's last reset runs;
+      - binding when the skeleton lookup fails;
+      - snapshots from before the batch keeping their `bound`.
+    - #727: Z and F11 with a pie open (`0x40760d(0xd8, 0)`), the pie's
+      held-key repeats, and signal 0xe4's handlers, checked only for a
+      direct `UI_click`. The language is US English only, and
+      `JobLayout::for_language` and the other language-dependent pieces
+      still take US English (#721).
+    - #725:
+      - the parser's refusal of an ID with two stored GUIDs;
+      - `House::load`'s first `objt` against the import's `objt` #0;
+      - F7's other gaps.
 - **Next (in flight, in order of player impact):**
-  - **Closed parity waves (Batches 46–56):**
+  - **Closed parity waves (Batches 46–57):**
     - **1.91 VM→UI parity audit:** **100% complete** across all 79 `cWin*` /
       `cTSWin*` RTTI window classes (#601–#617) and all 16 `cTSOptions`
       controls (#618).
@@ -8393,6 +8572,13 @@ through their public interfaces only; the simulation never depends on it.
       core (#710), content / people (#713) and formats / render (#718)
       residuals, `.antics` v2.23 (#704) and v2.24 (#709), and rustdoc
       clean-sweep batches 1–3b (#712, #714, #715, #719): all landed.
+    - **Batch 57:** workspace modularization complete with `sims-ui`'s
+      `shop.rs` split (#722); the 1.91 `unverified` sweep complete with
+      `sims-vm` batch 4 (#723); workspace-wide zero-warning rustdoc with
+      batch 3c (#726); `SLOT` version 5 and the HUD's language (#721),
+      people split light and the type-table check (#725), the host's
+      language and an open pie's keys (#727), and `sims-render`'s word-20
+      `SLOT` guard (#728): all landed.
   - **Active / queued waves:**
     - **Track 8 — `.antics` Milestone 4, purity pass** (landed, Batch 54,
       #671): the `direct_temp_access` and `raw_stack_obj` lints, the
@@ -8405,8 +8591,10 @@ through their public interfaces only; the simulation never depends on it.
     - **Final core-engine modularization waves** (landed, Batch 54, #666,
       #667, #668): #684 and #698 then took `sims-ui`'s `thumbnail.rs` from
       1,557 to 2,692 lines, and #702 split it (Batch 56). #708 then took
-      `sims-ui`'s `shop.rs` from 1,906 to 2,136 lines, now the one
-      multi-function file of 2,000 lines or more.
+      `sims-ui`'s `shop.rs` from 1,906 to 2,136 lines, and #722 split it
+      (Batch 57). With that the workspace modularization is complete: the
+      one file of 2,000 lines or more is `expand.rs`, a single function
+      (see the next item).
     - **`sims-antics` modularization** (complete, Batches 54–55):
       `decompile.rs` (#675), `verify` (#676), the test runner and tests
       (#679), and the binary, `structure_lift`, `parser` and `lower` (#680)
@@ -8421,8 +8609,9 @@ through their public interfaces only; the simulation never depends on it.
       (#638, #672), parsed `TTAB` versions 0–6 and marked the legacy
       audit's closed entries (#672), and verified the sprite pick bounds
       (#670). Still open: queued and error sounds; the cancel-cross latch;
-      uncatalogued icons; the other keys the original swallows while a pie
-      runs (unverified); the visitor held-family P2 (needs `game +0x10`);
+      uncatalogued icons; Z and F11 with a pie open and the pie's held-key
+      repeats (#727 found that an open pie takes every other key, and
+      ported that); the visitor held-family P2 (needs `game +0x10`);
       the sparse-registry P3; and the person/door class-cast equivalence.
       The two 20261115 route ADRs stay as dated records.
     - **VM parity residuals (#653):** #673 closed build-over-door removal
@@ -8443,31 +8632,50 @@ through their public interfaces only; the simulation never depends on it.
       the plan; multi-level portal groups' history cells; Buy Mode's
       per-tile test of non-portal groups; Redo of a record left off the
       lot; and mixed plans.
-    - **1.91 sweep residuals (Batch 56):**
-      - `sims-vm`: the fourth batch of `unverified` markers, then its
-        rustdoc sweep, the last crate's. Kept because they would move the
-        strict pins: the motive read's rounding (`0x453d88`) and new
-        objects' footprints (`0x431aaf`) (#711). Also the pop hook at a
-        synchronous run's normal end and marks in the frame count (#711);
-        the day's `FAMh` record, a room's kept rectangles, when the motive
-        curves are read and definition word 20 of 0 outside the selection
-        (#717); `Interpreter::read_types`' doc and `Clip::binds` in
-        Animate Sim (#713, #718).
-      - `sims-formats`: the version-5 `SLOT` fields (#717); version-0 and
-        byte-swapped type tables, the refusals that need the catalog, and
-        bone parents linked as they are added (#718).
-      - `sims-ui`: the host's language (#716); the latched press of the
-        personality rows and house labels, and language 0x13's list move
-        at `0x519d6c` (#708); measuring the pet dialog at open (#716).
+    - **1.91 sweep residuals (Batches 56–57):** the `unverified` sweep
+      itself is complete (#723), and so is the rustdoc sweep (#726).
+      - `sims-vm`:
+        - Kept because they would move the strict pins: the motive read's
+          rounding (`0x453d88`) and new objects' footprints (`0x431aaf`)
+          (#711).
+        - The pop hook at a synchronous run's normal end and marks in the
+          frame count (#711).
+        - The day's `FAMh` record, a room's kept rectangles and when the
+          motive curves are read (#717).
+        - `Interpreter::read_types`' doc (#718; #723 left its F3
+          untouched).
+        - #723's kept rows: the tick budget; the modal pie with a message
+          waiting; the idle backlog's batching; trig precision; the body's
+          flag-8 path; the pose's bones and +0x109; the climb's word 14
+          write; the head slot's person or graphic-less object; the scale
+          matrix's readers; a removed person's last reset; binding when the
+          skeleton lookup fails.
+        - The `SLOT` conversions below versions 10 and 9 (`route_slot`
+          keeps a stored proximity 2 where 1.91 uses 32), the
+          pre-version-5 defaults and `selection.rs`'s stale version-5
+          comment (#721).
+      - `sims-formats`: version-0 and byte-swapped type tables, the
+        refusals that need the catalog, and bone parents linked as they are
+        added (#718); `Slots::parse`'s refusal of versions 3 and below and
+        of non-finite geometry (#728).
+      - `sims-content` (#725): the parser's refusal of an ID with two
+        stored GUIDs; `House::load`'s first `objt` against the import's
+        `objt` #0; F7's other gaps.
+      - `sims-ui`: the latched press of the personality rows and house
+        labels, and language 0x13's list move at `0x519d6c` (#708);
+        measuring the pet dialog at open (#716); `JobLayout::for_language`
+        and the other language-dependent pieces, still US English (#721).
       - `sims-game`: the ground point's tile search (`0x4a955d`, #707);
-        the pie's Space click, `q s t v`, and signal 0xe4's gate (#716).
+        `q s t v` and signal 0xe4's gate (#716); Z and F11 with a pie open
+        (`0x40760d(0xd8, 0)`), the pie's held-key repeats, and signal 0xe4's
+        handlers checked only for a direct `UI_click` (#727).
       - The ratchet (#705): the redraw-region history (log `[view+0x88]`
         with each capture and model the back buffer), the pointed object
         recorded with each capture, and recorded frames for the 08:16 and
         `near-r2-0805` scenes.
-      - `sims-render` / `sims-people` / `sims-core` (#710): `split_light`'s
-        parity rule, `Ext::atan2` and the unrounded 64-bit uses, and
-        `Depth::point` above level 1 for the build preview.
+      - `sims-render` / `sims-people` / `sims-core` (#710): `Ext::atan2`
+        and the unrounded 64-bit uses, and `Depth::point` above level 1
+        for the build preview. (#725 closed `split_light`'s parity rule.)
       - `sims-audio` (#703): a patch queued on a preloaded voice and
         downloads' module order. `sims-sim` (#703): `BoundSlot` provenance,
         which needs a `Saved` format bump.
@@ -8754,7 +8962,9 @@ through their public interfaces only; the simulation never depends on it.
         Job tab via `help_stays_open`.)
       - the tall-script language tables (`0x52f418`) are data only; the
         port has no language setting for the panel (#562; #716 keeps the
-        language byte in `Hud::language`, US English only);
+        language byte in `Hud::language`, and since #727 the host hands it
+        to the draw as `Controls::language`, which the personality rows
+        read (#721); US English only);
     - Relationships card double-click (`0x528bbf` → `0x434ced(1)`)
       camera centering on on-lot neighbors (#583; Batch 42, #583, closed
       Relationships card balloons and Interests panel balloons);
