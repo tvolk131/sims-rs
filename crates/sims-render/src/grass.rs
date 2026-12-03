@@ -572,10 +572,11 @@ impl Grass {
             for y in 0..ARRAY_SIZE {
                 let mut s = [at(x, y + 1), at(x, y), at(x + 1, y), at(x + 1, y + 1)];
                 // A wall along the tile's far edge in the view darkens the
-                // two corners on it (0x4a4b9e).
+                // two corners on it (0x4a4b9e): the view record's north
+                // edge (0x4a4b85 -> 0x467690, read at 0x4a4b94).
                 let [lx, ly] = camera.unrotate_tile([x, y]);
                 let bits = lot.levels[0].walls[Lot::cell(lx as usize, ly as usize)].segments;
-                if rotate_bits(bits, rotation) & lot::NORTH != 0 {
+                if lot::view_segments(bits, rotation) & lot::NORTH != 0 {
                     for c in &mut s[1..3] {
                         *c = (i32::from(*c) + WALL_SHADE).min(MAX_SHADE) as u8;
                     }
@@ -868,21 +869,6 @@ pub(crate) fn packed_palette(ground: Ground) -> &'static PackedPalette {
         }
         out
     })
-}
-
-/// Wall bits as the view sees them (the original's table at 0x6f4670):
-/// the four edges turn with the camera; the diagonals swap on odd turns.
-fn rotate_bits(bits: u8, rotation: u8) -> u8 {
-    let r = u32::from(rotation & 3);
-    let edges = bits & 15;
-    let edges = ((u32::from(edges) << r) | (u32::from(edges) >> (4 - r))) as u8 & 15;
-    let diagonals = bits & 0x30;
-    let diagonals = if r & 1 == 0 || diagonals == 0 || diagonals == 0x30 {
-        diagonals
-    } else {
-        diagonals ^ 0x30
-    };
-    edges | diagonals
 }
 
 /// One four-pixel column of a tile: its screen position, its row count,
@@ -1630,16 +1616,6 @@ mod tests {
         });
         assert_eq!(packed[0].1[0], crate::canvas::pack_rgb(widen(rows[0].1[0])));
         assert_ne!(column.rows().next(), rows.first().copied());
-    }
-
-    #[test]
-    fn walls_turn_with_the_camera() {
-        assert_eq!(rotate_bits(lot::WEST, 1), lot::NORTH);
-        assert_eq!(rotate_bits(lot::SOUTH, 1), lot::WEST);
-        assert_eq!(rotate_bits(lot::DESCENDING, 1), lot::ASCENDING);
-        assert_eq!(rotate_bits(lot::DESCENDING, 2), lot::DESCENDING);
-        assert_eq!(rotate_bits(lot::EAST, 3), lot::NORTH);
-        assert_eq!(rotate_bits(0x30, 1), 0x30);
     }
 
     #[test]

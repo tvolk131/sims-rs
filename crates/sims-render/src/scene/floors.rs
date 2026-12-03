@@ -75,7 +75,14 @@ impl<'a> Painter<'a> {
                 // (`0x4af4a7`) or holds no diagonal (`0x4afae4..0x4afaef`)
                 // takes the whole-tile path `0x4aff8d`, even with floor
                 // `SPLIT_FLOOR`, whose sprite lookup (`0x4c6383`) finds none.
-                let split = wall.segments & (lot::ASCENDING | lot::DESCENDING) != 0;
+                // The diagonal tests read the view record (0x4af4d5 ->
+                // 0x467690), which keeps an ascending wall at rotations 1
+                // to 3 only when it is the cell's sole segment
+                // (`lot::view_segments`, 0x53be39..0x53be4b). With one
+                // diagonal it is the lot's own, turned, so the halves stay
+                // the lot frame's.
+                let record = lot::view_segments(wall.segments, self.camera.rotation);
+                let split = record & (lot::ASCENDING | lot::DESCENDING) != 0;
                 let halves = if split {
                     let [a, b] = wall.split_floors();
                     if a == 0 && b == 0 {

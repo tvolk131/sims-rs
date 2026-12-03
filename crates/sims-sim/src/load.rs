@@ -34,7 +34,14 @@ pub fn read_type_attributes(records: &mut [TypeAttributes], saved: &Tatt) {
 pub struct Context {
     /// Global 15: the game-context mode byte, sign-extended.
     pub mode: i8,
-    /// Global 25, kept from before the load.
+    /// Global 25 as the load starts. 1.91 builds a new simulator for every
+    /// lot it loads, from the neighborhood or on a trip (0x415cc0 ->
+    /// 0x46cdc6), whose init (0x46ceb9) zeroes global 25 (`[sim+0x42]`,
+    /// 0x46cf37); the SIMI reader keeps that 0 across its read of the
+    /// saved words (0x46cff4, 0x46d00c). So nothing carries a lot's
+    /// global 25 into the next load, and the original's value is always
+    /// [`Context::COMPLETE_COLLECTION`]'s 0. Another value is only for a
+    /// host or test that wants one.
     pub global25: i16,
     /// Global 30: free will.
     pub free_will: u8,
@@ -63,9 +70,10 @@ impl Context {
     ///
     /// Global 25 and free will, checked against the 1.91 code:
     /// - The SIMI reader (0x46cfb3) keeps global 25 (simulator +0x42)
-    ///   across the read of the saved words (0x46cff4, 0x46d00c). The lot
-    ///   load makes a new simulator (0x415cc0, then 0x46ceb9 zeroes its
-    ///   globals) before that read. So on a first load global 25 is 0.
+    ///   across the read of the saved words (0x46cff4, 0x46d00c). Every
+    ///   lot load, trips included, makes a new simulator first (0x415cc0,
+    ///   then 0x46ceb9 zeroes global 25 at 0x46cf37). So every load starts
+    ///   with global 25 at 0, whatever the lot before it held.
     /// - The only setter of global 25 by number is an interface command
     ///   (0x4f97dc), which sets or clears its mask 0x2 by the command's
     ///   value (0x4f97e9, 0x4f97f0) while a lot is open.

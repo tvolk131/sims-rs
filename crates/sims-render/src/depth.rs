@@ -348,9 +348,19 @@ impl Depth {
     /// 65535 (0x49b56d) over the range 0..1 (0x5ce2ae), which this is on
     /// level 1.
     ///
-    /// **Kept:** above level 1 the original offsets the model
-    /// (0x5922d2..0x592394), about −993 a floor, where `level` here adds
-    /// the lot's −967; the only caller places people on level 1.
+    /// **Kept:** above level 1, `level` adds the lot's per-level depth,
+    /// −967 a floor (`LEVEL_DEPTH`, as [`Depth::anchor`] adds it). 1.91
+    /// instead moves a person's model by (level − 1) times its view's
+    /// level offset before projecting it (0x5922d2..0x592394: the floats
+    /// at the view's +0x170 − 12·zoom, (0.5, 9.300511, 0.5) units, turned
+    /// by −rotation at 0x5c3a20 and added at 0x59237b..0x592391): half a
+    /// unit nearer on both view axes and 9.300511 units up, which this map
+    /// puts at −993.25 a floor at every zoom. No caller asks this for a
+    /// person above level 1: `sims_people`'s person depth passes level 1
+    /// with its own lift. The build preview's roof and corner vertices
+    /// (`build_preview::roof_layer`, `build_preview::lot_geometry`) pass
+    /// their level and take the lot's −967; how 1.91 places those is not
+    /// traced here.
     pub fn point(&self, [x, y]: [f32; 2], elevation: f32, level: i32) -> f32 {
         let rows = f64::from(x + y) * f64::from(4i32 << self.zoom) / 16.0;
         let top = f64::from(SCALE - 12.5);
@@ -373,10 +383,22 @@ impl Depth {
     /// [view+0x54]+0xa8, 0x4a98db..0x4a9900): the same affine map on
     /// level 1.
     ///
-    /// **Kept** (sims-game's pick): on level 2 the original classifies by
-    /// the height against 9.300511 (0x4b07b3), takes 8/3 fine off
-    /// (0x4a990a), and falls back to its geometric path where the level
-    /// is not the view's (0x4a99b1, 0x4a99f9).
+    /// That one map is the original's whole unprojection, whatever the
+    /// level: it never unprojects on another level's terms. The level
+    /// comes after, from the point found on level 1: 0x4b07b3 compares its
+    /// height above the terrain under it with the view's level offset
+    /// (9.300511 units; twice that or more is level 3, once level 2); on
+    /// level 2 only, 0x4a990a takes the offset's sideways half unit, 8/3
+    /// fine, off each view axis (0x4a9913..0x4a99a1); and the position
+    /// counts only when that level is the view's (0x4a99b1) and its tile
+    /// is not on the lot's outer ring (0x4a99c2, 0x422632), else the pick
+    /// falls back to the point on the view's floor (0x4a99f9). Those
+    /// steps are the caller's (`sims_game`'s pick, with `level` 1).
+    ///
+    /// **Kept:** `level` above 1 inverts this port's own per-level depth
+    /// and floor height (−967 and the zoom's floor height a level, as
+    /// [`Depth::anchor`] and [`Depth::point`] add them), which the
+    /// original has no counterpart for.
     pub fn unproject(
         &self,
         camera: &Camera,

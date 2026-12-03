@@ -24,15 +24,18 @@
 //! The game runs the x87 FPU at 24-bit precision, so every add, subtract,
 //! multiply, divide and square root rounds to single precision
 //! ([`Ext::single`]). The arc tangent, sine and cosine are not rounded by
-//! that control. The original runs `FPATAN`, `FSIN` and `FCOS` (the C
-//! runtime's `sin` is 0x636de4 and its `cos` 0x637154), which keep a
-//! 64-bit significand. Here they come from libm in double precision
-//! ([`Ext::atan2`], [`Ext::cos`], [`Ext::sin`]). The results are not
-//! always stored at once: the arc tangent at 0x5906e9, for one, is divided
-//! (0x5906f7) before anything is rounded to a float. So matching bits is
-//! not proven for every input; this is an open approximation, and
-//! `sims_core` owns it. Each function below follows the original's
-//! order of operations, instruction by instruction.
+//! that control. The original runs `FPATAN`, `FSIN` and `FCOS` inline,
+//! keeping a 64-bit significand, or through the C runtime's `sin`
+//! (0x636de4) and `cos` (0x637154), which return a double. Here they come
+//! from libm in double precision ([`Ext::atan2`], [`Ext::cos`],
+//! [`Ext::sin`]). The sines and cosines below are rounded to a float at
+//! once, and for every angle of magnitude 32768 or less that float is the
+//! FPU's but one (checked exhaustively, see [`Ext::cos`]); a saved
+//! direction is not bounded, so a corrupt or huge one is **unverified**. The arc tangents are not: the one at
+//! 0x5906e9, for one, is divided (0x5906f7) before anything is rounded to
+//! a float. So matching bits is not proven for them; this is an open
+//! approximation, and `sims_core` owns it. Each function below follows
+//! the original's order of operations, instruction by instruction.
 //!
 //! How the original places a point of a bone in the lot: the bone's
 //! matrix (0x595f32) is its rotation, as a matrix, followed by its
