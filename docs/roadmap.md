@@ -7777,8 +7777,321 @@ through their public interfaces only; the simulation never depends on it.
     - the legacy DGRP encoder;
     - the wall plan's definitions;
     - the 11 `sims-antics` `v2` files still over 2,000 lines.
+- **Done (Batch 55 — `sims-antics` Modularization Complete, 1.91 VM Portal / Buy Redo Sell / Preview & Shadow / Formats & Render / DGRP & `SPR#` / Content & People / `sims-sim` / Audio & Game / `sims-ui` / UI & Render / Formats & Content Final Parity Residuals, and `.antics` v2.22 Parameters, #682, #684–#699):**
+  - **`sims-antics` modularization complete (#693, #695, #696, #697):**
+    code movement only. Each keeps `cargo test --release -p sims-antics`
+    at 1,904 passed, 0 failed and 0 ignored, and `open-pack/` `build` at
+    65 of 65 files SHA-256-identical to `main`'s build. After #699 the
+    workspace's `crates/` hold 806,855 lines of `.rs`, and no file is over
+    2,700 lines.
+    - **The three largest `v2` integration test files** (#693,
+      `263025562`, `docs/decisions/20261202-modularize-antics-v2-tests.md`):
+      `v2_compiler.rs` 9,928 → 769, `v2_lint.rs` 2,607 → 83 and
+      `v2_15_zero_temp_phase2.rs` 2,411 → 341, in 29 topic modules, each
+      under 800 lines. The 180 moved tests each gain one topic segment.
+    - **`v2/lint.rs`** (#695, `e4d91e6d8`,
+      `docs/decisions/20261202-modularize-antics-v2-lint.md`): 16,800 → a
+      906-line root and 30 private submodules. Only `definite_init` (1,662,
+      almost all the one `first_unassigned_read`) is over 800 lines. The
+      split binary relifts the v49 manifest in both modes to 2,382
+      byte-identical files.
+    - **The five largest `v2/lower` files** (#696, `fa1b37f16`,
+      `docs/decisions/20261202-modularize-antics-v2-lower.md`): `stmt.rs`
+      4,215 → 242, `builders.rs` 3,527 → 190, `object.rs` 2,747 → 54,
+      `cond.rs` 2,185 → 140 and `incremental.rs` 2,142 → 249, in 26
+      modules. `stmt/dispatch.rs` (1,608) and `object/expand.rs` (2,336)
+      each hold one function, left for a change that splits code.
+    - **`v2/parser.rs` and `v2/zero_temp.rs`** (#697, `4f7c0113f`,
+      `docs/decisions/20261202-modularize-antics-v2-parser-and-zero-temp.md`):
+      6,158 → 736 and 6,340 → 261, in 10 and 13 modules.
+      `zero_temp/behavioral_block.rs` (1,116) holds the one 1,112-line
+      `collect_behavioral_block_edits`.
+    - **Left:** two `.rs` files of 2,000 lines or more:
+      `v2/lower/object/expand.rs` (2,336, one function) and `sims-ui`'s
+      `thumbnail.rs`, which #684's shadow and depth work and #698's sprite
+      loader and shrink took from 1,557 to 2,692 lines.
+  - **VM portal, pick & routing residuals (#682, `e8c6b05cd`,
+    `docs/decisions/20261202-vm-portal-pick-and-routing-residuals.md`):**
+    - The wall tool's sale (`0x496f84`) takes the first portal standing
+      against the side, adds 80 % of its value and calls its take-off
+      (`0x4970ee`). It runs no `USER_PICKUP` and asks neither `CanPickUp`
+      nor `CanDelete`. `Interpreter::wall_sell` replaces the build
+      commit's use of Buy Mode's pick-up.
+    - Redo of a Sell (`0x48be3c` → `0x48c0ea`) redoes the record's slot
+      occupants first (`0x48be25`), then runs `UserPickup(1)` with no
+      `CanDelete` test.
+    - Build Undo and Redo swap the wall snapshot (`0x493f2d`,
+      `0x494168`). The sale's record is put back or picked up before or
+      after the walls by the tool's mode (`0x4970d2`).
+    - The portal place test (`0x463314`) is ported: each tile with a
+      non-zero definition word 46 against a wall on the lot's inner tiles
+      wants that wall at plain style 1, else refuses with code 0x16, and an
+      off-centre place refuses with code 3. It runs on the group test,
+      Snap's collided test and Buy Mode's ground test.
+    - The take-off's word-46 skip (`0x463564`) is applied at commit, and a
+      one-tile door gives no wall back.
+    - The occupied check (`0x496cd6`), which 1.91's build branch runs on
+      every segment of the drag, now covers diagonals in the plan, a diagonal asking only
+      its own tile. The commit asks it again on the live lot for segments
+      it adds or sells under, but not for existing segments the plan left
+      alone.
+    - The pick's view bounds (`0x4791a6`, `0x4aa787`) are verified, and
+      message 0x106 (`0x4a557e`, sent only by a developer cheat) is
+      confirmed dead.
+    - **Residuals:** the wall plan reads no definitions, so it previews a
+      word-46 = 0 tile's wall plain, and the commit corrects the wall but
+      still charges the plan's price; the commit neither re-checks
+      left-alone segments nor looks for a portal placed on them since the
+      plan (both a `sims-game` change);
+      multi-level portal groups' history cells; Redo of a record left off
+      the lot; mixed build and demolition plans. Snap's portal test and a
+      co-op build-over sale are untested, and no capture covers a
+      wall-tool sale.
+  - **Buy Mode Redo Sell of an occupied container (#689, `71760236f`,
+    `docs/decisions/20261202-fix-buy-redo-sell-occupied-desk.md`):**
+    - No behaviour change. Redo of a sale (`0x48bdfe` → `0x48c0ea` →
+      `0x435751`) has no `CanDelete` and no slot test: the container goes
+      off the lot with what its slots hold, and its price comes back
+      (`0x48be4b`).
+    - The install-gated Hand Tool test that #682 left failing now expects
+      the Redo Sell to succeed. In that sequence 1.91's container is
+      already empty (a refused Move Redo left its occupant picked up),
+      while the port's still holds it. A synthetic `sims-vm` test is the
+      direct occupied-container check, and the check that Buy Redo tests
+      no funds (`0x48be6b`) moved to a synthetic test.
+    - **Residuals:** a refused Move Redo leaves the object picked up in
+      1.91, where the port restores it (a product choice); the history
+      purge rules (`0x48c2ff`); and Sell Redo's preconditions.
+  - **`sims-ui` & `sims-render` 1.91 preview & shadow residuals (#684,
+    `7636d917a`,
+    `docs/decisions/20261202-ui-and-render-191-preview-and-shadow-residuals.md`):**
+    - The catalog thumbnail loads groups with `DrawGroup::load` (type −3
+      only, 20002's z) and draws `SPR#` depth companions on the lot's
+      paths (`0x438b63`, `0x4ca62e`).
+    - SPR2 in previews: byte 255 lies at the anchor (`0x4bbbc9`), alpha 7
+      or less draws nothing (`0x4bbbe4`), and translucent pixels blend
+      through the 5-6-5 table (`0x4bbc04`) over the cell's colour, on a
+      16-bit depth plane (`0x4bbbd9`).
+    - The floor shadow tile (`0x4389a0..0x438a76`, `0x438cf8`), which
+      #674 deferred, is drawn. The second (highlighted) cell draws through
+      the pointer palette (`0x438509`), and mode 2's 0.8 dim is confirmed
+      dead.
+    - The headline picture (`0x4cc3b9`) keeps the object's own `BMP_`s
+      only in pairs, else draws the preview graphic (word 75) on the
+      preview path. The catalog-thumbnail fallback is removed.
+    - `sims-ui` now depends on `sims-render`.
+    - **Deferred:** the lot's SPR2 byte 255 (a ratchet-reviewed `scene`
+      pass), mismatched companion masks and the lot's forced depth; for
+      the headline, the template, shrink, auto zoom and multi-tile pieces
+      (ported by #692), the write-back and the developer override
+      `0x6f2a3c` (unmodelled).
+  - **`sims-formats` & `sims-render` 1.91 residuals (#692, `e637bf3d8`,
+    `docs/decisions/20261202-formats-and-render-191-residuals.md`):**
+    - `DrawGroup::parse` reads 20002's z (`0x4079c2`), as `load` does.
+    - `SPR#` byte order comes from the resource's flag `0x10` (`0x41d2fb`),
+      not the version word. `LegacySpriteSet::load` reads versions 500 to
+      999 that way, and every install chunk agrees with its flag.
+    - A set with no palette word, or a negative one, draws with the
+      game's global palette file (`0x4c158b`, `0x4b9100`), in both its
+      bitmap and plain-table forms. 834 shipped sets name −1.
+    - 506's extra pass is an anti-aliasing alternative, not two more
+      passes, correcting #677. It stays deferred, as no 506 set ships.
+      Mismatched masks are verified and deferred.
+    - `FAMh` is verified (`0x429f14`, `0x410fb7`) and typed as
+      `sims_formats::family_history::FamilyHistory`. The install's 45
+      chunks re-encode byte for byte.
+    - `Lot::room_at` and the room-light functions take the camera's
+      rotation on split tiles, with the original's tie rules (`0x4675f1`,
+      `0x46762c`). The floor shadow, pool and pond sample the view tile's
+      centre.
+    - The speech balloon's object picture (`0x4cc3b9` → `0x4e5cff`) is
+      ported in `assets/preview.rs`: auto zoom, the white templates, the
+      lead and its pieces, and the cubic two-pass resize (`0x4ba79c`). A
+      person's picture is only its zoom's portrait bitmap, else the 3-D
+      portrait.
+    - **Residuals:** `sims-ui`'s thumbnail still reads `SPR#` with
+      `parse` and keeps its own preview render; the day's `FAMh` record is
+      neither appended nor saved; resize and split-room light precision.
+  - **`sims-antics` 16-bit DGRP and `SPR#` 501–506 round trip (#687,
+    `04438337a`,
+    `docs/decisions/20261202-antics-dgrp-and-spr-191-alignment.md`):**
+    - New `lift_dgrp` and `lift_legacy_spr`. `encode_dgrp` writes each
+      16-bit sprite's type word (authored views take −3, the type 1.91
+      draws) and 20002's z, closing #677's port-authored 16-bit DGRP
+      residual.
+    - `encode_legacy_spr` writes versions 501 to 506 in either byte order,
+      with each frame's rectangle and flags word, and rows in the shipped
+      layout.
+    - Install census, over indexed `.iff` resources only (#677's counts
+      came from a wider walk): 21,182 of 21,182 `DGRP`s byte-identical and
+      loading the same; 757 of 758 `SPR#`s byte-identical, and all 758 lift
+      back to the same IR (none re-encoded byte for byte before).
+    - `open-pack/` `build` is 61 of 65 files SHA-256-identical to v41.
+      The four wallpaper files' `SPR#` rows are re-encoded: same frames,
+      smaller files.
+    - **Residuals:** one 503 set's fill, authored wall sets as version
+      503, and 501's directory lengths.
+  - **`sims-content` & `sims-people` 1.91 parity (#685, `a8ed158e6`,
+    `docs/decisions/20261202-content-and-people-191-parity.md`; #694,
+    `7cba41154`,
+    `docs/decisions/20261202-content-and-people-191-followups.md`):**
+    - #685 ports the three search paths (`Search::Textures`,
+      `Search::Skins`, `Search::Index`; `0x414633`, `0x5835ed`).
+      Appearances load folder by folder, both catalog kinds together.
+      `Animations` ranks clip and sample conflicts by the registry path,
+      settling the install's 19 sample and 1 clip conflicts.
+    - #685 verifies semi-global lookup, the character-creation lists and
+      `Camera::house_view`. A person on a split tile takes their
+      triangle's room light at the camera's rotation (`0x467482`).
+    - #694: a download folder with its own index goes on the index path
+      (`0x584166`, `0x41200b`). A clip or suit read through an index looks
+      its samples and meshes up on that path (`0x5972a2`, `0x59e32a`); a
+      mesh not found there still falls back past the path, where 1.91
+      finds nothing.
+      `Animations` reads the base registry folders, each name once
+      (`0x5c11d6`), and a real folder named like an archive is a folder.
+    - #694, a person's depth: level 1 is verified against the
+      orthographic projection (`0x49b8c4`). Upstairs, people were about
+      129 depth units too near and now take the moved model's depth.
+    - The install loads the same clips, samples and meshes, and the 28
+      ratchet scenes' `ratchet:` lines are byte-identical. No scene has a
+      person upstairs, so the ratchet does not exercise the depth change.
+    - **Residuals:** download folders share one rank and are classified
+      by their files, not by their objects; a live suit whose catalog
+      sits in a folder under an indexed one loses its index path; whether
+      an opaque person writes depth; the driver's 16-bit depth rounding.
+      (#698 then verified `Depth::point` on level 1 in `sims-render`'s
+      doc.)
+  - **`sims-sim` 1.91 parity verification (#686, `c6e504228`,
+    `docs/decisions/20261202-sims-sim-191-parity-verification.md`):**
+    - Fixed: `World::selected` walks the person vector (`0x4456e4`), not
+      the registration list. The orders differ only when two people are
+      marked selected, which no recording does.
+    - Verified: the daylight factor is the constant 1.0 (`0x46740f`),
+      split-tile `room_at` (`0x433bc5`), the pause guard is the travel
+      picture (`0x46d813`), global 25 kept by the reader (`0x46cfb3`) and 0
+      on a first load, global 30 from the free-will byte (`0x46d24c`) and
+      global 29 always 30 (`0x473544`), Arry arrays 4, 6 and 7, the ground
+      grid repair, family 0's records and reload step 4. Whether a trip
+      makes a new simulator, and so zeroes global 25, is left to
+      `sims-vm`.
+    - Kept: trig precision, the lot statistics and global 22, malformed
+      curve text, unkept presentation state and `World::empty`.
+    - **For the host (`sims-game`):** focus loss can pause during the
+      travel splash, where 1.91 refuses; and free will saved off is
+      applied after the load.
+  - **`sims-audio` & `sims-game` 1.91 parity verification (#688,
+    `4b1bff2b3`,
+    `docs/decisions/20261202-audio-and-game-191-parity-verification.md`):**
+    - Fixed in `sims-audio`: the XA decoder (step table, round half to
+      even, no clamp, the 0xf00-byte block buffer); the `SimSpeed`
+      register, set only before the next event; the HIT opcode table
+      (`0x57f40f`, 83 entries); HOT values, hit lists and equates; HSM's
+      last definition winning across modules in load order; and an
+      archive member winning over a loose file (`0x5b94ae`).
+    - Fixed in `sims-game`: kind 33 comes only from rotation, scroll, zoom
+      and the clock (no floor change or resize), and the ambience cursor
+      moves only on it; F9 restore stops each old object's sounds with no
+      `StopAll`; the speed goes out before the events after it; and
+      catch-up is capped at 30 periods (`0x473302`).
+    - Verified: pan, volume, pitch and the 22,050 Hz buffer, the rotation
+      buttons and hotkeys, and the selection indicator's clock running
+      while paused and under a dialog (1.91's 2,000 ms cap per pass is not
+      ported).
+    - **Residuals:** a co-op snapshot restore still sends `StopAll`; an XA
+      rewind keeps the predictors in 1.91; downloads' module order, MP3
+      pitch, 3-D ambience, the
+      speed setter's second clock, pick depth, exits that still send
+      `StopAll` and trips that send no fade or object-sound kill first, a
+      clock set to 00:00, and the `[` / `]` hotkeys.
+  - **`sims-ui` 1.91 parity verification (#691, `13df5841f`,
+    `docs/decisions/20261202-sims-ui-191-parity-verification.md`):**
+    - Fixed: a wrapped draw ends at a line that starts with NUL
+      (`0x60b898`, `0x60b510`), and a line draw at NUL (`0x60b308`); the
+      dialog icon band is measured from the first text top (`0x524006`);
+      the line left over beside a short icon (`0x5350ad`); dialog strings
+      end at NUL (`0x436a3d`); a wall side without its neighbour's wall
+      carries the last style written (`0x4795c5`). The carry's first value
+      stays 0, where 1.91 reads what the routine before it left on the
+      stack.
+    - Verified: the live panel's 4 × 2 portrait grid, at most 8
+      (`0x4ebdfa`), and the job title past its box.
+    - Kept: the oversized-dialog guard (deliberate), anchored placement
+      (host), portrait slots of members without a Sim (snapshot work) and
+      the panel's selection follow (`sims-game`).
+  - **`.antics` v2.22 parameters, slots & `if` cleanups (#690,
+    `2821e3371`,
+    `docs/decisions/20261202-antics-v2-22-params-slots-and-if-cleanups.md`):**
+    - Language: `mut` parameters, `#[param(i)] let`, and
+      `Snap::to(name)` / `Route::to(name)` of an argument word. Ambient
+      `param[N]` outside `raw { }` is a compile error.
+    - Lints: advisory `constant_slot_param` and `needless_if`, both
+      behavioral-lifter candidates with a per-tree proof, as is scratch
+      word demotion. Call twins are written `let _ = f(); A` in both
+      modes.
+    - **v49 (1,191 objects):** lift verdicts equal v48's in both modes,
+      with 0 different. `param[N]` outside `raw { }` went from 10,186 to
+      0 behavioral and from 9,185 to 0 strict, and `to_param` from 317
+      and 174 to 0. 151 scratch words were demoted (behavioral) and 51
+      empty `if`s dropped. No constant slot fold held its proof: 146 and
+      37 advisory reports remain.
+  - **`sims-ui` & `sims-render` 1.91 parity residuals (#698,
+    `afb6e94b2`,
+    `docs/decisions/20261202-ui-and-render-191-parity-residuals.md`):**
+    - The catalog thumbnail reads `SPR#` as the sprite cache does
+      (`0x4c8e0d`, `0x41d3a7`): byte order from the resource flag, version
+      999 passed over, and the global palette for a set with no palette
+      word or a negative one. It shrinks through #692's cubic resize (`0x4e5aee`), and an
+      object whose near view draws nothing has no thumbnail, as in 1.91.
+    - The choice dialog's layout (`0x4417c6..0x441aed`), the personality
+      labels' box measure and the relationship numbers' four-state colours
+      (`0x5284a2`) are fixed. The HUD labels' normal colours, relationship
+      bars and icons, and the `sims-render` depth, column, rise, split
+      floor and grass notes are verified, so no source file in either
+      crate says "unverified" any more.
+    - **Kept:** the pet choice dialog's layout, the choice title's measure
+      and widening, the labels' hover and pressed colours, the personality
+      labels' 3-pixel offset in language 0x13, the lifetime number box's
+      top, picking on level 2 (`sims-game`), the censor's depth with
+      people in it, a split tile of floor 255 with no diagonal, and
+      `Depth::point` above level 1 (its only caller uses level 1).
+  - **`sims-formats` & `sims-content` 1.91 final parity (#699,
+    `a45f1671c`,
+    `docs/decisions/20261202-formats-and-content-191-final-parity.md`):**
+    closes the last "unverified" notes in both crates.
+    - Verified: the IFF resource table's deleted, replaced and mapped
+      chunks (`0x41c252`, `0x41be90`); a loose UI bitmap winning over an
+      archive member (`0x5ba8ea`, `0x5ba062`); the lot zoning file, read
+      from the neighborhood's own folder with no master fallback;
+      ANSI names on disk; and the listing order (`0x5ba5d8`).
+    - Fixed: a zoning row is cut at 99 bytes and at its first NUL
+      (`0x424fb9`).
+    - #694's download-folder note is corrected: 1.91 erases the
+      unindexed folder from the list once it goes on the registry path
+      (`0x5842a5`); the net effect is as #694 described.
+    - **Kept:** the IFF map entry against the chunk header (the port is
+      stricter), and FAR 1a members whose two sizes differ (1.91 reads the
+      first size; porting it needs `sims-vm`, `sims-audio` and
+      `sims-antics` changes and a bound on inline mounts; no install
+      archive has one).
+    - **Residuals:** the zoning reader's `CST` fallback and language-run
+      order, the lot zone callers' rules (`0x42b9e3`), and download
+      folders' order, which needs the object scan inside `Assets::scan`.
+  - **Batch 54 follow-ups closed:** the thumbnail shadow tile (#684); #677's
+    port-authored 16-bit DGRPs (#687); the `sims-antics` `v2` files over
+    2,000 lines (#693, #695–#697, but for `expand.rs`). #692 corrects
+    `SPR#` 506's "later passes" to one alternative pass, still deferred.
+  - **Follow-ups:** see Next and the ADRs' residuals. Among others:
+    - the wall plan's definitions (#682);
+    - the lot's SPR2 byte 255 (#684); #698 moved `sims-ui`'s thumbnail
+      onto the sprite cache's `SPR#` reading, the global palette and
+      #692's resize;
+    - the day's `FAMh` record (#692);
+    - the host's pause during the travel splash and exits' `StopAll`
+      (#686, #688);
+    - `thumbnail.rs` (2,692 lines) and `expand.rs` (2,336).
 - **Next (in flight, in order of player impact):**
-  - **Closed parity waves (Batches 46–54):**
+  - **Closed parity waves (Batches 46–55):**
     - **1.91 VM→UI parity audit:** **100% complete** across all 79 `cWin*` /
       `cTSWin*` RTTI window classes (#601–#617) and all 16 `cTSOptions`
       controls (#618).
@@ -7818,6 +8131,13 @@ through their public interfaces only; the simulation never depends on it.
       v0–v6 (#672, #678), VM build-over-door (#673), `sims-ui` preview
       (#674), render / formats / audio (#677), and `.antics` Milestone 4
       (#671) and v2.21 ergonomics (#681): all landed.
+    - **Batch 55:** `sims-antics` modularization complete (#693, #695,
+      #696, #697), 1.91 VM portal / pick / routing (#682), Buy Redo Sell
+      (#689), preview and shadow (#684), formats / render (#692), DGRP /
+      `SPR#` round trip (#687), content / people (#685, #694), `sims-sim`
+      (#686), audio / game (#688) and `sims-ui` (#691) verification, UI /
+      render residuals (#698), formats / content final parity (#699), and
+      `.antics` v2.22 (#690): all landed.
   - **Active / queued waves:**
     - **Track 8 — `.antics` Milestone 4, purity pass** (landed, Batch 54,
       #671): the `direct_temp_access` and `raw_stack_obj` lints, the
@@ -7828,13 +8148,18 @@ through their public interfaces only; the simulation never depends on it.
       `prefer_std_rng` candidates only: the standalone lint does not report
       them, and v47 accepted none.
     - **Final core-engine modularization waves** (landed, Batch 54, #666,
-      #667, #668): no `.rs` file of 2,000 lines or more remains in any
-      workspace crate other than `sims-antics`.
-    - **`sims-antics` modularization:** `decompile.rs` (#675), `verify`
-      (#676), the test runner and tests (#679), and the binary,
-      `structure_lift`, `parser` and `lower` (#680) landed in Batch 54.
-      `v2/lint.rs` is a later split; it and ten more `v2` files of 2,000
-      lines or more are held while the v2 ergonomics work is active.
+      #667, #668): since then #684 and #698 took `sims-ui`'s
+      `thumbnail.rs` from 1,557 to 2,692 lines, the one file of 2,000
+      lines or more outside `sims-antics`.
+    - **`sims-antics` modularization** (complete, Batches 54–55):
+      `decompile.rs` (#675), `verify` (#676), the test runner and tests
+      (#679), and the binary, `structure_lift`, `parser` and `lower` (#680)
+      in Batch 54; the `v2` integration tests (#693), `v2/lint.rs` (#695),
+      the five largest `v2/lower` files (#696), and `v2/parser.rs` and
+      `v2/zero_temp.rs` (#697) in Batch 55. `v2/lower/object/expand.rs`
+      (2,336 lines) stays over 2,000: it holds the one function
+      `lower_object_with`, and splitting it is a code change with its own
+      review.
     - **Live mode residuals (#645):** Batch 54 closed Tab, Escape, Space
       and Shift (#669), pinned the tree-ID and primitive-ID check closures
       (#638, #672), parsed `TTAB` versions 0–6 and marked the legacy
@@ -7848,11 +8173,18 @@ through their public interfaces only; the simulation never depends on it.
       (`0x496050`), the refund arithmetic, one portal sale per segment, the
       deletion of the portraits the port writes, the `Cells` names and the
       view-centre coverage, and moved valuation before the pick-up
-      callback. Still open on `main`: the control-panel redraw for routines
-      16, 24, 29, 30 and 31; deleting portraits already on disk; and the
-      `USER_PICKUP` callback itself. Routines 13, 24, 29, 30 and 31 and UI
-      Effect name handling were verified from disassembly and synthetic
-      fixtures, with no capture comparison.
+      callback. #682 then found that the wall tool's sale runs no
+      `USER_PICKUP` (`0x4970ee`), and the port no longer runs it. Still
+      open on `main`: the control-panel redraw for routines 16, 24, 29, 30
+      and 31; and deleting portraits already on disk. Routines 13, 24, 29,
+      30 and 31 and UI Effect name handling were verified from disassembly
+      and synthetic fixtures, with no capture comparison.
+    - **Wall tool residuals (#682):** the wall plan reads no definitions,
+      so it previews a word-46 = 0 tile's wall plain and prices it so; the
+      commit corrects the wall (`0x4634f2`) but still charges the plan's
+      price. The commit also neither re-checks existing segments the plan
+      left alone (`0x496cd6`) nor looks for a portal placed on them since
+      the plan. Giving the plan the definitions changes `sims-game`.
     - **Interactive tick residual (#599, #614):** Batch 48 (#614) closed
       the `World` deep-copy and small-buffer allocation overhead (`World`
       clone `< 0.7 µs`); remaining interactive vs. headless gap is
