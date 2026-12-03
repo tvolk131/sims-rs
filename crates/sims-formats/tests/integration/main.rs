@@ -12,3 +12,4 @@ mod iff_write;
 mod interaction_tables;
 mod neighborhood_file;
 mod object_functions;
+mod slots;
