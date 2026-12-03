@@ -55,6 +55,7 @@ mod if_cleanups;
 mod layout;
 mod let_init;
 mod linter;
+mod manual_while;
 mod prefer;
 mod prefer_std;
 mod raw_forms;
@@ -121,6 +122,7 @@ use layout::{
     PinSite, apply_fixes, brace_pairs, groups_built_whole, layout_pins, lift_fixes, pin_sites,
     wide_strings,
 };
+pub(crate) use manual_while::find_loop_head_while_edit;
 pub use render::{diagnostics_to_json, render_diagnostic};
 use symbols::{RetKind, Symbols, declares, fresh_word, option_temp, ret_kind, value_reads};
 use syntax::{
@@ -270,6 +272,7 @@ pub const COLLAPSIBLE_IF: &str = "collapsible_if";
 pub const MANUAL_RAW_HAS_BUILTIN: &str = "manual_raw_has_builtin";
 pub const MAGIC_GUID_LITERAL: &str = "magic_guid_literal";
 pub const NEGATED_COMPARISON: &str = "negated_comparison";
+pub const MANUAL_WHILE: &str = "manual_while";
 pub const UNKNOWN_LINT_RULE: &str = "unknown_lint_rule";
 pub const UNINITIALIZED_LOCAL_READ: &str = "uninitialized_local_read";
 pub const DIALOG_LOCAL_SLOT_MISMATCH: &str = "dialog_local_slot_mismatch";
@@ -462,6 +465,10 @@ pub const LINT_RULES: &[LintRule] = &[
     warn(
         NEGATED_COMPARISON,
         "`!(a op b)` instead of the flipped comparison",
+    ),
+    warn(
+        MANUAL_WHILE,
+        "`loop { if c { break; } .. }` instead of `while !c { .. }`",
     ),
     warn(
         DIALOG_LOCAL_SLOT_MISMATCH,

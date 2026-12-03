@@ -1327,6 +1327,10 @@ const OBJECT_DATA_WORDS: &[(&str, EngineWord)] = &[
             EngineWordTy::Flags("bitflags::std::flags::WallPlacement"),
         ),
     ),
+    // Nonzero makes the object an obstacle the route planner may cross at cost 10; at 0 it is
+    // a hard obstacle (or left out, when people may pass it by `flags`). Only zero and nonzero
+    // differ (sims-vm `routing/planner.rs` `COST`, 0x4817e9, 0x482599..0x4827b9).
+    ("route_cost", word(10, EngineWordTy::I16)),
     // Broken (a broken object sells for half).
     ("broken", word(15, EngineWordTy::I16)),
     // A walk's pace: 0 walks, 1 runs (sims-vm `animator.rs` `PACE`: the walk's state and speed
@@ -1353,6 +1357,10 @@ const OBJECT_DATA_WORDS: &[(&str, EngineWord)] = &[
     // Nonzero hides the object: a hidden person's motives do not decay (sims-vm `tick.rs`
     // `HIDDEN`).
     ("hidden", word(34, EngineWordTy::I16)),
+    // Where the object may be placed: 0 anywhere, 1 only on tiles outside every enclosure,
+    // 2 only inside one (sims-vm `placement/find.rs` `TILE_FLAG_RULE`, 0x433311; sims-sim
+    // `rooms.rs` tile flag 4, 0x489260).
+    ("outdoor_rule", word(30, EngineWordTy::I16)),
     ("dispose_score", word(36, EngineWordTy::I16)),
     ("wash_dish_score", word(37, EngineWordTy::I16)),
     ("eating_surface_score", word(38, EngineWordTy::I16)),
@@ -1379,6 +1387,9 @@ const OBJECT_DATA_WORDS: &[(&str, EngineWord)] = &[
     // light), and a lamp that gives light is drawn lit (sims-sim `rooms.rs` `count_object`,
     // sims-render `lot.rs` `gives_light`).
     ("light", word(51, EngineWordTy::I16)),
+    // The object a Snap that did not fit collided with, or 0 (sims-vm `primitives/snap.rs`
+    // `WORD_54`, 0x454e09..0x454e9b).
+    ("snap_blocker", word(54, EngineWordTy::I16)),
     ("category", word(59, EngineWordTy::I16)),
     ("serving_surface_score", word(61, EngineWordTy::I16)),
     // How many people are using the object; buy mode sells only an unused one (sims-vm
@@ -1403,6 +1414,9 @@ pub(super) const SIM_PERSON_WORDS: &[(&str, EngineWord)] = &[
     ("outfit_variant", word(21, EngineWordTy::I16)),
     ("hand_left", word(22, EngineWordTy::I16)),
     ("hand_right", word(23, EngineWordTy::I16)),
+    // Nonzero draws the censor mosaic over the Sim; an animation's "censor" event writes it
+    // (sims-vm `clip_events.rs`, 0x5912fd; sims-render `censor.rs`, 0x4ac707).
+    ("censor", word(30, EngineWordTy::I16)),
     // Counted up every tick (sims-vm `tick.rs` `TICKS`).
     ("tick_count", word(27, EngineWordTy::I16)),
     // Nonzero stops the motives decaying (sims-vm `tick.rs` `NO_DECAY`).
