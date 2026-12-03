@@ -35,6 +35,28 @@ pub(super) fn registration_order(modules: &[Module]) -> Vec<usize> {
     order
 }
 
+/// *(code)* Each event's module, by its name in lower case: the one whose
+/// `[EventMapping]` line named it last. The manager keeps one map of
+/// events (+0x24) for every module. Each line (0x57124a → 0x5723a1)
+/// lowers its name (0x5d4e71), erases any entry of that name (0x59b536,
+/// 0x576c66) and inserts its own (0x5758ab); a play looks the name up
+/// there (0x573295). The modules load in [`registration_order`], each
+/// with its `.hot` file read through (0x572470 → 0x571278).
+///
+/// **Kept:** downloads of one rank go by name, where 1.91 takes the
+/// content list's order (0x43bdc5, 0x41446c..0x41447c; see
+/// [`Registry::rank`]), so two downloads that name one event could win
+/// the other way round.
+pub(super) fn event_owners(modules: &[Module], order: &[usize]) -> BTreeMap<String, usize> {
+    let mut events = BTreeMap::new();
+    for &m in order {
+        for (name, _) in &modules[m].hot.events {
+            events.insert(name.to_ascii_lowercase(), m);
+        }
+    }
+    events
+}
+
 /// *(code)* Each track's and each patch's module: the one whose line
 /// registered it last. The registry holds one object per ID, and an ID
 /// registered again replaces its object (0x57ce04 to 0x57ce32), so every

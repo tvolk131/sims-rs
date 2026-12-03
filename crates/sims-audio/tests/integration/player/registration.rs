@@ -266,7 +266,9 @@ fn an_id_registered_again_as_the_other_kind_is_that_kind_only() {
     // of its own, as a patch: its event starts nothing, and that is no
     // fault (the patch's start slot returns at once, 0x57bf80). The
     // second module's track 1 replaces patch 1, so the first module's
-    // track 11, which plays patch 1, plays nothing (0x57f703).
+    // track 11, which plays patch 1, plays nothing (0x57f703). (The
+    // second module's event e1, registered later, is the one `e1`
+    // plays, so the first's is played by its module.)
     let first = module_with(
         &[&GENERIC, &GENERIC],
         1,
@@ -278,7 +280,7 @@ fn an_id_registered_again_as_the_other_kind_is_that_kind_only() {
     play(&mut player, "e0");
     assert!(player.is_idle());
     assert!(player.faults.is_empty(), "{:?}", player.faults);
-    play(&mut player, "e1");
+    player.play_from(0, 9, "e1", &NoSources);
     assert_eq!(player.render(3, &NoSources), [0, 0, 0]);
     assert_eq!(player.faults, ["patch 1 is a track"]);
 }
@@ -383,25 +385,92 @@ fn a_station_patch_with_the_same_sample_is_still_a_new_object() {
 }
 
 #[test]
-fn destroying_a_queued_patch_leaves_the_note_it_was_queued_on() {
+fn destroying_a_queued_patch_leaves_it_on_the_voice_it_was_queued_on() {
     // Kind 53 starts patch 1 on idle track 10, then queues patch 2 after
     // it. A station patch 2 destroys the queued patch's object, which
-    // lets go of its samples (0x57fd25) but not of the voice playing
-    // patch 1 (0x57e09e to 0x57e0b6): patch 1 plays to its end.
+    // lets go of its own samples (0x57fd25) but not of the voice patch 1
+    // made (0x57e09e to 0x57e0b6), whose buffer holds the queued path
+    // (0x57ff7e to 0x57ff9a): patch 1 plays to its end, then the queued
+    // patch 2 as if nothing had happened, with the old object's samples,
+    // not those of the station patch 2 that replaced it.
     let events = "[GlobalHitList]\n7=1\n[EventMapping]\nseqa=53,10,0,7\nseqb=53,10,0,6\n";
-    let mut base = module_with(&[&GENERIC], 1, 10, events);
-    base.name = "sounddata\\base".to_owned();
-    let mut player = Player::new(vec![base], samples(), 1);
-    play(&mut player, "seqa");
-    play(&mut player, "seqb");
-    assert_eq!(player.render(3, &NoSources), [1, 2, 3]);
+    let started = || {
+        let mut base = module_with(&[&GENERIC], 1, 10, events);
+        base.name = "sounddata\\base".to_owned();
+        let mut player = Player::new(vec![base], samples(), 1);
+        play(&mut player, "seqa");
+        play(&mut player, "seqb");
+        assert_eq!(player.render(3, &NoSources), [1, 2, 3]);
+        player
+    };
+    let mut untouched = started();
+    let mut player = started();
     player.add_stations(&StationLists {
         hit_lists: BTreeMap::new(),
-        patches: BTreeMap::from([(2, "two.xa".to_owned())]),
+        patches: BTreeMap::from([(2, "one.xa".to_owned())]),
     });
-    let rest: Vec<i16> = (4..=100).chain([0]).collect();
-    assert_eq!(player.render(98, &NoSources), rest);
+    let expected = untouched.render(120, &NoSources);
+    assert_eq!(expected[..97], (4..=100).collect::<Vec<i16>>()[..]);
+    assert!(expected[97..].iter().any(|&s| s != 0), "{expected:?}");
+    assert_eq!(player.render(120, &NoSources), expected);
     assert!(player.faults.is_empty(), "{:?}", player.faults);
+}
+
+#[test]
+fn destroying_the_patch_that_made_a_voice_stops_it_and_its_queue() {
+    // Patch 1 made the voice; patch 2 is queued on it. A station patch 1
+    // destroys the owner, which stops the voices it made (0x57fcd2 →
+    // vtable +0x64): nothing plays on, whether the voice still plays
+    // patch 1 or has gone on to the queued patch 2.
+    let events = "[GlobalHitList]\n7=1\n[EventMapping]\nseqa=53,10,0,7\nseqb=53,10,0,6\n";
+    for played in [3, 101] {
+        let mut base = module_with(&[&GENERIC], 1, 10, events);
+        base.name = "sounddata\\base".to_owned();
+        let mut player = Player::new(vec![base], samples(), 1);
+        play(&mut player, "seqa");
+        play(&mut player, "seqb");
+        let before = player.render(played, &NoSources);
+        assert_ne!(before[played - 1], 0, "{before:?}");
+        player.add_stations(&StationLists {
+            hit_lists: BTreeMap::new(),
+            patches: BTreeMap::from([(1, "one.xa".to_owned())]),
+        });
+        assert_eq!(player.render(3, &NoSources), [0, 0, 0], "{played}");
+        assert!(player.faults.is_empty(), "{:?}", player.faults);
+    }
+}
+
+#[test]
+fn a_patch_queued_on_a_voice_replaces_the_one_queued_before() {
+    // The voice's buffer holds one pending path (+0x14): queuing patch 2
+    // and then patch 1 on patch 1's note leaves only patch 1 to follow
+    // (0x5f8925, 0x5fa88f).
+    let events = "[GlobalHitList]\n7=1\n[EventMapping]\nseqa=53,10,0,7\nseqb=53,10,0,6\n";
+    let mut player = Player::new(vec![module_with(&[&GENERIC], 1, 10, events)], samples(), 1);
+    play(&mut player, "seqa");
+    assert_eq!(player.render(3, &NoSources), [1, 2, 3]);
+    play(&mut player, "seqb");
+    play(&mut player, "seqa");
+    let rest: Vec<i16> = (4..=100).chain(1..=100).chain([0]).collect();
+    assert_eq!(player.render(198, &NoSources), rest);
+    assert!(player.faults.is_empty(), "{:?}", player.faults);
+}
+
+#[test]
+fn a_queued_patch_whose_sample_is_missing_still_replaces_the_one_before() {
+    // Patch 3 names a file that is not there. Its path still overwrites
+    // the pending patch 2 (0x57fd42, 0x57ff8a), so patch 1's note ends
+    // where it would have gone on.
+    let events = "[GlobalHitList]\n7=1\n8=3\n[Patch]\n3=0,gone,\"gone.xa\"\n\
+                  [EventMapping]\nseqa=53,10,0,7\nseqb=53,10,0,6\nseqc=53,10,0,8\n";
+    let mut player = Player::new(vec![module_with(&[&GENERIC], 1, 10, events)], samples(), 1);
+    play(&mut player, "seqa");
+    assert_eq!(player.render(3, &NoSources), [1, 2, 3]);
+    play(&mut player, "seqb");
+    play(&mut player, "seqc");
+    let rest: Vec<i16> = (4..=100).chain([0, 0]).collect();
+    assert_eq!(player.render(99, &NoSources), rest);
+    assert_eq!(player.faults, ["patch 3: no sample at gone.xa"]);
 }
 
 #[test]

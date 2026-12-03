@@ -276,7 +276,13 @@ fn every_ambient_score_parses_and_its_samples_resolve() {
     eprintln!("{summary:#?}");
     // Most samples sit next to their score. The two big scores also use
     // samples of the other ambient directories, and six samples are in no
-    // directory at all. Where the original looks is **unverified**.
+    // directory at all. *(code)* The original looks only next to the
+    // score: a cell's path is its player's directory (+0x4094, set by
+    // 0x5775d4 from the score's own, 0x571fc7..0x5722cb) and its name
+    // (0x579a20..0x579a40, 0x579b4d, 0x579c6a); no player has a path
+    // redirect (+0x38 is 0 from every caller), and a cell whose sample
+    // does not open is let go (0x579aa4 → 0x579c0d). So the "other" and
+    // "missing" cells never sound, as in `Fresh::tick`.
     assert_eq!(
         summary,
         [
@@ -289,11 +295,16 @@ fn every_ambient_score_parses_and_its_samples_resolve() {
 }
 
 /// Follows an event from its name to the HIT code that runs it and the
-/// samples it can play: the path the VM will take.
+/// samples it can play: the path the VM will take. The event is the one
+/// registered last (0x5723a1): of the last module, in the order the
+/// original loads them, that names it.
 fn trace(modules: &[Module], files: &SoundFiles, event: &str) -> String {
-    let (module, mapping) = modules
+    let mut order: Vec<&Module> = modules.iter().collect();
+    order.sort_by_key(|m| Registry::rank(&m.name));
+    let (module, mapping) = order
         .iter()
-        .find_map(|m| m.hot.event(event).map(|e| (m, e)))
+        .rev()
+        .find_map(|m| m.hot.event(event).map(|e| (*m, e)))
         .unwrap_or_else(|| panic!("no event {event}"));
     let kind = module.number(&mapping.kind).unwrap();
     let track = module.number(mapping.track.as_ref().unwrap()).unwrap() as u32;

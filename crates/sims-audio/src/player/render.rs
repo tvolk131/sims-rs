@@ -304,14 +304,20 @@ pub fn resample(pcm: &Pcm, rate: u32) -> Option<Pcm> {
 
 /// Mixes a note onto `sums` (stereo frames): a mono sample plays on both
 /// channels; a stereo one keeps its own. A note that reaches its end goes
-/// on with the first patch chained to it, or from its start when it
+/// on with the patch queued on it, or from its start when it
 /// loops, from where its position passed the end, so nothing is left out
 /// between them. False when it has ended.
 fn mix_note(note: &mut Note, cache: &BTreeMap<u32, Option<Pcm>>, sums: &mut [i64]) -> bool {
     let mut slots = sums.as_chunks_mut::<2>().0.iter_mut();
     loop {
-        let Some(Some(pcm)) = cache.get(&note.patch) else {
-            return false;
+        // A patch destroyed while queued plays from the voice's own copy.
+        let own = note.own.clone();
+        let pcm = match own.as_deref() {
+            Some(pcm) => pcm,
+            None => match cache.get(&note.patch) {
+                Some(Some(pcm)) => pcm,
+                _ => return false,
+            },
         };
         let channels = usize::from(pcm.channels).max(1);
         let length = pcm.frames() as u64;
@@ -321,11 +327,12 @@ fn mix_note(note: &mut Note, cache: &BTreeMap<u32, Option<Pcm>>, sums: &mut [i64
                 continue;
             }
             // Patches are loaded when chained, so each is cached.
-            let Some(next_patch) = note.chain.pop_front() else {
+            let Some((next_patch, next_own)) = note.queued.take() else {
                 return false;
             };
             note.position -= length << 16;
             note.patch = next_patch;
+            note.own = next_own;
             continue;
         }
         let sample = |frame: usize, channel: usize| -> i64 {

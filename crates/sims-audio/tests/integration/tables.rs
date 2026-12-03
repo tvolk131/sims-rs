@@ -131,10 +131,10 @@ fn hot_tables_read_every_section() {
     assert_eq!(ring.volume, Value::Number(16));
     assert_eq!(ring.entry, Value::Symbol("tkd_Generic".into()));
     assert_eq!(hot.events.len(), 4);
-    // Lookups ignore case and the first event of a name wins.
+    // Lookups ignore case and the last event of a name wins (0x5723a1).
     let event = hot.event("PHONE_RING").unwrap();
-    assert_eq!(event.kind, Value::Name("kSndobPlay".into()));
-    assert_eq!(event.track, Some(Value::Number(30)));
+    assert_eq!(event.kind, Value::Number(1));
+    assert_eq!(event.track, Some(Value::Number(31)));
     assert_eq!(hot.event("step").unwrap().rest, [Value::Number(5)]);
     assert_eq!(hot.event("stop").unwrap().track, None);
 

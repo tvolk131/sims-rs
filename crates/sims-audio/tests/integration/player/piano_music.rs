@@ -127,11 +127,12 @@ fn a_start_of_a_running_track_is_not_refused_at_the_thread_limit() {
     piano.extend(WAIT_1_LOOP);
     let filler = WAIT_FOREVER;
     let events = "piano=43,0\nunplaced=43,0,8,300,600\nkill9=23,9\nkill8=23,8\n";
-    let mut tracks: Vec<(u32, &[u8])> = vec![(PIANO, &piano)];
+    // The fillers have a `duckpri`, so kind 1 starts more than 16.
+    let mut tracks: Vec<Ducked> = vec![(PIANO, 2, 0, 0, &piano)];
     for track in 20..20 + THREADS as u32 {
-        tracks.push((track, &filler));
+        tracks.push((track, 2, 1, 0, &filler));
     }
-    let module = module_of_tracks(&tracks, events);
+    let module = module_of_ducks(&tracks, events);
     let room = PianoRoom::default();
     let event = |name: &str, object| SoundEvent::Play {
         object,

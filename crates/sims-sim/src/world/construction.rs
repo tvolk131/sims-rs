@@ -13,12 +13,47 @@ impl World {
         }
     }
 
-    /// The lot the game holds before it has loaded any house: no objects,
-    /// all 64 globals zero, the full 64 tiles.
+    /// A blank lot for a house to be read onto: no objects, all 64
+    /// globals zero, both game streams at state 0, the C runtime stream at
+    /// 1 and the full 64 tiles.
     ///
-    /// **Unverified**: nothing here was compared with the original at
-    /// startup. The original has a clock and two indicator objects by then,
-    /// and its C runtime stream need not still be at its initial state 1.
+    /// This is the port's own starting point, not a state of the 1.91
+    /// game. Each load makes a new simulator (0x415cc0). Checked against
+    /// the 1.91 code:
+    /// - The simulator is `operator new(0x1ac)` (0x415c9c, 0x634cf3),
+    ///   which is not zeroed.
+    /// - Its constructor (0x46cdc6) zeroes the globals (+0x10, 64 words),
+    ///   the five budget days (+0xe4) and today's (+0x184). It also zeroes
+    ///   +0x9c, +0xa0 and +0xa4 (the objects' and architecture's values),
+    ///   and +0xb0 to +0xc0. It sets +0xd8 to 60 and +0xdc to 90.
+    /// - Its setup (0x46ceb9) zeroes the globals again, then sets:
+    ///   global 0 to 1, global 1 to 15, global 7 to 6, global 8 to 1997,
+    ///   global 16 to 2, global 18 to -1 and global 25 to 0.
+    /// - The setup also sets global 4 from global 0 (0x46d525, giving 2)
+    ///   and global 15 from the game's mode byte (+0x64).
+    /// - It sets global 20 from the installed-expansions word (+0x66)
+    ///   and the speed (0x46d697 with 0x4425a2's 760, so global 16
+    ///   becomes 760).
+    /// - It zeroes the scheduler cursor (+0x1a8).
+    /// - It sets the lot stream (+0xac) to the global stream's state
+    ///   (0x46f447). The global stream is one program-wide word, 0x6e54ac,
+    ///   which no new simulator resets.
+    /// - The C runtime stream is per thread: `_initptd` (0x63e2a0) sets it
+    ///   to 1 (0x63e2ab), and `srand` (0x636c67) is called from two places.
+    ///   One is an interface command (0x4f97d2). The other is the first
+    ///   call of a scripting `rand` builtin (0x619e40, registered at
+    ///   0x619d21), which seeds from `rdtsc` (0x619e4d).
+    ///
+    /// None of this shows after a load. Every port load reads the house's
+    /// SIMI ([`World::read_simulator`]), which replaces the globals, the
+    /// clock, the cursor, both game streams and the budget. Every global
+    /// setup writes is below 32, so even a 32-word save overwrites all of
+    /// them ([`World::apply_context`]). Load paths also set the C runtime
+    /// stream from the running game's.
+    ///
+    /// **Kept:** a caller that uses this without a read gets zeros where
+    /// the setup writes the values above. It also gets state 0 for the
+    /// global stream, where 1.91 carries over whatever the stream held.
     pub fn empty() -> Self {
         Self {
             ticks: 0,

@@ -164,19 +164,33 @@ impl Curve {
     /// `(x;y)`. A point goes in by its x, a second point with the same x
     /// is dropped, and so is every point beyond `capacity`.
     ///
-    /// Ported from the old prototype's `Curve::parse`
-    /// (legacy/crates/sims-vm/src/motives.rs), which compared it with
-    /// the original's 0x461423 and 0x46137b run alone. **Unverified**
-    /// against the running game for text that is not well formed.
+    /// Checked against the 1.91 code (0x461423), malformed text included.
+    /// The text ends at its first NUL, as a C string does. Each group runs
+    /// from a `(` to the first `)` after it (0x461435..0x461466). A `(`
+    /// with no `)` after it ends the reading. The group, brackets and all,
+    /// goes to `sscanf` with the format `(%d;%d)` (0x6c4670, 0x634dd4),
+    /// and only a group that fills both numbers adds a point
+    /// (0x4614aa). The C runtime's scanner (0x63ed95) decides what that
+    /// accepts ([`scan_point`]). The reading then goes on after the `)`.
+    /// 0x46137b adds the point: a full curve and a repeated x are dropped
+    /// (0x461384, 0x46139b), and anything else goes before the first point
+    /// with a greater x (0x4613a4). 0x4613fa works out the inverses.
+    ///
+    /// **Kept:** the original copies a group into a 256-byte stack buffer
+    /// (0x461426, 0x46147d) without checking its length. A longer group
+    /// overruns the buffer, and one past 264 bytes overwrites the curve
+    /// pointer (`[ebp-0xc]`). The port reads a group of any length.
     pub fn parse(motive: usize, text: &str, capacity: usize) -> Self {
         let mut points: Vec<[F32; 2]> = Vec::new();
+        let text = text.as_bytes();
+        let text = &text[..text.iter().position(|&b| b == 0).unwrap_or(text.len())];
         let mut rest = text;
-        while let Some(start) = rest.find('(') {
-            rest = &rest[start + 1..];
-            let Some(end) = rest.find(')') else { break };
-            if let Some((x, y)) = rest[..end].split_once(';')
-                && let (Ok(x), Ok(y)) = (x.trim().parse::<i32>(), y.trim().parse::<i32>())
-            {
+        while let Some(start) = rest.iter().position(|&b| b == b'(') {
+            rest = &rest[start..];
+            let Some(end) = rest.iter().position(|&b| b == b')') else {
+                break;
+            };
+            if let Some((x, y)) = scan_point(&rest[..=end]) {
                 let x = Ext::from_i32(x).to_f32();
                 if points.len() < capacity && !points.iter().any(|p| p[0] == x) {
                     let place = points.partition_point(|p| below(p[0].ext(), x.ext()));
@@ -412,6 +426,69 @@ pub fn apply_changes(person: &mut Person) {
         }
     }
     person.motive_deltas = changes;
+}
+
+/// What `sscanf(group, "(%d;%d)")` (0x634dd4) reads from one curve group,
+/// when it fills both numbers. This is the C runtime's scanner (0x63ed95)
+/// in its C locale, where MB_CUR_MAX (0x6dae74) is 1.
+///
+/// - `(` and `;` must match the next byte exactly, with no space before
+///   them.
+/// - Each `%d` skips spaces, tabs and the bytes 0x0a to 0x0d first
+///   (0x63f822; ctype mask 8 at 0x63ede8). It takes one `-` or `+`
+///   (0x63f4ab, 0x63f4b6), then decimal digits (ctype mask 4,
+///   0x63f627).
+/// - The digits add up in 32 bits with no overflow check: `n = n * 10 +
+///   digit` (0x63f63d, 0x63f683), negated for a `-` (0x63f6b8). So a
+///   number too large wraps.
+/// - A `%d` with no digit ends the scan (0x63f6c3).
+/// - Whatever follows the second number, the closing `)` included, is
+///   never looked at.
+fn scan_point(group: &[u8]) -> Option<(i32, i32)> {
+    fn number(bytes: &[u8], at: &mut usize) -> Option<i32> {
+        while bytes
+            .get(*at)
+            .is_some_and(|&b| b == b' ' || (0x09..=0x0d).contains(&b))
+        {
+            *at += 1;
+        }
+        let negative = match bytes.get(*at) {
+            Some(b'-') => {
+                *at += 1;
+                true
+            }
+            Some(b'+') => {
+                *at += 1;
+                false
+            }
+            _ => false,
+        };
+        let mut value = 0i32;
+        let mut digits = 0;
+        while let Some(&b) = bytes.get(*at).filter(|b| b.is_ascii_digit()) {
+            value = value.wrapping_mul(10).wrapping_add(i32::from(b - b'0'));
+            digits += 1;
+            *at += 1;
+        }
+        (digits > 0).then(|| {
+            if negative {
+                value.wrapping_neg()
+            } else {
+                value
+            }
+        })
+    }
+    let literal = |at: &mut usize, byte: u8| {
+        let matched = group.get(*at) == Some(&byte);
+        *at += usize::from(matched);
+        matched.then_some(())
+    };
+    let mut at = 0;
+    literal(&mut at, b'(')?;
+    let x = number(group, &mut at)?;
+    literal(&mut at, b';')?;
+    let y = number(group, &mut at)?;
+    Some((x, y))
 }
 
 fn above(a: Ext, b: Ext) -> bool {

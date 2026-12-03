@@ -13,6 +13,7 @@ impl<S: Samples> Player<S> {
         Module::link(&mut modules, &order);
         let (tracks, patches) = owners(&modules, &[]);
         let track_data = entry_points(&modules);
+        let events = event_owners(&modules, &order);
         let hit_lists = hit_lists(&modules, &BTreeMap::new());
         let registry = registry(&modules, &[]);
         Self {
@@ -21,6 +22,7 @@ impl<S: Samples> Player<S> {
             patches,
             tracks,
             track_data,
+            events,
             hit_lists,
             station_lists: BTreeMap::new(),
             registry,
@@ -38,7 +40,7 @@ impl<S: Samples> Player<S> {
             idle: BTreeMap::new(),
             stopped: BTreeMap::new(),
             last_start: BTreeMap::new(),
-            instances: Vec::new(),
+            instances: super::instances::Instances::new(),
             track_objects: BTreeMap::new(),
             scores: BTreeMap::new(),
             ambience: None,

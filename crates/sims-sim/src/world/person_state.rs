@@ -100,6 +100,21 @@ pub struct BoundSlot {
     pub order: u64,
     /// Winning catalog location (`Resource::location`) from `AvatarRegistry`
     /// (`0x5a044d` / `0x5a38da`), when known.
+    ///
+    /// **Kept:** the location alone does not say which path the suit was
+    /// loaded on. In 1.91 an index entry becomes a placeholder that
+    /// records the index path (0x5a2326, from 0x59fc48 in 0x5a0212). It is
+    /// added only when the registry has no entry of that name (0x59fd07,
+    /// 0x59fe4e). The suit's meshes and samples are then looked up on that
+    /// path (0x59e32a, 0x5972a2). So a catalog in a folder under an
+    /// indexed one, named by that index, loads on the index path, while
+    /// `Assets::path_of` of its own folder gives the registry path.
+    /// Which entry won is a fact about the install and the name, so it
+    /// could be worked out again where the suit is resolved. Keeping it
+    /// here would add a field to [`BoundSlotMeta`], whose postcard layout
+    /// is part of `Saved` format 15 on. That needs a format bump. The
+    /// code that sets the slot (sims-vm) and the code that reads it
+    /// (sims-people) would change too.
     #[serde(skip)]
     pub catalog: Option<String>,
 }
