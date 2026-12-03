@@ -11,12 +11,29 @@ impl Interpreter<'_> {
     /// object (`0x440b2d`), wraps it in a `"Tile Cursor"` (`0x00000437`), and
     /// rotates the held object to `direction` (`0x422776`). Both start off
     /// the lot until [`Interpreter::buy_move`] places them under the pointer.
+    ///
+    /// The object is taken as armed from the Buy catalog
+    /// ([`CatalogSource::Buy`]): [`Self::buy_start_from`] names the catalog.
     pub fn buy_start(
         &self,
         world: &mut World,
         guid: u32,
         level: i32,
         direction: i16,
+    ) -> Result<Option<BuyCursor>, Fault> {
+        self.buy_start_from(world, guid, level, direction, CatalogSource::Buy)
+    }
+
+    /// [`Self::buy_start`] for an object armed from `source`: its
+    /// [`BuyCursor::keep_buying`] is [`Self::arm_class`]'s repeat flag, so
+    /// an object armed from a Build Mode list always repeats.
+    pub fn buy_start_from(
+        &self,
+        world: &mut World,
+        guid: u32,
+        level: i32,
+        direction: i16,
+        source: CatalogSource,
     ) -> Result<Option<BuyCursor>, Fault> {
         let fail = |object, trap| Fault {
             object,
@@ -30,8 +47,7 @@ impl Interpreter<'_> {
         let price = i32::from(words[word::PRICE]);
         let budget_category = if words[BUILD_MODE_TYPE] != 0 { 7 } else { 6 };
         let facing_offset = words[FACING_OFFSET];
-        let keep_buying = words[KEEP_BUYING] == 1
-            && world.globals.get(TUTORIAL_GLOBAL).copied().unwrap_or(0) == 0;
+        let keep_buying = self.arm_class(world, guid, source)?.repeat;
         if price > 0 && price > available_funds(world) {
             return Ok(None);
         }
@@ -537,13 +553,79 @@ impl Interpreter<'_> {
     }
 
     /// How selling the picked-up object `id` refunds its value
-    /// ([`SellRefund`], `0x487ae6` with the lists of `0x485870`).
+    /// ([`SellRefund`], `0x487ae6` with the lists of `0x485870`;
+    /// [`ToolClass::picked_up`]).
     pub fn sell_refund_mode(&self, world: &World, id: u16) -> Result<SellRefund, Fault> {
-        Ok(match self.build_list(world, id)? {
-            Some(1 | 2 | 3 | 5 | 6) => SellRefund::Scaled,
-            Some(4) => SellRefund::Nothing,
-            _ => SellRefund::Full,
-        })
+        Ok(self.pick_up_class(world, id)?.sell_refund())
+    }
+
+    /// The class the tool takes the picked-up object `id` for (`0x487ae6`):
+    /// by the build list its catalog master is in ([`Self::build_list`]).
+    pub fn pick_up_class(&self, world: &World, id: u16) -> Result<ToolClass, Fault> {
+        Ok(ToolClass::picked_up(self.build_list(world, id)?))
+    }
+
+    /// The words of the definition `guid` resolves to, as a tree's
+    /// definition lookups find them.
+    fn words_of(
+        &self,
+        world: &World,
+        guid: u32,
+    ) -> Result<&[i16; crate::program::DEFINITION_WORDS], Fault> {
+        let fail = |trap| Fault {
+            object: 0,
+            at: None,
+            trap,
+        };
+        let definition = crate::interpreter::object_definition(self.catalog, world, guid)
+            .ok_or_else(|| {
+                fail(Trap::invalid(format!(
+                    "no definition for GUID 0x{guid:08X}"
+                )))
+            })?;
+        self.program
+            .definition(definition.resource, definition.chunk)
+            .ok_or_else(|| {
+                fail(Trap::invalid(format!(
+                    "resource {} has no OBJD #{}",
+                    definition.resource, definition.chunk
+                )))
+            })
+    }
+
+    /// The build list (`0x485870`) the definition of `guid` is in: its
+    /// build type (`+0x8a`, 1..=7) when its room word (`+0x4e`) is 0.
+    ///
+    /// Only the definition `guid` resolves to is tested. The constructor
+    /// adds the GUID of every qualifying registration, so for a GUID
+    /// registered more than once the two can differ (as for
+    /// [`Self::build_list`]).
+    pub fn build_list_of(&self, world: &World, guid: u32) -> Result<Option<i16>, Fault> {
+        let words = self.words_of(world, guid)?;
+        let kind = words[BUILD_MODE_TYPE];
+        Ok((words[ROOM_SORT] == 0 && (1..=7).contains(&kind)).then_some(kind))
+    }
+
+    /// The class the tool takes the catalog object `guid` for when armed
+    /// from `source` (`0x4878f3`; [`ToolClass::armed`], then
+    /// [`ToolClass::with_word_96`] with the tutorial global 26).
+    ///
+    /// From a build list, `guid` takes the list its definition is in
+    /// ([`Self::build_list_of`]); one in no list is taken as a Buy catalog
+    /// row, where 1.91, given an index outside every list, holds nothing.
+    pub fn arm_class(
+        &self,
+        world: &World,
+        guid: u32,
+        source: CatalogSource,
+    ) -> Result<ToolClass, Fault> {
+        let words = self.words_of(world, guid)?;
+        let list = match source {
+            CatalogSource::Build => self.build_list_of(world, guid)?,
+            CatalogSource::Buy => None,
+        };
+        let tutorial = world.globals.get(TUTORIAL_GLOBAL).copied().unwrap_or(0);
+        Ok(ToolClass::armed(list, true).with_word_96(words[KEEP_BUYING], tutorial))
     }
 
     /// The money selling the picked-up object `id` returns: its

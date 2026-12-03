@@ -6,12 +6,27 @@ impl Lot {
     /// Starts placing a newly purchased catalog object of catalog master GUID
     /// `guid` (`0x486f5a` → `0x421986` → `0x4215e6` → `0x4226bc`), wrapped
     /// in a `"Tile Cursor"` (`0x00000437`). Returns `Ok(None)` if the
-    /// household cannot afford it.
+    /// household cannot afford it. The object is taken as armed from the
+    /// Buy catalog: [`Lot::buy_start_from`] names the catalog.
     pub fn buy_start(
         &mut self,
         guid: u32,
         level: i32,
         direction: i16,
+    ) -> Result<Option<BuyCursor>, OrderError> {
+        self.buy_start_from(guid, level, direction, CatalogSource::Buy)
+    }
+
+    /// [`Lot::buy_start`] for an object armed from `source`
+    /// ([`Interpreter::buy_start_from`]): from a Build Mode list
+    /// (`0x4878f3`'s modes 3 to 9) the cursor keeps buying
+    /// ([`BuyCursor::keep_buying`]) whatever the object's word 96 says.
+    pub fn buy_start_from(
+        &mut self,
+        guid: u32,
+        level: i32,
+        direction: i16,
+        source: CatalogSource,
     ) -> Result<Option<BuyCursor>, OrderError> {
         self.ready()?;
         self.refuse_during_emergency("Buy mode")?;
@@ -34,7 +49,7 @@ impl Lot {
         };
         let mut world = self.world.clone();
         let mut cursor = interpreter
-            .buy_start(&mut world, guid, level, direction)
+            .buy_start_from(&mut world, guid, level, direction, source)
             .map_err(OrderError::Refused)?;
         if let Some(cur) = &mut cursor {
             let token = alloc_buy_cursor_token();

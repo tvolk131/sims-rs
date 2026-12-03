@@ -22,9 +22,11 @@ mod mode;
 mod rules;
 #[cfg(test)]
 mod tests;
+mod tool;
 mod types;
 
 use held::SurfaceFit;
+pub use tool::{CatalogSource, PointerBits, ToolClass};
 pub use types::{
     BuyActionKind, BuyCursor, BuyPlacement, BuyPurchase, BuyRefusal, SellRefund, available_funds,
     default_buy_direction, panel_mode, snap_to_tile_centre,
