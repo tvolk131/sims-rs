@@ -61,7 +61,8 @@
 //!   tree"` tree synchronously with `stack_object = 0` and the person's temps
 //!   as default arguments (`0x452bed` -> `0x4748eb`), if the person's
 //!   definition file has one (an empty BHAV or negative kind-4 entry is
-//!   declined silently per `0x474921`/`0x474917`);
+//!   declined per `0x474921`/`0x474917`, leaving the mark and running the
+//!   pop hook `0x474ae5`);
 //! - the carry and base slots keep any existing layer in place (re-applying
 //!   repeat/priority and `carry_mode = 6` / `carry_selection = -1` when a
 //!   layer is already present) and take the true branch;
@@ -568,10 +569,11 @@ impl Machine<'_, '_> {
     /// initialized to the object's temps at `0x431ac7..0x431ad5`), syncing `a`
     /// with `world.animators` around the synchronous call.
     ///
-    /// Declines silently when the named tree has no behavior, has no
-    /// instructions (`0x474921`), or is an indexed (kind-4) tree with a
-    /// negative entry in `temps[0]` (`0x474917`), matching `0x47484a`
-    /// returning 0 so Animate Sim continues to its fallback.
+    /// Declines when the named tree has no behavior, has no instructions
+    /// (`0x474921`), or is an indexed (kind-4) tree with a negative entry in
+    /// `temps[0]` (`0x474917`), matching `0x47484a` returning 0 so Animate
+    /// Sim continues to its fallback; the declined run still leaves its
+    /// mark and runs the pop hook ([`Machine::refuse_sync_run`]).
     fn run_missing_animation_tree(&mut self, a: &mut Animator) -> Result<(), Trap> {
         let me = self.me;
         let guid = self.me()?.guid;
@@ -584,11 +586,16 @@ impl Machine<'_, '_> {
             return Ok(());
         };
         let temps = self.me()?.temps.clone();
-        let crate::program::Tree::Behavior(_, behavior) = self.program.tree(owner, tree) else {
-            return Ok(());
+        let pushable = match self.program.tree(owner, tree) {
+            crate::program::Tree::Behavior(_, behavior) => {
+                crate::interpreter::can_push_behavior(behavior, &temps)
+            }
+            _ => false,
         };
-        let entry = temps.first().copied().unwrap_or(0);
-        if behavior.instructions.is_empty() || (behavior.kind == 4 && entry < 0) {
+        if !pushable {
+            // 0x4749b5 wrote its mark before 0x47484a refused the tree; it
+            // pops the mark and runs the pop hook (0x474ae5).
+            self.refuse_sync_run()?;
             return Ok(());
         }
         self.world.animators.set(me, a.clone());

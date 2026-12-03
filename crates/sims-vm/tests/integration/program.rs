@@ -514,6 +514,25 @@ fn headline_sprites_count_their_frames_as_the_sprite_cache_does() {
 }
 
 #[test]
+fn a_resource_maps_flags_choose_the_sprite_headers_byte_order() {
+    // The byte-order test (0x41d3a7) reads the flags the resource map
+    // lists, not the chunk header's: a little-endian header in a chunk
+    // without flag 0x10 reads little-endian when its map entry has it, and
+    // a big-endian one in a chunk with the flag reads big-endian when its
+    // entry does not.
+    let bytes = with_map(
+        &[
+            (b"SPR#", 600, 0, sprite(502, 9, false)),
+            (b"SPR#", 601, 0x10, sprite(502, 7, true)),
+        ],
+        &[(b"SPR#", 0, 600, 0x10), (b"SPR#", 1, 601, 0)],
+    );
+    let iff = sims_formats::iff::Iff::parse(bytes).unwrap();
+    let frames = sims_vm::sprite_frames(&iff).unwrap();
+    assert_eq!(frames.into_iter().collect::<Vec<_>>(), [(600, 9), (601, 7)]);
+}
+
+#[test]
 fn an_install_without_the_headline_sprites_reads_none() {
     let dir = Dir::new("icons");
     let (_, _) = setup(&dir);

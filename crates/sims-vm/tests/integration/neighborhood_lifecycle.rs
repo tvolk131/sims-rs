@@ -718,7 +718,7 @@ fn runtime_made_character_persists_across_base_and_saved_lot_reentry() {
 }
 
 #[test]
-fn base_house_enter_lot_errors_when_visit_objects_stops() {
+fn base_house_enter_lot_refuses_an_empty_load_tree_and_finishes() {
     let Some(root) = install() else {
         return;
     };
@@ -728,15 +728,11 @@ fn base_house_enter_lot_errors_when_visit_objects_stops() {
         .import_directory("UserData", &root.join("UserData"), 0xff)
         .unwrap();
     let no_frames = Frames::parse("none").unwrap();
-    // House 56 stops mid-visit in `visit_objects`; `enter_lot` must return Err
-    // rather than an incomplete `Lot`.
-    let err = enter_lot(&root, &store, "UserData", 56, &[3], no_frames)
-        .err()
-        .expect("House 56 incomplete load must return Err");
-    assert!(
-        err.to_string().contains("did not finish"),
-        "unexpected error: {err}"
-    );
+    // House 56's object 302 names an empty Load tree (0x100e). PushTree
+    // refuses it (0x474921), so the visit writes its mark, runs the pop
+    // hook (0x474ae5) and goes on to the next object: the house opens.
+    let lot = enter_lot(&root, &store, "UserData", 56, &[3], no_frames).unwrap();
+    assert!(lot.world().objects.contains_key(&302));
 }
 
 #[test]

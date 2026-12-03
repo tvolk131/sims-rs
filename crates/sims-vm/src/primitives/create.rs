@@ -490,10 +490,26 @@ impl Machine<'_, '_> {
             if visitor {
                 let owner = self.definition(object.guid)?.resource;
                 let temps = object.temps.clone();
-                if let Some(tree) = self
+                let tree = self
                     .program
                     .named_tree(owner, INIT_VISITOR_TREE)
-                    .map_err(Trap::unsupported)?
+                    .map_err(Trap::unsupported)?;
+                let pushable = tree.is_some_and(|tree| match self.program.tree(owner, tree) {
+                    crate::program::Tree::Behavior(_, behavior) => {
+                        crate::interpreter::can_push_behavior(behavior, &temps)
+                    }
+                    _ => false,
+                });
+                if tree.is_some() && !pushable {
+                    // 0x44e877 reaches the synchronous run (0x474afb ->
+                    // 0x4749b5), whose push 0x47484a refuses (0x474921: no
+                    // instructions, or kind 4 with a negative temp 0): the
+                    // mark is written and popped, the visitor's pop hook
+                    // runs (0x474ae5) and the creation goes on at 0x44e87c.
+                    self.interpreter()
+                        .machine(self.world, created, 0, true)
+                        .refuse_sync_run()?;
+                } else if let Some(tree) = tree
                     && let Err(fault) = self.interpreter().call_as(
                         self.world,
                         created,

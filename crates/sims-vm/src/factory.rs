@@ -377,23 +377,38 @@ impl<'a> Machine<'a, '_> {
             (data[45], data[46], data[47]) = (globals[8], globals[7], globals[1]);
             (data[24], data[21]) = (globals[0], globals[5]);
         }
+        // The post-constructor (0x431aaf) moves the new object off the lot
+        // (0x433e50 at 0x431b73, position (-16, -16), level 1), which works
+        // its footprint out (0x433d16) facing 0: a person is 6 wide, any
+        // other object as wide as its definition says (16 for 0, width at
+        // 0x43519f), less the definition's insets. Verified against the
+        // disassembly, but kept: the port writes the footprint of a 16-wide
+        // object with no insets for every new object. Working it out
+        // (`placement::footprint`) changes the footprints of eight objects
+        // the Goth house's load creates (insets 0x4444, 0x2222 and 6) and
+        // so the strict day and scenario pins, and no capture holds a
+        // footprint to back that change yet.
+        const OFF_LOT_FOOTPRINT: [i32; 4] = [-24, -24, -8, -8];
         let object = Object {
             id,
             guid,
-            // The footprint, the short after it, the frame arena size and
-            // the relationship flag are what the original's saves hold for
-            // an object the factory made and nothing placed. **Unverified**
-            // against the factory itself; nothing in the simulation reads
-            // them yet.
-            footprint: [-24, -24, -8, -8],
+            footprint: OFF_LOT_FOOTPRINT,
             position: OFF_LOT,
+            // The save writes this word as the constant 1 (0x43428a).
             unknown_short: 1,
             attributes: vec![0; attributes],
             temps: [0; 8].into(),
             data,
             obsolete_word: 0,
+            // The frame block starts empty (0x474762) and its first growth
+            // takes at least 0x200 bytes (0x4745e4), so 512 holds unless
+            // the first push needs more than half of that, which the port
+            // does not track; kept.
             stack_capacity_bytes: 512,
             stack: Vec::new(),
+            // The relationship serializer (0x4650ee) writes -1 first, as
+            // its format marker (0x4650f4, 0x465105), then the list
+            // (0x465543).
             relationship_flag: -1,
             relationships: Vec::new(),
             // Saved slot 0 is the tile chain; the containers follow, and a

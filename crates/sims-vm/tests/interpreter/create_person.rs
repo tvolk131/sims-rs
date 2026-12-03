@@ -183,6 +183,23 @@ fn flag_0x4_runs_a_new_visitors_init_visitor_tree_at_once() {
 }
 
 #[test]
+fn an_empty_init_visitor_tree_is_refused_and_the_visitor_is_still_made() {
+    // 0x44e877 runs the tree through the synchronous run (0x474afb ->
+    // 0x4749b5); PushTree refuses a tree with no instructions (0x474921),
+    // so the run writes and pops its mark, runs the pop hook (0x474ae5)
+    // and the creation goes on (0x44e87c).
+    let (mut fx, file, record) = visitors();
+    fx.add(file, INIT_VISITOR, tree(Vec::new()));
+    let before = ids(&fx);
+    assert_eq!(create(&mut fx, 0, 6, FROM_RECORD, record), Ok(true));
+    let id = new_object(&fx, &before);
+    assert_eq!(fx.world.objects[&id].person.as_ref().unwrap().data[32], 1);
+    assert_eq!(fx.world.globals[SEEN], 0);
+    let stack = &fx.world.objects[&id].stack;
+    assert!(stack.iter().all(|frame| frame.tree != INIT_VISITOR));
+}
+
+#[test]
 fn a_person_made_with_person_word_68_74_or_84_set_resets_its_types_portrait() {
     // The person test (0x44e6b6 to 0x44e727) sends a person with bit 0 of
     // word 68 or 84, or bit 0 or 1 of word 74, through 0x45810c, which

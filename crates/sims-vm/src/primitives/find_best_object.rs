@@ -315,15 +315,16 @@ impl Machine<'_, '_> {
             // 0x4749b5 -> 0x47484a -> 0x401ffb -> 0x402154 / 0x4748f8..0x474921:
             // missing, primitive/out-of-range, empty, signed-overflowing, or
             // kind-4 negative-entry BHAVs cause PushTree to return false; the
-            // synchronous runner writes and pops its stop mark and returns false.
+            // synchronous runner writes and pops its stop mark, runs the pop
+            // hook (0x474ae5, `Machine::refuse_sync_run`) and returns false.
             Tree::Missing | Tree::Primitive(_) => {
-                self.write_mark()?;
+                self.refuse_sync_run()?;
                 return Ok(false);
             }
             Tree::Behavior(_, behavior)
                 if !crate::interpreter::can_push_behavior(behavior, &temps) =>
             {
-                self.write_mark()?;
+                self.refuse_sync_run()?;
                 return Ok(false);
             }
             Tree::Behavior(..) => {}

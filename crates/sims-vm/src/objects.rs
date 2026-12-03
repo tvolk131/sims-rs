@@ -168,11 +168,35 @@ const REGISTRY_WORD_VERSION: u32 = 0x36;
 /// objects with that flag, so the placeholders run from their first
 /// update (lot 21 of `goth-downtown-date-outfit-20261127` removes its 27
 /// in seg2l's second update). Before version 0x36 nothing is read or set.
-fn registry_word(saved: &Instance, expansions: i16, version: u32) -> i32 {
+///
+/// The read of the word (0x464960) is not bounded by the record: the bit
+/// reader (0x4645a8, 0x4646b3) goes on into whatever follows. A record of
+/// another type that ends before its word (fewer than 8 bits left, so
+/// [`Instance::registry_word`] is None) reads its padding, which the writer
+/// zeroes (0x46474e): a 0 bit is the field encoding of 0, so the word is 0
+/// (countdown 0, no flags). A record with no bit left, or a padding bit of
+/// 1, reads on past its end; that fails. Verified against the disassembly;
+/// no save the original wrote has such a record.
+fn registry_word(saved: &Instance, expansions: i16, version: u32) -> Result<i32, Trap> {
     if version >= REGISTRY_WORD_VERSION && grows(saved.guid, expansions) {
-        return REGISTERED | 0x1_0000;
+        return Ok(REGISTERED | 0x1_0000);
     }
-    saved.registry_word.unwrap_or(REGISTERED)
+    if let Some(word) = saved.registry_word {
+        return Ok(word);
+    }
+    let at = saved.consumed_bits;
+    let padding = saved
+        .record
+        .get(at / 8)
+        .map(|byte| (byte >> (7 - at % 8)) & 1);
+    match padding {
+        Some(0) => Ok(0),
+        _ => Err(Trap::unsupported(format!(
+            "object {}'s record ends before its scheduler word with no zero padding bit; the \
+             original's read (0x464960) goes on past the record",
+            saved.id
+        ))),
+    }
 }
 
 impl Interpreter<'_> {
@@ -243,10 +267,16 @@ impl Interpreter<'_> {
     /// of queued interactions the game keeps, and graphics for objects
     /// that have their own (definition byte 0xcc bit 0), which fail.
     ///
-    /// **Unverified**: an object whose record has no scheduler word keeps
-    /// the one registration gave it; and that the game has read no
-    /// skeleton file before its first load but those of
-    /// [`READ_BEFORE_THE_FIRST_LOAD`].
+    /// An object whose record has no scheduler word: see `registry_word`
+    /// (verified against the disassembly).
+    ///
+    /// **Kept**: that the game has read no skeleton file before its first
+    /// load but those of [`READ_BEFORE_THE_FIRST_LOAD`]. The skeleton
+    /// file read (0x598af7, through 0x59f107, 0x59f087 and 0x59fa98) is
+    /// reached from 0x59f844, which two code paths call (0x5843b6 and
+    /// 0x587194, the latter a virtual method); when they first run before
+    /// a load cannot be settled from the disassembly alone and needs a
+    /// breakpoint on 0x598af7 in a live run.
     ///
     /// At 0x4750f0 the native loader allocates the stack arena and at
     /// 0x4750fc clears its first four bytes. For each saved frame,
@@ -623,7 +653,7 @@ impl Interpreter<'_> {
             multipart: saved.multipart.clone().map(Box::new),
             portal: saved.portal.clone(),
             person: saved.person.clone().map(Box::new),
-            registry_word: Some(registry_word(saved, expansions, version)),
+            registry_word: Some(registry_word(saved, expansions, version)?),
             last_result: false,
             removal_skips_resets: false,
             selected: false,
@@ -645,6 +675,15 @@ impl Interpreter<'_> {
             && person.data.len() < PERSON_WORDS
         {
             person.data.resize(PERSON_WORDS, 0);
+        }
+        // The read's last step (0x4344c1..0x4344c7): when the house read
+        // asks it to grow (a type in `GROWN`, the flag 0x4400a7..0x4400ec
+        // works out and passes at 0x4400ef), it clears data word 1, the
+        // facing (+0x4c).
+        if grows(saved.guid, expansions)
+            && let Some(facing) = object.data.get_mut(1)
+        {
+            *facing = 0;
         }
         Ok(object)
     }
@@ -833,9 +872,12 @@ pub(crate) fn draws_default_interests(guid: u32, neighbors: &Neighbors) -> Resul
 /// was read without drawing from the stream the simulation draws from
 /// (the C runtime keeps one per thread, 0x63e2b3 +0x14). That it was read
 /// before the load, and not between the load and the first cat, is
-/// **unverified**; so is where (the avatar registry's scan at startup,
-/// 0x59f844, reads files through 0x59f087, whose skeleton records go
-/// through 0x598af7).
+/// **kept** as an inference from the stream; so is where. The only call
+/// to the skeleton file read 0x598af7 is at 0x59f107 (through 0x59f087 and
+/// 0x59fa98, from 0x59f844), and 0x59f844 is called only at 0x5843b6
+/// and 0x587194 (a virtual method); when those first run, and on which
+/// thread's stream, the disassembly alone does not settle. A breakpoint on
+/// 0x598af7 in a live run would.
 ///
 /// The dog file is read before the first load too. A recording of the
 /// first neighborhood's House 69 (`house69-ud1-ticks-20261119`), which

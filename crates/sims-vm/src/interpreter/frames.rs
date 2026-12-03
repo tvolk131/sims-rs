@@ -177,10 +177,20 @@ impl<'a> Machine<'a, '_> {
     /// none yet is the live frames one after another, as the original
     /// lays out a saved thread when it reads it.
     ///
-    /// **Unverified**: that the words of the block beyond the frames a
-    /// save holds, and the block of a new object, start as zero. The old
-    /// prototype assumed the same (legacy/crates/sims-vm/src/lib.rs,
-    /// `save_frame_storage`).
+    /// What the words beyond the frames start as, checked against the 1.91
+    /// disassembly:
+    ///
+    /// - A new object's block, and a save before version 0x19: zero. The
+    ///   block allocator (0x4745b7) zeroes the part it grows (0x474605 to
+    ///   0x47460f) before copying the old words over, and an older save's
+    ///   frames (0x474fc3) are pushed one by one (0x4752be) into an empty
+    ///   block.
+    /// - A save from version 0x19: zero here is a deliberate substitute.
+    ///   The read allocates the saved capacity (0x4750ed) and zeroes only
+    ///   its first four bytes (0x4750fc); the frames are then placed one
+    ///   after another (0x475128 to 0x475217) and each reads only its
+    ///   header, parameters and locals (0x474694). The rest of the block is
+    ///   whatever the heap held, which nothing deterministic can match.
     pub(super) fn sync_frames(&mut self) -> Result<(), Trap> {
         let me = self.me;
         let object = self
@@ -352,6 +362,27 @@ impl<'a> Machine<'a, '_> {
             *word = Some(value);
         }
         Ok(start + 8)
+    }
+
+    /// What the synchronous run (0x4749b5) leaves when it cannot push its
+    /// tree (0x47484a returns false): the mark is written
+    /// ([`Machine::write_mark`]), popped again (0x474ada, 0x4752f6), and the
+    /// thread's virtual function 8 runs (0x474ae5), as after every pop. For
+    /// an object that is a bare `ret` (0x46fb64, vtables 0x666d34 and
+    /// 0x666c20); for a person it looks at the last object use
+    /// (0x45e5fd, [`Machine::release_use`]), with the frame count the pop
+    /// leaves. A use made by the port always has a live frame here, so
+    /// this ends only a use a save brought in deeper than the thread is.
+    /// **Kept**: the original's frame count (0x474fb9) counts the marks of
+    /// the synchronous runs still open below as frames, and the port's
+    /// counts (here, at every pop and in the depths it notes) leave them
+    /// out. That is consistent for the uses the port makes; for such a
+    /// deep use, inside a synchronous run nested in another, the two counts
+    /// differ by the marks open.
+    pub(crate) fn refuse_sync_run(&mut self) -> Result<(), Trap> {
+        self.write_mark()?;
+        let last_result = self.me()?.last_result;
+        self.release_use(last_result)
     }
 
     /// Pushes a frame. Its locals start as the words the frame storage

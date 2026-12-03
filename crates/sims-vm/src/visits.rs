@@ -176,11 +176,23 @@ impl Interpreter<'_> {
             at: None,
             trap,
         };
-        if matches!(self.program.tree(resource, tree), Tree::Missing) {
-            // The original finds the tree missing only after it has
-            // written its mark above the top frame.
+        let pushable = match self.program.tree(resource, tree) {
+            // An ID below 0x100 names no tree in the definition's scope
+            // (0x402154 resolves only 0x100..=0x2328), so the lookup
+            // (0x401ffb) fails as for a tree the file lacks.
+            Tree::Missing | Tree::Primitive(_) => false,
+            // PushTree also refuses a tree with no instructions, or of kind
+            // 4 with a negative first argument (0x4748f8..0x474921).
+            Tree::Behavior(_, behavior) => {
+                crate::interpreter::can_push_behavior(behavior, args.unwrap_or(temps))
+            }
+        };
+        if !pushable {
+            // The original finds the tree missing or refused only after it
+            // has written its mark above the top frame; it pops the mark
+            // and runs the pop hook (0x474ae5, `Machine::refuse_sync_run`).
             self.machine(world, id, 0, false)
-                .write_mark()
+                .refuse_sync_run()
                 .map_err(fail)?;
             return Ok(false);
         }

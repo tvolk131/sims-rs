@@ -367,3 +367,30 @@ fn only_the_words_a_branch_reads_must_be_known() {
             .contains("word 21")
     );
 }
+
+#[test]
+fn an_accessory_is_named_as_the_string_loader_finds_the_table() {
+    // Table 304 goes through the string loader (0x45dacb -> 0x465a33 ->
+    // 0x47028b): where the resource it finds differs from the chunks in
+    // file order, the loader's entries name the accessory.
+    let mut fx = Fixture::new();
+    name_accessories(&mut fx);
+    let library = fx.program.libraries.get_mut(&SIM_FILE).unwrap();
+    library
+        .loaded_strings
+        .insert(0x130, Some(vec!["hat".into(), String::new()]));
+    assert!(run_change(&mut fx, 0, 2, 0).unwrap());
+    assert_eq!(worn(&fx), [("hat".to_string(), String::new())]);
+    // A file with chunks of the ID but no resource has no name.
+    let library = fx.program.libraries.get_mut(&SIM_FILE).unwrap();
+    library.loaded_strings.insert(0x130, None);
+    assert_eq!(code(run_change(&mut fx, 0, 2, 0)), Some(0x30));
+    // A table the loader reads in a way not ported fails loudly.
+    let library = fx.program.libraries.get_mut(&SIM_FILE).unwrap();
+    library.unported_strings.insert(0x130, "is not ported here");
+    let fault = run_change(&mut fx, 0, 2, 0).unwrap_err();
+    assert!(
+        fault.to_string().contains("Change Suit's STR# 304"),
+        "{fault}"
+    );
+}

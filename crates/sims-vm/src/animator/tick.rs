@@ -312,9 +312,9 @@ impl Interpreter<'_> {
     /// ([`Cells`]). It fails unless the refresh writes nothing but the
     /// person's animator and base layer, and nothing in the cells (so
     /// plays no sound), so that what runs before the person's animator tick sees
-    /// the same lot whether or not the original made it. The sounds of
-    /// timed events are not modeled, so a timed event with a sound key
-    /// fails here ([`crate::clip_events`]).
+    /// the same lot whether or not the original made it. A timed event's
+    /// sound key plays nothing in the refresh ([`crate::clip_events`]),
+    /// so it does not fail here.
     pub(crate) fn refresh_at_take_off(&self, world: &World, id: u16) -> Result<Pending, Trap> {
         let cells = Cells::of(self);
         let refreshed_cells = cells.copy();

@@ -186,8 +186,11 @@ fn a_saved_object_gets_the_constructors_storage_and_its_saved_fields() {
     fx.world.instances = BTreeMap::from([(CHAIR, Vec::new())]).into();
     fx.world.removals = vec![42];
     let before = fx.world.clone();
+    // A record that ends before its scheduler word, with seven zero
+    // padding bits after its fields.
     let mut bare = saved(4, STOOL);
     bare.registry_word = None;
+    (bare.record, bare.consumed_bits) = (vec![0x80], 1);
     let objects = file(vec![saved(9, CHAIR), bare, saved(6, CHAIR)]);
     let done = read(&mut fx, &objects, &People::default()).unwrap();
     assert_eq!(
@@ -216,8 +219,10 @@ fn a_saved_object_gets_the_constructors_storage_and_its_saved_fields() {
     assert_eq!(stool.attributes, [3, -4, 0, 0, 0, 0, 0, 0]);
     assert_eq!(stool.dynamic_sprites, [9]);
     assert_eq!(stool.slots.len(), 1);
-    // A record without a scheduler word keeps the one registration gave.
-    assert_eq!((stool.countdown(), stool.flags()), (Some(-1), 0));
+    // The word's read (0x464960) takes the first padding bit, 0, as the
+    // field encoding of 0: countdown 0 and no flags.
+    assert_eq!(stool.registry_word, Some(0));
+    assert_eq!((stool.countdown(), stool.flags()), (Some(0), 0));
     // A type with an instance list gets its objects, in the file's order.
     assert_eq!(
         world.instances,
@@ -284,6 +289,8 @@ fn a_read_that_cannot_be_done_changes_nothing() {
 /// Four types may keep more saved attributes than their constructor
 /// allocates (0x43fe49, 0x434345): the array grows to the saved count.
 /// The last two only with Unleashed's bit in the expansions (0x43fe9d).
+/// The same flag makes the read clear data word 1, the facing
+/// (0x4344c1..0x4344c7).
 #[test]
 fn the_types_the_house_read_names_grow_their_attributes() {
     const FIRST: u32 = 0x3C08_965F;
@@ -294,6 +301,7 @@ fn the_types_the_house_read_names_grow_their_attributes() {
     let long = |id, guid| {
         let mut object = saved(id, guid);
         object.attributes = (1..=11).collect();
+        object.data[1] = 4;
         object
     };
     fx.world.globals[20] = 0x20;
@@ -304,11 +312,16 @@ fn the_types_the_house_read_names_grow_their_attributes() {
     )
     .unwrap();
     for id in [5, 6] {
-        assert_eq!(
-            fx.world.objects[&id].attributes,
-            (1..=11).collect::<Vec<i16>>()
-        );
+        let object = &fx.world.objects[&id];
+        assert_eq!(object.attributes, (1..=11).collect::<Vec<i16>>());
+        assert_eq!(object.data[1], 0);
     }
+    // Another type keeps its saved facing.
+    let mut fx = lot();
+    let mut chair = saved(5, CHAIR);
+    chair.data[1] = 4;
+    read(&mut fx, &file(vec![chair]), &People::default()).unwrap();
+    assert_eq!(fx.world.objects[&5].data[1], 4);
     // Without the bit only the first two grow.
     let mut fx = lot();
     fx.add_type(FIRST, 4, 0, 4097);
@@ -828,4 +841,18 @@ fn a_person_saved_on_a_route_gets_as_many_empty_contexts_as_it_counted() {
         "{cause:?}"
     );
     assert_eq!(fx.world.encode(), before.encode());
+}
+
+#[test]
+fn a_record_without_a_scheduler_word_or_a_zero_padding_bit_fails() {
+    // No bit left after the fields, or a padding bit of 1: the word's read
+    // (0x464960) would go on past the record.
+    for (record, consumed_bits) in [(vec![0xff], 8), (vec![0x40], 1)] {
+        let mut fx = lot();
+        let mut bare = saved(4, STOOL);
+        bare.registry_word = None;
+        (bare.record, bare.consumed_bits) = (record, consumed_bits);
+        let fault = read(&mut fx, &file(vec![bare]), &People::default()).unwrap_err();
+        assert!(fault.to_string().contains("scheduler word"), "{fault}");
+    }
 }

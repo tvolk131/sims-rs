@@ -249,6 +249,20 @@ fn check_arguments(join: Option<i16>, tree: u16) -> [i16; 5] {
     ]
 }
 
+/// The check tree's arguments for an action the player chose
+/// ([`Machine::check_chosen`]): 0, then 1 and the joined action's word for
+/// an action that joins ([`JOINS`]) or 0 and 0, then 0 and the tree.
+fn menu_check_arguments(action: &sims_formats::saved_objects::Interaction, tree: u16) -> [i16; 5] {
+    let joins = action.join == JOINS;
+    [
+        0,
+        i16::from(joins),
+        if joins { action.args[2] } else { 0 },
+        0,
+        tree as i16,
+    ]
+}
+
 /// A candidate (16 bytes at person +0x814): the object, the menu entry,
 /// the improvement and the entry's flag bit 8.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1050,19 +1064,27 @@ impl Machine<'_, '_> {
         // 0x100..=0x2328 (0x402154), so the lookup (0x401ffb) finds no tree
         // and the push fails (0x47484a to 0x4749a2), as for a tree the file
         // lacks.
+        // So does a tree PushTree refuses (0x4748f8..0x474921: no
+        // instructions, or kind 4 with a negative first argument).
         let found = record.test == 0
-            || matches!(
-                self.program.tree(resource, record.test),
-                crate::program::Tree::Behavior(..)
-            );
+            || match self.program.tree(resource, record.test) {
+                crate::program::Tree::Behavior(_, behavior) => {
+                    crate::interpreter::can_push_behavior(
+                        behavior,
+                        &check_arguments(entry.join, record.test),
+                    )
+                }
+                _ => false,
+            };
         let allowed = if record.test != 0 && !found {
             // The synchronous run writes its mark above the top frame
             // (0x4749d9), fails to push a tree the file lacks (0x47484a),
-            // and returns false (0x474ada).
+            // pops the mark and runs the pop hook (0x474ada, 0x474ae5), and
+            // returns false.
             if saved.is_none() {
                 *saved = Some(self.checked_person(me)?.temps.clone());
             }
-            self.write_mark_on(me)?;
+            self.refuse_sync_run_on(me)?;
             false
         } else if record.test != 0 {
             if saved.is_none() {
@@ -1361,14 +1383,15 @@ impl Machine<'_, '_> {
     }
 
     /// The synchronous run's mark above the top frame of person `id`
-    /// (0x4749d9), as a check tree the file lacks leaves it.
-    fn write_mark_on(&mut self, id: u16) -> Result<(), Trap> {
+    /// (0x4749d9) and its pop hook (0x474ae5), as a check tree the file
+    /// lacks leaves them ([`Machine::refuse_sync_run`]).
+    fn refuse_sync_run_on(&mut self, id: u16) -> Result<(), Trap> {
         if id == self.me {
-            self.write_mark()?;
+            self.refuse_sync_run()?;
         } else {
             self.interpreter()
                 .machine(self.world, id, 0, false)
-                .write_mark()?;
+                .refuse_sync_run()?;
         }
         Ok(())
     }
@@ -1471,24 +1494,29 @@ impl Machine<'_, '_> {
             match self.program.tree(resource, record.test) {
                 // The synchronous run writes its mark above the top frame
                 // (0x4749d9), fails to push a tree the file lacks
-                // (0x47484a), and returns false. An ID below 0x100 names no
+                // (0x47484a), pops the mark and runs the pop hook (0x474ae5),
+                // and returns false. An ID below 0x100 names no
                 // file in the definition's tree scope (0x402154 resolves
                 // only 0x100..=0x2328), so its lookup (0x401ffb) fails the
                 // same way.
+                // So does a tree PushTree refuses (0x4748f8..0x474921: no
+                // instructions, or kind 4 with a negative first argument).
                 crate::program::Tree::Missing | crate::program::Tree::Primitive(_) => {
-                    self.write_mark_on(caller)?;
+                    self.refuse_sync_run_on(caller)?;
+                    false
+                }
+                crate::program::Tree::Behavior(_, behavior)
+                    if !crate::interpreter::can_push_behavior(
+                        behavior,
+                        &menu_check_arguments(action, record.test),
+                    ) =>
+                {
+                    self.refuse_sync_run_on(caller)?;
                     false
                 }
                 crate::program::Tree::Behavior(..) => {
                     let tree = record.test;
-                    let joins = action.join == JOINS;
-                    let args = [
-                        0,
-                        i16::from(joins),
-                        if joins { action.args[2] } else { 0 },
-                        0,
-                        tree as i16,
-                    ];
+                    let args = menu_check_arguments(action, tree);
                     let checking = menu.is_some().then(|| {
                         std::cell::RefCell::new(crate::orders::Checking {
                             action: action.clone(),

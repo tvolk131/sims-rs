@@ -430,10 +430,14 @@ impl Machine<'_, '_> {
             Ok(Cell::Person(id, index))
         };
         // Saved slot 0 is the tile chain's next object, not a script slot,
-        // so script slot i is saved slot i + 1. The old prototype sized the
-        // slot table from the definition's SLOT resource as well
-        // (legacy/crates/sims-content/src/save_storage.rs:1102-1113); here
-        // only saved slots count. Unverified.
+        // so script slot i is saved slot i + 1. Scopes 20 and 16 (0x453ab3,
+        // 0x453afc) bound i by the length of the object's slot vector (+0x130
+        // to +0x134, 0x24-byte entries) less one, and fail with 0x1b
+        // outside it. The constructor (0x43189d, 0x431ae2) sizes the vector
+        // from the definition and the save read (0x4344d3) only grows it to
+        // the saved count (0x43451d..0x434537), so the length is the larger
+        // of the two. `construct_saved` (objects.rs) sizes `slots` the same way.
+        // Verified against the disassembly.
         let slot = |id: i16, index: i16| -> Result<Cell, Trap> {
             let (_, object) = self.object(id, 0x15)?;
             let i = bounded(index, object.slots.len().saturating_sub(1), 0x1b)?;
@@ -792,9 +796,19 @@ impl Machine<'_, '_> {
                         value
                     )));
                 }
-                // The old prototype rounded half away from zero
-                // (legacy memory.rs:574); the x87 default rounds half to
-                // even, which is what this does. Unverified.
+                // Kept: this rounds half to even, and 1.91 rounds half away
+                // from zero. Scopes 14, 15 and 17 (0x453d88, 0x453b84,
+                // 0x453c68) load the float (0x45d117), compare it with 0.0f
+                // (`fcom` 0x66657c), subtract the double 0.5 (0x667270)
+                // below zero and add it otherwise, then truncate with
+                // `__ftol` (0x636128) and keep the low word. Ties are common
+                // (motives such as 98.5 in the Goth house's first tick), and
+                // rounding them as 1.91 does changes words that dead frames
+                // leave in the frame storage, and so the Goth house's pinned
+                // first-tick states from tick 333 and a newbie's route
+                // state. No capture holds those words, so the strict pins
+                // are kept until a change that may move them
+                // (docs/decisions/20261202-sims-vm-core-191-parity.md).
                 Ok(register.to_i32_round() as i16)
             }
         }
@@ -957,9 +971,12 @@ impl Machine<'_, '_> {
 /// the CARR chunk's order: field 1 is number 17, fields 2 to 11 numbers 0
 /// to 9, fields 12 and 13 numbers 18 and 19, fields 14 to 20 numbers 10
 /// to 16, and field 21 number 20. Field 22 is whether the level's second
-/// string (+0x284) is not empty: the original asks the string's first
-/// virtual function, which the old prototype took as its length
-/// (legacy/crates/sims-vm/src/memory.rs:421); unverified.
+/// string (+0x284) is not empty: the original calls the string's first
+/// virtual function (0x4036b7) and turns a nonzero result into 1
+/// (`neg`/`sbb`/`neg`). The string is built at 0x40330c with vtable
+/// 0x66651c, whose first slot (0x403224) returns the length word at +8.
+/// Field 0 is `(end - begin) / 0x3c0`, the level count. Verified against
+/// the disassembly.
 fn job_field(career: &Career, level: i16, index: i16) -> Option<i16> {
     if index == 0 {
         return Some(career.levels.len() as i16);

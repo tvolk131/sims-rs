@@ -30,8 +30,15 @@
 //! running action with a unique number; the lists, the objects' counts,
 //! the running and last actions and the unique number then equal the
 //! capture's. No use ends in the ticks that run, so the end of a use and
-//! of an action are **unverified**: they are checked only by the
-//! synthetic tests against our reading of the code.
+//! of an action are verified against the 1.91 disassembly only, and by
+//! the synthetic tests: the use's end (0x45e5fd..0x45e6cc: word 62
+//! decremented at +0xc6, the flagged entries walked first to last for the
+//! icon +0xa54 when the count is the entry's depth less one, the entry
+//! erased by 0x45f949, the action ended only when the list empties) and
+//! the new action (0x45e6cd..0x45e78e: the last action with bit 0x20 from
+//! the running one's flags, words 38 and 39, the unique number from
+//! 0x41f158, word 33 from +0xa64, 0x46085a, word 73 and the footprint
+//! 0x433d16, words 72 and 71).
 
 use crate::fault::Trap;
 use crate::interpreter::Machine;
