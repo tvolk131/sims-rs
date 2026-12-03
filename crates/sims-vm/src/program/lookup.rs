@@ -288,7 +288,10 @@ impl Program {
 
     /// The SLOT entries an object definition's word 20 names, or none when
     /// the file has no such chunk or word 20 is 0 (0x431afb skips the SLOT
-    /// parse, 0x46e2d1).
+    /// parse, 0x46e2d1). Each entry is as 1.91's reader (0x46e0de) leaves
+    /// it: a chunk older than version 10 is converted when the library
+    /// loads (proximities, gradient, the facing and its flags, and the
+    /// constructor's defaults before version 5).
     pub fn slots(&self, resource: usize, chunk: u16) -> &[sims_formats::execution::Slot] {
         self.libraries
             .get(&resource)
