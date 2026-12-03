@@ -77,6 +77,7 @@ impl Hud {
             }
         };
         self.dialog_state = DialogState::for_message(&message);
+        self.dialog_view_size = Some(view_size);
         self.dialog = dialog::layout(view_size, &message, &self.art);
         self.ui_dialog = Some((kind, message));
         self.start_dialog_fade();
@@ -96,6 +97,7 @@ impl Hud {
         let ok = self.labels.get(1).to_owned();
         let message = Message::notice(title, body, ok).with_frame(dialog::FrameStyle::Generic);
         self.dialog_state = DialogState::for_message(&message);
+        self.dialog_view_size = Some(view_size);
         self.dialog = dialog::layout(view_size, &message, &self.art);
         self.ui_dialog = Some((OptionsDialog::Notice, message));
         self.start_dialog_fade();
@@ -115,6 +117,7 @@ impl Hud {
         let ok = self.labels.get(1).to_owned();
         let message = Message::notice(title, body, ok).with_frame(dialog::FrameStyle::Popup);
         self.dialog_state = DialogState::for_message(&message);
+        self.dialog_view_size = Some(view_size);
         self.dialog = dialog::layout(view_size, &message, &self.art);
         self.ui_dialog = Some((OptionsDialog::SpecialBook, message));
         self.start_dialog_fade();
@@ -127,15 +130,32 @@ impl Hud {
     pub fn close_special_book_dialog(&mut self) {
         if matches!(self.ui_dialog, Some((OptionsDialog::SpecialBook, _))) {
             self.ui_dialog = None;
-            self.dialog = None;
-            if let Some((vm_msg, _)) = &self.message {
-                self.dialog_state = DialogState::for_message(vm_msg);
-                self.start_dialog_fade();
-            } else {
-                self.dialog_state = DialogState::default();
-                self.dialog_fade = DialogFadeState::hidden();
-            }
+            self.reshow_covered_message();
         }
+    }
+
+    /// After a UI modal closes, shows again the simulation's dialog it
+    /// covered, if any, with fresh input state. A non-modal one is laid
+    /// out at once, at the view size the modal was laid out for, as
+    /// [`Hud::show_message`] lays out a non-modal dialog that replaces one
+    /// on screen, so a press before the next draw hits its rect and
+    /// dismiss box rather than falling through to the lot. A modal one is
+    /// laid out when drawn, so no press reaches it before it is seen.
+    fn reshow_covered_message(&mut self) {
+        let Some((message, _)) = &self.message else {
+            self.dialog = None;
+            self.dialog_state = DialogState::default();
+            self.dialog_fade = DialogFadeState::hidden();
+            return;
+        };
+        self.dialog_state = DialogState::for_message(message);
+        self.dialog = if message.presentation.modal {
+            None
+        } else {
+            self.dialog_view_size
+                .and_then(|size| dialog::layout(size, message, &self.art))
+        };
+        self.start_dialog_fade();
     }
 
     /// The current text inside the active modal dialog's primary text entry
@@ -663,14 +683,7 @@ impl Hud {
         button: u8,
     ) -> Option<(OptionsDialog, u8, Option<String>, Option<String>)> {
         let (kind, message) = self.ui_dialog.take()?;
-        self.dialog = None;
-        if let Some((vm_msg, _)) = &self.message {
-            self.dialog_state = DialogState::for_message(vm_msg);
-            self.start_dialog_fade();
-        } else {
-            self.dialog_state = DialogState::default();
-            self.dialog_fade = DialogFadeState::hidden();
-        }
+        self.reshow_covered_message();
         Some((kind, button, message.entry, message.secondary_entry))
     }
 

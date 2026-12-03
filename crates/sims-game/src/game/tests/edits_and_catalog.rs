@@ -452,3 +452,211 @@ fn a_preview_never_stands_in_for_the_vm_request() {
     panel.preview = false;
     assert!(panel.shows(&shown, None), "the real panel stays as it is");
 }
+
+/// A clean-room definition of build list `list` (OBJD word 69, room word
+/// 39 clear) whose word 96 is 0, staged with the open pack, which has no
+/// build list objects of its own. Its GUID is in the open pack's range.
+const BUILD_LIST_GUID: u32 = 0x7F00_0F01;
+
+fn open_with_build_list_object(list: u16) -> Game {
+    use sims_antics::encode::{encode_bhav, encode_iff_with_rsmp, encode_objd, encode_objf};
+    use sims_antics::ir::{IFF_CONVERTED_FLAG, ObjdSpec, ObjfChunk};
+    use sims_formats::execution::ObjectFunction;
+    use sims_formats::iff::ChunkData;
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let staged = crate::open_pack::stage_open_pack(&pack).expect("staged");
+    let trees = sims_antics::compile_antics(
+        r#"
+tree 4096 "Init" {
+    return true;
+}
+tree 4097 "Main" (args: 1) {
+    while 0 == 0 {
+        idle(300);
+    }
+}
+"#,
+    )
+    .expect("trees");
+    let mut chunks = Vec::new();
+    for (&id, bhav) in &trees.behaviors {
+        chunks.push(ChunkData {
+            tag: *b"BHAV",
+            id,
+            flags: IFF_CONVERTED_FLAG,
+            label: bhav.label.clone(),
+            data: encode_bhav(bhav).expect("BHAV"),
+        });
+    }
+    let mut spec = ObjdSpec::new(128, "Open Build List Object", BUILD_LIST_GUID);
+    spec.init_id = 4096;
+    spec.main_id = 4097;
+    spec.base_graphic_id = 0;
+    spec.num_graphics = 0;
+    // A tree table id is what the Build catalog asks of an object with
+    // no graphics (`sims_ui::build::BuildCatalog`); it has no entries.
+    spec.tree_table_id = 128;
+    spec.slots_id = 0;
+    spec.catalog_strings_id = 0;
+    spec.price = 25;
+    let mut objd = spec.to_chunk();
+    objd.words[69] = list;
+    objd.words[0x4e / 2] = 0;
+    objd.words[0xc0 / 2] = 0;
+    chunks.push(ChunkData {
+        tag: *b"OBJD",
+        id: 128,
+        flags: IFF_CONVERTED_FLAG,
+        label: spec.label.clone(),
+        data: encode_objd(&objd).expect("OBJD"),
+    });
+    let objf = ObjfChunk::new(
+        128,
+        "Open Build List Object Functions".to_owned(),
+        vec![
+            ObjectFunction {
+                condition: 0,
+                action: 4096,
+            },
+            ObjectFunction {
+                condition: 0,
+                action: 4097,
+            },
+        ],
+    );
+    chunks.push(ChunkData {
+        tag: *b"OBJf",
+        id: 128,
+        flags: IFF_CONVERTED_FLAG,
+        label: objf.label.clone(),
+        data: encode_objf(&objf).expect("OBJf"),
+    });
+    let iff = encode_iff_with_rsmp(&chunks).expect("IFF");
+    std::fs::write(
+        staged
+            .staging_dir
+            .path()
+            .join("GameData/Objects/open_build_list_object.iff"),
+        iff,
+    )
+    .expect("write");
+    let mut game =
+        Game::open_staged_open_pack(staged, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    game.render();
+    game
+}
+
+/// Moves `cursor` to the first tile of the lot where it can be put down,
+/// under the `move_objects` override; false if there is none.
+fn put_where_it_fits(game: &mut Game, cursor: &mut sims_vm::BuyCursor) -> bool {
+    let size = i32::from(game.lot.world().size);
+    for tx in 2..size - 2 {
+        for ty in 2..size - 2 {
+            if game
+                .lot
+                .buy_move(cursor, [tx * 16 + 8, ty * 16 + 8], 1)
+                .expect("buy move")
+                && cursor.valid
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Arms `guid` on the tool as the mode's catalog would, takes it into the
+/// house, puts it down where it fits and returns the object placed.
+fn arm_and_place(game: &mut Game, guid: u32) -> u16 {
+    game.buy_selected = Some(guid);
+    game.buy_in_house = false;
+    let _ = game.hover_buy([400, 250]);
+    let mut cursor = game.buy_cursor.take().expect("a preview");
+    assert!(put_where_it_fits(game, &mut cursor), "it fits on the lot");
+    let placed = cursor.held;
+    game.buy_cursor = Some(cursor);
+    game.buy_in_house = true;
+    let _ = game.commit_buy([0, 0]);
+    assert!(game.lot.world().objects.contains_key(&placed), "placed");
+    placed
+}
+
+/// `0x4878f3`: an object armed from a Build Mode list sets the repeat flag
+/// (`+0x76`), which `0x486806..0x48684c` reads after it is put down, so it
+/// is armed again whatever its word 96 says. The same object armed from
+/// the Buy catalog takes only word 96, which is 0 here, so it is not.
+#[test]
+fn a_build_list_object_repeats_after_placement_from_build_mode_but_not_from_buy_mode() {
+    let mut game = open_with_build_list_object(7);
+    game.lot.set_move_objects(true);
+    game.lot.add_funds(1_000_000).expect("funds");
+
+    // Build Mode: chosen from its list's catalog, it repeats.
+    game.set_mode(Mode::Build);
+    assert_eq!(game.catalog_source(), sims_vm::CatalogSource::Build);
+    game.select_build_item(BuildItemId::Object(BUILD_LIST_GUID));
+    assert_eq!(
+        game.buy_selected,
+        Some(BUILD_LIST_GUID),
+        "the Build catalog arms it"
+    );
+    let placed = arm_and_place(&mut game, BUILD_LIST_GUID);
+    assert!(
+        game.lot.build_list(placed).expect("list").is_some(),
+        "an object of a build list"
+    );
+    let next = game.buy_cursor().expect("armed again after placement");
+    assert_eq!(next.guid, BUILD_LIST_GUID);
+    assert_ne!(next.held, placed);
+    assert!(next.keep_buying);
+    assert!(game.cancel_buy());
+
+    // Buy Mode: the same object, armed as a catalog row, is put down once.
+    game.set_mode(Mode::Buy);
+    assert_eq!(game.catalog_source(), sims_vm::CatalogSource::Buy);
+    arm_and_place(&mut game, BUILD_LIST_GUID);
+    assert!(game.buy_cursor().is_none(), "not armed again");
+    assert_eq!(game.buy_selected(), None);
+}
+
+/// `0x485a2e`: the buy tool lights the object in hand, or with nothing in
+/// hand the object under the pointer, whatever modifier is held. Its bit 4
+/// mark belongs to the door/window drag, read with Control (`0x485a43`),
+/// not Shift (`0x485a3f` is discarded); that drag is not ported, so
+/// neither key changes what is pointed at.
+#[test]
+fn modifier_keys_do_not_change_the_buy_tools_pointed_object() {
+    let mut game = open_with_build_list_object(7);
+    let ((object, point), _) = find_two_pickable_objects(&mut game);
+    let held_keys = [(false, false), (true, false), (false, true), (true, true)];
+
+    // Nothing in hand: the object under the pointer.
+    game.set_mode(Mode::Buy);
+    game.render();
+    for (ctrl, shift) in held_keys {
+        game.set_ctrl(ctrl);
+        game.set_shift(shift);
+        game.hover(point);
+        game.render();
+        assert_eq!(game.pointed(), Some(object), "ctrl {ctrl}, shift {shift}");
+    }
+    game.set_ctrl(false);
+    game.set_shift(false);
+
+    // A build list object in hand in Build Mode: the object in hand.
+    game.lot.set_move_objects(true);
+    game.lot.add_funds(1_000_000).expect("funds");
+    game.set_mode(Mode::Build);
+    game.render();
+    game.buy_selected = Some(BUILD_LIST_GUID);
+    let _ = game.hover_buy([400, 250]);
+    let held = game.buy_cursor().expect("in hand").held;
+    for (ctrl, shift) in held_keys {
+        game.set_ctrl(ctrl);
+        game.set_shift(shift);
+        let _ = game.hover_buy([400, 250]);
+        assert_eq!(game.pointed(), Some(held), "ctrl {ctrl}, shift {shift}");
+    }
+}
