@@ -12,7 +12,8 @@
 //! samples are missing is still refused, since how the original copes
 //! with that is not ported.
 
-use crate::assets::{self, SKIN_FOLDERS, SOURCES, names_index};
+use crate::assets::{self, SKIN_FOLDERS, SOURCES, is_download, names_index};
+use crate::import_wardrobe::{AvatarPaths, mount_avatar_paths, resources_with_dir};
 use crate::index::{all_far_members, sorted_entries};
 use crate::install::{is_directory, is_regular_file, resolve};
 use crate::people::{Bone, Skeleton};
@@ -32,6 +33,50 @@ const LAST_READ: usize = SKIN_FOLDERS.len() + 2;
 /// The last place on [`Search::Skins`] of the registry's own path: a
 /// folder ranked after it is on the index's path or on neither.
 const LAST_REGISTRY: usize = SKIN_FOLDERS.len();
+
+/// [`Search::rank_indexed`] of `folder` ([`crate::Assets::folder`]) for
+/// the library, on `path`. 0x5835ed joins the download folders into the
+/// registry's and the index's path lists with `;` and splits them again
+/// (0x5842f1, 0x5844a2 → 0x5c2f41), so a download folder whose name holds
+/// a `;` is on neither path; the folders its name splits into (`pieces`,
+/// each with whether it is on the index's path) are, where the download
+/// folder would be, so they rank as a download folder does.
+fn library_folder_rank(
+    path: Search,
+    folder: &str,
+    indexed: &BTreeSet<String>,
+    pieces: &BTreeMap<String, bool>,
+) -> usize {
+    if let Some(&on_index) = pieces.get(folder) {
+        path.rank_indexed("downloads", on_index)
+    } else if is_download(folder) && folder.contains(';') {
+        path.rank_indexed("", false)
+    } else {
+        path.rank_indexed(folder, indexed.contains(folder))
+    }
+}
+
+/// The registry's `.bcf` files in the order 0x59f844 reads them: its
+/// path's folders in order, each folder's files in the order its file map
+/// lists them (0x5c1a7d), as `sims-people`'s library reads them. Each
+/// file's location gives its place. `paths` keeps the avatar paths, mounted
+/// here when not yet.
+fn registry_read_order(
+    install: &Install,
+    paths: &mut Option<AvatarPaths>,
+    pool: &ArchivePool,
+) -> Result<BTreeMap<String, usize>> {
+    let avatar = match paths {
+        Some(avatar) => avatar,
+        None => paths.insert(mount_avatar_paths(install, false, pool)?),
+    };
+    let mut order = BTreeMap::new();
+    let listed = resources_with_dir(&avatar.files, &avatar.appearance, b".bcf")?;
+    for (at, (_, _, source)) in listed.into_iter().enumerate() {
+        order.entry(source.location(&install.root)).or_insert(at);
+    }
+    Ok(order)
+}
 
 /// What the animator reads of one clip.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,6 +251,16 @@ pub struct Animations {
     /// (`names_index`), which puts them on the index's
     /// path.
     indexed: Arc<BTreeSet<String>>,
+    /// The folders outside `Downloads` that a download folder's name splits
+    /// into on the library's paths ([`library_folder_rank`]), each with
+    /// whether it is on the index's path.
+    pieces: Arc<BTreeMap<String, bool>>,
+    /// Where in the registry pass's reading (0x59f844) each `.bcf`
+    /// location it reads comes, filled by [`Animations::load`] only when two
+    /// definitions of a clip tie on rank ([`Self::first_on_search_path`]),
+    /// and the place of each location [`Animations::insert`] adds, in the
+    /// order added.
+    read_order: Arc<BTreeMap<String, usize>>,
     /// Monotonic revision bumped on every mutation so memoized stride entries
     /// stay sound even if tests mutate `Animations` in place.
     revision: u64,
@@ -234,6 +289,8 @@ impl Clone for Animations {
             samples: Arc::clone(&self.samples),
             folders: Arc::clone(&self.folders),
             indexed: Arc::clone(&self.indexed),
+            pieces: Arc::clone(&self.pieces),
+            read_order: Arc::clone(&self.read_order),
             revision: self.revision,
             strides_cache: Arc::new(Mutex::new(BTreeMap::new())),
             samples_cache: Arc::new(Mutex::new(BTreeMap::new())),
@@ -305,6 +362,15 @@ impl Animations {
     /// asked for. A directory on neither path still contributes clips the
     /// original would not hold; one whose definition differs from
     /// another's is refused.
+    ///
+    /// Both paths are lists joined with `;` and split again (0x5842f1,
+    /// 0x5844a2 → 0x5c2f41): a download folder whose name holds a `;` is
+    /// on neither, and the folders its name splits into are, in its place
+    /// (`library_folder_rank`). For an install with such a folder the
+    /// avatar paths `sims-people`'s library reads are replayed
+    /// (`mount_avatar_paths`), and the files of each piece outside
+    /// `Downloads` are read too. A piece that is a folder the paths hold
+    /// already adds nothing: its files are read at that folder's rank.
     pub fn load(install: &Install, index: &Index) -> Result<Self> {
         Self::load_with_pool(install, index, &ArchivePool::new())
     }
@@ -381,6 +447,56 @@ impl Animations {
         };
         resources.retain(|resource| wanted(resource));
         resources.extend(index.resources.iter().filter(|r| wanted(r)).cloned());
+        // A download folder whose name holds a `;` puts the folders it
+        // splits into on the paths instead ([`library_folder_rank`]).
+        let holds_semicolon = |r: &Resource| {
+            r.path.as_os_str().as_encoded_bytes().contains(&b';')
+                || r.member.as_ref().is_some_and(|m| m.name.contains(';'))
+        };
+        let split = index
+            .resources
+            .iter()
+            .filter(|r| holds_semicolon(r))
+            .any(|r| {
+                let folder = assets::folder(&install.root, r);
+                is_download(&folder) && folder.contains(';')
+            });
+        let mut paths = None;
+        let mut pieces: BTreeMap<String, bool> = BTreeMap::new();
+        if split {
+            match mount_avatar_paths(install, false, pool) {
+                Ok(avatar) => {
+                    let mut known: BTreeSet<String> = resources
+                        .iter()
+                        .map(|r| r.location(&install.root))
+                        .collect();
+                    for (list, on_index) in [(&avatar.appearance, false), (&avatar.indexed, true)] {
+                        for dir in list {
+                            for (_, resource) in avatar.files.files_by_key(&dir.key) {
+                                let folder = assets::folder(&install.root, &resource);
+                                if !is_download(&folder) && Search::Skins.rank(&folder) <= LAST_READ
+                                {
+                                    continue;
+                                }
+                                // A download folder takes the first list
+                                // that holds it, as a piece of a split
+                                // name or as itself.
+                                pieces.entry(folder).or_insert(on_index);
+                                if wanted(&resource)
+                                    && known.insert(resource.location(&install.root))
+                                {
+                                    resources.push(resource);
+                                }
+                            }
+                        }
+                    }
+                    paths = Some(avatar);
+                }
+                Err(error) => diagnostics.push(format!(
+                    "the library's paths split at a `;` cannot be replayed: {error}"
+                )),
+            }
+        }
         let folders: Vec<String> = resources
             .iter()
             .map(|resource| assets::folder(&install.root, resource))
@@ -391,13 +507,15 @@ impl Animations {
             .filter(|(resource, folder)| names_index(folder, &resource.name()))
             .map(|(_, folder)| folder.clone())
             .collect();
-        let rank = |folder: &str| Search::Skins.rank_indexed(folder, indexed.contains(folder));
+        let rank = |folder: &str| library_folder_rank(Search::Skins, folder, &indexed, &pieces);
         // 0x5c11d6: of a file name several registry folders hold, only the
         // first folder's file is read.
-        // Download folders share a rank here; of two files that share a
-        // name, the first in the walk `Assets` lists them in (each
-        // directory's entries in `sorted_entries` order, depth first) is
-        // read, as `Assets` finds it and `sims-people`'s library takes it.
+        // Download folders share a rank here. Of two files that share a
+        // name and a rank, the one the registry reads first is read
+        // (`registry_read_order`). Of files the registry does not list,
+        // the first in the walk `Assets` lists them in (each directory's
+        // entries in `sorted_entries` order, depth first) is read, as
+        // `Assets` finds it.
         let walk = |resource: &Resource| -> WalkKey {
             let path = resource
                 .path
@@ -410,12 +528,37 @@ impl Animations {
                 })
                 .collect()
         };
-        let mut first_registry: BTreeMap<String, (usize, WalkKey, usize)> = BTreeMap::new();
+        // The registry's reading order need not agree with the walk, so it
+        // is replayed when two files of a name share a rank.
+        let mut ranked: BTreeSet<(String, usize)> = BTreeSet::new();
+        let mut shared_rank = false;
+        for (resource, folder) in resources.iter().zip(&folders) {
+            let name = resource.file_name().to_ascii_lowercase();
+            let rank = rank(folder);
+            if name.ends_with(".bcf") && rank <= LAST_REGISTRY {
+                shared_rank |= !ranked.insert((name, rank));
+            }
+        }
+        let mut read_order = BTreeMap::new();
+        if shared_rank {
+            match registry_read_order(install, &mut paths, pool) {
+                Ok(order) => read_order = order,
+                Err(error) => diagnostics.push(format!(
+                    "the registry's reading order cannot be replayed: {error}"
+                )),
+            }
+        }
+        let mut first_registry: BTreeMap<String, ((usize, usize, WalkKey), usize)> =
+            BTreeMap::new();
         for (at, (resource, folder)) in resources.iter().zip(&folders).enumerate() {
             let name = resource.file_name().to_ascii_lowercase();
             let rank = rank(folder);
             if name.ends_with(".bcf") && rank <= LAST_REGISTRY {
-                let candidate = (rank, walk(resource), at);
+                let read = read_order
+                    .get(&resource.location(&install.root))
+                    .copied()
+                    .unwrap_or(usize::MAX);
+                let candidate = ((rank, read, walk(resource)), at);
                 match first_registry.get_mut(&name) {
                     Some(best) if candidate < *best => *best = candidate,
                     Some(_) => {}
@@ -425,8 +568,7 @@ impl Animations {
                 }
             }
         }
-        let read_first: BTreeSet<usize> =
-            first_registry.into_values().map(|(_, _, at)| at).collect();
+        let read_first: BTreeSet<usize> = first_registry.into_values().map(|(_, at)| at).collect();
         let mut items = Vec::new();
         let mut located = BTreeMap::new();
         for (at, (resource, folder)) in resources.into_iter().zip(folders).enumerate() {
@@ -543,6 +685,8 @@ impl Animations {
         let mut animations = Self {
             folders: Arc::new(located),
             indexed: Arc::new(indexed),
+            pieces: Arc::new(pieces),
+            read_order: Arc::new(read_order),
             diagnostics: Arc::new(diagnostics),
             ..Self::default()
         };
@@ -556,10 +700,13 @@ impl Animations {
                 Decoded::Bcf { location, clips } => {
                     for clip in clips {
                         animations.index_clip_name(&clip.name);
+                        // Of a name one file defines twice, the first
+                        // definition read is kept (0x59ed2c).
                         Arc::make_mut(&mut animations.clips)
                             .entry(clip.name.clone())
                             .or_default()
-                            .insert(location.clone(), Arc::new(clip));
+                            .entry(location.clone())
+                            .or_insert_with(|| Arc::new(clip));
                     }
                 }
                 Decoded::Skip(Some(reason)) => {
@@ -569,8 +716,32 @@ impl Animations {
             }
         }
         animations.rebuild_resolved();
+        if animations.read_order.is_empty() && animations.has_registry_tie() {
+            match registry_read_order(install, &mut paths, pool) {
+                Ok(order) => {
+                    animations.read_order = Arc::new(order);
+                    animations.rebuild_resolved();
+                }
+                Err(error) => Arc::make_mut(&mut animations.diagnostics).push(format!(
+                    "the registry's reading order cannot be replayed: {error}"
+                )),
+            }
+        }
         animations.revision = animations.revision.wrapping_add(1);
         Ok(animations)
+    }
+
+    /// Whether two definitions of a clip that differ tie on a rank of the
+    /// registry's path, so which the library keeps depends on the order it
+    /// reads them in.
+    fn has_registry_tie(&self) -> bool {
+        self.resolved.values().any(|resolved| match resolved {
+            ResolvedClip::Conflict { file, other } => {
+                let rank = self.library_rank(file);
+                rank.is_some_and(|rank| rank <= LAST_REGISTRY) && rank == self.library_rank(other)
+            }
+            _ => false,
+        })
     }
 
     /// Non-fatal diagnostics recorded while loading animation/sample files.
@@ -666,10 +837,16 @@ impl Animations {
         self.samples_cache = Arc::new(Mutex::new(BTreeMap::new()));
     }
 
-    /// Adds a clip, defined by `file`. For tests.
+    /// Adds a clip, defined by `file`, which the library reads after every
+    /// file added before it (of two definitions at one rank, the one read
+    /// first is kept). For tests.
     pub fn insert(&mut self, file: &str, clip: Clip) {
         let name = clip.name.clone();
         self.index_clip_name(&name);
+        let next = self.read_order.values().max().map_or(0, |last| last + 1);
+        Arc::make_mut(&mut self.read_order)
+            .entry(file.to_owned())
+            .or_insert(next);
         Arc::make_mut(&mut self.clips)
             .entry(name.clone())
             .or_default()
@@ -875,10 +1052,15 @@ impl Animations {
     /// define, and an object there holds, in a local, an event only pack
     /// 7's definition has.
     ///
-    /// Definitions that differ where one is in a directory the library
-    /// does not read, or two that differ at the same rank (in one
-    /// directory, or in two `Downloads` folders, whose order is the
-    /// file system's), are still refused.
+    /// Of two that differ at one rank (in one directory, or in two
+    /// `Downloads` folders), the one read first is kept too, by the
+    /// registry pass's order (`read_order`): its path's folders in order,
+    /// then each folder's file map. A tied file that order does not list
+    /// (in a download folder with no object, which is on neither path) is
+    /// not read. Definitions that differ where one is in a directory the
+    /// library does not read, or that tie where that order lists none of
+    /// them (on the index's path, whose `.ndx` entries are not replayed
+    /// here), are still refused.
     fn first_on_search_path<'a>(
         &self,
         definitions: &'a BTreeMap<String, Arc<Clip>>,
@@ -897,17 +1079,27 @@ impl Animations {
             return Err((first.0, other.0));
         };
         let best = ranked.iter().map(|(rank, _)| *rank).min().unwrap_or(0);
-        let mut chosen = ranked
+        let tied: Vec<_> = ranked
             .iter()
             .filter(|(rank, _)| *rank == best)
-            .map(|(_, e)| *e);
-        let Some(winner) = chosen.next() else {
+            .map(|(_, e)| *e)
+            .collect();
+        let Some(&winner) = tied.first() else {
             return Err((first.0, other.0));
         };
-        if let Some(rival) = chosen.find(|(_, clip)| *clip != winner.1) {
-            return Err((winner.0, rival.0));
+        let Some(rival) = tied.iter().find(|(_, clip)| *clip != winner.1) else {
+            return Ok(Some(winner.1));
+        };
+        // 0x59ed2c destroys a clip read under a name the library holds.
+        // A file the registry pass does not list is not read by it.
+        let read = tied
+            .iter()
+            .filter_map(|entry| self.read_order.get(entry.0).map(|&at| (at, entry)))
+            .min_by_key(|(at, _)| *at);
+        match read {
+            Some((_, entry)) => Ok(Some(entry.1)),
+            None => Err((winner.0, rival.0)),
         }
-        Ok(Some(winner.1))
     }
 
     /// The folder a location is in, as [`crate::Assets::folder`] names it.
@@ -955,7 +1147,7 @@ impl Animations {
     /// `Downloads` with an index.
     fn library_rank(&self, location: &str) -> Option<usize> {
         let folder = self.folder_of(location);
-        let rank = Search::Skins.rank_indexed(&folder, self.indexed.contains(&*folder));
+        let rank = library_folder_rank(Search::Skins, &folder, &self.indexed, &self.pieces);
         (rank <= LAST_READ).then_some(rank)
     }
 
@@ -965,9 +1157,8 @@ impl Animations {
     /// path come after the clip's own.
     fn sample_rank(&self, location: &str, path: Search) -> Option<usize> {
         let folder = self.folder_of(location);
-        let indexed = self.indexed.contains(&*folder);
-        (Search::Skins.rank_indexed(&folder, indexed) <= LAST_READ)
-            .then(|| path.rank_indexed(&folder, indexed))
+        let rank = |path| library_folder_rank(path, &folder, &self.indexed, &self.pieces);
+        (rank(Search::Skins) <= LAST_READ).then(|| rank(path))
     }
 
     /// The search path `clip` was read from, on which its samples are
@@ -1183,10 +1374,11 @@ mod tests {
         assert_eq!(duration(&library(&[(download, 2), (pack7, 7)])), Ok(7));
         assert_eq!(duration(&library(&[(base, 1), (download, 2)])), Ok(2));
         assert_eq!(duration(&library(&[(pack7, 7), (skins, 4)])), Ok(4));
-        // Two download folders are read in the file system's order.
+        // Two download folders share a rank: the one read first wins
+        // (0x59ed2c), here the one added first.
         let other = "Downloads/Other/a2o-clip.cmx.bcf";
-        let refused = duration(&library(&[(download, 2), (other, 3)])).unwrap_err();
-        assert!(refused.contains("defined differently"), "{refused}");
+        assert_eq!(duration(&library(&[(download, 2), (other, 3)])), Ok(2));
+        assert_eq!(duration(&library(&[(other, 3), (download, 2)])), Ok(3));
     }
 
     #[test]
@@ -1209,9 +1401,14 @@ mod tests {
                 "{off_path}: {refused}"
             );
         }
-        // Two files of one directory that differ cannot be ordered either.
+        // Of two files of one directory that differ, the one read first
+        // wins; with no reading order known, they are refused.
         let twin = "ExpansionPack7/Animations/a2o-clip.cmx.bcf";
-        let refused = duration(&library(&[(twin, 1), (pack7, 7)])).unwrap_err();
+        assert_eq!(duration(&library(&[(twin, 1), (pack7, 7)])), Ok(1));
+        let mut unordered = library(&[(twin, 1), (pack7, 7)]);
+        unordered.read_order = Arc::default();
+        unordered.rebuild_resolved();
+        let refused = duration(&unordered).unwrap_err();
         assert!(refused.contains("defined differently"), "{refused}");
     }
 

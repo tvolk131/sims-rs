@@ -88,11 +88,13 @@ fn resolves_semi_global_links_by_file_name() {
 
 #[test]
 fn a_semi_global_is_read_from_the_global_folder_before_any_other() {
-    // 0x43bbe4..0x43bc68: the link names a file of GameData/Global only.
+    // 0x43bbe4..0x43bc68: the link names a file of GameData/Global only,
+    // when the object cache holds no file of that name (files that
+    // register no definition are not held).
     let tree = Tree::new("links-global-first");
     let sofa_globals = iff(&[]);
     base(&tree, &[("SofaGlobals.iff", &sofa_globals)]);
-    let shadow = iff(&[(b"OBJD", 128, &objd(9))]);
+    let shadow = iff(&[]);
     let sofa = iff(&[(b"OBJD", 128, &objd(1)), (b"GLOB", 128, b"\x0bSofaGlobals")]);
     tree.file("Downloads/Sofa.iff", &sofa)
         .file("Downloads/SofaGlobals.iff", &shadow)
@@ -174,4 +176,372 @@ fn the_global_file_is_required() {
     let index = Index::build(&Install::detect(&tree.0).unwrap()).unwrap();
     let error = Catalog::build(&index).unwrap_err().to_string();
     assert!(error.contains("Global.iff"), "{error}");
+}
+
+/// The registered `(GUID, file location)` pairs, in registration order.
+fn registered(index: &Index, catalog: &Catalog) -> Vec<(u32, String)> {
+    catalog
+        .objects
+        .iter()
+        .map(|o| (o.guid, index.resources[o.resource].location(&index.root)))
+        .collect()
+}
+
+#[test]
+fn a_second_file_of_a_name_the_object_cache_holds_adds_nothing() {
+    // 0x43b89c asks the cache (0x43e44b) for the file's name alone,
+    // lowercased: a name it holds gives the file held, in any directory,
+    // whose definitions are registered already.
+    let tree = Tree::new("cache-same-name");
+    base(&tree, &[]);
+    tree.file(
+        "GameData/Objects/Chair.iff",
+        &iff(&[(b"OBJD", 128, &objd(1))]),
+    )
+    .file(
+        "Downloads/Mine/CHAIR.iff",
+        &iff(&[(b"OBJD", 128, &objd(2))]),
+    )
+    .file("Downloads/Mine/Sofa.iff", &iff(&[(b"OBJD", 128, &objd(3))]))
+    .file(
+        "Downloads/Other/sofa.IFF",
+        &iff(&[(b"OBJD", 129, &objd(4))]),
+    );
+    let (index, catalog) = catalog(&tree);
+    assert_eq!(
+        registered(&index, &catalog),
+        [
+            (1, "GameData/Objects/Chair.iff".into()),
+            (3, "Downloads/Mine/Sofa.iff".into()),
+        ]
+    );
+    assert_eq!(catalog.diagnostics.len(), 2, "{:?}", catalog.diagnostics);
+    assert!(
+        catalog.diagnostics[0].contains("Downloads/Mine/CHAIR.iff")
+            && catalog.diagnostics[0].contains("already holds GameData/Objects/Chair.iff"),
+        "{:?}",
+        catalog.diagnostics
+    );
+}
+
+#[test]
+fn names_sharing_their_first_31_bytes_share_one_cache_entry() {
+    // 0x411b1b keys the cache by a 32-byte string: 0x46f748 keeps 31 bytes.
+    let tree = Tree::new("cache-truncated");
+    base(&tree, &[]);
+    let shared = "a".repeat(31);
+    let thirty = "b".repeat(30);
+    tree.file(
+        &format!("GameData/Objects/{shared}Long.iff"),
+        &iff(&[(b"OBJD", 128, &objd(1))]),
+    )
+    .file(
+        &format!("Downloads/{}Other.iff", shared.to_ascii_uppercase()),
+        &iff(&[(b"OBJD", 128, &objd(2))]),
+    )
+    // Names that differ within their first 31 bytes are two entries.
+    .file(
+        &format!("GameData/Objects/{thirty}xTail.iff"),
+        &iff(&[(b"OBJD", 128, &objd(3))]),
+    )
+    .file(
+        &format!("Downloads/{thirty}yTail.iff"),
+        &iff(&[(b"OBJD", 128, &objd(4))]),
+    )
+    // The cache is asked before the name's extension is tested (0x411bbf).
+    .file(
+        &format!("Downloads/Z/{shared}.v2.iff"),
+        &iff(&[(b"OBJD", 128, &objd(5))]),
+    );
+    let (_, catalog) = catalog(&tree);
+    let guids: Vec<u32> = catalog.objects.iter().map(|o| o.guid).collect();
+    assert_eq!(guids, [1, 3, 4]);
+    assert_eq!(catalog.diagnostics.len(), 2, "{:?}", catalog.diagnostics);
+    assert!(
+        catalog
+            .diagnostics
+            .iter()
+            .all(|d| d.contains("the object cache already holds")),
+        "{:?}",
+        catalog.diagnostics
+    );
+}
+
+#[test]
+fn a_file_that_registers_nothing_is_not_held() {
+    // 0x43ba46 lets the file go; a file that registered no definition is
+    // destroyed, and a later file of its name is opened as itself.
+    let tree = Tree::new("cache-let-go");
+    base(&tree, &[]);
+    tree.file("GameData/Objects/Chair.iff", &iff(&[]))
+        .file("Downloads/Chair.iff", &iff(&[(b"OBJD", 128, &objd(2))]));
+    let (index, catalog) = catalog(&tree);
+    assert_eq!(
+        registered(&index, &catalog),
+        [(2, "Downloads/Chair.iff".into())]
+    );
+    assert!(catalog.diagnostics.is_empty(), "{:?}", catalog.diagnostics);
+}
+
+#[test]
+fn a_name_with_a_second_extension_is_not_opened() {
+    // 0x43b89c asks for `chair.v2`, whose extension the IFF format refuses
+    // (0x46aff9), so the cache opens nothing.
+    let tree = Tree::new("cache-dotted");
+    base(&tree, &[]);
+    tree.file("Downloads/Chair.v2.iff", &iff(&[(b"OBJD", 128, &objd(1))]))
+        .file("Downloads/.iff", &iff(&[(b"OBJD", 128, &objd(2))]))
+        .file("Downloads/Chair.iff", &iff(&[(b"OBJD", 128, &objd(3))]));
+    let (_, catalog) = catalog(&tree);
+    let guids: Vec<u32> = catalog.objects.iter().map(|o| o.guid).collect();
+    assert_eq!(guids, [3]);
+    assert_eq!(catalog.diagnostics.len(), 2, "{:?}", catalog.diagnostics);
+    assert!(
+        catalog
+            .diagnostics
+            .iter()
+            .all(|d| d.contains("cannot open a file of this name")),
+        "{:?}",
+        catalog.diagnostics
+    );
+}
+
+#[test]
+fn a_semi_global_link_and_an_object_file_share_the_cache() {
+    // The link asks the cache for its name (0x43bc68): an object file held
+    // under that name is the link, and a semi-global held under a name
+    // keeps a later object file of that name from opening.
+    let tree = Tree::new("cache-semi-global");
+    let globals = iff(&[]);
+    base(
+        &tree,
+        &[("SofaGlobals.iff", &globals), ("LampGlobals.iff", &globals)],
+    );
+    let held = iff(&[(b"OBJD", 128, &objd(9))]);
+    tree.file("GameData/Objects/SofaGlobals.iff", &held)
+        .file(
+            "Downloads/A/Lamp.iff",
+            &iff(&[(b"OBJD", 128, &objd(1)), (b"GLOB", 128, b"\x0bLampGlobals")]),
+        )
+        .file(
+            "Downloads/B/Sofa.iff",
+            &iff(&[(b"OBJD", 128, &objd(2)), (b"GLOB", 128, b"\x0bSofaGlobals")]),
+        )
+        .file("Downloads/C/LAMPGLOBALS.iff", &held)
+        .file("Downloads/C/Global.iff", &held);
+    let (index, catalog) = catalog(&tree);
+    let link = |file: &str| {
+        let (resource, _) = index.named(file).next().unwrap();
+        index.resources[catalog.semi_globals[&resource].unwrap()].location(&index.root)
+    };
+    assert_eq!(link("Sofa.iff"), "GameData/Objects/SofaGlobals.iff");
+    assert_eq!(
+        link("Lamp.iff"),
+        "GameData/Global/Global.far/LampGlobals.iff"
+    );
+    // The held semi-global and `Global` (held from startup, 0x43b59f)
+    // keep the download files of their names from registering.
+    let mut guids: Vec<u32> = catalog.objects.iter().map(|o| o.guid).collect();
+    guids.sort_unstable();
+    assert_eq!(guids, [1, 2, 9]);
+}
+
+#[test]
+fn a_semi_global_link_with_an_extension_opens_only_an_iff() {
+    // 0x46aff9 adds `.iff` to a name without an extension, takes one that
+    // has `.iff` and refuses any other.
+    let tree = Tree::new("cache-link-extension");
+    let globals = iff(&[]);
+    base(&tree, &[("SofaGlobals.iff", &globals)]);
+    tree.file(
+        "Downloads/Sofa.iff",
+        &iff(&[
+            (b"OBJD", 128, &objd(1)),
+            (b"GLOB", 128, b"\x0fSofaGlobals.IFF"),
+        ]),
+    )
+    .file(
+        "Downloads/Lamp.iff",
+        &iff(&[
+            (b"OBJD", 128, &objd(2)),
+            (b"GLOB", 128, b"\x0fSofaGlobals.bak"),
+        ]),
+    );
+    let (index, catalog) = catalog(&tree);
+    let (sofa, _) = index.named("Sofa.iff").next().unwrap();
+    let target = catalog.semi_globals[&sofa].unwrap();
+    assert_eq!(name(&index, target), "SofaGlobals.iff");
+    let (lamp, _) = index.named("Lamp.iff").next().unwrap();
+    assert_eq!(catalog.semi_globals.get(&lamp), None);
+    assert!(
+        catalog.diagnostics[0].contains("semi-global SofaGlobals.bak not found"),
+        "{:?}",
+        catalog.diagnostics
+    );
+}
+
+#[test]
+fn the_cache_is_asked_before_a_file_is_read() {
+    // 0x43e44b answers a held name, and 0x46aff9 refuses a second
+    // extension, before anything is read: neither file's bytes matter.
+    let tree = Tree::new("cache-before-read");
+    base(&tree, &[]);
+    tree.file(
+        "GameData/Objects/Chair.iff",
+        &iff(&[(b"OBJD", 128, &objd(1))]),
+    )
+    .file("Downloads/CHAIR.iff", b"not an IFF file")
+    .file("Downloads/Chair.v2.iff", b"not an IFF file");
+    let (_, catalog) = catalog(&tree);
+    let guids: Vec<u32> = catalog.objects.iter().map(|o| o.guid).collect();
+    assert_eq!(guids, [1]);
+    assert_eq!(catalog.diagnostics.len(), 2, "{:?}", catalog.diagnostics);
+    assert!(
+        catalog.diagnostics[0].contains("Downloads/CHAIR.iff: the object cache already holds"),
+        "{:?}",
+        catalog.diagnostics
+    );
+    assert!(
+        catalog.diagnostics[1].contains("Downloads/Chair.v2.iff: the object cache cannot open"),
+        "{:?}",
+        catalog.diagnostics
+    );
+}
+
+#[test]
+fn the_cache_keys_names_in_their_windows_1252_bytes() {
+    // The original holds names in the system's code page, one byte per
+    // `é`: names sharing their first 31 such bytes share an entry, and
+    // names that differ within them do not, whatever their UTF-8 length.
+    let tree = Tree::new("cache-code-page");
+    base(&tree, &[]);
+    let twenty = "\u{e9}".repeat(20);
+    let long = "\u{e9}".repeat(31);
+    for (file, guid) in [
+        (format!("GameData/Objects/{twenty}a.iff"), 1),
+        (format!("Downloads/{twenty}b.iff"), 2),
+        (format!("GameData/Objects/{long}x.iff"), 3),
+        (format!("Downloads/{long}y.iff"), 4),
+    ] {
+        tree.file(&file, &iff(&[(b"OBJD", 128, &objd(guid))]));
+    }
+    let (_, catalog) = catalog(&tree);
+    let mut guids: Vec<u32> = catalog.objects.iter().map(|o| o.guid).collect();
+    guids.sort_unstable();
+    assert_eq!(guids, [1, 2, 3]);
+}
+
+#[test]
+fn a_semi_global_link_opens_the_file_its_path_names() {
+    // 0x43bc68 opens `GameData/Global/<name>`: a name with a folder opens
+    // that folder's file, and a bare name the folder's own file, before
+    // one a subfolder holds.
+    let tree = Tree::new("cache-semi-global-path");
+    let globals = iff(&[]);
+    base(&tree, &[("LampGlobals.iff", &globals)]);
+    tree.file(
+        "GameData/Global/A/Pack.far",
+        &far(&[("LampGlobals.iff", &globals)]),
+    )
+    .file("GameData/Global/Sub/SofaGlobals.iff", &globals)
+    .file(
+        "Downloads/Lamp.iff",
+        &iff(&[(b"OBJD", 128, &objd(1)), (b"GLOB", 128, b"\x0bLampGlobals")]),
+    )
+    .file(
+        "Downloads/Sofa.iff",
+        &iff(&[
+            (b"OBJD", 128, &objd(2)),
+            (b"GLOB", 128, b"\x0fSub\\SofaGlobals"),
+        ]),
+    );
+    let (index, catalog) = catalog(&tree);
+    let link = |file: &str| {
+        let (resource, _) = index.named(file).next().unwrap();
+        index.resources[catalog.semi_globals[&resource].unwrap()].location(&index.root)
+    };
+    assert_eq!(
+        link("Lamp.iff"),
+        "GameData/Global/Global.far/LampGlobals.iff"
+    );
+    assert_eq!(link("Sofa.iff"), "GameData/Global/Sub/SofaGlobals.iff");
+    assert!(catalog.diagnostics.is_empty(), "{:?}", catalog.diagnostics);
+}
+
+#[test]
+fn a_semi_global_the_original_would_not_open_is_not_held() {
+    // The cache holds only what 0x43bc68 opens: `GameData/Global/<name>`,
+    // read. A link found only by the port's wider search, or to a file
+    // that does not read, holds nothing, so later object files of those
+    // names register.
+    let tree = Tree::new("cache-semi-global-not-held");
+    base(&tree, &[("SofaGlobals.iff", b"not an IFF file")]);
+    tree.file(
+        "Downloads/A/Lamp.iff",
+        &iff(&[(b"OBJD", 128, &objd(1)), (b"GLOB", 128, b"\x0bLampGlobals")]),
+    )
+    .file(
+        "Downloads/A/Sofa.iff",
+        &iff(&[(b"OBJD", 128, &objd(2)), (b"GLOB", 128, b"\x0bSofaGlobals")]),
+    )
+    .file("Downloads/B/LampGlobals.iff", &iff(&[]))
+    .file(
+        "Downloads/C/LAMPGLOBALS.iff",
+        &iff(&[(b"OBJD", 128, &objd(3))]),
+    )
+    .file(
+        "Downloads/C/SOFAGLOBALS.iff",
+        &iff(&[(b"OBJD", 128, &objd(4))]),
+    );
+    let (index, catalog) = catalog(&tree);
+    let link = |file: &str| {
+        let (resource, _) = index.named(file).next().unwrap();
+        index.resources[catalog.semi_globals[&resource].unwrap()].location(&index.root)
+    };
+    assert_eq!(link("Lamp.iff"), "Downloads/B/LampGlobals.iff");
+    assert_eq!(
+        link("Sofa.iff"),
+        "GameData/Global/Global.far/SofaGlobals.iff"
+    );
+    let mut guids: Vec<u32> = catalog.objects.iter().map(|o| o.guid).collect();
+    guids.sort_unstable();
+    assert_eq!(guids, [1, 2, 3, 4]);
+}
+
+/// Needs the game: set `SIMS_INSTALL` to the install folder. No two of its
+/// object or semi-global files share an object cache key, and no name has
+/// a second extension, alone or with any template neighborhood's
+/// characters mounted, so the cache changes nothing it registers.
+#[test]
+#[expect(clippy::disallowed_methods, reason = "sort paths before using them")]
+fn the_installed_files_each_open_as_themselves() {
+    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
+        eprintln!("skipping: set SIMS_INSTALL to check the install's object cache keys");
+        return;
+    };
+    let install = Install::detect(std::path::Path::new(&root)).unwrap();
+    let base = crate::common::installed_index(&install);
+    let mut neighborhoods: Vec<_> = std::fs::read_dir(&install.root)
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join("Characters"))
+        .filter(|characters| characters.is_dir())
+        .collect();
+    neighborhoods.sort();
+    assert!(!neighborhoods.is_empty());
+    let mut indexes = vec![base.clone()];
+    for characters in &neighborhoods {
+        let mut index = base.clone();
+        index.add_characters(characters).unwrap();
+        indexes.push(index);
+    }
+    for index in &indexes {
+        let catalog = Catalog::build(index).unwrap();
+        assert!(!catalog.objects.is_empty());
+        let refused: Vec<_> = catalog
+            .diagnostics
+            .iter()
+            .filter(|d| d.contains("object cache"))
+            .collect();
+        assert!(refused.is_empty(), "{refused:?}");
+    }
 }
