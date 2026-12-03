@@ -52,7 +52,7 @@ fn body_writes_temp_k(stmts: &[V2Stmt], ret_k: u8) -> bool {
             ..
         } => body_writes_temp_k(then_body, ret_k) || body_writes_temp_k(else_body, ret_k),
         V2Stmt::While { body, .. }
-        | V2Stmt::Block { body, .. }
+        | V2Stmt::Block { body, .. } | V2Stmt::CountedFor { lowered: body, .. }
         | V2Stmt::WithLock { body, .. }
         | V2Stmt::Defer { body, .. } => body_writes_temp_k(body, ret_k),
         V2Stmt::LetSome { else_body, .. } => body_writes_temp_k(else_body, ret_k),
@@ -174,6 +174,7 @@ fn analyze_private_ret_temp_k(
                     }
                     V2Stmt::While { body, .. }
                     | V2Stmt::Block { body, .. }
+                    | V2Stmt::CountedFor { lowered: body, .. }
                     | V2Stmt::WithLock { body, .. }
                     | V2Stmt::Defer { body, .. } => {
                         if !self.walk(body, false) {

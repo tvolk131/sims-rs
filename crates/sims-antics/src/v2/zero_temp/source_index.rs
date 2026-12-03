@@ -293,6 +293,7 @@ impl SourceIndex {
                 Some(start..self.tok_end(close)?)
             }
             V2Stmt::While { .. }
+            | V2Stmt::CountedFor { .. }
             | V2Stmt::Block { .. }
             | V2Stmt::WithLock { .. }
             | V2Stmt::Defer { .. }

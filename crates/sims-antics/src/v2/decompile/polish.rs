@@ -120,6 +120,49 @@ impl Model {
         )
     }
 
+    /// The final `text` with each hand-written counted loop `i = K; loop { ..; if !inc_lt(&mut
+    /// i, N) { break; } }` (or its `dec_gt` form) written `for i in K..N do { .. }`
+    /// (`manual_counted_loop`), kept where the object builds `recompiled`'s bytes. It runs
+    /// last, after every pass that reads the hand-written loop's counter assignment and step.
+    pub(super) fn counted_loops(&self, text: String, recompiled: &RecompiledFile) -> String {
+        use crate::v2::lint::MANUAL_COUNTED_LOOP;
+        if !text.contains("inc_lt(&mut ") && !text.contains("dec_gt(&mut ") {
+            return text;
+        }
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                crate::v2::lint::lint_v2_counted_loops(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == MANUAL_COUNTED_LOOP)
+                    .collect()
+            },
+            1,
+            POLISH_COUNTED_LOOP_BUILDS,
+        )
+    }
+
+    /// The final `text` with each `else { if .. }` that a pass after [`Model::polish`] left
+    /// (or that its all-or-nothing try refused with another) written `else if ..`
+    /// (`collapsible_else_if`), kept where the object builds `recompiled`'s bytes.
+    pub(super) fn final_else_ifs(&self, text: String, recompiled: &RecompiledFile) -> String {
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                crate::v2::lint::lint_v2_ast_only(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == crate::v2::lint::COLLAPSIBLE_ELSE_IF)
+                    .collect()
+            },
+            2,
+            POLISH_ELSE_IF_BUILDS,
+        )
+    }
+
     /// The final `text` with lint wave 3's spellings written: typed `std` constants
     /// (`untyped_engine_constant`), method forms (`prefer_method_syntax`) and `?`
     /// (`prefer_question_mark`), applied through the unified structured [`crate::v2::lint::LintFix`]

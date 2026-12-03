@@ -51,6 +51,7 @@ pub(super) fn emitted_body_always_returns(body_lines: &[String]) -> bool {
                 V2Stmt::Match { arms, .. } => arms.iter().any(|a| has_jump_to(&a.body, label)),
                 V2Stmt::While { body, .. }
                 | V2Stmt::Block { body, .. }
+                | V2Stmt::CountedFor { lowered: body, .. }
                 | V2Stmt::WithLock { body, .. }
                 | V2Stmt::Defer { body, .. } => has_jump_to(body, label),
                 V2Stmt::ForEach {
@@ -80,9 +81,9 @@ pub(super) fn emitted_body_always_returns(body_lines: &[String]) -> bool {
                 V2Stmt::Match { arms, .. } => {
                     arms.iter().any(|a| has_any_break(&a.body, own_label))
                 }
-                V2Stmt::Block { body, .. } | V2Stmt::WithLock { body, .. } => {
-                    has_any_break(body, own_label)
-                }
+                V2Stmt::Block { body, .. }
+                | V2Stmt::CountedFor { lowered: body, .. }
+                | V2Stmt::WithLock { body, .. } => has_any_break(body, own_label),
                 V2Stmt::While { body, .. } | V2Stmt::ForEach { body, .. } => {
                     own_label.is_some_and(|l| has_jump_to(body, l))
                 }

@@ -13,6 +13,7 @@ pub(super) fn stmt_span(s: &V2Stmt) -> Span {
         | V2Stmt::Defer { span, .. }
         | V2Stmt::While { span, .. }
         | V2Stmt::ForEach { span, .. }
+        | V2Stmt::CountedFor { span, .. }
         | V2Stmt::Block { span, .. }
         | V2Stmt::If { span, .. }
         | V2Stmt::Match { span, .. }
@@ -358,6 +359,7 @@ pub(super) fn for_each_stmt_list<'a>(file: &'a V2File, mut f: impl FnMut(&'a [V2
                 V2Stmt::LetSome { else_body, .. } => walk(else_body, f),
                 V2Stmt::While { body, .. }
                 | V2Stmt::Block { body, .. }
+                | V2Stmt::CountedFor { lowered: body, .. }
                 | V2Stmt::WithLock { body, .. }
                 | V2Stmt::Defer { body, .. } => walk(body, f),
                 V2Stmt::Expr { expr, .. } => {

@@ -403,7 +403,7 @@ impl Walk<'_> {
                     None => Some(head),
                 }
             }
-            V2Stmt::Block { body, .. } => {
+            V2Stmt::Block { body, .. } | V2Stmt::CountedFor { lowered: body, .. } => {
                 // A `break 'label;` leaves from any point of the body.
                 let fall = self.flow(body, state);
                 join_reach(fall, Some(self.head(body, state)))

@@ -259,7 +259,7 @@ pub(super) fn stmt_blocks_temp_promo(
                         .any(|st| stmt_blocks_temp_promo(st, k, ctx, env))
                 })
         }
-        V2Stmt::Block { body, .. } => body
+        V2Stmt::Block { body, .. } | V2Stmt::CountedFor { lowered: body, .. } => body
             .iter()
             .any(|st| stmt_blocks_temp_promo(st, k, ctx, env)),
         _ => true,

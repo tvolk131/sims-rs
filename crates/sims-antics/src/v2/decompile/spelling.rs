@@ -19,6 +19,12 @@ pub(super) const POLISH_WHILE_BUILDS: usize = 16;
 /// Builds [`Model::random_values`] may spend halving each of its two passes (the draws, then
 /// the `let`s folded into them) when they do not all build the same.
 pub(super) const POLISH_RANDOM_BUILDS: usize = 16;
+/// Builds [`Model::counted_loops`] may spend halving its pass when the counted loops it
+/// writes do not all build the same.
+pub(super) const POLISH_COUNTED_LOOP_BUILDS: usize = 16;
+/// Builds [`Model::final_else_ifs`] may spend halving each of its passes when the
+/// `else if`s it writes do not all build the same.
+pub(super) const POLISH_ELSE_IF_BUILDS: usize = 16;
 
 /// The most builds [`Model::polish`] may take to find the cells and flag operations it can
 /// write by name with the same bytes.

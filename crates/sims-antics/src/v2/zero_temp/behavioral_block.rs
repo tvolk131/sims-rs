@@ -1065,7 +1065,7 @@ pub(super) fn collect_behavioral_block_edits(
                     collect_behavioral_block_edits(idx, eb, post_ctx, env, used_tmp_names, edits);
                 }
             }
-            V2Stmt::Block { body, .. } => {
+            V2Stmt::Block { body, .. } | V2Stmt::CountedFor { lowered: body, .. } => {
                 let bctx = LiveCtx {
                     live_out: post,
                     exit_live: ctx.exit_live,

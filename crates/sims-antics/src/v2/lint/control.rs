@@ -174,13 +174,14 @@ impl FileLinter<'_> {
                 clobbered = None;
                 ended = true;
             }
-            // An endless loop may never end the list (it has no cleanups to run then).
+            // An endless loop may never end the list (it has no cleanups to run then). A
+            // counted `do` loop is one too, as the `loop` it is written as.
             if matches!(
                 s,
                 V2Stmt::While {
                     cond: V2Expr::Bool(_, true),
                     ..
-                }
+                } | V2Stmt::CountedFor { .. }
             ) {
                 exit_known = false;
             }

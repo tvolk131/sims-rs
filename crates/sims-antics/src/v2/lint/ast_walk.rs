@@ -41,7 +41,8 @@ pub(super) fn stmt_blocks(s: &V2Stmt) -> Vec<&[V2Stmt]> {
         V2Stmt::WithLock { body, .. }
         | V2Stmt::Defer { body, .. }
         | V2Stmt::While { body, .. }
-        | V2Stmt::Block { body, .. } => vec![body],
+        | V2Stmt::Block { body, .. }
+        | V2Stmt::CountedFor { lowered: body, .. } => vec![body],
         V2Stmt::ForEach {
             body, else_body, ..
         } => std::iter::once(body.as_slice())

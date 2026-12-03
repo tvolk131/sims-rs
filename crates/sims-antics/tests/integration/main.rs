@@ -44,6 +44,7 @@ mod v2_21_ergonomics_lints_and_if_expr;
 mod v2_22_params_slots_and_if_cleanups;
 mod v2_23_ergonomics;
 mod v2_24_value_random;
+mod v2_25_counted_loops;
 mod v2_2_bitflags_and_return_error;
 mod v2_2_lift_polish;
 mod v2_2_lint_polish;

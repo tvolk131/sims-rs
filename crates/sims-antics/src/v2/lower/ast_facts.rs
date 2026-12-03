@@ -106,7 +106,9 @@ pub(super) fn stmts_mutate_or_borrow_ident_in(
                 || expr_borrows_ident_in(lock_expr, target_name, w)
                 || stmts_mutate_or_borrow_ident_in(body, target_name, w)
         }
-        V2Stmt::Defer { body, .. } | V2Stmt::Block { body, .. } => {
+        V2Stmt::Defer { body, .. }
+        | V2Stmt::Block { body, .. }
+        | V2Stmt::CountedFor { lowered: body, .. } => {
             stmts_mutate_or_borrow_ident_in(body, target_name, w)
         }
         V2Stmt::While { cond, body, .. } => {
@@ -352,7 +354,9 @@ fn loop_body_breaks_unlabelled(stmts: &[V2Stmt]) -> bool {
     let loop_body_breaks = loop_body_breaks_unlabelled;
     stmts.iter().any(|s| match s {
         V2Stmt::Break { label: None, .. } => true,
-        V2Stmt::Block { body, .. } => loop_body_breaks(body),
+        V2Stmt::Block { body, .. } | V2Stmt::CountedFor { lowered: body, .. } => {
+            loop_body_breaks(body)
+        }
         V2Stmt::If {
             then_body,
             else_body,
@@ -382,7 +386,9 @@ fn stmts_exit_loop_unlabelled(stmts: &[V2Stmt]) -> bool {
     let stmts_exit_loop = stmts_exit_loop_unlabelled;
     stmts.iter().any(|s| match s {
         V2Stmt::Break { label: None, .. } | V2Stmt::Continue { label: None, .. } => true,
-        V2Stmt::Block { body, .. } => stmts_exit_loop(body),
+        V2Stmt::Block { body, .. } | V2Stmt::CountedFor { lowered: body, .. } => {
+            stmts_exit_loop(body)
+        }
         V2Stmt::If {
             then_body,
             else_body,
@@ -413,6 +419,7 @@ pub(super) fn stmts_have_return(stmts: &[V2Stmt]) -> bool {
         V2Stmt::WithLock { body, .. }
         | V2Stmt::Defer { body, .. }
         | V2Stmt::Block { body, .. }
+        | V2Stmt::CountedFor { lowered: body, .. }
         | V2Stmt::While { body, .. } => stmts_have_return(body),
         V2Stmt::Expr { expr, .. } => super::specialize::closure_bodies(expr)
             .into_iter()
@@ -466,9 +473,10 @@ pub(super) fn stmts_return_through_loop(stmts: &[V2Stmt]) -> bool {
             ..
         } => stmts_return_through_loop(then_body) || stmts_return_through_loop(else_body),
         V2Stmt::Match { arms, .. } => arms.iter().any(|a| stmts_return_through_loop(&a.body)),
-        V2Stmt::WithLock { body, .. } | V2Stmt::Defer { body, .. } | V2Stmt::Block { body, .. } => {
-            stmts_return_through_loop(body)
-        }
+        V2Stmt::WithLock { body, .. }
+        | V2Stmt::Defer { body, .. }
+        | V2Stmt::Block { body, .. }
+        | V2Stmt::CountedFor { lowered: body, .. } => stmts_return_through_loop(body),
         V2Stmt::LetSome { else_body, .. } => stmts_return_through_loop(else_body),
         V2Stmt::Let { init, .. } => {
             init_blocks(init).into_iter().any(stmts_return_through_loop)
@@ -606,7 +614,9 @@ pub(super) fn stmts_preserve_helper_cell(
         V2Stmt::Match {
             scrutinee, arms, ..
         } => expr_ok(scrutinee) && arms.iter().all(|a| preserves(&a.body)),
-        V2Stmt::Defer { body, .. } | V2Stmt::Block { body, .. } => preserves(body),
+        V2Stmt::Defer { body, .. }
+        | V2Stmt::Block { body, .. }
+        | V2Stmt::CountedFor { lowered: body, .. } => preserves(body),
         V2Stmt::Return { value, .. } => value.as_ref().is_none_or(expr_ok),
         // A `#[param(n)]` name is the frame's argument word, not a helper local: a helper that
         // names the cell's word (or any word, for a pure helper) may write it through the
@@ -836,7 +846,9 @@ pub(super) fn stmts_may_clobber_stack_obj(
                     depth,
                 )
         }
-        V2Stmt::Defer { body, .. } | V2Stmt::Block { body, .. } => {
+        V2Stmt::Defer { body, .. }
+        | V2Stmt::Block { body, .. }
+        | V2Stmt::CountedFor { lowered: body, .. } => {
             stmts_may_clobber_stack_obj(body, env, owner_mod, allow_local_fns, sim_name, depth)
         }
         V2Stmt::While { cond, body, .. } => {

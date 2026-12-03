@@ -68,6 +68,13 @@ impl Parser {
             } else {
                 self.parse_for_stmt(for_span)?
             };
+            if matches!(stmt, V2Stmt::CountedFor { .. }) {
+                return Err(Error::at(
+                    temp_span,
+                    "a counted 'do' loop names its counter itself: 'for temp[N] in K..N do { .. }', \
+                     without '#[temp(N)]'",
+                ));
+            }
             let V2Stmt::ForEach {
                 iter: ForEachIter::Range { temp, .. },
                 ..
@@ -253,6 +260,10 @@ impl Parser {
         };
         match &mut stmt {
             V2Stmt::While { label, .. } | V2Stmt::ForEach { label, .. } => *label = Some(name),
+            V2Stmt::CountedFor { lowered, .. } => match lowered.as_mut_slice() {
+                [_, V2Stmt::While { label, .. }] => *label = Some(name),
+                _ => unreachable!("a counted 'do' loop lowers to its init and its loop"),
+            },
             _ => return Err(Error::at(kw_span, "expected a loop after the label")),
         }
         Ok(stmt)
@@ -387,13 +398,65 @@ impl Parser {
                 "destructuring patterns like 'for (i, x) in ...' are not supported in .antics: bind a single identifier ('for i in a..b { ... }')",
             ));
         }
-        let (binding, _) = self.expect_binding_ident("loop variable name")?;
+        // `for temp[N] in K..N do`: a counted `do` loop counting in `temp[N]`.
+        let temp_counter = if self.is_ident("temp") && self.peek_at(1).kind == TokenKind::LBracket {
+            let tspan = self.span();
+            self.bump(); // 'temp'
+            self.bump(); // '['
+            let index_span = self.span();
+            let TokenKind::Int(n) = self.peek().kind else {
+                return Err(Error::at(
+                    index_span,
+                    "a 'do' loop's counter 'temp[N]' takes a literal index",
+                ));
+            };
+            if !(0..=7).contains(&n) {
+                return Err(Error::at(
+                    index_span,
+                    format!(
+                        "a 'do' loop's counter 'temp[{n}]' is out of range (SimAntics has \
+                         temp[0]..=temp[7])"
+                    ),
+                ));
+            }
+            self.bump();
+            self.expect(&TokenKind::RBracket, "']'")?;
+            Some(V2Expr::Index {
+                span: tspan,
+                base: Box::new(V2Expr::Ident(tspan, "temp".to_owned())),
+                index: Box::new(V2Expr::Int(index_span, n)),
+            })
+        } else {
+            None
+        };
+        let (binding, binding_span) = match &temp_counter {
+            Some(t) => ("temp".to_owned(), t.span()),
+            None => self.expect_binding_ident("loop variable name")?,
+        };
         if !self.eat_ident("in") {
             return Err(Error::at(self.span(), "expected 'in' in 'for' loop"));
         }
         let ispan = self.span();
         if let Some(iter) = self.try_parse_range_iter()? {
+            if self.is_ident("do") {
+                let counter =
+                    temp_counter.unwrap_or_else(|| V2Expr::Ident(binding_span, binding.clone()));
+                return self.parse_counted_for(span, counter, iter);
+            }
+            if temp_counter.is_some() {
+                return Err(Error::at(
+                    binding_span,
+                    "'for temp[N] in ..' is the counted 'do' loop ('for temp[N] in K..N do { .. }'); \
+                     an ordinary range loop counting in a temp is '#[temp(N)] for i in a..b { .. }'",
+                ));
+            }
             let cancel_on_abort = self.eat_ident("cancel_on_abort");
+            if cancel_on_abort && self.is_ident("do") {
+                return Err(Error::at(
+                    self.span(),
+                    "a counted 'do' loop takes no 'cancel_on_abort'",
+                ));
+            }
             let body = self.parse_block()?;
             if self.eat_ident("else") {
                 return Err(Error::at(
@@ -410,6 +473,12 @@ impl Parser {
                 else_body: None,
                 label: None,
             });
+        }
+        if temp_counter.is_some() {
+            return Err(Error::at(
+                binding_span,
+                "'for temp[N] in ..' counts over a range ('for temp[N] in K..N do { .. }')",
+            ));
         }
         let (src, _) = self
             .expect_ident("iterator ('a..b', 'objects_by_guid', 'objects_of', 'lot', or 'self')")?;
@@ -508,6 +577,91 @@ impl Parser {
             body,
             else_body,
             label: None,
+        })
+    }
+
+    /// `for i in K..N do { .. }` (also `K..=N`, `(K..N).rev()`, `(K..=N).rev()`) after its range,
+    /// at `do`: the bottom-tested counted loop ([`V2Stmt::CountedFor`]). The bounds are integer
+    /// literals, the range is not empty, and the step never passes the end of `i16`, so the body
+    /// runs exactly once per value of the range.
+    fn parse_counted_for(
+        &mut self,
+        span: Span,
+        counter: V2Expr,
+        iter: ForEachIter,
+    ) -> Result<V2Stmt> {
+        self.bump(); // 'do'
+        if matches!(&counter, V2Expr::Ident(_, n) if n == "_") {
+            return Err(Error::at(
+                counter.span(),
+                "a counted 'do' loop names the counter it writes ('for i in K..N do { .. }', \
+                 'i' declared before the loop), not '_'",
+            ));
+        }
+        let ForEachIter::Range {
+            start,
+            end,
+            inclusive,
+            rev,
+            ..
+        } = iter
+        else {
+            unreachable!("try_parse_range_iter returns a range");
+        };
+        let literal = |e: &V2Expr| {
+            crate::v2::ast::int_literal_value(e)
+                .filter(|v| i16::try_from(*v).is_ok())
+                .ok_or_else(|| {
+                    Error::at(
+                        e.span(),
+                        "a counted 'do' loop's bounds are integer literals in i16 \
+                         ('for i in 0..4 do { .. }'); a computed bound needs 'for i in a..b { .. }'",
+                    )
+                })
+        };
+        let (k, n) = (literal(&start)?, literal(&end)?);
+        let range = if inclusive {
+            format!("{k}..={n}")
+        } else {
+            format!("{k}..{n}")
+        };
+        let last = if inclusive { n } else { n - 1 };
+        if last < k {
+            return Err(Error::at(
+                start.span(),
+                format!(
+                    "the range '{range}' is empty: a 'do' loop runs its body before the first \
+                     test, so its range must hold at least one value"
+                ),
+            ));
+        }
+        // The value the step compares against, which the counter holds after the loop.
+        let (first, bound) = if rev { (last, k - 1) } else { (k, last + 1) };
+        if i16::try_from(bound).is_err() {
+            return Err(Error::at(
+                if rev { start.span() } else { end.span() },
+                format!(
+                    "a 'do' loop over '{range}' would step its counter past the end of i16 \
+                     after the last value"
+                ),
+            ));
+        }
+        if self.is_ident("cancel_on_abort") {
+            return Err(Error::at(
+                self.span(),
+                "a counted 'do' loop takes no 'cancel_on_abort'",
+            ));
+        }
+        let body = self.parse_block()?;
+        if self.is_ident("else") {
+            return Err(Error::at(
+                self.span(),
+                "a counted 'do' loop takes no 'else'",
+            ));
+        }
+        Ok(V2Stmt::CountedFor {
+            span,
+            lowered: crate::v2::ast::counted_for_lowered(span, counter, first, rev, bound, body),
         })
     }
 

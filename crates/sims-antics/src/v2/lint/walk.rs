@@ -403,6 +403,7 @@ impl FileLinter<'_> {
             self.negated_comparison(list, i);
             self.manual_while(s);
             self.prefer_random_value(s);
+            self.manual_counted_loop(list, i);
             self.prefer_if_let(list, i);
             self.separate_let_init(list, i);
             self.separate_let_run(list, i);
@@ -462,6 +463,15 @@ impl FileLinter<'_> {
                     self.restore_scope(before);
                     if let Some(else_body) = else_body {
                         self.lint_list(else_body, false, after);
+                    }
+                }
+                // A counted `do` loop: its init and step are the header's, so only the body is
+                // linted, as a loop body.
+                V2Stmt::CountedFor { lowered, .. } => {
+                    if let Some(parts) = crate::v2::ast::counted_for_parts(lowered) {
+                        let before = self.scope();
+                        self.lint_list(parts.body, false, true);
+                        self.restore_scope(before);
                     }
                 }
                 other => {

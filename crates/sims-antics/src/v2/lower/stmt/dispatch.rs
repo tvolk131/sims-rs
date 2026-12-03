@@ -696,6 +696,7 @@ impl<'a> TreeLowerer<'a> {
                 self.emit_cancel_propagation(None)?;
                 Ok(())
             }
+            V2Stmt::CountedFor { span, lowered } => self.lower_counted_do(*span, lowered),
             V2Stmt::ForEach {
                 span,
                 binding,

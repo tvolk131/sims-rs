@@ -507,7 +507,7 @@ pub(super) fn stmt_temp_live_in_ctx(s: &V2Stmt, ctx: LiveCtx, env: &BehBlockEnv<
             }
             loop_in
         }
-        V2Stmt::Block { body, .. } => {
+        V2Stmt::Block { body, .. } | V2Stmt::CountedFor { lowered: body, .. } => {
             let bctx = LiveCtx {
                 live_out,
                 exit_live: ctx.exit_live,
@@ -606,6 +606,7 @@ fn body_has_let(stmts: &[V2Stmt]) -> bool {
         } => body_has_let(then_body) || body_has_let(else_body),
         V2Stmt::While { body, .. }
         | V2Stmt::Block { body, .. }
+        | V2Stmt::CountedFor { lowered: body, .. }
         | V2Stmt::WithLock { body, .. }
         | V2Stmt::Defer { body, .. } => body_has_let(body),
         V2Stmt::Expr { expr, .. } => crate::v2::specialize::closure_bodies(expr)

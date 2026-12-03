@@ -342,7 +342,9 @@ pub(in crate::v2::lower) fn validate_helper_self_usage(
                         return Some(s);
                     }
                 }
-                V2Stmt::Defer { body, .. } | V2Stmt::Block { body, .. } => {
+                V2Stmt::Defer { body, .. }
+                | V2Stmt::Block { body, .. }
+                | V2Stmt::CountedFor { lowered: body, .. } => {
                     if let Some(s) = find_self_in_stmts(body, shadowed) {
                         return Some(s);
                     }

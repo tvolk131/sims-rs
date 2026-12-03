@@ -587,7 +587,9 @@ fn stmts_mention_ident(stmts: &[V2Stmt], name: &str) -> bool {
         V2Stmt::WithLock {
             lock_expr, body, ..
         } => expr_mentions_ident(lock_expr, name) || stmts_mention_ident(body, name),
-        V2Stmt::Defer { body, .. } | V2Stmt::Block { body, .. } => stmts_mention_ident(body, name),
+        V2Stmt::Defer { body, .. }
+        | V2Stmt::Block { body, .. }
+        | V2Stmt::CountedFor { lowered: body, .. } => stmts_mention_ident(body, name),
         V2Stmt::While { cond, body, .. } => {
             expr_mentions_ident(cond, name) || stmts_mention_ident(body, name)
         }

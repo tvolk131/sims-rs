@@ -807,6 +807,10 @@ pub(crate) fn first_unassigned_read(
         out: &mut Vec<Event>,
         breaks: &mut UnwrittenBreaks,
     ) {
+        // A counted `do` loop is read as the statements it means.
+        if let Some(flat) = crate::v2::ast::flatten_counted_for(list) {
+            return stmt_events(&flat, nested, cx, flags, out, breaks);
+        }
         let name = cx.name;
         let is_definitely_written = |ev: &[Event]| {
             for e in ev {

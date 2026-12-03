@@ -599,6 +599,14 @@ impl<'a> TreeLowerer<'a> {
         }
     }
 
+    /// A primitive that writes the `.air` word `air_name` in place (`random(&mut x, n)`,
+    /// `inc_lt` / `dec_gt`) leaves it holding a number, not the saved entry `self`: drop the
+    /// saved-`self` fact as a non-restoring `x = ..;` does (only locals and frame words are ever
+    /// recorded, so removing any other word is a no-op).
+    pub(super) fn forget_saved_self(&mut self, air_name: &str) {
+        self.saved_self_locals.remove(air_name);
+    }
+
     fn local_air_name_is_self_alias(&self, air_name: &str) -> bool {
         if self.self_alias_locals.contains(air_name) {
             return true;

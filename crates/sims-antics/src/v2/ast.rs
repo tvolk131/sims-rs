@@ -836,6 +836,20 @@ pub enum V2Stmt {
         /// `'label: for ..`.
         label: Option<String>,
     },
+    /// `for i in K..N do { body }` (and `K..=N`, `(K..N).rev()`, `(K..=N).rev()`): a
+    /// bottom-tested counted loop over an existing counter `i` (a local or parameter name, or
+    /// `temp[N]`) with literal bounds, whose range is never empty (v2.25). The body runs once
+    /// per value of the range, in order; afterwards `i` holds one step past the last value
+    /// (`N` for `K..N`, `K - 1` for `(K..N).rev()`) unless the body left with `break`.
+    ///
+    /// Every pass but the parser and the checks in its lowering reads `lowered`, which is the
+    /// loop as ordinary statements and the exact shape the corpus is written in:
+    /// `i = first; ['label:] loop { body; if !inc_lt(&mut i, bound) { break; } }` (`dec_gt`
+    /// for `.rev()`); the crate's `counted_for_parts` takes it apart.
+    CountedFor {
+        span: Span,
+        lowered: Vec<V2Stmt>,
+    },
     /// `'label: { .. }`: a block that `break 'label;` inside leaves (it emits no node).
     Block {
         span: Span,
@@ -1179,4 +1193,153 @@ pub(crate) fn plain_random_range_reads(range: &V2Expr, name: &str) -> bool {
         V2Expr::Unary { inner, .. } => plain_random_range_reads(inner, name),
         _ => false,
     }
+}
+
+/// The pieces of a [`V2Stmt::CountedFor`]'s `lowered` statements.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CountedForParts<'a> {
+    /// The counter: a name or `temp[N]`.
+    pub counter: &'a V2Expr,
+    /// `'label` of the loop, if any.
+    pub label: Option<&'a str>,
+    /// The step builtin: `inc_lt`, or `dec_gt` for a `.rev()` range.
+    pub step: &'a str,
+    /// The user's statements (the loop body without its step).
+    pub body: &'a [V2Stmt],
+}
+
+/// An integer literal as the parser reads it: `n`, or `-n` for a negative value.
+pub(crate) fn int_literal_expr(span: Span, value: i64) -> V2Expr {
+    if value < 0 {
+        V2Expr::Unary {
+            span,
+            op: V2UnaryOp::Neg,
+            inner: Box::new(V2Expr::Int(span, -value)),
+        }
+    } else {
+        V2Expr::Int(span, value)
+    }
+}
+
+/// The value of an integer literal `n` or `-n` (the only bounds a counted `do` loop takes).
+pub(crate) fn int_literal_value(e: &V2Expr) -> Option<i64> {
+    match e {
+        V2Expr::Int(_, v) => Some(*v),
+        V2Expr::Unary {
+            op: V2UnaryOp::Neg,
+            inner,
+            ..
+        } => match inner.as_ref() {
+            V2Expr::Int(_, v) => Some(-*v),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `counter = first; loop { body; if !step(&mut counter, bound) { break; } }`, the statements
+/// a [`V2Stmt::CountedFor`] means (`step` is `dec_gt` when `rev`, else `inc_lt`). Every
+/// synthesized node carries `span`, the loop's header.
+pub(crate) fn counted_for_lowered(
+    span: Span,
+    counter: V2Expr,
+    first: i64,
+    rev: bool,
+    bound: i64,
+    mut body: Vec<V2Stmt>,
+) -> Vec<V2Stmt> {
+    let step = V2Expr::Call {
+        span,
+        callee: Box::new(V2Expr::Ident(
+            span,
+            if rev { "dec_gt" } else { "inc_lt" }.to_owned(),
+        )),
+        type_args: Vec::new(),
+        args: vec![
+            CallArg {
+                span,
+                value: V2Expr::MutRef {
+                    span,
+                    inner: Box::new(counter.clone()),
+                },
+            },
+            CallArg {
+                span,
+                value: int_literal_expr(span, bound),
+            },
+        ],
+    };
+    body.push(V2Stmt::If {
+        span,
+        cond: V2Expr::Unary {
+            span,
+            op: V2UnaryOp::Not,
+            inner: Box::new(step),
+        },
+        then_body: vec![V2Stmt::Break { span, label: None }],
+        else_body: Vec::new(),
+    });
+    vec![
+        V2Stmt::Assign {
+            span,
+            target: counter,
+            op: V2AssignOp::Set,
+            value: int_literal_expr(span, first),
+            pad4: None,
+        },
+        V2Stmt::While {
+            span,
+            cond: V2Expr::Bool(span, true),
+            cancel_on_abort: false,
+            body,
+            label: None,
+        },
+    ]
+}
+
+/// Takes apart a [`V2Stmt::CountedFor`]'s `lowered` statements (built by
+/// [`counted_for_lowered`]).
+pub(crate) fn counted_for_parts(lowered: &[V2Stmt]) -> Option<CountedForParts<'_>> {
+    let [
+        V2Stmt::Assign { target, .. },
+        V2Stmt::While { body, label, .. },
+    ] = lowered
+    else {
+        return None;
+    };
+    let (V2Stmt::If { cond, .. }, body) = body.split_last()? else {
+        return None;
+    };
+    let V2Expr::Unary { inner, .. } = cond else {
+        return None;
+    };
+    let V2Expr::Call { callee, .. } = inner.as_ref() else {
+        return None;
+    };
+    let V2Expr::Ident(_, step) = callee.as_ref() else {
+        return None;
+    };
+    Some(CountedForParts {
+        counter: target,
+        label: label.as_deref(),
+        step,
+        body,
+    })
+}
+
+/// `list` with each [`V2Stmt::CountedFor`] (at this level) replaced by its `lowered`
+/// statements, for an analysis that reads a statement list in order; `None` when `list` holds
+/// none.
+pub(crate) fn flatten_counted_for(list: &[V2Stmt]) -> Option<Vec<V2Stmt>> {
+    if !list.iter().any(|s| matches!(s, V2Stmt::CountedFor { .. })) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(list.len() + 1);
+    for s in list {
+        match s {
+            V2Stmt::CountedFor { lowered, .. } => out.extend(lowered.iter().cloned()),
+            other => out.push(other.clone()),
+        }
+    }
+    Some(out)
 }

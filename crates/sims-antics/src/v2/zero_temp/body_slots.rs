@@ -74,7 +74,9 @@ impl BodySlotUsage {
                     self.leading_stopped = 0xFF;
                     self.walk_stmts(body, false);
                 }
-                V2Stmt::Defer { body, .. } | V2Stmt::Block { body, .. } => {
+                V2Stmt::Defer { body, .. }
+                | V2Stmt::Block { body, .. }
+                | V2Stmt::CountedFor { lowered: body, .. } => {
                     self.leading_stopped = 0xFF;
                     self.walk_stmts(body, false);
                 }

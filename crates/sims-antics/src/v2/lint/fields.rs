@@ -222,6 +222,7 @@ pub(super) fn stmt_span(s: &V2Stmt) -> Span {
             | V2Stmt::Defer { span, .. }
             | V2Stmt::While { span, .. }
             | V2Stmt::ForEach { span, .. }
+            | V2Stmt::CountedFor { span, .. }
             | V2Stmt::If { span, .. }
             | V2Stmt::Match { span, .. }
             | V2Stmt::Block { span, .. }
@@ -379,6 +380,12 @@ pub(super) fn runs_a_quiet_node(
             }
             _ => false,
         }
+    }
+    // A counted `do` loop's first node is its counter's start, `counter = K`.
+    if let V2Stmt::CountedFor { lowered, .. } = s {
+        return lowered
+            .first()
+            .is_some_and(|first| runs_a_quiet_node(first, sim, is_state, is_const));
     }
     let V2Stmt::Assign {
         target,

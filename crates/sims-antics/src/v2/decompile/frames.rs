@@ -82,6 +82,7 @@ pub(super) fn unpinned_locals(text: &str) -> Vec<FrameGroup> {
                 V2Stmt::Match { arms, .. } => arms.iter().any(|a| body_has_raw_edges(&a.body)),
                 V2Stmt::While { body, .. }
                 | V2Stmt::Block { body, .. }
+                | V2Stmt::CountedFor { lowered: body, .. }
                 | V2Stmt::WithLock { body, .. }
                 | V2Stmt::Defer { body, .. } => body_has_raw_edges(body),
                 V2Stmt::ForEach {
@@ -139,6 +140,7 @@ pub(super) fn unpinned_locals(text: &str) -> Vec<FrameGroup> {
                     }
                     V2Stmt::While { body, .. }
                     | V2Stmt::Block { body, .. }
+                    | V2Stmt::CountedFor { lowered: body, .. }
                     | V2Stmt::WithLock { body, .. }
                     | V2Stmt::Defer { body, .. } => {
                         scan_body(body, enums, user_fns, raw_edges, out);

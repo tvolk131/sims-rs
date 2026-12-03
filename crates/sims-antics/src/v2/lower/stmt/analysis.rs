@@ -99,9 +99,9 @@ fn stmts_break_to_label(stmts: &[V2Stmt], label: &str) -> bool {
             expr_breaks_to_label(scrutinee, label)
                 || arms.iter().any(|a| stmts_break_to_label(&a.body, label))
         }
-        V2Stmt::WithLock { body, .. } | V2Stmt::Defer { body, .. } => {
-            stmts_break_to_label(body, label)
-        }
+        V2Stmt::WithLock { body, .. }
+        | V2Stmt::Defer { body, .. }
+        | V2Stmt::CountedFor { lowered: body, .. } => stmts_break_to_label(body, label),
         V2Stmt::Let { init, .. } | V2Stmt::Assign { value: init, .. } => {
             expr_breaks_to_label(init, label)
         }

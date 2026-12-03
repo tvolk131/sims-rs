@@ -614,3 +614,434 @@ impl<'a> TreeLowerer<'a> {
         Ok(())
     }
 }
+
+impl TreeLowerer<'_> {
+    /// `for i in K..N do { body }` ([`V2Stmt::CountedFor`]): checks the counter and the body,
+    /// then lowers the loop's `lowered` statements, `i = first; loop { body; if !step { break;
+    /// } }`. They are the shape the corpus is written in, so the loop builds exactly its bytes.
+    ///
+    /// - The counter is an `i16` local or parameter, or `temp[N]`.
+    /// - The body never writes it: no assignment, `&mut` or nested loop over it in the source,
+    ///   and, in the code it emits, no write by an inlined helper or a builtin and no `raw`
+    ///   ([`Self::check_counted_do_emitted`]). A tree the body calls may still write a temp, as
+    ///   with `#[temp(N)] for`.
+    /// - No `defer` at the top of the body: it would run after the step.
+    /// - `continue` to this loop is refused: the step is at the bottom, and a `continue` there
+    ///   would skip it.
+    pub(super) fn lower_counted_do(&mut self, span: Span, lowered: &[V2Stmt]) -> Result<()> {
+        let parts = crate::v2::ast::counted_for_parts(lowered)
+            .ok_or_else(|| Error::at(span, "internal error: malformed counted 'do' loop"))?;
+        // The step is the builtin: a fn of this file by its name would take the call.
+        if self.user_callable_named(&V2Expr::Ident(span, parts.step.to_owned()), span)? {
+            return Err(Error::at(
+                span,
+                format!(
+                    "a counted 'do' loop steps with the builtin '{}', which a fn of this file \
+                     shadows: rename that fn",
+                    parts.step
+                ),
+            ));
+        }
+        // The frame word the counter lives in, when the source can name it another way.
+        let word = match parts.counter {
+            V2Expr::Ident(cspan, name) => {
+                let word = match self.lookup_var(name) {
+                    Some(Binding::Local { ty, air_name }) if *ty == ValueType::I16 => {
+                        Some(frame_word(air_name).unwrap_or(("local", None)))
+                    }
+                    Some(Binding::BhavParam { ty, index, .. }) if *ty == ValueType::I16 => {
+                        i64::try_from(*index).ok().map(|i| ("param", Some(i)))
+                    }
+                    _ => None,
+                };
+                let Some(word) = word else {
+                    return Err(Error::at(
+                        *cspan,
+                        format!(
+                            "a 'do' loop counts in an i16 local or parameter declared before it, \
+                             or in 'temp[N]': '{name}' is not one"
+                        ),
+                    ));
+                };
+                if let Some(at) = stmts_declare_name(parts.body, name) {
+                    return Err(Error::at(
+                        at,
+                        format!(
+                            "the body of this 'do' loop declares another '{name}': give it \
+                             another name, so the counter stays the loop's"
+                        ),
+                    ));
+                }
+                if self.stmts_write_ident(parts.body, name)? {
+                    return Err(Error::at(
+                        *cspan,
+                        format!("the body of this 'do' loop writes its counter '{name}'"),
+                    ));
+                }
+                word
+            }
+            counter => {
+                let n = temp_index(counter).ok_or_else(|| {
+                    Error::at(
+                        counter.span(),
+                        "internal error: malformed 'do' loop counter",
+                    )
+                })?;
+                if self.lookup_var("temp").is_some() {
+                    return Err(Error::at(
+                        counter.span(),
+                        "a local named 'temp' hides the temps: rename it to count in 'temp[N]'",
+                    ));
+                }
+                ("temp", Some(n))
+            }
+        };
+        // Writes to the counter's word under another spelling: `temp[e]`, `local[e]` and
+        // `param[e]` with an index that is not a different literal, another name pinned to the
+        // same word, a `#[slot]` / `#[param]` / `#[temp]` that reuses it, or `raw { .. }`
+        // (which could). Names are placed apart from each other, so an unpinned counter shares
+        // its word with no other name.
+        let aliases = |e: &V2Expr| match e {
+            V2Expr::Ident(_, n) => match self.lookup_var(n) {
+                Some(Binding::Local { air_name, .. }) => {
+                    frame_word(air_name).is_some_and(|w| exact_word(w, word))
+                }
+                Some(Binding::BhavParam { index, .. }) => {
+                    exact_word(("param", i64::try_from(*index).ok()), word)
+                }
+                _ => false,
+            },
+            _ => indexed_word(e).is_some_and(|w| same_word(w, word)),
+        };
+        if let Some(at) = stmts_write_word(parts.body, word, &aliases) {
+            let counter = match word {
+                (kind, Some(n)) => format!("{kind}[{n}]"),
+                (kind, None) => format!("its {kind} word"),
+            };
+            return Err(Error::at(
+                at,
+                format!(
+                    "the body of this 'do' loop may write its counter's frame word ({counter}) \
+                     under another name, or holds 'raw {{ .. }}', which could"
+                ),
+            ));
+        }
+        if let Some(at) = stmts_continue_to(parts.body, parts.label, true) {
+            return Err(Error::at(
+                at,
+                "'continue' in a counted 'do' loop would skip its step, which is at the bottom: \
+                 use an 'if' around the rest of the body, or 'for i in a..b { .. }'",
+            ));
+        }
+        // A `defer` of the body's own scope runs after the step, on the next value.
+        if let Some(V2Stmt::Defer { span: at, .. }) = parts
+            .body
+            .iter()
+            .find(|s| matches!(s, V2Stmt::Defer { .. }))
+        {
+            return Err(Error::at(
+                *at,
+                "a 'defer' at the top of a counted 'do' loop's body would run after the step, \
+                 on the next value: move it after the loop, or into an 'if' in the body",
+            ));
+        }
+        // The cell the emitted code names the counter by.
+        let cell = match (parts.counter, word) {
+            (V2Expr::Ident(_, name), ("local", _)) => match self.lookup_var(name) {
+                Some(Binding::Local { air_name, .. }) => slot_spelling(air_name),
+                _ => return Err(Error::at(span, "internal error: 'do' loop counter moved")),
+            },
+            (_, (kind, Some(n))) => format!("{kind}[{n}]"),
+            _ => return Err(Error::at(span, "internal error: 'do' loop counter word")),
+        };
+        let (mark, raw_before) = (self.em.mark(), self.raw_blocks);
+        self.lower_stmts(lowered)?;
+        self.check_counted_do_emitted(span, &cell, mark, raw_before)
+    }
+
+    /// What the source checks of [`Self::lower_counted_do`] cannot see: an inlined helper, or a
+    /// builtin that stages its operands in temps, writing the counter. As with
+    /// `check_temp_counter_untouched` (`#[temp(N)] for`), the code emitted for the body (from
+    /// the `while` to the step, without the step) may only read `cell`, and no `raw { .. }`
+    /// may be lowered on the way.
+    fn check_counted_do_emitted(
+        &self,
+        span: Span,
+        cell: &str,
+        mark: usize,
+        raw_before: usize,
+    ) -> Result<()> {
+        if self.raw_blocks > raw_before {
+            return Err(Error::at(
+                span,
+                format!(
+                    "the body of this 'do' loop (or a helper it calls) contains 'raw {{ .. }}', \
+                     which could write its counter '{cell}'"
+                ),
+            ));
+        }
+        let air = slot_spelling(self.em.since(mark));
+        let lines: Vec<&str> = air.lines().collect();
+        // The loop's head, `while true {`, after its label if it has one.
+        let start = lines
+            .iter()
+            .position(|l| l.trim_end().ends_with("while true {"));
+        let step = lines.iter().rposition(|l| {
+            let l = l.trim_start();
+            l.starts_with(&format!("if !{cell} inc_lt "))
+                || l.starts_with(&format!("if !{cell} dec_gt "))
+        });
+        let (Some(start), Some(step)) = (start, step) else {
+            return Err(Error::at(
+                span,
+                "internal error: a 'do' loop without its step",
+            ));
+        };
+        let body = lines.get(start + 1..step).unwrap_or_default().join("\n");
+        if air_writes_cell(&body, cell) {
+            return Err(Error::at(
+                span,
+                format!(
+                    "the body of this 'do' loop (or a helper or builtin it calls) writes its \
+                     counter '{cell}'"
+                ),
+            ));
+        }
+        if !counter_only_read(&body, cell) {
+            return Err(Error::at(
+                span,
+                format!(
+                    "the body of this 'do' loop passes its counter '{cell}' to a primitive or \
+                     call that may write it; copy it into a 'let' first"
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// `air` with every slot-pinned local `__slotN_name` spelled as the frame word `local[N]` it
+/// is placed in, so two names pinned to one slot, and `local[N]`, read as the same cell.
+fn slot_spelling(air: &str) -> String {
+    let mut out = String::with_capacity(air.len());
+    let mut rest = air;
+    while let Some(at) = rest.find("__slot") {
+        let boundary = rest[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
+        let tail = &rest[at + "__slot".len()..];
+        let digits = tail.chars().take_while(char::is_ascii_digit).count();
+        let name = tail[digits..].strip_prefix('_').map(|n| {
+            n.chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .count()
+        });
+        match name {
+            Some(len) if boundary && digits > 0 => {
+                out.push_str(&rest[..at]);
+                out.push_str(&format!("local[{}]", &tail[..digits]));
+                rest = &tail[digits + 1 + len..];
+            }
+            _ => {
+                out.push_str(&rest[..at + "__slot".len()]);
+                rest = tail;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A frame word: `temp`, `local` or `param`, and its index when known.
+type FrameWord = (&'static str, Option<i64>);
+
+/// The frame word an `.air` local name is pinned to: `local[N]`, `__slotN_name`,
+/// `temp[N]` or `param[N]`.
+fn frame_word(air: &str) -> Option<FrameWord> {
+    if let Some(rest) = air.strip_prefix("__slot") {
+        let n: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        return n.parse().ok().map(|n| ("local", Some(n)));
+    }
+    for kind in ["temp", "local", "param"] {
+        if let Some(n) = air
+            .strip_prefix(kind)
+            .and_then(|r| r.strip_prefix('['))
+            .and_then(|r| r.strip_suffix(']'))
+        {
+            return n.parse().ok().map(|n| (kind, Some(n)));
+        }
+    }
+    None
+}
+
+/// `temp[e]`, `local[e]` or `param[e]` as a frame word (the index only when a literal).
+fn indexed_word(e: &V2Expr) -> Option<FrameWord> {
+    let V2Expr::Index { base, index, .. } = e else {
+        return None;
+    };
+    let V2Expr::Ident(_, b) = base.as_ref() else {
+        return None;
+    };
+    let kind = ["temp", "local", "param"].into_iter().find(|k| k == b)?;
+    Some((kind, crate::v2::ast::int_literal_value(index)))
+}
+
+/// Whether two frame words may be the same word (an unknown index may be any).
+fn same_word(a: FrameWord, b: FrameWord) -> bool {
+    a.0 == b.0 && (a.1.is_none() || b.1.is_none() || a.1 == b.1)
+}
+
+/// Whether two frame words are known to be the same word.
+fn exact_word(a: FrameWord, b: FrameWord) -> bool {
+    a.0 == b.0 && a.1.is_some() && a.1 == b.1
+}
+
+/// `N` when `e` is `temp[N]`.
+fn temp_index(e: &V2Expr) -> Option<i64> {
+    match e {
+        V2Expr::Index { base, index, .. } => match (base.as_ref(), index.as_ref()) {
+            (V2Expr::Ident(_, t), V2Expr::Int(_, n)) if t == "temp" => Some(*n),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Where `stmts` declare a binding named `name` (which would hide the counter after it).
+fn stmts_declare_name(stmts: &[V2Stmt], name: &str) -> Option<Span> {
+    use crate::v2::specialize::{stmt_bodies, stmt_exprs, visit_expr};
+    for s in stmts {
+        match s {
+            V2Stmt::Let { span, name: n, .. }
+            | V2Stmt::LetSome { span, name: n, .. }
+            | V2Stmt::IfLetSome { span, name: n, .. }
+            | V2Stmt::LetUninit { span, name: n, .. }
+            | V2Stmt::ForEach {
+                span, binding: n, ..
+            } if n == name => return Some(*span),
+            _ => {}
+        }
+        let mut found = None;
+        for e in stmt_exprs(s) {
+            visit_expr(e, &mut |e| {
+                if found.is_none()
+                    && let V2Expr::Block { body, .. } | V2Expr::Closure { body, .. } = e
+                {
+                    found = stmts_declare_name(body, name);
+                }
+            });
+        }
+        if found.is_some() {
+            return found;
+        }
+        for b in stmt_bodies(s) {
+            if let Some(at) = stmts_declare_name(b, name) {
+                return Some(at);
+            }
+        }
+    }
+    None
+}
+
+/// Where `stmts` may write the frame word `word` under another spelling: an assignment to or
+/// `&mut` of a place `aliases` accepts, a `#[slot(N)]` / `#[param(N)]` / `#[temp(N)]` that
+/// reuses the word, or a `raw { .. }` block (which could).
+fn stmts_write_word(
+    stmts: &[V2Stmt],
+    word: FrameWord,
+    aliases: &dyn Fn(&V2Expr) -> bool,
+) -> Option<Span> {
+    use crate::v2::specialize::{stmt_bodies, stmt_exprs, visit_expr};
+    let reuses = |kind: &'static str, n: Option<u8>| {
+        n.is_some_and(|n| exact_word((kind, Some(i64::from(n))), word))
+    };
+    for s in stmts {
+        match s {
+            V2Stmt::Assign { span, target, .. } if aliases(target) => return Some(*span),
+            V2Stmt::RawAir { span, .. } => return Some(*span),
+            V2Stmt::ForEach {
+                span,
+                iter: ForEachIter::Range { temp, .. },
+                ..
+            } if reuses("temp", *temp) => return Some(*span),
+            V2Stmt::Let { span, slot, .. } if reuses("local", *slot) => return Some(*span),
+            V2Stmt::LetUninit {
+                span, slot, param, ..
+            } if reuses("local", *slot) || reuses("param", *param) => return Some(*span),
+            _ => {}
+        }
+        let mut found = None;
+        for e in stmt_exprs(s) {
+            visit_expr(e, &mut |e| {
+                if found.is_none()
+                    && let V2Expr::MutRef { span, inner } = e
+                    && aliases(inner)
+                {
+                    found = Some(*span);
+                }
+                if found.is_none()
+                    && let V2Expr::Block { body, .. } | V2Expr::Closure { body, .. } = e
+                {
+                    found = stmts_write_word(body, word, aliases);
+                }
+            });
+        }
+        if found.is_some() {
+            return found;
+        }
+        for b in stmt_bodies(s) {
+            if let Some(at) = stmts_write_word(b, word, aliases) {
+                return Some(at);
+            }
+        }
+    }
+    None
+}
+
+/// Where `stmts` hold a `continue` to the loop they are the body of: an unlabelled one outside
+/// any nested loop (`top`), or `continue 'label` naming that loop's `label`.
+fn stmts_continue_to(stmts: &[V2Stmt], label: Option<&str>, top: bool) -> Option<Span> {
+    use crate::v2::specialize::{stmt_bodies, stmt_exprs, visit_expr};
+    for s in stmts {
+        match s {
+            V2Stmt::Continue { span, label: l } => {
+                if (l.is_none() && top) || (l.is_some() && l.as_deref() == label) {
+                    return Some(*span);
+                }
+            }
+            V2Stmt::While { body, .. } | V2Stmt::ForEach { body, .. } => {
+                if let Some(at) = stmts_continue_to(body, label, false) {
+                    return Some(at);
+                }
+                continue;
+            }
+            V2Stmt::CountedFor { lowered, .. } => {
+                if let Some(at) = stmts_continue_to(lowered, label, false) {
+                    return Some(at);
+                }
+                continue;
+            }
+            _ => {}
+        }
+        let mut found = None;
+        for e in stmt_exprs(s) {
+            visit_expr(e, &mut |e| {
+                if found.is_none()
+                    && let V2Expr::Block { body, .. } = e
+                {
+                    found = stmts_continue_to(body, label, top);
+                }
+            });
+        }
+        if found.is_some() {
+            return found;
+        }
+        for b in stmt_bodies(s) {
+            if let Some(at) = stmts_continue_to(b, label, top) {
+                return Some(at);
+            }
+        }
+    }
+    None
+}

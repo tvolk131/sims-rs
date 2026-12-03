@@ -64,6 +64,7 @@ impl<'a> TreeLowerer<'a> {
                 ForEachIter::SelfParts => false,
             },
             V2Stmt::Expr { expr, .. } => self.infallible_expr_stmt_ignores_last_result(expr),
+            V2Stmt::CountedFor { lowered, .. } => self.stmts_ignore_last_result(lowered, false),
             V2Stmt::Break { .. } | V2Stmt::Continue { .. } => {
                 self.jump_target_ignores_last_result(stmt)
             }

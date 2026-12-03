@@ -370,6 +370,7 @@ pub(super) fn stmt_span(s: &V2Stmt) -> Span {
         | V2Stmt::Defer { span, .. }
         | V2Stmt::While { span, .. }
         | V2Stmt::ForEach { span, .. }
+        | V2Stmt::CountedFor { span, .. }
         | V2Stmt::If { span, .. }
         | V2Stmt::Match { span, .. }
         | V2Stmt::Block { span, .. }
@@ -409,6 +410,7 @@ pub(super) fn stmt_exprs(s: &V2Stmt) -> Vec<&V2Expr> {
         V2Stmt::Expr { expr, .. } => vec![expr],
         V2Stmt::Defer { .. }
         | V2Stmt::Block { .. }
+        | V2Stmt::CountedFor { .. }
         | V2Stmt::Break { .. }
         | V2Stmt::Continue { .. }
         | V2Stmt::ReturnError { .. }
@@ -495,6 +497,7 @@ pub(super) fn stmt_bodies(s: &V2Stmt) -> Vec<&[V2Stmt]> {
         V2Stmt::WithLock { body, .. }
         | V2Stmt::Defer { body, .. }
         | V2Stmt::Block { body, .. }
+        | V2Stmt::CountedFor { lowered: body, .. }
         | V2Stmt::While { body, .. } => vec![body],
         V2Stmt::If {
             then_body,
@@ -837,7 +840,9 @@ fn subst_stmt(s: &mut V2Stmt, pairs: &[(String, V2Expr)]) -> Result<()> {
             subst_expr(lock_expr, pairs)?;
             subst_stmts(body, pairs)?;
         }
-        V2Stmt::Defer { body, .. } | V2Stmt::Block { body, .. } => subst_stmts(body, pairs)?,
+        V2Stmt::Defer { body, .. }
+        | V2Stmt::Block { body, .. }
+        | V2Stmt::CountedFor { lowered: body, .. } => subst_stmts(body, pairs)?,
         V2Stmt::While { cond, body, .. } => {
             subst_expr(cond, pairs)?;
             subst_stmts(body, pairs)?;

@@ -87,6 +87,16 @@ impl FileLinter<'_> {
                 span,
                 ..
             } => (label, body, Some(*span)),
+            V2Stmt::CountedFor { span, lowered } => {
+                match crate::v2::ast::counted_for_parts(lowered) {
+                    Some(crate::v2::ast::CountedForParts {
+                        label: Some(label),
+                        body,
+                        ..
+                    }) => (label, body, Some(*span)),
+                    _ => return,
+                }
+            }
             _ => return,
         };
         if jumps_to(body, label) {
