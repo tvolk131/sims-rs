@@ -327,7 +327,7 @@ impl Lot {
     /// Refreshes the animator of the person `person` between steps, at the
     /// lot's tick count, as the original's interface does with 0x58da12
     /// and 0 (deselecting a Sim, putting an interface marker in its head;
-    /// [`Interpreter::refresh_animator`]). The refresh can end a clip a
+    /// `Interpreter::refresh_animator`). The refresh can end a clip a
     /// step early and so move the person's next script a tick earlier,
     /// which changes the lot.
     ///

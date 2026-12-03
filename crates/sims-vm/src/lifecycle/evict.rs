@@ -71,7 +71,7 @@ pub fn clean_destination_fenced(
 }
 
 /// Bulldozes `house` (`0x42737e` with `bulldoze = true`), evicting any
-/// occupying household first (with the exact same refund as [`evict`]), then
+/// occupying household first (with the exact same refund as [`evict`](fn@evict)), then
 /// removing all remaining non-locked build objects, clearing all non-`0x20`
 /// floors & walls on levels 1–2, clearing the pool array (`Arry #9`), and
 /// deleting house-bound tombstone neighbor records.

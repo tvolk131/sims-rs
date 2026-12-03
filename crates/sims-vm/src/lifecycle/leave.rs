@@ -26,7 +26,7 @@ pub fn save_and_leave_lot(
 /// Like [`save_and_leave_lot`] (or, with `cursor`,
 /// [`save_and_leave_lot_without_buy_cursor`]) for a lot whose world other
 /// players share: a co-op host's. It leaves the orphaned characters that
-/// 0x428687 deletes ([`orphan_characters`]) in place, since deleting them
+/// 0x428687 deletes (`orphan_characters`) in place, since deleting them
 /// changes the host's world under its guests.
 pub fn save_and_leave_shared_lot(
     install_root: &Path,

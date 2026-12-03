@@ -17,7 +17,7 @@
 //! 4. It returns 1: the true branch, whether or not anything played.
 //!
 //! The playing is noted as a [`SoundEvent::Play`] ([`crate::sounds`]).
-//! When the interface's byte [0x6e48bc]+0x5b is set and I am a person,
+//! When the interface's byte `[0x6e48bc]+0x5b` is set and I am a person,
 //! the original also hands the name to the interface (0x4a698d); that is
 //! not modeled.
 //!

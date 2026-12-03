@@ -12,16 +12,16 @@
 //!    ported.
 //! 2. The lowest unused object ID, the storage, and registration at the
 //!    head of the registration list (0x44099b, 0x459327, 0x4434cd); see
-//!    [`Machine::construct`].
+//!    [`Machine::construct`](crate::interpreter::Machine::construct).
 //! 3. The post-constructor (0x45962b): the object's base fields (0x431aaf)
-//!    and five slots of the person's own, which [`Machine::construct`]
+//!    and five slots of the person's own, which [`Machine::construct`](crate::interpreter::Machine::construct)
 //!    already made; the skeleton (0x588dcb), whose own copy draws from the
 //!    C runtime's random stream ([`build_skeleton`]); the neighborhood
 //!    record (0x4258a3, [`Interpreter::attach_neighbor`]); and default
 //!    interests and personality if interests 46 to 53 are all 10 or less
 //!    (0x459a9c), which draw too.
-//! 4. The date stamp (0x431df3), also made in [`Machine::construct`].
-//! 5. The construction reset (0x4598e8 with 1), in [`construction_reset`].
+//! 4. The date stamp (0x431df3), also made in [`Machine::construct`](crate::interpreter::Machine::construct).
+//! 5. The construction reset (0x4598e8 with 1), in [`construction_reset`](crate::Interpreter::construction_reset).
 //! 6. Data word 41 takes the definition's price, and the scheduler's
 //!    ready flag is set (0x4457ef).
 //! 7. The factory announces the new object (signal 0xe2, 0x440ed7), and

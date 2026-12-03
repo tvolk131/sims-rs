@@ -36,7 +36,7 @@
 //! same moments, and a recording of play must note them as inputs. The
 //! hover's highlight bits (object +0x114, 0x4320da) are not kept here.
 //!
-//! The listing ([`Machine::pie_menu`]):
+//! The listing (`Machine::pie_menu`):
 //!
 //! 1. A pet is offered entries only when the listing's target (the
 //!    object's interaction target, 0x4582cf) has the definition GUID
@@ -47,7 +47,7 @@
 //!    flag bit 0 come from the first entry with that number, so a menu
 //!    number that appears twice makes the same action twice. The flag
 //!    0x80 is not read: it only puts "*" before the entry's name.
-//! 3. Each action is checked ([`Machine::check_chosen`]) and offered when
+//! 3. Each action is checked (`Machine::check_chosen`) and offered when
 //!    the check leaves flag 8 set and 0x10 clear, and the check tree added
 //!    no entry of its own (0x458724); there is no greyed-out entry. The
 //!    original also hides every entry while an interface flag (0x6f2a54)

@@ -180,7 +180,7 @@ impl Lot {
 
     /// The lot's state.
     /// Takes each object deleted outside a lot update since the last
-    /// call, in deletion order ([`Lot::removed`]).
+    /// call, in deletion order (`Lot::removed`).
     pub fn take_removed(&mut self) -> Vec<u16> {
         std::mem::take(&mut self.removed)
     }

@@ -1,7 +1,7 @@
 //! Sound events: what the simulation tells the sound system.
 //!
 //! The original hands sound requests to its sound manager (the object at
-//! [0x6e48bc]+0x10) and never reads anything back that the simulation
+//! `[0x6e48bc]+0x10`) and never reads anything back that the simulation
 //! keeps, so sound cannot change what the lot does. The interpreter
 //! notes each request as a [`SoundEvent`] in a sink ([`Interpreter::sounds`])
 //! instead; a lot update returns them ([`crate::Update::sounds`]). They are
@@ -27,9 +27,9 @@
 //! - A clip's timed events "sound", "selectedsound", "deselectedsound"
 //!   and "footstep" (0x591505 to 0x59175e) play the sound they pick from
 //!   where the person stands, its selection, or the floor under it
-//!   ([`crate::footsteps`]; `clip_events.rs`).
+//!   (`crate::footsteps`; `clip_events.rs`).
 //!
-//! Play Sound Event's interface branch (0x4a698d, when [0x6e48bc]+0x5b is
+//! Play Sound Event's interface branch (0x4a698d, when `[0x6e48bc]+0x5b` is
 //! set and I am a person) is interface, not sound, and is not modeled.
 //!
 //! [`Interpreter::sounds`]: crate::Interpreter::sounds

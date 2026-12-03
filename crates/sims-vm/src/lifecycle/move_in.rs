@@ -226,7 +226,7 @@ pub fn move_in(
     )
 }
 
-/// Like [`move_in`], taking an explicit `arch_multiplier` (e.g.
+/// Like [`move_in`](fn@move_in), taking an explicit `arch_multiplier` (e.g.
 /// [`DEFAULT_ARCH_VALUE_MULTIPLIER`]) so callers and unit tests can execute
 /// Move-In without needing an install directory on disk.
 pub fn move_in_with_multiplier(

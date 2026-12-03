@@ -24,10 +24,10 @@
 //!    image of the running game) it then tells every other person that
 //!    this object resets (0x444306: their virtual function 0x38 with the
 //!    object, 0x45e791, by which a person lets go of it;
-//!    [`crate::forget`]; objects that are not people are not told), and
+//!    `crate::forget`; objects that are not people are not told), and
 //!    resets the object (its own
-//!    virtual function 0x38 with 0: [`Interpreter::reset`], or
-//!    [`Interpreter::reset_person`] for a person). The reset restarts the
+//!    virtual function 0x38 with 0: [`Interpreter::reset`](crate::Interpreter::reset), or
+//!    `Interpreter::reset_person` for a person). The reset restarts the
 //!    thread at Main (0x47480c), which clears the error word. With the
 //!    debug byte set it would build an error report instead.
 //! 4. At the next update the pass starts at the object. Its flag 4 is

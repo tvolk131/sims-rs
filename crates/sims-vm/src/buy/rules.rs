@@ -452,7 +452,7 @@ impl Interpreter<'_> {
     }
 
     /// Computes the resale/depreciation value of `id` (`0x43219a`, the same
-    /// reading as the statistics' [`crate::daily::value`]): `data[41]`
+    /// reading as the statistics' `crate::daily::value`): `data[41]`
     /// (`+0x9c`) of the object, or of its lead for a multi-tile group, halved
     /// toward zero when `data[15]` (`+0x68`, broken) is set on any tile of the
     /// group. A grouped definition (word 10 != 0) on an object that is not a

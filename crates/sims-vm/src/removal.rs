@@ -181,15 +181,15 @@ impl Interpreter<'_> {
     /// virtual function 0x50 with 1, 0x4412a4) and is then deleted.
     ///
     /// An object of one tile that is not a person leaves through the
-    /// lot's placement (0x433125, [`Interpreter::take_off`]) once the load
+    /// lot's placement (0x433125, `Interpreter::take_off`) once the load
     /// has worked the lot's rooms out, and before that the narrow way of
-    /// [`Machine::leave_lot`], which the load was compared through
-    /// ([`Interpreter::leave_lot_to_delete`]). A
+    /// `Machine::leave_lot`, which the load was compared through
+    /// (`Interpreter::leave_lot_to_delete`). A
     /// tile of a group takes its whole group off through the lot's
     /// placement (its vtable 0x666c20's function 0x50, 0x422d86,
-    /// [`Interpreter::take_off`]), which also needs the rooms worked out.
+    /// `Interpreter::take_off`), which also needs the rooms worked out.
     /// A person leaves through
-    /// [`Interpreter::take_off_to_remove`], which needs the lot's rooms
+    /// `Interpreter::take_off_to_remove`, which needs the lot's rooms
     /// worked out; before the load has done so it fails.
     ///
     /// The original remembers the room of an object that lights it (data
@@ -399,11 +399,11 @@ impl Interpreter<'_> {
     ///    0x444bc8 with 0).
     /// 2. If it is the selected Sim, nobody is selected (0x445449 with 0,
     ///    [`Interpreter::select`]), which is not ported and fails.
-    /// 3. Every person lets go of it ([`crate::forget`], 0x444306).
+    /// 3. Every person lets go of it (`crate::forget`, 0x444306).
     /// 4. It resets one last time (its virtual function 0x38 with 0): an
     ///    object through [`Interpreter::reset`], which runs its Reset tree
     ///    if it has one; a person through
-    ///    [`Interpreter::reset_person_to_delete`] (0x45e791), with the
+    ///    `Interpreter::reset_person_to_delete` (0x45e791), with the
     ///    deletion mark (object flag 0x40) that keeps it off the lot.
     /// 5. Each object it holds, slot 1 on as scripts count them, is
     ///    removed at once ([`Interpreter::remove_now`], 0x441196): each
@@ -453,7 +453,7 @@ impl Interpreter<'_> {
     /// leave it clears the mark.
     ///
     /// The 0x87 signal moves the scheduler's cursor (see
-    /// [`Interpreter::delete_one`]); the interface's handling of it (the
+    /// `Interpreter::delete_one`); the interface's handling of it (the
     /// pie menu's close, 0x48e19f) is the shell's, from
     /// [`crate::UiEffectEvent::Removed`].
     ///
@@ -464,7 +464,7 @@ impl Interpreter<'_> {
     /// of GUID 0x3EEC206C (registry +0x80), and the release of its indicator.
     ///
     /// Before people let go of it, the object gets its deletion mark
-    /// (object flag 0x40, 0x441039; [`Interpreter::deleting`]), which it
+    /// (object flag 0x40, 0x441039; `Interpreter::deleting`), which it
     /// keeps until it is freed: a reset of it meanwhile, such as one a
     /// person's reset makes as it ends its use of the object, is the
     /// reset of an object being deleted. A group's lead marks every tile
@@ -715,17 +715,17 @@ impl Interpreter<'_> {
     /// Without one, an object that is being deleted is taken off the lot
     /// (its virtual function 0x50 with 1, 0x432055) and that is all: a
     /// tile of a group takes what is left of its group off
-    /// ([`Interpreter::take_off`], 0x422d86), so each of its tiles is
+    /// (`Interpreter::take_off`, 0x422d86), so each of its tiles is
     /// asked function 10 again; any other object leaves as on its way to
-    /// deletion ([`Interpreter::leave_lot_to_delete`]). Any other is
-    /// rebuilt ([`Interpreter::rebuild`]): taken off the lot, its storage
+    /// deletion (`Interpreter::leave_lot_to_delete`). Any other is
+    /// rebuilt (`Interpreter::rebuild`): taken off the lot, its storage
     /// reset, its Init and a first turn run, and put back where it was.
     ///
     /// Either way the scheduler's countdown for the object is dropped, its
     /// sounds are stopped (0x4320b4, [`crate::sounds`]), and the object
     /// gives up the ownership of interface events. Being deleted (object
     /// flag 0x40: `deleting`, or the object's deletion has begun,
-    /// [`Interpreter::deleting`]) only spares the rebuild (0x432063): the
+    /// `Interpreter::deleting`) only spares the rebuild (0x432063): the
     /// deletion's reset stops the object's sounds too, and its destructor
     /// then once more.
     ///

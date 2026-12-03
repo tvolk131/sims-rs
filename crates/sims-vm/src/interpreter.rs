@@ -195,7 +195,7 @@ pub struct Interpreter<'a> {
     /// `0x451a6b..0x451a85`, read by Make New Character at `0x44b0a8`).
     pub dialog_text: Option<&'a RefCell<String>>,
     /// Catalog names assigned to characters created by Make New Character
-    /// (`0x44b0e8`), consulted by [`Machine::catalog_name`] before template
+    /// (`0x44b0e8`), consulted by `Machine::catalog_name` before template
     /// `CTSS` lookup.
     pub character_names: Option<&'a RefCell<std::collections::BTreeMap<u32, String>>>,
     /// Localized fallback name from `GameData/UIText.iff STR# 142[5]` used by
@@ -250,8 +250,8 @@ pub struct Interpreter<'a> {
     /// `forget` broadcast cannot leave an observable pending refresh.
     pub(crate) draining_removals: bool,
     /// The floor patterns' categories by key, which a clip's footstep
-    /// reads (0x4a1463; [`crate::footsteps`]), when given. None takes
-    /// them from [`Interpreter::architecture_prices`], which a booted lot
+    /// reads (0x4a1463; `crate::footsteps`), when given. None takes
+    /// them from `Interpreter::architecture_prices`, which a booted lot
     /// gives.
     pub floor_categories: Option<&'a std::collections::BTreeMap<u16, u8>>,
     /// The objects an interactive tick goes back to if a dialog stops it

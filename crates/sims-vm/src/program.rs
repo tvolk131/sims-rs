@@ -100,7 +100,7 @@ pub struct LibraryData {
     /// Each OBJD's callback table, by OBJD chunk ID.
     pub callbacks: BTreeMap<u16, Vec<ObjectFunction>>,
     /// Each OBJD as the original holds it once registered, as 16-bit words,
-    /// by OBJD chunk ID. See [`definition_words`].
+    /// by OBJD chunk ID. See `definition_words`.
     pub definitions: BTreeMap<u16, [i16; DEFINITION_WORDS]>,
     /// OBJD chunk IDs in the file's native resource order.
     pub definition_order: Vec<u16>,
@@ -145,7 +145,7 @@ pub struct LibraryData {
     /// (0x44cc07), Run Tree By Name and Change Suit's table 304 (0x45dacb
     /// -> 0x465a33 -> 0x47028b at 0x465a6b), and through 0x4702f9 by a
     /// person definition's own posture-clip table (0x59db55 -> 0x457b84 ->
-    /// 0x456840 -> 0x401039 -> 0x4702f9 -> 0x46feac); see [`LibraryData::loader_strings`]. Kept on
+    /// 0x456840 -> 0x401039 -> 0x4702f9 -> 0x46feac); see `LibraryData::loader_strings`. Kept on
     /// [`LibraryData::strings`], not traced: the global posture-clip tables
     /// (preloaded at `[0x6f7698]`), Reach's tables 154 and 155, and the
     /// motive and score curves.
@@ -334,7 +334,7 @@ pub struct Program {
     pub careers: Option<Careers>,
     /// Whether the texts a dialog's career tokens may write are known to
     /// hold no career token past their first character, so the career
-    /// passes end ([`crate::primitives::dialog::may_hold_career_token`]):
+    /// passes end (`crate::primitives::dialog::may_hold_career_token`):
     /// true only when `work.iff` was read for [`Program::careers`] and no
     /// string of it (every STR# entry in every language, and every
     /// career's name and level strings) holds one. The token switch

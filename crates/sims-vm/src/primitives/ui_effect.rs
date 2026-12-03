@@ -49,9 +49,10 @@
 //! 3. Otherwise try loading neutral-language `BMP_` 2002 (`0x7d2`, high
 //!    byte of flags `0`, `0x41bab1` / `0x41bad8`) from the winning
 //!    definition's file (`0x4e9338` → `0x4e9260` → `0x4dece6`,
-//!    [`crate::program::Library::has_portrait_2002`] or
-//!    [`sims_sim::World::generated_portrait_2002`]). When present, cache
-//!    it (`0x4e899e`, clearing the dirty flag) without creating a Sim.
+//!    [`Machine::has_portrait_2002`](crate::interpreter::Machine::has_portrait_2002),
+//!    which also checks [`sims_sim::World::generated_portrait_2002`]). When
+//!    present, cache it (`0x4e899e`, clearing the dirty flag) without
+//!    creating a Sim.
 //! 4. Otherwise call `0x4e8c5d(index, 1, 1)` (`0x4e938c`, save flag `1`:
 //!    on success for a writable file, `0x4e8d2e` → `0x4e9000` → `0x4e8feb`
 //!    writes and flushes `BMP_` 2002).

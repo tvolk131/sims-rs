@@ -62,7 +62,7 @@ impl Lot {
     /// "On the lot's inner tiles" is the scene's test on the view's tile
     /// (0x4aa787 for the first tile, 0x4aa940 for each step): each axis
     /// lies strictly between the scene's bounds, +0x70/+0x74 for x and
-    /// +0x78/+0x7c for y ([`view_bounds`]).
+    /// +0x78/+0x7c for y (`view_bounds`).
     pub fn sprite_pick(
         &self,
         depth: Option<([i32; 2], i32)>,

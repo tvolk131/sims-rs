@@ -359,7 +359,7 @@ pub fn delete_bin_family(
 }
 
 /// Serializes `NBRS` (version 73 `SRBN`) in Complete Collection 1.91 layout so
-/// [`Neighbors::parse`] round-trips it cleanly.
+/// [`Neighbors::parse`](sims_formats::neighborhood::Neighbors::parse) round-trips it cleanly.
 pub(super) fn encode_nbrs(neighbors: &[Option<Neighbor>]) -> Result<Vec<u8>, CafError> {
     let mut out = Vec::new();
     out.extend_from_slice(&0u32.to_le_bytes());

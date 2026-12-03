@@ -23,7 +23,7 @@
 //! - 3: the next tile of the cursor's multi-tile group, along the
 //!   group's links (0x44ec79).
 //! - 4: the next instance of the type the GUID names, in that type's list
-//!   in [`World::instances`], which is made here on first use. A GUID
+//!   in [`World::instances`](sims_sim::World::instances), which is made here on first use. A GUID
 //!   with no definition is the false branch with the cursor kept.
 //! - 6: the next object whose data word 59 equals parameter 0 (0x44f211).
 //! - 10: the next career ID in [`crate::Program::careers`] (0x404cb3). A

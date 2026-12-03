@@ -16,10 +16,10 @@
 //!   (`BMP_ 2002..=2007`: `"faces"`, `"rel. images"`, `"newimage"`,
 //!   `"speech_med"`, `"speech_large"`, `"web_image"`).
 //! - **Neighbor record (`NBRS`)**: version 10 (`version_extra = Some(9)`),
-//!   `person_mode = 9` ([`SAVED_REVISION`]), 256 `person_data` words with
+//!   `person_mode = 9` (`SAVED_REVISION`), 256 `person_data` words with
 //!   asymmetric personality (`0..=10` scaled to `0..=1000` in words
 //!   `[7, 6, 3, 5, 2]`), native default interests drawn via
-//!   [`crate::objects::Draws::default_traits`] (`0x459a9c`: 10 words `46..=55`
+//!   `crate::objects::Draws::default_traits` (`0x459a9c`: 10 words `46..=55`
 //!   with `[4, 3, 3]` low/mid/high + 5 words `[13, 14, 16, 20, 26]` with
 //!   `[1, 2, 2]`), age (`27`/`9` in word 58), skin tone index (`1`/`3`/`2` in
 //!   word 60), family ID (word 61), gender (`0`/`1` in word 65), and child

@@ -258,7 +258,7 @@ impl Interpreter<'_> {
     /// A person saved part way through a route keeps only the number of
     /// its route contexts; the load makes that many, each as its default
     /// constructor makes it
-    /// ([`crate::routing::slot::loaded_context`], 0x460443), and the
+    /// (`crate::routing::slot::loaded_context`, 0x460443), and the
     /// first run of the route's steps pops it (0x45ae71). A negative
     /// count fails.
     ///

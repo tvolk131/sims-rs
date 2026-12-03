@@ -27,7 +27,7 @@
 //!    - **The last action** (0x45ebfb): with T as its target it becomes
 //!      the empty action; with T as its icon the icon becomes 0.
 //!    - **The running action** (0x45ec3d): with T as its target P's
-//!      running action becomes the empty action ([`Machine::set_action`]),
+//!      running action becomes the empty action ([`Machine::set_action`](crate::interpreter::Machine::set_action)),
 //!      which makes the old one the last action, naming T again; with T
 //!      only as its icon (a cancel above can start such an action), the
 //!      icon becomes 0 (0x45ec70).

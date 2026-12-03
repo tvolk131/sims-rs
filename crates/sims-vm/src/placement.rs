@@ -19,7 +19,7 @@
 //! object does both for every tile of its group (0x422d86, 0x422c2f). Both
 //! run the object's callbacks: function 10 before it leaves, function 9
 //! once it stands, function 6 when the walls around it changed, and
-//! function 9 of whatever it sits in or beside. [`move_tree`] is the part
+//! function 9 of whatever it sits in or beside. [`move_tree`](crate::Interpreter::move_tree) is the part
 //! that writes positions (0x433e50).
 //!
 //! Ported from the old prototype's `Operation` and `Group`

@@ -247,7 +247,7 @@ impl Personality {
 
 /// Computes the native zodiac sign (`1` = Aries .. `12` = Pisces) for
 /// `personality`, matching `Sims.exe` `0x4841fc` (`f32` squared Euclidean
-/// distance against [`ZODIAC_PROFILES`], first sign wins ties).
+/// distance against `ZODIAC_PROFILES`, first sign wins ties).
 #[must_use]
 pub fn compute_zodiac(personality: Personality) -> u8 {
     let traits = [

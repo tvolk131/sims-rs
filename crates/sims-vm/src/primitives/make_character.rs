@@ -19,7 +19,7 @@
 //! `Characters/User%05d.iff`, each object definition in the copy getting a
 //! new GUID (0x4725d5); the copy is registered, and the first person
 //! definition no record links to gets a new record (0x43ac3a, 0x425770,
-//! 0x4257a5). The port keeps the made type in [`World::characters`]
+//! 0x4257a5). The port keeps the made type in [`World::characters`](sims_sim::World::characters)
 //! ([`sims_sim::characters`]): see [`Machine::clone_template`].
 //!
 //! **Negative age (0x44b23c).** Skips the skin tone lookup (`0x44af49`) and
