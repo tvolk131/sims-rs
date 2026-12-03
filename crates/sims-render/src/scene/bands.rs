@@ -72,7 +72,7 @@ pub(super) fn rasterize_band(
                 let canvas_w = i64::try_from(band.width).unwrap_or(i64::MAX);
                 let by0_i32 = by0 as i32;
                 let by1_i32 = by1 as i32;
-                let palette = grass::packed_palette(grass.ground);
+                let palette = grass.packed_palette(*view);
                 let blade_info = grass.tile_blade_info(*view, *zoom);
                 grass::for_each_column(
                     *left,

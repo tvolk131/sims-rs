@@ -38,6 +38,14 @@
 //!   A floor grows none, but a floor split by a diagonal wall keeps the
 //!   count of the tile drawn before it (0x49d14b), the tiles taken in
 //!   the original's drawing order.
+//! - **Gates** (0x49cf02..0x49cf6d). Before a tile's corners take their
+//!   grass colors, two flags can override them. The build tools' terrain
+//!   flags ([`TerrainFlags`]) draw a marked tile in one of two highlight
+//!   colors without blades. The blue preset gives the ring of tiles
+//!   nearest the lot's edge color 0, its blue ([`Ground::Blue`]). The
+//!   third gate there, a sprite-grass pick (+0x81 at 0x49cfd9), never
+//!   runs: only the constructor writes its flag, and nothing reads what
+//!   it picks (see `docs/decisions/20261203-sims-render-terrain-prep-gates.md`).
 //!
 //! The vertex jitter and the blade map both depend on the lot's size (52
 //! for the Goth house, not the arrays' 64): each draws from its stream
@@ -69,11 +77,12 @@ const DARK_BROWN: u32 = 0x513c12;
 /// snow, 95 to 96 autumn, 90 to 94 a dim green and 99 a blue; any other
 /// takes the ordinary grass. Only sand and snow differ after dark.
 ///
-/// Not ported: the 12 bytes each setter copies to 0x6c6290 (nothing was
-/// found reading them), the two further palettes each stores at +0xbc to
-/// +0xc8 (built at 0x49cc06 and 0x49cc22, the tools' highlight colors,
-/// not the live view), and lot 99's per-tile test of its flag at
-/// 0x49cf26.
+/// Each setter also stores the ends of two highlight palettes (+0xbc to
+/// +0xc8, built at 0x49cc06 and 0x49cc22), which a tile the build tools
+/// flag is drawn from ([`TerrainFlags`]), and the blue sets a flag
+/// (+0x8d) that gives its lot's rim tiles color 0 (0x49cf26). Not
+/// ported: the 12 bytes each setter copies to 0x6c6290 (nothing was found
+/// reading them).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Ground {
     /// The ordinary grass (0x49e1ba).
@@ -127,6 +136,28 @@ impl Ground {
             Self::Dim => [0x505c48, 0x0e180a, 0x5a482b, 0x47460f],
             Self::Blue => [0xe6f0ff, 0xa1b4d2, 0x14148c, 0x14148c],
         }
+    }
+
+    /// The light and dark ends of the two highlight palettes (+0xbc and
+    /// +0xc0, then +0xc4 and +0xc8): a green and a red on most grounds.
+    fn highlights(self) -> [u32; 4] {
+        const GREEN: [u32; 2] = [0x14d525, 0x001400];
+        const RED: [u32; 2] = [0xfe242e, 0x140000];
+        let [first, second] = match self {
+            Self::Grass | Self::Sand | Self::SandAfterDark => [GREEN, RED],
+            Self::Snow | Self::SnowAfterDark => [[0, 0], RED],
+            Self::Autumn => [[0xb47832, 0x502819], RED],
+            Self::Dim => [[0x5a645a, 0x181a18], [0x2e3030, 0x141614]],
+            Self::Blue => [[0xffffff, 0xffffff], RED],
+        };
+        [first[0], first[1], second[0], second[1]]
+    }
+
+    /// Whether the lot's rim tiles take grass color 0 (+0x8d, which only
+    /// the blue's setter sets, 0x49e379; the others and the constructor
+    /// clear it).
+    fn rimmed(self) -> bool {
+        self == Self::Blue
     }
 
     fn index(self) -> usize {
@@ -228,27 +259,58 @@ pub fn palette() -> &'static Palette {
 
 /// A preset's dithered palette (0x49c8d3, 0x49e6cf).
 pub fn palette_of(ground: Ground) -> &'static Palette {
-    static PALETTES: [OnceLock<Box<Palette>>; GROUNDS] = [const { OnceLock::new() }; GROUNDS];
-    PALETTES[ground.index()].get_or_init(|| {
-        let [light_green, dark_green, light_brown, dark_brown] = ground.ends();
+    built(ground, false)
+}
+
+/// The highlight palettes a flagged tile is drawn from (+0x74, built at
+/// 0x49cc06 and 0x49cc22 with the preset's +0xbc to +0xc8), laid out as a
+/// [`Palette`]: color 0 is the first, color 1 the second, and every
+/// higher color repeats the second. A flagged tile's corners all take
+/// one of colors 0 and 1, so no higher one is read.
+pub fn highlight_palette_of(ground: Ground) -> &'static Palette {
+    built(ground, true)
+}
+
+fn built(ground: Ground, highlight: bool) -> &'static Palette {
+    static PALETTES: [OnceLock<Box<Palette>>; 2 * GROUNDS] =
+        [const { OnceLock::new() }; 2 * GROUNDS];
+    PALETTES[ground.index() + usize::from(highlight) * GROUNDS].get_or_init(|| {
         let mut p = Box::new([[[0; 8]; SHADES]; COLORS]);
         for (i, row) in p.iter_mut().enumerate() {
-            let t = i as f32 / (COLORS - 1) as f32;
-            let light = blend(light_brown, light_green, t);
-            let dark = blend(dark_brown, dark_green, t);
-            let shade = |j: i32| rgb565(blend(light, dark, j as f32 / SHADES as f32));
-            for (j, block) in row.iter_mut().enumerate() {
-                let j = j as i32;
-                *block = [shade(j); 8];
-                for (k, &offset) in DITHER.iter().enumerate() {
-                    if offset != 0 {
-                        block[k] = shade(j - offset);
-                        block[7 - k] = shade(j - offset);
-                    }
+            let [light, dark] = if highlight {
+                let ends = ground.highlights();
+                if i == 0 {
+                    [ends[0], ends[1]]
+                } else {
+                    [ends[2], ends[3]]
                 }
-            }
+            } else {
+                let [light_green, dark_green, light_brown, dark_brown] = ground.ends();
+                let t = i as f32 / (COLORS - 1) as f32;
+                [
+                    blend(light_brown, light_green, t),
+                    blend(dark_brown, dark_green, t),
+                ]
+            };
+            *row = shades_between(light, dark);
         }
         p
+    })
+}
+
+/// One color's dithered shades from `light` to `dark` (0x49e6cf).
+fn shades_between(light: u32, dark: u32) -> [Block; SHADES] {
+    let shade = |j: i32| rgb565(blend(light, dark, j as f32 / SHADES as f32));
+    std::array::from_fn(|j| {
+        let j = j as i32;
+        let mut block = [shade(j); 8];
+        for (k, &offset) in DITHER.iter().enumerate() {
+            if offset != 0 {
+                block[k] = shade(j - offset);
+                block[7 - k] = shade(j - offset);
+            }
+        }
+        block
     })
 }
 
@@ -404,6 +466,62 @@ pub struct Grass {
     scatter: &'static [Vec<Blade>],
     /// The lot's ground colors.
     pub ground: Ground,
+    /// Each view tile's highlight (+0x37c: 0 none, else 1 plus the
+    /// highlight color), empty when no tile is flagged.
+    forced: Vec<u8>,
+}
+
+/// The build tools' terrain flags (0x6e5810): a byte per view tile, 64 on
+/// a side, which the tools allocate (0x490ce8) and mark (0x4910d5,
+/// 0x49122e). The grass reads two bits of a tile's byte as it prepares
+/// the tile (0x49ce42..0x49ce72, +0x37c): bit 0 draws the tile in the
+/// first highlight color, else bit 1 in the second. Either way the tile
+/// draws every corner in that color ([`highlight_palette_of`]), over its
+/// own shades, and draws no blades (0x49d8fb). The other bits are the
+/// tools' own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerrainFlags {
+    bits: Vec<u8>,
+}
+
+impl Default for TerrainFlags {
+    fn default() -> Self {
+        Self {
+            bits: vec![0; N * N],
+        }
+    }
+}
+
+impl TerrainFlags {
+    /// No tile flagged.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets the flags of a view tile; a tile off the map is ignored.
+    pub fn set(&mut self, view: [i32; 2], bits: u8) {
+        if let Some(i) = Grass::index(view) {
+            self.bits[i] = bits;
+        }
+    }
+
+    /// The flags of a view tile (0 off the map).
+    pub fn get(&self, view: [i32; 2]) -> u8 {
+        Grass::index(view).map_or(0, |i| self.bits[i])
+    }
+
+    /// The highlight a tile's flags pick (0x49ce5e): 1 for bit 0, else 2
+    /// for bit 1, else 0.
+    fn forced(&self, i: usize) -> u8 {
+        let bits = self.bits[i];
+        if bits & 1 != 0 {
+            1
+        } else if bits & 2 != 0 {
+            2
+        } else {
+            0
+        }
+    }
 }
 
 /// Cached blade scatters for zooms 1 (far), 2 (medium), and 3 (near).
@@ -525,6 +643,26 @@ impl Grass {
     /// The grass of `lot` as `camera` sees it, its blades as `detail` sets
     /// them ([`TerrainDetail`]).
     pub fn with_detail(lot: &Lot, camera: &Camera, detail: TerrainDetail) -> Self {
+        Self::build(lot, camera, detail, None)
+    }
+
+    /// The grass as [`Grass::with_detail`] has it, with the tiles `flags`
+    /// marks drawn in the highlight colors ([`TerrainFlags`]).
+    pub fn with_flags(
+        lot: &Lot,
+        camera: &Camera,
+        detail: TerrainDetail,
+        flags: &TerrainFlags,
+    ) -> Self {
+        Self::build(lot, camera, detail, Some(flags))
+    }
+
+    fn build(
+        lot: &Lot,
+        camera: &Camera,
+        detail: TerrainDetail,
+        flags: Option<&TerrainFlags>,
+    ) -> Self {
         let rotation = camera.rotation & 3;
         let inside = |v: i32| v.clamp(0, ARRAY_SIZE - 1);
         // A view tile's terrain heights, corners in view order
@@ -606,6 +744,36 @@ impl Grass {
                 ];
             }
         }
+        // The gates before a tile takes its corners' grass colors
+        // (0x49cf02..0x49cf6d). The tile preparation runs on the lot's
+        // inner tiles alone, those 1 to the size less 2 from its least
+        // view corner ([lot+0x70], [lot+0x78]; 0x49cecc..0x49cefc), the
+        // only ones the terrain pass draws. A flagged tile (+0x37c) takes
+        // its highlight less 1 at every corner. Else, with +0x8d set, a
+        // tile within one of the inner tiles' edge, its place from the
+        // least corner at most 1 or at least the size ([lot+0x10]) less 2
+        // on either axis, takes color 0 at every corner (0x49cf26..
+        // 0x49cf6d).
+        let mut forced = Vec::new();
+        for x in 0..ARRAY_SIZE {
+            for y in 0..ARRAY_SIZE {
+                let rel = [x - least[0], y - least[1]];
+                if !rel.iter().all(|r| (1..=side - 2).contains(r)) {
+                    continue;
+                }
+                let i = x as usize * N + y as usize;
+                let mode = flags.map_or(0, |f| f.forced(i));
+                if mode != 0 {
+                    if forced.is_empty() {
+                        forced = vec![0; N * N];
+                    }
+                    forced[i] = mode;
+                    colors[i] = [mode - 1; 4];
+                } else if ground.rimmed() && rel.iter().any(|&r| r <= 1 || r >= side - 2) {
+                    colors[i] = [0; 4];
+                }
+            }
+        }
         // Each tile's random offset into the blades: a square map the
         // lot's size on a side (0x49c9c7). A tile reads it by its place
         // from the lot's least view corner, the coordinates this pass runs
@@ -631,6 +799,7 @@ impl Grass {
                 short,
                 scatter: cached_scatter(zoom),
                 ground,
+                forced,
             };
         };
         for k in 0..2 * ARRAY_SIZE - 1 {
@@ -689,6 +858,27 @@ impl Grass {
             short,
             scatter: cached_scatter(zoom),
             ground,
+            forced,
+        }
+    }
+
+    /// The highlight a view tile is drawn in: 0 none, else 1 plus the
+    /// highlight color ([`TerrainFlags`]).
+    pub fn forced(&self, view: [i32; 2]) -> u8 {
+        Self::index(view).map_or(0, |i| self.forced.get(i).copied().unwrap_or(0))
+    }
+
+    /// The palette a view tile is drawn from: the highlights for a flagged
+    /// tile (0x49dad8, 0x49d28b: +0x78 for +0x70), else the ground's.
+    pub fn palette(&self, view: [i32; 2]) -> &'static Palette {
+        built(self.ground, self.forced(view) != 0)
+    }
+
+    pub(crate) fn packed_palette(&self, view: [i32; 2]) -> &'static PackedPalette {
+        if self.forced(view) != 0 {
+            packed(self.ground, true)
+        } else {
+            packed_palette(self.ground)
         }
     }
 
@@ -712,7 +902,9 @@ impl Grass {
     ) -> Option<(i32, i32, bool, i32)> {
         let i = Self::index(view)?;
         let (count, start) = self.blades[i];
-        if count == 0 {
+        // A flagged tile draws no blades (0x49d8fb), though it keeps its
+        // count for the tiles after it.
+        if count == 0 || self.forced(view) != 0 {
             return None;
         }
         let is_short = self.short[i];
@@ -825,7 +1017,7 @@ impl Grass {
         let Some(list) = self.scatter.get(index) else {
             return Vec::new();
         };
-        if column.height < 1 || count == 0 || list.is_empty() {
+        if column.height < 1 || count == 0 || list.is_empty() || self.forced(view) != 0 {
             return Vec::new();
         }
         let lo = select(list, start, 0);
@@ -856,9 +1048,14 @@ pub(crate) type PackedPalette = [[PackedBlock; SHADES]; COLORS];
 /// Pre-packed `0x00RRGGBB` copy of [`palette_of`] so grass drawing avoids
 /// per-pixel 5-6-5 unpacking and `pack_rgb` shifts.
 pub(crate) fn packed_palette(ground: Ground) -> &'static PackedPalette {
-    static PACKED: [OnceLock<Box<PackedPalette>>; GROUNDS] = [const { OnceLock::new() }; GROUNDS];
-    PACKED[ground.index()].get_or_init(|| {
-        let src = palette_of(ground);
+    packed(ground, false)
+}
+
+fn packed(ground: Ground, highlight: bool) -> &'static PackedPalette {
+    static PACKED: [OnceLock<Box<PackedPalette>>; 2 * GROUNDS] =
+        [const { OnceLock::new() }; 2 * GROUNDS];
+    PACKED[ground.index() + usize::from(highlight) * GROUNDS].get_or_init(|| {
+        let src = built(ground, highlight);
         let mut out = Box::new([[[0u32; 8]; SHADES]; COLORS]);
         for (dst_c, src_c) in out.iter_mut().zip(src.iter()) {
             for (dst_s, src_s) in dst_c.iter_mut().zip(src_c.iter()) {
@@ -1616,6 +1813,166 @@ mod tests {
         });
         assert_eq!(packed[0].1[0], crate::canvas::pack_rgb(widen(rows[0].1[0])));
         assert_ne!(column.rows().next(), rows.first().copied());
+    }
+
+    /// The color every corner of a view tile takes, if they agree.
+    fn flat_color(grass: &Grass, view: [i32; 2]) -> Option<u8> {
+        let (_, colors) = grass.tile(view)?;
+        colors.iter().all(|&c| c == colors[0]).then_some(colors[0])
+    }
+
+    #[test]
+    fn the_blue_presets_rim_tiles_take_color_0_and_the_others_do_not() {
+        // Grass 100 is color 28 at every corner.
+        let mut blue = lot(52, 100);
+        blue.house = 99;
+        let plain = lot(52, 100);
+        for rotation in 0..4u8 {
+            let mut cam = camera(crate::Zoom::Far);
+            cam.rotation = rotation;
+            let rimmed = Grass::new(&blue, &cam);
+            let ordinary = Grass::new(&plain, &cam);
+            assert_eq!(rimmed.ground, Ground::Blue);
+            for x in 0..52 {
+                for y in 0..52 {
+                    let view = cam.rotate_tile([x, y]);
+                    let inner = (1..=50).contains(&x) && (1..=50).contains(&y);
+                    let rim = [x, y].iter().any(|&v| v == 1 || v == 50);
+                    let want = if inner && rim { 0 } else { 28 };
+                    assert_eq!(flat_color(&rimmed, view), Some(want), "{rotation} {x} {y}");
+                    assert_eq!(flat_color(&ordinary, view), Some(28), "{rotation} {x} {y}");
+                }
+            }
+            // The rim changes colors alone: shades and blades stay.
+            assert_eq!(rimmed.shades, ordinary.shades);
+            assert_eq!(rimmed.blades, ordinary.blades);
+        }
+        // Only the blue sets the flag.
+        for ground in [
+            Ground::Grass,
+            Ground::Sand,
+            Ground::SandAfterDark,
+            Ground::Snow,
+            Ground::SnowAfterDark,
+            Ground::Autumn,
+            Ground::Dim,
+        ] {
+            assert!(!ground.rimmed(), "{ground:?}");
+        }
+    }
+
+    #[test]
+    fn a_flagged_tile_takes_a_highlight_color_and_draws_no_blades() {
+        let plain = lot(52, 100);
+        let cam = camera(crate::Zoom::Near);
+        let ordinary = Grass::new(&plain, &cam);
+        let mut flags = TerrainFlags::new();
+        flags.set([10, 10], 1);
+        flags.set([11, 10], 2);
+        flags.set([12, 10], 3);
+        flags.set([13, 10], 4 | 0x80);
+        flags.set([0, 10], 1);
+        flags.set([64, 10], 1);
+        assert_eq!(flags.get([12, 10]), 3);
+        assert_eq!(flags.get([64, 10]), 0);
+        let grass = Grass::with_flags(&plain, &cam, TerrainDetail::High, &flags);
+        for (view, forced, color, blades) in [
+            ([10, 10], 1, 0, false),
+            ([11, 10], 2, 1, false),
+            ([12, 10], 1, 0, false),
+            ([13, 10], 0, 28, true),
+            // Off the inner tiles the preparation never runs, and no blade
+            // grows there anyway.
+            ([0, 10], 0, 28, false),
+        ] {
+            assert_eq!(grass.forced(view), forced, "{view:?}");
+            assert_eq!(flat_color(&grass, view), Some(color), "{view:?}");
+            let highlighted =
+                std::ptr::eq(grass.palette(view), highlight_palette_of(Ground::Grass));
+            assert_eq!(highlighted, forced != 0, "{view:?}");
+            assert!(std::ptr::eq(
+                grass.packed_palette(view),
+                packed(Ground::Grass, forced != 0)
+            ));
+            assert_eq!(grass.tile_blade_info(view, 3).is_some(), blades, "{view:?}");
+        }
+        // A flagged tile keeps its own shades and its blade count, which
+        // the tiles after it carry on from.
+        assert_eq!(grass.shades, ordinary.shades);
+        assert_eq!(grass.blades, ordinary.blades);
+        let column = columns(0, 100, [0; 4], [10; 4], [0; 4], 3)[0];
+        assert!(grass.blades([10, 10], &column, 0).is_empty());
+        assert!(!grass.blades([13, 10], &column, 0).is_empty());
+    }
+
+    #[test]
+    fn a_flag_outranks_the_blue_rim() {
+        let mut blue = lot(52, 100);
+        blue.house = 99;
+        let cam = camera(crate::Zoom::Far);
+        let mut flags = TerrainFlags::new();
+        flags.set([1, 10], 2);
+        let grass = Grass::with_flags(&blue, &cam, TerrainDetail::High, &flags);
+        assert_eq!(flat_color(&grass, [1, 10]), Some(1));
+        assert_eq!(flat_color(&grass, [1, 11]), Some(0));
+    }
+
+    #[test]
+    fn the_highlight_palettes_run_between_the_presets_tool_colors() {
+        let first = |ground: Ground| highlight_palette_of(ground)[0];
+        let second = |ground: Ground| highlight_palette_of(ground)[1];
+        assert_eq!(first(Ground::Grass)[0][0], rgb565(0x14d525));
+        assert_eq!(second(Ground::Grass)[0][0], rgb565(0xfe242e));
+        assert_eq!(
+            first(Ground::Grass)[127][0],
+            rgb565(blend(0x14d525, 0x001400, 127.0 / 128.0))
+        );
+        // Every higher color repeats the second.
+        assert!(
+            highlight_palette_of(Ground::Grass)[2..]
+                .iter()
+                .all(|row| *row == second(Ground::Grass))
+        );
+        // The blue's first highlight is white through every shade, the
+        // snow's black; the dim green has its own pair.
+        let white = rgb565(0xffffff);
+        assert!(first(Ground::Blue).iter().flatten().all(|&p| p == white));
+        assert!(first(Ground::Snow).iter().flatten().all(|&p| p == 0));
+        assert_eq!(first(Ground::Dim)[0][0], rgb565(0x5a645a));
+        assert_eq!(second(Ground::Dim)[0][0], rgb565(0x2e3030));
+        assert_eq!(first(Ground::Autumn)[0][0], rgb565(0xb47832));
+        // The packed copy follows.
+        assert_eq!(
+            packed(Ground::Grass, true)[1][5][3],
+            crate::canvas::pack_rgb(widen(second(Ground::Grass)[5][3]))
+        );
+    }
+
+    #[test]
+    fn no_flags_leave_the_ordinary_grass_as_it_was() {
+        let plain = lot(52, 100);
+        for detail in [
+            TerrainDetail::High,
+            TerrainDetail::Medium,
+            TerrainDetail::Low,
+        ] {
+            let cam = camera(crate::Zoom::Medium);
+            let a = Grass::with_detail(&plain, &cam, detail);
+            let b = Grass::with_flags(&plain, &cam, detail, &TerrainFlags::new());
+            assert_eq!(a.colors, b.colors);
+            assert_eq!(a.shades, b.shades);
+            assert_eq!(a.blades, b.blades);
+            assert!(a.forced.is_empty() && b.forced.is_empty());
+            for x in 0..ARRAY_SIZE {
+                for y in 0..ARRAY_SIZE {
+                    assert!(std::ptr::eq(a.palette([x, y]), palette_of(Ground::Grass)));
+                    assert!(std::ptr::eq(
+                        a.packed_palette([x, y]),
+                        packed_palette(Ground::Grass)
+                    ));
+                }
+            }
+        }
     }
 
     #[test]

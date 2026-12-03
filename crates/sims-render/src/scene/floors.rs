@@ -701,7 +701,7 @@ pub(super) fn draw_grass_tile(
     let depth_clamped = crate::canvas::clamp_depth(depth);
     let left = corner[0] + GRASS_COLUMN;
     let canvas_w = i64::try_from(canvas.width).unwrap_or(i64::MAX);
-    let palette = grass::packed_palette(grass.ground);
+    let palette = grass.packed_palette(view);
     let blade_info = grass.tile_blade_info(view, zoom);
     grass::for_each_column(
         left,
