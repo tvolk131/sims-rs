@@ -1,7 +1,7 @@
 //! The game's sound: the simulation's sound events, played by
 //! `sims-audio`'s player, with the ambience following the clock.
 //!
-//! [`Mixer`] has no device, so it is tested headless; [`crate::output`]
+//! [`Mixer`] has no device, so it is tested headless; `crate::output`
 //! plays what it renders. Nothing here reaches the simulation.
 //!
 //! Two of the player's inputs come from the game, not the simulation:
