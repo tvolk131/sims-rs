@@ -69,6 +69,9 @@ use sims_sim::World;
 /// Globals the day's turn changes: the day of the month, the month, the
 /// year, the days played and the month's length.
 pub(crate) const DAY: usize = 1;
+/// The clock's hour and minute (globals 0 and 5).
+const HOUR: usize = 0;
+const MINUTE: usize = 5;
 const MONTH: usize = 7;
 const YEAR: usize = 8;
 pub(crate) const DAYS_PLAYED: usize = 28;
@@ -90,6 +93,10 @@ mod data {
     pub const VALUE: usize = 41;
     /// The object's flags (+0xa0, 0x4354d5).
     pub const FLAGS: usize = 43;
+    /// The minute and hour of the clock the object was made at (+0x74,
+    /// +0x7a).
+    pub const MADE_MINUTE: usize = 21;
+    pub const MADE_HOUR: usize = 24;
     /// The date the object was made: year, month, day (+0xa4 to +0xa8).
     pub const MADE: usize = 45;
     /// Age in months (+0xaa).
@@ -300,6 +307,58 @@ pub(crate) fn age(world: &mut World, id: u16) -> Result<(), Trap> {
     data[data::YEARS] = years;
     data[data::MONTHS] = months.wrapping_add(years.wrapping_mul(12));
     Ok(())
+}
+
+/// A date's day number (0x473574): the days since 1 January 1900, in
+/// years of 12 months of 30 days.
+///
+/// A year before 1900 or a month outside 1 to 12 gives 0, so all such
+/// dates are the same day. The day of the month is not checked: day 31
+/// of a month is day 1 of the next, day 0 the last of the one before.
+pub(crate) fn day_number(year: i16, month: i16, day: i16) -> i32 {
+    let (year, month, day) = (i32::from(year), i32::from(month), i32::from(day));
+    if year < 1900 || !(1..=12).contains(&month) {
+        return 0;
+    }
+    let mut days = day - 1;
+    if month > 1 {
+        days += 30 * month - 30;
+    }
+    (year - 1900) * 360 + days
+}
+
+/// The minutes from the clock an object was made at (data words 45 to
+/// 47, 24 and 21, which the factory stamps) to the lot's clock (globals
+/// 8, 7, 1, 0 and 5), as 0x43520d works them out.
+///
+/// The days are the difference of the two [`day_number`]s (0x473548).
+/// The minutes and the hours each borrow once (0x435266..0x435275): a
+/// negative minute difference takes 60 more and an hour off, then a
+/// negative hour difference takes 24 more and a day off. Then
+/// `(days * 24 + hours) * 60 + minutes`, in wrapping 32 bits. A missing
+/// word reads as 0.
+pub(crate) fn minutes_since_made(globals: &[i16], data: &[i16]) -> i32 {
+    let at = |words: &[i16], index: usize| words.get(index).copied().unwrap_or(0);
+    let mut minutes = i32::from(at(globals, MINUTE)) - i32::from(at(data, data::MADE_MINUTE));
+    let mut hours = i32::from(at(globals, HOUR)) - i32::from(at(data, data::MADE_HOUR));
+    let mut days = day_number(at(globals, YEAR), at(globals, MONTH), at(globals, DAY))
+        - day_number(
+            at(data, data::MADE),
+            at(data, data::MADE + 1),
+            at(data, data::MADE + 2),
+        );
+    if minutes < 0 {
+        minutes += 60;
+        hours -= 1;
+    }
+    if hours < 0 {
+        hours += 24;
+        days -= 1;
+    }
+    days.wrapping_mul(24)
+        .wrapping_add(hours)
+        .wrapping_mul(60)
+        .wrapping_add(minutes)
 }
 
 /// An object's loss of value for the day (0x432243, after [`age`]).
@@ -713,12 +772,85 @@ pub(crate) fn value(world: &World, words: &[i16], id: u16) -> Result<i16, Trap> 
 
 #[cfg(test)]
 mod tests {
-    use super::{BUILT, data, value, word};
+    use super::{BUILT, data, day_number, minutes_since_made, value, word};
     use crate::boot::{Frames, Lot};
     use crate::interpreter::{Interpreter, Stream};
     use crate::placement::stands_on_lot;
     use sims_sim::load::{FLOORS, WALLS};
     use std::path::PathBuf;
+
+    /// 0x473574: 360-day years from 1900; no day check.
+    #[test]
+    fn a_day_number_counts_30_day_months_from_1900() {
+        assert_eq!(day_number(1900, 1, 1), 0);
+        assert_eq!(day_number(1997, 6, 16), 97 * 360 + 5 * 30 + 15);
+        // Dec 30 is the year's last day, Jan 1 the next one's first.
+        assert_eq!(day_number(1997, 12, 30) + 1, day_number(1998, 1, 1));
+        // Day 31 is the next month's 1st, day 0 the last month's 30th.
+        assert_eq!(day_number(1997, 6, 31), day_number(1997, 7, 1));
+        assert_eq!(day_number(1997, 7, 0), day_number(1997, 6, 30));
+        assert_eq!(day_number(1998, 1, 0), day_number(1997, 12, 30));
+        // Before 1900 or a month outside 1..=12: 0, whatever the day.
+        for (year, month, day) in [(1899, 6, 16), (-1, 1, 1), (1997, 0, 16), (1997, 13, 1)] {
+            assert_eq!(day_number(year, month, day), 0, "{year}-{month}-{day}");
+        }
+    }
+
+    /// Globals 0, 1, 5, 7, 8 and data words 21, 24, 45..=47 as (year,
+    /// month, day, hour, minute).
+    fn clock(year: i16, month: i16, day: i16, hour: i16, minute: i16) -> Vec<i16> {
+        let mut globals = vec![0; 9];
+        [globals[8], globals[7], globals[1], globals[0], globals[5]] =
+            [year, month, day, hour, minute];
+        globals
+    }
+    fn made(year: i16, month: i16, day: i16, hour: i16, minute: i16) -> Vec<i16> {
+        let mut words = vec![0; 48];
+        [words[45], words[46], words[47], words[24], words[21]] = [year, month, day, hour, minute];
+        words
+    }
+
+    /// 0x43520d, including the stamps the five-word comparison it replaced
+    /// got wrong: dates 0x473574 sends to 0, an aliased day, and an
+    /// unnormalized minute.
+    #[test]
+    fn the_minutes_since_made_borrow_once_and_alias_like_the_original() {
+        let since = |now: Vec<i16>, then: Vec<i16>| minutes_since_made(&now, &then);
+        let now = || clock(1997, 6, 16, 11, 0);
+        assert_eq!(since(now(), made(1997, 6, 16, 11, 0)), 0);
+        assert_eq!(since(now(), made(1997, 6, 16, 10, 59)), 1);
+        assert_eq!(since(now(), made(1997, 6, 15, 11, 0)), 24 * 60);
+        assert_eq!(since(now(), made(1997, 6, 16, 11, 1)), -1);
+        assert_eq!(
+            since(clock(1997, 6, 17, 0, 10), made(1997, 6, 16, 23, 30)),
+            40
+        );
+        assert_eq!(
+            since(clock(1998, 1, 1, 0, 0), made(1997, 12, 30, 23, 59)),
+            1
+        );
+        // Both dates day 0: only the hour and minute count.
+        assert_eq!(since(clock(1850, 6, 16, 11, 0), made(1899, 1, 2, 11, 0)), 0);
+        assert_eq!(
+            since(clock(1997, 13, 16, 11, 0), made(1997, 0, 3, 11, 0)),
+            0
+        );
+        // Day 31 of June is July 1.
+        assert_eq!(since(clock(1997, 7, 1, 11, 0), made(1997, 6, 31, 11, 0)), 0);
+        // Minute 60 of 10 o'clock is 11:00; hour 24 of the 15th is the 16th.
+        assert_eq!(since(now(), made(1997, 6, 16, 10, 60)), 0);
+        assert_eq!(since(now(), made(1997, 6, 15, 35, 0)), 0);
+        // One borrow each: minute 100 against 0 is -40, an hour off.
+        assert_eq!(since(now(), made(1997, 6, 16, 11, 100)), -100);
+        // Missing words read as 0.
+        assert_eq!(minutes_since_made(&[], &[]), 0);
+        // In wrapping 32 bits.
+        let days = -(day_number(i16::MAX, 1, 1));
+        assert_eq!(
+            since(clock(0, 0, 0, 0, 0), made(i16::MAX, 1, 1, 0, 0)),
+            days.wrapping_mul(24).wrapping_mul(60)
+        );
+    }
 
     /// 0x416453..0x41647b copies forward in place, so the most recent
     /// earlier day fills the four older ones.

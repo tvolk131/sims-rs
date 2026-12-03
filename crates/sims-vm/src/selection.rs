@@ -418,44 +418,6 @@ impl Interpreter<'_> {
         Ok(())
     }
 
-    /// Whether a person's record 2 (slot 1 as scripts count it) has flag 2,
-    /// which the selection asks before it puts the first indicator there
-    /// (0x44678d..0x4467a1). The flags are the constructor's: a save
-    /// restores only a record's object ID (0x4344d3), and the lot does not
-    /// keep them.
-    ///
-    /// The base constructor (0x431aaf) makes record 0, then one record for
-    /// each container entry of the definition's SLOT, in order (0x46e2d1:
-    /// kind 0, at 0x46e348..0x46e36c). Such a record's flags are the
-    /// entry's loaded word +0x14 (0x46debb), which the SLOT reader fills
-    /// from the field after the maximum size (0x46e0de, at 0x46e210):
-    /// [`sims_formats::execution::Slot::unknown`]. Then the person's
-    /// constructor (0x45962b) adds five records; only its second has flag
-    /// 2 (0x45966d). So record 2 has the flag when the definition has no
-    /// container entries, not when it has one (record 2 is then the
-    /// person's first, flags 0, 0x46de93), and with two or more as the
-    /// second entry's word says. A definition whose word 20 (+0x28) is 0
-    /// names no SLOT, whatever the file holds (0x431afb), so it has no
-    /// container entries. No installed person definition has a container
-    /// entry. A SLOT older than version 5 stores no such word, so it is 0,
-    /// as the entry's constructor leaves it (0x46e0d3).
-    fn head_slot_flag(&self, world: &World, sim: u16) -> Result<bool, Trap> {
-        let object = world
-            .objects
-            .get(&sim)
-            .ok_or_else(|| Trap::native(10, "missing object"))?;
-        let definition = crate::interpreter::object_definition(self.catalog, world, object.guid)
-            .ok_or_else(|| Trap::invalid("object has no definition".into()))?;
-        // 0x431afb: word 20 of 0 looks up no SLOT (`Program::slots`).
-        let slots = self.program.slots(definition.resource, definition.chunk);
-        let mut containers = slots.iter().filter(|entry| entry.kind == 0);
-        Ok(match (containers.next(), containers.next()) {
-            (None, _) => true,
-            (Some(_), None) => false,
-            (Some(_), Some(second)) => second.unknown & 2 != 0,
-        })
-    }
-
     /// Moves the indicators for a Sim that has just been selected
     /// (0x44664c, for a person with the selected mark). Nothing happens
     /// on a lot without indicators.
@@ -495,7 +457,7 @@ impl Interpreter<'_> {
         // Slot 1 as scripts count it is the third the object has: the
         // first names the next object on its tile. The original also
         // asks that the record's flag 2 is set (+0x1c, 0x44678d..0x4467a1).
-        // See `head_slot_flag`.
+        // See `Interpreter::head_slot_flag` (placement/stars.rs).
         let flagged = self.head_slot_flag(world, sim).map_err(trap)?;
         if on_inner_lot
             && flagged
@@ -618,8 +580,10 @@ impl Interpreter<'_> {
     ///
     /// - fame (word 81) 10 or more: a pooled star marker goes onto its
     ///   head ([`Interpreter::mark_star`]);
-    /// - otherwise (0x4471ba): if its head slot holds the **date**
-    ///   indicator (GUID `0x0BAA_71C5`, 0x44727c), that indicator leaves
+    /// - otherwise (0x4471ba): if record 2 has flag 2
+    ///   ([`Interpreter::head_slot_flag`], 0x447228..0x447239) and holds
+    ///   the **date** indicator (GUID `0x0BAA_71C5`, 0x44727c), that
+    ///   indicator leaves
     ///   the lot (virtual function 0x50 with 1) and is let go
     ///   ([`Interpreter::release_from_head`], 0x4481eb). The original
     ///   compares with the date indicator's GUID, not the star marker's.
@@ -639,7 +603,12 @@ impl Interpreter<'_> {
         if person_word(world, person, person::FAME)? >= 10 {
             return self.mark_star(world, person, true);
         }
-        let Some(held) = self.head_slot(world, person)? else {
+        // 0x44721f..0x447244: record 2, its flag 2, then its object ID.
+        let flagged = self
+            .head_slot_flag(world, person)
+            .map_err(|trap| fault(person, trap))?;
+        let held = world.objects[&person].slots.get(2).map(|slot| slot.object);
+        let (true, Some(held)) = (flagged, held) else {
             return Ok(());
         };
         let Some(held) = object_by_id(world, held) else {

@@ -74,9 +74,15 @@ impl Interpreter<'_> {
     /// [`sims_sim::IndicatorQueues::stars_in_use`]) and the next famous Sim
     /// gets another. A deselection (0x446ce0..0x446ed9) reads the pool's
     /// last star, checks the tile, and pops the pool's last star only after
-    /// it is placed, so a border tile leaves it available. Not modeled: the
-    /// popping paths also lose the star when the head slot's flags lack
-    /// bit 2 (0x447094..0x4470a8); the port does not keep slot flags.
+    /// it is placed, so a border tile leaves it available.
+    ///
+    /// After the tile, each path asks whether record 2 (slot 1 as scripts
+    /// count it) has flag 2 ([`Interpreter::head_slot_flag`]): a refresh at
+    /// 0x447094..0x4470a8, an arrival at 0x447c00..0x447c14, a deselection
+    /// at 0x446d98..0x446dac. Without it each returns as on a border tile:
+    /// the popping paths lose the star, and a deselection leaves it
+    /// available. With it, the star goes into record 2 whatever that record
+    /// is (with two or more container entries, the second's).
     pub(crate) fn mark_star(
         &self,
         world: &mut World,
@@ -98,25 +104,13 @@ impl Interpreter<'_> {
             world.indicator_queues.available_stars.pop();
         }
         let [p0, p1, level] = position(world, id).map_err(fail)?;
-        if off_lot(world, [p0, p1]) {
-            // Popped first, the star is now in neither pool: lost.
+        // A border tile (0x422632), then record 2 without flag 2.
+        if off_lot(world, [p0, p1]) || !self.head_slot_flag(world, id).map_err(fail)? {
+            // Popped first, the star is now in neither pool: lost. A
+            // deselection has not popped it: it stays available.
             return Ok(());
         }
         let object = world.objects.get(&id).ok_or_else(|| fail(missing()))?;
-        let definition = crate::interpreter::object_definition(self.catalog, world, object.guid)
-            .ok_or_else(|| fail(Trap::invalid("object has no definition".into())))?;
-        let own = self
-            .program
-            .slots(definition.resource, definition.chunk)
-            .iter()
-            .filter(|entry| entry.kind == CONTAINER_SLOT)
-            .count();
-        if own != 0 {
-            return Err(fail(Trap::unsupported(format!(
-                "famous Sim {id} comes onto the lot with {own} container slots of its \
-                 own: its slot 1 (0x447b96) is then one of them, whose flags are not read"
-            ))));
-        }
         let Some(slot) = object.slots.get(2) else {
             return Ok(());
         };
@@ -231,6 +225,46 @@ impl Interpreter<'_> {
             },
             true,
         )
+    }
+
+    /// Whether a person's record 2 (slot 1 as scripts count it) has flag 2,
+    /// which the selection asks before it puts the first indicator there
+    /// (0x44678d..0x4467a1), and a famous Sim's star marker asks before it
+    /// goes there ([`Interpreter::mark_star`]: 0x446d98..0x446dac,
+    /// 0x447094..0x4470a8, 0x447c00..0x447c14). The flags are the
+    /// constructor's: a save restores only a record's object ID (0x4344d3),
+    /// and the lot does not keep them.
+    ///
+    /// The base constructor (0x431aaf) makes record 0, then one record for
+    /// each container entry of the definition's SLOT, in order (0x46e2d1:
+    /// kind 0, at 0x46e348..0x46e36c). Such a record's flags are the
+    /// entry's loaded word +0x14 (0x46debb), which the SLOT reader fills
+    /// from the field after the maximum size (0x46e0de, at 0x46e210):
+    /// [`sims_formats::execution::Slot::unknown`]. Then the person's
+    /// constructor (0x45962b) adds five records; only its second has flag
+    /// 2 (0x45966d). So record 2 has the flag when the definition has no
+    /// container entries, not when it has one (record 2 is then the
+    /// person's first, flags 0, 0x46de93), and with two or more as the
+    /// second entry's word says. A definition whose word 20 (+0x28) is 0
+    /// names no SLOT, whatever the file holds (0x431afb), so it has no
+    /// container entries. No installed person definition has a container
+    /// entry. A SLOT older than version 5 stores no such word, so it is 0,
+    /// as the entry's constructor leaves it (0x46e0d3).
+    pub(crate) fn head_slot_flag(&self, world: &World, sim: u16) -> Result<bool, Trap> {
+        let object = world
+            .objects
+            .get(&sim)
+            .ok_or_else(|| Trap::native(10, "missing object"))?;
+        let definition = crate::interpreter::object_definition(self.catalog, world, object.guid)
+            .ok_or_else(|| Trap::invalid("object has no definition".into()))?;
+        // 0x431afb: word 20 of 0 looks up no SLOT (`Program::slots`).
+        let slots = self.program.slots(definition.resource, definition.chunk);
+        let mut containers = slots.iter().filter(|entry| entry.kind == CONTAINER_SLOT);
+        Ok(match (containers.next(), containers.next()) {
+            (None, _) => true,
+            (Some(_), None) => false,
+            (Some(_), Some(second)) => second.unknown & 2 != 0,
+        })
     }
 
     /// What the head slot of `id` holds (record 2, slot 1 as scripts count
