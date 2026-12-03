@@ -135,6 +135,9 @@ impl Hud {
             zoom_out: camera.zoom != Zoom::Far,
         };
         self.controls.speed = hud::speed_for(world);
+        // The panel's personality rows read the game's language byte
+        // (`[[0x6e48bc]+0x64]`, `0x5213aa`) through `Controls::language`.
+        self.controls.language = self.language;
         // The panel follows the selection first, so that the snapshot
         // reads what the open panel needs. While `cGZWinMgr::DoModal`
         // (`0x5dab4b`) holds `0x4ce390` -> `0x51ce79`, retain the last applied

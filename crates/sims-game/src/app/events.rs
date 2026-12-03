@@ -103,7 +103,7 @@ impl ApplicationHandler for App {
                 is_synthetic: false,
                 ..
             } if event.state == ElementState::Released => {
-                self.key_downs.release();
+                self.release_lot_key();
             }
             WindowEvent::Moved(_) => {
                 self.refresh_monitor_rate();
@@ -252,6 +252,7 @@ impl ApplicationHandler for App {
                     .game()
                     .is_some_and(Game::has_non_modal_dialog_entry);
                 let create_family = self.session.screen_kind() == ScreenKind::CreateFamily;
+                let pie_open = self.session.game().is_some_and(pie_has_the_keyboard);
                 let kbd_focus = KeyboardFocus {
                     save_manager_open,
                     album_open,
@@ -265,6 +266,7 @@ impl ApplicationHandler for App {
                     has_dialog,
                     has_non_modal_entry,
                     create_family,
+                    pie_open,
                 };
                 if is_coop_toggle && coop_toggle_allowed(kbd_focus) {
                     let toggled = match &mut self.session {

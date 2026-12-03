@@ -718,3 +718,99 @@ fn n_selects_the_next_sim_and_only_a_first_key_down_does() {
         "the pie's key is not counted"
     );
 }
+
+/// While the picker runs a pie modally (0x5dab4b) the pie has the
+/// keyboard: its `OnKeyDown` (0x5eb332) sends the key to the Live panel
+/// (0x51ba1c), which swallows all but Tab, Escape and Space, and nothing
+/// reaches the lot window's `OnKeyDown` (0x4d12b1), `OnChar` (0x4d0ef0)
+/// or `OnKeyUp` (0x4d18aa), nor the root window's (0x5d7ac3). So modes,
+/// F-keys, speed, pause, camera and the other lot hotkeys do nothing,
+/// nothing is counted toward `[lot+0x170]`, a key up does not reset the
+/// count, and `Ctrl+Shift+C` opens no cheat console.
+#[test]
+fn an_open_pie_keeps_every_other_key_from_the_lot() {
+    let (mut app, _) = open_pack_standalone_app();
+    let unid = PhysicalKey::Unidentified(winit::keyboard::NativeKeyCode::Unidentified);
+    let backquote = PhysicalKey::Code(KeyCode::Backquote);
+    {
+        let game = app.session.game_mut().expect("standalone game");
+        assert_eq!(game.run(1), 1);
+        game.render();
+        let point = (40..440)
+            .step_by(8)
+            .flat_map(|y| (40..760).step_by(8).map(move |x| [x, y]))
+            .find(|&pt| {
+                game.under(pt)
+                    .is_some_and(|id| game.lot().world().objects[&id].person.is_none())
+            })
+            .expect("an object on the open-pack lot");
+        let _ = game.press(point);
+        let _ = game.release(point);
+        assert!(game.menu().is_some(), "the press opens the object's pie");
+    }
+    let state = |app: &mut App| {
+        let game = app.session.game_mut().unwrap();
+        (
+            game.mode(),
+            game.speed(),
+            game.paused(),
+            game.view.camera,
+            game.lot().world().selected(),
+            game.camera_strip_open(),
+        )
+    };
+    let before = state(&mut app);
+
+    // A key held from before the pie opened: its key up during the pie
+    // does not reach the lot, so the count stays.
+    app.key_downs = KeyDowns::default();
+    app.key_downs.press();
+    app.release_lot_key();
+    assert!(
+        app.key_downs.first(),
+        "a key up the pie takes resets nothing"
+    );
+
+    for (key, physical) in [
+        (Key::Named(NamedKey::F2), unid),
+        (Key::Named(NamedKey::F3), unid),
+        (Key::Named(NamedKey::F4), unid),
+        (Key::Named(NamedKey::F5), unid),
+        (Key::Named(NamedKey::F10), unid),
+        (Key::Named(NamedKey::ArrowLeft), unid),
+        (Key::Named(NamedKey::PageUp), unid),
+        (Key::Named(NamedKey::Enter), unid),
+        (Key::Character("3".into()), unid),
+        (Key::Character("p".into()), unid),
+        (Key::Character("`".into()), backquote),
+        (Key::Character("+".into()), unid),
+        (Key::Character(",".into()), unid),
+        (Key::Character("n".into()), unid),
+    ] {
+        app.key(&key, physical, false);
+        let game = app.session.game_mut().unwrap();
+        assert!(game.menu().is_some(), "{key:?} leaves the pie open");
+        assert!(app.key_downs.first(), "{key:?} is not counted");
+        assert_eq!(state(&mut app), before, "{key:?} reached the lot");
+    }
+
+    assert!(!cheat_toggle_allowed(KeyboardFocus {
+        pie_open: true,
+        ..KeyboardFocus::default()
+    }));
+    // An open console takes the keys before the pie, so it still closes.
+    assert!(cheat_toggle_allowed(KeyboardFocus {
+        pie_open: true,
+        cheat_console_open: true,
+        ..KeyboardFocus::default()
+    }));
+    assert!(pie_has_the_keyboard(app.session.game().unwrap()));
+
+    // With the pie closed the same keys reach the lot again, and a key
+    // up resets the count.
+    assert!(app.session.game_mut().unwrap().close_menu());
+    app.release_lot_key();
+    assert!(!app.key_downs.first());
+    app.key(&Key::Named(NamedKey::F2), unid, false);
+    assert_eq!(app.session.game_mut().unwrap().mode(), Mode::Buy);
+}
