@@ -194,14 +194,17 @@ fn a_right_press_on_a_card_is_refused_when_the_card_is_not_live() {
     game.render();
     let start = game.view.camera.origin;
 
-    // A strip collapsed since the card was laid out shows no card.
+    // A strip collapsed since the card was laid out shows no card: the
+    // press is still the panel's, as a left press there is, and does
+    // nothing (no drag, no move).
+    let swallowed = |outcome: Option<Outcome>| outcome.is_some_and(|o| !o.redraw);
     game.hud.controls.expanded = false;
-    assert!(game.right_press(on_lot).is_none());
+    assert!(swallowed(game.right_press(on_lot)));
     game.hud.controls.expanded = true;
 
     // Another panel opened since then shows no card either.
     game.hud.controls.panel = Some(sims_ui::command::Panel::Needs);
-    assert!(game.right_press(on_lot).is_none());
+    assert!(swallowed(game.right_press(on_lot)));
     game.hud.controls.panel = Some(sims_ui::command::Panel::Relationships);
 
     // A shell window in front (the save manager, say) takes every press.

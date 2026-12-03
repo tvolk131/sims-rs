@@ -658,3 +658,78 @@ fn host_right_press_on_a_relationships_card_centres_and_starts_no_drag() {
     assert!(app.session.game().expect("lot").camera_dragging());
     app.handle_mouse_input(MouseButton::Right, ElementState::Released, Some(size));
 }
+
+#[test]
+fn host_right_press_on_the_panel_starts_no_drag_and_on_a_portrait_follows() {
+    use sims_ui::hud::Kind;
+
+    let (mut app, size) = open_pack_standalone_app();
+    let game = app.session.game_mut().expect("lot");
+    game.render();
+    let items = game.panel().to_vec();
+    let portrait = items
+        .iter()
+        .find(|i| matches!(i.kind, Kind::Portrait { .. }))
+        .map(|i| [i.rect.x + 10, i.rect.y + 10])
+        .expect("a family portrait");
+    let (person, _) = sims_ui::hud::portrait_at(&items, portrait).expect("its person");
+    let background = (450..600)
+        .step_by(3)
+        .flat_map(|y| (0..800).step_by(3).map(move |x| [x, y]))
+        .find(|&at| {
+            sims_ui::hud::press_covers(&items, at)
+                && sims_ui::hud::press(&items, at).is_none()
+                && sims_ui::hud::portrait_at(&items, at).is_none()
+        })
+        .expect("the panel's background");
+    let right_press = |app: &mut App, at: [i32; 2]| {
+        app.handle_cursor_moved(pt_pos(at), Some(size));
+        assert!(!app.handle_mouse_input(MouseButton::Right, ElementState::Pressed, Some(size)));
+        let dragging = app.drag.is_some();
+        assert_eq!(
+            dragging,
+            app.session.game().expect("lot").camera_dragging(),
+            "{at:?}"
+        );
+        app.handle_mouse_input(MouseButton::Right, ElementState::Released, Some(size));
+        dragging
+    };
+
+    // The panel swallows a right press on its background (`0x525be1`).
+    assert!(!right_press(&mut app, background));
+    assert_eq!(app.session.game().expect("lot").followed(), None);
+    // A portrait's right press toggles the follow (`0x51c4c3`).
+    assert!(!right_press(&mut app, portrait));
+    assert_eq!(app.session.game().expect("lot").followed(), Some(person));
+    assert!(!right_press(&mut app, portrait));
+    assert_eq!(app.session.game().expect("lot").followed(), None);
+    // The lot still starts the camera drag.
+    assert!(right_press(&mut app, [400, 100]));
+    // So does a right press where a help balloon lies over the lot: the
+    // pointer's move onto it shuts it (`0x51d2ee`), and the press goes on
+    // to the lot (`0x5dd89e` would hand it there anyway). Open the
+    // portrait's tip with a press and its delay.
+    app.handle_cursor_moved(pt_pos(portrait), Some(size));
+    let game = app.session.game_mut().expect("lot");
+    game.press(portrait);
+    game.release(portrait);
+    game.advance_while(1, 0, |_| true);
+    game.advance_while(1_000_000, 0, |_| true);
+    game.render();
+    let items = game.panel().to_vec();
+    let balloon = items
+        .iter()
+        .find(|i| matches!(i.kind, Kind::Balloon(_)))
+        .expect("the portrait's tip")
+        .rect;
+    let on_balloon = (balloon.y..balloon.y + balloon.height)
+        .step_by(4)
+        .flat_map(|y| {
+            (balloon.x..balloon.x + balloon.width)
+                .step_by(4)
+                .map(move |x| [x, y])
+        })
+        .find(|&at| !sims_ui::hud::press_covers(&items, at))
+        .expect("part of the balloon is over the lot");
+    assert!(right_press(&mut app, on_balloon));
+}

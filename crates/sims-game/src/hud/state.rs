@@ -282,8 +282,8 @@ pub struct Hud {
     pub(super) last_clock_us: u64,
     /// A family portrait's tip timer, armed by a press on it.
     pub(super) portrait_tip: Option<PortraitTip>,
-    /// The portrait the last press landed on, for a double-click
-    /// ([`Hud::pressed_portrait`]).
+    /// The portrait the last press landed on, for a Ctrl press's
+    /// biography ([`Hud::pressed_portrait`]).
     pub(super) pressed_portrait: Option<u16>,
     /// The job as it stood when the open job gadget's balloon was
     /// pressed, which the balloon keeps showing (`0x530af1`).

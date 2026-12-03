@@ -416,7 +416,7 @@ fn a_swap_queued_between_portraits_is_dropped_back_on_the_shown_one() {
 }
 
 #[test]
-fn enter_and_a_double_click_toggle_the_follow_and_scrolling_ends_it() {
+fn enter_and_a_portrait_right_press_toggle_the_follow_and_scrolling_ends_it() {
     let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
     let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
     game.resize([800, 600]);
@@ -442,13 +442,31 @@ fn enter_and_a_double_click_toggle_the_follow_and_scrolling_ends_it() {
     // Someone without a portrait is never followed.
     assert!(!game.toggle_follow(u16::MAX));
     assert_eq!(game.followed(), None);
-    // A double-click on a portrait follows that person; a scroll ends it.
-    // Its second press must have reached the portrait.
+    // A right press on a portrait follows that person (`0x5e4bd6` ->
+    // `0x1b` -> `0x51c4c3`); a second one stops it. A double-click is two
+    // left presses, which select and follow no one.
     let (person, at) = first_portrait(&game);
-    assert!(!game.double_click(at), "no press reached the portrait");
     let _ = game.press(at);
     let _ = game.release(at);
-    assert!(game.double_click(at));
+    assert!(!game.double_click(at), "a double-click follows no one");
+    assert_eq!(game.followed(), None);
+    let outcome = game
+        .right_press(at)
+        .expect("the portrait takes the right press");
+    assert!(outcome.redraw);
+    assert_eq!(game.followed(), Some(person));
+    let outcome = game
+        .right_press(at)
+        .expect("the portrait takes the right press");
+    assert!(outcome.redraw);
+    assert_eq!(game.followed(), None);
+    // A strip collapsed (F10) since the portrait was laid out shows no
+    // portrait: the press is taken and follows no one.
+    game.hud.controls.expanded = false;
+    assert!(game.right_press(at).is_some_and(|o| !o.redraw));
+    assert_eq!(game.followed(), None);
+    game.hud.controls.expanded = true;
+    assert!(game.right_press(at).is_some());
     assert_eq!(game.followed(), Some(person));
     let _ = game.apply(Move::Scroll([8, 0]));
     assert_eq!(game.followed(), None);
@@ -496,21 +514,11 @@ fn enter_and_a_double_click_toggle_the_follow_and_scrolling_ends_it() {
     game.follow_camera();
     assert_eq!(game.followed(), None);
     assert_eq!(game.hud.controls.followed, None);
-    // A press something in front took names no portrait.
-    let _ = game.press(at);
-    let _ = game.release(at);
+    // A right press something in front takes follows no one: a modal
+    // in front leaves it to the host.
     let _ = game.open_help();
-    let _ = game.press(at);
-    let _ = game.release(at);
+    assert!(game.right_press(at).is_none());
     let _ = game.close_help();
-    assert!(!game.double_click(at));
-    assert_eq!(game.followed(), None);
-    // Nor does a press a shell window took, which the host marks by
-    // forgetting the last one before it.
-    let _ = game.press(at);
-    let _ = game.release(at);
-    game.forget_pressed_portrait();
-    assert!(!game.double_click(at));
     assert_eq!(game.followed(), None);
     // Going back to a save ends the follow: its people are new objects.
     let saved = game.save().expect("a save");

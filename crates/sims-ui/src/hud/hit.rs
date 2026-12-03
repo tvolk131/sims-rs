@@ -31,21 +31,42 @@ impl Item {
                     | Kind::OptionsTooltip(_)
             )
     }
+
+    /// Whether the item is an open help balloon.
+    fn is_balloon(&self) -> bool {
+        matches!(self.kind, Kind::Balloon(_) | Kind::OptionsBalloon(_))
+    }
 }
 
-/// The topmost item at `point` that takes presses.
+/// The topmost item at `point` that takes presses, balloons included: what
+/// the pointer is over, for hover.
 fn topmost(items: &[Item], [x, y]: [i32; 2]) -> Option<usize> {
     items
         .iter()
         .rposition(|i| i.takes_presses() && i.rect.contains(x, y))
 }
 
+/// The topmost item at `point` that a left or right press reaches. A help
+/// balloon is skipped: `cWinHelpBalloon` (vtable `0x66bc84`) keeps the base
+/// window's press handlers (`+0xe4` `0x5dd85f`, `+0xe8` `0x5dd89e`), which
+/// hand the press to its parent, the lot view (`0x51a0a2..0x51a0b5`,
+/// `0x51401b`, `0x5038f3`). The lot view lists the control panel ahead of
+/// the balloons, which were added while the panel was being made
+/// (`0x5dc33c` runs the child's `+0xc` before inserting it), so a press
+/// where the panel lies under a balloon is the panel's.
+fn pressed(items: &[Item], [x, y]: [i32; 2]) -> Option<usize> {
+    items
+        .iter()
+        .rposition(|i| i.takes_presses() && !i.is_balloon() && covers_item(i, [x, y]))
+}
+
 /// What a press at `point` asks for: the command of the topmost item
-/// there, if it has one. An item drawn over a button hides it. Pressing
+/// there, if it has one. An item drawn over a button hides it; a help
+/// balloon does not, since it takes no press (see [`press_covers`]). Pressing
 /// a [`Kind::Slider`] maps `point[0]` to its volume step `0..=10`
 /// (`0x5f633d..0x5f640b`).
 pub fn press(items: &[Item], point: [i32; 2]) -> Option<Command> {
-    let item = items.get(topmost(items, point)?)?;
+    let item = items.get(pressed(items, point)?)?;
     if let Kind::Slider { channel, .. } = item.kind {
         let step = options::slider_value_at(item.rect, point[0]);
         return Some(Command::SetVolume { channel, step });
@@ -53,29 +74,46 @@ pub fn press(items: &[Item], point: [i32; 2]) -> Option<Command> {
     item.command.clone()
 }
 
-/// What a right press at `point` asks for. Only a Relationships card
-/// answers it: the card's right-press handler (`0x528bbf`, reached for
-/// `WM_RBUTTONDOWN` through the window's `+0xe8` slot) centres the view on
-/// its person when that person is on the lot. Any other item, or none,
-/// leaves the press to the host.
+/// What a right press at `point` asks for. 1.91 sends `WM_RBUTTONDOWN`
+/// to the window under the pointer through its `+0xe8` slot:
+///
+/// - A Relationships card centres the view on its person when that person
+///   is on the lot (`0x528bbf`): [`Command::CentreOnRelation`].
+/// - A portrait is a plain button (`0x5189ca..0x518a38`), whose right
+///   press (`0x5e4bd6`, while the pointer is on it and it is enabled)
+///   tells the live panel `0x1b`; the panel finds the portrait's Sim and
+///   toggles the camera follow (`0x51b83d` → `0x51c4c3`):
+///   [`Command::ToggleFollow`].
+/// - Any other item of the panel takes the press and does nothing: every
+///   other button's `0x1b` is ignored by the panel's listener, and the
+///   control panel and the live panel swallow theirs (`+0xe8` `0x525be1`).
+///   That is [`Command::Refused`] without the error sound.
+/// - A help balloon hands the press on as a left press does
+///   ([`press_covers`]), and empty space is the host's: `None`.
 pub fn right_press(items: &[Item], point: [i32; 2]) -> Option<Command> {
-    let item = items.get(topmost(items, point)?)?;
-    match (&item.kind, &item.command) {
+    let Some(n) = pressed(items, point) else {
+        return press_covers(items, point).then_some(Command::Refused { error: false });
+    };
+    let item = &items[n];
+    Some(match (&item.kind, &item.command) {
         (Kind::Relation { relation, .. }, Some(Command::Help(Help::Relation(slot)))) => {
-            Some(Command::CentreOnRelation {
+            Command::CentreOnRelation {
                 slot: *slot,
                 guid: relation.guid,
-            })
+            }
         }
-        _ => None,
-    }
+        (Kind::Portrait { .. }, Some(Command::Select { sim })) => {
+            Command::ToggleFollow { sim: *sim }
+        }
+        _ => Command::Refused { error: false },
+    })
 }
 
 /// If the topmost press-taking item at `point` is an Options volume slider,
 /// returns its channel and bounding rectangle (for click-and-drag capture,
 /// `0x5f6245..0x5f6336`).
 pub fn slider_at(items: &[Item], point: [i32; 2]) -> Option<(VolumeChannel, Rect)> {
-    let item = items.get(topmost(items, point)?)?;
+    let item = items.get(pressed(items, point)?)?;
     match item.kind {
         Kind::Slider { channel, .. } => Some((channel, item.rect)),
         _ => None,
@@ -96,7 +134,7 @@ pub fn slider_rect(items: &[Item], channel: VolumeChannel) -> Option<Rect> {
 /// after switching from a pet to a human before redraw still opens the panel
 /// (`0x51c5a6` re-enables the button synchronously on selection).
 pub fn disabled_panel(items: &[Item], point: [i32; 2]) -> Option<Panel> {
-    let item = items.get(topmost(items, point)?)?;
+    let item = items.get(pressed(items, point)?)?;
     if item.command.is_some() {
         return None;
     }
@@ -134,13 +172,27 @@ pub fn check_press(command: Command, selected: Selected, residential: bool) -> C
     }
 }
 
-/// Whether the panel covers `point`, so a press there is the panel's and
-/// not the lot's.
+/// Whether the panel covers `point`: what the pointer is over, for hover,
+/// the Buy cursor and the camera. An open help balloon counts.
 pub fn covers(items: &[Item], point: [i32; 2]) -> bool {
+    items.iter().any(|i| covers_item(i, point))
+}
+
+/// Whether a press at `point` is the panel's and not the lot's: as
+/// [`covers`], but a help balloon takes no press. Its press handlers pass
+/// the press to the lot view, its parent, so a press on a balloon reaches
+/// the lot unless the panel lies under it (see [`press`]).
+pub fn press_covers(items: &[Item], point: [i32; 2]) -> bool {
+    items
+        .iter()
+        .any(|i| !i.is_balloon() && covers_item(i, point))
+}
+
+fn covers_item(i: &Item, point: [i32; 2]) -> bool {
     // Floating name/tooltip boxes let presses pass through to the lot.
     // `4918` (`kTallSubpanel`, 150 px) extends 50 px transparently above the
     // 100 px Buy strip; only its bottom `STRIP` pixels belong to the panel.
-    items.iter().any(|i| match i.kind {
+    match i.kind {
         Kind::OptionsTooltip(_) => false,
         Kind::Stretched(4918) => {
             let strip = Rect::new(
@@ -152,7 +204,7 @@ pub fn covers(items: &[Item], point: [i32; 2]) -> bool {
             strip.contains(point[0], point[1])
         }
         _ => i.rect.contains(point[0], point[1]),
-    })
+    }
 }
 
 /// Whether `point` lies inside the live-mode subpanel (`[gadget.x + 107..,
@@ -187,12 +239,12 @@ pub fn in_options_panel(items: &[Item], [x, y]: [i32; 2]) -> bool {
 }
 
 /// Whether `point` lies inside an open help balloon (`Kind::Balloon` or
-/// `Kind::OptionsBalloon`). A direct left press on the balloon
-/// (`0x66bd68 -> 0x5dd85f`) is absorbed without dismissing it.
+/// `Kind::OptionsBalloon`). The balloon takes no press of its own
+/// ([`press_covers`]).
 pub fn on_balloon(items: &[Item], [x, y]: [i32; 2]) -> bool {
-    items.iter().any(|i| {
-        matches!(i.kind, Kind::Balloon(_) | Kind::OptionsBalloon(_)) && i.rect.contains(x, y)
-    })
+    items
+        .iter()
+        .any(|i| i.is_balloon() && i.rect.contains(x, y))
 }
 
 /// The item under `point` that a press would act on, for hover changes.

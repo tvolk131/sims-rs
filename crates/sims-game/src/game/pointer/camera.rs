@@ -99,7 +99,9 @@ impl Game {
         moved || cleared_roof
     }
 
-    /// Whether the panel takes presses at `point`.
+    /// Whether the pointer is over the panel at `point`, for hover, the Buy
+    /// cursor and the camera: an open help balloon counts, although it
+    /// takes no press ([`Hud::takes_press`](crate::hud::Hud::takes_press)).
     pub fn over_panel(&self, point: [i32; 2]) -> bool {
         self.travel_splash.is_some()
             || self.coop_lobby.is_open()

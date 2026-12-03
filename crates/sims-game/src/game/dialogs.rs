@@ -627,37 +627,34 @@ impl Game {
     }
 
     /// A double-click at `point`: selects the word under it in the active
-    /// dialog's text field ([`Game::dialog_double_click`]), or on a family
-    /// portrait toggles the camera's follow of that person (the portrait's
-    /// message `0x1b`, sent by `0x5e4bd6`, at `0x51b83d` -> `0x51c4c3`).
-    /// The portrait must be the one the press just before it reached
-    /// ([`Game::press`]), so a press something in front took follows no
-    /// one. True if the frame changes.
+    /// dialog's text field ([`Game::dialog_double_click`]). Anywhere else
+    /// a double-click is a second left press, which the host has already
+    /// sent ([`Game::press`]): a button's double-click runs its left press
+    /// again (`0x5e4b9a`). A family portrait's follow is its right press
+    /// ([`Game::right_press`]), not a double-click. True if the frame
+    /// changes.
     pub fn double_click(&mut self, point: [i32; 2]) -> bool {
         if self.travel_splash.is_some() {
             return false;
         }
-        if self.dialog_double_click(point) {
-            return true;
-        }
-        if self.ui_modal_in_front() || self.hud.has_dialog() || self.hud.menu.is_some() {
-            return false;
-        }
-        match sims_ui::hud::portrait_at(self.hud.items(), point) {
-            Some((person, _)) if self.hud.pressed_portrait() == Some(person) => {
-                self.toggle_follow(person)
-            }
-            _ => false,
-        }
+        self.dialog_double_click(point)
     }
 
-    /// A right press at `point` that a Relationships card takes
-    /// (`0x528bbf`, the card's handler for `WM_RBUTTONDOWN`): the view
-    /// centres on the first person on the lot of the card's type
-    /// ([`Command::CentreOnRelation`]). `None` when nothing on the panel
-    /// takes the press, which is then the host's (the camera drag): no
-    /// card is there, something is drawn over it, or a modal, pie menu,
-    /// co-op window, cheat console or travel splash is up.
+    /// A right press at `point` that the panel takes ([`Hud::right_press`]):
+    ///
+    /// - A Relationships card centres the view on the first person on the
+    ///   lot of the card's type (`0x528bbf`, [`Command::CentreOnRelation`]).
+    /// - A family portrait toggles the camera's follow of its Sim (`0x1b`
+    ///   from `0x5e4bd6`, `0x51b83d` → `0x51c4c3`, [`Command::ToggleFollow`]).
+    /// - An action icon cancels its action as a left press does
+    ///   (`0x4cb406`).
+    /// - Anything else on the panel takes the press and does nothing
+    ///   (`0x525be1`).
+    ///
+    /// A press the panel takes starts no camera drag. `None` when it is
+    /// the host's: the lot, a help balloon (which hands the press to the
+    /// lot view), or a modal, pie menu, co-op window, cheat console or
+    /// travel splash up.
     pub fn right_press(&mut self, point: [i32; 2]) -> Option<Outcome> {
         if self.travel_splash.is_some()
             || self.ui_modal_in_front()
@@ -671,10 +668,24 @@ impl Game {
         {
             return None;
         }
+        let help_open =
+            |hud: &Hud| hud.controls.help.is_some() || hud.controls.options.help.is_some();
+        let had_help = help_open(&self.hud);
         let command = self
             .hud
             .right_press(point, self.lot.world(), self.lot.residential())?;
-        Some(self.command(command, None))
+        let outcome = match command {
+            // A taken press changes nothing, unless it shut a balloon (an
+            // action icon's press does, as its left press does).
+            Command::Refused { .. } => Outcome {
+                redraw: had_help && !help_open(&self.hud),
+                ..Outcome::default()
+            },
+            command => self.command(command, None),
+        };
+        let sounds = self.hud.take_sounds();
+        self.keep_sounds(sounds);
+        Some(outcome)
     }
 
     /// Drops an armed portrait tip while a modal in front of the panel
@@ -690,13 +701,6 @@ impl Game {
             self.hud.cancel_portrait_tip();
         }
         blocked
-    }
-
-    /// Forgets the portrait the last press reached, for a host whose press
-    /// may not reach the lot at all (a shell window in front): only a
-    /// press that does names one for [`Game::double_click`].
-    pub fn forget_pressed_portrait(&mut self) {
-        self.hud.forget_pressed_portrait();
     }
 
     /// Makes a portrait tip armed by a press due at the next draw, as if
