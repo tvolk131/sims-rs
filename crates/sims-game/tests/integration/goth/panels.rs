@@ -388,8 +388,8 @@ fn the_sign_opens_and_closes_its_help_balloon() {
     game.press(centre(sign));
     assert_eq!(whooshes(&mut game), 1);
     game.render();
-    assert!(sims_ui::hud::covers(game.panel(), [300, 400]));
-    assert!(!sims_ui::hud::press_covers(game.panel(), [300, 400]));
+    assert!(sims_ui::hud::on_balloon(game.panel(), [300, 400]));
+    assert!(!sims_ui::hud::covers(game.panel(), [300, 400]));
     game.press([300, 400]);
     assert_eq!(whooshes(&mut game), 1);
     game.render();

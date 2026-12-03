@@ -100,8 +100,10 @@ impl Game {
     }
 
     /// Whether the pointer is over the panel at `point`, for hover, the Buy
-    /// cursor and the camera: an open help balloon counts, although it
-    /// takes no press ([`Hud::takes_press`](crate::hud::Hud::takes_press)).
+    /// cursor and the camera. An open help balloon over the lot does not
+    /// count: its mouse move (`0x5dd948`) goes on to the lot view, whose
+    /// tool follows the pointer there (`0x4d2044`), as its presses do
+    /// ([`Hud::covers`](crate::hud::Hud::covers)).
     pub fn over_panel(&self, point: [i32; 2]) -> bool {
         self.travel_splash.is_some()
             || self.coop_lobby.is_open()

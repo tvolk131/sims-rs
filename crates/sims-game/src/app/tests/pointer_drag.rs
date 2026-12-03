@@ -677,7 +677,7 @@ fn host_right_press_on_the_panel_starts_no_drag_and_on_a_portrait_follows() {
         .step_by(3)
         .flat_map(|y| (0..800).step_by(3).map(move |x| [x, y]))
         .find(|&at| {
-            sims_ui::hud::press_covers(&items, at)
+            sims_ui::hud::covers(&items, at)
                 && sims_ui::hud::press(&items, at).is_none()
                 && sims_ui::hud::portrait_at(&items, at).is_none()
         })
@@ -729,7 +729,149 @@ fn host_right_press_on_the_panel_starts_no_drag_and_on_a_portrait_follows() {
                 .step_by(4)
                 .map(move |x| [x, y])
         })
-        .find(|&at| !sims_ui::hud::press_covers(&items, at))
+        .find(|&at| !sims_ui::hud::covers(&items, at))
         .expect("part of the balloon is over the lot");
     assert!(right_press(&mut app, on_balloon));
+}
+
+/// Shows the open pack's phone's non-modal dialog (`0x4f6c0e`) and draws
+/// it.
+fn show_non_modal_dialog(game: &mut Game) {
+    let phone = *game
+        .lot()
+        .world()
+        .objects
+        .iter()
+        .find(|(_, o)| o.guid == 0x7F00_0030)
+        .expect("open-pack phone object")
+        .0;
+    let saved = game.save().expect("save");
+    let body = saved.world().encode();
+    let encoded = saved.encode();
+    let tail = encoded[8..]
+        .strip_prefix(body.as_slice())
+        .expect("world first");
+    let mut world = saved.world().clone();
+    if let Some(obj) = world.objects.get_mut(&phone) {
+        obj.set_flags(1, false);
+    }
+    world.dialogs.records.push(sims_sim::Dialog {
+        caller: phone,
+        operands: [0, 0, 2, 0, 0, 1, 0, 0x80],
+        status: 1,
+    });
+    let mut rebuilt = encoded[..8].to_vec();
+    rebuilt.extend_from_slice(&world.encode());
+    rebuilt.extend_from_slice(tail);
+    game.restore(sims_vm::boot::save::Saved::decode(&rebuilt).expect("decode"))
+        .expect("restore");
+    game.advance_while(1_000_000, 0, |_| true);
+    game.render();
+    assert!(
+        game.dialog().is_some() && !game.has_dialog(),
+        "a non-modal dialog"
+    );
+}
+
+/// 1.91's Buy and Build catalogs and the Options panel are children of the
+/// control panel (`0x509ef2`, `0x509d96`, `0x509f91`) and keep the base
+/// `+0xe8` (`0x5dd89e`), so their right press ends at the control panel,
+/// which swallows it (`0x525be1`). A non-modal dialog is a child of the lot
+/// view (`0x4f6c0e`): its dismiss box takes the press (`0x5e4bd6`), the
+/// rest hands it to the lot view, which drags. A modal dialog is the
+/// root's (DoModal `0x5dab4b` with no parent), so no right press reaches
+/// the lot while it is up.
+///
+/// This covers the catalogs as they lie on the visible strip (the widgets
+/// and Build subtools of the expanded panel): each is on the strip's
+/// backing, which takes the press on its own, so the catalog-specific
+/// check in `Hud::right_press` is not what decides here. The dispose
+/// target, shown only while something is held over it, is not pressed.
+#[test]
+fn host_right_press_on_the_catalogs_and_a_dismiss_box_starts_no_drag() {
+    let (mut app, size) = open_pack_standalone_app();
+    let right_press = |app: &mut App, at: [i32; 2]| {
+        app.handle_cursor_moved(pt_pos(at), Some(size));
+        assert!(!app.handle_mouse_input(MouseButton::Right, ElementState::Pressed, Some(size)));
+        let dragging = app.drag.is_some();
+        assert_eq!(
+            dragging,
+            app.session.game().expect("lot").camera_dragging(),
+            "{at:?}"
+        );
+        app.handle_mouse_input(MouseButton::Right, ElementState::Released, Some(size));
+        dragging
+    };
+    let centre = |r: sims_ui::frame::Rect| [r.x + r.width / 2, r.y + r.height / 2];
+    assert!(app.session.game().expect("lot").panel_expanded());
+
+    // The Buy catalog.
+    let game = app.session.game_mut().expect("lot");
+    game.set_mode(Mode::Buy);
+    game.render();
+    let widgets: Vec<_> = game
+        .buy_layout()
+        .widgets
+        .iter()
+        .map(|w| centre(w.rect))
+        .collect();
+    assert!(!widgets.is_empty(), "the Buy catalog is laid out");
+    // Each lies on the strip, whose backing takes a right press too.
+    assert!(
+        (widgets.iter()).all(|&at| sims_ui::hud::covers(game.panel(), at)),
+        "the Buy catalog on the strip"
+    );
+    for at in widgets {
+        assert!(!right_press(&mut app, at), "Buy catalog {at:?}");
+    }
+    assert!(
+        right_press(&mut app, [400, 100]),
+        "the lot drags in Buy mode"
+    );
+
+    // The Build catalog.
+    let game = app.session.game_mut().expect("lot");
+    game.set_mode(Mode::Build);
+    // The Terrain tool shows its subtools on the strip.
+    game.select_build_tool(sims_ui::command::BuildTool::Terrain);
+    game.render();
+    let layout = game.build_layout();
+    assert!(!layout.subtools.is_empty(), "the Terrain subtools shown");
+    let widgets: Vec<_> = (layout.widgets.iter().map(|w| centre(w.rect)))
+        .chain(layout.subtools.iter().map(|w| centre(w.rect)))
+        .collect();
+    // Each lies on the strip, whose backing takes a right press too.
+    assert!(
+        (widgets.iter()).all(|&at| sims_ui::hud::covers(game.panel(), at)),
+        "the Build catalog on the strip"
+    );
+    for at in widgets {
+        assert!(!right_press(&mut app, at), "Build catalog {at:?}");
+    }
+    assert!(
+        right_press(&mut app, [400, 100]),
+        "the lot drags in Build mode"
+    );
+
+    // A non-modal dialog: its dismiss box takes the press; its body is the
+    // lot's.
+    let game = app.session.game_mut().expect("lot");
+    game.set_mode(Mode::Live);
+    show_non_modal_dialog(game);
+    let layout = game.dialog().cloned().expect("the dialog's layout");
+    let [dismiss] = layout.buttons[..] else {
+        panic!("a non-modal dialog has one button, its dismiss box");
+    };
+    assert!(!right_press(&mut app, centre(dismiss)), "the dismiss box");
+    let body = [layout.rect.x + 4, layout.rect.y + layout.rect.height - 4];
+    assert!(right_press(&mut app, body), "the dialog's body");
+    assert!(app.session.game().expect("lot").dialog().is_some());
+
+    // A modal dialog: no right press reaches the lot, on it or off it.
+    let game = app.session.game_mut().expect("lot");
+    game.show_notice("Notice", "Modal");
+    game.render();
+    let layout = game.dialog().cloned().expect("the modal's layout");
+    assert!(!right_press(&mut app, centre(layout.rect)), "the modal");
+    assert!(!right_press(&mut app, [5, 5]), "the lot behind the modal");
 }

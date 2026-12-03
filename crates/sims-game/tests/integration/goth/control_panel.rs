@@ -1025,8 +1025,9 @@ fn report_card_superstar_panel_and_help_balloons() {
         .expect("Fame balloon")
         .rect;
     let _ = hud.take_sounds();
-    assert!(hud.covers(center(balloon_rect)));
-    assert!(!hud.takes_press(center(balloon_rect)));
+    // The balloon takes no press or move of its own: the lot's.
+    assert!(sims_ui::hud::on_balloon(hud.items(), center(balloon_rect)));
+    assert!(!hud.covers(center(balloon_rect)));
     assert_eq!(hud.controls.help, Some(Help::FameLevel(4)));
     assert!(hud.hover(center(balloon_rect)));
     assert_eq!(hud.controls.help, None);

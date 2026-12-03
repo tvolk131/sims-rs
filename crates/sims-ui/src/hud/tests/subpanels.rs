@@ -763,8 +763,10 @@ fn pressing_the_sign_opens_its_balloon_over_the_panel() {
     let last = items.last().unwrap();
     assert!(matches!(last.kind, Kind::Balloon(_)));
     assert_eq!(last.rect, Rect::new(241, 373, 559, 127));
-    // It takes presses over the lot, and asks for nothing.
-    assert!(covers(&items, [300, 400]));
+    // It takes no press or move over the lot (the lot view's), and asks
+    // for nothing.
+    assert!(on_balloon(&items, [300, 400]));
+    assert!(!covers(&items, [300, 400]));
     assert_eq!(press(&items, [300, 400]), None);
     draw(
         &mut Frame::new(800, 600, [0; 3]),

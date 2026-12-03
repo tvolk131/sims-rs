@@ -248,6 +248,7 @@ impl Hud {
             synced_character_names: std::collections::BTreeMap::new(),
             message_names_key: (0, std::collections::BTreeMap::new()),
             dialog: None,
+            dialog_view_size: None,
             dragging_slider: None,
             pressed_options_action: None,
             pressed_saves_button: false,

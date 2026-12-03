@@ -38,12 +38,15 @@ impl Item {
     }
 }
 
-/// The topmost item at `point` that takes presses, balloons included: what
-/// the pointer is over, for hover.
+/// The topmost item at `point` that takes presses: what the pointer is
+/// over, for hover. A help balloon is skipped, as for a press
+/// ([`pressed`]): its mouse move (`+0xfc` `0x5dd948`) goes on to the lot
+/// view as its presses do, and where the panel lies under it the panel is
+/// hit first.
 fn topmost(items: &[Item], [x, y]: [i32; 2]) -> Option<usize> {
     items
         .iter()
-        .rposition(|i| i.takes_presses() && i.rect.contains(x, y))
+        .rposition(|i| i.takes_presses() && !i.is_balloon() && i.rect.contains(x, y))
 }
 
 /// The topmost item at `point` that a left or right press reaches. A help
@@ -62,7 +65,7 @@ fn pressed(items: &[Item], [x, y]: [i32; 2]) -> Option<usize> {
 
 /// What a press at `point` asks for: the command of the topmost item
 /// there, if it has one. An item drawn over a button hides it; a help
-/// balloon does not, since it takes no press (see [`press_covers`]). Pressing
+/// balloon does not, since it takes no press (see [`covers`]). Pressing
 /// a [`Kind::Slider`] maps `point[0]` to its volume step `0..=10`
 /// (`0x5f633d..0x5f640b`).
 pub fn press(items: &[Item], point: [i32; 2]) -> Option<Command> {
@@ -89,10 +92,10 @@ pub fn press(items: &[Item], point: [i32; 2]) -> Option<Command> {
 ///   control panel and the live panel swallow theirs (`+0xe8` `0x525be1`).
 ///   That is [`Command::Refused`] without the error sound.
 /// - A help balloon hands the press on as a left press does
-///   ([`press_covers`]), and empty space is the host's: `None`.
+///   ([`covers`]), and empty space is the host's: `None`.
 pub fn right_press(items: &[Item], point: [i32; 2]) -> Option<Command> {
     let Some(n) = pressed(items, point) else {
-        return press_covers(items, point).then_some(Command::Refused { error: false });
+        return covers(items, point).then_some(Command::Refused { error: false });
     };
     let item = &items[n];
     Some(match (&item.kind, &item.command) {
@@ -172,17 +175,18 @@ pub fn check_press(command: Command, selected: Selected, residential: bool) -> C
     }
 }
 
-/// Whether the panel covers `point`: what the pointer is over, for hover,
-/// the Buy cursor and the camera. An open help balloon counts.
+/// Whether the panel covers `point`: whether a press, a release or a move
+/// of the pointer there is the panel's and not the lot's, for presses,
+/// hover, the Buy cursor and the camera. An open help balloon does not
+/// count. `cWinHelpBalloon` (vtable `0x66bc84`, `cWinLivePopup` by its
+/// RTTI) keeps every pointer handler of the base window, and each hands
+/// the event to its parent, the lot view, with the point moved into the
+/// parent's frame: the presses (`+0xe4` `0x5dd85f`, `+0xe8` `0x5dd89e`),
+/// the releases (`+0xf4` `0x5dd8e6`, `+0xf8` `0x5dd917`) and the move
+/// (`+0xfc` `0x5dd948`, on to the lot view's `0x4d2044` and its tool).
+/// So the pointer over a balloon is over the lot, unless the panel lies
+/// under it (see [`press`]).
 pub fn covers(items: &[Item], point: [i32; 2]) -> bool {
-    items.iter().any(|i| covers_item(i, point))
-}
-
-/// Whether a press at `point` is the panel's and not the lot's: as
-/// [`covers`], but a help balloon takes no press. Its press handlers pass
-/// the press to the lot view, its parent, so a press on a balloon reaches
-/// the lot unless the panel lies under it (see [`press`]).
-pub fn press_covers(items: &[Item], point: [i32; 2]) -> bool {
     items
         .iter()
         .any(|i| !i.is_balloon() && covers_item(i, point))
@@ -240,7 +244,7 @@ pub fn in_options_panel(items: &[Item], [x, y]: [i32; 2]) -> bool {
 
 /// Whether `point` lies inside an open help balloon (`Kind::Balloon` or
 /// `Kind::OptionsBalloon`). The balloon takes no press of its own
-/// ([`press_covers`]).
+/// ([`covers`]).
 pub fn on_balloon(items: &[Item], [x, y]: [i32; 2]) -> bool {
     items
         .iter()

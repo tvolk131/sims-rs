@@ -731,9 +731,10 @@ fn report_card_superstar_and_subpanel_help_balloons_match_disassembly() {
     let _ = Text::default();
 }
 
-/// A help balloon takes no press of its own (`cWinHelpBalloon` keeps the
-/// base window's `+0xe4` `0x5dd85f` and `+0xe8` `0x5dd89e`, which hand the
-/// press to the lot view, its parent). Where the panel lies under it, the
+/// A help balloon takes no press, release or move of its own
+/// (`cWinHelpBalloon` keeps the base window's `+0xe4` `0x5dd85f`, `+0xe8`
+/// `0x5dd89e` and `+0xfc` `0x5dd948`, which hand them to the lot view, its
+/// parent). Where the panel lies under it, the
 /// press is the panel's (the lot view lists the control panel ahead of the
 /// balloons). A right press on a portrait asks to toggle the follow
 /// (`0x5e4bd6` -> `0x1b` -> `0x51c4c3`); on any other part of the panel it
@@ -782,14 +783,13 @@ fn a_balloon_takes_no_press_and_the_panel_takes_right_presses() {
     let above = [balloon.x + 5, balloon.y + 1];
     let over_panel = [balloon.x + 5, back.y + 1];
     assert!(on_balloon(&items, above) && on_balloon(&items, over_panel));
-    // Above the panel the balloon is over the lot: the pointer is over
-    // the panel's balloon, but a press there is the lot's.
-    assert!(covers(&items, above));
-    assert!(!press_covers(&items, above));
+    // Above the panel the balloon is over the lot: a press, a release or
+    // a move of the pointer there is the lot's.
+    assert!(!covers(&items, above));
     assert_eq!(press(&items, above), None);
     assert_eq!(right_press(&items, above), None);
     // Over the panel, the panel takes both presses.
-    assert!(press_covers(&items, over_panel));
+    assert!(covers(&items, over_panel));
     assert_eq!(press(&items, over_panel), None);
     assert_eq!(
         right_press(&items, over_panel),
@@ -800,6 +800,10 @@ fn a_balloon_takes_no_press_and_the_panel_takes_right_presses() {
     stacked.last_mut().expect("the balloon").rect = button;
     let on_button = [button.x + 1, button.y + 1];
     assert_eq!(press(&stacked, on_button), Some(Command::TogglePanel));
+    // Nor from the pointer: the button under it is the one hovered, and
+    // the balloon over the lot is not the panel's to hover.
+    assert_eq!(hovered(&stacked, Some(on_button)), Some(2));
+    assert_eq!(hovered(&items, Some(above)), None);
     // A right press on a portrait toggles the follow; on a button it is
     // taken and does nothing; off the panel it is the host's.
     assert_eq!(
@@ -811,5 +815,5 @@ fn a_balloon_takes_no_press_and_the_panel_takes_right_presses() {
         Some(Command::Refused { error: false })
     );
     assert_eq!(right_press(&items, [5, 5]), None);
-    assert!(!press_covers(&items, [5, 5]));
+    assert!(!covers(&items, [5, 5]));
 }
