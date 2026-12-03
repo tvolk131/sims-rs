@@ -18,6 +18,7 @@ mod edits_and_catalog;
 mod host_191_followups;
 mod hotkeys;
 mod interface_pass;
+mod language_and_next_sim;
 mod pause_refresh;
 mod pie_keys;
 mod pip;

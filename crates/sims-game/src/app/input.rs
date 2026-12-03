@@ -37,9 +37,10 @@ pub(super) fn entry_clipboard_key(key: &Key, shift: bool, ctrl: bool) -> Option<
 /// (0x48de7f, 0x48de94), so a key held down, or pressed while another is
 /// held (Shift for `N`), does nothing. The port counts the keys that reach
 /// the lot ([`App::count_lot_key`]: not those a dialog, overlay or open pie
-/// takes), sets the count to 0 on any key up, and starts again when the
-/// window loses the focus, which lets go of every key, and with each lot
-/// (the lot's constructor zeroes it, 0x4cff21).
+/// takes), sets the count to 0 on any key up but one an open pie takes
+/// ([`App::release_lot_key`]), and starts again when the window loses the
+/// focus, which lets go of every key, and with each lot (the lot's
+/// constructor zeroes it, 0x4cff21).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) struct KeyDowns(u32);
 
@@ -67,41 +68,45 @@ const DOUBLE_CLICK_DISTANCE_SQ: i32 = 16;
 impl App {
     /// A key down reaches the lot window, whose `OnKeyDown` counts it
     /// (0x4d12e1), repeats too: only on a lot, and not while a pie menu
-    /// is open, which has the keyboard (0x51ba1c).
+    /// has the keyboard ([`pie_has_the_keyboard`]).
     pub(super) fn count_lot_key(&mut self) {
         if self
             .session
             .game()
-            .is_some_and(|game| game.menu().is_none())
+            .is_some_and(|game| !pie_has_the_keyboard(game))
         {
             self.key_downs.press();
         }
     }
 
+    /// A key went up: the lot window's `OnKeyUp` sets the count to 0
+    /// (0x4d18b8), but not while a pie menu has the keyboard, whose own
+    /// key up (the base window's, 0x5dd841) goes only to the root window.
+    pub(super) fn release_lot_key(&mut self) {
+        if !self.session.game().is_some_and(pie_has_the_keyboard) {
+            self.key_downs.release();
+        }
+    }
+
     pub(super) fn key(&mut self, logical_key: &Key, physical_key: PhysicalKey, repeat: bool) {
-        // An open pie menu takes Tab and Space before the lot's hotkeys
-        // (`0x51ba1c`; Escape reaches it through `Game::escape_lot`).
-        if let Some(key) = pie_menu_key(logical_key, self.alt_held)
-            && let Some(game) = self.session.game_mut()
-            && game.menu().is_some()
+        // An open pie menu has the keyboard ([`pie_has_the_keyboard`]):
+        // Tab and Space are its own (`0x51ba1c`; Escape reaches it through
+        // `Game::escape_lot`), and every other key stops there, so no lot
+        // hotkey runs and nothing is counted.
+        if let Some(game) = self.session.game_mut()
+            && pie_has_the_keyboard(game)
         {
             // A held key's repeats are used up without paging or cycling
-            // again, and never fall through to the floor or Sim hotkeys.
-            let outcome = if repeat { None } else { game.pie_key(key) };
-            if let Some(outcome) = outcome {
+            // again.
+            if !repeat
+                && let Some(key) = pie_menu_key(logical_key, self.alt_held)
+                && let Some(outcome) = game.pie_key(key)
+            {
                 self.changed(outcome.redraw, true);
                 self.move_pointer();
             }
-            if repeat || outcome.is_some() {
-                return;
-            }
+            return;
         }
-        // With a pie open the lot's tool gets no key: Space and `n` are
-        // the pie's (0x51ba1c), and nothing is counted.
-        let pie_open = self
-            .session
-            .game()
-            .is_some_and(|game| game.menu().is_some());
         self.count_lot_key();
         let Some(action) = classify_lot_hotkey(
             logical_key,
@@ -140,12 +145,12 @@ impl App {
                 }
             }
             LotHotkey::NextSim => {
-                if !pie_open && self.key_downs.first() && game.select_next_sim() {
+                if self.key_downs.first() && game.select_next_sim() {
                     self.changed(true, true);
                 }
             }
             LotHotkey::NextSimInPlace => {
-                if !pie_open && self.key_downs.first() && game.select_next_sim_in_place() {
+                if self.key_downs.first() && game.select_next_sim_in_place() {
                     self.changed(true, true);
                 }
             }
@@ -514,6 +519,38 @@ impl App {
     }
 }
 
+/// Whether an open pie menu has the keyboard, as it has in 1.91 while
+/// the picker runs it modally.
+///
+/// The window manager's modal loop (`0x5dab4b`) makes the menu window
+/// its key window (`[0x6fe944]+0x24`, set at `0x5dac19`) and pumps
+/// Windows messages itself (`0x5dac26`..`0x5dac70`), with no accelerator
+/// table. The window procedure hands every key down, key up and
+/// character to the manager (`0x5d6f87`..`0x5d6fe9`), which gives keys
+/// (kinds 4 to 6) to that window only (`0x5da97f`..`0x5da99c`):
+///
+/// - Key down: the menu's `OnKeyDown` (`0x5eb332`, vtable `0x674b54`
+///   `+0xdc`) sends the key to its owner, the Live panel, as message
+///   `0x12` (Escape as `0x10`), and returns false without passing it to
+///   a parent. The panel (`0x51b7f6` → `0x51ba1c`) answers Tab, Escape
+///   and Space, sends `0xd8` for `Z` and F11 (`0x5a`, `0x7a`), and
+///   swallows the rest (`0x51c4b0`). A false return goes to
+///   `DefWindowProc` (`0x5d6ff6`), not to another window.
+/// - Character: the menu's `OnChar` (`0x5eb2de`) sends it to the owner
+///   as `0x11`, which the panel ignores, then to its parent, the root
+///   window the modal loop added it to (`0x5dabe2`; the root's `OnChar`
+///   is the base window's, `0x5dd809`, with no parent to go on to).
+///
+/// So neither the lot window's `OnKeyDown` (`0x4d12b1`: modes, F-keys,
+/// Tab, Enter, Escape, arrows), its `OnChar` (`0x4d0ef0`: the Live tool's
+/// keys and the lot's character keys) nor its `OnKeyUp` (`0x4d18aa`)
+/// runs, and the root window's `OnKeyDown` (`0x5d7ac3`: the cheat
+/// console), reached only through the lot's (`0x4d18a0`), does not
+/// either.
+pub(super) fn pie_has_the_keyboard(game: &Game) -> bool {
+    game.menu().is_some()
+}
+
 /// Active modal / text-input focus snapshot captured at the top of
 /// `WindowEvent::KeyboardInput` and shared across early global toggles
 /// (`F6`/`Ctrl+M`, `Ctrl+Shift+C`) and Lot-mode hotkey dispatch.
@@ -531,6 +568,8 @@ pub(super) struct KeyboardFocus {
     pub(super) has_dialog: bool,
     pub(super) has_non_modal_entry: bool,
     pub(super) create_family: bool,
+    /// A pie menu has the keyboard ([`pie_has_the_keyboard`]).
+    pub(super) pie_open: bool,
 }
 
 /// Whether `F6` / `Ctrl+M` may toggle the Co-op Lobby without stealing input
@@ -549,9 +588,13 @@ pub(super) fn coop_toggle_allowed(focus: KeyboardFocus) -> bool {
         && (focus.coop_lobby_open || !focus.has_dialog)
 }
 
-/// Whether `Ctrl+Shift+C` may toggle the Cheat Console.
+/// Whether `Ctrl+Shift+C` may toggle the Cheat Console: not to open it
+/// while a pie menu has the keyboard, which keeps keys from the root
+/// window's `OnKeyDown` (`0x5d7ac3`). An open console has the keyboard
+/// before the pie (it takes the keys first), so it still closes.
 pub(super) fn cheat_toggle_allowed(focus: KeyboardFocus) -> bool {
-    !focus.save_manager_open
+    (focus.cheat_console_open || !focus.pie_open)
+        && !focus.save_manager_open
         && !focus.album_open
         && !focus.travel_dialog_open
         && !focus.shop_open

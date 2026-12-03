@@ -322,11 +322,18 @@ impl Hud {
     }
 
     /// The game's language byte (`[[0x6e48bc]+0x64]`): US English, the
-    /// only language the port loads. The panel's personality rows take
-    /// it (`sims_ui::hud::personality_lift`), which `sims-ui`'s draw does
-    /// not yet read from the host.
+    /// only language the port loads. Each draw hands it to `sims-ui` as
+    /// `Controls::language`, which the panel's personality rows read
+    /// (`sims_ui::hud::personality_lift`, `0x5213aa`).
     pub fn language(&self) -> u8 {
         self.language
+    }
+
+    /// Sets the game's language byte, for tests: the port loads only US
+    /// English.
+    #[cfg(test)]
+    pub(crate) fn set_language(&mut self, language: u8) {
+        self.language = language;
     }
 
     /// The live panel's selection hook (`0x51c5a6`), run once per frame

@@ -1106,20 +1106,21 @@ impl Game {
 
     /// The open pie's Space (`0x51ba53`..`0x51ba5d` → `0x445501`, with
     /// no check of its own): the next resident after the selected one,
-    /// in the panel's order, selected (in co-op, the selection sent) as
-    /// [`Game::select`] does. The Sim selected, or `None` when the lot
-    /// has no residents. A next Sim that is already the selected one is
-    /// left alone, as `0x445501`'s select (`0x445449`) returns at once
-    /// when the selected person is its target (`0x445460`..`0x445465`):
-    /// no centring, no click.
+    /// in the panel's order, selected (in co-op, the selection sent)
+    /// through [`Game::step_next_sim`], as the Live tool's Space does.
+    /// The Sim chosen, or `None` when there is no next resident. A next
+    /// Sim that is already the selected one is left alone, as
+    /// `0x445501`'s select (`0x445449`) returns at once when the selected
+    /// person is its target (`0x445460`..`0x445465`). A select the lot
+    /// refuses still returns the Sim chosen; the note says why.
+    ///
+    /// No click: neither `0x445501` nor the answer that follows
+    /// (`0x51ba62`..`0x51bae0` → `0x5eb762`; the picker's −2,
+    /// `0x48dc0d` → `0x48dce2`) plays one. `UI_click` (`0x6c7b64`) is
+    /// played by a click's select only (`0x4cf9c4`, at `0x4cfa51`).
     pub(in crate::game) fn cycle_next_sim(&mut self) -> Option<u16> {
         let next = self.next_resident()?;
-        if self.local_selected_sim() == Some(next) {
-            return Some(next);
-        }
-        self.close_menu();
-        self.select(next);
-        self.save_selected_sign();
+        let _ = self.step_next_sim();
         self.flush_hud_sounds();
         Some(next)
     }
