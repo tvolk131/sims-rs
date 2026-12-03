@@ -3,7 +3,7 @@
 use super::*;
 use sims_render::{Focus, Walls, Zoom};
 
-/// Bridges a [`crate::Game`] into a [`Mixer`] (or [`crate::output::Output`]):
+/// Bridges a [`crate::Game`] into a [`Mixer`] (or `crate::output::Output`):
 /// sends object sources, live-mode entry ([`enter_live`]), live-mode
 /// pause/unpause ([`pause_event`], `0x4ce5c5` / `0x4ce5d9`), window
 /// focus changes ([`Input::Active`], kind 25 at `0x4f7608` → `0x4f76d5`,
