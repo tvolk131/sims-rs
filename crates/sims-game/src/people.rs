@@ -618,7 +618,7 @@ impl People {
     /// which holds the lot `lot` and those people drawn with `camera`;
     /// `lot_depth` is the static lot's depth from before the people and
     /// moving sprites; `restore_generation` is the game's
-    /// ([`CensorRandom`]). Pushes the rectangles it changed onto `rects`.
+    /// (`CensorRandom`). Pushes the rectangles it changed onto `rects`.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_censor(
         &mut self,

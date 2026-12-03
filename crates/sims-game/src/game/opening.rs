@@ -814,7 +814,7 @@ impl Game {
     }
 
     /// Builds the HUD family map (`$Family` / `$FamilyAssets:N` and `0x4e9af8`
-    /// Relationships card surnames) from a REDB [`StoredNeighborhood`].
+    /// Relationships card surnames) from a REDB [`StoredNeighborhood`](sims_sim::neighborhood_store::StoredNeighborhood).
     pub(crate) fn families_from_stored(
         stored: &sims_sim::neighborhood_store::StoredNeighborhood,
     ) -> BTreeMap<i32, sims_ui::dialog::FamilyInfo> {

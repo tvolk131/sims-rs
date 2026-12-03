@@ -221,7 +221,7 @@ pub(super) struct ActiveCoop {
     /// or host ingress drop (`NodeEvent::CommandDropped`), in FIFO order.
     pub(super) pending_local_pauses: VecDeque<PendingLocalPause>,
     /// Coalesced focus-driven pause goal, kept cancellable on hosts until the
-    /// batch builder actually stamps it into a [`TickBatch`].
+    /// batch builder actually stamps it into a [`TickBatch`](sims_net::TickBatch).
     pub(super) focus_goal: FocusPauseGoal,
     /// Last known window focus state (`true` = focused, `false` = blurred).
     pub(super) window_focused: bool,

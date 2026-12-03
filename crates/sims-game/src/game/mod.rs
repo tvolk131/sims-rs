@@ -545,7 +545,7 @@ pub struct Game {
     /// Fallback lot depth buffer used only when `lot_depth_from_cache` is
     /// false (uncached/zero-area canvas or after `clear_lot_cache()`). On
     /// normal cached draws, [`Game::under`] borrows `&[u16]` directly from
-    /// [`LotCache::last_lot_depth`] with zero per-frame copy.
+    /// [`LotCache::last_lot_depth`](sims_render::LotCache::last_lot_depth) with zero per-frame copy.
     lot_depth: Vec<u16>,
     lot_depth_from_cache: bool,
     people_ids: sims_render::Ids,

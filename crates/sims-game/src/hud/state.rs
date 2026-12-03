@@ -146,7 +146,7 @@ pub struct Hud {
     pub art: Art,
     pub(super) faces: Faces,
     /// Boot-time faces/names snapshot, restored before re-applying saved
-    /// runtime character names on [`Game::restore`].
+    /// runtime character names on [`Game::restore`](crate::Game::restore).
     pub(super) boot_faces: Faces,
     /// The catalog pictures of the object types the queue has shown.
     pub(super) thumbnails: Thumbnails,
@@ -315,7 +315,7 @@ pub struct Hud {
     /// world.
     pub(super) needs_trend_pass_updated: Option<PreparedNeedsPass>,
     /// One-shot flag set before an internal redraw within the same
-    /// [`Game::render`] call so the second draw reuses the first draw's
+    /// [`Game::render`](crate::Game::render) call so the second draw reuses the first draw's
     /// arrows, latched meters, and interface clock without re-sampling or
     /// double-ticking.
     pub(super) needs_trend_reuse_redraw: bool,

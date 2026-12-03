@@ -1270,7 +1270,7 @@ impl Game {
     }
 
     /// Whether the upper floor can be shown now: the floor-up button's
-    /// enabled state ([`crate::hud::floor_up_enabled`]).
+    /// enabled state (`crate::hud::floor_up_enabled`).
     pub fn floor_up_enabled(&self) -> bool {
         crate::hud::floor_up_enabled(self.hud.controls.mode, self.lot.world())
     }

@@ -353,7 +353,7 @@ impl Hud {
     ///
     /// The original also writes the sign when a Relationships card balloon
     /// opens or refreshes (`0x528c9c`), handled by [`Hud::relation_sign_to_save`]
-    /// and [`Hud::take_pressed_relation_sign`].
+    /// and `Hud::take_pressed_relation_sign`.
     pub fn sign_to_save(&mut self, world: &World) -> Option<(u16, i16)> {
         if self.do_modal_held() {
             return None;
@@ -491,7 +491,7 @@ impl Hud {
     }
 
     /// Marks the next `step_needs_trend` inside an internal redraw of the same
-    /// [`Game::render`] call to reuse the first draw's arrows, latched meters,
+    /// [`Game::render`](crate::Game::render) call to reuse the first draw's arrows, latched meters,
     /// and interface clock instead of re-sampling the post-tick world.
     pub(crate) fn reuse_needs_trend_for_redraw(&mut self) {
         self.needs_trend_reuse_redraw = true;

@@ -130,7 +130,7 @@ pub(crate) fn raw_tile_corners(
 }
 
 /// A view tile's four corner terrain heights as `0x4a9c50` and `0x4a9dc7`
-/// read them: [`raw_tile_corners`] on the lot's inner tiles
+/// read them: `raw_tile_corners` on the lot's inner tiles
 /// (`min_x + 1..=max_x - 1`, `min_y + 1..=max_y - 1`), and `[0; 4]` on
 /// the border or off the lot.
 pub fn tile_corners(lot: &sims_render::Lot, camera: &Camera, view_tile: [i32; 2]) -> [i32; 4] {

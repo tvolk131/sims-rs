@@ -87,7 +87,7 @@ pub fn js_string_html_escape(input: &str) -> String {
 /// - strips path separators, dots, NULs, and control characters,
 /// - avoids reserved Windows device names (`CON`, `PRN`, `AUX`, `NUL`,
 ///   `COM1..=9`, `LPT1..=9`),
-/// - caps length to [`MAX_COMPONENT_LEN`], and
+/// - caps length to `MAX_COMPONENT_LEN`, and
 /// - falls back to `fallback` if nothing usable remains.
 pub fn sanitize_path_component(raw: &str, fallback: &str) -> String {
     let mut out = String::with_capacity(raw.len().min(MAX_COMPONENT_LEN));
