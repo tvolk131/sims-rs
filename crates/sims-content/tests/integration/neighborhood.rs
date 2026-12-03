@@ -378,19 +378,16 @@ fn type_entry(guid: u32, id: u16, name: &str) -> Vec<u8> {
     bytes
 }
 
-/// A house whose type table names GUIDs only its `Gtab` maps to defined
-/// ones (0x43a6fb): 0x9999 to 0x2222 directly, 0x7777 through 0x8888.
-#[test]
-fn the_guid_table_translates_the_type_table() {
-    let tree = Tree::new("guid-table");
-    setup(&tree);
+/// A house file numbered 3 with the given type-table entries (version 2)
+/// and GUID table pairs, the table under chunk ID `table_id`.
+fn guid_table_house(tree: &Tree, entries: &[(u32, u16)], pairs: &[(u32, u32)], table_id: u16) {
     let mut types = saved(b"tjbo", 2);
-    types.extend(type_entry(0x9999, 1, "Exported"));
-    types.extend(type_entry(0x7777, 2, "Chained"));
-    types.extend(type_entry(0x1111, 3, "Chair"));
+    for &(guid, id) in entries {
+        types.extend(type_entry(guid, id, "Type"));
+    }
     let mut table = saved(b"batG", 0);
-    table.extend(3u32.to_le_bytes());
-    for (old, new) in [(0x9999u32, 0x2222u32), (0x7777, 0x8888), (0x8888, 0x1111)] {
+    table.extend((pairs.len() as u32).to_le_bytes());
+    for &(old, new) in pairs {
         table.extend(old.to_le_bytes());
         table.extend(new.to_le_bytes());
     }
@@ -403,31 +400,71 @@ fn the_guid_table_translates_the_type_table() {
         "Hood/Houses/House03.iff",
         &iff(&[
             (b"SIMI", 1, &simulator(4000, 20000)),
-            (b"Gtab", 1, &table),
+            (b"Gtab", table_id, &table),
             (b"objt", 0, &types),
             (b"ObjM", 1, &objects),
         ]),
     );
+}
+
+/// A house whose type table names GUIDs only its `Gtab` maps to defined
+/// ones (0x43a6fb): 0x9999 to 0x2222 directly, 0x7777 through 0x8888.
+#[test]
+fn the_guid_table_translates_the_type_table() {
+    let tree = Tree::new("guid-table");
+    setup(&tree);
+    let entries = [(0x9999, 1), (0x7777, 2)];
+    let pairs = [(0x9999, 0x2222), (0x7777, 0x8888), (0x8888, 0x1111)];
+    guid_table_house(&tree, &entries, &pairs, 1);
     let neighborhood = Neighborhood::open(&tree.0.join("Hood")).unwrap();
     let (_, catalog) = catalog(&tree, &neighborhood);
     let houses = neighborhood.houses().unwrap();
     let house = House::load(&houses[&3], &catalog).unwrap();
     let guids: Vec<_> = house.types.entries.iter().map(|t| t.guid).collect();
-    assert_eq!(guids, [0x2222, 0x1111, 0x1111]);
+    assert_eq!(guids, [0x2222, 0x1111]);
     assert_eq!(house.guid_table.unwrap().pairs.len(), 3);
     // A table under another chunk ID is not read (0x41578e asks for 1).
-    tree.file(
-        "Hood/Houses/House03.iff",
-        &iff(&[
-            (b"SIMI", 1, &simulator(4000, 20000)),
-            (b"Gtab", 2, &table),
-            (b"objt", 0, &types),
-            (b"ObjM", 1, &objects),
-        ]),
-    );
+    guid_table_house(&tree, &entries, &pairs, 2);
     let house = House::load(&houses[&3], &catalog).unwrap();
     assert!(house.guid_table.is_none());
     assert_eq!(house.types.entries[0].guid, 0x9999);
+}
+
+/// A GUID table that makes two stored GUIDs one, with two type IDs: 0x7777
+/// at ID 2 reaches 0x1111 through 0x8888, which entry 3 names at ID 3.
+/// 1.91 reads it and the GUID's last entry wins (0x43a784), but
+/// `World::from_house` would map both IDs to 0x1111, so the load refuses
+/// it. The same table without the GUID table, or a repeat of both GUID
+/// and ID after translation, loads.
+#[test]
+fn a_guid_table_that_names_a_guid_by_two_type_ids_is_refused() {
+    let tree = Tree::new("guid-table-conflict");
+    setup(&tree);
+    let entries = [(0x9999, 1), (0x7777, 2), (0x1111, 3)];
+    let pairs = [(0x9999, 0x2222), (0x7777, 0x8888), (0x8888, 0x1111)];
+    guid_table_house(&tree, &entries, &pairs, 1);
+    let neighborhood = Neighborhood::open(&tree.0.join("Hood")).unwrap();
+    let (_, catalog) = catalog(&tree, &neighborhood);
+    let houses = neighborhood.houses().unwrap();
+    let error = House::load(&houses[&3], &catalog).unwrap_err().to_string();
+    assert!(error.contains("objt #0: after the GUID table"), "{error}");
+    assert!(
+        error.contains("entry 1 (stored 0x00007777, type ID 2)")
+            && error.contains("entry 2 (stored 0x00001111, type ID 3)")
+            && error.ends_with("both name 0x00001111"),
+        "{error}"
+    );
+    // Not read under another chunk ID (0x41578e asks for 1): no conflict.
+    guid_table_house(&tree, &entries, &pairs, 2);
+    let house = House::load(&houses[&3], &catalog).unwrap();
+    let guids: Vec<_> = house.types.entries.iter().map(|t| t.guid).collect();
+    assert_eq!(guids, [0x9999, 0x7777, 0x1111]);
+    // An entry repeating its GUID and ID as stored is kept.
+    let entries = [(0x9999, 1), (0x9999, 1), (0x1111, 3)];
+    guid_table_house(&tree, &entries, &pairs, 1);
+    let house = House::load(&houses[&3], &catalog).unwrap();
+    let types: Vec<_> = house.types.entries.iter().map(|t| (t.guid, t.id)).collect();
+    assert_eq!(types, [(0x2222, 1), (0x2222, 1), (0x1111, 3)]);
 }
 
 /// Needs the game: set `SIMS_INSTALL` to the install folder.
@@ -474,4 +511,120 @@ fn the_old_town_homes_load_through_their_guid_tables() {
         house.guid_table.unwrap().pairs,
         [(0x64BC_CDFB, 0xBC36_4BF5), (0x67FD_DFD9, 0xBE24_148E)]
     );
+}
+
+/// Every file under `directory`, recursively, in name order.
+fn files_under(directory: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    // Sorted below.
+    #[allow(clippy::disallowed_methods)]
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return;
+    };
+    let mut paths: Vec<_> = entries.flatten().map(|entry| entry.path()).collect();
+    paths.sort();
+    for path in paths {
+        if path.is_dir() {
+            files_under(&path, out);
+        } else {
+            out.push(path);
+        }
+    }
+}
+
+/// Needs the game: set `SIMS_INSTALL` to the install folder.
+///
+/// No shipped type table names one GUID by two type IDs once its file's
+/// GUID table has translated it (0x43a6fb), so the post-translation
+/// refusal in `House::load` and the family import never fires on shipped
+/// content: every `objt` chunk of every IFF and family file in the
+/// install (each file has at most one), and every house of every
+/// neighborhood through `House::load`.
+#[test]
+fn no_shipped_type_table_names_a_guid_by_two_ids_after_its_guid_table() {
+    use sims_formats::iff::Iff;
+    use sims_formats::lot::{GuidTable, ObjectTypes};
+    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
+        eprintln!("skipping: set SIMS_INSTALL to scan the shipped type tables");
+        return;
+    };
+    let root = std::path::Path::new(&root);
+    let mut files = Vec::new();
+    files_under(root, &mut files);
+    let (mut tables, mut translated) = (0, 0);
+    for path in &files {
+        let extension = path
+            .extension()
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        if extension != "iff" && extension != "fam" {
+            continue;
+        }
+        let Ok(iff) = Iff::parse(std::fs::read(path).unwrap()) else {
+            continue;
+        };
+        let table = iff
+            .get(b"Gtab", 1)
+            .and_then(|chunk| GuidTable::parse(iff.data(chunk)).ok());
+        // `House::load` reads the first `objt` chunk in file order, listed
+        // or not, and the import #0; every shipped file has at most one, so
+        // they read the same table.
+        let physical = iff.chunks.iter().filter(|c| c.tag == *b"objt").count();
+        assert!(physical <= 1, "{}", path.display());
+        for chunk in iff.all(b"objt") {
+            let types = ObjectTypes::parse(iff.data(chunk))
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            tables += 1;
+            let Some(table) = &table else {
+                continue;
+            };
+            translated += 1;
+            let mut ids = std::collections::BTreeMap::new();
+            for entry in &types.entries {
+                let guid = table.translate(entry.guid);
+                let first = *ids.entry(guid).or_insert(entry.id);
+                assert_eq!(
+                    first,
+                    entry.id,
+                    "{}: 0x{guid:08X} named by two type IDs",
+                    path.display()
+                );
+            }
+        }
+    }
+    eprintln!("{tables} type tables, {translated} with a GUID table");
+    assert!(tables > 0 && translated > 0);
+
+    let install = Install::detect(root).unwrap();
+    let (mut loaded, mut refused) = (0, 0);
+    for number in 1..=8 {
+        let name = if number == 1 {
+            "UserData".to_owned()
+        } else {
+            format!("UserData{number}")
+        };
+        let Ok(neighborhood) = Neighborhood::open(&root.join(name)) else {
+            continue;
+        };
+        let mut index = crate::common::installed_index(&install);
+        if let Some(characters) = neighborhood.characters().unwrap() {
+            index.add_characters(&characters).unwrap();
+        }
+        let catalog = Catalog::build(&index).unwrap();
+        for path in neighborhood.houses().unwrap().values() {
+            match House::load(path, &catalog) {
+                Ok(_) => loaded += 1,
+                Err(error) => {
+                    let error = error.to_string();
+                    assert!(
+                        !error.contains("after the GUID table"),
+                        "{}: {error}",
+                        path.display()
+                    );
+                    refused += 1;
+                }
+            }
+        }
+    }
+    eprintln!("{loaded} houses loaded, {refused} refused for other reasons");
+    assert!(loaded > 0);
 }

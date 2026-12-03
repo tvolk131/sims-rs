@@ -70,6 +70,27 @@ fn synthetic_file() -> FamilyFile {
 }
 
 fn synthetic_file_with_guid_table(gtab: &[u8]) -> FamilyFile {
+    synthetic_file_with_tables(gtab, &[], &[])
+}
+
+/// A type table (version 3) of entries given as ID and GUID.
+fn type_table(entries: &[(u16, u32)]) -> Vec<u8> {
+    let mut types = saved_header(b"tjbo", 3);
+    for &(id, guid) in entries {
+        words(&mut types, &[guid, 19, 31]);
+        shorts(&mut types, &[id, 0]);
+        types.extend(b"Type\0\0");
+        words(&mut types, &[73]);
+    }
+    types
+}
+
+/// Type tables to add, as chunk ID and entries.
+type Tables<'a> = &'a [(u16, &'a [(u16, u32)])];
+
+/// The synthetic family file with `gtab`, and the type tables `before`
+/// placed ahead of `objt` #0 and `after` placed at the end.
+fn synthetic_file_with_tables(gtab: &[u8], before: Tables, after: Tables) -> FamilyFile {
     let mut iff = vec![0; 64];
     iff[..13].copy_from_slice(b"IFF FILE 2.5:");
     let mut family = saved_header(b"IMAF", 7);
@@ -119,6 +140,9 @@ fn synthetic_file_with_guid_table(gtab: &[u8]) -> FamilyFile {
     chunk(&mut iff, b"CTSS", 2, &text(&["Fallback dog"]));
     chunk(&mut iff, b"CTSS", 2002, &text(&["Dog", "Dog bio"]));
 
+    for &(chunk_id, entries) in before {
+        chunk(&mut iff, b"objt", chunk_id, &type_table(entries));
+    }
     let mut types = saved_header(b"tjbo", 3);
     for (id, guid, kind) in [(5, PERSON, 2), (7, OLD_DOG, 2), (9, FIXTURE, 0)] {
         words(&mut types, &[guid, 19, 31]);
@@ -129,6 +153,9 @@ fn synthetic_file_with_guid_table(gtab: &[u8]) -> FamilyFile {
     chunk(&mut iff, b"objt", 0, &types);
     chunk(&mut iff, b"Gtab", 1, gtab);
     chunk(&mut iff, b"ObjM", 1, b"lot payload");
+    for &(chunk_id, entries) in after {
+        chunk(&mut iff, b"objt", chunk_id, &type_table(entries));
+    }
     FamilyFile::parse(&iff).unwrap()
 }
 
@@ -330,6 +357,71 @@ fn imports_a_big_endian_guid_table_with_existing_pairs_first() {
     );
     assert_eq!(lot.chunks[b"Gtab"][0].data, expected);
     assert_eq!(lot.object_types.entries[1].guid, MADE_DOG);
+}
+
+/// A family file whose GUID table sends one type's GUID onto another
+/// type's: entry 1 (stored `OLD_DOG`, ID 7) and entry 2 (`FIXTURE`, ID 9)
+/// both name `FIXTURE` once translated (0x43a6fb). The house read refuses
+/// such a lot, so the import does not write one.
+#[test]
+fn a_guid_table_that_names_a_guid_by_two_type_ids_is_refused() {
+    let mut gtab = saved_header(b"batG", 0);
+    words(&mut gtab, &[1, OLD_DOG, FIXTURE]);
+    let file = synthetic_file_with_guid_table(&gtab);
+    let catalog = synthetic_catalog();
+    let input = ImportInput {
+        catalog: &catalog,
+        neighbors: &[
+            Some(template_record(1, TEMPLATE_PERSON)),
+            Some(template_record(2, TEMPLATE_DOG)),
+        ],
+        families: &BTreeMap::new(),
+        next_file: 0,
+        character_files: &BTreeSet::new(),
+        character_guids: &BTreeSet::new(),
+        house_files: &BTreeSet::from([42]),
+        zoning: &BTreeMap::from([(42, 1)]),
+        neighborhood_data: [0; 16],
+    };
+    let mut guids = MADE_DOG..;
+    let Err(error) = import(&input, &file, PETS, &mut || guids.next().unwrap()) else {
+        panic!("a refusal");
+    };
+    let error = error.to_string();
+    assert!(error.starts_with("family import: objt #0: "), "{error}");
+    assert!(
+        error.contains("entry 1 (stored 0x44444444, type ID 7)")
+            && error.contains("entry 2 (stored 0x33333333, type ID 9)")
+            && error.ends_with("both name 0x33333333"),
+        "{error}"
+    );
+    // `House::load` reads the first `objt`, so a table ahead of #0 is
+    // checked too: with the usual GUID table (`OLD_DOG` to `DOG`), #0 is
+    // clean but #1 names `DOG` by IDs 7 and 8.
+    let mut gtab = saved_header(b"batG", 0);
+    words(&mut gtab, &[1, OLD_DOG, DOG]);
+    let conflicting: Tables = &[(1, &[(7, OLD_DOG), (8, DOG)])];
+    let file = synthetic_file_with_tables(&gtab, conflicting, &[]);
+    let mut guids = MADE_DOG..;
+    let Err(error) = import(&input, &file, PETS, &mut || guids.next().unwrap()) else {
+        panic!("a refusal");
+    };
+    let error = error.to_string();
+    assert!(
+        error.starts_with("family import: first objt (#1): "),
+        "{error}"
+    );
+    assert!(
+        error.contains("type ID 7") && error.contains("type ID 8"),
+        "{error}"
+    );
+    // Without it, or with it after #0 where `House::load` does not read
+    // it, the same file imports.
+    for after in [&[][..], conflicting] {
+        let file = synthetic_file_with_tables(&gtab, &[], after);
+        let mut guids = MADE_DOG..;
+        assert!(import(&input, &file, PETS, &mut || guids.next().unwrap()).is_ok());
+    }
 }
 
 #[test]

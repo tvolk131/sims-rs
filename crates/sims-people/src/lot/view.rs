@@ -226,10 +226,22 @@ fn stands_in(world: &World, position: [i32; 3], rotation: u8) -> f32 {
 /// The original takes the triangle in the view's frame: the draw turns the
 /// fine position with the camera (0x47bc1f at 0x4ab652, about 1023, so a
 /// point `f` sixteenths into a tile is `15 - f` into it turned half round)
-/// and 0x467482 turns the tile back (0x434f58) but each triangle forward,
-/// to `((t - rotation - 1) & 3) + 1` (0x467586..0x4675a8). A point on or
-/// next to the diagonal can so fall in a different triangle at another
-/// rotation; a whole tile's light does not change.
+/// and 0x467482 turns the tile back (0x434f58) but the wall record into
+/// the view (0x467690 -> 0x53bbf8) and each triangle forward, to
+/// `((t - rotation - 1) & 3) + 1` (0x467586..0x4675a8). Its test is the
+/// descending one when the view record has bit 0x10 (0x4675ab) and the
+/// ascending one otherwise, so the side is
+/// [`sims_render::lot::first_half_holds`], the lot renderer's own, read
+/// with the tile's segments as the lot stores them.
+///
+/// A point on or next to the diagonal can so fall in a different triangle
+/// at another rotation; a whole tile's light does not change. A cell whose
+/// view record lost its diagonal ([`sims_render::lot::view_segments`]: an
+/// ascending wall beside another segment, at rotations 1 to 3) takes the
+/// ascending test, which at rotations 1 and 3 never gives the turned
+/// triangle, so every point there takes the second half. A level without
+/// a wall array of the lot's shape reads as a cell with no segments,
+/// which also takes the ascending test.
 fn split_light(world: &World, position: [i32; 3], rotation: u8) -> Option<f32> {
     let level = usize::try_from(position[2] - 1).ok().filter(|&l| l < 2)?;
     let full = sims_sim::FULL_SIZE as i32;
@@ -239,56 +251,48 @@ fn split_light(world: &World, position: [i32; 3], rotation: u8) -> Option<f32> {
     if !inside(x) || !inside(y) {
         return None;
     }
+    let cell = (x * full + y) as usize;
     let map = world.rooms.map.get(level)?;
-    if map.get((x * full + y) as usize) != Some(&sims_sim::rooms::NO_ROOM) {
+    if map.get(cell) != Some(&sims_sim::rooms::NO_ROOM) {
         return None;
     }
     let halves = world
         .rooms
         .halves
         .get(&[level as u8 + 1, x as u8, y as u8])?;
-    let [fx, fy] = [position[0] & 15, position[1] & 15];
-    let rotation = rotation & 3;
-    // The fine position's place in its tile in the view (0x47bc1f with
-    // the original's first word our y and its second our x).
-    let [fx, fy] = match rotation {
-        1 => [15 - fy, fx],
-        2 => [15 - fx, 15 - fy],
-        3 => [fy, 15 - fx],
-        _ => [fx, fy],
-    };
-    let turned = |triangle: u8| {
-        if triangle == 0 {
-            0
-        } else {
-            (triangle.wrapping_sub(rotation).wrapping_sub(1) & 3) + 1
-        }
-    };
-    let [first, second] = [&halves[0], &halves[1]];
-    let first_triangle = turned(first.triangle);
-    // The corner each triangle holds, as `sims_render::lot::Lot::room_at`
-    // reads it: 1 is (0, 1), 2 is (1, 1), 3 is (1, 0) and 4 is (0, 0). A
-    // descending wall parts 2 from 4 and an ascending one 1 from 3. A
-    // point on the diagonal is in triangle 1 or 4: 0x467482 takes the
-    // other triangle only when the point is strictly past the diagonal
-    // (`ja` at 0x4675f1 and 0x46762c). The first half is taken when its
-    // triangle is that one or none, else the second (0x467636..0x467642).
-    let wanted = if first_triangle % 2 == 0 {
-        if fx + fy > 16 { 2 } else { 4 }
-    } else if fx > fy {
-        3
-    } else {
-        1
-    };
-    let half = if first_triangle == wanted || first_triangle == 0 {
-        first
-    } else {
-        second
-    };
+    let segments = wall_segments(world, level, cell);
+    let first = sims_render::lot::first_half_holds(
+        halves[0].triangle,
+        segments,
+        [position[0], position[1]],
+        rotation,
+    );
+    let half = if first { &halves[0] } else { &halves[1] };
     let room = (half.room >= 0)
         .then_some(half.room)
         .and_then(|room| world.rooms.rooms.get(&room));
     Some(room.map_or(1.0, sims_render::lot::room_fraction))
+}
+
+/// The segment byte of wall cell `cell` on `level` (0 or 1), as the lot
+/// keeps it: the first byte of the cell, whether the array holds the
+/// saved 8-byte cells or the loaded 14-byte ones
+/// ([`sims_sim::load::WALLS`]). 0 when the level has no such array, or
+/// one of a shape the lot renderer refuses: not 64 by 64, a stride other
+/// than 8 or 14, or a length that is not the cells times the stride.
+fn wall_segments(world: &World, level: usize, cell: usize) -> u8 {
+    let full = sims_sim::FULL_SIZE as usize;
+    world
+        .arrays
+        .get(&sims_sim::load::WALLS[level])
+        .filter(|walls| {
+            matches!(walls.stride, 8 | 14)
+                && walls.width == full
+                && walls.height == full
+                && walls.data.len() == full * full * walls.stride
+        })
+        .and_then(|walls| walls.data.get(cell.checked_mul(walls.stride)?).copied())
+        .unwrap_or(0)
 }
 
 /// How long a person's level takes to reach a new one, in milliseconds

@@ -959,8 +959,21 @@ fn import_lot(iff: &Iff, house: u32, mut pairs: Vec<(u32, u32)>) -> Result<Impor
         GuidTable { version: 0, pairs }
     };
 
-    for entry in &mut object_types.entries {
-        entry.guid = table.translate(entry.guid);
+    // The house read translates the table the same way (0x43a6fb) and
+    // refuses one that names a GUID by two type IDs, so the import does not
+    // write such a lot. `House::load` reads the file's first `objt` chunk
+    // in file order, listed or not, which need not be #0; the writer keeps
+    // it, so that table is checked too. One that does not parse is left to
+    // the house read, which refuses it anyway.
+    crate::neighborhood::translate_types(&mut object_types, &table)
+        .map_err(|conflict| conflict.error("family import: objt #0"))?;
+    if let Some(first) = iff.chunks.iter().find(|chunk| chunk.tag == *b"objt")
+        && !std::ptr::eq(first, source_types)
+        && let Ok(mut read) = ObjectTypes::parse(iff.data(first))
+    {
+        crate::neighborhood::translate_types(&mut read, &table).map_err(|conflict| {
+            conflict.error(&format!("family import: first objt (#{})", first.id))
+        })?;
     }
     let tags: BTreeSet<_> = iff.chunks.iter().map(|chunk| chunk.tag).collect();
     let mut chunks = BTreeMap::<_, Vec<_>>::new();

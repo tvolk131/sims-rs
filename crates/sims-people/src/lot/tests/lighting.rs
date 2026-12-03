@@ -378,20 +378,48 @@ fn indexed_lit_lamps_match_reference_scan_with_duplicates_and_cap() {
     assert_eq!(bits(&got), bits(&want));
 }
 
-/// On a tile a diagonal wall splits, a person takes the light of the
-/// triangle they stand in as the camera sees it, unrounded
-/// (0x467515..0x46767f): a point on the diagonal is in the view's
-/// triangle 1 or 4 (`ja` at 0x4675f1 and 0x46762c), the position turned
-/// about 1023 (0x47bc1f) and each triangle with the camera (0x467586).
-#[test]
-fn a_person_on_a_split_tile_takes_their_triangles_light() {
-    use sims_sim::rooms::{Half, NO_ROOM, Room};
+/// The light [`level`] gives a person standing at `position` seen at
+/// camera `rotation`.
+fn person_light(world: &mut World, position: [i32; 3], rotation: u8) -> f32 {
+    world.objects.insert(
+        7,
+        sims_sim::Object {
+            id: 7,
+            guid: 0,
+            footprint: [0; 4],
+            position,
+            unknown_short: 0,
+            attributes: Vec::new(),
+            temps: Default::default(),
+            data: Vec::new(),
+            obsolete_word: 0,
+            stack_capacity_bytes: 0,
+            stack: Vec::new(),
+            relationship_flag: 0,
+            relationships: Vec::new(),
+            slots: Vec::new(),
+            dynamic_sprites: Vec::new(),
+            multipart: None,
+            portal: None,
+            person: None,
+            registry_word: None,
+            last_result: false,
+            removal_skips_resets: false,
+            selected: false,
+        },
+    );
+    level(world, 7, rotation)
+}
+
+/// A world 64 tiles a side whose ground level has rooms 1, 2 and 3 lit at
+/// 0.6, 0.7 and 0.8, tile (8, 8) in room 3, and the ground wall array
+/// (saved 8-byte cells) with no segments.
+fn split_tile_world() -> World {
+    use sims_sim::rooms::Room;
     let mut world = World::empty();
     world.size = 64;
     let full = sims_sim::FULL_SIZE as usize;
     let mut map = vec![0i16; full * full];
-    map[2 * full + 2] = NO_ROOM;
-    map[5 * full + 5] = NO_ROOM;
     map[8 * full + 8] = 3;
     world.rooms.map = [map, Vec::new()];
     let room = |light: f32| Room {
@@ -402,65 +430,75 @@ fn a_person_on_a_split_tile_takes_their_triangles_light() {
     world.rooms.rooms.insert(1, room(0.6));
     world.rooms.rooms.insert(2, room(0.7));
     world.rooms.rooms.insert(3, room(0.8));
-    let half = |triangle: u8, room: i16| Half { triangle, room };
+    world.arrays.insert(
+        sims_sim::load::WALLS[0],
+        sims_formats::lot::Array {
+            width: full,
+            height: full,
+            stride: 8,
+            encoding: 0,
+            data: vec![0; full * full * 8],
+        },
+    );
+    world
+}
+
+/// Splits ground tile (`x`, `y`) by the wall `segments`, its halves in the
+/// stored order `halves` (triangle, room).
+fn split_tile(world: &mut World, x: u8, y: u8, segments: u8, halves: [(u8, i16); 2]) {
+    use sims_sim::rooms::{Half, NO_ROOM};
+    let full = sims_sim::FULL_SIZE as usize;
+    let cell = usize::from(x) * full + usize::from(y);
+    world.rooms.map[0][cell] = NO_ROOM;
+    world
+        .arrays
+        .get_mut(&sims_sim::load::WALLS[0])
+        .unwrap()
+        .data[cell * 8] = segments;
+    let half = |(triangle, room): (u8, i16)| Half { triangle, room };
+    world.rooms.halves.insert([1, x, y], halves.map(half));
+}
+
+/// On a tile a diagonal wall splits, a person takes the light of the
+/// triangle they stand in as the camera sees it, unrounded
+/// (0x467515..0x46767f): a point on the diagonal is in the view's
+/// triangle 1 or 4 (`ja` at 0x4675f1 and 0x46762c), the position turned
+/// about 1023 (0x47bc1f) and each triangle with the camera (0x467586).
+#[test]
+fn a_person_on_a_split_tile_takes_their_triangles_light() {
+    use sims_render::lot::{ASCENDING, DESCENDING};
+    let mut world = split_tile_world();
     // The stored order puts the other triangle first, so a point on the
     // diagonal is not settled by falling back to the first half.
-    world
-        .rooms
-        .halves
-        .insert([1, 2, 2], [half(2, 2), half(4, 1)]);
-    world
-        .rooms
-        .halves
-        .insert([1, 5, 5], [half(3, 2), half(1, 1)]);
-    let at = |world: &mut World, position: [i32; 3], rotation: u8| {
-        world.objects.insert(
-            7,
-            sims_sim::Object {
-                id: 7,
-                guid: 0,
-                footprint: [0; 4],
-                position,
-                unknown_short: 0,
-                attributes: Vec::new(),
-                temps: Default::default(),
-                data: Vec::new(),
-                obsolete_word: 0,
-                stack_capacity_bytes: 0,
-                stack: Vec::new(),
-                relationship_flag: 0,
-                relationships: Vec::new(),
-                slots: Vec::new(),
-                dynamic_sprites: Vec::new(),
-                multipart: None,
-                portal: None,
-                person: None,
-                registry_word: None,
-                last_result: false,
-                removal_skips_resets: false,
-                selected: false,
-            },
-        );
-        level(world, 7, rotation)
-    };
+    split_tile(&mut world, 2, 2, DESCENDING, [(2, 2), (4, 1)]);
+    split_tile(&mut world, 5, 5, ASCENDING, [(3, 2), (1, 1)]);
     // Descending wall: 4 holds (0, 0), 2 holds (1, 1). Away from the
     // diagonal the triangle is the same at every rotation; on it, only the
     // unturned view puts the point in 4.
     for rotation in 0..4 {
-        assert_eq!(at(&mut world, [32 + 3, 32 + 3, 1], rotation), 0.6);
-        assert_eq!(at(&mut world, [32 + 12, 32 + 12, 1], rotation), 0.7);
+        assert_eq!(person_light(&mut world, [32 + 3, 32 + 3, 1], rotation), 0.6);
+        assert_eq!(
+            person_light(&mut world, [32 + 12, 32 + 12, 1], rotation),
+            0.7
+        );
         // Ascending wall: 1 holds (0, 1), 3 holds (1, 0).
-        assert_eq!(at(&mut world, [80 + 2, 80 + 12, 1], rotation), 0.6);
-        assert_eq!(at(&mut world, [80 + 12, 80 + 2, 1], rotation), 0.7);
+        assert_eq!(
+            person_light(&mut world, [80 + 2, 80 + 12, 1], rotation),
+            0.6
+        );
+        assert_eq!(
+            person_light(&mut world, [80 + 12, 80 + 2, 1], rotation),
+            0.7
+        );
         // A whole tile takes its room's light byte over 255.
         assert_eq!(
-            at(&mut world, [128 + 8, 128 + 8, 1], rotation),
+            person_light(&mut world, [128 + 8, 128 + 8, 1], rotation),
             204.0 / 255.0
         );
     }
     let on_diagonal = |world: &mut World, position| {
         (0..4)
-            .map(|rotation| at(world, position, rotation))
+            .map(|rotation| person_light(world, position, rotation))
             .collect::<Vec<_>>()
     };
     assert_eq!(
@@ -470,5 +508,85 @@ fn a_person_on_a_split_tile_takes_their_triangles_light() {
     assert_eq!(
         on_diagonal(&mut world, [80 + 6, 80 + 6, 1]),
         [0.6, 0.6, 0.7, 0.7]
+    );
+}
+
+/// A split tile whose ascending wall shares the cell with another segment
+/// loses its diagonal from the view record at rotations 1 to 3 (0x53bc11
+/// stops its walk at 0x20, 0x53be39..0x53be4b), so 0x467482 takes the
+/// ascending test there (0x4675ab). At rotations 1 and 3 the first half's
+/// turned triangle is 2 or 4, which that test never gives, so every point
+/// takes the second half (0x467636..0x467642); at 0 and 2 the side
+/// follows the point. A descending wall beside another segment keeps its
+/// diagonal, so its side follows the point at every rotation, and so does
+/// an ascending wall alone. Shipped content has no such cell: the wall
+/// tool refuses a diagonal with anything else (0x53beb7).
+#[test]
+fn a_person_on_a_lost_diagonal_tile_takes_the_second_half_at_odd_turns() {
+    use sims_render::lot::{ASCENDING, DESCENDING, EAST, SOUTH, WEST, view_segments};
+    let mut world = split_tile_world();
+    // Rooms by triangle: 3 and 4 in room 2 (0.7), 1 and 2 in room 1 (0.6).
+    split_tile(&mut world, 5, 5, ASCENDING | EAST, [(3, 2), (1, 1)]);
+    split_tile(&mut world, 11, 11, DESCENDING | WEST, [(4, 2), (2, 1)]);
+    split_tile(&mut world, 14, 14, ASCENDING, [(3, 2), (1, 1)]);
+    assert_eq!(view_segments(ASCENDING | EAST, 0), ASCENDING | EAST);
+    for rotation in 1..4 {
+        assert_eq!(
+            view_segments(ASCENDING | EAST, rotation) & (ASCENDING | DESCENDING),
+            0
+        );
+    }
+    assert_eq!(view_segments(ASCENDING | EAST, 1), SOUTH);
+    let at_every_rotation = |world: &mut World, position| {
+        (0..4)
+            .map(|rotation| person_light(world, position, rotation))
+            .collect::<Vec<_>>()
+    };
+    // Lost diagonal: triangle 3's point (1, 0) side and triangle 1's
+    // (0, 1) side.
+    assert_eq!(
+        at_every_rotation(&mut world, [80 + 12, 80 + 2, 1]),
+        [0.7, 0.6, 0.7, 0.6]
+    );
+    assert_eq!(
+        at_every_rotation(&mut world, [80 + 2, 80 + 12, 1]),
+        [0.6, 0.6, 0.6, 0.6]
+    );
+    // Descending wall beside a west wall: 4 at (0, 0), 2 at (1, 1).
+    assert_eq!(
+        at_every_rotation(&mut world, [176 + 3, 176 + 3, 1]),
+        [0.7, 0.7, 0.7, 0.7]
+    );
+    assert_eq!(
+        at_every_rotation(&mut world, [176 + 12, 176 + 12, 1]),
+        [0.6, 0.6, 0.6, 0.6]
+    );
+    // The same ascending wall alone keeps its diagonal.
+    assert_eq!(
+        at_every_rotation(&mut world, [224 + 12, 224 + 2, 1]),
+        [0.7, 0.7, 0.7, 0.7]
+    );
+    assert_eq!(
+        at_every_rotation(&mut world, [224 + 2, 224 + 12, 1]),
+        [0.6, 0.6, 0.6, 0.6]
+    );
+    // The same cell in the loaded 14-byte layout reads the same.
+    let full = sims_sim::FULL_SIZE as usize;
+    let saved = world.arrays.get(&sims_sim::load::WALLS[0]).unwrap().clone();
+    let mut loaded = vec![0u8; full * full * 14];
+    for cell in 0..full * full {
+        loaded[cell * 14] = saved.data[cell * 8];
+    }
+    world.arrays.insert(
+        sims_sim::load::WALLS[0],
+        sims_formats::lot::Array {
+            stride: 14,
+            data: loaded,
+            ..saved
+        },
+    );
+    assert_eq!(
+        at_every_rotation(&mut world, [80 + 12, 80 + 2, 1]),
+        [0.7, 0.6, 0.7, 0.6]
     );
 }
