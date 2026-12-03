@@ -77,8 +77,27 @@ impl Hud {
     }
 
     /// Whether the panel or the status band covers `point` (canvas
-    /// pixels), or a dialog or a pie menu is shown and takes every press.
+    /// pixels), or a dialog or a pie menu is shown and takes every press:
+    /// what the pointer is over, for hover, the Buy cursor and the camera.
+    /// An open help balloon counts; for presses see [`Hud::takes_press`].
     pub fn covers(&self, point: [i32; 2]) -> bool {
+        self.covers_outside_items(point) || hud::covers(&self.items, point)
+    }
+
+    /// Whether a left or right press at `point` is the panel's and not the
+    /// lot's: as [`Hud::covers`], but an open help balloon takes no press.
+    /// `cWinHelpBalloon` keeps the base window's press handlers (`0x5dd85f`,
+    /// `0x5dd89e`), which hand the press to its parent, the lot view, so a
+    /// press on a balloon reaches the lot unless the panel lies under it
+    /// ([`hud::press_covers`]).
+    pub fn takes_press(&self, point: [i32; 2]) -> bool {
+        self.covers_outside_items(point) || hud::press_covers(&self.items, point)
+    }
+
+    /// Whether something other than the laid-out panel items covers
+    /// `point`: a dialog, a pie menu, the status band, the camera strip,
+    /// the save and co-op buttons, the Buy and Build catalogs or the queue.
+    fn covers_outside_items(&self, point: [i32; 2]) -> bool {
         self.has_dialog()
             || self
                 .non_modal_rect()
@@ -94,7 +113,6 @@ impl Hud {
             || self
                 .coop_button_rect
                 .is_some_and(|r| r.contains(point[0], point[1]))
-            || hud::covers(&self.items, point)
             || (self.controls.mode == Mode::Buy
                 && self.controls.expanded
                 && self.buy_layout.covers(point))
@@ -554,17 +572,37 @@ impl Hud {
         (relation.guid == hit_guid).then_some(relation)
     }
 
-    /// A right press at `point`: the command it asks for, if any. Only a
-    /// Relationships card answers one (`0x528bbf`, the card's handler for
-    /// `WM_RBUTTONDOWN`), asking to centre on its person
-    /// ([`Command::CentreOnRelation`]); every other right press is the
-    /// host's (`None`). A modal dialog, an open pie menu, or anything drawn
-    /// over the card takes the press from it, and a card laid out before
-    /// the strip collapsed, the mode changed or the list changed is not
-    /// pressed. The press changes nothing on the panel: no balloon opens
-    /// or closes and no sound plays.
+    /// A right press at `point`: the command it asks for, if any. 1.91
+    /// sends `WM_RBUTTONDOWN` to the window under the pointer (its `+0xe8`
+    /// slot), so a right press on the panel is the panel's, as a left press
+    /// there is ([`Hud::takes_press`]):
+    ///
+    /// - A Relationships card centres the view on its person (`0x528bbf`,
+    ///   [`Command::CentreOnRelation`]).
+    /// - A family portrait toggles the camera's follow of its Sim (`0x1b`
+    ///   from `0x5e4bd6`, `0x51b83d` → `0x51c4c3`, [`Command::ToggleFollow`]).
+    /// - An action icon in the queue acts as a left press does: its
+    ///   `+0xe8` is its `+0xe4` (`0x4cb406` → `0x4cb126`), cancelling the
+    ///   action ([`Command::CancelAction`]). An icon still sliding into its
+    ///   place takes the press and cancels nothing.
+    /// - Anything else the panel covers takes the press and does nothing
+    ///   (`0x525be1` on the control panel and the live panel, and every
+    ///   other button's `0x1b`, which the live panel ignores): `Some`
+    ///   [`Command::Refused`] without the error sound. So do the camera
+    ///   strip (`cWinCamera` hands the press up to the control panel) and
+    ///   the port's own status band, save and co-op buttons, which take
+    ///   left presses too.
+    /// - A help balloon takes no press (`0x5dd89e` hands it to the lot
+    ///   view), and empty space is the lot's: `None`, for the camera drag.
+    ///
+    /// A modal dialog, a non-modal dialog under the pointer and an open pie
+    /// menu leave the press to the host (`None`), as before. A card laid
+    /// out before the strip collapsed, the mode changed or the list changed
+    /// is not centred on, and a portrait laid out before the strip
+    /// collapsed or the mode changed, or for a Sim no longer in the
+    /// household, is not followed; the press is still the panel's.
     pub fn right_press(
-        &self,
+        &mut self,
         point: [i32; 2],
         world: &World,
         residential: bool,
@@ -572,27 +610,71 @@ impl Hud {
         if self.has_dialog() || self.over_non_modal_dialog(point) || self.menu.is_some() {
             return None;
         }
+        let swallowed = Some(Command::Refused { error: false });
         let on = |rect: Option<Rect>| rect.is_some_and(|r| r.contains(point[0], point[1]));
         if on(self.band)
-            || (self.camera_strip_open && on(self.camera_strip_rect))
+            || on(self.camera_strip_rect)
             || on(self.saves_button_rect)
             || on(self.coop_button_rect)
-            || self.queue.at(point).is_some()
-            || !self.controls.takes_help_press()
         {
-            return None;
+            return swallowed;
         }
-        let Some(Command::CentreOnRelation { slot, guid }) = hud::right_press(&self.items, point)
-        else {
-            return None;
-        };
-        let household = self.household(world, residential, self.drawn_selection);
-        let snapshot = self.for_panel(household, world);
-        if !hud::help_matches_snapshot(Help::Relation(slot), &snapshot, self.controls.panel) {
-            return None;
+        // An icon still sliding into its place takes the press but cancels
+        // nothing (`0x4cb406` checks `[+0xf0]` and returns 1 either way).
+        if self.controls.mode == Mode::Live && self.queue.at(point).is_some() {
+            return match self.press_queue(point) {
+                Some(command) => {
+                    self.dismiss_help();
+                    command.or(swallowed)
+                }
+                None => swallowed,
+            };
         }
-        let relation = self.card_relation(slot, point, &snapshot)?;
-        (relation.guid == guid).then_some(Command::CentreOnRelation { slot, guid })
+        if (self.controls.mode == Mode::Buy
+            && self.controls.expanded
+            && self.buy_layout.covers(point))
+            || (self.controls.mode == Mode::Build
+                && self.controls.expanded
+                && (self.build_layout.covers(point)
+                    || self
+                        .dispose_popup
+                        .as_ref()
+                        .is_some_and(|p| p.rect.contains(point[0], point[1]))))
+        {
+            return swallowed;
+        }
+        match hud::right_press(&self.items, point)? {
+            Command::CentreOnRelation { slot, guid } => {
+                if !self.controls.takes_help_press() {
+                    return swallowed;
+                }
+                let household = self.household(world, residential, self.drawn_selection);
+                let snapshot = self.for_panel(household, world);
+                if !hud::help_matches_snapshot(Help::Relation(slot), &snapshot, self.controls.panel)
+                {
+                    return swallowed;
+                }
+                match self.card_relation(slot, point, &snapshot) {
+                    Some(relation) if relation.guid == guid => {
+                        Some(Command::CentreOnRelation { slot, guid })
+                    }
+                    _ => swallowed,
+                }
+            }
+            // Portraits are on the strip, shown only expanded in Live mode:
+            // one laid out before the strip collapsed or the mode changed
+            // follows no one.
+            Command::ToggleFollow { sim } => {
+                if self.controls.takes_help_press()
+                    && self.resident_object_ids(world).contains(&sim)
+                {
+                    Some(Command::ToggleFollow { sim })
+                } else {
+                    swallowed
+                }
+            }
+            _ => swallowed,
+        }
     }
 
     /// A press at `point`: the command it asks for, if any. Commands that
@@ -734,8 +816,10 @@ impl Hud {
                         return None;
                     }
                 } else {
-                    if !hud::in_subpanel(&self.items, point) && !hud::on_balloon(&self.items, point)
-                    {
+                    // A balloon takes no press ([`Hud::takes_press`]): one
+                    // drawn over the panel outside the subpanel is dismissed
+                    // as the panel there is.
+                    if !hud::in_subpanel(&self.items, point) {
                         self.dismiss_help();
                     }
                     return None;

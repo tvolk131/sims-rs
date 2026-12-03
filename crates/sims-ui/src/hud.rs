@@ -49,7 +49,7 @@ use draw::mood_bars;
 pub use draw::{NEEDS, draw, draw_with_thumbnails, mood_segments};
 pub use hit::{
     check_press, covers, disabled_panel, hovered, in_options_panel, in_subpanel, lit_relation,
-    on_balloon, press, right_press, slider_at, slider_rect,
+    on_balloon, press, press_covers, right_press, slider_at, slider_rect,
 };
 use interests::{
     ADULT_INTERESTS, CHILD_INTERESTS, draw_interest, draw_inventory_item, gifts, interests,

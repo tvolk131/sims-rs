@@ -730,3 +730,86 @@ fn report_card_superstar_and_subpanel_help_balloons_match_disassembly() {
     // Unused import check prevention for Text.
     let _ = Text::default();
 }
+
+/// A help balloon takes no press of its own (`cWinHelpBalloon` keeps the
+/// base window's `+0xe4` `0x5dd85f` and `+0xe8` `0x5dd89e`, which hand the
+/// press to the lot view, its parent). Where the panel lies under it, the
+/// press is the panel's (the lot view lists the control panel ahead of the
+/// balloons). A right press on a portrait asks to toggle the follow
+/// (`0x5e4bd6` -> `0x1b` -> `0x51c4c3`); on any other part of the panel it
+/// is taken and does nothing (`0x525be1`).
+#[test]
+fn a_balloon_takes_no_press_and_the_panel_takes_right_presses() {
+    let art = Art::default();
+    let back = Rect::new(0, 450, 800, 150);
+    let portrait = Rect::new(10, 500, 40, 40);
+    let button = Rect::new(700, 500, 30, 30);
+    let owner = Rect::new(400, 500, 400, 100);
+    let laid = crate::balloon::lay_out(&art, &crate::balloon::Text::default(), owner);
+    let balloon = laid.rect;
+    let items = vec![
+        Item {
+            rect: back,
+            kind: Kind::Image(1),
+            command: None,
+        },
+        Item {
+            rect: portrait,
+            kind: Kind::Portrait {
+                guid: 7,
+                selected: false,
+                badge: crate::household::PortraitBadge::None,
+            },
+            command: Some(Command::Select { sim: 21 }),
+        },
+        Item {
+            rect: button,
+            kind: Kind::Button {
+                id: 1,
+                cells: 4,
+                selected: false,
+            },
+            command: Some(Command::TogglePanel),
+        },
+        Item {
+            rect: balloon,
+            kind: Kind::Balloon(laid),
+            command: None,
+        },
+    ];
+    // The balloon sits on the panel's top edge and reaches above it.
+    assert!(balloon.y < back.y && balloon.y + balloon.height > back.y);
+    let above = [balloon.x + 5, balloon.y + 1];
+    let over_panel = [balloon.x + 5, back.y + 1];
+    assert!(on_balloon(&items, above) && on_balloon(&items, over_panel));
+    // Above the panel the balloon is over the lot: the pointer is over
+    // the panel's balloon, but a press there is the lot's.
+    assert!(covers(&items, above));
+    assert!(!press_covers(&items, above));
+    assert_eq!(press(&items, above), None);
+    assert_eq!(right_press(&items, above), None);
+    // Over the panel, the panel takes both presses.
+    assert!(press_covers(&items, over_panel));
+    assert_eq!(press(&items, over_panel), None);
+    assert_eq!(
+        right_press(&items, over_panel),
+        Some(Command::Refused { error: false })
+    );
+    // A balloon drawn over a button does not hide it from a press.
+    let mut stacked = items.clone();
+    stacked.last_mut().expect("the balloon").rect = button;
+    let on_button = [button.x + 1, button.y + 1];
+    assert_eq!(press(&stacked, on_button), Some(Command::TogglePanel));
+    // A right press on a portrait toggles the follow; on a button it is
+    // taken and does nothing; off the panel it is the host's.
+    assert_eq!(
+        right_press(&items, [portrait.x + 1, portrait.y + 1]),
+        Some(Command::ToggleFollow { sim: 21 })
+    );
+    assert_eq!(
+        right_press(&items, on_button),
+        Some(Command::Refused { error: false })
+    );
+    assert_eq!(right_press(&items, [5, 5]), None);
+    assert!(!press_covers(&items, [5, 5]));
+}

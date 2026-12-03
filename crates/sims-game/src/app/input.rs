@@ -345,11 +345,6 @@ impl App {
                                 ) {
                                 shell.double_click(point)
                             } else {
-                                // Only this press, if it reaches the
-                                // lot, names a portrait to follow.
-                                if let Some(g) = shell.game_mut() {
-                                    g.forget_pressed_portrait();
-                                }
                                 let out = shell.press(point);
                                 let word = is_double
                                     && shell.game_mut().is_some_and(|g| g.double_click(point));
@@ -407,8 +402,11 @@ impl App {
             }
             (MouseButton::Right, ElementState::Pressed) => {
                 let reconciled = self.reconcile_camera_drag();
-                // A Relationships card takes a right press (0x528bbf):
-                // the view centres on its person, and no drag starts.
+                // The panel takes a right press on it (its windows' `+0xe8`):
+                // a Relationships card centres (0x528bbf), a portrait
+                // toggles the follow (0x51c4c3), an action icon cancels
+                // (0x4cb406), and the rest swallow it (0x525be1). No drag
+                // starts.
                 if self.drag.is_none()
                     && !self.left_pressed
                     && !matches!(&self.session, Session::Shell(shell) if shell.has_own_window())

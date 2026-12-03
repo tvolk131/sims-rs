@@ -785,6 +785,12 @@ impl Game {
                 self.centre_on_with_pan(id, smooth);
                 Outcome::redraw()
             }
+            // A portrait's right press (`0x1b` from `0x5e4bd6`, `0x51b83d`
+            // -> `0x51c4c3`): follow its Sim, or stop following them.
+            Command::ToggleFollow { sim } => Outcome {
+                redraw: self.toggle_follow(sim),
+                ..Outcome::default()
+            },
             Command::OpenPanel(_)
             | Command::Refused { .. }
             | Command::ShowRelations(_)

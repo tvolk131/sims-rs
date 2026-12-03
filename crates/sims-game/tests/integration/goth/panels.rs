@@ -377,14 +377,22 @@ fn the_sign_opens_and_closes_its_help_balloon() {
         find(&game, |k| matches!(k, Kind::Balloon(_))),
         Some(Rect::new(241, 373, 559, 127))
     );
-    // The balloon takes a press over the lot, and opens no menu.
-    assert!(sims_ui::hud::covers(game.panel(), [300, 400]));
-    game.press([300, 400]);
-    assert!(game.menu().is_none());
+    // The sign's press again shuts it.
     game.press(centre(sign));
     assert_eq!(whooshes(&mut game), 1);
     game.render();
     assert!(!game.over_panel([400, 2]), "a status band shows");
+    assert_eq!(find(&game, |k| matches!(k, Kind::Balloon(_))), None);
+    // The balloon takes no press of its own (`0x5dd85f` hands it to the
+    // lot view): over the lot, a press on it is the lot's, which shuts it.
+    game.press(centre(sign));
+    assert_eq!(whooshes(&mut game), 1);
+    game.render();
+    assert!(sims_ui::hud::covers(game.panel(), [300, 400]));
+    assert!(!sims_ui::hud::press_covers(game.panel(), [300, 400]));
+    game.press([300, 400]);
+    assert_eq!(whooshes(&mut game), 1);
+    game.render();
     assert_eq!(find(&game, |k| matches!(k, Kind::Balloon(_))), None);
     assert_eq!(game.caught(), 0, "{:?}", game.errors());
 }

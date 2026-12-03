@@ -255,8 +255,9 @@ impl Controls {
     /// others (such as `Help::Sign` and `Help::Portrait`), while pointer
     /// motion/exits outside the subpanel (including onto a portrait or the
     /// balloon itself, `0x51a0a2..0x51a0b5`, `0x51d2ee`, `0x51d312`) and
-    /// presses outside both the subpanel and balloon are dismissed by the host
-    /// via [`in_subpanel`] and [`on_balloon`].
+    /// presses outside the subpanel, a press on the balloon too (which the
+    /// balloon hands to the lot view), are dismissed by the host via
+    /// [`in_subpanel`] and [`press_covers`].
     pub fn apply(&mut self, command: &Command) {
         match command {
             Command::TogglePanel => {

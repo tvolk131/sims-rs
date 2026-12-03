@@ -19,8 +19,8 @@ impl Game {
         // went down on, and no other shows hovered meanwhile (0x5e3b40).
         self.hud.controls.pointer_down = Some(point);
         self.forget_pie_repress();
-        // Only a press that reaches the panel's portraits names one for a
-        // double-click ([`Game::double_click`]).
+        // Only a press that reaches the panel's portraits names one, for
+        // a Ctrl press's biography.
         self.hud.forget_pressed_portrait();
         if let Some(dialog) = self.help_dialog.as_mut().filter(|dialog| dialog.is_open()) {
             self.pointer = Some(point);
@@ -142,7 +142,10 @@ impl Game {
             // clicks from reaching controls behind it.
             return Outcome::redraw();
         }
-        if self.hud.covers(point) {
+        // An open help balloon takes no press: it hands it to the lot view
+        // (`0x5dd85f`), so a press on it reaches the lot below
+        // ([`Hud::takes_press`]).
+        if self.hud.takes_press(point) {
             // Native `0x50d047` → `0x4cf97a` → `0x487e18`: clicking
             // `cWinDisposePopup` (`0x66b25c`) while holding a picked-up
             // existing object in Buy or Build Mode sells/disposes it; clicking

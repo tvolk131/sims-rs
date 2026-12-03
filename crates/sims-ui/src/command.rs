@@ -284,6 +284,14 @@ pub enum Command {
         /// The type GUID of the card's person.
         guid: u32,
     },
+    /// Follow the portrait's Sim with the camera, or stop following them,
+    /// from a right press on their portrait (`0x5e4bd6` tells the live
+    /// panel `0x1b`, and `0x51b83d` toggles the follow with `0x51c4c3`;
+    /// presentation only).
+    ToggleFollow {
+        /// The Sim's object ID.
+        sim: u16,
+    },
     /// Open the Help System dialog from the cluster's `?` button
     /// (`0x53aaad -> 0x50e8d3`, presentation only).
     OpenHelp,
@@ -377,5 +385,6 @@ mod tests {
         assert!(!Command::OpenHelp.changes_simulation());
         assert!(!Command::OpenBudget.changes_simulation());
         assert!(!Command::CentreOnRelation { slot: 0, guid: 7 }.changes_simulation());
+        assert!(!Command::ToggleFollow { sim: 21 }.changes_simulation());
     }
 }

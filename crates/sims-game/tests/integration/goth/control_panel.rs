@@ -1013,8 +1013,9 @@ fn report_card_superstar_panel_and_help_balloons() {
         &i.kind,
         Kind::Balloon(b) if b.title.starts_with("Studio Fly")
     )));
-    // Pressing on the open balloon itself (`0x66bd68 -> 0x5dd85f`) keeps it
-    // open without `UI_whoosh`, while hovering onto the balloon itself
+    // The open balloon takes no press of its own (`0x66bd68 -> 0x5dd85f`
+    // hands it to the lot view), so a press on it over the lot is the
+    // lot's, not the panel's. Hovering onto the balloon itself
     // (`0x51a0a2..0x51a0b5`, `0x51d312`) or outside the subpanel
     // (`0x51f1f2..0x51f3e5`, `0x51d2ee..0x51d329`) dismisses it with `UI_whoosh`.
     let balloon_rect = hud
@@ -1024,9 +1025,9 @@ fn report_card_superstar_panel_and_help_balloons() {
         .expect("Fame balloon")
         .rect;
     let _ = hud.take_sounds();
-    assert_eq!(hud.press(center(balloon_rect), &fame_world, true), None);
+    assert!(hud.covers(center(balloon_rect)));
+    assert!(!hud.takes_press(center(balloon_rect)));
     assert_eq!(hud.controls.help, Some(Help::FameLevel(4)));
-    assert!(hud.take_sounds().is_empty());
     assert!(hud.hover(center(balloon_rect)));
     assert_eq!(hud.controls.help, None);
     assert_eq!(
