@@ -86,6 +86,14 @@ impl<'a> TreeLowerer<'a> {
             } => {
                 self.reject_read_only_sim_slot(target)?;
                 self.check_place_mutable(target, *span, "mutate 'self'")?;
+                // The whole draw `place = random(n)?;` is the statement
+                // `random(&mut place, n)?;`, with that statement's bookkeeping (none of an
+                // assignment's below); the plain value `random(n)` is assigned below.
+                if let Some(draw) = self.builtin_random_value(value)?
+                    && self.lower_random_assign(*span, target, *op, &draw)?
+                {
+                    return Ok(());
+                }
                 let value_aliases_self = *op == V2AssignOp::Set && self.expr_may_alias_self(value);
                 let value_restores_self =
                     *op == V2AssignOp::Set && self.expr_restores_self_cursor(value);

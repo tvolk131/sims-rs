@@ -16,6 +16,9 @@ pub(super) const POLISH_DISCARD_BUILDS: usize = 8;
 pub(super) const POLISH_TWIN_BUILDS: usize = 16;
 /// Builds the `loop { if c { break; } .. }` -> `while !c { .. }` rewrites may spend.
 pub(super) const POLISH_WHILE_BUILDS: usize = 16;
+/// Builds [`Model::random_values`] may spend halving each of its two passes (the draws, then
+/// the `let`s folded into them) when they do not all build the same.
+pub(super) const POLISH_RANDOM_BUILDS: usize = 16;
 
 /// The most builds [`Model::polish`] may take to find the cells and flag operations it can
 /// write by name with the same bytes.

@@ -60,6 +60,66 @@ impl Model {
         text
     }
 
+    /// The final `text` with each statement draw `random(&mut place, n)?;` written
+    /// `place = random(n)?;` (`prefer_random_value`), then each `let x: i16;` (or run of
+    /// `let`s declared together) just before assignments that include a draw folded into
+    /// `let x: i16 = random(n)?;` (`separate_let_init`), kept where the object
+    /// builds `recompiled`'s bytes. It runs last, after every pass that reads the statement
+    /// form (the `std::rng` idioms and the temp passes).
+    pub(super) fn random_values(&self, text: String, recompiled: &RecompiledFile) -> String {
+        use crate::v2::lint::{PREFER_RANDOM_VALUE, SEPARATE_LET_INIT};
+        if !text.contains("random(&mut ") {
+            return text;
+        }
+        let text = self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                crate::v2::lint::lint_v2_random_values(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == PREFER_RANDOM_VALUE)
+                    .collect()
+            },
+            1,
+            POLISH_RANDOM_BUILDS,
+        );
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                let lines: Vec<&str> = t.lines().collect();
+                crate::v2::lint::lint_v2_no_byte_trials(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| {
+                        // The run of `let`s the finding starts (one, or several declared
+                        // together), then as many assignments: one of them is a draw.
+                        let start = d.line.saturating_sub(1);
+                        let decls = lines
+                            .iter()
+                            .skip(start)
+                            .take_while(|l| {
+                                let l = l.trim_start();
+                                (l.starts_with("let ") || l.starts_with("#[slot("))
+                                    && l.ends_with(';')
+                                    && !l.contains(" = ")
+                            })
+                            .count();
+                        d.rule == SEPARATE_LET_INIT
+                            && lines
+                                .iter()
+                                .skip(start + decls)
+                                .take(decls)
+                                .any(|l| l.contains(" = random("))
+                    })
+                    .collect()
+            },
+            1,
+            POLISH_RANDOM_BUILDS,
+        )
+    }
+
     /// The final `text` with lint wave 3's spellings written: typed `std` constants
     /// (`untyped_engine_constant`), method forms (`prefer_method_syntax`) and `?`
     /// (`prefer_question_mark`), applied through the unified structured [`crate::v2::lint::LintFix`]

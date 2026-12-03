@@ -1132,3 +1132,51 @@ pub(crate) fn is_reserved_type_name(name: &str) -> bool {
             | "Self"
     )
 }
+
+/// Whether `range` is a range `random(n)?` takes: a literal (or its negation), a constant or
+/// enum path, a local, a parameter, `temp[N]` / `param[N]` / `bcon[N]`, a word of `self` /
+/// `me` / `stack_obj`, or an attribute `me.attr[N]` / `stack_obj.attr[N]`, optionally
+/// `as i16`. `shadowed(name)` says a local binding hides `self`, `me` or `stack_obj`. Such a
+/// range is one operand word: no scratch, no cursor setup, never a global (a global 34 range
+/// would turn the draw onto itself), so `place = random(n)?;` is exactly the statement
+/// `random(&mut place, n)?;`.
+pub(crate) fn is_plain_random_range(range: &V2Expr, shadowed: &dyn Fn(&str) -> bool) -> bool {
+    let object = |e: &V2Expr| {
+        matches!(e, V2Expr::Ident(_, b)
+            if matches!(b.as_str(), "self" | "me" | "stack_obj") && !shadowed(b))
+    };
+    match range {
+        V2Expr::Int(..) | V2Expr::Ident(..) | V2Expr::Path(..) => true,
+        V2Expr::Unary {
+            op: V2UnaryOp::Neg,
+            inner,
+            ..
+        } => matches!(inner.as_ref(), V2Expr::Int(..)),
+        V2Expr::Unary {
+            op: V2UnaryOp::AsI16,
+            inner,
+            ..
+        } => is_plain_random_range(inner, shadowed),
+        V2Expr::Field { base, .. } => object(base),
+        V2Expr::Index { base, index, .. } => {
+            matches!(index.as_ref(), V2Expr::Int(..))
+                && match base.as_ref() {
+                    V2Expr::Ident(_, b) => {
+                        matches!(b.as_str(), "temp" | "param" | "bcon") && !shadowed(b)
+                    }
+                    V2Expr::Field { base, field, .. } => field == "attr" && object(base),
+                    _ => false,
+                }
+        }
+        _ => false,
+    }
+}
+
+/// Whether the plain range `range` ([`is_plain_random_range`]) reads the binding `name`.
+pub(crate) fn plain_random_range_reads(range: &V2Expr, name: &str) -> bool {
+    match range {
+        V2Expr::Ident(_, n) => n == name,
+        V2Expr::Unary { inner, .. } => plain_random_range_reads(inner, name),
+        _ => false,
+    }
+}

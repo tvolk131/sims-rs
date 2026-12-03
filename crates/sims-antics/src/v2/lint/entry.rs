@@ -12,6 +12,8 @@ enum LintMode {
     /// Only non-`UNTYPED_ENGINE_FIELD` `verified` byte proofs (isolated `TRIAL_BUDGET`),
     /// skipping `unwrap_proofs`, `layout_pins`, and `UNTYPED_ENGINE_FIELD`.
     SpellingsOnly,
+    /// [`Self::SpellingsOnly`] for `prefer_random_value` alone: the lift's last spelling.
+    RandomValues,
     /// Skips all `same_bytes` proof trials (`unwrap_proofs`, `layout_pins`, `verified`);
     /// preserves every AST/frame diagnostic (`FRAME_HEADROOM`, `UNBOUNDED_LOOP_WITHOUT_YIELD`,
     /// `NEGATED_COMPARISON`, and `STALE_LINT_ALLOW` on non-byte-checked rules).
@@ -54,6 +56,21 @@ pub(crate) fn lint_v2_spellings(source: &str, filename: &str) -> Result<Vec<Lint
             pack_dir: None,
         }],
         LintMode::SpellingsOnly,
+    )
+}
+
+/// `prefer_random_value`'s byte-checked proposals and the other rules' diagnostics of one
+/// file, as [`lint_v2_spellings`] finds them: the lift writes the value form of a draw after
+/// every pass that reads the statement form.
+pub(crate) fn lint_v2_random_values(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
+    lint_v2_sources_inner(
+        &[LintInput {
+            name: filename.to_owned(),
+            source: source.to_owned(),
+            path: None,
+            pack_dir: None,
+        }],
+        LintMode::RandomValues,
     )
 }
 
@@ -404,10 +421,16 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                     }
                     diags.extend(stand);
                 }
-                LintMode::SpellingsOnly => {
+                LintMode::SpellingsOnly | LintMode::RandomValues => {
+                    // The lift writes the value form of a draw last (after the passes that
+                    // read `random(&mut ..)`), so the spelling passes do not try it.
                     let pending: Vec<Pending> = pending
                         .into_iter()
-                        .filter(|p| p.diag.rule != UNTYPED_ENGINE_FIELD)
+                        .filter(|p| {
+                            p.diag.rule != UNTYPED_ENGINE_FIELD
+                                && ((p.diag.rule == PREFER_RANDOM_VALUE)
+                                    == (mode == LintMode::RandomValues))
+                        })
                         .collect();
                     let (stand, _) = verified(input, original, pending, &diags, inc_base.as_ref());
                     if crate::v2::trial_exhausted() {
