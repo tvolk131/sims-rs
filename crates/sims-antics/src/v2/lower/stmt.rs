@@ -9,6 +9,7 @@ mod expr_stmt;
 mod lets;
 mod loops;
 mod option;
+mod random_value;
 
 impl<'a> TreeLowerer<'a> {
     pub(super) fn lower_stmts(&mut self, stmts: &[V2Stmt]) -> Result<()> {

@@ -880,7 +880,18 @@ pub(crate) fn first_unassigned_read(
                     value,
                     ..
                 } if is_ident(target, name) => {
-                    expr_events(value, &step_cx, flags, out, active_breaks);
+                    // The whole draw `x = random(n)?;` is the statement `random(&mut x, n)?;`:
+                    // it writes `x` before its `?` can exit, so a `defer` sees it written.
+                    if let V2Expr::Try { inner, .. } = value
+                        && let V2Expr::Call { callee, args, .. } = inner.as_ref()
+                        && matches!(callee.as_ref(), V2Expr::Ident(_, f) if f == "random" && !(cx.user)(f))
+                        && let [n] = args.as_slice()
+                        && !matches!(n.value, V2Expr::MutRef { .. })
+                    {
+                        expr_events(&n.value, &step_cx, flags, out, active_breaks);
+                    } else {
+                        expr_events(value, &step_cx, flags, out, active_breaks);
+                    }
                     out.push(Event::Write);
                     invalidate_mutated_flags(s, flags);
                 }

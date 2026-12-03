@@ -86,6 +86,29 @@ impl FileLinter<'_> {
         (self.stmt, self.stmt_flows, self.secondary) = (stmt, flows, secondary);
     }
 
+    /// Whether `let x: ty = value;` builds what `let x: ty; x = value;` does: the values of
+    /// [`separate_let_init_same_bytes`], and the whole builtin draw `random(n)?` with a plain
+    /// range into an `i16` (both lower as `let x: i16;` and the statement
+    /// `random(&mut x, n)?;`; the caller has checked that `n` does not read `x`).
+    fn let_init_same_bytes(&self, ty: &V2Type, value: &V2Expr) -> bool {
+        if separate_let_init_same_bytes(ty, value, self.object_tree) {
+            return true;
+        }
+        // The whole draw `x = random(n)?;` into a `let`: `let x: i16 = random(n)?;` is the same
+        // `let x;` and node. (The plain value `random(n)` draws into a fresh local, which a
+        // `let` before it would move.)
+        let V2Expr::Try { inner: call, .. } = value else {
+            return false;
+        };
+        matches!(ty, V2Type::I16)
+            && !self.user_fn("random")
+            && !self.bound.contains("random")
+            && matches!(call.as_ref(), V2Expr::Call { callee, type_args, args, .. }
+                if is_ident(callee, "random")
+                    && type_args.is_empty()
+                    && matches!(args.as_slice(), [a] if crate::v2::ast::is_plain_random_range(&a.value, &|n| self.bound.contains(n))))
+    }
+
     /// `separate_let_init`: `let [mut] x: T;` immediately followed by `x = expr;` where `expr`
     /// does not reference `x`.
     pub(super) fn separate_let_init(&mut self, list: &[V2Stmt], i: usize) {
@@ -117,12 +140,11 @@ impl FileLinter<'_> {
         if let_init_value_reads(value, &[name.as_str()], slot.is_some()) {
             return;
         }
-        let applicability =
-            if !self.unbuilt && separate_let_init_same_bytes(ty, value, self.object_tree) {
-                Applicability::MachineApplicable
-            } else {
-                Applicability::MaybeIncorrect
-            };
+        let applicability = if !self.unbuilt && self.let_init_same_bytes(ty, value) {
+            Applicability::MachineApplicable
+        } else {
+            Applicability::MaybeIncorrect
+        };
         let fix = self.separate_let_init_fix(*span, name, applicability);
         self.emit_with_fix(
             SEPARATE_LET_INIT,
@@ -202,7 +224,7 @@ impl FileLinter<'_> {
             && values
                 .iter()
                 .zip(&decls)
-                .all(|((_, v), d)| separate_let_init_same_bytes(d.2, v, self.object_tree));
+                .all(|((_, v), d)| self.let_init_same_bytes(d.2, v));
         let applicability = if same {
             Applicability::MachineApplicable
         } else {

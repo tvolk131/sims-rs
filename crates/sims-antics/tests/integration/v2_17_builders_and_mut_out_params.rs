@@ -814,13 +814,14 @@ object "ZeroTemp Random Local" {
         report.source
     );
     assert!(
-        !report.source.contains("random(&mut temp["),
+        !report.source.contains("random(&mut temp[")
+            && !report.source.contains("temp[0] = random("),
         "expected dead temp[0] in random to fold directly into local:\n{}",
         report.source
     );
     assert!(
-        report.source.contains("random(&mut "),
-        "expected folded random(&mut local, 5):\n{}",
+        report.source.contains(" = random(5)"),
+        "expected the draw folded into a local, `x = random(5)`:\n{}",
         report.source
     );
 
