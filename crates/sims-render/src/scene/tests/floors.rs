@@ -610,3 +610,65 @@ fn an_ascending_wall_beside_another_segment_splits_only_at_rotation_0() {
         }
     }
 }
+
+/// The blue preset's rim tiles take grass color 0 through the scene's
+/// banded draw (0x49cf26): every pixel of a rim tile comes from the
+/// blue's color 0, and an inner tile is drawn as on an ordinary lot.
+#[test]
+fn the_blue_presets_rim_draws_in_color_0_through_the_scene() {
+    use crate::grass::{Ground, palette_of, widen};
+    let mut lot = flat_lot(0);
+    lot.grass.fill(100);
+    let mut blue = lot.clone();
+    blue.house = 99;
+    let mut assets = Assets::synthetic_for_tests();
+    let base = Camera {
+        zoom: Zoom::Near,
+        rotation: 0,
+        level: 1,
+        origin: [0, 0],
+        walls: Walls::Up,
+        focus: crate::cutaway::Focus::default(),
+    };
+    let center = base.project_fine(base.rotate_fine([5 * 16, 16]), 1, 0);
+    let camera = Camera {
+        origin: [256 - center[0], 128 - center[1]],
+        ..base
+    };
+    let world = World::empty();
+    let mut render = |lot: &Lot| {
+        let mut canvas = Canvas::new(512, 256, [0, 0, 0]);
+        draw_lot_with_preview_and_options(
+            &world,
+            lot,
+            &mut assets,
+            &camera,
+            (512, 256),
+            None,
+            RenderOptions::default(),
+            &mut canvas,
+        );
+        canvas.color
+    };
+    let rimmed = render(&blue);
+    let ordinary = render(&lot);
+    let row = |color: usize| -> std::collections::BTreeSet<u32> {
+        palette_of(Ground::Blue)[color]
+            .iter()
+            .flatten()
+            .map(|&p| crate::canvas::pack_rgb(widen(p)))
+            .collect()
+    };
+    // Grass 100 is color 28.
+    let (color_0, color_28) = (row(0), row(28));
+    // A pixel strictly inside a tile's diamond: tile (5, 1) is on the rim,
+    // (5, 2) is not.
+    let inside = |tile: [i32; 2]| {
+        let p = camera.project_fine(camera.rotate_fine([tile[0] * 16, tile[1] * 16]), 1, 0);
+        (p[1] + 32) as usize * 512 + p[0] as usize
+    };
+    assert!(color_0.contains(&rimmed[inside([5, 1])]));
+    assert!(!color_0.contains(&ordinary[inside([5, 1])]));
+    assert!(color_28.contains(&rimmed[inside([5, 2])]));
+    assert_ne!(rimmed, ordinary);
+}

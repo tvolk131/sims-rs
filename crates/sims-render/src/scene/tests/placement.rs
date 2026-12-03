@@ -169,6 +169,55 @@ fn grass_clips_to_active_house_viewport_height() {
     );
 }
 
+/// A tile the build tools flag draws from its highlight palette and
+/// grows no blades (0x49dad8, 0x49d8fb); its neighbors draw as before.
+#[test]
+fn a_flagged_grass_tile_draws_in_its_highlight_color() {
+    use crate::grass::{Ground, TerrainFlags, highlight_palette_of, widen};
+    let mut lot = flat_lot(0);
+    lot.grass.fill(100);
+    let cam = Camera {
+        zoom: Zoom::Near,
+        rotation: 0,
+        level: 1,
+        origin: [400, -199],
+        walls: Walls::Up,
+        focus: crate::cutaway::Focus::default(),
+    };
+    let mut flags = TerrainFlags::new();
+    flags.set(cam.rotate_tile([10, 10]), 2);
+    let flagged = Grass::with_flags(&lot, &cam, TerrainDetail::High, &flags);
+    let plain = Grass::new(&lot, &cam);
+    let depth = Depth::new(&cam);
+    let bg = background(0, 0);
+    let draw = |grass: &Grass, tile| {
+        let mut canvas = Canvas::new(800, 600, bg);
+        draw_grass_tile(&lot, grass, &depth, &cam, tile, 600, &mut canvas);
+        canvas.color
+    };
+    let red: std::collections::BTreeSet<u32> = highlight_palette_of(Ground::Grass)[1]
+        .iter()
+        .flatten()
+        .map(|&p| crate::canvas::pack_rgb(widen(p)))
+        .collect();
+    let back = crate::canvas::pack_rgb(bg);
+    let drawn = |pixels: &[u32]| {
+        pixels
+            .iter()
+            .copied()
+            .filter(|&c| c != back)
+            .collect::<Vec<_>>()
+    };
+    let highlighted = drawn(&draw(&flagged, [10, 10]));
+    assert!(!highlighted.is_empty());
+    assert!(highlighted.iter().all(|c| red.contains(c)));
+    let ordinary = drawn(&draw(&plain, [10, 10]));
+    assert!(ordinary.iter().all(|c| !red.contains(c)));
+    // Without blades the flagged tile covers fewer pixels.
+    assert!(highlighted.len() < ordinary.len());
+    assert_eq!(draw(&flagged, [11, 10]), draw(&plain, [11, 10]));
+}
+
 /// A dining chair scooted in to the table draws its graphic 5, whose
 /// sprite sits 4 units back along the chair's own y. The original
 /// moves the drawn sprite by that, not only its depth (0x437b7e).
