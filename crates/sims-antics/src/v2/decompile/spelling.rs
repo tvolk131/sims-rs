@@ -14,6 +14,8 @@ pub(super) const POLISH_NAME_BUILDS: usize = 8;
 pub(super) const POLISH_DISCARD_BUILDS: usize = 8;
 /// Builds the `if f() { A } else { A }` -> `let _ = f(); A` rewrites may spend per pass.
 pub(super) const POLISH_TWIN_BUILDS: usize = 16;
+/// Builds the `loop { if c { break; } .. }` -> `while !c { .. }` rewrites may spend.
+pub(super) const POLISH_WHILE_BUILDS: usize = 16;
 
 /// The most builds [`Model::polish`] may take to find the cells and flag operations it can
 /// write by name with the same bytes.

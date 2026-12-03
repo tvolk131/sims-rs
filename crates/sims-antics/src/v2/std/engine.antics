@@ -79,6 +79,9 @@ pub enum GenericRoutine {
     SetActionIcon = 2,
     // Takes down the interface's travel picture (presentation only).
     CloseTravelPicture = 3,
+    // Adds the neighbor the stack object names to the active family, first taking it out of
+    // its own (the counterpart of `LeaveFamily`).
+    JoinFamily = 4,
     // Takes the neighbor the stack object names out of its family.
     LeaveFamily = 6,
     // Adds the running object to the lot's burning fires, or takes it off.
@@ -93,6 +96,10 @@ pub enum GenericRoutine {
     ControlledFamilyHead = 18,
     // temp[0] = the companion of the traveler temp[0] names, or -1.
     BringBackCompanion = 19,
+    // The running person's footprint extension from temp[0], taken up at its next route's end
+    // (person word 72; `footprint_extension` is cleared, and temp[0] of 0 works the footprint
+    // out again where the person stands).
+    SetPendingFootprintExtension = 15,
     // Restores the saved state of the person temp[0] names from its neighbor inventory.
     RestoreSavedState = 21,
     // Reads the arrival clock back.
@@ -111,6 +118,8 @@ pub enum GenericRoutine {
     SetStackOutfit = 29,
     StackOutfitIndex = 30,
     StackOutfitCount = 31,
+    // Does nothing and takes the true branch.
+    NoOp = 41,
     // Selects a person through the portrait of the person temp[0] names (by its type, so it may
     // be another object of that type).
     SelectPerson = 42,

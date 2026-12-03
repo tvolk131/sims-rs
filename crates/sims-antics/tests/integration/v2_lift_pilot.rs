@@ -647,7 +647,7 @@ fn lifts_location_local_and_generic_calls() {
         raw {
             local[1] := 12;
             if find_location(mode: 3, flags: 1, local: 1) {
-                generic_call(41);
+                generic_call(5);
             }
             find_location(mode: 1, flags: 0);
         }
@@ -667,7 +667,7 @@ fn lifts_location_local_and_generic_calls() {
     for spelling in [
         "slot_1 = 12;",
         "if FindLocation::new(3).flags(1).local(slot_1).run() {",
-        "generic_call(41);",
+        "generic_call(5);",
         "FindLocation::new(1).run();",
         // `#[slot]` keeps slot 1 where the primitive reads it.
         "FindLocation::new(1).flags(1).local(slot_1).run();",

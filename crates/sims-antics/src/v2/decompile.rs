@@ -61,6 +61,7 @@ mod if_let;
 mod inherit;
 mod labels;
 mod ladder;
+mod loops;
 mod model;
 mod nouns;
 mod params;
@@ -114,6 +115,7 @@ use ladder::{
     FinalizedCore, decompile_iff_to_v2_report_inner, finalize_core, finish_finalize_lift,
     report_cost, run_ladder, strict_core_trees, verdict_rank,
 };
+use loops::loop_head_whiles;
 use model::{
     LINT_SPELLING_BUILDS, LINT_SPELLING_PASSES, Lifecycle, Model, StringsModel, TreeModel,
     VariantModel, swap_lift, swap_tails,
@@ -140,8 +142,8 @@ use spelling::{
     MAX_CONST_BRANCH_HOLES, NEGATION_BUILDS, POLISH_CELL_BUILDS, POLISH_CONST_BRANCH_BUILDS,
     POLISH_DISCARD_BUILDS, POLISH_FRAME_BUILDS, POLISH_IF_LET_BUILDS, POLISH_IF_LET_CENSUS_BUILDS,
     POLISH_IF_LET_SHORT_BUILDS, POLISH_LAYOUT_BUILDS, POLISH_NAME_BUILDS, POLISH_RAW_BUILDS,
-    POLISH_TWIN_BUILDS, POLISH_ZERO_TEMP_BUILDS, SIZE_ALLOW, TokenOffsets, apply_renames,
-    code_words, loop_allows, match_spellings,
+    POLISH_TWIN_BUILDS, POLISH_WHILE_BUILDS, POLISH_ZERO_TEMP_BUILDS, SIZE_ALLOW, TokenOffsets,
+    apply_renames, code_words, loop_allows, match_spellings,
 };
 use strings::{
     STRING_TAGS, string_table_read, string_texts, strings_models, without_unused_operands,

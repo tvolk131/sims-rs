@@ -74,6 +74,11 @@ pub(super) const OBJECT_WORDS: &[TypedField] = &[
     typed("data", 5, "wall_adjacency", true, false),
     typed("data", 7, "room_impact", true, false),
     typed("data", 8, "flags", true, false),
+    // v2.23: the route planner's cost switch, the placement rule on outdoor tiles, and the
+    // object a Snap that did not fit collided with.
+    typed("data", 10, "route_cost", true, false),
+    typed("data", 30, "outdoor_rule", true, false),
+    typed("data", 54, "snap_blocker", true, false),
     typed("data", 13, "wall_placement", true, false),
     typed("data", 15, "broken", true, false),
     // How a light source lights the lot (#495): 1 casts floor pools and light on Sims.
@@ -118,6 +123,7 @@ pub(super) const SIM_WORDS: &[TypedField] = &[
     typed("person", 23, "hand_right", true, false),
     typed("person", 27, "tick_count", true, false),
     typed("person", 29, "no_motive_decay", true, false),
+    typed("person", 30, "censor", true, false),
     typed("person", 31, "neighbor_id", true, false),
     typed("person", 36, "autonomy_level", true, false),
     typed("person", 37, "route_side", true, false),
@@ -178,6 +184,7 @@ pub(super) const HANDLE_WORDS: &[TypedField] = &[
     typed("person", 23, "hand_right", true, false),
     typed("person", 27, "tick_count", true, false),
     typed("person", 29, "no_motive_decay", true, false),
+    typed("person", 30, "censor", true, false),
     typed("person", 31, "neighbor_id", true, false),
     typed("person", 32, "visitor_kind", true, false),
     typed("person", 33, "priority", true, false),

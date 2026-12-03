@@ -278,6 +278,15 @@ impl Model {
             }
             text = apply_rewrites(&text, &kept);
         }
+        // `loop { if c { break; } .. }` as `while !c { .. }`: one test node either way. The
+        // replaced ranges never overlap, a nested loop's included.
+        let heads = loop_head_whiles(&text);
+        if !heads.is_empty() {
+            let base = text.clone();
+            let ok = |d: &[Rewrite]| same(&apply_rewrites(&base, d));
+            let kept = keep_joint(&heads, &ok, POLISH_WHILE_BUILDS);
+            text = apply_rewrites(&text, &kept);
+        }
         // Motive and skill cells by name: tried together, then in halves (reading the same
         // cell by name in one place and by number in another may lower otherwise).
         let tables: BTreeSet<&str> = self.bcons.iter().map(|b| b.label.as_str()).collect();
