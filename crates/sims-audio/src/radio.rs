@@ -8,7 +8,7 @@
 //! or add custom subdirectories under `Music\Stations\<CustomName>`.
 //!
 //! This module builds on [`crate::music`]'s incremental `File`-backed MP3 /
-//! WAV / XA [`StreamDeck`] decoder and [`crate::placement`] / [`crate::levels`]
+//! WAV / XA `StreamDeck` decoder and [`crate::placement`] / [`crate::levels`]
 //! spatial math to provide:
 //!
 //! - [`RadioCatalog`]: deterministic discovery of all built-in stereo radio

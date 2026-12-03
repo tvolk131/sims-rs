@@ -34,7 +34,7 @@ pub use help::{Help, JobGadget, Picture};
 pub use texts::{Text, Texts, format_relation_full_name};
 
 /// The balloon's background (UIGraphics 3008, `kCatalogPopupBackTiles`):
-/// 36 by 36, cut in three each way into [`TILE`]-sized corners, edges and
+/// 36 by 36, cut in three each way into `TILE`-sized corners, edges and
 /// a middle (`0x50fe18`).
 pub const BACKGROUND: i32 = 3008;
 /// How wide the balloon is (`0x50f7cd`).

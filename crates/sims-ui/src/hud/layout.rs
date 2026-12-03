@@ -606,12 +606,12 @@ impl JobHelpPress {
 /// What the funds box is sized by (`0x6cd39c`, measured at 0x539062).
 const FUNDS_BOX_TEXT: &str = "$9,999,999";
 
-/// Finishes what [`layout`] cannot without the fonts and the install's
+/// Finishes what [`layout()`] cannot without the fonts and the install's
 /// texts: sizes the sign of the zodiac's press area to its name, as the
 /// personality panel sizes its control (0x51cd7f..0x51cdfe), sizes the
 /// Report Card grade button (`0x532c20..0x532c4a`), and lays out the help
 /// balloon, a portrait's from `faces`' bio of the person. Hosts call it
-/// after [`layout`]; without it the sign and grade button cannot be
+/// after [`layout()`]; without it the sign and grade button cannot be
 /// pressed and no balloon shows.
 pub fn fit(items: &mut [Item], art: &Art, texts: &Texts, faces: &Faces) {
     for item in items {

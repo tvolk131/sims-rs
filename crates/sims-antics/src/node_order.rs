@@ -249,7 +249,7 @@ pub fn match_node_order(compiled: &[Instruction], original: &[Instruction]) -> O
 
 /// Whether `original` is a tree the original compiler wrote with its dead false branches as
 /// `false: error`: it has a node whose instruction always branches true
-/// ([`is_always_true_instruction`]), and every such node's false branch is `error` (0xFD).
+/// (`is_always_true_instruction`), and every such node's false branch is `error` (0xFD).
 /// A tree with `#[bhav(.., dead_false = error)]` compiles its statements so.
 #[must_use]
 pub fn wants_dead_false_error(original: &[Instruction]) -> bool {
@@ -496,7 +496,7 @@ pub fn dead_nodes_block(dead: &[DeadNode], indent: &str) -> String {
 }
 
 /// Splits `original` into the nodes that node 0 reaches, renumbered in their order, and the
-/// rest ([`DeadNode`]s at their node numbers). [`insert_dead_nodes`] puts the tree back
+/// rest ([`DeadNode`]s at their node numbers). `insert_dead_nodes` puts the tree back
 /// together: given the reached nodes as they come back, it rebuilds `original` exactly.
 ///
 /// `None` when a reached node branches to a node the tree does not have or to a reserved byte

@@ -42,7 +42,7 @@ pub(super) fn dead_args(
 
 /// The arguments both files' callees overwrite unseen: each side's set is sound for that
 /// side, and so is any part of it, while the call events the two sides record must agree
-/// on which arguments they leave out ([`super::live::FrameVal`]'s `CallArgs`).
+/// on which arguments they leave out (`super::live::FrameVal`'s `CallArgs`).
 pub(super) fn common_dead_args(
     a: BTreeMap<u16, BTreeSet<usize>>,
     b: &BTreeMap<u16, BTreeSet<usize>>,
@@ -182,7 +182,7 @@ impl Reach {
 /// `root` and every tree a run of it may enter. `ids` is every tree either side
 /// defines; `a` and `b` are the ones that lift. Every instruction counts, reachable or
 /// not (inline call arguments included): a call enters its callee, and a primitive, a
-/// call to a tree outside `ids` or a store to the selected Sim ([`writes_selected_sim`])
+/// call to a tree outside `ids` or a store to the selected Sim (`writes_selected_sim`)
 /// may enter every tree in `ids`.
 #[must_use]
 pub fn tree_reach(

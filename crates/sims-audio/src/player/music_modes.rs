@@ -65,7 +65,7 @@ impl<S: Samples> Player<S> {
     ///   `river_loop` but in mode 3 (the neighbourhood), and
     ///   `mt_river_loop` but in mode 15 (Makin' Magic's). In mode 3 the
     ///   Grim Reaper's loop stops too, when the first expansion is in
-    ///   ([`EXPANSIONS`]).
+    ///   ([`EXPANSIONS`](crate::player::music::EXPANSIONS)).
     /// - Modes 0 (live), 4 and 9 (`bkground_fade`): `MainMusicLoop` stops
     ///   at once after buy or build (modes 1, 2, 17, 18), and otherwise
     ///   `FadeAndKillTrackSlow` starts for it.
@@ -75,7 +75,7 @@ impl<S: Samples> Player<S> {
     ///   fade in progress stops and `SetMainAndHitListKillFirst` starts
     ///   for the neighbourhood's list, 223; then `river_loop` starts.
     /// - Mode 6 (the credits): `SetMainAndHitListKillFirst` for the list
-    ///   of the newest expansion in (by [`EXPANSIONS`]), or 223.
+    ///   of the newest expansion in (by [`EXPANSIONS`](crate::player::music::EXPANSIONS)), or 223.
     /// - Mode 8: the river loops and `ui_nhood_bdoze_loop` fade out and
     ///   end ([`Player::fade_and_kill`]).
     /// - Modes 10 to 18, the expansions': a slow fade in progress stops

@@ -42,7 +42,7 @@ pub const BUTTON: i32 = 4966;
 /// The art the dialog draws with: its frame (`PopupInfoTiles`, drawn as
 /// the message box draws it, `0x502bfd`) and its button.
 pub const RESOURCES: [i32; 2] = [dialog::BACKGROUND, BUTTON];
-/// The fonts the rows ([`ROW_FONTS`]) and the button read.
+/// The fonts the rows (`ROW_FONTS`) and the button read.
 pub const FONT_SIZES: [u8; 5] = [9, 10, 12, 16, 20];
 
 /// The dialog's strings in `UIText.iff`, read through `0x4fff1b`.

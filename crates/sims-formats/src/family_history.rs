@@ -215,7 +215,7 @@ impl HistoryRecord {
 pub struct FamilyHistory {
     /// Byte 0. Nonzero reads raw values big-endian.
     pub byte_order: u8,
-    /// Bytes 4..8. From 1, the eight [`Width::Wide`] values are 32-bit.
+    /// Bytes 4..8. From 1, the eight `Width::Wide` values are 32-bit.
     pub version: u32,
     /// Byte 12.
     pub packed: bool,

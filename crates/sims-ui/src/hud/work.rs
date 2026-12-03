@@ -127,7 +127,7 @@ pub(super) fn job_friends_shown(work: &Work, family_friends: i32) -> bool {
 /// `0x6f4210`, `0x52fcd8..0x52fe37`): 95 wide at the column's left,
 /// stacked from its top. The career's is a row of the career icons tall
 /// plus two of its font's lines; the others are one line of their font
-/// ([`WORK_FONTS`]). `None` without the fonts.
+/// (`WORK_FONTS`). `None` without the fonts.
 pub fn job_gadget_rect(art: &Art, panel: Rect, gadget: JobGadget) -> Option<Rect> {
     let [career, salary, rating, friends] = WORK_FONTS.map(|size| art.font(size));
     let cell = work_icon(art, id::CAREERS, CAREER_ROWS, 0).map_or(22, |(_, source)| source.height);

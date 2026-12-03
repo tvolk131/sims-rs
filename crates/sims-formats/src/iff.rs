@@ -1056,7 +1056,7 @@ impl Iff {
         })
     }
     /// The resource of type `tag` with ID `id` (and flags whose high byte
-    /// is 0), as the original looks one up (see [`Resources`]).
+    /// is 0), as the original looks one up (see `Resources`).
     pub fn get(&self, tag: &[u8; 4], id: u16) -> Option<&Chunk> {
         self.resources
             .by_key

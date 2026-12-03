@@ -24,7 +24,7 @@ pub(super) const LABELLED_MAX_DEPTH: usize = 150;
 ///
 /// An irreducible graph is first made reducible by T1/T2 node splitting, copying the region
 /// of the node with the fewest copies to make; the split graph may not pass
-/// [`LABELLED_MAX_NODES`]. A jump that falls through anyway is dropped, a block nothing
+/// `LABELLED_MAX_NODES`. A jump that falls through anyway is dropped, a block nothing
 /// leaves is unwrapped, and only a construct that a jump names gets a label: a `continue`
 /// to the innermost loop with no block in between is written bare. Comments are not written.
 #[must_use]

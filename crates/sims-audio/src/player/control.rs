@@ -190,9 +190,9 @@ impl<S: Samples> Player<S> {
     /// Adds the stations' hit lists and patches (see
     /// [`crate::stations`]), which the original builds from directories
     /// when it starts. A hit list the sound tables already list is added
-    /// to, as [`hit_lists`] says; a patch replaces a base game object of
+    /// to, as `hit_lists` says; a patch replaces a base game object of
     /// its number, and an expansion's or a download's replaces it, as
-    /// [`owners`] says.
+    /// `owners` says.
     pub fn add_stations(&mut self, lists: &StationLists) {
         add_station_lists(&mut self.station_lists, &lists.hit_lists);
         self.hit_lists = hit_lists(&self.modules, &self.station_lists);

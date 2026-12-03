@@ -80,7 +80,7 @@ impl<S: Samples> Player<S> {
     /// 0x57d5a0). The write goes through the track's `target`
     /// (0x57de57). Here it goes to the running thread the track's last
     /// start made, which stands for the original's one track object, and
-    /// on through its `target` ([`Player::place_through`]), not past a
+    /// on through its `target` (`Player::place_through`), not past a
     /// thread that is not its track's last start. A fade on the `extvol`
     /// the write lands in is undone by it and goes on from the new
     /// volume.
@@ -90,7 +90,7 @@ impl<S: Samples> Player<S> {
     /// through its running thread too. A note kind 53 played with no
     /// thread running (thread 0) is placed from the registers it started
     /// with. `Spl` is that of the thread the last start's write lands in
-    /// ([`Player::place_through`]), or else of the newest running thread
+    /// (`Player::place_through`), or else of the newest running thread
     /// or the kind 53 note, in that order. A thread that passes the
     /// write on keeps its notes' levels. A track with none of these gets
     /// nothing: the original writes to its idle track object, whose

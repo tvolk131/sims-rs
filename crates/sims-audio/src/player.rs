@@ -59,7 +59,7 @@
 //!   in register 50 on the track's single active voice without writing
 //!   back to its operand register; `note_off` (0x57e192 → 0x5801a0) stops
 //!   that voice unconditionally; `wait_samp` (0x57e468 → 0x57e6bd) polls every
-//!   [`POLL_TICKS`] (2) timer ticks (40 ms) until the track's active note ends.
+//!   `POLL_TICKS` (2) timer ticks (40 ms) until the track's active note ends.
 //! - *(code)* `end` (and `return`, 0x57e3ee) returns from a `call`, or
 //!   with an empty call stack calls fade-out-and-kill (0x57edc8 → vtable
 //!   +0x34, 0x57dca3): with no note playing it kills the track at once
@@ -78,14 +78,14 @@
 //! - *(code)* `wait r` (0x57e42d..0x57e459) sets the thread's wake tick to
 //!   `hit_clock + r` (20 ms HIT ticks; `r == 0` continues in the same tick);
 //!   the `wait` comparisons (`waiteq..waitle`, 0x57e48a..0x57e6cd) poll every
-//!   [`POLL_TICKS`] (2) timer ticks (40 ms) until their condition holds.
+//!   `POLL_TICKS` (2) timer ticks (40 ms) until their condition holds.
 //! - *(code)* Sequence groups. A group is a slot holding the track number
 //!   that last claimed it. `seqgroup_return g` claims group `g` and ends
 //!   its own thread if another track held it. `seqgroup_kill g` claims it
 //!   too; if another track held it, that track's newest thread ends at
 //!   once when its `extvol` is 0, and otherwise starts fading `extvol` at
 //!   speed 200 (unless it already is) while this thread runs the
-//!   instruction again [`POLL_TICKS`] (2) timer ticks (40 ms) later
+//!   instruction again `POLL_TICKS` (2) timer ticks (40 ms) later
 //!   (0x57efc0..0x57efd2). Slots are never cleared when a thread
 //!   ends (only [`SoundEvent::StopAll`] clears them here). `seqgroup_trkid
 //!   g, r` writes group `g`'s holder to `r`.
@@ -224,8 +224,8 @@
 //! in the next tick (while a track restarting itself runs on in the same tick,
 //! `0x57dc0d` → `0x57dc8e`); a patch that does not exist is not cached. A
 //! track, patch, hit list or track data ID that several modules define is the
-//! last one registered ([`owners`], [`hit_lists`], [`entry_points`]), and so
-//! is an event several lines name ([`event_owners`]).
+//! last one registered (`owners`, `hit_lists`, `entry_points`), and so
+//! is an event several lines name (`event_owners`).
 
 use crate::ambience::{self, Fresh, Host, Key, Voice};
 use crate::files::SoundFiles;

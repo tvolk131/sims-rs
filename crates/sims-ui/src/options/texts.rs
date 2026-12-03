@@ -75,7 +75,7 @@ pub struct OptionsTexts {
     /// (`0x5164ef..0x5164ff -> 0x517a6f`).
     pub action_tooltips: [String; 7],
     /// Per-setting help balloon `(title, body)` pairs loaded from `STR# 145`
-    /// (`0x516719..0x51679a`), indexed by [`help_index`].
+    /// (`0x516719..0x51679a`), indexed by `help_index`.
     pub help_entries: [(String, String); 18],
 
     /// Confirmation dialog `(title, body)` pairs loaded from `STR# 153`.
