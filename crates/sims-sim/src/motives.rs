@@ -171,7 +171,7 @@ impl Curve {
     /// goes to `sscanf` with the format `(%d;%d)` (0x6c4670, 0x634dd4),
     /// and only a group that fills both numbers adds a point
     /// (0x4614aa). The C runtime's scanner (0x63ed95) decides what that
-    /// accepts ([`scan_point`]). The reading then goes on after the `)`.
+    /// accepts (`scan_point`). The reading then goes on after the `)`.
     /// 0x46137b adds the point: a full curve and a repeated x are dropped
     /// (0x461384, 0x46139b), and anything else goes before the first point
     /// with a greater x (0x4613a4). 0x4613fa works out the inverses.

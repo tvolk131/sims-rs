@@ -771,12 +771,12 @@ impl World {
     /// then takes the pattern nearest the entry's colour (0x4a0bbd), or 1;
     /// that match is not ported and fails ([`LoadError::SurfaceColour`]).
     ///
-    /// **The cells.** An ID [`renumbered`] covers becomes its table entry,
+    /// **The cells.** An ID `renumbered` covers becomes its table entry,
     /// so an ID no group lists becomes 65535. A floor cell holds its ID; a
     /// floor of 255 is cut by a diagonal wall, and its two halves are the
     /// first style and first pattern words of the wall cell when the wall
     /// cell's lowest segment is a diagonal. A wall cell holds a pattern per
-    /// segment ([`wall_patterns`]). A wall cell that changes is written back
+    /// segment (`wall_patterns`). A wall cell that changes is written back
     /// through the original's wall service (0x4795c5, 0x4797e2; see
     /// [`ExpandedWall`]), which also writes its neighbours.
     ///

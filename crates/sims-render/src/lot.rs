@@ -64,7 +64,7 @@ fn turn_segment(bit: u8, turns: u8) -> u8 {
 /// turns it by the view's rotation (0x53bbf8, which does nothing for a
 /// turn of 0). The turn, 0x53bc11, builds a new segment mask from the
 /// lowest set bit (0x53bc4d..0x53bc61) up, turning each bit through
-/// 0x6f4670 ([`turn_segment`], 0x53bc7d..0x53bc8a). Its step to the next
+/// 0x6f4670 (`turn_segment`, 0x53bc7d..0x53bc8a). Its step to the next
 /// bit stops at 0x20 (0x53be39..0x53be4b), so [`ASCENDING`] is turned only
 /// when it is the lowest set bit, that is the cell's only segment (bits
 /// 0x40 and 0x80 above it do not count). A cell that

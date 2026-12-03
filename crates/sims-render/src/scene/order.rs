@@ -194,7 +194,7 @@ pub(super) fn id_word(o: &Object, i: usize) -> Option<u16> {
 }
 
 /// What [`object_order`] sorts a level's objects in no slot by: whether
-/// it moves ([`moving_roots`]), its tile in the view, its place on the
+/// it moves (`moving_roots`), its tile in the view, its place on the
 /// tile ([`TilePlaces`]), then, for what those leave equal, the farther
 /// depth and the lower ID.
 pub(super) fn draw_key(
@@ -212,7 +212,7 @@ pub(super) fn draw_key(
 /// every depth, as the holder's draw walks them (`0x437c56`).
 ///
 /// The caller's key ([`draw_key`]) is what stands still before what moves
-/// (see [`moving_roots`]), then the view's tiles row by row from the far
+/// (see `moving_roots`), then the view's tiles row by row from the far
 /// corner, each row from the left, then the tile's own order
 /// ([`TilePlaces`]). What stands still is drawn by the walk of the tiles
 /// (`0x4ad4bd`: rows from view tiles (0, i), then (i, size - 1), each

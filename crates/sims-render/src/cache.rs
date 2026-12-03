@@ -187,7 +187,7 @@ struct ObjectVisual {
     dynamic_sprites: Vec<i16>,
     multipart: Option<(i16, [i32; 3])>,
     /// Its place among the objects of its tile ([`TilePlaces`]) and
-    /// whether it is drawn with what moves ([`moving_roots`]), which its
+    /// whether it is drawn with what moves (`moving_roots`), which its
     /// own words alone do not give.
     tile_place: u16,
     moving: bool,

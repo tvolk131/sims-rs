@@ -826,9 +826,9 @@ impl World {
     /// starts when that gives [`NO_ROOM`]. It reads the cell's wall
     /// segments (0x4795c5) and then works on the position's low nibbles,
     /// with fx the first coordinate's and fy the second's:
-    /// - segment 0x10 ([`wall::DESCENDING`]) steps -1 on both axes when
+    /// - segment 0x10 (`wall::DESCENDING`) steps -1 on both axes when
     ///   `fx + fy < 16`, and +1 on both otherwise;
-    /// - segment 0x20 ([`wall::ASCENDING`]) steps (-1, +1) when `fx < fy`,
+    /// - segment 0x20 (`wall::ASCENDING`) steps (-1, +1) when `fx < fy`,
     ///   and (+1, -1) otherwise, so a tie takes the second.
     ///
     /// The neighbour in the first coordinate is tried first, if it is
@@ -1292,7 +1292,7 @@ const HUNDREDTH: u32 = 0x3c23_d70a;
 const HALF: u32 = 0x3f00_0000;
 const LIT: u32 = 0x3f4c_cccd;
 
-/// Whether a room's light is below 0.8 ([0x667638]) as FCOMP and a jump
+/// Whether a room's light is below 0.8 (`[0x667638]`) as FCOMP and a jump
 /// on carry see it: an unordered compare, a light that is not a number,
 /// counts as below.
 fn dim(light: F32) -> bool {

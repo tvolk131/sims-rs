@@ -174,12 +174,12 @@ pub fn mosaic(
 /// person cannot hide their own mosaic.
 ///
 /// **Kept:** 1.91 reads the depth surface it locks again after the people
-/// pass (0x4b34fd; [0x6f0c20] from [surface+0x5c], 0x4b0232..0x4b0243),
+/// pass (0x4b34fd; `[0x6f0c20]` from `[surface+0x5c]`, 0x4b0232..0x4b0243),
 /// and its mesh renderer turns depth writes on (render state 0xe = 1)
 /// for opaque materials (0x5d3ac6, 0x5d3517), which the pointer note
 /// relies on (0x590ebd, 0x590f65 through 0x4a973a). Whether the people's
 /// depth reaches what `0x4ac301` reads, and so whether a person's own
-/// mesh can cut their mosaic, needs a native read of [0x6f0c20] there. `random` draws from
+/// mesh can cut their mosaic, needs a native read of `[0x6f0c20]` there. `random` draws from
 /// the stream the original draws from (`0x46f457`, the global stream).
 /// Returns the pixels written, and pushes onto `rects` each mosaicked
 /// rectangle (`[x0, y0, x1, y1)`, clipped) that changed a pixel.

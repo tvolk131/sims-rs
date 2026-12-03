@@ -93,9 +93,9 @@ const GRASS_COLUMN: i32 = 1;
 /// tile (0x4b3c88) and draws at x less [this+0x5c] = 8 << zoom
 /// (0x4af414..0x4af417, set at 0x4a6cfa and 0x4a7cb7); objects go at
 /// [ebx+0x10] plus the DGRP x (0x437b1f..0x437b3c), from 0x4b97ea through
-/// 0x4a9dc7 / 0x4a9c50 off origin [0x6f00d0]; walls and tile rects take
+/// 0x4a9dc7 / 0x4a9c50 off origin `[0x6f00d0]`; walls and tile rects take
 /// 1 off that origin (0x4ac1c5..0x4ac1d4, 0x4ac21b..0x4ac23c,
-/// 0x4ac2c3..0x4ac2d1). The camera's origin is [0x6f00d0] less 1, so the
+/// 0x4ac2c3..0x4ac2d1). The camera's origin is `[0x6f00d0]` less 1, so the
 /// pixel does not depend on the zoom.
 const OBJECT_COLUMN: i32 = 1;
 
@@ -126,7 +126,7 @@ pub fn background(time_of_day: i16, house: i16) -> [u8; 3] {
     crate::canvas::quantize565(rgb)
 }
 
-/// Graphics options that control how [`Painter`] renders the lot
+/// Graphics options that control how `Painter` renders the lot
 /// (`cTSOptions`: object floor shadows `[0x6f0188]` at `0x4e5fb2`/`0x4ae846`,
 /// dynamic lamp light pools `[0x6f018a]` at `0x4e5fd5`/`0x4c7c1a`/`0x4c835c`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

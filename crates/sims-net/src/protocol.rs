@@ -657,6 +657,8 @@ pub enum Command {
     /// ignored ([`CommandIgnoreReason::StaleFocusPause`]) so it never steals
     /// ownership from a manual or Buy/Build pause or overrides a new host's
     /// manual resume after failover.
+    ///
+    /// [`CommandIgnoreReason::StaleFocusPause`]: crate::CommandIgnoreReason::StaleFocusPause
     AcquireFocusPause {
         max_explicit_pause_epoch: Option<Epoch>,
     },

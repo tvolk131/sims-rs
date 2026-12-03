@@ -521,13 +521,13 @@ pub fn draw_moving_pass_for_objects(
 /// - every non-person subtree rooted at an animated object with graphics
 ///   (`[def + 0xca] & 1` and `0x457588`, `0x4aae0b..0x4aae3d`) or an unheld
 ///   direct holder of an animated object (`0x4aad90..0x4aae57`,
-///   [`moving_roots_classified`]), and
+///   `moving_roots_classified`), and
 /// - every unheld non-person subtree marked transiently moving with graphics
 ///   (`highlights.moving`, `0x4aae79..0x4aaedd`).
 ///
 /// Any Buy Mode preview cursor/held object (including every multipart sibling
-/// in [`multi_tile_group_in`] and their slot subtrees) is excluded so
-/// [`Pass::Lot`] keeps drawing the full preview with its position overrides
+/// in [`multi_tile_group`] and their slot subtrees) is excluded so
+/// `Pass::Lot` keeps drawing the full preview with its position overrides
 /// and blocked-placement tint (`0x42242f`).
 pub fn moving_pass_objects(
     world: &World,
@@ -592,7 +592,7 @@ pub(crate) fn moving_roots(
     moving_roots_classified(objects, |guid| (animated(guid), true))
 }
 
-/// Like [`moving_roots`], checking both `[def + 0xca] & 1` (`animated`) and
+/// Like `moving_roots`, checking both `[def + 0xca] & 1` (`animated`) and
 /// `0x457588` (`has_graphics`) on the self-animated root branch
 /// (`0x4aae0b..0x4aae3d`), while keeping the direct animated-child holder
 /// branch independent of the holder's own graphics (`0x4aad90..0x4aae57`).

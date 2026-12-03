@@ -280,8 +280,8 @@ pub struct Assets {
 
 /// Reads the game's global palette, `GameData/GlobalCLUT.pal`, as the
 /// start-up code does (0x4140b2..0x4140d8 → 0x4b9100), reading no more
-/// than [`GLOBAL_PALETTE_READ`] bytes of it (see
-/// [`global_palette_from_bytes`]). None when it is missing or unreadable.
+/// than `GLOBAL_PALETTE_READ` bytes of it (see
+/// `global_palette_from_bytes`). None when it is missing or unreadable.
 /// `sims-ui`'s thumbnails read it too: their `SPR#` sprites go through
 /// the same sprite cache (0x4c8e0d).
 pub fn read_global_palette(install: &Install) -> Option<Arc<Palette>> {

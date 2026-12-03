@@ -187,7 +187,7 @@ pub(super) const SPEECH_TEMPLATE_COLOUR: [u8; 3] = [255, 255, 255];
 ///   200, &rect, &{0, 0}, 0): the preview graphic (OBJD word 75,
 ///   0x457569), auto zoom ([`preview::auto_zoom`]; the camera's zoom plays
 ///   no part, so both sizes come from the same picture), no shadow and no
-///   pointer palette ([`preview::render_object_zoom`]), centred;
+///   pointer palette ([`preview::render_zoom`]), centred;
 /// - 0x4e5aee(surface, &target size, 200, rect) shrinks it into the
 ///   target: [`preview::fit`] with the target as the cell gives the rect
 ///   and the scale, and 0x4ba778 resizes the rect by it

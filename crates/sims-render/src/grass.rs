@@ -17,7 +17,7 @@
 //!   darker along that edge. The sun stays where it is when the camera
 //!   turns: it always stands toward the view's +x. It stands π/10 from
 //!   the zenith by day, 2π/10 at dusk and dawn and 3π/10 at night
-//!   ([`latitude`]), so the grass darkens after dark. Nothing else lights
+//!   (`latitude`), so the grass darkens after dark. Nothing else lights
 //!   it: the grass is drawn straight from the palette (0x49da21,
 //!   0x49d8fb), whatever room 0's light.
 //! - **Presets** (0x4c4648). A few lots, by house number, take other
@@ -134,7 +134,7 @@ impl Ground {
     }
 
     /// The sun's angle from the zenith (0x49e45e). With neither of the
-    /// preset's flags set it is [`latitude`]. The dim green's flag (+0x8c)
+    /// preset's flags set it is `latitude`. The dim green's flag (+0x8c)
     /// lowers it to 1, 1.5, 2 and 1.5 tenths of π for times 0 to 3 (0 for
     /// any other); the blue's (+0x8d) holds it at a tenth of π.
     pub fn latitude(self, time_of_day: i16) -> f32 {
