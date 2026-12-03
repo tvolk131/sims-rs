@@ -266,3 +266,225 @@ mod permissions {
         );
     }
 }
+
+mod tool_classes {
+    //! `0x4878f3` (arming), `0x487ae6` (pickup) and `0x486d95`
+    //! (pointer bits), from the tables and on synthetic definitions: no
+    //! game data.
+    use crate::buy::{CatalogSource, PointerBits, SellRefund, ToolClass};
+    use crate::{DEFINITION_WORDS, Interpreter, Library, LibraryData, Program, Stream};
+    use sims_content::Catalog;
+    use sims_sim::World;
+    use std::collections::BTreeMap;
+
+    /// `(mode, +0x75, +0x76, +0x77, +0x78, +0x28, +0xad)`.
+    fn fields(c: ToolClass) -> (u8, bool, bool, bool, bool, bool, bool) {
+        (
+            c.mode,
+            c.new_purchase,
+            c.repeat,
+            c.scaled,
+            c.refunds,
+            c.special,
+            c.subtype,
+        )
+    }
+
+    /// `0x4878f3`'s stores for each build list (types 1 to 7), a Buy
+    /// catalog row, an unknown index and −1.
+    #[test]
+    fn arming_sets_the_originals_fields() {
+        let (t, f) = (true, false);
+        let table = [
+            (Some(1), (3, t, t, t, t, t, f)),
+            (Some(2), (4, t, t, t, t, t, f)),
+            (Some(3), (5, t, t, t, t, f, f)),
+            (Some(4), (6, t, t, t, f, f, t)),
+            (Some(5), (7, t, t, t, t, f, f)),
+            (Some(6), (8, t, t, t, t, f, f)),
+            (Some(7), (9, t, t, t, t, f, f)),
+        ];
+        for (list, want) in table {
+            assert_eq!(fields(ToolClass::armed(list, false)), want, "{list:?}");
+            assert_eq!(fields(ToolClass::armed(list, true)), want, "{list:?}");
+        }
+        assert_eq!(fields(ToolClass::armed(None, true)), (2, t, f, f, t, f, f));
+        assert_eq!(
+            fields(ToolClass::armed(None, false)),
+            fields(ToolClass::EMPTY)
+        );
+        assert_eq!(fields(ToolClass::EMPTY), (1, f, f, f, t, f, f));
+        // A build type outside 1..=7 is in no list.
+        assert_eq!(
+            ToolClass::armed(Some(8), true),
+            ToolClass::armed(None, true)
+        );
+    }
+
+    /// `0x487a71..0x487a8d`: word 96 equal to 1 repeats with the tutorial
+    /// global at 0, and only for a definition in hand.
+    #[test]
+    fn word_96_repeats_outside_the_tutorial() {
+        let row = ToolClass::armed(None, true);
+        assert!(row.with_word_96(1, 0).repeat);
+        assert!(!row.with_word_96(1, 1).repeat);
+        assert!(!row.with_word_96(0, 0).repeat);
+        assert!(!row.with_word_96(2, 0).repeat);
+        assert!(!ToolClass::EMPTY.with_word_96(1, 0).repeat);
+        // A build list repeats anyway.
+        assert!(ToolClass::armed(Some(3), false).with_word_96(0, 1).repeat);
+    }
+
+    /// `0x487ae6`'s stores for each list, and the refunds they make: types
+    /// 1, 2, 3, 5 and 6 refund 80 %, type 4 nothing, type 7 and the rest
+    /// in full.
+    #[test]
+    fn pickup_sets_the_originals_fields() {
+        let (t, f) = (true, false);
+        let table = [
+            (Some(1), (3, f, f, t, t, t, f), SellRefund::Scaled),
+            (Some(2), (4, f, f, t, t, t, f), SellRefund::Scaled),
+            (Some(3), (5, f, f, t, t, f, f), SellRefund::Scaled),
+            (Some(4), (6, f, f, t, f, f, t), SellRefund::Nothing),
+            (Some(5), (7, f, f, t, t, f, f), SellRefund::Scaled),
+            (Some(6), (8, f, f, t, t, f, f), SellRefund::Scaled),
+            (Some(7), (9, f, f, f, t, f, f), SellRefund::Full),
+            (None, (1, f, f, f, t, f, f), SellRefund::Full),
+        ];
+        for (list, want, refund) in table {
+            let class = ToolClass::picked_up(list);
+            assert_eq!(fields(class), want, "{list:?}");
+            assert_eq!(class.sell_refund(), refund, "{list:?}");
+        }
+    }
+
+    /// `0x486d95` through `0x4320da`, for every value of the five bits.
+    #[test]
+    fn pointer_bits_are_the_originals_masks() {
+        for bits in 0..32u8 {
+            let b = PointerBits(bits);
+            assert_eq!(b.left().0, bits & !0x11, "{bits:#x}");
+            assert_eq!(b.reached(false).0, bits | 0x01, "{bits:#x}");
+            assert_eq!(b.reached(true).0, bits | 0x11, "{bits:#x}");
+        }
+        assert_eq!(PointerBits::of(0xffff_ffea), PointerBits(0x0a));
+        // The rest of the word is kept, and an unchanged value writes nothing.
+        assert_eq!(PointerBits(0x0b).store(0x0000_01e2), Some(0x0000_01eb));
+        assert_eq!(PointerBits(0x02).store(0x8000_0022), None);
+        assert_eq!(PointerBits(0x00).store(0xffff_ffff), Some(0xffff_ffe0));
+        // Leaving keeps the selected bit (1) and bits 2 and 3.
+        assert_eq!(PointerBits(0x1f).left(), PointerBits(0x0e));
+    }
+
+    const ROW: u32 = 0x600;
+    const DOOR: u32 = 0x601;
+    const STAIRS: u32 = 0x602;
+    const ROOMED: u32 = 0x603;
+    const REPEATING: u32 = 0x604;
+
+    /// Definitions: a Buy object (build type 0), a build type 1 and a
+    /// build type 4 object, a build type 1 object with a room word (in no
+    /// list), and a Buy object with word 96 equal to 1.
+    fn program_and_catalog() -> (Program, Catalog) {
+        let defs = [
+            (ROW, 128, 0, 0, 0),
+            (DOOR, 129, 0, 1, 0),
+            (STAIRS, 130, 0, 4, 1),
+            (ROOMED, 131, 2, 1, 0),
+            (REPEATING, 132, 0, 0, 1),
+        ];
+        let mut definitions = BTreeMap::new();
+        let mut objects = Vec::new();
+        let mut by_guid = BTreeMap::new();
+        for (i, &(guid, chunk, room, build, word_96)) in defs.iter().enumerate() {
+            let mut words = [0; DEFINITION_WORDS];
+            words[0x4e / 2] = room;
+            words[0x8a / 2] = build;
+            words[0xc0 / 2] = word_96;
+            definitions.insert(chunk, words);
+            objects.push(sims_content::Object {
+                guid,
+                resource: 0,
+                chunk,
+                kind: 4,
+                master: 0,
+            });
+            by_guid.insert(guid, i);
+        }
+        let order = definitions.keys().copied().collect();
+        let program = Program {
+            global: 0,
+            semi_globals: BTreeMap::from([(0, None)]),
+            libraries: BTreeMap::from([(
+                0,
+                Library::from(LibraryData {
+                    definitions,
+                    definition_order: order,
+                    ..LibraryData::default()
+                }),
+            )]),
+            careers: None,
+            career_texts_end: false,
+            labels_hold_no_token: false,
+            zoning: BTreeMap::new(),
+            animations: Default::default(),
+            people: Default::default(),
+            icon_frames: None,
+            wardrobe: None,
+            ordered_wardrobe: None,
+            character_files: Default::default(),
+            expansions: 0,
+            characters: Default::default(),
+        };
+        let catalog = Catalog {
+            global: 0,
+            objects,
+            by_guid,
+            semi_globals: BTreeMap::new(),
+            diagnostics: Vec::new(),
+        };
+        (program, catalog)
+    }
+
+    /// `0x4878f3` on definitions: a build list's object repeats when armed
+    /// from Build Mode, whatever its word 96; from the Buy catalog only
+    /// word 96 (outside the tutorial) does; a room word keeps an object out
+    /// of every list.
+    #[test]
+    fn arming_classifies_by_the_definitions_lists() {
+        let (program, catalog) = program_and_catalog();
+        let vm = Interpreter::new(&program, &catalog, Stream::Global);
+        let mut world = World::empty();
+        world.globals.resize(64, 0);
+        let class = |world: &World, guid, source| vm.arm_class(world, guid, source).unwrap();
+
+        assert_eq!(vm.build_list_of(&world, DOOR).unwrap(), Some(1));
+        assert_eq!(vm.build_list_of(&world, STAIRS).unwrap(), Some(4));
+        assert_eq!(vm.build_list_of(&world, ROOMED).unwrap(), None);
+        assert_eq!(vm.build_list_of(&world, ROW).unwrap(), None);
+
+        let door = class(&world, DOOR, CatalogSource::Build);
+        assert_eq!(fields(door), fields(ToolClass::armed(Some(1), false)));
+        assert!(door.repeat);
+        let stairs = class(&world, STAIRS, CatalogSource::Build);
+        assert_eq!(
+            (stairs.mode, stairs.refunds, stairs.subtype),
+            (6, false, true)
+        );
+
+        // From the Buy catalog, the same objects are rows.
+        assert_eq!(class(&world, DOOR, CatalogSource::Buy).mode, 2);
+        assert!(!class(&world, DOOR, CatalogSource::Buy).repeat);
+        assert!(class(&world, STAIRS, CatalogSource::Buy).repeat);
+        assert!(class(&world, REPEATING, CatalogSource::Buy).repeat);
+        assert!(!class(&world, ROW, CatalogSource::Build).repeat);
+        assert_eq!(class(&world, ROOMED, CatalogSource::Build).mode, 2);
+
+        // The tutorial turns word 96 off, not a build list.
+        world.globals[26] = 1;
+        assert!(!class(&world, REPEATING, CatalogSource::Buy).repeat);
+        assert!(class(&world, DOOR, CatalogSource::Build).repeat);
+
+        assert!(vm.arm_class(&world, 0x9999, CatalogSource::Buy).is_err());
+    }
+}

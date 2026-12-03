@@ -36,8 +36,9 @@ pub enum BuyActionKind {
 /// How selling a picked-up object refunds its depreciated value.
 ///
 /// Pickup (`0x487ae6`) looks the held object's catalog master (`0x45728d`) up
-/// in the seven build-object lists `0x485870` fills from every catalog master
-/// whose room word (`+0x4e`) is 0, one list per build type (`+0x8a`, 1..=7),
+/// in the seven build-object lists `0x485870` fills from every registered
+/// definition whose room word (`+0x4e`) is 0, one list per build type
+/// (`+0x8a`, 1..=7; [`crate::ToolClass::picked_up`]),
 /// and sets `[tool + 0x77]` (scale) and `[tool + 0x78]` (refund at all):
 /// types 1, 2, 3, 5 and 6 refund 80 %, type 4 refunds nothing, and type 7 or
 /// any other object refunds in full. Selling (`0x487e88..0x487eac`) applies
@@ -149,8 +150,9 @@ pub struct BuyCursor {
     /// Catalog master facing offset read from OBJD word 61 (`+0x7a`, `0x434f8d`).
     pub facing_offset: i16,
     /// Whether committing this item automatically arms another copy when
-    /// affordable (`0x4878f3`: OBJD word 96 == 1 and tutorial global 26 == 0).
-    /// Always `false` for picked-up existing objects.
+    /// affordable (`0x4878f3`'s `+0x76`, [`crate::ToolClass::repeat`]): armed
+    /// from a Build Mode list, or OBJD word 96 == 1 and tutorial global 26
+    /// == 0. Always `false` for picked-up existing objects.
     pub keep_buying: bool,
     /// Whether the held object currently sits at a valid, affordable spot.
     pub valid: bool,

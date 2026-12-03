@@ -17,9 +17,9 @@ pub mod save;
 use crate::play::Play;
 use crate::selection::publish_waited_for;
 use crate::{
-    Answer, Answers, BuyCursor, BuyRefusal, Callback, Interpreter, PanelMode, Player, Program,
-    Shown, ShownSpecialPanel, SkippedFrame, SpecialPanelResponse, SpecialPanels, Stream, TickError,
-    Update,
+    Answer, Answers, BuyCursor, BuyRefusal, Callback, CatalogSource, Interpreter, PanelMode,
+    Player, Program, Shown, ShownSpecialPanel, SkippedFrame, SpecialPanelResponse, SpecialPanels,
+    Stream, TickError, Update,
 };
 use sims_content::{
     Animations, ArchivePool, AvatarRegistry, Catalog, House, Index, Install, Neighborhood, People,

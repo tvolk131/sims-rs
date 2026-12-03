@@ -34,7 +34,8 @@
 //! cursor reaches an object (0x48c834), not when it is clicked, and the
 //! click shows that list. So a faithful caller lists the menu at the
 //! same moments, and a recording of play must note them as inputs. The
-//! hover's highlight bits (object +0x114, 0x4320da) are not kept here.
+//! hover's highlight bits (object +0x114, 0x4320da) are not kept here;
+//! [`crate::PointerBits`] has the values the Hand Tool writes.
 //!
 //! The listing (`Machine::pie_menu`):
 //!
