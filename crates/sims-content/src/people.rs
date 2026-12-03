@@ -48,6 +48,28 @@ pub struct Skeleton {
     pub bones: Vec<Bone>,
 }
 
+impl Skeleton {
+    /// The place of the bone named exactly `name`, matching 1.91.
+    ///
+    /// 1.91 gives every bone name it reads one number for the whole run.
+    /// The table is a hash map at 0x6f6d80 (0x59875c), and the next number
+    /// is taken from 0x6d1be8. The map's key compare 0x431726 checks the
+    /// length and then the bytes (`memcmp`), so case counts.
+    ///
+    /// A skin files each of its bones under that number (0x599028 grows
+    /// the vector at +0x70 to the number + 1, and leaves the gaps null).
+    /// Every other name is looked up by its number too:
+    /// - a motion's bone (motion +0xc, set at 0x5964fa and 0x59687a);
+    /// - a mesh binding's bone (0x59485c, 0x594ad8);
+    /// - a mesh's bone list (0x599e50);
+    /// - a bone found by name (0x5990e0).
+    ///
+    /// So a name in another case is a different bone.
+    pub fn bone(&self, name: &str) -> Option<usize> {
+        self.bones.iter().position(|bone| bone.name == name)
+    }
+}
+
 /// One bone of a skeleton, as posing reads it. Floats are kept as the
 /// bits of the file's single-precision values.
 #[derive(Debug, Clone, PartialEq, Eq)]

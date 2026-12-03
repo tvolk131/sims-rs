@@ -134,12 +134,21 @@ fn resolve(
     t
 }
 
-/// The bone named `name`, ignoring ASCII case.
+/// The bone named exactly `name`.
+///
+/// 1.91 numbers every bone name through one table for the whole run
+/// (0x59875c). The table compares the name's length and bytes (0x431726),
+/// so case counts. A skin files its bones by that number (0x599028). Each
+/// of these finds its bone the same way:
+/// - a motion (0x5964fa, 0x59687a, bound at 0x597b41..0x597bb4);
+/// - a mesh binding (0x59485c, 0x594ad8);
+/// - a mesh's bone list (0x599e50);
+/// - a lookup by name (0x5990e0).
+///
+/// So a name in another case finds no bone. No skeleton, clip, binding or
+/// mesh of the Complete Collection names a bone in another case.
 pub fn bone(skeleton: &Skeleton, name: &str) -> Option<usize> {
-    skeleton
-        .bones
-        .iter()
-        .position(|b| b.name.eq_ignore_ascii_case(name))
+    skeleton.bones.iter().position(|b| b.name == name)
 }
 
 #[cfg(test)]
@@ -184,7 +193,10 @@ pub(crate) mod tests {
         // offset to +X, as the original composes it (see below).
         let p = world[1].point(Vec3::ZERO);
         assert!((p - Vec3::new(1.0, 0.0, 0.0)).length() < 1e-5, "{p:?}");
-        assert_eq!(bone(&s, "child"), Some(1));
+        assert_eq!(bone(&s, "CHILD"), Some(1));
+        // Names compare byte for byte, as 1.91's bone table keys do
+        // (0x431726): another case is another bone.
+        assert_eq!(bone(&s, "child"), None);
     }
 
     #[test]

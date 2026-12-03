@@ -59,13 +59,6 @@ pub fn named_point(name: &str) -> Option<Vec3> {
     })
 }
 
-/// The bone named exactly `name`. The original finds the binding's bone
-/// by a case-sensitive hash and byte compare, so unlike
-/// [`crate::rig::bone`] a name in another case binds nothing.
-fn bone(skeleton: &Skeleton, name: &str) -> Option<usize> {
-    skeleton.bones.iter().position(|b| b.name == name)
-}
-
 /// A posed person's attach points, in the drawing frame.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Attach {
@@ -83,7 +76,7 @@ pub struct Attach {
 pub fn attach(skeleton: &Skeleton, bones: &[Transform], rows: &[String]) -> Attach {
     let at = |bone: &str, point: &str| {
         let local = named_point(point)?;
-        let bone = bones.get(self::bone(skeleton, bone)?)?;
+        let bone = bones.get(crate::rig::bone(skeleton, bone)?)?;
         Some(bone.point(local))
     };
     let entry = |n: usize| rows.get(n - 1).map(String::as_str);

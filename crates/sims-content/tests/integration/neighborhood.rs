@@ -1,4 +1,4 @@
-use crate::common::{Tree, far, iff, objd};
+use crate::common::{Tree, far, iff, iff_flagged, objd};
 use sims_content::{Catalog, House, Index, Install, Neighborhood};
 
 fn saved(magic: &[u8; 4], version: u32) -> Vec<u8> {
@@ -170,6 +170,12 @@ fn a_neighborhood_needs_its_family_file() {
     assert!(error.contains("Neighborhood.iff"), "{error}");
 }
 
+/// A `LotZoning.iff` holding one little-endian (flags 0x10) STR# #1, as
+/// every shipped file does.
+fn zoning_file(table: &[u8]) -> Vec<u8> {
+    iff_flagged(&[(b"STR#", 1, 0x10, table)])
+}
+
 /// A string table in the localized format: (language, text) rows.
 fn strings(rows: &[(u8, &str)]) -> Vec<u8> {
     let mut bytes = (-3i16).to_le_bytes().to_vec();
@@ -204,7 +210,7 @@ fn zoning_comes_from_the_neighborhoods_table() {
         (1, &format!("4,{}community", " ".repeat(97))), // past 99 bytes
         (1, &format!("6,{}community", " ".repeat(88))), // ends at byte 99
     ]);
-    tree.file("Hood/LotZoning.iff", &iff(&[(b"STR#", 1, &table)]));
+    tree.file("Hood/LotZoning.iff", &zoning_file(&table));
     let zoning = neighborhood.zoning(0).unwrap();
     let rows: Vec<_> = zoning.into_iter().collect();
     assert_eq!(
@@ -230,20 +236,103 @@ fn zoning_comes_from_the_neighborhoods_table() {
     );
     // A row for one of them means the file already knows the pack.
     let table = strings(&[(1, "91, community")]);
-    tree.file("Hood/LotZoning.iff", &iff(&[(b"STR#", 1, &table)]));
+    tree.file("Hood/LotZoning.iff", &zoning_file(&table));
     let zoning = neighborhood.zoning(0x80).unwrap();
     assert_eq!(zoning.into_iter().collect::<Vec<_>>(), [(91, 2)]);
     // A length-prefixed row is read up to its first NUL, as `strncpy`
-    // copies it (0x424fb9): "7" has no comma, so the row is skipped.
-    let mut table = 0i16.to_le_bytes().to_vec();
-    table.extend(2u16.to_le_bytes());
-    for row in [&b"7\0, community"[..], b"8, community"] {
-        table.push(row.len() as u8);
-        table.extend(row);
-    }
-    tree.file("Hood/LotZoning.iff", &iff(&[(b"STR#", 1, &table)]));
+    // copies it (0x424fb9): "7" has no comma, so the row is skipped. The
+    // first word of such a table is its count (0x46feac).
+    tree.file(
+        "Hood/LotZoning.iff",
+        &zoning_file(&pascal(&[&b"7\0, community"[..], b"8, community"])),
+    );
     let zoning = neighborhood.zoning(0).unwrap();
     assert_eq!(zoning.into_iter().collect::<Vec<_>>(), [(8, 2)]);
+}
+
+/// A string table of length-prefixed rows: a little-endian count word,
+/// then the rows.
+fn pascal(rows: &[&[u8]]) -> Vec<u8> {
+    let mut table = (rows.len() as i16).to_le_bytes().to_vec();
+    for row in rows {
+        table.push(row.len() as u8);
+        table.extend(*row);
+    }
+    table
+}
+
+/// The rows 1.91's string loader (0x4702f9 → 0x46feac) gives the zoning
+/// reader, in the order it reads them.
+#[test]
+fn zoning_rows_follow_the_string_loaders_order() {
+    let tree = Tree::new("zoning-order");
+    setup(&tree);
+    let neighborhood = Neighborhood::open(&tree.0.join("Hood")).unwrap();
+    let lots = |file: &[u8]| {
+        tree.file("Hood/LotZoning.iff", file);
+        neighborhood
+            .zoning(0)
+            .unwrap()
+            .into_iter()
+            .collect::<Vec<_>>()
+    };
+    // Version -3: each change of language starts the run over at the
+    // front, so a later language-1 run comes before an earlier one and
+    // its row for lot 3 wins. Codes 0 and 1 are one language, so the
+    // rows for lots 5 and 6 are one run in file order.
+    let table = strings(&[
+        (1, "3, residential"),
+        (1, "4, residential"),
+        (2, "3, residential"),
+        (0, "5, residential"),
+        (1, "6, residential"),
+        (1, "3, community"),
+        (1, "5, community"),
+    ]);
+    assert_eq!(lots(&zoning_file(&table)), [(3, 2), (4, 1), (5, 1), (6, 1)]);
+    // The rows in the table's order, as the loader leaves them.
+    assert_eq!(neighborhood.lot_rows().unwrap(), [5, 6, 3, 5, 3, 4]);
+    // Without flag 0x10, 0x470351 swaps the leading word; a version -3
+    // table's count after it is read as it is.
+    let mut table = (-3i16).to_be_bytes().to_vec();
+    table.extend(1u16.to_le_bytes());
+    table.extend(b"\x011, community\0\0");
+    assert_eq!(lots(&iff(&[(b"STR#", 1, &table)])), [(1, 2)]);
+    // Read little-endian, the leading word is -513: no version, and no
+    // count above 0, so a table of no rows.
+    assert!(lots(&zoning_file(&table)).is_empty());
+    // Length-prefixed rows have 0xa1 read as 'o' and 0xd5 as '\''.
+    let table = pascal(&[&b"1, c\xa1mmunity"[..], b"2, \xd5community"]);
+    assert_eq!(lots(&zoning_file(&table)), [(1, 2), (2, 2)]);
+    // Versions -1 and -2 are read in file order, the first row winning.
+    let mut table = (-1i16).to_le_bytes().to_vec();
+    table.extend(2u16.to_le_bytes());
+    table.extend(b"1, community\x001, residential\0");
+    assert_eq!(lots(&zoning_file(&table)), [(1, 2)]);
+    let mut table = (-2i16).to_le_bytes().to_vec();
+    table.extend(2u16.to_le_bytes());
+    table.extend(b"1, residential\0note\x001, community\0\0");
+    assert_eq!(lots(&zoning_file(&table)), [(1, 1)]);
+    // With no STR# #1, the rows are the CST #1 strings: the text between
+    // each pair of carets.
+    let cst = b"outside^1, community^between^2, residential^^3, community^tail^";
+    let file = iff_flagged(&[
+        (b"STR#", 2, 0x10, &strings(&[(1, "9, community")])),
+        (b"\0CST", 1, 0x10, cst),
+    ]);
+    assert_eq!(lots(&file), [(1, 2), (2, 1), (3, 2)]);
+    // A STR# #1 is read in place of the CST.
+    let file = iff_flagged(&[
+        (b"\0CST", 1, 0x10, cst),
+        (b"STR#", 1, 0x10, &strings(&[(1, "9, community")])),
+    ]);
+    assert_eq!(lots(&file), [(9, 2)]);
+    // Even an empty STR# #1: the loader got the resource, so it does not
+    // retry with the CST (0x470326).
+    let file = iff_flagged(&[(b"\0CST", 1, 0x10, cst), (b"STR#", 1, 0x10, &strings(&[]))]);
+    assert!(lots(&file).is_empty());
+    // A file with neither gives no table.
+    assert!(lots(&iff(&[(b"STR#", 2, &strings(&[(1, "9, community")]))])).is_empty());
 }
 
 #[test]
