@@ -635,7 +635,8 @@ pub fn fit(items: &mut [Item], art: &Art, texts: &Texts, faces: &Faces) {
                     item.rect = Rect::new(
                         panel.x.saturating_add(5),
                         panel.y.saturating_add(panel.height - line - 5),
-                        font.width(name),
+                        // The font's box measure (`+0x68`, 0x51cdb7).
+                        font.box_width(name),
                         line,
                     );
                 }

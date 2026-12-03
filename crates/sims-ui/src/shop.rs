@@ -24,6 +24,7 @@ use sims_content::ui_graphics::UiGraphics;
 use sims_formats::bitmap::Image;
 use sims_formats::iff::Iff;
 use sims_formats::strings::StringTable;
+use std::sync::OnceLock;
 
 /// `kClothingDialogPrevious` (`Res_CPanel.h`,
 /// `Nbhd/DesignCharSkinsLeftBtn.bmp`, four 18×34 cells).
@@ -42,7 +43,10 @@ pub const RESOURCES: [i32; 5] = [
     CLOTHING_NEXT,
 ];
 
-/// The 3D view of the native choice dialogs (`0x509779`: 200 by 300).
+/// The 3D view of the clothing and charm choice dialogs (`0x509779`: 200
+/// by 300). The pet dialog's view fills its window between the arrows
+/// instead (see [`ShopPickerDialog::layout`]), so its picture is drawn at
+/// the layout's [`ShopLayout::preview_pane`] size.
 pub const CHOICE_VIEW: [u32; 2] = [200, 300];
 
 /// `GameData/UIText.iff` default dialog button labels (`STR# 142`).
@@ -55,10 +59,26 @@ pub const PET_STR: u16 = 221;
 /// `cWinCharmDlg` at `0x536c26`).
 pub const CHARM_STR: u16 = 273;
 
+/// The font the choice dialogs' titles are measured and drawn in
+/// (`[0x6f2b04]`, slot 16 of the table at `0x6f2ac4`: `0x50921f`, the
+/// charm's `0x536d1e`, the pet's `0x521a35`).
+pub const TITLE_FONT: u8 = 16;
+
+/// The font a standard button's label is measured in (`[0x6f2af4]`, slot
+/// 12: `0x5f745c`).
+const BUTTON_FONT: u8 = 12;
+
 /// Loads the native 1.91 9-slice frames, button strip, and bitmap fonts used
-/// by [`ShopPickerDialog`].
+/// by [`ShopPickerDialog`], with the choice dialogs' title font
+/// ([`TITLE_FONT`]) when the install has it.
 pub fn load_art(ui: &UiGraphics, language: u8) -> Result<Art> {
-    Art::load(ui, language, &RESOURCES)
+    let mut art = Art::load(ui, language, &RESOURCES)?;
+    if let Ok(bytes) = ui.read("Fonts/variablesans_16.ffn")
+        && let Ok(parsed) = sims_formats::ffn::Font::parse(&bytes)
+    {
+        art.insert_font(TITLE_FONT, Font::new(parsed));
+    }
+    Ok(art)
 }
 
 /// Standard 1.91 UI text colors (`0x6f2a94..0x6f2aa4`).
@@ -157,7 +177,13 @@ pub struct ShopStrings {
     pub buy_pet: String,
     pub buy_generic: String,
     pub try_on: String,
+    /// The list pickers' and the clothing choice dialog's Cancel: `STR#
+    /// 220` entry 3, or `STR# 142` entry 1 without it.
     pub cancel: String,
+    /// The pet choice dialog's Cancel, `STR# 221` entry 3 (`+0x114`).
+    pub cancel_pet: String,
+    /// The Charm's Cancel, `STR# 273` entry 3 (`+0x118`).
+    pub cancel_charm: String,
     pub prev_clothing: String,
     pub next_clothing: String,
     pub prev_pet: String,
@@ -184,6 +210,8 @@ impl Default for ShopStrings {
             buy_generic: "Buy".into(),
             try_on: "Try On".into(),
             cancel: "Cancel".into(),
+            cancel_pet: "Cancel".into(),
+            cancel_charm: "Cancel".into(),
             prev_clothing: "Prev".into(),
             next_clothing: "Next".into(),
             prev_pet: "Prev".into(),
@@ -229,6 +257,8 @@ impl ShopStrings {
                 strings.ok = ok;
             }
             if let Some(cancel) = read_entry(&table, 1) {
+                strings.cancel_pet.clone_from(&cancel);
+                strings.cancel_charm.clone_from(&cancel);
                 strings.cancel = cancel;
             }
         }
@@ -274,6 +304,9 @@ impl ShopStrings {
             if let Some(s) = read_entry(&table, 2) {
                 strings.buy_pet = s;
             }
+            if let Some(s) = read_entry(&table, 3) {
+                strings.cancel_pet = s;
+            }
             if let Some(s) = read_entry(&table, 4) {
                 strings.title_pet = s;
             }
@@ -284,9 +317,13 @@ impl ShopStrings {
         // does with `STR# 220`.
         if let Some(chunk) = iff.get(b"STR#", CHARM_STR)
             && let Ok(table) = StringTable::parse(iff.data(chunk))
-            && let Some(s) = read_entry(&table, 4)
         {
-            strings.title_charm = s;
+            if let Some(s) = read_entry(&table, 3) {
+                strings.cancel_charm = s;
+            }
+            if let Some(s) = read_entry(&table, 4) {
+                strings.title_charm = s;
+            }
         }
 
         Ok(strings)
@@ -314,6 +351,16 @@ impl ShopStrings {
             ChoiceDialog::Clothing => &self.title_wardrobe,
             ChoiceDialog::Charm => &self.title_charm,
             ChoiceDialog::Pet => &self.title_pet,
+        }
+    }
+
+    /// The Cancel of a choice dialog: entry 3 of its table (`0x5092f2`,
+    /// the charm's `0x536df1`, the pet's `0x521afc`).
+    pub fn choice_cancel(&self, choice: ChoiceDialog) -> &str {
+        match choice {
+            ChoiceDialog::Clothing => &self.cancel,
+            ChoiceDialog::Charm => &self.cancel_charm,
+            ChoiceDialog::Pet => &self.cancel_pet,
         }
     }
 
@@ -504,6 +551,75 @@ impl ShopLayout {
     }
 }
 
+/// What a choice dialog measures when it is made, which sizes its
+/// window: the title's box and the two buttons' widths.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChoiceMetrics {
+    /// The title's box, width then height: the title's width in
+    /// [`TITLE_FONT`] plus 5, and the font's line (`0x50921a..0x50924a`,
+    /// the charm's `0x536d3d`, the pet's `0x521a54`: the measure's right
+    /// edge takes the 5, its bottom nothing).
+    pub title: [i32; 2],
+    /// OK's width (`0x5e5214`, a standard button).
+    pub ok_width: i32,
+    /// Cancel's width.
+    pub cancel_width: i32,
+}
+
+impl Default for ChoiceMetrics {
+    /// Without fonts: no title width, a 20-pixel title line and buttons of
+    /// the least width, 100 (`0x5e7e13`), which the shipped labels fit.
+    fn default() -> Self {
+        Self {
+            title: [0, 20],
+            ok_width: 100,
+            cancel_width: 100,
+        }
+    }
+}
+
+impl ChoiceMetrics {
+    /// Measures `choice`'s title and buttons with `art`'s fonts.
+    ///
+    /// The title takes [`TITLE_FONT`] (falling back to the 12-point font,
+    /// then the 10-point one). A standard button (`0x5e7d90` ->
+    /// `0x5f745c`) is its label's box width in the 12-point font (the
+    /// 10-point one, which its label is then painted in, without it) plus
+    /// twice the room either side of a `WinBtn` cell's middle less 10
+    /// (`2 * ((cell - 1) / 2 - 10)`: 44 for the shipped 65-wide cells),
+    /// and never under 100 (`0x5e7e13`).
+    pub fn measure(choice: ChoiceDialog, strings: &ShopStrings, art: &Art) -> Self {
+        let fallback = Self::default();
+        let title = [TITLE_FONT, 12, 10]
+            .into_iter()
+            .find_map(|size| art.font(size))
+            .map_or(fallback.title, |font| {
+                [
+                    font.width(strings.choice_title(choice)).saturating_add(5),
+                    font.line_height,
+                ]
+            });
+        let cell = art
+            .image(BUTTON)
+            .filter(|strip| strip.width >= 4)
+            .map_or(65, |strip| (strip.width / 4) as i32);
+        let pad = 2 * ((cell - 1) / 2 - 10);
+        // The paint's fallback font when the 12-point one is missing.
+        let button_font = [BUTTON_FONT, 10]
+            .into_iter()
+            .find_map(|size| art.font(size));
+        let button = |label: &str| {
+            let text = button_font.map_or(0, |font| font.box_width(label));
+            text.saturating_add(pad).max(100)
+        };
+        Self {
+            title,
+            ok_width: button(&strings.ok),
+            cancel_width: button(strings.choice_cancel(choice)),
+        }
+    }
+}
+
 /// Interactive Travel Shop, Wardrobe, Pet Adoption & Magic Vendor picker.
 #[derive(Debug, Clone, Default)]
 pub struct ShopPickerDialog {
@@ -514,6 +630,17 @@ pub struct ShopPickerDialog {
     hovered: Option<ShopHit>,
     pressed: Option<ShopHit>,
     pressed_item: Option<(String, CurrencyKind, i32)>,
+    /// A choice dialog's measures, taken at its first draw after
+    /// [`ShopPickerDialog::open`] (native measures once, when it makes the
+    /// dialog); until then, and for another choice, the layout takes
+    /// [`ChoiceMetrics::default`].
+    choice_metrics: OnceLock<(ChoiceDialog, ChoiceMetrics)>,
+    /// The measures a choice dialog's press was hit with. Until the
+    /// release, the dialog is laid out, drawn and hit with them, even when
+    /// the first draw measured it in between, so what shows under the
+    /// pointer is what the release hits. Native lays the dialog out when
+    /// it makes it (0x521b2a..0x521d0c), before any input reaches it.
+    pressed_metrics: Option<ChoiceMetrics>,
 }
 
 impl ShopPickerDialog {
@@ -537,6 +664,8 @@ impl ShopPickerDialog {
         self.hovered = None;
         self.pressed = None;
         self.pressed_item = None;
+        self.pressed_metrics = None;
+        self.choice_metrics = OnceLock::new();
     }
 
     /// Closes the picker dialog and clears transient pointer state.
@@ -546,6 +675,17 @@ impl ShopPickerDialog {
         self.hovered = None;
         self.pressed = None;
         self.pressed_item = None;
+        self.pressed_metrics = None;
+        self.choice_metrics = OnceLock::new();
+    }
+
+    /// The measures a choice dialog's layout takes: those of its first
+    /// draw since it opened, or [`ChoiceMetrics::default`].
+    pub fn choice_metrics(&self, choice: ChoiceDialog) -> ChoiceMetrics {
+        match self.choice_metrics.get() {
+            Some(&(measured, metrics)) if measured == choice => metrics,
+            _ => ChoiceMetrics::default(),
+        }
     }
 
     /// Selects an item by ID.
@@ -731,11 +871,27 @@ impl ShopPickerDialog {
     }
 
     /// Computes responsive dialog geometry centered inside `frame_size`.
+    /// A choice dialog ([`ShopSnapshot::choice`]) takes the native
+    /// geometry, sized by [`ShopPickerDialog::choice_metrics`]: the
+    /// measures of its first draw since it opened, or, while a press is
+    /// held, those the press was hit with.
     pub fn layout(&self, frame_size: [u32; 2], snapshot: &ShopSnapshot) -> ShopLayout {
+        self.layout_with(frame_size, snapshot, self.pressed_metrics)
+    }
+
+    /// [`ShopPickerDialog::layout`], a choice dialog sized by `metrics`
+    /// when given.
+    fn layout_with(
+        &self,
+        frame_size: [u32; 2],
+        snapshot: &ShopSnapshot,
+        metrics: Option<ChoiceMetrics>,
+    ) -> ShopLayout {
         let fw = i32::try_from(frame_size[0]).unwrap_or(800).max(1);
         let fh = i32::try_from(frame_size[1]).unwrap_or(600).max(1);
-        if snapshot.choice.is_some() {
-            return Self::choice_layout(fw, fh);
+        if let Some(choice) = snapshot.choice {
+            let metrics = metrics.unwrap_or_else(|| self.choice_metrics(choice));
+            return Self::choice_layout(fw, fh, choice, metrics);
         }
 
         let margin = 12;
@@ -883,63 +1039,95 @@ impl ShopPickerDialog {
         }
     }
 
-    /// The native choice dialogs' geometry (`0x5092b2..0x5097c4`), in a
-    /// window 300 by 400 (the Dialog primitive's clothing and charm
-    /// windows, 0x4417c6..0x441908 and 0x4419b9..0x441aed), centred on
-    /// the screen with halves truncated (0x44189a..0x4418b1). The layout
-    /// reads the frame's border (+0x130), which is set only after it
-    /// (0x509818, 0x537302), so every margin counts from the window's own
-    /// edges, and the frame (`PopupInfoTiles`, 0x53745d) covers the whole
-    /// window:
+    /// The native choice dialogs' geometry, in a window 300 by 400 for
+    /// the clothing and charm dialogs (the Dialog primitive's windows,
+    /// 0x4417c6..0x441908 and 0x4419b9..0x441aed) and 300 by 300 for the
+    /// pet's (0x441c0f..0x441d29), centred on the screen with halves
+    /// truncated (0x44189a..0x4418b1). The layout reads the frame's border
+    /// (+0x130), which is set only after it (0x509818, 0x537302), so every
+    /// margin counts from the window's own edges, and the frame
+    /// (`PopupInfoTiles`, 0x53745d) covers the whole window:
     ///
-    /// - the title centred across the window, 9 from its top
-    ///   (0x5093e9..0x509438);
-    /// - OK and Cancel 9 above its bottom, splitting the width left over
-    ///   into three equal gaps: OK one gap in, Cancel one gap after OK
-    ///   (0x509454..0x509502). A standard button is at least 100 wide
-    ///   (0x5e7e13) and a `WinBtn` cell (33) high;
-    /// - the area between 9 in from each side, from the title's height
-    ///   plus 18 to 18 above the buttons (0x509507..0x5095a0), with the
-    ///   200 by 300 3D view centred in it and an 18 by 34 arrow 9 pixels
-    ///   outside each side of the view, centred on it (0x5096d1..0x5097c4).
-    ///
-    /// **Kept:** the title's height is its measured text plus 5 (0x50923e)
-    /// and a long title or pair of labels widens the window (0x509320..
-    /// 0x5093dc, 0x536e5d..0x536ea0); this layout has no fonts, so it
-    /// takes a 20-pixel title and 100-wide buttons, which the shipped
-    /// labels fit. The pet dialog's window is 300 by 300 with its own
-    /// layout (0x441c0f..0x441d29, 0x521911); it takes this one.
-    fn choice_layout(fw: i32, fh: i32) -> ShopLayout {
-        let [view_w, view_h] = CHOICE_VIEW.map(|v| v as i32);
+    /// - a window narrower than the title's box or than the two buttons
+    ///   and 15 is widened to the wider of them plus 10 and centred again
+    ///   (0x509320..0x5093dc, the charm's 0x536e5d..0x536ea0, the pet's
+    ///   0x521b2a..0x521be6);
+    /// - the title's box ([`ChoiceMetrics::title`]) centred across the
+    ///   window, 9 from its top (0x5093e9..0x509438), its text centred in
+    ///   it;
+    /// - OK and Cancel ([`ChoiceMetrics`]) 9 above its bottom, splitting
+    ///   the width left over into three equal gaps: OK one gap in, Cancel
+    ///   one gap after OK (0x509454..0x509502), a `WinBtn` cell (33) high;
+    /// - clothing and charm: the area between 9 in from each side, from
+    ///   the title's height plus 18 to 18 above the buttons
+    ///   (0x509507..0x5095a0), with the 200 by 300 3D view centred in it
+    ///   and an 18 by 34 arrow 9 pixels outside each side of the view,
+    ///   centred on the area's height (0x5096d1..0x5097c4);
+    /// - pet: the arrows 9 in from each side and the view filling the area
+    ///   between them, from the title's height plus 18 to 36 above the
+    ///   buttons, the arrows centred on its height (0x521e41..0x521f7d).
+    ///   Its view is not [`CHOICE_VIEW`]: 246 by 193 for the 300-wide
+    ///   window and a 20-pixel title line.
+    fn choice_layout(fw: i32, fh: i32, choice: ChoiceDialog, metrics: ChoiceMetrics) -> ShopLayout {
         let (arrow_w, arrow_h) = (18, 34);
         let inset = 9;
-        let (width, height) = (300, 400);
-        let title_h = 20;
-        let (btn_w, btn_h) = (100, 33);
+        let pet = choice == ChoiceDialog::Pet;
+        let height = if pet { 300 } else { 400 };
+        let [title_w, title_h] = metrics.title;
+        let (ok_w, cancel_w, btn_h) = (metrics.ok_width, metrics.cancel_width, 33);
+        let needed = title_w.max(ok_w.saturating_add(cancel_w).saturating_add(15));
+        let width = if needed > 300 {
+            needed.saturating_add(10)
+        } else {
+            300
+        };
         let dialog = Rect::new(
             ((fw - width) / 2).max(0),
             ((fh - height) / 2).max(0),
             width,
             height,
         );
-        let title_bar = Rect::new(dialog.x, dialog.y + inset, width, title_h);
-        let top = dialog.y + title_h + 18;
-        let footer_y = dialog.y + height - btn_h - inset;
-        let bottom = dialog.y + height - btn_h - 18;
-        let view = Rect::new(
-            dialog.x + (width - view_w) / 2,
-            top + (bottom - top - view_h) / 2,
-            view_w,
-            view_h,
+        let title_bar = Rect::new(
+            dialog.x + (width - title_w) / 2,
+            dialog.y + inset,
+            title_w,
+            title_h,
         );
-        let arrow_y = view.y + (view_h - arrow_h) / 2;
-        let previous_btn = Rect::new(view.x - inset - arrow_w, arrow_y, arrow_w, arrow_h);
-        let next_btn = Rect::new(view.x + view_w + inset, arrow_y, arrow_w, arrow_h);
-        let gap = (width - 2 * btn_w) / 3;
-        let buy_btn = Rect::new(dialog.x + gap, footer_y, btn_w, btn_h);
-        let cancel_btn = Rect::new(dialog.x + btn_w + 2 * gap, footer_y, btn_w, btn_h);
-        let inner_x = dialog.x + inset;
-        let none = Rect::new(inner_x, footer_y, 0, 0);
+        let footer_y = dialog.y + height - btn_h - inset;
+        let gap = (width - ok_w - cancel_w) / 3;
+        let buy_btn = Rect::new(dialog.x + gap, footer_y, ok_w, btn_h);
+        let cancel_btn = Rect::new(dialog.x + ok_w + 2 * gap, footer_y, cancel_w, btn_h);
+        let top = dialog.y + title_h + 18;
+        let (view, previous_btn, next_btn) = if pet {
+            let (left, right) = (
+                dialog.x + inset + arrow_w,
+                dialog.x + width - inset - arrow_w,
+            );
+            let bottom = dialog.y + height - btn_h - 2 * 18;
+            let arrow_y = top + (bottom - top - arrow_h) / 2;
+            (
+                Rect::new(left, top, right - left, bottom - top),
+                Rect::new(dialog.x + inset, arrow_y, arrow_w, arrow_h),
+                Rect::new(right, arrow_y, arrow_w, arrow_h),
+            )
+        } else {
+            let [view_w, view_h] = CHOICE_VIEW.map(|v| v as i32);
+            let (left, right) = (dialog.x + inset, dialog.x + width - inset);
+            let bottom = dialog.y + height - btn_h - 18;
+            let side = (right - left - view_w) / 2;
+            let arrow_y = top + (bottom - top - arrow_h) / 2;
+            (
+                Rect::new(
+                    left + side,
+                    top + (bottom - top - view_h) / 2,
+                    view_w,
+                    view_h,
+                ),
+                Rect::new(left + side - arrow_w - inset, arrow_y, arrow_w, arrow_h),
+                Rect::new(right - side + inset, arrow_y, arrow_w, arrow_h),
+            )
+        };
+        let none = Rect::new(dialog.x + inset, footer_y, 0, 0);
         ShopLayout {
             dialog,
             title_bar,
@@ -1005,6 +1193,10 @@ impl ShopPickerDialog {
         let hit = layout.hit(x, y);
         self.hovered = hit;
         self.pressed = hit;
+        self.pressed_metrics = snapshot
+            .choice
+            .filter(|_| hit.is_some())
+            .map(|choice| self.choice_metrics(choice));
         self.pressed_item = match hit {
             Some(ShopHit::BuyButton | ShopHit::TryOnButton) => self
                 .selected_item(snapshot)
@@ -1030,9 +1222,10 @@ impl ShopPickerDialog {
         if !self.open {
             return None;
         }
+        let pressed_metrics = self.pressed_metrics.take();
         let pressed = self.pressed.take()?;
         let pressed_item = self.pressed_item.take();
-        let layout = self.layout(frame_size, snapshot);
+        let layout = self.layout_with(frame_size, snapshot, pressed_metrics);
         let released = layout.hit(x, y);
         self.hovered = released;
         if released != Some(pressed) {
@@ -1179,6 +1372,12 @@ impl ShopPickerDialog {
     ) {
         if !self.open {
             return;
+        }
+        if let Some(choice) = snapshot.choice {
+            // Measured once, as native makes the dialog.
+            let _ = self
+                .choice_metrics
+                .get_or_init(|| (choice, ChoiceMetrics::measure(choice, strings, art)));
         }
         let layout = self.layout([frame.width(), frame.height()], snapshot);
         draw_dialog_frame(frame, art, layout.dialog);
@@ -1578,27 +1777,41 @@ impl ShopPickerDialog {
         layout: &ShopLayout,
         choice: ChoiceDialog,
     ) {
-        if let Some(font) = art.font(12).or_else(|| art.font(10)) {
+        if let Some(font) = [TITLE_FONT, 12, 10]
+            .into_iter()
+            .find_map(|size| art.font(size))
+        {
+            // Centred in its box (`+0x1c(2)`, 0x509298), whose width is
+            // the text's plus 5, as tall as the line; the label draws in
+            // the box less 2 on every side (0x5e9b56..0x5e9b5c,
+            // 0x5ea024..0x5ea03d), from its top (0x60b4a1 does not centre
+            // lines), so the text starts 2 down.
             let title = strings.choice_title(choice);
-            let width = font.width(title).min(layout.title_bar.width);
+            let bar = layout.title_bar;
+            let width = font.width(title).min(bar.width);
             draw_clipped_text(
                 frame,
                 font,
                 title,
-                [
-                    layout.title_bar.x + (layout.title_bar.width - width) / 2,
-                    layout.title_bar.y + 1,
-                ],
-                layout.title_bar.width,
+                [bar.x + (bar.width - width) / 2, bar.y + 2],
+                bar.width,
                 TEXT_HOVER,
             );
         }
         match (layout.preview_pane, snapshot.preview_image.as_ref()) {
             (Some(view), Some(image)) => {
-                // Rendered at the view's size; a smaller picture sits centred.
-                let x = view.x + (view.width - image.width as i32) / 2;
-                let y = view.y + (view.height - image.height as i32) / 2;
-                frame.draw_all(image, [x, y]);
+                // Native stands the model at the view's middle, 20 above
+                // its bottom (0x56cf7a..0x56cfa4), so a picture rendered at
+                // another size (the host's, not the view's) is centred
+                // across the view and its bottom kept on the view's
+                // bottom, cut to the view where it is larger.
+                let (w, h) = (image.width as i32, image.height as i32);
+                let cut_x = ((w - view.width) / 2).max(0);
+                let cut_y = (h - view.height).max(0);
+                let source = Rect::new(cut_x, cut_y, w.min(view.width), h.min(view.height));
+                let x = view.x + ((view.width - w) / 2).max(0);
+                let y = view.y + (view.height - h).max(0);
+                frame.draw(image, source, [x, y]);
             }
             (Some(view), None) => {
                 // Not native: when the 3D view cannot render (a missing
@@ -1649,19 +1862,24 @@ impl ShopPickerDialog {
                 draw_button(frame, art, rect, "", state);
             }
         }
-        draw_button(
+        // A standard button paints its label in the font it measured it
+        // with, the 12-point one (`SetText`, 0x5f7927, sets slot 12 at
+        // 0x5f794b; the paint reads it at 0x5f78d4).
+        draw_button_in(
             frame,
             art,
             layout.buy_btn,
             &strings.ok,
             self.button_state(ShopHit::BuyButton, self.can_buy_selected(snapshot)),
+            [BUTTON_FONT, 10],
         );
-        draw_button(
+        draw_button_in(
             frame,
             art,
             layout.cancel_btn,
-            &strings.cancel,
+            strings.choice_cancel(choice),
             self.button_state(ShopHit::CancelButton, true),
+            [BUTTON_FONT, 10],
         );
     }
 }
@@ -1719,6 +1937,18 @@ fn draw_detail_bar(frame: &mut Frame, art: &Art, rect: Rect) {
 }
 
 fn draw_button(frame: &mut Frame, art: &Art, rect: Rect, label: &str, state: ButtonState) {
+    draw_button_in(frame, art, rect, label, state, [10, 12]);
+}
+
+/// [`draw_button`], its label in the first of `fonts` the art has.
+fn draw_button_in(
+    frame: &mut Frame,
+    art: &Art,
+    rect: Rect,
+    label: &str,
+    state: ButtonState,
+    fonts: [u8; 2],
+) {
     if rect.width <= 0 || rect.height <= 0 {
         return;
     }
@@ -1741,7 +1971,7 @@ fn draw_button(frame: &mut Frame, art: &Art, rect: Rect, label: &str, state: But
         draw_outline(frame, rect, LIST_BORDER);
     }
 
-    if let Some(font) = art.font(10).or_else(|| art.font(12)) {
+    if let Some(font) = fonts.into_iter().find_map(|size| art.font(size)) {
         let avail_w = (rect.width - 8).max(8);
         let text_w = font.width(label).min(avail_w);
         let tx = rect.x + ((rect.width - text_w) / 2).max(4);

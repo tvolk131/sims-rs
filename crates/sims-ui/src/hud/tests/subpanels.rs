@@ -1,6 +1,7 @@
 //! The personality, relationships and zodiac sub-panels, and text placement.
 
 use super::*;
+use crate::hud::panels::label_colour;
 
 #[test]
 fn the_personality_panel_shows_the_selected_sims_traits() {
@@ -55,6 +56,8 @@ fn the_personality_panel_shows_the_selected_sims_traits() {
         Rect::new(0, 0, 220, 100),
         &[250, -5, 1500, 0, 999],
         false,
+        Pointer::default(),
+        US_ENGLISH,
     );
     // 4 pixels a point: 2, none, 10 (all 40), none, 9.
     for (n, points) in [2, 0, 10, 0, 9].into_iter().enumerate() {
@@ -81,9 +84,25 @@ fn the_personality_panel_shows_the_selected_sims_traits() {
     }
     // Coordinates at the edge of i32 draw nothing rather than panic.
     let far = Rect::new(i32::MAX, i32::MAX, 220, 100);
-    draw_personality(&mut frame, &art, far, &[1000; 5], false);
+    draw_personality(
+        &mut frame,
+        &art,
+        far,
+        &[1000; 5],
+        false,
+        Pointer::default(),
+        US_ENGLISH,
+    );
     let near = Rect::new(i32::MIN, i32::MIN, 220, 100);
-    draw_personality(&mut frame, &art, near, &[1000; 5], false);
+    draw_personality(
+        &mut frame,
+        &art,
+        near,
+        &[1000; 5],
+        false,
+        Pointer::default(),
+        US_ENGLISH,
+    );
 }
 
 #[test]
@@ -292,7 +311,15 @@ fn a_personality_label_is_centred_on_its_bar_by_the_row_under_an_a() {
     art.insert(id::TRAIT_EMPTY, bar([1, 1, 1]));
     art.insert(id::TRAIT_FULL, bar([2, 2, 2]));
     let mut frame = Frame::new(220, 110, [0; 3]);
-    draw_personality(&mut frame, &art, Rect::new(0, 0, 220, 100), &[0; 5], false);
+    draw_personality(
+        &mut frame,
+        &art,
+        Rect::new(0, 0, 220, 100),
+        &[0; 5],
+        false,
+        Pointer::default(),
+        US_ENGLISH,
+    );
     let top = (0..110)
         .find(|&y| (0..220).any(|x| frame.pixel(x, y) == Some(LABEL)))
         .expect("the `g` is drawn");
@@ -321,7 +348,13 @@ fn right_aligned_and_centred_text_moves_by_the_fonts_measure() {
         let mut frame = Frame::new(220, 110, [0; 3]);
         let mut s = snapshot();
         s.house.bathrooms = 1;
-        draw_house(&mut frame, &art, Rect::new(0, 0, 220, 100), &s.house);
+        draw_house(
+            &mut frame,
+            &art,
+            Rect::new(0, 0, 220, 100),
+            &s.house,
+            Pointer::default(),
+        );
         inked(&frame, 156)
     };
     // The facts ("Bathrooms", "Bedrooms": a `B`) and a rating label
@@ -656,7 +689,13 @@ fn the_sign_of_the_zodiac_goes_at_the_panels_bottom_left() {
     // "Aries": only its `A` is in the test font, drawn a pixel in
     // (its bearing) from 5 in, at 100 - line - 5 down.
     let mut frame = Frame::new(40, 110, [0; 3]);
-    draw_zodiac(&mut frame, &art, Rect::new(0, 0, 280, 100), 1);
+    draw_zodiac(
+        &mut frame,
+        &art,
+        Rect::new(0, 0, 280, 100),
+        1,
+        Pointer::default(),
+    );
     let top = 100 - line - 5;
     assert_eq!(frame.pixel(6, top), Some(LABEL));
     assert_eq!(frame.pixel(5, top), Some([0; 3]));
@@ -664,10 +703,22 @@ fn the_sign_of_the_zodiac_goes_at_the_panels_bottom_left() {
     // Without the font nothing is drawn, and far places do not
     // overflow.
     let mut frame = Frame::new(4, 4, [0; 3]);
-    draw_zodiac(&mut frame, &Art::default(), Rect::new(0, 0, 280, 100), 1);
+    draw_zodiac(
+        &mut frame,
+        &Art::default(),
+        Rect::new(0, 0, 280, 100),
+        1,
+        Pointer::default(),
+    );
     assert!(frame.rgb().iter().all(|p| *p == [0; 3]));
     for at in [i32::MAX - 2, i32::MIN + 2] {
-        draw_zodiac(&mut frame, &art, Rect::new(at, at, 280, 100), 12);
+        draw_zodiac(
+            &mut frame,
+            &art,
+            Rect::new(at, at, 280, 100),
+            12,
+            Pointer::default(),
+        );
     }
 }
 
@@ -681,7 +732,8 @@ fn pressing_the_sign_opens_its_balloon_over_the_panel() {
         ..Controls::default()
     };
     let mut art = Art::default();
-    art.insert_font(ZODIAC_FONT, crate::font::tests::font());
+    // A font whose box measure is a pixel wider than its advances.
+    art.insert_font(ZODIAC_FONT, crate::font::tests::hanging_font_plus(3));
     let line = art.font(ZODIAC_FONT).unwrap().line_height;
     let texts = Texts::signs(&[], &[], &[]);
     // Before fit the sign cannot be pressed; after, its name can.
@@ -693,8 +745,11 @@ fn pressing_the_sign_opens_its_balloon_over_the_panel() {
         .iter()
         .find(|i| matches!(i.kind, Kind::Sign { .. }))
         .unwrap();
-    // Only the test font's `A` has width.
-    let width = art.font(ZODIAC_FONT).unwrap().width("Aries");
+    // Only the test font's `A` has width; the press area takes the box
+    // measure (`+0x68`, 0x51cdb7), a pixel past the advances.
+    let font = art.font(ZODIAC_FONT).unwrap();
+    let width = font.box_width("Aries");
+    assert_eq!(width, font.width("Aries") + 1);
     assert_eq!(sign.rect, Rect::new(525, 600 - 5 - line, width, line));
     let command = press(&items, bottom_left).unwrap();
     assert_eq!(command, Command::Help(Help::Sign(1)));
@@ -752,4 +807,191 @@ fn pressing_the_sign_opens_its_balloon_over_the_panel() {
     elsewhere.panel = Some(Panel::Needs);
     let items = layout([800, 600], &s, &elsewhere);
     assert!(!items.iter().any(|i| matches!(i.kind, Kind::Help { .. })));
+}
+
+/// The colours of the pixels inked in `rows` left of `right`, past the
+/// bars' own colours (1 and 2) and the black background.
+fn ink_colours(frame: &Frame, rows: std::ops::Range<i32>, right: i32) -> Vec<[u8; 3]> {
+    let mut colours = Vec::new();
+    for y in rows {
+        for x in 0..right {
+            let Some(p) = frame.pixel(x, y) else { continue };
+            if ![[0; 3], [1; 3], [2; 3]].contains(&p) && !colours.contains(&p) {
+                colours.push(p);
+            }
+        }
+    }
+    colours
+}
+
+#[test]
+fn a_text_gadget_is_cyan_while_pressed_and_white_while_hovered() {
+    use crate::dialog::{BUTTON_HOVER, BUTTON_SELECTED};
+    // 0x5e3b40 for a 4-state, type-0 gadget: pressed (+0xe0) 1, else
+    // hovered (+0x169) 2, else 0; the table gives cyan, white, 0xc679.
+    let r = Rect::new(10, 10, 20, 8);
+    let p = |at, down| Pointer { at, down };
+    assert_eq!(label_colour(r, p(None, None)), LABEL);
+    assert_eq!(label_colour(r, p(Some([9, 10]), None)), LABEL);
+    assert_eq!(label_colour(r, p(Some([10, 10]), None)), BUTTON_HOVER);
+    assert_eq!(label_colour(r, p(Some([29, 17]), None)), BUTTON_HOVER);
+    assert_eq!(label_colour(r, p(Some([30, 17]), None)), LABEL);
+    // Down on it and over it: pressed. Dragged off: neither (0x5e475c
+    // unpresses it and clears the hover).
+    assert_eq!(
+        label_colour(r, p(Some([20, 12]), Some([10, 10]))),
+        BUTTON_SELECTED
+    );
+    assert_eq!(label_colour(r, p(Some([40, 12]), Some([10, 10]))), LABEL);
+    // Down on another gadget, which has the mouse: no hover here.
+    assert_eq!(label_colour(r, p(Some([20, 12]), Some([0, 0]))), LABEL);
+}
+
+#[test]
+fn the_personality_rows_zodiac_and_house_labels_follow_the_pointer() {
+    use crate::dialog::{BUTTON_HOVER, BUTTON_SELECTED};
+    // The hanging font inks "Outgoing" (row 1, its `g`) and "Active"
+    // (row 2, its `A`); the rows are 8 high (the bar) from 8 + 18 n and
+    // end at 202, the bar's gadget included.
+    let mut art = Art::default();
+    art.insert_font(TRAIT_FONT, crate::font::tests::hanging_font());
+    let bar = |rgb: [u8; 3]| Image {
+        width: 40,
+        height: 8,
+        rgba: [rgb[0], rgb[1], rgb[2], 255].repeat(40 * 8),
+    };
+    art.insert(id::TRAIT_EMPTY, bar([1, 1, 1]));
+    art.insert(id::TRAIT_FULL, bar([2, 2, 2]));
+    let panel = Rect::new(0, 0, 220, 100);
+    let draw = |pointer| {
+        let mut frame = Frame::new(220, 110, [0; 3]);
+        draw_personality(&mut frame, &art, panel, &[0; 5], false, pointer, US_ENGLISH);
+        let row = |n: i32| ink_colours(&frame, 8 + 18 * n..16 + 18 * n, 158);
+        (row(1), row(2))
+    };
+    assert_eq!(draw(Pointer::default()), (vec![LABEL], vec![LABEL]));
+    // The row's hit test is its text box (0x521749..0x521785): the
+    // widest label's measure plus 3, ending at 202 - 3 - 40 - 3 = 156,
+    // the row high from where the text goes, (8 - 2) / 2 = 3 below the
+    // row's top 26 (0x521508). Over row 1's label box, at its last
+    // column and its top row.
+    let over = Some([155, 29]);
+    let hovered = Pointer {
+        at: over,
+        down: None,
+    };
+    assert_eq!(draw(hovered), (vec![BUTTON_HOVER], vec![LABEL]));
+    let pressed = Pointer {
+        at: over,
+        down: Some([150, 30]),
+    };
+    assert_eq!(draw(pressed), (vec![BUTTON_SELECTED], vec![LABEL]));
+    // Past the text box (the bar and the row's end), above it, or
+    // between rows, nothing is hovered.
+    for at in [[156, 29], [180, 29], [201, 29], [150, 28], [150, 40]] {
+        let pointer = Pointer {
+            at: Some(at),
+            down: None,
+        };
+        assert_eq!(draw(pointer), (vec![LABEL], vec![LABEL]), "{at:?}");
+    }
+
+    // The sign: a box from (5, 100 - line - 5), "Aries"'s measure wide
+    // and the line high.
+    let mut art = Art::default();
+    art.insert_font(ZODIAC_FONT, crate::font::tests::font());
+    let font = art.font(ZODIAC_FONT).unwrap();
+    let (line, measure) = (font.line_height, font.box_width("Aries"));
+    let top = 100 - line - 5;
+    let sign = |at, down| {
+        let mut frame = Frame::new(40, 110, [0; 3]);
+        draw_zodiac(&mut frame, &art, panel, 1, Pointer { at, down });
+        frame.pixel(6, top).unwrap()
+    };
+    assert_eq!(sign(Some([5, top]), None), BUTTON_HOVER);
+    assert_eq!(
+        sign(Some([4 + measure, top + line - 1]), None),
+        BUTTON_HOVER
+    );
+    assert_eq!(sign(Some([5 + measure, top]), None), LABEL);
+    assert_eq!(sign(Some([5, top]), Some([5, top])), BUTTON_SELECTED);
+
+    // A house rating's label: its measure wide, its right end 3 left of
+    // the bar at 157, the line high from the rating's top (Furnishings:
+    // 25, its `g`).
+    let mut art = Art::default();
+    art.insert_font(HOUSE_FONT, crate::font::tests::hanging_font());
+    art.insert(id::RATING_EMPTY, bar([1, 1, 1]));
+    art.insert(id::TRAIT_FULL, bar([2, 2, 2]));
+    let font = art.font(HOUSE_FONT).unwrap();
+    let left = 157 - 3 - font.box_width("Furnishings");
+    let s = snapshot();
+    let house = |at, down| {
+        let mut frame = Frame::new(220, 110, [0; 3]);
+        draw_house(&mut frame, &art, panel, &s.house, Pointer { at, down });
+        ink_colours(&frame, 25..25 + font.line_height, 157)
+    };
+    assert_eq!(house(None, None), vec![LABEL]);
+    assert_eq!(house(Some([left, 25]), None), vec![BUTTON_HOVER]);
+    assert_eq!(house(Some([left - 1, 25]), None), vec![LABEL]);
+    assert_eq!(
+        house(Some([left, 25]), Some([153, 25])),
+        vec![BUTTON_SELECTED]
+    );
+}
+
+#[test]
+fn personality_labels_go_three_pixels_higher_in_language_0x13() {
+    // 0x5213aa..0x5213b9: language 0x13 takes 3 off the text box's top
+    // and bottom; every other language leaves it.
+    for language in 0..=u8::MAX {
+        let lift = if language == 0x13 { 3 } else { 0 };
+        assert_eq!(personality_lift(language), lift, "{language:#x}");
+    }
+    // The `g` of "Outgoing" first inks row 8 + 18 + 3 + 2 in US English
+    // (see above), 3 higher in 0x13; the bars and the rows' hover do
+    // not move.
+    let mut art = Art::default();
+    art.insert_font(TRAIT_FONT, crate::font::tests::hanging_font());
+    let bar = |rgb: [u8; 3]| Image {
+        width: 40,
+        height: 8,
+        rgba: [rgb[0], rgb[1], rgb[2], 255].repeat(40 * 8),
+    };
+    art.insert(id::TRAIT_EMPTY, bar([1, 1, 1]));
+    art.insert(id::TRAIT_FULL, bar([2, 2, 2]));
+    let draw = |language, pointer| {
+        let mut frame = Frame::new(220, 110, [0; 3]);
+        let panel = Rect::new(0, 0, 220, 100);
+        draw_personality(&mut frame, &art, panel, &[0; 5], false, pointer, language);
+        frame
+    };
+    let first = |frame: &Frame, colour| {
+        (0..110)
+            .find(|&y| (0..220).any(|x| frame.pixel(x, y) == Some(colour)))
+            .expect("the `g` is drawn")
+    };
+    let english = draw(US_ENGLISH, Pointer::default());
+    let lifted = draw(0x13, Pointer::default());
+    assert_eq!(first(&english, LABEL), 8 + 18 + 3 + 2);
+    assert_eq!(first(&lifted, LABEL), 8 + 18 + 2);
+    // The bars, from 159, are where they were.
+    for y in 0..110 {
+        for x in 159..220 {
+            assert_eq!(english.pixel(x, y), lifted.pixel(x, y), "({x}, {y})");
+        }
+    }
+    assert_eq!(english.pixel(159, 26), Some([1, 1, 1]));
+    // Row 1's hit box still starts at 29: the lift moves only the
+    // paint's text box.
+    let hovered = Pointer {
+        at: Some([155, 29]),
+        down: None,
+    };
+    let frame = draw(0x13, hovered);
+    assert_eq!(
+        first(&frame, crate::dialog::BUTTON_HOVER),
+        8 + 18 + 2,
+        "row 1 hovered"
+    );
 }

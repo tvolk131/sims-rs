@@ -25,6 +25,7 @@ use crate::household::{
 use crate::needs_history;
 use crate::options::{self, OptionsState, OptionsTexts};
 use crate::thumbnail::Thumbnails;
+use sims_content::ui_graphics::US_ENGLISH;
 use sims_formats::bitmap::Image;
 
 mod controls;
@@ -63,14 +64,14 @@ pub use layout::{
 };
 use live_strip::live_strip;
 pub use live_strip::{portrait_at, portrait_block, relation_at};
-pub use panels::JobLayout;
 pub(crate) use panels::text_box_y;
 use panels::{
     FAME_FRIENDS_BUTTON, FAME_LEVEL_BUTTON, FAME_SKILL_LABEL, HOUSE_TITLE, JOB_SKILL_BUTTON,
-    JOB_TITLE, PET_SKILL_LABEL, PET_SKILLS_TITLE, REPORT_CARD_GRADE_FONT, SKILL_PITCH, ZODIAC_FONT,
-    ZODIAC_NAMES, draw_fame, draw_house, draw_personality, draw_pet_skills, draw_report_card,
-    draw_skills, draw_zodiac,
+    JOB_TITLE, PET_SKILL_LABEL, PET_SKILLS_TITLE, Pointer, REPORT_CARD_GRADE_FONT, SKILL_PITCH,
+    ZODIAC_FONT, ZODIAC_NAMES, draw_fame, draw_house, draw_personality, draw_pet_skills,
+    draw_report_card, draw_skills, draw_zodiac,
 };
+pub use panels::{JobLayout, personality_lift};
 pub use relationships::visible_relations;
 use relationships::{draw_relation, relationships};
 pub use work::job_gadget_rect;

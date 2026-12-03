@@ -6,8 +6,8 @@ use sims_formats::bitmap::Image;
 use sims_ui::art::Art;
 use sims_ui::frame::{Frame, Rect};
 use sims_ui::shop::{
-    CHOICE_VIEW, ChoiceDialog, CurrencyKind, ShopCommand, ShopItem, ShopKind, ShopPickerDialog,
-    ShopSnapshot, ShopStrings, Wallet, WardrobeCategory, load_art,
+    CHOICE_VIEW, ChoiceDialog, ChoiceMetrics, CurrencyKind, ShopCommand, ShopItem, ShopKind,
+    ShopPickerDialog, ShopSnapshot, ShopStrings, TITLE_FONT, Wallet, WardrobeCategory, load_art,
 };
 
 fn center(r: Rect) -> (i32, i32) {
@@ -513,5 +513,297 @@ fn complete_collection_live_install_loads_uitext_and_renders_shop_picker() {
     assert!(
         non_black > 25_000,
         "expected rich 1.91 9-slice shop dialog rendering, got {non_black} non-black pixels"
+    );
+}
+
+/// A font with every ASCII letter and the space, each `width` by `height`
+/// with a 1-pixel bearing: `width + 1` a character, the line `height`.
+fn letters_font(width: u8, height: u8) -> sims_ui::font::Font {
+    use sims_formats::ffn;
+    let glyphs = (b' '..=b'z')
+        .map(|code| ffn::Glyph {
+            code: u16::from(code),
+            width,
+            height,
+            atlas_x: 0,
+            atlas_y: 0,
+            first_bearing: 0,
+            bearing_x: 1,
+            bearing_y: 0,
+        })
+        .collect();
+    sims_ui::font::Font::new(ffn::Font {
+        flags: 9,
+        glyphs,
+        width: u16::from(width),
+        height: u16::from(height),
+        coverage: vec![15; usize::from(width) * usize::from(height)],
+    })
+}
+
+/// The art a choice dialog measures with: the title font (9 by 14), the
+/// buttons' 12-point font (5 by 10) and a `WinBtn` strip of four
+/// `cell`-wide cells.
+fn choice_art(cell: u32) -> Art {
+    let mut art = Art::default();
+    art.insert_font(TITLE_FONT, letters_font(9, 14));
+    art.insert_font(12, letters_font(5, 10));
+    art.insert_font(10, letters_font(3, 6));
+    art.insert(
+        sims_ui::dialog::BUTTON,
+        Image {
+            width: 4 * cell,
+            height: 33,
+            rgba: [40, 60, 150, 255].repeat(4 * cell as usize * 33),
+        },
+    );
+    art
+}
+
+fn rect(r: Rect) -> [i32; 4] {
+    [r.x, r.y, r.width, r.height]
+}
+
+#[test]
+fn the_pet_choice_dialog_is_300_square_with_its_view_between_the_arrows() {
+    // The pet dialog's window is 300 by 300 (0x441c0f..0x441d29): arrows 9
+    // in from each side, the view filling the room between them from the
+    // title's line plus 18 to 36 above the buttons (0x521e41..0x521f7d).
+    let mut snap = sample_boutique_snapshot();
+    snap.choice = Some(ChoiceDialog::Pet);
+    let mut dialog = ShopPickerDialog::new();
+    dialog.open();
+    let layout = dialog.layout([800, 600], &snap);
+    assert_eq!(rect(layout.dialog), [250, 150, 300, 300]);
+    // 20-pixel title line without fonts: top 150 + 20 + 18, bottom
+    // 450 - 33 - 36.
+    assert_eq!(rect(layout.preview_pane.unwrap()), [277, 188, 246, 193]);
+    assert_eq!(rect(layout.previous_btn.unwrap()), [259, 267, 18, 34]);
+    assert_eq!(rect(layout.next_btn.unwrap()), [523, 267, 18, 34]);
+    assert_eq!(rect(layout.buy_btn), [283, 408, 100, 33]);
+    assert_eq!(rect(layout.cancel_btn), [416, 408, 100, 33]);
+    assert_eq!(layout.title_bar.y, 159);
+
+    // Measured at its first draw: the title's line moves the view down.
+    let art = choice_art(65);
+    let strings = ShopStrings {
+        title_pet: "Pick".into(),
+        ..ShopStrings::default()
+    };
+    let mut frame = Frame::new(800, 600, [0; 3]);
+    dialog.draw(&mut frame, &snap, &strings, &art);
+    let layout = dialog.layout([800, 600], &snap);
+    // 4 letters of 10 plus 5, a 14-pixel line, centred 9 from the top.
+    assert_eq!(rect(layout.title_bar), [250 + (300 - 45) / 2, 159, 45, 14]);
+    assert_eq!(rect(layout.preview_pane.unwrap()), [277, 182, 246, 199]);
+    assert_eq!(rect(layout.previous_btn.unwrap()), [259, 264, 18, 34]);
+    // The title's text (white) starts 2 into its box (0x5ea024..
+    // 0x5ea03d); Cancel's label (normal) is in the 12-point font, 10
+    // rows, not the 10-point one the list's buttons prefer.
+    let rows = |rect: Rect, colour: [u8; 3]| -> Vec<i32> {
+        (rect.y..rect.y + rect.height)
+            .filter(|&y| (rect.x..rect.x + rect.width).any(|x| frame.pixel(x, y) == Some(colour)))
+            .collect()
+    };
+    let title_rows = rows(layout.dialog, [255, 255, 255]);
+    assert_eq!(title_rows.first(), Some(&(159 + 2)));
+    assert_eq!(title_rows.len(), 14);
+    assert_eq!(rows(layout.cancel_btn, [195, 205, 205]).len(), 10);
+
+    // A rendered picture bigger than the view keeps its bottom on the
+    // view's, where native stands the model (20 above it, 0x56cf92..
+    // 0x56cfa4): rows of the 200 by 300 picture coloured by their row,
+    // cut to the last 193 and centred across the 246-wide view.
+    let mut fresh = ShopPickerDialog::new();
+    fresh.open();
+    let mut rgba = Vec::new();
+    for y in 0..300u32 {
+        for _ in 0..200 {
+            rgba.extend_from_slice(&[(y % 256) as u8, 1, 2, 255]);
+        }
+    }
+    snap.preview_image = Some(Image {
+        width: 200,
+        height: 300,
+        rgba,
+    });
+    let mut frame = Frame::new(800, 600, [0; 3]);
+    fresh.draw(&mut frame, &snap, &ShopStrings::default(), &Art::default());
+    let view = fresh.layout([800, 600], &snap).preview_pane.unwrap();
+    let left = view.x + 23;
+    assert_eq!(frame.pixel(left, view.y), Some([107, 1, 2]));
+    assert_eq!(
+        frame.pixel(left + 199, view.y + 192),
+        Some([(299 % 256) as u8, 1, 2])
+    );
+    // Nothing of the picture outside the view: the dialog's fill.
+    let fill = frame.pixel(view.x, view.y + 5);
+    assert_ne!(fill, Some([112, 1, 2]));
+    for (x, y) in [
+        (left, view.y - 1),
+        (left, view.y + 193),
+        (left - 1, view.y + 5),
+        (left + 200, view.y + 5),
+    ] {
+        assert_eq!(frame.pixel(x, y), fill, "({x}, {y})");
+    }
+}
+
+#[test]
+fn a_choice_dialog_measures_its_title_and_buttons_and_widens_to_fit() {
+    let art = choice_art(65);
+    let mut strings = ShopStrings {
+        title_wardrobe: "Wardrobe".into(),
+        ok: "OK".into(),
+        cancel: "Cancel".into(),
+        ..ShopStrings::default()
+    };
+    // The title in the 16-point font, plus 5 on its width only (0x50923e).
+    let title = art.font(TITLE_FONT).unwrap();
+    let metrics = ChoiceMetrics::measure(ChoiceDialog::Clothing, &strings, &art);
+    assert_eq!(
+        metrics.title,
+        [title.width("Wardrobe") + 5, title.line_height]
+    );
+    assert_eq!(metrics.title, [8 * 10 + 5, 14]);
+    // A short label leaves a button at its least, 100 (0x5e7e13).
+    assert_eq!([metrics.ok_width, metrics.cancel_width], [100, 100]);
+    // A long one: its box width in the 12-point font plus 2 * ((65 - 1) /
+    // 2 - 10) = 44 (0x5f745c).
+    let buttons = art.font(12).unwrap();
+    strings.cancel_charm = "Keep things as they are".into();
+    let charm = ChoiceMetrics::measure(ChoiceDialog::Charm, &strings, &art);
+    let label = buttons.box_width(&strings.cancel_charm);
+    assert!(label > 100 - 44);
+    assert_eq!(charm.cancel_width, label + 44);
+    assert_eq!(charm.ok_width, 100);
+    // Narrower cells, less room: 2 * ((41 - 1) / 2 - 10) = 20.
+    let narrow = ChoiceMetrics::measure(ChoiceDialog::Charm, &strings, &choice_art(41));
+    assert_eq!(narrow.cancel_width, label + 20);
+    // Each dialog takes its own table's Cancel (entry 3).
+    strings.cancel_pet = "No pet".into();
+    assert_eq!(strings.choice_cancel(ChoiceDialog::Pet), "No pet");
+    assert_eq!(strings.choice_cancel(ChoiceDialog::Clothing), "Cancel");
+    // Without fonts: no title width, a 20 line, 100-wide buttons.
+    assert_eq!(
+        ChoiceMetrics::measure(ChoiceDialog::Clothing, &strings, &Art::default()),
+        ChoiceMetrics::default()
+    );
+    assert_eq!(
+        ChoiceMetrics::default(),
+        ChoiceMetrics {
+            title: [0, 20],
+            ok_width: 100,
+            cancel_width: 100,
+        }
+    );
+
+    // The charm's buttons still fit 300 with 15 between: it stays 300.
+    let cancel = charm.cancel_width;
+    assert!(100 + cancel + 15 <= 300);
+    let mut snap = sample_boutique_snapshot();
+    snap.choice = Some(ChoiceDialog::Charm);
+    let mut dialog = ShopPickerDialog::new();
+    dialog.open();
+    let mut frame = Frame::new(800, 600, [0; 3]);
+    dialog.draw(&mut frame, &snap, &strings, &art);
+    assert_eq!(dialog.choice_metrics(ChoiceDialog::Charm), charm);
+    let layout = dialog.layout([800, 600], &snap);
+    assert_eq!(rect(layout.dialog), [250, 100, 300, 400]);
+    // Three equal gaps: OK one in, Cancel one after OK.
+    let gap = (300 - 100 - cancel) / 3;
+    assert_eq!(rect(layout.buy_btn), [250 + gap, 458, 100, 33]);
+    assert_eq!(rect(layout.cancel_btn), [350 + 2 * gap, 458, cancel, 33]);
+    // The view and arrows as ever, under a 14-pixel title line: the area
+    // from 100 + 14 + 18 to 500 - 33 - 18.
+    assert_eq!(rect(layout.preview_pane.unwrap()), [300, 140, 200, 300]);
+    assert_eq!(rect(layout.previous_btn.unwrap()), [273, 273, 18, 34]);
+    assert_eq!(rect(layout.next_btn.unwrap()), [509, 273, 18, 34]);
+
+    // A title wider than the window (0x509320..0x5093dc): the window is
+    // the title's box plus 10, centred again; the view stays centred in
+    // it, its arrows 9 outside it, and the buttons split the new width.
+    strings.title_charm = "Atitlethatistoolongforthewindow".into();
+    let wide = ChoiceMetrics::measure(ChoiceDialog::Charm, &strings, &art);
+    assert_eq!(wide.title[0], 31 * 10 + 5);
+    let mut dialog = ShopPickerDialog::new();
+    dialog.open();
+    dialog.draw(&mut frame, &snap, &strings, &art);
+    let layout = dialog.layout([800, 600], &snap);
+    let width = 315 + 10;
+    assert_eq!(rect(layout.dialog), [(800 - width) / 2, 100, width, 400]);
+    let x = layout.dialog.x;
+    assert_eq!(rect(layout.title_bar), [x + 5, 109, 315, 14]);
+    let side = (width - 18 - 200) / 2;
+    assert_eq!(
+        rect(layout.preview_pane.unwrap()),
+        [x + 9 + side, 140, 200, 300]
+    );
+    assert_eq!(layout.previous_btn.unwrap().x, x + 9 + side - 27);
+    assert_eq!(layout.next_btn.unwrap().x, x + width - 9 - side + 9);
+    let gap = (width - 100 - cancel) / 3;
+    assert_eq!(layout.buy_btn.x, x + gap);
+    assert_eq!(layout.cancel_btn.x, x + 100 + 2 * gap);
+
+    // Buttons wider than the window: their widths and 15, plus 10.
+    strings.title_charm = "Short".into();
+    strings.ok = "Accept this one and close the dialog".into();
+    let mut dialog = ShopPickerDialog::new();
+    dialog.open();
+    dialog.draw(&mut frame, &snap, &strings, &art);
+    let ok = buttons.box_width(&strings.ok) + 44;
+    let layout = dialog.layout([800, 600], &snap);
+    assert_eq!(layout.dialog.width, ok + cancel + 15 + 10);
+    assert_eq!(layout.buy_btn.width, ok);
+
+    // A press before the first draw holds the geometry it was pressed in
+    // until its release, drawn and hit alike: Cancel unmeasured
+    // (416..516) stays under the pointer while the draw measures the
+    // dialog, and only after the release does the widened OK take its
+    // place.
+    let mut early = ShopPickerDialog::new();
+    early.open();
+    assert!(early.pointer_down([800, 600], &snap, 420, 470));
+    early.draw(&mut frame, &snap, &strings, &art);
+    assert_eq!(early.choice_metrics(ChoiceDialog::Charm).ok_width, ok);
+    let held = early.layout([800, 600], &snap);
+    assert_eq!(rect(held.cancel_btn), [416, 458, 100, 33]);
+    assert_eq!(
+        early.pointer_up([800, 600], &snap, 420, 470),
+        Some(ShopCommand::Cancel)
+    );
+    assert!(!early.is_open(), "Cancel closes it");
+    // Let go elsewhere instead, and the measured layout takes over.
+    let mut early = ShopPickerDialog::new();
+    early.open();
+    assert!(early.pointer_down([800, 600], &snap, 420, 470));
+    early.draw(&mut frame, &snap, &strings, &art);
+    assert_eq!(early.pointer_up([800, 600], &snap, 10, 10), None);
+    let measured = early.layout([800, 600], &snap);
+    assert_eq!(measured.buy_btn.width, ok);
+    assert!(measured.buy_btn.contains(420, 470));
+
+    // Without the 12-point font, a button is measured in the 10-point
+    // one its label is then painted in.
+    let mut small = Art::default();
+    small.insert_font(10, letters_font(3, 6));
+    let fallback = ChoiceMetrics::measure(ChoiceDialog::Charm, &strings, &small);
+    let ten = small.font(10).unwrap();
+    assert_eq!(fallback.ok_width, ten.box_width(&strings.ok) + 44);
+
+    // Another choice than the one measured, or a reopened dialog, takes
+    // the defaults until it is drawn again.
+    assert_eq!(
+        dialog.choice_metrics(ChoiceDialog::Pet),
+        ChoiceMetrics::default()
+    );
+    dialog.open();
+    assert_eq!(
+        dialog.choice_metrics(ChoiceDialog::Charm),
+        ChoiceMetrics::default()
+    );
+    assert_eq!(
+        rect(dialog.layout([800, 600], &snap).dialog),
+        [250, 100, 300, 400]
     );
 }
