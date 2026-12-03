@@ -59,9 +59,18 @@
 //! object and the branch is true; with none the branch is false. The
 //! arithmetic is the FPU's in single precision, as Get Distance To's.
 //!
-//! Ported from the original's code (above). **Unverified** against a
-//! capture of the primitive itself; tick 417 of the Goth house is the
-//! first that runs it.
+//! Checked against the 1.91 disassembly (0x44f2bf..0x44f63e): the
+//! function table (0x44f641: callbacks and data words above), the
+//! person cast and +0x60e test (0x44f394..0x44f3bb), the origin
+//! (0x44f3f2..0x44f42c, error 0x17), the room flags (0x44f431..0x44f4fc;
+//! the room lookup 0x466fcc gives null for a room the lot lacks, which
+//! passes flags 1 and 2, and 0x46876f is the outdoors test), the score
+//! and check tree (0x44f502..0x44f5a4, through 0x4749b5 with the
+//! object's ID as stack object and no arguments), and the weighing
+//! (0x44f5a6..0x44f60e: 1.0 at 0x666748, 0.5 at 0x666578, the
+//! attenuation at 0x6c4394, kept only when strictly above the best).
+//! That is a check of the code only: no capture isolates the primitive.
+//! Tick 417 of the Goth house is the first that runs it.
 
 use crate::factory::TURN_BUDGET;
 use crate::fault::Trap;

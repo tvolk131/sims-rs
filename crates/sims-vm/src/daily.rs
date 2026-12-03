@@ -9,12 +9,21 @@
 //! 2. Every object on the lot's list, in its order, has its daily update
 //!    (0x442628, 0x432243): [`age`], then [`depreciate`].
 //! 3. The neighborhood's daily record of the household (0x429f14) is left
-//!    out: it counts the household's members by age and gender, reads
-//!    the funds, the values of the objects and the architecture, the
-//!    motives and the budget, and appends one record to a list of the
-//!    family's (0x4109a9, 0x410f87). Nothing ported reads that list;
-//!    that the record changes nothing else the simulation keeps is
-//!    **unverified**.
+//!    out. It builds one record on its own stack: the members on the lot,
+//!    counted by age (person data word 58 below 18) and bit 0 of the
+//!    gender (word 65), and the adults whose word 56 is set (0x429f92 to
+//!    0x429fe5), the lot's room statistics (0x416622, into a local), the
+//!    funds (0x46d8c9), today's budget (0x46dad8 copies it), the
+//!    neighbors' relationship counts (0x42a127 to 0x42a20d, through the
+//!    lookups 0x46509c and 0x464f74, which read and make no row). Its one
+//!    write outside that record is the last step: the family's history
+//!    list (+0x144, made on first use from the family's `FAMh`, 0x4109a9)
+//!    gets the record appended (0x410f87). That list is what the family's
+//!    file writes back as its `FAMh` (0x4107c7 to 0x410811). Nothing
+//!    ported keeps that list, so a neighborhood saved after a day's turn
+//!    lacks the day's history record. Checked against the disassembly
+//!    only; the readers of +0x144 outside the family's own code were not
+//!    swept.
 //! 4. The budget's days move back one ([`shift_budget`]).
 //! 5. When the day of the month is past the month's length (always 30,
 //!    0x473544), the month goes up and the day becomes 1; past month 12
@@ -24,15 +33,31 @@
 //! Then, after the registry's pass, signal 0xdc goes to the subscribers.
 //! The lot's (0x41637f, 0x416453) moves the household's usage counts back
 //! one day ([`shift_usage`]) and works out the lot's statistics again
-//! ([`Interpreter::day_statistics`], 0x416085). None of the other seven
-//! subscribers has a case for 0xdc: the simulator (0x46d2c2) and the
-//! architecture (0x47b22a) do not, nor 0x43c0e4 or 0x44302e; the house
-//! viewer, the panels and the interface (0x4a82db, 0x4c3ea5, 0x4f65bf)
-//! are presentation and were not read in full for it, so that they change
-//! nothing kept here is **unverified**.
+//! ([`Interpreter::day_statistics`], 0x416085). Of the other seven
+//! subscribers, only the interface does anything with 0xdc. The
+//! simulator (0x46d2c2) and the architecture (0x47b22a) have no case
+//! for it, nor 0x43c0e4 or 0x44302e. Of the presentation's three, the
+//! house viewer (0x4a82db) and the panels (0x4c3ea5) have no case for it
+//! either (they fall to their defaults at 0x4a869e and 0x4c41ea). The
+//! interface (0x4f65bf) shares the case of 0xe4 (0x4f66fa to 0x4f66cb):
+//! unless its byte +0x8c is set, it sets its redraw byte +0x8f and
+//! returns (0x4f67ff to 0x4f68c2), with none of the calls 0xdb and 0xe4
+//! make. The port keeps no redraw byte; the panels are refreshed after
+//! every update ([`Interpreter::refresh_family_panel`]).
 //!
-//! No capture covers a day's turn yet; all of this is read from the
-//! original's code and **unverified**.
+//! Checked against the original in two ways:
+//!
+//! - **Disassembly:** everything above.
+//! - **Live capture, in part:** the frame-watched Goth day
+//!   (`goth-day-frame-20261121`) turns the day at update 31478. The port
+//!   matches its lot and C runtime streams after every update through
+//!   44,200, the day turn included (the Goth day test under the frames the
+//!   original drew). Its full states at updates 31400 and 31600 bracket
+//!   the turn: global 1 goes from 16 to 17 and global 28 from 0 to 1, 106
+//!   objects lose value (data word 41), and every object's data words 18
+//!   and 48 at 31600 are what [`age`] works out from its words 45 to 47.
+//!   No object's value or the statistics were compared word for word with
+//!   the port's.
 
 use crate::factory::word;
 use crate::fault::{Fault, Trap};

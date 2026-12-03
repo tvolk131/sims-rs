@@ -94,6 +94,30 @@ fn announcing_the_house_makes_the_indicators_and_clears_the_selection() {
 }
 
 #[test]
+fn the_house_view_refreshes_the_indicators_before_the_registry_makes_them() {
+    // The view was made last (0x4144ff), so it answers signal 0xf6 first
+    // (0x407577, 0x40760d): a date refresh queued at the load finds no
+    // indicators and does nothing, and the queue is emptied.
+    let mut fx = lot_with_person();
+    fx.world
+        .objects
+        .get_mut(&PERSON)
+        .unwrap()
+        .person
+        .as_mut()
+        .unwrap()
+        .data[77] = -51;
+    fx.world.indicator_queues.queue_date(PERSON, -51);
+    let (made, calls) = asking(&mut fx, |i, world| i.announce_house(world).unwrap());
+    let [first, second] = made.unwrap();
+    // Each is only made (Init, function 0): neither leaves the lot.
+    assert_eq!(calls, [(first, 0), (second, 0)]);
+    assert!(fx.world.indicator_queues.dates.is_empty());
+    assert!(!fx.world.indicator_queues.dirty);
+    assert_eq!(fx.world.objects[&second].position, [-16, -16, 1]);
+}
+
+#[test]
 fn selecting_a_sim_marks_it_and_puts_the_indicator_in_its_slot() {
     let mut fx = lot_with_person();
     asking(&mut fx, |i, world| i.announce_house(world).unwrap());
@@ -123,6 +147,54 @@ fn selecting_a_sim_marks_it_and_puts_the_indicator_in_its_slot() {
     let ((), calls) = asking(&mut fx, |i, world| i.select(world, Some(PERSON)).unwrap());
     assert_eq!(calls, []);
     assert_eq!(fx.world.hash(), before);
+}
+
+#[test]
+fn the_indicator_goes_into_slot_1_only_when_the_constructor_flagged_it() {
+    // Record 2's flag 2 (0x44678d) is the person constructor's only when
+    // the definition has no container slots. With one, record 2 is the
+    // person's first record (no flag); with two or more, the second
+    // container entry's loaded word +0x14 (`Slot::unknown`) says. A
+    // definition word 20 of 0 names no SLOT (0x431afb), even when the file
+    // has a SLOT 0. Either way the date part runs (0x4468c3): the Sim
+    // dates an object that is gone, so the second indicator leaves.
+    let select = |chunk_id: u16, containers: &[i32]| {
+        let mut fx = lot_with_person();
+        let file = fx.catalog.object(SIM_GUID).unwrap().resource;
+        let chunk = fx.catalog.object(SIM_GUID).unwrap().chunk;
+        let library = fx.program.libraries.get_mut(&file).unwrap();
+        library.definitions.get_mut(&chunk).unwrap()[20] = chunk_id as i16;
+        let entries = containers
+            .iter()
+            .map(|&unknown| sims_formats::execution::Slot {
+                kind: 0,
+                unknown,
+                ..crate::snap::slot(0)
+            })
+            .collect();
+        library.slots.insert(chunk_id, entries);
+        fx.world
+            .objects
+            .get_mut(&PERSON)
+            .unwrap()
+            .person
+            .as_mut()
+            .unwrap()
+            .data[77] = -999;
+        asking(&mut fx, |i, world| i.announce_house(world).unwrap());
+        let [first, second] = fx.world.indicators;
+        let ((), calls) = asking(&mut fx, |i, world| i.select(world, Some(PERSON)).unwrap());
+        assert_eq!(selected(&fx.world), Some(PERSON));
+        assert!(calls.contains(&(second, 10)), "{calls:?}");
+        let held = fx.world.objects[&PERSON].slots[2].object;
+        (held == first as i16, calls.contains(&(PERSON, 9)))
+    };
+    assert_eq!(select(77, &[]), (true, true));
+    assert_eq!(select(77, &[2]), (false, false));
+    assert_eq!(select(77, &[0, 0]), (false, false));
+    assert_eq!(select(77, &[0, 2]), (true, true));
+    assert_eq!(select(77, &[0, 1, 2]), (false, false));
+    assert_eq!(select(0, &[2]), (true, true));
 }
 
 /// The lot with two residents, the indicators made and the first

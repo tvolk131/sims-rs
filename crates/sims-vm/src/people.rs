@@ -116,25 +116,30 @@ pub(crate) fn save_to_record(world: &mut World, id: u16) -> Result<(), Trap> {
 }
 
 /// The number a body string's age stands for, as the C runtime's `atoi`
-/// reads it and a 16-bit field keeps it: leading white space, a sign, and
-/// digits up to the first character that is not one.
-fn age(text: &str) -> Result<i16, Trap> {
+/// reads it (0x588b97 → 0x636029 → 0x635f9e) and a 16-bit field keeps it
+/// (0x588ba3): leading white space (ctype bit 8, 0x635fa6..0x635fd2), one
+/// `-` or `+` (0x635fd8..0x635fe7), and digits (ctype bit 4) up to the
+/// first character that is not one. The runtime has no overflow check:
+/// each digit wraps the 32-bit total (`total * 10 + digit`,
+/// 0x63600e..0x636011), a `-` negates it (0x63601b..0x636022), and the
+/// field keeps the low 16 bits.
+fn age(text: &str) -> i16 {
     let text = text.trim_start_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c']);
     let (negative, digits) = match text.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, text.strip_prefix('+').unwrap_or(text)),
     };
-    let mut value = 0i64;
-    for digit in digits.bytes().take_while(u8::is_ascii_digit) {
-        value = value
-            .checked_mul(10)
-            .and_then(|v| v.checked_add(i64::from(digit - b'0')))
-            .filter(|v| *v <= i64::from(i32::MAX))
-            .ok_or_else(|| {
-                Trap::unsupported("a body string's age overflows 32 bits; unverified".into())
-            })?;
-    }
-    Ok(if negative { -value } else { value } as i32 as i16)
+    let value = digits
+        .bytes()
+        .take_while(u8::is_ascii_digit)
+        .fold(0u32, |total, digit| {
+            total.wrapping_mul(10).wrapping_add(u32::from(digit - b'0'))
+        });
+    (if negative {
+        value.wrapping_neg()
+    } else {
+        value
+    }) as i16
 }
 
 /// The person data words a reset reloads from the type's body strings
@@ -151,7 +156,7 @@ pub fn reload_profile(data: &mut [i16], profile: &Profile) -> Result<(), Trap> {
             data.len()
         )));
     }
-    let years = profile.age.as_deref().map(age).transpose()?;
+    let years = profile.age.as_deref().map(age);
     if let Some(gender) = &profile.gender {
         const GENDERS: [&str; 6] = [
             "male",
@@ -806,10 +811,20 @@ pub(crate) fn read_appearance_if_stale(
 /// the global table 501 for an adult and 503 for a child. A child is a
 /// person whose age (person data word 58) is not 0 and below 18.
 ///
-/// The original loads the curves at the end of a person's visit in load
-/// step 13. Nothing here loads them yet. **Unverified** against the
-/// running game; the old prototype compared the choice with the
-/// original's code run alone.
+/// Checked against the disassembly: the definition's word 51 (+0x66 of
+/// the definition, 0x459d2c) names the person's own file's table
+/// (0x416920, the file at +8), else person data word 58 (+0x600) picks
+/// 503 when it is not 0 and below 18 in a signed compare (0x459d54), else
+/// 501, from the global file (0x5ed65e, the file at +4).
+///
+/// **Kept:** when the curves are read. The original loads them into the
+/// person (0x4212f7 on +0xaec) and keeps them: at the end of a person's
+/// reset (0x4598e8 at 0x459a8f, which a new person's construction runs
+/// too) and at the end of its load visit (0x459d07). The port asks this
+/// choice afresh each time Find Best Interaction weighs a person
+/// (`autonomy.rs`). The two differ only when word 58 changes (a script's
+/// write) between a load or reset and the next weighing. Whether any run
+/// the port is pinned on does that was not checked.
 pub fn curve_table(age: i16, custom: u16) -> (bool, u16) {
     if custom != 0 {
         (false, custom)

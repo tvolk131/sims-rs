@@ -8,13 +8,33 @@
 //! objects on that level. The ground's covering counts only on level 1,
 //! and so does water (0x478f4a).
 //!
-//! The original keeps the result in the room (0x46795a) and works it out
-//! again only when the room changes, or after going live, which empties
-//! it in each room whose +0x34 is set (0x467436). It is worked out on
-//! each use here:
-//! nothing ported changes walls, floors, tile flags or doors between two
-//! uses, so the two agree. That a room's kept rectangles were never
-//! worked out from an older lot is **unverified**.
+//! The original keeps the result in the room (+0x28 to +0x2c, entries of
+//! 0x14 bytes). The planner reads it through 0x46795a (called at
+//! 0x482820), which works it out (0x482347, so 0x4818af with the ground's
+//! covering) only when the list is empty. Two things empty it:
+//!
+//! - A room's reset and recount (0x4678b7, which erases the list at
+//!   0x46790a through 0x4689f8). It is called from 0x466d01 (in
+//!   0x466c3c, the lot's signal 0xf0 and 0x4670ae), 0x467027, 0x467377,
+//!   0x4673ac, 0x46780a, 0x46784a and 0x4681e3, so the list lives at most
+//!   until the room is next counted.
+//! - 0x468761, from 0x467436, in each room whose dirty word +0x34 is set.
+//!   That runs from 0x416534 (called at 0x4cea9e, going live) and on the
+//!   lot's signal 0x106 (0x41637f's switch, 0x4164ca → 0x4164e1 →
+//!   0x46746d), whose only sender is the lot-shift cheat (0x4a557e). The
+//!   dirty word is set by the lot's signals 0xdd (0x466ba3, which the
+//!   build tools also call, 0x4b1d4a to 0x4b2ad8), 0xf0 (0x466c3c), 0xf1
+//!   (0x466b55) and 0xf3 (0x41650e → 0x466b07, also called at 0x451dac).
+//!
+//! A room made anew starts with an empty list.
+//!
+//! The port works the rectangles out on each use. **Kept:** the two
+//! differ only if what they read (the room map, the walls, the water, the
+//! doors on a tile and their partners' rooms, or flag 0x1000 of an object
+//! on a water tile) changes after a room's list was filled and before the
+//! list is emptied. Which of the callers above run between two routes was
+//! not traced, so that this never happens in play is not settled. Checked
+//! against the disassembly only.
 //!
 //! Ported from the old prototype (legacy/crates/sims-sim/src/lot_route.rs:
 //! `tile_available`, `prepare`; lot_route/geometry.rs: `finalize`;

@@ -141,8 +141,16 @@
 //! Ported from the original's code. What the Goth house's routes to tick
 //! 9906 do not reach fails loudly: a parameter number past the frame's
 //! parameters, a person with bit 0 of word 68 set or other contexts,
-//! every other step and every other result of the planning. Past tick 1000 the routes
-//! are **unverified**: there is no capture.
+//! every other step and every other result of the planning. The table
+//! choice was checked again against the 1.91 disassembly
+//! (0x45ac22..0x45acd5: errors 8 and 0x25, records of 0x3c bytes at
+//! +0x13c..+0x140). Past tick 1000 no capture compares a route itself:
+//! the recorded Goth day (`goth-day-frame-20261121`) constrains the
+//! routes only as far as they move the lot's and the C runtime's random
+//! streams, whose states after each of its 44,200 updates
+//! `the_goth_day_under_the_frames_the_original_drew_keeps_its_streams`
+//! hashes into one digest and keeps equal. A route that draws nothing
+//! differently is not checked.
 
 use crate::animator::ask_stop;
 use crate::fault::{Fault, Trap};

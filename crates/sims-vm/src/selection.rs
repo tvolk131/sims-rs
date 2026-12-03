@@ -82,23 +82,40 @@ pub(crate) fn publish_waited_for(world: &mut World, bitmap_id: i16) -> Result<()
 }
 
 impl Interpreter<'_> {
-    /// Load step 16: the loaded house is announced (signal 0xf6), and the
-    /// object registry answers (0x44302e). If no Sim is selected it asks
-    /// for the indicator objects ([`Interpreter::ensure_indicators`]) and
-    /// then announces that nobody is selected (signal 0xe4 with 0), which
-    /// the simulator answers by clearing global 3 (0x46d2c2). Returns the
-    /// indicators' IDs if it created them.
+    /// Load step 16: the loaded house is announced (signal 0xf6, sent at
+    /// 0x42864d). Two subscribers answer it, in this order:
+    ///
+    /// 1. The house view (0x4a8497 → 0x4a85a2). Its answer ends with the
+    ///    interface's indicator refresh (0x4a8679,
+    ///    `Interpreter::refresh_indicators`).
+    /// 2. The object registry (0x44302e, 0x4431b2). If no Sim is selected
+    ///    (0x4456e4) it asks for the indicator objects (0x445e4a,
+    ///    [`Interpreter::ensure_indicators`]) and then announces that
+    ///    nobody is selected (signal 0xe4 with 0, 0x4431cd). The
+    ///    simulator answers that by clearing global 3 (0x46d2c2). The
+    ///    view's answer to 0xe4 (0x4a86f4 → 0x4ab992) does not refresh
+    ///    the indicators.
+    ///
+    /// Returns the indicators' IDs if the registry created them.
+    ///
+    /// The order is the subscriber list's. A subscriber's constructor puts
+    /// it at the head of the list (0x407577), and a signal walks the list
+    /// from the head (0x40760d), so the last one made answers first. The
+    /// startup (0x4142ac) makes the registry (0x415ced, in 0x415c65,
+    /// through 0x43f3e6) before the house view (0x4144ff → 0x4a6b15), and
+    /// neither is made anywhere else. So a refresh that a load queued runs
+    /// before the registry's part: before global 3 is cleared, and before
+    /// the indicators are made when the load has not made them already
+    /// (it normally has, at load steps 13 and 14). A date refresh with no
+    /// indicators does nothing (`Interpreter::refresh_date`). This is
+    /// checked against the 1.91 code; no capture holds a refresh queued at
+    /// the load.
     ///
     /// A house saves the Sim that was selected in global 3 but not the
     /// Sim's mark, so after a load nobody is selected and global 3 is
     /// cleared here.
-    ///
-    /// The house view answers the same signal (0x4a85a2), and its answer
-    /// ends with the interface's indicator refresh (0x4a8679,
-    /// [`Interpreter::refresh_indicators`]); it is taken to answer after
-    /// the registry, which is **unverified**. Only a refresh that a load
-    /// script queued could tell.
     pub fn announce_house(&self, world: &mut World) -> Result<Option<[u16; 2]>, Fault> {
+        self.refresh_indicators(world)?;
         let made = if selected(world).is_some() {
             None
         } else {
@@ -106,7 +123,6 @@ impl Interpreter<'_> {
             set_global(world, SELECTED, 0)?;
             made
         };
-        self.refresh_indicators(world)?;
         Ok(made)
     }
 
@@ -135,18 +151,28 @@ impl Interpreter<'_> {
     /// A Sim that may not be selected, or a family with no Sim on the
     /// lot, deselects whoever is selected.
     ///
-    /// Three things here belong to the interface and are taken as the
-    /// trace of a Goth load shows them. All three are **unverified** for
-    /// any other case:
+    /// Three things here belong to the interface. Checked against the 1.91
+    /// code (not a capture):
     ///
-    /// - The original finds the member through its list of portraits. A
-    ///   member whose type the list lacks would select nobody. Every
-    ///   member is taken to be on the list.
-    /// - A process-wide switch lets any Sim be selected (0x6e4f64). It is
-    ///   taken to be off, as in the trace.
-    /// - The family's record has a field the original clears first
-    ///   (0x13c, with a call to 0x4252cc if it was set). It is not
-    ///   modeled.
+    /// - The original finds the member through its list of portraits
+    ///   (0x4f2403 → 0x4e97dc → 0x4e9753, entries of 0x44 bytes keyed by
+    ///   GUID at `[0x6f2698]`), then takes the entry's GUID back
+    ///   (0x4e989b → 0x4e8c35) and its first instance (0x4408d4); no
+    ///   entry or no instance selects nobody (0x4e994e). The list holds
+    ///   every loaded definition of type 2 (0x4e8b3d, from startup at
+    ///   0x4fb21a; 0x4e8a44 adds missing ones), so a member type without
+    ///   a person definition has no instance either, and the port's
+    ///   lookup by GUID gives the same Sim. A GUID that more than one
+    ///   definition names fails loudly here.
+    /// - A process-wide switch lets any Sim be selected (0x6e4f64). It
+    ///   lies past `.data`'s raw bytes, so it starts at 0, and its one
+    ///   writer is a typed text command (0x4f961d). It is taken to be off.
+    /// - **Kept:** the family's record field +0x13c. The load sets it to
+    ///   the lot number when the house is one of lots 40 to 49
+    ///   (0x4f21ec..0x4f21fb), and the next residential load clears it
+    ///   and saves the neighborhood's temporary file (0x4f2394..0x4f23af →
+    ///   0x4252cc). It is not modeled; it matters only after a stay on
+    ///   one of those lots.
     pub fn select_resident(
         &self,
         world: &mut World,
@@ -354,8 +380,14 @@ impl Interpreter<'_> {
     ///    interface's pool (0x446c15, [`Interpreter::mark_star`]).
     ///
     /// Not modeled, being presentation: the object is redrawn (0x434101
-    /// with 0, from the outermost object holding it; that it writes
-    /// nothing the simulation reads is **unverified**). A lot without
+    /// with 0, from the outermost object holding it via 0x4325b5, then
+    /// 0x434657 with 1). That writes only the draw fields +0x15c, +0x154
+    /// and +0x158 of it and of what it holds (0x434726, 0x43473a,
+    /// 0x434744), after marking its screen rectangle (0x438f1b,
+    /// 0x4a68dd). A linear sweep of the 1.91 code finds the object's
+    /// other readers of +0x15c only in its draw (0x4378d8, 0x437e07) and
+    /// the house view (0x4aaea0, 0x4ab377); it is not a proof over
+    /// indirect accesses. A lot without
     /// indicators does nothing more than take the mark off (0x44667f).
     fn deselect(&self, world: &mut World, sim: u16) -> Result<(), Fault> {
         let object = world
@@ -382,6 +414,55 @@ impl Interpreter<'_> {
             self.mark_star(world, sim, false)?;
         }
         Ok(())
+    }
+
+    /// Whether a person's record 2 (slot 1 as scripts count it) has flag 2,
+    /// which the selection asks before it puts the first indicator there
+    /// (0x44678d..0x4467a1). The flags are the constructor's: a save
+    /// restores only a record's object ID (0x4344d3), and the lot does not
+    /// keep them.
+    ///
+    /// The base constructor (0x431aaf) makes record 0, then one record for
+    /// each container entry of the definition's SLOT, in order (0x46e2d1:
+    /// kind 0, at 0x46e348..0x46e36c). Such a record's flags are the
+    /// entry's loaded word +0x14 (0x46debb), which the SLOT reader fills
+    /// from the field after the maximum size (0x46e0de, at 0x46e210):
+    /// [`sims_formats::execution::Slot::unknown`]. Then the person's
+    /// constructor (0x45962b) adds five records; only its second has flag
+    /// 2 (0x45966d). So record 2 has the flag when the definition has no
+    /// container entries, not when it has one (record 2 is then the
+    /// person's first, flags 0, 0x46de93), and with two or more as the
+    /// second entry's word says. A definition whose word 20 (+0x28) is 0
+    /// names no SLOT, whatever the file holds (0x431afb), so it has no
+    /// container entries. No installed person definition has a container
+    /// entry. A version-5 SLOT's word reads as 0 here, where 1.91 reads it
+    /// (0x46e1da), as `sims_formats` reads it only from version 6; no
+    /// installed SLOT is version 5.
+    fn head_slot_flag(&self, world: &World, sim: u16) -> Result<bool, Trap> {
+        let object = world
+            .objects
+            .get(&sim)
+            .ok_or_else(|| Trap::native(10, "missing object"))?;
+        let definition = crate::interpreter::object_definition(self.catalog, world, object.guid)
+            .ok_or_else(|| Trap::invalid("object has no definition".into()))?;
+        // 0x431afb: word 20 of 0 looks up no SLOT.
+        let names_slots = self
+            .program
+            .libraries
+            .get(&definition.resource)
+            .and_then(|library| library.definitions.get(&definition.chunk))
+            .is_some_and(|words| words[20] != 0);
+        let slots = if names_slots {
+            self.program.slots(definition.resource, definition.chunk)
+        } else {
+            &[]
+        };
+        let mut containers = slots.iter().filter(|entry| entry.kind == 0);
+        Ok(match (containers.next(), containers.next()) {
+            (None, _) => true,
+            (Some(_), None) => false,
+            (Some(_), Some(second)) => second.unknown & 2 != 0,
+        })
     }
 
     /// Moves the indicators for a Sim that has just been selected
@@ -422,12 +503,13 @@ impl Interpreter<'_> {
         let on_inner_lot = !off_lot(world, [position[0], position[1]]);
         // Slot 1 as scripts count it is the third the object has: the
         // first names the next object on its tile. The original also
-        // asks that the slot's flag 2 is set. A person's constructor sets
-        // it on this slot, and the lot does not keep slot flags, so every
-        // person with the slot is taken to have it. In the trace's memory
-        // the two Goths whose slots it holds have the flag there and on
-        // no other slot. **Unverified** for any other person.
-        if on_inner_lot && let Some(slot) = person.slots.get(2) {
+        // asks that the record's flag 2 is set (+0x1c, 0x44678d..0x4467a1).
+        // See `head_slot_flag`.
+        let flagged = self.head_slot_flag(world, sim).map_err(trap)?;
+        if on_inner_lot
+            && flagged
+            && let Some(slot) = person.slots.get(2)
+        {
             let held = u16::try_from(slot.object)
                 .ok()
                 .filter(|&id| id != 0 && world.objects.contains_key(&id));
@@ -653,11 +735,15 @@ impl Interpreter<'_> {
     /// leaves the count the refresh worked out.
     ///
     /// In every capture of the Goth house (608 updates) the Goth family's
-    /// count is up to date after the update. Whether the original redraws
-    /// the panel on every pass of its messages, or only when the panel is
-    /// marked, is **unverified**; the count is worked out only when it is
+    /// count is up to date after the update. **Kept:** the 1.91 window
+    /// update calls the panel on every pass (0x5dd0de), but passes
+    /// whether the window or a child was marked for redraw
+    /// (0x5dd0c6..0x5dd0d9), and the panel counts only when it was
+    /// (0x53a02c..0x53a033). What marks the panel is not traced, so the
+    /// port counts on every pass. The count is worked out only when it is
     /// out of date, so the two differ only if a relationship write and a
-    /// read of the count fall between the same two redraws.
+    /// read of the count fall between two passes that did not mark the
+    /// panel.
     pub fn refresh_family_panel(&self, world: &mut World) {
         let lot = world.globals.get(LOT).copied().unwrap_or(0);
         let residential = lot == 0 || self.program.zoning.get(&lot) == Some(&1);

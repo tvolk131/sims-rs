@@ -32,7 +32,15 @@
 //! partway (on what the port does not model) leaves the lot as it was
 //! before, so the fault reports a consistent lot.
 //!
-//! **Unverified**: no capture covers a Drop Onto. The first reached is
+//! Checked against the 1.91 disassembly (0x44e96a..0x44eadd): the two
+//! slot numbers (0x44e977..0x44e9e2; error 8 at 0x44eab4 and 0x44eac9),
+//! the bound against the slot vector less its first record
+//! (0x44e9ed..0x44ea29, records at `[+0x130] + 0x24 * (slot + 1)`), the
+//! stack object (0x44ea2e..0x44ea57), the ID (0x44ea5c..0x44ea6b), the
+//! held object's lookup with no null check (0x44ea78), the place test
+//! with the point (-16, -16) and 1 (0x44ea7d..0x44ea9d) and the put
+//! (0x44ea9f..0x44eab2), whose result is not read. That is a check of
+//! the code only: no capture covers a Drop Onto. The first reached is
 //! the Pleasants' tick 934 (person 241, tree 0x2018 node 15).
 
 use crate::fault::Trap;
