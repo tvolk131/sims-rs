@@ -837,13 +837,21 @@ impl Machine<'_, '_> {
     ///   back to 0 at 32000, where the clone fails. The port writes no
     ///   files: a number is taken when the neighborhood's `Characters`
     ///   folder held its file at boot ([`crate::Program::character_files`])
-    ///   or a made type holds it. That the counter starts at 0 is
-    ///   **unverified**.
+    ///   or a made type holds it. The counter starts at 0: the 1.91
+    ///   neighborhood's constructor clears +0x160 (0x4244d2) and its open
+    ///   (0x424806) sets it to 0 again after the records pass (0x424e8e);
+    ///   no file is read into it. Every other reference is one of the
+    ///   copies (0x42616a, 0x4263c2, 0x426c3a, 0x42cd07, 0x42e1f4).
     /// - **The GUID.** For each object definition in the copy, 0x4725d5
     ///   writes timeGetTime << 16 XOR one C runtime draw (0x4725ff,
     ///   0x636c74) at OBJD byte 0x1c, and the old GUID at byte 0x8c. The
     ///   port takes the low 16 bits of [`sims_sim::World::ticks`] for the
-    ///   clock, keeping the draw: an **unverified** substitute. A template
+    ///   clock, keeping the draw. Verified in 1.91 at 0x4725d5..0x472613
+    ///   (the clock is the import at 0x666400, shifted left 16 and XORed
+    ///   with 0x636c74's draw). Kept as a deliberate substitute: a wall
+    ///   clock has no deterministic equivalent, and the simulation is
+    ///   deterministic by design, so the GUID's high bits differ from any
+    ///   given run of the original. A template
     ///   whose file has more than one definition fails. The original
     ///   checks no collision and overwrites its map (0x43bda9); a GUID
     ///   another type has fails here.

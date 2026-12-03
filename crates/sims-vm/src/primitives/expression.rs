@@ -279,8 +279,25 @@ impl Machine<'_, '_> {
     /// sum is formed in an FPU register, stored back to 32 bits and clamped
     /// to -100..=100. The old prototype computed in f64 (legacy memory.rs:
     /// 823-844), which double-rounds; this rounds once from the x87's
-    /// 64-bit significand. Which precision the original's FPU control word
-    /// sets here is unverified.
+    /// 64-bit significand.
+    ///
+    /// The 1.91 code (0x452ea0..0x452fb5) does each operator as one x87
+    /// operation on the word widened to 32 bits and the stored float:
+    /// `fild` then `fstp` for `=`, and `fild` with `fadd`, `fsubr`, `fmul`
+    /// or `fdivr dword` for the others, each followed by `fstp dword`
+    /// (0x452ea3); `/=` by 0 is error 0x26 first (0x452f71..0x452f86). The
+    /// precision those operations round to is the game's control word:
+    /// 0x4fad5c (called at 0x4f1af7) loads single precision, round to
+    /// nearest, all exceptions masked. For a result in a float's normal
+    /// range, rounding the 64-bit result to a float, as here, gives the
+    /// same float as that single-precision rounding (operands of a 24-bit
+    /// float and a 16-bit integer; see [`sims_core::Ext::single`]). Kept:
+    /// for a subnormal result the register rounds to 24 bits with its
+    /// wide exponent and `fstp dword` rounds again, which this does not
+    /// model; for example the motive `0x00c00002` divided by 3 stores
+    /// `0x00400000` natively and `0x00400001` here. The port leaves the
+    /// FPU's wider exponent out everywhere (`Ext::single`), and a motive
+    /// that small takes a script dividing it down on purpose.
     fn motive_arithmetic(
         &mut self,
         id: u16,

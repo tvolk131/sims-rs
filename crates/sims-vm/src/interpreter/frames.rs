@@ -282,6 +282,54 @@ impl<'a> Machine<'a, '_> {
         }
     }
 
+    /// How many of object `id`'s frames belong to its own thread, below
+    /// any synchronous run (0x474f4d). The top one of them is the frame
+    /// a Sleep or Idle For Input waits in, which Notify (0x45218e) and
+    /// the wake (0x44576b) look at.
+    ///
+    /// 0x474f4d walks the frames up from the bottom, stops at the first
+    /// whose tree word is -1 (the mark 0x4749b5 pushes, 0x4749d9 ->
+    /// 0x4752be) and takes the frame below it. With no mark it takes the
+    /// top frame. A mark at the bottom, or no frames, gives none (0). So
+    /// with synchronous runs nested on one object, the frame is the one
+    /// below the outermost run, not below the innermost.
+    ///
+    /// The port keeps the mark it writes in the frame storage: the eight
+    /// words [`Machine::write_mark`] writes between the frame below and
+    /// the first frame of the run, which is the only way two live frames
+    /// are not contiguous there. A mark the original saved stays a frame
+    /// of its own with tree 0xffff when a save is imported, and the raw
+    /// tree word compared (0x474f70..0x474f77) finds it the same way.
+    pub(crate) fn thread_depth(&self, id: u16) -> Result<usize, Trap> {
+        let object = self
+            .world
+            .objects
+            .get(&id)
+            .ok_or_else(|| Trap::native(10, "missing object"))?;
+        let saved_mark = object.stack.iter().position(|f| f.tree == u16::MAX);
+        let Some(storage) = self.world.frame_storage.get(&id) else {
+            return Ok(saved_mark.unwrap_or(object.stack.len()));
+        };
+        if storage.offsets.len() != object.stack.len() {
+            return Err(Trap::invalid(format!(
+                "object {id} has {} frames and storage for {}",
+                object.stack.len(),
+                storage.offsets.len()
+            )));
+        }
+        let mut end = 0;
+        for (depth, frame) in object.stack.iter().enumerate() {
+            let offset = storage.offsets[depth] as usize;
+            if Some(depth) == saved_mark
+                || (offset == end + 8 && storage.words.get(end) == Some(&Some(-1)))
+            {
+                return Ok(depth);
+            }
+            end = offset + frame_words(frame.parameters.len(), frame.locals.len());
+        }
+        Ok(object.stack.len())
+    }
+
     /// Writes the mark the original puts above the top frame before it
     /// runs a tree synchronously (0x4749b5): eight words, -1, three
     /// zeros, 1 and three zeros. Returns where the tree's frame starts.

@@ -27,9 +27,13 @@ impl Machine<'_, '_> {
     /// other to fall back on. The port reads US English (language 1,
     /// [`crate::program::LibraryData::strings`]), the recorded install's (its
     /// registry has `SIMS_LANGUAGE` USEnglish, which 0x4f2ddc to 0x4f2df8
-    /// read after `SIMS_OTHERLANGUAGE`; the interface's +0x64 for it is
-    /// **unverified**). An install in another language is not supported:
-    /// its strings may hold other tokens.
+    /// read after `SIMS_OTHERLANGUAGE`). Verified in 1.91: `USEnglish`
+    /// sets the interface's +0x64 to 1 (0x4f2e0a..0x4f2e2a), so the table's
+    /// language byte (+0x5d) is 0, and the loader maps an entry's language
+    /// code c to c - 1, code 0 to the table's own (0x46fff1..0x46fffc), so
+    /// it reads the entries of codes 0 and 1, which the string parser
+    /// files as language 1 alike ([`sims_formats::strings`]). An install in another
+    /// language is not supported: its strings may hold other tokens.
     ///
     /// The table is the one the original's loader finds
     /// ([`crate::program::LibraryData::loaded_strings`]): the resource of the
@@ -152,9 +156,14 @@ impl Machine<'_, '_> {
     /// again from one past the place it last found (`inc` before each
     /// 0x44caf6 or 0x4558a0). The passes write text and read the running
     /// object, the locals, the lot's objects, inventories, families and
-    /// the career and fame tables, and are taken to change nothing else
-    /// (**unverified**); the one that would, `$TokenNameLocal`'s adding an
-    /// inventory, fails loudly.
+    /// the career and fame tables, and are taken to change nothing else;
+    /// the one that would, `$TokenNameLocal`'s adding an inventory, fails
+    /// loudly. Kept as a scope boundary, not verified transitively: of the
+    /// 1.91 formatter's callees (0x44bf1a..0x44caf3) the searches and
+    /// string edits (0x44caf6, 0x4558a0, 0x455750, 0x4557c0) and the reads
+    /// this ports are known; the rest (among them 0x4a6ab1, 0x4e9c46,
+    /// 0x43ac10, 0x42a8a1, 0x410241, 0x410271 and 0x41f6fb) have not been
+    /// audited for writes.
     ///
     /// The names are the type's catalog name (0x4573d9, 0x4061e3,
     /// [`Machine::catalog_name`]), replaced as [`name_pass`] does it.

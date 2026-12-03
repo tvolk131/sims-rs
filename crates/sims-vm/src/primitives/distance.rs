@@ -22,8 +22,19 @@
 //! word stored.
 //!
 //! Ported from the original's code (above); the old prototype has no
-//! version of it. **Unverified** against a capture of the primitive
-//! itself: the comparisons that cover it are whole ticks.
+//! version of it. Verified against the 1.91 disassembly (general table
+//! 0x45246a entry 11 -> 0x4523d7 -> 0x451f27): the temp bound check
+//! (0x451f3a..0x451f4a, error 2 at 0x451ff7), the operand read
+//! (0x453141 with write 0, 0x451f6d), both registry lookups (0x40743b,
+//! error 0x17 at 0x451f96 and 0x451fc2), the object type of the stack
+//! object's definition (+0x118, +0x12) and the zero at 0x66657c, the
+//! level difference times 20 (0x434179..0x43419b), the scale 1/256 at
+//! 0x666dbc and the one `fsqrt` (0x4341be), then `__ftol` and the store
+//! into the temp (0x451fe1). That every FPU step rounds to single
+//! precision is the game's control word, set by 0x4fad5c (called at
+//! 0x4f1af7), as the port assumes throughout ([`sims_core::Ext::single`]). No live capture exercises
+//! the primitive on its own yet: the comparisons that cover it are whole
+//! ticks.
 
 use crate::fault::Trap;
 use crate::interpreter::{Machine, word};

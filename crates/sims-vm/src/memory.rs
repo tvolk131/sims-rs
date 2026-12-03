@@ -179,9 +179,13 @@ impl Machine<'_, '_> {
     /// `wake_object` (legacy/crates/sims-vm/src/idle.rs:55).
     ///
     /// While the object runs a callback, the frame looked at is the one
-    /// below the callback, which is where its own thread stopped.
+    /// below the outermost one, which is where its own thread stopped
+    /// (0x44576b -> 0x474f4d, [`Machine::thread_depth`]).
     /// It resolves the tree with the flag masked (0x44577e -> 0x47536b)
-    /// without dispatching the frame.
+    /// without dispatching the frame. 1.91 does not test for no frame
+    /// (0x445776 reads it): an object with no frames below a callback mark
+    /// would fault there. The port guards that case instead: the countdown
+    /// still ends (-2) and no parameter is written.
     pub(crate) fn wake(&mut self, id: u16) -> Result<(), Trap> {
         let object = self
             .world
@@ -191,11 +195,7 @@ impl Machine<'_, '_> {
         let Some(countdown) = object.countdown() else {
             return Ok(());
         };
-        let depth = if id == self.me && self.synchronous {
-            self.base
-        } else {
-            object.stack.len()
-        };
+        let depth = self.thread_depth(id)?;
         let sleeping = match depth.checked_sub(1).and_then(|i| object.stack.get(i)) {
             Some(frame) => {
                 let owner = self.owner(frame)?;

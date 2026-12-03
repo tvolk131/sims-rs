@@ -28,9 +28,17 @@
 //! resolution writes the float's pointer into a slot this primitive
 //! never sets (+0x12c), and the word is then written through null.
 //!
-//! Ported from the original's code (above). **Unverified** against a
-//! capture of the primitive itself: the comparisons that cover it are
-//! whole ticks.
+//! Ported from the original's code (above). Verified against the 1.91
+//! disassembly (general table 0x45246a entry 12 -> 0x4523e5 -> 0x452003):
+//! the destination cleared and bound (0x452015, 0x45202b) and resolved
+//! for writing (0x452031: scope word 1, index word 0), the flags byte 4
+//! with scope byte 5 and index word 3 (0x452036..0x45204d), the
+//! read-only resolution (0x452057), the registry lookups with errors
+//! 0x17 (0x45207a) and 0x15 (0x4520a6), the direction from +0xf4 to
+//! +0xf4 (0x4520be -> 0x4520e9), and the store, `add 8` and signed
+//! remainder by 8 through the destination pointer (0x4520c9..0x4520e2).
+//! No live capture exercises the primitive on its own yet: the
+//! comparisons that cover it are whole ticks.
 
 use crate::fault::Trap;
 use crate::interpreter::{Machine, word};

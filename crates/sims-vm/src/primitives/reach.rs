@@ -45,14 +45,27 @@
 //! (0x4021f2), and run at once on my stack with the moved object's code
 //! and as the stack object, and my temps as the arguments (0x4749b5 with
 //! no arguments). What they return is not read; a missing tree runs
-//! nothing.
+//! nothing, and so does one 0x4749b5 will not push (0x474921): its mark
+//! is written and popped again (0x474ada) and the Reach goes on.
 //!
 //! A put that fails partway (on what the port does not model) leaves the
 //! lot as it was before it, as for Grab, and fails loudly.
 //!
-//! **Unverified**: no capture covers a Reach. The base game's trees use
-//! it in food (getting food, picking plates up, the food slot test and
-//! placement), the bills, the flowers, the bar and the thief.
+//! Verified against the 1.91 disassembly of the step machine 0x45c9ba and
+//! the target 0x45c848: step 0 (0x45c9cd..0x45ca11, a failed start
+//! branching on word 1 at 0x45ca7f), step 1's event loop (virtual
+//! function 0x80, 0x45ca22..0x45ca40) and done test (0x58a000), the
+//! modes' place tests and puts (0x45caa6..0x45cb3b), the move callbacks
+//! named by the strings at 0x6c45a0 and 0x6c4594 run through 0x452bed
+//! with their result not read (0x45cb60), the steps
+//! 2 and 3 (0x45cb65..0x45cba0, 0x58a00d), and an unknown step's -1
+//! (0x45cba9). In 0x45c848: mode 2's height (0x666c18), mode 0's place
+//! (0x43265e), mode 1's parameter bound against frame byte 7 with error
+//! 8 (0x45c929..0x45c9a5) and my slot 0's object, and the slot bound and
+//! height (0x45c956..0x45c98d). No live capture exercises a Reach yet.
+//! The base game's trees use it in food (getting food, picking plates
+//! up, the food slot test and placement), the bills, the flowers, the bar
+//! and the thief.
 
 use crate::fault::Trap;
 use crate::interpreter::{Flow, Machine, word};
@@ -485,6 +498,22 @@ impl Machine<'_, '_> {
         };
         let me = self.me;
         let temps = self.me()?.temps.clone();
+        // A tree 0x4749b5 will not push (0x474921: no instructions, or a
+        // kind-4 tree with a negative first argument) leaves its mark
+        // written and popped again (0x474ada) and returns false, which the
+        // Reach does not read: it goes on to step 2 (0x45cb60).
+        let pushable = match self.program.tree(owner, tree) {
+            crate::program::Tree::Behavior(_, behavior) => {
+                crate::interpreter::can_push_behavior(behavior, &temps)
+            }
+            crate::program::Tree::Missing | crate::program::Tree::Primitive(_) => false,
+        };
+        if !pushable {
+            self.interpreter()
+                .machine(self.world, me, 0, true)
+                .write_mark()?;
+            return Ok(());
+        }
         self.interpreter()
             .call_as(
                 self.world,
