@@ -863,10 +863,12 @@ impl Animations {
     /// choose between.
     ///
     /// The library keeps the first definition it reads: a clip read under
-    /// a name it already holds is destroyed (0x59e8c0..0x59e8da), unless
-    /// the entry there is a placeholder with no clip yet (entry byte
-    /// +0x2c clear, 0x5a2207), and every entry a file's clip makes has it
-    /// set (0x5a2171). It reads the directories in the order
+    /// a name it already holds is destroyed (0x59ed2c), unless the entry
+    /// there is a placeholder with no clip yet (entry byte +0x2c clear,
+    /// tested at 0x59ed15, and from 0x59f511 on the second reader's path):
+    /// the clip then fills it (0x5a2549), which sets that byte (0x5a2574). (The
+    /// skeleton table does the same at 0x59e8c0..0x59e8da, through
+    /// 0x5a2207.) It reads the directories in the order
     /// [`Self::library_rank`] gives, so of two directories that define
     /// a clip differently, the one read first wins. A recording agrees:
     /// a community lot of Scenario 1 plays a clip that packs 4 and 7 both
@@ -995,7 +997,10 @@ impl Animations {
     /// "a2o-idle-neutral-trans-stand-rstand", and the original loads that
     /// clip's samples during the tick and plays a clip of its duration
     /// and frame count. Where its code ignores the case is not found: the
-    /// library's own table compares names byte for byte (0x5a27f2). So
+    /// library's own table compares names byte for byte (0x5a27f2), its
+    /// lookup asks that table as it is (0x5a03e4), and of its readers only
+    /// the text catalog's lowercases a clip name (`_strlwr` at 0x596c4e and
+    /// 0x596e12; the binary reader at 0x596f4d keeps the case). So
     /// this rule is taken from what the original did, and a name that
     /// matches two names that differ only in case is refused.
     ///

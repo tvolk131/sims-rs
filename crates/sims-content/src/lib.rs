@@ -24,6 +24,7 @@ mod install;
 mod neighborhood;
 mod people;
 mod pool;
+mod search_paths;
 mod surfaces;
 pub mod ui_graphics;
 mod wardrobe;

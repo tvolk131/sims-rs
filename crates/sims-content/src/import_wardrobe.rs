@@ -2,6 +2,7 @@
 use crate::file_table::Table;
 use crate::index::MountedFiles;
 use crate::pool::{ArchivePool, worker_count};
+use crate::search_paths;
 use crate::{Error, Expansions, Install, Resource, Result};
 use sims_formats::avatar::catalog::Binary;
 use sims_formats::avatar::index::{IndexReader, Kind};
@@ -91,6 +92,9 @@ pub(crate) fn mount_avatar_paths(
     )?;
     let mut texture_paths = texture_paths(&mut files, install, strict_archives)?;
     texture_paths.extend(providers.iter().cloned());
+    // 0x413ccc joins the texture folders with `;` and splits them again
+    // (0x41505c) without mounting what the split adds.
+    let texture_paths = reparse(&mut files, root, texture_paths, false, strict_archives)?;
     let (appearance, indexed) = appearance_paths(&mut files, install, providers, strict_archives)?;
     Ok(AvatarPaths {
         files,
@@ -197,9 +201,9 @@ impl ImportWardrobe {
         let mut textures = Vec::new();
         for extension in [b".bmp", b".tga"] {
             textures.extend(
-                resources(&files, &texture_paths, extension)?
+                listed_names(&files, &texture_paths, extension)?
                     .into_iter()
-                    .map(|(mut name, _)| {
+                    .map(|mut name| {
                         name.truncate(63);
                         name
                     }),
@@ -358,9 +362,9 @@ impl ImportWardrobe {
         let mut textures = Vec::new();
         for extension in [b".bmp", b".tga"] {
             textures.extend(
-                resources(&files, &texture_paths, extension)?
+                listed_names(&files, &texture_paths, extension)?
                     .into_iter()
-                    .map(|(mut name, _)| {
+                    .map(|mut name| {
                         name.truncate(63);
                         name
                     }),
@@ -824,7 +828,84 @@ fn appearance_paths(
         }
     }
     appearance.extend(loose.into_iter().rev());
+    // 0x5835ed joins each list with `;`, splits it again (0x5842f1,
+    // 0x5844a2) and mounts every entry not mounted yet (0x5b942d(path, 1, 1)).
+    let appearance = reparse(files, root, appearance, true, strict_archives)?;
+    let indexed = reparse(files, root, indexed, true, strict_archives)?;
     Ok((appearance, indexed))
+}
+
+/// The folders `dirs` as the original's path list holds them after it
+/// joins them with `;` and splits the string again ([`search_paths::split`]).
+/// The texture list is joined with `;` between folders (`0x413ccc`); the
+/// avatar lists put a `;` after each and drop the last one (`0x5835ed`,
+/// `0x5842c6`, `0x584477`), which is the same string, since every folder
+/// here ends in `\`. So the list comes back unchanged unless a folder's
+/// name holds a `;`: then its pieces are separate folders, each mounted
+/// (recursively, with its archives) when `mount` is set and it is not
+/// mounted yet.
+///
+/// An empty list stays empty. The original hands its empty string to the
+/// constructor, which reads past the terminator (see [`search_paths::split`]).
+fn reparse(
+    files: &mut MountedFiles,
+    root: &Path,
+    dirs: Vec<MountedDir>,
+    mount: bool,
+    strict_archives: bool,
+) -> Result<Vec<MountedDir>> {
+    if dirs.is_empty() {
+        return Ok(dirs);
+    }
+    let joined = dirs
+        .iter()
+        .map(|dir| dir.key.as_slice())
+        .collect::<Vec<_>>()
+        .join(&b';');
+    let mut parsed = Vec::with_capacity(dirs.len());
+    for entry in search_paths::split(&joined)? {
+        // A folder already on the list comes back as it went in, and one
+        // already mounted is not mounted again (0x58434e, 0x5844ff ask the
+        // mount table first), whatever its parts: an archive member's
+        // folder may hold a `.` part.
+        if let Some(key) = entry.strip_prefix(b".\\").map(crate::file_table::key) {
+            if let Some(dir) = dirs.iter().find(|dir| dir.key == key) {
+                parsed.push(dir.clone());
+                continue;
+            }
+            if files.has_directory(&key) {
+                parsed.push(MountedDir::from_raw_key(key));
+                continue;
+            }
+        }
+        let key = search_paths::mount_key(&entry)?;
+        let path = folder_path(files, &key)?;
+        if mount {
+            files.register(root, &path, true, strict_archives)?;
+        }
+        parsed.push(MountedDir::from_path(files, &path)?);
+    }
+    Ok(parsed)
+}
+
+/// The root-relative path whose [`MountedFiles::mount_key`] is `key`: the
+/// key read as UTF-8 when that spells it (a lenient mount keeps a name
+/// outside Windows-1252 as the bytes the file system gives), else as
+/// Windows-1252.
+fn folder_path(files: &MountedFiles, key: &[u8]) -> Result<String> {
+    let trimmed = key.strip_suffix(b"\\").unwrap_or(key);
+    let utf8 = std::str::from_utf8(trimmed).ok().map(str::to_owned);
+    [utf8, Some(decode(trimmed, 1))]
+        .into_iter()
+        .flatten()
+        .map(|text| text.replace('\\', "/"))
+        .find(|path| files.mount_key(path).is_ok_and(|mounted| mounted == key))
+        .ok_or_else(|| {
+            Error::Unsupported(format!(
+                "search path {:?}: no folder name gives this key",
+                String::from_utf8_lossy(key)
+            ))
+        })
 }
 
 fn is_numeric_id_prefix(text: &[u8]) -> bool {
@@ -835,17 +916,24 @@ fn is_numeric_id_prefix(text: &[u8]) -> bool {
     !digits.is_empty() && digits.iter().all(u8::is_ascii_digit)
 }
 
+/// One entry of [`listing`].
+struct Listed {
+    /// The search folder the entry is in.
+    dir: MountedDir,
+    /// The name without its extension or numbered prefix.
+    name: Vec<u8>,
+    /// The ID the prefix spells (0x8000_0000 for none).
+    identity: u32,
+    /// Whether the file name had a numbered prefix (`_<id>_`).
+    numbered: bool,
+    /// The file the walk found.
+    source: Resource,
+}
+
 /// 0x5c1a7d walks the file map of each path in precedence order. Within
 /// each type the first occurrence of the same counted name and ID wins
-/// (0x5c11d6); the extension remains part of equality across types. A
-/// numbered entry (`_17_name.ext`) is read from its plain twin
-/// (`name.ext`) in the same directory when one exists (0x5c1f62, see
-/// [`numbered_source`]).
-pub(crate) fn resources_with_dir(
-    files: &MountedFiles,
-    paths: &[MountedDir],
-    extension: &[u8],
-) -> Result<Vec<(MountedDir, Vec<u8>, Resource)>> {
+/// (0x5c11d6); the extension remains part of equality across types.
+fn listing(files: &MountedFiles, paths: &[MountedDir], extension: &[u8]) -> Result<Vec<Listed>> {
     let mut seen = BTreeSet::new();
     let mut result = Vec::new();
     for dir in paths {
@@ -854,6 +942,7 @@ pub(crate) fn resources_with_dir(
                 continue;
             };
             let mut identity = 0x8000_0000;
+            let mut numbered = false;
             if let Some(prefix) = name.strip_prefix(b"_") {
                 let parsed = prefix
                     .iter()
@@ -863,6 +952,7 @@ pub(crate) fn resources_with_dir(
                     if let Some(end) = parsed {
                         identity = atoi(&prefix[..end]) as u32;
                         name = &prefix[end + 1..];
+                        numbered = true;
                     } else {
                         return Err(Error::Unsupported(format!(
                             "0x5c17a3 invalid resource ID prefix: {}",
@@ -874,42 +964,85 @@ pub(crate) fn resources_with_dir(
                 {
                     identity = atoi(&prefix[..end]) as u32;
                     name = &prefix[end + 1..];
+                    numbered = true;
                 }
             }
             if seen.insert((name.to_vec(), identity)) {
-                let source = if identity == 0x8000_0000 {
-                    source
-                } else {
-                    numbered_source(files, &dir.key, name, identity, extension, source)
-                };
-                result.push((dir.clone(), name.to_vec(), source));
+                result.push(Listed {
+                    dir: dir.clone(),
+                    name: name.to_vec(),
+                    identity,
+                    numbered,
+                    source,
+                });
             }
         }
     }
     Ok(result)
 }
 
-/// The file a numbered entry (`_<id>_name.ext`) reads. 0x5c1f62 opens
-/// `dir\name.ext` first (0x5c1fbc); only when that fails does it format
-/// the identity in decimal as `dir\_<id>_name.ext` (0x5c200f..0x5c2049)
-/// and open that (0x5c2074). The port tries the same two in order, skipping
-/// one that is listed but cannot be read, and falls back to the file the
-/// listing found (which differs from the formatted name only when the ID
-/// is spelled differently, such as `_007_`).
-fn numbered_source(
+/// The counted names of [`listing`], for a caller that lists names and
+/// opens nothing (the texture names, 0x40895a).
+pub(crate) fn listed_names(
     files: &MountedFiles,
-    dir_key: &[u8],
-    name: &[u8],
-    identity: u32,
+    paths: &[MountedDir],
     extension: &[u8],
-    listed: Resource,
-) -> Resource {
-    let canonical = [format!("_{}_", identity as i32).as_bytes(), name, extension].concat();
+) -> Result<Vec<Vec<u8>>> {
+    Ok(listing(files, paths, extension)?
+        .into_iter()
+        .map(|listed| listed.name)
+        .collect())
+}
+
+/// The entries of [`listing`] that the catalog loaders open and read
+/// (`.cmx` and `.bcf` at 0x59f93d and 0x59fa25, `.ndx` at 0x5a02f0, all
+/// through 0x5c1e89 → 0x5c1f62), each with the file it reads. A numbered
+/// entry (`_17_name.ext`) is read from its plain twin (`name.ext`) in the
+/// same folder when one exists (see [`numbered_source`]); one that 0x5c1f62
+/// cannot open is left out, as the loaders skip a stream that did not open
+/// (0x59e766, 0x59f0bb).
+pub(crate) fn resources_with_dir(
+    files: &MountedFiles,
+    paths: &[MountedDir],
+    extension: &[u8],
+) -> Result<Vec<(MountedDir, Vec<u8>, Resource)>> {
+    Ok(listing(files, paths, extension)?
+        .into_iter()
+        .filter_map(|listed| {
+            let source = if listed.numbered {
+                numbered_source(files, &listed, extension)
+            } else {
+                Some(listed.source)
+            };
+            source.map(|source| (listed.dir, listed.name, source))
+        })
+        .collect())
+}
+
+/// The file a numbered entry (`_<id>_name.ext`) reads, or None when
+/// 0x5c1f62 cannot open one. It opens `dir\name.ext` first (0x5c1fbc);
+/// only when that fails does it format the identity in decimal as
+/// `dir\_<id>_name.ext` (0x5c200f..0x5c2049) and open that (0x5c2074).
+/// The port tries the same two in order, skipping one that is listed but
+/// cannot be read. When both fail, 0x5c1f62 asks the disk for
+/// `./dir/_*_name.ext` (0x5c20a7..0x5c2126) and, if anything matches, opens
+/// that pattern itself rather than the file found (0x5c2147). No file map
+/// or file system holds a name with a `*`, so that open always fails, and
+/// so does 0x5c1f62 (status 5). This happens only when the listed file
+/// spells its ID differently from the decimal form, such as `_007_`, or
+/// spells the ID 0x8000_0000 means none (`_-2147483648_`): 0x5c1f62 then
+/// leaves the prefix out of its second name too (`0x5c1fff..0x5c200d`).
+fn numbered_source(files: &MountedFiles, listed: &Listed, extension: &[u8]) -> Option<Resource> {
+    let Listed { dir, name, .. } = listed;
+    let prefix = match listed.identity {
+        0x8000_0000 => String::new(),
+        identity => format!("_{}_", identity as i32),
+    };
+    let canonical = [prefix.as_bytes(), name, extension].concat();
     [[name, extension].concat(), canonical]
         .iter()
-        .filter_map(|relative| files.lookup_by_key(dir_key, relative))
-        .find(|candidate| *candidate == listed || candidate.read().is_ok())
-        .unwrap_or(listed)
+        .filter_map(|relative| files.lookup_by_key(&dir.key, relative))
+        .find(|candidate| *candidate == listed.source || candidate.read().is_ok())
 }
 
 fn resources(

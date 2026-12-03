@@ -621,9 +621,7 @@ impl AvatarRegistry {
         // search paths (`paths.texture_paths`), truncated to 63 bytes.
         let mut textures = Vec::new();
         for extension in [b".bmp", b".tga"] {
-            for (_, mut name, _) in
-                resources_with_dir(&paths.files, &paths.texture_paths, extension)?
-            {
+            for mut name in listed_names(&paths.files, &paths.texture_paths, extension)? {
                 name.truncate(63);
                 textures.push(decode(&name, 1));
             }

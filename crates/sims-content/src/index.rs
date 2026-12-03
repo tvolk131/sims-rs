@@ -809,6 +809,11 @@ impl MountedFiles {
         Ok(resolve(root, path)?.is_some())
     }
 
+    /// Whether a folder is mounted under the exact key `dir_key`.
+    pub(crate) fn has_directory(&self, dir_key: &[u8]) -> bool {
+        self.directories.contains_key(dir_key)
+    }
+
     pub(crate) fn entry_exists_in_key(&self, dir_key: &[u8], name: &[u8]) -> bool {
         let name = key(name);
         self.directories
