@@ -95,6 +95,59 @@ fn skeleton_hierarchy_and_truncations() {
     oversized[..4].copy_from_slice(&u32::MAX.to_le_bytes());
     assert!(read_bcf(&oversized).is_err());
 }
+/// A one-skeleton catalog whose bones are `(name, parent)` pairs, each
+/// with an identity rotation.
+fn skeleton_of(bones: &[(&str, &str)]) -> Vec<u8> {
+    let mut b = vec![];
+    u(&mut b, 1);
+    s(&mut b, "test");
+    u(&mut b, bones.len() as u32);
+    for &(name, parent) in bones {
+        s(&mut b, name);
+        s(&mut b, parent);
+        u(&mut b, 0);
+        for v in [0., 0., 0., 0., 0., 0., 1.] {
+            f(&mut b, v);
+        }
+        for v in [1, 1, 0] {
+            u(&mut b, v);
+        }
+        f(&mut b, 0.);
+        f(&mut b, 0.);
+    }
+    u(&mut b, 0);
+    u(&mut b, 0);
+    b
+}
+#[test]
+fn bone_names_compare_exactly_with_case() {
+    // 1.91 files bones by a name number whose table compares length and
+    // bytes (0x59b536 -> 0x431726): names that differ in case are two bones.
+    let c = read_bcf(&skeleton_of(&[
+        ("ROOT", "NULL"),
+        ("arm", "ROOT"),
+        ("ARM", "ROOT"),
+        ("hand", "ARM"),
+    ]))
+    .unwrap();
+    let bones = &c.skeletons[0].bones;
+    let names: Vec<_> = bones.iter().map(|b| b.name.as_str()).collect();
+    assert_eq!(names, ["ROOT", "arm", "ARM", "hand"]);
+    let parents: Vec<_> = bones.iter().map(|b| b.parent).collect();
+    assert_eq!(parents, [None, Some(0), Some(0), Some(2)]);
+    // A parent named in another case names no bone.
+    assert!(read_bcf(&skeleton_of(&[("ROOT", "NULL"), ("arm", "Root")])).is_err());
+    // An exact repeat is still refused: 1.91's later bone would take the
+    // name (0x599071), where lookups here find the first.
+    assert!(
+        read_bcf(&skeleton_of(&[
+            ("ROOT", "NULL"),
+            ("arm", "ROOT"),
+            ("arm", "ROOT")
+        ]))
+        .is_err()
+    );
+}
 #[test]
 fn mesh_keeps_local_coordinates_blends_and_checks_every_truncation() {
     let data = mesh();

@@ -536,3 +536,85 @@ fn zoning_parser_preserves_duplicates_first_zone_and_stop_order() {
     .expect("big-endian SIMI IFF opens");
     assert_eq!(read_lot_filter_mask(&simi_be_iff), Some(0x0002));
 }
+
+/// An unindexed IFF holding each `(tag, payload)` as resource 1, little-endian.
+fn string_iff(chunks: &[(&[u8; 4], &[u8])]) -> NativeIff {
+    let chunks: Vec<_> = chunks
+        .iter()
+        .map(|&(tag, data)| sims_formats::iff::ChunkData {
+            tag: *tag,
+            id: 1,
+            flags: 0x0010,
+            label: String::new(),
+            data: data.to_vec(),
+        })
+        .collect();
+    NativeIff::parse(sims_formats::iff::write(&chunks).expect("write IFF")).expect("IFF opens")
+}
+
+/// A count word, then length-prefixed rows (0x4700d7).
+fn counted_rows(rows: &[&[u8]]) -> Vec<u8> {
+    let mut data = (rows.len() as i16).to_le_bytes().to_vec();
+    for row in rows {
+        data.push(row.len() as u8);
+        data.extend(*row);
+    }
+    data
+}
+
+#[test]
+fn length_prefixed_rows_have_0xa1_and_0xd5_replaced() {
+    // 0x4700f5..0x47010b: 0xa1 becomes `o`, 0xd5 becomes `'`.
+    let data = counted_rows(&[b"3, c\xa1mmunity", b"\xd5x\xd5"]);
+    let table = StringTable::parse_chunk(&data, 0x10).unwrap();
+    assert_eq!(table.format, Format::MacResource);
+    let rows = native_us_entries(&table);
+    assert_eq!(rows, [&b"3, community"[..], b"'x'"]);
+    assert_eq!(
+        parse_lot_zoning_table(&table).first_zone.get(&3),
+        Some(&LotZoning::Community)
+    );
+    // `StringTable::parse` reads a leading 0 as version 0 with a count
+    // after it, and its rows are length-prefixed too. (Through the IFF
+    // path, `parse_chunk` reads a leading 0 as an empty count, as 0x4700d7
+    // does.)
+    let mut pascal = 0i16.to_le_bytes().to_vec();
+    pascal.extend(counted_rows(&[b"\xa1\xd5"]));
+    let table = StringTable::parse(&pascal).unwrap();
+    assert_eq!(table.format, Format::Pascal);
+    assert_eq!(native_us_entries(&table), [&b"o'"[..]]);
+    // Terminated rows keep both bytes.
+    let mut terminated = (-1i16).to_le_bytes().to_vec();
+    terminated.extend(1u16.to_le_bytes());
+    terminated.extend(b"3, c\xa1mmunity\xd5\0");
+    let table = StringTable::parse_chunk(&terminated, 0x10).unwrap();
+    assert_eq!(native_us_entries(&table), [&b"3, c\xa1mmunity\xd5"[..]]);
+    assert_eq!(
+        parse_lot_zoning_table(&table).first_zone.get(&3),
+        Some(&LotZoning::Residential)
+    );
+}
+
+#[test]
+fn the_cst_table_is_read_only_when_str_is_absent() {
+    let cst: &[u8] = b"^4, community^";
+    // No STR# 1: the loader's second call reads the CST chunk (0x47033b).
+    let iff = string_iff(&[(b"\0CST", cst)]);
+    let table = load_native_string_table(&iff, 1).expect("CST 1");
+    assert_eq!(native_us_entries(&table), [&b"4, community"[..]]);
+    // A STR# 1 that reads is the table, even with a CST beside it.
+    let str_rows = counted_rows(&[b"5, community"]);
+    let iff = string_iff(&[(b"STR#", &str_rows), (b"\0CST", cst)]);
+    let table = load_native_string_table(&iff, 1).expect("STR# 1");
+    assert_eq!(native_us_entries(&table), [&b"5, community"[..]]);
+    // A STR# 1 that does not read gives no table: 0x46feac found the
+    // resource, so the CST chunk is never tried (0x470326).
+    let mut broken = (-1i16).to_le_bytes().to_vec();
+    broken.extend(2u16.to_le_bytes());
+    broken.extend(b"5, community\0");
+    assert!(StringTable::parse_chunk(&broken, 0x10).is_err());
+    let iff = string_iff(&[(b"STR#", &broken), (b"\0CST", cst)]);
+    assert!(load_native_string_table(&iff, 1).is_none());
+    // Neither table: none.
+    assert!(load_native_string_table(&string_iff(&[]), 1).is_none());
+}

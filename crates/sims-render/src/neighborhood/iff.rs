@@ -2,6 +2,7 @@
 //! lot filter mask and string tables.
 
 use super::*;
+use std::borrow::Cow;
 
 /// Native serialized chunk stream matching `0x464f49` + `0x464ec1` + `0x464885`:
 /// - when `flags & 0x10 == 0` (and `run_swap_callback` is true, as in `0x464e7a`),
@@ -326,40 +327,88 @@ pub(super) fn parse_cst_chunk(data: &[u8]) -> StringTable {
     }
 }
 
-/// Loads a string table chunk matching `0x4702f9..0x47034b`: tries `STR#` first,
-/// then falls back to legacy `\0CST` (`0x00435354`) with the same resource ID.
+/// Loads a string table as the string loader 0x4702f9 does: `STR#` `id`
+/// first (0x47031a), and a legacy `\0CST` chunk of the same ID
+/// (`0x00435354`, 0x47033b) only when the `STR#` cannot be loaded.
+///
+/// The loader 0x46feac fails, and so lets the second call run, only when
+/// the file has no such resource (0x46ff01..0x46ff15). Here that is a
+/// resource [`NativeIff::get`] does not find or cannot read: none is
+/// listed, or its entry points outside the file, at a chunk of another
+/// tag or at an oversized one (0x41d316..0x41d36e). Whether each of those
+/// read failures also makes the original's lookup return nothing is not
+/// traced. A `STR#` that is there is always the table: the original reads
+/// whatever bytes it holds. One that [`StringTable::parse_chunk`] cannot
+/// read gives no table here, not the `CST` one.
 pub(super) fn load_native_string_table(iff: &NativeIff, id: u16) -> Option<StringTable> {
-    if let Some((data, flags)) = iff.get(b"STR#", id)
-        && let Ok(table) = StringTable::parse_chunk(data, flags)
-    {
-        return Some(table);
+    if let Some((data, flags)) = iff.get(b"STR#", id) {
+        return StringTable::parse_chunk(data, flags).ok();
     }
     iff.get(b"\0CST", id).map(|(data, _)| parse_cst_chunk(data))
 }
 
-/// Reproduces the native `STR#` US English entry vector order (`0x46ffd5..0x470069`,
-/// `0x470482`): for version `-3` (`Format::Localized`) tables, each language
-/// transition resets the insertion cursor to 0 and inserts subsequent entries
-/// ahead of earlier blocks of the same language.
-pub(super) fn native_us_entries(table: &StringTable) -> Vec<&TextEntry> {
-    let mut out = Vec::new();
-    if table.format != StringTableFormat::Localized {
-        out.extend(table.entries.iter().filter(|e| e.language == US_ENGLISH));
-        return out;
-    }
-    let mut prev_lang: Option<u8> = None;
-    let mut idx: usize = 0;
-    for entry in &table.entries {
-        if prev_lang != Some(entry.language) {
-            idx = 0;
-            prev_lang = Some(entry.language);
+/// The bytes of the US English rows of a loaded string table, in the order
+/// the loader 0x46feac files them:
+///
+/// - **Version -3** (`Format::Localized`, `0x46ffd5..0x470069`,
+///   `0x470482`): each language transition resets the insertion cursor to
+///   0, and later entries go in ahead of earlier blocks of the same
+///   language.
+/// - **Length-prefixed rows** (`Format::Pascal` and `Format::MacResource`,
+///   0x4700d7): bytes 0xa1 become `o` and 0xd5 become `'`
+///   (0x4700f5..0x47010b).
+/// - Every other table keeps its rows and their bytes.
+///
+/// A row's bytes are its raw text, or its decoded text when it has no raw
+/// bytes.
+pub(super) fn native_us_entries(table: &StringTable) -> Vec<Cow<'_, [u8]>> {
+    fn bytes(entry: &TextEntry) -> &[u8] {
+        if entry.raw_text.is_empty() {
+            entry.text.as_bytes()
+        } else {
+            &entry.raw_text
         }
-        if entry.language != US_ENGLISH {
-            continue;
-        }
-        let pos = idx.min(out.len());
-        out.insert(pos, entry);
-        idx += 1;
     }
-    out
+    let us = || table.entries.iter().filter(|e| e.language == US_ENGLISH);
+    match table.format {
+        StringTableFormat::Localized => {
+            let mut out = Vec::new();
+            let mut prev_lang: Option<u8> = None;
+            let mut idx: usize = 0;
+            for entry in &table.entries {
+                if prev_lang != Some(entry.language) {
+                    idx = 0;
+                    prev_lang = Some(entry.language);
+                }
+                if entry.language != US_ENGLISH {
+                    continue;
+                }
+                let pos = idx.min(out.len());
+                out.insert(pos, Cow::Borrowed(bytes(entry)));
+                idx += 1;
+            }
+            out
+        }
+        StringTableFormat::Pascal | StringTableFormat::MacResource => us()
+            .map(|entry| {
+                let raw = bytes(entry);
+                if raw.iter().any(|&b| b == 0xa1 || b == 0xd5) {
+                    Cow::Owned(
+                        raw.iter()
+                            .map(|&b| match b {
+                                0xa1 => b'o',
+                                0xd5 => b'\'',
+                                b => b,
+                            })
+                            .collect(),
+                    )
+                } else {
+                    Cow::Borrowed(raw)
+                }
+            })
+            .collect(),
+        StringTableFormat::Terminated | StringTableFormat::Commented => {
+            us().map(|entry| Cow::Borrowed(bytes(entry))).collect()
+        }
+    }
 }
