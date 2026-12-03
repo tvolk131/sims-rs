@@ -23,6 +23,7 @@ mod pause_refresh;
 mod pie_keys;
 mod pip;
 mod relationships_card;
+mod relationships_centre;
 mod relationships_regressions;
 mod render_and_tier2;
 mod tutorial_and_portraits;

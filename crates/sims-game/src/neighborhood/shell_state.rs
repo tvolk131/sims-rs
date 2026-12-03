@@ -498,15 +498,21 @@ impl NeighborhoodShell {
         self.dialog.is_some()
     }
 
-    pub fn has_dialog(&self) -> bool {
-        if self.dialog.is_some()
+    /// Whether a window of the shell's own (not the lot's) is open in
+    /// front of the screen: a dialog, the save manager, the album, the
+    /// travel dialog, the co-op lobby, the import picker or the credits.
+    pub fn has_own_window(&self) -> bool {
+        self.dialog.is_some()
             || self.save_manager.is_open()
             || self.album_dialog.is_open()
             || self.travel_dialog_state.is_some()
             || self.coop_lobby.is_open()
             || self.import_picker.is_open()
             || self.credits.is_some()
-        {
+    }
+
+    pub fn has_dialog(&self) -> bool {
+        if self.has_own_window() {
             return true;
         }
         match &self.screen {

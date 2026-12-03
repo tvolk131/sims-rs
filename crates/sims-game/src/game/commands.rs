@@ -769,6 +769,22 @@ impl Game {
                 }
                 Outcome::redraw()
             }
+            // `0x528bbf`: the card's record names a type (`0x4e8c35`); the
+            // first person on the lot of that type (`0x4e9608`, by lot
+            // order) is centred with the slide (`0x434ced(1)`). No such
+            // person (one off the lot, or a record gone) does nothing. The
+            // follow is kept and no sound plays; the view is this
+            // player's own, so co-op sends nothing.
+            Command::CentreOnRelation { guid, .. } => {
+                let Some(id) =
+                    sims_ui::household::first_person_for_guid(self.lot.world(), guid).map(|o| o.id)
+                else {
+                    return Outcome::default();
+                };
+                let smooth = self.smooth_pan_active();
+                self.centre_on_with_pan(id, smooth);
+                Outcome::redraw()
+            }
             Command::OpenPanel(_)
             | Command::Refused { .. }
             | Command::ShowRelations(_)

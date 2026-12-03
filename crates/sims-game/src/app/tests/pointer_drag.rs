@@ -558,3 +558,103 @@ fn host_shell_right_drag_and_shell_modal_reconciliation() {
     );
     app.shutdown_session();
 }
+
+#[test]
+fn host_right_press_on_a_relationships_card_centres_and_starts_no_drag() {
+    use sims_ui::command::{Command, Panel, Relations};
+    use sims_ui::hud::Kind;
+
+    let (mut app, size) = open_pack_standalone_app();
+    let game = app.session.game_mut().expect("lot");
+    // The selected Sim gets a relationship toward the other Sim on the lot
+    // (both are the open pack's own characters).
+    let first = game.lot().world().selected().expect("selected Sim");
+    let second = game
+        .lot()
+        .world()
+        .people
+        .iter()
+        .copied()
+        .find(|&id| id != first)
+        .expect("second on-lot Sim");
+    let first_guid = game.lot().world().objects[&first].guid;
+    let second_guid = game.lot().world().objects[&second].guid;
+    let saved = game.save().expect("save");
+    let body = saved.world().encode();
+    let encoded = saved.encode();
+    let tail = encoded[8..]
+        .strip_prefix(body.as_slice())
+        .expect("world first");
+    let mut world = saved.world().clone();
+    let target = world.neighbors.first_of(second_guid).expect("record").id;
+    let viewer = world
+        .neighbors
+        .slots
+        .iter_mut()
+        .flatten()
+        .find(|n| n.guid == first_guid)
+        .expect("viewer record");
+    viewer
+        .relationships
+        .retain(|r| r.target != i32::from(target));
+    viewer.relationships.push(sims_sim::neighbors::Row {
+        target: i32::from(target),
+        values: vec![90, 0, 80, 0],
+    });
+    let mut rebuilt = encoded[..8].to_vec();
+    rebuilt.extend_from_slice(&world.encode());
+    rebuilt.extend_from_slice(tail);
+    game.restore(sims_vm::boot::save::Saved::decode(&rebuilt).expect("decode"))
+        .expect("restore");
+    game.render();
+
+    // Open the Relationships panel, showing everyone, through its buttons.
+    let press_button = |game: &mut Game, command: Command| {
+        let rect = game
+            .panel()
+            .iter()
+            .find(|i| i.command.as_ref() == Some(&command))
+            .unwrap_or_else(|| panic!("no button for {command:?}"))
+            .rect;
+        let point = [rect.x + rect.width / 2, rect.y + rect.height / 2];
+        game.press(point);
+        game.release(point);
+        game.render();
+    };
+    if !game.panel_expanded() {
+        press_button(game, Command::TogglePanel);
+    }
+    press_button(game, Command::OpenPanel(Panel::Relationships));
+    press_button(game, Command::ShowRelations(Relations::Everyone));
+    let card = game
+        .panel()
+        .iter()
+        .find_map(|i| match &i.kind {
+            Kind::Relation { relation, .. } if relation.guid == second_guid => Some(i.rect),
+            _ => None,
+        })
+        .expect("the other Sim's card");
+    let card = [card.x + card.width / 2, card.y + card.height / 2];
+    game.centre_on(first);
+    let start = game.camera_origin();
+
+    // A right press on the card centres the view on that Sim; no drag.
+    app.handle_cursor_moved(pt_pos(card), Some(size));
+    assert!(!app.handle_mouse_input(MouseButton::Right, ElementState::Pressed, Some(size)));
+    assert!(app.drag.is_none());
+    let game = app.session.game().expect("lot");
+    assert!(!game.camera_dragging());
+    assert!(
+        game.camera_origin() != start || game.camera_panning(),
+        "the view moves toward the other Sim"
+    );
+    app.handle_mouse_input(MouseButton::Right, ElementState::Released, Some(size));
+    assert!(app.drag.is_none());
+
+    // A right press on the lot still starts the camera drag.
+    app.handle_cursor_moved(pt_pos([400, 100]), Some(size));
+    assert!(!app.handle_mouse_input(MouseButton::Right, ElementState::Pressed, Some(size)));
+    assert!(app.drag.is_some());
+    assert!(app.session.game().expect("lot").camera_dragging());
+    app.handle_mouse_input(MouseButton::Right, ElementState::Released, Some(size));
+}
