@@ -556,33 +556,88 @@ impl Ext {
     /// instruction computes with the register's full 64-bit significand
     /// whatever the precision control says (the control only rounds add,
     /// subtract, multiply, divide and square root), so the result is kept
-    /// as an [`Ext`].
+    /// as an [`Ext`]. The code ported here runs it inline (0x5920ce in the
+    /// heading 0x5920c6, 0x59068a and 0x5906e9 in the head's), never
+    /// through the C runtime. Signed zeros and infinities follow the
+    /// instruction's table, which is C's `atan2`'s.
     ///
-    /// The value is libm's double-precision `atan2`, which is correct to
-    /// within one unit in the last place of a double. Code that rounds the
-    /// result to 24 bits, as every use in the game does, gets the FPU's
-    /// value unless the exact angle lies within about 2^-52 of a rounding
-    /// midpoint; that the game's inputs never do is **unverified**.
+    /// The value is libm's double-precision `atan2`, which is within about
+    /// one unit in the last place of a double. Code that rounds the result
+    /// to 24 bits gets the FPU's value unless the exact angle lies within
+    /// about 2^-52 of a rounding midpoint, and code that uses it unrounded
+    /// (0x5906e9's quotient, a heading's added turn) holds 53 of its 64
+    /// bits. With two float inputs the cases cannot be enumerated, so
+    /// that no game input meets either is **unverified**. The harness's
+    /// QEMU 7.2 computes `FPATAN` in extended precision (its binary
+    /// imports no `atan2`), so it shows the FPU's value here, not libm's.
     pub fn atan2(y: F32, x: F32) -> Self {
         let value = libm::atan2(f64::from(y.to_f32()), f64::from(x.to_f32()));
         Self::from_f64_bits(value.to_bits())
     }
 
-    /// `FCOS` of a stored float, in radians. Like `FPATAN` the instruction
-    /// ignores the precision control and keeps a 64-bit significand; the C
-    /// runtime's `cos` (0x637154) runs the same instruction.
+    /// `FCOS` of a stored float, in radians: libm's double-precision
+    /// `cos`, the value the original's code holds after either of its two
+    /// forms.
     ///
-    /// The value is libm's double-precision `cos`. The game stores each
-    /// cosine it takes as a float, which gives the FPU's value unless the
-    /// exact cosine lies within about 2^-52 of a rounding midpoint; that
-    /// the game's inputs never do is **unverified**.
+    /// - Inline (0x5c3a38 in the rotation matrix 0x5c3a20, which the
+    ///   facings use), the instruction keeps a 64-bit significand whatever
+    ///   the precision control says.
+    /// - The C runtime's `cos` (0x637154) loads the control word 0x27f
+    ///   (0x63716c, from 0x689558) unless the caller's is that word, runs
+    ///   `FCOS`, and with its fast flag (0x703b3c) clear returns through
+    ///   0x641bcb (set, 0x641bbe only restores the word). For a caller
+    ///   whose word is not 0x27f, with the precision exception masked (bit
+    ///   0x20, 0x641bd5) and flagged in the status word (0x641bdc..0x641be2),
+    ///   it stores the result as a double and loads it back (0x641ad7:
+    ///   0x641ae0, 0x641b03). The game's single-precision word masks every
+    ///   exception and `FCOS` flags any inexact result, so this form returns
+    ///   a double, as libm does; a result it does not flag is exact anyway.
+    ///
+    /// Rounded to a float, as callers do, libm's value is the FPU's at
+    /// every float angle of magnitude 32768 or less but one. That covers
+    /// a facing word of any 16-bit value times pi/4 (0x455070 multiplies
+    /// the raw word, up to about 25736), the arc tangents, and directions
+    /// in eighths of a turn within about 41700. It was checked exhaustively
+    /// (every such float, both signs, both functions): libm's double lies
+    /// more than 4 double units from every float rounding midpoint, plus
+    /// the larger of 2^-62 and |x| / 2^64 beyond pi/4, where the FPU
+    /// reduces the argument by its 66-bit pi, except for 19 inputs a sign.
+    /// For those, the exact value (160 digits) and the value with the
+    /// argument reduced by pi rounded to 66 bits were worked out, and glibc
+    /// 2.36's double (the host libm of the harness's QEMU 7.2, which
+    /// imports `sin`, `sincos` and `tan`) was found identical to libm's.
+    /// 18 round to libm's float in every form
+    /// (`sin_and_cos_round_like_the_exact_value_at_the_hard_floats`), and
+    /// one of them, 0x4623ae90, is the angle of facings 13338 and -13338.
+    /// The one that does not is `sin` at 0x46199998 (about 9830.4): libm's double lies on
+    /// the midpoint and rounds to 0xbeb1fa5e, where the exact value and
+    /// the FPU give 0xbeb1fa5d (the QEMU oracle would show libm's). No
+    /// facing or arc tangent is that angle, and no direction in 0 to 8 is;
+    /// a direction that is a stored float (a person's saved heading, a
+    /// raw animator direction) is not bounded by the game, so one of
+    /// about 12510.45 eighths would meet it, and one past about 41700
+    /// leaves the checked range: those are **unverified**. A value used
+    /// unrounded (the inline form, as the sidestep's 0x58f431 does) keeps
+    /// 53 of the FPU's 64 bits, which is **unverified** at rounding
+    /// boundaries.
+    ///
+    /// Not modelled: at 2^63 and above `FCOS` leaves its operand and sets
+    /// C2. The runtime then reduces by 2*pi rounded to 64 bits with
+    /// `FPREM1` (0x637197..0x6371a9, constant 0x68955a), and inline code
+    /// keeps the operand. libm reduces exactly. No caller gets near that.
+    /// An infinity or NaN gives NaN in every form (the runtime's 0x6371b4
+    /// path returns its indefinite, 0x6dd3c0).
     pub fn cos(x: F32) -> Self {
         let value = libm::cos(f64::from(x.to_f32()));
         Self::from_f64_bits(value.to_bits())
     }
 
-    /// `FSIN` of a stored float, in radians, as [`Ext::cos`] (the C
-    /// runtime's `sin` is 0x636de4), with the same **unverified** caveat.
+    /// `FSIN` of a stored float, in radians, as [`Ext::cos`]: the inline
+    /// form (0x5c3a3c) keeps 64 bits, and the C runtime's `sin` (0x636de4,
+    /// the same code as `cos` from 0x636e02, reducing at 0x636e27..0x636e39)
+    /// returns a double through 0x641bcb. The same exhaustive check and
+    /// the same caveats apply. A negative zero stays negative, as `FSIN`
+    /// leaves it.
     pub fn sin(x: F32) -> Self {
         let value = libm::sin(f64::from(x.to_f32()));
         Self::from_f64_bits(value.to_bits())

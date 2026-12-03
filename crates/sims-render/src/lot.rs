@@ -42,6 +42,60 @@ pub struct WallCell {
     pub patterns: [u16; 4],
 }
 
+/// One segment bit turned `turns` quarter turns into the view: the
+/// original's table at 0x6f4670 (64 entries a turn, read at
+/// `4 * (64 * turns + bit)`, 0x53bc83). The edges step west to north to
+/// east to south; the two diagonals swap on odd turns.
+fn turn_segment(bit: u8, turns: u8) -> u8 {
+    match bit {
+        WEST | NORTH | EAST | SOUTH => ((u32::from(bit) << (turns & 3)) % 15) as u8,
+        DESCENDING | ASCENDING if turns & 1 == 1 => bit ^ (DESCENDING | ASCENDING),
+        _ => bit,
+    }
+}
+
+/// A wall cell's `segments` as the original's view record holds them with
+/// the camera at `rotation`: the record the floor pass (0x4af4d5), the
+/// tile draw (0x4ada1c), the split-room light (0x467549) and the grass
+/// shading (0x4a4b85) take from 0x467690.
+///
+/// 0x467690 reads the lot's cell (0x4795c5), whose record starts at
+/// rotation 0 (`[+0x24]`, zeroed at 0x53b996 and stored at 0x53ba2e), and
+/// turns it by the view's rotation (0x53bbf8, which does nothing for a
+/// turn of 0). The turn, 0x53bc11, builds a new segment mask from the
+/// lowest set bit (0x53bc4d..0x53bc61) up, turning each bit through
+/// 0x6f4670 ([`turn_segment`], 0x53bc7d..0x53bc8a). Its step to the next
+/// bit stops at 0x20 (0x53be39..0x53be4b), so [`ASCENDING`] is turned only
+/// when it is the lowest set bit, that is the cell's only segment (bits
+/// 0x40 and 0x80 above it do not count). A cell that
+/// has it with any other segment loses it from the view record at every
+/// rotation but 0.
+///
+/// Neither the wall tool nor any shipped house makes such a cell: adding a
+/// segment refuses a diagonal with anything else (0x53beb7), and none of
+/// the Complete Collection's 671 loadable houses has one (2056 diagonal
+/// cells). Only a cell written in some other way would show it.
+///
+/// Bits 0x40 and 0x80 are not segments and are left out. A record whose
+/// lowest bit is one of them would read past its turn's row of the table;
+/// that case is not modelled.
+pub fn view_segments(segments: u8, rotation: u8) -> u8 {
+    let turns = rotation & 3;
+    if turns == 0 {
+        return segments;
+    }
+    let segments = segments & 0x3f;
+    let walked = if segments == ASCENDING {
+        ASCENDING
+    } else {
+        segments & !ASCENDING
+    };
+    (0..6)
+        .map(|i| 1u8 << i)
+        .filter(|&bit| walked & bit != 0)
+        .fold(0, |out, bit| out | turn_segment(bit, turns))
+}
+
 impl WallCell {
     /// The floors of the two halves of a split tile: the half holding
     /// corner (0, 0) for a descending wall, or corner (0, 1) for an
@@ -385,8 +439,9 @@ impl Lot {
 }
 
 /// Whether the first half of a split tile, whose triangle is
-/// `first_triangle`, holds fine position `fine` as 0x467482 decides it
-/// (0x467515..0x46767f) at camera `rotation`.
+/// `first_triangle` and whose wall cell holds `segments`, holds fine
+/// position `fine` as 0x467482 decides it (0x467515..0x46767f) at camera
+/// `rotation`.
 ///
 /// The corner each triangle holds: 1 is (0, 1), 2 is (1, 1), 3 is (1, 0)
 /// and 4 is (0, 0), with x east and y south. A descending wall parts 2
@@ -402,19 +457,28 @@ impl Lot {
 /// `((t - rotation - 1) & 3) + 1` (0x467586..0x4675a8), 0 staying 0.
 ///
 /// The fraction is exact sixteenths (`pos * 0.0625 - (pos >> 4)`). A
-/// descending wall in the view (segment bit 0x10, read at 0x4675ab) gives
-/// triangle 2 only for a sum strictly past the diagonal (`ja` at
-/// 0x4675f1), else 4; an ascending one gives 3 only for x strictly past y
-/// (`ja` at 0x46762c), else 1. The first half is taken when its turned
-/// triangle is that one or none, else the second (0x467636..0x467642).
+/// descending wall in the view record (segment bit 0x10 of
+/// [`view_segments`], read at 0x4675ab) gives triangle 2 only for a sum
+/// strictly past the diagonal (`ja` at 0x4675f1), else 4; any other record
+/// gives 3 only for x strictly past y (`ja` at 0x46762c), else 1. The
+/// first half is taken when its turned triangle is that one or none, else
+/// the second (0x467636..0x467642).
+///
+/// For a cell with one diagonal the view record's diagonal is the turned
+/// triangles' own, so the side follows the triangle. A cell whose view
+/// record lost its diagonal (an [`ASCENDING`] wall beside another segment,
+/// at rotations 1 to 3) takes the ascending test; at rotations 1 and 3 its
+/// turned triangle is 2 or 4, which that test never gives, so every point
+/// falls in the second half.
 ///
 /// So in the lot's frame a point on or next to the diagonal falls on a
 /// side that depends on the camera: past a descending wall (triangle 2)
 /// for `fx + fy` at least 17, 15, 14 or 16 at rotations 0 to 3, past an
 /// ascending one (triangle 3) for `fx - fy` at least 1, 2, 0 or -1.
 ///
-/// The same as `sims_people::lot::view::split_light`.
-pub fn first_half_holds(first_triangle: u8, fine: [i32; 2], rotation: u8) -> bool {
+/// The same as `sims_people::lot::view::split_light` for every cell but
+/// one that lost its diagonal, which that takes by its triangle.
+pub fn first_half_holds(first_triangle: u8, segments: u8, fine: [i32; 2], rotation: u8) -> bool {
     if first_triangle == 0 {
         return true;
     }
@@ -429,7 +493,7 @@ pub fn first_half_holds(first_triangle: u8, fine: [i32; 2], rotation: u8) -> boo
         _ => [fx, fy],
     };
     let first = (first_triangle.wrapping_sub(rotation).wrapping_sub(1) & 3) + 1;
-    let wanted = if first.is_multiple_of(2) {
+    let wanted = if view_segments(segments, rotation) & DESCENDING != 0 {
         if fx + fy > 16 { 2 } else { 4 }
     } else if fx > fy {
         3
@@ -455,7 +519,8 @@ impl Lot {
         if room == sims_sim::rooms::NO_ROOM {
             let key = [level as u8 + 1, x as u8, y as u8];
             let [first, second] = self.halves.get(&key)?;
-            let half = if first_half_holds(first.0, fine, rotation) {
+            let segments = self.levels[level].walls[Self::cell(x as usize, y as usize)].segments;
+            let half = if first_half_holds(first.0, segments, fine, rotation) {
                 first
             } else {
                 second
@@ -656,6 +721,8 @@ mod tests {
         map[Lot::cell(1, 1)] = 1;
         map[Lot::cell(2, 2)] = NO_ROOM;
         world.rooms.map = [map, vec![0; full]];
+        // The descending wall that splits tile (2, 2).
+        world.arrays.get_mut(&2).unwrap().data[Lot::cell(2, 2) * 8] = DESCENDING;
         let room = |outdoors: bool, half_tiles: i32, light: f32| Room {
             outdoors,
             half_tiles,
@@ -718,8 +785,14 @@ mod tests {
                     for fy in 0..16 {
                         // Any tile: only the fraction counts.
                         let fine = [5 * 16 + fx, 9 * 16 + fy];
+                        // The cell's diagonal is the one its triangles part.
+                        let segments = if triangle % 2 == 0 {
+                            DESCENDING
+                        } else {
+                            ASCENDING
+                        };
                         assert_eq!(
-                            first_half_holds(triangle, fine, rotation),
+                            first_half_holds(triangle, segments, fine, rotation),
                             table_holds(triangle, [fx, fy], rotation),
                             "triangle {triangle} at ({fx}, {fy}) rotation {rotation}"
                         );
@@ -728,8 +801,75 @@ mod tests {
             }
         }
         // The rotation is taken mod 4.
-        assert!(first_half_holds(2, [7, 7], 6));
-        assert!(!first_half_holds(2, [7, 7], 4));
+        assert!(first_half_holds(2, DESCENDING, [7, 7], 6));
+        assert!(!first_half_holds(2, DESCENDING, [7, 7], 4));
+    }
+
+    /// 0x53bc11 as the original runs it: from the lowest set bit
+    /// (0x53bc4d..0x53bc61), each bit turned through 0x6f4670 (dumped
+    /// below), then on to the next set bit while below 0x20
+    /// (0x53be34..0x53be52).
+    fn turn_record(segments: u32, turns: usize) -> u32 {
+        // 0x6f4670 + 4 * (64 * turns + bit), for bits 1 to 0x20.
+        const TABLE: [[(u32, u32); 6]; 4] = [
+            [(1, 1), (2, 2), (4, 4), (8, 8), (0x10, 0x10), (0x20, 0x20)],
+            [(1, 2), (2, 4), (4, 8), (8, 1), (0x10, 0x20), (0x20, 0x10)],
+            [(1, 4), (2, 8), (4, 1), (8, 2), (0x10, 0x10), (0x20, 0x20)],
+            [(1, 8), (2, 1), (4, 2), (8, 4), (0x10, 0x20), (0x20, 0x10)],
+        ];
+        let turn = |bit: u32| TABLE[turns].iter().find(|(b, _)| *b == bit).unwrap().1;
+        if turns == 0 {
+            // 0x53bbf8 skips a turn of 0.
+            return segments;
+        }
+        if segments == 0 {
+            return 0;
+        }
+        let mut bit = 1;
+        while segments & bit != bit {
+            bit <<= 1;
+        }
+        let mut out = 0;
+        loop {
+            out |= turn(bit);
+            loop {
+                bit <<= 1;
+                if segments & bit == bit || bit >= 0x20 {
+                    break;
+                }
+            }
+            if bit >= 0x20 {
+                return out;
+            }
+        }
+    }
+
+    #[test]
+    fn view_segments_is_the_records_turn_for_every_cell() {
+        for rotation in 0..8u8 {
+            for segments in 0..0x40u8 {
+                assert_eq!(
+                    u32::from(view_segments(segments, rotation)),
+                    turn_record(u32::from(segments), usize::from(rotation & 3)),
+                    "segments {segments:#04x} rotation {rotation}"
+                );
+            }
+        }
+        assert_eq!(view_segments(WEST, 1), NORTH);
+        assert_eq!(view_segments(SOUTH, 1), WEST);
+        assert_eq!(view_segments(EAST, 3), NORTH);
+        assert_eq!(view_segments(DESCENDING, 1), ASCENDING);
+        assert_eq!(view_segments(DESCENDING, 2), DESCENDING);
+        assert_eq!(view_segments(ASCENDING, 3), DESCENDING);
+        // An ascending wall beside another segment is lost at rotations 1
+        // to 3, and kept at 0, which turns nothing.
+        assert_eq!(view_segments(ASCENDING | EAST, 0), ASCENDING | EAST);
+        assert_eq!(view_segments(ASCENDING | EAST, 1), SOUTH);
+        assert_eq!(view_segments(ASCENDING | EAST, 2), WEST);
+        assert_eq!(view_segments(ASCENDING | DESCENDING, 1), ASCENDING);
+        assert_eq!(view_segments(ASCENDING | DESCENDING, 2), DESCENDING);
+        // A descending wall beside another segment is kept.
+        assert_eq!(view_segments(DESCENDING | WEST, 1), ASCENDING | NORTH);
     }
 
     /// A split tile's room depends on the camera only on and next to the
@@ -746,6 +886,10 @@ mod tests {
         map[Lot::cell(2, 2)] = NO_ROOM;
         map[Lot::cell(5, 5)] = NO_ROOM;
         world.rooms.map = [map, vec![0; full]];
+        // The diagonals the halves part (0x467482 reads the cell's).
+        let walls = &mut world.arrays.get_mut(&2).unwrap().data;
+        walls[Lot::cell(2, 2) * 8] = DESCENDING;
+        walls[Lot::cell(5, 5) * 8] = ASCENDING;
         let half = |triangle, room| Half { triangle, room };
         let split = |world: &mut World, descending: [Half; 2], ascending: [Half; 2]| {
             world.rooms.halves.insert([1, 2, 2], descending);
@@ -806,6 +950,20 @@ mod tests {
         );
         assert_eq!(rooms(&lot, 2, [15, 15]), [1, 1, 1, 1]);
         assert_eq!(rooms(&lot, 5, [0, 15]), [2, 2, 2, 2]);
+        // An ascending wall beside a straight one: at rotations 1 and 3
+        // the view record has no diagonal, so 0x467482 tests the turned
+        // triangle (2 or 4) against 1 or 3 and takes the second half
+        // everywhere. At 0 and 2 the cell splits as before.
+        world.arrays.get_mut(&2).unwrap().data[Lot::cell(5, 5) * 8] = ASCENDING | EAST;
+        let lot = split(
+            &mut world,
+            [half(4, 1), half(2, 2)],
+            [half(1, 1), half(3, 2)],
+        );
+        assert_eq!(rooms(&lot, 5, [2, 12]), [1, 2, 1, 2]);
+        assert_eq!(rooms(&lot, 5, [12, 2]), [2, 2, 2, 2]);
+        assert_eq!(rooms(&lot, 5, [9, 8]), [2, 2, 2, 2]);
+        assert_eq!(rooms(&lot, 5, [7, 8]), [1, 2, 1, 2]);
     }
 
     /// A lit lamp marks the tiles within four of it in its own room and

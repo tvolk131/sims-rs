@@ -336,6 +336,78 @@ fn atan2_quadrants() {
 }
 
 #[test]
+fn atan2_and_trig_keep_the_fpus_signed_zeros_and_nans() {
+    let f = |v: f32| F32::from_f32(v);
+    // FPATAN's table: a zero y keeps its sign on the positive side and
+    // gives pi of y's sign on the negative.
+    assert_eq!(Ext::atan2(f(-0.0), f(0.0)).to_f32().to_bits(), 0x8000_0000);
+    assert_eq!(Ext::atan2(f(0.0), f(0.0)).to_f32().to_bits(), 0);
+    let pi = F32::from_bits(0x4049_0fdb);
+    assert_eq!(Ext::atan2(f(0.0), f(-0.0)).to_f32(), pi);
+    assert_eq!(
+        Ext::atan2(f(-0.0), f(-0.0)).to_f32(),
+        F32::from_bits(0xc049_0fdb)
+    );
+    assert!(Ext::atan2(f(f32::NAN), f(1.0)).is_nan());
+    // FSIN leaves a signed zero; FCOS of either zero is one.
+    assert_eq!(Ext::sin(f(-0.0)).to_f32().to_bits(), 0x8000_0000);
+    assert_eq!(Ext::cos(f(-0.0)).to_f32(), F32::from_bits(0x3f80_0000));
+    for x in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
+        assert!(Ext::sin(f(x)).is_nan(), "{x}");
+        assert!(Ext::cos(f(x)).is_nan(), "{x}");
+    }
+}
+
+/// The float angles of magnitude 32768 or less where libm's double lies
+/// within the scan's margin of a float rounding midpoint, with the float
+/// the exact value (and glibc 2.36's double, and the FPU's 66-bit-pi
+/// reduction) rounds to. `0x4623ae90` is facing 13338's angle. `sin` at
+/// `0x46199998`, where libm rounds one float below the FPU, is left out
+/// (see [`Ext::cos`]). sin is odd, so the negative angles give the
+/// negated floats.
+#[test]
+fn sin_and_cos_round_like_the_exact_value_at_the_hard_floats() {
+    let cos = [
+        (0x3980_0000, 0x3f80_0000),
+        (0x3a54_4395, 0x3f7f_fffb),
+        (0x3c10_7fe6, 0x3f7f_fd74),
+        (0x4237_8db8, 0xbea8_7a07),
+        (0x4247_90ce, 0x3f6e_4c01),
+        (0x44e9_75aa, 0xb931_9f5a),
+        (0x4623_ae90, 0x38a4_6815),
+        (0x4640_8b95, 0x3adb_a9a1),
+        (0x46e7_d9a7, 0x3e68_4855),
+        (0x46f8_5a22, 0xbf42_32b9),
+    ];
+    let sin = [
+        (0x3dcf_5597, 0x3dce_faf9),
+        (0x3ef3_830f, 0x3eea_6f45),
+        (0x42d4_4528, 0xbf20_c9a7),
+        (0x4371_ade3, 0x3e62_da56),
+        (0x45a8_abb3, 0x3e51_ade2),
+        (0x467b_b859, 0xb95f_eb4e),
+        (0x46a4_8a3d, 0xbdf1_1f39),
+        (0x46e2_2545, 0x3868_9188),
+    ];
+    for (x, expected) in cos {
+        for sign in [0, 0x8000_0000] {
+            let value = Ext::cos(F32::from_bits(x | sign)).to_f32();
+            assert_eq!(value, F32::from_bits(expected), "cos {x:#x} {sign:#x}");
+        }
+    }
+    for (x, expected) in sin {
+        for sign in [0, 0x8000_0000] {
+            let value = Ext::sin(F32::from_bits(x | sign)).to_f32();
+            assert_eq!(
+                value,
+                F32::from_bits(expected ^ sign),
+                "sin {x:#x} {sign:#x}"
+            );
+        }
+    }
+}
+
+#[test]
 fn floor_matches_f64_floor() {
     let mut rng = Inputs(0x5eed_f100);
     for _ in 0..20_000 {

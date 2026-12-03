@@ -513,3 +513,100 @@ fn only_a_diagonal_wall_splits_a_tile_and_a_whole_split_floor_draws_nothing() {
     // A plain floor on a tile without a diagonal draws whole.
     assert_eq!(render(lot::WEST, 43), [blue, blue]);
 }
+
+#[test]
+fn an_ascending_wall_beside_another_segment_splits_only_at_rotation_0() {
+    // The floor pass tests the view record (0x4af4d5 -> 0x467690), whose
+    // turn (0x53bc11) walks the segment bits only up to 0x20
+    // (0x53be39..0x53be4b). A cell with an ascending wall and a straight
+    // one keeps its diagonal at rotation 0, which turns nothing, and loses
+    // it at 1 to 3, where its floor 255 takes the whole-tile path
+    // `0x4aff8d` and draws nothing. A lone ascending wall splits at every
+    // rotation, and so does a descending one beside a straight one.
+    let tile = [5usize, 5usize];
+    let cell = Lot::cell(tile[0], tile[1]);
+    let red = [248, 0, 0];
+    let blue = [0, 0, 248];
+    let render = |segments: u8, rotation: u8| {
+        let camera = Camera {
+            zoom: Zoom::Near,
+            rotation,
+            level: 1,
+            origin: [0, 0],
+            walls: Walls::Up,
+            focus: crate::cutaway::Focus::default(),
+        };
+        let p = camera.project_fine(camera.rotate_fine([5 * 16 + 8, 5 * 16 + 8]), 1, 0);
+        let centered = Camera {
+            origin: [96 - p[0], 96 - p[1]],
+            ..camera
+        };
+        let mut lot = flat_lot(0);
+        lot.levels[0].floors[cell] = lot::SPLIT_FLOOR;
+        lot.levels[0].walls[cell] = crate::lot::WallCell {
+            segments,
+            styles: [42, 0],
+            patterns: [43, 0, 0, 0],
+            ..Default::default()
+        };
+        let mut assets = Assets::synthetic_for_tests();
+        for (id, [r, g, b]) in [(42, red), (43, blue)] {
+            assets.insert_test_floor(
+                id,
+                Zoom::Near,
+                crate::canvas::Image {
+                    width: 128,
+                    height: 64,
+                    rgba: [r, g, b, 255].repeat(128 * 64),
+                    depth: None,
+                },
+            );
+        }
+        let mut canvas = Canvas::new(192, 192, [0, 0, 0]);
+        draw_lot_with_preview_and_options(
+            &World::empty(),
+            &lot,
+            &mut assets,
+            &centered,
+            (192, 192),
+            None,
+            RenderOptions {
+                lighting: false,
+                ..RenderOptions::default()
+            },
+            &mut canvas,
+        );
+        let count = |[r, g, b]: [u8; 3]| {
+            let packed = (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b);
+            canvas
+                .color
+                .iter()
+                .filter(|&&px| px & 0x00ff_ffff == packed)
+                .count()
+        };
+        [count(red), count(blue)]
+    };
+    let split = |[r, b]: [usize; 2]| r > 0 && b > 0;
+    let whole = |[r, b]: [usize; 2]| r == 0 && b == 0;
+    for rotation in 0..4 {
+        assert!(
+            split(render(lot::ASCENDING, rotation)),
+            "rotation {rotation}"
+        );
+        assert!(
+            split(render(lot::DESCENDING | lot::EAST, rotation)),
+            "rotation {rotation}"
+        );
+        for other in [lot::WEST, lot::EAST, lot::SOUTH | lot::NORTH] {
+            let got = render(lot::ASCENDING | other, rotation);
+            if rotation == 0 {
+                assert!(split(got), "segments {other:#x}: {got:?}");
+            } else {
+                assert!(
+                    whole(got),
+                    "rotation {rotation} segments {other:#x}: {got:?}"
+                );
+            }
+        }
+    }
+}

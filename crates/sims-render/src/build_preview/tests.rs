@@ -459,6 +459,7 @@ fn sol_r1_parity_pond_flatness_pool_edge_billing_height_cap_sloped_grass_and_roo
     rooms[Lot::cell(6, 6)] = sims_sim::rooms::NO_ROOM;
     terrace_lot.outdoor_rooms.insert(0);
     terrace_lot.levels[0].rooms = Some(rooms);
+    terrace_lot.levels[0].walls[Lot::cell(6, 6)].segments = lot::DESCENDING;
     terrace_lot.halves.insert([1, 6, 6], [(4, 1), (2, 0)]);
     let [l1, _] = detect_roof_footprints(&terrace_lot);
     assert!(
@@ -529,6 +530,12 @@ fn sol_r1_parity_pond_flatness_pool_edge_billing_height_cap_sloped_grass_and_roo
         diag_rooms[Lot::cell(6, 6)] = sims_sim::rooms::NO_ROOM;
         diag_lot.outdoor_rooms.insert(0);
         diag_lot.levels[0].rooms = Some(diag_rooms);
+        // The diagonal the halves' triangles part (0x467482 reads it).
+        diag_lot.levels[0].walls[Lot::cell(6, 6)].segments = if halves[0].0 % 2 == 0 {
+            lot::DESCENDING
+        } else {
+            lot::ASCENDING
+        };
         diag_lot.halves.insert([1, 6, 6], halves);
         let mut diag_cam = camera_for(&diag_lot, Zoom::Near, 0);
         // Roof sits on level 2 (232 px above level 1 at Near zoom), so anchor
@@ -575,6 +582,7 @@ fn sol_r1_parity_pond_flatness_pool_edge_billing_height_cap_sloped_grass_and_roo
     gable_rooms[Lot::cell(6, 6)] = sims_sim::rooms::NO_ROOM;
     gable_diag_lot.outdoor_rooms.insert(0);
     gable_diag_lot.levels[0].rooms = Some(gable_rooms);
+    gable_diag_lot.levels[0].walls[Lot::cell(6, 6)].segments = lot::ASCENDING;
     gable_diag_lot.halves.insert([1, 6, 6], [(3, 1), (1, 0)]);
     let mut gable_cam = camera_for(&gable_diag_lot, Zoom::Near, 0);
     gable_cam.center_on([6 * 16 + 8, 6 * 16 + 8], [160, 290]);
