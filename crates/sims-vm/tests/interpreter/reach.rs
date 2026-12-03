@@ -217,6 +217,26 @@ fn the_moved_objects_ct_grab_tree_runs_on_my_stack() {
     assert_eq!(fx.sim().stack.len(), 1);
 }
 
+/// A move callback 0x4749b5 will not push (here a tree with no
+/// instructions, which 0x474921 refuses) is not run, and the Reach goes on
+/// to step 2 all the same (0x45cb60).
+#[test]
+fn a_move_callback_that_cannot_be_pushed_lets_the_reach_go_on() {
+    let (mut fx, id) = lot(reach(0, 1, 0));
+    let file = fx.catalog.object(crate::factory::WIDGET).unwrap().resource;
+    fx.add(file, 4200, tree(Vec::new()));
+    let library = fx.program.libraries.get_mut(&file).unwrap();
+    library.names.insert(4200, "CT - Grab".to_owned());
+    assert_eq!(turn(&mut fx), Ok(Status::Yielded));
+    event(&mut fx, 0);
+    assert_eq!(turn(&mut fx), Ok(Status::Yielded));
+    assert_eq!(held(fx.sim())[0], id as i16);
+    assert_eq!(fx.sim().stack.len(), 1);
+    assert_eq!(step(&fx), 2);
+    end_clip(&mut fx);
+    assert_eq!(turn(&mut fx), Ok(Status::Returned(true)));
+}
+
 #[test]
 fn the_end_of_the_clip_also_lets_the_reach_go_on() {
     let (mut fx, id) = lot(reach(0, 1, 0));

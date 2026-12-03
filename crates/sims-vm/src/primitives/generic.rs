@@ -598,10 +598,15 @@ impl Machine<'_, '_> {
     /// Before that the routine sends the interface's top window (+0x2c of
     /// the object `[[0x6e48bc]+0x48]` returns from its method 0x18,
     /// 0x4b4491) the Escape key ({3, 0x10, 0x1b, 0} to its method 0) if the
-    /// window manager still holds it (0x5da49f). That is taken to be
-    /// presentation. Here no modal dialog is open while scripts run (see
-    /// `dialog.rs`), so it could close nothing the simulation keeps
-    /// (**unverified**).
+    /// window manager still holds it (0x5da49f). Verified in the 1.91 code
+    /// at 0x44fc8b..0x44fcd5: the window is skipped when null (0x44fca3)
+    /// or not in the manager's list (0x5da49f compares it with +0x1c0, then
+    /// walks +0x34..+0x38 under the lock at +0x200), and the message is
+    /// those four words to the window's virtual method 0. Kept as a scope
+    /// boundary: the port does not model which window +0x2c names. Here no
+    /// modal dialog is open while scripts run (see `dialog.rs`), so the key
+    /// is taken to close nothing the simulation keeps; what a window's
+    /// Escape handler does is the interface's and is not audited here.
     ///
     /// Then 0x42601e, which fails (-1, the false branch) when the record's
     /// family word (person data word 61, +0xee) is 0, when no family has

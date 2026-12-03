@@ -382,9 +382,14 @@ impl Machine<'_, '_> {
     /// - 2, the legacy global person animations table (0x59deb4, `Global.iff`
     ///   STR# 130).
     ///
-    /// That every motion of the clip binds to a bone of the person's
-    /// skeleton is **unverified**; a clip with motions is taken to bind at
-    /// least one.
+    /// Whether the layer binds anything (layer +8) is decided when it
+    /// starts (1.91, 0x597b41..0x597bb4): a motion binds when its bone
+    /// index (motion +0xc) is below the skeleton's bone count (skin +0x70
+    /// to +0x74), and the layer binds if any does. Kept as a scope
+    /// boundary: the bone index is resolved by the content loader, which
+    /// the port does not model, so a clip with motions is taken to bind
+    /// at least one (`bound: clip.motions > 0`). A clip none of whose
+    /// motions names a bone of the person's skeleton would differ.
     ///
     /// Sources outside `0..=3`, missing/empty string entries, or undefined
     /// animation clips resolve to `ClipLookup::Missing` and follow the native

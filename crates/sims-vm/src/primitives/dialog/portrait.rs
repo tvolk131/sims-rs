@@ -57,8 +57,18 @@ impl Machine<'_, '_> {
     /// unput (`0x4e9706`) with its Init/RNG side effects kept and the portrait
     /// left uncached; it fails loudly only when placement depends on an
     /// unmodeled detail or an unknown view centre where some starts find a tile
-    /// and others do not. The rest of the put (the rooms, `0x440385`, and the
-    /// tiles, `0x4330d7`) is taken to be undone by the removal: **unverified**.
+    /// and others do not.
+    ///
+    /// The rest of the put, as 1.91 does it (0x433340): the portal mark
+    /// `0x4330d7` runs only for a portal (the flag at `0x4335d1`), which a
+    /// person never is, so no tile's portal bit is set (verified). When the
+    /// position changes, `0x440385` sets byte +0x44 of the structure the
+    /// object names at +0xdc (`0x4335ad..0x4335b4`), which asks `0x440397`
+    /// to rebuild a draw-order list: the objects on that structure's list
+    /// (+0x30, next at +0xe0) that `0x433087` accepts by position, for the
+    /// camera rotation it reads from `[0x6e5528]` +0x84. Any object that
+    /// moves sets it, not only a person. The port keeps no such list. Kept
+    /// as a scope boundary: what else the rebuild touches is not audited.
     pub(crate) fn dialog_portrait(&mut self, operands: &[u8; 8]) -> Result<(), Trap> {
         let stack_object = self.frame()?.stack_object;
         let mode = (operands[7] >> 1) & 7;

@@ -28,10 +28,17 @@
 //! containers of its own definition, the slot it carries in, at height 6
 //! (0x45962b; see the place test's container slots).
 //!
-//! **Unverified**: no capture covers a Grab. The first Grab reached is
+//! Verified against the 1.91 disassembly (general table 0x45246a entry 4
+//! -> 0x4523ad -> 0x451dda): the registry lookup of frame +4 (0x451dee;
+//! 0x40743b returns null for an ID not above 0 at 0x407443), the place
+//! test 0x54 with (my +0xf4, my +0x110, me, slot 0) at 0x451e0d, the put
+//! 0x58 with the same and a last argument 1 at 0x451e24, its result not
+//! read, and the branch (0x451e27, 0x451e2c). The first Grab reached is
 //! the snack order's fridge tree 0x100d (node 9), in play mode after a
 //! player's snack order: the person takes the snack the fridge made into
-//! the slot it carries in.
+//! the slot it carries in. The snack-order test
+//! (`tests/integration/boot/snack.rs`) checks the state after it, but
+//! no capture isolates the handler; the disassembly is what verifies it.
 //!
 //! The old prototype read the same steps
 //! (legacy/crates/sims-vm/src/transfer.rs and

@@ -40,7 +40,19 @@
 //! portrait builds it ([`Machine::dialog_portrait`]): building one for a
 //! person type with nobody on the lot makes a person and removes it at
 //! once. Making a record is otherwise assumed not to run any object's
-//! code or change any simulation state: **unverified**.
+//! code or change any simulation state.
+//!
+//! Kept as a scope boundary, not verified transitively. In 1.91 an
+//! ordinary record is made by 0x4443ab: the constructor 0x435d8a, the
+//! record's set-up 0x43601c, and the append to the registry's list
+//! 0x448514. Of 0x43601c's callees the port models the text formatter
+//! (0x44bf1a, see `text.rs`), the portrait build (0x4e9753, 0x4e92a8; see
+//! `portrait.rs`) and the string and neighbor reads (0x4369de, 0x47028b,
+//! 0x425afe, 0x4573d9). The rest are taken to be the interface's: among
+//! them 0x5dfc2d, 0x5df7bc, 0x4cbb8d, 0x4ccaa0, 0x527c7a and 0x530a7b,
+//! and the relationship list and pictures (0x4e986d, 0x4e9deb, 0x4e94a4,
+//! 0x43ac10), which `sims-ui` reads for the dialog's icons. None of them
+//! has been audited for simulation writes.
 //!
 //! In the original, step 3 makes no record while the interface has a
 //! modal dialog open (interface word 0x7c, 0x451a8e). Here modal dialogs

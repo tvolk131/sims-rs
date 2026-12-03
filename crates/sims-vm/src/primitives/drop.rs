@@ -22,10 +22,20 @@
 //! model) leaves the lot as it was before the Drop, so the fault reports
 //! a consistent lot.
 //!
-//! **Unverified**: no capture covers a Drop. The first reached is the
-//! Goth house's tick 5310 (object 12, tree 0x1006 node 12), past the
-//! last capture. In play mode, a person's tree 0x0139 (node 14) drops
-//! the snack it is eating when the player cancels it.
+//! Verified against the 1.91 disassembly (general table 0x45246a entry 5
+//! -> 0x4523a3 -> 0x454430): the slot count `(+0x134 - +0x130) / 0x24 - 1`
+//! and the second record's ID at +0x10 (0x45443b..0x454462), the
+//! registry lookup (0x45446d), the step 0x42228a of my direction (+0x4c)
+//! added to +0xf4 and +0xf8 (0x45449c..0x4544ab), the place test 0x54
+//! with no container (0x4544b9) and the put 0x58 with a last argument 1
+//! (0x4544cd), and the branch (0x4544d0, 0x4544d5). The original passes
+//! slot 0 with the null container where this passes -1: with no
+//! container the move takes -1 either way (`placement/moves.rs`).
+//!
+//! No live capture exercises a Drop yet. The first reached is the strict
+//! day lot's tick 5310 (object 12, tree 0x1006 node 12), past the last
+//! capture. In play mode, a person's tree 0x0139 (node 14) drops the
+//! snack it is eating when the player cancels it.
 
 use crate::fault::Trap;
 use crate::interpreter::Machine;

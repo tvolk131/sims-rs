@@ -235,8 +235,18 @@ pub(crate) fn undress_person(world: &mut sims_sim::World, id: u16, name: &str) -
 /// suit to the skeleton (0x583559). The attach (0x599427, through
 /// 0x5954d8) always returns its object, so a lookup miss (0x5a044d) is
 /// the only way a nonempty requested name leaves the entry unnamed.
-/// We use `People::suits` for the lookup. Its agreement with the
-/// original registry and lazy loads (0x5a38da) is unverified.
+/// We use `People::suits` for the lookup.
+///
+/// The 1.91 lookup (0x5a044d) builds a key from the name (0x5a223a), finds
+/// it in the registry's hash table at +0x28 (0x5a25dc: bucket 0x40febe,
+/// byte compare 0x5a27f2), lazily decodes an entry not yet loaded
+/// (0x5a38da: open 0x5b94ae, decode 0x59e60e, loaded flag +0x2c set either
+/// way) and returns the decoded suit (+0x30), so an entry whose file does
+/// not decode is a miss too. Kept as a scope boundary: that
+/// `People::suits` holds exactly the registry's entries is the content
+/// layer's (`sims-content`) to show, not this primitive's. [`put_on`]
+/// fails loudly when the lookup cannot say whether the name is there
+/// (`ResolvedSuit::Unknown`); a definite miss is dressed unnamed.
 pub(crate) fn dress(accessories: &mut Vec<Accessory>, name: String, found: bool) {
     undress(accessories, &name);
     accessories.push(Accessory {

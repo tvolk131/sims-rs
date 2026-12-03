@@ -1236,6 +1236,79 @@ fn an_object_notifies_itself_out_of_the_sleep_below_its_callback() {
     assert_eq!(widget.stack[1].parameters, [0]);
 }
 
+/// With two synchronous runs nested on one object, Notify looks below the
+/// outermost one (0x474f4d stops at the first mark from the bottom): the
+/// widget's own Sleep ends, not the frame the inner run was started from.
+#[test]
+fn notify_from_a_nested_callback_ends_the_sleep_below_the_outermost_one() {
+    let (mut fx, file) = widgets();
+    let interpreter = Interpreter::new(&fx.program, &fx.catalog, fx.stream);
+    let id = interpreter.create(&mut fx.world, WIDGET).unwrap();
+    assert_eq!(fx.world.objects[&id].countdown(), Some(19));
+    // The inner run: tree "Inner" notifies its stack object, the widget.
+    fx.add(
+        file,
+        4301,
+        tree(vec![ins(49, RETURN_TRUE, RETURN_FALSE, [0; 8])]),
+    );
+    let library = fx.program.libraries.get_mut(&file).unwrap();
+    library.names.insert(4301, "Inner".to_owned());
+    library.tree_names = vec!["Inner".to_owned()];
+    // The outer run: the widget makes itself the stack object and runs
+    // "Inner" at once on its own thread (Run Tree By Name mode 0, string
+    // table 303 of the running code's file, name 1), above its frames.
+    fx.add(
+        file,
+        4300,
+        tree(vec![
+            assign(scope::STACK_OBJECT, 0, scope::MY_DATA, 11, 1),
+            ins(28, RETURN_TRUE, RETURN_FALSE, [47, 1, 0, 0, 1, 0, 0, 0]),
+        ]),
+    );
+    assert_eq!(fx.run_with(id, 4300, 0, &[], BUDGET), Ok(true));
+    let widget = &fx.world.objects[&id];
+    assert_eq!(widget.countdown(), Some(0));
+    assert_eq!(widget.stack[1].parameters, [0]);
+}
+
+/// A mark the original saved comes in as a frame of its own, tree 0xffff,
+/// and 0x474f4d stops at it too (0x474f70..0x474f77): Notify looks at the
+/// Sleep below it, not at the callback frame above.
+#[test]
+fn notify_stops_at_a_mark_imported_as_a_frame() {
+    let (mut fx, file) = widgets();
+    let interpreter = Interpreter::new(&fx.program, &fx.catalog, fx.stream);
+    let id = interpreter.create(&mut fx.world, WIDGET).unwrap();
+    assert_eq!(fx.world.objects[&id].countdown(), Some(19));
+    fx.add(
+        file,
+        4301,
+        tree(vec![ins(2, RETURN_TRUE, RETURN_TRUE, expr(7, 0, 2, 7, 0))]),
+    );
+    let frame = |tree| sims_formats::saved_objects::Frame {
+        stack_object: 0,
+        tree,
+        node: 0,
+        parameters: Vec::new().into(),
+        locals: Vec::new().into(),
+        primitive_state: 0,
+        code_owner_type: 1,
+    };
+    let widget = fx.world.objects.get_mut(&id).unwrap();
+    widget.stack.push(frame(u16::MAX));
+    widget.stack.push(frame(4301));
+    fx.world.frame_storage.remove(&id);
+    fx.add(
+        LAMP_FILE,
+        4096,
+        tree(vec![ins(49, RETURN_TRUE, RETURN_FALSE, [0; 8])]),
+    );
+    assert_eq!(fx.run_with(LAMP, 4096, id as i16, &[], BUDGET), Ok(true));
+    let widget = &fx.world.objects[&id];
+    assert_eq!(widget.countdown(), Some(0));
+    assert_eq!(widget.stack[1].parameters, [0]);
+}
+
 fn relationship(fx: &mut Fixture, opcode: u16, operands: [u8; 8]) -> Result<bool, sims_vm::Fault> {
     fx.add(
         LAMP_FILE,
