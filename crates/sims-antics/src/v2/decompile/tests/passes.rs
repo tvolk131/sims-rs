@@ -455,3 +455,46 @@ fn dedent_counts_characters() {
         vec!["a".to_owned(), " b".to_owned()]
     );
 }
+
+/// v2.26: a raw block naming `local[N]` that the lift's own spelling does not cover (a store
+/// to `stack.attr[N]`) gets the lint's spelling with the fix its build proved, which the lift
+/// writes; a block naming no `local[N]` is not this pass's.
+#[test]
+fn a_raw_local_block_with_an_object_cell_gets_the_lints_proven_spelling() {
+    let source = |raw: &str| {
+        format!(
+            "object \"Raw Local\" {{\n    guid: 0x7E26_0002;\n    price: 1;\n    #[bhav(id = 4300)]\n    fn probe(&mut self) {{\n        local[4] = 2;\n        {raw}\n    }}\n}}\n"
+        )
+    };
+    let text = source("raw { stack.attr[5] := local[4]; }");
+    assert_eq!(super::polish::raw_blocks_naming_local(&text), 1);
+    let found = crate::v2::lint::lint_v2_raw_local_blocks(&text, "probe.antics").unwrap();
+    let [finding] = &found[..] else {
+        panic!("{found:?}");
+    };
+    assert_eq!(finding.rule, crate::v2::lint::MANUAL_RAW_HAS_BUILTIN);
+    let fix = finding.fix.as_ref().expect("a proven fix");
+    assert_eq!(
+        fix.applicability,
+        crate::v2::lint::Applicability::MachineApplicable
+    );
+    let edits: Vec<&str> = fix.edits.iter().map(|e| e.replacement.as_str()).collect();
+    assert_eq!(edits, ["stack_obj.attr[5] = local[4];"]);
+    let spelled = crate::v2::lint::apply_fix_plan_raw(&text, &[fix])
+        .unwrap()
+        .source;
+    let bytes = |t: &str| {
+        crate::v2::compile_v2_source("probe.antics", t, &crate::v2::PackResolverConfig::default())
+            .unwrap()
+            .iff_bytes
+    };
+    assert_eq!(bytes(&spelled), bytes(&text));
+    // No `local[N]`: neither the gate nor the mode takes it.
+    let text = source("raw { stack.attr[5] := temp[0]; }");
+    assert_eq!(super::polish::raw_blocks_naming_local(&text), 0);
+    assert!(
+        crate::v2::lint::lint_v2_raw_local_blocks(&text, "probe.antics")
+            .unwrap()
+            .is_empty()
+    );
+}

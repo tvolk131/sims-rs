@@ -1062,6 +1062,14 @@ struct TreeLowerer<'a> {
     /// `.air` names of locals initialized directly to `self` (or `stack_obj` before the cursor
     /// moved) that restore `cursor_moved_here = false` when assigned back to `stack_obj`.
     saved_self_locals: BTreeSet<String>,
+    /// The saved-`self` local the statement being lowered sets itself (`let saved = self;`,
+    /// `saved = self;`): the one fact a statement may add for the code after it. A fact
+    /// added inside a nested body (a branch, a loop, a block) does not hold on every path past
+    /// it, so `lower_stmt` drops it there.
+    own_saved_self: Option<String>,
+    /// The saved-`self` facts dropped while lowering the current statement (on some path):
+    /// such a fact a nested body sets again still does not hold past the statement.
+    removed_saved_self: BTreeSet<String>,
     /// Set during `context = inherit` lowering when the tree mutates frame `me` or `stack_obj`.
     inherit_mutates_me: bool,
     inherit_mutates_stack_obj: bool,

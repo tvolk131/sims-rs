@@ -34,6 +34,11 @@ pub(super) const POLISH_CELL_BUILDS: usize = 8;
 /// v2 builtins with the same bytes ([`raw_builtin_spellings`]).
 pub(super) const POLISH_RAW_BUILDS: usize = 24;
 
+/// The most passes [`Model::polish_raw_builtins`] takes over the raw blocks naming `local[N]`
+/// that lint `manual_raw_has_builtin` spells: each pass's lint proves a bounded number of
+/// blocks, and the next pass reads the rest.
+pub(super) const POLISH_RAW_LOCAL_PASSES: usize = 8;
+
 /// The most builds [`Model::polish`] may take to find the `raw { }` blocks refused alone that
 /// it can write as builtins with `keep_layout` added to their tree's header.
 pub(super) const POLISH_LAYOUT_BUILDS: usize = 8;

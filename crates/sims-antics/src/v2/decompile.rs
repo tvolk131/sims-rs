@@ -143,8 +143,8 @@ use spelling::{
     POLISH_DISCARD_BUILDS, POLISH_ELSE_IF_BUILDS, POLISH_FRAME_BUILDS, POLISH_IF_LET_BUILDS,
     POLISH_IF_LET_CENSUS_BUILDS, POLISH_IF_LET_SHORT_BUILDS, POLISH_LAYOUT_BUILDS,
     POLISH_NAME_BUILDS, POLISH_RANDOM_BUILDS, POLISH_RANGE_LOOP_BUILDS, POLISH_RAW_BUILDS,
-    POLISH_TWIN_BUILDS, POLISH_WHILE_BUILDS, POLISH_ZERO_TEMP_BUILDS, SIZE_ALLOW, TokenOffsets,
-    apply_renames, code_words, loop_allows, match_spellings,
+    POLISH_RAW_LOCAL_PASSES, POLISH_TWIN_BUILDS, POLISH_WHILE_BUILDS, POLISH_ZERO_TEMP_BUILDS,
+    SIZE_ALLOW, TokenOffsets, apply_renames, code_words, loop_allows, match_spellings,
 };
 use strings::{
     STRING_TAGS, string_table_read, string_texts, strings_models, without_unused_operands,

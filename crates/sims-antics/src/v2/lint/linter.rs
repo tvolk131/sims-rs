@@ -98,6 +98,14 @@ impl FileLinter<'_> {
                     self.object = Some(o.name.clone());
                     self.object_template = o.from_template.as_ref().map(|(t, _)| t.clone());
                     self.foreign_template = foreign_template(file, o);
+                    // A template in another module may link one: unknown here, so assumed.
+                    self.object_semi_global = self.foreign_template
+                        || links_semi_global(&o.members)
+                        || o.from_template.as_ref().is_some_and(|(t, _)| {
+                            file.items.iter().any(|i| {
+                                matches!(i, V2Item::Template(d) if d.name == *t && links_semi_global(&d.members))
+                            })
+                        });
                     self.object_template_params = match &o.from_template {
                         None => Some(BTreeSet::new()),
                         Some((t, _)) => {
@@ -220,6 +228,7 @@ impl FileLinter<'_> {
                     self.object_template = None;
                     self.object_template_params = None;
                     self.object_template_states = None;
+                    self.object_semi_global = false;
                     self.foreign_template = false;
                     self.body_scope = None;
                     self.string_tables_by_name.clear();
@@ -530,7 +539,11 @@ impl FileLinter<'_> {
                         );
                     }
                 }
-                ObjectMember::Bcon(b) if !template && !self.symbols.bcon_by_number => {
+                // An object whose semi-global library runs as it may have any private entry read
+                // by number from that library, which this file cannot see.
+                ObjectMember::Bcon(b)
+                    if !template && !self.symbols.bcon_by_number && !self.object_semi_global =>
+                {
                     // `Table::entry` reads the table too (see `bcon_path_reads`): in this
                     // object's body, or in its template's unless this object declares a type
                     // of the table's name, which wins the path in the merged scope.
@@ -579,4 +592,17 @@ impl FileLinter<'_> {
             }
         }
     }
+}
+
+/// Whether `members` link a semi-global library (`semi_global: "..";`).
+fn links_semi_global(members: &[ObjectMember]) -> bool {
+    members.iter().any(|m| {
+        matches!(
+            m,
+            ObjectMember::Meta(crate::v2::ast::MetaField {
+                kind: crate::v2::ast::MetaFieldKind::SemiGlobal(_),
+                ..
+            })
+        )
+    })
 }

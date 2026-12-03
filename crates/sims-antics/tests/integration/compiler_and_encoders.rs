@@ -380,7 +380,7 @@ fn objd_objf_bcon_slot_and_iff_rsmp_roundtrip() {
     let bcon_bytes = encode_bcon(&bcon).unwrap();
     assert_eq!(constants(&bcon_bytes).unwrap(), vec![-100, 0, 42, 1000]);
 
-    for version in 4..=10u32 {
+    for version in 0..=10u32 {
         let slot = SlotChunk {
             id: 128,
             label: "Slots".into(),
@@ -402,6 +402,7 @@ fn objd_objf_bcon_slot_and_iff_rsmp_roundtrip() {
                 facing: 2,
                 resolution: 16,
             }],
+            dropped: Vec::new(),
             trailing: Vec::new(),
         };
         let slot_bytes = encode_slot(&slot).unwrap();

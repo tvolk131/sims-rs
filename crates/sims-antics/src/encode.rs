@@ -620,12 +620,31 @@ fn ttab_motive_words(
     })
 }
 
-/// Encodes a `SLOT` routing/container slot table chunk (versions `4..=10`).
+/// Encodes a `SLOT` routing/container slot table chunk (versions `0..=10`),
+/// in the layout 1.91's `0x46e0de` reads for the chunk's version.
+///
+/// A field the version does not store is left out, as the reader then
+/// gives it its default: before version 3 the standing, sitting and ground
+/// words and the flags, before version 4 the snap target, before version 5
+/// the proximities, the maximum size and the word after it, and so on. A
+/// version-0 entry stores its z as a 16-bit word, so a z that is not a whole
+/// number in `i16` range is refused. Version 2 writes [`SlotChunk::dropped`]
+/// after each kind (0 when it is empty).
 pub fn encode_slot(chunk: &SlotChunk) -> Result<Vec<u8>> {
-    if !(4..=10).contains(&chunk.version) {
+    if crate::lift::slot_stride(chunk.version).is_none() {
         return Err(Error::new(format!(
             "unsupported SLOT version {}",
             chunk.version
+        )));
+    }
+    if !chunk.dropped.is_empty()
+        && (chunk.version != 2 || chunk.dropped.len() != chunk.entries.len())
+    {
+        return Err(Error::new(format!(
+            "SLOT version {} has {} entries but {} dropped words (version 2 only, one per entry)",
+            chunk.version,
+            chunk.entries.len(),
+            chunk.dropped.len()
         )));
     }
     let count = u32::try_from(chunk.entries.len())
@@ -635,9 +654,32 @@ pub fn encode_slot(chunk: &SlotChunk) -> Result<Vec<u8>> {
     out.extend_from_slice(&chunk.version.to_le_bytes());
     out.extend_from_slice(b"TOLS");
     out.extend_from_slice(&count.to_le_bytes());
-    for slot in &chunk.entries {
+    for (i, slot) in chunk.entries.iter().enumerate() {
         if !slot.gradient.is_finite() || slot.offset.iter().any(|v| !v.is_finite()) {
             return Err(Error::new("SLOT contains non-finite float geometry"));
+        }
+        if chunk.version <= 2 {
+            // 0x46e0f4: x and y, then z (a word in version 0, `0x46e121`), then the kind.
+            let [x, y, z] = slot.offset;
+            out.extend_from_slice(&x.to_bits().to_le_bytes());
+            out.extend_from_slice(&y.to_bits().to_le_bytes());
+            if chunk.version == 0 {
+                let word = z as i16;
+                if f32::from(word).to_bits() != z.to_bits() {
+                    return Err(Error::new(format!(
+                        "SLOT version 0 stores z as a 16-bit word, and entry {i} has z {z}"
+                    )));
+                }
+                out.extend_from_slice(&word.to_le_bytes());
+            } else {
+                out.extend_from_slice(&z.to_bits().to_le_bytes());
+            }
+            out.extend_from_slice(&slot.kind.to_le_bytes());
+            if chunk.version == 2 {
+                let word = chunk.dropped.get(i).copied().unwrap_or(0);
+                out.extend_from_slice(&word.to_le_bytes());
+            }
+            continue;
         }
         out.extend_from_slice(&slot.kind.to_le_bytes());
         for coord in slot.offset {
@@ -647,7 +689,10 @@ pub fn encode_slot(chunk: &SlotChunk) -> Result<Vec<u8>> {
         out.extend_from_slice(&slot.sitting.to_le_bytes());
         out.extend_from_slice(&slot.ground.to_le_bytes());
         out.extend_from_slice(&slot.flags.to_le_bytes());
-        out.extend_from_slice(&slot.snap_target.to_le_bytes());
+        // 0x46e1c8: the snap target from version 4.
+        if chunk.version >= 4 {
+            out.extend_from_slice(&slot.snap_target.to_le_bytes());
+        }
         // 1.91 reads this group from version 5 (0x46e1da).
         if chunk.version >= 5 {
             for p in slot.proximity {

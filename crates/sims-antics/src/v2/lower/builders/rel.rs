@@ -273,6 +273,10 @@ impl<'a> TreeLowerer<'a> {
                     format!("Rel::legacy() param index {param_idx} out of range -128..=127"),
                 ));
             }
+            if !write {
+                // The read stores the value in the parameter word.
+                self.forget_saved_self(&format!("param[{param_idx}]"));
+            }
             let flags = extra_flags | i64::from(fail_if_missing) | if neighborhood { 2 } else { 0 };
             return Ok(format!(
                 "old_relationship(write: {write}, column: {column}, param: {param_idx}, dir: {dir}, flags: {flags})"
@@ -287,7 +291,10 @@ impl<'a> TreeLowerer<'a> {
             self.relationship_value_arg(&val_arg.value, true)?
         } else {
             let inner = require_mut_ref(val_arg, "Rel::get() / Rel::try_get()")?;
-            self.relationship_value_arg(inner, false)?
+            let value = self.relationship_value_arg(inner, false)?;
+            // The read stores the value there.
+            self.forget_saved_self(&value);
+            value
         };
         let mut parts = vec![
             format!("column: {column}"),

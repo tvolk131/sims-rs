@@ -27,6 +27,8 @@ impl<'a> TreeLowerer<'a> {
             cursor_moved_here: false,
             self_alias_locals: BTreeSet::new(),
             saved_self_locals: BTreeSet::new(),
+            own_saved_self: None,
+            removed_saved_self: BTreeSet::new(),
             inherit_mutates_me: false,
             inherit_mutates_stack_obj: false,
             has_self_obj_local,
@@ -599,12 +601,54 @@ impl<'a> TreeLowerer<'a> {
         }
     }
 
-    /// A primitive that writes the `.air` word `air_name` in place (`random(&mut x, n)`,
-    /// `inc_lt` / `dec_gt`) leaves it holding a number, not the saved entry `self`: drop the
-    /// saved-`self` fact as a non-restoring `x = ..;` does (only locals and frame words are ever
-    /// recorded, so removing any other word is a no-op).
+    /// A statement that writes the `.air` word `air_name` without restoring `self` into it (a
+    /// non-restoring `x = ..;`, a compound assignment, a write through a `&mut` parameter,
+    /// `random(&mut x, n)`, `inc_lt` / `dec_gt`) leaves it holding a number, not the saved
+    /// entry `self`: drop the saved-`self` fact. A `#[slot(N)]` local (`__slotN_<name>`) and
+    /// `local[N]` are one frame word, so a write through either spelling drops the fact for
+    /// both. Only locals and frame words are ever recorded, so any other word is a no-op.
     pub(super) fn forget_saved_self(&mut self, air_name: &str) {
-        self.saved_self_locals.remove(air_name);
+        let word = frame_local_word(air_name);
+        self.retain_saved_self(|saved| {
+            saved != air_name && (word.is_none() || frame_local_word(saved) != word)
+        });
+    }
+
+    /// Drops the saved-`self` facts `keep` refuses, noting each in `removed_saved_self` so the
+    /// enclosing statements know it was written on some path ([`Self::lower_stmt`]).
+    fn retain_saved_self(&mut self, keep: impl Fn(&str) -> bool) {
+        let removed: Vec<String> = self
+            .saved_self_locals
+            .iter()
+            .filter(|s| !keep(s))
+            .cloned()
+            .collect();
+        for name in removed {
+            self.saved_self_locals.remove(&name);
+            self.removed_saved_self.insert(name);
+        }
+    }
+
+    /// A `raw { }` block may write any word it names, so it drops the saved-`self` fact of
+    /// each saved local it writes, by `.air` name or by frame word (`local[N]`, `scope(25, N)`,
+    /// a `#[slot(N)]` name), and of every saved local when it may write a word it does not
+    /// name ([`raw_air_frame_writes`]).
+    pub(super) fn forget_saved_self_in_raw(&mut self, code: &str) {
+        let writes = raw_air_frame_writes(code);
+        if writes.any {
+            self.retain_saved_self(|_| false);
+            return;
+        }
+        let words: BTreeSet<u16> = writes
+            .words
+            .iter()
+            .copied()
+            .chain(writes.names.iter().filter_map(|n| frame_local_word(n)))
+            .collect();
+        self.retain_saved_self(|saved| {
+            !writes.names.contains(saved)
+                && frame_local_word(saved).is_none_or(|n| !words.contains(&n))
+        });
     }
 
     fn local_air_name_is_self_alias(&self, air_name: &str) -> bool {
@@ -1558,4 +1602,23 @@ pub(super) fn sim_person_word(name: &str) -> Option<EngineWord> {
         .iter()
         .find(|(n, _)| *n == name)
         .map(|&(_, w)| w)
+}
+
+/// The frame word `N` an `.air` operand names, written `local[N]`, `scope(25, N)` or as the
+/// `#[slot(N)]` local `__slotN_<name>`; `None` for any other operand.
+fn frame_local_word(air_name: &str) -> Option<u16> {
+    let digits = air_name
+        .strip_prefix("local[")
+        .and_then(|r| r.strip_suffix(']'))
+        .or_else(|| {
+            air_name
+                .strip_prefix("scope(25,")
+                .and_then(|r| r.strip_suffix(')'))
+                .map(str::trim)
+        })
+        .or_else(|| air_name.strip_prefix("__slot")?.split('_').next())?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
 }

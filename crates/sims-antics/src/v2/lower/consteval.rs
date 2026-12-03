@@ -555,6 +555,7 @@ impl<'a> TreeLowerer<'a> {
         let cursor_moved_here = self.cursor_moved_here;
         let mut self_alias_locals = self.self_alias_locals.clone();
         let mut saved_self_locals = self.saved_self_locals.clone();
+        let removed_saved_self = self.removed_saved_self.clone();
         let preexisting_air_names: BTreeSet<String> = if preserve_enclosing_jumps {
             self.var_scopes
                 .iter()
@@ -598,6 +599,8 @@ impl<'a> TreeLowerer<'a> {
         }
         self.checking_discarded -= 1;
         if !preserve_enclosing_jumps {
+            // Discarded code writes nothing.
+            self.removed_saved_self = removed_saved_self;
             for (frame, (bs, bc, cs, cc)) in self.cleanup_scopes.iter_mut().zip(saved_scope_jumps) {
                 frame.break_stack_obj_may_be_self = bs;
                 frame.break_cursor_moved_here = bc;

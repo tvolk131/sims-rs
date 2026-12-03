@@ -378,20 +378,28 @@ pub fn lift_string_table(
     })
 }
 
-/// Lifts a raw `SLOT` chunk payload into a [`SlotChunk`] IR.
+/// Lifts a raw `SLOT` chunk payload into a [`SlotChunk`] IR, any version
+/// [`Slots::parse`] reads (`0..=10`, 1.91's `0x46e0de`). Version 2 keeps the
+/// word it stores after each entry's kind, which 1.91 drops, so the chunk
+/// encodes back to its bytes.
 pub fn lift_slot(id: u16, label: &str, data: &[u8]) -> Result<SlotChunk> {
     let parsed = Slots::parse(data)?;
     let reserved = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
-    let stride = match parsed.version {
-        4 => 34usize,
-        5 | 6 => 54,
-        7 => 58,
-        8 => 62,
-        9 => 66,
-        10 => 70,
-        v => return Err(Error::new(format!("unsupported SLOT version {v}"))),
-    };
+    let stride = slot_stride(parsed.version)
+        .ok_or_else(|| Error::new(format!("unsupported SLOT version {}", parsed.version)))?;
     let consumed = 16 + parsed.entries.len() * stride;
+    let mut dropped = Vec::new();
+    if parsed.version == 2 {
+        dropped = (0..parsed.entries.len())
+            .map(|i| {
+                let at = 16 + i * stride + 14;
+                u16::from_le_bytes([data[at], data[at + 1]])
+            })
+            .collect();
+        if dropped.iter().all(|&w| w == 0) {
+            dropped.clear();
+        }
+    }
     let trailing = data.get(consumed..).unwrap_or(&[]).to_vec();
     Ok(SlotChunk {
         id,
@@ -399,7 +407,26 @@ pub fn lift_slot(id: u16, label: &str, data: &[u8]) -> Result<SlotChunk> {
         reserved,
         version: parsed.version,
         entries: parsed.entries,
+        dropped,
         trailing,
+    })
+}
+
+/// The bytes of one `SLOT` entry in `version` (1.91's `0x46e0de`), or
+/// `None` for a version it has no layout for here.
+pub(crate) fn slot_stride(version: u32) -> Option<usize> {
+    Some(match version {
+        0 => 12,
+        1 => 14,
+        2 => 16,
+        3 => 30,
+        4 => 34,
+        5 | 6 => 54,
+        7 => 58,
+        8 => 62,
+        9 => 66,
+        10 => 70,
+        _ => return None,
     })
 }
 

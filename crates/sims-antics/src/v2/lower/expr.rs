@@ -1456,6 +1456,10 @@ impl<'a> TreeLowerer<'a> {
         self.reject_read_only_sim_slot(place)?;
         self.check_place_mutable(place, out_arg.span, "write distance into 'self'")?;
         let mut lval = self.resolve_borrowed_lvalue(place)?;
+        if let LValue::Direct { air, .. } = &lval {
+            let air = air.clone();
+            self.forget_saved_self(&air);
+        }
         if !i16_like(lval.value_type()) {
             return Err(Error::at(
                 out_arg.span,
