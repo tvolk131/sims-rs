@@ -113,17 +113,7 @@ impl Assets {
             data.get(n * 2..n * 2 + 2)
                 .map_or(0, |b| i16::from_le_bytes([b[0], b[1]]))
         };
-        let slots = iff
-            .get(b"SLOT", word(20) as u16)
-            .and_then(|c| Slots::parse(iff.data(c)).ok())
-            .map(|s| {
-                s.entries
-                    .iter()
-                    .filter(|e| e.kind == 0)
-                    .map(|e| [e.offset[0], e.offset[1], slot_height(e.height, e.offset[2])])
-                    .collect()
-            })
-            .unwrap_or_default();
+        let slots = container_slots(iff, word(20));
         let shadow = shadow_code(iff, &word);
         let master_word_69 = master_word(iff, &word, LIT_AT_BRIGHTEST);
         Some(Definition {

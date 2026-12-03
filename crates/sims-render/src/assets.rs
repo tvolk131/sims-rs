@@ -43,9 +43,9 @@ pub(crate) mod tests;
 mod walls;
 
 use decode::{
-    ANIMATED, GROUP, GROUP_PLACE, LIT_AT_BRIGHTEST, SHADOW_STRENGTH, decode_spr2_with_cache,
-    drawn_mask, four, legacy_palette, legacy_spr_frame_left, load_group_cached, master_word,
-    shadow_code, tile_mask,
+    ANIMATED, GROUP, GROUP_PLACE, LIT_AT_BRIGHTEST, SHADOW_STRENGTH, container_slots,
+    decode_spr2_with_cache, drawn_mask, four, legacy_palette, legacy_spr_frame_left,
+    load_group_cached, master_word, shadow_code, tile_mask,
 };
 pub use decode::{definition_shadow_code, slot_height};
 pub use floors_and_pools::shadow_mask_in;
