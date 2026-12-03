@@ -952,16 +952,20 @@ impl Game {
                         self.world_sound_rev = self.world_sound_rev.wrapping_add(1);
                         self.wall_cursor = Some(cur);
                     }
-                    let computed = sims_vm::plan_wall_drag_in_view(
+                    // With the definitions, so a sold door's or window's
+                    // tile with no wall style keeps its wall in the
+                    // preview and the price (`0x463564`).
+                    let computed = sims_vm::plan_wall_drag_with_definitions(
                         self.lot.world(),
-                        Some(self.lot.catalog()),
+                        self.lot.catalog(),
+                        self.lot.program(),
                         [*start_corner, *end_corner],
                         level,
                         *style,
                         *mode,
                         &prices,
                         // Co-op peers plan their wall edits in rotation 0
-                        // (`plan_wall_drag_with_catalog`), so the preview
+                        // (`plan_wall_drag_with_definitions`), so the preview
                         // does too.
                         if self.coop.is_active() {
                             0

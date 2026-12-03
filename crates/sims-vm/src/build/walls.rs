@@ -53,10 +53,74 @@ pub fn plan_wall_drag_with_catalog(
 /// [`plan_wall_drag_with_catalog`] in view rotation `view_rotation` (0 to
 /// 3), which picks the tile the wall tool finds a sold door or window on
 /// (`0x496fcc`).
+///
+/// Without the definitions a sold door's or window's take-off gives every
+/// wall it stands against plain style 1 back, even a tile's whose
+/// definition word 46 is 0 ([`plan_wall_drag_with_definitions`]).
 #[allow(clippy::too_many_arguments)]
 pub fn plan_wall_drag_in_view(
     world: &World,
     catalog: Option<&Catalog>,
+    corners: [[i32; 2]; 2],
+    level: u8,
+    style: WallStyle,
+    mode: WallDragMode,
+    prices: &BuildPrices,
+    view_rotation: u8,
+) -> WallPlan {
+    let definitions = Definitions {
+        catalog,
+        program: None,
+    };
+    plan(
+        world,
+        definitions,
+        corners,
+        level,
+        style,
+        mode,
+        prices,
+        view_rotation,
+    )
+}
+
+/// [`plan_wall_drag_in_view`] reading the definitions of the doors and
+/// windows the drag sells from `program`: a sold group's take-off skips a
+/// tile whose definition word 46 is 0 (`0x463564`), so the preview keeps
+/// that tile's wall style, and a later segment of the drag is priced from
+/// the style the live take-off leaves (`0x495f41`).
+#[allow(clippy::too_many_arguments)]
+pub fn plan_wall_drag_with_definitions(
+    world: &World,
+    catalog: &Catalog,
+    program: &Program,
+    corners: [[i32; 2]; 2],
+    level: u8,
+    style: WallStyle,
+    mode: WallDragMode,
+    prices: &BuildPrices,
+    view_rotation: u8,
+) -> WallPlan {
+    let definitions = Definitions {
+        catalog: Some(catalog),
+        program: Some(program),
+    };
+    plan(
+        world,
+        definitions,
+        corners,
+        level,
+        style,
+        mode,
+        prices,
+        view_rotation,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plan(
+    world: &World,
+    definitions: Definitions<'_>,
     [start_corner, end_corner]: [[i32; 2]; 2],
     level: u8,
     style: WallStyle,
@@ -64,6 +128,7 @@ pub fn plan_wall_drag_in_view(
     prices: &BuildPrices,
     view_rotation: u8,
 ) -> WallPlan {
+    let catalog = definitions.catalog;
     let view_rotation = view_rotation & 3;
     let active = usize::try_from(world.size).unwrap_or(0);
     let empty = WallPlan {
@@ -178,7 +243,13 @@ pub fn plan_wall_drag_in_view(
             {
                 removed.push(portal);
                 sold_segments.push((seg.tile, seg.bit));
-                crate::placement::plan_portal_take_off(world, &mut walls_buf, level, portal);
+                crate::placement::plan_portal_take_off(
+                    world,
+                    definitions,
+                    &mut walls_buf,
+                    level,
+                    portal,
+                );
                 cell = ExpandedWall::get(&walls_buf, active, x, y);
             }
             // `0x4961f3`: the segment's own refund truncates
@@ -301,7 +372,13 @@ pub fn plan_wall_drag_in_view(
                 // styled.
                 removed.push(portal);
                 sold_segments.push((seg.tile, seg.bit));
-                crate::placement::plan_portal_take_off(world, &mut walls_buf, level, portal);
+                crate::placement::plan_portal_take_off(
+                    world,
+                    definitions,
+                    &mut walls_buf,
+                    level,
+                    portal,
+                );
                 any_change = true;
                 continue;
             }

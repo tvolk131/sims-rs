@@ -14,6 +14,11 @@ pub enum Input {
     /// except to hour 0: at midnight the clock's signal is the day's
     /// (0xdc, `0x46d3fe`), whose case sends nothing.
     Hour(u32),
+    /// The clock was set to this hour at minute 0 (0x46d86f, the hour
+    /// cheat 0x4f91ba): the setter raises the minute's signal (0x46d87a)
+    /// whatever the hour was, so kind 33 runs even to the hour already
+    /// shown and to 00:00, unlike [`Input::Hour`]'s rollover.
+    ClockSet(u32),
     /// The ambience's camera value (see the module documentation).
     View(i32),
     /// The game's speed (global 16). The mixer sets the scripts' speed
@@ -428,7 +433,8 @@ impl Mixer {
         let event = match &input {
             Input::Events(events) => !events.is_empty(),
             Input::Hour(hour) => self.hour != u32::MAX && self.hour != *hour && *hour != 0,
-            Input::Camera
+            Input::ClockSet(_)
+            | Input::Camera
             | Input::Active(_)
             | Input::FxVolume(_)
             | Input::MusicVolume(_)
@@ -517,6 +523,14 @@ impl Mixer {
                 if self.music.is_playing() {
                     self.player.stop_main_music();
                 }
+            }
+            Input::ClockSet(hour) => {
+                self.hour = hour;
+                if self.ambience_active {
+                    self.ambience.set_hour((hour % 24) as u8);
+                }
+                self.player
+                    .camera_moved(self.view, self.hour, &*self.sources);
             }
             Input::Hour(hour) => {
                 let changed = self.hour != u32::MAX && self.hour != hour && hour != 0;

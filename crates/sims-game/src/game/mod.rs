@@ -474,6 +474,9 @@ pub struct Game {
     /// dismissed by Generic Sims Call 3 (`UiEffectEvent::DismissTravelSplash`,
     /// `0x44fb41` → `0x4fc3ca`) or safe fallback guards.
     travel_splash: Option<TravelSplashState>,
+    /// Whether the clock was set since the sound feed last looked
+    /// ([`Game::take_clock_set`]).
+    clock_set: bool,
     /// Dynamically loaded `UIGraphics` splash bitmap art for `travel_splash`.
     travel_splash_art: Option<Art>,
     /// Neighborhood / destination lot metadata passed by `NeighborhoodShell`

@@ -667,7 +667,9 @@ impl Game {
     /// Applies an offline focus pause if an unfocused co-op startup failed/was
     /// cancelled or an unfocused co-op session exited back to offline Live mode
     /// with **Sim In Background** off, saving the prior offline pause state so
-    /// [`crate::sound::Feed::set_focused`] restores it on refocus.
+    /// [`crate::sound::Feed::set_focused`] restores it on refocus. Like
+    /// [`Self::set_paused_for_focus`], nothing pauses while the travel
+    /// picture is up (0x46d813), and nothing is deferred.
     pub(crate) fn reconcile_offline_blur_fallback(&mut self) {
         if !self.coop.take_pending_offline_focus_pause() {
             return;
@@ -675,6 +677,7 @@ impl Game {
         if self.coop.is_active_or_starting()
             || self.mode() != Mode::Live
             || self.options().play.sim_in_background
+            || self.travel_splash.is_some()
         {
             return;
         }

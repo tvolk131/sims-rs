@@ -219,6 +219,31 @@ fn the_event_owners_icon_shows_with_an_owner_gives_way_to_its_dialog_and_takes_p
     assert_eq!(game.canvas.color, before);
 }
 
+/// Losing focus asks the panel to pause (0x4f7655 → 0x4cee4a), which it
+/// applies through 0x46d813: no pause while the travel picture is up
+/// (`[[0x6f2a58]+0x7c]`), and nothing deferred to when it goes.
+#[test]
+fn losing_focus_under_a_travel_splash_does_not_pause() {
+    use sims_ui::loading::TravelSplashKind;
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let open = || {
+        let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open");
+        game.resize([800, 600]);
+        game
+    };
+    let mut game = open();
+    game.show_travel_splash(TravelSplashKind::TaxiDistrict);
+    assert!(!game.paused());
+    let _ = game.set_paused_for_focus(true);
+    assert!(!game.paused(), "the splash refuses the focus pause");
+    let _ = game.set_paused_for_focus(false);
+    assert!(!game.paused());
+    // Without the splash the same request pauses.
+    let mut game = open();
+    let _ = game.set_paused_for_focus(true);
+    assert!(game.paused());
+}
+
 #[test]
 fn travel_splash_renders_blocks_input_dismisses_on_call3_and_has_safe_fallbacks() {
     use sims_ui::loading::{TravelSplashKind, art_id};

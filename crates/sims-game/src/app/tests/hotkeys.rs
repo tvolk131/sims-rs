@@ -381,13 +381,15 @@ fn native_lot_hotkey_table_matches_sims_1_91() {
         classify_lot_hotkey(&ch(">"), unid, false, true, false, false),
         Some(LotHotkey::RotateHeldOrCamera(true))
     );
+    // The lot's character handler does not rotate on `[` or `]`
+    // (0x4d0ef0: they fall through to 0x5dd809).
     assert_eq!(
         classify_lot_hotkey(&ch("["), unid, false, false, false, false),
-        Some(LotHotkey::RotateHeldOrCamera(false))
+        None
     );
     assert_eq!(
         classify_lot_hotkey(&ch("]"), unid, false, false, false, false),
-        Some(LotHotkey::RotateHeldOrCamera(true))
+        None
     );
     assert_eq!(
         classify_lot_hotkey(&ch("/"), unid, false, false, false, false),

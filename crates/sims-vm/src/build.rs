@@ -12,11 +12,12 @@
 //! accounting (`0x46d91c` category 7), and Build Mode Undo/Redo (`0x4932fa`,
 //! `0x493338`).
 
+use crate::Program;
 use crate::boot::{HistoryKind, Lot, OrderError};
 use crate::buy::{BuyActionKind, BuyPurchase, available_funds};
 use crate::fault::{Fault, Trap};
 use crate::interpreter::{Interpreter, Stream};
-use crate::placement::{Place, on_lot};
+use crate::placement::{Definitions, Place, on_lot};
 use crate::primitives::budget::spend;
 use sims_content::Catalog;
 use sims_formats::lot::{Array, HouseView};
@@ -88,7 +89,10 @@ pub use types::{
 };
 use wallpaper::{diagonal_side_to_triangle, diagonal_triangle_to_side};
 pub use wallpaper::{plan_wallpaper_edit, room_wallpaper_faces};
-pub use walls::{plan_wall_drag, plan_wall_drag_in_view, plan_wall_drag_with_catalog};
+pub use walls::{
+    plan_wall_drag, plan_wall_drag_in_view, plan_wall_drag_with_catalog,
+    plan_wall_drag_with_definitions,
+};
 pub use water::plan_water_edit;
 use water::{
     recompute_water_pool_masks_around, tile_supports_water_paint, tile_supports_water_remove,

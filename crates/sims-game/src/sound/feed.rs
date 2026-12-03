@@ -417,9 +417,14 @@ impl Feed {
             send(voice_input);
         }
         let now = (game.hour(), game.ambience_view());
-        if self.heard != Some(now) {
+        let set = game.take_clock_set();
+        if set || self.heard != Some(now) {
             send(Input::View(now.1));
-            send(Input::Hour(now.0));
+            send(if set {
+                Input::ClockSet(now.0)
+            } else {
+                Input::Hour(now.0)
+            });
             self.heard = Some(now);
         }
         let shot = game.shot();
@@ -559,9 +564,14 @@ impl Feed {
             send(voice_input);
         }
         let now = (game.hour(), game.ambience_view());
-        if self.heard != Some(now) {
+        let set = game.take_clock_set();
+        if set || self.heard != Some(now) {
             send(Input::View(now.1));
-            send(Input::Hour(now.0));
+            send(if set {
+                Input::ClockSet(now.0)
+            } else {
+                Input::Hour(now.0)
+            });
             self.heard = Some(now);
         }
         // Kind 33, after the sources and the view the moved camera shows.

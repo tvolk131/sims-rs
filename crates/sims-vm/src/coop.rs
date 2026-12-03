@@ -49,7 +49,7 @@ use crate::boot::{AnswerError, Frames, Lot, Menu, OrderError, SpecialPanelAnswer
 use crate::build::{
     BuildPrices, FloorDragMode, SPLIT_FLOOR_ID, WALL_ASCENDING, WALL_DESCENDING, WALL_EAST,
     WALL_NORTH, WALL_SOUTH, WALL_WEST, WallDragMode, WallFace, WallStyle, WallpaperDragMode,
-    is_buildable_tile, plan_floor_edit, plan_wall_drag_with_catalog, plan_wallpaper_edit,
+    is_buildable_tile, plan_floor_edit, plan_wall_drag_with_definitions, plan_wallpaper_edit,
 };
 use crate::buy::{BuyPurchase, snap_to_tile_centre};
 use crate::dialog_non_modal::NonModalAnswerError;

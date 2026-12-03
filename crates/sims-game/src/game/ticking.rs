@@ -455,13 +455,21 @@ impl Game {
     /// returns only the `0x4b1bda` refresh sounds emitted by this call without
     /// pulling already-queued post-boundary sounds out of [`Game::sounds`] into
     /// [`Game::pre_pause_audio`].
+    ///
+    /// The panel applies the request through 0x46d813 (0x4ce5b8), which
+    /// pauses only while no travel picture is up (`[[0x6f2a58]+0x7c]`);
+    /// otherwise nothing is paused and nothing is deferred, though the
+    /// request's people refresh still runs (0x4cee4a → 0x4b1bda). The
+    /// unpause (0x46d83a) has no such guard.
     pub(crate) fn set_paused_for_focus(&mut self, paused: bool) -> (bool, Vec<SoundEvent>) {
         debug_assert!(!self.coop.is_active_or_starting());
         let live = self.mode() == sims_ui::command::Mode::Live;
         let before = self.paused();
         let mut refreshed = false;
         let mut refresh_sounds = Vec::new();
-        let result = if paused {
+        let result = if paused && self.travel_splash.is_some() {
+            Ok(())
+        } else if paused {
             self.lot.pause().map(|_| ())
         } else {
             self.lot.unpause().map(|was_paused| {

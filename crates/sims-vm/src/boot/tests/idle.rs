@@ -285,3 +285,22 @@ fn a_frame_list_keeps_every_repeating_schedule() {
     let drawn: Vec<u32> = (0..=10).filter(|&t| frames.after(t)).collect();
     assert_eq!(drawn, [0, 1, 2, 4, 6, 7, 8, 10]);
 }
+
+/// `0x46ceb9`: every house the game builds gets a new simulator whose
+/// init zeroes global 25 (`0x46cf37`), and the load keeps that 0, so the
+/// next lot's load is given 0 whatever the lot left held. Free will, the
+/// game's option, is carried.
+#[test]
+fn the_next_lot_loads_global_25_at_zero_and_keeps_free_will() {
+    let mut world = World::empty();
+    world.globals[25] = 7;
+    world.globals[30] = 0;
+    let left = lot(world, true, Frames::parse("none").unwrap());
+    let context = crate::travel::HeldGame::of(&left).context();
+    assert_eq!(context.global25, 0);
+    assert_eq!(context.free_will, 0);
+    assert_eq!(
+        context.global25,
+        sims_sim::load::Context::COMPLETE_COLLECTION.global25
+    );
+}

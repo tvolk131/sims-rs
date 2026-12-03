@@ -888,6 +888,150 @@ fn a_wall_sale_keeps_the_wall_of_a_tile_without_a_style() {
     assert_eq!(west_and_north_styles(&world, 3, 4)[0], Some(3));
 }
 
+/// A side of a word-46 = 0 tile with no wall but a style left behind: a
+/// drag that sells the group through another segment and then builds that
+/// side gives the new wall the drag's style, which the commit keeps (no
+/// take-off writes a style where there is no wall, so the commit's
+/// correction never reaches it).
+#[test]
+fn a_wall_the_drag_builds_on_a_tile_without_a_style_keeps_the_drags_style() {
+    let (program, catalog) = interpreter_with(|library| {
+        library.definitions.get_mut(&2).unwrap()[46] = 0;
+    });
+    let interp = Interpreter::new(&program, &catalog, Stream::Global);
+    let (mut world, prices) = wide_portal_window();
+    // Tile (3, 4) loses its west wall but keeps the style (cells are 14
+    // bytes on a 64-wide grid, the segment bits first).
+    world.arrays.get_mut(&WALLS[0]).unwrap().data[(3 * 64 + 4) * 14] &= !sims_vm::WALL_WEST;
+    assert_eq!(west_and_north_styles(&world, 3, 4)[0], Some(3));
+    let plan = plan_wall_drag(
+        &world,
+        [3, 3],
+        [3, 5],
+        1,
+        WallStyle::Standard,
+        WallDragMode::Build,
+        &prices,
+    );
+    assert_eq!(plan.removed_objects, vec![104]);
+    let mut previewed = world.clone();
+    sims_vm::preview_wall_on_world(&mut previewed, &plan);
+    assert_eq!(west_and_north_styles(&previewed, 3, 4)[0], Some(1));
+    interp
+        .build_commit_wall(&mut world, &plan)
+        .unwrap()
+        .expect("the wall tool sells it");
+    assert!(standing(&world, 104).is_none());
+    assert_eq!(west_and_north_styles(&world, 3, 4)[0], Some(1));
+    assert_eq!(west_and_north_styles(&world, 3, 3)[0], Some(3));
+}
+
+/// With the definitions the plan reads word 46 as the take-off does
+/// (`0x463564`): the preview keeps the wall of a window tile without a
+/// style, and the commit leaves the same walls.
+#[test]
+fn a_wall_plan_with_the_definitions_keeps_the_wall_of_a_tile_without_a_style() {
+    let (program, catalog) = interpreter_with(|library| {
+        library.definitions.get_mut(&2).unwrap()[46] = 0;
+    });
+    let interp = Interpreter::new(&program, &catalog, Stream::Global);
+    let (mut world, prices) = wide_portal_window();
+    let plan = sims_vm::plan_wall_drag_with_definitions(
+        &world,
+        &catalog,
+        &program,
+        [[3, 3], [3, 4]],
+        1,
+        WallStyle::Standard,
+        WallDragMode::Build,
+        &prices,
+        0,
+    );
+    assert_eq!(plan.removed_objects, vec![104]);
+    let mut previewed = world.clone();
+    sims_vm::preview_wall_on_world(&mut previewed, &plan);
+    assert_eq!(west_and_north_styles(&previewed, 3, 3)[0], Some(3));
+    assert_eq!(west_and_north_styles(&previewed, 3, 4)[0], Some(3));
+    interp
+        .build_commit_wall(&mut world, &plan)
+        .unwrap()
+        .expect("the wall tool sells it");
+    assert!(standing(&world, 104).is_none());
+    assert_eq!(west_and_north_styles(&world, 3, 3)[0], Some(3));
+    assert_eq!(west_and_north_styles(&world, 3, 4)[0], Some(3));
+}
+
+/// A later span of a demolition is priced from its cell read afresh
+/// (`0x495f41`) after the sale's take-off. With the definitions the plan
+/// knows the take-off left a word-46 = 0 tile's door style there, which
+/// prices nothing (`0x6e5838`); without them it prices a plain wall. The
+/// commit leaves the walls the preview shows, demolished sides' style
+/// bytes included.
+#[test]
+fn a_wall_plan_with_the_definitions_prices_a_later_span_by_the_wall_the_take_off_left() {
+    let (program, catalog) = interpreter_with(|library| {
+        library.definitions.get_mut(&2).unwrap()[46] = 0;
+    });
+    let interp = Interpreter::new(&program, &catalog, Stream::Global);
+    let (mut world, prices) = wide_portal_window();
+    for id in [104, 105] {
+        world.objects.get_mut(&id).unwrap().data[43] = 0x000a;
+    }
+    let without = plan_wall_drag(
+        &world,
+        [3, 3],
+        [3, 5],
+        1,
+        WallStyle::Standard,
+        WallDragMode::Demolish,
+        &prices,
+    );
+    assert_eq!(without.net_cost, -sims_vm::wall_segment_refund(7));
+    let with = sims_vm::plan_wall_drag_with_definitions(
+        &world,
+        &catalog,
+        &program,
+        [[3, 3], [3, 5]],
+        1,
+        WallStyle::Standard,
+        WallDragMode::Demolish,
+        &prices,
+        0,
+    );
+    assert!(with.valid);
+    assert_eq!(with.removed_objects, vec![104]);
+    assert_eq!(with.net_cost, 0);
+    let mut previewed = world.clone();
+    sims_vm::preview_wall_on_world(&mut previewed, &with);
+    // The plan without the definitions commits to the same walls: the
+    // commit corrects its take-off, demolished sides too.
+    let mut corrected = world.clone();
+    interp
+        .build_commit_wall(&mut corrected, &without)
+        .unwrap()
+        .expect("the wall tool sells it");
+    interp
+        .build_commit_wall(&mut world, &with)
+        .unwrap()
+        .expect("the wall tool sells it");
+    assert!(standing(&world, 104).is_none());
+    for y in 3..=5 {
+        assert_eq!(
+            west_and_north_styles(&world, 3, y),
+            west_and_north_styles(&previewed, 3, y),
+            "tile (3, {y})"
+        );
+    }
+    assert_eq!(
+        world.arrays[&WALLS[0]].data,
+        previewed.arrays[&WALLS[0]].data
+    );
+    assert_eq!(
+        corrected.arrays[&WALLS[0]].data,
+        world.arrays[&WALLS[0]].data
+    );
+}
+
 /// The plan gives the walls of a group's tiles back only for a group: a
 /// portal of one tile is not made as a portal group (`0x440a91`), and its
 /// take-off, an object's (`0x433125`), gives no wall back.

@@ -93,8 +93,6 @@ pub struct HeldGame {
     action_serial: i32,
     instance_types: BTreeSet<u32>,
     type_attributes: sims_sim::CowBox<Vec<sims_sim::TypeAttributes>>,
-    /// Global 25, which a load keeps from before it (0x46cfb3).
-    global25: i16,
     /// Global 30: free will, the game's option, which a load sets again.
     free_will: u8,
 }
@@ -109,16 +107,16 @@ impl HeldGame {
             action_serial: world.action_serial,
             instance_types: instance_types(world),
             type_attributes: world.type_attributes.clone(),
-            global25: world.globals[25],
             free_will: world.globals[30] as u8,
         }
     }
 
-    /// What the game gives the load (0x46cfb3): global 25 and free will
-    /// as the game holds them, not as a fresh game has them.
+    /// What the game gives the load (0x46cfb3): free will as the game
+    /// holds it. Global 25 is 0, as a fresh game has it: every house the
+    /// game builds, the next lot's included, gets a new simulator whose
+    /// init (0x46ceb9) zeroes it (0x46cf37), and the load keeps that 0.
     pub(crate) fn context(&self) -> Context {
         Context {
-            global25: self.global25,
             free_will: self.free_will,
             ..Context::COMPLETE_COLLECTION
         }

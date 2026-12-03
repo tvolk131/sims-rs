@@ -655,8 +655,12 @@ pub(super) fn classify_lot_hotkey(
             " " => (!repeat).then_some(LotHotkey::NextSim),
             "+" | "=" => Some(LotHotkey::Move(Move::ZoomIn)),
             "-" | "_" => Some(LotHotkey::Move(Move::ZoomOut)),
-            "," | "<" | "[" => Some(LotHotkey::RotateHeldOrCamera(false)),
-            "." | ">" | "]" => Some(LotHotkey::RotateHeldOrCamera(true)),
+            // 0x4d0fd7..0x4d100f: only these rotate. `[` and `]` fall
+            // through to the default handler (0x5dd809); the remap table
+            // before the switch (`[this+0x11d0]`, built by 0x4d0aae) maps
+            // only a localized keyboard's letters.
+            "," | "<" => Some(LotHotkey::RotateHeldOrCamera(false)),
+            "." | ">" => Some(LotHotkey::RotateHeldOrCamera(true)),
             "/" | "?" => Some(LotHotkey::CycleHeldSlot),
             "c" | "C" => (!repeat).then_some(LotHotkey::Photo),
             "z" | "Z" => Some(LotHotkey::CatalogPage(-1)),
