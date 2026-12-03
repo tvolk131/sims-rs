@@ -1,6 +1,7 @@
 //! Loading the library, and its room, autonomy and score-curve tuning.
 
 use super::*;
+use sims_formats::execution::Slot;
 
 /// Loads one index resource as a code library exactly as [`Program::link_with_pool`]
 /// does, so a caller can tell whether the VM would accept it (a failure here fails the
@@ -84,10 +85,10 @@ pub(super) fn load_library_with_pool(
                 library.interactions.insert(chunk.id, table);
             }
             b"SLOT" => {
-                let slots = Slots::parse(data).map_err(|e| format("SLOT", chunk.id, e))?;
-                let count = slots.entries.iter().filter(|s| s.kind == 0).count();
+                let slots = read_slots(data).map_err(|e| format("SLOT", chunk.id, e))?;
+                let count = slots.iter().filter(|s| s.kind == 0).count();
                 library.containers.insert(chunk.id, count);
-                library.slots.insert(chunk.id, slots.entries);
+                library.slots.insert(chunk.id, slots);
             }
             _ => {}
         }
@@ -205,6 +206,65 @@ pub(super) fn load_library_with_pool(
     }
     library.cached_tuning = Some(build_library_tuning_cache(&library, is_global));
     Ok(library)
+}
+
+/// A SLOT chunk's entries as 1.91 loads them (`0x46e2d1` → `0x46e0de`):
+/// parsed, then each turned by [`as_loaded`] for the chunk's version.
+pub(super) fn read_slots(data: &[u8]) -> sims_formats::Result<Vec<Slot>> {
+    let mut slots = Slots::parse(data)?;
+    for entry in &mut slots.entries {
+        as_loaded(slots.version, entry);
+    }
+    Ok(slots.entries)
+}
+
+/// The gradient an entry starts with before 1.91's SLOT reader runs:
+/// 0.1875, from the slot record's default constructor (`0x46dd5c`, copied
+/// at `0x46e0bc`).
+const DEFAULT_GRADIENT: f32 = 0.1875;
+
+/// Turns one entry of a SLOT chunk of `version`, as `sims_formats` reads
+/// it (stored units, the port's defaults for fields the version does not
+/// store), into the entry 1.91's reader (`0x46e0de`) leaves in memory:
+///
+/// - Before version 5, the entry keeps its constructor's proximities 16
+///   (`0x46dd7f..0x46dd85`, copied at `0x46e0aa..0x46e0b9`) and maximum
+///   size 0 (`0x46e0d0`).
+/// - Before version 7, it keeps the constructor's gradient,
+///   [`DEFAULT_GRADIENT`].
+/// - Before version 9, the facing comes from the flags (`0x46e254`): bit
+///   `0x200` gives -3, or else bit `0x400` gives -1, and only the bit taken
+///   is cleared (`0x46e263`, `0x46e271`). With neither, the facing stays
+///   the constructor's -2 (`0x46dd78`), as `sims_formats` reads it.
+/// - Before version 10, the proximities are shifted left by 4 and the
+///   gradient is multiplied by 0.0625 (`[0x667278]`, `0x46e28b..0x46e2af`).
+///   The resolution stays the constructor's 16 (`0x46dd88`), as
+///   `sims_formats` reads it.
+///
+/// The height (version 8) and the word after the maximum size (version 5)
+/// start at 0 in both. Version 10 needs no change.
+pub(super) fn as_loaded(version: u32, slot: &mut Slot) {
+    if version < 5 {
+        slot.proximity = [16; 3];
+        slot.max_size = 0;
+    }
+    if version < 7 {
+        slot.gradient = DEFAULT_GRADIENT;
+    }
+    if version < 9 {
+        if slot.flags & 0x200 != 0 {
+            slot.facing = -3;
+            slot.flags &= !0x200;
+        } else if slot.flags & 0x400 != 0 {
+            slot.facing = -1;
+            slot.flags &= !0x400;
+        }
+    }
+    if version < 10 {
+        // `shl eax, 4`: the bits shifted out are lost.
+        slot.proximity = slot.proximity.map(|p| p.wrapping_shl(4));
+        slot.gradient *= 0.0625;
+    }
 }
 
 pub(super) fn compute_room_tuning(library: Option<&Library>) -> Tuning {

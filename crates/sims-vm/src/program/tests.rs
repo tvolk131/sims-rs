@@ -1,5 +1,6 @@
 //! The program tests.
 
+use super::loading::read_slots;
 use super::{
     DEFINITION_WORDS, Library, LibraryData, Program, definition_words, loaded_order, string_table,
 };
@@ -172,4 +173,136 @@ fn a_definition_whose_word_20_is_0_has_no_slots() {
         Some(2)
     );
     assert!(program.routing_slot(1, 2, 2).is_none());
+}
+
+/// One SLOT chunk of `version` (4 onward) holding `entries`, laid out as
+/// 1.91's reader takes it (`0x46e180`, snap target from 4): kind, offset, standing,
+/// sitting, ground, flags and snap target, then what the version adds
+/// (proximities, maximum size and the word after it from 5, gradient from
+/// 7, height from 8, facing from 9, resolution from 10).
+fn slot_chunk_bytes(version: u32, entries: &[Slot]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend(0u32.to_le_bytes());
+    out.extend(version.to_le_bytes());
+    out.extend(b"TOLS");
+    out.extend((entries.len() as u32).to_le_bytes());
+    for entry in entries {
+        out.extend(entry.kind.to_le_bytes());
+        for n in entry.offset {
+            out.extend(n.to_le_bytes());
+        }
+        for n in [entry.standing, entry.sitting, entry.ground] {
+            out.extend(n.to_le_bytes());
+        }
+        out.extend(entry.flags.to_le_bytes());
+        out.extend(entry.snap_target.to_le_bytes());
+        if version >= 5 {
+            for n in entry.proximity {
+                out.extend(n.to_le_bytes());
+            }
+            out.extend(entry.max_size.to_le_bytes());
+            out.extend(entry.unknown.to_le_bytes());
+        }
+        if version >= 7 {
+            out.extend(entry.gradient.to_le_bytes());
+        }
+        if version >= 8 {
+            out.extend(entry.height.to_le_bytes());
+        }
+        if version >= 9 {
+            out.extend(entry.facing.to_le_bytes());
+        }
+        if version >= 10 {
+            out.extend(entry.resolution.to_le_bytes());
+        }
+    }
+    out
+}
+
+/// A routing entry with every field set, flags `flags`.
+fn stored_slot(flags: u32) -> Slot {
+    Slot {
+        kind: 3,
+        offset: [1.5, -2.0, 0.25],
+        standing: 1,
+        sitting: 2,
+        ground: 3,
+        flags,
+        snap_target: 4,
+        // The third proximity loses its top bits to the shift.
+        proximity: [1, 2, 0x1800_0001],
+        max_size: 7,
+        unknown: 6,
+        gradient: 0.5,
+        height: 5,
+        facing: 2,
+        resolution: 8,
+    }
+}
+
+/// 1.91's SLOT reader (`0x46e0de`) converts entries older than version 10
+/// as it loads them, and `read_slots` (the library's SLOT load) does the
+/// same: before 5 the constructor's proximities 16 and maximum size 0;
+/// before 7 its gradient 0.1875; before 9 the facing from flag `0x200`
+/// (-3) or else `0x400` (-1), clearing only the bit taken; before 10 the
+/// proximities shifted left by 4 and the gradient times 0.0625. Version
+/// 10 reads as stored. The other fields are as stored throughout.
+#[test]
+fn slot_entries_older_than_version_10_load_as_1_91_converts_them() {
+    let read = |version: u32, flags: u32| {
+        let entries = read_slots(&slot_chunk_bytes(version, &[stored_slot(flags)])).unwrap();
+        assert_eq!(entries.len(), 1);
+        let entry = entries[0].clone();
+        // Never converted.
+        assert_eq!(
+            (entry.kind, entry.offset, entry.standing, entry.sitting),
+            (3, [1.5, -2.0, 0.25], 1, 2),
+        );
+        assert_eq!((entry.ground, entry.snap_target), (3, 4));
+        entry
+    };
+    let shifted = [16, 32, i32::MIN + 16];
+    let as_loaded = |e: &Slot| {
+        (
+            e.proximity,
+            e.max_size,
+            e.unknown,
+            e.gradient,
+            e.height,
+            e.facing,
+            e.flags,
+            e.resolution,
+        )
+    };
+
+    // Version 4: the constructor's proximities (16 << 4) and maximum size,
+    // its gradient scaled; 0x200 gives -3 and 0x400 stays.
+    assert_eq!(
+        as_loaded(&read(4, 0x601)),
+        ([256; 3], 0, 0, 0.1875 * 0.0625, 0, -3, 0x401, 16)
+    );
+    // Version 6: the stored proximities shifted, the default gradient.
+    assert_eq!(
+        as_loaded(&read(6, 0x601)),
+        (shifted, 7, 6, 0.1875 * 0.0625, 0, -3, 0x401, 16)
+    );
+    // Version 8: the stored gradient scaled, the height read; 0x400 alone
+    // gives -1, and with neither bit the facing stays -2.
+    assert_eq!(
+        as_loaded(&read(8, 0x601)),
+        (shifted, 7, 6, 0.5 * 0.0625, 5, -3, 0x401, 16)
+    );
+    assert_eq!(read(8, 0x401).facing, -1);
+    assert_eq!(read(8, 0x401).flags, 1);
+    assert_eq!((read(8, 0x1).facing, read(8, 0x1).flags), (-2, 1));
+    // Version 9: the facing is read and the flags are kept.
+    assert_eq!(
+        as_loaded(&read(9, 0x601)),
+        (shifted, 7, 6, 0.5 * 0.0625, 5, 2, 0x601, 16)
+    );
+    // Version 10: as stored.
+    assert_eq!(
+        as_loaded(&read(10, 0x601)),
+        ([1, 2, 0x1800_0001], 7, 6, 0.5, 5, 2, 0x601, 8)
+    );
 }

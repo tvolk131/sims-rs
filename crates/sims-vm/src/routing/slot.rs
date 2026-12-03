@@ -74,7 +74,10 @@ const SEAT_STEP: [[i32; 2]; 8] = [
 ];
 
 /// A slot record as the object's slot table holds it: the type's entry
-/// with its number (index plus one) and the flags the table now has.
+/// with its number (index plus one) and the flags the table now has. The
+/// entry is as 1.91's SLOT reader leaves it (`Program::slots`, converted
+/// for its version when the library loads), so a proximity is in the
+/// units the distance search takes.
 pub(crate) fn route_slot(slot: &Slot, index: usize, flags: Option<i32>) -> RouteSlot {
     RouteSlot {
         offset: slot.offset.map(f32::to_bits),

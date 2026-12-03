@@ -437,9 +437,8 @@ impl Interpreter<'_> {
     /// second entry's word says. A definition whose word 20 (+0x28) is 0
     /// names no SLOT, whatever the file holds (0x431afb), so it has no
     /// container entries. No installed person definition has a container
-    /// entry. A version-5 SLOT's word reads as 0 here, where 1.91 reads it
-    /// (0x46e1da), as `sims_formats` reads it only from version 6; no
-    /// installed SLOT is version 5.
+    /// entry. A SLOT older than version 5 stores no such word, so it is 0,
+    /// as the entry's constructor leaves it (0x46e0d3).
     fn head_slot_flag(&self, world: &World, sim: u16) -> Result<bool, Trap> {
         let object = world
             .objects
