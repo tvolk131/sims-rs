@@ -149,6 +149,25 @@ fn selecting_a_sim_marks_it_and_puts_the_indicator_in_its_slot() {
     assert_eq!(fx.world.hash(), before);
 }
 
+/// Gives the Sims' definition word 20 `chunk_id` and, as that SLOT, one
+/// container entry (kind 0) for each of `containers`, whose loaded word
+/// +0x14 (`Slot::unknown`) it is.
+fn sims_with_containers(fx: &mut Fixture, chunk_id: u16, containers: &[i32]) {
+    let file = fx.catalog.object(SIM_GUID).unwrap().resource;
+    let chunk = fx.catalog.object(SIM_GUID).unwrap().chunk;
+    let library = fx.program.libraries.get_mut(&file).unwrap();
+    library.definitions.get_mut(&chunk).unwrap()[20] = chunk_id as i16;
+    let entries = containers
+        .iter()
+        .map(|&unknown| sims_formats::execution::Slot {
+            kind: 0,
+            unknown,
+            ..crate::snap::slot(0)
+        })
+        .collect();
+    library.slots.insert(chunk_id, entries);
+}
+
 #[test]
 fn the_indicator_goes_into_slot_1_only_when_the_constructor_flagged_it() {
     // Record 2's flag 2 (0x44678d) is the person constructor's only when
@@ -160,19 +179,7 @@ fn the_indicator_goes_into_slot_1_only_when_the_constructor_flagged_it() {
     // dates an object that is gone, so the second indicator leaves.
     let select = |chunk_id: u16, containers: &[i32]| {
         let mut fx = lot_with_person();
-        let file = fx.catalog.object(SIM_GUID).unwrap().resource;
-        let chunk = fx.catalog.object(SIM_GUID).unwrap().chunk;
-        let library = fx.program.libraries.get_mut(&file).unwrap();
-        library.definitions.get_mut(&chunk).unwrap()[20] = chunk_id as i16;
-        let entries = containers
-            .iter()
-            .map(|&unknown| sims_formats::execution::Slot {
-                kind: 0,
-                unknown,
-                ..crate::snap::slot(0)
-            })
-            .collect();
-        library.slots.insert(chunk_id, entries);
+        sims_with_containers(&mut fx, chunk_id, containers);
         fx.world
             .objects
             .get_mut(&PERSON)
@@ -549,6 +556,112 @@ fn the_star_pool_hands_out_the_last_star_let_go() {
         fx.world.indicator_queues.available_stars.last(),
         Some(&newer)
     );
+}
+
+/// Each star path asks record 2's flag 2 after the tile, as the
+/// selection does (`Interpreter::head_slot_flag`): a refresh
+/// (0x447094..0x4470a8) and an arrival (0x447c00..0x447c14) have popped
+/// the star by then and lose it without the flag; a deselection
+/// (0x446d98..0x446dac) has not, and leaves it available. With the flag
+/// the star goes into record 2, whatever that record is.
+#[test]
+fn a_star_goes_onto_a_head_only_when_record_2_has_flag_2() {
+    /// Where the pool's stars end up: (on the famous Sim's record 2,
+    /// available, in use, lost).
+    fn outcome(fx: &Fixture, famous_sim: u16) -> (bool, usize, usize, usize) {
+        let pools = &fx.world.indicator_queues;
+        let held = fx.world.objects[&famous_sim].slots[2].object as u16;
+        let on_head = fx
+            .world
+            .objects
+            .get(&held)
+            .is_some_and(|o| o.guid == STAR_MARKER)
+            && pools.stars_in_use == [held];
+        let lost = fx
+            .world
+            .objects
+            .values()
+            .filter(|o| o.guid == STAR_MARKER)
+            .filter(|o| {
+                !pools.available_stars.contains(&o.id) && !pools.stars_in_use.contains(&o.id)
+            })
+            .count();
+        (
+            on_head,
+            pools.available_stars.len(),
+            pools.stars_in_use.len(),
+            lost,
+        )
+    }
+    // The refresh (pops first): OTHER, not selected, is famous.
+    let refresh = |chunk_id: u16, containers: &[i32]| {
+        let mut fx = two_residents();
+        fx.program.expansions = 0x40;
+        register_star(&mut fx);
+        sims_with_containers(&mut fx, chunk_id, containers);
+        famous(&mut fx, OTHER, 10);
+        fx.world.indicator_queues.queue_star(OTHER);
+        // With a Sim selected, announcing the house only refreshes (0x4a8679).
+        asking(&mut fx, |i, world| i.announce_house(world).unwrap());
+        assert_eq!(stars(&fx), 4, "the pool was made (0x446356)");
+        outcome(&fx, OTHER)
+    };
+    // The deselection (pops after placing): PERSON is famous and OTHER is
+    // selected.
+    let deselect = |chunk_id: u16, containers: &[i32]| {
+        let mut fx = two_residents();
+        fx.program.expansions = 0x40;
+        register_star(&mut fx);
+        sims_with_containers(&mut fx, chunk_id, containers);
+        famous(&mut fx, PERSON, 10);
+        asking(&mut fx, |i, world| i.select(world, Some(OTHER)).unwrap());
+        assert_eq!(stars(&fx), 4, "the pool was made (0x446356)");
+        outcome(&fx, PERSON)
+    };
+    let placed = (true, 3, 1, 0);
+    // Flagged: no container entries, the second entry's word with bit 2,
+    // or a word 20 of 0 (no SLOT, 0x431afb).
+    for (chunk_id, containers) in [(77, &[][..]), (77, &[0, 2]), (77, &[1, 6]), (0, &[2])] {
+        assert_eq!(refresh(chunk_id, containers), placed, "{containers:?}");
+        assert_eq!(deselect(chunk_id, containers), placed, "{containers:?}");
+    }
+    // Not flagged: one container entry (record 2 is then the person's
+    // first, flags 0), or a second entry's word without bit 2.
+    for containers in [&[2][..], &[0, 0], &[2, 1], &[0, 1, 2]] {
+        assert_eq!(refresh(77, containers), (false, 3, 0, 1), "{containers:?}");
+        assert_eq!(deselect(77, containers), (false, 4, 0, 0), "{containers:?}");
+    }
+}
+
+/// A star refresh for a Sim with fame below 10 (0x4471ba) lets the date
+/// indicator in its record 2 go only when that record has flag 2
+/// (0x447228..0x447239), whatever container entries the definition has.
+#[test]
+fn a_refresh_below_fame_10_lets_the_date_indicator_go_only_with_flag_2() {
+    let refresh = |chunk_id: u16, containers: &[i32]| {
+        let mut fx = lot_with_person();
+        resident(&mut fx, OTHER, [4, 4]);
+        asking(&mut fx, |i, world| i.announce_house(world).unwrap());
+        let second = fx.world.indicators[1];
+        // PERSON dates OTHER: the second indicator goes onto OTHER's head.
+        date_word(&mut fx, PERSON, -(OTHER as i16));
+        asking(&mut fx, |i, world| i.select(world, Some(PERSON)).unwrap());
+        assert_eq!(fx.world.objects[&OTHER].slots[2].object, second as i16);
+        sims_with_containers(&mut fx, chunk_id, containers);
+        fx.program.expansions = 0x40;
+        famous(&mut fx, OTHER, 9);
+        fx.world.indicator_queues.queue_star(OTHER);
+        asking(&mut fx, |i, world| i.announce_house(world).unwrap());
+        let held = fx.world.objects[&OTHER].slots[2].object;
+        assert_eq!(held != 0, fx.world.objects[&second].data[2] != 0);
+        held == second as i16
+    };
+    for (chunk_id, containers) in [(77, &[][..]), (77, &[0, 2]), (0, &[2])] {
+        assert!(!refresh(chunk_id, containers), "{containers:?}: let go");
+    }
+    for containers in [&[2][..], &[0, 0], &[0, 1, 2]] {
+        assert!(refresh(77, containers), "{containers:?}: kept");
+    }
 }
 
 /// A put runs the arrival (0x44752e) when the object was off the active

@@ -47,11 +47,6 @@ impl Interpreter<'_> {
         {
             return Ok(());
         }
-        let cur_hour = world.globals.first().copied().unwrap_or(0);
-        let cur_day = world.globals.get(1).copied().unwrap_or(0);
-        let cur_min = world.globals.get(5).copied().unwrap_or(0);
-        let cur_month = world.globals.get(7).copied().unwrap_or(0);
-        let cur_year = world.globals.get(8).copied().unwrap_or(0);
         // 0x4072ed: walk the object registry linked list (`[registry + 0x30]`
         // / `[obj + 0xe0]`, mirrored in `world.order` newest-first).
         let ids: Vec<u16> = world.order.clone();
@@ -101,16 +96,13 @@ impl Interpreter<'_> {
             let helper = if let Some(helper) = existing {
                 helper
             } else {
-                // 0x407374 → 0x43520d: age in sim-minutes must be 0 (bought at
-                // the current clock minute) and lot must be residential (`0x40745f`).
+                // 0x407374 → 0x43520d: the minutes since it was made must be
+                // 0 (`crate::daily::minutes_since_made`, which is 0 for some
+                // other stamps too) and the lot residential (`0x40745f`).
                 let Some(o) = world.objects.get(&id) else {
                     continue;
                 };
-                let age_zero = o.data.get(21).copied().unwrap_or(0) == cur_min
-                    && o.data.get(24).copied().unwrap_or(0) == cur_hour
-                    && o.data.get(45).copied().unwrap_or(0) == cur_year
-                    && o.data.get(46).copied().unwrap_or(0) == cur_month
-                    && o.data.get(47).copied().unwrap_or(0) == cur_day;
+                let age_zero = crate::daily::minutes_since_made(&world.globals, &o.data) == 0;
                 if !age_zero || zoning != 1 {
                     continue;
                 }

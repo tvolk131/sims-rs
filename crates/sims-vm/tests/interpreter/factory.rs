@@ -102,6 +102,46 @@ fn a_new_object_is_built_registered_and_run() {
     assert!(widget.stack.iter().all(|f| f.code_owner_type == 1));
 }
 
+/// The come-and-see pass (0x40726a) gives an object a marker only when
+/// its age in minutes (0x43520d at 0x407374) is 0, which a day 31 stamp
+/// is on the next month's first at the same minute (`0x473574` does not
+/// check the day); a minute later is not.
+#[test]
+fn the_come_and_see_pass_takes_day_31_as_the_next_months_first() {
+    let markers = |made: [i16; 5]| {
+        let (mut fx, _) = crate::visits::lot();
+        let helper = fx.add_type(sims_vm::COMEANDSEE_GUID, 4, 0, MAIN);
+        fx.add(
+            helper,
+            MAIN,
+            tree(vec![ins(SLEEP, 0, ERROR, [20, 0, 0, 0, 0, 0, 0, 0])]),
+        );
+        let id = crate::visits::stand(&mut fx, [5, 5]);
+        // Lot 0 is residential; the clock is 11:00 on 1 July 1997.
+        let globals = &mut fx.world.globals;
+        [
+            globals[10],
+            globals[8],
+            globals[7],
+            globals[1],
+            globals[0],
+            globals[5],
+        ] = [0, 1997, 7, 1, 11, 0];
+        let data = &mut fx.world.objects.get_mut(&id).unwrap().data;
+        [data[45], data[46], data[47], data[24], data[21]] = made;
+        let interpreter = sims_vm::Interpreter::new(&fx.program, &fx.catalog, fx.stream);
+        interpreter.update_comeandsee(&mut fx.world).unwrap();
+        fx.world
+            .objects
+            .values()
+            .filter(|o| o.guid == sims_vm::COMEANDSEE_GUID)
+            .count()
+    };
+    assert_eq!(markers([1997, 7, 1, 11, 0]), 1);
+    assert_eq!(markers([1997, 6, 31, 11, 0]), 1);
+    assert_eq!(markers([1997, 6, 31, 10, 59]), 0);
+}
+
 #[test]
 fn ids_are_the_lowest_unused() {
     let (mut fx, _) = widgets();

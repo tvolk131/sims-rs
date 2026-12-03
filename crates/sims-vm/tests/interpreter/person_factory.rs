@@ -180,6 +180,25 @@ fn a_new_person_gets_the_lowest_unused_id_and_runs_its_init_and_first_update() {
     assert!(further);
 }
 
+/// The base constructor makes record 0 and one record for each container
+/// entry of the definition's SLOT, then the person's constructor its five
+/// (0x431aaf, 0x46e2d1, 0x45962b): with two container entries, record 2
+/// is the second entry's, which the head-slot flag reads
+/// (`Interpreter::head_slot_flag`, the selection tests). The port's
+/// records carry no kind, so only the count is checked; the order is the
+/// readers' (record 2 is slot 1 whatever made it).
+#[test]
+fn a_person_gets_a_record_for_each_container_entry_and_five_of_its_own() {
+    for (containers, records) in [(0, 6), (1, 7), (2, 8)] {
+        let (mut fx, file) = lot_with_init(11, 0);
+        fx.words(file)[20] = 5;
+        let library = fx.program.libraries.get_mut(&file).unwrap();
+        library.containers.insert(5, containers);
+        let id = create(&mut fx, ADULT).unwrap();
+        assert_eq!(fx.world.objects[&id].slots.len(), records, "{containers}");
+    }
+}
+
 #[test]
 fn a_pet_is_made_when_unleashed_or_makin_magic_is_installed() {
     // 0x440d8b: with bit 0x20 (Unleashed) or 0x80 (Makin' Magic) of the
