@@ -1,0 +1,455 @@
+//! Splitting the source of a single object into its members.
+
+use super::*;
+
+/// Fast byte-level scanner splitting a single template-free `object "..." { ... }` v2 file into
+/// `(preamble, object_header, members)` without lexing or parsing unchanged tree bodies.
+struct Scanner<'a> {
+    src: &'a str,
+    bytes: &'a [u8],
+    pos: usize,
+    line: usize,
+    col: usize,
+}
+
+impl<'a> Scanner<'a> {
+    fn new(src: &'a str) -> Self {
+        Self {
+            src,
+            bytes: src.as_bytes(),
+            pos: 0,
+            line: 1,
+            col: 1,
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn bump(&mut self) -> Option<u8> {
+        let b = self.peek()?;
+        self.pos += 1;
+        if b == b'\n' {
+            self.line += 1;
+            self.col = 1;
+        } else {
+            self.col += 1;
+        }
+        Some(b)
+    }
+
+    fn skip_ws_and_comments(&mut self) -> bool {
+        loop {
+            while let Some(b) = self.peek() {
+                if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+                    self.bump();
+                } else {
+                    break;
+                }
+            }
+            if self.bytes[self.pos..].starts_with(b"//") {
+                while let Some(b) = self.bump() {
+                    if b == b'\n' {
+                        break;
+                    }
+                }
+                continue;
+            }
+            if self.bytes[self.pos..].starts_with(b"/*") {
+                self.bump();
+                self.bump();
+                let mut depth = 1usize;
+                while depth > 0 {
+                    if self.bytes[self.pos..].starts_with(b"/*") {
+                        self.bump();
+                        self.bump();
+                        depth += 1;
+                    } else if self.bytes[self.pos..].starts_with(b"*/") {
+                        self.bump();
+                        self.bump();
+                        depth -= 1;
+                    } else if self.bump().is_none() {
+                        return false;
+                    }
+                }
+                continue;
+            }
+            break;
+        }
+        true
+    }
+
+    fn skip_string(&mut self) -> bool {
+        if self.bump() != Some(b'"') {
+            return false;
+        }
+        while let Some(b) = self.bump() {
+            if b == b'\\' {
+                if self.bump().is_none() {
+                    return false;
+                }
+            } else if b == b'"' {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Skips a `raw { ... }` block using `.air` comment/string rules (matching `v2/lexer.rs`).
+    fn skip_raw_block(&mut self) -> bool {
+        if self.bump() != Some(b'{') {
+            return false;
+        }
+        let mut depth = 1usize;
+        while depth > 0 {
+            let Some(b) = self.peek() else {
+                return false;
+            };
+            if b == b'"' {
+                if !self.skip_string() {
+                    return false;
+                }
+                continue;
+            }
+            if b == b'#' || self.bytes[self.pos..].starts_with(b"//") {
+                while let Some(c) = self.bump() {
+                    if c == b'\n' {
+                        break;
+                    }
+                }
+                continue;
+            }
+            if self.bytes[self.pos..].starts_with(b"/*") {
+                self.bump();
+                self.bump();
+                while !self.bytes[self.pos..].starts_with(b"*/") {
+                    if self.bump().is_none() {
+                        return false;
+                    }
+                }
+                self.bump();
+                self.bump();
+                continue;
+            }
+            self.bump();
+            if b == b'{' {
+                depth += 1;
+            } else if b == b'}' {
+                depth -= 1;
+            }
+        }
+        true
+    }
+
+    fn read_ident(&mut self) -> Option<&'a str> {
+        let start = self.pos;
+        let first = self.peek()?;
+        if !(first.is_ascii_alphabetic() || first == b'_') {
+            return None;
+        }
+        while let Some(b) = self.peek() {
+            if b.is_ascii_alphanumeric() || b == b'_' {
+                self.bump();
+            } else {
+                break;
+            }
+        }
+        Some(&self.src[start..self.pos])
+    }
+
+    /// Skips a balanced `[...]`, `(...)`, or `{...}` group starting at its opening delimiter.
+    fn skip_balanced(&mut self, open: u8, close: u8) -> bool {
+        if self.bump() != Some(open) {
+            return false;
+        }
+        let mut depth = 1usize;
+        while depth > 0 {
+            if !self.skip_ws_and_comments() {
+                return false;
+            }
+            let Some(b) = self.peek() else {
+                return false;
+            };
+            if b == b'"' {
+                if !self.skip_string() {
+                    return false;
+                }
+                continue;
+            }
+            if b == b'\'' {
+                // Label `'ident` (not a char literal).
+                self.bump();
+                while let Some(c) = self.peek() {
+                    if c.is_ascii_alphanumeric() || c == b'_' {
+                        self.bump();
+                    } else {
+                        break;
+                    }
+                }
+                continue;
+            }
+            if b.is_ascii_alphabetic() || b == b'_' {
+                if let Some(ident) = self.read_ident()
+                    && ident == "raw"
+                {
+                    let saved = (self.pos, self.line, self.col);
+                    if self.skip_ws_and_comments() && self.peek() == Some(b'{') {
+                        if !self.skip_raw_block() {
+                            return false;
+                        }
+                        continue;
+                    }
+                    (self.pos, self.line, self.col) = saved;
+                }
+                continue;
+            }
+            self.bump();
+            if b == open {
+                depth += 1;
+            } else if b == close {
+                depth -= 1;
+            }
+        }
+        true
+    }
+}
+
+pub(super) fn split_single_object(source: &str) -> Option<SplitObject<'_>> {
+    let mut sc = Scanner::new(source);
+    // Walk top-level items until we find `object`.
+    let obj_start = loop {
+        if !sc.skip_ws_and_comments() {
+            return None;
+        }
+        sc.peek()?;
+        let item_start = sc.pos;
+        // Skip leading attributes on top-level items.
+        let mut has_attrs = false;
+        while sc.bytes[sc.pos..].starts_with(b"#[") {
+            has_attrs = true;
+            sc.bump();
+            if !sc.skip_balanced(b'[', b']') {
+                return None;
+            }
+            if !sc.skip_ws_and_comments() {
+                return None;
+            }
+        }
+        let kw = sc.read_ident()?;
+        if kw == "object" && !has_attrs {
+            break item_start;
+        }
+        // Skip this top-level item up to its terminating `;` or `{ ... }` at depth 0.
+        // Note: `use std::engine::{A, B};` has a braced group followed by `;`, so `use` items
+        // always terminate at `;`, never at `}`.
+        let ends_at_semi_only = kw == "use" || kw == "const";
+        loop {
+            if !sc.skip_ws_and_comments() {
+                return None;
+            }
+            let b = sc.peek()?;
+            match b {
+                b';' => {
+                    sc.bump();
+                    break;
+                }
+                b'{' => {
+                    if !sc.skip_balanced(b'{', b'}') {
+                        return None;
+                    }
+                    if !ends_at_semi_only {
+                        break;
+                    }
+                }
+                b'(' => {
+                    if !sc.skip_balanced(b'(', b')') {
+                        return None;
+                    }
+                }
+                b'[' => {
+                    if !sc.skip_balanced(b'[', b']') {
+                        return None;
+                    }
+                }
+                b'"' => {
+                    if !sc.skip_string() {
+                        return None;
+                    }
+                }
+                _ => {
+                    sc.bump();
+                }
+            }
+        }
+    };
+
+    // Parse object header: `"Name" {` (bail if `from Template` is present).
+    if !sc.skip_ws_and_comments() || sc.peek() != Some(b'"') || !sc.skip_string() {
+        return None;
+    }
+    if !sc.skip_ws_and_comments() || sc.peek() != Some(b'{') {
+        return None;
+    }
+    let body_open = sc.pos;
+    sc.bump(); // consume `{`
+
+    let mut members = Vec::new();
+    loop {
+        if !sc.skip_ws_and_comments() {
+            return None;
+        }
+        if sc.peek()? == b'}' {
+            sc.bump();
+            break;
+        }
+        let m_start = sc.pos;
+        let start_line = sc.line;
+        let start_col = sc.col;
+
+        // Scan leading attributes, noting whether `#[bhav...]` or `#[bcon...]` appears.
+        let mut has_bhav_attr = false;
+        let mut has_bcon_attr = false;
+        while sc.bytes[sc.pos..].starts_with(b"#[") {
+            let attr_start = sc.pos;
+            sc.bump();
+            if !sc.skip_balanced(b'[', b']') {
+                return None;
+            }
+            let attr_text = &source[attr_start + 2..sc.pos.saturating_sub(1)].trim_start();
+            if attr_text.starts_with("bhav")
+                && attr_text
+                    .as_bytes()
+                    .get(4)
+                    .is_none_or(|&b| !(b.is_ascii_alphanumeric() || b == b'_'))
+            {
+                has_bhav_attr = true;
+            }
+            if attr_text.starts_with("bcon")
+                && attr_text
+                    .as_bytes()
+                    .get(4)
+                    .is_none_or(|&b| !(b.is_ascii_alphanumeric() || b == b'_'))
+            {
+                has_bcon_attr = true;
+            }
+            if !sc.skip_ws_and_comments() {
+                return None;
+            }
+        }
+
+        let kw1 = sc.read_ident()?;
+        let is_pub = kw1 == "pub";
+        let kw = if is_pub {
+            if !sc.skip_ws_and_comments() {
+                return None;
+            }
+            sc.read_ident()?
+        } else {
+            kw1
+        };
+
+        let is_extern_mod = if kw == "extern" && !has_bcon_attr {
+            let saved = (sc.pos, sc.line, sc.col);
+            let mut ok = sc.skip_ws_and_comments();
+            if ok && sc.peek() == Some(b'"') {
+                ok = sc.skip_string() && sc.skip_ws_and_comments();
+            }
+            ok = ok && sc.read_ident() == Some("mod");
+            (sc.pos, sc.line, sc.col) = saved;
+            ok
+        } else {
+            false
+        };
+        let is_standalone_bhav = has_bhav_attr && kw == "fn" && !is_pub;
+
+        // Scan forward to member terminator: `;` or matching `{ ... }` at depth 0.
+        let mut sig_end: Option<usize> = None;
+        loop {
+            if !sc.skip_ws_and_comments() {
+                return None;
+            }
+            let b = sc.peek()?;
+            match b {
+                b';' => {
+                    sc.bump();
+                    break;
+                }
+                b'{' => {
+                    if is_standalone_bhav && sig_end.is_none() {
+                        sig_end = Some(sc.pos - m_start);
+                    }
+                    if !sc.skip_balanced(b'{', b'}') {
+                        return None;
+                    }
+                    // Handle optional `dead_nodes { ... }` footer after a standalone `#[bhav] fn`
+                    // or `impl` block (actually `dead_nodes` is inside `#[bhav]` fn after `}`!).
+                    let saved = (sc.pos, sc.line, sc.col);
+                    if sc.skip_ws_and_comments()
+                        && sc.read_ident() == Some("dead_nodes")
+                        && sc.skip_ws_and_comments()
+                        && sc.peek() == Some(b'{')
+                    {
+                        if !sc.skip_balanced(b'{', b'}') {
+                            return None;
+                        }
+                    } else {
+                        (sc.pos, sc.line, sc.col) = saved;
+                    }
+                    // Handle optional trailing `;` after `const ... = { ... };` (not typical in
+                    // object members, but safe).
+                    let saved2 = (sc.pos, sc.line, sc.col);
+                    if sc.skip_ws_and_comments() && sc.peek() == Some(b';') {
+                        sc.bump();
+                    } else {
+                        (sc.pos, sc.line, sc.col) = saved2;
+                    }
+                    break;
+                }
+                b'(' => {
+                    if !sc.skip_balanced(b'(', b')') {
+                        return None;
+                    }
+                }
+                b'[' => {
+                    if !sc.skip_balanced(b'[', b']') {
+                        return None;
+                    }
+                }
+                b'"' => {
+                    if !sc.skip_string() {
+                        return None;
+                    }
+                }
+                _ => {
+                    sc.bump();
+                }
+            }
+        }
+        let kind = if is_standalone_bhav {
+            let sig_end = sig_end?;
+            SplitMemberKind::StandaloneBhav { sig_end }
+        } else if is_extern_mod {
+            SplitMemberKind::ExternMod
+        } else {
+            SplitMemberKind::Other
+        };
+        members.push(SplitMember {
+            slice: &source[m_start..sc.pos],
+            start_line,
+            start_col,
+            kind,
+        });
+    }
+
+    // Must have no trailing items after the single `object { ... }`.
+    if !sc.skip_ws_and_comments() || sc.peek().is_some() {
+        return None;
+    }
+
+    Some(SplitObject {
+        preamble: &source[..obj_start],
+        object_header: &source[obj_start..body_open],
+        members,
+    })
+}

@@ -1,0 +1,439 @@
+//! Incremental compiles checked against full compiles.
+
+use super::*;
+use crate::v2::{compile_expanded_v2_object, expand_v2_source_to_objects};
+
+fn compile_v2_object_source(
+    name: &str,
+    source: &str,
+    _pack: Option<&std::path::Path>,
+) -> Result<CompiledObject> {
+    let mut objs = expand_v2_source_to_objects(name, source, &PackResolverConfig::default())?;
+    assert_eq!(objs.len(), 1);
+    compile_expanded_v2_object(objs.remove(0))
+}
+
+fn base_source() -> String {
+    r#"extern mod globals {
+    #[id(256)]
+    fn ping(#[temp(0)] a: i16);
+}
+
+#[bcon]
+extern mod lib_consts {
+    #[addr(4096)]
+    const BASE_VAL: i16;
+}
+
+object "TestLamp" {
+    guid: 0x0010_0001;
+    #[slot(0)] state level: i16;
+
+    #[bcon(id = 4096, label = "Tuning")]
+    mod Tuning {
+        const step: i16 = 5;
+    }
+
+    #[bhav(id = 4096, args = 0, locals = 1, format = 0x8002, revision = 0)]
+    fn helper(&mut self) {
+        let x: i16 = 1;
+        self.level = x;
+        return;
+    }
+
+    #[bhav(id = 4097, args = 0, locals = 0, format = 0x8002, revision = 0)]
+    fn caller(&mut self) {
+        self.helper();
+        return;
+    }
+
+    #[bhav(id = 4098, args = 0, locals = 1, format = 0x8002, revision = 0)]
+    fn unrelated(&mut self) {
+        const LOCAL_STEP = if self.level == 0 { 5 } else { 6 };
+        raw {
+            local[0] := const[4096];
+        }
+        self.level = LOCAL_STEP;
+        return;
+    }
+}
+"#
+    .to_owned()
+}
+
+#[test]
+fn incremental_body_edit_matches_full_compile_and_only_dirties_changed_tree() {
+    let base_src = base_source();
+    let built =
+        IncrementalV2Base::build_with_compile("test.antics", &base_src).expect("base compiles");
+    let base = built.base.expect("incremental base built");
+
+    // 1. Identical text -> SameAsBase.
+    assert!(matches!(
+        base.try_compile(&base_src, true),
+        IncrementalOutcome::SameAsBase
+    ));
+
+    // 2. Edit body of `helper` (4096) only.
+    let edited = base_src.replace("let x: i16 = 1;", "let x: i16 = 2;");
+    let full = compile_v2_object_source("test.antics", &edited, None).expect("full compiles");
+    assert!(matches!(
+        base.try_compile(&edited, true),
+        IncrementalOutcome::DifferentBytes
+    ));
+    match base.try_compile(&edited, false) {
+        IncrementalOutcome::Recompiled {
+            iff_bytes,
+            behaviors,
+            dirty_ids,
+        } => {
+            assert_eq!(dirty_ids, vec![4096]);
+            assert_eq!(iff_bytes, full.iff_bytes);
+            assert_eq!(behaviors.len(), full.behaviors.len());
+            for (id, bhav) in &behaviors {
+                assert_eq!(
+                    encode_bhav(bhav).expect("encode inc"),
+                    encode_bhav(&full.behaviors[id]).expect("encode full")
+                );
+            }
+        }
+        _ => panic!("expected IncrementalOutcome::Recompiled"),
+    }
+
+    // 3. Edit tree with block `const` and `raw { ... const[4096] ... }` -> must NOT fall back.
+    let edited_raw2 = base_src.replace("local[0] := const[4096];", "temp[0] := const[4096];");
+    let full_raw2 = compile_v2_object_source("test.antics", &edited_raw2, None).expect("full raw2");
+    match base.try_compile(&edited_raw2, false) {
+        IncrementalOutcome::Recompiled {
+            iff_bytes,
+            dirty_ids,
+            ..
+        } => {
+            assert_eq!(dirty_ids, vec![4098]);
+            assert_eq!(iff_bytes, full_raw2.iff_bytes);
+        }
+        _ => panic!("expected incremental compile for tree containing raw `const` operand"),
+    }
+}
+
+#[test]
+fn incremental_preamble_use_addition_caches_and_matches_full_compile() {
+    let base_src = base_source();
+    let built =
+        IncrementalV2Base::build_with_compile("test.antics", &base_src).expect("base compiles");
+    let base = built.base.expect("incremental base built");
+
+    // Adding a `use std::flags::ObjectFlags;` shifts every `extern mod` / `#[bcon]` down
+    // by 1 line (changing Span.line); incremental compile must ignore Span differences and
+    // memoize the preamble resolution.
+    let with_use = format!("use std::flags::ObjectFlags;\n{base_src}");
+    assert!(matches!(
+        base.try_compile(&with_use, true),
+        IncrementalOutcome::SameAsBase
+    ));
+    assert_eq!(base.preamble_cache.borrow().len(), 1);
+
+    let with_use_and_edit = with_use.replace("let x: i16 = 1;", "let x: i16 = 3;");
+    let full =
+        compile_v2_object_source("test.antics", &with_use_and_edit, None).expect("full compiles");
+    match base.try_compile(&with_use_and_edit, false) {
+        IncrementalOutcome::Recompiled {
+            iff_bytes,
+            dirty_ids,
+            ..
+        } => {
+            assert_eq!(dirty_ids, vec![4096]);
+            assert_eq!(iff_bytes, full.iff_bytes);
+        }
+        _ => panic!("expected incremental compile with cached preamble"),
+    }
+    assert_eq!(
+        base.preamble_cache.borrow().len(),
+        1,
+        "identical modified preamble must hit preamble_cache"
+    );
+}
+
+#[test]
+fn incremental_signature_change_dirties_callee_and_caller_and_matches_full() {
+    // Without a `raw` keep-layout tree, `copy_staging` stays false when `caller` stages
+    // `self.helper(k)` in place; changing `#[temp(0)]` -> `#[temp(1)]` dirties both `helper`
+    // and `caller` and takes the incremental fast path.
+    let base_src = base_source()
+            .replace(
+                "#[bhav(id = 4096, args = 0, locals = 1, format = 0x8002, revision = 0)]\n    fn helper(&mut self) {\n        let x: i16 = 1;\n        self.level = x;\n        return;\n    }",
+                "#[bhav(id = 4096, args = 0, locals = 0, format = 0x8002, revision = 0)]\n    fn helper(&mut self, #[temp(0)] v: i16) {\n        self.level = v;\n        return;\n    }",
+            )
+            .replace(
+                "#[bhav(id = 4097, args = 0, locals = 0, format = 0x8002, revision = 0)]\n    fn caller(&mut self) {\n        self.helper();",
+                "#[bhav(id = 4097, args = 0, locals = 1, format = 0x8002, revision = 0)]\n    fn caller(&mut self) {\n        let k: i16 = 7;\n        self.helper(k);",
+            )
+            .replace("        raw {\n            local[0] := const[4096];\n        }\n", "");
+    let built =
+        IncrementalV2Base::build_with_compile("test.antics", &base_src).expect("base compiles");
+    let base = built.base.expect("incremental base built");
+    assert!(!base.captured.copy_staging);
+
+    let edited = base_src.replace(
+        "fn helper(&mut self, #[temp(0)] v: i16)",
+        "fn helper(&mut self, #[temp(1)] v: i16)",
+    );
+    let full = compile_v2_object_source("test.antics", &edited, None).expect("full compiles");
+    match base.try_compile(&edited, false) {
+        IncrementalOutcome::Recompiled {
+            iff_bytes,
+            behaviors,
+            mut dirty_ids,
+        } => {
+            dirty_ids.sort_unstable();
+            assert_eq!(dirty_ids, vec![4096, 4097]);
+            assert_eq!(iff_bytes, full.iff_bytes);
+            assert_eq!(behaviors.len(), full.behaviors.len());
+            for (id, bhav) in &behaviors {
+                assert_eq!(
+                    encode_bhav(bhav).expect("encode inc"),
+                    encode_bhav(&full.behaviors[id]).expect("encode full")
+                );
+            }
+        }
+        IncrementalOutcome::SameAsBase => panic!("got SameAsBase"),
+        IncrementalOutcome::DifferentBytes => panic!("got DifferentBytes"),
+        IncrementalOutcome::V2Err { line, message } => {
+            panic!("got V2Err({line:?}, {message})")
+        }
+        IncrementalOutcome::AirErr { tree, message } => {
+            panic!("got AirErr({tree:?}, {message})")
+        }
+        IncrementalOutcome::Fallback => panic!("got Fallback"),
+    }
+}
+
+#[test]
+fn incremental_copy_staging_witness_handles_untouched_and_dirty_witnesses() {
+    // `witness` stages `self.sink(7)` in place alongside a `raw` keep-layout block,
+    // triggering `copy_staging = true` on pass 1. Editing an unrelated tree (`other`) keeps
+    // `witness` untouched and stays on the incremental fast path; editing `witness` itself
+    // dirties the sole witness and must fall back conservatively.
+    let src = r#"object "CopyStageObj" {
+    guid: 0x0011_2244;
+    #[slot(0)] state level: i16;
+
+    #[bhav(id = 4096, args = 0, locals = 0, format = 0x8002, revision = 0)]
+    fn sink(&mut self, #[temp(0)] v: i16) {
+        self.level = v;
+        return;
+    }
+
+    #[bhav(id = 4097, args = 0, locals = 1, format = 0x8002, revision = 0)]
+    fn witness(&mut self) {
+        self.sink(7);
+        raw {
+            local[0] := 1;
+        }
+        return;
+    }
+
+    #[bhav(id = 4098, args = 0, locals = 1, format = 0x8002, revision = 0)]
+    fn other(&mut self) {
+        let x: i16 = 1;
+        self.level = x;
+        return;
+    }
+}
+"#;
+    let built = IncrementalV2Base::build_with_compile("test.antics", src).expect("base compiles");
+    let base = built.base.expect("incremental base built");
+    assert!(base.captured.copy_staging);
+    assert!(base.captured.pass1_staging.is_some());
+
+    // Editing `other` leaves `witness` untouched -> incremental fast path matches full compile.
+    let edit_other = src.replace("let x: i16 = 1;", "let x: i16 = 2;");
+    let full = compile_v2_object_source("test.antics", &edit_other, None).expect("full compiles");
+    match base.try_compile(&edit_other, false) {
+        IncrementalOutcome::Recompiled {
+            iff_bytes,
+            dirty_ids,
+            ..
+        } => {
+            assert_eq!(dirty_ids, vec![4098]);
+            assert_eq!(iff_bytes, full.iff_bytes);
+        }
+        _ => panic!("expected incremental recompile when copy_staging witness is untouched"),
+    }
+
+    // Editing `witness` dirties the sole copy_staging witness -> must fall back conservatively.
+    let edit_witness = src.replace("self.sink(7);", "self.sink(8);");
+    assert!(matches!(
+        base.try_compile(&edit_witness, false),
+        IncrementalOutcome::Fallback
+    ));
+}
+
+#[test]
+fn incremental_reports_exact_v2_error_line_and_falls_back_on_object_flag_flip() {
+    let base_src = base_source();
+    let built =
+        IncrementalV2Base::build_with_compile("test.antics", &base_src).expect("base compiles");
+    let base = built.base.expect("incremental base built");
+
+    // Error in dirty tree reports exact line matching full compile.
+    let bad = base_src.replace("self.level = x;", "self.no_such_state = x;");
+    let full_err =
+        compile_v2_object_source("test.antics", &bad, None).expect_err("full compile must fail");
+    match base.try_compile(&bad, false) {
+        IncrementalOutcome::V2Err { line, .. } => {
+            assert_eq!(line, full_err.span.map(|s| s.line));
+        }
+        _ => panic!("expected V2Err"),
+    }
+
+    // Introducing a `global[34]` read flips `reads_global_34` object-wide -> must fall back.
+    let flip = base_src.replace("let x: i16 = 1;", "let x: i16 = global[34];");
+    assert!(matches!(
+        base.try_compile(&flip, false),
+        IncrementalOutcome::Fallback
+    ));
+}
+
+#[test]
+fn incremental_dialog_intern_order_falls_back_when_early_tree_interns_later_string() {
+    // Early tree uses slot 2 by index; later tree interns "alpha" (1) then "beta" (2).
+    // Editing the early tree to intern "beta" must fall back instead of falsely hitting
+    // slot 2 from the final dialog table.
+    let src = r#"object "DialogOrderObj" {
+    guid: 0x0011_2255;
+
+    #[bhav(id = 4096, args = 0, locals = 0, format = 0x8002, revision = 0)]
+    fn early(&mut self) {
+        Dialog::new().message(2).show();
+        return;
+    }
+
+    #[bhav(id = 4097, args = 0, locals = 0, format = 0x8002, revision = 0)]
+    fn late(&mut self) {
+        Dialog::new().message("alpha").show();
+        Dialog::new().message("beta").show();
+        return;
+    }
+}
+"#;
+    let built = IncrementalV2Base::build_with_compile("test.antics", src).expect("base compiles");
+    let base = built.base.expect("incremental base built");
+
+    let edited = src.replace(".message(2)", ".message(\"beta\")");
+    let full = compile_v2_object_source("test.antics", &edited, None).expect("full compiles");
+    assert_ne!(
+        full.iff_bytes, built.compiled.iff_bytes,
+        "full compile changes string order and BHAV bytes"
+    );
+    assert!(matches!(
+        base.try_compile(&edited, true),
+        IncrementalOutcome::Fallback
+    ));
+    assert!(matches!(
+        base.try_compile(&edited, false),
+        IncrementalOutcome::Fallback
+    ));
+}
+
+#[test]
+fn incremental_extern_mod_rename_and_object_name_collision_fall_back() {
+    // 1. Renaming the second empty object-scoped extern mod to the first's name must fall back
+    //    so full compilation catches the duplicate binding.
+    let src = r#"object "ExtCollisionObj" {
+    guid: 0x0011_2266;
+    extern mod first_ext {}
+    extern mod second_ext {}
+
+    #[bhav(id = 4096, args = 0, locals = 0, format = 0x8002, revision = 0)]
+    fn noop(&mut self) {
+        return;
+    }
+}
+"#;
+    let built = IncrementalV2Base::build_with_compile("test.antics", src).expect("base compiles");
+    let base = built.base.expect("incremental base built");
+
+    let dup_local = src.replace("extern mod second_ext {}", "extern mod first_ext {}");
+    assert!(compile_v2_object_source("test.antics", &dup_local, None).is_err());
+    assert!(matches!(
+        base.try_compile(&dup_local, true),
+        IncrementalOutcome::Fallback
+    ));
+
+    // 2. Adding a top-level extern mod named after the object's derived type must fall back
+    //    so full compilation catches the duplicate top-level item.
+    let top_collision = format!("extern mod ExtCollisionObj {{}}\n{src}");
+    assert!(compile_v2_object_source("test.antics", &top_collision, None).is_err());
+    assert!(matches!(
+        base.try_compile(&top_collision, true),
+        IncrementalOutcome::Fallback
+    ));
+}
+
+#[test]
+fn incremental_sibling_frame_check_drops_calls_from_dirty_caller() {
+    // Start with a `share_tails` caller passing 4 inline args to a 4-arg callee.
+    // In one trial, widen the callee to 5 args and switch the caller to pass temps.
+    // Both versions compile cleanly; incremental must not reject using the stale cached call.
+    let src = r#"object "SiblingFrameObj" {
+    guid: 0x0011_2277;
+    #[slot(0)] state level: i16;
+
+    #[bhav(id = 4096, args = 4, locals = 0, format = 0x8002, revision = 0)]
+    fn callee(&mut self, a: i16, b: i16, c: i16, d: i16) {
+        self.level = a;
+        return;
+    }
+
+    #[bhav(id = 4097, args = 0, locals = 0, format = 0x8002, revision = 0, share_tails)]
+    fn caller(&mut self) {
+        raw {
+            call 4096(1, 2, 3, 4);
+        }
+        return;
+    }
+}
+"#;
+    let built = IncrementalV2Base::build_with_compile("test.antics", src).expect("base compiles");
+    let base = built.base.expect("incremental base built");
+
+    let edited = src
+            .replace(
+                "#[bhav(id = 4096, args = 4, locals = 0, format = 0x8002, revision = 0)]\n    fn callee(&mut self, a: i16, b: i16, c: i16, d: i16)",
+                "#[bhav(id = 4096, args = 5, locals = 0, format = 0x8002, revision = 0)]\n    fn callee(&mut self, a: i16, b: i16, c: i16, d: i16, e: i16)",
+            )
+            .replace("call 4096(1, 2, 3, 4);", "call 4096(temps);");
+    let full = compile_v2_object_source("test.antics", &edited, None).expect("full compiles");
+    match base.try_compile(&edited, false) {
+        IncrementalOutcome::Recompiled { iff_bytes, .. } => {
+            assert_eq!(iff_bytes, full.iff_bytes);
+        }
+        other => panic!(
+            "expected Recompiled, got unexpected outcome ({})",
+            match other {
+                IncrementalOutcome::SameAsBase => "SameAsBase".to_owned(),
+                IncrementalOutcome::DifferentBytes => "DifferentBytes".to_owned(),
+                IncrementalOutcome::Fallback => "Fallback".to_owned(),
+                IncrementalOutcome::V2Err { message, .. } => message,
+                IncrementalOutcome::AirErr { message, .. } => message,
+                IncrementalOutcome::Recompiled { .. } => unreachable!(),
+            }
+        ),
+    }
+}
+
+#[test]
+fn incremental_rejects_form_feed_trailing_whitespace() {
+    let base_src = base_source();
+    let built =
+        IncrementalV2Base::build_with_compile("test.antics", &base_src).expect("base compiles");
+    let base = built.base.expect("incremental base built");
+
+    let with_ff = format!("{base_src}\x0c");
+    assert!(compile_v2_object_source("test.antics", &with_ff, None).is_err());
+    assert!(!matches!(
+        base.try_compile(&with_ff, true),
+        IncrementalOutcome::SameAsBase | IncrementalOutcome::Recompiled { .. }
+    ));
+}

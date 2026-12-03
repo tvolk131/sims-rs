@@ -1,0 +1,272 @@
+//! The `Anim` builder and its play loop.
+
+use super::*;
+
+impl<'a> TreeLowerer<'a> {
+    // -------------------------------------------------------------------------
+    // 1. Anim
+    // -------------------------------------------------------------------------
+
+    pub(super) fn format_anim_builder(
+        &mut self,
+        chain: &BuilderChain<'_>,
+        out_arg: Option<&CallArg>,
+    ) -> Result<(String, Option<String>)> {
+        reject_type_args(chain.ctor_type_args, chain.ctor_span, "Anim::new()")?;
+        if chain.ctor != "new" {
+            return Err(Error::at(
+                chain.ctor_span,
+                format!(
+                    "unknown Anim constructor 'Anim::{}()' (expected 'Anim::new(clip)')",
+                    chain.ctor
+                ),
+            ));
+        }
+        let [clip_arg] = expect_arity(chain.ctor_args, 1, chain.ctor_span, "Anim::new(clip)")?
+        else {
+            unreachable!()
+        };
+        let clip = self.eval_builtin_int(&clip_arg.value, "Anim clip", 0, 65535)?;
+        let mut table_arg: Option<&CallArg> = None;
+        let mut flags_arg: Option<&CallArg> = None;
+        let mut events_arg: Option<&CallArg> = None;
+        let mut event_local_arg: Option<&CallArg> = None;
+        for &(m, args, targs, mspan) in &chain.modifiers {
+            reject_type_args(targs, mspan, &format!("Anim::{m}()"))?;
+            match m {
+                "table" => {
+                    let [a] = expect_arity(args, 1, mspan, "Anim::table(t)")? else {
+                        unreachable!()
+                    };
+                    set_once(&mut table_arg, a, mspan, "Anim", "table")?;
+                }
+                "flags" => {
+                    let [a] = expect_arity(args, 1, mspan, "Anim::flags(f)")? else {
+                        unreachable!()
+                    };
+                    set_once(&mut flags_arg, a, mspan, "Anim", "flags")?;
+                }
+                "events" => {
+                    let [a] = expect_arity(args, 1, mspan, "Anim::events(n)")? else {
+                        unreachable!()
+                    };
+                    set_once(&mut events_arg, a, mspan, "Anim", "events")?;
+                }
+                "event_local" => {
+                    let [a] = expect_arity(args, 1, mspan, "Anim::event_local(slot)")? else {
+                        unreachable!()
+                    };
+                    set_once(&mut event_local_arg, a, mspan, "Anim", "event_local")?;
+                }
+                other => {
+                    return Err(Error::at(
+                        mspan,
+                        format!(
+                            "unknown Anim modifier '.{other}()' (expected '.table()', '.flags()', '.events()', or '.event_local()')"
+                        ),
+                    ));
+                }
+            }
+        }
+        let table = match table_arg {
+            Some(a) => self.eval_builtin_int(&a.value, "Anim table", 0, 255)?,
+            None => 0,
+        };
+        let mut flags = match flags_arg {
+            Some(a) => self.eval_builtin_int(&a.value, "Anim flags", 0, 255)?,
+            None => 0,
+        };
+        let events = match events_arg {
+            Some(a) => self.eval_builtin_int(&a.value, "Anim events", -128, 127)?,
+            None => 0,
+        };
+        if let Some(a) = event_local_arg {
+            if let Some(out) = out_arg {
+                return Err(Error::at(
+                    out.span,
+                    "Anim takes either '.event_local(slot)' or an '&mut var' output, not both",
+                ));
+            }
+            let slot = self.eval_builtin_int(&a.value, "Anim event_local", 0, 255)?;
+            let Some(locals) = self.frame_locals else {
+                return Err(Error::at(
+                    a.span,
+                    "Anim::event_local() needs the tree's frame size: add #[frame(locals = K)] with K <= the slot",
+                ));
+            };
+            if slot < i64::from(locals) {
+                return Err(Error::at(
+                    a.span,
+                    format!(
+                        "Anim::event_local({slot}) is inside the frame (#[frame(locals = {locals})]); pass '&mut var' to .play()/.step() instead"
+                    ),
+                ));
+            }
+            let slot = slot as u8;
+            self.event_local.get_or_insert((a.span, slot));
+            flags |= 0x20;
+            let [c0, c1] = (clip as u16).to_le_bytes();
+            let text = format!(
+                "op 0x002c ({c0:#04x}, {c1:#04x}, {slot:#04x}, 0x00, {table:#04x}, {flags:#04x}, {:#04x}, 0x00)",
+                events as u8
+            );
+            return Ok((text, None));
+        }
+        let local = match out_arg {
+            Some(a) => {
+                let inner = require_mut_ref(a, "Anim event local")?;
+                flags |= 0x20;
+                Some(self.builtin_local_arg_typed(inner, "Anim event local", false)?)
+            }
+            None if flags & 0x20 != 0 => {
+                let fspan = flags_arg.map_or(chain.terminal_span, |a| a.span);
+                return Err(Error::at(
+                    fspan,
+                    "Anim flags 0x20 store events in a local; pass '&mut var' to .play()/.step() instead",
+                ));
+            }
+            None => None,
+        };
+        let mut text =
+            format!("animate(clip: {clip}, table: {table}, flags: {flags:#04x}, events: {events}");
+        if let Some(l) = &local {
+            text.push_str(&format!(", local: {l}"));
+        }
+        text.push(')');
+        Ok((text, local))
+    }
+
+    pub(super) fn lower_anim_play_loop(
+        &mut self,
+        chain: &BuilderChain<'_>,
+        out_arg: Option<&CallArg>,
+        event: Option<&str>,
+        body: &[V2Stmt],
+    ) -> Result<()> {
+        self.note_loop_raw_cursor(None, body);
+        if let Some(name) = event
+            && self.stmts_write_ident(body, name)?
+        {
+            return Err(Error::at(
+                chain.terminal_span,
+                format!("the animation event '{name}' is read-only"),
+            ));
+        }
+        if let Some(&(_, _, _, span)) = chain
+            .modifiers
+            .iter()
+            .find(|(m, _, _, _)| *m == "event_local")
+            && (event.is_some() || !body.is_empty())
+        {
+            return Err(Error::at(
+                span,
+                "Anim::event_local() leaves events unbound: it cannot be used with '.play_events()'",
+            ));
+        }
+        let (prim, local) = self.format_anim_builder(chain, out_arg)?;
+        let before_loop_stack_self = self.stack_obj_may_be_self;
+        let before_loop_cursor_moved = self.cursor_moved_here;
+        self.line(format!("while !{prim} {{"));
+        self.em.indent();
+        self.push_scope(ScopeFrame {
+            cleanups: Vec::new(),
+            is_loop_body: true,
+            is_fn_root: false,
+            is_air_while: true,
+            owner_defer_id: self.current_defer_id,
+            cancel_flag: None,
+            restore_stack_on_break: false,
+            continue_step: None,
+            is_handler: true,
+            ..ScopeFrame::block()
+        });
+        if let Some(name) = event {
+            let binding = match &local {
+                Some(air_name) => Binding::Local {
+                    air_name: air_name.clone(),
+                    ty: ValueType::I16,
+                },
+                None => Binding::BhavParam {
+                    index: 0,
+                    ty: ValueType::I16,
+                    mutable: false,
+                },
+            };
+            self.bind_var(name.to_owned(), binding);
+        }
+        let prev_next = self.next_ignores_last_result;
+        self.next_ignores_last_result = false;
+        let res = self.lower_stmts(body);
+        self.next_ignores_last_result = prev_next;
+        let jump_frame = self
+            .cleanup_scopes
+            .last()
+            .expect("anim handler scope balanced");
+        let break_stack_self = jump_frame.break_stack_obj_may_be_self;
+        let break_cursor_moved = jump_frame.break_cursor_moved_here;
+        let cont_stack_self = jump_frame.continue_stack_obj_may_be_self;
+        let cont_cursor_moved = jump_frame.continue_cursor_moved_here;
+        let pop_res = self.pop_scope_and_run_cleanups();
+        self.em.dedent();
+        self.line("}".to_owned());
+        res.and(pop_res)?;
+        // An animation may complete with zero events (skipping the handler), exit via `break`,
+        // or re-enter on a later event via fallthrough or `continue`. Join both backedge and exit
+        // cursor facts, and recheck the handler if the backedge widened cursor state.
+        let body_falls_through = !self.stmts_always_leave(body);
+        let backedge_stack_self = before_loop_stack_self
+            || (body_falls_through && self.stack_obj_may_be_self)
+            || cont_stack_self;
+        let backedge_cursor_moved = before_loop_cursor_moved
+            || (body_falls_through && self.cursor_moved_here)
+            || cont_cursor_moved;
+        let mut exit_stack_self = backedge_stack_self || break_stack_self;
+        let mut exit_cursor_moved = backedge_cursor_moved || break_cursor_moved;
+        if self.checking_dead == 0
+            && ((!before_loop_stack_self && backedge_stack_self)
+                || (!before_loop_cursor_moved && backedge_cursor_moved))
+        {
+            self.stack_obj_may_be_self = backedge_stack_self;
+            self.cursor_moved_here = backedge_cursor_moved;
+            self.check_loop_recheck(|this| {
+                this.push_scope(ScopeFrame {
+                    cleanups: Vec::new(),
+                    is_loop_body: true,
+                    is_fn_root: false,
+                    is_air_while: true,
+                    owner_defer_id: this.current_defer_id,
+                    cancel_flag: None,
+                    restore_stack_on_break: false,
+                    continue_step: None,
+                    is_handler: true,
+                    ..ScopeFrame::block()
+                });
+                if let Some(name) = event {
+                    let binding = match &local {
+                        Some(air_name) => Binding::Local {
+                            air_name: air_name.clone(),
+                            ty: ValueType::I16,
+                        },
+                        None => Binding::BhavParam {
+                            index: 0,
+                            ty: ValueType::I16,
+                            mutable: false,
+                        },
+                    };
+                    this.bind_var(name.to_owned(), binding);
+                }
+                let r_body = this.lower_stmts(body);
+                let recheck_jf = this.cleanup_scopes.last().expect("anim recheck scope");
+                exit_stack_self |= recheck_jf.break_stack_obj_may_be_self;
+                exit_cursor_moved |= recheck_jf.break_cursor_moved_here;
+                let r_pop = this.pop_scope_and_run_cleanups();
+                r_body.and(r_pop)
+            })?;
+        }
+        self.stack_obj_may_be_self = exit_stack_self;
+        self.cursor_moved_here = exit_cursor_moved;
+        self.emit_inline_fn_return_propagation(None)?;
+        self.emit_cancel_propagation(None)?;
+        Ok(())
+    }
+}
