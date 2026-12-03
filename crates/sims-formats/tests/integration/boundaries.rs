@@ -339,7 +339,7 @@ fn globals_and_constants_are_bounded_and_preserve_signed_words() {
 fn slot_versions_offsets_and_truncations() {
     for (version, stride) in [
         (4u32, 34),
-        (5, 34),
+        (5, 54),
         (6, 54),
         (7, 58),
         (8, 62),
@@ -368,6 +368,67 @@ fn slot_versions_offsets_and_truncations() {
         b[18..22].copy_from_slice(&f32::NAN.to_le_bytes());
         assert!(Slots::parse(&b).is_err());
     }
+}
+
+/// One kind-0 entry of `version` with its version-5 field group set
+/// (proximities 1, 2, 3, maximum size 4 and the word after it 6) and its
+/// later fields zero.
+fn slot_with_group(version: u32, stride: usize) -> Vec<u8> {
+    let mut b = vec![0; 4];
+    b.extend(version.to_le_bytes());
+    b.extend(b"TOLS");
+    b.extend(1u32.to_le_bytes());
+    b.extend(0u16.to_le_bytes());
+    b.extend([0; 12]);
+    for n in [1i32, 1, 1, 0, -1] {
+        b.extend(n.to_le_bytes());
+    }
+    for n in [1i32, 2, 3, 4, 6] {
+        b.extend(n.to_le_bytes());
+    }
+    b.resize(16 + stride, 0);
+    b
+}
+
+#[test]
+fn slot_version_5_reads_the_proximities_maximum_size_and_container_flags() {
+    // 0x46e0de reads the proximities, the maximum size and the word after
+    // it (the entry's +0x14, a container record's flags at 0x46debb) when
+    // the version is 5 or more (0x46e1da), so a version-5 entry is 54 bytes.
+    for version in [5u32, 6] {
+        let b = slot_with_group(version, 54);
+        let slots = Slots::parse(&b).unwrap();
+        assert_eq!(slots.entries.len(), 1, "v{version}");
+        let slot = &slots.entries[0];
+        assert_eq!(slot.proximity, [1, 2, 3], "v{version}");
+        assert_eq!(slot.max_size, 4, "v{version}");
+        assert_eq!(slot.unknown, 6, "v{version}");
+        assert_eq!(slot.container_flags(), 6, "v{version}");
+        assert_ne!(slot.container_flags() & 2, 0, "v{version}: head-slot bit");
+        // Fields later versions add keep their defaults.
+        assert_eq!(slot.gradient, 0.0, "v{version}");
+        assert_eq!(slot.height, 0, "v{version}");
+        assert_eq!(slot.facing, -2, "v{version}");
+        assert_eq!(slot.resolution, 16, "v{version}");
+        // Two entries are 2 x 54 bytes; the second starts after the group.
+        let mut two = b.clone();
+        two[12..16].copy_from_slice(&2u32.to_le_bytes());
+        two.extend_from_slice(&b[16..]);
+        let slots = Slots::parse(&two).unwrap();
+        assert_eq!(slots.entries[1], slots.entries[0], "v{version}");
+        assert!(Slots::parse(&two[..two.len() - 1]).is_err(), "v{version}");
+    }
+    // Version 4 predates the group: 34 bytes, the defaults, and the 20
+    // bytes a version-5 entry would add left unread.
+    let b = slot_with_group(4, 54);
+    let slot = &Slots::parse(&b).unwrap().entries[0];
+    assert_eq!(slot.proximity, [0; 3]);
+    assert_eq!(slot.max_size, 100);
+    assert_eq!(slot.unknown, 0);
+    assert_eq!(slot.container_flags(), 0);
+    assert!(Slots::parse(&b[..16 + 34]).is_ok());
+    // A version-5 entry cut to the old 34 bytes is short.
+    assert!(Slots::parse(&slot_with_group(5, 54)[..16 + 34]).is_err());
 }
 
 fn add_flagged(b: &mut Vec<u8>, tag: &[u8; 4], id: u16, flags: u16, data: &[u8]) -> u32 {

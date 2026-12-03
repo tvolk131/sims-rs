@@ -268,8 +268,7 @@ pub fn draw_with_thumbnails(
                 pet,
             } => {
                 let pointer = Pointer::of(controls);
-                // The port runs in US English (see `JobLayout`).
-                draw_personality(frame, art, r, traits, *pet, pointer, US_ENGLISH);
+                draw_personality(frame, art, r, traits, *pet, pointer, controls.language);
                 if let Some(sign) = zodiac {
                     draw_zodiac(frame, art, r, *sign, pointer);
                 }
