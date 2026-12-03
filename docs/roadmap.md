@@ -8517,8 +8517,289 @@ through their public interfaces only; the simulation never depends on it.
       - the parser's refusal of an ID with two stored GUIDs;
       - `House::load`'s first `objt` against the import's `objt` #0;
       - F7's other gaps.
+- **Done (Batch 58 — Rustdoc CI Gate, `SLOT` Versions 0–9, Body Scale and Layer Masking, Panel Right Presses, Terrain Gates, Star Head Slots and Buy Refusal Codes, Content Paths, the Fresh Lot's Lawn, and `.antics` v2.25, #729, #731–#742):**
+  - **Rustdoc is a CI gate (#729, `1fad6dafa`; no ADR):** the `rust` job
+    in `.github/workflows/ci.yml` (ubuntu-24.04 and macos-15, Rust 1.99.0)
+    gains five steps after `cargo test`. Each sets `RUSTDOCFLAGS=-D
+    warnings` on the step:
+    - `cargo doc --locked --workspace --no-deps`, public and with
+      `--document-private-items`;
+    - `-p sims-antics --no-default-features`, public and private;
+    - `-p sims-game -p sims-antics --bins`, because `--workspace` skips a
+      binary named like its library.
+
+    It also turns two broken `crate::output` links in `sims-game`'s
+    `sound.rs` and `sound/feed.rs` into code spans (they failed only on
+    Ubuntu). This keeps #726's zero-warning rustdoc from regressing.
+  - **`sims-vm` converts `SLOT` entries below version 10 as 1.91 does
+    (#731, `caaececa9`,
+    `docs/decisions/20261203-sims-vm-slot-v10-conversion.md`):**
+    `program/loading.rs` runs `as_loaded` on every entry `read_slots`
+    reads, and the library's slots are the converted ones:
+    - below version 5: proximities 16 and maximum size 0;
+    - below version 7: gradient 0.1875;
+    - below version 9: the facing from flags `0x200` → −3, `0x400` → −1,
+      else −2 (`0x46e254..0x46e274`);
+    - below version 10: proximities shifted left by 4 and the gradient
+      × 0.0625 (`0x46e28b..0x46e2af`).
+
+    `selection.rs`'s stale version-5 comment and the `lookup.rs` and
+    `routing/slot.rs` docs are fixed. The install has 989 entries below
+    version 10 (version 4: 121, 6: 679, 7: 159, of which 24 take their
+    facing from flags, 8: 29, 9: 1). Test:
+    `slot_entries_older_than_version_10_load_as_1_91_converts_them`. No
+    pin moved; disassembly only. Closes #721's three `SLOT` residuals.
+    Residuals: snapshots written before the change keep `slot_flags` made
+    from stored entries, and a route in progress keeps its copy; no live
+    capture checks a route through a converted entry; `sims-formats`'
+    `Slot::proximity` doc still says "stored units".
+  - **`sims-formats` reads `SLOT` versions 0 to 3 (#732, `364ec1c4f`,
+    `docs/decisions/20261203-sims-formats-slot-legacy-versions.md`):**
+    `Slots::parse` reads version 0 (12-byte entries, z a signed 16-bit
+    word), 1 (14), 2 (16) and 3 (30), with no snap target (−1) below
+    version 4. `sims-vm` loads such a chunk through #731's `as_loaded`.
+    - The install has 1,714 `SLOT` chunks and 7,294 entries (version 4:
+      51, 6: 677, 7: 71, 8: 15, 9: 1, 10: 899); none is below version 4,
+      version 5 or past 10.
+    - Boundaries kept, documented and tested, though 1.91 differs: versions
+      past 10, the `TOLS` magic, no byte swap after a non-zero first byte,
+      short chunks, and **non-finite geometry, which stays refused** (1.91
+      carries NaN and infinity through; no installed chunk has one).
+    - Tests in `tests/integration/slots.rs`:
+      `versions_0_to_2_read_the_offset_and_kind_only`,
+      `version_0_reads_z_as_a_signed_word`,
+      `version_3_is_version_4_without_the_snap_target`,
+      `the_header_boundaries`,
+      `non_finite_geometry_is_refused_at_every_version` and
+      `every_install_slot_parses_whole_with_a_zero_first_byte` (needs
+      `SIMS_INSTALL`).
+    - Closes #728's versions-3-and-below residual. Its non-finite residual
+      is now a documented, tested boundary that still differs from 1.91.
+      Residuals: the parser keeps its own
+      defaults and stored units (1.91's values are `sims-vm`'s job); and
+      `sims-antics`' `lift_slot` and `encode_slot` stop at version 4, so a
+      version 0 to 3 chunk parses but does not lift.
+  - **`sims-people` draws person word 85's body scale (#733, `fca35fe2d`,
+    `docs/decisions/20261203-people-body-scale-word85.md`):** words 41 to
+    999 scale the skinned body by word × 0.01 about the point it stands on
+    (`0x5a0932`: applied when 0.4 < v < 10). `person.rs` gains
+    `BODY_SCALE`, `body_scale`, `drawn_body_scale`, `scale_body` and
+    `scale_point`; held objects follow the scaled hand through
+    `Attach::scaled`, and the pose cache key keeps the scale. All 183
+    installed version-10 person records have word 85 = 0, and the ratchet
+    stays 28/28. Tests:
+    `a_body_scale_word_applies_from_41_to_999_as_1_91_rounds_and_compares_it`,
+    `a_person_is_drawn_unscaled_unless_their_word_applies_a_scale_other_than_one`,
+    `a_scaled_body_grows_and_shrinks_about_the_point_it_stands_on` and
+    `a_scaled_body_moves_its_attach_points_with_it`. Closes #723's "scale
+    matrix's readers" row and the draw side of the legacy audit's
+    `sims-sim` item 6(b). Hooks left open (`sims-sim`/`sims-vm`):
+    - **sim state:** 1.91 samples the word every 10 ticks, only while
+      object word 34 is 0, and keeps the last applied scale; the port reads
+      the word at every draw. This needs the scale kept beside
+      `sims_sim::animator::Animator` and saved with it;
+    - **head measurement:** `sims_sim::head` places its anchors by the
+      model matrix, 1.91 by the skin's scaled one (`0x5904d2` →
+      `0x59638f`), so a scaled person's word 42 can differ.
+
+    Other residuals: the censor's depth position (bone 1, older than this
+    change), scaled screen bounds and `+0x109`, the normals of a scaled
+    body, the low bits of a scaled body (1.91 scales the matrix first,
+    `0x5a0e61`), readers of the skin's `+0x1c` and a node's `+0x68`
+    outside the node's code, and live coverage.
+  - **The Relationships card's right press centres the view (#734,
+    `b879977f6`,
+    `docs/decisions/20261203-relationships-dblclick-center-camera.md`):**
+    the trigger is a **right press** (`WM_RBUTTONDOWN`, event kind 8 →
+    `+0xe8` → `0x528bbf`), **not a double-click** as #583 recorded; the
+    ADR's file name keeps "dblclick". The card finds the first person of
+    its type on the lot (`0x4e9608`) and centres with `0x434ced(1)`.
+    `Command::CentreOnRelation`, `Hud::right_press` and
+    `Game::right_press` carry it, refused when the card is not live; in
+    co-op it moves only the local view. Tests:
+    `a_right_press_on_an_on_lot_card_centres_the_view_and_an_off_lot_one_does_nothing`,
+    `a_right_press_on_a_card_is_refused_when_the_card_is_not_live`,
+    `a_right_press_on_a_card_in_co_op_moves_only_the_local_view` and
+    `host_right_press_on_a_relationships_card_centres_and_starts_no_drag`.
+    It amends #583's ADR. Its two residuals (other right presses on the
+    panel, and a sliding balloon's hit test) were closed by #741.
+  - **`sims-render` ports the terrain-preparation gates (#735,
+    `acc6db505`,
+    `docs/decisions/20261203-sims-render-terrain-prep-gates.md`):**
+    - the `Blue` preset's rim (`+0x8d`, set only by the `Blue` setter
+      `0x49e323` at `0x49e379`) draws its
+      rim tiles in color 0 (`0x49cf26..0x49cf6d`);
+    - a build tool's highlight (`+0x37c`, from the map at `[0x6e5810]`)
+      draws the tile in a highlight color with no blades, and outranks the
+      rim;
+    - API: `TerrainFlags`, `Grass::with_flags`, `Grass::forced`,
+      `Grass::palette` and `highlight_palette_of`; `bands.rs` and
+      `floors.rs` use `Grass::packed_palette(view)`;
+    - `fEnableSpriteGrass` (`+0x81`) is unreachable in 1.91 (only the
+      constructor writes it, `0x49c1e0`), and its −97 compares the grass
+      value (`+0x368`), not the terrain height.
+
+    Seven tests, from
+    `the_blue_presets_rim_tiles_take_color_0_and_the_others_do_not` to
+    `a_flagged_grass_tile_draws_in_its_highlight_color`; 264 + 31 pass and
+    the ratchet stays 28/28 hash-exact. Residuals: **the scene's
+    highlight caller hook** (the scene still builds `Grass::with_detail`
+    at `cache.rs:858`, `scene/entry.rs:171` and `scene/painting.rs:100`;
+    wiring the tool flags needs a scene input and a `GrassKey` field); no
+    ratchet scene shows the `Blue` rim; outer tiles' stale corners (never
+    drawn).
+  - **`sims-vm`: the star's head slot needs record 2's flag 2, and the
+    calendar arithmetic (#736, `f1fc92924`,
+    `docs/decisions/20261203-sims-vm-star-head-slot-flag-and-calendar.md`):**
+    - `placement/stars.rs` `mark_star`, with `head_slot_flag` moved there.
+      The refresh (`0x447094..0x4470a8`) and arrival
+      (`0x447c00..0x447c14`) paths lose the star without the flag, and
+      deselection (`0x446d98..0x446dac`) keeps it available; fame below 10
+      at `0x447228..0x447239`.
+    - `daily::day_number` (`0x473574`, 30-day months from 1900) and
+      `minutes_since_made` (`0x43520d`; a negative minute difference
+      borrows an hour, a negative hour difference a day); `update_comeandsee` (the
+      come-and-see pass `0x40726a`) tests `== 0` where it compared five
+      words. They differ only for day 0, an aliased day 31, unnormalized
+      words and a 32-bit wrap, which no install lot reaches.
+    - Tests: `a_star_goes_onto_a_head_only_when_record_2_has_flag_2`,
+      `a_refresh_below_fame_10_lets_the_date_indicator_go_only_with_flag_2`,
+      `a_person_gets_a_record_for_each_container_entry_and_five_of_its_own`,
+      `a_day_number_counts_30_day_months_from_1900`,
+      `the_minutes_since_made_borrow_once_and_alias_like_the_original` and
+      `the_come_and_see_pass_takes_day_31_as_the_next_months_first`.
+    - Closes the legacy audit's `sims-sim` item 13 and `sims-vm` item 2's
+      bit-2 note. Residuals: `head_slot`/`put_in_head` still `Unsupported`
+      (closed by #740); a null record 2 (`0x446d6c`), where the port
+      returns early; no install lot reaches the new branches.
+  - **`.antics` v2.25 (#737, `e71e5bbf1`,
+    `docs/decisions/20261202-antics-v2-25-for-loop-inversion.md`):**
+    `lower_range_for` bottom-tests literal ranges that run at least once
+    (`ContinueStep::Bottom`), except where the head-tested form does not
+    fit `i16`, the loop is `cancel_on_abort`, the tree's layout is kept,
+    or a `raw { }` block continues it or branches by node number; `#[temp(k)] for` counters index scopes
+    directly; a new gated lint `manual_range_loop` (`lint/range_loop.rs`);
+    lifter passes `range_loops`, `range_loops_behavioral` and
+    `final_else_ifs`. It replaces #724's rejected proposal. The v52-opt2
+    relift of 1,191/1,191 objects keeps v51's verdicts (0 different, 0
+    new `raw { }`); gated findings 893 → 868 (behavioral) and 972 → 969
+    (strict); `collapsible_else_if` 25 → 0 and 3 → 0; literal `for` 129 /
+    64 and `#[temp] for` 73 / 46; `inc_lt`/`dec_gt` 1,921 → 1,719 and
+    1,444 → 1,334; dry-run fixes 232 → 24 and 700 → 595. The open pack is
+    65/65 SHA-identical; 156 tests. Later: non-literal bounds, frame
+    placement for pinned counters, temp counters a callee reads after the
+    loop, and a saved `self` through a `local[k]` alias.
+  - **`sims-people` masks layers as 1.91's skin does; the portrait light is
+    verified (#738, `1bbcb3883`,
+    `docs/decisions/20261203-sims-people-layer-masking-and-portrait-light.md`):**
+    `animation.rs` gains `Mask`, `Playback`, `UNCLAIMED` (−10000),
+    `WITHHELD`, `order`, `bone_priorities` and `Clip::apply_masked`: the
+    stable sort (`0x5991fd`), claims (`0x597c1d`), the update gates
+    (`0x597c4c`) and the blend marker (`0x595947`). `Player::pose` orders
+    the layers, and the pose cache key gains the priorities. The portrait
+    light (`0x4e7b24..0x4e7bb0`, turned π/9) is exact given a white
+    material (`caf_preview.rs` `PORTRAIT_AMBIENT`); nothing changes.
+    Ratchet 28/28. Six tests, among them
+    `a_claiming_layer_masks_the_layers_below_it` and
+    `the_portrait_light_cannot_move_a_pixel_under_full_ambient`. Kept:
+    `Player::pose` starts from rest. Closes the legacy audit's `sims-sim`
+    item 5 on the draw side and item 17. Residuals:
+    **`sims_sim::animator::Layer` lacks the claim and policy fields**
+    (`+0x58`, `+0x78`, `+0x7c`; waits for the fade branches of
+    `0x592878`/`0x586c9f`), and bones held across poses (`HeldPose`
+    covers them only after a load).
+  - **`sims-content` splits search paths at `;` (#739, `7b141709d`,
+    `docs/decisions/20261203-sims-content-paths-and-name-map-parity.md`):**
+    `search_paths.rs` splits a path list at `;` as `0x5c2f41`/`0x5c3136`
+    do, and a numbered catalog `0x5c1f62` cannot open is skipped; the
+    skeleton and animation name maps already matched
+    (`0x5a1ded..0x5a1ef4`). Unit tests plus eight in
+    `tests/integration/cc_resilience.rs`. Closes the legacy audit's
+    `sims-sim` item 19. Residuals: `0x5c2f41`'s callers outside the
+    crate; an empty avatar list; when the texture cache reads a new
+    entry; **`Animations::load` does not split at `;` and refuses a clip
+    defined twice at one rank** (1.91 keeps the first it reads), and
+    dedups `.bcf` catalogs by file name, not knowing numbered names; the
+    two open branches of `0x5c22f0`; a listed but unreadable numbered
+    twin; and the ID-only path of `0x5c1f62`. The install has no `;`
+    folder, one-rank duplicate or numbered catalog; the callers outside
+    the crate were not checked.
+  - **`sims-vm`: Buy Mode refusal codes, slot order and the bypass flag;
+    indicators into record 2 (#740, `298e555ab`,
+    `docs/decisions/20261203-sims-vm-buy-permissions-and-head-slot.md`):**
+    - `buy/rules.rs` `pick_up_check` (`0x4352e8`) and `delete_check`
+      (`0x435440`), with `BuyRefusal::code`: 0x25 (word 43 bit `0x02`
+      clear), 0x26 (word 62 above 0, or word 8 bit `0x20`), 0x27 (the
+      ground tile's flag `0x20`). Children are asked from the last record
+      down to record 1, never record 0. Delete's own refusals set no code
+      (`Uncoded`). The bypass flag `0x6e4ad4` is the existing
+      `move_objects`, off by default and never set in lockstep. The UI
+      still calls the `bool` wrappers.
+    - Kept divergences under the bypass flag: the port's reserved guard
+      (persons, indicators, cursors, the come-and-see object and
+      controllers stay refused) and the occupied delete (a part with
+      occupied slots stays refused, because `buy_sell` records no children
+      for Undo).
+    - `head_slot` reads record 2 by its fixed place; `put_in_head` checks
+      the border, then the flag; `move_indicators` goes through it, so all
+      five marker paths share one implementation. Off the border, an
+      object with no record 2 still fails loudly; on a border tile the
+      path skips first, as 1.91 does.
+    - Tests: `pickup_refusals_carry_one_point_nine_one_codes`,
+      `children_are_asked_last_slot_first_and_slot_zero_never`,
+      `bypass_flag_is_off_by_default_and_passes_pickup_at_once`,
+      `the_selected_sims_record_two_takes_the_marker_only_with_flag_two`,
+      `the_date_indicator_goes_onto_a_date_only_when_its_record_2_has_flag_2`,
+      `a_date_indicator_on_the_date_leaves_before_its_record_2_flag_is_asked`
+      and `selecting_a_sim_without_record_2_faults_only_off_the_border`.
+    - Closes the legacy audit's `sims-sim` item 12 and #736's
+      `Unsupported`.
+  - **Help balloons take no press; the panel takes right presses (#741,
+    `076ee78bc`,
+    `docs/decisions/20261203-ui-balloon-slide-hit-and-panel-right-press.md`):**
+    - A press on a help balloon is not the panel's (`0x5dd85f`/`0x5dd89e`):
+      a left press goes on to the lot, which shuts the balloon and plays
+      the whoosh; a right press is the host's, which can start the camera
+      drag. The panel is hit ahead of the balloons (`hud::press_covers`,
+      `Hud::takes_press`). A sliding
+      balloon's hit rectangle needs no change (verified).
+    - Right presses (`0x525be1`): on a portrait, `Command::ToggleFollow`
+      (`0x5e4bd6` → `0x1b` → `0x51c4c3`); on an action icon, a cancel
+      (`0x4cb406`); on a Relationships card, #734's centring; elsewhere on the panel (the camera strip, status band
+      and catalogs included) the press is taken and does nothing, with no
+      drag. `Game::double_click` only selects a word in a text field.
+    - **It amends #556's ADR, Decision 2:** the portrait's follow toggle is
+      a right press in 1.91, not a double-click. It also amends
+      `20261121-live-subpanels-and-help-balloons.md`: a balloon absorbs no
+      direct press.
+    - Six tests, among them
+      `a_balloon_takes_no_press_and_the_panel_takes_right_presses` and
+      `enter_and_a_portrait_right_press_toggle_the_follow_and_scrolling_ends_it`.
+      The ratchet's 28 scenes are byte-identical. Closes #734's two
+      residuals.
+    - Residuals: hover over a balloon; right presses on dialogs
+      (non-modal, or with a modal up); the Buy and Build catalogs assume
+      the base `+0xe8`; the enabled check (`+0x168`); and `sims-viewer`'s
+      own `hud::on_balloon` exemption.
+  - **`sims-sim` generates a fresh lot's lawn (#742, `78cd998de`,
+    `docs/decisions/20261203-sims-sim-fresh-lot-grass-generator.md`):**
+    `World::generate_grass(seed)` and `DEFAULT_GRASS_SEED` (`0x1de48a`)
+    port `0x47b55c`: a grid pass (`0x47bc66`), four refining passes
+    (`0x47bcce`) and the copy into the target grass (`0x431599`). It draws
+    from a local `GameRng`, as 1.91 saves and restores its random word, so
+    no stream moves. With the install, 15 houses save both grass arrays
+    equal to the default lawn and 5 more their target grass, the same in
+    all 9 user-data directories. Closes the legacy audit's `sims-sim` item
+    20. Residuals: nothing calls it yet (the resize `0x4778fc`, from
+    `0x415e36` and `0x477867`, is not ported); the resize's shrink path
+    `0x477940..0x477c03` and the rest of the resize; the loader's
+    pre-version-`0x11` path, unreachable while houses older than 53 are
+    refused.
+  - **The legacy mining audit** (`docs/legacy-mining-audit.md`) is
+    refreshed for #733, #735, #736, #738, #739, #740 and #742, with each
+    partial remainder kept.
 - **Next (in flight, in order of player impact):**
-  - **Closed parity waves (Batches 46–57):**
+  - **Closed parity waves (Batches 46–58):**
     - **1.91 VM→UI parity audit:** **100% complete** across all 79 `cWin*` /
       `cTSWin*` RTTI window classes (#601–#617) and all 16 `cTSOptions`
       controls (#618).
@@ -8579,6 +8860,15 @@ through their public interfaces only; the simulation never depends on it.
       people split light and the type-table check (#725), the host's
       language and an open pie's keys (#727), and `sims-render`'s word-20
       `SLOT` guard (#728): all landed.
+    - **Batch 58:** the rustdoc CI gate (#729); `SLOT` versions 0 to 9 in
+      `sims-vm` (#731) and `sims-formats` (#732); word 85's body scale
+      (#733) and layer masking with the portrait light (#738) in
+      `sims-people`; the Relationships card's right press (#734) and the
+      panel's right presses and press-through balloons (#741); the
+      terrain-preparation gates (#735); the star's head slot and the
+      calendar (#736) and Buy Mode's refusal codes and record-2 indicators
+      (#740) in `sims-vm`; `;` search paths (#739); the fresh lot's lawn
+      (#742); and `.antics` v2.25 (#737): all landed.
   - **Active / queued waves:**
     - **Track 8 — `.antics` Milestone 4, purity pass** (landed, Batch 54,
       #671): the `direct_temp_access` and `raw_stack_obj` lints, the
@@ -8632,8 +8922,9 @@ through their public interfaces only; the simulation never depends on it.
       the plan; multi-level portal groups' history cells; Buy Mode's
       per-tile test of non-portal groups; Redo of a record left off the
       lot; and mixed plans.
-    - **1.91 sweep residuals (Batches 56–57):** the `unverified` sweep
-      itself is complete (#723), and so is the rustdoc sweep (#726).
+    - **1.91 sweep residuals (Batches 56–58):** the `unverified` sweep
+      itself is complete (#723), and so is the rustdoc sweep (#726), which
+      CI now enforces (#729).
       - `sims-vm`:
         - Kept because they would move the strict pins: the motive read's
           rounding (`0x453d88`) and new objects' footprints (`0x431aaf`)
@@ -8647,20 +8938,39 @@ through their public interfaces only; the simulation never depends on it.
         - #723's kept rows: the tick budget; the modal pie with a message
           waiting; the idle backlog's batching; trig precision; the body's
           flag-8 path; the pose's bones and +0x109; the climb's word 14
-          write; the head slot's person or graphic-less object; the scale
-          matrix's readers; a removed person's last reset; binding when the
-          skeleton lookup fails.
-        - The `SLOT` conversions below versions 10 and 9 (`route_slot`
-          keeps a stored proximity 2 where 1.91 uses 32), the
-          pre-version-5 defaults and `selection.rs`'s stale version-5
-          comment (#721).
+          write; the head slot's person or graphic-less object; a removed
+          person's last reset; binding when the skeleton lookup fails.
+          (#733 closed the scale matrix's readers on the draw side.)
+        - The `SLOT` conversions (#721) are closed by #731. Still open:
+          snapshots written before #731 keep `slot_flags` made from
+          stored entries, and a route in progress keeps its copy; no live
+          capture checks a route through a converted entry.
+        - #736/#740: a null record 2 (`0x446d6c`; the port returns early
+          where 1.91 reads through null), and no install lot reaches the
+          star's new branches. Under the bypass flag `0x6e4ad4` (#740),
+          the reserved guard and the occupied delete stay refused, where
+          1.91 would allow them.
+        - #733's hooks with `sims-sim`: the body scale as simulation state
+          (1.91 samples word 85 every 10 ticks while object word 34 is 0,
+          and keeps the last applied scale), and the head's measurement
+          by the skin's scaled matrix (`0x5904d2` → `0x59638f`; word 42).
       - `sims-formats`: version-0 and byte-swapped type tables, the
         refusals that need the catalog, and bone parents linked as they are
-        added (#718); `Slots::parse`'s refusal of versions 3 and below and
-        of non-finite geometry (#728).
+        added (#718). #732 reads `SLOT` versions 0 to 3; it keeps
+        refusing non-finite geometry, versions past 10 and short chunks as
+        documented boundaries. Still open: the parser's own defaults and
+        stored units, and `Slot::proximity`'s "stored units" doc (#731).
+      - `sims-antics`: `lift_slot` and `encode_slot` stop at version 4, so
+        a `SLOT` of versions 0 to 3 parses but does not lift (#732).
       - `sims-content` (#725): the parser's refusal of an ID with two
         stored GUIDs; `House::load`'s first `objt` against the import's
-        `objt` #0; F7's other gaps.
+        `objt` #0; F7's other gaps. #739: `0x5c2f41`'s callers outside
+        the crate, an empty avatar list, when the texture cache reads a
+        new entry, `Animations::load`'s missing `;` split and its refusal
+        of a clip defined twice at one rank, the two open branches of
+        `0x5c22f0`, a listed but unreadable numbered twin, the ID-only
+        path of `0x5c1f62`, and `Animations::load`'s dedup by file name,
+        which does not know numbered `.bcf` names.
       - `sims-ui`: the latched press of the personality rows and house
         labels, and language 0x13's list move at `0x519d6c` (#708);
         measuring the pet dialog at open (#716); `JobLayout::for_language`
@@ -8668,7 +8978,10 @@ through their public interfaces only; the simulation never depends on it.
       - `sims-game`: the ground point's tile search (`0x4a955d`, #707);
         `q s t v` and signal 0xe4's gate (#716); Z and F11 with a pie open
         (`0x40760d(0xd8, 0)`), the pie's held-key repeats, and signal 0xe4's
-        handlers checked only for a direct `UI_click` (#727).
+        handlers checked only for a direct `UI_click` (#727). #741: hover
+        over a help balloon; right presses on dialogs (non-modal, or with
+        a modal up); the Buy and Build catalogs' own `+0xe8`; the enabled
+        check (`+0x168`); and `sims-viewer`'s `hud::on_balloon` exemption.
       - The ratchet (#705): the redraw-region history (log `[view+0x88]`
         with each capture and model the back buffer), the pointed object
         recorded with each capture, and recorded frames for the 08:16 and
@@ -8676,9 +8989,20 @@ through their public interfaces only; the simulation never depends on it.
       - `sims-render` / `sims-people` / `sims-core` (#710): `Ext::atan2`
         and the unrounded 64-bit uses, and `Depth::point` above level 1
         for the build preview. (#725 closed `split_light`'s parity rule.)
+        #735: the scene's terrain highlight caller hook (the scene builds
+        `Grass::with_detail`; wiring the build tools' flags needs a scene
+        input and a `GrassKey` field), no ratchet scene of the `Blue`
+        rim, and outer tiles' stale corners. #733: the censor's depth
+        position, a scaled person's screen bounds and `+0x109`, a scaled
+        body's normals and low-bit rounding, and readers of the skin's
+        `+0x1c` and a node's `+0x68` outside the node's code. #738: `sims_sim::animator::Layer`'s claim
+        and policy fields (`+0x58`, `+0x78`, `+0x7c`, waiting on the fade
+        branches of `0x592878`/`0x586c9f`), and bones held across poses.
       - `sims-audio` (#703): a patch queued on a preloaded voice and
         downloads' module order. `sims-sim` (#703): `BoundSlot` provenance,
-        which needs a `Saved` format bump.
+        which needs a `Saved` format bump. `sims-sim` (#742): nothing
+        calls `World::generate_grass` until the resize `0x4778fc` is
+        ported, with its shrink path `0x477940..0x477c03`.
     - **Interactive tick residual (#599, #614):** Batch 48 (#614) closed
       the `World` deep-copy and small-buffer allocation overhead (`World`
       clone `< 0.7 µs`); remaining interactive vs. headless gap is
@@ -8890,8 +9214,9 @@ through their public interfaces only; the simulation never depends on it.
         an edge scroll (`Game::edge_scroll` preserves `camera_pan` and
         view while panning or following, and `is_edge_scrolling`
         suppresses redundant wakeups once follow owns an edge band);
-      - inferred, not traced: message `0x1b` as the double-click, and
-        the per-frame follow through virtual `0xa4`;
+      - inferred, not traced: the per-frame follow through virtual
+        `0xa4`. (Batch 58, #741, traced message `0x1b`: the follow toggle
+        is a right press on the portrait, not a double-click.)
       - Tab and the Page keys change the floor without unfollowing, so
         the next frame's follow moves the view back.
   - **Scenario 3 follow-ups (#564):**
@@ -8965,9 +9290,10 @@ through their public interfaces only; the simulation never depends on it.
         language byte in `Hud::language`, and since #727 the host hands it
         to the draw as `Controls::language`, which the personality rows
         read (#721); US English only);
-    - Relationships card double-click (`0x528bbf` → `0x434ced(1)`)
-      camera centering on on-lot neighbors (#583; Batch 42, #583, closed
-      Relationships card balloons and Interests panel balloons);
+    - (Batch 58, #734, closed the Relationships card's camera centring
+      (`0x528bbf` → `0x434ced(1)`), which 1.91 runs on a **right press**,
+      not the double-click #583 recorded; #741 closed the panel's other
+      right presses.)
     - the neighborhood lot button's marker offset (`0x54f192`, +50 px); no
       lot button takes a UI Effect yet;
     - the port checks a marked control's visibility when it draws, the
@@ -9086,6 +9412,11 @@ through their public interfaces only; the simulation never depends on it.
       tree ever has more than one anchor.
   - **Legacy mining backlog:** see
     `docs/legacy-mining-audit.md#porting-backlog`.
+    - Ported in Batch 58: body scale (#733, draw side), the terrain
+      gates (#735), the star's flag and the calendar (#736), layer
+      masking and the portrait light (#738), path normalization (#739),
+      the refusal codes and bypass flag (#740), and the fresh lot's lawn
+      (#742).
     - Ported in Batch 25: the dialogs' 40-second auto-answer timer (legacy
       `widget_setting`, #504).
     - Ported in Batch 21: walk animator states 5/7/8/12 and footstep and
