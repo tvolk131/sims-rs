@@ -383,8 +383,8 @@ pub fn lift_slot(id: u16, label: &str, data: &[u8]) -> Result<SlotChunk> {
     let parsed = Slots::parse(data)?;
     let reserved = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
     let stride = match parsed.version {
-        4 | 5 => 34usize,
-        6 => 54,
+        4 => 34usize,
+        5 | 6 => 54,
         7 => 58,
         8 => 62,
         9 => 66,

@@ -67,6 +67,15 @@ impl ObjectFunctions {
     }
 }
 
+/// One SLOT entry, as 1.91's entry reader (`0x46e0de`) loads it.
+///
+/// The proximities, `max_size` and `unknown` come in from version 5
+/// (`0x46e1da..0x46e217`), the gradient from 7, the height from 8, the
+/// facing from 9 and the resolution from 10. A field a stored version
+/// predates takes the port's default below, not 1.91's: 1.91's entry
+/// constructor starts the maximum size at 0 and the proximities at 16,
+/// and below version 10 it shifts the proximities left by 4 and scales
+/// the gradient (`0x46e28b..0x46e2b0`). Fields stay in stored units here.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Slot {
     pub kind: u16,
@@ -77,14 +86,32 @@ pub struct Slot {
     pub flags: u32,
     pub snap_target: i32,
     /// Proximities remain in the units of the stored SLOT version.
+    /// Version 5 on; `[0; 3]` before (the port's default).
     pub proximity: [i32; 3],
+    /// Version 5 on; 100 before (the port's default).
     pub max_size: i32,
+    /// The word after `max_size`, loaded to the entry's `+0x14`
+    /// (`0x46e210`). Version 5 on; 0 before. For a container entry
+    /// (kind 0) it is the flags of the object record the constructor makes
+    /// from that entry (`0x46e348..0x46e36c` → `0x46debb`), whose bit 2
+    /// marks a person's head slot (`0x44678d`, `0x45966d`). See
+    /// [`Slot::container_flags`].
     pub unknown: i32,
     pub gradient: f32,
     pub height: i32,
     pub facing: i32,
     pub resolution: i32,
 }
+impl Slot {
+    /// [`Slot::unknown`] as the flags word 1.91 copies into the object
+    /// record a container entry (kind 0) makes (`0x46debb`, from the
+    /// entry's `+0x14`). Bit 2 there marks a person's head slot
+    /// (`0x44678d..0x4467a1`). 0 for a SLOT older than version 5.
+    pub fn container_flags(&self) -> u32 {
+        self.unknown as u32
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Slots {
     pub version: u32,
@@ -96,8 +123,10 @@ impl Slots {
         r.u32()?;
         let version = r.u32()?;
         let stride = match version {
-            4 | 5 => 34,
-            6 => 54,
+            4 => 34,
+            // 0x46e1da: the proximities, the maximum size and the word
+            // after it come in from version 5, 20 bytes more.
+            5 | 6 => 54,
             7 => 58,
             8 => 62,
             9 => 66,
@@ -118,7 +147,7 @@ impl Slots {
             let ground = r.i32()?;
             let flags = r.u32()?;
             let snap_target = r.i32()?;
-            let (proximity, max_size, unknown) = if version >= 6 {
+            let (proximity, max_size, unknown) = if version >= 5 {
                 ([r.i32()?, r.i32()?, r.i32()?], r.i32()?, r.i32()?)
             } else {
                 ([0; 3], 100, 0)
@@ -149,6 +178,7 @@ impl Slots {
         }
         Ok(Self { version, entries })
     }
+    /// The `index`th routing entry (kind 3).
     pub fn routing(&self, index: usize) -> Option<&Slot> {
         self.entries.iter().filter(|s| s.kind == 3).nth(index)
     }

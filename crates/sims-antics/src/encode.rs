@@ -648,7 +648,8 @@ pub fn encode_slot(chunk: &SlotChunk) -> Result<Vec<u8>> {
         out.extend_from_slice(&slot.ground.to_le_bytes());
         out.extend_from_slice(&slot.flags.to_le_bytes());
         out.extend_from_slice(&slot.snap_target.to_le_bytes());
-        if chunk.version >= 6 {
+        // 1.91 reads this group from version 5 (0x46e1da).
+        if chunk.version >= 5 {
             for p in slot.proximity {
                 out.extend_from_slice(&p.to_le_bytes());
             }

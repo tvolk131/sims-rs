@@ -995,3 +995,60 @@ fn personality_labels_go_three_pixels_higher_in_language_0x13() {
         "row 1 hovered"
     );
 }
+
+#[test]
+fn the_panel_draws_personality_labels_in_the_controls_language() {
+    // `hud::draw` hands `Controls::language` to the personality rows: US
+    // English by default, the labels 3 higher in language 0x13
+    // (0x5213aa..0x5213b9), and the bars where they were.
+    assert_eq!(Controls::default().language, US_ENGLISH);
+    let mut art = Art::default();
+    art.insert_font(TRAIT_FONT, crate::font::tests::hanging_font());
+    let bar = |rgb: [u8; 3]| Image {
+        width: 40,
+        height: 8,
+        rgba: [rgb[0], rgb[1], rgb[2], 255].repeat(40 * 8),
+    };
+    art.insert(id::TRAIT_EMPTY, bar([1, 1, 1]));
+    art.insert(id::TRAIT_FULL, bar([2, 2, 2]));
+    let items = [Item {
+        rect: Rect::new(0, 0, 220, 100),
+        kind: Kind::Personality {
+            traits: [0; 5],
+            zodiac: None,
+            pet: false,
+        },
+        command: None,
+    }];
+    let draw = |controls: &Controls| {
+        let mut frame = Frame::new(220, 110, [0; 3]);
+        crate::hud::draw(&mut frame, &art, &Faces::default(), &items, controls);
+        frame
+    };
+    let first = |frame: &Frame| {
+        (0..110)
+            .find(|&y| (0..220).any(|x| frame.pixel(x, y) == Some(LABEL)))
+            .expect("the `g` is drawn")
+    };
+    let english = draw(&Controls::default());
+    let lifted = draw(&Controls {
+        language: 0x13,
+        ..Controls::default()
+    });
+    assert_eq!(first(&english), 8 + 18 + 3 + 2);
+    assert_eq!(first(&lifted), 8 + 18 + 2);
+    for y in 0..110 {
+        for x in 159..220 {
+            assert_eq!(english.pixel(x, y), lifted.pixel(x, y), "({x}, {y})");
+        }
+    }
+    // Another language lifts nothing: the frame is US English's.
+    let other = draw(&Controls {
+        language: 0x12,
+        ..Controls::default()
+    });
+    assert!(
+        (0..110).all(|y| (0..220).all(|x| other.pixel(x, y) == english.pixel(x, y))),
+        "language 0x12 draws as US English"
+    );
+}

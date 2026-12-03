@@ -153,6 +153,11 @@ pub struct Controls {
     /// What the funds box shows while it flashes a change of the funds
     /// (`0x53aeb4..0x53b03b`), or `None` to show the funds as they stand.
     pub funds: Option<FundsShown>,
+    /// The game's language byte (`[[0x6e48bc]+0x64]`), which the panel's
+    /// language-dependent pieces read. Only the personality rows take it
+    /// so far ([`personality_lift`], 0x5213aa). Defaults to US English,
+    /// the only language the port loads.
+    pub language: u8,
 }
 
 /// The funds box during its change flash: the amount it shows, which
@@ -222,6 +227,7 @@ impl Default for Controls {
             modal_pause: false,
             followed: None,
             funds: None,
+            language: US_ENGLISH,
         }
     }
 }
