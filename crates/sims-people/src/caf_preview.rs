@@ -99,6 +99,12 @@ pub const TURNTABLE_AMPLITUDE: f32 = FRAC_PI_4;
 /// the Sim straight towards the camera at house rotation `0`.
 pub const TURNTABLE_BASE_YAW: f32 = FRAC_PI_4;
 
+/// The ambient light the 3D portrait draws in: all four channels 1.0
+/// (`0x4e7ad6..0x4e7b02`). On a white material it holds every vertex's
+/// shade at 1 whatever the portrait's directional light (`0x4e7b24..
+/// 0x4e7bb0`), so the portrait is drawn at this flat shade.
+pub const PORTRAIT_AMBIENT: f32 = 1.0;
+
 /// Ambient light level used by `cWin3DView` (`0x56ceb2`: `0x00ffffff`).
 pub const PREVIEW_AMBIENT: f32 = 1.0;
 
@@ -1333,7 +1339,7 @@ pub fn render_portrait_frame(body: &Body, spec: &PortraitFrameSpec) -> Result<Ca
     let mut hi = Canvas::new(ss, ss, clear);
     // 0x4e7953..0x4e7982: center (100, 100) + (+0.5, +0.5) for D3D6 integer pixel centres.
     let origin = [(ss / 2) as f32 + 0.5, (ss / 2) as f32 + 0.5];
-    let ambient = Shade::Grey(1.0);
+    let ambient = Shade::Grey(PORTRAIT_AMBIENT);
     let mut target = D3D6Target(&mut hi);
 
     for (part, skinned) in &parts {
@@ -1526,8 +1532,48 @@ pub fn render_portrait_transparent(
 mod tests {
     use super::*;
     use crate::appearance::Part;
+    use crate::raster::Lighting;
     use crate::texture::Texture;
     use sims_formats::avatar::{Bone, Mesh, MeshBinding, Skeleton, Vertex, Wiggle};
+
+    /// 0x4e7b24..0x4e7bb0 turns the view's light about Y by
+    /// `[0x673438] × [0x669424]` (π and 1/9 as f32, multiplied on the x87
+    /// stack and stored as f32) before the portrait draws, with all four
+    /// ambient channels at 1 (0x4e7ad6..0x4e7b02). On a white material,
+    /// ambient 1 already holds every vertex's shade at 1, so no light
+    /// direction or strength moves a pixel, and the flat
+    /// [`PORTRAIT_AMBIENT`] shade of [`render_portrait_frame`] is exact.
+    #[test]
+    fn the_portrait_light_cannot_move_a_pixel_under_full_ambient() {
+        let pi = f32::from_bits(0x4049_0fdb);
+        let ninth = f32::from_bits(0x3de3_8e39);
+        assert_eq!(pi, PI);
+        let angle = (f64::from(pi) * f64::from(ninth)) as f32;
+        assert!((angle - PI / 9.0).abs() < 1e-7, "{angle}");
+        let mut directions = Vec::new();
+        let mut normals = Vec::new();
+        for i in 0..12 {
+            let a = i as f32 * PI / 6.0;
+            for (y, list) in [(-0.8, &mut directions), (0.3, &mut normals)] {
+                list.push(Vec3::new(a.cos(), y, a.sin()).normalize());
+            }
+        }
+        normals.extend([Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, -1.0, 0.0)]);
+        for direction in directions {
+            let towards = rot_y(direction, angle);
+            for strength in [0.0, 0.25, 0.5, 1.0] {
+                let light = Lighting {
+                    towards,
+                    ambient: PORTRAIT_AMBIENT,
+                    diffuse: strength,
+                    held: true,
+                };
+                for &normal in &normals {
+                    assert_eq!(light.shade_with(normal, &[]), Shade::Grey(PORTRAIT_AMBIENT));
+                }
+            }
+        }
+    }
 
     fn sample_wardrobe() -> Wardrobe {
         Wardrobe {

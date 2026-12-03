@@ -183,6 +183,112 @@ pub struct Clip {
     pub samples: Samples,
 }
 
+/// A bone's priority while no layer claims it: the skin gives every bone
+/// -10000 (`0xffffd8f0`) before its layers claim theirs (0x599288).
+pub const UNCLAIMED: i32 = -10_000;
+
+/// The value of a layer's translation or rotation policy ([`Mask`]) that
+/// keeps the layer's motions off the bones without the blend marker.
+pub const WITHHELD: i32 = -1;
+
+/// What a layer (`cAnimLayer`, made at 0x5978ef) holds that decides which
+/// bones its clip writes and what it writes to them, as the layer's update
+/// reads it (0x597c4c).
+///
+/// - A bone whose priority (bone +0x68) is above the layer's is left as it
+///   is: none of the motion bound to it is sampled (0x597fc6, `jg`). A
+///   bone's priority is [`UNCLAIMED`] unless a layer claims it
+///   ([`bone_priorities`]).
+/// - A translation (0x598226, 0x598450) is written unless the bone has no
+///   blend marker (bone +0x74, the skeleton's `flags[2]`, read by 0x595947)
+///   and the layer's translation policy is [`WITHHELD`] (0x598234,
+///   0x59845e); a rotation (0x598337) the same with the rotation policy
+///   (0x598345).
+///
+/// A new layer is [`Mask::new`]. In 1.91 as shipped no layer that poses a
+/// bone claims its bones or withholds its motions: the claim flag is
+/// written only by the constructor (0x59794b), and the policies become -1
+/// only on a layer leaving the skin, at the end of a turn or a stop
+/// (0x58e06f, 0x58e2c2, then removed at once) or in the fade-out branches
+/// of the slot clears 0x592878 (0x5928a3) and 0x586c9f (0x586cce), which
+/// byte 0x6f6bd0, 0 in a running game, gates off. (Other writers set 0,
+/// such as 0x59285c, which writes as 1 does.)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mask {
+    /// +0x14: the layer's priority.
+    pub priority: i32,
+    /// +0x58: the layer claims the bones it moves, which then take its
+    /// priority (0x597c1d).
+    pub claims: bool,
+    /// +0x78: the translation policy.
+    pub translation: i32,
+    /// +0x7c: the rotation policy.
+    pub rotation: i32,
+}
+
+impl Mask {
+    /// A new layer's mask at `priority` (0x5978ef, the priority from
+    /// 0x597a88): claiming no bone, both policies 1.
+    pub const fn new(priority: i32) -> Self {
+        Self {
+            priority,
+            claims: false,
+            translation: 1,
+            rotation: 1,
+        }
+    }
+}
+
+/// The order a skin updates the layers with these masks in: by priority,
+/// lowest first, layers of the same priority in the order given (0x5991fd,
+/// a bubble sort that swaps two neighbours only when the first has the
+/// higher priority, 0x599251, `jle`).
+pub fn order(masks: &[Mask]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..masks.len()).collect();
+    // A stable sort: the bubble sort's result.
+    order.sort_by_key(|&i| masks[i].priority);
+    order
+}
+
+/// Every bone's priority (bone +0x68) for `layers`, given in update order
+/// ([`order`]): [`UNCLAIMED`] (0x59927f), then each layer that claims its
+/// bones (+0x58) gives every bone its clip binds its own priority
+/// (0x597c1d), a later layer's over an earlier one's. A motion binds the
+/// bone of its name if the skeleton has one, as [`Clip::apply`] finds it.
+pub fn bone_priorities<'c>(
+    skeleton: &Skeleton,
+    layers: impl IntoIterator<Item = (&'c Clip, Mask)>,
+) -> Vec<i32> {
+    let mut priorities = vec![UNCLAIMED; skeleton.bones.len()];
+    for (clip, mask) in layers {
+        if !mask.claims {
+            continue;
+        }
+        for motion in &clip.animation.motions {
+            if let Some(bone) = rig::bone(skeleton, &motion.bone) {
+                priorities[bone] = mask.priority;
+            }
+        }
+    }
+    priorities
+}
+
+/// Where and how a layer samples its clip ([`Clip::apply_masked`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Playback {
+    /// How far through the clip, 0 to 1.
+    pub phase: f32,
+    /// The last frame blends into the first, as a repeating clip's does.
+    pub repeat: bool,
+    /// Blend between the two frames around the phase (see
+    /// [`Clip::apply_with_interpolation`]).
+    pub interpolate: bool,
+    /// The layer's frame count (+0x38), or each motion's own.
+    pub frames: Option<u32>,
+    /// How far from the pose below the layer moves a blending bone.
+    pub weight: f32,
+}
+
 impl Clip {
     /// The clip's name.
     pub fn name(&self) -> &str {
@@ -228,6 +334,9 @@ impl Clip {
     ///   (`weight <= 0.01f` keeps the pose below) and `0x59398e`
     ///   (`weight >= 0.99f` replaces with the sampled rotation). Bones with
     ///   `flags[2] == 0` write the sampled translation and rotation directly.
+    ///
+    /// The layer is a new one ([`Mask::new`]) on a skin no layer claims a
+    /// bone of; [`Clip::apply_masked`] takes the mask and bone priorities.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_with_interpolation(
         &self,
@@ -239,6 +348,37 @@ impl Clip {
         layer_frames: Option<u32>,
         weight: f32,
     ) {
+        let playback = Playback {
+            phase,
+            repeat,
+            interpolate,
+            frames: layer_frames,
+            weight,
+        };
+        self.apply_masked(skeleton, pose, playback, Mask::new(0), &[]);
+    }
+
+    /// Like [`Clip::apply_with_interpolation`] for a layer with `mask`, on
+    /// a skin whose bones have `bones` priorities ([`bone_priorities`]; a
+    /// bone past its end is [`UNCLAIMED`]). A bone the mask leaves alone
+    /// keeps what `pose` holds; the original's bone keeps what it held
+    /// from its last update instead (0x5992b3 does not put the bones back
+    /// at rest).
+    pub fn apply_masked(
+        &self,
+        skeleton: &Skeleton,
+        pose: &mut Pose,
+        playback: Playback,
+        mask: Mask,
+        bones: &[i32],
+    ) {
+        let Playback {
+            phase,
+            repeat,
+            interpolate,
+            frames: layer_frames,
+            weight,
+        } = playback;
         let weight = if weight.is_finite() {
             weight.clamp(0.0, 1.0)
         } else {
@@ -278,6 +418,10 @@ impl Clip {
             let Some(bone) = rig::bone(skeleton, &motion.bone) else {
                 continue;
             };
+            // 0x597fc6: a bone of a higher priority is left alone.
+            if bones.get(bone).copied().unwrap_or(UNCLAIMED) > mask.priority {
+                continue;
+            }
             if motion.frames == 0 {
                 continue;
             }
@@ -287,8 +431,12 @@ impl Clip {
                 None => sample_timing(frames),
             };
             let bone_blends = skeleton.bones[bone].flags[2] != 0;
+            // 0x59822f, 0x598340: a withheld policy keeps the motion off a
+            // bone without the blend marker.
+            let translates = bone_blends || mask.translation != WITHHELD;
+            let rotates = bone_blends || mask.rotation != WITHHELD;
             let local = &mut pose.local[bone];
-            if let Some(start) = motion.translation {
+            if let Some(start) = motion.translation.filter(|_| translates) {
                 let at = |f: usize| self.samples.translations.get(start as usize + f).copied();
                 if let (Some(a), Some(b)) = (at(first), at(second)) {
                     let t = if interpolate {
@@ -303,7 +451,7 @@ impl Clip {
                     };
                 }
             }
-            if let Some(start) = motion.rotation {
+            if let Some(start) = motion.rotation.filter(|_| rotates) {
                 let at = |f: usize| self.samples.rotations.get(start as usize + f).copied();
                 if let (Some(a), Some(b)) = (at(first), at(second)) {
                     let r = if interpolate {
@@ -423,6 +571,197 @@ mod tests {
         assert_eq!(at(2.0), Vec3::new(0.0, 3.0, 0.0));
         assert_eq!(at(-1.0), below);
         assert_eq!(at(f32::NAN), Vec3::new(0.0, 3.0, 0.0));
+    }
+
+    /// A one-frame clip that moves and turns both bones of
+    /// [`rig::tests::skeleton`] away from their rest: the root, which has
+    /// no blend marker, to (5, 0, 0) unturned, and the child, which has
+    /// one, to (0, 7, 0) turned a quarter about Z.
+    fn both_bones() -> Clip {
+        let motion = |bone: &str, index| Motion {
+            bone: bone.into(),
+            frames: 1,
+            duration_ms: 1000.0,
+            translation: Some(index),
+            rotation: Some(index),
+            properties: Vec::new(),
+            event_lists: Vec::new(),
+        };
+        let h = std::f32::consts::FRAC_1_SQRT_2;
+        Clip {
+            animation: Animation {
+                name: "both".into(),
+                skill: "both".into(),
+                duration_ms: 1000.0,
+                distance: 0.0,
+                moving: false,
+                translation_count: 2,
+                rotation_count: 2,
+                frames: 1,
+                motions: vec![motion("ROOT", 0), motion("CHILD", 1), motion("NONE", 0)],
+                events: Vec::new(),
+            },
+            samples: Samples {
+                translations: vec![[5.0, 0.0, 0.0], [0.0, 7.0, 0.0]],
+                rotations: vec![[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, h, h]],
+            },
+        }
+    }
+
+    const AT_START: Playback = Playback {
+        phase: 0.0,
+        repeat: false,
+        interpolate: true,
+        frames: None,
+        weight: 1.0,
+    };
+
+    #[test]
+    fn a_bone_of_a_higher_priority_is_left_alone() {
+        let skeleton = rig::tests::skeleton();
+        let clip = both_bones();
+        let rest = Pose::rest(&skeleton);
+        // The child is claimed at priority 5 (0x597fc6: skipped when the
+        // bone's priority is greater than the layer's).
+        let bones = [UNCLAIMED, 5];
+        let posed = |priority| {
+            let mut pose = Pose::rest(&skeleton);
+            clip.apply_masked(&skeleton, &mut pose, AT_START, Mask::new(priority), &bones);
+            pose
+        };
+        let below = posed(4);
+        assert_eq!(below.local[1], rest.local[1]);
+        assert_eq!(below.local[0].translation, Vec3::new(5.0, 0.0, 0.0));
+        for priority in [5, 6] {
+            assert_eq!(
+                posed(priority).local[1].translation,
+                Vec3::new(0.0, 7.0, 0.0)
+            );
+        }
+        // A bone past the priorities given is unclaimed: a layer at
+        // [`UNCLAIMED`] itself poses it.
+        let unclaimed = |priority| {
+            let mut pose = Pose::rest(&skeleton);
+            clip.apply_masked(&skeleton, &mut pose, AT_START, Mask::new(priority), &[]);
+            pose
+        };
+        assert_eq!(
+            unclaimed(UNCLAIMED).local[1].translation,
+            Vec3::new(0.0, 7.0, 0.0)
+        );
+        // What `apply` does is a new layer's, on a skin claiming nothing.
+        let mut plain = Pose::rest(&skeleton);
+        clip.apply(&skeleton, &mut plain, 0.0, false, 1.0);
+        assert_eq!(plain, unclaimed(0));
+    }
+
+    #[test]
+    fn claiming_layers_give_their_bones_their_priority_in_update_order() {
+        let skeleton = rig::tests::skeleton();
+        let both = both_bones();
+        let child = clip();
+        let claiming = |priority| Mask {
+            claims: true,
+            ..Mask::new(priority)
+        };
+        // 0x59927f: every bone starts unclaimed.
+        assert_eq!(bone_priorities(&skeleton, []), [UNCLAIMED; 2]);
+        // A layer that does not claim (+0x58 = 0, every layer 1.91 makes)
+        // gives none; a motion whose bone the skeleton lacks binds none.
+        assert_eq!(
+            bone_priorities(&skeleton, [(&both, Mask::new(3))]),
+            [UNCLAIMED; 2]
+        );
+        assert_eq!(bone_priorities(&skeleton, [(&both, claiming(3))]), [3, 3]);
+        // A later layer's claim is over an earlier one's (0x597c1d per
+        // layer, in the sorted order), whichever priority is higher.
+        assert_eq!(
+            bone_priorities(&skeleton, [(&both, claiming(3)), (&child, claiming(-2))]),
+            [3, -2]
+        );
+        assert_eq!(
+            bone_priorities(&skeleton, [(&child, claiming(8)), (&both, claiming(3))]),
+            [3, 3]
+        );
+    }
+
+    #[test]
+    fn a_claiming_layer_masks_the_layers_below_it() {
+        let skeleton = rig::tests::skeleton();
+        let base = both_bones();
+        let over = clip();
+        let masks = [
+            Mask {
+                claims: true,
+                ..Mask::new(6)
+            },
+            Mask::new(1),
+        ];
+        let layers = [(&over, masks[0]), (&base, masks[1])];
+        let order = order(&masks);
+        assert_eq!(order, [1, 0]);
+        let bones = bone_priorities(&skeleton, order.iter().map(|&i| layers[i]));
+        assert_eq!(bones, [UNCLAIMED, 6]);
+        let mut pose = Pose::rest(&skeleton);
+        for &i in &order {
+            let (clip, mask) = layers[i];
+            let playback = Playback {
+                phase: 0.5,
+                weight: 0.5,
+                ..AT_START
+            };
+            clip.apply_masked(&skeleton, &mut pose, playback, mask, &bones);
+        }
+        // The base layer moves the root, which nothing claims (to its
+        // frame whatever the weight: the root has no blend marker), but
+        // not the child: the claiming layer's half weight blends the child
+        // from rest (0, 1, 0) to its last frame (0, 3, 0), not from where
+        // the base layer would have put it, (0, 7, 0).
+        assert_eq!(pose.local[0].translation, Vec3::new(5.0, 0.0, 0.0));
+        assert_eq!(pose.local[1].translation, Vec3::new(0.0, 2.0, 0.0));
+    }
+
+    #[test]
+    fn a_withheld_policy_keeps_motions_off_bones_without_the_blend_marker() {
+        let skeleton = rig::tests::skeleton();
+        let clip = both_bones();
+        let rest = Pose::rest(&skeleton);
+        let posed = |translation, rotation| {
+            let mask = Mask {
+                translation,
+                rotation,
+                ..Mask::new(1)
+            };
+            let mut pose = Pose::rest(&skeleton);
+            clip.apply_masked(&skeleton, &mut pose, AT_START, mask, &[]);
+            pose
+        };
+        let full = posed(1, 1);
+        assert_ne!(full.local[0].translation, rest.local[0].translation);
+        assert_ne!(full.local[0].rotation, rest.local[0].rotation);
+        // 0x598234: translation withheld from the root (no marker) only.
+        let moved = posed(WITHHELD, 1);
+        assert_eq!(moved.local[0].translation, rest.local[0].translation);
+        assert_eq!(moved.local[0].rotation, full.local[0].rotation);
+        assert_eq!(moved.local[1], full.local[1]);
+        // 0x598345: rotation withheld from the root only.
+        let turned = posed(1, WITHHELD);
+        assert_eq!(turned.local[0].translation, full.local[0].translation);
+        assert_eq!(turned.local[0].rotation, rest.local[0].rotation);
+        assert_eq!(turned.local[1], full.local[1]);
+        // Any policy but -1 writes (0x5978ef makes 1; 0x59285c writes 0).
+        assert_eq!(posed(0, 0), full);
+        let both = posed(WITHHELD, WITHHELD);
+        assert_eq!(both.local[0], rest.local[0]);
+        assert_eq!(both.local[1], full.local[1]);
+    }
+
+    #[test]
+    fn layers_update_by_priority_keeping_ties_in_order() {
+        let masks = [10, 1, -10, 1, 6, 1].map(Mask::new);
+        // 0x5991fd swaps only a strictly higher priority past a lower one.
+        assert_eq!(order(&masks), [2, 1, 3, 5, 4, 0]);
+        assert_eq!(order(&[]), Vec::<usize>::new());
     }
 
     #[test]
