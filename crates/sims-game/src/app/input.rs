@@ -30,11 +30,54 @@ pub(super) fn entry_clipboard_key(key: &Key, shift: bool, ctrl: bool) -> Option<
     }
 }
 
+/// The lot's count of keys gone down since a key was last let go
+/// (`[lot+0x170]`): `OnKeyDown` (0x4d12b1) adds one for every key down,
+/// repeats too (0x4d12e1), and `OnKeyUp` (0x4d18aa) sets it to 0 for any
+/// key up (0x4d18b8). The Live tool's Space and `n` act only when it is 1
+/// (0x48de7f, 0x48de94), so a key held down, or pressed while another is
+/// held (Shift for `N`), does nothing. The port counts the keys that reach
+/// the lot ([`App::count_lot_key`]: not those a dialog, overlay or open pie
+/// takes), sets the count to 0 on any key up, and starts again when the
+/// window loses the focus, which lets go of every key, and with each lot
+/// (the lot's constructor zeroes it, 0x4cff21).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) struct KeyDowns(u32);
+
+impl KeyDowns {
+    /// A key went down (0x4d12e1).
+    pub(super) fn press(&mut self) {
+        self.0 = self.0.saturating_add(1);
+    }
+
+    /// A key went up (0x4d18b8).
+    pub(super) fn release(&mut self) {
+        self.0 = 0;
+    }
+
+    /// Whether the key just pressed is the only one down (`== 1`).
+    pub(super) fn first(self) -> bool {
+        self.0 == 1
+    }
+}
+
 const DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(400);
 
 const DOUBLE_CLICK_DISTANCE_SQ: i32 = 16;
 
 impl App {
+    /// A key down reaches the lot window, whose `OnKeyDown` counts it
+    /// (0x4d12e1), repeats too: only on a lot, and not while a pie menu
+    /// is open, which has the keyboard (0x51ba1c).
+    pub(super) fn count_lot_key(&mut self) {
+        if self
+            .session
+            .game()
+            .is_some_and(|game| game.menu().is_none())
+        {
+            self.key_downs.press();
+        }
+    }
+
     pub(super) fn key(&mut self, logical_key: &Key, physical_key: PhysicalKey, repeat: bool) {
         // An open pie menu takes Tab and Space before the lot's hotkeys
         // (`0x51ba1c`; Escape reaches it through `Game::escape_lot`).
@@ -53,6 +96,13 @@ impl App {
                 return;
             }
         }
+        // With a pie open the lot's tool gets no key: Space and `n` are
+        // the pie's (0x51ba1c), and nothing is counted.
+        let pie_open = self
+            .session
+            .game()
+            .is_some_and(|game| game.menu().is_some());
+        self.count_lot_key();
         let Some(action) = classify_lot_hotkey(
             logical_key,
             physical_key,
@@ -90,7 +140,12 @@ impl App {
                 }
             }
             LotHotkey::NextSim => {
-                if game.select_next_sim() {
+                if !pie_open && self.key_downs.first() && game.select_next_sim() {
+                    self.changed(true, true);
+                }
+            }
+            LotHotkey::NextSimInPlace => {
+                if !pie_open && self.key_downs.first() && game.select_next_sim_in_place() {
                     self.changed(true, true);
                 }
             }
@@ -197,6 +252,7 @@ impl App {
 
     pub(super) fn handle_focus_change(&mut self, focused: bool) {
         if !focused {
+            self.key_downs.release();
             self.shift_held = false;
             self.ctrl_or_cmd_held = false;
             self.alt_held = false;
@@ -535,7 +591,10 @@ pub(super) enum LotHotkey {
     Mode(Mode),
     OpenCameraStrip,
     TogglePanel,
+    /// Space: the next Sim, centred (0x48de94).
     NextSim,
+    /// `n` or `N`: the next Sim, the view left alone (0x48de7f).
+    NextSimInPlace,
     CentreSelectedSim,
     ToggleFloor,
     StepFloor(bool),
@@ -643,7 +702,10 @@ pub(super) fn classify_lot_hotkey(
         Key::Named(NamedKey::PageDown) => Some(LotHotkey::StepFloor(false)),
         Key::Named(NamedKey::Home) => Some(LotHotkey::StepWalls(true)),
         Key::Named(NamedKey::End) => Some(LotHotkey::StepWalls(false)),
-        Key::Named(NamedKey::Space) => (!repeat).then_some(LotHotkey::NextSim),
+        // Space and `n` take no repeat check: the Live tool's count of key
+        // downs (`[lot+0x170] == 1`, [`KeyDowns`]) is their gate, and a
+        // held Space's repeat after another key's release counts 1.
+        Key::Named(NamedKey::Space) => Some(LotHotkey::NextSim),
         Key::Named(NamedKey::Enter) => (!repeat).then_some(LotHotkey::CentreSelectedSim),
         Key::Named(NamedKey::Tab) => (!repeat).then_some(LotHotkey::ToggleFloor),
         Key::Named(NamedKey::F1) => (!repeat).then_some(LotHotkey::Mode(Mode::Live)),
@@ -661,7 +723,14 @@ pub(super) fn classify_lot_hotkey(
             "1" => Some(LotHotkey::SetSpeed(Speed::Normal)),
             "2" => Some(LotHotkey::SetSpeed(Speed::Fast)),
             "3" => Some(LotHotkey::SetSpeed(Speed::Ultra)),
-            " " => (!repeat).then_some(LotHotkey::NextSim),
+            " " => Some(LotHotkey::NextSim),
+            // 0x48de56 takes `N` (0x4e) and `n` (0x6e) as it takes Space
+            // but without centring; `a`, `s`, `x` and `z` it returns false
+            // for (0x48de7b). The lot's second switch also takes `q`
+            // (0x4d1014), `s` (0x4d1194), `t` (0x4d117a) and `v`
+            // (0x4d104b), lowercase only; the port leaves them out (see
+            // docs/decisions/20261202-sims-game-host-191-followups.md).
+            "n" | "N" => Some(LotHotkey::NextSimInPlace),
             "+" | "=" => Some(LotHotkey::Move(Move::ZoomIn)),
             "-" | "_" => Some(LotHotkey::Move(Move::ZoomOut)),
             // 0x4d0fd7..0x4d100f: only these rotate. `[` and `]` fall

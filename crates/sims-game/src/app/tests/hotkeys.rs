@@ -628,6 +628,9 @@ fn an_open_pie_takes_tab_and_space_before_the_lot_hotkeys() {
     // UI_error on the open pack's one-storey lot), Space the next-Sim key.
     app.key(&Key::Named(NamedKey::Tab), unid, false);
     assert!(error(app.session.game_mut().unwrap()));
+    // The Live tool's Space acts only as the first key down since a key
+    // was let go (`[lot+0x170] == 1`): the lot counts it.
+    app.key_downs.release();
     app.key(&Key::Named(NamedKey::Space), unid, false);
     let game = app.session.game_mut().unwrap();
     assert_ne!(
@@ -636,4 +639,82 @@ fn an_open_pie_takes_tab_and_space_before_the_lot_hotkeys() {
         "Space cycles the Sim"
     );
     assert!(game.menu().is_none(), "Space with no pie opens none");
+}
+
+/// The Live tool (0x48de56) takes `n` and `N` (0x48de7f) as it takes
+/// Space (0x48de94), without centring, and only as the first key down
+/// since a key was let go (`[lot+0x170] == 1`: 0x4d12e1 counts every key
+/// down, repeats too, and 0x4d18b8 sets it to 0 on any key up).
+#[test]
+fn n_selects_the_next_sim_and_only_a_first_key_down_does() {
+    let unid = PhysicalKey::Unidentified(winit::keyboard::NativeKeyCode::Unidentified);
+    for c in ["n", "N"] {
+        assert_eq!(
+            classify_lot_hotkey(
+                &Key::Character(c.into()),
+                unid,
+                false,
+                c == "N",
+                false,
+                false
+            ),
+            Some(LotHotkey::NextSimInPlace),
+            "{c}"
+        );
+    }
+    let mut downs = KeyDowns::default();
+    assert!(!downs.first());
+    downs.press();
+    assert!(downs.first(), "a lone key");
+    downs.press();
+    assert!(!downs.first(), "a repeat, or Shift then `N`");
+    downs.release();
+    downs.press();
+    assert!(downs.first(), "a key up starts the count again");
+
+    // Through the app: Shift held, then `N`, does nothing; `n` alone
+    // selects the next Sim; held down, its repeats do nothing more.
+    let (mut app, _) = open_pack_standalone_app();
+    let selected = |app: &App| app.session.game().and_then(|g| g.local_selected_sim());
+    let first = selected(&app);
+    app.key_downs = KeyDowns::default();
+    app.key(&Key::Named(NamedKey::Shift), unid, false);
+    app.key(&Key::Character("N".into()), unid, false);
+    assert_eq!(selected(&app), first, "Shift+N: the count is 2");
+    app.key_downs.release();
+    app.key(&Key::Character("n".into()), unid, false);
+    let second = selected(&app);
+    assert_ne!(second, first, "a lone `n` selects the next Sim");
+    app.key(&Key::Character("n".into()), unid, true);
+    assert_eq!(selected(&app), second, "a repeat does nothing");
+
+    // An open pie has the keyboard (0x51ba1c): `n` neither closes it nor
+    // changes the Sim, and is not counted, so the first key after it acts.
+    app.key_downs.release();
+    {
+        let game = app.session.game_mut().unwrap();
+        game.render();
+        let point = (40..440)
+            .step_by(8)
+            .flat_map(|y| (40..760).step_by(8).map(move |x| [x, y]))
+            .find(|&pt| {
+                game.under(pt)
+                    .is_some_and(|id| game.lot().world().objects[&id].person.is_none())
+            })
+            .expect("an object on the open-pack lot");
+        let _ = game.press(point);
+        let _ = game.release(point);
+        assert!(game.menu().is_some(), "the press opens the object's pie");
+    }
+    app.key(&Key::Character("n".into()), unid, false);
+    {
+        let game = app.session.game().unwrap();
+        assert!(game.menu().is_some(), "`n` leaves the pie open");
+        assert_eq!(game.local_selected_sim(), second);
+    }
+    assert_eq!(
+        app.key_downs,
+        KeyDowns::default(),
+        "the pie's key is not counted"
+    );
 }

@@ -51,6 +51,7 @@ fn test_app(session: Session) -> App {
         ctrl_or_cmd_held: false,
         shift_held: false,
         alt_held: false,
+        key_downs: KeyDowns::default(),
         startup_error: None,
         pending_coop: CoopCliConfig::default(),
     }

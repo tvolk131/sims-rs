@@ -275,6 +275,7 @@ impl Hud {
             balloon_fade: BalloonFadeState::new(),
             last_balloon: None,
             drawn_selection: None,
+            language: US_ENGLISH,
             dialog_fade: DialogFadeState::hidden(),
             last_clock_us: 0,
             portrait_tip: None,
@@ -348,6 +349,9 @@ impl Hud {
     /// the Buy/Build Mode catalog state, and the pause button's blink timer. The
     /// rest is read from the lot at the next frame.
     pub fn forget(&mut self) {
+        // A press held across the restore has no release to come: the
+        // app drops it with the old lot (`left_pressed`).
+        self.controls.pointer_down = None;
         self.menu = None;
         self.message = None;
         self.disarm_auto_answer();

@@ -112,6 +112,7 @@ pub(crate) fn run() -> Result<(), String> {
             ctrl_or_cmd_held: false,
             shift_held: false,
             alt_held: false,
+            key_downs: KeyDowns::default(),
             startup_error: None,
             pending_coop: CoopCliConfig::default(),
         };
@@ -250,6 +251,7 @@ pub(crate) fn run() -> Result<(), String> {
             ctrl_or_cmd_held: false,
             shift_held: false,
             alt_held: false,
+            key_downs: KeyDowns::default(),
             startup_error: None,
             pending_coop: CoopCliConfig::default(),
         };
@@ -362,6 +364,7 @@ pub(crate) fn run() -> Result<(), String> {
         ctrl_or_cmd_held: false,
         shift_held: false,
         alt_held: false,
+        key_downs: KeyDowns::default(),
         startup_error: None,
         pending_coop: config.coop,
     };

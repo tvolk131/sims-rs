@@ -191,6 +191,8 @@ impl App {
             self.sound_feed.reset_for_lot();
             let _ = self.cancel_camera_drag();
             self.left_pressed = false;
+            // A new lot's count of keys down starts at 0 (0x4cff21).
+            self.key_downs.release();
             self.printed = 0;
             self.reported = false;
             self.wake_clock.reset(Instant::now());

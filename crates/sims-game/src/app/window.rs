@@ -55,6 +55,8 @@ pub(super) struct App {
     pub(super) ctrl_or_cmd_held: bool,
     pub(super) shift_held: bool,
     pub(super) alt_held: bool,
+    /// Keys gone down since a key was last let go (`[lot+0x170]`).
+    pub(super) key_downs: KeyDowns,
     /// Fatal background startup error propagated as a nonzero exit status from `run()`.
     pub(super) startup_error: Option<String>,
     /// Deferred CLI co-op action applied once the Neighborhood shell finishes loading.

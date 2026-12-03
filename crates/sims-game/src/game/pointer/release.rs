@@ -11,6 +11,15 @@ impl Game {
     ///   it only when `point` is still inside that button.
     /// - Commits a Buy Mode drag or updates/chooses an open pie menu entry.
     pub fn release(&mut self, point: [i32; 2]) -> Outcome {
+        // The button is up (0x5e4563): a label drawn pressed draws again.
+        let held = self.hud.controls.pointer_down.take().is_some();
+        let mut outcome = self.release_held(point);
+        outcome.redraw |= held;
+        outcome
+    }
+
+    /// [`Game::release`] once the HUD's held button is let go.
+    fn release_held(&mut self, point: [i32; 2]) -> Outcome {
         self.lift_pie_repress_button();
         if self.travel_splash.is_some() {
             return Outcome::default();
@@ -358,6 +367,14 @@ impl Game {
     /// a Buy Mode drag, settles an opening press on a moved menu, or closes the
     /// pie without checking or choosing any entry.
     pub fn release_outside(&mut self) -> Outcome {
+        let held = self.hud.controls.pointer_down.take().is_some();
+        let mut outcome = self.release_outside_held();
+        outcome.redraw |= held;
+        outcome
+    }
+
+    /// [`Game::release_outside`] once the HUD's held button is let go.
+    fn release_outside_held(&mut self) -> Outcome {
         self.lift_pie_repress_button();
         if let Some(dialog) = self.help_dialog.as_mut().filter(|dialog| dialog.is_open()) {
             dialog.release(None, self.view.size);

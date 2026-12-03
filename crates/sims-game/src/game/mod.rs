@@ -348,6 +348,9 @@ pub struct Game {
     /// The press Space on an open pie dispatches again once the next Sim's
     /// selection is applied (co-op, where selecting is a lockstep command).
     pie_repress: Option<pointer::PieRepress>,
+    /// The Sim Space centres on once its selection is applied (co-op,
+    /// where selecting is a lockstep command).
+    space_centre: Option<u16>,
     /// The Buy Mode catalog item currently armed for placement (`0x486f5a`).
     buy_selected: Option<u32>,
     /// The active Buy Mode `"Tile Cursor"` and held catalog object, once the

@@ -1198,6 +1198,7 @@ impl Game {
             self.commit_tick_outfits();
         }
         self.resolve_pie_repress(report);
+        self.resolve_space_centre(report);
     }
 
     pub(super) fn sync_after_coop_snapshot_restore(&mut self, audio_paused_before: bool) {

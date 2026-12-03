@@ -98,6 +98,13 @@ impl ApplicationHandler for App {
                 self.handle_focus_change(focused);
             }
             WindowEvent::RedrawRequested => self.redraw(),
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic: false,
+                ..
+            } if event.state == ElementState::Released => {
+                self.key_downs.release();
+            }
             WindowEvent::Moved(_) => {
                 self.refresh_monitor_rate();
             }
@@ -910,6 +917,9 @@ impl ApplicationHandler for App {
                         }
                     }
                 } else if event.logical_key == Key::Named(NamedKey::Escape) {
+                    if !lot_hotkeys_blocked(kbd_focus) {
+                        self.count_lot_key();
+                    }
                     if !event.repeat && self.handle_escape_key() {
                         event_loop.exit();
                     }

@@ -15,6 +15,7 @@ mod coop_resync;
 mod dialogs;
 mod drag_and_hover;
 mod edits_and_catalog;
+mod host_191_followups;
 mod hotkeys;
 mod interface_pass;
 mod pause_refresh;

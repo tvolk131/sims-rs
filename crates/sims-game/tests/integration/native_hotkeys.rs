@@ -47,11 +47,14 @@ fn native_hotkeys_control_pause_speed_modes_sim_cycling_walls_and_floors() {
     let _ = game.take_sounds();
     let first = game.local_selected_sim().expect("initial selected Sim");
     assert!(game.select_next_sim());
+    // The Live tool's Space (0x48de94) selects through 0x445501 and
+    // centres (0x434ced); unlike a click on a portrait (0x4cfa51) it
+    // plays no UI_click.
     assert!(
-        game.take_sounds().iter().any(
+        !game.take_sounds().iter().any(
             |s| matches!(s, sims_vm::SoundEvent::Play { name, .. } if name == sims_game::hud::CLICK)
         ),
-        "Space next-Sim switch must flush UI_click immediately"
+        "Space's next Sim plays no UI_click"
     );
     let second = game.local_selected_sim().expect("second Sim");
     assert_ne!(second, first);

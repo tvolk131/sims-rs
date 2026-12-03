@@ -13,6 +13,11 @@ impl Game {
         if self.travel_splash.is_some() {
             return Outcome::default();
         }
+        // The button is down at `point` until the release: whatever is
+        // under it takes the mouse (0x5e4478 → 0x5d9a03), so the panel's
+        // text gadgets show pressed while the pointer is over the one it
+        // went down on, and no other shows hovered meanwhile (0x5e3b40).
+        self.hud.controls.pointer_down = Some(point);
         self.forget_pie_repress();
         // Only a press that reaches the panel's portraits names one for a
         // double-click ([`Game::double_click`]).
@@ -403,7 +408,8 @@ impl Game {
     /// `destination_picker`, or a shell modal) intercepts input or opens in
     /// front of the lot.
     pub(in crate::game) fn release_background_captures(&mut self) -> bool {
-        let mut changed = self.coop_overlay_buttons.release(None).is_some();
+        let mut changed = self.hud.controls.pointer_down.take().is_some();
+        changed |= self.coop_overlay_buttons.release(None).is_some();
         changed |= self.hud.release_slider(None);
         changed |= self.hud.release_saves_button(None).0;
         changed |= self.hud.release_coop_button(None).0;

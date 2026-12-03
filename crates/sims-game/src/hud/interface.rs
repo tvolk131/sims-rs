@@ -321,6 +321,14 @@ impl Hud {
         self.menu.is_some() || self.has_dialog() || self.external_modal
     }
 
+    /// The game's language byte (`[[0x6e48bc]+0x64]`): US English, the
+    /// only language the port loads. The panel's personality rows take
+    /// it (`sims_ui::hud::personality_lift`), which `sims-ui`'s draw does
+    /// not yet read from the host.
+    pub fn language(&self) -> u8 {
+        self.language
+    }
+
     /// The live panel's selection hook (`0x51c5a6`), run once per frame
     /// before the panel draws: the person whose sign it works out into
     /// person data 70 (`0x51cd2d..0x51cd44`), with that sign, if any.
