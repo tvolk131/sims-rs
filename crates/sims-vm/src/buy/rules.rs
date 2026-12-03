@@ -297,36 +297,56 @@ impl Interpreter<'_> {
         Ok(true)
     }
 
-    /// Checks `cTSObject::CanPickUp` (`0x4352e8`) / `cTSMultiTileObject::CanPickUp`
-    /// (`0x422fdc`): every part in `id`'s group must have `data[43] & 0x02 != 0`,
-    /// `data[62] <= 0`, `data[8] & 0x20 == 0`, level-1 tile flag `0x20` clear,
-    /// and every object in its surface containment slots must recursively pass
-    /// `can_pick_up`.
-    ///
-    /// When `self.move_objects` is enabled, bypasses the `data[43]`, in-use
-    /// (`data[62]`, `data[8] & 0x20`), and locked-tile (`tile_flags & 0x20`)
-    /// guards while still refusing reserved/unpickable sentinels, persons, and
-    /// global controllers.
+    /// Whether `id` (or its multi-tile group) can be picked up with the Buy
+    /// Mode Hand Tool: [`Self::pick_up_check`] without the reason.
     pub fn can_pick_up(&self, world: &World, id: u16) -> Result<bool, Fault> {
-        let mut visited = BTreeSet::new();
-        self.can_pick_up_inner(world, id, &mut visited)
+        Ok(self.pick_up_check(world, id)?.is_ok())
     }
 
-    fn can_pick_up_inner(
+    /// Checks `cTSObject::CanPickUp` (`0x4352e8`) on every part of `id`'s
+    /// group (`cTSMultiTileObject::CanPickUp`, `0x422fc9`: from the lead
+    /// `+0x190` along `+0x18c`, stopping at the first refusal), and returns
+    /// the refusal with the code 1.91 leaves in `0x6e4acc`.
+    ///
+    /// Each part, in 1.91's order:
+    ///
+    /// 1. With the placement bypass flag at `0x6e4ad4`
+    ///    ([`Interpreter::move_objects`]) set, passes at once: no flag, use,
+    ///    child or tile check (`0x4352fa`, `0x435306`).
+    /// 2. Data word 43 (`+0xa0`) bit `0x02` clear refuses with
+    ///    [`BuyRefusal::NotMovable`] (`0x25`).
+    /// 3. Data word 62 (`+0xc6`) above 0 or data word 8 (`+0x5a`) bit `0x20`
+    ///    refuses with [`BuyRefusal::InUse`] (`0x26`).
+    /// 4. The objects in its slots, last slot first down to slot 1 (slot 0
+    ///    is never asked), must pass the same check (their virtual `+0x68`);
+    ///    the first that refuses ends the check with its own reason.
+    /// 5. A tile on the lot whose ground-level flags have bit `0x20` refuses
+    ///    with [`BuyRefusal::LockedTile`] (`0x27`).
+    ///
+    /// Before 1.91's checks the port refuses persons, indicators, the
+    /// cursors and controllers ([`BuyRefusal::Uncoded`]) even with the
+    /// bypass set: 1.91 has no such test (persons use the base
+    /// `0x4352e8`, vtable `0x667378`), but its Hand Tool never offers them.
+    pub fn pick_up_check(&self, world: &World, id: u16) -> Result<Result<(), BuyRefusal>, Fault> {
+        let mut visited = BTreeSet::new();
+        self.pick_up_group(world, id, &mut visited)
+    }
+
+    fn pick_up_group(
         &self,
         world: &World,
         id: u16,
         visited: &mut BTreeSet<u16>,
-    ) -> Result<bool, Fault> {
+    ) -> Result<Result<(), BuyRefusal>, Fault> {
         let lead = self.lead_object(world, id);
         if !visited.insert(lead) {
-            return Ok(true);
+            return Ok(Ok(()));
         }
         let Some(lead_obj) = world.objects.get(&lead) else {
-            return Ok(false);
+            return Ok(Err(BuyRefusal::Uncoded));
         };
         if self.is_reserved_or_unpickable(world, lead)? {
-            return Ok(false);
+            return Ok(Err(BuyRefusal::Uncoded));
         }
         let fail = |trap| Fault {
             object: lead,
@@ -339,82 +359,87 @@ impl Interpreter<'_> {
             vec![lead]
         };
         for part in parts {
-            if !self.can_pick_up_part(world, part, visited)? {
-                return Ok(false);
+            if let Err(refusal) = self.pick_up_part(world, part, visited)? {
+                return Ok(Err(refusal));
             }
         }
-        Ok(true)
+        Ok(Ok(()))
     }
 
-    fn can_pick_up_part(
+    /// One part's `0x4352e8`, the port's reserved guard first.
+    fn pick_up_part(
         &self,
         world: &World,
         part: u16,
         visited: &mut BTreeSet<u16>,
-    ) -> Result<bool, Fault> {
+    ) -> Result<Result<(), BuyRefusal>, Fault> {
         let fail = |trap| Fault {
             object: part,
             at: None,
             trap,
         };
         let Some(obj) = world.objects.get(&part) else {
-            return Ok(false);
+            return Ok(Err(BuyRefusal::Uncoded));
         };
         if self.is_reserved_or_unpickable(world, part)? {
-            return Ok(false);
+            return Ok(Err(BuyRefusal::Uncoded));
         }
-        if !self.move_objects {
-            if (obj.data.get(DATA_BUY_FLAGS).copied().unwrap_or(0) & 0x02) == 0 {
-                return Ok(false);
-            }
-            if obj.data.get(DATA_USE_COUNT).copied().unwrap_or(0) > 0
-                || (obj.data.get(DATA_PLACEMENT_FLAGS).copied().unwrap_or(0) & 0x20) != 0
-            {
-                return Ok(false);
-            }
+        // `0x4352fa`/`0x435306`: the bypass passes before every check.
+        if self.move_objects {
+            return Ok(Ok(()));
         }
-        let children: Vec<u16> = obj
-            .slots
-            .iter()
-            .skip(1)
-            .filter_map(|s| u16::try_from(s.object).ok().filter(|&cid| cid != 0))
-            .collect();
+        let data = |index: usize| obj.data.get(index).copied().unwrap_or(0);
+        if data(DATA_BUY_FLAGS) & 0x02 == 0 {
+            return Ok(Err(BuyRefusal::NotMovable));
+        }
+        if data(DATA_USE_COUNT) > 0 || data(DATA_PLACEMENT_FLAGS) & 0x20 != 0 {
+            return Ok(Err(BuyRefusal::InUse));
+        }
+        // Slot `count - 1` down to slot 1.
+        let children: Vec<u16> = occupants(world, obj).rev().collect();
         for child in children {
-            if world.objects.contains_key(&child)
-                && !self.can_pick_up_inner(world, child, visited)?
-            {
-                return Ok(false);
+            if let Err(refusal) = self.pick_up_group(world, child, visited)? {
+                return Ok(Err(refusal));
             }
         }
-        if !self.move_objects {
-            let tx = obj.position[0] >> 4;
-            let ty = obj.position[1] >> 4;
-            let size = i32::from(world.size);
-            if (0..size).contains(&tx) && (0..size).contains(&ty) {
-                let flags =
-                    crate::placement::tile_flags(world, tx as i8, ty as i8, 1).map_err(fail)?;
-                if (flags & 0x20) != 0 {
-                    return Ok(false);
-                }
+        let tx = obj.position[0] >> 4;
+        let ty = obj.position[1] >> 4;
+        let size = i32::from(world.size);
+        if (0..size).contains(&tx) && (0..size).contains(&ty) {
+            let flags = crate::placement::tile_flags(world, tx as i8, ty as i8, 1).map_err(fail)?;
+            if flags & 0x20 != 0 {
+                return Ok(Err(BuyRefusal::LockedTile));
             }
         }
-        Ok(true)
+        Ok(Ok(()))
     }
 
-    /// Checks `cTSObject::CanDelete` (`0x435440`) / `cTSMultiTileObject::CanDelete`
-    /// (`0x423135`): every part in `id`'s group must pass `can_pick_up`, have
-    /// `data[43] & 0x08 != 0`, and have all surface containment slots empty.
-    ///
-    /// When `self.move_objects` is enabled, bypasses the `data[43] & 0x08`
-    /// guard while still refusing reserved/unpickable sentinels, persons,
-    /// global controllers, and surfaces carrying children.
+    /// Whether `id` (or its multi-tile group) can be sold or deleted in Buy
+    /// Mode: [`Self::delete_check`] without the reason.
     pub fn can_delete(&self, world: &World, id: u16) -> Result<bool, Fault> {
+        Ok(self.delete_check(world, id)?.is_ok())
+    }
+
+    /// Checks `cTSObject::CanDelete` (`0x435440`) on every part of `id`'s
+    /// group (`cTSMultiTileObject::CanDelete`, `0x423122`), and returns the
+    /// refusal with the code 1.91 leaves in `0x6e4acc`.
+    ///
+    /// Each part must pass [`Self::pick_up_check`]'s part check (whose
+    /// refusal it returns), have data word 43 bit `0x08`, and have no
+    /// object in slots 1 and up; the last two refuse with
+    /// [`BuyRefusal::Uncoded`], as `0x435440` sets no code. With the
+    /// placement bypass flag at `0x6e4ad4` set, 1.91 passes a part at once
+    /// (`0x435440`, `0x43544c`); the port passes the pickup and delete-flag checks but
+    /// still refuses a part with occupied slots, because its Sell record
+    /// ([`Self::buy_sell`]) carries no children for Undo. The port's
+    /// reserved guard comes first, as in [`Self::pick_up_check`].
+    pub fn delete_check(&self, world: &World, id: u16) -> Result<Result<(), BuyRefusal>, Fault> {
         let lead = self.lead_object(world, id);
         let Some(lead_obj) = world.objects.get(&lead) else {
-            return Ok(false);
+            return Ok(Err(BuyRefusal::Uncoded));
         };
         if self.is_reserved_or_unpickable(world, lead)? {
-            return Ok(false);
+            return Ok(Err(BuyRefusal::Uncoded));
         }
         let fail = |trap| Fault {
             object: lead,
@@ -428,27 +453,21 @@ impl Interpreter<'_> {
         };
         let mut visited = BTreeSet::new();
         for part in parts {
-            if !self.can_pick_up_part(world, part, &mut visited)? {
-                return Ok(false);
+            if let Err(refusal) = self.pick_up_part(world, part, &mut visited)? {
+                return Ok(Err(refusal));
             }
             let Some(obj) = world.objects.get(&part) else {
-                return Ok(false);
+                return Ok(Err(BuyRefusal::Uncoded));
             };
-            if !self.move_objects
-                && (obj.data.get(DATA_BUY_FLAGS).copied().unwrap_or(0) & 0x08) == 0
+            if !self.move_objects && obj.data.get(DATA_BUY_FLAGS).copied().unwrap_or(0) & 0x08 == 0
             {
-                return Ok(false);
+                return Ok(Err(BuyRefusal::Uncoded));
             }
-            let has_child = obj.slots.iter().skip(1).any(|s| {
-                u16::try_from(s.object)
-                    .ok()
-                    .is_some_and(|cid| cid != 0 && world.objects.contains_key(&cid))
-            });
-            if has_child {
-                return Ok(false);
+            if occupants(world, obj).next().is_some() {
+                return Ok(Err(BuyRefusal::Uncoded));
             }
         }
-        Ok(true)
+        Ok(Ok(()))
     }
 
     /// Computes the resale/depreciation value of `id` (`0x43219a`, the same
@@ -614,4 +633,18 @@ impl Interpreter<'_> {
             children,
         })
     }
+}
+
+/// The registered objects in `obj`'s slots 1 and up, in slot order: the
+/// occupant word (`+0x10`) of each 0x24-byte record looked up in the object
+/// registry (`id > 0`, `0x40743b`). Slot 0 is never asked.
+fn occupants<'a>(
+    world: &'a World,
+    obj: &'a sims_sim::Object,
+) -> impl DoubleEndedIterator<Item = u16> + 'a {
+    obj.slots.iter().skip(1).filter_map(move |slot| {
+        u16::try_from(slot.object)
+            .ok()
+            .filter(|&id| id != 0 && world.objects.contains_key(&id))
+    })
 }

@@ -26,7 +26,7 @@ mod types;
 
 use held::SurfaceFit;
 pub use types::{
-    BuyActionKind, BuyCursor, BuyPlacement, BuyPurchase, SellRefund, available_funds,
+    BuyActionKind, BuyCursor, BuyPlacement, BuyPurchase, BuyRefusal, SellRefund, available_funds,
     default_buy_direction, panel_mode, snap_to_tile_centre,
 };
 use types::{all_placement_objects_on_lot, inside_placement_bounds, mode_global};
