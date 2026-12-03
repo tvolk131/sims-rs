@@ -23,7 +23,10 @@
 //! resets; one it does not reset keeps a live animator (see "A person the
 //! load does not reset" below).
 //!
-//! Then (0x591c2e on): the clock is read (0x434101 with 0), the skin is
+//! Then (0x591c2e on): the person's draw state is marked (0x434101 with
+//! 0, at 0x591dfb) and its face set (0x58faf6), presentation but for the
+//! draw state's climb, which can set data word 14 (kept, see
+//! `crate::animator`), the skin is
 //! updated with the layers at once (0x5992b3, forced), the animator is
 //! placed on the person's tile (virtual function 0x60, 0x592132), the
 //! bones placed (0x5994c3), and the head takes its step (0x590768),
@@ -83,9 +86,10 @@
 
 use crate::fault::Trap;
 use crate::interpreter::Interpreter;
+use sims_content::{People, Skeleton};
 use sims_core::{Ext, F32};
-use sims_sim::Object;
 use sims_sim::animator::{Advance, Animator, Base, HeldPose, LOADED, Layer};
+use sims_sim::{Object, World};
 
 /// The descriptors' scale (0x666a24): 0.001.
 const MILLI: F32 = F32::from_bits(0x3a83_126f);
@@ -187,6 +191,8 @@ impl Interpreter<'_> {
     /// ([`Interpreter::restore_live`]).
     pub(crate) fn restore_animator(
         &self,
+        world: &World,
+        people: &People,
         id: u16,
         object: &Object,
         ticks: u32,
@@ -198,7 +204,7 @@ impl Interpreter<'_> {
         let floats = person.floats;
         let saved_offset = [6, 7, 8].map(|i| F32::from_f32(floats[i]));
         if !reset {
-            return self.restore_live(id, object, person, ticks, saved_offset);
+            return self.restore_live(world, people, id, object, ticks, saved_offset);
         }
         // The layers, each read (0x591eec) and inserted into the skin
         // before the first layer of a higher priority (0x599128): by
@@ -221,12 +227,14 @@ impl Interpreter<'_> {
             })?;
             // 0x5a0a5b, 0x597874: made at the load's clock, which is
             // 0 here (LOADED); then the restore sets the phase (+0x28) and
-            // the end mode (+0x40).
+            // the end mode (+0x40). The make starts the layer (0x597a88),
+            // which binds its motions.
+            let bound = crate::people::type_clip_binds(people, world, object.guid, clip);
             let mut layer = Layer::make(
                 &d.name,
                 F32::from_bits(clip.duration),
                 clip.frames,
-                clip.motions > 0,
+                bound,
                 clip.tracks.len(),
                 d.priority,
                 d.speed,
@@ -271,12 +279,16 @@ impl Interpreter<'_> {
     /// which the base slot's layers are kept from having ([`Base`]).
     fn restore_live(
         &self,
+        world: &World,
+        people: &People,
         id: u16,
         object: &Object,
-        person: &sims_formats::saved_objects::Person,
         ticks: u32,
         saved_offset: [F32; 3],
     ) -> Result<Restored, Trap> {
+        let Some(person) = object.person.as_ref() else {
+            return Ok(Restored::default());
+        };
         let clock = LOADED.clock_at(ticks as i32);
         // The foreground (+0xc), carry (+0x13c) and base (+0x14) slots,
         // in the order read.
@@ -292,11 +304,12 @@ impl Interpreter<'_> {
                     d.name
                 ))
             })?;
+            let bound = crate::people::type_clip_binds(people, world, object.guid, clip);
             let mut layer = Layer::make(
                 &d.name,
                 F32::from_bits(clip.duration),
                 clip.frames,
-                clip.motions > 0,
+                bound,
                 clip.tracks.len(),
                 d.priority,
                 d.speed,
@@ -308,8 +321,15 @@ impl Interpreter<'_> {
             *slot = Some(layer);
         }
         let [foreground, carry, base] = slots;
+        // Only a bound motion has a cursor (0x597b7a), so only its events
+        // can be reached.
+        let skeleton = crate::people::binding_skeleton(people, world, object.guid);
         if let Some(base) = &base
-            && !base.cursors.is_empty()
+            && let Ok(clip) = self.program.animations.clip(&base.clip)
+            && clip
+                .tracks
+                .iter()
+                .any(|motion| crate::people::track_binds(skeleton, motion))
         {
             return Err(Trap::unsupported(format!(
                 "person {id}'s saved base layer plays {:?}, whose clip has timed events, at the \
@@ -349,9 +369,10 @@ impl Interpreter<'_> {
         };
         order.extend(first);
         order.extend(second);
+        let skeleton = crate::people::binding_skeleton(people, world, object.guid);
         let mut events = Vec::new();
         for layer in order {
-            events.extend(self.update_restored(id, layer, clock)?);
+            events.extend(self.update_restored(id, skeleton, layer, clock)?);
         }
         a.events.extend(events);
         // The forced update poses the skin with every layer (0x5992b3), so
@@ -393,7 +414,13 @@ impl Interpreter<'_> {
     ///   reads; the port plays none here.
     /// - "dress" and "undress" are not ported here, and fail.
     /// - Any other key does nothing, as in the live handler.
-    fn update_restored(&self, id: u16, layer: &mut Layer, now: i32) -> Result<Vec<i32>, Trap> {
+    fn update_restored(
+        &self,
+        id: u16,
+        skeleton: Option<&Skeleton>,
+        layer: &mut Layer,
+        now: i32,
+    ) -> Result<Vec<i32>, Trap> {
         let mut events = Vec::new();
         match layer.update(now).map_err(Trap::unsupported)? {
             Advance::Unbound => return Ok(events),
@@ -406,6 +433,11 @@ impl Interpreter<'_> {
                     .clip(&layer.clip)
                     .map_err(|e| Trap::unsupported(format!("a layer's clip: {e}")))?;
                 for (track, motion) in clip.tracks.iter().enumerate() {
+                    // A motion whose bone the skin lacks has no binding,
+                    // so no cursor (0x597b7a).
+                    if !crate::people::track_binds(skeleton, motion) {
+                        continue;
+                    }
                     let times: Vec<(i32, bool)> = motion
                         .events
                         .iter()
@@ -600,7 +632,10 @@ mod tests {
 
         // Live restore (`!reset`): keeps saved offset on `Animator::offset`
         // (`0x591dc0..0x591de8`) and adds it in `placed_position()`.
-        let live = interp.restore_animator(7, &object, 10, false).unwrap();
+        let world = World::empty();
+        let live = interp
+            .restore_animator(&world, &program.people, 7, &object, 10, false)
+            .unwrap();
         let live_anim = live.animator.expect("live restore produces an animator");
         assert_eq!(live_anim.offset, expected_offset);
         assert_eq!(live_anim.placed_position(), Some(expected_placed));
@@ -609,7 +644,9 @@ mod tests {
         // Reset restore (`reset == true`): pre-reset `HeldPose::position`
         // preserves the offset-adjusted placement (`0x591e20`) while the
         // post-reset animator's offset is zeroed (`0x589220`).
-        let reset = interp.restore_animator(7, &object, 10, true).unwrap();
+        let reset = interp
+            .restore_animator(&world, &program.people, 7, &object, 10, true)
+            .unwrap();
         let held = reset.held.expect("reset restore holds pre-reset pose");
         assert_eq!(held.position, expected_placed);
         if let Some(anim) = reset.animator {

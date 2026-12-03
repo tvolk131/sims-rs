@@ -592,8 +592,11 @@ impl Interpreter<'_> {
     /// the middle of the tile.
     ///
     /// The ground flag rule depends on global 0x6e4ad4, which the
-    /// simulation does not hold; it is taken to be 0, as it is in the
-    /// trace (**unverified** elsewhere). The ground flags read are always
+    /// simulation does not hold; it is taken to be 0. It starts 0
+    /// (zero-initialised data), only typed text command 10 (0x4f89c7) sets
+    /// it for good, a cheat the simulation does not take, and 0x4b2b24
+    /// saves it, clears it (0x4b2b73) and puts it back (0x4b30a5), so it
+    /// is 0 here. Verified by disassembly. The ground flags read are always
     /// the ground level's, as in the original.
     pub(crate) fn search(
         &self,

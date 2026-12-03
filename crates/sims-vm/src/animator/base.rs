@@ -155,11 +155,12 @@ impl Interpreter<'_> {
             self.program.animations.clip(name).map_err(|e| {
                 unsupported("0x59dc32", &format!("finds no base clip {name:?}: {e}"))
             })?;
+        let bound = crate::people::clip_binds(&self.program.people, world, id, clip)?;
         let mut layer = Layer::start(
             name,
             F32::from_bits(clip.duration),
             clip.frames,
-            clip.motions > 0,
+            bound,
             clip.tracks.len(),
             reverse,
             now,
@@ -243,7 +244,8 @@ impl Interpreter<'_> {
             unsupported("0x592726", &format!("has no name for its clip {selection}"))
         })?;
         let clip = self.clip(&name)?;
-        start_foreground(a, &name, clip, false, now);
+        let bound = crate::people::clip_binds(&self.program.people, world, id, clip)?;
+        start_foreground(a, &name, clip, bound, false, now);
         a.foreground
             .as_mut()
             .expect("the foreground was just started")
@@ -318,7 +320,8 @@ impl Interpreter<'_> {
         if let Some(name) = self.posture_clip(world, id, STOP_WALK)?
             && let Some(clip) = self.clip_if_defined(&name)?
         {
-            start_foreground(a, &name, clip, true, now);
+            let bound = crate::people::clip_binds(&self.program.people, world, id, clip)?;
+            start_foreground(a, &name, clip, bound, true, now);
         }
         Ok(Next::Again)
     }
@@ -384,11 +387,12 @@ impl Interpreter<'_> {
             self.program.animations.clip(&name).map_err(|e| {
                 unsupported("0x59dc32", &format!("finds no carry clip {name:?}: {e}"))
             })?;
+        let bound = crate::people::clip_binds(&self.program.people, world, id, clip)?;
         let mut layer = Layer::start(
             &name,
             F32::from_bits(clip.duration),
             clip.frames,
-            clip.motions > 0,
+            bound,
             clip.tracks.len(),
             false,
             now,
@@ -499,11 +503,13 @@ impl Interpreter<'_> {
 /// backward from phase 1 at speed -1 (0x597a88, 0x59281b), to stop at its
 /// end (layer +0x40 = 0); the next foreground clip's raised priority is
 /// used up (+5); the skin's layers are marked changed, and the new layer
-/// goes in before the carry layer (priority 10).
+/// goes in before the carry layer (priority 10). `bound` is whether the
+/// layer binds a motion ([`crate::people::clip_binds`]).
 fn start_foreground(
     a: &mut Animator,
     name: &str,
     clip: &sims_content::Clip,
+    bound: bool,
     reverse: bool,
     now: i32,
 ) {
@@ -514,7 +520,7 @@ fn start_foreground(
         name,
         F32::from_bits(clip.duration),
         clip.frames,
-        clip.motions > 0,
+        bound,
         clip.tracks.len(),
         reverse,
         now,

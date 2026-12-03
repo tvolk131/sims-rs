@@ -248,9 +248,15 @@ impl Lot {
         // The application's poll (0x4d1a8b → 0x4764fe) before the next
         // update sees 0 once the clicked dialog's button is destroyed.
         // The poll runs once per pass of the application's loop, whose
-        // idle call can run several updates (0x46da70 to 0x46dac7); here
-        // every update is taken to follow a poll (unverified). Inside such
-        // a batch, the original would still show a clicked bitmap.
+        // idle call can run several updates (0x46da42 to 0x46dac7). It
+        // adds the time since its last call to a backlog (0x4732de, at
+        // simulator +0xc4), capped at the period times +0xd0 when that is
+        // set (0x4732fb..0x47330c), and, while simulator +0xbc is at
+        // least +0xc0 (0x46da49), runs one update for each whole period
+        // the backlog holds (0x473311). How many fall in one call
+        // is the wall clock's to say, which the input schedule does not
+        // record, so every update is taken to follow a poll (kept). Inside
+        // such a batch, the original would still show a clicked bitmap.
         if let Err(error) = publish_waited_for(&mut self.world, 0) {
             return Err(StepError::Tick {
                 tick,
@@ -309,11 +315,22 @@ impl Lot {
         // clears it and returns (0x46da98, 0x46dacc), leaving the rest of
         // its time to the next idle call, which sets the idle speed again
         // (changing nothing more) before its first update. The call
-        // returns without clearing it when 0x6e54a8 is set, or when the
-        // simulator's byte +0xd4 is set and a message is waiting (0x46da75,
-        // 0x46da86); neither is taken to happen here (unverified). Whether the message loop draws in between is
-        // the draw timer's to say, which the input schedule's frames stand
-        // for, so no draw is added (unverified). See
+        // returns without clearing it when 0x6e54a8 is set (0x46da90), or
+        // when the simulator's byte +0xd4 is set and a message is waiting
+        // (0x46da75; 0x46da86 is a five-argument call through a protection
+        // stub, shaped as a message peek, whose four 0xcc bytes stand for
+        // the return test). 0x6e54a8 starts at 0 (past `.data`'s raw
+        // bytes) and only typed command 52 sets it (0x4f9936 in 0x4f8405);
+        // the pie menu saves and restores it (0x48d068, 0x48d0b9). Byte
+        // +0xd4 starts at 0 (0x46ce47), typed command 70 sets it
+        // (0x4f9ecd), and the pie menu sets it to 1 while it runs modally
+        // (0x48d07d..0x48d0b0, around 0x48d56c). Typed commands are taken
+        // as never typed. Kept: the step does not know whether a pie menu
+        // is open, nor whether a message waits; when both hold, the
+        // original leaves global 11 set and serves no request after that
+        // update. Whether the message loop draws in between is the draw
+        // timer's to say, which the input schedule's frames stand for, so
+        // no draw is added (kept, for the same reason). See
         // docs/decisions/20261115-snap-offset-order.md.
         let effect_shown = self
             .world

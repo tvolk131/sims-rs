@@ -435,8 +435,11 @@ impl Interpreter<'_> {
                     .and_then(|p| p.data.get(person::VISITOR))
                     .copied()
                     .unwrap_or(0);
-                // The original also asks that a byte at 0x6e4f64 be 0,
-                // which it is not known to set: **unverified**.
+                // The original also asks that the dword at 0x6e4f64 be 0
+                // (0x442563). It starts 0 (zero-initialised data) and its
+                // one writer is typed text command 41 (0x4f961d, through
+                // the switch at 0x4f8815), a cheat the simulation does not
+                // take, so it is 0 here. Verified by disassembly.
                 self.program.zoning.get(&lot) == Some(&1) && visitor != 0
             }
         };

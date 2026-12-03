@@ -224,6 +224,77 @@ pub(crate) fn profile<'p>(
     Ok(Cow::Owned(profile))
 }
 
+/// The skeleton whose bones a layer of a person of type `guid` binds
+/// against: the skin's bones are its skeleton's (the copy 0x598da3 in the
+/// skin's constructor 0x5a06d4). `None` where the port has no skin to
+/// check, and every motion is then taken to bind:
+///
+/// - a program that holds no skeleton at all (a fixture without people
+///   content);
+/// - a skeleton with no bones (the open pack's clean-room stand-in);
+/// - a type whose skeleton this read-only lookup ([`skeleton`]) does not
+///   find. Kept: the person factory can resolve a skeleton through a
+///   catalog or body row this lookup does not see, and a load reads its
+///   people before the registry it builds is the world's, so binding
+///   there is not checked rather than failing a person that was made.
+pub(crate) fn binding_skeleton<'p>(
+    people: &'p People,
+    world: &World,
+    guid: u32,
+) -> Option<&'p Skeleton> {
+    if people.skeletons.is_empty()
+        && people.skeletons_by_name.is_empty()
+        && people.indexed_skeletons.is_empty()
+    {
+        return None;
+    }
+    skeleton(people, world, guid)
+        .ok()
+        .filter(|skeleton| !skeleton.bones.is_empty())
+}
+
+/// Whether a layer playing `clip` on person `id` binds a motion (layer
+/// +8 to +0xc, the bindings, counted at 0x597c66). The layer's start
+/// (0x597a88, which a restored layer's make, 0x597874, also calls) walks
+/// the clip's motions and binds one whose bone the person's skin has
+/// (0x597b41..0x597bb4, [`sims_content::Clip::binds`]), against the
+/// [`binding_skeleton`]. A layer that binds nothing never advances.
+pub(crate) fn clip_binds(
+    people: &People,
+    world: &World,
+    id: u16,
+    clip: &sims_content::Clip,
+) -> Result<bool, Trap> {
+    let guid = world
+        .objects
+        .get(&id)
+        .ok_or_else(|| Trap::native(10, "missing object"))?
+        .guid;
+    Ok(type_clip_binds(people, world, guid, clip))
+}
+
+/// [`clip_binds`] for a person of type `guid`, which need not be on the
+/// lot yet (a load restoring its saved layers).
+pub(crate) fn type_clip_binds(
+    people: &People,
+    world: &World,
+    guid: u32,
+    clip: &sims_content::Clip,
+) -> bool {
+    match binding_skeleton(people, world, guid) {
+        Some(skeleton) => clip.binds(skeleton),
+        None => clip.motions > 0,
+    }
+}
+
+/// Whether a motion's timed events reach the update: only a bound motion
+/// has a binding, and so a cursor (0x597b7a skips both for a bone the
+/// skin lacks). With no [`binding_skeleton`] every motion is taken to be
+/// bound.
+pub(crate) fn track_binds(skeleton: Option<&Skeleton>, track: &sims_content::Track) -> bool {
+    skeleton.is_none_or(|skeleton| skeleton.bone(&track.bone).is_some())
+}
+
 /// A person type's skeleton (read-only lookup): the one its body string 0
 /// names. A type made while the game ran names the skeleton Make New
 /// Character wrote, or its template's; lazy `.ndx` catalogs already loaded at
@@ -1575,5 +1646,38 @@ impl Interpreter<'_> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod binding_tests {
+    use super::track_binds;
+    use sims_content::{Bone, Skeleton, Track};
+
+    /// Only a motion whose bone the skin has gets a binding and so a
+    /// cursor (0x597b7a skips 0x594778 and 0x59b1e9); with no skeleton to
+    /// check, every motion is taken to.
+    #[test]
+    fn only_a_bound_motions_events_are_reached() {
+        let skeleton = Skeleton {
+            name: "test".into(),
+            file: "test".into(),
+            place: 0,
+            scales: vec![vec![0]],
+            bones: vec![Bone {
+                name: "BONE_A".into(),
+                parent: None,
+                translation: [0; 3],
+                rotation: [0, 0, 0, 1f32.to_bits()],
+                blends: true,
+            }],
+        };
+        let track = |bone: &str| Track {
+            bone: bone.into(),
+            events: Vec::new(),
+        };
+        assert!(track_binds(Some(&skeleton), &track("BONE_A")));
+        assert!(!track_binds(Some(&skeleton), &track("OTHER")));
+        assert!(track_binds(None, &track("OTHER")));
     }
 }

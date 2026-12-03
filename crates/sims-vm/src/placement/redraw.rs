@@ -20,12 +20,18 @@ use super::*;
 /// which for an ordinary object (vtable 0x666d34) is 0x51d372, a bare
 /// `ret 4`.
 ///
-/// So for an ordinary object it writes only the graphic, which nothing
-/// the simulation keeps holds. The animator's tick, which follows in the
+/// So for an ordinary object it writes only the graphic (the object's
+/// animator, vtable 0x671d6c), which nothing the simulation keeps holds:
+/// +0x108 (0x5867bf), read only by the graphic's own place (0x5867e6),
+/// its transform and render node (0x585515), and +0x100, which only its
+/// draw reads (0x58605d); 0xac (0x416a08) writes nothing. Verified by a
+/// static sweep of the direct calls; besides the heap it touches only
+/// the bone-name table (0x59875c), which the tick's tail fills with the
+/// same name in the same tick. The animator's tick, which follows in the
 /// same tick, makes the same calls on the same graphic in its tail
-/// (0x58f908 to 0x58fa7f, ending with the graphic's virtual function 0x50
-/// instead), and that redraw is left out as presentation (`crate::animator`);
-/// this one is too, which is as unverified. A person or a tile of a group
+/// (0x58f908 to 0x58fa7f), but ends with the graphic's virtual function
+/// 0x50 (0x585a46), the held object's own animator tick, whose skin
+/// update can fire timed events (`crate::animator`). A person or a tile of a group
 /// in the slot has another class (0x667378, 0x666c20), whose functions
 /// there are not read, so it fails.
 pub(crate) fn head_slot_redraw(world: &World, id: u16) -> Result<(), Trap> {
@@ -87,9 +93,12 @@ pub(crate) fn head_slot_redraw(world: &World, id: u16) -> Result<(), Trap> {
 /// code's files and hands the name and an object's ID to the sound manager
 /// (0x57a54c); Stop All Sounds (0x45253a) hands it an ID. The sound
 /// manager is presentation: where it places a sound is worked out from
-/// the screen when it mixes ([`crate::sounds`]). Whether anything it reads
-/// as it is handed the sound is what the refresh writes is **unverified**;
-/// it would change only what is heard.
+/// the screen when it mixes ([`crate::sounds`]). As it is handed the
+/// sound it reads only the object's position (0x570dc9) and person words
+/// 2 to 18, 58, 65 and 74, motive 3, the room's score and the lot's clock
+/// (0x570e61), none of which the refresh writes (0x57a54c, 0x573338,
+/// 0x573617; Stop All Sounds 0x57a6fb reads no object). Verified by a
+/// static sweep of the direct calls.
 pub(crate) fn reads_no_animator(opcode: u16, operands: &[u8; 8]) -> bool {
     match opcode {
         0 | 2 | 8 | 17 | 23 | 28 | 29 | 31 | 48 => true,

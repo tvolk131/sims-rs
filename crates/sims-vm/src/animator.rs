@@ -66,12 +66,23 @@
 //!    0x5904d2, 0x590b27; see `crate::head`).
 //!
 //! Left out as presentation, as far as the original's code shows: the
-//! draw state (0x434101), the face (0x58faf6), the pose as kept (0x5994c3,
-//! 0x5a15bc; it is worked out when the head needs it), what a carried
-//! object's position follows (the tail of 0x58dc72), and the route's own
-//! position
-//! fields (+0x18 to +0x28) which only states 6 to 10 read. That none of
-//! this changes what the simulation reads is **unverified**.
+//! draw state (0x434101 with 0, at 0x58f873), the face (0x58faf6), the
+//! pose as kept (0x5994c3, 0x5a15bc; it is worked out when the head needs
+//! it), what the head slot's object follows (the tail of 0x58dc72,
+//! 0x58f8f1 to 0x58fa91), and the anchor fields (+0x18 to +0x28). A
+//! static sweep of the direct calls finds that the face writes only
+//! +0x250, +0x254 and the skin's face list, which the draw reads (a
+//! change asks only that the skin's update pose, 0x58f898); that the
+//! anchor fields are read only behind byte 0x6f6d70 (0x58dc9b, 0x58f756
+//! to 0x58f7ee), which nothing writes; and that the draw state writes
+//! only draw fields (+0x154, +0x158, +0x15c) and draws from no random
+//! stream. Kept: the draw state's climb (0x4325b5) also sets data word
+//! 14 to -1 on an outermost object whose word 14 is 0 (0x43264c), which
+//! is done here only when links are captured (`crate::placement::links`);
+//! a person in the head slot would have its own animator ticked again
+//! (its graphic is its animator, 0x58fa7f), and an object with no
+//! graphic of its own (+0x120 of 0) is read through null when the entry
+//! names a bone (0x58fa3d). The port does neither.
 //!
 //! A person that takes itself off the lot during its own tick (Find
 //! Location, [`Interpreter::take_self_off`]) has its animator refreshed
@@ -287,9 +298,17 @@ const ONE_DOUBLE: u64 = 0x3ff0_0000_0000_0000;
 /// Where state 6 carries a person (0x58e125): from `position` (the
 /// direction third, in eighths of a turn) one clip's distance times a
 /// third times 16 straight ahead, at the angle (direction + 6) times 45
-/// times pi times 1/180. The cosine is stored as a float first; the sine
-/// is used as the FPU leaves it (here libm's double), which is
-/// **unverified** at rounding boundaries.
+/// times pi times 1/180.
+///
+/// The cosine is stored as a float first (`FCOS`, 0x58e1a0..0x58e1a2).
+/// Rounded to a float, libm's value is the FPU's at every angle within
+/// 32768 but one ([`Ext::cos`]), so for directions within about 41700
+/// eighths. The sine stays in the register (`FSIN`, 0x58e1a5, 64 bits)
+/// and is multiplied at single precision (0x58e1c2); here it is libm's
+/// double (53 bits). The two products round alike unless the exact one
+/// lies within about 2^-53 of its size of a float rounding midpoint.
+/// Kept: the direction is a stored float the game does not bound (a
+/// heading from an arc tangent, say), so no finite check covers it.
 fn stop_walk_destination(position: [F32; 3], clip_distance: F32) -> [F32; 2] {
     let distance = ((clip_distance.ext() * THIRD.ext()).single() * SIXTEEN.ext()).single();
     let angle = ((((position[2].ext() + SIX.ext()).single() * FORTY_FIVE.ext()).single()

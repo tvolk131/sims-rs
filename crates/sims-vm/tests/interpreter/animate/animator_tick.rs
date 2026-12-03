@@ -304,6 +304,62 @@ fn a_clips_timed_events_are_handled_as_it_plays() {
 }
 
 #[test]
+fn only_a_bound_motions_timed_events_are_handled() {
+    // 0x597b41..0x597bb4: a motion whose bone the skin lacks gets no
+    // binding and no cursor (0x597b7a skips 0x594778 and 0x59b1e9), so
+    // its events are never reached; the layer still binds the other.
+    let mut fx = standing();
+    let on = |bone: &str, number: &str| Track {
+        bone: bone.into(),
+        ..track(&[(0, &[("xevt", number)])])
+    };
+    let channel = |bone: &str| sims_content::Channel {
+        bone: bone.into(),
+        translation: None,
+        rotation: None,
+    };
+    fx.program.animations.insert(
+        "test.far",
+        Clip {
+            name: CLIP.into(),
+            skill: SKILL.into(),
+            duration: HUNDRED,
+            distance: 0,
+            moving: false,
+            frames: 4,
+            motions: 2,
+            tracks: vec![on("BONE_A", "5"), on("BONE_B", "7")],
+            channels: vec![channel("BONE_A"), channel("BONE_B")],
+            samples: [0, 0],
+        },
+    );
+    fx.program.people.skeletons.insert(
+        SIM_GUID,
+        sims_content::Skeleton {
+            name: "test".into(),
+            file: "test".into(),
+            place: 0,
+            scales: vec![vec![0]],
+            bones: vec![sims_content::Bone {
+                name: "BONE_A".into(),
+                parent: None,
+                translation: [0; 3],
+                rotation: [0, 0, 0, 1f32.to_bits()],
+                blends: true,
+            }],
+        },
+    );
+    fx.thread(SIM, 4096, &[-7]);
+    fx.sim_mut().stack[0].locals = vec![0, 0].into();
+    tick(&mut fx).unwrap();
+    let a = &fx.world.animators[&SIM];
+    let layer = a.foreground.as_ref().unwrap();
+    assert!(layer.bound);
+    assert_eq!(layer.cursors, [1, 0]);
+    assert_eq!(a.events, [5]);
+}
+
+#[test]
 fn the_carry_layer_plays_with_the_foreground_in_the_skins_order() {
     // 0x5992b3 updates the skin's layers in its list's order, sorted by
     // priority (0x5991fd), so the events of the layer that comes first

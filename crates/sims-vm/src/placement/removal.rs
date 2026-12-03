@@ -116,9 +116,15 @@ impl Interpreter<'_> {
     /// tick (`Interpreter::tick_person`) or runs a primitive that reads an
     /// animator ([`reads_no_animator`]), and so does a head that looks at
     /// it (`crate::head`) and a person left queued after a partial pass
-    /// (`Interpreter::end_of_update`). That the deletion's last reset
-    /// (0x45e791) reads none of it is **unverified**, as for every removal
-    /// of a person ([`Interpreter::take_off_to_remove`]).
+    /// (`Interpreter::end_of_update`). Kept, as for every removal of a
+    /// person ([`Interpreter::take_off_to_remove`]): the deletion's last
+    /// reset reads none of it in its own code (0x45e791 to 0x45ecee,
+    /// 0x45ecf1, 0x45e6cd), but runs trees at once that may read person
+    /// words 41, 42 and 45, which the head's measurement and step write
+    /// (0x59053c to 0x5905ef, 0x5907a6 to 0x59087b): the Reset tree
+    /// (0x45ea80), function 4 of each queued action's target (0x45ed40)
+    /// and the resets of the objects it used (0x45e86e), after every
+    /// person lets go of it (0x444306). Static sweep, direct calls only.
     pub(crate) fn refresh_before_removal(&self, world: &World, id: u16) -> Result<Pending, Trap> {
         let object = world.objects.get(&id).ok_or_else(missing)?;
         if object.slots.get(1).is_some_and(|slot| slot.object != 0) {
@@ -272,9 +278,13 @@ impl Interpreter<'_> {
     /// 0x590b27), and redraws what the person carries in its slot 1.
     ///
     /// Here the refresh returns at once, as for a person the view did not
-    /// draw: **unverified**. The byte is not always set for a drawn
-    /// person (in a capture the salesman has 1 at update 900 and 0 at
-    /// updates 950 to 1000), and the animator's tick writes it too. When
+    /// draw. Kept: the byte is not always set for a drawn person (in a
+    /// capture the salesman has 1 at update 900 and 0 at updates 950 to
+    /// 1000). Its writers for a person's animator are the constructor (0,
+    /// 0x5847c6), the person's tick (0x58f6c6, 0x58f6e4: the draw test,
+    /// byte +0xd9 or else on screen, or 1 while house-view byte 0x6e48c0
+    /// is set), each draw (0x590cf2), and dressing a type with definition
+    /// flag 8 whose word 8 is above 0 (1, 0x58a20a). When
     /// set, the head's step (0x590768) advances the head's clock and
     /// counts person word 45 down, which a script could read. So the
     /// callers take only the cases where that cannot be read first: the
@@ -285,8 +295,9 @@ impl Interpreter<'_> {
     /// ([`Interpreter::remove_now`], which the end of the update runs for
     /// the queued person, so the original refreshes it a second time)
     /// deletes the person right after, so only the deletion's last reset
-    /// could read what the refresh wrote (**unverified** that it does
-    /// not). Other cases fail loudly. Either way it writes only the person's own
+    /// could read what the refresh wrote: the trees its last reset runs at
+    /// once (0x45ea80, 0x45ed40, 0x45e86e) may read person words 41, 42
+    /// and 45 (kept, as above). Other cases fail loudly. Either way it writes only the person's own
     /// animator and data words, and the drawing of what it carries, and
     /// the removal at the end of the same lot update destroys the
     /// animator and the person. Before that, the person's own tick (after

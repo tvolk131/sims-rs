@@ -41,20 +41,37 @@
 //!    frame draw counts the rooms with the new time of day's daylight.
 //!
 //! **Not modeled**, being presentation as far as the original's code
-//! shows: an object's headlines (the list at object 0x148, stepped after
-//! each thread run; see `primitives/headline.rs` for why no headline
-//! shows here), the parts of a person's animator
-//! that only pose and draw the person (see [`crate::animator`]), the
-//! graphics work every tenth tick (0x5a0932), and signal 0xf7, which a person's tick sends when the
-//! selected Sim changes room and which only the house viewer takes
-//! (0x4a82db, 0x4ab992). That none of these changes simulation state is
-//! **unverified**. The lot's subscriber passes each signal to the object
+//! shows: an object's headlines' animation (the list at object 0x148,
+//! stepped after each thread run by 0x46e004, which writes only a
+//! record's duration, frame and tick count, +0x10, +0x20 and +0x28; the
+//! duration is counted here, and see `primitives/headline.rs` for why no
+//! headline shows) and the redraw a turned frame asks for (0x434101 with
+//! 0), the parts of a person's animator that only pose and draw the
+//! person (see [`crate::animator`]), the body's scale every tenth tick
+//! (0x5a0932, from 0x45cd0b: a matrix at +0x68 to +0xa8 of the animator's
+//! render node), and signal 0xf7, which a person's tick sends when the
+//! selected Sim changes room (0x45e4d9). Of the eight subscribers only
+//! the house viewer takes 0xf7 (0x4a8683, 0x4ab992): it writes its
+//! cutaway mask and the rooms' outdoors memo (0x46876f), which holds what
+//! `Room::outdoors` works out at once. A static sweep finds no draw
+//! from either random stream in these paths. Kept: the redraw's climb to
+//! the outermost holder (0x4325b5) sets data word 14 to -1 when it ends
+//! at an object whose word 14 is 0 and that nothing holds (0x43264c),
+//! which the port does only when it captures links
+//! (`crate::placement::links`), so a lot whose links are that
+//! inconsistent could see it earlier in 1.91; and the readers of the
+//! scale's matrix were not traced. The lot's subscriber passes each signal to the object
 //! at lot 0x10 (0x416393) before its own cases, but by a direct call to
 //! the subscribers' empty handler (0x41639e calls 0x407607, which returns
-//! 0), so that does nothing. Whether the panels' and the house viewer's
-//! handling of these signals (taken as presentation) changes anything the
-//! simulation keeps is **unverified**; the house viewer's handler was not
-//! read in full. The
+//! 0), so that does nothing. The house viewer has a case only for 0x83
+//! (0x4a83df: a dirty rectangle, the objects' screen rectangles +0x170,
+//! 0x438fe7, and its own height tables, 0x4b0615). The panels set a flag
+//! on 0x86 (0x4c4209) and on 0xdd redraw the current panel (its +0x20,
+//! then +0xc), whose terrain draw seeds the game's random stream and puts
+//! it back (0x4a4a29 to 0x4a4aaa, 0x49c9a9 to 0x49c9f9); the rest fall to
+//! their defaults (0x4a869e, 0x4c41ea). Verified by a static sweep of the
+//! direct calls (not the heap allocator): nothing the simulation keeps
+//! changes. The
 //! registry's pass also opens the game's special panels (registry words
 //! 0xe8 to 0x108) when a script asked for one; no ported primitive asks,
 //! so they never open here. When the pass showed a modal dialog the lot
@@ -97,11 +114,21 @@ pub use update::{SkippedFrame, TickError, Update};
 
 /// How many instructions a thread may run in one tick. The original
 /// counts each thread's instructions from 0 at every run (object field 4,
-/// 0x474ea1) and raises error 0x44d past the value at 0x6c4d70, which
-/// was 458,605 in a memory image of the running game. Here a thread that
+/// 0x474ea1) and raises error 0x44d once the count, raised before each
+/// instruction, reaches the value at 0x6c4d70 (0x474bff to 0x474c0b), so
+/// a run takes one instruction fewer than the value. Here a thread that
 /// passes it fails; the original's handling of the error (the object's
-/// virtual function 4) is not ported. Whether the value is the same in
-/// every run is **unverified**.
+/// virtual function 4) is not ported.
+///
+/// Kept: the value is not the same in every run. Registering an object
+/// (0x4434cd) sets it again (0x443800 to 0x44382e) to 10,000 plus 15
+/// times the length of the registry's ID vector plus 15 times the square
+/// of the number of the neighborhood's characters whose type passes
+/// 0x423f30 (0x427118). It was 458,605 in one capture and 459,550 in the
+/// memory image. Following it needs the registry's ID high-water mark,
+/// which is not kept, and the one-instruction difference moves where a
+/// run fails; the port keeps the captured value, which other crates use
+/// as the game's limit.
 pub const TICK_BUDGET: usize = 458_605;
 
 /// Globals the clock uses.
