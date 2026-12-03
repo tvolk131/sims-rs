@@ -1,6 +1,7 @@
 //! The personality, zodiac, skills, pet skills, report card, fame and house sub-panels.
 
 use super::*;
+use crate::dialog::{BUTTON_HOVER, BUTTON_SELECTED};
 
 /// The personality's labels in the panel's order (Live.iff STR# 131).
 const TRAITS: [&str; 5] = ["Neat", "Outgoing", "Active", "Playful", "Nice"];
@@ -29,19 +30,27 @@ const TRAITS_PITCH: i32 = 18;
 /// Each label is a text gadget (0x520b18) made with 4 states
 /// (0x520f8b..0x520f91), right aligned (align 2, 0x5213c5) in a box the
 /// widest label's measure (0x60b7e2, [`Font::box_width`]) plus 3 wide,
-/// drawn in the 4-state text table's normal colour (0x4ff509..0x4ff538:
-/// 0xc679, 0x521375).
+/// drawn in the 4-state text table's colour for the row's state
+/// (0x521375..0x521394, [`label_colour`]): the row gadget is the label
+/// and its bar, as high as the taller of the font's line and the empty
+/// bar (0x520fbd..0x520fcb), and picks its state on every draw
+/// (0x521248 -> 0x5e3b40). Its own hit test (0x521749..0x521785) is
+/// only its text box (`+0x1e8`, set by 0x521491 to the widest label's
+/// box from 0x52144a: its measure plus 3 wide, the row high, then moved
+/// down with the text where the bar is taller than the "A", 0x521508),
+/// so the pointer over the bar hovers nothing.
 ///
-/// **Kept:** the hovered label's white and the pressed one's cyan
-/// (0x5e3b40, 0x521248), which the HUD's pointer state does not reach
-/// here; the 3 pixels higher the labels go in language 0x13
-/// (0x5213aa..0x5213b9).
+/// In language 0x13 the text goes 3 pixels higher in the row
+/// (0x5213aa..0x5213b9, [`personality_lift`]); the row itself does not
+/// move. `language` is the game's language byte (`[[0x6e48bc]+0x64]`).
 pub(super) fn draw_personality(
     frame: &mut Frame,
     art: &Art,
     panel: Rect,
     values: &[i16; 5],
     pet: bool,
+    pointer: Pointer,
+    language: u8,
 ) {
     let (Some(font), Some(empty), Some(full)) = (
         art.font(TRAIT_FONT),
@@ -67,11 +76,18 @@ pub(super) fn draw_personality(
         (0, (line - empty_h) / 2)
     };
     let left = panel.x.saturating_add(TRAITS_RIGHT.saturating_sub(width));
+    let row_h = font.line_height.max(empty_h);
+    // The hit test's text box is moved down with the text (0x521508,
+    // 0x52150e); the lift moves only the paint's copy of it.
+    let hit_y = text_y;
+    let text_y = text_y - personality_lift(language);
     let names = if pet { &PET_TRAITS } else { &TRAITS };
     for (n, (name, value)) in names.iter().zip(values).enumerate() {
         let top = panel.y.saturating_add(TRAITS_TOP + TRAITS_PITCH * n as i32);
         let x = left.saturating_add(label.saturating_sub(font.box_width(name)));
-        font.draw(frame, name, [x, top.saturating_add(text_y)], LABEL);
+        let hit = Rect::new(left, top.saturating_add(hit_y), label, row_h);
+        let colour = label_colour(hit, pointer);
+        font.draw(frame, name, [x, top.saturating_add(text_y)], colour);
         let at = [left.saturating_add(bar_x), top.saturating_add(bar_y)];
         frame.draw_all(empty, at);
         let points = i32::from(*value / 100).clamp(0, 10);
@@ -80,6 +96,68 @@ pub(super) fn draw_personality(
             let source = Rect::new(0, 0, (points * 4).min(full_w), full_h);
             frame.draw(full, source, [at[0], at[1].saturating_sub(1)]);
         }
+    }
+}
+
+/// How many pixels higher the personality labels' text goes in
+/// `language`, the game's language byte: 3 in language 0x13, whose
+/// draw takes 3 off the text box's top and bottom (0x5213aa..0x5213b9),
+/// else none. The port runs in US English, where it is 0.
+pub fn personality_lift(language: u8) -> i32 {
+    if language == 0x13 { 3 } else { 0 }
+}
+
+/// The pointer as the panel's text gadgets see it: where it is, and
+/// where its button went down while the button is held
+/// ([`Controls::pointer`], [`Controls::pointer_down`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Pointer {
+    pub at: Option<[i32; 2]>,
+    pub down: Option<[i32; 2]>,
+}
+
+impl Pointer {
+    pub fn of(controls: &Controls) -> Self {
+        Self {
+            at: controls.pointer,
+            down: controls.pointer_down,
+        }
+    }
+}
+
+/// The colour of a 4-state text gadget's text at `rect` (a base gadget,
+/// `0x5e3844`, type 0, made with 4 states): the 4-state table's entry
+/// (0x4ff509..0x4ff538, read through 0x5e4288) for the state 0x5e3b40
+/// picks.
+///
+/// - **Pressed** (cyan, state 1, `+0xe0`): the button went down on the
+///   gadget (0x5e4478 takes the mouse, 0x5d9a03, and presses it,
+///   0x5e44dd) and the pointer is over it; leaving unpresses it and
+///   coming back presses it again while the button is held (0x5e475c,
+///   0x5e46bb), and letting go unpresses it (0x5e45ca).
+/// - **Hovered** (white, state 2, `+0x169`): the pointer is over it
+///   (0x5e46bb sets it through 0x4cc835, 0x5e475c clears it), with no
+///   button held on another gadget, which then has the mouse.
+/// - Otherwise the normal colour, [`LABEL`] (0xc679).
+///
+/// The gadgets are enabled (`+0x168`, set by 0x5e3844), so the disabled
+/// colour does not arise.
+///
+/// This is the momentary button the zodiac box is (it keeps mode 0).
+/// **Kept:** the personality rows (mode 2, notification mode 1,
+/// 0x521010..0x52101a) and the house labels (mode 1, notification mode
+/// 1, 0x52e025..0x52e036) keep their press when the pointer leaves
+/// (0x5e47a8..0x5e47b5) and when the button is let go
+/// (0x5e45a4..0x5e45b2); a house label's click presses it and lets go
+/// of the others (0x52e89f..0x52e8cd). The HUD has no click for either
+/// to latch, so they show pressed only while held over them.
+pub(super) fn label_colour(rect: Rect, pointer: Pointer) -> [u8; 3] {
+    let over = pointer.at.is_some_and(|[x, y]| rect.contains(x, y));
+    match pointer.down {
+        _ if !over => LABEL,
+        Some([x, y]) if rect.contains(x, y) => BUTTON_SELECTED,
+        Some(_) => LABEL,
+        None => BUTTON_HOVER,
     }
 }
 
@@ -107,21 +185,21 @@ pub(super) const ZODIAC_FONT: u8 = 12;
 /// is ([`text_box_y`]). The box is made at 0x519dd7..0x519e65 with 4
 /// states (0x519e44..0x519e51) and no table of its own, so it draws in
 /// the 4-state text colours' normal 0xc679 (0x5e3ed0..0x5e3ee5),
-/// centred in a box the name's measure wide (0x51cd7f..0x51cdcc).
-/// **Kept:** the hovered white (0x5e3b40).
-pub(super) fn draw_zodiac(frame: &mut Frame, art: &Art, panel: Rect, sign: u8) {
+/// centred in a box the name's measure wide (0x51cd7f..0x51cdcc). The
+/// base draw picks its state on every draw (0x5e3d17 -> 0x5e3b40), so
+/// the name is white while hovered and cyan while pressed
+/// ([`label_colour`]), over the box: the name's box measure
+/// ([`Font::box_width`], `+0x68`) wide and the line high.
+pub(super) fn draw_zodiac(frame: &mut Frame, art: &Art, panel: Rect, sign: u8, pointer: Pointer) {
     let Some(font) = art.font(ZODIAC_FONT) else {
         return;
     };
     let name = ZODIAC_NAMES[usize::from(sign.clamp(1, 12) - 1)];
     let line = font.line_height;
     let top = panel.y.saturating_add(panel.height - line - 5);
-    font.draw(
-        frame,
-        name,
-        [panel.x.saturating_add(5), text_box_y(font, top, line)],
-        LABEL,
-    );
+    let left = panel.x.saturating_add(5);
+    let colour = label_colour(Rect::new(left, top, font.box_width(name), line), pointer);
+    font.draw(frame, name, [left, text_box_y(font, top, line)], colour);
 }
 
 /// Where the original's text box (0x5e3f3c..0x5e3f78) draws its line in
@@ -631,9 +709,17 @@ const FACT_SIZE: [i32; 2] = [80, 16];
 /// placed by the font's measure ([`Font::box_width`]).
 ///
 /// The labels are base text boxes, right aligned (align 2, 0x52e03f)
-/// with 4 states (0x52e044..0x52e04d), in the 4-state normal colour
-/// 0xc679. **Kept:** the hovered white (0x5e3b40).
-pub(super) fn draw_house(frame: &mut Frame, art: &Art, panel: Rect, house: &House) {
+/// with 4 states (0x52e044..0x52e04d), in the 4-state colour of their
+/// state ([`label_colour`]: the base draw picks it on every draw,
+/// 0x5e3d17 -> 0x5e3b40), normally 0xc679. **Kept:** whether the facts'
+/// boxes are made with states, which was not traced; they draw normal.
+pub(super) fn draw_house(
+    frame: &mut Frame,
+    art: &Art,
+    panel: Rect,
+    house: &House,
+    pointer: Pointer,
+) {
     let (Some(font), Some(empty), Some(full)) = (
         art.font(HOUSE_FONT),
         art.image(id::RATING_EMPTY),
@@ -649,13 +735,11 @@ pub(super) fn draw_house(frame: &mut Frame, art: &Art, panel: Rect, house: &Hous
         // A text box as high as the line (0x52e0f3), its text centred
         // as a text box's is.
         let top = panel.y.saturating_add(RATING_TOPS[n]);
-        let label = [
-            bar[0]
-                .saturating_sub(3)
-                .saturating_sub(font.box_width(name)),
-            text_box_y(font, top, font.line_height),
-        ];
-        font.draw(frame, name, label, LABEL);
+        let measure = font.box_width(name);
+        let left = bar[0].saturating_sub(3).saturating_sub(measure);
+        let colour = label_colour(Rect::new(left, top, measure, font.line_height), pointer);
+        let label = [left, text_box_y(font, top, font.line_height)];
+        font.draw(frame, name, label, colour);
         frame.draw_all(empty, bar);
         let tenths = house.ratings[n].map_or(0, |r| r.clamp(0, 100) / 10);
         if tenths > 0 {

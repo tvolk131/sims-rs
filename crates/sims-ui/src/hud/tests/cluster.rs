@@ -618,6 +618,8 @@ fn pet_personality_and_pet_skills_panels_match_disassembly() {
         panel,
         &[300, 700, 500, 900, 100],
         false,
+        Pointer::default(),
+        US_ENGLISH,
     );
     let mut pet_frame = Frame::new(280, 100, [0; 3]);
     draw_personality(
@@ -626,6 +628,8 @@ fn pet_personality_and_pet_skills_panels_match_disassembly() {
         panel,
         &[300, 700, 500, 900, 100],
         true,
+        Pointer::default(),
+        US_ENGLISH,
     );
     assert_ne!(human_frame.rgb(), pet_frame.rgb());
 

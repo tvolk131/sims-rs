@@ -267,9 +267,11 @@ pub fn draw_with_thumbnails(
                 zodiac,
                 pet,
             } => {
-                draw_personality(frame, art, r, traits, *pet);
+                let pointer = Pointer::of(controls);
+                // The port runs in US English (see `JobLayout`).
+                draw_personality(frame, art, r, traits, *pet, pointer, US_ENGLISH);
                 if let Some(sign) = zodiac {
-                    draw_zodiac(frame, art, r, *sign);
+                    draw_zodiac(frame, art, r, *sign, pointer);
                 }
             }
             Kind::Skills { skills, needs } => draw_skills(frame, art, r, skills, needs),
@@ -320,7 +322,7 @@ pub fn draw_with_thumbnails(
                 let hovered = controls.pointer.is_some_and(|[x, y]| r.contains(x, y));
                 draw_inventory_item(frame, art, thumbnails, r, entry, *selected, hovered);
             }
-            Kind::House { house } => draw_house(frame, art, r, house),
+            Kind::House { house } => draw_house(frame, art, r, house, Pointer::of(controls)),
             Kind::Needs { .. }
             | Kind::ReportCardButton { .. }
             | Kind::Area

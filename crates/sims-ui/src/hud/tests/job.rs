@@ -429,7 +429,13 @@ fn the_house_panel_draws_each_rating_in_tenths() {
     art.insert(id::RATING_EMPTY, solid(40, 14, empty));
     art.insert(id::TRAIT_FULL, solid(40, 16, full));
     let mut frame = Frame::new(220, 110, [0; 3]);
-    draw_house(&mut frame, &art, Rect::new(0, 0, 220, 100), &s.house);
+    draw_house(
+        &mut frame,
+        &art,
+        Rect::new(0, 0, 220, 100),
+        &s.house,
+        Pointer::default(),
+    );
     // 7 tenths, none, all 10, none (kept to 0), none (9 is 0 tenths).
     for (n, tenths) in [7, 0, 10, 0, 0].into_iter().enumerate() {
         let [x, y] = RATING_BARS[n];

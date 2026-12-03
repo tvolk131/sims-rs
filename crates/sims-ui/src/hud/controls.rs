@@ -107,6 +107,13 @@ pub struct Controls {
     pub camera: CameraState,
     /// The pointer's position, for the buttons' hover cells.
     pub pointer: Option<[i32; 2]>,
+    /// Where the pointer's button went down, while it is held: the
+    /// gadget under it has the mouse (0x5e4478 -> 0x5d9a03) and shows
+    /// pressed while the pointer is over it, and no other gadget shows
+    /// hovered meanwhile. The panel's text gadgets read it (personality
+    /// rows, the zodiac sign, the house labels; 0x5e3b40). `None` when no
+    /// button is held, or when the host does not track it.
+    pub pointer_down: Option<[i32; 2]>,
     /// Whom the relationship panel lists, and its page, from 0. A page
     /// past the list's end shows its last page, as the original steps
     /// back to it (0x51db4b).
@@ -200,6 +207,7 @@ impl Default for Controls {
             interests_gifts_enabled: true,
             camera: CameraState::default(),
             pointer: None,
+            pointer_down: None,
             relations: Relations::default(),
             relations_page: 0,
             interests_page: 0,
