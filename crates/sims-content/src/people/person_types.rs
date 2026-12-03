@@ -567,7 +567,7 @@ pub(super) fn decode_body_string_table(
 }
 
 /// The rows a person's string set loads from its body strings table
-/// (`data`, with the chunk's `flags`), as [`decode_body_string_table`]
+/// (`data`, with the chunk's `flags`), as `decode_body_string_table`
 /// decodes them: the US-English rows, padded to 35. `label` names the
 /// table in errors.
 pub fn decode_body_strings(data: &[u8], flags: u16, label: &str) -> Result<Vec<String>> {

@@ -510,7 +510,7 @@ impl Assets {
 
     /// Reads the exact catalog resource identified by `location` (canonical or
     /// mixed case, loose file or `<archive.far>/<member>`), checking scanned
-    /// [`Assets::SOURCES`] first and then resolving directly under the install
+    /// [`SOURCES`] first and then resolving directly under the install
     /// root for VM-mounted provider directories outside `SOURCES`.
     pub fn read_location(&self, location: &str) -> Result<Vec<u8>, String> {
         if let Some(resource) = self.find_location(location) {

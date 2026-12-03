@@ -1,7 +1,7 @@
 //! The suit and texture names the original lists for Make New Character
 //! (primitive 19), which picks a new person's body and head from them.
 //!
-//! - **Suits.** The avatar registry ([0x6f6bb4]+0x28) holds the name of
+//! - **Suits.** The avatar registry (`[0x6f6bb4]+0x28`) holds the name of
 //!   every suit (appearance) that the `.cmx` and `.bcf` files of its
 //!   search path define, lowercased (0x59f844, 0x59f087, 0x5950f5). The
 //!   body and head lists walk it (0x409255), leaving out names that start

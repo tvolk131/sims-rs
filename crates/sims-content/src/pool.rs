@@ -94,7 +94,7 @@ impl OpenArchive {
 /// open so `read_slice` avoids a redundant `fstat` syscall before every
 /// `pread`, validating member bounds against the cached file length while
 /// relying on `read_exact_at`'s `UnexpectedEof` check to catch post-open
-/// truncation. Open handles are bounded to [`MAX_OPEN_ARCHIVES`] with LRU
+/// truncation. Open handles are bounded to `MAX_OPEN_ARCHIVES` with LRU
 /// eviction to avoid exhausting OS file descriptors.
 #[derive(Debug)]
 pub struct ArchivePool {
