@@ -428,7 +428,7 @@ impl Mixer {
     /// set to 5 at 0x5e3c2b) is 5, which this port does not have. So a
     /// change of speed reaches the scripts with the next event, not at
     /// once; the inputs here that are events do the same
-    /// ([`Mixer::sync_speed`]).
+    /// (`Mixer::sync_speed`).
     pub fn input(&mut self, input: Input) {
         let event = match &input {
             Input::Events(events) => !events.is_empty(),

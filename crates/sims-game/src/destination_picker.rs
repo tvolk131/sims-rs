@@ -335,7 +335,7 @@ impl DestinationMapPicker {
     }
 
     /// Finds a clickable screen point on `lot_id` inside `size` (below the
-    /// top bar / filter strip) using the exact same [`hit_test_lot`] path and
+    /// top bar / filter strip) using the exact same `hit_test_lot` path and
     /// active fade clock used by live input, or the fallback chip center if
     /// `lot_id` has no map thumbnail.
     pub fn hit_point_for_lot(&self, size: [i32; 2], lot_id: u16) -> Option<[i32; 2]> {

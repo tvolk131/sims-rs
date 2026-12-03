@@ -543,7 +543,7 @@ impl NeighborhoodShell {
     ///   already wrote the travelers' tokens and the script paid the fare.
     ///   The lot picker the script asked with recorded the same destination
     ///   ([`Game::take_pending_travel_lot`]) and gives the transport
-    ///   ([`picker_transport`]), which the arrival places the travelers by.
+    ///   (`picker_transport`), which the arrival places the travelers by.
     ///   The shell's answers and frames boot the destination, as for a trip
     ///   it plans itself.
     /// - **Home from a destination** (a destination script's Go Home, which

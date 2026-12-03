@@ -144,7 +144,7 @@ impl Game {
     }
 
     /// Read-only view of the lot depth buffer for the frame last drawn
-    /// (borrowing directly from [`LotCache::last_lot_depth`] on cached draws
+    /// (borrowing directly from [`LotCache::last_lot_depth`](sims_render::LotCache::last_lot_depth) on cached draws
     /// with zero per-frame copy, or falling back to `self.lot_depth`).
     pub fn lot_depth_slice(&self) -> &[u16] {
         if self.lot_depth_from_cache
@@ -159,7 +159,7 @@ impl Game {
     }
 
     /// Whether `Game::under` is currently borrowing lot depth directly from
-    /// [`LotCache`] without a per-frame clone.
+    /// [`LotCache`](sims_render::LotCache) without a per-frame clone.
     pub fn lot_depth_from_cache(&self) -> bool {
         self.lot_depth_from_cache
     }
