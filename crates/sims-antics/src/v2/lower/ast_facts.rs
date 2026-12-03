@@ -405,6 +405,49 @@ fn stmts_exit_loop_unlabelled(stmts: &[V2Stmt]) -> bool {
     })
 }
 
+/// Whether a `raw { }` block in `stmts` (a loop's body) depends on where the loop's nodes
+/// sit: it may `continue` the loop (`in_nested`: false, outside the loops nested in it), which
+/// jumps to its test, or it names a node by number (`-> true: 4`) at any depth.
+pub(super) fn stmts_raw_pin_loop_layout(stmts: &[V2Stmt], in_nested: bool) -> bool {
+    let pins = |b: &[V2Stmt]| stmts_raw_pin_loop_layout(b, in_nested);
+    stmts.iter().any(|s| match s {
+        V2Stmt::Block { body, .. } | V2Stmt::WithLock { body, .. } | V2Stmt::Defer { body, .. } => {
+            pins(body)
+        }
+        V2Stmt::While { body, .. } => stmts_raw_pin_loop_layout(body, true),
+        V2Stmt::If {
+            then_body,
+            else_body,
+            ..
+        }
+        | V2Stmt::IfLetSome {
+            then_body,
+            else_body,
+            ..
+        } => pins(then_body) || pins(else_body),
+        V2Stmt::Match { arms, .. } => arms.iter().any(|a| pins(&a.body)),
+        V2Stmt::LetSome { else_body, .. } => pins(else_body),
+        V2Stmt::ForEach {
+            body, else_body, ..
+        } => stmts_raw_pin_loop_layout(body, true) || else_body.as_deref().is_some_and(pins),
+        V2Stmt::RawAir { code, .. } => {
+            let facts = super::raw_facts::raw_facts(code, None);
+            facts.positional_target || (!in_nested && facts.continues_enclosing_loop)
+        }
+        // `let _ = Anim::...play_events(|ev| { .. });` holds a closure body too.
+        V2Stmt::Let { init, .. } => {
+            init_blocks(init).into_iter().any(pins)
+                || super::specialize::closure_bodies(init)
+                    .into_iter()
+                    .any(|b| stmts_raw_pin_loop_layout(b, true))
+        }
+        V2Stmt::Expr { expr, .. } => super::specialize::closure_bodies(expr)
+            .into_iter()
+            .any(|b| stmts_raw_pin_loop_layout(b, true)),
+        _ => false,
+    })
+}
+
 pub(super) fn stmts_have_return(stmts: &[V2Stmt]) -> bool {
     stmts.iter().any(|s| match s {
         // The error exit counts too, as it always has (a helper with `panic!()` or `?` in

@@ -341,6 +341,7 @@ impl<'a> TreeLowerer<'a> {
                         format!("{fname}(&mut x, n): 'n' must be an i16"),
                     ));
                 }
+                self.forget_saved_self(&air);
                 Ok(Some(format!("{air} {fname} {n}")))
             }
             "breakpoint" => match args {
@@ -401,6 +402,7 @@ impl<'a> TreeLowerer<'a> {
                         ),
                     ));
                 }
+                self.forget_saved_self(&air);
                 Ok(Some(format!("random({air}, {range_air})")))
             }
             "generic_call" => {

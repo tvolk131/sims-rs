@@ -117,9 +117,14 @@ fn range_edges_and_folded_loops_run_live() {
         sims_antics::v2::expand_v2_source_to_objects("edges.antics", RANGE_EDGES_V2, &cfg)
             .expect("expand edge frame");
     let air = &expanded[0].air_source;
-    // A literal range away from the edges keeps the one-node form; the exclusive start at
-    // the minimum wraps (32767 + 1 == -32768).
-    assert!(air.contains("= 32767;\n    while __v_i_"), "{air}");
+    // A literal range that runs counts bottom-tested, from its first value: the exclusive
+    // start at the minimum needs no wrap below it.
+    assert!(
+        air.contains(
+            "__v_i_0 := -32768;\n    while true {\n        my.attr[6] += 1;\n        if !__v_i_0 inc_lt -32765 {"
+        ),
+        "{air}"
+    );
     assert!(
         !air.contains("99"),
         "a constant-false loop emits nothing:\n{air}"

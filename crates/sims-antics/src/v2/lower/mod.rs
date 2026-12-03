@@ -563,7 +563,13 @@ enum Binding {
     /// Regular local variable in `.air` (`local_name` is unique within the tree).
     Local { air_name: String, ty: ValueType },
     /// A read-only caller cell whose value is stable for this inline call.
-    Operand { air: String, ty: ValueType },
+    Operand {
+        air: String,
+        ty: ValueType,
+        /// A `#[temp(N)] for` counter: `air` is the loop's own `temp[N]`, which a
+        /// temp-indexed scope may name by number ([`TreeLowerer::temp_word_index`]).
+        temp_counter: bool,
+    },
     /// Immutable constant `i16` operand (literal or `bcon.<name>`) forwarded into an inline helper.
     ConstI16 { air: String, value: i16 },
     /// Immutable constant `bool` value forwarded into an inline helper.
@@ -876,6 +882,12 @@ enum ContinueStep {
         var: String,
         last: String,
         step: &'static str,
+    },
+    /// Bottom-tested literal range loop: step and test (`inc_lt` / `dec_gt`), leave when done.
+    Bottom {
+        var: String,
+        op: &'static str,
+        bound: i16,
     },
 }
 

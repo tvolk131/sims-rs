@@ -599,6 +599,14 @@ impl<'a> TreeLowerer<'a> {
         }
     }
 
+    /// A primitive that writes the `.air` word `air_name` in place (`random(&mut x, n)`,
+    /// `inc_lt` / `dec_gt`) leaves it holding a number, not the saved entry `self`: drop the
+    /// saved-`self` fact as a non-restoring `x = ..;` does (only locals and frame words are ever
+    /// recorded, so removing any other word is a no-op).
+    pub(super) fn forget_saved_self(&mut self, air_name: &str) {
+        self.saved_self_locals.remove(air_name);
+    }
+
     fn local_air_name_is_self_alias(&self, air_name: &str) -> bool {
         if self.self_alias_locals.contains(air_name) {
             return true;
@@ -979,15 +987,32 @@ impl<'a> TreeLowerer<'a> {
         }
     }
 
-    /// `temp[k]` for a constant `k` in 0..8, when `temp` is the frame's own temps: the temp a
-    /// temp-indexed scope (27, 30, 31) names by number, so the cell needs no setup.
+    /// `temp[k]` for a constant `k` in 0..8, when `temp` is the frame's own temps, or a
+    /// `#[temp(k)] for` counter: the temp a temp-indexed scope (27, 30, 31) names by number, so
+    /// the cell needs no setup.
     pub(super) fn temp_word_index(&self, index: &V2Expr) -> Option<i16> {
-        let V2Expr::Index { base, index, .. } = index else {
-            return None;
-        };
+        // A borrowed cell keeps its index in a temp of its own (a later argument may write
+        // this one).
         if self.borrowing_place {
             return None;
         }
+        // A `#[temp(N)] for i ..` counter is `temp[N]`.
+        if let V2Expr::Ident(_, name) = index
+            && let Some(Binding::Operand {
+                air,
+                temp_counter: true,
+                ..
+            }) = self.lookup_var(name)
+        {
+            return air
+                .strip_prefix("temp[")
+                .and_then(|r| r.strip_suffix(']'))
+                .and_then(|n| n.parse().ok())
+                .filter(|k| (0..8).contains(k));
+        }
+        let V2Expr::Index { base, index, .. } = index else {
+            return None;
+        };
         if !matches!(base.as_ref(), V2Expr::Ident(_, n) if n == "temp")
             || self.lookup_var("temp").is_some()
         {

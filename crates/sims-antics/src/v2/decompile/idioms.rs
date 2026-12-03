@@ -78,6 +78,31 @@ impl Model {
         )
     }
 
+    /// In behavioral mode, the final `text` with `manual_range_loop`'s rewrites
+    /// ([`crate::v2::lint::lint_v2_behavioral_idioms`], the rule `lint` shares): a counter that
+    /// only counts hand-written bottom-tested loops counts range loops instead. The `for`
+    /// counter is declared where its loop is, so its frame word may land elsewhere and the
+    /// bytes differ: each is kept as [`Self::std_rng_idioms`] keeps a rewrite (per-tree proof,
+    /// `Identical` trees untouched, every reported verdict unchanged, no lint rule reporting
+    /// more). Those that build the same bytes are also written by [`Self::range_loops`].
+    pub(super) fn range_loops_behavioral(
+        &self,
+        text: String,
+        (recompiled, checks): (RecompiledFile, BTreeMap<u16, TreeCheck>),
+        cache: &mut TreeCheckCache,
+    ) -> (String, RecompiledFile, BTreeMap<u16, TreeCheck>) {
+        if !self.behavioral || (!text.contains("inc_lt(&mut ") && !text.contains("dec_gt(&mut ")) {
+            return (text, recompiled, checks);
+        }
+        self.behavioral_rewrites(
+            text,
+            (recompiled, checks),
+            cache,
+            crate::v2::lint::MANUAL_RANGE_LOOP,
+            false,
+        )
+    }
+
     /// In behavioral mode, the final `text` with `needless_if`'s deletions
     /// ([`crate::v2::lint::lint_v2_behavioral_idioms`], the rule `lint` shares): `if c {}` with
     /// a pure `c` and no `else` goes. The test node goes, so the bytes differ: each is kept as

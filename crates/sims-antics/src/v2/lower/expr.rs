@@ -618,7 +618,7 @@ impl<'a> TreeLowerer<'a> {
                 if let Some(binding) = self.lookup_var(name).cloned() {
                     return match binding {
                         Binding::Local { air_name, ty } => Ok((air_name, ty)),
-                        Binding::Operand { air, ty } => Ok((air, ty)),
+                        Binding::Operand { air, ty, .. } => Ok((air, ty)),
                         Binding::ConstI16 { air, .. } => Ok((air, ValueType::I16)),
                         Binding::ConstBool(b) => {
                             Ok((if b { "1" } else { "0" }.to_owned(), ValueType::Bool))

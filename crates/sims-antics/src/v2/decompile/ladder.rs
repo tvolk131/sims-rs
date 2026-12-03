@@ -231,6 +231,13 @@ pub(super) fn finish_finalize_lift(
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
+    let before_loops = text.len();
+    let (text, recompiled, checks) =
+        model.range_loops_behavioral(text, (recompiled, checks), cache);
+    let had_loops = text.len() != before_loops;
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     let text = model.allow_kept_negations(text);
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
@@ -240,6 +247,14 @@ pub(super) fn finish_finalize_lift(
         return Err(Error::new("trial build budget exhausted"));
     }
     let text = model.random_values(text, &recompiled);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    let text = model.range_loops(text, &recompiled, had_loops);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    let text = model.final_else_ifs(text, &recompiled);
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }

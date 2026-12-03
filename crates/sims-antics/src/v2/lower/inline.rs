@@ -505,7 +505,11 @@ impl<'a> TreeLowerer<'a> {
         };
         let bind_operand = |c: &mut Self, air: String, ty: ValueType| {
             if read_only && c.can_forward_helper_cell(&air, fn_decl, call_args) {
-                Binding::Operand { air, ty }
+                Binding::Operand {
+                    air,
+                    ty,
+                    temp_counter: false,
+                }
             } else {
                 Binding::Local {
                     air_name: arg_local(c, air),
