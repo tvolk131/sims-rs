@@ -301,7 +301,7 @@ impl Animations {
     /// index's `.bcf` files are read whole; the Complete Collection's one
     /// index (`Animation.ndx`) names every `.bcf` file of its archive and
     /// nothing else. The first clip of each name is kept
-    /// ([`Self::first_on_search_path`]); a name is settled when it is
+    /// (`Self::first_on_search_path`); a name is settled when it is
     /// asked for. A directory on neither path still contributes clips the
     /// original would not hold; one whose definition differs from
     /// another's is refused.
@@ -719,7 +719,7 @@ impl Animations {
     /// re-decoding immutable `.cfp` RLE streams. Errors are never cached.
     ///
     /// Of several valid sample files that differ, the one first on the
-    /// clip's search path wins ([`Self::sample_rank`]): 0x5972a2 looks the
+    /// clip's search path wins (`Self::sample_rank`): 0x5972a2 looks the
     /// skill up on the path the clip was read from (clip +0x58: the
     /// registry's, or the index's for a clip the index pass read, 0x5a24c7)
     /// and takes the first hit (0x5c1c65), as a `cfp` file and then as a
@@ -734,7 +734,7 @@ impl Animations {
     /// decodes cleanly. A corrupt custom
     /// `.cfp` sharing a skill name with a valid sample file is ignored rather
     /// than poisoning the valid clip. Decoded samples are cached by skill,
-    /// sample counts and search path ([`Animations::clip_path`]), so a
+    /// sample counts and search path (`Animations::clip_path`), so a
     /// registry clip and an index clip of one skill keep their own.
     pub fn samples(&self, clip: &Clip) -> std::result::Result<Arc<Samples>, Error> {
         let rev = self.revision;
@@ -1000,7 +1000,7 @@ impl Animations {
     /// matches two names that differ only in case is refused.
     ///
     /// Of two files that define the name differently, the one the
-    /// library reads first is kept ([`Self::first_on_search_path`]).
+    /// library reads first is kept (`Self::first_on_search_path`).
     ///
     /// Also fails when no file defines the name; when two files define it
     /// differently and the reading order between them is not known; and

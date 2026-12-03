@@ -422,7 +422,7 @@ impl Cast {
     /// The name of clip `selection` (counting from 0) of a person of the
     /// type `guid` with the person words `words`, as the original's
     /// animator looks it up (0x592625, 0x59db2f; the order is
-    /// [`clip_tables`]'). A pet's type brings its own table, so a pet
+    /// `clip_tables`'). A pet's type brings its own table, so a pet
     /// takes its own kind's clips and not the adult's. None when no table
     /// names it.
     pub fn clip_name(&self, guid: u32, words: &[i16], selection: usize) -> Option<String> {

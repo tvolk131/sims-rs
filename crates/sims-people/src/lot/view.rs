@@ -113,7 +113,7 @@ impl View {
     /// then shifts along its screen right and up axes by
     /// `((width >> 1) - scroll_x)` and `((height >> 1) - scroll_y)` pixels
     /// scaled by `3√2 / (16 << zoom)`. `Camera::origin[0]` is `scroll_x - 1`
-    /// (matching [`OBJECT_COLUMN`]).
+    /// (matching `OBJECT_COLUMN`).
     pub fn eye(&self, size: (u32, u32)) -> Vec3 {
         let span = sims_render::camera::ARRAY_SIZE as f32 * UNITS_PER_TILE;
         let h = (255.0 / (2.0 * 6.0f32.sqrt())) * UNITS_PER_TILE + 68.0;
@@ -195,7 +195,7 @@ pub const STANDARD_LIGHT: Vec3 = Vec3::new(0.644_362_6, 0.417_676, 0.640_580_7);
 /// room shows, unrounded ([`sims_render::lot::room_fraction`],
 /// 0x467642..0x46767f), or full light for a triangle without a room
 /// (0x666748); which triangle depends on the camera's `rotation`
-/// ([`split_light`]).
+/// (`split_light`).
 pub fn level(world: &World, person: u16, rotation: u8) -> f32 {
     let fraction = world
         .objects

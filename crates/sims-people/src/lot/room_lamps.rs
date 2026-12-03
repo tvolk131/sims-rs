@@ -162,10 +162,10 @@ impl LitLamps {
 /// splits) takes no lamps. The room's lights are those its count leaves
 /// (0x467ed7): it visits the room's listed tiles in order, repeats
 /// included, and each lit lamp ([`sims_render::lot::gives_light`])
-/// standing on a tile it visits adds a light, at most [`ROOM_LAMPS`]. So a
+/// standing on a tile it visits adds a light, at most `ROOM_LAMPS`. So a
 /// lamp on a tile listed twice lights twice.
 ///
-/// A light is placed at the lamp's fine position, [`LAMP_HEIGHT`] above
+/// A light is placed at the lamp's fine position, `LAMP_HEIGHT` above
 /// the ground there, with [`lamp_strength`] computed from its squared
 /// distance to `at` (0x4b4ba6..0x4b4c37). Because `Sims.exe` creates room
 /// lamps as `D3DLIGHT_PARALLELPOINT` (`dltType = 4`, `0x4673d0` →
@@ -183,8 +183,8 @@ pub fn lamps(world: &World, level: i32, at: Vec3, eye: Vec3) -> Vec<Lamp> {
 }
 
 /// A lamp's strength on a person at squared distance `squared` (model
-/// units) from its light: 1 below [`LAMP_FULL`], `1 / ((d² − 225) / 2 +
-/// 1)` from there to [`LAMP_REACH`], and none past it (0x6687b4, 0x6687b8;
+/// units) from its light: 1 below `LAMP_FULL`, `1 / ((d² − 225) / 2 +
+/// 1)` from there to `LAMP_REACH`, and none past it (0x6687b4, 0x6687b8;
 /// the half at 0x666578).
 pub fn lamp_strength(squared: f32) -> Option<f32> {
     if squared > LAMP_REACH {
