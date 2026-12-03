@@ -251,8 +251,8 @@ fn costume_suits_and_empty_appearance_accessories_render_through_world_person_ou
         assert!(!body.parts.is_empty());
 
         // Missing matched override texture warns and follows `0x5d1486`
-        // ("Flesh" if present, else untextured — never mesh default) without
-        // hiding the Sim.
+        // (the built-in "Flesh", never the mesh default) without hiding the
+        // Sim; the person build's `0x5a1a8f` leaves it white.
         world
             .person_outfits
             .get_mut(&sim_id)
@@ -291,15 +291,14 @@ fn costume_suits_and_empty_appearance_accessories_render_through_world_person_ou
             .iter()
             .find(|p| p.appearance == body_suit)
             .expect("body part still attached despite missing override texture");
-        let expected_flesh = sims_people::appearance::builtin_material_rgba("Flesh").unwrap();
         assert_eq!(
             body_part.texture_name.as_deref(),
             Some("Flesh"),
             "missing matched override must fall back to built-in 0x5d1486/0x5d41db Flesh material"
         );
         assert_eq!(
-            body_part.texture.rgba, expected_flesh,
-            "missing matched override must use built-in Flesh diffuse color, not mesh default"
+            body_part.texture.rgba, [255; 4],
+            "a built-in material is drawn white (0x58d75e -> 0x5a1a8f), not the mesh default"
         );
     }
 

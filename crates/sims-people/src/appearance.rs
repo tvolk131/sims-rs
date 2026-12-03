@@ -240,33 +240,125 @@ const FALLBACK_MATERIAL: &str = "Flesh";
 /// when a mesh has no texture name.
 const DEFAULT_MATERIAL: &str = "default";
 
-/// Case-sensitive built-in untextured materials resolved by `0x5d41db` before
-/// any bitmap resource lookup (`0x5cfeda`), returned as 8-bit RGBA diffuse
-/// albedo.
-pub fn builtin_material_rgba(name: &str) -> Option<[u8; 4]> {
+/// The colour and power fields of the 0x50-byte material record Direct3D 6
+/// takes (`D3DMATERIAL`; the record's size word and texture handle are not
+/// kept): the colours as (red, green, blue, alpha) and the specular power.
+/// [`builtin_material`] gives the one `0x5d41db` fills for a built-in name.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Material {
+    /// Record `+0x04`.
+    pub diffuse: [f32; 4],
+    /// Record `+0x14`.
+    pub ambient: [f32; 4],
+    /// Record `+0x24`.
+    pub specular: [f32; 4],
+    /// Record `+0x34`.
+    pub emissive: [f32; 4],
+    /// Record `+0x44`.
+    pub power: f32,
+}
+
+impl Material {
+    /// The white material: diffuse and ambient (1, 1, 1, 1), specular and
+    /// emissive 0, power 5. It is what `0x5d41db` fills for `"default"` and
+    /// `"white"` (`0x5d452b`), and what every textured material starts as
+    /// (`0x5d44dc` asks `0x5d41db` for `"default"`, and `0x5d44ed` attaches
+    /// the bitmap with `0x5d47f9`).
+    ///
+    /// It is also what every material of a person's model ends as. The
+    /// model's build (`0x58a178`), on its normal path (two early exits skip
+    /// this; decision `20261203-sims-people-materials-wiggle-and-skinning`),
+    /// ends by passing the model's stored tint
+    /// flags to `0x5a1a8f` (`0x58d75e`–`0x58d776`), and with none set
+    /// `0x5a1a8f` overwrites the diffuse, ambient, specular and emissive
+    /// colours of every material of every mesh with these (`0x5a1abb`–
+    /// `0x5a1bb3`), keeping the texture (`0x5d484a`) and the power. A tint
+    /// overwrites them with its colour instead ([`crate::tint`]). So no
+    /// built-in material's own colours reach a person's pixels: a person's
+    /// mesh drawn with a built-in material is white ([`Body::load_lenient`]).
+    pub const WHITE: Self = Self {
+        diffuse: [1.0; 4],
+        ambient: [1.0; 4],
+        specular: [0.0; 4],
+        emissive: [0.0; 4],
+        power: 5.0,
+    };
+
+    /// The diffuse colour as 8-bit RGBA, each channel `round(255 · c)`.
+    pub fn diffuse_rgba(&self) -> [u8; 4] {
+        self.diffuse
+            .map(|c| (c * 255.0).round().clamp(0.0, 255.0) as u8)
+    }
+}
+
+/// The record `0x5d41db` fills for a case-sensitive built-in untextured
+/// material name, which it checks before any bitmap lookup (`0x5cfeda`).
+///
+/// It clears the 0x50 bytes and sets the size word to 0x50
+/// (`0x5d41f0`–`0x5d4205`), then for each name the diffuse colour and the
+/// ambient colour, the ambient's alpha 1 (`0x5d456a`) and the power 5
+/// (`0x5d4575`). Specular and emissive stay 0. Every diffuse alpha is 1.
+///
+/// The ambient is the diffuse for every name but three:
+///
+/// | name | diffuse (RGB) | ambient (RGB) |
+/// | --- | --- | --- |
+/// | `Jeans` | `0x3ea6a6a7`, `0x3ef8f8f9`, `0x3f33b3b4` | `0x3e808081`, `0x3e868687`, `0x3eb2b2b3` (`0x5d43a0`–`0x5d43ae`) |
+/// | `Shoes` | `0x3de8e8e9` × 3 (`[0x67363c]`) | 0, 0, 0 (`0x5d43df`–`0x5d43e9`) |
+/// | `T-shirt` | `0x3f72f2f3`, `0x3f65e5e6` × 2 (`[0x673638]`) | `0x3f47c7c8`, `0x3f65e5e6` × 2 (`0x5d440e`, `0x5d4564`) |
+///
+/// None of the three is named by a shipped mesh. The only built-in name a
+/// shipped mesh gives is `"white"` (the censor boxes). Nor do these colours
+/// reach a person's pixels: see [`Material::WHITE`].
+pub fn builtin_material(name: &str) -> Option<Material> {
     let f = f32::from_bits;
-    let rgb = match name {
-        "red" => [1.0, 0.0, 0.0],
-        "blue" => [0.0, 0.0, 1.0],
-        "black" => [0.0, 0.0, 0.0],
-        "grey" | "gray" => [0.5, 0.5, 0.5],
-        "yellow" => [1.0, 1.0, 0.0],
-        "green" => [0.0, 1.0, 0.0],
-        "default" | "white" => [1.0, 1.0, 1.0],
-        "BeigeMatte" => [0.6, 0.6, 0.1],
-        "Jeans" => [f(0x3ea6_a6a7), f(0x3ef8_f8f9), f(0x3f33_b3b4)],
-        "Shoes" => [f(0x3de8_e8e9); 3],
-        "T-shirt" => [f(0x3f72_f2f3), f(0x3f65_e5e6), f(0x3f65_e5e6)],
-        "Flesh" => [f(0x3f75_f5f6), f(0x3f38_b8b9), f(0x3f2a_aaab)],
-        "Roof" => [0.4, f(0x3eb4_b4b5), f(0x3ea4_a4a5)],
+    let (diffuse, ambient) = match name {
+        "red" => ([1.0, 0.0, 0.0], None),
+        "blue" => ([0.0, 0.0, 1.0], None),
+        "black" => ([0.0, 0.0, 0.0], None),
+        // `[0x666578]`.
+        "grey" | "gray" => ([0.5, 0.5, 0.5], None),
+        "yellow" => ([1.0, 1.0, 0.0], None),
+        "green" => ([0.0, 1.0, 0.0], None),
+        "default" | "white" => ([1.0, 1.0, 1.0], None),
+        // `[0x666a40]` and 0.1 (`0x3dcccccd`).
+        "BeigeMatte" => ([0.6, 0.6, 0.1], None),
+        "Jeans" => (
+            [f(0x3ea6_a6a7), f(0x3ef8_f8f9), f(0x3f33_b3b4)],
+            Some([f(0x3e80_8081), f(0x3e86_8687), f(0x3eb2_b2b3)]),
+        ),
+        "Shoes" => ([f(0x3de8_e8e9); 3], Some([0.0; 3])),
+        "T-shirt" => (
+            [f(0x3f72_f2f3), f(0x3f65_e5e6), f(0x3f65_e5e6)],
+            Some([f(0x3f47_c7c8), f(0x3f65_e5e6), f(0x3f65_e5e6)]),
+        ),
+        "Flesh" => ([f(0x3f75_f5f6), f(0x3f38_b8b9), f(0x3f2a_aaab)], None),
+        // `[0x666a44]`.
+        "Roof" => ([0.4, f(0x3eb4_b4b5), f(0x3ea4_a4a5)], None),
         _ => return None,
     };
-    Some([
-        (rgb[0] * 255.0).round().clamp(0.0, 255.0) as u8,
-        (rgb[1] * 255.0).round().clamp(0.0, 255.0) as u8,
-        (rgb[2] * 255.0).round().clamp(0.0, 255.0) as u8,
-        255,
-    ])
+    let ambient = ambient.unwrap_or(diffuse);
+    Some(Material {
+        diffuse: [diffuse[0], diffuse[1], diffuse[2], 1.0],
+        ambient: [ambient[0], ambient[1], ambient[2], 1.0],
+        specular: [0.0; 4],
+        emissive: [0.0; 4],
+        power: 5.0,
+    })
+}
+
+/// A built-in material's diffuse colour as 8-bit RGBA
+/// ([`builtin_material`], [`Material::diffuse_rgba`]).
+pub fn builtin_material_rgba(name: &str) -> Option<[u8; 4]> {
+    builtin_material(name).map(|m| m.diffuse_rgba())
+}
+
+/// The texture a person's mesh is drawn with for the material `name`
+/// when it is a built-in one: a white texel, as the model's build leaves
+/// every material white ([`Material::WHITE`]), and a built-in material
+/// has no bitmap.
+fn builtin_person_texture(name: &str) -> Option<Texture> {
+    builtin_material(name).map(|_| Texture::solid(Material::WHITE.diffuse_rgba()))
 }
 
 impl Body {
@@ -320,7 +412,8 @@ impl Body {
     /// unresolved appearance, bone, or mesh is skipped with a warning rather
     /// than hiding the entire person, and when the selected texture (matched
     /// non-empty override, or else the mesh's own texture) fails to load,
-    /// `0x5d1486` tries `"Flesh"` before leaving the mesh untextured. Returns
+    /// `0x5d1486` takes the built-in `"Flesh"`. A built-in material is drawn
+    /// white ([`Material::WHITE`]). Returns
     /// `Err` only when the skeleton itself cannot load or when every attempted
     /// part fails to load.
     pub fn load_lenient(
@@ -435,33 +528,25 @@ impl Body {
                 // empty, 0x5d1486 selects built-in "default"). 0x5cfeda checks
                 // case-sensitive built-in materials (`0x5d41db`) BEFORE image
                 // lookup, and on a missing image 0x5d1486 falls back to
-                // built-in "Flesh" (never back to mesh.texture).
+                // built-in "Flesh" (never back to mesh.texture). A built-in
+                // material has no bitmap, and the model's build leaves every
+                // material white (`Material::WHITE`), so it draws white.
                 let selected_tex = texture_for(&binding.mesh, textures)
                     .or_else(|| (!mesh.texture.is_empty()).then(|| mesh.texture.clone()));
+                let builtin = |name: &str| {
+                    let texture = builtin_person_texture(name).expect("a built-in material");
+                    (Some(name.to_owned()), texture)
+                };
                 let (texture_name, texture) = match selected_tex {
-                    Some(t) => {
-                        if let Some(rgba) = builtin_material_rgba(&t) {
-                            (Some(t), Texture::solid(rgba))
-                        } else {
-                            match load_texture(assets, &t) {
-                                Ok(tex) => (Some(t), tex),
-                                Err(e) => {
-                                    warnings.push(e);
-                                    let flesh = builtin_material_rgba(FALLBACK_MATERIAL)
-                                        .expect("Flesh is a built-in material");
-                                    (Some(FALLBACK_MATERIAL.to_owned()), Texture::solid(flesh))
-                                }
-                            }
+                    Some(t) if builtin_material(&t).is_some() => builtin(&t),
+                    Some(t) => match load_texture(assets, &t) {
+                        Ok(tex) => (Some(t), tex),
+                        Err(e) => {
+                            warnings.push(e);
+                            builtin(FALLBACK_MATERIAL)
                         }
-                    }
-                    None => {
-                        let default_rgba = builtin_material_rgba(DEFAULT_MATERIAL)
-                            .expect("default is a built-in material");
-                        (
-                            Some(DEFAULT_MATERIAL.to_owned()),
-                            Texture::solid(default_rgba),
-                        )
-                    }
+                    },
+                    None => builtin(DEFAULT_MATERIAL),
                 };
                 parts.push(Part {
                     appearance: name.to_owned(),
@@ -936,6 +1021,86 @@ pub fn load_texture(assets: &Assets, name: &str) -> Result<Texture, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every built-in material of `0x5d41db`, to the bit: only three have
+    /// an ambient colour of their own, and the 8-bit diffuse colours of
+    /// [`builtin_material_rgba`] are unchanged.
+    #[test]
+    fn the_builtin_materials_are_the_originals_table() {
+        let rgb = |m: [f32; 4]| [m[0], m[1], m[2]].map(f32::to_bits);
+        /// A name, its diffuse and (when it differs) ambient colour bits,
+        /// and its 8-bit diffuse colour.
+        type Row = (&'static str, [u32; 3], Option<[u32; 3]>, [u8; 4]);
+        let table: [Row; 15] = [
+            ("red", [0x3f80_0000, 0, 0], None, [255, 0, 0, 255]),
+            ("blue", [0, 0, 0x3f80_0000], None, [0, 0, 255, 255]),
+            ("black", [0; 3], None, [0, 0, 0, 255]),
+            ("grey", [0x3f00_0000; 3], None, [128, 128, 128, 255]),
+            ("gray", [0x3f00_0000; 3], None, [128, 128, 128, 255]),
+            (
+                "yellow",
+                [0x3f80_0000, 0x3f80_0000, 0],
+                None,
+                [255, 255, 0, 255],
+            ),
+            ("green", [0, 0x3f80_0000, 0], None, [0, 255, 0, 255]),
+            ("default", [0x3f80_0000; 3], None, [255; 4]),
+            ("white", [0x3f80_0000; 3], None, [255; 4]),
+            (
+                "BeigeMatte",
+                [0x3f19_999a, 0x3f19_999a, 0x3dcc_cccd],
+                None,
+                [153, 153, 26, 255],
+            ),
+            (
+                "Jeans",
+                [0x3ea6_a6a7, 0x3ef8_f8f9, 0x3f33_b3b4],
+                Some([0x3e80_8081, 0x3e86_8687, 0x3eb2_b2b3]),
+                [83, 124, 179, 255],
+            ),
+            ("Shoes", [0x3de8_e8e9; 3], Some([0; 3]), [29, 29, 29, 255]),
+            (
+                "T-shirt",
+                [0x3f72_f2f3, 0x3f65_e5e6, 0x3f65_e5e6],
+                Some([0x3f47_c7c8, 0x3f65_e5e6, 0x3f65_e5e6]),
+                [242, 229, 229, 255],
+            ),
+            (
+                "Flesh",
+                [0x3f75_f5f6, 0x3f38_b8b9, 0x3f2a_aaab],
+                None,
+                [245, 184, 170, 255],
+            ),
+            (
+                "Roof",
+                [0x3ecc_cccd, 0x3eb4_b4b5, 0x3ea4_a4a5],
+                None,
+                [102, 90, 82, 255],
+            ),
+        ];
+        for (name, diffuse, ambient, rgba) in table {
+            let m = builtin_material(name).expect(name);
+            assert_eq!(rgb(m.diffuse), diffuse, "{name} diffuse");
+            assert_eq!(rgb(m.ambient), ambient.unwrap_or(diffuse), "{name} ambient");
+            assert_eq!((m.diffuse[3], m.ambient[3]), (1.0, 1.0), "{name} alpha");
+            assert_eq!((m.specular, m.emissive), ([0.0; 4], [0.0; 4]), "{name}");
+            assert_eq!(m.power.to_bits(), 0x40a0_0000, "{name} power");
+            assert_eq!(builtin_material_rgba(name), Some(rgba), "{name} rgba");
+        }
+        for name in ["Grey", "WHITE", "flesh", "t-shirt", ""] {
+            assert_eq!(builtin_material(name), None, "{name:?}");
+        }
+        assert_eq!(
+            Material::WHITE,
+            Material {
+                diffuse: [1.0; 4],
+                ambient: [1.0; 4],
+                specular: [0.0; 4],
+                emissive: [0.0; 4],
+                power: 5.0,
+            }
+        );
+    }
 
     /// A pet's head row names no appearance: its outfit is the body alone.
     #[test]
@@ -1417,7 +1582,9 @@ mod tests {
 
         // 1. With NO Flesh BMP on disk: matched missing override resolves the
         //    case-sensitive built-in "Flesh" material (0x5d1486 -> 0x5d41db),
-        //    NOT mesh_default; unmatched override uses mesh_default.
+        //    NOT mesh_default; unmatched override uses mesh_default. The
+        //    model's build then leaves the material white (0x58d776 ->
+        //    0x5a1abb), so it is drawn white, not in Flesh's colour.
         let assets = Assets::scan(&dir.0).unwrap();
         let matched_missing = Outfit {
             parts: vec![("body_app".into(), "BODY=missing_override".into())],
@@ -1427,10 +1594,11 @@ mod tests {
         assert_eq!(body.parts.len(), 1);
         assert_eq!(body.parts[0].texture_name.as_deref(), Some("Flesh"));
         assert_eq!(
-            body.parts[0].texture.rgba,
-            builtin_material_rgba("Flesh").unwrap(),
-            "matched missing override must use built-in Flesh diffuse color, not mesh_default"
+            body.parts[0].texture.rgba, [255; 4],
+            "matched missing override must draw the built-in Flesh material white, as the \
+             model's build leaves it"
         );
+        assert_ne!(builtin_material_rgba("Flesh"), Some([255; 4]));
 
         let unmatched = Outfit {
             parts: vec![("body_app".into(), "OTHER=missing_override".into())],
@@ -1455,7 +1623,16 @@ mod tests {
             builtin_material_rgba("default").unwrap()
         );
 
-        // 3. Built-in "Flesh" material is case-sensitive ("flesh" is not built-in).
+        // 3. A coloured built-in name given as an override is drawn white too.
+        let jeans = Outfit {
+            parts: vec![("body_app".into(), "BODY=Jeans".into())],
+        };
+        let (body_jeans, warnings_jeans) = Body::load_lenient(&assets, "test", &jeans).unwrap();
+        assert!(warnings_jeans.is_empty(), "{warnings_jeans:?}");
+        assert_eq!(body_jeans.parts[0].texture_name.as_deref(), Some("Jeans"));
+        assert_eq!(body_jeans.parts[0].texture.rgba, [255; 4]);
+
+        // 4. Built-in "Flesh" material is case-sensitive ("flesh" is not built-in).
         assert!(builtin_material_rgba("Flesh").is_some());
         assert!(builtin_material_rgba("flesh").is_none());
     }
