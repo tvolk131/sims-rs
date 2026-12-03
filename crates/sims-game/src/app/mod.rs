@@ -45,7 +45,7 @@ mod window;
 
 use cli::{CoopCliConfig, options};
 use input::{
-    EntryClipboard, KeyboardFocus, LotHotkey, cheat_toggle_allowed, classify_lot_hotkey,
+    EntryClipboard, KeyDowns, KeyboardFocus, LotHotkey, cheat_toggle_allowed, classify_lot_hotkey,
     coop_toggle_allowed, entry_clipboard_key, lot_hotkeys_blocked,
 };
 pub(crate) use launch::run;

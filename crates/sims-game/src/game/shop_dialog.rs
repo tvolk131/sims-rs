@@ -409,6 +409,32 @@ impl Game {
         };
         self.shop_dialog.draw(&mut frame, snapshot, &strings, art);
         self.canvas.color = frame.into_packed();
+        self.remake_pet_picture_at_measured_view();
+    }
+
+    /// The pet dialog measures its text on its first draw (native lays it
+    /// out when it makes it, 0x521b2a..0x521d0c), so a picture made
+    /// before then at the default measures can be another size than the
+    /// view (0x521e41..0x521f7d). It is made again at the measured view,
+    /// and the next frame shows it.
+    fn remake_pet_picture_at_measured_view(&mut self) {
+        let Some(snapshot) = &self.shop_snapshot else {
+            return;
+        };
+        if snapshot.choice != Some(ChoiceDialog::Pet) || self.shop_preview_body.is_none() {
+            return;
+        }
+        let Some(made) = snapshot
+            .preview_image
+            .as_ref()
+            .map(|image| [image.width, image.height])
+        else {
+            return;
+        };
+        if made != self.pet_choice_view() {
+            self.apply_shop_rotate_preview(0);
+            self.blink_dirty = true;
+        }
     }
 
     pub(super) fn draw_destination_picker(&mut self) {

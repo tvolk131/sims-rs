@@ -63,8 +63,8 @@ impl Hud {
     }
 
     /// Household resident object IDs in roster order (`Snapshot::residents`),
-    /// used by the `Space` hotkey (`cWinLive::OnKeyDown`, `0x51ba2d`) to cycle
-    /// to the next Sim.
+    /// the order the next Sim (0x445501) cycles through: Space and `n`
+    /// (0x48de56) and the open pie's Space (`0x51ba2d`).
     pub fn resident_object_ids(&self, world: &World) -> Vec<u16> {
         Snapshot::read(world, self.members(world))
             .residents

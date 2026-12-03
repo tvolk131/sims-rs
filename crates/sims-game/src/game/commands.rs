@@ -986,30 +986,66 @@ impl Game {
         }
     }
 
-    /// Cycles selection to the next Sim in the household roster, wrapping
-    /// around (`Space` in Live Mode, `cWinLive::OnKeyDown` at `0x51ba2d..0x51ba7c`).
-    /// Only active in Live Mode so Buy/Build/Options editing never switches
-    /// household selection. Closes any open pie menu and plays `UI_click`. If
-    /// only one Sim is in the household, centres the camera on that Sim.
+    /// Space in Live Mode (the Live tool's key handler 0x48de56, at
+    /// 0x48de94): selects the next Sim in the household roster, wrapping
+    /// around (0x445501, `Game::step_next_sim`), then ends the follow
+    /// unless that Sim is the followed one (0x48dead..0x48debf →
+    /// 0x51ea7a) and centres the view on it (0x434ced with 1). With one
+    /// Sim in the household it only centres. It plays no click (0x4cfa51
+    /// is a click's). A select the lot refuses leaves the view alone and
+    /// shows why. Only Live Mode's tool takes keys, so Buy, Build and
+    /// Options never switch the selection. The key does it only as the
+    /// first key down since a key was let go (`[lot+0x170] == 1`,
+    /// 0x48de94; the app counts).
     pub fn select_next_sim(&mut self) -> bool {
-        if self.travel_splash.is_some()
-            || self.hud.controls.mode != Mode::Live
-            || self.hud.camera_strip_open()
-        {
+        if !self.next_sim_keys_live() {
             return false;
         }
-        self.cycle_next_sim(false).is_some()
+        let redraw = match self.step_next_sim() {
+            // In co-op the select is a lockstep command: the view moves
+            // once it applies (`Game::resolve_space_centre`), not if the
+            // host refuses it.
+            Ok(next) if self.coop.is_active() && self.local_selected_sim() != Some(next) => {
+                self.space_centre = Some(next);
+                true
+            }
+            Ok(next) => {
+                self.end_follow_and_centre(next);
+                true
+            }
+            Err(noted) => noted,
+        };
+        self.flush_hud_sounds();
+        redraw
     }
 
-    /// The body of [`Game::select_next_sim`] without its hotkey guards, as
-    /// the open pie's Space runs it (`0x51ba53` calls `0x445501` with no
-    /// check of its own): the next resident after the selected one, in the
-    /// panel's order, selected (in co-op, the selection sent). The Sim
-    /// selected, or `None` when the lot has no residents. With `from_pie`,
-    /// a next Sim that is already the selected one is left alone, as
-    /// `0x445501`'s select (`0x445449`) returns at once when the selected
-    /// person is its target (`0x445460`..`0x445465`): no centring, no click.
-    pub(in crate::game) fn cycle_next_sim(&mut self, from_pie: bool) -> Option<u16> {
+    /// `n` or `N` in Live Mode (0x48de56, at 0x48de7f): selects the next
+    /// Sim (0x445501) as Space does, without centring the view. Like
+    /// Space, only as the first key down since a key was let go
+    /// (`[lot+0x170] == 1`), so Shift+`n` does nothing.
+    pub fn select_next_sim_in_place(&mut self) -> bool {
+        if !self.next_sim_keys_live() {
+            return false;
+        }
+        let redraw = self.step_next_sim().map_or_else(|noted| noted, |_| true);
+        self.flush_hud_sounds();
+        redraw
+    }
+
+    /// Whether the Live tool takes Space and `n`: Live Mode, no travel
+    /// splash, the camera strip closed.
+    fn next_sim_keys_live(&self) -> bool {
+        self.travel_splash.is_none()
+            && self.hud.controls.mode == Mode::Live
+            && !self.hud.camera_strip_open()
+    }
+
+    /// The next resident after the selected one, in the panel's order,
+    /// wrapping around; the first when nobody is selected. `None` when
+    /// the lot has no residents, or when someone outside them is
+    /// selected (0x445501 then finds no index, 0x445677, and returns 0
+    /// without selecting anyone).
+    fn next_resident(&self) -> Option<u16> {
         let residents = self.hud.resident_object_ids(self.lot.world());
         if residents.is_empty() {
             return None;
@@ -1023,11 +1059,62 @@ impl Game {
             current == Some(id)
                 || current_guid.is_some() && world.objects.get(&id).map(|o| o.guid) == current_guid
         });
-        let next = match current_idx {
-            Some(idx) => residents[(idx + 1) % residents.len()],
-            None => residents[0],
+        match (current, current_idx) {
+            (_, Some(idx)) => Some(residents[(idx + 1) % residents.len()]),
+            (None, None) => Some(residents[0]),
+            (Some(_), None) => None,
+        }
+    }
+
+    /// 0x445501: selects the next resident (0x445449, which returns at
+    /// once when that person is already selected, 0x445460..0x445465)
+    /// and returns it. Unlike a click (0x4cf9c4) it plays no click. In
+    /// co-op the selection is sent. The person's sign is written at once.
+    /// `Err(true)` when the select was refused (the note says why),
+    /// `Err(false)` when there is no next resident ([`Game::next_resident`]).
+    pub(in crate::game) fn step_next_sim(&mut self) -> Result<u16, bool> {
+        let next = self.next_resident().ok_or(false)?;
+        if self.local_selected_sim() == Some(next) {
+            return Ok(next);
+        }
+        self.forget_pie_repress();
+        self.close_menu();
+        let selected = if self.coop.is_active() {
+            self.coop
+                .submit_command(NetCommand::SelectPerson { sim_id: Some(next) })
+                .map(|()| self.highlighted = None)
+                .map_err(|e| e.to_string())
+        } else {
+            self.lot
+                .select(next)
+                .map(|sounds| {
+                    self.dirty = true;
+                    self.world_sound_rev = self.world_sound_rev.wrapping_add(1);
+                    self.keep_sounds(sounds);
+                })
+                .map_err(|e| e.to_string())
         };
-        if from_pie && current == Some(next) {
+        self.listed = None;
+        self.reached = None;
+        if let Err(e) = selected {
+            self.note = Some(format!("Person {next} was not selected: {e}"));
+            return Err(true);
+        }
+        self.save_selected_sign();
+        Ok(next)
+    }
+
+    /// The open pie's Space (`0x51ba53`..`0x51ba5d` → `0x445501`, with
+    /// no check of its own): the next resident after the selected one,
+    /// in the panel's order, selected (in co-op, the selection sent) as
+    /// [`Game::select`] does. The Sim selected, or `None` when the lot
+    /// has no residents. A next Sim that is already the selected one is
+    /// left alone, as `0x445501`'s select (`0x445449`) returns at once
+    /// when the selected person is its target (`0x445460`..`0x445465`):
+    /// no centring, no click.
+    pub(in crate::game) fn cycle_next_sim(&mut self) -> Option<u16> {
+        let next = self.next_resident()?;
+        if self.local_selected_sim() == Some(next) {
             return Some(next);
         }
         self.close_menu();

@@ -53,7 +53,7 @@ impl Game {
     ///   `0x48daf4`, [`Menu::escape`]); it reaches no other Escape handler.
     /// - [`PieKey::Space`] first selects the next Sim (`0x51ba53`..
     ///   `0x51ba5d` → `0x445501`, unconditionally:
-    ///   [`Game::select_next_sim`] without its hotkey guards), then closes
+    ///   `Game::cycle_next_sim`), then closes
     ///   the pie (-2, `0x48dc0d` → `0x48dce2(-2)`), and the picker
     ///   re-dispatches the press that opened it (`0x48d0c4`..`0x48d103`:
     ///   the object under the pointer becomes none, `0x48c834`, the tool's
@@ -89,7 +89,7 @@ impl Game {
                 let (at, button_down) = (menu.opened_at(), menu.held());
                 // 0x445501 runs before the menu is answered; it closes the
                 // pie itself here, and the answer -2 closes it regardless.
-                let next = self.cycle_next_sim(true);
+                let next = self.cycle_next_sim();
                 self.close_menu();
                 match next {
                     Some(sim) if self.local_selected_sim() != Some(sim) => {
@@ -184,10 +184,36 @@ impl Game {
         }
     }
 
-    /// Forgets Space's press again, as any other press, key, selection,
-    /// mode change or restored snapshot does before the selection applies.
+    /// The Live tool's Space in co-op: once the local player's
+    /// selection of the next Sim has run, the view ends the follow and
+    /// centres on that Sim (0x48dead..0x48dec8) if it is selected.
+    pub(in crate::game) fn resolve_space_centre(
+        &mut self,
+        report: &sims_vm::coop::CoopBatchReport,
+    ) {
+        let Some(sim) = self.space_centre else {
+            return;
+        };
+        let local = self.coop.local_player_id();
+        let selection_ran = report.command_results.iter().any(|(stamped, _)| {
+            Some(stamped.issuer) == local
+                && stamped.command == NetCommand::SelectPerson { sim_id: Some(sim) }
+        });
+        if !selection_ran {
+            return;
+        }
+        self.space_centre = None;
+        if self.local_selected_sim() == Some(sim) {
+            self.end_follow_and_centre(sim);
+        }
+    }
+
+    /// Forgets Space's press again (and the Live tool's Space's centring),
+    /// as any other press, key, selection, mode change or restored
+    /// snapshot does before the selection applies.
     pub(in crate::game) fn forget_pie_repress(&mut self) {
         self.pie_repress = None;
+        self.space_centre = None;
     }
 
     /// A left release while Space's press again waits: the pie it opens

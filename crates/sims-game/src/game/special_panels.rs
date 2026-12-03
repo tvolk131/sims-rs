@@ -425,10 +425,15 @@ impl Game {
         self.note = Some("Previewing the current outfit.".to_owned());
     }
 
-    /// The 3D preview's parameters at `yaw`: a choice dialog's view is
-    /// 200 by 300 (`0x509779`), and the pet dialog builds its view with
-    /// 5.0 (`0x667678`) where the clothing dialog and Create-a-Sim pass
-    /// 3.25 (`0x66ad3c`, `0x53724f`), so pets draw that much larger.
+    /// The 3D preview's parameters at `yaw`. The clothing and charm
+    /// dialogs' view is 200 by 300 (`0x509779`). The pet dialog's view
+    /// fills its area between the arrows (`0x521e41..0x521f7d`, sized
+    /// through `0x4cb040`), so the picture is made at the layout's
+    /// [`sims_ui::shop::ShopLayout::preview_pane`] size: 246 by 193 in a
+    /// 300-wide window with a 20-pixel title line. The pet dialog builds
+    /// its view with 5.0 (`0x667678`) where the clothing dialog and
+    /// Create-a-Sim pass 3.25 (`0x66ad3c`, `0x53724f`), so pets draw that
+    /// much larger.
     pub(super) fn shop_preview_params(
         &self,
         yaw: f32,
@@ -445,12 +450,40 @@ impl Game {
                 }
             }
             Some(ChoiceDialog::Pet) => sims_people::caf_preview::TurntableParams {
-                size: sims_ui::shop::CHOICE_VIEW,
+                size: self.pet_choice_view(),
                 scale: defaults.scale * 5.0 / 3.25,
                 ..defaults
             },
             None => defaults,
         }
+    }
+
+    /// The pet choice dialog's view size: its layout's
+    /// [`preview_pane`](sims_ui::shop::ShopLayout::preview_pane) on this
+    /// canvas, measured as the dialog last drew (or with the default
+    /// measures before its first draw). The dialog draws a picture of
+    /// another size centred and cut to the view, with its bottom on the
+    /// view's bottom, so a picture made before the measured layout is
+    /// known still shows the model's feet.
+    pub(super) fn pet_choice_view(&self) -> [u32; 2] {
+        let Some(snapshot) = &self.shop_snapshot else {
+            return sims_ui::shop::CHOICE_VIEW;
+        };
+        let size = [
+            self.view.size[0].max(1) as u32,
+            self.view.size[1].max(1) as u32,
+        ];
+        self.shop_dialog
+            .layout(size, snapshot)
+            .preview_pane
+            .and_then(|pane| {
+                Some([
+                    u32::try_from(pane.width).ok()?,
+                    u32::try_from(pane.height).ok()?,
+                ])
+            })
+            .filter(|&[w, h]| w > 0 && h > 0)
+            .unwrap_or(sims_ui::shop::CHOICE_VIEW)
     }
 
     /// Delivers `response` to the currently waiting VM special panel (`Dialog`

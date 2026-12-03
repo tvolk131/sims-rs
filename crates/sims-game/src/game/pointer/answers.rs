@@ -219,13 +219,7 @@ impl Game {
                 .get(&sim)
                 .and_then(|o| sims_ui::household::first_person_for_guid(world, o.guid))
                 .map_or(sim, |o| o.id);
-            // 0x4cfa16..0x4cfa3a: centring on anyone but the followed
-            // person ends the follow.
-            if self.followed != Some(target) {
-                self.set_followed(None);
-            }
-            let smooth = self.smooth_pan_active();
-            self.centre_on_with_pan(target, smooth);
+            self.end_follow_and_centre(target);
             self.hud.play(crate::hud::CLICK);
             return;
         }
@@ -258,5 +252,16 @@ impl Game {
         }
         self.listed = None;
         self.reached = None;
+    }
+
+    /// 0x4cfa16..0x4cfa47 and 0x48dead..0x48dec8: centring on anyone but
+    /// the followed person ends the follow (0x51ea7a), then the view
+    /// centres on `target` (0x434ced with 1).
+    pub(in crate::game) fn end_follow_and_centre(&mut self, target: u16) {
+        if self.followed != Some(target) {
+            self.set_followed(None);
+        }
+        let smooth = self.smooth_pan_active();
+        self.centre_on_with_pan(target, smooth);
     }
 }

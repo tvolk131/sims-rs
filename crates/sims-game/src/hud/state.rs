@@ -274,6 +274,8 @@ pub struct Hud {
     /// The co-op player's own selection the panel was last laid out for
     /// (`None`: the world's), so a press checks against what is shown.
     pub(super) drawn_selection: Option<Option<u16>>,
+    /// The game's language byte (`[[0x6e48bc]+0x64]`), US English.
+    pub(super) language: u8,
     /// Opacity fade-in state for native modal dialogs (`cTSWinFade`).
     pub(super) dialog_fade: DialogFadeState,
     /// Last presentation clock timestamp in microseconds (`0` for static/headless frames).
