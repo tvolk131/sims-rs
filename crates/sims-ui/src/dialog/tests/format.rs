@@ -806,3 +806,174 @@ fn format_dialog_text_matches_191_all_passes_order_empty_strings_and_portraits()
         Some((4, 4))
     );
 }
+
+#[test]
+fn a_persons_dialog_icon_is_its_portrait_or_none_never_a_picture() {
+    // 0x436399..0x436403: a person type (0x4575d2) looks itself up in the
+    // interface's table (0x4e9753) and shows the entry's face (0x4e92a8),
+    // read from `BMP_` 2002 alone (0x4e9260 with 0x7d2); an unlisted type
+    // or a missing face leaves the icon empty, and only a type that is not
+    // a person reaches the 120 by 120 picture (0x436408).
+    const LISTED: u32 = 0x2200_0001;
+    const FACELESS: u32 = 0x2200_0002;
+    const UNLISTED: u32 = 0x2200_0003;
+    const THING: u32 = 0x2200_0004;
+    const SHADOWED: u32 = 0x2200_0005;
+    const CALLER: u32 = 0x2200_0006;
+    let bmp = |id: u16, side: u16| {
+        let row = (usize::from(side) * 3).div_ceil(4) * 4;
+        let size = 54 + row * usize::from(side);
+        let mut data = Vec::new();
+        data.extend_from_slice(b"BM");
+        data.extend_from_slice(&(size as u32).to_le_bytes());
+        data.extend_from_slice(&[0; 4]);
+        data.extend_from_slice(&54u32.to_le_bytes());
+        data.extend_from_slice(&40u32.to_le_bytes());
+        data.extend_from_slice(&i32::from(side).to_le_bytes());
+        data.extend_from_slice(&i32::from(side).to_le_bytes());
+        data.extend_from_slice(&1u16.to_le_bytes());
+        data.extend_from_slice(&24u16.to_le_bytes());
+        data.extend_from_slice(&[0; 24]);
+        data.resize(size, 0x40);
+        sims_formats::iff::ChunkData {
+            tag: *b"BMP_",
+            id,
+            flags: 0x10,
+            label: String::new(),
+            data,
+        }
+    };
+    let objd = |guid: u32, kind: u16| sims_formats::iff::ChunkData {
+        tag: *b"OBJD",
+        id: 128,
+        flags: 0x10,
+        label: String::new(),
+        data: synthetic_objd(guid, kind, 0),
+    };
+    let file = |chunks: &[sims_formats::iff::ChunkData]| sims_formats::iff::write(chunks).unwrap();
+    let (index, catalog) = synthetic_catalog(&[
+        ("listed.iff", file(&[objd(LISTED, 2), bmp(2002, 8)])),
+        // A person whose file has the neighbouring IDs but not 2002.
+        (
+            "faceless.iff",
+            file(&[objd(FACELESS, 2), bmp(2001, 8), bmp(2000, 8)]),
+        ),
+        ("thing.iff", file(&[objd(THING, 4)])),
+        // A person definition a later one of another kind shadows: the
+        // table keeps its entry, but the type is no person's.
+        ("shadow_a.iff", file(&[objd(SHADOWED, 4)])),
+        ("shadow_b.iff", file(&[objd(SHADOWED, 2), bmp(2002, 8)])),
+        (
+            "caller.iff",
+            file(&[
+                objd(CALLER, 2),
+                sims_formats::iff::ChunkData {
+                    tag: *b"STR#",
+                    id: STRINGS,
+                    flags: 0x10,
+                    label: String::new(),
+                    data: synthetic_str_table(&[(1, "Hello")]),
+                },
+            ]),
+        ),
+    ]);
+    assert_eq!(catalog.object(SHADOWED).map(|o| o.kind), Some(4));
+    let mut world = World::empty();
+    // A live person of a type the catalog does not list.
+    world.objects.insert(
+        20,
+        synthetic_person_obj(20, UNLISTED, 1, 0, 0, false, 0, Vec::new(), 1),
+    );
+    // Neighbour records: 1 of a type the catalog does not list, 2 of an
+    // object kind (0x436399 tests the record's definition), 3 listed, 4
+    // a listed person with no face.
+    world.neighbors.slots = [UNLISTED, THING, LISTED, FACELESS]
+        .into_iter()
+        .zip(1..)
+        .map(|(guid, id)| {
+            Some(sims_sim::neighbors::Neighbor {
+                id,
+                guid,
+                revision: 0,
+                friends: 0,
+                stale: false,
+                data: vec![0; 88],
+                relationships: Vec::new(),
+            })
+        })
+        .collect();
+    // Every type has a picture ready, so a person falling back to one
+    // would show it.
+    let mut thumbnails = Thumbnails::default();
+    for guid in [LISTED, FACELESS, UNLISTED, THING, SHADOWED] {
+        thumbnails.insert(guid, Some(crate::thumbnail::Item { thumbnail: None }));
+        let zoom = Image {
+            width: 10,
+            height: 10,
+            rgba: vec![255; 400],
+        };
+        thumbnails.insert_dialog_preview(
+            guid,
+            Some([zoom.clone(), zoom.clone(), zoom].map(crate::thumbnail::Rendered::Picture)),
+        );
+    }
+    let mut icon = |guid| {
+        resolve_guid_icon(guid, &world, &index, &catalog, None, Some(&mut thumbnails))
+            .map(|image| (image.width, image.height))
+    };
+    assert_eq!(icon(LISTED), Some((45, 45)));
+    assert_eq!(icon(FACELESS), None);
+    assert_eq!(icon(UNLISTED), None);
+    assert_eq!(icon(THING), Some((120, 120)));
+    assert_eq!(icon(SHADOWED), Some((120, 120)));
+    assert!(in_portrait_table(SHADOWED, &world, &catalog));
+    assert!(!in_portrait_table(THING, &world, &catalog));
+    // Icon mode 2 takes the stack object's neighbour record (0x4362f4) and
+    // joins mode 0 at 0x436399.
+    world.types.insert(1, CALLER);
+    for (neighbor, expected) in [
+        (1, None),
+        (2, Some((120, 120))),
+        (3, Some((45, 45))),
+        (4, None),
+    ] {
+        let caller = synthetic_person_obj(10, CALLER, 0, 0, 0, false, neighbor, Vec::new(), 1);
+        world.objects.insert(10, caller);
+        let record = Dialog {
+            caller: 10,
+            operands: [0, 0, 1, 0, 0, 0, 0, 2 << 1],
+            status: 0,
+        };
+        let mut ctx = DialogContext {
+            thumbnails: Some(&mut thumbnails),
+            ..Default::default()
+        };
+        let msg = Message::read_with_context(
+            &world,
+            &index,
+            &catalog,
+            &Labels::default(),
+            &record,
+            &mut ctx,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            msg.icon.map(|image| (image.width, image.height)),
+            expected,
+            "mode 2, neighbour {neighbor}"
+        );
+    }
+    // The interface's face comes first, as the table's bitmap does.
+    let mut faces = Faces::default();
+    faces.insert(
+        FACELESS,
+        Image {
+            width: 45,
+            height: 45,
+            rgba: vec![9; 45 * 45 * 4],
+        },
+    );
+    let face = resolve_guid_icon(FACELESS, &world, &index, &catalog, Some(&faces), None);
+    assert_eq!(face.map(|image| image.rgba[0]), Some(9));
+}

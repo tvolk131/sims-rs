@@ -107,14 +107,23 @@ impl Thumbnails {
 
     /// Sets `guid`'s rendered isometric balloon pictures `[zoom 1, zoom 2, zoom 3]`,
     /// for synthetic tests.
-    pub fn insert_balloon(&mut self, guid: u32, pictures: Option<[Option<Image>; 3]>) {
+    pub fn insert_balloon(&mut self, guid: u32, pictures: Option<[Rendered; 3]>) {
         self.balloon_pictures.insert(guid, pictures);
     }
 
     /// Sets `guid`'s rendered dialog pictures `[zoom 1, zoom 2, zoom 3]`,
     /// for synthetic tests.
-    pub fn insert_dialog_preview(&mut self, guid: u32, pictures: Option<[Option<Image>; 3]>) {
+    pub fn insert_dialog_preview(&mut self, guid: u32, pictures: Option<[Rendered; 3]>) {
         self.dialog_previews.insert(guid, pictures);
+    }
+
+    /// Whether `guid`'s definition was read for its balloon pictures, so
+    /// [`Thumbnails::balloon_picture`]'s None means the fit took a zoom
+    /// that draws nothing rather than that there is no preview.
+    pub fn has_balloon_pictures(&self, guid: u32) -> bool {
+        self.balloon_pictures
+            .get(&guid)
+            .is_some_and(Option::is_some)
     }
 
     /// `guid`'s item, if it was read and there is one.
@@ -124,12 +133,15 @@ impl Thumbnails {
 
     /// The isometric picture of `guid` chosen for a balloon slot of size
     /// `(slot_width, slot_height)` (`0x4384c8`):
-    /// - when `zoom` is `Some(z)` (`1..=3`), uses zoom `z` directly
+    /// - when `zoom` is `Some(z)`, uses zoom `z` directly
     ///   (`0x4385cf..0x438659`, e.g. Hunger right-slot override `2` from
-    ///   `0x6f3994`/`0x6f3914`);
+    ///   `0x6f3994`/`0x6f3914`); a zoom outside `1..=3` has no view and
+    ///   draws nothing;
     /// - otherwise tries zooms `3`, `2`, `1` in order and takes the first
     ///   whose horizontal and vertical half-margins are each at least `3`
-    ///   pixels, falling back to zoom `1` (`0x438660..0x438702`).
+    ///   pixels, falling back to zoom `1` (`0x438660..0x438702`). A zoom
+    ///   that draws nothing ([`Rendered::Empty`]) fits any slot at least
+    ///   7 by 7, so it is taken and the slot stays blank.
     pub fn balloon_picture(
         &self,
         guid: u32,
@@ -152,7 +164,8 @@ impl Thumbnails {
     ///   without its shadow: the nearest zoom leaving at least 3 pixels each
     ///   side, else the far one, centred with halves rounding toward zero
     ///   (as [`Thumbnails::balloon_picture`] fits), clipped to the square. A type
-    ///   with no picture leaves the fill alone.
+    ///   with no picture, or whose nearest zoom draws nothing (an empty
+    ///   zoom fits, so it is taken), leaves the fill alone.
     ///
     /// The surface itself is 125 by 127 (0x4364b6); only its 120 by 120
     /// corner is shown.
@@ -209,40 +222,55 @@ impl Thumbnails {
     }
 }
 
-/// The picture of `zooms` 0x4384c8 fits into a `width` by `height` slot:
-/// - when `zoom` is `Some(z)` (`1..=3`), zoom `z` (`0x4385cf..0x438659`);
-/// - otherwise the first of zooms `3`, `2`, `1` whose horizontal and
-///   vertical half-margins are each at least `3` pixels, falling back to
-///   zoom `1` (`0x438660..0x438702`).
-fn fitted(
-    zooms: &[Option<Image>; 3],
-    zoom: Option<u32>,
-    width: i32,
-    height: i32,
-) -> Option<&Image> {
+/// The picture of `zooms` 0x4384c8 fits into a `width` by `height` slot,
+/// or None when the zoom it takes draws nothing:
+/// - when `zoom` is `Some(z)`, zoom `z` (`0x4385cf..0x438659`). The fit
+///   takes the caller's zoom unchecked into the camera (0x4b4509 stores
+///   it at `+0x20`) and the draw looks for a view of exactly that zoom
+///   (0x438973 → 0x407847), so a zoom outside `1..=3` finds none and
+///   draws nothing. 1.91's only forced zoom is 2 (`0x6f3990`/`0x6f3994`,
+///   `0x6f3910`/`0x6f3914`).
+/// - otherwise the first of zooms `3`, `2`, `1` whose half-margins
+///   `(left - right + side) / 2` (toward zero) are each at least `3`
+///   pixels, falling back to zoom `1` (`0x438660..0x438702`). A zoom
+///   that draws nothing ([`Rendered::Empty`]) keeps 0x43878f's empty
+///   rect, whose `left - right` wraps to `-1`, so it fits a slot at
+///   least 7 by 7 and is taken: the slot stays blank rather than falling
+///   to a farther zoom. One past this port's budget
+///   ([`Rendered::Oversized`]) never fits.
+fn fitted(zooms: &[Rendered; 3], zoom: Option<u32>, width: i32, height: i32) -> Option<&Image> {
+    let picture = |z: usize| match &zooms[z - 1] {
+        Rendered::Picture(image) => Some(image),
+        Rendered::Empty | Rendered::Oversized => None,
+    };
     if let Some(z) = zoom {
-        return (1..=3)
-            .contains(&z)
-            .then(|| zooms[(z - 1) as usize].as_ref())
-            .flatten();
+        return usize::try_from(z)
+            .ok()
+            .filter(|z| (1..=3).contains(z))
+            .and_then(picture);
     }
+    let (width, height) = (i64::from(width), i64::from(height));
     for z in [3usize, 2, 1] {
-        if let Some(image) = &zooms[z - 1] {
-            let w = i32::try_from(image.width).unwrap_or(0);
-            let h = i32::try_from(image.height).unwrap_or(0);
-            if (width - w) / 2 >= 3 && (height - h) / 2 >= 3 {
-                return Some(image);
-            }
+        let size = match &zooms[z - 1] {
+            Rendered::Picture(image) => Some((i64::from(image.width), i64::from(image.height))),
+            Rendered::Empty => Some((1, 1)),
+            Rendered::Oversized => None,
+        };
+        if let Some((w, h)) = size
+            && (width - w) / 2 >= 3
+            && (height - h) / 2 >= 3
+        {
+            return picture(z);
         }
     }
-    zooms[0].as_ref()
+    picture(1)
 }
 
 /// Reads `guid`'s pictures into `cache` once, drawing the graphic
 /// `graphic` picks from its definition; a file that cannot be read is an
 /// error and caches none.
 fn read_pictures(
-    cache: &mut BTreeMap<u32, Option<[Option<Image>; 3]>>,
+    cache: &mut BTreeMap<u32, Option<[Rendered; 3]>>,
     (index, catalog, global): (&Index, &Catalog, Option<&Palette>),
     guid: u32,
     graphic: fn(&[u8]) -> i32,

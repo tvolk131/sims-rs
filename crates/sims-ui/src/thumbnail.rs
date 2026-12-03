@@ -63,9 +63,10 @@ mod tests;
 
 use catalog::word;
 use cells::rendered;
+pub use preview::Rendered;
 #[cfg(doc)]
 use preview::preview_sprite;
-use preview::{Rendered, casts_shadow, object_pictures, preview_graphic, render_zoom};
+use preview::{casts_shadow, object_pictures, preview_graphic, render_zoom};
 
 /// `kCatalogTemplate` (`UIGraphics/Res_CPanel.h`).
 pub const TEMPLATE: i32 = 4300;
@@ -143,10 +144,10 @@ pub struct Thumbnails {
     backgrounds: [[u8; 4]; 2],
     /// Isometric sprites for help-balloon object slots (`0x4e5306 -> 0x4384c8`),
     /// indexed `[zoom 1 (far), zoom 2 (medium), zoom 3 (near)]`.
-    balloon_pictures: BTreeMap<u32, Option<[Option<Image>; 3]>>,
+    balloon_pictures: BTreeMap<u32, Option<[Rendered; 3]>>,
     /// The same for dialog pictures (`0x4e52e4`), which draw the preview
     /// graphic where a balloon draws graphic 0.
-    dialog_previews: BTreeMap<u32, Option<[Option<Image>; 3]>>,
+    dialog_previews: BTreeMap<u32, Option<[Rendered; 3]>>,
     /// The floor shadow masks rendered thumbnails draw.
     shadows: FloorShadows,
     /// The types whose kept item was rendered asking for a mask, read

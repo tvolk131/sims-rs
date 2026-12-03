@@ -200,10 +200,7 @@ fn balloon_picture_picks_forced_zoom_or_largest_zoom_with_3px_margin() {
     let z1 = image(40, 30, |_, _| [10, 0, 0, 255]);
     let z2 = image(100, 90, |_, _| [0, 20, 0, 255]);
     let z3 = image(164, 120, |_, _| [0, 0, 30, 255]); // (168-164)/2 = 2 < 3
-    thumbnails.insert_balloon(
-        42,
-        Some([Some(z1.clone()), Some(z2.clone()), Some(z3.clone())]),
-    );
+    thumbnails.insert_balloon(42, Some([z1, z2, z3].map(Rendered::Picture)));
 
     // Auto-fit in 168x127 rejects zoom 3 (margin 2 < 3) and selects zoom 2 (margin 34, 18 >= 3).
     let auto = thumbnails.balloon_picture(42, None, 168, 127).unwrap();
@@ -216,6 +213,87 @@ fn balloon_picture_picks_forced_zoom_or_largest_zoom_with_3px_margin() {
     // If even zoom 1 does not have 3px margin, falls back to zoom 1 (0x4386fa).
     let fallback = thumbnails.balloon_picture(42, None, 30, 20).unwrap();
     assert_eq!([fallback.width, fallback.height], [40, 30]);
+}
+
+#[test]
+fn a_forced_zoom_outside_one_to_three_draws_nothing() {
+    // 0x4385d5: the caller's zoom goes unchecked into the camera
+    // (0x4b4509), and 0x407847 finds no view of that zoom.
+    let mut thumbnails = Thumbnails::default();
+    let zooms = [(40, 30), (100, 90), (150, 110)].map(|(w, h)| image(w, h, |_, _| [1, 2, 3, 255]));
+    thumbnails.insert_balloon(42, Some(zooms.map(Rendered::Picture)));
+    for zoom in [0, 4, 5, u32::MAX] {
+        assert!(
+            thumbnails
+                .balloon_picture(42, Some(zoom), 168, 127)
+                .is_none()
+        );
+    }
+    let forced = thumbnails.balloon_picture(42, Some(2), 168, 127).unwrap();
+    assert_eq!([forced.width, forced.height], [100, 90]);
+}
+
+#[test]
+fn an_empty_zoom_fits_and_leaves_the_slot_blank() {
+    // 0x4387a1: a zoom with no sprites keeps the empty rect, whose
+    // `left - right` wraps to -1 at 0x4386c1, so (168 - 1) / 2 >= 3 and
+    // zoom 3 is taken (0x4386e6) with nothing to draw; zoom 2 is not.
+    let mut thumbnails = Thumbnails::default();
+    let z1 = image(40, 30, |_, _| [10, 0, 0, 255]);
+    let z2 = image(100, 90, |_, _| [0, 20, 0, 255]);
+    thumbnails.insert_balloon(
+        42,
+        Some([
+            Rendered::Picture(z1.clone()),
+            Rendered::Picture(z2.clone()),
+            Rendered::Empty,
+        ]),
+    );
+    assert!(thumbnails.balloon_picture(42, None, 168, 127).is_none());
+    assert!(thumbnails.balloon_picture(42, Some(3), 168, 127).is_none());
+    // A 7 by 7 slot still takes it: (7 - 1) / 2 = 3.
+    assert!(thumbnails.balloon_picture(42, None, 7, 7).is_none());
+    // A 6 wide slot does not, (6 - 1) / 2 = 2, nor do zooms 2 and 1, so
+    // the far zoom is drawn (0x4386ff).
+    assert_eq!(thumbnails.balloon_picture(42, None, 6, 7), Some(&z1));
+    // An empty middle zoom stops the search there too.
+    thumbnails.insert_balloon(
+        43,
+        Some([
+            Rendered::Picture(z1.clone()),
+            Rendered::Empty,
+            Rendered::Picture(image(164, 120, |_, _| [0, 0, 30, 255])),
+        ]),
+    );
+    assert!(thumbnails.balloon_picture(43, None, 168, 127).is_none());
+    // A zoom past the port's budget never fits, so the search goes on.
+    thumbnails.insert_balloon(
+        44,
+        Some([
+            Rendered::Picture(z1.clone()),
+            Rendered::Picture(z2.clone()),
+            Rendered::Oversized,
+        ]),
+    );
+    assert_eq!(thumbnails.balloon_picture(44, None, 168, 127), Some(&z2));
+    // An empty far zoom that nothing nearer beats draws nothing either.
+    thumbnails.insert_balloon(
+        45,
+        Some([Rendered::Empty, Rendered::Oversized, Rendered::Oversized]),
+    );
+    assert!(thumbnails.balloon_picture(45, None, 4, 4).is_none());
+    // A dialog's picture whose nearest zoom is empty is the fill alone.
+    thumbnails.insert(46, Some(Item { thumbnail: None }));
+    thumbnails.insert_dialog_preview(
+        46,
+        Some([
+            Rendered::Picture(z1),
+            Rendered::Picture(z2),
+            Rendered::Empty,
+        ]),
+    );
+    let picture = thumbnails.dialog_picture(46).unwrap();
+    assert!(picture.rgba.chunks(4).all(|p| p == [0, 0, 0x52, 255]));
 }
 
 #[test]

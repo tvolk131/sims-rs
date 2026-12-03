@@ -208,32 +208,40 @@ fn master_guid_for(guid: u32, index: &Index, catalog: &Catalog) -> u32 {
     guid
 }
 
-/// Returns whether `guid` is a person object definition (`OBJD +0x12 == 2`).
+/// Whether `guid`'s definition is a person's (0x4575d2, `OBJD` +0x12 is
+/// 2): a made character, else the catalog's definition of `guid`, else a
+/// live person object of a type the catalog lacks. A neighbour record
+/// says nothing by itself, as the neighbourhood also keeps records of
+/// other kinds (0x436399 tests the record's definition).
 fn is_person_guid(guid: u32, world: &World, catalog: &Catalog) -> bool {
     if world.characters.made.contains_key(&guid) {
         return true;
     }
-    if world
+    if let Some(object) = catalog.object(guid) {
+        return object.kind == PERSON_KIND;
+    }
+    world
         .objects
         .values()
         .any(|o| o.guid == guid && o.person.is_some())
-    {
-        return true;
-    }
-    if world
-        .neighbors
-        .slots
-        .iter()
-        .flatten()
-        .any(|n| n.guid == guid)
-    {
-        return true;
-    }
-    catalog.object(guid).is_some_and(|o| o.kind == PERSON_KIND)
+}
+
+/// Whether the interface's person table has an entry for `guid`
+/// (0x4e9753): every registered definition of type 2 adds one, so a
+/// later definition of another kind with the same GUID leaves it there,
+/// and Make New Character adds its own (as `sims_vm`'s
+/// `in_portrait_table`).
+pub(super) fn in_portrait_table(guid: u32, world: &World, catalog: &Catalog) -> bool {
+    world.characters.made.contains_key(&guid)
+        || catalog
+            .objects
+            .iter()
+            .any(|o| o.guid == guid && o.kind == PERSON_KIND)
 }
 
 /// Normalizes a character portrait bitmap into a 45×45 face image so
-/// `dialog::layout` backs it with `SimStub.BMP` (`4992`, `0x524a6c..0x524ae7`).
+/// `dialog::layout` backs it with the portrait backing bitmap (`4992`,
+/// `0x524a6c..0x524ae7`).
 fn normalize_face_45(src: &Image) -> Image {
     if src.width == FACE_SIZE && src.height == FACE_SIZE {
         return src.clone();
@@ -266,7 +274,12 @@ fn normalize_face_45(src: &Image) -> Image {
     }
 }
 
-/// Resolves a 45×45 person portrait for `guid` (backed by `SimStub.BMP` `4992`).
+/// Resolves a 45×45 person portrait for `guid` (backed by the portrait
+/// backing bitmap `4992`): the interface's face (0x4e92a8: the table entry's bitmap),
+/// else the type file's `BMP_` 2002 alone (0x4e9260 with `0x7d2`, through
+/// 0x4e893e and 0x5a5752); no other picture stands in. Where 1.91 then
+/// renders the face itself (0x4e8c5d, a person's head drawn by the people
+/// renderer) this has none.
 pub(super) fn resolve_person_portrait(
     guid: u32,
     world: &World,
@@ -289,10 +302,7 @@ pub(super) fn resolve_person_portrait(
     let res = index.resources.get(obj.resource)?;
     let bytes = res.read().ok()?;
     let iff = Iff::parse(bytes).ok()?;
-    let chunk = iff
-        .get(b"BMP_", PORTRAIT_BMP_ID)
-        .or_else(|| iff.get(b"BMP_", 2001))
-        .or_else(|| iff.get(b"BMP_", 2000))?;
+    let chunk = iff.get(b"BMP_", PORTRAIT_BMP_ID)?;
     let mut img = bitmap::bmp(iff.data(chunk)).ok()?;
     img.key(KEY);
     Some(normalize_face_45(&img))
@@ -369,8 +379,14 @@ fn resolve_object_picture(
     }
 }
 
-/// Resolves a dialog's icon for `guid` (0x4363b9..0x436533): a person's
-/// 45×45 portrait (0x4e9753), or an object's 120×120 picture.
+/// Resolves a dialog's icon for `guid` (0x436399..0x436533), for icon
+/// modes 0 and 2:
+/// - a person (0x4575d2, `OBJD` type 2) shows its 45×45 portrait
+///   ([`resolve_person_portrait`]) when the interface's table lists its
+///   type (0x4e9753, [`in_portrait_table`]); an unlisted type (`-1`,
+///   0x4363ba) or a listed one with no portrait (0x4e92a8 false,
+///   0x4363da) has no icon. A person never shows an object's picture.
+/// - anything else shows its 120×120 picture (0x436408..0x436533).
 pub(super) fn resolve_guid_icon(
     guid: u32,
     world: &World,
@@ -379,10 +395,11 @@ pub(super) fn resolve_guid_icon(
     faces: Option<&Faces>,
     thumbnails: Option<&mut Thumbnails>,
 ) -> Option<Image> {
-    if is_person_guid(guid, world, catalog)
-        && let Some(portrait) = resolve_person_portrait(guid, world, index, catalog, faces)
-    {
-        return Some(portrait);
+    if is_person_guid(guid, world, catalog) {
+        if !in_portrait_table(guid, world, catalog) {
+            return None;
+        }
+        return resolve_person_portrait(guid, world, index, catalog, faces);
     }
     resolve_object_picture(guid, index, catalog, thumbnails)
 }

@@ -11,7 +11,7 @@ pub(super) fn object_pictures(
     guid: u32,
     graphic: fn(&[u8]) -> i32,
     global: Option<&Palette>,
-) -> Result<Option<[Option<Image>; 3]>> {
+) -> Result<Option<[Rendered; 3]>> {
     let Some(object) = catalog.object(guid) else {
         return Ok(None);
     };
@@ -26,12 +26,10 @@ pub(super) fn object_pictures(
     // 0x4e5306 passes no mode to 0x4384c8, so no shadow and no pointer
     // palette.
     let graphic = graphic(definition);
-    let zooms = [1, 2, 3].map(|zoom| {
-        render_zoom(&iff, definition, zoom, graphic, None, false, [0; 4], global).picture()
-    });
-    if zooms.iter().all(Option::is_none) {
-        return Ok(None);
-    }
+    // Every zoom's measure is kept, even when none draws: the fit then
+    // takes an empty zoom and the slot stays blank (0x4386e6).
+    let zooms = [1, 2, 3]
+        .map(|zoom| render_zoom(&iff, definition, zoom, graphic, None, false, [0; 4], global));
     Ok(Some(zooms))
 }
 
@@ -503,21 +501,29 @@ pub(super) fn render_zoom(
     })
 }
 
-/// What one zoom of a preview draws.
-pub(super) enum Rendered {
-    /// Nothing: the rect stays empty (0x4387a1).
+/// What one zoom of a preview draws, as 0x4384c8's fit measures it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rendered {
+    /// Nothing: no view of the zoom (0x407847 matches the zoom exactly)
+    /// or none of its sprites draws, so the measured rect stays empty
+    /// (0x4387a1: left and top `0x7fffffff`, right and bottom
+    /// `0x80000000`). The fit's `left - right` then wraps to `-1`, a
+    /// width of 1, so the zoom fits any slot at least 7 by 7 and is
+    /// taken, drawing nothing.
     Empty,
     /// The picture.
     Picture(Image),
     /// A picture past this port's budget, or with a z giving no 32-bit
     /// rise. The original would measure a rect far wider than the
-    /// surface, so the rendered thumbnail's auto zoom steps down past it
-    /// as past any picture that does not fit.
+    /// surface, so an auto zoom steps down past it as past any picture
+    /// that does not fit.
     Oversized,
 }
 
 impl Rendered {
-    pub(super) fn picture(self) -> Option<Image> {
+    /// The picture, or None when the zoom draws nothing or is past this
+    /// port's budget.
+    pub fn picture(self) -> Option<Image> {
         match self {
             Self::Picture(image) => Some(image),
             Self::Empty | Self::Oversized => None,

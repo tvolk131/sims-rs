@@ -41,6 +41,10 @@ fn art() -> Art {
 
 /// An IFF file of `chunks`, as the game's files are laid out.
 fn iff(chunks: &[(&[u8; 4], u16, Vec<u8>)]) -> Iff {
+    Iff::parse(iff_bytes(chunks)).unwrap()
+}
+
+fn iff_bytes(chunks: &[(&[u8; 4], u16, Vec<u8>)]) -> Vec<u8> {
     let mut bytes = vec![0; 64];
     bytes[..13].copy_from_slice(b"IFF FILE 2.5:");
     for (tag, id, data) in chunks {
@@ -51,7 +55,7 @@ fn iff(chunks: &[(&[u8; 4], u16, Vec<u8>)]) -> Iff {
         bytes.extend([0; 64]);
         bytes.extend(data);
     }
-    Iff::parse(bytes).unwrap()
+    bytes
 }
 
 /// A definition naming interaction table `table`.

@@ -176,6 +176,46 @@ fn dispose_popup_layout_slide_and_fallback_window_rendering() {
 }
 
 #[test]
+fn a_sell_popups_empty_preview_stays_blank_and_only_no_preview_falls_back() {
+    // 0x4384c8 takes a zoom that draws nothing, so the preview is blank;
+    // the catalog art stands in only where no preview was read.
+    let info = SellInfo {
+        guid: 0x1234,
+        name: "Chair".into(),
+        refund: 120,
+        can_delete: true,
+        is_build_object: false,
+    };
+    let prompt = layout_dispose_popup([800, 600], &SellLabels::default(), &info);
+    let art = Art::default();
+    let thumbnail = sims_formats::bitmap::Image {
+        width: 20,
+        height: 20,
+        rgba: [250, 10, 10, 255].repeat(400),
+    };
+    let mut thumbs = Thumbnails::default();
+    thumbs.insert(
+        0x1234,
+        Some(crate::thumbnail::Item {
+            thumbnail: Some(thumbnail),
+        }),
+    );
+    let draw = |thumbs: &Thumbnails| {
+        let mut frame = Frame::new(800, 600, [0, 0, 0]);
+        draw_dispose_popup(&mut frame, &art, thumbs, &prompt, 0);
+        // The preview's centre: (168 - 20) / 2 + 10 across, (100 - 20) / 2
+        // + 10 down.
+        frame.pixel(prompt.rect.x + 84, prompt.rect.y + 50)
+    };
+    assert_eq!(draw(&thumbs), Some([250, 10, 10]));
+    thumbs.insert_balloon(
+        0x1234,
+        Some([const { crate::thumbnail::Rendered::Empty }; 3]),
+    );
+    assert_ne!(draw(&thumbs), Some([250, 10, 10]));
+}
+
+#[test]
 fn the_popup_writes_its_price_as_money() {
     assert_eq!(card_header("Item", 80), "Item    $80");
     assert_eq!(card_header("Item B", 6_500), "Item B    $6,500");
