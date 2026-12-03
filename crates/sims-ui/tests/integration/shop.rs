@@ -153,6 +153,18 @@ fn choice_dialog_is_a_view_between_arrows_with_ok_and_cancel() {
     assert!(next.x >= view.x + view.width);
     assert!(!intersects(layout.buy_btn, layout.cancel_btn));
     assert!(layout.buy_btn.y >= view.y + view.height);
+    // A 300 by 400 window centred on the screen (0x4417c6..0x441908),
+    // margins from its own edges (0x509454..0x5095a0): the view centred
+    // between the title's height plus 18 and 18 above 33-high buttons,
+    // which sit 9 above the bottom with three equal gaps.
+    let rect = |r: Rect| [r.x, r.y, r.width, r.height];
+    assert_eq!(rect(layout.dialog), [250, 100, 300, 400]);
+    assert_eq!(rect(view), [300, 143, 200, 300]);
+    assert_eq!(rect(previous), [273, 276, 18, 34]);
+    assert_eq!(rect(next), [509, 276, 18, 34]);
+    assert_eq!(rect(layout.buy_btn), [283, 458, 100, 33]);
+    assert_eq!(rect(layout.cancel_btn), [416, 458, 100, 33]);
+    assert_eq!(layout.title_bar.y, 109);
 
     let try_on = |id: &str| Some(ShopCommand::TryOn { item_id: id.into() });
     // The arrows wrap (`0x40d360`, `0x40d229`): previous on the first

@@ -25,6 +25,10 @@ pub struct Balloon {
     /// picture, `168` with one, `0x50fc83..0x50fc9c`).
     pub text_left: i32,
     pub pictures: [Option<Picture>; 2],
+    /// The person a relationship balloon shows, by GUID: the original
+    /// ties the balloon to its entry (0x51c09c..0x51c0c0), which stays
+    /// pressed while it is open. `None` for other balloons.
+    pub relation: Option<u32>,
 }
 
 impl Balloon {
@@ -89,6 +93,7 @@ pub fn lay_out(art: &Art, text: &Text, owner: Rect) -> Balloon {
         lines,
         text_left,
         pictures: text.pictures,
+        relation: None,
     }
 }
 

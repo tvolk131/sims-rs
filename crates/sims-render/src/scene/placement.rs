@@ -21,8 +21,12 @@ pub(super) fn sprite_offset(object: [f32; 3]) -> [f32; 3] {
 /// `z`: `z * (2 << zoom)`, rounded as the original's `__ftol` does (add a
 /// half, then truncate toward zero). This is the original's catalog
 /// preview (0x438ae4 to 0x438b58, read by the old prototype in
-/// `legacy/crates/sims-render/src/object_preview/software.rs`); that the
-/// lot view places sprites the same way is **unverified**.
+/// `legacy/crates/sims-render/src/object_preview/software.rs`; the rise
+/// at 0x438b12..0x438b20). The lot view rounds the sum instead: 0x437b7e
+/// adds `z` to the altitude (0x437b9c..0x437bb8) and 0x4b9991 rises by
+/// `__ftol((altitude + z − ground at the moved position) · (2 << zoom) +
+/// 0.5)` (0x4b9a28..0x4b9a38), which [`place_moved`] ports; the two
+/// agree where the ground is the altitude.
 #[cfg(test)]
 pub(super) fn sprite_rise(object: [f32; 3], zoom: Zoom) -> i32 {
     let z = sprite_offset(object)[2];

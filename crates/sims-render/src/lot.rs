@@ -45,8 +45,13 @@ pub struct WallCell {
 impl WallCell {
     /// The floors of the two halves of a split tile: the half holding
     /// corner (0, 0) for a descending wall, or corner (0, 1) for an
-    /// ascending one, then the other half. Which half takes which is
-    /// unverified.
+    /// ascending one, then the other half. The load (0x53b98f) copies the
+    /// raw cell's +2 (`styles[0]`) to +8 and its +6 (`patterns[0]`) to
+    /// +0x14; turning the lot swaps them through 0x467690 (0x53bbf8,
+    /// 0x53bc11, tables 0x6f4624 and 0x6f4670); the floor pass draws +8
+    /// in the first half and +0x14 in the second (descending
+    /// 0x4af4e7..0x4af9c0, ascending 0x4afae4..0x4b0000), and both zero
+    /// gives both halves the tile's floor (0x4af50b, 0x4afb08).
     pub fn split_floors(&self) -> [u16; 2] {
         [self.styles[0], self.patterns[0]]
     }

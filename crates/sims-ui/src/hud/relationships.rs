@@ -1,6 +1,7 @@
 //! The relationships sub-panel: its pages, its entries and their colors.
 
 use super::*;
+use crate::dialog::{BUTTON_HOVER, BUTTON_SELECTED};
 
 /// The relationship panel's list buttons, top to bottom, and whom each
 /// lists (0x51d9aa); the Superstar one is disabled without that pack
@@ -259,11 +260,22 @@ pub(super) fn relation_colors(lifetime: i32, lit: bool) -> ([u8; 3], [u8; 3]) {
 /// a pixel below its box less the 3 the original takes off: the smiley
 /// for friends, then the red heart, or else the pink one, 3 pixels on.
 ///
-/// **Unverified:** where the lifetime number's box starts (an
-/// instruction the copy protection hides; under the lifetime bar is
-/// taken) and so the icons' height; the numbers' color (the labels'
-/// is taken); that `lit` is
-/// the pointer on the entry (0x528598).
+/// The numbers take the entry's colour from the 4-state text table
+/// (0x5284a2..0x5284ca, 0x528911..0x528939; the entry is made with 4
+/// states, 0x5281ef..0x5281f5, and stays pressed while its balloon is
+/// open, 0x528230): cyan while `open` (pressed, +0xe0), white while
+/// only `lit` (hovered, +0x169), else the labels' colour. The bars are
+/// bright when the entry is enabled and hovered or pressed
+/// (0x52859e..0x5285b8, 0x52866a..0x528680); 0x528598 only picks the
+/// blend. The icons go a pixel below the lifetime number's box
+/// (0x5289d2..0x5289df, +1 at 0x528a24, less the 3 at 0x528a2c).
+///
+/// **Kept:** where the lifetime number's box starts. Its x (the bar's
+/// left, 0x52895a), width (40, 0x528960), height (the font's line,
+/// 0x52896d..0x528978) and fill ([0x6f2aa8]) are read; its top sits in
+/// bytes the copy protection overwrites with int3 (0x528951..0x528959),
+/// and under the lifetime bar is taken.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_relation(
     frame: &mut Frame,
     art: &Art,
@@ -271,6 +283,7 @@ pub(super) fn draw_relation(
     r: Rect,
     relation: &Relation,
     lit: bool,
+    open: bool,
 ) {
     let mut bottom = r.y;
     if let Some(moods) = faces.moods(relation.guid) {
@@ -287,6 +300,13 @@ pub(super) fn draw_relation(
         bottom = r.y.saturating_add(h);
     }
     let font = art.font(RELATION_FONT);
+    let color = if open {
+        BUTTON_SELECTED
+    } else if lit {
+        BUTTON_HOVER
+    } else {
+        LABEL
+    };
     let number = |frame: &mut Frame, value: i32, box_: Rect| {
         let Some(font) = font else { return };
         frame.fill(box_, rgb565(NUMBER_BACK));
@@ -296,7 +316,7 @@ pub(super) fn draw_relation(
         let x = box_
             .x
             .saturating_add(box_.width / 2 - font.box_width(&text) / 2);
-        font.draw(frame, &text, [x, box_.y], LABEL);
+        font.draw(frame, &text, [x, box_.y], color);
     };
     let fh = font.map_or(0, |f| f.line_height);
     if font.is_some() {

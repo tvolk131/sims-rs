@@ -93,6 +93,12 @@ pub fn draw_with_thumbnails(
     items: &[Item],
     controls: &Controls,
 ) {
+    // The person the relationship balloon shows, before or after `fit`.
+    let open_relation = items.iter().find_map(|i| match &i.kind {
+        Kind::RelationHelp { relation, .. } => Some(relation.guid),
+        Kind::Balloon(balloon) => balloon.relation,
+        _ => None,
+    });
     for item in items {
         let r = item.rect;
         match &item.kind {
@@ -299,7 +305,12 @@ pub fn draw_with_thumbnails(
                 *family_friends,
                 controls.performance_lit,
             ),
-            Kind::Relation { relation, lit } => draw_relation(frame, art, faces, r, relation, *lit),
+            Kind::Relation { relation, lit } => {
+                // The entry stays pressed while the balloon shows its
+                // person (0x51c09c..0x51c0c0), wherever its slot moved.
+                let open = *lit && open_relation == Some(relation.guid);
+                draw_relation(frame, art, faces, r, relation, *lit, open);
+            }
             Kind::Interest {
                 icon_id,
                 points,

@@ -540,9 +540,10 @@ impl Grass {
         let ne = |c: [i32; 4]| lookup(&table, c[1] - c[2], c[3] - c[2]);
         // The vertices run 1 to the lot's size less one, x outer, each
         // taking its jitter from one stream (0x4a4a43). They count from
-        // the lot's least corner in the view, as the blade map does below;
-        // on a turned lot smaller than the arrays that is not 0 (which
-        // corner the original counts from there is unverified).
+        // the lot's least corner in the view, as the blade map does below:
+        // the view tile is (i + [lot+0x70], j + [lot+0x78]) (0x4a4791..
+        // 0x4a47a0, loop 0x4a4a43..0x4a4aa2), the least x and y 0x4791a6
+        // keeps (0x47925c..0x479337).
         let side = lot.size.clamp(1, N) as i32;
         let last = side - 1;
         let ends = [camera.rotate_tile([0, 0]), camera.rotate_tile([last, last])];

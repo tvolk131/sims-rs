@@ -108,8 +108,11 @@ impl FrameStyle {
     }
 }
 
-/// The text the original shows for a missing string (the old
-/// prototype's `select_text`). **Unverified.**
+/// The text the original shows where a dialog string is missing or empty
+/// and the caller gave no default (0x6c29bc, used only at 0x436a37 in
+/// the string fetch 0x4369de). The message's own text has no default
+/// (0x436142..0x436155); a button falls back to its UIText label first
+/// (0x435f4e).
 pub(super) const MISSING: &str = "Missing string!!!";
 
 /// One dialog, ready to lay out.
