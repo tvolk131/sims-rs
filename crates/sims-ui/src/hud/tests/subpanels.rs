@@ -362,13 +362,124 @@ fn right_aligned_and_centred_text_moves_by_the_fonts_measure() {
         };
         let mut frame = Frame::new(60, 120, [0; 3]);
         let r = Rect::new(0, 10, 45, 90);
-        draw_relation(&mut frame, &art, &Faces::default(), r, &relation, false);
+        draw_relation(
+            &mut frame,
+            &art,
+            &Faces::default(),
+            r,
+            &relation,
+            false,
+            false,
+        );
         (0..45)
             .find(|&x| frame.pixel(x, 8) == Some(LABEL))
             .expect("the number is drawn")
     };
     assert_eq!(number(digit_font(0)), 22);
     assert_eq!(number(digit_font(6)), 21);
+}
+
+#[test]
+fn a_relationship_entrys_numbers_take_the_four_state_text_colours() {
+    // 0x5284a2..0x5284ca: pressed (its balloon open) cyan, else hovered
+    // white, else the labels' colour.
+    let mut art = Art::default();
+    art.insert_font(RELATION_FONT, crate::font::tests::digit_font(0));
+    let relation = Relation {
+        guid: 7,
+        id: 1,
+        daily: 7,
+        ..Relation::default()
+    };
+    let drawn = |lit, open| {
+        let mut frame = Frame::new(60, 120, [0; 3]);
+        let r = Rect::new(0, 10, 45, 90);
+        draw_relation(&mut frame, &art, &Faces::default(), r, &relation, lit, open);
+        [
+            LABEL,
+            crate::dialog::BUTTON_HOVER,
+            crate::dialog::BUTTON_SELECTED,
+        ]
+        .into_iter()
+        .filter(|&c| (0..45).any(|x| frame.pixel(x, 8) == Some(c)))
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(drawn(false, false), [LABEL]);
+    assert_eq!(drawn(true, false), [crate::dialog::BUTTON_HOVER]);
+    assert_eq!(drawn(true, true), [crate::dialog::BUTTON_SELECTED]);
+}
+
+#[test]
+fn a_drawn_relationship_entry_is_pressed_while_its_balloon_is_open() {
+    let mut art = Art::default();
+    art.insert_font(RELATION_FONT, crate::font::tests::digit_font(0));
+    let rect = Rect::new(0, 10, 45, 90);
+    let person = |guid: u32| Relation {
+        guid,
+        id: 1,
+        daily: 7,
+        ..Relation::default()
+    };
+    // Slot 0 shows guid 7; the balloon, if any, shows `balloon`.
+    let colour = |lit, balloon: Option<u32>| {
+        let mut items = vec![Item {
+            rect,
+            kind: Kind::Relation {
+                relation: person(7),
+                lit,
+            },
+            command: Some(Command::Help(Help::Relation(0))),
+        }];
+        if let Some(guid) = balloon {
+            items.push(Item {
+                rect: Rect::new(0, 0, 0, 0),
+                kind: Kind::RelationHelp {
+                    relation: person(guid),
+                    owner: Rect::new(0, 0, 0, 0),
+                },
+                command: None,
+            });
+        }
+        let mut frame = Frame::new(60, 120, [0; 3]);
+        let controls = Controls {
+            help: balloon.map(|_| Help::Relation(0)),
+            ..Controls::default()
+        };
+        draw(&mut frame, &art, &Faces::default(), &items, &controls);
+        (0..45).find_map(|x| frame.pixel(x, 8).filter(|&c| c != rgb565(NUMBER_BACK)))
+    };
+    let (hover, open) = (crate::dialog::BUTTON_HOVER, crate::dialog::BUTTON_SELECTED);
+    assert_eq!(colour(true, Some(7)), Some(open));
+    // The same once `fit` has laid the balloon out.
+    let mut fitted = vec![Item {
+        rect,
+        kind: Kind::Relation {
+            relation: person(7),
+            lit: true,
+        },
+        command: Some(Command::Help(Help::Relation(0))),
+    }];
+    let mut laid = crate::balloon::lay_out(&art, &crate::balloon::Text::default(), rect);
+    laid.relation = Some(7);
+    fitted.push(Item {
+        rect: laid.rect,
+        kind: Kind::Balloon(laid),
+        command: None,
+    });
+    let mut frame = Frame::new(60, 120, [0; 3]);
+    draw(
+        &mut frame,
+        &art,
+        &Faces::default(),
+        &fitted,
+        &Controls::default(),
+    );
+    assert!((0..45).any(|x| frame.pixel(x, 8) == Some(open)));
+    // The balloon kept another person after slot 0 moved (a resize):
+    // the hovered entry is only hovered.
+    assert_eq!(colour(true, Some(8)), Some(hover));
+    assert_eq!(colour(true, None), Some(hover));
+    assert_eq!(colour(false, Some(7)), Some(LABEL));
 }
 
 #[test]
@@ -410,6 +521,7 @@ fn a_relationship_entry_follows_the_originals_edges() {
             r,
             &relation(0, lifetime),
             false,
+            false,
         );
         let x = 10 + (45 - cell as i32) / 2;
         assert_eq!(
@@ -430,6 +542,7 @@ fn a_relationship_entry_follows_the_originals_edges() {
         r,
         &relation(-97, 100),
         false,
+        false,
     );
     let (green, red) = relation_colors(100, false);
     assert_eq!(frame.pixel(11, 10), Some([0; 3]));
@@ -442,7 +555,7 @@ fn a_relationship_entry_follows_the_originals_edges() {
     let mut art = Art::default();
     art.insert(id::RED_HEART, solid(9, 9, [2, 2, 2]));
     let mut frame = Frame::new(80, 120, [0; 3]);
-    draw_relation(&mut frame, &art, &faces, r, &relation(0, 0), false);
+    draw_relation(&mut frame, &art, &faces, r, &relation(0, 0), false, false);
     assert_eq!(frame.pixel(23, 18), Some([0; 3]));
     assert_eq!(frame.pixel(24, 18), Some([2; 3]));
 }
@@ -468,7 +581,7 @@ fn a_relationship_entry_shows_the_face_numbers_bars_and_icons() {
     let r = Rect::new(10, 10, 45, 90);
     let draw = |relation: &Relation, art: &Art| {
         let mut frame = Frame::new(80, 120, [0; 3]);
-        draw_relation(&mut frame, art, &faces, r, relation, false);
+        draw_relation(&mut frame, art, &faces, r, relation, false, false);
         frame
     };
     let mut relation = Relation {
@@ -530,6 +643,7 @@ fn a_relationship_entry_shows_the_face_numbers_bars_and_icons() {
             Rect::new(at, at, 45, 90),
             &relation,
             true,
+            false,
         );
     }
 }

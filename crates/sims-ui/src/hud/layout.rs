@@ -688,7 +688,8 @@ pub fn fit(items: &mut [Item], art: &Art, texts: &Texts, faces: &Faces) {
                     relation.sign,
                     faces.bio(relation.guid).unwrap_or_default(),
                 ) {
-                    let laid = balloon::lay_out(art, &text, *owner);
+                    let mut laid = balloon::lay_out(art, &text, *owner);
+                    laid.relation = Some(relation.guid);
                     item.rect = laid.rect;
                     item.kind = Kind::Balloon(laid);
                 }

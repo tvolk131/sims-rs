@@ -178,6 +178,13 @@ fn relationships_card_balloon_toggles_switches_lights_card_and_dismisses_on_filt
         })
         .expect("relation balloon laid out");
     assert_eq!(balloon.title, "TCrush");
+    // The fitted balloon keeps its person, which presses their entry.
+    let card0_guid = items.iter().find_map(|i| match &i.kind {
+        Kind::Relation { relation, .. } if i.rect == card0 => Some(relation.guid),
+        _ => None,
+    });
+    assert_eq!(balloon.relation, card0_guid);
+    assert!(card0_guid.is_some());
     assert!(
         balloon
             .lines

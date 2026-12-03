@@ -218,15 +218,8 @@ pub(super) fn speech_template_picture(
     })
     .and_then(|picture| {
         let (surface, x, y) = preview::draw_on_surface(&picture, SPEECH_TEMPLATE_COLOUR);
-        let words: Vec<u16> = surface
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|p| preview::pack565([p[0], p[1], p[2]]))
-            .collect();
         let (w, h) = (picture.width as i64, picture.height as i64);
-        let (rect, scale) = preview::fit(x, y, w, h, target as i64)?;
-        preview::resample(&words, preview::SURFACE, rect, scale)
+        preview::shrink_into_cell(&surface, [x, y, w, h], target as i64)
     });
     if let Some((cell, out_w, out_h)) = shrunk {
         for y in 0..out_h.min(target) {

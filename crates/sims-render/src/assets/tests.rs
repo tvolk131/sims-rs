@@ -1099,6 +1099,24 @@ fn a_shrunk_picture_filters_down_its_columns_and_mirrors_at_the_edge() {
 }
 
 #[test]
+fn a_shrink_refuses_coordinates_past_32_bits() {
+    let surface = vec![255u8; 200 * 200 * 4];
+    assert!(super::shrink_into_cell(&surface, [50, 50, 20, 20], 37).is_some());
+    for rect in [
+        [i64::MAX, 0, 1, 1],
+        [0, i64::MIN, 1, 1],
+        [0, 0, i64::MAX, 1],
+        [0, 0, 1, 1 << 40],
+    ] {
+        assert!(
+            super::shrink_into_cell(&surface, rect, 37).is_none(),
+            "{rect:?}"
+        );
+    }
+    assert!(super::shrink_into_cell(&surface, [50, 50, 20, 20], i64::MAX).is_none());
+}
+
+#[test]
 fn a_shrink_can_come_out_a_pixel_past_its_target() {
     // 0x4e5aee's scale is 32 / 150 as a single-precision float, a little
     // over 32 / 150, and 0x4ba79c takes the ceiling of 150 times it: 33.

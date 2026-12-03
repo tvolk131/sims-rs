@@ -247,7 +247,14 @@ impl Depth {
     /// drawn from screen row `first` down: the ground's depth there, 65
     /// farther, then following the ground table row by row (the old
     /// prototype's `sprite_depth` in
-    /// `legacy/.../paint/row/placement.rs`). **Unverified** above level 1.
+    /// `legacy/.../paint/row/placement.rs`). This is the floor draw
+    /// 0x4c811f from the floor pass 0x4aee4c (0x4af785): the base is
+    /// (level less 1) times the owner's level word ([owner+0x24−zoom],
+    /// −967) plus the ground's depth plus 0x41 (0x4c82ef..0x4c833e), then
+    /// row by row (0x4c8225..0x4c8248, 0x4c8345..0x4c8351); `first` is the
+    /// tile's top from 0x4b3c88, the floor's height included
+    /// (0x4af74e..0x4af763). 0x4c9e38 places on level 1 (0x4c9e5f) the
+    /// same way.
     pub fn floor(&self, top: [i32; 2], height: i32, level: i32, first: i32, y: i32) -> i32 {
         let (base, first_row) = self.floor_base(top, height, level, first);
         self.floor_row(base, first_row, y)
@@ -334,12 +341,16 @@ impl Depth {
     /// terrain steps (a step is 16 near-zoom pixels), held to the curve's
     /// span as `anchor` holds it.
     ///
-    /// The original keeps people out of the lot's depth buffer: a dump
-    /// with Sims on screen shows them in the colour buffer only, over a
-    /// depth buffer without them (and without the bench they sit on). How
-    /// it gives their meshes a depth to test against that buffer is
-    /// **unverified**; this places them in the same space as everything
-    /// else.
+    /// A dump with Sims on screen shows them in the colour buffer only,
+    /// over a depth buffer without them. Their meshes test against it
+    /// through the orthographic projection 0x49b8c4 (near 0 at 0x49b506,
+    /// far 347.2285, the eye 12.5 short at 0x6682f4), depth scaled to
+    /// 65535 (0x49b56d) over the range 0..1 (0x5ce2ae), which this is on
+    /// level 1.
+    ///
+    /// **Kept:** above level 1 the original offsets the model
+    /// (0x5922d2..0x592394), about −993 a floor, where `level` here adds
+    /// the lot's −967; the only caller places people on level 1.
     pub fn point(&self, [x, y]: [f32; 2], elevation: f32, level: i32) -> f32 {
         let rows = f64::from(x + y) * f64::from(4i32 << self.zoom) / 16.0;
         let top = f64::from(SCALE - 12.5);
@@ -357,8 +368,15 @@ impl Depth {
     /// each level above the first adding its own depth offset. Gives the
     /// point's fine view position (sixteenths of a tile, unrounded) and
     /// its height above `level`'s floor at terrain height 0, in pixels of
-    /// this zoom. The original unprojects through its inverse view matrix
-    /// instead; that the two agree to the rounding is **unverified**.
+    /// this zoom. The original builds (x, y, depth, 1) (0x4a98b3..0x4a98d8)
+    /// and multiplies it by the inverse view matrix (0x49b5e0,
+    /// [view+0x54]+0xa8, 0x4a98db..0x4a9900): the same affine map on
+    /// level 1.
+    ///
+    /// **Kept** (sims-game's pick): on level 2 the original classifies by
+    /// the height against 9.300511 (0x4b07b3), takes 8/3 fine off
+    /// (0x4a990a), and falls back to its geometric path where the level
+    /// is not the view's (0x4a99b1, 0x4a99f9).
     pub fn unproject(
         &self,
         camera: &Camera,

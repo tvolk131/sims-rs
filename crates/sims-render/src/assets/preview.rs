@@ -2,12 +2,10 @@
 //! 0x4ba778) the speech balloon's object picture is made with (0x4e5cff).
 //!
 //! `sims-ui`'s thumbnail (`crates/sims-ui/src/thumbnail.rs`:
-//! `render_object_zoom`, `rendered`, `fit`, `area_sample`) is a twin of
-//! the preview with the floor shadow and the pointer's palette as well;
-//! it takes the shrink to be an area average.
-//! `sims-ui` depends on `sims-render`, not the other way, so the pieces
-//! the headline needs are kept here; a later pass can switch the
-//! thumbnail over to them.
+//! `render_object_zoom`, `rendered`) is a twin of the preview with the
+//! floor shadow and the pointer's palette as well. Its shrink is this
+//! one: 0x4e57a6 calls the same 0x4e5aee (at 0x4e5a9f, the cell 37), so
+//! it shrinks through [`shrink_into_cell`].
 //!
 //! The speech picture's preview has no shadow and no pointer palette
 //! (0x4e5e58 passes mode 0, shadow 0), and is drawn on an opaque surface,
@@ -380,8 +378,6 @@ pub(super) fn draw_on_surface(picture: &Image, background: [u8; 3]) -> (Vec<u8>,
 /// (0x4e5bfc..0x4e5c21); the scale is `cell / width`, never above 1, as
 /// a single-precision float (0x4e5c24..0x4e5c59). None when nothing is
 /// left.
-///
-/// Twin of `sims-ui`'s `fit`, whose cell is the thumbnail's 37.
 pub(super) fn fit(x: i64, y: i64, w: i64, h: i64, cell: i64) -> Option<([i64; 4], f32)> {
     let [mut left, mut top, mut right, mut bottom] = [x, y, x + w, y + h];
     let grow = |low: &mut i64, high: &mut i64| {
@@ -418,6 +414,39 @@ pub(super) fn fit(x: i64, y: i64, w: i64, h: i64, cell: i64) -> Option<([i64; 4]
     }
     let scale = (cell as f64 / (right - left) as f64).min(1.0) as f32;
     Some(([left, top, right, bottom], scale))
+}
+
+/// 0x4e5aee's shrink of a picture `w` by `h` drawn at `(x, y)` on the
+/// 200 by 200 RGBA `surface` into a `cell` wide target: each pixel taken
+/// as its 5-6-5 word ([`pack565`]), as the original's 16-bit surface
+/// holds it, the rect and scale [`fit`] gives, then [`resample`]. The
+/// speech picture (0x4e5cff, cell 16 or 32) and `sims-ui`'s rendered
+/// thumbnail (0x4e57a6, cell 37) both shrink this way. The words and the
+/// output's width and height, which can be a pixel past `cell` (the
+/// output side is a ceiling); None when nothing is left or `surface` is
+/// not 200 by 200.
+pub fn shrink_into_cell(
+    surface: &[u8],
+    [x, y, w, h]: [i64; 4],
+    cell: i64,
+) -> Option<(Vec<u16>, usize, usize)> {
+    // Past i32 the original's own words would have wrapped; refusing
+    // them keeps `fit`'s sums in range.
+    if surface.len() != (SURFACE * SURFACE * 4) as usize
+        || [x, y, w, h, cell]
+            .iter()
+            .any(|&v| i32::try_from(v).is_err())
+    {
+        return None;
+    }
+    let words: Vec<u16> = surface
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| pack565([p[0], p[1], p[2]]))
+        .collect();
+    let (rect, scale) = fit(x, y, w, h, cell)?;
+    resample(&words, SURFACE, rect, scale)
 }
 
 /// A 5-6-5 word as the resampler reads it (0x438ef6): each channel's bits

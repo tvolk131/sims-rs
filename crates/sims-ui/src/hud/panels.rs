@@ -26,8 +26,16 @@ const TRAITS_PITCH: i32 = 18;
 ///
 /// The height compared is the row under an "A" (0x60b927).
 ///
-/// **Unverified:** the labels' color (the needs' is taken) and their
-/// alignment (right, against the bar).
+/// Each label is a text gadget (0x520b18) made with 4 states
+/// (0x520f8b..0x520f91), right aligned (align 2, 0x5213c5) in a box the
+/// widest label's measure (0x60b7e2, [`Font::box_width`]) plus 3 wide,
+/// drawn in the 4-state text table's normal colour (0x4ff509..0x4ff538:
+/// 0xc679, 0x521375).
+///
+/// **Kept:** the hovered label's white and the pressed one's cyan
+/// (0x5e3b40, 0x521248), which the HUD's pointer state does not reach
+/// here; the 3 pixels higher the labels go in language 0x13
+/// (0x5213aa..0x5213b9).
 pub(super) fn draw_personality(
     frame: &mut Frame,
     art: &Art,
@@ -44,7 +52,7 @@ pub(super) fn draw_personality(
     };
     let size = |image: &Image| [image.width, image.height].map(|v| i32::try_from(v).unwrap_or(0));
     let ([empty_w, empty_h], [full_w, full_h]) = (size(empty), size(full));
-    let widest = TRAITS.iter().map(|t| font.width(t)).max().unwrap_or(0);
+    let widest = TRAITS.iter().map(|t| font.box_width(t)).max().unwrap_or(0);
     let label = widest.saturating_add(3);
     let bar_x = label.saturating_add(3);
     let width = bar_x.saturating_add(empty_w).saturating_add(3);
@@ -62,7 +70,7 @@ pub(super) fn draw_personality(
     let names = if pet { &PET_TRAITS } else { &TRAITS };
     for (n, (name, value)) in names.iter().zip(values).enumerate() {
         let top = panel.y.saturating_add(TRAITS_TOP + TRAITS_PITCH * n as i32);
-        let x = left.saturating_add(label.saturating_sub(font.width(name)));
+        let x = left.saturating_add(label.saturating_sub(font.box_width(name)));
         font.draw(frame, name, [x, top.saturating_add(text_y)], LABEL);
         let at = [left.saturating_add(bar_x), top.saturating_add(bar_y)];
         frame.draw_all(empty, at);
@@ -96,8 +104,11 @@ pub(super) const ZODIAC_FONT: u8 = 12;
 /// The personality panel's sign of the zodiac (0x51cd11..0x51cdfe): a
 /// text box sized to the name and the font's line, 5 from the panel's
 /// left and 5 above its bottom, the name centred in it as a text box's
-/// is ([`text_box_y`]). **Unverified:** the color (the labels' is
-/// taken).
+/// is ([`text_box_y`]). The box is made at 0x519dd7..0x519e65 with 4
+/// states (0x519e44..0x519e51) and no table of its own, so it draws in
+/// the 4-state text colours' normal 0xc679 (0x5e3ed0..0x5e3ee5),
+/// centred in a box the name's measure wide (0x51cd7f..0x51cdcc).
+/// **Kept:** the hovered white (0x5e3b40).
 pub(super) fn draw_zodiac(frame: &mut Frame, art: &Art, panel: Rect, sign: u8) {
     let Some(font) = art.font(ZODIAC_FONT) else {
         return;
@@ -619,7 +630,9 @@ const FACT_SIZE: [i32; 2] = [80, 16];
 /// inks, as the original's text boxes are (0x5e3f42..0x5e3f78), and
 /// placed by the font's measure ([`Font::box_width`]).
 ///
-/// **Unverified:** the labels' color (the needs labels' is taken).
+/// The labels are base text boxes, right aligned (align 2, 0x52e03f)
+/// with 4 states (0x52e044..0x52e04d), in the 4-state normal colour
+/// 0xc679. **Kept:** the hovered white (0x5e3b40).
 pub(super) fn draw_house(frame: &mut Frame, art: &Art, panel: Rect, house: &House) {
     let (Some(font), Some(empty), Some(full)) = (
         art.font(HOUSE_FONT),

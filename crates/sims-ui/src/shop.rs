@@ -883,44 +883,62 @@ impl ShopPickerDialog {
         }
     }
 
-    /// The native choice dialogs' geometry (`0x5092b2..0x5097c4`): the
-    /// title, a 200 by 300 3D view centred in the area between the title
-    /// and the buttons, an 18 by 34 arrow 9 pixels outside each side of it,
-    /// centred on it, and OK then Cancel along the bottom, 9 pixels in.
+    /// The native choice dialogs' geometry (`0x5092b2..0x5097c4`), in a
+    /// window 300 by 400 (the Dialog primitive's clothing and charm
+    /// windows, 0x4417c6..0x441908 and 0x4419b9..0x441aed), centred on
+    /// the screen with halves truncated (0x44189a..0x4418b1). The layout
+    /// reads the frame's border (+0x130), which is set only after it
+    /// (0x509818, 0x537302), so every margin counts from the window's own
+    /// edges, and the frame (`PopupInfoTiles`, 0x53745d) covers the whole
+    /// window:
     ///
-    /// **Unverified:** the dialog's own size and its frame's border, which
-    /// the original takes from the window it opens in; here the area is
-    /// just big enough for the view and arrows.
+    /// - the title centred across the window, 9 from its top
+    ///   (0x5093e9..0x509438);
+    /// - OK and Cancel 9 above its bottom, splitting the width left over
+    ///   into three equal gaps: OK one gap in, Cancel one gap after OK
+    ///   (0x509454..0x509502). A standard button is at least 100 wide
+    ///   (0x5e7e13) and a `WinBtn` cell (33) high;
+    /// - the area between 9 in from each side, from the title's height
+    ///   plus 18 to 18 above the buttons (0x509507..0x5095a0), with the
+    ///   200 by 300 3D view centred in it and an 18 by 34 arrow 9 pixels
+    ///   outside each side of the view, centred on it (0x5096d1..0x5097c4).
+    ///
+    /// **Kept:** the title's height is its measured text plus 5 (0x50923e)
+    /// and a long title or pair of labels widens the window (0x509320..
+    /// 0x5093dc, 0x536e5d..0x536ea0); this layout has no fonts, so it
+    /// takes a 20-pixel title and 100-wide buttons, which the shipped
+    /// labels fit. The pet dialog's window is 300 by 300 with its own
+    /// layout (0x441c0f..0x441d29, 0x521911); it takes this one.
     fn choice_layout(fw: i32, fh: i32) -> ShopLayout {
         let [view_w, view_h] = CHOICE_VIEW.map(|v| v as i32);
         let (arrow_w, arrow_h) = (18, 34);
         let inset = 9;
-        let pad = 16;
+        let (width, height) = (300, 400);
         let title_h = 20;
-        let footer_h = 30;
-        // Title, then 18 above the view area (`[ebp-0x20]`), and 18 above
-        // the buttons below it (`[ebp-0x18]`).
-        let width = view_w + 2 * (arrow_w + 2 * inset) + 2 * pad;
-        let height = 12 + title_h + 18 + view_h + 18 + footer_h + 14;
+        let (btn_w, btn_h) = (100, 33);
         let dialog = Rect::new(
             ((fw - width) / 2).max(0),
             ((fh - height) / 2).max(0),
             width,
             height,
         );
-        let inner_x = dialog.x + pad;
-        let inner_w = dialog.width - 2 * pad;
-        let title_bar = Rect::new(inner_x, dialog.y + 12, inner_w, title_h);
-        let top = title_bar.y + title_h + 18;
-        let view = Rect::new(dialog.x + (dialog.width - view_w) / 2, top, view_w, view_h);
+        let title_bar = Rect::new(dialog.x, dialog.y + inset, width, title_h);
+        let top = dialog.y + title_h + 18;
+        let footer_y = dialog.y + height - btn_h - inset;
+        let bottom = dialog.y + height - btn_h - 18;
+        let view = Rect::new(
+            dialog.x + (width - view_w) / 2,
+            top + (bottom - top - view_h) / 2,
+            view_w,
+            view_h,
+        );
         let arrow_y = view.y + (view_h - arrow_h) / 2;
         let previous_btn = Rect::new(view.x - inset - arrow_w, arrow_y, arrow_w, arrow_h);
         let next_btn = Rect::new(view.x + view_w + inset, arrow_y, arrow_w, arrow_h);
-        let footer_y = view.y + view_h + 18;
-        let gap = 15;
-        let btn_w = ((inner_w - gap) / 2).max(48);
-        let buy_btn = Rect::new(inner_x, footer_y, btn_w, footer_h);
-        let cancel_btn = Rect::new(inner_x + btn_w + gap, footer_y, btn_w, footer_h);
+        let gap = (width - 2 * btn_w) / 3;
+        let buy_btn = Rect::new(dialog.x + gap, footer_y, btn_w, btn_h);
+        let cancel_btn = Rect::new(dialog.x + btn_w + 2 * gap, footer_y, btn_w, btn_h);
+        let inner_x = dialog.x + inset;
         let none = Rect::new(inner_x, footer_y, 0, 0);
         ShopLayout {
             dialog,

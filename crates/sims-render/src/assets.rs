@@ -49,6 +49,7 @@ use decode::{
 };
 pub use decode::{definition_shadow_code, slot_height};
 pub use floors_and_pools::shadow_mask_in;
+pub use preview::shrink_into_cell;
 
 /// Maximum number of raw object `Iff` byte buffers retained simultaneously in
 /// [`Assets::files`]. Active lot objects typically span 30–60 IFFs, so a cap of
@@ -281,7 +282,9 @@ pub struct Assets {
 /// start-up code does (0x4140b2..0x4140d8 → 0x4b9100), reading no more
 /// than [`GLOBAL_PALETTE_READ`] bytes of it (see
 /// [`global_palette_from_bytes`]). None when it is missing or unreadable.
-fn read_global_palette(install: &Install) -> Option<Arc<Palette>> {
+/// `sims-ui`'s thumbnails read it too: their `SPR#` sprites go through
+/// the same sprite cache (0x4c8e0d).
+pub fn read_global_palette(install: &Install) -> Option<Arc<Palette>> {
     use std::io::Read as _;
     let path = install.file("GameData/GlobalCLUT.pal").ok()?;
     let mut bytes = Vec::new();
