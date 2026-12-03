@@ -486,7 +486,13 @@ impl Hud {
         let view = match command {
             Command::Camera(Camera::ZoomIn) => Some(ViewCommand::ZoomIn),
             Command::Camera(Camera::ZoomOut) => Some(ViewCommand::ZoomOut),
-            // Which way the original turns for each is unverified.
+            // The control panel's handler (0x53a2c3) turns the view by the
+            // button pressed. The button at [panel+0xd8] (x 9, y 127,
+            // 0x537c3d; kRotRight) adds 1 to the rotation (0x53a369 →
+            // 0x4cedac: inc, and 3). The one at [panel+0xdc] (x 43,
+            // 0x537c52) takes 1 off (0x53a383 → 0x4ced90). `Rotate(true)`
+            // is +1 here, as `sims_game`'s `Move::Rotate(true)` and
+            // Shift+Right (0x4d1600..0x4d1634 → 0x4cedac) are.
             Command::Camera(Camera::RotateRight) => Some(ViewCommand::Rotate(true)),
             Command::Camera(Camera::RotateLeft) => Some(ViewCommand::Rotate(false)),
             Command::Camera(Camera::FloorUp) => Some(ViewCommand::LevelUp),

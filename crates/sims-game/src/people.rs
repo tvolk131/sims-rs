@@ -10,9 +10,24 @@
 //! (`Canvas::id_at`), so a click finds who is shown there
 //! ([`crate::pick`]). People on a level above the camera's are not drawn,
 //! so with the camera on the second floor its floor hides everyone
-//! downstairs, as it hides the rooms there. How the original gives a
-//! person's mesh its depth is **unverified** (see `docs/decisions/`,
-//! "People's meshes go into the lot renderer's canvas").
+//! downstairs, as it hides the rooms there.
+//!
+//! A person's mesh depth is **verified**
+//! (`docs/decisions/20261202-content-and-people-191-followups.md`,
+//! Decision 6). 1.91 draws people through Direct3D into the lot's own
+//! 16-bit depth surface after the lot pass (0x4a9262, people at
+//! 0x5ce76a), with ZFUNC LESSEQUAL (0x5ce959..0x5ce977) and an
+//! orthographic projection (0x49b8c4: near 0, far 347.2285, depth scaled
+//! to 65535). So a vertex's depth is 65535 × z_view / far, which is
+//! `Depth::point` on level 1. Above level 1 the model is moved by its
+//! level's offset (0x5922d2..0x592394) before it is projected
+//! (`sims_people`'s `person_depth`). Two points are still open. Opaque
+//! materials set ZWRITEENABLE to 1 (0x5d3ac6) and alpha-blended ones to 0
+//! (0x5d3aa1), yet the depth dump `Depth::point` cites shows no people in
+//! the depth buffer. The port keeps people out of the lot's depth (the
+//! sprite pick reads the lot's depth alone, [`crate::pick`]), and only
+//! the canvas's own copy takes their depth. The driver's conversion to
+//! 16 bits lies outside the executable.
 
 use sims_formats::bitmap::Image;
 use sims_people::pie_head::{HeadPose, Look};

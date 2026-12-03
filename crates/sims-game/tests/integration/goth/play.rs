@@ -314,7 +314,9 @@ fn the_ambience_follows_the_outdoor_share_of_the_screen() {
             views.push(game.ambience_view());
         }
     }
-    // The original's values are **unverified**.
+    // The walk is the original's (0x570c3e, `sims_audio::ambience::view`),
+    // but these views' values have not been compared with a capture of
+    // the original's, so this checks only how they order.
     // Zoomed in on the house, less of the screen is outdoors.
     assert!(views.iter().all(|v| (0..=100).contains(v)), "{views:?}");
     assert!(

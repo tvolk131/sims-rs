@@ -476,9 +476,12 @@ fn the_recorded_talk_order_replayed_in_the_window_matches_the_recording() {
     assert_eq!(action(&p.active), talking(2, 12));
     assert!(p.queue.is_empty());
     // Everyone's room is counted again in the frame after 520. There the
-    // original's still pointer also lists a pie, most likely the
-    // salesman's (unverified; Mortimer's word 50 goes to 1 at 521); ours
-    // lists nothing.
+    // original's still pointer also lists a pie: the selected Sim's word
+    // 50 goes to 1 at 521. Ours lists nothing. Which object's pie it was is
+    // not recorded: this capture has no watch on word 50, so no registers
+    // at the entry check (0x458319), and its pages hold no globals. It is
+    // most likely the salesman's or the plumb bob's. The snack capture's
+    // listing under a still pointer was the bob's (below).
     run_to(&mut game, &schedule, 520);
     for id in [alexander, bella, mortimer, salesman] {
         assert_eq!(room(&game, id), 0x429a_aaab, "{id}");
@@ -717,9 +720,12 @@ fn the_recorded_snack_order_with_bob_shots_replayed_in_the_window_matches_the_re
     assert_eq!(room(&game, mortimer), 0x429a_aaab);
     run_to(&mut game, &schedule, 524);
     assert_eq!(room(&game, mortimer), 0x4234_0000);
-    // After 643 the original listed a pie under the still pointer, most
-    // likely the plumb bob's (unverified): Mortimer's word 50 goes to 1
-    // at 644. Ours lists nothing.
+    // After 643 the original listed the plumb bob's pie (object 383)
+    // under the still pointer, and the selected Sim's word 50 goes to 1
+    // at 644. The recording's word-50 watch catches each entry check at
+    // 643 (0x458319, the write at 0x458387): its ebx, the check's target
+    // (`[args+8]`, 0x45832b), is object 383's address in that update's
+    // full state. Ours lists nothing.
     run_to(&mut game, &schedule, 800);
     assert_eq!(game.caught(), 0, "{:?}", game.errors());
 }
