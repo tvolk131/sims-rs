@@ -288,7 +288,9 @@ impl People {
                     .get(&person_id)
                     .and_then(|o| cast.rows_of(world, o.guid).ok())
             {
-                let points = attach::attach(&body.skeleton, &cached.bones, &rows);
+                // The skin's matrix places them, scale and all (0x59638f).
+                let points = attach::attach(&body.skeleton, &cached.bones, &rows)
+                    .scaled(cached.root.translation, cached.scale);
                 // What they hold goes first (`0x459e45`..`0x45a027`).
                 target.set_id(None);
                 held(person_id, &points, target);
