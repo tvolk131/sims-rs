@@ -60,44 +60,51 @@ impl Lot {
     }
 
     /// Whether existing lot object `id` (or its multi-tile group) can be
-    /// picked up with the Buy Mode Hand Tool (`0x4352e8` / `0x422fdc`).
+    /// picked up with the Buy Mode Hand Tool (`0x4352e8` / `0x422fc9`).
     pub fn can_pick_up(&self, id: u16) -> Result<bool, OrderError> {
+        Ok(self.pick_up_check(id)?.is_ok())
+    }
+
+    /// Why the Buy Mode Hand Tool refuses to pick up existing lot object
+    /// `id` (or its multi-tile group), with the code 1.91 leaves in
+    /// `0x6e4acc` ([`Interpreter::pick_up_check`]).
+    pub fn pick_up_check(&self, id: u16) -> Result<Result<(), BuyRefusal>, OrderError> {
         self.ready()?;
-        let interpreter = Interpreter {
-            floor_categories: Some(self.architecture_prices.floor_categories()),
-            view_rotation: self.view_rotation,
-            view_centre: self.view_centre,
-            // The lockstep interpreter never has the cheat on.
-            move_objects: self.coop.is_none() && self.move_objects,
-            nonzero_low_pointer_checks: (self.coop.is_none()
-                && !self.nonzero_low_pointer_checks.is_empty())
-            .then_some(&self.nonzero_low_pointer_checks),
-            live_pip: self.coop.is_some() || self.live_pip,
-            ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
-        };
-        interpreter
-            .can_pick_up(&self.world, id)
+        self.permission_interpreter()
+            .pick_up_check(&self.world, id)
             .map_err(OrderError::Refused)
     }
 
     /// Whether existing lot object `id` (or its multi-tile group) can be sold
-    /// or deleted in Buy Mode (`0x435440` / `0x423135`).
+    /// or deleted in Buy Mode (`0x435440` / `0x423122`).
     pub fn can_delete(&self, id: u16) -> Result<bool, OrderError> {
+        Ok(self.delete_check(id)?.is_ok())
+    }
+
+    /// Why Buy Mode refuses to sell or delete existing lot object `id` (or
+    /// its multi-tile group), with the code 1.91 leaves in `0x6e4acc`
+    /// ([`Interpreter::delete_check`]).
+    pub fn delete_check(&self, id: u16) -> Result<Result<(), BuyRefusal>, OrderError> {
         self.ready()?;
-        let interpreter = Interpreter {
+        self.permission_interpreter()
+            .delete_check(&self.world, id)
+            .map_err(OrderError::Refused)
+    }
+
+    /// The interpreter the pickup and delete checks run on.
+    fn permission_interpreter(&self) -> Interpreter<'_> {
+        Interpreter {
             floor_categories: Some(self.architecture_prices.floor_categories()),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
+            // The lockstep interpreter never has the bypass flag on.
             move_objects: self.coop.is_none() && self.move_objects,
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
             live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
-        };
-        interpreter
-            .can_delete(&self.world, id)
-            .map_err(OrderError::Refused)
+        }
     }
 
     /// Resale/depreciation value of `id` (`0x43219a`: lead `data[41]`, halved

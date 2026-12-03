@@ -807,6 +807,93 @@ fn selecting_a_sim_with_a_date_puts_the_second_indicator_on_the_date() {
 }
 
 #[test]
+fn the_date_indicator_goes_onto_a_date_only_when_its_record_2_has_flag_2() {
+    // 0x446a4a..0x446a7f: the date's record 2 is taken by its fixed place
+    // whatever container slots its definition has of its own, and without
+    // flag 2 (0x446a6e) nothing is let go or put: the second indicator
+    // stays off the lot. Both the selected Sim and its date are of the
+    // Sim's type, so the first indicator follows the same flag (0x44678d).
+    let select = |containers: &[i32]| {
+        let mut fx = lot_with_person();
+        resident(&mut fx, DATE, [3, 2]);
+        sims_with_containers(&mut fx, 77, containers);
+        asking(&mut fx, |i, world| i.announce_house(world).unwrap());
+        let [first, second] = fx.world.indicators;
+        date_word(&mut fx, PERSON, -(DATE as i16));
+        let ((), _) = asking(&mut fx, |i, world| i.select(world, Some(PERSON)).unwrap());
+        let on = |id: u16, indicator: u16| {
+            let held = fx.world.objects[&id].slots[2].object == indicator as i16;
+            let marker = &fx.world.objects[&indicator];
+            assert_eq!(held, (marker.data[2], marker.data[3]) == (id as i16, 1));
+            held
+        };
+        (on(PERSON, first), on(DATE, second))
+    };
+    assert_eq!(select(&[]), (true, true));
+    assert_eq!(select(&[2]), (false, false));
+    assert_eq!(select(&[0, 0]), (false, false));
+    assert_eq!(select(&[0, 2]), (true, true));
+    assert_eq!(select(&[0, 6, 0]), (true, true));
+}
+
+#[test]
+fn a_date_indicator_on_the_date_leaves_before_its_record_2_flag_is_asked() {
+    // 0x4469b2 then 0x446a7f: the second indicator, already on the date's
+    // head with nobody selected, leaves the lot first; with record 2's flag
+    // 2 clear it is not put back.
+    let mut fx = lot_with_person();
+    resident(&mut fx, DATE, [3, 2]);
+    asking(&mut fx, |i, world| i.announce_house(world).unwrap());
+    let second = fx.world.indicators[1];
+    // The second indicator in the date's record 2, linked as a put leaves
+    // it: data words 2 and 3 its container and slot, 26 and 14 the link.
+    let at = fx.world.objects[&DATE].position;
+    let marker = fx.world.objects.get_mut(&second).unwrap();
+    marker.position = at;
+    (marker.data[2], marker.data[3]) = (DATE as i16, 1);
+    (marker.data[26], marker.data[14]) = (DATE as i16, 2);
+    fx.world.objects.get_mut(&DATE).unwrap().slots[2].object = second as i16;
+    sims_with_containers(&mut fx, 77, &[2]);
+    date_word(&mut fx, PERSON, -(DATE as i16));
+    assert_eq!(selected(&fx.world), None);
+    assert_eq!(fx.world.objects[&DATE].slots[2].object, second as i16);
+    let ((), calls) = asking(&mut fx, |i, world| i.select(world, Some(PERSON)).unwrap());
+    assert!(calls.contains(&(second, 10)), "{calls:?}");
+    assert_eq!(fx.world.objects[&DATE].slots[2].object, 0);
+    let marker = &fx.world.objects[&second];
+    assert_eq!((marker.data[2], marker.data[3]), (0, -1));
+    assert_eq!(marker.position[..2], [-16, -16]);
+}
+
+#[test]
+fn selecting_a_sim_without_record_2_faults_only_off_the_border() {
+    // 0x446731: on the border tiles nothing is asked of the records; inside
+    // them, two records or fewer leave a null record (0x44676c), whose
+    // flag read (0x446790) faults.
+    let mut fx = lot_with_person();
+    fx.world.objects.get_mut(&PERSON).unwrap().slots.truncate(2);
+    asking(&mut fx, |i, world| i.announce_house(world).unwrap());
+    let (result, _) = asking(&mut fx, |i, world| i.select(world, Some(PERSON)));
+    let fault = result.unwrap_err();
+    assert!(
+        format!("{:?}", fault.trap.kind()).contains("0x44676c"),
+        "{fault:?}"
+    );
+
+    // On the border nothing about record 2 is asked: not even the
+    // definition its flag comes from, which here the catalog lacks.
+    let mut fx = lot_with_person();
+    let sim = fx.world.objects.get_mut(&PERSON).unwrap();
+    sim.slots.truncate(2);
+    sim.position[0] = 8;
+    sim.guid = 0x0BAD_0001;
+    asking(&mut fx, |i, world| i.announce_house(world).unwrap());
+    let (result, _) = asking(&mut fx, |i, world| i.select(world, Some(PERSON)));
+    result.unwrap();
+    assert_eq!(selected(&fx.world), Some(PERSON));
+}
+
+#[test]
 fn writing_a_date_or_fame_queues_an_indicator_refresh() {
     // 0x4538e3: resolving person word 77 or 81 with write intent queues
     // the person, before the write. A date is queued once and only while

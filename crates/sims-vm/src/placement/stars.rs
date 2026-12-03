@@ -147,15 +147,11 @@ impl Interpreter<'_> {
     ///    (its virtual function 0x50 with 1, [`Interpreter::take_off`]).
     /// 2. A person on the lot's border tiles (0x422632: a tile below 1 or
     ///    at the lot's size less 1 or more) stops here.
-    /// 3. The person's slot 1 as scripts count it (record 2) is its head
-    ///    slot, when its definition has no container slots of its own
-    ///    (the person's records, 0x45962b); one with any fails loudly.
-    ///    The head slot has flag 2 (record +0x1c), so the step goes on.
-    /// 4. The object the head slot holds, if any, is let go
-    ///    ([`Interpreter::release_from_head`], 0x4481eb).
-    /// 5. The indicator is put into the head slot with the lot told
-    ///    (virtual function 0x58: the person's position and level, slot 1,
-    ///    last argument 1).
+    /// 3. to 5. As [`Interpreter::put_in_head`] steps 2 to 4: record 2
+    ///    (slot 1 as scripts count it) by its fixed place in the records
+    ///    (0x44766d..0x447685), its flag 2 (0x447688..0x44769c), what it
+    ///    holds let go (0x4476a2..0x4476d2), and the indicator put there
+    ///    (0x447716).
     ///
     /// The rest (0x447719 to 0x4477bb) is drawing: the indicator's sprite
     /// is told the person's draw group and shown.
@@ -176,17 +172,26 @@ impl Interpreter<'_> {
     }
 
     /// Puts `indicator` into the head slot of `id`, as the interface does
-    /// with each of its markers (0x4475d2 for the selected Sim's,
+    /// with each of its markers (0x44664c and 0x4475d2 for the selected Sim's,
     /// 0x446924, 0x4477c8 and 0x447376 for a date's):
     ///
     /// 1. An object on the lot's border tiles (0x422632) stops here.
-    /// 2. Its slot 1 as scripts count it (record 2) is its head slot, when
-    ///    its definition has no container slots of its own (the person's
-    ///    records, 0x45962b); one with any fails loudly. The head slot has
-    ///    flag 2 (record +0x1c), so the step goes on.
-    /// 3. The object the head slot holds, if any, is let go
+    /// 2. Record 2 (slot 1 as scripts count it) is taken by its fixed
+    ///    place, `records + 2 * 0x24`, whatever the records before it are
+    ///    (0x446772, 0x446a4a, 0x4478d6, 0x4473f6, 0x44766d). An object with two
+    ///    records or fewer has none: 1.91 reads through a null record
+    ///    (0x44676c, 0x446a44, 0x4478d0, 0x4473f0, 0x447667), and the port fails
+    ///    loudly.
+    /// 3. Unless record 2 has flag 2 ([`Interpreter::head_slot_flag`],
+    ///    0x446790, 0x446a6e, 0x4478fa, 0x447414, 0x44768b), nothing more happens:
+    ///    no release, no put and no drawing (0x4467a1, 0x446a7f, 0x44790b,
+    ///    0x447425, 0x44769c).
+    ///    A person whose definition has one container slot of its own has
+    ///    its own first record there, without the flag; one with two or
+    ///    more, the second container slot, flagged as its SLOT entry says.
+    /// 4. The object record 2 holds, if any, is let go
     ///    ([`Interpreter::release_from_head`], 0x4481eb).
-    /// 4. The indicator is put into the head slot with the lot told
+    /// 5. The indicator is put into slot 1 (record 2) with the lot told
     ///    (virtual function 0x58: the object's position and level, slot 1,
     ///    last argument 1).
     ///
@@ -208,8 +213,14 @@ impl Interpreter<'_> {
             return Ok(());
         }
         let Some(held) = self.head_slot(world, id)? else {
-            return Err(fail(Trap::invalid(format!("object {id} has no head slot"))));
+            return Err(fail(Trap::invalid(format!(
+                "object {id} has no record 2: 1.91 reads through a null record \
+                 (0x44676c, 0x446a44, 0x4478d0, 0x4473f0, 0x447667)"
+            ))));
         };
+        if !self.head_slot_flag(world, id).map_err(fail)? {
+            return Ok(());
+        }
         if let Some(held) = registered(world, held) {
             self.release_from_head(world, held)?;
         }
@@ -231,7 +242,9 @@ impl Interpreter<'_> {
     /// which the selection asks before it puts the first indicator there
     /// (0x44678d..0x4467a1), and a famous Sim's star marker asks before it
     /// goes there ([`Interpreter::mark_star`]: 0x446d98..0x446dac,
-    /// 0x447094..0x4470a8, 0x447c00..0x447c14). The flags are the
+    /// 0x447094..0x4470a8, 0x447c00..0x447c14), as does each indicator put
+    /// into a head ([`Interpreter::put_in_head`]: 0x446a6e, 0x447414,
+    /// 0x44768b, 0x4478fa). The flags are the
     /// constructor's: a save restores only a record's object ID (0x4344d3),
     /// and the lot does not keep them.
     ///
@@ -267,32 +280,18 @@ impl Interpreter<'_> {
         })
     }
 
-    /// What the head slot of `id` holds (record 2, slot 1 as scripts count
-    /// it): an object ID or 0, or None when `id` has no such record. The
-    /// record is the head slot only when the definition has no container
-    /// slots of its own; one with any fails loudly, since its slot 1 is
-    /// then one of them, whose flags are not read.
+    /// What record 2 of `id` (slot 1 as scripts count it) holds: an
+    /// object ID or 0, or None when `id` has no such record. 1.91 takes the
+    /// record by its fixed place (`records + 2 * 0x24`, 0x446a4a, 0x4478d6,
+    /// 0x44766d) whether or not the definition has container slots of its
+    /// own; whether it is a head slot is its flag 2
+    /// ([`Interpreter::head_slot_flag`]).
     pub(crate) fn head_slot(&self, world: &World, id: u16) -> Result<Option<i16>, Fault> {
-        let fail = |trap| Fault {
+        let object = world.objects.get(&id).ok_or_else(|| Fault {
             object: id,
             at: None,
-            trap,
-        };
-        let object = world.objects.get(&id).ok_or_else(|| fail(missing()))?;
-        let definition = crate::interpreter::object_definition(self.catalog, world, object.guid)
-            .ok_or_else(|| fail(Trap::invalid("object has no definition".into())))?;
-        let own = self
-            .program
-            .slots(definition.resource, definition.chunk)
-            .iter()
-            .filter(|entry| entry.kind == CONTAINER_SLOT)
-            .count();
-        if own != 0 {
-            return Err(fail(Trap::unsupported(format!(
-                "object {id} has {own} container slots of its own: its slot 1 (0x4476a2, and \
-                 for a date 0x446a4a, 0x4478d0) is then one of them, whose flags are not read"
-            ))));
-        }
+            trap: missing(),
+        })?;
         Ok(object.slots.get(2).map(|slot| slot.object))
     }
 

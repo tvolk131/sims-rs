@@ -1171,7 +1171,31 @@ const MARKER: u16 = 60;
 
 /// A selected person made off the lot (Create mode 6), and the marker.
 fn selected_off_the_lot() -> (Fixture, u16) {
+    selected_off_the_lot_owning(&[])
+}
+
+/// [`selected_off_the_lot`] for a person whose definition has container
+/// slots of its own, one SLOT entry per word of `own` (the entry's flags,
+/// [`sims_formats::execution::Slot::unknown`]): the person is made with
+/// record 0, a record for each entry, then its five own (0x431aaf,
+/// 0x45962b).
+fn selected_off_the_lot_owning(own: &[i32]) -> (Fixture, u16) {
     let mut fx = person_widget();
+    if !own.is_empty() {
+        let file = fx.catalog.object(WIDGET).unwrap().resource;
+        fx.words(file)[20] = 77;
+        let entries = own
+            .iter()
+            .map(|&unknown| sims_formats::execution::Slot {
+                kind: 0,
+                unknown,
+                ..crate::snap::slot(0)
+            })
+            .collect();
+        let library = fx.program.libraries.get_mut(&file).unwrap();
+        library.slots.insert(77, entries);
+        library.containers.insert(77, own.len());
+    }
     let before: Vec<u16> = fx.world.objects.keys().copied().collect();
     let [g0, g1, g2, g3] = WIDGET.to_le_bytes();
     assert_eq!(
@@ -1254,22 +1278,56 @@ fn the_selected_sim_lets_an_indicator_or_star_marker_in_its_head_slot_go_first()
 }
 
 #[test]
+fn the_selected_sims_record_two_takes_the_marker_only_with_flag_two() {
+    // 0x44766d..0x44769c: record 2 is taken by its fixed place whatever
+    // container slots the definition has of its own, and without its flag
+    // 2 nothing is let go or put (0x44769c -> 0x4477be).
+    let placed = |own: &[i32]| {
+        let (mut fx, id) = selected_off_the_lot_owning(own);
+        assert_eq!(fx.world.objects[&id].slots.len(), 1 + own.len() + 5);
+        assert_eq!(find(&mut fx, 0, id, 0), Ok(true));
+        assert_eq!(fx.world.objects[&id].position, [24, 24, 1]);
+        let marker = &fx.world.objects[&MARKER];
+        let held = fx.world.objects[&id].slots[2].object;
+        if held == MARKER as i16 {
+            assert_eq!(marker.position, [24, 24, 1]);
+            assert_eq!((marker.data[2], marker.data[3]), (id as i16, 1));
+            true
+        } else {
+            assert_eq!(held, 0);
+            assert_eq!(marker.position, [-16, -16, 1]);
+            false
+        }
+    };
+    // None of its own: record 2 is the person's second, flag 2.
+    assert!(placed(&[]));
+    // One: record 2 is the person's first, flags 0, whatever the entry's.
+    assert!(!placed(&[2]));
+    // Two or more: record 2 is the second entry's, flagged as it says.
+    assert!(placed(&[0, 2]));
+    assert!(!placed(&[2, 0]));
+    assert!(placed(&[0, 6, 0]));
+
+    // Without the flag, what record 2 holds is not let go.
+    let (mut fx, id) = selected_off_the_lot_owning(&[2]);
+    held_in_the_head(&mut fx, id, INDICATOR_GUID);
+    assert_eq!(find(&mut fx, 0, id, 0), Ok(true));
+    assert_eq!(fx.world.objects[&id].slots[2].object, 61);
+    let held = &fx.world.objects[&61];
+    assert_eq!((held.data[2], held.data[3]), (id as i16, 1));
+}
+
+#[test]
 fn what_the_selected_sim_coming_onto_the_lot_does_not_port_fails_loudly() {
-    // A person whose definition has container slots of its own: its slot
-    // 1 (0x4476a2) is then one of them.
+    // A person with no record 2: 1.91 reads through a null record
+    // (0x447667).
     let (mut fx, id) = selected_off_the_lot();
-    let file = fx.catalog.object(WIDGET).unwrap().resource;
-    fx.words(file)[20] = 77;
-    fx.program.libraries.get_mut(&file).unwrap().slots.insert(
-        77,
-        vec![sims_formats::execution::Slot {
-            kind: 0,
-            ..crate::snap::slot(0)
-        }],
-    );
+    fx.world.objects.get_mut(&id).unwrap().slots.truncate(2);
     let result = find(&mut fx, 0, id, 0);
+    let kind = trap(result);
     assert!(
-        matches!(trap(result), sims_vm::TrapKind::Unsupported(ref m) if m.contains("0x4476a2"))
+        matches!(kind, sims_vm::TrapKind::Unsupported(ref m) if m.contains("0x447667")),
+        "{kind:?}"
     );
 }
 

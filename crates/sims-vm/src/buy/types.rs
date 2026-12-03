@@ -53,6 +53,46 @@ pub enum SellRefund {
     Nothing,
 }
 
+/// Why Buy Mode refuses to pick up, sell or delete an object, with the
+/// code 1.91 leaves in its placement error global (`0x6e4acc`).
+///
+/// `cTSObject::CanPickUp` (`0x4352e8`) clears the global and sets one of
+/// three codes when it refuses; the Hand Tool reads the global after a
+/// refused pickup (`0x4861d1` → `0x4862c2`) and shows the matching message
+/// (`0x4863ba`, called at `0x4862ce`). A refused sell (`0x487e3d` →
+/// `0x487eda` → `0x492a72`) shows a message of its own, without the code.
+/// `cTSObject::CanDelete` (`0x435440`)
+/// sets no code of its own: when its delete flag or its children refuse,
+/// the global keeps the 0 its pickup check left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuyRefusal {
+    /// `0x25`: the object's data word 43 (`+0xa0`) has bit `0x02` clear.
+    NotMovable,
+    /// `0x26`: the object is in use: data word 62 (`+0xc6`) is above 0 or
+    /// data word 8 (`+0x5a`) has bit `0x20` set.
+    InUse,
+    /// `0x27`: the ground-level flags of the object's tile (`+0xfc`,
+    /// `+0xfd`) have bit `0x20` set.
+    LockedTile,
+    /// A refusal that leaves the global 0: `CanDelete`'s delete flag
+    /// (data word 43 bit `0x08`) or its occupied slots, and the port's own
+    /// guard against persons, indicators, cursors and controllers, which
+    /// 1.91 never offers to the Hand Tool.
+    Uncoded,
+}
+
+impl BuyRefusal {
+    /// The value 1.91 leaves in `0x6e4acc` for this refusal.
+    pub fn code(self) -> u16 {
+        match self {
+            Self::NotMovable => 0x25,
+            Self::InUse => 0x26,
+            Self::LockedTile => 0x27,
+            Self::Uncoded => 0,
+        }
+    }
+}
+
 impl SellRefund {
     /// The scale `0x4cf90b` gives the sell prompt (`[prompt + 0x114]`), and
     /// that `0x487e98` multiplies by (`0x667cc8`).

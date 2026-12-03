@@ -16,7 +16,7 @@
 
 use crate::fault::{Fault, Trap};
 use crate::interpreter::Interpreter;
-use crate::placement::{Place, capture, head_slot_redraw, off_lot};
+use crate::placement::{capture, head_slot_redraw};
 use sims_sim::World;
 
 /// Global 3: the selected Sim's ID, or 0.
@@ -425,9 +425,10 @@ impl Interpreter<'_> {
     /// 1. Unless the first indicator already sits in the Sim, it is taken
     ///    off the lot. An indicator that leaves is taken off twice
     ///    ([`Interpreter::take_off`]), so it is asked function 10 twice.
-    /// 2. If the Sim stands on the lot and has a slot 1, the indicator is
-    ///    put into that slot (0x433340): it is asked function 9, and so
-    ///    is the Sim.
+    /// 2. The indicator goes onto the Sim's head
+    ///    ([`Interpreter::put_in_head`]): unless the Sim stands on the
+    ///    lot's border tiles or its record 2 lacks flag 2, it is put into
+    ///    slot 1 (0x433340), and is asked function 9, and so is the Sim.
     /// 3. The second indicator marks the Sim's date: a word 77 below 0
     ///    takes it off the lot and puts it on the head of the object of the
     ///    opposite ID ([`Interpreter::mark_date`]).
@@ -449,41 +450,11 @@ impl Interpreter<'_> {
         if capture(world, first).map_err(trap)?.container != Some(sim) {
             self.take_off(world, first, true)?;
         }
-        let person = world.objects.get(&sim).ok_or_else(missing)?;
-        let position = person.position;
-        // 0x446727 -> 0x422632: skip head-slot release and indicator placement
-        // when the Sim stands on or outside the lot's outer border tiles.
-        let on_inner_lot = !off_lot(world, [position[0], position[1]]);
-        // Slot 1 as scripts count it is the third the object has: the
-        // first names the next object on its tile. The original also
-        // asks that the record's flag 2 is set (+0x1c, 0x44678d..0x4467a1).
-        // See `Interpreter::head_slot_flag` (placement/stars.rs).
-        let flagged = self.head_slot_flag(world, sim).map_err(trap)?;
-        if on_inner_lot
-            && flagged
-            && let Some(slot) = person.slots.get(2)
-        {
-            let held = u16::try_from(slot.object)
-                .ok()
-                .filter(|&id| id != 0 && world.objects.contains_key(&id));
-            if let Some(held) = held {
-                // 0x4467d7: release any indicator or star marker held in the
-                // head slot (0x4481eb) before placing the selection indicator.
-                self.release_from_head(world, held)?;
-            }
-            self.put(
-                world,
-                first,
-                Place {
-                    on_lot: true,
-                    position: [position[0], position[1]],
-                    container: Some(sim),
-                    slot: 1,
-                    level: position[2],
-                },
-                true,
-            )?;
-        }
+        // 0x446727..0x44681b: the border check, record 2 by its fixed
+        // place and its flag 2, the release and the put, as every head
+        // put does ([`Interpreter::put_in_head`]; record 2 at 0x446772,
+        // the null record at 0x44676c, the flag at 0x446790).
+        self.put_in_head(world, first, sim)?;
         // 0x446924..0x446bae: a word 77 below 0 is a date with the object
         // of the opposite ID. The second indicator leaves the lot (virtual
         // function 0x50 with 1), and if the object exists (0x40743b) goes
