@@ -153,11 +153,14 @@ pub fn icon_frames(install: &sims_content::Install) -> Result<Option<BTreeMap<u1
 ///
 /// The resource layer hands an SPR# to a callback that swaps the header's
 /// bytes (0x4c8f63) unless the resource's conversion flag, 0x10, is set
-/// (0x41d3a7): the header is big-endian without the flag and
-/// little-endian with it. The flag is read from the chunk's header; with
-/// a resource map, whether the map's entry can carry different flags is
-/// **unverified**. The install's SPR# in `Sprites.iff` all have flags 0
-/// and version 502 written big-endian.
+/// (0x41d3a7 tests bit 4 of the entry's word at +4): the header is
+/// big-endian without the flag and little-endian with it. With a resource
+/// map that word is the map entry's flags (read at 0x41b7fa..0x41b805), so
+/// the flags are [`Iff::resource_flags`], the map's when there is one and
+/// the chunk header's otherwise (copied at 0x41c597..0x41c59b). Verified
+/// against the disassembly. The install's `Sprites.iff` has a map;
+/// its SPR# entries and chunk headers all have flags 0, and every sprite
+/// is version 502 written big-endian.
 pub fn sprite_frames(iff: &Iff) -> Result<BTreeMap<u16, i32>> {
     let header = |data: &[u8]| -> Option<[[u8; 4]; 2]> {
         Some([
@@ -173,7 +176,7 @@ pub fn sprite_frames(iff: &Iff) -> Result<BTreeMap<u16, i32>> {
     for chunk in resources(b"SPR#") {
         let [version, count] = header(iff.data(chunk))
             .ok_or_else(|| Error::Unsupported(format!("SPR# #{} has no header", chunk.id)))?;
-        let (version, count) = if chunk.flags & 0x10 != 0 {
+        let (version, count) = if iff.resource_flags(chunk) & 0x10 != 0 {
             (i32::from_le_bytes(version), i32::from_le_bytes(count))
         } else {
             (i32::from_be_bytes(version), i32::from_be_bytes(count))
@@ -314,9 +317,12 @@ pub fn fame_strings(root: &Path) -> LoadedStrings {
 /// as a signed word (`jle` at 0x46ff50, 0x46ff92) up to 0x7fff, whose
 /// header the resource reader leaves as it is. It byte-swaps the header of
 /// a resource without flag 0x10 (0x41d3a7 to 0x41d3d4, through 0x470351;
-/// the flags are the map's, 0x41b7fa to 0x41b813, by Sol's reading,
-/// **unverified**; every STR# 301 of the recorded install has the flag), and reads any other format with its
-/// leading word as the count and bytes 0xa1 and 0xd5 rewritten
+/// with a map the flags are the map entry's, read at 0x41b7fa..0x41b805
+/// into the word 0x41d3a7 tests, and without one the chunk header's,
+/// copied at 0x41c597..0x41c59b; verified against the disassembly. Every
+/// STR# 301 of the recorded install has the flag), and reads any other
+/// format with its leading word as the count and bytes 0xa1 and 0xd5
+/// rewritten
 /// (0x4700d7 to 0x47014c), so a version-0 table has no entries.
 pub fn unported_strings(flags: u16, data: &[u8]) -> Option<&'static str> {
     if flags & 0x10 == 0 {

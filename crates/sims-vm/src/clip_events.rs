@@ -35,8 +35,15 @@
 //!   0x58e826), which no code writes and which holds 0 in a memory
 //!   capture of the running game; the code there (0x58f739), which moves
 //!   the position with the anchor bone, never runs. So the anchor is not
-//!   kept. That nothing reads the layer's fields but the pose is
-//!   **unverified**.
+//!   kept. The layer's fields have no reader in a static sweep of the
+//!   animation code (0x585000 to 0x5a0000): the layer's constructor
+//!   (0x5978ef) zeroes them (0x597957, 0x59795a) and this event writes
+//!   them (0x5913a9, 0x5913c2, 0x5913dd); every other +0x6c or +0x70
+//!   operand there belongs to another class (the skeleton's bone vector
+//!   at 0x595679, 0x597b56 and 0x5990ef; the 0x16c-byte object that
+//!   0x59894b builds and 0x595a94 and 0x595b92 save; a pointer vector at
+//!   0x597964). The sweep is linear, not a proof over every indirect
+//!   access.
 //! - "dress" and "undress": the value is put on as an accessory through
 //!   the person animator's virtual function 0xd8 (0x58d88f) with an empty
 //!   binding (0x6de5b0), or taken off through 0xdc (0x58d919): what
@@ -118,8 +125,14 @@ impl Interpreter<'_> {
     /// which is not kept, and a sound (for a selected person
     /// "selectedsound" reaches 0x57a54c through 0x59158c and 0x59175e)
     /// writes nothing the lot reads, so leaving it out keeps both branches
-    /// of the refresh alike. That the original plays it there is
-    /// **unverified**.
+    /// of the refresh alike. Kept as a deliberate substitute: the sound
+    /// branches of 0x5912fd (0x591505 to 0x59175e) have no gate for a
+    /// refresh. A plain "sound" asks whether the person is on the lot
+    /// (0x59155a, 0x432595) and, when it is not, plays nothing for a
+    /// person of kind 1 or less (+0x60e, 0x591569..0x591571) before it
+    /// reaches 0x57a54c; "footstep" goes through 0x58900f and the person
+    /// flags at +0x634, +0x614 and +0x620 bit 3. So the original can play
+    /// the sound whenever it makes the refresh and the pick succeeds.
     ///
     /// Otherwise a sound key's pick ([`footsteps::pick`]) goes to the sound
     /// events, if they are noted ([`Interpreter::sounds`]). A pick that

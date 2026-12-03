@@ -142,6 +142,8 @@ fn a_new_person_gets_the_lowest_unused_id_and_runs_its_init_and_first_update() {
     assert_eq!(fx.world.people.iter().filter(|&&p| p == 3).count(), 1);
     let object = &fx.world.objects[&3];
     assert_eq!(object.guid, ADULT);
+    // Made off the lot (0x433e50 at 0x431b73).
+    assert_eq!(object.position, [-16, -16, 1]);
     // The price, and the scheduler's ready flag.
     assert_eq!(object.data[41], 250);
     // Its thread is Main, which sleeps.

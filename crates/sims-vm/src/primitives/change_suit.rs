@@ -144,9 +144,11 @@ impl Machine<'_, '_> {
             .libraries
             .get(&file)
             .ok_or_else(|| Trap::native(0x2f, "no file for the accessory's string table"))?;
+        // 0x45dacb -> 0x465a33 reads the table through the string loader
+        // (0x47028b at 0x465a6b) and takes its entry (0x4704fa).
         let name = library
-            .strings
-            .get(&ACCESSORIES)
+            .loader_strings(ACCESSORIES)
+            .map_err(|why| Trap::unsupported(format!("Change Suit's {why}")))?
             .and_then(|table| table.get(usize::from(index)))
             .filter(|name| !name.is_empty())
             .ok_or_else(|| Trap::native(0x30, "no accessory name"))?;

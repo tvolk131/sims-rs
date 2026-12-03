@@ -45,8 +45,17 @@
 //! stack object is T. Here they keep T's ID (`docs/decisions/`).
 //!
 //! Ported from the original's code and the old prototype's
-//! `person_reset.rs`, which reads it the same way; **unverified**, as no
-//! capture holds a person letting go of an object.
+//! `person_reset.rs`, which reads it the same way. Verified against the
+//! 1.91 disassembly: the walk (0x444306, the list end +0x88 read again at
+//! each step, T skipped, virtual function 0x38), the busy flag 0x800
+//! (0x45e7a4..0x45e7c2, cleared at 0x45ecd9), the reset trigger
+//! (0x45e7e7..0x45e80e) and flag 0x1000 gate (0x45e7d0, 0x45e856..0x45e86e),
+//! the queue filter (0x45eac7..0x45ebf6, the cancel 0x45ecf1, the ring
+//! 0x45f744 refusing a ninth), the last action (0x45ebfb..0x45ec3a), the
+//! running action (0x45ec3d..0x45ec7e, through 0x45e6cd) and the route
+//! contexts (0x45ec81..0x45ecbb, stride 0x9c). No capture holds a person
+//! letting go of an object, so nothing here is checked against a live
+//! run.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;

@@ -747,19 +747,20 @@ impl Machine<'_, '_> {
             // 0x4749b5 -> 0x47484a -> 0x401ffb -> 0x402154 / 0x4748f8..0x474921:
             // missing, primitive/out-of-range, empty, signed-overflowing, or
             // kind-4 negative-entry BHAVs cause PushTree to return false; the
-            // synchronous runner writes and pops its stop mark on `id`'s thread
-            // and returns false (ignored by the run-at-once caller).
+            // synchronous runner writes and pops its stop mark on `id`'s thread,
+            // runs its pop hook (0x474ae5, `Machine::refuse_sync_run`) and
+            // returns false (ignored by the run-at-once caller).
             crate::program::Tree::Missing | crate::program::Tree::Primitive(_) => {
                 self.interpreter()
                     .machine(self.world, id, 0, true)
-                    .write_mark()?;
+                    .refuse_sync_run()?;
             }
             crate::program::Tree::Behavior(_, behavior)
                 if !crate::interpreter::can_push_behavior(behavior, &args) =>
             {
                 self.interpreter()
                     .machine(self.world, id, 0, true)
-                    .write_mark()?;
+                    .refuse_sync_run()?;
             }
             crate::program::Tree::Behavior(..) => {
                 let running = std::cell::RefCell::new(action.clone());

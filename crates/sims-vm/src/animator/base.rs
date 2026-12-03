@@ -407,11 +407,21 @@ impl Interpreter<'_> {
     ///
     /// For a person whose word 64 is set (in a pool) the pool's table for
     /// its age or sex (158, 159, 160) comes first instead, and the type's
-    /// own table is not used: the lookup there replaces the own table's
-    /// name whatever it finds (0x59dba7 to 0x59dbbc), and when it finds
-    /// none the lookup goes on to the global tables (0x59dbba, 0x59dbbe).
+    /// own table is not used: 0x59db55 still reads it, but the lookup there
+    /// replaces the own table's name whatever it finds (0x59dba7 to
+    /// 0x59dbbc; a missing entry stores null at 0x59dbbc), and when it
+    /// finds none or an empty one the lookup goes on to the global tables
+    /// (0x59dbba, 0x59dbbe).
     /// The old prototype's `posture_name`
     /// (legacy/crates/sims-vm/src/animation.rs) reads the same tables.
+    ///
+    /// The type's own table is read as the string loader finds it
+    /// ([`crate::program::LibraryData::loader_strings`]). **Kept**: the
+    /// loader that copies it for the posture (0x401039) also lowercases
+    /// A to Z in each entry (0x4010fa..0x401110), and the port keeps the
+    /// spelling the file has, which then names the layer's clip. The global
+    /// tables, which the game preloads (`[0x6f7698]`), from
+    /// [`crate::program::LibraryData::strings`], whose loading is not traced.
     pub(crate) fn posture_clip(
         &self,
         world: &World,
@@ -447,8 +457,22 @@ impl Interpreter<'_> {
             if let Some(name) = lookup(global, table) {
                 return Ok(Some(name));
             }
-        } else if let Some(name) = lookup(definition.resource, OWN_NAMES) {
-            return Ok(Some(name));
+        } else {
+            // The type's own table goes through the string loader
+            // (0x59db55 -> 0x457b84 -> 0x456840 -> 0x401039 -> 0x4702f9 ->
+            // 0x46feac).
+            let own = match self.program.libraries.get(&definition.resource) {
+                Some(library) => library
+                    .loader_strings(OWN_NAMES)
+                    .map_err(|why| Trap::unsupported(format!("a posture clip's {why}")))?,
+                None => None,
+            };
+            if let Some(name) = own
+                .and_then(|s| s.get(selection))
+                .filter(|name| !name.is_empty())
+            {
+                return Ok(Some(name.clone()));
+            }
         }
         let table = if child {
             CHILD_NAMES

@@ -254,6 +254,84 @@ fn the_end_of_a_use_notes_the_last_flagged_object_as_the_icon() {
 }
 
 #[test]
+fn a_tree_that_cannot_be_pushed_looks_at_the_last_use_too() {
+    // Run Tree By Name in mode 0 on the Sim's own thread, of an empty tree:
+    // the synchronous run cannot push it (0x47484a), pops its mark and runs
+    // the Sim's pop hook (0x474ae5 -> 0x45e5fd) with one frame left. Two
+    // uses a save noted deeper than the thread is: the hook ends the last,
+    // the return of the Sim's tree the other, so the list empties and the
+    // running action ends. Without the hook the return would end only one.
+    let mut fx = using();
+    fx.add(LAMP_FILE, USE, tree(Vec::new()));
+    fx.add(
+        SIM_FILE,
+        SIM_TREE,
+        tree(vec![ins(
+            28,
+            RETURN_TRUE,
+            RETURN_FALSE,
+            [47, 1, 0, 0, 1, 0, 0, 0],
+        )]),
+    );
+    fx.sim_mut().person.as_mut().unwrap().object_uses = vec![
+        ObjectUse {
+            target: LAMP as i16,
+            stack_depth: 9,
+            unknown: 0,
+        },
+        ObjectUse {
+            target: LAMP as i16,
+            stack_depth: 8,
+            unknown: 0,
+        },
+    ];
+    assert_eq!(turn(&mut fx), Status::Returned(false));
+    assert_eq!(uses(&fx), []);
+    assert_eq!(fx.lamp().data[62], 3);
+    assert_eq!(fx.sim().person.as_ref().unwrap().active.table_index, -1);
+}
+
+#[test]
+fn the_pop_hook_of_a_refused_tree_ends_the_action_with_the_result_before_it() {
+    // As above with one use: the hook ends it, so the action ends at the
+    // hook, and the last action's flag 0x20 holds the result the Sim had
+    // before Run Tree By Name (person +0x20, read at 0x45e6f0), not the
+    // false the refused run returns.
+    for before in [true, false] {
+        let mut fx = using();
+        fx.add(LAMP_FILE, USE, tree(Vec::new()));
+        fx.add(
+            SIM_FILE,
+            SIM_TREE,
+            tree(vec![ins(
+                28,
+                RETURN_TRUE,
+                RETURN_FALSE,
+                [47, 1, 0, 0, 1, 0, 0, 0],
+            )]),
+        );
+        fx.sim_mut().last_result = before;
+        fx.sim_mut().person.as_mut().unwrap().object_uses = vec![ObjectUse {
+            target: LAMP as i16,
+            stack_depth: 9,
+            unknown: 0,
+        }];
+        let active = fx.sim().person.as_ref().unwrap().active.clone();
+        assert_ne!(active.target, 0);
+        assert_eq!(turn(&mut fx), Status::Returned(false));
+        assert_eq!(uses(&fx), []);
+        assert_eq!(fx.lamp().data[62], 4);
+        let person = fx.sim().person.as_ref().unwrap();
+        assert_eq!(person.active.table_index, -1);
+        assert_eq!(
+            person.last.flags,
+            (active.flags & !0x20) | (u32::from(before) << 5),
+            "{before}"
+        );
+    }
+}
+
+#[test]
 fn what_the_end_of_a_use_does_not_port_fails_loudly() {
     // A used object that is gone.
     let mut fx = using();

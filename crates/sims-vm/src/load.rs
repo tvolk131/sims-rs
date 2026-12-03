@@ -280,8 +280,19 @@ impl Interpreter<'_> {
     /// (legacy/crates/sims-sim/src/saved_types.rs), which was compared with
     /// the original's 0x43a516 run in isolation on authored records. Three
     /// results were also compared with a capture of the original loading
-    /// the Goth house; see `docs/decisions/`. The rest is
-    /// **unverified**.
+    /// the Goth house; see `docs/decisions/`. The rest is verified against
+    /// the 1.91 disassembly, not a live run: 0x43dd76 clears every
+    /// definition's +0xa4 (0x43dd97) and reads the table through vtable
+    /// 0x66702c (0x43f1c2 -> 0x43a516), each entry translated (0x43a6fb,
+    /// 0x415751) and looked up (0x43ac10), its ID written to +0xa4
+    /// (0x43a784) and the changed flag (+0xb4 bit 1) set or cleared from the
+    /// two signatures (0x43a78d..0x43a7c4); the ID table is then rebuilt
+    /// in catalog order (0x43de14..0x43de89). Where the table's parser
+    /// (`sims_formats::lot::ObjectTypes`) differs from 0x43a516 (it reads
+    /// on past a zero GUID where the original stops, 0x43a67e and 0x43a7f7;
+    /// it rejects duplicate type IDs the original accepts; it rejects
+    /// table versions 0 and 1, 0x43a68f and 0x43a6ba) is listed in the
+    /// 2026-12-02 core parity decision.
     ///
     /// `saved` must already be translated through the house's GUID table
     /// (`sims_content::House::load` does this, as 0x43a6fb does).
@@ -347,10 +358,15 @@ impl Interpreter<'_> {
     /// For the Goth house the creation was compared with captures of the
     /// original, on a bare lot (step 3) and among the saved objects and
     /// people (step 8); see `docs/decisions/`. That house has no
-    /// duplicate. Removing duplicates is **unverified** against the
-    /// running game: it follows the old prototype, which compared its
-    /// selection loop with the original's 0x442b9f run alone on made-up
-    /// catalogs, with the factory and the removal stubbed out.
+    /// duplicate, so removing duplicates is verified against the 1.91
+    /// disassembly only: the objects with a nonzero global word are listed
+    /// from the registration chain (+0x30, +0xe0; 0x442bc5..0x442c0e); the
+    /// catalog is walked (0x43ac3a) for types 7 and 12 (0x442c4b..0x442c63)
+    /// with word +0x54 set (0x442c73); entries match on +0x11c, the first
+    /// is kept (0x442cf8), a later one removed (0x442cda -> 0x44123f) and
+    /// erased (0x442ce5), and the scan restarts with nothing kept
+    /// (0x442c70, 0x442c7f); a missing controller is made by 0x440b2d
+    /// (0x442d0f).
     ///
     /// Ported from the old prototype (`reconcile` in
     /// legacy/crates/sims-vm/src/global_load.rs,

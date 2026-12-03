@@ -91,8 +91,14 @@
 //!    listings has its own temps: saved before its first check tree and
 //!    put back when it ends (0x4582dd), before the next object's; the
 //!    first listing's are put back last. A menu that still offers
-//!    nothing is empty. The tile is the one the object's position is on;
-//!    for an object held in a slot that is **unverified**.
+//!    nothing is empty. The tile is the one the object's position is on
+//!    (bytes +0xfc to +0xfe, read at 0x48d428). For an object held in a
+//!    slot it is the container's: the only writers of those bytes are the
+//!    constructor (0x431988, zeros), the save read (0x434238) and the
+//!    move (0x433e50 at 0x433e69..0x433e95; 0x4334a3..0x4334ed writes the
+//!    same values), and the move hands its position and level on to each
+//!    held object (0x433eee..0x433f5d, recursing at 0x433f5d), as
+//!    `move_tree` does here. Verified against the disassembly.
 //!
 //! The listing names no entry: the menu's window works the names out
 //! when it is built (0x48d5ce, 0x41f167), which also clears each action's

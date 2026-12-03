@@ -140,10 +140,15 @@ pub struct LibraryData {
     /// first-language entries in file order): the resource of the ID
     /// ([`Iff::get`]: deleted chunks skipped, 0x41c542), with its
     /// first-language entries in the loader's order ([`loaded_order`]), or
-    /// None when the file has chunks of the ID but no resource. Dialogs
-    /// (0x43601c) and Add/Change Action String (0x44cc07) read it through
-    /// 0x47028b; whether the other readers of [`LibraryData::strings`] load
-    /// through the same loader is **unverified**.
+    /// None when the file has chunks of the ID but no resource. Read
+    /// through 0x47028b by Dialogs (0x43601c), Add/Change Action String
+    /// (0x44cc07), Run Tree By Name and Change Suit's table 304 (0x45dacb
+    /// -> 0x465a33 -> 0x47028b at 0x465a6b), and through 0x4702f9 by a
+    /// person definition's own posture-clip table (0x59db55 -> 0x457b84 ->
+    /// 0x456840 -> 0x401039 -> 0x4702f9 -> 0x46feac); see [`LibraryData::loader_strings`]. Kept on
+    /// [`LibraryData::strings`], not traced: the global posture-clip tables
+    /// (preloaded at `[0x6f7698]`), Reach's tables 154 and 155, and the
+    /// motive and score curves.
     pub loaded_strings: BTreeMap<u16, Option<Vec<String>>>,
     /// The string tables (STR#) whose resource the loader (0x46feac, the
     /// 0x47028b call with argument 3 zero) reads in a way not ported, by
@@ -198,6 +203,36 @@ impl Library {
     #[must_use]
     pub fn ptr_eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl LibraryData {
+    /// The first-language entries of STR# `table` as the original's string
+    /// loader finds them (0x47028b with argument 3 zero, through
+    /// 0x46feac): [`LibraryData::loaded_strings`] where that differs from
+    /// [`LibraryData::strings`], the latter otherwise. None when the file
+    /// has no resource of the ID. Fails, with what is not ported, for a
+    /// table the loader reads in a way not ported
+    /// ([`LibraryData::unported_strings`]) and for a legacy CST the loader
+    /// would read in place of a missing STR# (0x4702c7).
+    pub(crate) fn loader_strings(
+        &self,
+        table: u16,
+    ) -> std::result::Result<Option<&[String]>, String> {
+        if let Some(why) = self.unported_strings.get(&table) {
+            return Err(format!("STR# {table} {why}: not ported"));
+        }
+        let entries = match self.loaded_strings.get(&table) {
+            Some(loaded) => loaded.as_deref(),
+            None => self.strings.get(&table).map(Vec::as_slice),
+        };
+        if entries.is_none() && self.legacy_strings.contains(&table) {
+            return Err(format!(
+                "no STR# {table} but a legacy CST {table}, which the original's loader reads \
+                 instead (0x4702c7, 0x47018e to 0x4701e6): not ported"
+            ));
+        }
+        Ok(entries)
     }
 }
 
@@ -302,10 +337,17 @@ pub struct Program {
     /// passes end ([`crate::primitives::dialog::may_hold_career_token`]):
     /// true only when `work.iff` was read for [`Program::careers`] and no
     /// string of it (every STR# entry in every language, and every
-    /// career's name and level strings) holds one. That the career
-    /// tokens' texts all come from `work.iff` (0x4035d0, 0x4033d2, and
-    /// the level's +0x3b4 that 0x404328 fills from its STR# tables) is
-    /// **unverified**.
+    /// career's name and level strings) holds one. The token switch
+    /// (0x44ca7b) reads kind 0 through 0x4035d0 (the career's +0x5c, or
+    /// +0x68 for a woman when it is not empty), kind 1 the level's +0x3b4
+    /// (0x455750) and kind 2 through 0x4033d2 (the level's +0x58, or +0xe4
+    /// for a woman when +0xe0 is not empty); the level's strings are filled
+    /// (0x404220, 0x404269, 0x4042c0, 0x404310, 0x40432e) from the career's
+    /// STR# tables `id` (0x403fe5) and `id + 1000` (0x40404a) of `work.iff`
+    /// through 0x47028b, and the career's own names (+0x5c, +0x68) from
+    /// entries 2 and 3 of its STR# `id` (0x4040b0..0x4040fb, through
+    /// 0x4704fa). Verified against the disassembly; no sweep of the whole
+    /// image for other writers of these strings was made.
     pub career_texts_end: bool,
     /// Whether the default button labels a dialog shows for a string it
     /// does not name (STR# 142 of `GameData/UIText.iff`, 0x435fee,

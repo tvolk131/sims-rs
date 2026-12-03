@@ -500,7 +500,8 @@ impl Machine<'_, '_> {
         let temps = self.me()?.temps.clone();
         // A tree 0x4749b5 will not push (0x474921: no instructions, or a
         // kind-4 tree with a negative first argument) leaves its mark
-        // written and popped again (0x474ada) and returns false, which the
+        // written and popped again (0x474ada), runs the pop hook (0x474ae5,
+        // `Machine::refuse_sync_run`) and returns false, which the
         // Reach does not read: it goes on to step 2 (0x45cb60).
         let pushable = match self.program.tree(owner, tree) {
             crate::program::Tree::Behavior(_, behavior) => {
@@ -511,7 +512,7 @@ impl Machine<'_, '_> {
         if !pushable {
             self.interpreter()
                 .machine(self.world, me, 0, true)
-                .write_mark()?;
+                .refuse_sync_run()?;
             return Ok(());
         }
         self.interpreter()

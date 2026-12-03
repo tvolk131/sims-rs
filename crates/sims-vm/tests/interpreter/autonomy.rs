@@ -1136,6 +1136,42 @@ fn a_check_tree_id_below_0x100_rules_its_entry_out_as_a_missing_tree() {
 }
 
 #[test]
+fn an_empty_check_tree_rules_its_entry_out_as_a_missing_tree() {
+    // PushTree refuses a tree with no instructions (0x474921), so the
+    // synchronous run writes its mark, pops it, runs the pop hook
+    // (0x474ae5) and returns false, as for a tree the file lacks.
+    let with_test = |test: u16| {
+        let mut fx = lot(0x100);
+        fx.add(LAMP_FILE, 0x1234, tree(Vec::new()));
+        fx.program
+            .libraries
+            .get_mut(&LAMP_FILE)
+            .unwrap()
+            .interactions
+            .get_mut(&TABLE)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .interactions[1]
+            .test = test;
+        assert_eq!(turn(&mut fx), Status::Yielded);
+        fx
+    };
+    let missing = with_test(4999);
+    let empty = with_test(0x1234);
+    assert_eq!(empty.sim().data[20], 3);
+    assert_eq!(
+        format!("{:?}", empty.world.objects),
+        format!("{:?}", missing.world.objects)
+    );
+    assert_eq!(
+        format!("{:?}", empty.world.frame_storage),
+        format!("{:?}", missing.world.frame_storage)
+    );
+    assert_eq!(empty.world.lot_rng, missing.world.lot_rng);
+}
+
+#[test]
 fn the_pie_menu_s_check_of_a_tree_id_below_0x100_fails_as_a_missing_tree() {
     // The player's check (0x458319 from the listing) resolves its tree as
     // autonomy's does (0x402154, 0x401ffb): an ID below 0x100 names no

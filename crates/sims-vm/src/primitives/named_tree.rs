@@ -136,7 +136,8 @@ impl Machine<'_, '_> {
             // 0x4749b5 -> 0x47484a -> 0x474ada..0x474ae8: if PushTree rejects
             // the tree (missing, primitive/out-of-range, empty BHAV, or kind-4
             // with negative entry arg), 0x4749b5 still writes its synchronous
-            // mark on `thread`, pops the stop frame, and returns false cleanly.
+            // mark on `thread`, pops it, runs the thread's pop hook (0x474ae5,
+            // `Machine::refuse_sync_run`) and returns false.
             let pushable = match self.program.tree(owner, tree) {
                 crate::program::Tree::Behavior(_, behavior) => {
                     crate::interpreter::can_push_behavior(behavior, &temps)
@@ -146,7 +147,7 @@ impl Machine<'_, '_> {
             if !pushable {
                 self.interpreter()
                     .machine(self.world, thread, 0, true)
-                    .write_mark()?;
+                    .refuse_sync_run()?;
                 return Ok(Flow::Branch(false));
             }
             let result = self.interpreter().call_as(

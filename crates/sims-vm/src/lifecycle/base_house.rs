@@ -346,10 +346,11 @@ pub(super) fn boot_from_base_house(
         } else {
             // During `evict`/`bulldoze`, visit every
             // object so people attach their neighbor records and positions are
-            // restored; if a stock furniture object's Load callback hits an
-            // empty/unported BHAV (e.g. Complete Collection House 56 object
-            // 302 tree `0x100e`), still restore its position and continue so
-            // the household can be evicted cleanly.
+            // restored; if a stock furniture object's Load callback hits a
+            // BHAV that is not ported, still restore its position and
+            // continue so the household can be evicted cleanly. (An empty
+            // Load tree, such as House 56 object 302's `0x100e`, is refused
+            // by PushTree (0x474921) and does not stop the visit.)
             let mut current = world.order.first().copied();
             while let Some(id) = current {
                 let is_person = world.objects.get(&id).is_some_and(|o| o.person.is_some());
