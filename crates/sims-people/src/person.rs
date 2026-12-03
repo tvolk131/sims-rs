@@ -32,7 +32,7 @@
 //!
 //! The image is the original's, not its mirror image: see [`crate::rig`].
 
-use crate::animation::{Clip, Library};
+use crate::animation::{Clip, Library, Mask, Playback, bone_priorities, order};
 use crate::assets::Assets;
 use crate::math::{Quat, Transform, Vec3};
 use crate::rig::Pose;
@@ -41,6 +41,10 @@ use sims_formats::avatar::Skeleton;
 use sims_formats::saved_objects::Person;
 use sims_sim::animator::{Animator, Base, Layer};
 use std::collections::BTreeMap;
+
+/// The priority of the base slot's layer, whoever started it (0x59867f;
+/// [`Base`]).
+const BASE_PRIORITY: i32 = -10;
 
 /// Model units per tile. A walk step moves the person by the clip's
 /// distance times 16/3 sixteenths of a tile (the sims-vm animator's walk step, from
@@ -251,9 +255,10 @@ impl<'a> Player<'a> {
         Ok(&self.clips[&key])
     }
 
-    /// The pose of `skeleton` for `animator`: the rest pose, then the base
-    /// layer, then the foreground layer at its phase and weight, then the
-    /// carry layer the same way. A layer repeats when its end mode is 1.
+    /// The pose of `skeleton` for `animator`: the rest pose, then the base,
+    /// foreground and carry layers, each at its phase and weight, in the
+    /// order the skin updates them (below). A layer repeats when its end
+    /// mode is 1.
     ///
     /// The base layer is `layer`, the simulation's playback of the clip in
     /// the animator's base slot ([`sims_sim::World::base_layers`]), at its
@@ -264,11 +269,16 @@ impl<'a> Player<'a> {
     /// no name starts nothing, 0x5904af), or the script's clip from when it
     /// started, backward when it plays backward.
     ///
-    /// The layers go on in the order of their priorities (the base -10,
-    /// the foreground 1 or 6, the carry 10), so a bone two clips move
-    /// takes the higher layer's motion, as the skin's bone assignment does
-    /// (0x5991fd); that blending is not modeled further. Last, the head
-    /// turns as the simulation's head fields say ([`Pose::turn_head`]).
+    /// The layers go on as the skin updates them (0x5991fd): sorted by
+    /// priority, lowest first ([`crate::animation::order`]; the base -10,
+    /// the foreground 1, 5 or 6, the carry 10), so a bone two clips move
+    /// takes the higher layer's motion. A layer restored from a save keeps
+    /// its saved priority and sorts by it, as 1.91's does (0x591eec). Each
+    /// layer is masked as a new layer is ([`Mask::new`]): no layer the
+    /// simulation keeps claims its bones or withholds its motions, as none
+    /// that poses does in 1.91 as shipped, and every bone stays unclaimed
+    /// ([`bone_priorities`]). Last, the head turns as the simulation's
+    /// head fields say ([`Pose::turn_head`]).
     ///
     /// Honors [`Layer::interpolate`] (`cAnimLayer::Update`,
     /// `0x597f1b`–`0x597f38`, `0x59844d`–`0x5985f8`): layers whose clock step
@@ -300,22 +310,21 @@ impl<'a> Player<'a> {
         base: &str,
         respect_layer_interpolation: bool,
     ) -> Result<Pose, String> {
-        let mut pose = Pose::rest(skeleton);
+        // Each layer, built (and its clip loaded) base, foreground, carry.
+        let mut layers: Vec<(String, Playback, Mask)> = Vec::new();
+        let sampled = |layer: &Layer| {
+            let playback = Playback {
+                phase: layer.phase.to_f32(),
+                repeat: layer.mode == 1,
+                interpolate: !respect_layer_interpolation || layer.interpolate(),
+                frames: Some(layer.frames),
+                weight: layer.weight.to_f32(),
+            };
+            (layer.clip.clone(), playback, Mask::new(layer.priority))
+        };
         match (&animator.base, layer) {
             (Base::Empty, _) => {}
-            (_, Some(layer)) => {
-                let clip = self.clip(&layer.clip)?;
-                let interpolate = !respect_layer_interpolation || layer.interpolate();
-                clip.apply_with_interpolation(
-                    skeleton,
-                    &mut pose,
-                    layer.phase.to_f32(),
-                    layer.mode == 1,
-                    interpolate,
-                    Some(layer.frames),
-                    layer.weight.to_f32(),
-                );
-            }
+            (_, Some(layer)) => layers.push(sampled(layer)),
             (filled, None) => {
                 // A script's clip plays from when it started (0x597a88);
                 // the posture's from the clock's zero.
@@ -339,25 +348,48 @@ impl<'a> Player<'a> {
                     if reverse {
                         phase = 1.0 - phase;
                     }
-                    clip.apply(skeleton, &mut pose, phase, true, 1.0);
+                    let playback = Playback {
+                        phase,
+                        repeat: true,
+                        interpolate: true,
+                        frames: None,
+                        weight: 1.0,
+                    };
+                    layers.push((base.to_owned(), playback, Mask::new(BASE_PRIORITY)));
                 }
             }
         }
-        for layer in [&animator.foreground, &animator.carry]
-            .into_iter()
-            .flatten()
-        {
-            let clip = self.clip(&layer.clip)?;
-            let interpolate = !respect_layer_interpolation || layer.interpolate();
-            clip.apply_with_interpolation(
-                skeleton,
-                &mut pose,
-                layer.phase.to_f32(),
-                layer.mode == 1,
-                interpolate,
-                Some(layer.frames),
-                layer.weight.to_f32(),
-            );
+        let foreground = layers.len();
+        layers.extend(animator.foreground.iter().map(sampled));
+        layers.extend(animator.carry.iter().map(sampled));
+        // The clips load base, foreground, carry, whatever the list order.
+        for (name, _, _) in &layers {
+            self.clip(name)?;
+        }
+        // The skin's list before its sort: the foreground and the carry
+        // layer in the order they went in ([`Animator::carry_first`]), then
+        // the base. Only the order of equal priorities matters. A live base
+        // layer is at -10, which no other layer is; a restored one keeps
+        // its saved priority and goes in last, the load reading the
+        // foreground, the carry and the base slot in turn (0x591c57,
+        // 0x591c77, 0x591c94) and a new layer going after those of its
+        // priority (0x599128).
+        let mut listed: Vec<usize> = (foreground..layers.len()).collect();
+        if animator.carry_first && listed.len() == 2 {
+            listed.swap(0, 1);
+        }
+        listed.extend(0..foreground);
+        let masks: Vec<Mask> = listed.iter().map(|&i| layers[i].2).collect();
+        let order: Vec<usize> = order(&masks).into_iter().map(|i| listed[i]).collect();
+        let clip = |name: &str| &self.clips[&name.to_ascii_lowercase()];
+        let bones = bone_priorities(
+            skeleton,
+            order.iter().map(|&i| (clip(&layers[i].0), layers[i].2)),
+        );
+        let mut pose = Pose::rest(skeleton);
+        for &i in &order {
+            let (name, playback, mask) = &layers[i];
+            clip(name).apply_masked(skeleton, &mut pose, *playback, *mask, &bones);
         }
         pose.turn_head(skeleton, animator.head.turn);
         Ok(pose)

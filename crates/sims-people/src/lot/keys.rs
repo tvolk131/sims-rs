@@ -136,11 +136,14 @@ struct LayerKey {
     frames: u32,
     weight: F32,
     interpolate: bool,
+    /// The priority, which orders the layers ([`crate::animation::order`]).
+    priority: i32,
 }
 
 impl LayerKey {
     fn from_layer(layer: &Layer) -> Self {
         Self {
+            priority: layer.priority,
             clip: layer.clip.clone(),
             phase: layer.phase,
             mode: layer.mode,
@@ -156,6 +159,7 @@ impl LayerKey {
             && self.frames == layer.frames
             && self.weight == layer.weight
             && self.interpolate == layer.interpolate()
+            && self.priority == layer.priority
             && self.clip == layer.clip
     }
 }
@@ -251,6 +255,8 @@ pub(super) struct PoseCacheKey {
     base: BasePoseKey,
     foreground: Option<LayerKey>,
     carry: Option<LayerKey>,
+    /// Which of the two goes first among layers of the same priority.
+    carry_first: bool,
 }
 
 impl PoseCacheKey {
@@ -270,6 +276,7 @@ impl PoseCacheKey {
             base: BasePoseKey::from_state(animator, base_layer, base),
             foreground: animator.foreground.as_ref().map(LayerKey::from_layer),
             carry: animator.carry.as_ref().map(LayerKey::from_layer),
+            carry_first: animator.carry_first,
         }
     }
 
@@ -293,6 +300,7 @@ impl PoseCacheKey {
             && self.head_turn == animator.head.turn
             && opt_matches(&self.foreground, &animator.foreground)
             && opt_matches(&self.carry, &animator.carry)
+            && self.carry_first == animator.carry_first
             && self.base.matches(animator, base_layer, base)
     }
 }
