@@ -17,6 +17,18 @@
 //! her left here. The old prototype (and this crate before) mirrored the
 //! X axis (legacy/crates/sims-render/src/pose.rs), which drew it on her
 //! right.
+//!
+//! **A bone's wiggle** (its gradient scale and amplitude, bone `+0x78` and
+//! `+0x7c`) moves nothing, in 1.91 or here. 1.91 reads the two words
+//! (`0x5958f7`, `0x595ac1`), writes and copies them (`0x595bc8`,
+//! `0x598e83`), and keeps four gradient-noise records per bone at `+0xe8`
+//! (`0x598a6e`), made again at the bone's scale when it is not 1
+//! (`0x595d65`, `0x595d9c`, `0x595de8`). Nothing reads the amplitude or a
+//! record for anything else: no pose, skin or draw asks for the noise.
+//! What the records do leave is their draws from the C runtime's random
+//! stream, which `sims-vm` keeps (`Draws::skeleton`). The adult and child
+//! skeletons give the arms, hands and head a wiggle (scale 400000 to
+//! 700000, amplitude 0.02 or 0.05), the other bones and skeletons none.
 
 use crate::math::{Quat, Transform, Vec3};
 use sims_core::F32;
@@ -300,6 +312,33 @@ pub(crate) mod tests {
         };
         let world = Pose::rest(&s).world(&s, root);
         assert!((world[1].point(Vec3::ZERO) - Vec3::new(6.0, 0.0, 0.0)).length() < 1e-5);
+    }
+
+    /// The shipped adult skeleton's wiggle on a bone (`HEAD`: scale 700000,
+    /// amplitude 0.05) moves no bone: 1.91 never evaluates it (see the
+    /// module documentation).
+    #[test]
+    fn a_bones_wiggle_moves_nothing() {
+        let mut still = skeleton();
+        // So that `turn_head` turns it.
+        still.bones[1].name = "HEAD".into();
+        let mut wiggling = still.clone();
+        for bone in &mut wiggling.bones {
+            bone.wiggle = Wiggle {
+                gradient_scale: 700_000,
+                amplitude: 0.05,
+            };
+        }
+        let root = Transform {
+            rotation: Quat::IDENTITY,
+            translation: Vec3::new(0.25, 0.5, -1.0),
+        };
+        let place = |s: &Skeleton| {
+            let mut pose = Pose::rest(s);
+            pose.turn_head(s, F32::from_f32(0.3));
+            pose.world(s, root)
+        };
+        assert_eq!(place(&wiggling), place(&still));
     }
 
     #[test]
