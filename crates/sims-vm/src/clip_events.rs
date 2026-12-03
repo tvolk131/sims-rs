@@ -101,7 +101,21 @@ impl Interpreter<'_> {
                         clip.tracks.len()
                     )));
                 }
+                // A motion whose bone the skin lacks has no binding, so no
+                // cursor (0x597b7a): its events are not reached.
+                let bound: Vec<bool> = {
+                    let skeleton = world.objects.get(&id).and_then(|o| {
+                        crate::people::binding_skeleton(&self.program.people, world, o.guid)
+                    });
+                    clip.tracks
+                        .iter()
+                        .map(|motion| crate::people::track_binds(skeleton, motion))
+                        .collect()
+                };
                 for (track, motion) in clip.tracks.iter().enumerate() {
+                    if !bound[track] {
+                        continue;
+                    }
                     let times: Vec<(i32, bool)> = motion
                         .events
                         .iter()

@@ -43,14 +43,24 @@
 //! 1. Byte +0xd8 ([`Animator::profile_stale`]): if set, it is cleared and
 //!    the person's appearance read again (virtual function 0x14,
 //!    0x5888d3), as looking up a clip does.
-//! 2. The body (0x58a178 with 0). If the type's definition word 102 has
-//!    bit 3 set, the body follows person word 8, which is not ported when
-//!    word 8 is above 0. Otherwise, if person word 65 has bit 1 or 2 set,
-//!    a word 8 that is not 0 becomes 0 (0x58a2e5). The rest rebuilds the
-//!    body's meshes when person words 8, 21, 22 or 23 changed since the
-//!    last draw, which is taken to be presentation except that it sets
-//!    byte +0xd9 (step 4); that it writes nothing else the simulation
-//!    keeps is **unverified**.
+//! 2. The body (0x58a178 with 0), ported as dressing
+//!    (`crate::outfits::dress_person`). If the type's definition word 102
+//!    has bit 3 set, the body follows person word 8. Otherwise, if person
+//!    word 65 has bit 1 or 2 set, a word 8 that is not 0 becomes 0
+//!    (0x58a2e5). The rest rebinds the body when person words 8, 21, 22
+//!    or 23 changed since the last draw, words 22 and 23 for suits 55 and
+//!    56 (0x58c3cf, 0x58c3dc), and draws from the C runtime's stream when
+//!    it loads a catalog lazily (0x583559). A static sweep of 0x58a178
+//!    finds no other write the simulation keeps, and no draw from the
+//!    game's stream (0x409315 passes 0 to 0x457f60). Kept: with bit 3 and
+//!    word 8 above 0, every call sets byte +0xd9, byte +0x109 and the
+//!    skin's +0x94 (0x58a201, 0x58a20a, 0x58a21a) before it compares the
+//!    last suit (0x58a224), so step 4 updates the skin again at the same
+//!    clock. The port keeps neither byte, as below, and its dressing does
+//!    not set the skin's update flag ([`Animator::skin_dirty`], skin
+//!    +0x94), which a later draw would take for an update it cannot place;
+//!    an update at the clock the skin already has poses it from the same
+//!    layers again.
 //! 3. Byte +0xdb ([`Animator::undrawn`]), the first draw since the
 //!    animator was made: it is cleared, and the position unset (virtual
 //!    function 0x24, 0x5893a9, calling 0x589361, which also sets +0xd9).
@@ -83,11 +93,20 @@
 //! between lot updates, so the frames it draws come at a time the
 //! simulation does not decide; the caller says when ([`Interpreter::draw_frame`]).
 //!
-//! Not modeled, as presentation: the pose (0x5994c3, 0x5a15bc), the draw
-//! bounds (virtual function 0x6c), what a person's out-of-view draw
-//! writes (virtual function 0x24 of the person, 0x45e414: the animator's
-//! screen rectangle, 0x5929cb), and the skin's censor update (0x5a1092).
-//! That they change nothing the simulation reads is **unverified**.
+//! Not modeled, as presentation: the pose (0x5994c3), the draw bounds
+//! (virtual function 0x6c, 0x590b8b), what a person's out-of-view draw
+//! writes (virtual function 0x24 of the person, 0x45e414), and the skin's
+//! censor update (0x5a1092, with 0x5a15bc). A static sweep of their direct
+//! calls finds that the censor update and 0x5a15bc write only vertex
+//! buffers, bounds and the rasterizer's globals (0x6f7700..0x6f775c,
+//! 0x6d2038..0x6d2040), and the out-of-view draw (0x5929cb) only the
+//! animator's screen rectangle +0x230..+0x248, which only the house view
+//! reads (0x4ac707). Kept: the draw bounds write byte +0x109, which the
+//! refresh and the walk read (0x58da2c, 0x58f878), and clear the matrix
+//! flag +0x78; the pose writes the bones the head's step and measurement
+//! read (0x590a3f, 0x590b6e via 0x59615b; 0x59638f via 0x595f32). The
+//! port keeps neither: a read of +0x109 that matters fails loudly, and
+//! the head poses again from the layers (`crate::head`).
 
 use crate::animator::place;
 use crate::fault::{Fault, Trap};

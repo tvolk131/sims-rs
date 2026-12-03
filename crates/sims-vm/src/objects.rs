@@ -479,6 +479,8 @@ impl Interpreter<'_> {
         for &id in &order {
             let restored = self
                 .restore_animator(
+                    world,
+                    people,
                     id,
                     &objects[&id],
                     world.ticks,

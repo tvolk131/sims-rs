@@ -403,11 +403,12 @@ impl Machine<'_, '_> {
         };
         a.events.clear();
         let now = a.clock_at(self.world.ticks as i32);
+        let bound = crate::people::clip_binds(&self.program.people, self.world, me, clip)?;
         let layer = Layer::start(
             &name,
             F32::from_bits(clip.duration),
             clip.frames,
-            clip.motions > 0,
+            bound,
             clip.tracks.len(),
             false,
             now,

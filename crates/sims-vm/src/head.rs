@@ -56,8 +56,12 @@
 //! writes (0x598226 and 0x598450 skip a motion with no positions) is what
 //! an earlier layer left: it fails if any layer has moved the bone since
 //! the skin was made ([`World::translated_bones`]), and is taken at rest
-//! otherwise. That the skin starts at rest when the person is made is
-//! unverified.
+//! otherwise. The skin starts at rest when the person is made: its
+//! constructor (0x5a06d4) looks the type's skeleton up (0x5a0384) and
+//! copies it (0x5a074f to 0x598da3), each bone's translation (+0x30,
+//! 0x598efc) and rotation (+0x3c, 0x5864a4) as the bone reader read them
+//! from the file (0x595947, 0x595a5c to 0x595a8f). Verified by
+//! disassembly; the registered skeleton was not swept for other writers.
 //!
 //! A loaded person's skin holds the pose its saved layers left
 //! ([`World::held_poses`], `crate::restore`) until it samples a layer

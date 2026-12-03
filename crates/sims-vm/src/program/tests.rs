@@ -1,6 +1,10 @@
 //! The program tests.
 
-use super::{DEFINITION_WORDS, Library, LibraryData, definition_words, loaded_order, string_table};
+use super::{
+    DEFINITION_WORDS, Library, LibraryData, Program, definition_words, loaded_order, string_table,
+};
+use sims_formats::execution::Slot;
+use std::collections::BTreeMap;
 
 #[test]
 fn a_cloned_library_is_shared_until_one_side_changes_it() {
@@ -93,4 +97,79 @@ fn long_definitions_are_cut() {
 #[test]
 fn a_definition_needs_a_version() {
     assert!(definition_words(&[1, 2, 3]).is_err());
+}
+
+/// A SLOT entry of `kind`, otherwise empty.
+fn slot(kind: u16) -> Slot {
+    Slot {
+        kind,
+        offset: [0.0; 3],
+        standing: 0,
+        sitting: 0,
+        ground: 0,
+        flags: 0,
+        snap_target: -1,
+        proximity: [0; 3],
+        max_size: 0,
+        unknown: 0,
+        gradient: 0.0,
+        height: 0,
+        facing: 0,
+        resolution: 0,
+    }
+}
+
+/// A program of one library (resource 1) holding `library`.
+fn program_of(library: LibraryData) -> Program {
+    Program {
+        global: 0,
+        semi_globals: BTreeMap::new(),
+        libraries: BTreeMap::from([(1, Library::from(library))]),
+        careers: None,
+        career_texts_end: false,
+        labels_hold_no_token: false,
+        zoning: BTreeMap::new(),
+        animations: Default::default(),
+        people: Default::default(),
+        icon_frames: Default::default(),
+        wardrobe: None,
+        ordered_wardrobe: None,
+        characters: Default::default(),
+        character_files: Default::default(),
+        expansions: 0,
+    }
+}
+
+/// The base constructor reads a SLOT only for a definition whose word 20
+/// is not 0 (0x431afb skips 0x46e2d1). One whose word 20 is 0 has no
+/// container and no routing slots, though its file has a SLOT 0, as three
+/// installed files do; one that names SLOT 5 takes that chunk's entries.
+#[test]
+fn a_definition_whose_word_20_is_0_has_no_slots() {
+    let mut data = LibraryData::default();
+    let mut none = [0i16; DEFINITION_WORDS];
+    none[20] = 0;
+    let mut named = [0i16; DEFINITION_WORDS];
+    named[20] = 5;
+    data.definitions.insert(1, none);
+    data.definitions.insert(2, named);
+    // SLOT 0: two container entries and a routing slot.
+    data.slots.insert(0, vec![slot(0), slot(0), slot(3)]);
+    data.containers.insert(0, 2);
+    // SLOT 5: one container entry and two routing slots.
+    data.slots.insert(5, vec![slot(3), slot(0), slot(3)]);
+    data.containers.insert(5, 1);
+    let program = program_of(data);
+
+    assert!(program.slots(1, 1).is_empty());
+    assert_eq!(program.containers(1, 1), 0);
+    assert!(program.routing_slot(1, 1, 0).is_none());
+
+    assert_eq!(program.slots(1, 2).len(), 3);
+    assert_eq!(program.containers(1, 2), 1);
+    assert_eq!(
+        program.routing_slot(1, 2, 1).map(|(index, _)| index),
+        Some(2)
+    );
+    assert!(program.routing_slot(1, 2, 2).is_none());
 }

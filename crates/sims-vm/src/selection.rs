@@ -381,7 +381,9 @@ impl Interpreter<'_> {
     ///
     /// Not modeled, being presentation: the object is redrawn (0x434101
     /// with 0, from the outermost object holding it via 0x4325b5, then
-    /// 0x434657 with 1). That writes only the draw fields +0x15c, +0x154
+    /// 0x434657 with 1). Besides the climb, which sets data word 14 to -1
+    /// at an outermost object whose word 14 is 0 (0x43264c, as
+    /// `crate::tick` keeps), that writes only the draw fields +0x15c, +0x154
     /// and +0x158 of it and of what it holds (0x434726, 0x43473a,
     /// 0x434744), after marking its screen rectangle (0x438f1b,
     /// 0x4a68dd). A linear sweep of the 1.91 code finds the object's
@@ -445,18 +447,8 @@ impl Interpreter<'_> {
             .ok_or_else(|| Trap::native(10, "missing object"))?;
         let definition = crate::interpreter::object_definition(self.catalog, world, object.guid)
             .ok_or_else(|| Trap::invalid("object has no definition".into()))?;
-        // 0x431afb: word 20 of 0 looks up no SLOT.
-        let names_slots = self
-            .program
-            .libraries
-            .get(&definition.resource)
-            .and_then(|library| library.definitions.get(&definition.chunk))
-            .is_some_and(|words| words[20] != 0);
-        let slots = if names_slots {
-            self.program.slots(definition.resource, definition.chunk)
-        } else {
-            &[]
-        };
+        // 0x431afb: word 20 of 0 looks up no SLOT (`Program::slots`).
+        let slots = self.program.slots(definition.resource, definition.chunk);
         let mut containers = slots.iter().filter(|entry| entry.kind == 0);
         Ok(match (containers.next(), containers.next()) {
             (None, _) => true,

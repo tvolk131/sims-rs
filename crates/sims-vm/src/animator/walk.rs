@@ -72,9 +72,10 @@ impl Interpreter<'_> {
     /// (+0x1c4, +0x1c8) the position plus the clip's distance times a
     /// third times 16 (0x668390, 0x666a54) along the direction: its angle
     /// is (direction + 6) times 45 times pi times 1/180, in radians. The
-    /// cosine is stored as a float first; the sine is used as the FPU
-    /// leaves it (here libm's double), which is **unverified** at
-    /// rounding boundaries.
+    /// cosine is stored as a float first, which matches the FPU for
+    /// directions within about 41700 eighths; the sine is used as the FPU
+    /// leaves it, 64 bits, where the port has libm's double: kept at
+    /// rounding boundaries (`stop_walk_destination` gives the addresses).
     ///
     /// Then, each tick: the walk flag is cleared (and +0x290, not kept)
     /// and the clip takes the animator's speed. While the clip's phase t

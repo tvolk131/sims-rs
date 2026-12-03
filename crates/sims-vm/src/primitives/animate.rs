@@ -383,14 +383,15 @@ impl Machine<'_, '_> {
     /// - 2, the legacy global person animations table (0x59deb4, `Global.iff`
     ///   STR# 130).
     ///
-    /// Whether the layer binds anything (layer +8) is decided when it
+    /// Whether the layer binds anything (its bindings, layer +8 to +0xc,
+    /// counted at 0x597c66) is decided when it
     /// starts (1.91, 0x597b41..0x597bb4): a motion binds when its bone
-    /// index (motion +0xc) is below the skeleton's bone count (skin +0x70
-    /// to +0x74), and the layer binds if any does. Kept as a scope
-    /// boundary: the bone index is resolved by the content loader, which
-    /// the port does not model, so a clip with motions is taken to bind
-    /// at least one (`bound: clip.motions > 0`). A clip none of whose
-    /// motions names a bone of the person's skeleton would differ.
+    /// number (motion +0xc) is below the length of the skin's bone vector
+    /// (skin +0x70 to +0x74) and the entry there is not null, that is,
+    /// when the person's skeleton has a bone of the motion's name; the
+    /// layer binds if any does ([`crate::people::clip_binds`]). A clip
+    /// none of whose motions names a bone of the skeleton binds nothing,
+    /// and its layer never advances.
     ///
     /// Sources outside `0..=3`, missing/empty string entries, or undefined
     /// animation clips resolve to `ClipLookup::Missing` and follow the native
@@ -654,7 +655,7 @@ impl Machine<'_, '_> {
                 name: name.to_owned(),
                 duration: sims_core::F32::from_bits(clip.duration),
                 frames: clip.frames,
-                bound: clip.motions > 0,
+                bound: crate::people::clip_binds(&self.program.people, self.world, self.me, clip)?,
                 tracks: clip.tracks.len(),
             })),
             Err(sims_content::Error::Unsupported(message))

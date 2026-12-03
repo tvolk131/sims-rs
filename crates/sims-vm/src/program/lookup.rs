@@ -271,7 +271,8 @@ impl Program {
 
     /// How many objects an object definition's slots can hold: the kind 0
     /// entries of the SLOT chunk its word 20 names, or none when the file
-    /// has no such chunk (0x431aaf, 0x46e2d1).
+    /// has no such chunk or word 20 is 0 (0x431aaf, 0x431afb skips
+    /// 0x46e2d1).
     pub fn containers(&self, resource: usize, chunk: u16) -> usize {
         let Some(library) = self.libraries.get(&resource) else {
             return 0;
@@ -279,19 +280,21 @@ impl Program {
         library
             .definitions
             .get(&chunk)
-            .and_then(|words| library.containers.get(&(words[20] as u16)))
+            .and_then(slot_chunk)
+            .and_then(|slots| library.containers.get(&slots))
             .copied()
             .unwrap_or(0)
     }
 
     /// The SLOT entries an object definition's word 20 names, or none when
-    /// the file has no such chunk.
+    /// the file has no such chunk or word 20 is 0 (0x431afb skips the SLOT
+    /// parse, 0x46e2d1).
     pub fn slots(&self, resource: usize, chunk: u16) -> &[sims_formats::execution::Slot] {
         self.libraries
             .get(&resource)
             .and_then(|library| {
-                let words = library.definitions.get(&chunk)?;
-                library.slots.get(&(words[20] as u16))
+                let slots = slot_chunk(library.definitions.get(&chunk)?)?;
+                library.slots.get(&slots)
             })
             .map_or(&[], Vec::as_slice)
     }
@@ -426,4 +429,15 @@ impl Program {
         }
         value
     }
+}
+
+/// The SLOT chunk an object definition names, from its word 20 (+0x28).
+/// The base constructor reads a SLOT only when that word is not 0
+/// (0x431afb skips 0x46e2d1), so a definition whose word 20 is 0 has no
+/// container slots (+0x130 holds only record 0) and no routing slots
+/// (+0x13c), whatever SLOT 0 of its file holds. Of the installed files,
+/// three have such a definition beside a SLOT 0, which holds two
+/// container entries.
+fn slot_chunk(words: &[i16; DEFINITION_WORDS]) -> Option<u16> {
+    (words[20] != 0).then_some(words[20] as u16)
 }

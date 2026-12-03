@@ -222,11 +222,16 @@ impl Interpreter<'_> {
     ///    written to object data word 1 (0x5920e8); the destination is
     ///    noted (+0x1dc to +0x1e4) and the position, with that direction
     ///    (+0x1d0 to +0x1d8).
-    /// 4. With c and s the cosine and sine of the stored angle (`FCOS`,
-    ///    `FSIN`, kept as the FPU leaves them; here libm's doubles, which
-    ///    is **unverified** at rounding boundaries), the destination's
-    ///    first coordinate goes back by s × Y + c × X and its second by
-    ///    c × Y + s × X: the clip itself moves the person there.
+    /// 4. With c and s the cosine and sine of the stored angle (`FCOS` at
+    ///    0x58f3de, `FSIN` at 0x58f431, both of the float at ebp-0x5c), the
+    ///    destination's first coordinate goes back by s × Y + c × X and its
+    ///    second by c × Y + s × X (0x58f433..0x58f45d, at single
+    ///    precision): the clip itself moves the person there. Both stay in
+    ///    registers with 64 bits, where the port has libm's doubles (53
+    ///    bits). A product rounds alike unless the exact one lies within
+    ///    about 2^-53 of its size of a float rounding midpoint. Kept: the
+    ///    angle is any float arc tangent in -pi to pi, so no finite check
+    ///    covers it.
     /// 5. The clip's weight is 0.5 (0x6d07e0) for a distance below 0.1
     ///    (0x668348, a double; or not a number), the distance over the
     ///    displacement's length (the square root of Y² + X²) below 1

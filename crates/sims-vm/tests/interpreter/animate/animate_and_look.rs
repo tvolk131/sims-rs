@@ -46,6 +46,73 @@ fn a_clip_starts_in_the_foreground_and_the_thread_yields() {
     assert_eq!(turn(&mut fx).unwrap(), Status::Yielded);
 }
 
+/// The layer's start binds a motion whose bone the person's skin has
+/// (1.91 0x597b41..0x597bb4, `sims_content::Clip::binds`): a clip whose
+/// one motion names a bone the skeleton lacks, or names it in another
+/// case, binds nothing, and its layer never advances. A fixture with no
+/// skeleton at all takes a clip with a motion to bind.
+#[test]
+fn a_clip_binds_only_a_motion_whose_bone_the_skeleton_has() {
+    let starts_bound = |bones: Option<&[&str]>, motion: &str| {
+        let mut fx = sim_animates(animate(1, 3, 0x08 | 0x40, 2, 0));
+        fx.program.animations.insert(
+            "test.far",
+            Clip {
+                name: CLIP.into(),
+                skill: SKILL.into(),
+                duration: HUNDRED,
+                distance: 0,
+                moving: false,
+                frames: 4,
+                motions: 1,
+                tracks: Vec::new(),
+                channels: vec![sims_content::Channel {
+                    bone: motion.into(),
+                    translation: None,
+                    rotation: None,
+                }],
+                samples: [0, 0],
+            },
+        );
+        if let Some(bones) = bones {
+            fx.program.people.skeletons.insert(
+                SIM_GUID,
+                sims_content::Skeleton {
+                    name: "test".into(),
+                    file: "test".into(),
+                    place: 0,
+                    scales: vec![vec![0]],
+                    bones: bones
+                        .iter()
+                        .map(|&name| sims_content::Bone {
+                            name: name.into(),
+                            parent: None,
+                            translation: [0; 3],
+                            rotation: [0, 0, 0, 1f32.to_bits()],
+                            blends: true,
+                        })
+                        .collect(),
+                },
+            );
+        }
+        assert_eq!(turn(&mut fx).unwrap(), Status::Yielded);
+        let layer = fx.world.animators[&SIM].foreground.clone().unwrap();
+        assert_eq!(layer.clip, CLIP);
+        // A layer that binds nothing does not advance (0x597c4c).
+        let mut later = layer.clone();
+        later.update(600).unwrap();
+        assert_eq!(later.phase != layer.phase, layer.bound);
+        layer.bound
+    };
+    assert!(starts_bound(Some(&["BONE_A"]), "BONE_A"));
+    assert!(!starts_bound(Some(&["BONE_A"]), "OTHER"));
+    assert!(!starts_bound(Some(&["BONE_A"]), "bone_a"));
+    // No skeleton to check against (a fixture), or a stand-in with no
+    // bones: every motion is taken to bind.
+    assert!(starts_bound(None, "OTHER"));
+    assert!(starts_bound(Some(&[]), "OTHER"));
+}
+
 #[test]
 fn a_slow_clip_starts_on_the_slow_clock() {
     let mut fx = sim_animates(animate(1, 3, 0x80, 0, 0));
