@@ -365,6 +365,76 @@ impl Neighborhood {
     }
 }
 
+/// Two type-table entries that name one GUID by different type IDs once
+/// their GUIDs are translated ([`translate_types`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TypeConflict {
+    /// The GUID both entries translate to.
+    pub guid: u32,
+    /// The earlier entry: its place in the table, its GUID as stored and
+    /// its type ID.
+    pub first: (usize, u32, u16),
+    /// The same for the later entry.
+    pub second: (usize, u32, u16),
+}
+
+impl TypeConflict {
+    /// The error a loader reports for this conflict in the table at
+    /// `location`.
+    pub fn error(&self, location: &str) -> Error {
+        let ((at, stored, id), (later_at, later_stored, later_id)) = (self.first, self.second);
+        Error::Unsupported(format!(
+            "{location}: after the GUID table (0x43a6fb), entry {at} (stored 0x{stored:08X}, \
+             type ID {id}) and entry {later_at} (stored 0x{later_stored:08X}, type ID \
+             {later_id}) both name 0x{guid:08X}",
+            guid = self.guid,
+        ))
+    }
+}
+
+/// Passes every GUID of a type table through a house's GUID table, as
+/// 1.91's type-table read does before it looks each definition up
+/// (0x43a6fb -> 0x415751, then 0x43ac10), then checks that no translated
+/// GUID is named by two type IDs.
+///
+/// The original checks nothing here: each entry writes its ID into its
+/// definition (0x43a784), so a GUID's last entry decides its ID, and the
+/// lot's ID table is rebuilt in catalog order (0x43de14..0x43de89).
+/// `sims_vm`'s `Interpreter::read_types` does the same, but
+/// `sims_sim`'s `World::from_house` maps every ID in file order. Take
+/// stored `A` at ID 7 and `B` at 8, with `A` translated to `B`: 1.91 and
+/// `read_types` name `B` by 8 only, while `World::from_house` maps both 7
+/// and 8 to `B`. `ObjectTypes::parse` already refuses a GUID with two IDs
+/// as stored; this extends the same kept boundary past translation, so the
+/// two readers name every defined type by the same ID. (They still differ
+/// on a translated GUID with no definition, which `World::from_house`
+/// keeps and `read_types` leaves out.)
+///
+/// Entries that repeat both a GUID and its ID after translation are kept,
+/// as the parser keeps them before it. An ID cannot come to name two
+/// GUIDs, since the parser gives each ID one stored GUID and the
+/// translation is a function of the GUID. No shipped house or family file
+/// has a conflict.
+pub(crate) fn translate_types(
+    types: &mut ObjectTypes,
+    table: &GuidTable,
+) -> std::result::Result<(), TypeConflict> {
+    let mut seen = BTreeMap::<u32, (usize, u32, u16)>::new();
+    for (at, entry) in types.entries.iter_mut().enumerate() {
+        let stored = entry.guid;
+        entry.guid = table.translate(stored);
+        let first = *seen.entry(entry.guid).or_insert((at, stored, entry.id));
+        if first.2 != entry.id {
+            return Err(TypeConflict {
+                guid: entry.guid,
+                first,
+                second: (at, stored, entry.id),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// A saved lot, as stored in an original house file.
 #[derive(Debug, Clone)]
 pub struct House {
@@ -379,7 +449,10 @@ pub struct House {
     /// The file's GUID translation table (`Gtab` chunk 1, 0x43ddc2), if it
     /// has one. [`House::load`] has already passed every GUID in
     /// [`House::types`] through it, as the original's type-table read does
-    /// before it looks a definition up (0x43a6fb).
+    /// before it looks a definition up (0x43a6fb). It refuses a house whose
+    /// translated table names one GUID by two type IDs, which 1.91 reads
+    /// (its last entry wins, 0x43a784) but `World::from_house` in sims-sim
+    /// would read another way.
     pub guid_table: Option<GuidTable>,
     /// The house's map from saved floor IDs to pattern files (FLRm), or
     /// None when the file has none. See [`House::version`] for which chunk
@@ -448,9 +521,8 @@ impl House {
         let mut types = ObjectTypes::parse(iff.data(chunk))
             .map_err(|e| Error::format(&location("objt", chunk.id), e))?;
         if let Some(table) = &guid_table {
-            for entry in &mut types.entries {
-                entry.guid = table.translate(entry.guid);
-            }
+            translate_types(&mut types, table)
+                .map_err(|conflict| conflict.error(&location("objt", chunk.id)))?;
         }
         let chunk = one(b"ObjM")?;
         let multipart = |guid| {
@@ -758,5 +830,73 @@ mod tests {
         assert_eq!(names.get(&2).map(String::as_str), Some("Zwei"));
         assert_eq!(names.get(&3), None, "empty surname omitted");
         assert_eq!(names.get(&99), None, "orphan FAMs without FAMI omitted");
+    }
+
+    fn types(entries: &[(u32, u16)]) -> ObjectTypes {
+        ObjectTypes {
+            version: 2,
+            entries: entries
+                .iter()
+                .map(|&(guid, id)| sims_formats::lot::ObjectType {
+                    guid,
+                    init_signature: 0,
+                    main_signature: 0,
+                    id,
+                    kind: 0,
+                    name: String::new(),
+                    extra: None,
+                })
+                .collect(),
+        }
+    }
+
+    fn guids(types: &ObjectTypes) -> Vec<(u32, u16)> {
+        types.entries.iter().map(|t| (t.guid, t.id)).collect()
+    }
+
+    /// F7 of the 2026-12-02 formats follow-ups: stored `A` at ID 7 and `B`
+    /// at 8, with `A` translated to `B`, would name `B` by two IDs.
+    #[test]
+    fn a_translation_that_names_a_guid_by_two_ids_is_refused() {
+        let (a, b, c) = (0xa, 0xb, 0xc);
+        let table = GuidTable {
+            version: 0,
+            pairs: vec![(a, b)],
+        };
+        let mut conflicting = types(&[(c, 5), (a, 7), (b, 8)]);
+        assert_eq!(
+            translate_types(&mut conflicting, &table),
+            Err(TypeConflict {
+                guid: b,
+                first: (1, a, 7),
+                second: (2, b, 8),
+            })
+        );
+        // A chain through an undefined GUID lands the same way.
+        let chained = GuidTable {
+            version: 0,
+            pairs: vec![(a, 0xd), (0xd, b)],
+        };
+        let mut conflicting = types(&[(b, 8), (a, 7)]);
+        assert_eq!(
+            translate_types(&mut conflicting, &chained),
+            Err(TypeConflict {
+                guid: b,
+                first: (0, b, 8),
+                second: (1, a, 7),
+            })
+        );
+        // Distinct GUIDs after translation, and a repeat of both GUID and
+        // ID, are kept; every GUID is translated.
+        let mut fine = types(&[(a, 7), (c, 9), (a, 7)]);
+        assert_eq!(translate_types(&mut fine, &table), Ok(()));
+        assert_eq!(guids(&fine), [(b, 7), (c, 9), (b, 7)]);
+        let mut untouched = types(&[(a, 7), (b, 8)]);
+        let empty = GuidTable {
+            version: 0,
+            pairs: Vec::new(),
+        };
+        assert_eq!(translate_types(&mut untouched, &empty), Ok(()));
+        assert_eq!(guids(&untouched), [(a, 7), (b, 8)]);
     }
 }
