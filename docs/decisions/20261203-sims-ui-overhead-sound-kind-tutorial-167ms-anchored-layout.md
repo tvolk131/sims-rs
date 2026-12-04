@@ -101,12 +101,12 @@ This is the mode 1 rule of `0x523d3e..0x523ee2`, as specified in the
 
 ### `dialog::layout_with_anchor(size, message, art, anchor)`
 
-- An anchored dialog (`Presentation::anchored`) is placed by
-  `anchored_origin`. The anchor is the one passed, or, when `None`, the
+- An anchored dialog (`Presentation::anchored`) that fits the window is
+  placed by `anchored_origin`. The anchor is the one passed, or, when `None`, the
   event owner's icon at its home (`tutorial_icon::home`), which is
   `(w − 46, 1)..(w − 1, 46)`.
-- That home lies wholly in the top right quarter, so the dialog's top
-  right goes on `(w − 1, 1)`. At 800 wide a `w`-wide dialog is at
+- In any window at least 92 by 92, that home lies wholly in the top
+  right quarter, so the dialog's top right goes on `(w − 1, 1)`. At 800 wide a `w`-wide dialog is at
   **`(799 − w, 1)`**, as in 1.91. The port used to put it at
   `(800 − w, 0)`.
 - An unanchored dialog ignores the anchor and is centred as before.

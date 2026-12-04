@@ -14,7 +14,8 @@ pub struct Presentation {
     pub modal: bool,
     /// The caller owns interface events (`World::event_owner`, 0x44d906):
     /// the dialog is put by the event owner's icon (mode 1, 0x436d36;
-    /// [`super::anchored_origin`]), not centered.
+    /// [`super::anchored_origin`]), not centered. One bigger than the
+    /// window keeps to its right edge instead ([`super::layout()`]).
     pub anchored: bool,
     /// The caller is the [`TUTORIAL_CONTROLLER`]: no title is shown.
     pub hide_title: bool,

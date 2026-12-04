@@ -150,16 +150,16 @@ impl Arranged {
 /// A dialog bigger than the window is narrowed to it, loses lines from
 /// its end and keeps to the window's bottom, so a centered modal
 /// dialog's buttons are on screen in any window 100 a button wide and
-/// 54 high (an anchored one keeps to the window's top right). That
+/// 54 high (an anchored one keeps to the window's right edge). That
 /// guard is the port's own: the original sizes a dialog without the window
 /// (0x523fe3, 0x524582..0x5245a0) and centers it (0x5dc247) without a clamp
 /// (0x5ddb0c), so one bigger than the window overhangs every side by
 /// half the excess and a modal one's buttons can be off screen.
 ///
-/// An anchored dialog ([`Presentation::anchored`]) is put by the event
-/// owner's icon at its home ([`crate::tutorial_icon::home`]), as the first
-/// anchored dialog is in the original; [`layout_with_anchor`] takes another
-/// anchor.
+/// An anchored dialog ([`Presentation::anchored`]) that fits the window
+/// is put by the event owner's icon at its home
+/// ([`crate::tutorial_icon::home`]), as the first anchored dialog is in
+/// the original; [`layout_with_anchor`] takes another anchor.
 pub fn layout(size: [i32; 2], message: &Message, art: &Art) -> Option<Layout> {
     layout_with_anchor(size, message, art, None)
 }
@@ -496,7 +496,8 @@ pub fn layout_with_anchor(
 /// - Nothing is clamped to the window.
 ///
 /// At its home in an 800-wide window the event owner's icon is
-/// (754, 1)..(799, 46), wholly in the top right quarter, so a `w`-wide
+/// (754, 1)..(799, 46), wholly in the top right quarter (as it is in any
+/// window at least 92 by 92), so a `w`-wide
 /// dialog goes at (799 − w, 1).
 pub fn anchored_origin(size: [i32; 2], dialog: [i32; 2], anchor: Rect) -> [i32; 2] {
     let [w, h] = size.map(i64::from);

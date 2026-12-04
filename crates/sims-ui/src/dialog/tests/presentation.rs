@@ -681,18 +681,16 @@ fn an_extreme_anchor_does_not_overflow_the_layout() {
         Rect::new(i32::MAX, i32::MAX, i32::MAX, i32::MAX),
     ] {
         let laid = layout_with_anchor([800, 600], &m, &art, Some(anchor)).unwrap();
+        let bound = -(1 << 20)..=1 << 20;
         assert!(
-            laid.rect.x.abs() <= 1 << 20 && laid.rect.y.abs() <= 1 << 20,
+            bound.contains(&laid.rect.x) && bound.contains(&laid.rect.y),
             "{anchor:?}"
         );
     }
-    // The corner is exact while it is representable: right - width.
+    // The corner is exact while it is representable: right - width,
+    // with a right edge (500 + i32::MAX) beyond `i32` itself.
     assert_eq!(
-        anchored_origin(
-            [800, 600],
-            [600, 100],
-            Rect::new(500, 10, i32::MAX - 500, 20)
-        ),
-        [i32::MAX - 600, 10]
+        anchored_origin([800, 600], [600, 100], Rect::new(500, 10, i32::MAX, 20)),
+        [i32::MAX - 100, 10]
     );
 }
