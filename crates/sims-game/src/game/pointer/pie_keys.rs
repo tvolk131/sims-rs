@@ -217,6 +217,12 @@ impl Game {
         }
     }
 
+    /// Whether Space's press again waits for the next Sim's selection to
+    /// run (co-op): the pie it opens is not up yet.
+    pub fn pie_repress_pending(&self) -> bool {
+        self.pie_repress.is_some()
+    }
+
     /// Forgets Space's press again (and the Live tool's Space's centring),
     /// as any other press, key, selection, mode change or restored
     /// snapshot does before the selection applies.

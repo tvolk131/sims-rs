@@ -159,6 +159,7 @@ fn people_stand_where_a_click_finds_them() {
         assert_eq!(canvas.id_at(point[0], point[1]), shown, "{point:?}");
         let picked = pick::at(
             &lot,
+            &shape,
             camera,
             &canvas,
             &bare.depth,

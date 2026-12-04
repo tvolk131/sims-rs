@@ -92,19 +92,28 @@ impl App {
         // An open pie menu has the keyboard ([`pie_has_the_keyboard`]):
         // Tab and Space are its own (`0x51ba1c`; Escape reaches it through
         // `Game::escape_lot`), and every other key stops there, so no lot
-        // hotkey runs and nothing is counted.
+        // hotkey runs and nothing is counted. A held key's repeats are key
+        // downs like its press (the window manager makes one of each
+        // `WM_KEYDOWN`, 0x5d678c, with no repeat flag), so a held Tab pages
+        // again and a held Space goes on to the next Sim and its pie.
         if let Some(game) = self.session.game_mut()
             && pie_has_the_keyboard(game)
         {
-            // A held key's repeats are used up without paging or cycling
-            // again.
-            if !repeat
-                && let Some(key) = pie_menu_key(logical_key, self.alt_held)
+            if let Some(key) = pie_menu_key(logical_key, self.alt_held)
                 && let Some(outcome) = game.pie_key(key)
             {
                 self.changed(outcome.redraw, true);
                 self.move_pointer();
             }
+            return;
+        }
+        // In co-op, Space's pie opens again only once the next Sim's
+        // selection has run; 1.91 opens it at once, so a held Space's
+        // repeats until then would reach the pie, never the lot's Space.
+        if repeat
+            && pie_menu_key(logical_key, self.alt_held) == Some(sims_game::game::PieKey::Space)
+            && self.session.game().is_some_and(Game::pie_repress_pending)
+        {
             return;
         }
         self.count_lot_key();
@@ -242,6 +251,21 @@ impl App {
                         shell.show_notice("Travel", format!("Could not return home: {err}"));
                     }
                     self.drain_shell_audio();
+                    self.changed(true, true);
+                }
+            }
+            LotHotkey::QuitPrompt => {
+                if game.quit_key() {
+                    self.changed(true, true);
+                }
+            }
+            LotHotkey::ToggleShadows => {
+                if game.toggle_shadows() {
+                    self.changed(true, true);
+                }
+            }
+            LotHotkey::BuildVersion => {
+                if game.build_version_key() {
                     self.changed(true, true);
                 }
             }
@@ -531,6 +555,14 @@ impl App {
     }
 }
 
+/// Whether an Escape key down acts: a press, or a held Escape's repeat
+/// while a pie has the keyboard, which takes repeats as presses (0x5d678c:
+/// back from a submenu, then closed). With no pie open the port keeps
+/// ignoring the repeats, as it does for its other one-shot lot keys.
+pub(super) fn escape_acts(repeat: bool, pie_open: bool) -> bool {
+    !repeat || pie_open
+}
+
 /// Whether an open pie menu has the keyboard, as it has in 1.91 while
 /// the picker runs it modally.
 ///
@@ -678,6 +710,12 @@ pub(super) enum LotHotkey {
     OpenTravelDialog,
     ReturnHome,
     OpenShop,
+    /// `q`: the Quit prompt (0x4d1014, [`sims_game::Game::quit_key`]).
+    QuitPrompt,
+    /// `s`: object shadows on or off (0x4d1194, [`sims_game::Game::toggle_shadows`]).
+    ToggleShadows,
+    /// `v`: the build version notice (0x4d104b, [`sims_game::Game::build_version_key`]).
+    BuildVersion,
 }
 
 /// The pie-menu key `logical_key` is (`cWinLive` key handler `0x51ba1c`:
@@ -781,11 +819,17 @@ pub(super) fn classify_lot_hotkey(
             " " => Some(LotHotkey::NextSim),
             // 0x48de56 takes `N` (0x4e) and `n` (0x6e) as it takes Space
             // but without centring; `a`, `s`, `x` and `z` it returns false
-            // for (0x48de7b). The lot's second switch also takes `q`
-            // (0x4d1014), `s` (0x4d1194), `t` (0x4d117a) and `v`
-            // (0x4d104b), lowercase only; the port leaves them out (see
-            // docs/decisions/20261202-sims-game-host-191-followups.md).
+            // for (0x48de7b).
             "n" | "N" => Some(LotHotkey::NextSimInPlace),
+            // The lot's second switch, after every cursor tool declines the
+            // character (only the Move and Live tools take any): `q`
+            // (0x4d1014), `s` (0x4d1194) and `v` (0x4d104b), lowercase
+            // only. `t` (0x4d117a) shows a frames-per-second label by the
+            // wall clock; the port leaves it out (see
+            // docs/decisions/20261204-sims-game-wave13-ground-pick-hotkeys-dialog-edges.md).
+            "q" => (!repeat).then_some(LotHotkey::QuitPrompt),
+            "s" => (!repeat).then_some(LotHotkey::ToggleShadows),
+            "v" => (!repeat).then_some(LotHotkey::BuildVersion),
             "+" | "=" => Some(LotHotkey::Move(Move::ZoomIn)),
             "-" | "_" => Some(LotHotkey::Move(Move::ZoomOut)),
             // 0x4d0fd7..0x4d100f: only these rotate. `[` and `]` fall

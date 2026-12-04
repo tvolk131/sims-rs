@@ -46,7 +46,8 @@ mod window;
 use cli::{CoopCliConfig, options};
 use input::{
     EntryClipboard, KeyDowns, KeyboardFocus, LotHotkey, cheat_toggle_allowed, classify_lot_hotkey,
-    coop_toggle_allowed, entry_clipboard_key, lot_hotkeys_blocked, pie_has_the_keyboard,
+    coop_toggle_allowed, entry_clipboard_key, escape_acts, lot_hotkeys_blocked,
+    pie_has_the_keyboard,
 };
 pub(crate) use launch::run;
 use pacing::{

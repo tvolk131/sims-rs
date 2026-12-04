@@ -49,6 +49,9 @@ use std::sync::Arc;
 mod camera_strip;
 mod catalogs;
 mod dialog_input;
+#[cfg(test)]
+pub(crate) use dialog_input::KEY_PRESS_US;
+use dialog_input::KeyPress;
 mod draw;
 mod household;
 mod interface;

@@ -82,6 +82,32 @@ impl Game {
         self.hud.set_external_modal(self.external_modal_active());
     }
 
+    /// After a dialog key that answered nothing: if it pressed the
+    /// simulation dialog's button, its 200 ms start now ([`Hud::arm_key_press`]).
+    fn dialog_key_pressed(&mut self) -> Outcome {
+        if self.hud.arm_key_press(self.clock_us) {
+            Outcome::redraw()
+        } else {
+            Outcome::default()
+        }
+    }
+
+    /// A key's press of the simulation dialog whose 200 ms ran out: its
+    /// button comes up and answers the dialog, as a key's answer did
+    /// before ([`Hud::take_key_answer`]). True if it did.
+    pub(super) fn take_key_answer(&mut self) -> bool {
+        let Some(command) = self.hud.take_key_answer(self.clock_us) else {
+            return false;
+        };
+        let _ = self.command(command, None);
+        if self.hud.sync_clock_blink(self.lot.world(), self.clock_us) {
+            self.blink_dirty = true;
+        }
+        let sounds = self.hud.take_sounds();
+        self.keep_sounds(sounds);
+        true
+    }
+
     /// Whether something in front of the simulation dialog holds its
     /// 40 s timer until it closes: a shell modal, a special panel, or the
     /// co-op lobby.
@@ -233,7 +259,7 @@ impl Game {
             };
         }
         let Some(command) = self.hud.confirm_key(key) else {
-            return Outcome::default();
+            return self.dialog_key_pressed();
         };
         let outcome = self.command(command, None);
         if self.hud.sync_clock_blink(self.lot.world(), self.clock_us) {
@@ -786,7 +812,7 @@ impl Game {
             return Outcome::default();
         }
         let Some(command) = self.hud.submit_dialog() else {
-            return Outcome::default();
+            return self.dialog_key_pressed();
         };
         let outcome = self.command(command, None);
         if self.hud.sync_clock_blink(self.lot.world(), self.clock_us) {

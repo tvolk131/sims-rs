@@ -1,6 +1,54 @@
 //! The Options and notice dialogs, and typing, editing and pressing in a dialog.
 
 use super::*;
+use sims_formats::iff::Iff;
+use sims_formats::strings::StringTable;
+
+/// How long a key's press holds a simulation dialog's button down before
+/// it comes up and answers (`0x5248a8`: `0x5daf06(dialog, 0xc8, 0)`).
+pub(crate) const KEY_PRESS_US: u64 = 200_000;
+
+/// A key's press of a simulation dialog's button (`0x524968` → `0x524928`
+/// → `0x5248a8`): the button stays down until a 200 ms timer, pumped by
+/// the idle pass that also draws, brings it up, and its coming up answers
+/// (`+0xf4`). `due_us` is set by the host's clock when the key is taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct KeyPress {
+    caller: u16,
+    button: u8,
+    due_us: Option<u64>,
+}
+
+/// When 1.91 was built (`__DATE__`, `__TIME__`), the last line of the `v`
+/// key's notice (0x4d104b).
+const BUILD_DATE: &str = "Oct 12 2005, 14:31:23";
+
+/// The `v` notice's title and product line: `GameData/UIText.iff` `STR# 154`
+/// entries 11 and 10. The title falls back to "Build Version"; the product
+/// line is None without the table.
+pub(super) fn build_version_strings(install: &Install) -> (String, Option<String>) {
+    let table = install
+        .file("GameData/UIText.iff")
+        .ok()
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|bytes| {
+            let scanned = Iff::scan_types(&bytes, &[*b"STR#"]).ok()?;
+            let chunk = scanned
+                .all(b"STR#")
+                .find(|c| c.id == sims_ui::album::MISC_STRINGS)?;
+            StringTable::parse(&chunk.data).ok()
+        });
+    let entry = |i: usize| {
+        table
+            .as_ref()
+            .and_then(|t| t.get(i, US_ENGLISH))
+            .map(str::to_owned)
+    };
+    let title = entry(11)
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| "Build Version".to_owned());
+    (title, entry(10))
+}
 
 impl Hud {
     /// Opens a UI-owned Options confirmation dialog using the install's
@@ -105,6 +153,21 @@ impl Hud {
         self.start_dialog_fade();
         self.menu = None;
         self.close_camera_strip();
+    }
+
+    /// Opens the `v` key's build version notice (0x4d104b): a modal with
+    /// one OK button and no timer (0x4f6956 → 0x5e5271), the simulation
+    /// held while it is up. Its title is `STR# 154` (`MiscStrings`) entry
+    /// 11 ("Build Version", that literal without it), and its text entry
+    /// 10, a line break and the date the game was built; without the table
+    /// the text is the date alone.
+    pub fn open_build_version_notice(&mut self, view_size: [i32; 2]) {
+        let (title, product) = build_version_strings(&self.install);
+        let body = match product {
+            Some(product) => format!("{product}\n{BUILD_DATE}"),
+            None => BUILD_DATE.to_owned(),
+        };
+        self.open_notice_dialog(title, body, view_size);
     }
 
     /// Opens a native inline reference book modal (`Dialog` kind 12 Spellbook or
@@ -627,6 +690,11 @@ impl Hud {
     /// - `Char(' ')` (Space) presses the only button of a simulation dialog
     ///   that has one and asks for no text (`Hud::space_presses_button`).
     pub fn confirm_key(&mut self, key: DialogKey) -> Option<Command> {
+        // A key's press in flight on the simulation dialog refuses another
+        // (`0x524928` tests `+0x124`).
+        if self.ui_dialog.is_none() && self.key_press_pending() {
+            return None;
+        }
         // A non-modal dialog is answered only through its dismiss box,
         // unless it asks for text (kind 3): its field has the keys, and
         // Enter answers it as on a modal one. Other keys go on to whatever
@@ -677,10 +745,87 @@ impl Hud {
         if button >= count || self.dialog_state.is_disabled(button) {
             return None;
         }
+        let button = u8::try_from(button).ok()?;
+        // A modal simulation dialog's key presses its button; the answer
+        // comes when the button comes up, 200 ms on
+        // ([`Hud::take_key_answer`]). The simulation holds meanwhile. A
+        // non-modal one's field answers at once (the port's residual: in
+        // 1.91 its button too comes up 200 ms on, while ticks run).
+        if self.ui_dialog.is_none()
+            && self
+                .message
+                .as_ref()
+                .is_some_and(|(message, _)| message.presentation.modal)
+        {
+            self.key_press = Some(KeyPress {
+                caller,
+                button,
+                due_us: None,
+            });
+            return None;
+        }
         self.dialog_state.pressed_button = None;
+        Some(Command::AnswerDialog { caller, button })
+    }
+
+    /// Starts the 200 ms timer of a key's press just taken by
+    /// [`Hud::confirm_key`] at `clock_us`; true if one was. The widget has
+    /// one timer (`0x5daf06` sets it anew), so the press's replaces the
+    /// 40 s auto-answer: a key in its last 200 ms answers with its own
+    /// button, never the timer's. The button the timer would press is
+    /// kept, so an answer that is not sent (the co-op host's queue full)
+    /// starts the 40 s again ([`Hud::restart_auto_answer`]).
+    pub fn arm_key_press(&mut self, clock_us: u64) -> bool {
+        match &mut self.key_press {
+            Some(press) if press.due_us.is_none() => {
+                press.due_us = Some(clock_us.saturating_add(KEY_PRESS_US));
+                self.auto_answer.disarm();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a key's press of the simulation dialog shown waits to come
+    /// up. One whose dialog went (answered, replaced by another caller's)
+    /// is no longer.
+    pub fn key_press_pending(&self) -> bool {
+        self.key_press.is_some_and(|press| {
+            self.message
+                .as_ref()
+                .is_some_and(|(message, _)| message.caller == press.caller)
+        })
+    }
+
+    /// How long until a key's press comes up at `clock_us`, or None
+    /// without one (or under a UI dialog, which holds it).
+    pub fn key_press_remaining_us(&self, clock_us: u64) -> Option<u64> {
+        if self.ui_dialog.is_some() || !self.key_press_pending() {
+            return None;
+        }
+        let due = self.key_press?.due_us?;
+        Some(due.saturating_sub(clock_us))
+    }
+
+    /// The answer of a key's press whose 200 ms ran out by `clock_us`: its
+    /// button comes up and answers the dialog. Taken once; a press whose
+    /// dialog went is forgotten. A UI dialog in front holds it.
+    pub fn take_key_answer(&mut self, clock_us: u64) -> Option<Command> {
+        if self.ui_dialog.is_some() {
+            return None;
+        }
+        if !self.key_press_pending() {
+            self.key_press = None;
+            return None;
+        }
+        let press = self.key_press?;
+        if press.due_us.is_none_or(|due| clock_us < due) {
+            return None;
+        }
+        self.key_press = None;
         Some(Command::AnswerDialog {
-            caller,
-            button: u8::try_from(button).ok()?,
+            caller: press.caller,
+            button: press.button,
         })
     }
 
@@ -716,6 +861,12 @@ impl Hud {
     /// Whether a UI confirmation dialog (outside the simulation) is currently open.
     pub fn has_ui_dialog(&self) -> bool {
         self.ui_dialog.is_some()
+    }
+
+    /// The UI-owned dialog's message, if one is open.
+    #[cfg(test)]
+    pub(crate) fn ui_dialog_message(&self) -> Option<&Message> {
+        self.ui_dialog.as_ref().map(|(_, message)| message)
     }
 
     /// Which UI-owned dialog (`OptionsDialog`) is currently open, if any.

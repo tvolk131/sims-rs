@@ -922,7 +922,7 @@ impl ApplicationHandler for App {
                     if !lot_hotkeys_blocked(kbd_focus) {
                         self.count_lot_key();
                     }
-                    if !event.repeat && self.handle_escape_key() {
+                    if escape_acts(event.repeat, pie_open) && self.handle_escape_key() {
                         event_loop.exit();
                     }
                 } else if !lot_hotkeys_blocked(kbd_focus) {

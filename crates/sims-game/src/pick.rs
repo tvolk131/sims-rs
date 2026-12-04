@@ -55,9 +55,13 @@ use sims_vm::boot::Lot;
 /// anything else was drawn, and `people` are its IDs once the people were
 /// drawn, and `is_bob` tells the plumb bobs (the standard, date and star
 /// bobs, `sims_people::People::is_bob`). The answer is the person or bob
-/// drawn at the pixel ([`noted`]), else the sprite pick's object.
+/// drawn at the pixel ([`noted`]), else the sprite pick's object. `shape`
+/// is the lot's shape (its terrain) the frame was drawn from, which the
+/// ground point under a pixel without depth reads (`ground`).
+#[allow(clippy::too_many_arguments)]
 pub fn at(
     lot: &Lot,
+    shape: &sims_render::Lot,
     camera: &Camera,
     canvas: &Canvas,
     lot_depth: &[u16],
@@ -67,6 +71,7 @@ pub fn at(
 ) -> Option<u16> {
     at_over(
         lot,
+        shape,
         camera,
         canvas,
         lot_depth,
@@ -82,6 +87,7 @@ pub fn at(
 #[allow(clippy::too_many_arguments)]
 pub fn at_over(
     lot: &Lot,
+    shape: &sims_render::Lot,
     camera: &Camera,
     canvas: &Canvas,
     lot_depth: &[u16],
@@ -91,7 +97,7 @@ pub fn at_over(
     is_bob: impl Fn(u16) -> bool,
 ) -> Option<u16> {
     noted(lot.world(), camera, people, point, is_bob)
-        .or_else(|| sprite(lot, camera, canvas, lot_depth, moving, point))
+        .or_else(|| sprite(lot, shape, camera, canvas, lot_depth, moving, point))
 }
 
 /// The depth the moving 2D sprite pass (`0x4aa1d7`) left in the view's
@@ -223,6 +229,7 @@ const FINE_PER_UNIT: f64 = 16.0 / 3.0;
 /// before the first frame is drawn, or off the canvas.
 fn sprite(
     lot: &Lot,
+    shape: &sims_render::Lot,
     camera: &Camera,
     canvas: &Canvas,
     lot_depth: &[u16],
@@ -238,16 +245,50 @@ fn sprite(
     let origin_x = camera.origin[0].saturating_add(ORIGIN_COLUMN);
     let projected = [x.saturating_sub(ORIGIN_COLUMN), y];
     let depth = (depth != EMPTY).then(|| place(world, camera, projected, depth));
-    let level = camera.level;
-    let lifted = [
-        x.saturating_sub(ORIGIN_COLUMN),
-        y + camera.zoom.floor_height() * (level - 1),
-    ];
-    let ground = camera.unproject_fine(lifted);
-    let level = i8::try_from(level).ok()?;
+    let ground = ground(shape, camera, point);
+    let level = i8::try_from(camera.level).ok()?;
     lot.sprite_pick(depth, ground, level, camera.rotation, point, |id| {
         canvas.drawn(id).map(|rect| widen(rect, origin_x))
     })
+}
+
+/// The ground point under canvas pixel `point` on the level `camera`
+/// shows, as the sprite pick takes it when the pixel has no depth or its
+/// depth point is off the view's level (0x4a99f9): handed to
+/// [`Lot::sprite_pick`], which turns it into the view about 1023 (0x47bc1f).
+///
+/// 1.91 does not unproject the pixel onto a flat floor. It searches the
+/// view's tiles near the pixel for the one whose terrain-raised top corner
+/// (lifted by the level's floor height) is the nearest above it (0x4a955d,
+/// corners projected by 0x4a9c50), then places the point within that tile
+/// from its corners' heights, truncating the sixteenths (0x4a9a6c to
+/// 0x4a9c3c). Off the lot's inner tiles the point is the tile's corner,
+/// fraction 0. That point is the view's own: 0x4aa713 takes its tile as a
+/// view tile with no turn. `sims_render::unproject_terrain` is that search,
+/// turned back about 1024; [`Camera::rotate_fine`] undoes the turn, and
+/// [`from_view`] hands the view point back as the lot point that
+/// [`Lot::sprite_pick`]'s turn about 1023 gives back. Where 1.91's search
+/// would divide by zero (it has no other way out), the flat unprojection
+/// stands in.
+pub(crate) fn ground(shape: &sims_render::Lot, camera: &Camera, [x, y]: [i32; 2]) -> [i32; 2] {
+    let at = [x.saturating_sub(ORIGIN_COLUMN), y];
+    let lot = sims_render::unproject_terrain(shape, camera, at).unwrap_or_else(|| {
+        let lift = camera.zoom.floor_height() * (camera.level - 1);
+        camera.unproject_fine([at[0], y.saturating_add(lift)])
+    });
+    from_view(camera.rotation, camera.rotate_fine(lot))
+}
+
+/// The lot point that the sprite pick's turn into the view about 1023
+/// (0x47bc1f) turns into the view point `view`.
+fn from_view(rotation: u8, [x, y]: [i32; 2]) -> [i32; 2] {
+    const LAST: i32 = sims_render::lot::FULL as i32 * 16 - 1;
+    match rotation & 3 {
+        1 => [y, LAST - x],
+        2 => [LAST - x, LAST - y],
+        3 => [LAST - y, x],
+        _ => [x, y],
+    }
 }
 
 /// Where a pixel of depth `depth` at `point` is: its lot position
@@ -611,6 +652,138 @@ mod tests {
         assert_eq!(classify(58.0, 58.0), 2);
         assert_eq!(classify(116.0, 58.0), 3);
         assert_eq!(classify(400.0, 58.0), 3);
+    }
+
+    /// The shape of `world`'s lot, with empty floors and walls on both
+    /// levels.
+    fn shape(world: &World) -> sims_render::Lot {
+        let mut world = world.clone();
+        let full = sims_render::lot::FULL;
+        for (id, stride) in [(1, 1), (101, 1), (2, 8), (102, 8)] {
+            world.arrays.entry(id).or_insert(Array {
+                width: full,
+                height: full,
+                stride,
+                encoding: 0,
+                data: vec![0; full * full * stride],
+            });
+        }
+        sims_render::Lot::from_world(&world).expect("the lot's shape")
+    }
+
+    /// Sets every tile's corner heights from `vertex`, the height of each
+    /// lot vertex `[x, y]` (a tile's corners: left `(x, y+1)`, top
+    /// `(x, y)`, right `(x+1, y)`, bottom `(x+1, y+1)`).
+    fn raise(world: &mut World, vertex: impl Fn([usize; 2]) -> u8) {
+        let full = sims_render::lot::FULL;
+        let heights = world.arrays.get_mut(&0).unwrap();
+        for x in 0..full {
+            for y in 0..full {
+                let at = sims_render::Lot::cell(x, y) * 4;
+                heights.data[at..at + 4].copy_from_slice(&[
+                    vertex([x, y + 1]),
+                    vertex([x, y]),
+                    vertex([x + 1, y]),
+                    vertex([x + 1, y + 1]),
+                ]);
+            }
+        }
+    }
+
+    #[test]
+    fn on_flat_ground_a_tiles_middle_is_its_middle_at_every_zoom_and_level() {
+        let shape = shape(&world(64, 0));
+        for zoom in Zoom::ALL {
+            let z = zoom.level();
+            for level in 1..=2 {
+                let camera = camera(zoom, 0, level);
+                let lift = zoom.floor_height() * (level - 1);
+                for [tx, ty] in [[5, 7], [20, 30], [33, 12], [60, 2]] {
+                    let pixel = [
+                        (tx - ty) * (8 << z) + 401,
+                        (tx + ty) * (4 << z) + 100 - lift + (4 << z),
+                    ];
+                    let want = [16 * tx + 8, 16 * ty + 8];
+                    assert_eq!(ground(&shape, &camera, pixel), want, "{zoom:?} {level}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_ground_points_sixteenths_are_truncated_within_the_tile() {
+        // 0x4a9a6c's fistp chop of the position in its tile: the flat
+        // unprojection's separate halves gave [96, 284].
+        let shape = shape(&world(64, 0));
+        let camera = camera(Zoom::Near, 0, 1);
+        assert_eq!(ground(&shape, &camera, [-354, 860]), [95, 284]);
+    }
+
+    #[test]
+    fn the_ground_point_is_the_views_handed_back_about_1023() {
+        // Lot tile (20, 30), one pixel below its top corner in each
+        // rotation: the sprite pick's turn about 1023 (0x47bc1f) gives the
+        // view point back, so its walk starts on that tile.
+        let shape = shape(&world(64, 0));
+        for (rotation, pixel, want) in [
+            (0, [-239, 1701], [320, 480]),
+            (1, [1233, 1797], [320, 495]),
+            (2, [1041, 2533], [335, 495]),
+            (3, [-431, 2437], [335, 480]),
+        ] {
+            let camera = camera(Zoom::Near, rotation, 1);
+            let point = ground(&shape, &camera, pixel);
+            assert_eq!(point, want, "rotation {rotation}");
+            assert_eq!(point.map(|n| n >> 4), [20, 30], "rotation {rotation}");
+        }
+    }
+
+    #[test]
+    fn a_raised_plateau_holds_the_point_above_the_flat_floors() {
+        let mut world = world(64, 0);
+        let plateau = |n: usize| (28..=36).contains(&n);
+        raise(
+            &mut world,
+            |[x, y]| {
+                if plateau(x) && plateau(y) { 8 } else { 0 }
+            },
+        );
+        let shape = shape(&world);
+        for (rotation, want) in [
+            (0, [504, 504]),
+            (1, [504, 519]),
+            (2, [519, 519]),
+            (3, [519, 504]),
+        ] {
+            let camera = camera(Zoom::Near, rotation, 1);
+            assert_eq!(ground(&shape, &camera, [401, 1988]), want, "{rotation}");
+            assert_eq!(ground(&shape, &camera, [401, 1990]), want, "{rotation}");
+        }
+        assert_eq!(
+            ground(&shape, &camera(Zoom::Near, 0, 2), [401, 1756]),
+            [504, 504]
+        );
+    }
+
+    #[test]
+    fn one_raised_vertex_pulls_the_points_around_it() {
+        let mut world = world(64, 0);
+        raise(&mut world, |v| if v == [20, 20] { 4 } else { 0 });
+        let shape = shape(&world);
+        let camera = camera(Zoom::Near, 0, 1);
+        assert_eq!(ground(&shape, &camera, [401, 1330]), [321, 321]);
+        assert_eq!(ground(&shape, &camera, [370, 1350]), [316, 324]);
+        assert_eq!(ground(&shape, &camera, [430, 1350]), [324, 317]);
+        // Above the peak, the same as the flat floor.
+        assert_eq!(ground(&shape, &camera, [401, 1300]), [300, 300]);
+    }
+
+    #[test]
+    fn off_the_lot_the_ground_point_is_a_tiles_corner() {
+        let shape = shape(&world(64, 0));
+        let camera = camera(Zoom::Near, 0, 1);
+        assert_eq!(ground(&shape, &camera, [401, 50]), [-16, -16]);
+        assert_eq!(ground(&shape, &camera, [401, 9000]), [2224, 2224]);
     }
 
     #[test]

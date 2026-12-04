@@ -673,6 +673,7 @@ fn wave_b_picking_parity_and_steady_present_damage_completeness() {
                 let got = game.under([x, y]);
                 let want = sims_game::pick::at(
                     game.lot(),
+                    &lot_shape,
                     &cam,
                     &ref_canvas,
                     &ref_lot_depth,

@@ -390,3 +390,92 @@ fn a_modal_dialog_replacing_a_laid_out_non_modal_one_takes_no_press_before_it_is
     game.render();
     assert!(game.dialog().is_some(), "laid out when drawn");
 }
+
+/// Points in the house view's bottom edge band (`0x4d4843`): one on the
+/// lot proper, beside the balloon, and two on the balloon alone.
+fn band_points(game: &Game) -> ([i32; 2], [i32; 2], [i32; 2]) {
+    let items = game.hud.items();
+    let (w, h) = game.house_viewport_size();
+    let (w, h) = (w as i32, h as i32);
+    let band = |y: i32| y >= h - 32 && y < h;
+    let balloon = items
+        .iter()
+        .find(|i| matches!(i.kind, Kind::Balloon(_)))
+        .expect("a balloon laid out")
+        .rect;
+    let on_balloon: Vec<[i32; 2]> = (balloon.y..balloon.y + balloon.height)
+        .filter(|&y| band(y))
+        .flat_map(|y| {
+            (balloon.x.max(40)..(balloon.x + balloon.width).min(w - 40))
+                .step_by(2)
+                .map(move |x| [x, y])
+        })
+        .filter(|&at| sims_ui::hud::on_balloon(items, at) && !game.over_panel(at))
+        .collect();
+    assert!(on_balloon.len() >= 2, "the balloon reaches into the band");
+    let lot = (h - 32..h)
+        .flat_map(|y| (40..w - 40).step_by(2).map(move |x| [x, y]))
+        .find(|&at| !game.over_panel(at) && !sims_ui::hud::on_balloon(items, at))
+        .expect("the lot in the band");
+    (lot, on_balloon[0], on_balloon[on_balloon.len() - 1])
+}
+
+#[test]
+fn moving_from_the_lot_onto_a_balloon_restarts_the_edge_scroll() {
+    let mut game = open_pack_game();
+    open_portrait_tip(&mut game);
+    let person = game.local_selected_sim().expect("a selected Sim");
+    game.hud.controls.options.play.edge_scrolling = true;
+    let (lot, balloon, other) = band_points(&game);
+    // The scroll under way in the band leaves a follow taken up again alone.
+    game.hover(lot);
+    game.set_followed(Some(person));
+    assert!(game.edge_scroll(0));
+    assert_eq!(game.followed(), None);
+    game.set_followed(Some(person));
+    assert!(!game.edge_scroll(0));
+    assert_eq!(game.followed(), Some(person));
+    // Onto the balloon, the lot view's leave resets the scroller
+    // (`0x4d2436` -> `0x4d5173`) and the balloon hands the move back to it
+    // (`0x5dd9e9` -> `0x4d24b7`): the scroll starts afresh, ending the
+    // follow (`0x4d53f7`). Before, the balloon was the lot's throughout.
+    game.hover(balloon);
+    assert!(game.edge_scroll(0));
+    assert_eq!(game.followed(), None);
+    // Between balloon points, and from the balloon back onto the lot,
+    // nothing resets.
+    game.set_followed(Some(person));
+    game.hover(other);
+    assert!(!game.edge_scroll(0));
+    game.hover(lot);
+    assert!(!game.edge_scroll(0));
+    assert_eq!(game.followed(), Some(person));
+}
+
+#[test]
+fn moving_from_the_panel_onto_a_balloon_leaves_the_edge_scroll() {
+    let mut game = open_pack_game();
+    open_portrait_tip(&mut game);
+    let person = game.local_selected_sim().expect("a selected Sim");
+    game.hud.controls.options.play.edge_scrolling = true;
+    let (lot, balloon, _) = band_points(&game);
+    let (_, at) = first_portrait(&game);
+    game.hover(lot);
+    game.set_followed(Some(person));
+    assert!(game.edge_scroll(0));
+    assert_eq!(game.followed(), None);
+    game.set_followed(Some(person));
+    // A leave to the control panel keeps the scroller (`0x4d2436`), and a
+    // move on from the panel is not the lot view's leave.
+    game.hover(at);
+    assert!(game.over_panel(at));
+    game.hover(balloon);
+    assert!(!game.edge_scroll(0));
+    assert_eq!(game.followed(), Some(person));
+    // With edge scrolling off, nothing is under way to reset either.
+    game.hud.controls.options.play.edge_scrolling = false;
+    game.hover(lot);
+    game.hover(balloon);
+    assert!(!game.edge_scroll(0));
+    assert_eq!(game.followed(), Some(person));
+}

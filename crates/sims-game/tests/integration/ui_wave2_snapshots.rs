@@ -853,8 +853,12 @@ fn enter_behind_a_panel_preview_leaves_the_vm_prompt_pending() {
     assert!(game.asking().is_some(), "Escape closes only the preview");
     assert!(game.active_special_panel_request().is_none());
 
-    // With no preview up, Enter answers the prompt.
+    // With no preview up, Enter presses the prompt's button, which answers
+    // it when its 200 ms press timer fires (`0x5248a8`).
     game.dialog_submit();
+    game.render();
+    assert!(game.asking().is_some(), "the press is still showing");
+    game.advance(200_000);
     game.render();
     assert!(
         game.asking().is_none(),

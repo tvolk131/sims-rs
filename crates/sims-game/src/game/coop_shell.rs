@@ -490,6 +490,10 @@ impl Game {
         // An `iroh` host that finished starting ran its prime tick here.
         self.apply_coop_prime_report(audio_paused_before);
         if out.epoch_changed || out.command_dropped {
+            // A dropped selection is in no batch to come: a pie waiting to
+            // open again for its Sim would wait for ever, and hold back a
+            // held Space's repeats.
+            self.forget_pie_repress();
             self.coop_last_submitted_mode = None;
             self.coop_expand_whoosh.clear();
             self.submitted_coop_special_panel = None;

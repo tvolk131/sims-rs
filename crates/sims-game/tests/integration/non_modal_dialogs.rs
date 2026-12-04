@@ -336,7 +336,15 @@ fn a_non_modal_text_field_takes_the_keys_after_a_modal_dialog() {
     assert!(drawn(&mut game).is_some_and(|(caller, _)| caller == lamp));
     assert!(!game.has_non_modal_dialog_entry());
     assert!(!game.type_dialog_char('x'), "the modal dialog has no field");
-    let _ = game.dialog_submit();
+    // Enter presses its button, which comes up and answers 200 ms on
+    // (`0x5248a8`), the game held meanwhile.
+    assert!(game.dialog_submit().redraw);
+    assert!(game.asking().is_some(), "the button is down");
+    assert_eq!(game.advance(199_999), 0);
+    assert!(game.asking().is_some());
+    // The answered tick runs again at once, and the wait is owed nothing:
+    // no ticks are caught up for the time the dialog held the game.
+    assert_eq!(game.advance(200_001), 0, "nothing caught up");
     assert!(game.asking().is_none());
     assert_eq!(
         status(&game, lamp),
