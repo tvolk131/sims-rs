@@ -21,6 +21,12 @@ pub struct InstallAssets {
     pub(crate) avatar_registry: Option<Arc<AvatarRegistry>>,
     pub(crate) base_preloaded_cast: Option<PreloadedCast>,
     pub(crate) vm_cache: Arc<sims_vm::lifecycle::VmInstallCache>,
+    /// Whether [`Self::base_index`] is the VM cache's base index (the same
+    /// root, mounts, resources and diagnostics), so a lot's people can be spliced into
+    /// the cache's base catalog
+    /// ([`sims_vm::lifecycle::VmInstallCache::catalog_with_character_files`]).
+    /// A caller-supplied index that differs keeps the whole build.
+    pub(crate) splice_base: bool,
 }
 
 impl InstallAssets {
@@ -93,6 +99,14 @@ impl InstallAssets {
         let hud_static = hud_static_res?;
         let (content_assets, people_library) = people_res?;
         let vm_cache = vm_cache_res?;
+        let splice_base = {
+            let cached = vm_cache.base_index();
+            Arc::ptr_eq(&base_index, cached)
+                || (base_index.root == cached.root
+                    && base_index.mounts == cached.mounts
+                    && base_index.resources == cached.resources
+                    && base_index.diagnostics == cached.diagnostics)
+        };
         let avatar_registry = registry_res.ok().map(Arc::new);
         let base_preloaded_cast = avatar_registry.as_ref().and_then(|registry| {
             let person_types = base_catalog
@@ -131,6 +145,7 @@ impl InstallAssets {
             avatar_registry,
             base_preloaded_cast,
             vm_cache,
+            splice_base,
         })
     }
 

@@ -398,19 +398,37 @@ fn magic_hole_and_downtown_pickers_use_real_graphical_destination_maps_end_to_en
     );
 
     // Clicking non-visitable residential lot 90 must keep the map open!
-    if let Some(lot_90_pt) = shell
-        .game()
-        .expect("active lot")
-        .destination_picker()
-        .expect("picker")
-        .hit_point_for_lot([1024, 768], 90)
     {
+        let lot_90_pt = shell
+            .game()
+            .expect("active lot")
+            .destination_picker()
+            .expect("picker")
+            .hit_point_for_lot([1024, 768], 90)
+            .expect("a point on Magic Town lot 90");
+        let _ = shell.game_mut().expect("active lot").take_sounds();
         let _ = shell.press(lot_90_pt);
+        let played = |shell: &mut NeighborhoodShell| -> Vec<String> {
+            shell
+                .game_mut()
+                .expect("active lot")
+                .take_sounds()
+                .into_iter()
+                .filter_map(|event| match event {
+                    sims_vm::SoundEvent::Play { name, .. } => Some(name),
+                    _ => None,
+                })
+                .collect()
+        };
+        // Lot 90 is in lot mode 2 like the other eight (`0x55462c`): it
+        // clicks at the press.
+        assert_eq!(played(&mut shell), ["UI_Nhood_click"]);
         let _ = shell.release(lot_90_pt);
         assert!(
             shell.destination_picker_open(),
             "clicking non-visitable Magic Town residential lot 90 must keep destination map open"
         );
+        assert_eq!(played(&mut shell), ["UI_error"]);
     }
 
     // Clicking visitable Magic Town community lot 93 travels to lot 93 cleanly:

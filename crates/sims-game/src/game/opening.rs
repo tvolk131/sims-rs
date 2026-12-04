@@ -1524,10 +1524,13 @@ type LotAssets = (
     BTreeMap<u16, SurfacePlugin>,
 );
 
-/// Loads [`LotAssets`], from `cached` when it is `Some` (building a
-/// catalog only when the lot adds character files) and from the install
-/// at `install_root` otherwise.
-fn load_lot_assets(
+/// Loads [`LotAssets`], from `cached` when it is `Some` (splicing the
+/// lot's character files into the VM cache's base catalog,
+/// [`sims_vm::lifecycle::VmInstallCache::catalog_with_character_files`],
+/// when the cached base index is the VM cache's, and building the whole
+/// catalog on it otherwise) and from the install at `install_root`
+/// otherwise.
+pub(super) fn load_lot_assets(
     install_root: &Path,
     character_files: &BTreeMap<String, Vec<u8>>,
     pool: &Arc<ArchivePool>,
@@ -1542,7 +1545,20 @@ fn load_lot_assets(
                     Arc::clone(&shared.base_index),
                     Arc::clone(&shared.base_catalog),
                 ))
+            } else if shared.splice_base {
+                // The VM cache's base with the lot's people spliced in
+                // (`Catalog::splice`, or the whole build when the files
+                // collide): the catalog `Catalog::build_with_pool` gives
+                // for the base index with the files added, in about a
+                // millisecond instead of a whole build's 18-26 ms.
+                shared
+                    .vm_cache
+                    .catalog_with_character_files(character_files)
+                    .map(|(index, catalog)| (index, Arc::new(catalog)))
+                    .map_err(|e| e.to_string())
             } else {
+                // A supplied base index the cache does not hold: build
+                // the whole catalog on it.
                 (|| -> Result<_, String> {
                     let mut index = (*shared.base_index).clone();
                     index
