@@ -387,6 +387,28 @@ fn resizes_that_are_not_ported_fail_and_change_nothing() {
         fx.world.objects.get_mut(&id).unwrap().position = [24, 40, 1];
     });
     assert!(text.contains("objects on it"), "{text}");
+    // 0x442866 would delete an object on tile 55, 60 of a lot cut to 52
+    // tiles: both coordinates are from 51 to 62.
+    fn widget_at(fx: &mut Fixture, tile: [i32; 2]) {
+        let interpreter = Interpreter::new(&fx.program, &fx.catalog, fx.stream);
+        let id = interpreter.create(&mut fx.world, WIDGET).unwrap();
+        fx.world.objects.get_mut(&id).unwrap().position = [tile[0] * 16 + 8, tile[1] * 16, 1];
+    }
+    let text = unsupported(|fx| widget_at(fx, [55, 60]));
+    assert!(text.contains("0x442866"), "{text}");
+    // The tile bytes are the coordinates' low bytes (0x43422f..0x43424b):
+    // a first coordinate of -3208 is tile -201, stored as 55.
+    let text = unsupported(|fx| {
+        widget_at(fx, [0, 60]);
+        let id = *fx.world.order.last().unwrap();
+        fx.world.objects.get_mut(&id).unwrap().position[0] = -3208;
+    });
+    assert!(text.contains("0x442866"), "{text}");
+    // It deletes nothing on tile 63, nor past the new edge on one axis only.
+    let text = unsupported(|fx| widget_at(fx, [63, 60]));
+    assert!(text.contains("objects on it"), "{text}");
+    let text = unsupported(|fx| widget_at(fx, [55, 20]));
+    assert!(text.contains("objects on it"), "{text}");
     let text = unsupported(|fx| {
         let array = Array {
             width: 64,
@@ -400,6 +422,57 @@ fn resizes_that_are_not_ported_fail_and_change_nothing() {
     assert!(text.contains("arrays"), "{text}");
     // Saved globals the context was never applied to.
     assert!(unsupported(|fx| fx.world.globals.truncate(32)).contains("context"));
+}
+
+/// 0x442866 tests only the first tile it meets of a run of a group's
+/// tiles: after a tile whose definition word 10 is set, it skips the
+/// following tiles that are its lead or have its lead (0x4428de..0x442938).
+/// Both tiles here stand at negative first coordinates whose tile bytes
+/// wrap to 50 and 55, so only the deletion rule can refuse the resize.
+#[test]
+fn a_resize_tests_only_the_first_tile_of_a_groups_run() {
+    // The tile byte 50 (-206 tiles) and 55 (-201 tiles), on row 60.
+    let at = |tile: i32| [tile * 16, 60 * 16, 1];
+    for (member_first, refused) in [(true, false), (false, true)] {
+        let mut fx = lot();
+        fx.world.globals[23] = 52;
+        let file = fx.catalog.objects[fx.catalog.by_guid[&WIDGET]].resource;
+        let interpreter = Interpreter::new(&fx.program, &fx.catalog, fx.stream);
+        interpreter.create(&mut fx.world, WIDGET).unwrap();
+        interpreter.create(&mut fx.world, WIDGET).unwrap();
+        // Made as ordinary objects, then marked as tiles of a group.
+        fx.words(file)[10] = 1;
+        let [first, second] = fx.world.order[..] else {
+            panic!("{:?}", fx.world.order)
+        };
+        // The member, at tile byte 50, is not deleted; the lead, at 55,
+        // would be.
+        let (member, lead) = if member_first {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        for (id, parent, tile) in [(member, lead as i16, -206), (lead, 0, -201)] {
+            let object = fx.world.objects.get_mut(&id).unwrap();
+            object.position = at(tile);
+            object.multipart = Some(Box::new(sims_formats::saved_objects::Multipart {
+                offset: [0; 3],
+                group: [0; 3],
+                parent,
+            }));
+        }
+        let result = resize(&mut fx);
+        if refused {
+            // The lead comes first: it has no lead, and the member does,
+            // so the walk does not skip the member, and tests the lead.
+            let fault = result.unwrap_err();
+            assert!(fault.to_string().contains("0x442866"), "{fault}");
+        } else {
+            // The member comes first and the walk skips its lead.
+            assert!(result.is_ok(), "{result:?}");
+            assert_eq!(fx.world.size, 52);
+        }
+    }
 }
 
 #[test]
