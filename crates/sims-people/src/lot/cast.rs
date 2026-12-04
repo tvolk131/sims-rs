@@ -21,6 +21,7 @@ impl People {
             people: BTreeMap::new(),
             wardrobe: None,
             bobs: BTreeMap::new(),
+            bob_models: BTreeMap::new(),
             clock: 0,
             levels: BTreeMap::new(),
             drew_fading: false,
@@ -43,6 +44,12 @@ impl People {
     /// loaded.
     pub fn mesh_detail(&self, person: u16) -> Option<MeshDetail> {
         self.people.get(&person).map(|l| l.meshes.get().detail)
+    }
+
+    /// The detail the meshes of the bob `bob` (its object ID) are at, or
+    /// None before a draw has seen it over a holder ([`bob::Model`]).
+    pub fn bob_mesh_detail(&self, bob: u16) -> Option<MeshDetail> {
+        self.bob_models.get(&bob).map(|m| m.meshes.detail)
     }
 
     /// The Options panel's Character Detail set to `level` (`0x4e6085`):
@@ -77,6 +84,9 @@ impl People {
         for loaded in self.people.values_mut() {
             loaded.meshes.get_mut().rebuild(level);
         }
+        for model in self.bob_models.values_mut() {
+            model.meshes.rebuild(level);
+        }
     }
 
     /// The object `id` is gone (signal `0x87`). A person made later under
@@ -87,6 +97,8 @@ impl People {
         if let Some(loaded) = self.people.get_mut(&id) {
             *loaded.meshes.get_mut() = Meshes::new(default);
         }
+        // A bob made later under the same ID is a new graphic too.
+        self.bob_models.remove(&id);
     }
 
     /// Every model is built again, as for a lot read again (a co-op
@@ -96,6 +108,9 @@ impl People {
         let default = self.mesh_default;
         for loaded in self.people.values_mut() {
             *loaded.meshes.get_mut() = Meshes::new(default);
+        }
+        for model in self.bob_models.values_mut() {
+            model.meshes = Meshes::new(default);
         }
     }
 

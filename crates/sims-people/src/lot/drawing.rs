@@ -221,6 +221,7 @@ impl People {
             censor_boxes: boxes,
             drawn_censor,
             bobs,
+            bob_models,
             levels,
             drew_fading,
             mesh_default,
@@ -229,6 +230,14 @@ impl People {
         let mesh_default = *mesh_default;
         let (clock, pointed) = (self.clock, self.pointed);
         levels.retain(|id, _| world.animators.contains_key(id));
+        bob_models.retain(|id, _| world.objects.contains_key(id));
+        // A bob out of its holder's head slot was taken off; its next
+        // placement builds it again.
+        for (&id, model) in bob_models.iter_mut() {
+            if bob::in_head_slot(world, model.holder()) != Some(id) {
+                model.detach();
+            }
+        }
         *drew_fading = false;
         drawn_attach.clear();
         drawn_censor.clear();
@@ -392,6 +401,14 @@ impl People {
             let Some(mode) = bob::Mode::of_suit(&suit) else {
                 continue;
             };
+            // Its own graphic, built over this holder (selection's forced
+            // reload, 0x44664c → 0x585555) at the detail new meshes take.
+            bob_models
+                .entry(bob_id)
+                .and_modify(|m| {
+                    m.over(person_id, mesh_default);
+                })
+                .or_insert_with(|| bob::Model::new(person_id, mesh_default));
             // The bob is an object in the 3D list itself: not when hidden
             // (0x4aad39) or off the levels and tiles shown, by its own tile
             // and level (0x4ab581 to 0x4ab5f2), not its holder's.
@@ -399,7 +416,18 @@ impl People {
                 let tile = World::tile(o.position).map(i32::from);
                 tile_shown(i32::from(world.size), tile, camera.level)
             });
-            if !shown || hidden(world, bob_id) || !bob::drawn_over(world, person_id, mode) {
+            if !shown || hidden(world, bob_id) {
+                continue;
+            }
+            // The holder's words tint the bob too (0x5862b2..0x58634d). The
+            // bob's draw tints it again when the flags change
+            // (0x586310..0x58634d), before it leaves out a date or star bob
+            // (0x586418); it blends only while its meshes are at High.
+            let tint = Tint::of_bob(words, person_hidden, mode == bob::Mode::Arrow);
+            let blends = bob_models
+                .get_mut(&bob_id)
+                .is_some_and(|m| m.draw(tint, mesh_default));
+            if !bob::drawn_over(world, person_id, mode) {
                 continue;
             }
             // The head slot names the bone, the same for every person
@@ -433,8 +461,6 @@ impl People {
                 .and_then(|o| o.person.as_ref())
                 .map_or(0, |p| p.motives[sims_sim::motives::MOOD] as i32);
             let colour = bob::colour_in(mode, mood);
-            // The holder's words tint the bob too (0x5862b2..0x58634d).
-            let tint = Tint::of_bob(words, person_hidden, mode == bob::Mode::Arrow);
             target.set_id(Some(bob_id));
             let bones = [bob::root(*head, cached.root, spin)];
             for part in &loaded_bob.parts {
@@ -446,7 +472,7 @@ impl People {
                         let light = bob::shade(colour, n, bob_light);
                         Shade::Colour(tint.lit(light).unwrap_or(light))
                     }));
-                if tint.blends() {
+                if blends {
                     draw_shaded_culled_scratch(
                         &mut Blended(target),
                         part,

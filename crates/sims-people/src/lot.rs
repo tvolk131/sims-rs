@@ -281,6 +281,9 @@ pub struct People {
     /// The bobs' suits, each loaded the first time a person holds an
     /// object that wears it.
     bobs: BTreeMap<String, Result<Bob, String>>,
+    /// Each bob's own graphic, by the bob's object ID ([`bob::Model`]):
+    /// made the first time the bob is seen over a holder.
+    bob_models: BTreeMap<u16, bob::Model>,
     /// The game's clock in milliseconds, which spins the plumb bob and
     /// fades the people's levels.
     clock: u32,

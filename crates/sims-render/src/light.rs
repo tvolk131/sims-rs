@@ -112,8 +112,12 @@ impl Light {
     /// it becomes `brightest` unless `brightest` is at least it). A
     /// fraction within a millionth of 1 draws in full light (0x4c7c59,
     /// the float 0x358637bd); any other becomes `fraction * 255 + 0.5`,
-    /// truncated (0x4b76a8). After dark the cap keeps the drawing context
-    /// out of full light.
+    /// truncated (0x4b76a8). The product and the sum each round to single
+    /// precision (`fmul`/`fadd` at 0x4c8450..0x4c8461 and
+    /// 0x4b76ad..0x4b76b9, then `__ftol`, under the precision control the
+    /// game sets, 0x007f): 127 fractions in [0.5, 1) draw one byte higher
+    /// than in double precision, none of them a byte over 255. After dark
+    /// the cap keeps the drawing context out of full light.
     pub fn drawn_fraction(light: f32, brightest: f32) -> Option<u32> {
         let fraction = if light >= 0.5 { light } else { 0.5 };
         let fraction = if brightest >= fraction {
@@ -125,7 +129,7 @@ impl Light {
         if (f64::from(fraction) - 1.0).abs() <= tolerance {
             return None;
         }
-        Some((f64::from(fraction) * 255.0 + 0.5) as u32)
+        Some((fraction * 255.0 + 0.5) as u32)
     }
 
     /// The light for a drawn light byte plus whatever a lamp's pool adds,
@@ -206,6 +210,25 @@ mod tests {
         assert_eq!(Light::from_byte(153, night), Light::from_byte(153, 1.0));
         assert_eq!(Light::from_byte(0, night), Light(Some(16)));
         assert_eq!(Light::from_fraction(f32::NAN, night), Light(Some(16)));
+    }
+
+    /// `fraction * 255 + 0.5` rounds to single precision at each step
+    /// (0x4c8450..0x4c8461), so a fraction whose product lands just under
+    /// `k + 0.5` draws `k + 1`, across a palette level here (135 >> 3 = 16,
+    /// 136 >> 3 = 17). A byte's fraction draws as in double precision.
+    #[test]
+    fn the_drawn_byte_rounds_in_single_precision() {
+        let fraction = f32::from_bits(0x3f08_0808);
+        assert_eq!((f64::from(fraction) * 255.0 + 0.5) as u32, 135);
+        assert_eq!(Light::drawn_fraction(fraction, 1.0), Some(136));
+        assert_eq!(Light::from_fraction(fraction, 1.0), Light(Some(17)));
+        assert_eq!(
+            Light::drawn_fraction(f32::from_bits(0x3f01_0101), 1.0),
+            Some(129)
+        );
+        for byte in 128..=254u8 {
+            assert_eq!(Light::drawn_byte(byte, 1.0), Some(u32::from(byte)));
+        }
     }
 
     #[test]
