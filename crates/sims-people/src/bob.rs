@@ -78,6 +78,7 @@ use crate::assets::Assets;
 use crate::math::{Transform, Vec3};
 use crate::rig;
 use crate::texture::Texture;
+use crate::tint::{MeshDetail, Meshes, Tint};
 use sims_formats::avatar::{Bone, Skeleton};
 
 /// The standard plumb bob's GUID.
@@ -200,6 +201,93 @@ pub fn drawn_over(world: &sims_sim::World, holder: u16, mode: Mode) -> bool {
         .and_then(|p| p.data.get(74))
         .is_some_and(|&w| w & 1 != 0);
     !hidden && !flagged
+}
+
+/// A bob's own 3D graphic: the holder it was last placed over and its
+/// meshes ([`Meshes`]).
+///
+/// **Built.** The base graphic's appearance reload `0x585555` builds the
+/// model when it is forced, or when the object's data word 68 (`+0xd2`)
+/// differs from the value it last built for (`+0x9c`, −1 from
+/// construction, `0x58464f`). So every new graphic builds once. No native
+/// code writes an object's word 68, and no shipped behaviour tree does
+/// either (no Expression, Random Number, Get Direction To, Relationship or
+/// Set To Next names it in scope 3 or 4), so after that only a forced
+/// reload builds it again. Selection forces one each time it places an
+/// indicator in a person's slot (`0x44664c`: `+0xd4` with 1 at
+/// `0x44688c`, `0x446b6a` and `0x446e73`). A build is
+/// [`Meshes::rebuild`]: the descriptor decoded again (`0x5874ca`, the
+/// type's body strings, which do not change), the meshes rebound at the
+/// detail new meshes take (`0x58566d`) and tinted again with the flags
+/// the bob's draw last passed (`+0xf4..+0xf6`, `0x5857b0..0x5857d1`).
+///
+/// **Tinted.** The bob's draw tints it again only when its flags change
+/// (`0x586310..0x58634d`), as a person's draw does ([`Meshes::draw`]).
+/// The Character Detail setter does not reach it: it walks the people
+/// alone (`0x4e60cf..0x4e612b`). So a bob blends only while its meshes
+/// are at High ([`Meshes::blends`]).
+///
+/// The draw stands in for selection: a bob first seen over a holder is a
+/// new graphic. One that has left its holder's head slot since
+/// ([`Model::detach`]: taken off, as deselection takes it, `0x445449`)
+/// and is seen over a holder again, the same one or another, was placed
+/// there and is built again; so is one seen over another holder than
+/// before. A taking off and placing that no draw comes between (a
+/// deselection and a selection in one tick) is missed, and a placement is
+/// caught at the next draw that sees the bob, at the detail new meshes
+/// take then.
+/// Only the blend follows the detail here: the bob is lit at every
+/// detail, and what its meshes draw at Low (the texel alone, `0x5d3588`)
+/// was not compared with a capture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Model {
+    holder: u16,
+    /// Whether the bob has left `holder`'s head slot since it was last
+    /// seen there.
+    detached: bool,
+    /// The bob's meshes.
+    pub meshes: Meshes,
+}
+
+impl Model {
+    /// A bob first placed over `holder`, built at `default`.
+    pub fn new(holder: u16, default: MeshDetail) -> Self {
+        Self {
+            holder,
+            detached: false,
+            meshes: Meshes::new(default),
+        }
+    }
+
+    /// The holder the bob was last seen over.
+    pub fn holder(&self) -> u16 {
+        self.holder
+    }
+
+    /// The bob is no longer in its holder's head slot.
+    pub fn detach(&mut self) {
+        self.detached = true;
+    }
+
+    /// The bob seen over `holder`: placed again, and so built again at
+    /// `default`, when it was detached or over another holder. Returns
+    /// whether it was.
+    pub fn over(&mut self, holder: u16, default: MeshDetail) -> bool {
+        if holder == self.holder && !self.detached {
+            return false;
+        }
+        self.holder = holder;
+        self.detached = false;
+        self.meshes.rebuild(default);
+        true
+    }
+
+    /// The bob drawn with the flags `tint` ([`Tint::of_bob`]) while new
+    /// meshes take `default`: whether its meshes blend.
+    pub fn draw(&mut self, tint: Tint, default: MeshDetail) -> bool {
+        self.meshes.draw(tint, default);
+        self.meshes.blends()
+    }
 }
 
 /// The suit an [`ANIMATED`] type's graphic wears: its body strings'
@@ -498,5 +586,94 @@ mod tests {
         assert_eq!(spin(0), 0.0);
         assert!((spin(1000) - std::f32::consts::PI).abs() < 1e-5);
         assert_eq!(spin(2500), spin(500));
+    }
+
+    const NONE: Tint = Tint {
+        a: false,
+        b: false,
+        c: false,
+    };
+    const A: Tint = Tint {
+        a: true,
+        b: false,
+        c: false,
+    };
+    const B: Tint = Tint {
+        a: false,
+        b: true,
+        c: false,
+    };
+
+    /// The Character Detail setter walks the people alone
+    /// (`0x4e60cf..0x4e612b`): a bob built at High keeps High, and so
+    /// blends when tinted, whatever the option says now.
+    #[test]
+    fn a_bob_keeps_the_detail_it_was_built_at() {
+        let mut bob = Model::new(7, MeshDetail::High);
+        assert!(!bob.draw(NONE, MeshDetail::Low));
+        assert_eq!(bob.meshes.detail, MeshDetail::High);
+        assert!(bob.draw(B, MeshDetail::Low));
+        assert_eq!(bob.meshes.detail, MeshDetail::High);
+        // Over the same holder it is not built again.
+        assert!(!bob.over(7, MeshDetail::Low));
+        assert!(bob.draw(B, MeshDetail::Low));
+        // Its tint ends: back to the detail new meshes take (0x5a1b0b).
+        assert!(!bob.draw(NONE, MeshDetail::Low));
+        assert_eq!(bob.meshes.detail, MeshDetail::Low);
+    }
+
+    /// A bob built at Low and tinted goes to Medium (`0x5a1c59`), where
+    /// its meshes do not blend (`0x5a1c72`): the hidden holder's bob
+    /// draws its tint unblended.
+    #[test]
+    fn a_tinted_bob_built_below_high_does_not_blend() {
+        for default in [MeshDetail::Low, MeshDetail::Medium] {
+            let mut bob = Model::new(7, default);
+            assert!(!bob.draw(A, default));
+            assert_eq!(bob.meshes.detail, MeshDetail::Medium);
+            assert_eq!(bob.meshes.material(), A);
+            assert!(!bob.draw(B, default));
+        }
+        // At High it blends as before.
+        assert!(Model::new(7, MeshDetail::High).draw(A, MeshDetail::High));
+    }
+
+    /// Placed over another holder, selection forces the reload
+    /// (`0x44688c`), which builds the meshes at the detail new meshes take
+    /// and tints them again with the flags the bob last drew with
+    /// (`0x5857b0..0x5857d1`).
+    #[test]
+    fn a_bob_placed_over_another_holder_is_built_again_and_tinted_again() {
+        let mut bob = Model::new(7, MeshDetail::High);
+        assert!(bob.draw(B, MeshDetail::High));
+        assert!(bob.over(9, MeshDetail::Low));
+        assert_eq!(bob.meshes.detail, MeshDetail::Medium);
+        assert_eq!(bob.meshes.material(), B);
+        // The same flags: nothing is tinted again, so it stays Medium.
+        assert!(!bob.draw(B, MeshDetail::Low));
+        assert_eq!(bob.meshes.detail, MeshDetail::Medium);
+        // Back over the first holder after the option went to High.
+        assert!(bob.over(7, MeshDetail::High));
+        assert!(bob.draw(B, MeshDetail::High));
+        // Untinted and built again: the detail new meshes take.
+        assert!(!bob.draw(NONE, MeshDetail::High));
+        assert!(bob.over(9, MeshDetail::Medium));
+        assert_eq!(bob.meshes.detail, MeshDetail::Medium);
+        assert_eq!(bob.meshes.material(), NONE);
+    }
+
+    /// Deselected and selected again, the same holder's bob is placed
+    /// again, and the placement forces the reload (`0x44688c`).
+    #[test]
+    fn a_bob_taken_off_and_placed_over_the_same_holder_is_built_again() {
+        let mut bob = Model::new(7, MeshDetail::High);
+        assert!(bob.draw(B, MeshDetail::High));
+        bob.detach();
+        assert!(bob.over(7, MeshDetail::Low));
+        assert_eq!(bob.meshes.detail, MeshDetail::Medium);
+        assert!(!bob.draw(B, MeshDetail::Low));
+        // Placed: seen over the same holder again, nothing is built.
+        assert!(!bob.over(7, MeshDetail::High));
+        assert_eq!(bob.meshes.detail, MeshDetail::Medium);
     }
 }
