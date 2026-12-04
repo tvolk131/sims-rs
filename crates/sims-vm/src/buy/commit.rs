@@ -139,7 +139,8 @@ impl Interpreter<'_> {
     /// `0x423135`, `0x43219a`, `0x46d91c`, `0x487105`).
     ///
     /// - Returns `Ok(None)` without mutating `world` if `can_delete` refuses
-    ///   `cursor.held` (e.g. a table with objects still on it, or `data[43] & 8 == 0`).
+    ///   `cursor.held` (e.g. a table with objects still on it, or `data[43] & 8 == 0`,
+    ///   neither of which the placement bypass refuses).
     /// - For a new unpaid catalog preview (`!cursor.is_existing()`), cancels
     ///   and deletes both `"Tile Cursor"` and `cursor.held` with `0` refund
     ///   and returns `Ok(Some(None))`.
@@ -147,7 +148,10 @@ impl Interpreter<'_> {
     ///   both cursor and held if on-lot, refunds `resale_value` to household
     ///   funds, deletes only `"Tile Cursor"`, leaves `cursor.held` detached
     ///   off-lot (`[-16, -16]`) for Undo, and returns `Ok(Some(Some(record)))`
-    ///   with `kind = BuyActionKind::Sell`.
+    ///   with `kind = BuyActionKind::Sell`. The record's `before` is the
+    ///   pickup's placement with its slot tree (`cursor.origin`); objects
+    ///   in the held object's slots go off the lot with it, and only the
+    ///   held object's own value is refunded.
     pub fn buy_sell(
         &self,
         world: &mut World,
@@ -174,7 +178,15 @@ impl Interpreter<'_> {
         self.remove_cursor_and_held(world, cursor)?;
         spend(world, cursor.budget_category, -refund).map_err(fail)?;
         self.remove_now(world, self.lead_object(world, cursor.cursor))?;
-        let mut origin = cursor.origin.clone().unwrap_or(BuyPlacement {
+        // `0x487075` → `0x48ba19` recorded the pickup with a child record
+        // for each slot occupant (`0x48bb79`), and the finish (`0x487105` →
+        // `0x48bcc2(3)`) turns the record and its children into a sale: the
+        // record keeps the slot tree from the pickup. Without the placement
+        // bypass `CanDelete` has found the slots empty, so the tree is the
+        // sold object alone unless they emptied while it was held; with it
+        // (`0x43544c`) the occupants went off the lot in their slots, and
+        // Undo puts them back (`0x48bfab`).
+        let origin = cursor.origin.clone().unwrap_or(BuyPlacement {
             object: held_lead,
             guid: cursor.guid,
             position: cursor.position,
@@ -187,10 +199,6 @@ impl Interpreter<'_> {
             container: cursor.container,
             children: Vec::new(),
         });
-        // `can_delete` already verified all surface slots on `held_lead` are
-        // empty right now, so a `Sell` record owns only the sold object itself
-        // and never any previously-present children that were moved or sold.
-        origin.children.clear();
         Ok(Some(Some(BuyPurchase {
             kind: BuyActionKind::Sell,
             object: held_lead,
@@ -280,9 +288,8 @@ impl Interpreter<'_> {
     ///    or 2).
     /// 3. It must pass `CanDelete` (its virtual `+0x70`, `0x48662a`;
     ///    [`Self::delete_check`]). With the placement bypass on
-    ///    (`move_objects`), 1.91 passes it at once (`0x43544c`), occupied
-    ///    slots included; the port's shared check still refuses an
-    ///    occupied part, as for every Buy Mode sale.
+    ///    (`move_objects`), it passes at once (`0x43544c`), occupied
+    ///    slots included, and the occupants go off the lot in their slots.
     /// 4. The refund is its value (`0x43219a`) as `held` refunds it
     ///    (`0x48663c..0x486665`: nothing without `+0x78`, `ftol(value *
     ///    0.8f + 0.5f)` with `+0x77`), paid into `budget_category`
@@ -455,6 +462,10 @@ impl Interpreter<'_> {
     /// - **Sell (`kind == Sell`):** restores the detached object to `before`
     ///   via `0x48c053` → `0x48bfab` and charges back `price`, the unscaled
     ///   value the sale recorded (`0x487e85`), with no test of the funds.
+    ///   Only the object itself must fit: its slot occupants are then put
+    ///   back one by one, and one that is refused stays off the lot
+    ///   (`0x48bd95..0x48bda8`). A Move still restores its slot tree whole
+    ///   or not at all, as the port always has.
     pub fn buy_undo_purchase(
         &self,
         world: &mut World,
@@ -519,16 +530,88 @@ impl Interpreter<'_> {
                 {
                     return Ok(false);
                 }
-                let Some(id) = self.restore_placement(world, &target, true, self.move_objects)?
-                else {
+                // `0x48bd45`: the record's own object first, alone; its slot
+                // occupants are records of their own (`0x48bb79`).
+                let own = BuyPlacement {
+                    children: Vec::new(),
+                    ..target.clone()
+                };
+                let Some(id) = self.restore_placement(world, &own, true, self.move_objects)? else {
                     return Ok(false);
                 };
                 spend(world, purchase.budget_category, purchase.price).map_err(fail)?;
                 purchase.object = id;
                 purchase.placed = true;
+                // `0x48bd95..0x48bda8`: then each occupant's record is undone
+                // on its own, its result ignored, so one refused occupant
+                // stays off the lot and neither the parent nor the charge
+                // is rolled back.
+                self.undo_sold_children(world, &target)?;
                 Ok(true)
             }
         }
+    }
+
+    /// Undoes the sale records of `placement`'s slot occupants, each on its
+    /// own (`0x48bd95..0x48bda8`, records made at `0x48bb79` with price 0):
+    /// `0x48c053` puts the occupant back where the pickup found it
+    /// (`0x48bfab`), and each record's own occupants follow whether it was
+    /// put back or not. A refused occupant is picked up again (`0x48c0ea`)
+    /// and stays off the lot.
+    ///
+    /// The record names its object by ID. 1.91 names it through the Undo
+    /// object registry (`0x48c144`); an occupant deleted since is made again
+    /// from its GUID (`0x440b2d`) and refused unless it gets the recorded ID
+    /// (`0x48c09a`). The port takes an object at the ID with another GUID
+    /// as such a deleted occupant whose ID was reused: making it again could
+    /// not get the ID, so it is refused without being made.
+    fn undo_sold_children(&self, world: &mut World, placement: &BuyPlacement) -> Result<(), Fault> {
+        for child in &placement.children {
+            match world.objects.get(&child.object).map(|o| o.guid) {
+                Some(guid) if guid == child.guid => {
+                    self.undo_sold_child(world, child)?;
+                }
+                Some(_) => {}
+                // `0x440b2d` making nothing is the occupant's refusal
+                // (`0x48c08e..0x48c091`), and the walk goes on.
+                None => match self.try_create(world, child.guid)? {
+                    Some(made) if made == child.object => {
+                        self.undo_sold_child(world, child)?;
+                    }
+                    Some(made) => {
+                        // 1.91 leaves the stray instance registered; the
+                        // port drops it, since no record names it.
+                        self.remove_now(world, made)?;
+                    }
+                    None => {}
+                },
+            }
+            self.undo_sold_children(world, child)?;
+        }
+        Ok(())
+    }
+
+    /// One occupant's `0x48c053` → `0x48bfab`, its object present: put back
+    /// in its slot, or picked up again and left off the lot (`0x48c0ea`).
+    fn undo_sold_child(&self, world: &mut World, child: &BuyPlacement) -> Result<(), Fault> {
+        let [x, y, level] = child.position;
+        if !(1..=2).contains(&level) || !on_lot([x, y]) || !inside_placement_bounds(world, [x, y]) {
+            // `0x48bfab` picks it up (`0x48bfcb`) and turns it
+            // (`0x48bfce..0x48bfed`) before its test refuses the place, and
+            // `0x48c0ea` picks it up again.
+            self.run_user_pickup(world, child.object)?;
+            self.take_off(world, child.object, true)?;
+            self.rotate_object_to(world, child.object, child.facing)?;
+            self.run_user_pickup(world, child.object)?;
+            self.take_off(world, child.object, true)?;
+            return Ok(());
+        }
+        let own = BuyPlacement {
+            children: Vec::new(),
+            ..child.clone()
+        };
+        self.restore_placement(world, &own, true, self.move_objects)?;
+        Ok(())
     }
 
     /// Redoes a previously undone Buy Mode action (Buy, Move, or Sell;
@@ -629,15 +712,18 @@ impl Interpreter<'_> {
     }
 
     /// Redoes the sale records of `placement`'s slot occupants, each after
-    /// its own (`0x48be25..0x48be37`): picks each one still on the lot up
-    /// again (`0x48c0ea`, `UserPickup(1)` at `0x48c112`).
+    /// its own (`0x48be25..0x48be37`): picks each one up again (`0x48c0ea`,
+    /// `UserPickup(1)` at `0x48c112`), on the lot or not, so one an Undo
+    /// left off the lot is picked up all the same. An occupant gone since
+    /// is skipped (`0x48c103`, its registry entry empty); as at Undo, an
+    /// object at the ID with another GUID is taken for one.
     fn redo_sold_children(&self, world: &mut World, placement: &BuyPlacement) -> Result<(), Fault> {
         for child in &placement.children {
             self.redo_sold_children(world, child)?;
             if world
                 .objects
                 .get(&child.object)
-                .is_some_and(|o| on_lot([o.position[0], o.position[1]]))
+                .is_some_and(|o| o.guid == child.guid)
             {
                 self.run_user_pickup(world, child.object)?;
                 self.take_off(world, child.object, true)?;
@@ -656,10 +742,14 @@ impl Interpreter<'_> {
         purchases: &[BuyPurchase],
         keep: &BTreeSet<u16>,
     ) -> Result<(), Fault> {
-        fn collect_children(placement: &BuyPlacement, ids: &mut Vec<u16>) {
+        // A child is deleted only while its ID still holds its GUID: an
+        // object at the ID with another GUID took a deleted occupant's ID,
+        // and 1.91 deletes only what the registry entry still points to
+        // (`0x48c23a..0x48c258`).
+        fn collect_children(placement: &BuyPlacement, ids: &mut Vec<(u16, Option<u32>)>) {
             for child in &placement.children {
                 collect_children(child, ids);
-                ids.push(child.object);
+                ids.push((child.object, Some(child.guid)));
             }
         }
         for purchase in purchases {
@@ -679,16 +769,14 @@ impl Interpreter<'_> {
             if let Some(after) = &purchase.after {
                 collect_children(after, &mut ids);
             }
-            ids.push(purchase.object);
-            for id in ids {
+            ids.push((purchase.object, None));
+            for (id, guid) in ids {
                 if keep.contains(&id) {
                     continue;
                 }
-                if world
-                    .objects
-                    .get(&id)
-                    .is_some_and(|o| !on_lot([o.position[0], o.position[1]]))
-                {
+                if world.objects.get(&id).is_some_and(|o| {
+                    !on_lot([o.position[0], o.position[1]]) && guid.is_none_or(|g| o.guid == g)
+                }) {
                     self.remove_now(world, id)?;
                 }
             }

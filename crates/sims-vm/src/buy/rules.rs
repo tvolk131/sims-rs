@@ -445,10 +445,11 @@ impl Interpreter<'_> {
     /// object in slots 1 and up; the last two refuse with
     /// [`BuyRefusal::Uncoded`], as `0x435440` sets no code. With the
     /// placement bypass flag at `0x6e4ad4` set, 1.91 passes a part at once
-    /// (`0x435440`, `0x43544c`); the port passes the pickup and delete-flag checks but
-    /// still refuses a part with occupied slots, because its Sell record
-    /// ([`Self::buy_sell`]) carries no children for Undo. The port's
-    /// reserved guard comes first, as in [`Self::pick_up_check`].
+    /// (`0x435440`, `0x43544c`), occupied slots included: the sale's
+    /// record keeps the slot tree ([`Self::buy_sell`],
+    /// [`Self::sell_wall_object`]), so Undo puts the occupants back. The
+    /// port's reserved guard comes first, as in [`Self::pick_up_check`],
+    /// and still refuses with the bypass on.
     pub fn delete_check(&self, world: &World, id: u16) -> Result<Result<(), BuyRefusal>, Fault> {
         let lead = self.lead_object(world, id);
         let Some(lead_obj) = world.objects.get(&lead) else {
@@ -479,7 +480,7 @@ impl Interpreter<'_> {
             {
                 return Ok(Err(BuyRefusal::Uncoded));
             }
-            if occupants(world, obj).next().is_some() {
+            if !self.move_objects && occupants(world, obj).next().is_some() {
                 return Ok(Err(BuyRefusal::Uncoded));
             }
         }

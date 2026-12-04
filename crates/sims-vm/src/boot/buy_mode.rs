@@ -348,7 +348,10 @@ impl Lot {
             ui_effects: Some(&ui_effects),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
-            move_objects: self.move_objects,
+            // The sale asks `CanDelete` as `Self::can_delete` does: an
+            // attached lot asks it without the bypass, as lockstep
+            // `SellObject` does, so occupied slots refuse all three alike.
+            move_objects: self.coop.is_none() && self.move_objects,
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),

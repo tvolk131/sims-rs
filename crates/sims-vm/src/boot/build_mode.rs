@@ -13,6 +13,23 @@ impl Lot {
                 .is_some_and(|a| a.token == cursor.token && a.id == cursor.id)
     }
 
+    /// What the Wall tool's press does at wall corner `corner` (as
+    /// [`crate::snap_wall_corner`] gives it) on `level`, in this lot's view
+    /// rotation and with its placement bypass ([`crate::wall_press_at`]).
+    /// `demolish` is whether the press's mode is 1 (Control held without
+    /// Shift; see [`crate::wall_press_at`]). With a co-op session attached
+    /// the bypass is off, as for the Buy Mode checks.
+    pub fn wall_press(&self, corner: [i32; 2], level: u8, demolish: bool) -> crate::WallPress {
+        crate::wall_press_at(
+            &self.world,
+            corner,
+            level,
+            self.view_rotation,
+            demolish,
+            self.coop.is_none() && self.move_objects,
+        )
+    }
+
     /// Opens the Build Mode `"Wall Cursor"` (`0x00000439`, off-lot) with
     /// `data[0] = mode` (`0` = wall build, `1` = wall demolish, `2` = wallpaper,
     /// `3` = wall room-box), closing any previously active wall cursor first
