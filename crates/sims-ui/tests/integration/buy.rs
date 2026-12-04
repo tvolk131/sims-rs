@@ -496,3 +496,91 @@ fn a_sell_popup_draws_each_installed_objects_preview_graphic() {
     eprintln!("{differs} of them draw differently from graphic 0");
     assert!(differs > 0);
 }
+
+/// The availability matrices `0x5050e4` builds from the installed catalog,
+/// one string per catalog (`BuyZone::catalog`), rows separated by spaces,
+/// `#` for a marked cell. The commercial rows 6 hold only the spill of
+/// fifth-category definitions with no function bit (row 7, column −1).
+#[test]
+fn installed_buy_availability_matrices() {
+    let Some(root) = common::install_root() else {
+        eprintln!("skipping: set SIMS_INSTALL to test BuyAvailability");
+        return;
+    };
+    let install = Install::detect(&root).unwrap();
+    let index = Index::build(&install).unwrap();
+    let catalog = BuyCatalog::load(&index, &Catalog::build(&index).unwrap());
+    let a = catalog.availability();
+    let matrices: Vec<String> = (0..7)
+        .map(|c| {
+            (0..8)
+                .map(|r| {
+                    (0..8)
+                        .map(|k| if a.marked(c, r, k) { '#' } else { '.' })
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect();
+    assert_eq!(
+        matrices,
+        [
+            "####...# ##..#..# ##.#...# ####...# .#..##.# .#...#.# ######## #.##.###",
+            "####..#. ####..#. ####..#. ####..#. ####..#. ####..#. ####..#. #######.",
+            "######## ####.### ###.#### .##..### ........ ........ .......# ########",
+            "######## ####.### ######## ###.#### ........ ........ .......# ########",
+            "######## ######## ######## .###.### ........ ........ .......# ########",
+            "######## ####.### ####.### ###..### ........ ........ .......# ########",
+            "######## ######## ####.### ###.#### ........ ........ .......# ########",
+        ]
+    );
+    // The same 448 bytes as the loaded 1.91 process built them from this
+    // install (`0x6f2c68..0x6f2e27`, catalog 6 first), when `SIMS_BINARY`
+    // names a dump of it based at `0x400000` (the file on disk does not reach
+    // them; the loader zero-fills them).
+    if let Some(path) = std::env::var_os("SIMS_BINARY") {
+        let image = std::fs::read(&path).unwrap();
+        assert!(image.starts_with(b"MZ"), "SIMS_BINARY is not an image");
+        let native = &image[0x2f_2c68..0x2f_2c68 + 448];
+        let ours: Vec<u8> = (0..7)
+            .rev()
+            .flat_map(|c| (0..64).map(move |i| u8::from(a.marked(c, i / 8, i % 8))))
+            .collect();
+        assert_eq!(ours, native);
+    }
+
+    // In the layout: by room, the first category's buttons 4 to 6 are
+    // disabled; a commercial zone's fourth category disables button 0.
+    let art = Art::default();
+    let enabled = |state: &BuyState| -> Vec<bool> {
+        (0..8)
+            .map(|sub| catalog.subcategory_enabled(state, sub))
+            .collect()
+    };
+    let by_room = BuyState {
+        sort: BuySort::ByRoom,
+        category: Some(0),
+        ..BuyState::default()
+    };
+    assert_eq!(
+        enabled(&by_room),
+        [true, true, true, true, false, false, false, true]
+    );
+    let layout = buy::layout([800, 600], &catalog, &by_room, &art, 0);
+    let disabled = layout
+        .widgets
+        .iter()
+        .filter(|w| matches!(w.kind, buy::BuyWidgetKind::Button { enabled: false, .. }))
+        .count();
+    assert_eq!(disabled, 3);
+    let commercial = BuyState {
+        zone: BuyZone::Community,
+        category: Some(3),
+        ..BuyState::default()
+    };
+    assert_eq!(
+        enabled(&commercial),
+        [false, true, true, true, false, true, true, true]
+    );
+}

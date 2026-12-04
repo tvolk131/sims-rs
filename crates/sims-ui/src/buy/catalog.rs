@@ -17,6 +17,8 @@ pub struct BuyCatalog {
     /// The category buttons' text (`UIText.iff` STR# 150, 200–207 and
     /// 210, 0x5057a2–0x5058cb), if loaded.
     category_labels: Option<BuyLabels>,
+    /// Which subcategory buttons are enabled (`0x5050e4`'s matrices).
+    availability: BuyAvailability,
 }
 
 /// OBJD byte offsets read by `0x4cb8e7..0x4cbaa8` and `0x457a36`; the words
@@ -66,8 +68,36 @@ impl BuyCatalog {
         // catalog's own words are read from the same parse. It reports
         // unreadable files as diagnostics and leaves them out, as reading
         // them here would.
+        // The availability matrices (`0x5050e4`), built from the native
+        // list rather than this catalog's items: see below.
+        let mut availability = BuyAvailability::default();
         let _ = catalog.buy_entries_visiting(index, US_ENGLISH, |visit| {
-            // Only a GUID's registered definition.
+            // Registration appends every definition to the vector the
+            // native list is built from (`0x43bd8b`; walked at
+            // `0x4cd81d..0x4cd836`) and keeps one per GUID in its map
+            // (`0x43bda9..0x43bdb1`), so a definition a later one replaced
+            // under its GUID still marks the matrices. The list appends
+            // (`0x4cd8a6`) whatever passes the eligibility tests
+            // (`0x4cd840..0x4cd86b`), its text read or not: `buy_entries`
+            // lists exactly those whose text it reads, and every
+            // `BuyEligibility::Listed` one passes those tests.
+            if visit.entry.is_some() || visit.definition.eligibility() == BuyEligibility::Listed {
+                let data = visit.iff.data(visit.chunk);
+                let word = |offset| read_i16(data, offset) as u16;
+                availability.add(&SortWords {
+                    room: word(OBJD_ROOM_SORT),
+                    function: word(OBJD_FUNC_SORT),
+                    subsort: word(OBJD_FUNC_SUBSORT),
+                    zones: [
+                        word(OBJD_DOWNTOWN_SORT),
+                        word(OBJD_VACATION_SORT),
+                        word(OBJD_COMMUNITY_SORT),
+                        word(OBJD_STUDIO_SORT),
+                        word(OBJD_MAGIC_SORT),
+                    ],
+                });
+            }
+            // Only a GUID's registered definition is listed here.
             let Some(guids) = guids_of.get(&visit.object) else {
                 return;
             };
@@ -201,8 +231,10 @@ impl BuyCatalog {
                 .then_with(|| a.guid.cmp(&b.guid))
         });
 
+        let items: Vec<BuyItem> = items.into_iter().map(|(_, item)| item).collect();
         Self {
-            items: items.into_iter().map(|(_, item)| item).collect(),
+            availability,
+            items,
             master_by_part,
             fallback_names,
             rating_labels: RatingLabels::default(),
@@ -257,6 +289,7 @@ impl BuyCatalog {
                 .then_with(|| a.guid.cmp(&b.guid))
         });
         Self {
+            availability: BuyAvailability::build(&items),
             items,
             master_by_part: std::collections::BTreeMap::new(),
             fallback_names: std::collections::BTreeMap::new(),
@@ -297,6 +330,31 @@ impl BuyCatalog {
             .cloned()
             .unwrap_or_default();
         (master, name)
+    }
+
+    /// The subcategory availability matrices (`0x5050e4`).
+    pub fn availability(&self) -> &BuyAvailability {
+        &self.availability
+    }
+
+    /// Whether `0x506765` enables subcategory button `sub` for `state`'s
+    /// zone, sort and open category ([`BuyAvailability::subcategory_enabled`]).
+    /// A commercial category's matrix row is its button's column
+    /// ([`COMMERCIAL_BITS`]' bit: 0 to 3, or 7 for the fifth). Outside a
+    /// category there are no subcategory buttons, and this is `true`.
+    pub fn subcategory_enabled(&self, state: &BuyState, sub: usize) -> bool {
+        let Some(category) = state.category else {
+            return true;
+        };
+        let row = match state.zone {
+            BuyZone::Residential => category,
+            _ => match COMMERCIAL_BITS.get(category) {
+                Some(bit) => bit.trailing_zeros() as usize,
+                None => return false,
+            },
+        };
+        self.availability
+            .subcategory_enabled(state.zone.catalog(state.sort), row, sub)
     }
 
     /// Every buyable item across residential and commercial catalogs in sort order.

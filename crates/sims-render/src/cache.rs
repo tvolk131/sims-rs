@@ -646,6 +646,11 @@ impl LotCache {
                 && k.camera.level == camera.level
                 && k.camera.origin == camera.origin
                 && k.camera.walls == camera.walls
+                // The Door/Window exemption (`0x4cea33`) changes which walled
+                // objects draw whatever the walls mode, and 1.91 flushes its
+                // lot cache when the tool crosses into or out of it
+                // (`0x4cf10a`).
+                && k.camera.focus.door_or_window_tool == camera.focus.door_or_window_tool
                 && k.preview == preview
                 && k.options == options
                 && k.time_of_day == time_of_day

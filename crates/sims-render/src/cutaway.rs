@@ -77,6 +77,15 @@ pub struct Focus {
     pub masks_built_at: Option<Zoom>,
     /// The tool in hand, if it changes the mask.
     pub tool: Option<Tool>,
+    /// Build Mode with the Door Tool or the Window Tool chosen: the walls
+    /// down or cut away hide no object that hides with them
+    /// ([`hides_with_walls`]). `0x4cea33` returns 1 when the control panel
+    /// (`[[0x6f2a58]+0xb0]`) is in Build Mode (`+8` is 0) and its tool
+    /// (`+0x68`, the button index `0x4cf12a` stores) is 8 or 9; both hide
+    /// tests call it after their walls-down or cutaway check and draw the
+    /// object when it is 1 (`0x4aeaa8` in the tile walk `0x4aea88`,
+    /// `0x4aa48d` in the moving pass `0x4aa446`). The host sets it.
+    pub door_or_window_tool: bool,
 }
 
 /// A tool that changes the mask: one whose +0x28 flag is set, which its
