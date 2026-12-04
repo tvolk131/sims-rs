@@ -233,7 +233,7 @@ fn a_handle_local_is_an_is_type_receiver() {
     let report = lift(&source, false);
     let t = body(&report.source, "t");
     for statement in [
-        "let slot_0: i16 = 5;",
+        "let mut slot_0: i16 = 5;",
         "let slot_1: ObjectId = stack_obj;",
         "slot_0 += 2;",
         "temp[0] = slot_0;",

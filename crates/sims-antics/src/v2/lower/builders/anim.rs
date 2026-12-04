@@ -2,6 +2,10 @@
 
 use super::*;
 
+/// The `.air` local an `Anim` with `.ignore_events()` stores its events in: one word per tree,
+/// declared after every other local, which nothing reads.
+pub(in crate::v2::lower) const ANIM_EVENT_SCRATCH: &str = "__anim_events";
+
 impl<'a> TreeLowerer<'a> {
     // -------------------------------------------------------------------------
     // 1. Anim
@@ -31,6 +35,7 @@ impl<'a> TreeLowerer<'a> {
         let mut flags_arg: Option<&CallArg> = None;
         let mut events_arg: Option<&CallArg> = None;
         let mut event_local_arg: Option<&CallArg> = None;
+        let mut ignore_events: Option<Span> = None;
         for &(m, args, targs, mspan) in &chain.modifiers {
             reject_type_args(targs, mspan, &format!("Anim::{m}()"))?;
             match m {
@@ -58,11 +63,17 @@ impl<'a> TreeLowerer<'a> {
                     };
                     set_once(&mut event_local_arg, a, mspan, "Anim", "event_local")?;
                 }
+                "ignore_events" => {
+                    expect_arity(args, 0, mspan, "Anim::ignore_events()")?;
+                    if ignore_events.replace(mspan).is_some() {
+                        return Err(Error::at(mspan, "Anim: '.ignore_events()' is given twice"));
+                    }
+                }
                 other => {
                     return Err(Error::at(
                         mspan,
                         format!(
-                            "unknown Anim modifier '.{other}()' (expected '.table()', '.flags()', '.events()', or '.event_local()')"
+                            "unknown Anim modifier '.{other}()' (expected '.table()', '.flags()', '.events()', '.event_local()', or '.ignore_events()')"
                         ),
                     ));
                 }
@@ -80,6 +91,26 @@ impl<'a> TreeLowerer<'a> {
             Some(a) => self.eval_builtin_int(&a.value, "Anim events", -128, 127)?,
             None => 0,
         };
+        if let Some(span) = ignore_events {
+            if out_arg.is_some() || event_local_arg.is_some() {
+                return Err(Error::at(
+                    span,
+                    "Anim: '.ignore_events()' drops the events: it takes no '&mut var' output or '.event_local()'",
+                ));
+            }
+            if flags & 0x20 != 0 {
+                return Err(Error::at(
+                    span,
+                    "Anim: '.ignore_events()' sets flag 0x20 itself; leave it out of '.flags()'",
+                ));
+            }
+            self.event_scratch = true;
+            flags |= 0x20;
+            let text = format!(
+                "animate(clip: {clip}, table: {table}, flags: {flags:#04x}, events: {events}, local: {ANIM_EVENT_SCRATCH})"
+            );
+            return Ok((text, None));
+        }
         if let Some(a) = event_local_arg {
             if let Some(out) = out_arg {
                 return Err(Error::at(
@@ -164,6 +195,17 @@ impl<'a> TreeLowerer<'a> {
             return Err(Error::at(
                 span,
                 "Anim::event_local() leaves events unbound: it cannot be used with '.play_events()'",
+            ));
+        }
+        if let Some(&(_, _, _, span)) = chain
+            .modifiers
+            .iter()
+            .find(|(m, _, _, _)| *m == "ignore_events")
+            && event.is_some()
+        {
+            return Err(Error::at(
+                span,
+                "Anim::ignore_events() drops the events: it cannot be used with '.play_events()'",
             ));
         }
         let (prim, local) = self.format_anim_builder(chain, out_arg)?;

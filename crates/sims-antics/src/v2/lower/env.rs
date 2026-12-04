@@ -185,7 +185,8 @@ impl<'a> ObjectEnv<'a> {
     /// Unified lexical type lookup used identically by declarations, paths, and constant folding:
     /// 1. Object-local scope (when `allow_local`)
     /// 2. Built-in types (`Height`, `Placement`, `Self`)
-    /// 3. Module scope of `owner_module` (enums, bitflags, objects)
+    /// 3. Module scope of `owner_module` (enums, bitflags, objects); a type only the prelude
+    ///    binds gives way to a BCON table of its name
     pub(super) fn lookup_named_type(
         &self,
         owner_module: &str,
@@ -207,6 +208,13 @@ impl<'a> ObjectEnv<'a> {
             _ => {}
         }
         if let Some(scope) = self.resolved.module_scopes.get(owner_module) {
+            // A BCON table wins over a type only the prelude binds (`Direction::north` on a
+            // table named `Direction`).
+            if scope.prelude_types.contains(name)
+                && self.is_bcon_table_name(owner_module, name, allow_local)
+            {
+                return None;
+            }
             if let Some((def_mod, decl)) = scope.enums.get(name) {
                 return Some(ResolvedNamedType::Enum(format!(
                     "enum::{def_mod}::{}",

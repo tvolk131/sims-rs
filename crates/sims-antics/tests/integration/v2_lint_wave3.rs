@@ -394,7 +394,8 @@ fn a_flag_bit_gets_its_name_and_the_use_it_needs() {
         "6",
         "ObjectFlags2::CatchesFire",
     );
-    assert!(fixed.starts_with("use std::flags::ObjectFlags2;\n"));
+    // `ObjectFlags2` is a prelude type: the fix adds no `use`.
+    assert!(!fixed.contains("use std::"), "{fixed}");
     let d = one(&source, "untyped_engine_constant");
     assert_eq!(
         d.column,

@@ -558,7 +558,8 @@ object "Fable Cascade" {
         outcome.passes >= 2,
         "expected multi-pass cascade: {outcome:#?}"
     );
-    assert!(outcome.imports_added >= 1, "{outcome:#?}");
+    // `ObjectFlags` and `RefreshMode` are prelude types: the fixes name them with no `use`.
+    assert_eq!(outcome.imports_added, 0, "{outcome:#?}");
     assert!(
         is_v2_formatted(&outcome.fixed_source).unwrap(),
         "{}",

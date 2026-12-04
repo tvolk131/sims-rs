@@ -102,8 +102,8 @@ fn the_lift_spells_a_relationship_with_any_word() {
         ),
         &[
             "Rel::to_me().column(3).set(stack_obj.attr[2]);",
-            "Rel::from_me().column(2).get(&mut self.attr_1);",
-            "Rel::from_me().column(1).set(world.day);",
+            "Rel::from_me().column(RelColumn::Flags).get(&mut self.attr_1);",
+            "Rel::from_me().column(RelColumn::Lifetime).set(world.day);",
         ],
     );
 }
@@ -189,7 +189,7 @@ fn the_lift_keeps_a_step_with_an_unused_local_byte_raw() {
 }
 
 /// A single animation step whose result is discarded is spelled as the builder's statement,
-/// naming its event local even when nothing else reads it.
+/// dropping its event local when nothing reads it (`.ignore_events()` keeps flag 0x20).
 #[test]
 fn the_lift_spells_a_discarded_animation_step() {
     lifts_to(
@@ -197,9 +197,9 @@ fn the_lift_spells_a_discarded_animation_step() {
             "        raw {\n            animate(clip: 0, table: 0, flags: 16, events: 0, local: 0);\n        }\n        self.mood = 1;\n        raw {\n            animate(clip: 5, table: 0, flags: 0, events: 0, local: 0);\n        }\n        self.mood = 2;\n        raw {\n            animate(clip: 6, table: 0, flags: 48, events: 0, local: 1);\n        }\n        self.mood = 3;",
         ),
         &[
-            "Anim::new(0).flags(16).step();",
+            "Anim::new(0).flags(AnimFlags::Carry).step();",
             "Anim::new(5).step();",
-            "Anim::new(6).flags(16).step(&mut ",
+            "Anim::new(6).flags(AnimFlags::Carry).ignore_events().step();",
         ],
     );
 }

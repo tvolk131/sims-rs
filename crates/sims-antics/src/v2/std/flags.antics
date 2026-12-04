@@ -6,7 +6,9 @@
 // takes raw `i16` operands exactly as before (`self.wall_placement.set_bit(3);`). The names are
 // our own descriptions; only the word and bit positions are engine facts.
 //
-// `Height` and `Placement` are prelude types: every module sees them without a `use`.
+// Every type here (and every `std::engine` enum) is a prelude type: every module sees it
+// without a `use`, unless a local item or an import binds the name first. `Height` and
+// `Placement` are reserved: nothing else may take those names.
 
 // Object data word 4 (`self.allowed_heights`): bit h lets the object sit in a container slot
 // of height h; bit 1 also allows the ground or a floor. The engine names no height; these names
@@ -227,4 +229,27 @@ pub bitflags SpecialEffectFlags {
     Centre = 4,
     Snapshot = 5,
     KeepSpeed = 7,
+}
+
+// Push Interaction (opcode 13, `sims-vm` `primitives/push.rs`) operand byte 3. Bits 1 and 2
+// (icon and object from a local) are spelled by `.icon(..)` and a `local[N]` object; bit 4
+// (action flag 0x40) has no confirmed meaning and stays `PushFlags::from_raw(0x08)`.
+pub bitflags PushFlags {
+    // Queue the interaction at the front (action flag 2, `TO_FRONT`).
+    ToFront = 3,
+}
+
+// Set Balloon/Headline (opcode 41, `sims-vm` `primitives/headline.rs`) options word 3, above
+// its low byte (the backdrop, spelled `.backdrop(b)`).
+pub bitflags HeadlineFlags {
+    // Show the balloon however the camera is set (`always_visible`).
+    AlwaysVisible = 9,
+    // Draw the red cross overlay over the icon.
+    Cross = 10,
+    // Play a sprite icon's frames last to first.
+    Reverse = 11,
+    // The duration counts animation loops: times the frame count times 12.
+    DurationInLoops = 12,
+    // Add my temp 0 to the icon index.
+    AddTemp0 = 13,
 }

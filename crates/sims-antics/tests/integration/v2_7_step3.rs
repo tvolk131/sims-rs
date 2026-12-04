@@ -247,19 +247,19 @@ fn push_interaction_and_breakpoint_operands_get_their_spellings() {
             0x0320,
             ", locals = 4",
             "push_interaction(menu: 7, object: 3, priority: 2, flags: 2, icon: 0);",
-            "PushInteraction::new(7, local[3]).priority(2).run()",
+            "PushInteraction::new(7, local[3]).priority(PushPriority::Low).run()",
         ),
         (
             0x0321,
             ", locals = 1",
             "push_interaction(menu: 7, object: 0, priority: 2, flags: 3, icon: 0);",
-            "PushInteraction::new(7, local[0]).priority(2).icon(local[0]).run()",
+            "PushInteraction::new(7, local[0]).priority(PushPriority::Low).icon(local[0]).run()",
         ),
         (
             0x0322,
             ", args = 2, locals = 0",
             "push_interaction(menu: 7, object: 1, priority: 2, flags: 0, icon: 2);",
-            "PushInteraction::new(7, 1).priority(2).pad(4, 2).run()",
+            "PushInteraction::new(7, 1).priority(PushPriority::Low).pad(4, 2).run()",
         ),
         (
             0x0323,

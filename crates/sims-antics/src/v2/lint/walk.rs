@@ -418,6 +418,8 @@ impl FileLinter<'_> {
                 self.raw_bare_call(*span, code);
             }
             self.unused_let(list, i);
+            self.unread_anim_event(list, i);
+            self.let_mut(list, i);
             match s {
                 V2Stmt::If {
                     then_body,
@@ -661,7 +663,10 @@ impl FileLinter<'_> {
                     self.interface_mode_constant(lhs, rhs);
                     self.route_side_constant(lhs, rhs);
                 }
-                V2Expr::Call { .. } | V2Expr::MethodCall { .. } => self.call_constants(x),
+                V2Expr::Call { .. } | V2Expr::MethodCall { .. } => {
+                    self.call_constants(x);
+                    self.builder_constants(x);
+                }
                 V2Expr::Int(span, v) if *v > 0xFFFF => {
                     let text = self.text_at(*span);
                     if text.starts_with("0x") || text.starts_with("0X") {

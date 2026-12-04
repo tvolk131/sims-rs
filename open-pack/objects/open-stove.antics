@@ -39,7 +39,7 @@ object "Open Hearth Stove" {
 
                 let nutrition = min(cooking_skill / skill_divisor + base_hunger_value + prep_bonus, max_nutrition);
 
-                let Some(plate) = CreateObject::typed::<OpenMealPlate>().at(stack_ahead).flags(0x40).spawn() else {
+                let Some(plate) = CreateObject::typed::<OpenMealPlate>().at(stack_ahead).flags(CreateFlags::IgnoreRoomAndWall).spawn() else {
                     return false;
                 };
                 plate.nutrition = nutrition;

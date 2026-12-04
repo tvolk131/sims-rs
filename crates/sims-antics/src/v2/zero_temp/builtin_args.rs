@@ -131,33 +131,26 @@ pub(in crate::v2) fn builtin_temp_arg_rewrites_with_cache(
                     {
                         continue;
                     }
-                    let op = match chain.ctor {
-                        "count" => 0,
-                        "add" => 1,
-                        "remove" => 2,
-                        "clear" => 3,
-                        "get_by_index" => 4,
-                        "add_token" => 5,
-                        "remove_token" => 6,
-                        "new" | "op" => match chain.ctor_args.first().map(|a| &a.value) {
-                            Some(V2Expr::Path(_, segs))
-                                if segs.len() == 2 && segs[0] == "InventoryOp" =>
-                            {
-                                match segs[1].as_str() {
-                                    "Count" => 0,
-                                    "Add" => 1,
-                                    "Remove" => 2,
-                                    "Clear" => 3,
-                                    "GetByIndex" => 4,
-                                    "AddToken" => 5,
-                                    "RemoveToken" => 6,
-                                    _ => continue,
-                                }
+                    // `Inventory::new(op, kind, guid)`: the operation as a number or as the
+                    // `std::engine::InventoryOp` value it names.
+                    if chain.ctor != "new" {
+                        continue;
+                    }
+                    let op = match chain.ctor_args.first().map(|a| &a.value) {
+                        Some(V2Expr::Path(_, segs))
+                            if segs.len() == 2 && segs[0] == "InventoryOp" =>
+                        {
+                            match crate::v2::lint::std_engine_value(
+                                "engine",
+                                "InventoryOp",
+                                &segs[1],
+                            ) {
+                                Some(v) => v,
+                                None => continue,
                             }
-                            Some(v) => eval_lit_i64(v).unwrap_or(0),
-                            None => 0,
-                        },
-                        _ => continue,
+                        }
+                        Some(v) => eval_lit_i64(v).unwrap_or(0),
+                        None => 0,
                     };
                     let flags = chain
                         .modifiers

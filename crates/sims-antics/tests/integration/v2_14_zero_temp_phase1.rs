@@ -373,8 +373,8 @@ fn manage_inventory_named_temp_args_compile_lift_and_reject_conflicts() {
 
     #[bhav(id = 4300, label = "Inv")]
     fn inv(&mut self) {
-        let _ = Inventory::new(2, 0, ITEM_GUID).flags(0x2206).owner(self.who).count(self.qty).index(self.idx).run();
-        let _ = Inventory::new(5, 0, 0).neighbor(self.who).run();
+        let _ = Inventory::new(InventoryOp::RemoveAt, 0, ITEM_GUID).flags(0x2206).owner(self.who).count(self.qty).index(self.idx).run();
+        let _ = Inventory::new(InventoryOp::ReplaceKind1, 0, 0).neighbor(self.who).run();
     }
 }
 "#;

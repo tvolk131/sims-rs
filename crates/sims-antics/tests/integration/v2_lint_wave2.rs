@@ -109,7 +109,7 @@ fn the_rule_table_lists_the_wave_2_rules() {
 fn set_to_next_dest_reads_the_cursor_it_steps() {
     // Set To Next starts from the cursor in `dest:`: an unassigned local is now a compile error.
     let source = tree(
-        "        let c: ObjectId;\n        while SetToNext::person().step(&mut c) {\n            self.level += 1;\n        }",
+        "        let mut c: ObjectId;\n        while SetToNext::person().step(&mut c) {\n            self.level += 1;\n        }",
     );
     assert!(!compiles(&source));
     let d = one(&source, "uninitialized_local_read");
@@ -118,7 +118,7 @@ fn set_to_next_dest_reads_the_cursor_it_steps() {
     none(&source, "unused_decl");
 
     let source = tree(
-        "        let c: ObjectId = 0;\n        while SetToNext::person().step(&mut c) {\n            self.level += 1;\n        }",
+        "        let mut c: ObjectId = 0;\n        while SetToNext::person().step(&mut c) {\n            self.level += 1;\n        }",
     );
     assert!(compiles(&source));
     clean(&source);
@@ -128,13 +128,13 @@ fn set_to_next_dest_reads_the_cursor_it_steps() {
 fn set_to_next_dest_writes_the_next_cursor() {
     // Assigned first, stepped, then read: nothing to report.
     let source = tree(
-        "        let c: i16 = 0;\n        SetToNext::person().step(&mut c);\n        self.level = c;",
+        "        let mut c: i16 = 0;\n        SetToNext::person().step(&mut c);\n        self.level = c;",
     );
     assert!(compiles(&source));
     clean(&source);
     // A read in another argument of the step is still a read of the unassigned local.
     let source = tree(
-        "        let c: i16;\n        let g: i16;\n        SetToNext::person().step(&mut c);\n        self.level = c + g;",
+        "        let mut c: i16;\n        let g: i16;\n        SetToNext::person().step(&mut c);\n        self.level = c + g;",
     );
     let found = of(&source, "uninitialized_local_read");
     let lines: Vec<usize> = found.iter().map(|d| d.line).collect();

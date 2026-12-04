@@ -205,13 +205,9 @@ object "Fable Polish Paths" {
                 "sim.motive[2] = 1;",
                 "stack_obj.motive.comfort = 3;",
                 "inc_lt(&mut sim.motive.fun, Tuning::e0)",
-                "use std::flags::{Expansions, ObjectFlags};",
             ],
         );
-        lacks(
-            &lifted,
-            &["sim.motive[7]", "Tuning.e1", "use std::flags::ObjectFlags;"],
-        );
+        lacks(&lifted, &["sim.motive[7]", "Tuning.e1", "use std::flags"]);
     }
 }
 

@@ -430,24 +430,24 @@ fn visitor_kind_is_writable() {
 
 #[test]
 fn generic_call_names_its_routine() {
-    let import = "use std::engine::GenericRoutine;";
+    // A prelude type: the fix needs no `use`.
     stands(
         &tree("        generic_call(10);"),
         CONSTANT,
         "10",
         "GenericRoutine::AddFire",
-        Some(import),
+        None,
     );
     stands(
         &tree("        generic_call(42);"),
         CONSTANT,
         "42",
         "GenericRoutine::SelectPerson",
-        Some(import),
+        None,
     );
     // Imported already, or by a glob: no `use` line.
     let source = format!(
-        "{import}\n\n{}",
+        "use std::engine::GenericRoutine;\n\n{}",
         tree("        if generic_call(30) {\n            self.n = 1;\n        }")
     );
     stands(
@@ -490,14 +490,14 @@ fn generic_call_leaves_unnamed_values_shadowed_types_and_user_trees() {
 
 #[test]
 fn interface_mode_comparisons_name_the_mode() {
-    let import = "use std::engine::InterfaceMode;";
+    // A prelude type: the fix needs no `use`.
     stands_in(
         &tree("        if world.interface_mode == 2 {\n            self.n = 1;\n        }"),
         CONSTANT,
         "== 2 {",
         "2",
         "InterfaceMode::Buy as i16",
-        Some(import),
+        None,
     );
     // `global[19]`, on the right, with `!=`: the cell is named as well.
     let source = tree("        if 0 != global[19] {\n            self.n = 1;\n        }");
@@ -507,7 +507,7 @@ fn interface_mode_comparisons_name_the_mode() {
         "0 != global",
         "0",
         "InterfaceMode::Live as i16",
-        Some(import),
+        None,
     );
     stands(&source, FIELD, "global[19]", "world.interface_mode", None);
 }

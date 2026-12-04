@@ -164,7 +164,7 @@ fn behavioral_lift_writes_plain_trees() {
         // The guard opening the `else` is its own `else if`.
         "        } else if self.attr_1 == 3 {\n            self.attr_0 = 4;\n        } else {\n            return false;\n        }\n",
         // The declaration moves onto its first assignment.
-        "        let slot_0 = self.attr_1;\n        slot_0 += 1;\n",
+        "        let mut slot_0 = self.attr_1;\n        slot_0 += 1;\n",
         // A bare tail.
         "        self.attr_1 = 7;\n        false\n    }\n",
     ] {

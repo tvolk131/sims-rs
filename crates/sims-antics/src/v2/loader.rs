@@ -49,6 +49,10 @@ pub struct ModuleScope {
     pub extern_bcons: BTreeMap<String, (String, ExternBconDecl)>,
     /// `const` items visible by local name (local + imported), with their owning module id.
     pub consts: BTreeMap<String, (String, ConstDecl)>,
+    /// The names in `enums` and `bitflags` that only the prelude binds (a `std::flags` or
+    /// `std::engine` type no item or import of the module names): a BCON table of the name
+    /// wins over one.
+    pub prelude_types: BTreeSet<String>,
 }
 
 /// Optional pack root and external dependency roots for `use` resolution.
@@ -714,6 +718,11 @@ pub(crate) const STD_PRELUDE_MODULE: &str = "std::flags";
 /// automatically imported into every module unless shadowed by a local or explicit binding.
 pub(crate) const STD_PRELUDE_FNS_MODULE: &str = "std::prelude";
 
+/// The built-in modules whose `pub enum`s and `pub bitflags` every module sees without a
+/// `use` (`AnimFlags::Interruptible`, `RelFacing::Any`), unless a local item or an import
+/// binds the name first.
+pub(crate) const STD_PRELUDE_TYPE_MODULES: [&str; 2] = ["flags", "engine"];
+
 /// The built-in `std` modules, in the order an unknown-module error lists them.
 pub(crate) const STD_MODULES: [&str; 11] = [
     "globals", "flags", "engine", "math", "motives", "budget", "prelude", "sim", "time", "rel",
@@ -1059,6 +1068,7 @@ impl<'a> ModuleLoader<'a> {
         }
 
         // 3. Auto-import `std::prelude` convenience verbs unless already bound here.
+        let mut prelude_types = BTreeSet::new();
         if module_id != STD_PRELUDE_FNS_MODULE && !module_id.starts_with("std::") {
             let prelude_path = vec!["std".to_owned(), "prelude".to_owned()];
             let prelude_key = self.load_module_path(&prelude_path, Span::default())?;
@@ -1077,6 +1087,42 @@ impl<'a> ModuleLoader<'a> {
                     }
                 }
             }
+            // 4. Auto-import the `std::flags` and `std::engine` types (`AnimFlags`,
+            //    `RelFacing`, ...) the same way: a local item or any import of the name wins.
+            for module in STD_PRELUDE_TYPE_MODULES {
+                let path = vec!["std".to_owned(), module.to_owned()];
+                let key = self.load_module_path(&path, Span::default())?;
+                let Some(std_module) = self.loaded.get(&key) else {
+                    continue;
+                };
+                let taken =
+                    |name: &String,
+                     enums: &BTreeMap<String, (String, EnumDecl)>,
+                     bitflags: &BTreeMap<String, (String, BitflagsDecl)>| {
+                        all_local_names.contains(name)
+                            || crate::v2::ast::is_reserved_type_name(name)
+                            || functions.contains_key(name)
+                            || templates.contains_key(name)
+                            || enums.contains_key(name)
+                            || bitflags.contains_key(name)
+                            || imported_objects.contains_key(name)
+                            || extern_mods.contains_key(name)
+                            || extern_bcons.contains_key(name)
+                            || consts.contains_key(name)
+                    };
+                for (name, decl) in &std_module.pub_enums {
+                    if !taken(name, &enums, &bitflags) {
+                        enums.insert(name.clone(), (key.clone(), decl.clone()));
+                        prelude_types.insert(name.clone());
+                    }
+                }
+                for (name, decl) in &std_module.pub_bitflags {
+                    if !taken(name, &enums, &bitflags) {
+                        bitflags.insert(name.clone(), (key.clone(), decl.clone()));
+                        prelude_types.insert(name.clone());
+                    }
+                }
+            }
         }
 
         self.loading_stack.pop();
@@ -1090,6 +1136,7 @@ impl<'a> ModuleLoader<'a> {
             extern_mods,
             extern_bcons,
             consts,
+            prelude_types,
         };
 
         if !is_root {

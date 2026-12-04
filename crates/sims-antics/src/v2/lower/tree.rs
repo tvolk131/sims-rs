@@ -85,6 +85,7 @@ impl<'a> TreeLowerer<'a> {
             frame_locals: None,
             frame_format: None,
             event_local: None,
+            event_scratch: false,
             sleep_span: None,
             stmt_marks: Vec::new(),
             inherited_entry_save: false,
@@ -216,19 +217,40 @@ impl<'a> TreeLowerer<'a> {
             let save = mir::StackObjOp::Save(mir::SELF_OBJ).text();
             out = format!("    {save}\n{out}");
         }
+        // A raw block that reads a source constant named like the scratch word would read the
+        // word instead (`.air` locals win over constants).
+        if self.event_scratch
+            && self.raw_consts.contains_key(builders::ANIM_EVENT_SCRATCH)
+            && let Some(span) = self.raw_span
+        {
+            return Err(Error::at(
+                span,
+                format!(
+                    "a raw block reads the constant '{}', the word '.ignore_events()' writes in \
+                     this tree: rename the constant",
+                    builders::ANIM_EVENT_SCRATCH
+                ),
+            ));
+        }
         // A raw block may declare an entry-object local of its own only where lowering declares
         // none of that name.
         for (name, span) in &self.raw_reserved {
             let declared = match *name {
                 mir::SELF_OBJ => declares_self_obj,
+                builders::ANIM_EVENT_SCRATCH => self.event_scratch,
                 _ => self.used_saved_stack_obj,
             };
             if declared {
+                let what = if *name == builders::ANIM_EVENT_SCRATCH {
+                    "the word '.ignore_events()' writes"
+                } else {
+                    "the compiler's entry object"
+                };
                 return Err(Error::at(
                     *span,
                     format!(
-                        "'{name}' is the compiler's entry object in this tree: a raw block may \
-                         read it but not declare its own"
+                        "'{name}' is {what} in this tree: a raw block may read it but not \
+                         declare its own"
                     ),
                 ));
             }
@@ -238,6 +260,10 @@ impl<'a> TreeLowerer<'a> {
             // nothing else names an explicit local: the pin takes slot 0, and `.air` allocates
             // the named locals after it.
             out = replace_outside_strings(&out, PIN_SLOT, "0");
+        }
+        // The events `.ignore_events()` drops go to a word after every other local.
+        if self.event_scratch {
+            out.push_str(&format!("    let {};\n", builders::ANIM_EVENT_SCRATCH));
         }
         let mut finished = mir::finish_body(out.clone(), &facts);
         // A fixed frame (`locals = N`) too small for the option copies would fail to build:

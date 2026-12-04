@@ -134,7 +134,7 @@ pub(super) fn raw_air_stmts_clobber_stack_obj(stmts: &[crate::ast::Stmt]) -> boo
 /// The frame words (`local[N]`, scope 25) a raw block may write, read from its parsed `.air`
 /// (so comments, strings, spacing and number spelling do not matter).
 #[derive(Debug, Default)]
-pub(super) struct RawFrameWrites {
+pub(crate) struct RawFrameWrites {
     /// The block may write a frame word it does not name: it does not parse, an encoded `op`
     /// may store into a local, or a primitive names a local it may write.
     pub any: bool,
@@ -142,6 +142,10 @@ pub(super) struct RawFrameWrites {
     pub words: BTreeSet<u16>,
     /// The locals written by `.air` name.
     pub names: BTreeSet<String>,
+    /// It writes an argument word (`param[N]`, scope 9) or a temp (`temp[N]`, scope 8) by
+    /// number (the `mut` lints read these).
+    pub params: bool,
+    pub temps: bool,
 }
 
 impl RawFrameWrites {
@@ -154,6 +158,8 @@ impl RawFrameWrites {
                 }
                 Err(_) => self.any = true,
             },
+            O::Direct(crate::ast::Operand { scope: 9, .. }) => self.params = true,
+            O::Direct(crate::ast::Operand { scope: 8, .. }) => self.temps = true,
             O::NamedLocal(name) => {
                 self.names.insert(name.clone());
             }
@@ -264,7 +270,7 @@ impl RawFrameWrites {
 
 /// The frame words a `raw { }` block may write ([`RawFrameWrites`]); text that does not parse
 /// may write any.
-pub(super) fn raw_air_frame_writes(code: &str) -> RawFrameWrites {
+pub(crate) fn raw_air_frame_writes(code: &str) -> RawFrameWrites {
     let mut writes = RawFrameWrites::default();
     match parse_raw_air_stmts(code) {
         Some(stmts) => writes.stmts(&stmts),
@@ -273,12 +279,17 @@ pub(super) fn raw_air_frame_writes(code: &str) -> RawFrameWrites {
     writes
 }
 
-/// The compiler's entry-object locals (`__self_obj`, `__saved_stack_obj`) that a raw block
-/// declares as a local, a constant or a label. A raw block may read them, and may declare them
-/// in a tree whose lowering does not declare them itself (`TreeLowerer::finish` checks that).
+/// The compiler's own locals (the entry-object words `__self_obj` and `__saved_stack_obj`,
+/// and `.ignore_events()`'s `__anim_events`) that a raw block declares as a local, a constant
+/// or a label. A raw block may read them, and may declare them in a tree whose lowering does
+/// not declare them itself (`TreeLowerer::finish` checks that).
 pub(super) fn raw_reserved_declarations(code: &str) -> Vec<&'static str> {
     use crate::lexer::TokenKind as T;
-    const RESERVED: [&str; 2] = [mir::SELF_OBJ, mir::SAVED_STACK_OBJ];
+    const RESERVED: [&str; 3] = [
+        mir::SELF_OBJ,
+        mir::SAVED_STACK_OBJ,
+        super::builders::ANIM_EVENT_SCRATCH,
+    ];
     let mut found = Vec::new();
     let Ok(tokens) = crate::lexer::tokenize(code) else {
         return found;

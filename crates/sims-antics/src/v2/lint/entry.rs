@@ -9,8 +9,8 @@ enum LintMode {
     Full,
     /// Only `UNTYPED_ENGINE_FIELD` byte proofs (isolated `field_budget`/`joint_budget`).
     EngineFieldsOnly,
-    /// Only non-`UNTYPED_ENGINE_FIELD` `verified` byte proofs (isolated `TRIAL_BUDGET`),
-    /// skipping `unwrap_proofs`, `layout_pins`, and `UNTYPED_ENGINE_FIELD`.
+    /// Only the `verified` byte proofs of the [`LIFT_SPELLING_RULES`] (isolated
+    /// `TRIAL_BUDGET`), skipping `unwrap_proofs`, `layout_pins` and every other rule's.
     SpellingsOnly,
     /// [`Self::SpellingsOnly`] for `prefer_random_value` alone: the lift's last spelling but one.
     RandomValues,
@@ -54,10 +54,9 @@ pub(crate) fn lint_v2_engine_fields(source: &str, filename: &str) -> Result<Vec<
     )
 }
 
-/// Runs only the non-`UNTYPED_ENGINE_FIELD` `verified` proof path of [`lint_v2_source`] on one
-/// file, producing the exact same `UNTYPED_ENGINE_CONSTANT`, `PREFER_METHOD_SYNTAX`, and
-/// `PREFER_QUESTION_MARK` suggestions while skipping unrelated `unwrap_proofs`, `layout_pins`,
-/// and `UNTYPED_ENGINE_FIELD` byte checks.
+/// Runs only the `verified` proof path of [`lint_v2_source`] on one file, for the
+/// [`LIFT_SPELLING_RULES`] alone: it produces their suggestions while skipping
+/// `unwrap_proofs`, `layout_pins` and every other rule's byte checks.
 pub(crate) fn lint_v2_spellings(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
     lint_v2_sources_inner(
         &[LintInput {
@@ -507,24 +506,18 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                     // the passes that read `random(&mut ..)` and the hand-written loops), so
                     // the spelling passes do not try them; each of those modes tries its rule
                     // alone.
-                    let only: Option<&[&str]> = match mode {
-                        LintMode::RandomValues => Some(&[PREFER_RANDOM_VALUE]),
-                        LintMode::RangeLoops => Some(&[MANUAL_RANGE_LOOP]),
-                        LintMode::NeverLoops => Some(&[NEVER_LOOP]),
-                        LintMode::LateGated => Some(&[COLLAPSIBLE_GUARD_CHAIN, PREFER_IF_LET]),
-                        _ => None,
+                    let only: &[&str] = match mode {
+                        LintMode::RandomValues => &[PREFER_RANDOM_VALUE],
+                        LintMode::RangeLoops => &[MANUAL_RANGE_LOOP],
+                        LintMode::NeverLoops => &[NEVER_LOOP],
+                        LintMode::LateGated => &[COLLAPSIBLE_GUARD_CHAIN, PREFER_IF_LET],
+                        // The spelling passes write these rules alone: a proposal of another
+                        // rule would only spend builds they need.
+                        _ => LIFT_SPELLING_RULES,
                     };
                     let pending: Vec<Pending> = pending
                         .into_iter()
-                        .filter(|p| {
-                            p.diag.rule != UNTYPED_ENGINE_FIELD
-                                && only.map_or(
-                                    p.diag.rule != PREFER_RANDOM_VALUE
-                                        && p.diag.rule != MANUAL_RANGE_LOOP
-                                        && p.diag.rule != NEVER_LOOP,
-                                    |rules| rules.contains(&p.diag.rule),
-                                )
-                        })
+                        .filter(|p| only.contains(&p.diag.rule))
                         .collect();
                     let (stand, _) = verified(input, original, pending, &diags, inc_base.as_ref());
                     if crate::v2::trial_exhausted() {

@@ -50,6 +50,7 @@ mod matching;
 mod object;
 mod prim_table;
 mod raw;
+pub(crate) use raw::raw_air_frame_writes;
 mod raw_consts;
 mod schema;
 mod scope;
@@ -1217,6 +1218,10 @@ struct TreeLowerer<'a> {
     frame_format: Option<u16>,
     /// The first `animate(event_local: N)`, as `(span, N)`.
     event_local: Option<(Span, u8)>,
+    /// An `Anim` with `.ignore_events()` stores its events in `__anim_events`
+    /// (`builders::anim::ANIM_EVENT_SCRATCH`), a word nothing reads, which `finish` declares
+    /// after every other local.
+    event_scratch: bool,
     /// The first `sleep`/`idle`, which `.air` lowers through `idle()`: it cannot share a tree
     /// with a raw op such as `animate(event_local:)`.
     sleep_span: Option<Span>,
