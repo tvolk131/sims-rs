@@ -36,7 +36,7 @@ use crate::animation::{Clip, Library, Mask, Playback, bone_priorities, order};
 use crate::assets::Assets;
 use crate::math::{Quat, Transform, Vec3};
 use crate::rig::Pose;
-use sims_core::{Ext, F32};
+use sims_core::F32;
 use sims_formats::avatar::Skeleton;
 use sims_formats::saved_objects::Person;
 use sims_sim::animator::{Animator, Base, Layer};
@@ -94,55 +94,25 @@ pub fn placement(animator: &Animator) -> Option<Transform> {
 }
 
 /// The person data word that holds the body's scale, in hundredths (word
-/// 85, `+0x636` of the person).
-pub const BODY_SCALE: usize = 85;
+/// 85, `+0x636` of the person), and the scale 1.91's person tick takes
+/// from it (0x45ccbd..0x45cd0b): see [`sims_sim::body_scale`].
+pub use sims_sim::body_scale::{BODY_SCALE, body_scale};
 
-/// The scale 1.91's person tick takes from a body-scale word
-/// ([`BODY_SCALE`]), or `None` when it leaves the body's scale as it was
-/// (0x45ccbd..0x45cd0b).
-///
-/// The tick multiplies the word by the float 0.01 (`[0x667420]`, which is
-/// 0.0099999998) and applies the product only when it is above 0.4
-/// (`[0x667418]`) and below 10.0 (`[0x667410]`), both doubles. The
-/// product is compared as it is in the register, under the
-/// single-precision control the simulation's tick runs with
-/// (`sims_core::Ext::single`; seen for the room update in the same tick,
-/// not checked at this one), and then stored as a float. Only word 1000
-/// would differ under 64-bit precision. So words 41 to
-/// 999 apply. Word 40 gives 0.39999998 and word 1000 gives exactly 10.0,
-/// so neither does, nor does 0, a negative word or a larger one.
-///
-/// The same scale goes on all three axes: the tick passes one float three
-/// times (0x45ccf3..0x45cd00).
-pub fn body_scale(word: i16) -> Option<F32> {
-    let hundredth = F32::from_bits(0x3c23_d70a);
-    let product = (Ext::from_i32(word.into()) * hundredth.ext()).single();
-    let above = Ext::from_f64_bits(0x3fd9_9999_9999_999a); // 0.4
-    let below = Ext::from_f64_bits(0x4024_0000_0000_0000); // 10.0
-    (product > above && product < below).then(|| product.to_f32())
-}
-
-/// The uniform scale a person with person data `data` is drawn at, taken
-/// from their body-scale word as it is now ([`body_scale`]): exactly 1.0
-/// when the tick would leave the scale alone or when the scale is within
-/// 1e-6 of 1.
+/// The uniform scale person `id` is drawn at: the scale their body node
+/// holds ([`World::body_scale`](sims_sim::World::body_scale)), or exactly
+/// 1.0 for the identity.
 ///
 /// 1.91 keeps the scale in a matrix (+0x68 of the person's body node). The
 /// node starts with the identity (0x5a0646 calls 0x5a0932 with three
-/// ones), and 0x5a0932 copies the identity whenever all three scales are
-/// within 1e-6 (`[0x67343c]`) of 1.0, else a diagonal matrix of them. Word
-/// 100 stores 1.0 exactly. The tick samples the word only every tenth tick
-/// and keeps the last scale it applied. This reads the word as it is at
-/// each draw instead, so it can lead the original by up to nine ticks, and
-/// a word the tick skips draws at 1.0 where the original keeps the last
-/// scale.
-pub fn drawn_body_scale(data: &[i16]) -> f32 {
-    let one = F32::from_bits(0x3f80_0000);
-    let epsilon = F32::from_bits(0x3586_37bd); // 1e-6
-    match data.get(BODY_SCALE).copied().and_then(body_scale) {
-        Some(s) if (s.ext() - one.ext()).abs() > epsilon.ext() => s.to_f32(),
-        _ => 1.0,
-    }
+/// ones), and the person's tick sets it from body-scale word 85 only on
+/// every tenth tick while object data word 34 is 0, keeping the last scale
+/// it applied when it skips the word
+/// ([`World::sample_body_scale`](sims_sim::World::sample_body_scale)).
+/// 0x5a0932 copies the identity whenever all three scales are within 1e-6
+/// (`[0x67343c]`) of 1.0, else a diagonal matrix of them. Word 100 stores
+/// 1.0 exactly.
+pub fn drawn_body_scale(world: &sims_sim::World, id: u16) -> f32 {
+    world.body_scale(id).map_or(1.0, F32::to_f32)
 }
 
 /// Scales a person's drawn vertices `positions` by `scale` about `origin`,
@@ -651,17 +621,15 @@ pub(crate) mod tests {
         );
     }
 
-    /// The bits of the scale 1.91's tick takes from body-scale word
-    /// `word`, or None when it takes none.
-    fn scale_bits(word: i16) -> Option<u32> {
-        body_scale(word).map(|s| s.to_f32().to_bits())
-    }
-
-    /// Person data whose body-scale word is `word`.
-    fn with_body_scale(word: i16) -> Vec<i16> {
-        let mut data = vec![0; 256];
-        data[BODY_SCALE] = word;
-        data
+    /// The scale person 1 is drawn at once their tick has sampled
+    /// body-scale word `word` on a tick it samples, starting at the
+    /// identity.
+    fn drawn(word: i16) -> f32 {
+        let mut world = sims_sim::World::empty();
+        if let Some(scale) = body_scale(word).and_then(sims_sim::body_scale::node_scale) {
+            world.body_scales.insert(1, scale);
+        }
+        drawn_body_scale(&world, 1)
     }
 
     #[test]
@@ -683,41 +651,38 @@ pub(crate) mod tests {
             (200, 0x4000_0000),
             (999, 0x411f_d70a),
         ] {
-            assert_eq!(scale_bits(word), Some(bits), "word {word}");
+            assert_eq!(
+                body_scale(word).map(F32::to_bits),
+                Some(bits),
+                "word {word}"
+            );
         }
         assert_ne!(0x3f7d_70a3, 0.99f32.to_bits());
     }
 
     #[test]
-    fn a_person_is_drawn_unscaled_unless_their_word_applies_a_scale_other_than_one() {
-        // The node's identity: no word, a word the tick skips, or 100.
-        for data in [
-            Vec::new(),
-            vec![100; BODY_SCALE],
-            with_body_scale(0),
-            with_body_scale(-50),
-            with_body_scale(40),
-            with_body_scale(100),
-            with_body_scale(1000),
+    fn a_person_is_drawn_at_the_scale_their_node_holds() {
+        // A person whose node holds the identity, as a new one does, and
+        // the identity a sample of word 100 leaves.
+        assert_eq!(
+            drawn_body_scale(&sims_sim::World::empty(), 1).to_bits(),
+            0x3f80_0000
+        );
+        assert_eq!(drawn(100).to_bits(), 0x3f80_0000);
+        for (word, bits) in [
+            (41, 0x3ed1_eb85),
+            (99, 0x3f7d_70a3),
+            (101, 0x3f81_47ae),
+            (999, 0x411f_d70a),
         ] {
-            assert_eq!(drawn_body_scale(&data).to_bits(), 0x3f80_0000);
+            assert_eq!(drawn(word).to_bits(), bits, "word {word}");
         }
-        assert_eq!(
-            drawn_body_scale(&with_body_scale(41)),
-            f32::from_bits(0x3ed1_eb85)
-        );
-        assert_eq!(
-            drawn_body_scale(&with_body_scale(99)),
-            f32::from_bits(0x3f7d_70a3)
-        );
-        assert_eq!(
-            drawn_body_scale(&with_body_scale(101)),
-            f32::from_bits(0x3f81_47ae)
-        );
-        assert_eq!(
-            drawn_body_scale(&with_body_scale(999)),
-            f32::from_bits(0x411f_d70a)
-        );
+        // The draw reads the node, not the word: a person whose word the
+        // tick has not sampled yet is drawn at what the node holds.
+        let mut world = sims_sim::World::empty();
+        world.body_scales.insert(1, body_scale(200).unwrap());
+        assert_eq!(drawn_body_scale(&world, 1), 2.0);
+        assert_eq!(drawn_body_scale(&world, 2), 1.0);
     }
 
     #[test]
@@ -732,7 +697,7 @@ pub(crate) mod tests {
 
         // At 1.0 every vertex keeps its bits.
         let mut same = posed;
-        scale_body(&mut same, origin, drawn_body_scale(&with_body_scale(100)));
+        scale_body(&mut same, origin, drawn(100));
         let bits = |v: &[Vec3]| {
             v.iter()
                 .map(|p| [p.x, p.y, p.z].map(f32::to_bits))
@@ -744,11 +709,7 @@ pub(crate) mod tests {
         // it halves or doubles (powers of two, so exactly).
         for (word, scale) in [(50, 0.5), (200, 2.0)] {
             let mut scaled = posed;
-            scale_body(
-                &mut scaled,
-                origin,
-                drawn_body_scale(&with_body_scale(word)),
-            );
+            scale_body(&mut scaled, origin, drawn(word));
             assert_eq!(scaled[0], origin);
             assert_eq!(scaled[1], Vec3::new(-7.5, 0.25 + 5.0 * scale, 12.0));
             assert_eq!(
@@ -759,9 +720,9 @@ pub(crate) mod tests {
 
         // A shrunk person's head is lower and a grown one's higher.
         let mut small = posed;
-        scale_body(&mut small, origin, drawn_body_scale(&with_body_scale(41)));
+        scale_body(&mut small, origin, drawn(41));
         let mut large = posed;
-        scale_body(&mut large, origin, drawn_body_scale(&with_body_scale(999)));
+        scale_body(&mut large, origin, drawn(999));
         assert!(small[1].y < posed[1].y && posed[1].y < large[1].y);
         let rise = |v: Vec3| v.y - origin.y;
         assert!((rise(small[1]) - 5.0 * 0.41).abs() < 1e-5);

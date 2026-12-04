@@ -447,4 +447,18 @@ pub struct World {
     /// and [`World::hash`], and a lot loaded or restored starts without it.
     #[serde(skip)]
     pub neighborhood_requests: Vec<NeighborhoodRequest>,
+    /// The uniform scale each person's body node holds (node `+0x68`), for
+    /// each person whose node holds one other than the identity. A person
+    /// with no entry is at the identity, 1.0. The person's tick samples it
+    /// from person data word 85 ([`World::sample_body_scale`],
+    /// `0x45cca8..0x45cd0b`) and keeps it when a later sample is skipped.
+    /// A new node starts at the identity (0x5a0646), whether the person is
+    /// made or read by a load, and no save holds the scale. So it is kept
+    /// out of [`World::encode`] and [`World::hash`], as runtime state: a
+    /// clone of the world carries it (the tick's rollback, a captured
+    /// lot, a `sims_vm::boot::save::Saved` handed over in memory), and so
+    /// do [`World::encode_snapshot`] and the co-op snapshot, but a load,
+    /// or a `Saved` read from its bytes, starts every person at 1.0.
+    #[serde(skip)]
+    pub body_scales: BTreeMap<u16, sims_core::F32>,
 }

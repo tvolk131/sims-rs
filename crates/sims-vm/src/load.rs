@@ -7,6 +7,7 @@ use crate::interpreter::Interpreter;
 use crate::program::{Callback, Tree};
 use sims_formats::lot::{ObjectType, ObjectTypes};
 use sims_sim::World;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
 /// The two indicator objects the original keeps on every lot: the marker
@@ -92,32 +93,44 @@ impl Interpreter<'_> {
     /// lot that already has the size, or a request below 4 tiles, changes
     /// nothing and creates nothing.
     ///
-    /// Ported from the old prototype's `prepare_cleared_inner`
-    /// (legacy-final:crates/sims-content/src/house_startup.rs), which reproduced a
-    /// capture of the original at the end of this step. Only the case of
-    /// that capture is ported: a bare lot, one with no arrays in
-    /// [`World::arrays`], shrinking, with every object off the lot. Then
-    /// there is nothing to shrink but [`World::size`], no object to
-    /// delete, and no indoor room, so the rebuild leaves global 27 (the
-    /// lot's indoor area) at 0. Anything else fails.
-    ///
-    /// The bare lot's rooms are not built, because the lot has no arrays
-    /// to work them out from: [`World::rooms`] stays as it was until the
-    /// load works the rooms out from the house's walls
-    /// ([`World::rebuild_rooms`]). In a trace of the original the lot has
-    /// two rooms after this step, one for each level. No script that runs
-    /// before the load's own rebuild reads a room.
-    ///
     /// Checked against the 1.91 code: 0x415e20 does nothing for a size
     /// below 4 or equal to the lot's (architecture `+0x10`). Otherwise it
-    /// resizes the architecture (0x4778fc), deletes the objects the smaller
-    /// lot leaves at its far edge (0x442866, `resize_deletes`), rebuilds
-    /// the rooms (0x479d9a with 0), calls 0x467094 and sends event 0x105
-    /// with the size. A lot with an object 0x442866 would delete fails
-    /// here, naming that object, before the wider refusal of a lot with
-    /// objects on it. It also catches an object whose first coordinate is
-    /// negative but whose tile byte wraps past the new edge, which the
-    /// wider refusal let through.
+    /// resizes the architecture (0x4778fc, [`World::resize_architecture`]:
+    /// a shrink clears the smaller lot's two far edges on both levels, and
+    /// any change generates the lawn again from seed 0), deletes the
+    /// objects the smaller lot leaves at its far edge (0x442866,
+    /// `resize_deletes`), rebuilds the rooms (0x479d9a with 0,
+    /// [`World::rebuild_rooms`]), runs the room update for the levels
+    /// that were waiting before (0x467094, which the rebuild leaves as it
+    /// was; [`Interpreter::update_pending_rooms`], which writes global 27,
+    /// the lot's indoor area, and does nothing when no level waits) and
+    /// sends event 0x105 with the size (not modeled).
+    ///
+    /// A lot with arrays in [`World::arrays`] is resized and its rooms
+    /// rebuilt from them, growing or shrinking. A bare lot, one with no
+    /// arrays, stands for the lot the original holds before a house's
+    /// arrays are read, which is not modeled: only its size is set, and as
+    /// it has no indoor room, global 27 becomes 0. Its rooms are not
+    /// built, because there are no arrays to work them out from:
+    /// [`World::rooms`] stays as it was until the load works the rooms out
+    /// from the house's walls. In a trace of the original the lot has two
+    /// rooms after this step, one for each level. No script that runs
+    /// before the load's own rebuild reads a room. The bare-lot case was
+    /// ported from the old prototype's `prepare_cleared_inner`
+    /// (legacy-final:crates/sims-content/src/house_startup.rs), which
+    /// reproduced a capture of the original at the end of this step.
+    ///
+    /// Not ported, and failing with the lot unchanged: a lot with objects
+    /// on it (a lot with an object 0x442866 would delete fails first,
+    /// naming that object; that also catches an object whose first
+    /// coordinate is negative but whose tile byte wraps past the new
+    /// edge), a size past the arrays' 64 tiles (the architecture then
+    /// makes every array again, 0x477c08), a lot with arrays that lacks
+    /// one the resize writes, and a room rebuild or update that fails. A
+    /// controller whose creation fails also puts the lot back as it was
+    /// before the resize, with every cell the interpreter shares with its
+    /// caller (what it asked, deleted, played and showed, the dialog's
+    /// text, the names, the co-op context and the special panels).
     pub fn resize(&self, world: &mut World) -> Result<Reconciled, Fault> {
         let fail = |message: &str| Fault {
             object: 0,
@@ -133,9 +146,6 @@ impl Interpreter<'_> {
         };
         if requested < 4 || requested == world.size {
             return Ok(Reconciled::default());
-        }
-        if requested > world.size {
-            return Err(fail("growing a lot is not ported"));
         }
         let tested = self.resize_walk(world).map_err(|(object, trap)| Fault {
             object,
@@ -156,15 +166,80 @@ impl Interpreter<'_> {
         if world.objects.values().any(|o| o.position[0] >= 0) {
             return Err(fail("resizing a lot with objects on it is not ported"));
         }
-        if !world.arrays.is_empty() {
-            return Err(fail(
-                "rebuilding the rooms of a lot with arrays is not ported",
-            ));
+        // A step that fails puts the lot back as it was, so the lot is
+        // never left resized with its rooms or controllers half done.
+        // So does every cell the interpreter shares with its caller, which
+        // a controller's script may have written before it failed (a
+        // picker's answer it took, a dialog's text, what it asked).
+        let before = world.clone();
+        let masks = self.masks_rebuilt.map(Cell::get);
+        let cells = (
+            checkpoint(self.asked),
+            checkpoint(self.deleted),
+            checkpoint(self.sounds),
+            checkpoint(self.ui_effects),
+            checkpoint(self.dialog_text),
+            checkpoint(self.character_names),
+            checkpoint(self.coop),
+            checkpoint(self.special_panels),
+        );
+        let result = self.resize_steps(world, requested, before.rooms.pending);
+        if result.is_err() {
+            *world = before;
+            if let (Some(cell), Some(masks)) = (self.masks_rebuilt, masks) {
+                cell.set(masks);
+            }
+            let (asked, deleted, sounds, ui_effects, text, names, coop, panels) = cells;
+            put_back(self.asked, asked);
+            put_back(self.deleted, deleted);
+            put_back(self.sounds, sounds);
+            put_back(self.ui_effects, ui_effects);
+            put_back(self.dialog_text, text);
+            put_back(self.character_names, names);
+            put_back(self.coop, coop);
+            put_back(self.special_panels, panels);
         }
-        world.size = requested;
-        // The room rebuild writes the lot's indoor area to global 27
-        // (0x466c3c). A bare lot has no indoor room.
-        world.globals[INDOOR_AREA] = 0;
+        result
+    }
+
+    /// [`Interpreter::resize`]'s steps once its checks pass: the resize,
+    /// the rooms and the controllers. `pending` is the levels that waited
+    /// for the room update before the resize.
+    fn resize_steps(
+        &self,
+        world: &mut World,
+        requested: i16,
+        pending: u8,
+    ) -> Result<Reconciled, Fault> {
+        let fail = |message: &str| Fault {
+            object: 0,
+            at: None,
+            trap: Trap::unsupported(message.into()),
+        };
+        if world.arrays.is_empty() {
+            world
+                .resize_architecture(requested)
+                .map_err(|error| fail(&error.to_string()))?;
+            // The room rebuild writes the lot's indoor area to global 27
+            // (0x466c3c). A bare lot has no indoor room.
+            world.globals[INDOOR_AREA] = 0;
+        } else {
+            world
+                .resize_architecture(requested)
+                .map_err(|error| fail(&error.to_string()))?;
+            world.rebuild_rooms().map_err(|error| {
+                fail(&format!(
+                    "the rooms of the lot resized to {requested} tiles (0x479d9a): {error}"
+                ))
+            })?;
+            // 0x479d9a does not write the room manager's waiting levels
+            // (`+0x34`), which [`World::rebuild_rooms`] starts at none, so
+            // the levels that waited before still wait. 0x467094 then runs
+            // the room update for them, which writes the indoor area to
+            // global 27; with none waiting it does nothing.
+            world.rooms.pending = pending;
+            self.update_pending_rooms(world)?;
+        }
         self.reconcile_controllers(world)
     }
 
@@ -566,6 +641,18 @@ pub(crate) fn resize_deletes(tile: [i8; 3], size: i16) -> bool {
     let far = i32::from(sims_sim::FULL_SIZE) - 1;
     let deleted = |coordinate: i8| (i32::from(size) - 1..far).contains(&i32::from(coordinate));
     deleted(tile[0]) && deleted(tile[1])
+}
+
+/// What `cell` holds, if the caller gave one.
+fn checkpoint<T: Clone>(cell: Option<&RefCell<T>>) -> Option<T> {
+    cell.map(|cell| cell.borrow().clone())
+}
+
+/// Puts `saved`, taken by [`checkpoint`], back in `cell`.
+fn put_back<T>(cell: Option<&RefCell<T>>, saved: Option<T>) {
+    if let (Some(cell), Some(saved)) = (cell, saved) {
+        *cell.borrow_mut() = saved;
+    }
 }
 
 #[cfg(test)]

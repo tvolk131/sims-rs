@@ -551,6 +551,11 @@ impl Interpreter<'_> {
         world.people = world.registered_people();
         world.next_parts = next_parts.into();
         world.animators.extend(animators);
+        // Each person read gets a new body node, at the identity
+        // (0x5a0646): the save holds word 85 but no applied scale.
+        for &id in &order {
+            world.reset_body_scale(id);
+        }
         world.held_poses.extend(held_poses);
         world.base_layers.extend(base_layers);
         for (id, bones) in moved {

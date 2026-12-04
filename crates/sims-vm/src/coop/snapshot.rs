@@ -187,6 +187,12 @@ impl Lot {
         let mut hasher = Sha256::new();
         hasher.update(COOP_WORLD_HASH_DOMAIN);
         sims_sim::hash_postcard(&tail, &mut hasher);
+        // The scales the body nodes hold (`World::body_scales`), which the
+        // head reads: only when some body is scaled, so a lot with every
+        // body at the identity hashes as it did before they were kept.
+        if !w.body_scales.is_empty() {
+            sims_sim::hash_postcard(&w.body_scales, &mut hasher);
+        }
         hasher.finalize().into()
     }
 
@@ -237,10 +243,30 @@ impl Lot {
         // The non-modal prompt table follows the envelope, so a snapshot
         // written before it had one still decodes (the table is then
         // rebuilt from the shown records).
-        if let Some(ctx) = self.coop.as_ref() {
-            let prompts = postcard::to_allocvec(&ctx.non_modal_prompts)
+        let scales = &self.world.body_scales;
+        let prompts = match self.coop.as_ref() {
+            Some(ctx) => Some(ctx.non_modal_prompts.clone()),
+            // The scales need the table before them: the one a restore
+            // would rebuild from the shown records.
+            None if !scales.is_empty() => {
+                let mut prompts = NonModalPrompts::default();
+                prompts.sync(&self.non_modal_dialogs());
+                Some(prompts)
+            }
+            None => None,
+        };
+        if let Some(prompts) = prompts {
+            let prompts = postcard::to_allocvec(&prompts)
                 .map_err(|e| SaveError::Format(format!("encoding co-op snapshot: {e}")))?;
             out.extend_from_slice(&prompts);
+        }
+        // Then, only when some body is scaled, the scales the body nodes
+        // hold (`World::body_scales`), which `Saved` does not: a joiner
+        // takes the host's, not the identity a load starts at.
+        if !scales.is_empty() {
+            let scales = postcard::to_allocvec(scales)
+                .map_err(|e| SaveError::Format(format!("encoding co-op snapshot: {e}")))?;
+            out.extend_from_slice(&scales);
         }
         Ok(out)
     }
@@ -351,7 +377,9 @@ impl Lot {
     ) -> Result<(), SaveError> {
         // 1. Validate envelope, `Saved` payload, and dialog consistency BEFORE
         //    mutating `self`.
-        let (saved_bytes, meta, non_modal_prompts) = if bytes.starts_with(COOP_SNAPSHOT_MAGIC) {
+        let (saved_bytes, meta, non_modal_prompts, body_scales) = if bytes
+            .starts_with(COOP_SNAPSHOT_MAGIC)
+        {
             let Some((header, body)) = bytes.split_first_chunk::<8>() else {
                 return Err(SaveError::Format("truncated co-op snapshot header".into()));
             };
@@ -363,20 +391,27 @@ impl Lot {
             }
             let (env, rest): (CoopSnapshotEnvelope, _) =
                 postcard::take_from_bytes(body).map_err(|e| SaveError::Format(e.to_string()))?;
-            let non_modal_prompts = if rest.is_empty() {
-                None
+            let (non_modal_prompts, body_scales) = if rest.is_empty() {
+                (None, None)
             } else {
                 let (prompts, rest): (NonModalPrompts, _) = postcard::take_from_bytes(rest)
                     .map_err(|e| SaveError::Format(e.to_string()))?;
-                if !rest.is_empty() {
-                    return Err(SaveError::Format(format!(
-                        "unexpected {} trailing bytes in co-op snapshot",
-                        rest.len()
-                    )));
-                }
-                Some(prompts)
+                let scales = if rest.is_empty() {
+                    None
+                } else {
+                    let (scales, rest) = sims_sim::body_scale::take_body_scales(rest)
+                        .map_err(|e| SaveError::Format(format!("body scales: {e}")))?;
+                    if !rest.is_empty() {
+                        return Err(SaveError::Format(format!(
+                            "unexpected {} trailing bytes in co-op snapshot",
+                            rest.len()
+                        )));
+                    }
+                    Some(scales)
+                };
+                (Some(prompts), scales)
             };
-            (env.saved_bytes, env.meta, non_modal_prompts)
+            (env.saved_bytes, env.meta, non_modal_prompts, body_scales)
         } else {
             if !session.open_dialogs.is_empty() {
                 return Err(SaveError::Format(
@@ -399,6 +434,7 @@ impl Lot {
                     build_prices: self.default_coop_build_prices(),
                     play_mode: false,
                 },
+                None,
                 None,
             )
         };
@@ -432,6 +468,14 @@ impl Lot {
         }
 
         let saved = Saved::decode(&saved_bytes)?;
+        // The body scales are checked against the saved lot, before the
+        // restore changes anything of this one.
+        if let Some(scales) = &body_scales {
+            saved
+                .world
+                .check_body_scales(scales)
+                .map_err(|e| SaveError::Format(format!("co-op snapshot body scales: {e}")))?;
+        }
 
         // 2. Capture rollback checkpoint of all mutable `Lot` fields so any
         //    later failure (including mid-dialog re-probe or fingerprint
@@ -473,6 +517,9 @@ impl Lot {
 
         let apply_result: Result<(), SaveError> = (|| {
             self.restore_inner(saved, false)?;
+            if let Some(scales) = body_scales {
+                self.world.body_scales = scales;
+            }
             if self
                 .world
                 .globals

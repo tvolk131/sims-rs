@@ -460,6 +460,7 @@ pub(crate) fn same_lot(a: &World, b: &World) -> bool {
         && a.base_layers == b.base_layers
         && a.translated_bones == b.translated_bones
         && a.held_poses == b.held_poses
+        && a.body_scales == b.body_scales
         && a.stops_asked == b.stops_asked
         && a.characters == b.characters
         && a.portraits == b.portraits

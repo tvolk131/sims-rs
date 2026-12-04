@@ -487,6 +487,7 @@ pub(crate) fn purge_orphaned_person(
     world.translated_bones.remove(&id);
     world.held_poses.remove(&id);
     world.stops_asked.remove(&id);
+    world.reset_body_scale(id);
     world.person_ticks.remove(&id);
     world.routing.routes.remove(&id);
     for route in world.routing.routes.values_mut() {

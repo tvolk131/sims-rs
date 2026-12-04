@@ -467,6 +467,20 @@ fn constructing_people_draws_for_their_skeletons() {
     assert_eq!(done.draws, 128);
 }
 
+#[test]
+fn a_person_read_by_a_load_starts_at_the_natural_scale() {
+    // The save holds word 85 but not the scale the body node had, and
+    // each person read gets a new node, at the identity (0x5a0646): the
+    // next tenth tick samples the word again.
+    let mut fx = lot();
+    fx.world.body_scales.insert(3, F32::from_bits(0x4000_0000));
+    fx.world.body_scales.insert(40, F32::from_bits(0x4000_0000));
+    read(&mut fx, &file(vec![sim(3, ADULT)]), &people()).unwrap();
+    assert_eq!(fx.world.body_scale(3), None);
+    // A person the load does not read keeps the scale.
+    assert_eq!(fx.world.body_scale(40).map(F32::to_bits), Some(0x4000_0000));
+}
+
 /// The kat skeleton file is read before the first load, under whatever
 /// spelling the install gives it, so the first person of its skeleton
 /// builds only its own copy.

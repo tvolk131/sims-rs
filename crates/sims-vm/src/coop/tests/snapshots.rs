@@ -647,3 +647,58 @@ fn v15_save_reconstructs_seated_container_slot_offsets_on_lot_restore() {
         }
     }
 }
+
+#[test]
+fn a_joiner_takes_the_hosts_body_scales_and_the_fingerprint_covers_them() {
+    let (program, catalog, world) = run_expr_world();
+    let session = two_player_session(Some(10), Some(20));
+    let attach = |lot: &mut Lot| {
+        lot.attach_coop_context(CoopVmContext::new(session.clone()))
+            .expect("attach");
+    };
+    let mut host = synthetic_coop_lot(
+        program.clone(),
+        catalog.clone(),
+        world.clone(),
+        Frames::default(),
+    );
+    attach(&mut host);
+    let unscaled_hash = host.coop_world_hash();
+    let unscaled = host.coop_snapshot_bytes().unwrap();
+    // Person 10's tick sampled word 85 at 200, and the word then went out
+    // of range: the node keeps 2.0 (0x45ccbd..0x45cce7), which neither
+    // `Saved` nor the word gives back.
+    let scale = sims_sim::body_scale::body_scale(200).unwrap();
+    host.world.body_scales.insert(10, scale);
+    let host_fp = host.coop_state_fingerprint(&session);
+    assert_ne!(host.coop_world_hash(), unscaled_hash);
+    let snap = host.coop_snapshot_bytes().unwrap();
+    // A lot with every body at the identity snapshots as before.
+    assert!(snap.starts_with(&unscaled) && snap.len() > unscaled.len());
+
+    let mut joiner = synthetic_coop_lot(
+        program.clone(),
+        catalog.clone(),
+        world.clone(),
+        Frames::default(),
+    );
+    attach(&mut joiner);
+    joiner
+        .restore_coop_snapshot_verified(&snap, session.clone(), host_fp)
+        .expect("the joiner matches the host");
+    assert_eq!(joiner.world.body_scales, host.world.body_scales);
+    assert_eq!(joiner.coop_state_fingerprint(&session), host_fp);
+
+    // A scale for an object that is not a person is refused, and the lot
+    // is left as it was.
+    let mut bad = unscaled.clone();
+    bad.extend(postcard::to_allocvec(&BTreeMap::from([(999u16, scale)])).unwrap());
+    let before = joiner.coop_state_fingerprint(&session);
+    assert!(joiner.restore_coop_snapshot(&bad, session.clone()).is_err());
+    assert_eq!(joiner.coop_state_fingerprint(&session), before);
+
+    // A warm fork keeps them in memory.
+    let mut forked = synthetic_coop_lot(program, catalog, world, Frames::default());
+    forked.restore_coop_fork(host.fork_coop().unwrap()).unwrap();
+    assert_eq!(forked.world.body_scales, host.world.body_scales);
+}
