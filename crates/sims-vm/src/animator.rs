@@ -274,9 +274,6 @@ const SIDESTEPS: [usize; 8] = [15, 13, 11, 12, 14, 16, 18, 17];
 /// below which it is used (0x668348, a double).
 const SIDESTEP_LEAST_WEIGHT: F32 = F32::from_bits(0x3f00_0000);
 const TENTH_DOUBLE: u64 = 0x3fb9_9999_9999_999a;
-/// The bone whose motion gives a clip's root displacement (0x6c45b4,
-/// compared exactly by 0x597832).
-const ROOT_BONE: &str = "ROOT";
 
 /// Constants of the animator's code.
 const ONE: F32 = F32::from_bits(0x3f80_0000);

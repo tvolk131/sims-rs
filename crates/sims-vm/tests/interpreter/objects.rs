@@ -625,11 +625,13 @@ fn unreset_lot() -> Fixture {
     base.channels = vec![
         sims_content::Channel {
             bone: "ROOT".into(),
+            frames: 4,
             translation: Some(0),
             rotation: Some(0),
         },
         sims_content::Channel {
             bone: "PELVIS".into(),
+            frames: 4,
             translation: None,
             rotation: Some(1),
         },

@@ -42,6 +42,7 @@ fn clip(name: &str, turns: &[(&str, u32)]) -> Clip {
             .iter()
             .map(|&(bone, sample)| sims_content::Channel {
                 bone: bone.into(),
+                frames: 1,
                 translation: None,
                 rotation: Some(sample),
             })

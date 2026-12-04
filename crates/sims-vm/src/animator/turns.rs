@@ -340,16 +340,21 @@ impl Interpreter<'_> {
     /// The root displacement of the posture's clip `selection` (virtual
     /// function 0x124, 0x588efb): the clip is looked up (virtual function
     /// 0xf4, 0x592625, which first reads the person's appearance again if
-    /// the animator says so); its first motion whose bone is named exactly
-    /// `ROOT` (0x597832) gives its position at its last frame (0x596b60:
-    /// the motion's first position, +0x24, plus its frame count, +0x14,
-    /// less 1). No name, or no such motion, gives 0, 0, 0.
+    /// the animator says so) and its samples read (0x5972a2). Its first
+    /// motion whose bone is named exactly `ROOT` (0x597832: equal length,
+    /// then the bytes, 0x431726) gives its position at its own last frame:
+    /// 0x596b60 with the motion's frame count (+0x14) less 1, the clip's
+    /// position (motion +0x24) plus that ([`sims_content::Channel::frames`],
+    /// whichever of the clip's motions it is). No name, or no such motion,
+    /// gives 0, 0, 0.
     ///
-    /// Fails for what is not ported: a name no file holds; a root motion
-    /// that is not the clip's first, whose frame count is not kept
-    /// ([`sims_content::Clip::frames`] is the first motion's); a root
-    /// motion with no positions or none at its last frame; and samples
-    /// that cannot be read.
+    /// 0x596b60 checks nothing: a motion of no frames reads the position
+    /// before its first, and an index off the clip's positions reads
+    /// whatever memory is there. This fails for what that leaves
+    /// unported: a name no file holds; a root motion with no positions,
+    /// whose first index the file holds but is not kept
+    /// ([`sims_content::Channel::translation`] is None); an index off the
+    /// clip's positions; and samples that cannot be read.
     fn root_displacement(
         &self,
         world: &mut World,
@@ -362,41 +367,47 @@ impl Interpreter<'_> {
             return Ok([F32::ZERO; 3]);
         };
         let clip = self.clip(&name)?;
-        let Some(index) = clip.channels.iter().position(|c| c.bone == ROOT_BONE) else {
+        let Some(motion) = clip.root() else {
             return Ok([F32::ZERO; 3]);
         };
-        if index != 0 {
-            return Err(unsupported(
-                "0x596b60",
-                &format!(
-                    "reads the root motion of clip {name:?}, its motion {index}, whose frame \
-                     count is not kept"
-                ),
-            ));
-        }
-        let start = clip.channels[index].translation.ok_or_else(|| {
-            unsupported(
-                "0x596b60",
-                &format!("reads positions of clip {name:?}'s root motion, which has none"),
-            )
-        })?;
         let samples = self.program.animations.samples(clip).map_err(|e| {
             unsupported(
                 "0x5972a2",
                 &format!("cannot read the samples of clip {name:?}: {e}"),
             )
         })?;
-        let at = (start as usize + clip.frames as usize).checked_sub(1);
-        let position = at
-            .and_then(|i| samples.translations.get(i))
-            .ok_or_else(|| {
+        let start = motion.translation.ok_or_else(|| {
+            unsupported(
+                "0x596b60",
+                &format!(
+                    "reads positions of clip {name:?}'s root motion, which has none (its first \
+                     index is not kept)"
+                ),
+            )
+        })?;
+        let position =
+            last_position(&samples.translations, start, motion.frames).ok_or_else(|| {
                 unsupported(
                     "0x596b60",
-                    &format!("reads past the positions of clip {name:?}'s root motion"),
+                    &format!(
+                        "reads position {} of clip {name:?}, which has {}",
+                        i64::from(start) + i64::from(motion.frames) - 1,
+                        samples.translations.len()
+                    ),
                 )
             })?;
         Ok(position.map(F32::from_f32))
     }
+}
+
+/// The position 0x596b60 reads for a motion whose positions start at
+/// `start` and which has `frames` frames, when 0x588efb asks for its last
+/// (`frames` less 1): position `start + frames - 1` of the clip's, the one
+/// before `start` for a motion of no frames. None off the clip's positions,
+/// where the original reads past them.
+pub(crate) fn last_position(positions: &[[f32; 3]], start: u32, frames: u32) -> Option<[f32; 3]> {
+    let at = i64::from(start) + i64::from(frames) - 1;
+    positions.get(usize::try_from(at).ok()?).copied()
 }
 
 /// State 4 (0x58e045): the animator turns on the spot as its foreground

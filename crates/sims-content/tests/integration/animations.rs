@@ -1,4 +1,5 @@
-//! Looking a clip up by name. Synthetic; no game data.
+//! Looking a clip up by name (synthetic), and the installed clips' root
+//! motions (with `SIMS_INSTALL`).
 
 use sims_content::{Animations, Clip, Error, Event, Track};
 use sims_formats::animation::TimedProperty;
@@ -89,4 +90,41 @@ fn a_motions_events_are_ordered_by_time_with_lowercase_properties() {
             event(30, &[("lefthand", "4")]),
         ]
     );
+}
+
+/// Needs the game: set `SIMS_INSTALL` to the install folder.
+///
+/// The root displacement (0x588efb) reads a clip's first `ROOT` motion at
+/// its own frame count less 1 (0x596b60). In the Complete Collection every
+/// clip with one has it first, with positions, and that position is in
+/// the clip's sample file; so no clip there reaches what the VM leaves
+/// unported (a motion with no positions, or an index off them).
+#[test]
+fn the_complete_collections_root_motions_end_on_their_own_positions() {
+    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
+        eprintln!("skipping: set SIMS_INSTALL to read the install's animations");
+        return;
+    };
+    let install = sims_content::Install::detect(std::path::Path::new(&root)).unwrap();
+    let index = crate::common::installed_index(&install);
+    let animations = Animations::load(&install, &index).unwrap();
+    let mut with_root = 0;
+    for name in animations.names() {
+        let Ok(clip) = animations.clip(name) else {
+            continue;
+        };
+        let Some(at) = clip.channels.iter().position(|c| c.bone == "ROOT") else {
+            continue;
+        };
+        with_root += 1;
+        let motion = &clip.channels[at];
+        assert_eq!(at, 0, "{name}");
+        let start = motion.translation.unwrap_or_else(|| panic!("{name}"));
+        let last = u64::from(start) + u64::from(motion.frames);
+        assert!(
+            motion.frames > 0 && last <= u64::from(clip.samples[0]),
+            "{name}"
+        );
+    }
+    assert_eq!(with_root, 7857);
 }

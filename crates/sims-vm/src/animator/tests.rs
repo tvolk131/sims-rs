@@ -147,3 +147,20 @@ fn a_walk_within_a_stride_times_its_stop() {
     assert!(!slow_down(&mut a, &feet(), Ext::from_i32(400), true, 0, 50).unwrap());
     assert_eq!(a.motion.near_end, 0);
 }
+
+#[test]
+fn a_root_motions_last_position_is_its_first_plus_its_frames_less_1() {
+    // 0x588efb asks 0x596b60 for position +0x24 + (+0x14 - 1), unchecked.
+    let positions: Vec<[f32; 3]> = (0..5).map(|i| [i as f32, 0.0, 0.0]).collect();
+    let x = |start, frames| turns::last_position(&positions, start, frames).map(|p| p[0]);
+    assert_eq!(x(0, 1), Some(0.0));
+    assert_eq!(x(1, 3), Some(3.0));
+    assert_eq!(x(0, 5), Some(4.0));
+    // No frames: the position before the motion's first.
+    assert_eq!(x(3, 0), Some(2.0));
+    // Off the clip's positions, before or past them: not ported.
+    assert_eq!(x(0, 0), None);
+    assert_eq!(x(0, 6), None);
+    assert_eq!(x(4, 2), None);
+    assert_eq!(x(u32::MAX, u32::MAX), None);
+}

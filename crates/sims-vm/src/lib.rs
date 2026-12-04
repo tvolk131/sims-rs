@@ -116,6 +116,7 @@ pub use dialog_non_modal::{NonModalAnswerError, NonModalDialog};
 pub use error::Error;
 pub use factory::{MAX_CREATION_DEPTH, TURN_BUDGET};
 pub use fault::{Fault, Location, Trap, TrapKind};
+pub use footsteps::FootstepFloors;
 pub use frame::PanelMode;
 pub use go_here::FLOOR_MARKER;
 pub use interpreter::{Asked, Interpreter, MAX_STACK, Status, Stream};
