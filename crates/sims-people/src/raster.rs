@@ -2,7 +2,7 @@
 //! image with a depth buffer, with no window and no GPU, so tests can
 //! render offscreen. It is also the reference the GPU renderer can be
 //! checked against later (the old prototype kept one for the same reason:
-//! legacy/crates/sims-render/src/software.rs).
+//! legacy-final:crates/sims-render/src/software.rs).
 
 use crate::appearance::{Body, Part};
 use crate::math::{Transform, Vec3};

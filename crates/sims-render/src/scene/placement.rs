@@ -21,7 +21,7 @@ pub(super) fn sprite_offset(object: [f32; 3]) -> [f32; 3] {
 /// `z`: `z * (2 << zoom)`, rounded as the original's `__ftol` does (add a
 /// half, then truncate toward zero). This is the original's catalog
 /// preview (0x438ae4 to 0x438b58, read by the old prototype in
-/// `legacy/crates/sims-render/src/object_preview/software.rs`; the rise
+/// `legacy-final:crates/sims-render/src/object_preview/software.rs`; the rise
 /// at 0x438b12..0x438b20). The lot view rounds the sum instead: 0x437b7e
 /// adds `z` to the altitude (0x437b9c..0x437bb8) and 0x4b9991 rises by
 /// `__ftol((altitude + z − ground at the moved position) · (2 << zoom) +
@@ -208,7 +208,7 @@ pub(super) fn part_screen(
 
 /// The draw group view (one bit of 1, 4, 16 and 64) for an object facing
 /// `facing` (data word 1: 0, 2, 4 or 6), turned by the camera's rotation
-/// (the old prototype's reading in `legacy/crates/sims-render/src/lib.rs`).
+/// (the old prototype's reading in `legacy-final:crates/sims-render/src/lib.rs`).
 pub fn view_direction(facing: i16, camera: &Camera) -> u32 {
     let bits = (1u32 << (facing & 7)).rotate_left(u32::from(camera.rotation & 3) * 2);
     (bits & 255) | (bits >> 8)

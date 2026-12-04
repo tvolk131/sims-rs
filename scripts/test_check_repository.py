@@ -276,6 +276,19 @@ class RepositoryHygieneTests(unittest.TestCase):
                 self.assert_fails(name)
                 path.unlink()
 
+    def test_private_paths_stay_private_under_any_parent(self):
+        name = "crates/sims-render/tests/fresh_household_replay.rs"
+        for prefix in ["", "legacy/", "archive/old/"]:
+            with self.subTest(prefix=prefix):
+                path = self.write(prefix + name, "small")
+                self.assert_fails("private source-level reference evidence")
+                path.unlink()
+
+    def test_a_private_name_inside_another_name_is_not_private(self):
+        self.write("crates/sims-render/tests/fresh_household_replay.rs.md", "small")
+        self.write("xcrates/sims-render/tests/fresh_household_replay.rs", "small")
+        self.assert_passes()
+
     def test_reviewed_json_requires_exact_path_size_and_digest(self):
         content = b'{"synthetic":[1,2,3]}'
         self.write("data/example.json", content)

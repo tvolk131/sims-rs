@@ -26,7 +26,7 @@
 
 Everything here was read from the 1.91 image (`sims-image-00400000.bin`,
 base `0x400000`), from the disassembly only, and from
-`legacy/crates/sims-render` and `legacy/crates/sims-content`. No new live
+`legacy-final:crates/sims-render` and `legacy/crates/sims-content`. No new live
 captures. The ratchet is unchanged: nothing the game draws today changes.
 
 ## 1. The x87 control word during skinning
@@ -324,7 +324,7 @@ original's three zooms (`sims_render::Zoom`) and integer pixel doubling
 legacy renderer had a continuous-zoom design. This section keeps every
 part of it worth keeping, and decides how the port would build it.
 
-### What `legacy/crates/sims-render` did
+### What `legacy-final:crates/sims-render` did
 
 - **Camera** (`lib.rs:404-475`):
   - `Camera { level, width, height, rotation, zoom: f32, center }`.
@@ -464,7 +464,7 @@ Scaling each sprite would break what that canvas keeps exact:
    (`docs/vision.md:127`), so `PROTOCOL_VERSION` (12) and `Saved::FORMAT`
    (18) do not change.
 
-This is the whole of what `legacy/crates/sims-render` held for item 2.
+This is the whole of what `legacy-final:crates/sims-render` held for item 2.
 The crate's other knowledge stands as follows:
 
 - ported (the censor mosaic, the sprite blit, the floors, roads, pools,

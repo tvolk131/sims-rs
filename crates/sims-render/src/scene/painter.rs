@@ -298,7 +298,7 @@ impl<'a> Painter<'a> {
     /// step.
     pub(super) fn corner_elevation(&self, [cx, cy]: [i32; 2]) -> i32 {
         // A tile's four heights are its corners (0, 1), (0, 0), (1, 0) and
-        // (1, 1), in that order (`legacy/crates/sims-render/src/walls.rs`).
+        // (1, 1), in that order (`legacy-final:crates/sims-render/src/walls.rs`).
         let last = self.lot.size as i32 - 1;
         let (tx, ty) = (cx.clamp(0, last), cy.clamp(0, last));
         let h = self.lot.heights[Lot::cell(tx as usize, ty as usize)];

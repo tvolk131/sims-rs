@@ -12,7 +12,7 @@ impl Canvas {
     /// writes its depth. A fully opaque one also writes its color; a partly
     /// transparent one blends its color over what is there. So a farther
     /// pixel drawn later never shows through a nearer soft edge, as in the
-    /// old prototype's blitter (`legacy/crates/sims-render`).
+    /// old prototype's blitter (`legacy-final:crates/sims-render`).
     ///
     /// `at` may be anywhere: the image is clipped to the canvas with wide
     /// arithmetic, so far-off positions draw nothing rather than overflow.

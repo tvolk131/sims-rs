@@ -7,7 +7,7 @@ use sims_formats::bitmap::Image;
 use std::collections::BTreeMap;
 
 /// The color the interface's bitmaps use for "no pixel here". The old
-/// prototype keyed the same color (legacy/crates/sims-render/src/dialog).
+/// prototype keyed the same color (legacy-final:crates/sims-render/src/dialog).
 /// The TGAs have an alpha channel instead and no pixel of this color.
 pub const KEY: [u8; 3] = [255, 0, 255];
 

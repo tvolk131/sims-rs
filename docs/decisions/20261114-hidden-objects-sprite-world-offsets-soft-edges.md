@@ -20,11 +20,11 @@ with tests.
   dropped. Its units: x and y are sixteenths of a tile in the object's
   own frame, and z is height, where one unit is `2 << zoom` screen
   pixels (16 at the near zoom). The old prototype divided x and y by 16
-  to get tiles (`legacy/crates/sims-render/src/lib.rs`).
+  to get tiles (`legacy-final:crates/sims-render/src/lib.rs`).
   - z raises the sprite on screen by `z * (2 << zoom)` pixels, rounded
     by adding a half and truncating, as the original's catalog preview
     does (0x438ae4 to 0x438b58, read by the old prototype in
-    `legacy/crates/sims-render/src/object_preview/software.rs`). That
+    `legacy-final:crates/sims-render/src/object_preview/software.rs`). That
     the lot view places sprites the same way is **unverified**.
   - x, y and z all move the depth the sprite is drawn at. x and y turn
     with the object's facing, a quarter turn per two steps (the old

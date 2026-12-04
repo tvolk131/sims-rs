@@ -325,6 +325,10 @@ Native telemetry alone does not establish long-session or gameplay acceptance.
 
 ## Sprite decode reuse
 
+This section describes the retired legacy renderer (removed 2026-12-03). Its
+sources and tests are read at the `legacy-final` tag; the current `sims-render`
+crate has none of these modules, and the tests it names are not in the workspace.
+
 Object asset loading reuses successful decoded SPR2 frames within one immutable
 document and byte-identical document reads owned by the same original-house
 renderer. Standalone asset loads start with an empty memo.
@@ -339,11 +343,8 @@ bytes move into the memo only after successful loading. The memo belongs to the
 renderer and resets with its existing resource replacement lifecycle; it is not
 a disk cache or a replacement for document reads/validation.
 
-Run the synthetic equivalence and isolation tests with:
-
-```sh
-cargo test --locked -p sims-render --lib decoded_sprites
-```
+Its synthetic equivalence and isolation tests are in
+`legacy-final:crates/sims-render/src/decoded_sprites/`.
 
 Installed-asset performance or gameplay acceptance requires separate exact-build
 evidence; these tests alone establish neither native responsiveness nor parity.
@@ -356,15 +357,15 @@ Renderer replacement resets this derived cache. Surface reads, pool binding
 and their error ordering remain unchanged. Standalone floor binding retains its
 uncached path.
 
-```sh
-cargo test --locked -p sims-render --lib grass::cache_tests
-```
+The grass cache tests are in
+`legacy-final:crates/sims-render/src/grass/cache_tests.rs`.
 
-The ignored `original_house::ground_reuse_tests` differential uses installed
+The ignored differential in
+`legacy-final:crates/sims-render/src/original_house/ground_reuse_tests.rs` used installed
 inputs selected by `SIMS_RENDER_TEST_ASSET_ROOT`, `SIMS_RENDER_TEST_BEFORE_SAVE`
-and `SIMS_RENDER_TEST_AFTER_SAVE`. It compares complete Assets and Scene values
+and `SIMS_RENDER_TEST_AFTER_SAVE`. It compared complete Assets and Scene values
 against a cold-ground renderer, retained image identity and unchanged session
-captures. It does not run gameplay or establish native-window acceptance.
+captures. It did not run gameplay or establish native-window acceptance.
 
 ## Retained saved-array sources
 

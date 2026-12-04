@@ -15,7 +15,7 @@
 //!   sprites, found through the content catalog by GUID.
 //!
 //! The same layout is read by the old prototype in
-//! `legacy/crates/sims-render/src/walls.rs` and `floors.rs`.
+//! `legacy-final:crates/sims-render/src/walls.rs` and `floors.rs`.
 
 use crate::camera::Zoom;
 use crate::canvas::{Image, RowSpans};
