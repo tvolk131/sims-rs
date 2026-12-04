@@ -107,6 +107,10 @@ impl Game {
                     self.pointer = Some(effective);
                     self.hud.set_pointer(effective);
                     self.hud.menu = Some(menu);
+                    // The menu window's show (vtable `+0x254`,
+                    // `0x5eba03..0x5eba1b`).
+                    self.hud.play(crate::hud::PIE_APPEAR);
+                    self.flush_hud_sounds();
                 }
             }
             Err(e) => self.note = Some(format!("Object {object}'s menu is not listed: {e}")),
@@ -284,6 +288,15 @@ impl Game {
             Some(action) => self.lot.pick(person, action.clone()),
             None => self.lot.queue_interaction(person, object, entry.menu),
         };
+        // The pick routine `0x48dd67`: a pick the simulation takes plays
+        // `UI_queued` (`0x48de12` → `0x4d2cb7`); one it refuses plays
+        // `UI_error`, at most once in 400 ms (`0x48de48` → `0x492a72`).
+        if matches!(queued, Ok(Some(_))) {
+            self.hud.play(crate::hud::QUEUED);
+        } else {
+            self.play_pick_error();
+        }
+        self.flush_hud_sounds();
         self.note = Some(match queued {
             Ok(Some(_)) => {
                 self.dirty = true;
@@ -294,6 +307,17 @@ impl Game {
             Ok(None) => format!("\"{label}\" was not queued for person {on}."),
             Err(e) => format!("\"{label}\" was not queued: {e}"),
         });
+    }
+
+    /// Plays `UI_error` for a refused pie pick unless it played less than
+    /// [`crate::hud::LIMIT_MS`] ago on the interface clock (`0x492a72`,
+    /// whose last-play time starts at 0).
+    fn play_pick_error(&mut self) {
+        let now_ms = self.clock_us / 1_000;
+        if now_ms > self.pick_error_ms + crate::hud::LIMIT_MS {
+            self.hud.play(crate::hud::ERROR);
+            self.pick_error_ms = now_ms;
+        }
     }
 
     /// Cancels `sim`'s action numbered `action`, as a press on its icon

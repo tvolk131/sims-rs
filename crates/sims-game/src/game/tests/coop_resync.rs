@@ -1148,3 +1148,61 @@ fn event_icon_press_coop_submission_and_auto_save_fences() {
     host.stopped = Some("test stop".into());
     assert!(!host.can_auto_save());
 }
+
+/// In co-op a mode key or button from a collapsed Live panel only sends
+/// the mode: the panel expands, with its whoosh (`0x4cfc75(0, 0)`), when
+/// the session takes the mode, and only then.
+#[test]
+fn coop_mode_switch_whooshes_when_the_session_expands_the_panel() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    let mesh = sims_net::MemoryMesh::new(4243);
+    let host_tx = mesh.add_node("mem://expand-whoosh-host");
+    game.coop_start_host_with_transport(
+        crate::coop::CoopTransport::memory(host_tx),
+        sims_net::ManifestDigest([0x11; 32]),
+        crate::coop::CoopStartOptions {
+            player_name: "Host".into(),
+            ..crate::coop::CoopStartOptions::default()
+        },
+    )
+    .expect("start co-op host");
+    assert_eq!(game.mode(), Mode::Live);
+    let whooshes = |game: &mut Game| {
+        game.take_sounds()
+            .iter()
+            .filter(|s| matches!(s, sims_vm::SoundEvent::Play { name, .. } if name == crate::hud::WHOOSH))
+            .count()
+    };
+    for mode in [Mode::Buy, Mode::Build] {
+        if game.panel_expanded() {
+            game.hotkey_mode(Mode::Live);
+        }
+        assert!(!game.panel_expanded());
+        let _ = game.take_sounds();
+        game.hotkey_mode(mode);
+        assert_eq!(game.mode(), Mode::Live, "{mode:?} waits for the session");
+        assert_eq!(whooshes(&mut game), 0, "{mode:?}: nothing has expanded");
+        game.coop_pump(true, true).expect("the batch commits");
+        assert_eq!(game.mode(), mode);
+        assert!(game.panel_expanded());
+        assert_eq!(whooshes(&mut game), 1, "{mode:?}: the panel expands");
+        game.hotkey_mode(Mode::Live);
+        game.coop_pump(true, true).expect("back to Live");
+        assert_eq!(game.mode(), Mode::Live);
+    }
+    // Two presses before the first commits: the first mode the session
+    // takes expands the panel, with the one whoosh.
+    if game.panel_expanded() {
+        game.hotkey_mode(Mode::Live);
+    }
+    assert!(!game.panel_expanded());
+    let _ = game.take_sounds();
+    game.hotkey_mode(Mode::Buy);
+    game.hotkey_mode(Mode::Build);
+    assert_eq!(whooshes(&mut game), 0, "nothing has expanded");
+    game.coop_pump(true, true).expect("the batch commits");
+    assert!(game.panel_expanded());
+    assert_eq!(whooshes(&mut game), 1, "one expand");
+    game.leave_coop();
+}

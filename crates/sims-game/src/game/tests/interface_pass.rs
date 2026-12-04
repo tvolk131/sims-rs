@@ -79,7 +79,9 @@ fn money_shows_over_the_person_for_100_ticks() {
         game.canvas.pixel_rgb(wide.x as usize, wide.y as usize) != overhead::MONEY_FILL,
         "not the second amount's box"
     );
-    // A sound kind or zero shows nothing and changes nothing.
+    // A sound kind (here -15000) does not replace the box that is up: the
+    // HUD keeps the $10 box (0x4d334d). With no box up it would show its
+    // yellow number (0x4d3516). Zero shows nothing at all.
     game.keep_ui_effects(vec![UiEffectEvent::Overhead {
         person,
         value: -15_000,

@@ -411,6 +411,7 @@ impl Game {
             .start_join_with_transport(transport, host_addr, manifest, player_name)?;
         self.offline_blur_saved_paused = None;
         self.coop_last_submitted_mode = None;
+        self.coop_expand_whoosh.clear();
         Ok(())
     }
 
@@ -490,6 +491,7 @@ impl Game {
         self.apply_coop_prime_report(audio_paused_before);
         if out.epoch_changed || out.command_dropped {
             self.coop_last_submitted_mode = None;
+            self.coop_expand_whoosh.clear();
             self.submitted_coop_special_panel = None;
             if !out.snapshot_restored && !out.ended {
                 self.resync_pending_coop_modals();
@@ -613,6 +615,7 @@ impl Game {
         self.coop_overlay_buttons = CoopOverlayButtons::default();
         self.submitted_coop_special_panel = None;
         self.coop_last_submitted_mode = None;
+        self.coop_expand_whoosh.clear();
         if detached_lot {
             self.sync_hud_mode_after_coop_disconnect_with_replay(allow_replay);
         }
@@ -757,6 +760,7 @@ impl Game {
         self.terrain_hover_overlay = None;
         self.water_hover_overlay = None;
         self.hud.buy_state.reset();
+        self.buy_popup_up = false;
         self.hud.build_state.reset();
         self.hud.controls.mode = vm_mode;
         let was_expanded = self.hud.controls.expanded;
@@ -1224,6 +1228,7 @@ impl Game {
         self.terrain_hover_overlay = None;
         self.water_hover_overlay = None;
         self.hud.buy_state.selected = None;
+        self.buy_popup_up = false;
         self.close_menu();
         self.reached = None;
         self.listed = None;
@@ -1231,6 +1236,7 @@ impl Game {
         self.camera_dragging = false;
         self.submitted_coop_special_panel = None;
         self.coop_last_submitted_mode = None;
+        self.coop_expand_whoosh.clear();
         self.close_special_panel_ui();
         self.pending_travel_lot = None;
         self.travel_splash = None;
@@ -1385,6 +1391,7 @@ impl Game {
         if self.hud.controls.mode == next_mode {
             return false;
         }
+        let expand_whoosh = std::mem::take(&mut self.coop_expand_whoosh);
         self.hud.close_camera_strip();
         self.buy_cursor = None;
         self.coop_buy_preview = None;
@@ -1420,6 +1427,7 @@ impl Game {
         self.hud.controls.help = None;
         self.hud.controls.options.help = None;
         self.hud.buy_state.reset();
+        self.buy_popup_up = false;
         self.hud.build_state.reset();
         if self.hud.sync_clock_blink(self.lot.world(), self.clock_us) {
             self.blink_dirty = true;
@@ -1438,6 +1446,15 @@ impl Game {
         } else if next_mode == Mode::Build {
             self.sync_build_roof_ui();
             self.layout_build();
+        }
+        // The local press that asked for this mode expanded a collapsed
+        // panel with a whoosh (`0x4cfc75(0, 0)`); in co-op the panel
+        // expands only now, as the session takes the mode, so the whoosh
+        // plays now. A mode the local player did not press for (a restore,
+        // a fallback) stays silent.
+        if expand_whoosh.contains(&next_mode) && !was_expanded && next_expanded {
+            self.hud.play(crate::hud::WHOOSH);
+            self.flush_hud_sounds();
         }
         self.blink_dirty = true;
         true

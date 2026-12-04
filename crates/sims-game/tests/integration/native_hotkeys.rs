@@ -460,7 +460,8 @@ fn mode_keys_follow_the_panels_disabled_buttons() {
     game.press(buy);
     game.release(buy);
     assert_eq!(game.mode(), Mode::Live, "the stale Buy button does nothing");
-    assert!(game.take_sounds().is_empty());
+    // But as a disabled button it errors at the press (`0x5e4486`).
+    assert_eq!(played(&mut game), [sims_game::hud::ERROR]);
     // F1 in Live mode still toggles the panel.
     let expanded = game.panel_expanded();
     game.hotkey_mode(Mode::Live);
@@ -507,13 +508,14 @@ fn emergency_lock_disables_buy_and_build_until_fires_clear() {
     patch_world(&mut game, |world| world.fires.push(77));
     let _ = game.take_sounds();
 
-    // Stale pre-emergency clicks do nothing and play no sound.
+    // Stale pre-emergency clicks do nothing but, as the disabled buttons
+    // they now are, error at the press (`0x5e4486`).
     for pt in [buy, build] {
         game.press(pt);
         game.release(pt);
         assert_eq!(game.mode(), Mode::Live);
+        assert_eq!(played(&mut game), [sims_game::hud::ERROR]);
     }
-    assert!(game.take_sounds().is_empty(), "no refusal sound");
 
     // Re-layout with emergency active: Buy/Build buttons have `command: None`
     // (disabled cell 3), while Live and Options remain enabled.
@@ -620,4 +622,15 @@ fn emergency_lock_disables_buy_and_build_until_fires_clear() {
         .expect("restore snapshot with active emergency");
     assert_eq!(game.mode(), Mode::Live);
     assert!(!game.mode_enabled(Mode::Buy) && !game.mode_enabled(Mode::Build));
+}
+
+/// The names of the sounds played since the last call.
+fn played(game: &mut Game) -> Vec<String> {
+    game.take_sounds()
+        .into_iter()
+        .filter_map(|s| match s {
+            sims_vm::SoundEvent::Play { name, .. } => Some(name),
+            _ => None,
+        })
+        .collect()
 }

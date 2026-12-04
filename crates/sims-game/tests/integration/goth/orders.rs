@@ -867,7 +867,8 @@ fn the_snack_ordered_in_the_window_is_the_scripted_order() {
 
 /// Strict mode, through the window: a press on another Goth's portrait
 /// selects her (0x4cf9c4, 0x445449), refreshing Mortimer's animator as he
-/// is deselected (0x58da12 with 0), and plays `UI_click`. A second press
+/// is deselected (0x58da12 with 0), and plays `UI_click` twice (the
+/// button's 0x5e44a8, the select's 0x4cfa51). A second press
 /// on her portrait centres the view on her (0x434ced). An order from the
 /// fridge's pie then goes to her, not to him, and she takes it.
 #[test]
@@ -924,7 +925,9 @@ fn a_press_on_a_portrait_selects_that_goth_who_then_takes_the_order() {
     let hash = game.lot().world().hash();
     game.press(portrait(&game, other));
     assert_eq!(game.lot().world().hash(), hash);
-    assert_eq!(game.take_sounds(), [click]);
+    // The portrait clicks as a button (`0x5e44a8`), then as a select
+    // (`0x4cfa51`).
+    assert_eq!(game.take_sounds(), [click.clone(), click]);
     let camera = game.view.camera;
     let position = game.lot().world().objects[&other].position;
     let lot_shape = sims_render::Lot::from_world(game.lot().world()).expect("lot shape");

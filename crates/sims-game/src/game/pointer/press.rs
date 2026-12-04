@@ -128,9 +128,8 @@ impl Game {
             self.pointer = Some(point);
             let mut redraw = self.hud.hover(point);
             redraw |= self.highlight(point);
-            if let Some(menu) = &mut self.hud.menu {
-                redraw |= menu.press();
-            }
+            redraw |= self.hud.press_menu(point);
+            self.flush_hud_sounds();
             return Outcome {
                 redraw,
                 ..Outcome::default()

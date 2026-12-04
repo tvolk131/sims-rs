@@ -536,7 +536,9 @@ impl Hud {
             return (true, None);
         }
         let command = Command::OptionsAction(action);
-        self.play(CLICK);
+        // The button clicked at its press (`0x5e44a8`). None of the
+        // button's other sound calls (`0x5e45fc` event 2, `0x5e46d5`
+        // event 4) gets through mask 9, so the release is silent.
         let open = self.controls.help.is_some() || self.controls.options.help.is_some();
         self.controls.apply(&command);
         self.balloon_whoosh(open);

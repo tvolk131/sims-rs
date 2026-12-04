@@ -292,6 +292,20 @@ fn place(world: &World, camera: &Camera, point: [i32; 2], depth: i32) -> ([i32; 
     (to_lot(camera, view).map(round), level)
 }
 
+#[cfg(test)]
+pub(crate) fn drawn_depth_tile(
+    world: &World,
+    camera: &Camera,
+    [x, y]: [i32; 2],
+    depth: u16,
+) -> Option<[i32; 3]> {
+    let depth = i32::from(depth);
+    (depth != EMPTY).then(|| {
+        let ([x, y], level) = place(world, camera, [x - ORIGIN_COLUMN, y], depth);
+        [x >> 4, y >> 4, level]
+    })
+}
+
 /// The level of a point `above` pixels above the terrain, with the level
 /// offset `rise` pixels high (0x4b0870..0x4b0890): not below twice the
 /// offset is level 3, not below it level 2. A NaN compares below.

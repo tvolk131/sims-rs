@@ -21,6 +21,7 @@ mod interface_pass;
 mod language_and_next_sim;
 mod panel_presses;
 mod pause_refresh;
+mod pick_clickability;
 mod pie_keys;
 mod pip;
 mod relationships_card;
@@ -29,6 +30,7 @@ mod relationships_regressions;
 mod render_and_tier2;
 mod speed_sounds;
 mod tutorial_and_portraits;
+mod ui_sounds;
 
 fn find_two_pickable_objects(game: &mut Game) -> ((u16, [i32; 2]), (u16, [i32; 2])) {
     let mut found: Vec<(u16, [i32; 2])> = Vec::new();
