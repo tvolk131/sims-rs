@@ -197,6 +197,7 @@ impl<'a> TreeLowerer<'a> {
         };
         let mut duration_arg: Option<&CallArg> = None;
         let mut options_arg: Option<&CallArg> = None;
+        let mut backdrop_arg: Option<&CallArg> = None;
         let mut on_stack_obj = false;
         let mut local_arg: Option<&CallArg> = None;
         for &(m, args, targs, mspan) in &chain.modifiers {
@@ -213,6 +214,12 @@ impl<'a> TreeLowerer<'a> {
                         unreachable!()
                     };
                     set_once(&mut options_arg, a, mspan, "Headline", "options")?;
+                }
+                "backdrop" => {
+                    let [a] = expect_arity(args, 1, mspan, "Headline::backdrop(b)")? else {
+                        unreachable!()
+                    };
+                    set_once(&mut backdrop_arg, a, mspan, "Headline", "backdrop")?;
                 }
                 "on_stack_obj" => {
                     let b = match args {
@@ -237,7 +244,7 @@ impl<'a> TreeLowerer<'a> {
                     return Err(Error::at(
                         mspan,
                         format!(
-                            "unknown Headline modifier '.{other}()' (expected '.duration()', '.options()', '.on_stack_obj()', or '.local()')"
+                            "unknown Headline modifier '.{other}()' (expected '.duration()', '.options()', '.backdrop()', '.on_stack_obj()', or '.local()')"
                         ),
                     ));
                 }
@@ -255,10 +262,21 @@ impl<'a> TreeLowerer<'a> {
             Some(a) => self.eval_builtin_int(&a.value, "Headline duration", -32768, 32767)?,
             None => 0,
         };
-        let options = match options_arg {
+        let mut options = match options_arg {
             Some(a) => self.eval_builtin_int(&a.value, "Headline options", 0, 65535)?,
             None => 0,
         };
+        // `.backdrop(b)` is the options word's low byte (`sims-vm` `primitives/headline.rs`:
+        // 0, 1 and 2 pick a backdrop sprite, any other none).
+        if let Some(a) = backdrop_arg {
+            if options & 0xFF != 0 {
+                return Err(Error::at(
+                    a.span,
+                    "Headline: the backdrop is set twice (by '.options()' bits 1..=8 and '.backdrop()')",
+                ));
+            }
+            options |= self.eval_builtin_int(&a.value, "Headline backdrop", 0, 255)?;
+        }
         let mut parts = vec![
             format!("kind: {kind}"),
             format!("index: {index}"),

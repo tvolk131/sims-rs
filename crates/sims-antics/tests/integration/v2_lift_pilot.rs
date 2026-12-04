@@ -80,7 +80,7 @@ fn lifts_dialog_action_label_destroy_and_animation() {
         "Dialog::yes_no(2, 3).show()?;",
         "action_label(431, 4);",
         "destroy_self(1);",
-        "Anim::new(11).table(2).events(1).play(&mut slot_1);",
+        "Anim::new(11).table(AnimTable::Person).events(1).play(&mut slot_1);",
         "temp[3] = slot_1;",
         "animate(0);",
         "action_label(432, 5);",
@@ -627,7 +627,7 @@ fn lifts_literal_drop_slots_and_supported_routing_modes() {
     );
     let lifted = round_trip(&iff, &DecompileV2Options::default());
     for spelling in [
-        "if Route::to(param_0).flags(1).run() {",
+        "if Route::to(param_0).flags(RouteFlags::Exact).run() {",
         "Snap::to_global(3).run();",
         "drop_onto(-1, 2);",
         "drop_onto(param_0, 2);",
@@ -666,11 +666,11 @@ fn lifts_location_local_and_generic_calls() {
     let lifted = round_trip(&iff, &DecompileV2Options::default());
     for spelling in [
         "slot_1 = 12;",
-        "if FindLocation::new(3).flags(1).local(slot_1).run() {",
+        "if FindLocation::new(FindLocationMode::Line).flags(FindLocationFlags::NearLocal).local(slot_1).run() {",
         "generic_call(5);",
-        "FindLocation::new(1).run();",
+        "FindLocation::new(FindLocationMode::OffLot).run();",
         // `#[slot]` keeps slot 1 where the primitive reads it.
-        "FindLocation::new(1).flags(1).local(slot_1).run();",
+        "FindLocation::new(FindLocationMode::OffLot).flags(FindLocationFlags::NearLocal).local(slot_1).run();",
         "temp[4] = 2;",
     ] {
         assert!(lifted.contains(spelling), "missing {spelling}\n{lifted}");
@@ -705,9 +705,9 @@ fn lifts_relationship_locals_and_other_value_operands() {
     );
     let lifted = round_trip(&iff, &DecompileV2Options::default());
     for spelling in [
-        "Rel::between(stack_obj, slot_0).column(1).get(&mut slot_1);",
+        "Rel::between(stack_obj, slot_0).column(RelColumn::Lifetime).get(&mut slot_1);",
         "temp[3] = slot_1;",
-        "Rel::from_me().column(2).legacy().try_get(&mut param_0)",
+        "Rel::from_me().column(RelColumn::Flags).legacy().try_get(&mut param_0)",
         ".set(12);",
         ".set(temp[0]);",
         ".set(param_0);",
@@ -717,7 +717,10 @@ fn lifts_relationship_locals_and_other_value_operands() {
     // Temps, parameters and (with flag 4) literals are values v2 names too, and `#[slot]`
     // pins the named locals: nothing stays raw.
     assert_eq!(lifted.matches("raw {").count(), 0, "{lifted}");
-    assert!(lifted.contains("#[slot(1)] let slot_1: i16;"), "{lifted}");
+    assert!(
+        lifted.contains("#[slot(1)] let mut slot_1: i16;"),
+        "{lifted}"
+    );
 }
 
 #[test]

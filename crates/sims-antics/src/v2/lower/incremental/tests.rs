@@ -437,3 +437,88 @@ fn incremental_rejects_form_feed_trailing_whitespace() {
         IncrementalOutcome::SameAsBase | IncrementalOutcome::Recompiled { .. }
     ));
 }
+
+/// A preamble edit that rebinds a prelude name: compare it with a full compile.
+fn assert_preamble_rebind_matches_full(base_src: &str, edited: &str) {
+    let built =
+        IncrementalV2Base::build_with_compile("test.antics", base_src).expect("base compiles");
+    let base = built.base.expect("incremental base built");
+    let base_bytes = compile_v2_object_source("test.antics", base_src, None)
+        .expect("base full")
+        .iff_bytes;
+    let full = compile_v2_object_source("test.antics", edited, None).expect("edited full");
+    assert_ne!(
+        full.iff_bytes, base_bytes,
+        "the rebind must change the bytes"
+    );
+    assert!(!matches!(
+        base.try_compile(edited, true),
+        IncrementalOutcome::SameAsBase
+    ));
+    match base.try_compile(edited, false) {
+        IncrementalOutcome::Recompiled { iff_bytes, .. } => assert_eq!(iff_bytes, full.iff_bytes),
+        IncrementalOutcome::Fallback => {}
+        _ => panic!("expected a recompile or a fallback"),
+    }
+}
+
+#[test]
+fn incremental_preamble_alias_of_a_prelude_type_is_not_the_base() {
+    // `BudgetCategory` is a prelude type in `std::engine`; the alias binds another type
+    // from the same module, so the owner alone does not tell them apart.
+    let src = r#"object "PreludeAliasObj" {
+    guid: 0x7E35_0101;
+    #[slot(0)] state level: i16;
+
+    #[bhav(id = 4096, args = 0, locals = 0, format = 0x8002, revision = 0)]
+    fn mode(&mut self) {
+        self.level = BudgetCategory::Buy as i16;
+        return;
+    }
+}
+"#;
+    let edited = format!("use std::engine::InterfaceMode as BudgetCategory;\n{src}");
+    assert_preamble_rebind_matches_full(src, &edited);
+}
+
+#[test]
+fn incremental_preamble_import_over_a_bcon_table_is_not_the_base() {
+    // A BCON table shadows a prelude type of its name, but not an explicit import.
+    let src = r#"object "PreludeBconObj" {
+    guid: 0x7E35_0102;
+    #[slot(0)] state level: i16;
+
+    #[bcon(id = 4096, label = "Tuning")]
+    mod BudgetCategory {
+        const Buy: i16 = 9;
+    }
+
+    #[bhav(id = 4096, args = 0, locals = 0, format = 0x8002, revision = 0)]
+    fn mode(&mut self) {
+        self.level = BudgetCategory::Buy as i16;
+        return;
+    }
+}
+"#;
+    let edited = format!("use std::engine::BudgetCategory;\n{src}");
+    assert_preamble_rebind_matches_full(src, &edited);
+}
+
+#[test]
+fn incremental_preamble_alias_to_another_const_of_the_module_is_not_the_base() {
+    // Both aliases come from `std::time`: only the declared name tells them apart.
+    let src = r#"object "PreludeConstAliasObj" {
+    guid: 0x7E35_0103;
+    #[slot(0)] state level: i16;
+
+    #[bhav(id = 4096, args = 0, locals = 0, format = 0x8002, revision = 0)]
+    fn mode(&mut self) {
+        self.level = Span;
+        return;
+    }
+}
+"#;
+    let base = format!("use std::time::TICKS_PER_MINUTE as Span;\n{src}");
+    let edited = format!("use std::time::TICKS_PER_HOUR as Span;\n{src}");
+    assert_preamble_rebind_matches_full(&base, &edited);
+}

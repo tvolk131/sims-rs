@@ -254,19 +254,24 @@ impl IncrementalV2Base {
         {
             return None;
         }
+        // Each local name binds the same declaration: the same owner and the same declared name
+        // (`use std::time::A as B;` → `use std::time::C as B;` keeps the owner).
         fn same_scope_owners<T>(
             a: &BTreeMap<String, (String, T)>,
             b: &BTreeMap<String, (String, T)>,
+            name: impl Fn(&T) -> &str,
         ) -> bool {
             a.len() == b.len()
                 && a.iter()
                     .zip(b.iter())
-                    .all(|((ka, (oa, _)), (kb, (ob, _)))| ka == kb && oa == ob)
+                    .all(|((ka, (oa, da)), (kb, (ob, db)))| {
+                        ka == kb && oa == ob && name(da) == name(db)
+                    })
         }
-        if !same_scope_owners(&old_scope.functions, &new_scope.functions)
-            || !same_scope_owners(&old_scope.templates, &new_scope.templates)
+        if !same_scope_owners(&old_scope.functions, &new_scope.functions, |d| &d.name)
+            || !same_scope_owners(&old_scope.templates, &new_scope.templates, |d| &d.name)
             || !new_scope.objects.is_empty()
-            || !same_scope_owners(&old_scope.consts, &new_scope.consts)
+            || !same_scope_owners(&old_scope.consts, &new_scope.consts, |d| &d.name)
             || old_scope.extern_bcons.len() != new_scope.extern_bcons.len()
             || old_scope.extern_bcons.iter().any(|(k, (oa, a))| {
                 new_scope
@@ -316,12 +321,11 @@ impl IncrementalV2Base {
                 }
             }
         }
-        for (k, (new_owner, _)) in &new_scope.enums {
-            if old_scope
-                .enums
-                .get(k)
-                .is_none_or(|(old_owner, _)| old_owner != new_owner)
-            {
+        for (k, (new_owner, new_decl)) in &new_scope.enums {
+            // `use std::engine::A as B;` keeps `B`'s owner but binds another declaration.
+            if old_scope.enums.get(k).is_none_or(|(old_owner, old_decl)| {
+                old_owner != new_owner || old_decl.name != new_decl.name
+            }) {
                 preamble_idents.insert(k.clone());
             }
         }
@@ -330,11 +334,14 @@ impl IncrementalV2Base {
                 preamble_idents.insert(k.clone());
             }
         }
-        for (k, (new_owner, _)) in &new_scope.bitflags {
+        for (k, (new_owner, new_decl)) in &new_scope.bitflags {
+            // `use std::engine::A as B;` keeps `B`'s owner but binds another declaration.
             if old_scope
                 .bitflags
                 .get(k)
-                .is_none_or(|(old_owner, _)| old_owner != new_owner)
+                .is_none_or(|(old_owner, old_decl)| {
+                    old_owner != new_owner || old_decl.name != new_decl.name
+                })
             {
                 preamble_idents.insert(k.clone());
             }
@@ -344,6 +351,14 @@ impl IncrementalV2Base {
                 preamble_idents.insert(k.clone());
             }
         }
+        // A prelude name and an explicit import of the same type resolve alike, except that a
+        // BCON table of that name shadows only the prelude one.
+        preamble_idents.extend(
+            old_scope
+                .prelude_types
+                .symmetric_difference(&new_scope.prelude_types)
+                .cloned(),
+        );
         let mut preamble_dirty_trees = Vec::new();
         if !preamble_idents.is_empty() {
             for (member_idx, base_m) in self.members.iter().enumerate() {

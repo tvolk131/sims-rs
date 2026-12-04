@@ -246,3 +246,33 @@ pub enum InventoryOp {
     ReplaceKind1 = 5,
     ReplaceKind3 = 6,
 }
+
+// Find Location For (opcode 16, `sims-vm` `primitives/find_location.rs`) mode (byte 0). Mode 6
+// and up search as mode 0 does.
+pub enum FindLocationMode {
+    // Search the start tile's room, then anywhere.
+    Search = 0,
+    // Take the object off the lot.
+    OffLot = 1,
+    // Put the object at the reference object's position, turned to face it.
+    AtReference = 2,
+    // Search along a line through the local's object, following its facing.
+    Line = 3,
+    // Search along a line through the local's object, a quarter turn from its facing.
+    LineTurned = 4,
+    // `Search` from a random start.
+    RandomSearch = 5,
+}
+
+// Push Interaction (opcode 13, `sims-vm` `primitives/push.rs`) priority (byte 2). Any other
+// value is native error 0x2d.
+pub enum PushPriority {
+    // The running action's priority when I am a person (data word 33), else 1.
+    Inherit = 0,
+    // Priority 100.
+    High = 1,
+    // Priority 2.
+    Low = 2,
+    // Priority 50.
+    Medium = 3,
+}

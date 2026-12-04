@@ -78,13 +78,72 @@ impl<'a> TreeLowerer<'a> {
 
     /// A constant of an engine type (a `std::engine` variant or a `std::flags` mask), which a
     /// primitive's numeric operand takes as its number.
+    ///
+    /// A word with bits or a value the type does not name keeps its exact number through
+    /// `T::from_raw(c)`, alone or in a `|`, `&` or `^` of one engine flags type
+    /// (`SnapFlags::AskToMove | SnapFlags::from_raw(0x10)`).
     pub(super) fn try_eval_engine_const(&self, expr: &V2Expr) -> Result<Option<i16>> {
         if let Some((key, mask, _)) = self.try_eval_any_const_bitflag(expr)? {
             return Ok(is_engine_flags_key(&key).then_some(mask));
         }
-        Ok(self
+        if let Some(v) = self
             .try_eval_keyed_const_enum(expr)?
-            .and_then(|(key, v)| is_engine_enum_key(&key).then_some(v)))
+            .and_then(|(key, v)| is_engine_enum_key(&key).then_some(v))
+        {
+            return Ok(Some(v));
+        }
+        match self.engine_raw_const(expr)? {
+            Some((ValueType::Bitflags(key), v)) if is_engine_flags_key(&key) => Ok(Some(v)),
+            Some((ValueType::Enum(key), v)) if is_engine_enum_key(&key) => Ok(Some(v)),
+            _ => Ok(None),
+        }
+    }
+
+    /// The constant `T::from_raw(c)` (a `std` engine type `T`), or a `|`, `&` or `^` of flags
+    /// constants of one engine flags type with at least one such call, with its type.
+    fn engine_raw_const(&self, expr: &V2Expr) -> Result<Option<(ValueType, i16)>> {
+        match expr {
+            V2Expr::Call { span, callee, .. } => {
+                let Some(target) = self.raw_conversion_target(callee) else {
+                    return Ok(None);
+                };
+                let cast = V2Expr::Unary {
+                    span: *span,
+                    op: V2UnaryOp::AsI16,
+                    inner: Box::new(expr.clone()),
+                };
+                Ok(Some((target, self.eval_const_i16(&cast)?)))
+            }
+            V2Expr::Binary {
+                lhs,
+                op: op @ (V2BinOp::BitOr | V2BinOp::BitAnd | V2BinOp::BitXor),
+                rhs,
+                ..
+            } => {
+                let side = |e: &V2Expr| -> Result<Option<(String, i16)>> {
+                    if let Some((key, mask, _)) = self.try_eval_any_const_bitflag(e)? {
+                        return Ok(Some((key, mask)));
+                    }
+                    Ok(match self.engine_raw_const(e)? {
+                        Some((ValueType::Bitflags(key), v)) => Some((key, v)),
+                        _ => None,
+                    })
+                };
+                let (Some((lkey, l)), Some((rkey, r))) = (side(lhs)?, side(rhs)?) else {
+                    return Ok(None);
+                };
+                if lkey != rkey {
+                    return Ok(None);
+                }
+                let v = match op {
+                    V2BinOp::BitOr => l | r,
+                    V2BinOp::BitAnd => l & r,
+                    _ => l ^ r,
+                };
+                Ok(Some((ValueType::Bitflags(lkey), v)))
+            }
+            _ => Ok(None),
+        }
     }
 
     /// [`Self::try_eval_any_const_enum`] with the enum's key.
@@ -570,6 +629,11 @@ impl<'a> TreeLowerer<'a> {
             BTreeSet::new()
         };
         let (event_local, sleep_span) = (self.event_local, self.sleep_span);
+        // A discarded `.ignore_events()` must not keep its scratch word in the frame.
+        let event_scratch = self.event_scratch;
+        // Nor may it widen a functional's argument header (a dead `play_events` handler reads
+        // `param[0]`).
+        let param_words = self.param_words_used.get();
         let expansions = self.inline_expansions;
         let next_id = self.next_id;
         let defer_generation = self.defer_generation;
@@ -600,6 +664,7 @@ impl<'a> TreeLowerer<'a> {
         self.checking_discarded -= 1;
         if !preserve_enclosing_jumps {
             // Discarded code writes nothing.
+            self.param_words_used.set(param_words);
             self.removed_saved_self = removed_saved_self;
             for (frame, (bs, bc, cs, cc)) in self.cleanup_scopes.iter_mut().zip(saved_scope_jumps) {
                 frame.break_stack_obj_may_be_self = bs;
@@ -627,6 +692,7 @@ impl<'a> TreeLowerer<'a> {
         self.self_alias_locals = self_alias_locals;
         self.saved_self_locals = saved_self_locals;
         (self.event_local, self.sleep_span) = (event_local, sleep_span);
+        self.event_scratch = event_scratch;
         self.inline_expansions = expansions;
         self.next_id = next_id;
         self.defer_generation = defer_generation;

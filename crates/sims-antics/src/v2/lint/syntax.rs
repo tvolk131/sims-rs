@@ -116,7 +116,8 @@ pub(super) fn member_type_names(members: &[ObjectMember]) -> BTreeSet<String> {
 /// - a segment of a longer path (`m::A::b`);
 /// - a called path (`globals::f()`, `((globals::f))()`);
 /// - a path whose `A` names such a type: one the file's module sees (its own items,
-///   imports, globs and aliases, from the resolver), a `std` prelude type, or one the body
+///   imports, globs and aliases, from the resolver; not a type only the prelude binds, which
+///   gives way to a BCON table), `Height` or `Placement`, or one the body
 ///   declares or (for an object) its `from` template declares. An object's own types also
 ///   win in its template's body; the BCON check applies that, since templates are shared.
 ///   When the module does not resolve, every name the file imports is taken for a type.
@@ -177,8 +178,11 @@ pub(super) fn bcon_path_reads(
     }
     match &resolved {
         Some(m) => {
-            types.extend(m.enums.keys().cloned());
-            types.extend(m.bitflags.keys().cloned());
+            // A type only the prelude binds gives way to a BCON table of its name.
+            let prelude = m.module_scopes.get(&m.module_id).map(|s| &s.prelude_types);
+            let bound = |n: &&String| prelude.is_none_or(|p| !p.contains(*n));
+            types.extend(m.enums.keys().filter(bound).cloned());
+            types.extend(m.bitflags.keys().filter(bound).cloned());
         }
         None => {
             for u in &file.uses {

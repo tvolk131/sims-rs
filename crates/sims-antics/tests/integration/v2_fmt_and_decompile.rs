@@ -38,7 +38,7 @@ const LAMP: &str = r#"object "Synth Lamp" {
             self.level += 1;
         }
         for p in lot.sims() { temp[0] += 1; }
-        Anim::new(3).table(1).play_events(|event| { temp[1] = event; });
+        Anim::new(3).table(AnimTable::Global).play_events(|event| { temp[1] = event; });
         if !can_afford(5) { return false; }
         debit_funds(5);
         play_sound(click);
@@ -210,7 +210,7 @@ fn synthetic_lamp_round_trips_with_idioms() {
         "sleep(30);",
         "loop {",
         "if self.attr_0 != 0 {",
-        "Anim::new(3).table(1).play_events(|event| {",
+        "Anim::new(3).table(AnimTable::Global).play_events(|event| {",
         "temp[1] = event;",
         "if !can_afford(5) {",
         "debit_funds(5);",
@@ -1298,7 +1298,7 @@ const PR_E_IDIOMS: &str = r#"object "Synth Switchboard" {
         set_dynamic_sprite(2, 1);
         self.level = self.slot[1];
         PushInteraction::new(2, self).priority(50).run();
-        PushInteraction::new(3, sim).priority(40).flags(4).run();
+        PushInteraction::new(3, sim).priority(40).flags(PushFlags::ToFront).run();
     }
 
     #[bhav(id = 4404, label = "Pushes")]
@@ -1327,7 +1327,7 @@ fn pr_e_idioms_round_trip() {
         "set_dynamic_sprite(2, 1);",
         "self.attr_2 = self.slot[1];",
         "PushInteraction::new(2, self).priority(50).run();",
-        "PushInteraction::new(3, sim).priority(40).flags(4).run();",
+        "PushInteraction::new(3, sim).priority(40).flags(PushFlags::ToFront).run();",
         "PushInteraction::new(2, stack_obj).priority(50).run();",
     ] {
         assert!(source.contains(idiom), "missing `{idiom}` in:\n{source}");

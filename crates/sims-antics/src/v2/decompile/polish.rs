@@ -173,6 +173,27 @@ impl Model {
         )
     }
 
+    /// The final `text` with each `let` saying `mut` exactly when its binding is written after
+    /// it may hold a value (`missing_mut`, `needless_mut`). The compiler gives a `let` the same
+    /// frame word either way, so every fix builds `recompiled`'s bytes, which the build here
+    /// confirms. It runs after every pass that moves statements or writes a `let`.
+    pub(super) fn mut_bindings(&self, text: String, recompiled: &RecompiledFile) -> String {
+        use crate::v2::lint::{MISSING_MUT, NEEDLESS_MUT};
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                crate::v2::lint::lint_v2_ast_only(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| matches!(d.rule, MISSING_MUT | NEEDLESS_MUT))
+                    .collect()
+            },
+            2,
+            POLISH_ELSE_IF_BUILDS,
+        )
+    }
+
     /// The final `text` with each `else { if .. }` that a pass after [`Model::polish`] left
     /// (or that its all-or-nothing try refused with another) written `else if ..`
     /// (`collapsible_else_if`), kept where the object builds `recompiled`'s bytes.
@@ -363,11 +384,7 @@ impl Model {
     /// (`prefer_question_mark`), applied through the unified structured [`crate::v2::lint::LintFix`]
     /// engine and verified against `recompiled`'s exact bytes.
     pub(super) fn lint_spellings(&self, text: String, recompiled: &RecompiledFile) -> String {
-        use crate::v2::lint::{
-            NEEDLESS_RETURN, PREFER_ANIMATE_SHORTHAND, PREFER_METHOD_SYNTAX, PREFER_QUESTION_MARK,
-            PREFER_ROUTE_TO_SHORTHAND, PREFER_SNAP_SHORTHAND, PREFER_STD_REL, PREFER_STD_SIM,
-            PREFER_STD_TIME, SEPARATE_LET_INIT, UNTYPED_ENGINE_CONSTANT,
-        };
+        use crate::v2::lint::{LIFT_SPELLING_RULES, PREFER_STD_REL};
         let text = self.apply_verified_lint_fixes(
             text,
             recompiled,
@@ -375,22 +392,7 @@ impl Model {
                 crate::v2::lint::lint_v2_spellings(t, "decompiled.antics")
                     .unwrap_or_default()
                     .into_iter()
-                    .filter(|d| {
-                        matches!(
-                            d.rule,
-                            UNTYPED_ENGINE_CONSTANT
-                                | PREFER_METHOD_SYNTAX
-                                | PREFER_QUESTION_MARK
-                                | PREFER_ANIMATE_SHORTHAND
-                                | PREFER_ROUTE_TO_SHORTHAND
-                                | PREFER_SNAP_SHORTHAND
-                                | PREFER_STD_SIM
-                                | PREFER_STD_TIME
-                                | PREFER_STD_REL
-                                | SEPARATE_LET_INIT
-                                | NEEDLESS_RETURN
-                        )
-                    })
+                    .filter(|d| LIFT_SPELLING_RULES.contains(&d.rule))
                     .collect()
             },
             LINT_SPELLING_PASSES,
@@ -854,7 +856,7 @@ impl Model {
             let counts = lint_v2_source(t, "decompiled.antics").ok().map(|found| {
                 let mut out = LintCounts::new();
                 for d in found {
-                    if !crate::v2::lint::is_advisory_rule(d.rule) {
+                    if crate::v2::lint::gates_lift_rewrites(d.rule) {
                         *out.entry((d.rule, d.line, d.message)).or_insert(0) += 1;
                     }
                 }

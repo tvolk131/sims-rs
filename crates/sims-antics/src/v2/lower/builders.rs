@@ -10,6 +10,7 @@
 use super::*;
 
 mod anim;
+pub(super) use anim::ANIM_EVENT_SCRATCH;
 mod create_sound;
 mod dialog;
 mod dispatch;

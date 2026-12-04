@@ -1591,8 +1591,8 @@ object "V2.10 Lift RouteSide" {
         let iff = compile_iff(raw_src);
         let report = lift_iff(&iff, false);
         assert!(
-            report.source.contains("use std::flags::RouteSide;"),
-            "expected RouteSide import:\n{}",
+            !report.source.contains("use std::flags"),
+            "RouteSide is a prelude type, so no import:\n{}",
             report.source
         );
         assert!(

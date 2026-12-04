@@ -61,7 +61,7 @@ fn lacks(lifted: &str, spellings: &[&str]) {
 }
 
 #[test]
-fn typed_constants_bring_their_imports_and_method_forms_replace_target_arguments() {
+fn typed_constants_need_no_imports_and_method_forms_replace_target_arguments() {
     let source = r#"object "Fable Wave3 Lamp" {
     guid: 0x7E00_0160;
     const chime: Sound = Sound::fwav(0, "fable_chime");
@@ -79,7 +79,6 @@ fn typed_constants_bring_their_imports_and_method_forms_replace_target_arguments
         has(
             &lifted,
             &[
-                "use std::engine::RefreshMode;\nuse std::flags::ObjectFlags;\n\nobject",
                 "self.flags.set(ObjectFlags::InUse);",
                 "stack_obj.play_sound(fable_chime);",
                 "stack_obj.refresh(RefreshMode::RecountRoom);",
@@ -88,14 +87,17 @@ fn typed_constants_bring_their_imports_and_method_forms_replace_target_arguments
         lacks(
             &lifted,
             &[
+                // Prelude types: no `use` lines.
+                "use std::engine",
+                "use std::flags",
                 "flag_set 6;",
                 "play_sound(fable_chime, stack_obj)",
                 "refresh(target:",
                 "raw {",
             ],
         );
-        // The imports follow the header comments, each once.
-        assert_eq!(lifted.matches("use std::flags::ObjectFlags;").count(), 1);
+        // Prelude types need no imports: the header comments lead straight into the object.
+        assert!(!lifted.contains("use std::"), "{lifted}");
         assert!(lifted.starts_with("// Decompiled by"), "{lifted}");
     }
 }

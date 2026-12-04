@@ -535,7 +535,7 @@ fn a_named_std_rel_import_wins_over_a_user_glob_for_lint_too() {
     let probe = object(
         "use std::rel::try_daily;\nuse crate::common::helpers::*;\n\n",
         &sim_tree(
-            "        let x: i16;\n        if try_daily(&mut x) {\n            self.n = x;\n        }\n",
+            "        let mut x: i16;\n        if try_daily(&mut x) {\n            self.n = x;\n        }\n",
         ),
     );
     std::fs::write(dir.join("objects/probe.antics"), probe).expect("probe");

@@ -143,7 +143,7 @@ fn builtin_locals_are_pinned_with_slot() {
         &[
             "#[slot(0)] let slot_0: i16;",
             "#[slot(2)] let slot_2: i16 = 14;",
-            "FindLocation::new(1).flags(1).local(slot_2).run();",
+            "FindLocation::new(FindLocationMode::OffLot).flags(FindLocationFlags::NearLocal).local(slot_2).run();",
         ],
     );
     assert!(!lifted.contains("raw"), "{lifted}");

@@ -36,12 +36,21 @@ pub(super) fn std_glob_fns(path: &[String]) -> &'static [String] {
 }
 
 /// The name `std::<module>::<ty>` gives `value` (a bit number for a bitflags type).
-fn std_engine_name(module: &'static str, ty: &str, value: i64) -> Option<&'static str> {
+pub(super) fn std_engine_name(module: &'static str, ty: &str, value: i64) -> Option<&'static str> {
     std_engine_types()
         .get(&(module, ty.to_owned()))?
         .iter()
         .find(|(v, _)| *v == value)
         .map(|(_, n)| n.as_str())
+}
+
+/// The value `std::<module>::<ty>::<name>` stands for (a bit number for a bitflags type).
+pub(crate) fn std_engine_value(module: &'static str, ty: &str, name: &str) -> Option<i64> {
+    std_engine_types()
+        .get(&(module, ty.to_owned()))?
+        .iter()
+        .find(|(_, n)| n == name)
+        .map(|(v, _)| *v)
 }
 
 /// The `std::flags` type of an object's data word, by index.
@@ -252,23 +261,31 @@ impl FileLinter<'_> {
     }
 
     /// How this file spells `std::<module>::<ty>`, and the `use` line it needs first:
-    /// `None` when another item of the file or another import is named `ty`.
-    fn engine_type_scope(&self, module: &str, ty: &str) -> Option<(String, Option<String>)> {
-        // Prelude types: every module sees them.
+    /// `None` when another item of the file or another import is named `ty`. The `std::flags`
+    /// and `std::engine` types are prelude types every module sees, so they need no `use`
+    /// unless a glob of another module may bind the name first.
+    pub(super) fn engine_type_scope(
+        &self,
+        module: &str,
+        ty: &str,
+    ) -> Option<(String, Option<String>)> {
+        // `Height` and `Placement` are reserved: nothing can rebind them.
         if matches!(ty, "Height" | "Placement") {
             return Some((ty.to_owned(), None));
         }
         if self.item_names.contains(ty) {
             return None;
         }
-        let mut glob = false;
+        let mut foreign_glob = false;
         for u in self.uses {
             let std_module =
                 u.module_path.len() == 2 && u.module_path[0] == "std" && u.module_path[1] == module;
             for item in &u.items {
                 let local = item.alias.as_deref().unwrap_or(&item.name);
-                if std_module && item.name == "*" {
-                    glob = true;
+                if item.name == "*" {
+                    if u.module_path.first().is_none_or(|m| m != "std") {
+                        foreign_glob = true;
+                    }
                 } else if std_module && item.name == ty {
                     return Some((local.to_owned(), None));
                 } else if local == ty {
@@ -276,10 +293,10 @@ impl FileLinter<'_> {
                 }
             }
         }
-        if glob {
-            return Some((ty.to_owned(), None));
+        if foreign_glob {
+            return Some((ty.to_owned(), Some(format!("use std::{module}::{ty};"))));
         }
-        Some((ty.to_owned(), Some(format!("use std::{module}::{ty};"))))
+        Some((ty.to_owned(), None))
     }
 
     /// `untyped_engine_constant`: the literal `lit` where a `std::<module>::<ty>` value
@@ -464,24 +481,21 @@ impl FileLinter<'_> {
     }
 
     /// Whether `name` names `std::flags::<ty>` in this file: an import of it (`ObjectFlags`,
-    /// `Of`), or `ty` itself from a `std::flags` glob or the prelude (`Placement`,
-    /// `Height`). Not when a file item or another import takes the name, nor `ty` itself
-    /// by a glob or the prelude when a glob of another module may bind it.
+    /// `Of`), or `ty` itself from the prelude. Not when a file item or another import takes
+    /// the name, nor `ty` itself when a glob of another module may bind it.
     fn std_flag_spelling(&self, ty: &str, name: &str) -> bool {
         if self.item_names.contains(name) {
             return false;
         }
         let std_flags = |u: &crate::v2::ast::UseDecl| u.module_path == ["std", "flags"];
         let mut imported = false;
-        let mut glob = matches!(ty, "Height" | "Placement");
+        // Every `std::flags` type is a prelude type.
         let mut foreign_glob = false;
         for u in self.uses {
             for item in &u.items {
                 let local = item.alias.as_deref().unwrap_or(&item.name);
                 if item.name == "*" {
-                    if std_flags(u) {
-                        glob = true;
-                    } else if u.module_path.first().is_none_or(|m| m != "std") {
+                    if u.module_path.first().is_none_or(|m| m != "std") {
                         foreign_glob = true;
                     }
                 } else if local == name {
@@ -495,7 +509,7 @@ impl FileLinter<'_> {
         }
         // An explicit import wins over a glob; another module's glob may bind `ty` where
         // only a glob or the prelude brings `std`'s.
-        imported || (glob && name == ty && !foreign_glob)
+        imported || (name == ty && !foreign_glob)
     }
 
     /// `prefer_method_syntax` on a flag operation: `place.set_bit(T::F)` is

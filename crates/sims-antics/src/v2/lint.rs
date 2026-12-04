@@ -37,8 +37,10 @@ use std::path::{Path, PathBuf};
 
 mod air_frames;
 mod air_text;
+mod anim_events;
 mod ast_walk;
 mod body_facts;
+mod builder_args;
 mod collapsible;
 mod consts;
 mod control;
@@ -46,6 +48,7 @@ mod decls;
 mod definite_init;
 mod directives;
 mod engine;
+pub(crate) use engine::std_engine_value;
 mod entry;
 mod fields;
 mod file_scope;
@@ -57,6 +60,7 @@ pub(crate) use layout::LAYOUT_BUDGET;
 mod let_init;
 mod linter;
 mod manual_while;
+mod mut_bindings;
 use manual_while::negate_test;
 mod never_loop;
 mod prefer;
@@ -281,6 +285,9 @@ pub const MAGIC_GUID_LITERAL: &str = "magic_guid_literal";
 pub const NEGATED_COMPARISON: &str = "negated_comparison";
 pub const MANUAL_WHILE: &str = "manual_while";
 pub const NEVER_LOOP: &str = "never_loop";
+pub const UNREAD_ANIM_EVENT: &str = "unread_anim_event";
+pub const MISSING_MUT: &str = "missing_mut";
+pub const NEEDLESS_MUT: &str = "needless_mut";
 pub const PREFER_RANDOM_VALUE: &str = "prefer_random_value";
 pub const MANUAL_RANGE_LOOP: &str = "manual_range_loop";
 pub const UNKNOWN_LINT_RULE: &str = "unknown_lint_rule";
@@ -386,6 +393,33 @@ pub fn is_advisory_rule(rule: &str) -> bool {
         )
 }
 
+/// The rules the lift's spelling passes write (`Model::lint_spellings`): the only rules whose
+/// byte-checked proposals [`lint_v2_spellings`] tries, so a rule the lift writes elsewhere
+/// (`prefer_if_let`, `collapsible_guard_chain`, `never_loop`, ...) spends none of its builds.
+pub(crate) const LIFT_SPELLING_RULES: &[&str] = &[
+    UNTYPED_ENGINE_CONSTANT,
+    PREFER_METHOD_SYNTAX,
+    PREFER_QUESTION_MARK,
+    PREFER_ANIMATE_SHORTHAND,
+    PREFER_ROUTE_TO_SHORTHAND,
+    PREFER_SNAP_SHORTHAND,
+    PREFER_STD_SIM,
+    PREFER_STD_TIME,
+    PREFER_STD_REL,
+    SEPARATE_LET_INIT,
+    NEEDLESS_RETURN,
+    UNREAD_ANIM_EVENT,
+];
+
+/// Whether a finding of `rule` refuses a lift's rewrite that brings it out: every rule but the
+/// advisory ones ([`is_advisory_rule`]) and the `mut` of a `let` ([`MISSING_MUT`],
+/// [`NEEDLESS_MUT`]), which the lift's last pass settles for whatever the rewrites leave (an
+/// unpinned `let` written through `&mut` takes its `mut` there).
+#[must_use]
+pub fn gates_lift_rewrites(rule: &str) -> bool {
+    !is_advisory_rule(rule) && !matches!(rule, MISSING_MUT | NEEDLESS_MUT)
+}
+
 /// Every rule `lint` knows.
 pub const LINT_RULES: &[LintRule] = &[
     warn(
@@ -483,6 +517,18 @@ pub const LINT_RULES: &[LintRule] = &[
     warn(
         NEVER_LOOP,
         "a `while` (or `loop`) whose body always leaves it, instead of `if` (or the body)",
+    ),
+    warn(
+        UNREAD_ANIM_EVENT,
+        "`let ev: i16;` only an `Anim` writes events to, instead of `.ignore_events()`",
+    ),
+    warn(
+        MISSING_MUT,
+        "a `let` without `mut` whose binding is written after it may hold a value",
+    ),
+    warn(
+        NEEDLESS_MUT,
+        "a `let mut` whose binding is never written after it holds a value",
     ),
     warn(
         PREFER_RANDOM_VALUE,
