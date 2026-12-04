@@ -60,6 +60,7 @@ pub mod needs_history;
 pub mod neighborhood;
 pub mod options;
 pub mod overhead;
+mod painting;
 pub mod phonebook;
 pub mod pie;
 pub mod pip;
@@ -67,6 +68,8 @@ pub mod queue;
 pub mod resample;
 pub mod saves;
 pub mod shop;
+#[cfg(test)]
+mod test_support;
 pub mod thumbnail;
 pub mod travel;
 pub mod tutorial;

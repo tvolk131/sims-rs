@@ -13,6 +13,7 @@
 use crate::art::Art;
 use crate::font::Font;
 use crate::frame::{Frame, Rect};
+use crate::painting::{draw_outline, fill_alpha, pick_font};
 use crate::{Error, Result};
 use sims_content::Install;
 use sims_content::ui_graphics::UiGraphics;
@@ -401,7 +402,7 @@ pub fn draw_travel_splash(frame: &mut Frame, kind: TravelSplashKind, art: &Art) 
     let ch = fh.min(NATIVE_HEIGHT);
     let rect = Rect::new((fw - cw) / 2, (fh - ch) / 2, cw, ch);
     frame.fill(rect, FALLBACK_PANEL_BG);
-    draw_rect_border(frame, rect, CAPTION_BORDER);
+    draw_outline(frame, rect, CAPTION_BORDER);
     rect
 }
 
@@ -744,7 +745,7 @@ impl LoadingScreen {
             }
         } else {
             frame.fill(layout.canvas_rect, FALLBACK_PANEL_BG);
-            draw_rect_border(frame, layout.canvas_rect, CAPTION_BORDER);
+            draw_outline(frame, layout.canvas_rect, CAPTION_BORDER);
         }
 
         // Destination header (if supplied and room permits).
@@ -762,7 +763,7 @@ impl LoadingScreen {
         // Animated progress bar.
         if layout.progress_rect.width >= 4 && layout.progress_rect.height >= 4 {
             fill_alpha(frame, layout.progress_rect, TRACK_BG, 230);
-            draw_rect_border(frame, layout.progress_rect, TRACK_BORDER);
+            draw_outline(frame, layout.progress_rect, TRACK_BORDER);
 
             let inner = Rect::new(
                 layout.progress_rect.x + 2,
@@ -807,7 +808,7 @@ impl LoadingScreen {
         // Rotating localized caption bar.
         if layout.caption_rect.width >= 16 && layout.caption_rect.height >= 12 {
             fill_alpha(frame, layout.caption_rect, CAPTION_BG, 215);
-            draw_rect_border(frame, layout.caption_rect, CAPTION_BORDER);
+            draw_outline(frame, layout.caption_rect, CAPTION_BORDER);
             let caption = self.active_caption(state, strings);
             if let Some(font) = pick_font(art, if layout.compact { 9 } else { 11 }) {
                 draw_centered_clipped(frame, font, layout.caption_rect, &caption, TEXT_PRIMARY);
@@ -816,43 +817,6 @@ impl LoadingScreen {
 
         layout
     }
-}
-
-fn fill_alpha(frame: &mut Frame, rect: Rect, color: [u8; 3], alpha: u8) {
-    let fw = frame.width() as i32;
-    let fh = frame.height() as i32;
-    let x0 = rect.x.max(0);
-    let y0 = rect.y.max(0);
-    let x1 = (rect.x + rect.width).min(fw);
-    let y1 = (rect.y + rect.height).min(fh);
-    for y in y0..y1 {
-        for x in x0..x1 {
-            frame.blend(x, y, color, alpha);
-        }
-    }
-}
-
-fn pick_font(art: &Art, preferred: u8) -> Option<&Font> {
-    art.font(preferred)
-        .or_else(|| art.font(10))
-        .or_else(|| art.font(9))
-        .or_else(|| art.font(8))
-}
-
-fn draw_rect_border(frame: &mut Frame, rect: Rect, color: [u8; 3]) {
-    if rect.width <= 0 || rect.height <= 0 {
-        return;
-    }
-    frame.fill(Rect::new(rect.x, rect.y, rect.width, 1), color);
-    frame.fill(
-        Rect::new(rect.x, rect.y + rect.height - 1, rect.width, 1),
-        color,
-    );
-    frame.fill(Rect::new(rect.x, rect.y, 1, rect.height), color);
-    frame.fill(
-        Rect::new(rect.x + rect.width - 1, rect.y, 1, rect.height),
-        color,
-    );
 }
 
 fn draw_scaled_nearest(frame: &mut Frame, img: &sims_formats::bitmap::Image, dst: Rect) {

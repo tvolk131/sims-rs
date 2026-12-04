@@ -14,7 +14,8 @@
 use crate::art::Art;
 use crate::font::Font;
 use crate::frame::{Frame, Rect};
-use crate::neighborhood::{draw_outline, draw_tooltip, format_simoleons};
+use crate::neighborhood::{draw_tooltip, format_simoleons};
+use crate::painting::{draw_outline, draw_scaled_region};
 use crate::{Error, Result};
 use sims_content::Install;
 use sims_content::ui_graphics::UiGraphics;
@@ -1074,7 +1075,7 @@ impl FamilyBin {
             {
                 frame.draw_all(bkg, [layout.panel_rect.x, layout.panel_rect.y]);
             } else {
-                draw_scaled(
+                draw_scaled_region(
                     frame,
                     bkg,
                     Rect::new(0, 0, bkg.width as i32, bkg.height as i32),
@@ -1186,7 +1187,7 @@ fn draw_row_background(frame: &mut Frame, art: &Art, state: u32, dest: Rect) {
         if dest.width == bkg.width as i32 && dest.height == ch {
             frame.draw(bkg, src, [dest.x, dest.y]);
         } else {
-            draw_scaled(frame, bkg, src, dest);
+            draw_scaled_region(frame, bkg, src, dest);
         }
     } else {
         let fill = match state {
@@ -1311,7 +1312,7 @@ fn draw_family_row_contents(
                 (p_size - 4).max(1),
                 (p_size - 4).max(1),
             );
-            draw_scaled(
+            draw_scaled_region(
                 frame,
                 img,
                 Rect::new(0, 0, img.width as i32, img.height as i32),
@@ -1373,8 +1374,8 @@ fn draw_scrollbar(frame: &mut Frame, art: &Art, sb: ScrollbarLayout, dragging: b
         // `ScrollBar.BMP` is 300×30 (10 cells of 30×30): cell 0 up, cell 4 down.
         let cw = (strip.width / 10) as i32;
         let ch = strip.height as i32;
-        draw_scaled(frame, strip, Rect::new(0, 0, cw, ch), sb.up_arrow);
-        draw_scaled(frame, strip, Rect::new(cw * 4, 0, cw, ch), sb.down_arrow);
+        draw_scaled_region(frame, strip, Rect::new(0, 0, cw, ch), sb.up_arrow);
+        draw_scaled_region(frame, strip, Rect::new(cw * 4, 0, cw, ch), sb.down_arrow);
     }
 
     let thumb_color = if dragging {
@@ -1404,21 +1405,21 @@ fn draw_cancel_button(frame: &mut Frame, art: &Art, label: &str, cell: u32, dest
         let mid_src_w = (cw - cap * 2).max(1);
         let mid_dst_w = (dest.width - cap * 2).max(0);
 
-        draw_scaled(
+        draw_scaled_region(
             frame,
             img,
             Rect::new(sx, 0, cap, ch),
             Rect::new(dest.x, dest.y, cap, dest.height),
         );
         if mid_dst_w > 0 {
-            draw_scaled(
+            draw_scaled_region(
                 frame,
                 img,
                 Rect::new(sx + cap, 0, mid_src_w, ch),
                 Rect::new(dest.x + cap, dest.y, mid_dst_w, dest.height),
             );
         }
-        draw_scaled(
+        draw_scaled_region(
             frame,
             img,
             Rect::new(sx + cw - cap, 0, cap, ch),
@@ -1464,7 +1465,7 @@ fn draw_four_cell_button(frame: &mut Frame, art: &Art, id: i32, cell: u32, dest:
         if dest.width == cw && dest.height == ch {
             frame.draw(img, src, [dest.x, dest.y]);
         } else {
-            draw_scaled(frame, img, src, dest);
+            draw_scaled_region(frame, img, src, dest);
         }
     } else {
         let color = match cell {
@@ -1475,30 +1476,5 @@ fn draw_four_cell_button(frame: &mut Frame, art: &Art, id: i32, cell: u32, dest:
         };
         frame.fill(dest, color);
         draw_outline(frame, dest, PORTRAIT_FRAME);
-    }
-}
-
-fn draw_scaled(frame: &mut Frame, image: &Image, src: Rect, dest: Rect) {
-    if src.width <= 0 || src.height <= 0 || dest.width <= 0 || dest.height <= 0 {
-        return;
-    }
-    let fw = i32::try_from(frame.width()).unwrap_or(i32::MAX);
-    let fh = i32::try_from(frame.height()).unwrap_or(i32::MAX);
-    let x0 = dest.x.max(0);
-    let y0 = dest.y.max(0);
-    let x1 = dest.x.saturating_add(dest.width).min(fw);
-    let y1 = dest.y.saturating_add(dest.height).min(fh);
-    for y in y0..y1 {
-        let sy = src.y
-            + ((i64::from(y - dest.y) * i64::from(src.height)) / i64::from(dest.height)) as i32;
-        for x in x0..x1 {
-            let sx = src.x
-                + ((i64::from(x - dest.x) * i64::from(src.width)) / i64::from(dest.width)) as i32;
-            if let (Ok(ux), Ok(uy)) = (u32::try_from(sx), u32::try_from(sy))
-                && let Some([r, g, b, a]) = image.pixel(ux, uy)
-            {
-                frame.blend(x, y, [r, g, b], a);
-            }
-        }
     }
 }

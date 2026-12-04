@@ -1,4 +1,5 @@
 use crate::common::detected_install as install;
+use crate::common::{rects_overlap, solid_image};
 use sims_content::ui_graphics::UiGraphics;
 use sims_formats::bitmap::Image;
 use sims_ui::art::Art;
@@ -10,17 +11,6 @@ use sims_ui::neighborhood::{
     format_lot_address, format_lot_popup_text, format_simoleons, is_destination_lot, load_art,
     popup_alpha_shift, tooltip_origin,
 };
-
-fn rects_overlap(a: Rect, b: Rect) -> bool {
-    a.width > 0
-        && a.height > 0
-        && b.width > 0
-        && b.height > 0
-        && a.x < b.x + b.width
-        && a.x + a.width > b.x
-        && a.y < b.y + b.height
-        && a.y + a.height > b.y
-}
 
 fn synthetic_strings() -> NeighborhoodStrings {
     NeighborhoodStrings {
@@ -67,18 +57,6 @@ fn synthetic_strings() -> NeighborhoodStrings {
             "%s\r\n%s\r\nCost %s MC %s\r\nNoCash %s %s".into(), // 38
         ],
         expansions: (0..5).map(|i| format!("exp_{i}")).collect(),
-    }
-}
-
-fn dummy_portrait(rgb: [u8; 3]) -> Image {
-    let mut rgba = Vec::with_capacity(32 * 32 * 4);
-    for _ in 0..(32 * 32) {
-        rgba.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
-    }
-    Image {
-        width: 32,
-        height: 32,
-        rgba,
     }
 }
 
@@ -277,7 +255,9 @@ fn lot_popup_formats_occupied_vacant_movein_cant_afford_and_clamps_below_bar() {
             net_worth: 35_658,
             friends: 2,
             magic_coins: 0,
-            portraits: (0..7).map(|_| dummy_portrait([100, 120, 140])).collect(),
+            portraits: (0..7)
+                .map(|_| solid_image(32, 32, [100, 120, 140]))
+                .collect(),
         }),
         anchor: [760, 10], // deliberately top-right above BAR_HEIGHT
         ..Default::default()
@@ -646,9 +626,9 @@ fn install_neighborhood_art_strings_and_rendering() {
                 friends: 0,
                 magic_coins: 0,
                 portraits: vec![
-                    dummy_portrait([180, 120, 90]),
-                    dummy_portrait([150, 100, 80]),
-                    dummy_portrait([120, 140, 170]),
+                    solid_image(32, 32, [180, 120, 90]),
+                    solid_image(32, 32, [150, 100, 80]),
+                    solid_image(32, 32, [120, 140, 170]),
                 ],
             }),
             anchor: [500, 260],

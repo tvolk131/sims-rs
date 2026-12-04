@@ -14,11 +14,10 @@
 use crate::Result;
 use crate::art::Art;
 use crate::dialog::{BACKGROUND, BUTTON};
-use crate::font::Font;
 use crate::frame::{Frame, Rect};
 use crate::neighborhood::{self, art_id::POPUP_TILER};
+use crate::painting::{self, ButtonState, draw_clipped_text, draw_dialog_frame, draw_outline};
 use sims_content::ui_graphics::UiGraphics;
-use sims_formats::bitmap::Image;
 use std::cmp::Reverse;
 
 /// `UIGraphics` resource IDs used by [`SaveManagerDialog`]:
@@ -36,13 +35,10 @@ pub fn load_art(ui: &UiGraphics, language: u8) -> Result<Art> {
 const TEXT_NORMAL: [u8; 3] = [195, 205, 205];
 const TEXT_HOVER: [u8; 3] = [255, 255, 255];
 const TEXT_SELECTED: [u8; 3] = [0, 255, 255];
-const TEXT_DISABLED: [u8; 3] = [0x40, 0x5d, 0x5f];
 const TEXT_WARNING: [u8; 3] = [255, 214, 102];
 const TEXT_ERROR: [u8; 3] = [255, 118, 118];
 const TEXT_OK: [u8; 3] = [120, 238, 160];
 
-const DIALOG_FALLBACK_BG: [u8; 3] = [24, 34, 112];
-const DIALOG_FALLBACK_BORDER: [u8; 3] = [96, 132, 224];
 const BANNER_FALLBACK_BG: [u8; 3] = [68, 22, 34];
 const BANNER_BORDER: [u8; 3] = [224, 112, 112];
 const LIST_BG: [u8; 3] = [12, 20, 74];
@@ -1056,46 +1052,6 @@ impl SaveManagerDialog {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ButtonState {
-    Normal,
-    Selected,
-    Hover,
-    Disabled,
-}
-
-impl ButtonState {
-    const fn cell(self) -> u32 {
-        match self {
-            Self::Normal => 0,
-            Self::Selected => 1,
-            Self::Hover => 2,
-            Self::Disabled => 3,
-        }
-    }
-
-    const fn text_color(self) -> [u8; 3] {
-        match self {
-            Self::Normal => TEXT_NORMAL,
-            Self::Selected => TEXT_SELECTED,
-            Self::Hover => TEXT_HOVER,
-            Self::Disabled => TEXT_DISABLED,
-        }
-    }
-}
-
-fn draw_dialog_frame(frame: &mut Frame, art: &Art, rect: Rect) {
-    if let Some(tiler) = art.image(BACKGROUND)
-        && tiler.width >= 3
-        && tiler.height >= 3
-    {
-        neighborhood::draw_nine_slice(frame, tiler, rect);
-    } else {
-        frame.fill(rect, DIALOG_FALLBACK_BG);
-        draw_outline(frame, rect, DIALOG_FALLBACK_BORDER);
-    }
-}
-
 fn draw_warning_banner(frame: &mut Frame, art: &Art, rect: Rect) {
     if let Some(tiler) = art.image(POPUP_TILER)
         && tiler.width >= 3
@@ -1115,133 +1071,5 @@ fn draw_warning_banner(frame: &mut Frame, art: &Art, rect: Rect) {
 }
 
 fn draw_button(frame: &mut Frame, art: &Art, rect: Rect, label: &str, state: ButtonState) {
-    if rect.width <= 0 || rect.height <= 0 {
-        return;
-    }
-    if let Some(img) = art.image(BUTTON)
-        && img.width >= 4
-        && img.height > 0
-    {
-        let cw = (img.width / 4) as i32;
-        let ch = img.height as i32;
-        let sx = cw.saturating_mul(state.cell() as i32);
-        draw_three_slice_h(frame, img, Rect::new(sx, 0, cw, ch), rect);
-    } else {
-        let fill = match state {
-            ButtonState::Normal => [38, 60, 148],
-            ButtonState::Selected => [22, 112, 168],
-            ButtonState::Hover => [64, 96, 196],
-            ButtonState::Disabled => [34, 42, 74],
-        };
-        frame.fill(rect, fill);
-        draw_outline(frame, rect, LIST_BORDER);
-    }
-
-    if let Some(font) = art.font(10).or_else(|| art.font(12)) {
-        let avail_w = (rect.width - 8).max(8);
-        let text_w = font.width(label).min(avail_w);
-        let tx = rect.x + ((rect.width - text_w) / 2).max(4);
-        let ty = rect.y + ((rect.height - font.line_height) / 2).max(2);
-        draw_clipped_text(frame, font, label, [tx, ty], avail_w, state.text_color());
-    }
-}
-
-fn draw_three_slice_h(frame: &mut Frame, image: &Image, src: Rect, dest: Rect) {
-    let cap = (src.width / 4).min(dest.width / 2).max(1);
-    let mid_src_w = (src.width - cap * 2).max(1);
-    let mid_dst_w = (dest.width - cap * 2).max(0);
-
-    draw_scaled_region(
-        frame,
-        image,
-        Rect::new(src.x, src.y, cap, src.height),
-        Rect::new(dest.x, dest.y, cap, dest.height),
-    );
-    if mid_dst_w > 0 {
-        draw_scaled_region(
-            frame,
-            image,
-            Rect::new(src.x + cap, src.y, mid_src_w, src.height),
-            Rect::new(dest.x + cap, dest.y, mid_dst_w, dest.height),
-        );
-    }
-    draw_scaled_region(
-        frame,
-        image,
-        Rect::new(src.x + src.width - cap, src.y, cap, src.height),
-        Rect::new(dest.x + dest.width - cap, dest.y, cap, dest.height),
-    );
-}
-
-fn draw_scaled_region(frame: &mut Frame, image: &Image, src: Rect, dest: Rect) {
-    if src.width <= 0 || src.height <= 0 || dest.width <= 0 || dest.height <= 0 {
-        return;
-    }
-    let fw = i32::try_from(frame.width()).unwrap_or(i32::MAX);
-    let fh = i32::try_from(frame.height()).unwrap_or(i32::MAX);
-    let x0 = dest.x.max(0);
-    let y0 = dest.y.max(0);
-    let x1 = dest.x.saturating_add(dest.width).min(fw);
-    let y1 = dest.y.saturating_add(dest.height).min(fh);
-    for y in y0..y1 {
-        let sy = src.y
-            + ((i64::from(y - dest.y) * i64::from(src.height)) / i64::from(dest.height)) as i32;
-        for x in x0..x1 {
-            let sx = src.x
-                + ((i64::from(x - dest.x) * i64::from(src.width)) / i64::from(dest.width)) as i32;
-            if let (Ok(ux), Ok(uy)) = (u32::try_from(sx), u32::try_from(sy))
-                && let Some([r, g, b, a]) = image.pixel(ux, uy)
-            {
-                frame.blend(x, y, [r, g, b], a);
-            }
-        }
-    }
-}
-
-fn draw_outline(frame: &mut Frame, rect: Rect, color: [u8; 3]) {
-    if rect.width <= 0 || rect.height <= 0 {
-        return;
-    }
-    frame.fill(Rect::new(rect.x, rect.y, rect.width, 1), color);
-    frame.fill(
-        Rect::new(rect.x, rect.y + rect.height - 1, rect.width, 1),
-        color,
-    );
-    frame.fill(Rect::new(rect.x, rect.y, 1, rect.height), color);
-    frame.fill(
-        Rect::new(rect.x + rect.width - 1, rect.y, 1, rect.height),
-        color,
-    );
-}
-
-fn draw_clipped_text(
-    frame: &mut Frame,
-    font: &Font,
-    text: &str,
-    at: [i32; 2],
-    max_width: i32,
-    color: [u8; 3],
-) {
-    if max_width <= 0 || text.is_empty() {
-        return;
-    }
-    if font.width(text) <= max_width {
-        font.draw(frame, text, at, color);
-        return;
-    }
-    let ellipsis = "...";
-    let ellipsis_w = font.width(ellipsis);
-    if ellipsis_w > max_width {
-        return;
-    }
-    let mut clipped = String::new();
-    for ch in text.chars() {
-        clipped.push(ch);
-        if font.width(&clipped) + ellipsis_w > max_width {
-            clipped.pop();
-            break;
-        }
-    }
-    clipped.push_str(ellipsis);
-    font.draw(frame, &clipped, at, color);
+    painting::draw_button(frame, art, rect, label, state, LIST_BORDER, [10, 12]);
 }

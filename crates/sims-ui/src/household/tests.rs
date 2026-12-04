@@ -4,6 +4,7 @@ use super::acquaintances::{LISTED_ANYWAY, VISITOR};
 use super::careers::CAREER_TITLE_MAX_BYTES;
 use super::signs::{ZODIAC_PROFILES, nearest_sign};
 use super::*;
+use crate::test_support::blank_resident;
 
 mod career_panel;
 mod fame_rules;

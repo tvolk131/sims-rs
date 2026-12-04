@@ -13,6 +13,7 @@ use super::work::{
 };
 use super::*;
 use crate::household::Resident;
+use crate::test_support::blank_resident;
 
 mod balloons;
 mod cluster;
@@ -34,31 +35,8 @@ fn snapshot() -> Snapshot {
         residents: [21, 18, 16]
             .into_iter()
             .map(|object| Resident {
-                object,
-                guid: u32::from(object),
                 motives: [50.; 16],
-                personality: [0; 5],
-                zodiac: None,
-                skills: [0; 6],
-                job: [0; 2],
-                has_career: false,
-                needs: [0; 6],
-                child: false,
-                school_age: false,
-                female: false,
-                pet: false,
-                pet_kind: None,
-                performance: 0,
-                school_grade: String::new(),
-                fame_score: 0,
-                fame_level: 0,
-                fame_title: String::new(),
-                fame_needs: [0; 6],
-                fame_friends_text: String::new(),
-                work: Work::default(),
-                interests: [0; 19],
-                portrait_words: [0; 2],
-                sign_word: 0,
+                ..blank_resident(object)
             })
             .collect(),
         selected: Some(21),

@@ -16,65 +16,13 @@ fn clock_and_money_text() {
 }
 #[test]
 fn budget_mode_pet_flag_and_non_residential_family_friends() {
-    use sims_formats::saved_objects::{Interaction, Person};
-    let idle = Interaction {
-        join: 0,
-        uid: 0,
-        caller: 0,
-        target: 0,
-        icon: 0,
-        table_index: -1,
-        args: [0; 4],
-        priority: 0,
-        action: 0,
-        attenuation: 0.0,
-        flags: 0,
-    };
     let make_sim = |id: u16, guid: u32, family: i16, kind: i16, selected: bool| {
         let mut data = vec![0; sims_sim::neighbors::PERSON_WORDS];
         data[sims_sim::neighbors::FAMILY] = family;
         data[sims_sim::neighbors::KIND] = kind;
-        let person = Person {
-            animation_events: 0,
-            engaged: 0,
-            appearance: Default::default(),
-            accessories: Vec::new(),
-            animations: Default::default(),
-            routing_state: 0,
-            floats: [0.0; 9],
-            previous_motives: [0.0; 16],
-            motives: [0.0; 16],
-            data,
-            routing_frames: 0,
-            active: idle.clone(),
-            last: idle.clone(),
-            queue: Vec::new(),
-            object_uses: Vec::new(),
-            motive_deltas: Vec::new(),
-        };
         sims_sim::Object {
-            id,
-            guid,
-            footprint: [0; 4],
-            position: [0; 3],
-            unknown_short: 0,
-            attributes: Vec::new(),
-            temps: Default::default(),
-            data: vec![0; 128],
-            obsolete_word: 0,
-            stack_capacity_bytes: 0,
-            stack: Vec::new(),
-            relationship_flag: 0,
-            relationships: Vec::new(),
-            slots: Vec::new(),
-            dynamic_sprites: Vec::new(),
-            multipart: None,
-            portal: None,
-            person: Some(Box::new(person)),
-            registry_word: None,
-            last_result: false,
-            removal_skips_resets: false,
             selected,
+            ..crate::test_support::person_object(id, guid, data)
         }
     };
 
@@ -183,31 +131,12 @@ fn budget_mode_pet_flag_and_non_residential_family_friends() {
 #[test]
 fn the_portrait_badge_follows_person_data_86_and_87() {
     let resident = |words: [i16; 2], career: i16, has_career: bool, child: bool| Resident {
-        object: 1,
-        guid: 1,
-        motives: [0.0; 16],
-        personality: [0; 5],
-        zodiac: None,
-        skills: [0; 6],
         job: [career, 1],
         has_career,
-        needs: [0; 6],
         child,
         school_age: child,
-        female: false,
-        pet: false,
-        pet_kind: None,
-        performance: 0,
-        school_grade: String::new(),
-        fame_score: 0,
-        fame_level: 0,
-        fame_title: String::new(),
-        fame_needs: [0; 6],
-        fame_friends_text: String::new(),
-        work: Work::default(),
-        interests: [0; 19],
         portrait_words: words,
-        sign_word: 0,
+        ..blank_resident(1)
     };
     use PortraitBadge::{Career, None as Nothing, Transformed};
     for (words, career, has_career, child, badge) in [

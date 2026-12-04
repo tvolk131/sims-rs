@@ -238,43 +238,7 @@ impl PhotoAlbumDialog {
                 snapshot,
             );
             if let Some(pending) = self.pending_delete {
-                frame.fill(layout.confirm_bar, CONFIRM_BG);
-                draw_outline(frame, layout.confirm_bar, CONFIRM_BORDER);
-                let text_w = (layout.btn_confirm_yes.x - layout.confirm_bar.x - 12).max(20);
-                draw_text_clipped(
-                    frame,
-                    art.font(10),
-                    layout.confirm_bar.x + 8,
-                    layout.confirm_bar.y + 5,
-                    text_w,
-                    &self.strings.delete_confirm_title,
-                    TEXT_WARNING,
-                );
-                draw_text_clipped(
-                    frame,
-                    art.font(9),
-                    layout.confirm_bar.x + 8,
-                    layout.confirm_bar.y + 21,
-                    text_w,
-                    &self.strings.delete_confirm_body,
-                    TEXT_NORMAL,
-                );
-                self.draw_button(
-                    frame,
-                    art,
-                    layout.btn_confirm_yes,
-                    &self.strings.confirm_yes,
-                    ControlId::ConfirmDeleteYes(pending),
-                    snapshot,
-                );
-                self.draw_button(
-                    frame,
-                    art,
-                    layout.btn_confirm_no,
-                    &self.strings.confirm_no,
-                    ControlId::ConfirmDeleteNo,
-                    snapshot,
-                );
+                self.draw_delete_confirm(frame, art, &layout, pending, snapshot);
             } else {
                 self.draw_scrap_button(
                     frame,
@@ -287,43 +251,7 @@ impl PhotoAlbumDialog {
                 );
             }
         } else if let Some(pending) = self.pending_delete {
-            frame.fill(layout.confirm_bar, CONFIRM_BG);
-            draw_outline(frame, layout.confirm_bar, CONFIRM_BORDER);
-            let text_w = (layout.btn_confirm_yes.x - layout.confirm_bar.x - 12).max(20);
-            draw_text_clipped(
-                frame,
-                art.font(10),
-                layout.confirm_bar.x + 8,
-                layout.confirm_bar.y + 5,
-                text_w,
-                &self.strings.delete_confirm_title,
-                TEXT_WARNING,
-            );
-            draw_text_clipped(
-                frame,
-                art.font(9),
-                layout.confirm_bar.x + 8,
-                layout.confirm_bar.y + 21,
-                text_w,
-                &self.strings.delete_confirm_body,
-                TEXT_NORMAL,
-            );
-            self.draw_button(
-                frame,
-                art,
-                layout.btn_confirm_yes,
-                &self.strings.confirm_yes,
-                ControlId::ConfirmDeleteYes(pending),
-                snapshot,
-            );
-            self.draw_button(
-                frame,
-                art,
-                layout.btn_confirm_no,
-                &self.strings.confirm_no,
-                ControlId::ConfirmDeleteNo,
-                snapshot,
-            );
+            self.draw_delete_confirm(frame, art, &layout, pending, snapshot);
         } else {
             self.draw_button(
                 frame,
@@ -349,6 +277,55 @@ impl PhotoAlbumDialog {
         {
             draw_tooltip(frame, art, tip, [pos[0] + 12, pos[1] + 16]);
         }
+    }
+
+    /// The delete question's bar, in place of the Delete button: its title
+    /// and body, then Yes and No.
+    fn draw_delete_confirm(
+        &self,
+        frame: &mut Frame,
+        art: &Art,
+        layout: &AlbumLayout,
+        pending: PhotoId,
+        snapshot: &AlbumSnapshot,
+    ) {
+        frame.fill(layout.confirm_bar, CONFIRM_BG);
+        draw_outline(frame, layout.confirm_bar, CONFIRM_BORDER);
+        let text_w = (layout.btn_confirm_yes.x - layout.confirm_bar.x - 12).max(20);
+        draw_text_clipped(
+            frame,
+            art.font(10),
+            layout.confirm_bar.x + 8,
+            layout.confirm_bar.y + 5,
+            text_w,
+            &self.strings.delete_confirm_title,
+            TEXT_WARNING,
+        );
+        draw_text_clipped(
+            frame,
+            art.font(9),
+            layout.confirm_bar.x + 8,
+            layout.confirm_bar.y + 21,
+            text_w,
+            &self.strings.delete_confirm_body,
+            TEXT_NORMAL,
+        );
+        self.draw_button(
+            frame,
+            art,
+            layout.btn_confirm_yes,
+            &self.strings.confirm_yes,
+            ControlId::ConfirmDeleteYes(pending),
+            snapshot,
+        );
+        self.draw_button(
+            frame,
+            art,
+            layout.btn_confirm_no,
+            &self.strings.confirm_no,
+            ControlId::ConfirmDeleteNo,
+            snapshot,
+        );
     }
 
     fn tooltip_for(&self, ctrl: ControlId) -> Option<&str> {

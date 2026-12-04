@@ -413,35 +413,7 @@ fn the_followed_persons_portrait_gets_the_follow_marker() {
 #[test]
 fn a_large_family_wraps_before_the_gadget() {
     let mut big = snapshot();
-    big.residents = (1..=9)
-        .map(|object| Resident {
-            object,
-            guid: u32::from(object),
-            motives: [0.; 16],
-            personality: [0; 5],
-            zodiac: None,
-            skills: [0; 6],
-            job: [0; 2],
-            has_career: false,
-            needs: [0; 6],
-            child: false,
-            school_age: false,
-            female: false,
-            pet: false,
-            pet_kind: None,
-            performance: 0,
-            school_grade: String::new(),
-            fame_score: 0,
-            fame_level: 0,
-            fame_title: String::new(),
-            fame_needs: [0; 6],
-            fame_friends_text: String::new(),
-            work: Work::default(),
-            interests: [0; 19],
-            portrait_words: [0; 2],
-            sign_word: 0,
-        })
-        .collect();
+    big.residents = (1..=9).map(|object| blank_resident(object)).collect();
     let controls = Controls {
         expanded: true,
         ..Controls::default()

@@ -31,6 +31,7 @@ use crate::dialog::{BACKGROUND as DIALOG_BACKGROUND, BUTTON as DIALOG_BUTTON, dr
 use crate::font::Font;
 use crate::frame::{Frame, Rect};
 use crate::neighborhood::ExpansionFlags;
+use crate::painting::{draw_outline, fill_alpha, pick_font};
 use crate::{Error, Result};
 use sims_content::Install;
 use sims_content::ui_graphics::UiGraphics;
@@ -1003,7 +1004,7 @@ impl TravelChrome {
             frame.draw_all(img, [layout.bar_rect.x, layout.bar_rect.y]);
         } else {
             frame.fill(layout.bar_rect, BAR_FALLBACK_BG);
-            draw_border(frame, layout.bar_rect, BAR_FALLBACK_BORDER);
+            draw_outline(frame, layout.bar_rect, BAR_FALLBACK_BORDER);
         }
 
         for placement in &layout.controls {
@@ -1061,7 +1062,7 @@ impl TravelChrome {
                         (placement.rect.height - 4).max(0),
                     );
                     frame.fill(rect, bg);
-                    draw_border(frame, rect, BAR_FALLBACK_BORDER);
+                    draw_outline(frame, rect, BAR_FALLBACK_BORDER);
                 }
             }
         }
@@ -1094,7 +1095,7 @@ fn draw_picker_dialog(
     } else {
         let bg = BAR_FALLBACK_BG;
         frame.fill(layout.bar_rect, bg);
-        draw_border(frame, layout.bar_rect, BAR_FALLBACK_BORDER);
+        draw_outline(frame, layout.bar_rect, BAR_FALLBACK_BORDER);
         if let Some(hole) = layout.map_hole {
             let right = hole.x + hole.width;
             let bottom = hole.y + hole.height;
@@ -1397,7 +1398,7 @@ impl TravelDialog {
             draw_nine_slice(frame, tiler, layout.panel_rect);
         } else {
             frame.fill(layout.panel_rect, DIALOG_BG);
-            draw_border(frame, layout.panel_rect, DIALOG_BORDER);
+            draw_outline(frame, layout.panel_rect, DIALOG_BORDER);
         }
 
         let title = state
@@ -1432,7 +1433,7 @@ impl TravelDialog {
             draw_fitted_image(frame, icon, layout.icon_rect);
         } else {
             frame.fill(layout.icon_rect, CHIP_BG);
-            draw_border(frame, layout.icon_rect, DIALOG_BORDER);
+            draw_outline(frame, layout.icon_rect, DIALOG_BORDER);
         }
 
         // Summary text (transport, traveler count, fare), clipped above buttons.
@@ -1572,7 +1573,7 @@ fn draw_travel_dialog_button(
             [38, 60, 148]
         };
         frame.fill(rect, fill);
-        draw_border(frame, rect, DIALOG_BORDER);
+        draw_outline(frame, rect, DIALOG_BORDER);
     }
     let text_color = if !enabled {
         TEXT_MUTED
@@ -1610,43 +1611,6 @@ fn blit_scaled_region(frame: &mut Frame, img: &sims_formats::bitmap::Image, src:
             {
                 frame.blend(x, y, [r, g, b], a);
             }
-        }
-    }
-}
-
-fn pick_font(art: &Art, preferred: u8) -> Option<&Font> {
-    art.font(preferred)
-        .or_else(|| art.font(10))
-        .or_else(|| art.font(9))
-        .or_else(|| art.font(8))
-}
-
-fn draw_border(frame: &mut Frame, rect: Rect, color: [u8; 3]) {
-    if rect.width <= 0 || rect.height <= 0 {
-        return;
-    }
-    frame.fill(Rect::new(rect.x, rect.y, rect.width, 1), color);
-    frame.fill(
-        Rect::new(rect.x, rect.y + rect.height - 1, rect.width, 1),
-        color,
-    );
-    frame.fill(Rect::new(rect.x, rect.y, 1, rect.height), color);
-    frame.fill(
-        Rect::new(rect.x + rect.width - 1, rect.y, 1, rect.height),
-        color,
-    );
-}
-
-fn fill_alpha(frame: &mut Frame, rect: Rect, color: [u8; 3], alpha: u8) {
-    let fw = frame.width() as i32;
-    let fh = frame.height() as i32;
-    let x0 = rect.x.max(0);
-    let y0 = rect.y.max(0);
-    let x1 = (rect.x + rect.width).min(fw);
-    let y1 = (rect.y + rect.height).min(fh);
-    for y in y0..y1 {
-        for x in x0..x1 {
-            frame.blend(x, y, color, alpha);
         }
     }
 }
@@ -1710,6 +1674,6 @@ fn draw_tooltip(frame: &mut Frame, font: &Font, x: i32, y: i32, text: &str) {
     let ty = y.clamp(0, (frame.height() as i32 - h).max(0));
     let rect = Rect::new(tx, ty, w, h);
     frame.fill(rect, TOOLTIP_BG);
-    draw_border(frame, rect, TOOLTIP_BORDER);
+    draw_outline(frame, rect, TOOLTIP_BORDER);
     font.draw(frame, text, [tx + pad, ty + pad], TOOLTIP_TEXT);
 }

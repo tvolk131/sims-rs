@@ -187,6 +187,14 @@ impl DialogState {
         self.blink_since = None;
     }
 
+    /// Puts the caret at `caret` after an edit, off any remembered line,
+    /// and shows it.
+    fn caret_after_edit(&mut self, caret: usize) {
+        self.caret = Some(caret);
+        self.caret_line = None;
+        self.reset_blink();
+    }
+
     fn font_for_field(&self, field_idx: u8, save_card: bool) -> u8 {
         if field_idx == 1 && save_card {
             SAVE_CARD_DESC_FONT
@@ -327,9 +335,7 @@ impl DialogState {
             text.replace_range(b0..b1, "");
             text.insert(b0, ch);
             self.selection = None;
-            self.caret = Some(start + 1);
-            self.caret_line = None;
-            self.reset_blink();
+            self.caret_after_edit(start + 1);
             return true;
         }
         let pos = self.caret.map_or(len, |c| c.min(len));
@@ -340,9 +346,7 @@ impl DialogState {
             let b0 = char_byte_index(text, pos);
             let b1 = char_byte_index(text, pos + 1);
             text.replace_range(b0..b1, ch.encode_utf8(&mut [0; 4]));
-            self.caret = Some(pos + 1);
-            self.caret_line = None;
-            self.reset_blink();
+            self.caret_after_edit(pos + 1);
             return true;
         }
         if len >= limit {
@@ -350,9 +354,7 @@ impl DialogState {
         }
         let byte_idx = char_byte_index(text, pos);
         text.insert(byte_idx, ch);
-        self.caret = Some(pos + 1);
-        self.caret_line = None;
-        self.reset_blink();
+        self.caret_after_edit(pos + 1);
         true
     }
 
@@ -371,9 +373,7 @@ impl DialogState {
             let b1 = char_byte_index(text, end);
             text.replace_range(b0..b1, "");
             self.selection = None;
-            self.caret = Some(start);
-            self.caret_line = None;
-            self.reset_blink();
+            self.caret_after_edit(start);
             return true;
         }
         let pos = self.caret.map_or(len, |c| c.min(len));
@@ -383,9 +383,7 @@ impl DialogState {
         let start = char_byte_index(text, pos - 1);
         let end = char_byte_index(text, pos);
         text.replace_range(start..end, "");
-        self.caret = Some(pos - 1);
-        self.caret_line = None;
-        self.reset_blink();
+        self.caret_after_edit(pos - 1);
         true
     }
 
@@ -404,9 +402,7 @@ impl DialogState {
             let b1 = char_byte_index(text, end);
             text.replace_range(b0..b1, "");
             self.selection = None;
-            self.caret = Some(start);
-            self.caret_line = None;
-            self.reset_blink();
+            self.caret_after_edit(start);
             return true;
         }
         let pos = self.caret.map_or(len, |c| c.min(len));
@@ -416,9 +412,7 @@ impl DialogState {
         let start = char_byte_index(text, pos);
         let end = char_byte_index(text, pos + 1);
         text.replace_range(start..end, "");
-        self.caret = Some(pos);
-        self.caret_line = None;
-        self.reset_blink();
+        self.caret_after_edit(pos);
         true
     }
 
@@ -629,9 +623,7 @@ impl DialogState {
         let b1 = char_byte_index(text, end);
         text.replace_range(b0..b1, &inserted);
         self.selection = None;
-        self.caret = Some(start + inserted.chars().count());
-        self.caret_line = None;
-        self.reset_blink();
+        self.caret_after_edit(start + inserted.chars().count());
         true
     }
 

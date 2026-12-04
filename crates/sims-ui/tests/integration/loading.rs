@@ -1,4 +1,5 @@
 use crate::common::install_root as sims_install;
+use crate::common::{rects_overlap, solid_image};
 use sims_content::Install;
 use sims_content::ui_graphics::{US_ENGLISH, UiGraphics};
 use sims_formats::bitmap::Image;
@@ -9,29 +10,10 @@ use sims_ui::loading::{
     LoadingScreen, LoadingState, LoadingStrings, art_id, load_art,
 };
 
-fn rects_overlap(a: Rect, b: Rect) -> bool {
-    a.width > 0
-        && a.height > 0
-        && b.width > 0
-        && b.height > 0
-        && a.x < b.x + b.width
-        && b.x < a.x + a.width
-        && a.y < b.y + b.height
-        && b.y < a.y + a.height
-}
-
 fn synthetic_art() -> Art {
     let mut art = Art::default();
-    let img800 = Image {
-        width: 800,
-        height: 600,
-        rgba: [40, 80, 140, 255].repeat(800 * 600),
-    };
-    let img1024 = Image {
-        width: 1024,
-        height: 768,
-        rgba: [60, 100, 180, 255].repeat(1024 * 768),
-    };
+    let img800 = solid_image(800, 600, [40, 80, 140]);
+    let img1024 = solid_image(1024, 768, [60, 100, 180]);
     art.insert(art_id::STARTUP_SPLASH, img800.clone());
     art.insert(art_id::DOWNTOWN_800, img800);
     art.insert(art_id::DOWNTOWN_1024, img1024);

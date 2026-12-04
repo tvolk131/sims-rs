@@ -1,4 +1,5 @@
 use crate::common::install_root as sims_install;
+use crate::common::rects_overlap;
 use sims_content::Install;
 use sims_content::ui_graphics::{US_ENGLISH, UiGraphics};
 use sims_ui::art::Art;
@@ -9,17 +10,6 @@ use sims_ui::travel::{
     TravelDialog, TravelDialogCommand, TravelDialogLayout, TravelDialogState, TravelLayout,
     TravelPress, TravelState, TravelStrings, TravelTransport, activates_on_press, load_art,
 };
-
-fn rects_overlap(a: Rect, b: Rect) -> bool {
-    a.width > 0
-        && a.height > 0
-        && b.width > 0
-        && b.height > 0
-        && a.x < b.x + b.width
-        && b.x < a.x + a.width
-        && a.y < b.y + b.height
-        && b.y < a.y + a.height
-}
 
 #[test]
 fn all_four_destinations_have_disjoint_controls_across_resolutions() {

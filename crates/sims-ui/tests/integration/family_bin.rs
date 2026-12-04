@@ -1,4 +1,5 @@
 use crate::common::detected_install as install;
+use crate::common::{rects_overlap, solid_image};
 use sims_content::ui_graphics::UiGraphics;
 use sims_formats::bitmap::Image;
 use sims_ui::art::Art;
@@ -8,17 +9,6 @@ use sims_ui::family_bin::{
     ROW_WIDTH, VISIBLE_ROWS, art_id, load_art, member_cell,
 };
 use sims_ui::frame::{Frame, Rect};
-
-fn rects_overlap(a: Rect, b: Rect) -> bool {
-    a.width > 0
-        && a.height > 0
-        && b.width > 0
-        && b.height > 0
-        && a.x < b.x + b.width
-        && a.x + a.width > b.x
-        && a.y < b.y + b.height
-        && a.y + a.height > b.y
-}
 
 fn sample_families(count: usize) -> Vec<FamilyEntry> {
     (0..count)
@@ -30,11 +20,7 @@ fn sample_families(count: usize) -> Vec<FamilyEntry> {
             magic_coins: (i as i32) * 50,
             members: vec![FamilyMemberPortrait {
                 name: format!("Sim{i}"),
-                portrait: Some(Image {
-                    width: 16,
-                    height: 16,
-                    rgba: [180, 140, 110, 255].repeat(16 * 16),
-                }),
+                portrait: Some(solid_image(16, 16, [180, 140, 110])),
             }],
         })
         .collect()
@@ -414,11 +400,7 @@ fn install_family_bin_art_strings_and_rendering() {
 }
 
 fn cell(rgb: [u8; 3]) -> Image {
-    let mut cell = Image {
-        width: PORTRAIT_CELL,
-        height: PORTRAIT_CELL,
-        rgba: [rgb[0], rgb[1], rgb[2], 255].repeat(45 * 45),
-    };
+    let mut cell = solid_image(PORTRAIT_CELL, PORTRAIT_CELL, rgb);
     // A keyed corner, as the atlas is keyed (0x4e711e).
     cell.rgba[..4].copy_from_slice(&[0, 0, 0, 0]);
     cell
