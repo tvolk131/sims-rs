@@ -16,6 +16,9 @@ enum LintMode {
     RandomValues,
     /// [`Self::SpellingsOnly`] for `manual_range_loop` alone: the lift's last spelling.
     RangeLoops,
+    /// [`Self::SpellingsOnly`] proposing `collapsible_guard_chain` and `prefer_if_let` alone:
+    /// the lift's last try of the shapes its passes after its spellers may still make.
+    LateGated,
     /// Only the `manual_raw_has_builtin` findings of raw blocks naming `local[N]`, each with
     /// the fix its layout trial proved (the lift's raw-block spelling of such a block).
     RawLocalBlocks,
@@ -91,6 +94,21 @@ pub(crate) fn lint_v2_range_loops(source: &str, filename: &str) -> Result<Vec<Li
             pack_dir: None,
         }],
         LintMode::RangeLoops,
+    )
+}
+
+/// `collapsible_guard_chain`'s and `prefer_if_let`'s byte-checked proposals and the other
+/// rules' diagnostics of one file, as [`lint_v2_spellings`] finds them: the lift tries them
+/// once more after its last pass, which may make the shapes they read.
+pub(crate) fn lint_v2_late_gated(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
+    lint_v2_sources_inner(
+        &[LintInput {
+            name: filename.to_owned(),
+            source: source.to_owned(),
+            path: None,
+            pack_dir: None,
+        }],
+        LintMode::LateGated,
     )
 }
 
@@ -462,24 +480,28 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                     }
                     diags.extend(stand);
                 }
-                LintMode::SpellingsOnly | LintMode::RandomValues | LintMode::RangeLoops => {
+                LintMode::SpellingsOnly
+                | LintMode::RandomValues
+                | LintMode::RangeLoops
+                | LintMode::LateGated => {
                     // The lift writes the value form of a draw, then range loops, last (after
                     // the passes that read `random(&mut ..)` and the hand-written loops), so
                     // the spelling passes do not try them; each of those modes tries its rule
                     // alone.
-                    let last = match mode {
-                        LintMode::RandomValues => Some(PREFER_RANDOM_VALUE),
-                        LintMode::RangeLoops => Some(MANUAL_RANGE_LOOP),
+                    let only: Option<&[&str]> = match mode {
+                        LintMode::RandomValues => Some(&[PREFER_RANDOM_VALUE]),
+                        LintMode::RangeLoops => Some(&[MANUAL_RANGE_LOOP]),
+                        LintMode::LateGated => Some(&[COLLAPSIBLE_GUARD_CHAIN, PREFER_IF_LET]),
                         _ => None,
                     };
                     let pending: Vec<Pending> = pending
                         .into_iter()
                         .filter(|p| {
                             p.diag.rule != UNTYPED_ENGINE_FIELD
-                                && last.map_or(
+                                && only.map_or(
                                     p.diag.rule != PREFER_RANDOM_VALUE
                                         && p.diag.rule != MANUAL_RANGE_LOOP,
-                                    |rule| p.diag.rule == rule,
+                                    |rules| rules.contains(&p.diag.rule),
                                 )
                         })
                         .collect();

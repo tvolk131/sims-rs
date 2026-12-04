@@ -498,3 +498,44 @@ fn a_raw_local_block_with_an_object_cell_gets_the_lints_proven_spelling() {
             .is_empty()
     );
 }
+
+#[test]
+fn the_late_gated_lint_proposes_its_two_rules_only() {
+    // A guard chain and a hand-written range loop, both byte-checked proposals: the late
+    // sweep tries the chain and leaves the loop to its own pass.
+    let source = "object \"Late Probe\" {\n    guid: 0x7E27_0001;\n    state m: i16 = 0;\n    #[bhav(id = 4300)]\n    fn f(&mut self) -> bool {\n        if temp[0] == 1 {\n            return false;\n        }\n        if temp[1] == 2 {\n            return false;\n        }\n        let mut i: i16;\n        i = 0;\n        loop {\n            self.m += i;\n            if !inc_lt(&mut i, 4) {\n                break;\n            }\n        }\n        return true;\n    }\n}\n";
+    let rules = |diags: Vec<crate::v2::lint::LintDiagnostic>| -> BTreeSet<&'static str> {
+        diags.into_iter().map(|d| d.rule).collect()
+    };
+    let full = rules(crate::v2::lint::lint_v2_source(source, "late.antics").unwrap());
+    assert!(
+        full.contains(crate::v2::lint::COLLAPSIBLE_GUARD_CHAIN),
+        "{full:?}"
+    );
+    assert!(
+        full.contains(crate::v2::lint::MANUAL_RANGE_LOOP),
+        "{full:?}"
+    );
+    let late = rules(crate::v2::lint::lint_v2_late_gated(source, "late.antics").unwrap());
+    assert!(
+        late.contains(crate::v2::lint::COLLAPSIBLE_GUARD_CHAIN),
+        "{late:?}"
+    );
+    assert!(
+        !late.contains(crate::v2::lint::MANUAL_RANGE_LOOP),
+        "{late:?}"
+    );
+}
+
+#[test]
+fn a_joined_else_if_chain_is_a_match_once_formatted() {
+    // `else { if .. }` joined as `else if` keeps the arms' old indentation, which the match
+    // scanner does not read; the lift's last sweep formats the text first.
+    let joined = "fn f() {\n    if temp[0] == 1 {\n        a();\n    } else if temp[0] == 2 {\n            b();\n        } else if temp[0] == 3 {\n                c();\n            }\n}\n";
+    let none = BTreeSet::new();
+    assert!(match_spellings(joined, &none).is_empty());
+    let formatted = crate::v2::fmt::format_v2_source(joined).unwrap();
+    let chains = match_spellings(&formatted, &none);
+    assert_eq!(chains.len(), 1, "{formatted}");
+    assert!(apply_rewrites(&formatted, &chains).contains("match temp[0] {"));
+}

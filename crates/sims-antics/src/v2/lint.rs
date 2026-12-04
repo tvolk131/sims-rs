@@ -96,8 +96,8 @@ pub(crate) use definite_init::{check_stmts_definite_init, first_unassigned_read}
 use directives::{Directives, stale_allows, unsuppressible_note};
 use engine::{data_flags, std_glob_fns};
 pub(crate) use entry::{
-    lint_v2_ast_only, lint_v2_engine_fields, lint_v2_no_byte_trials, lint_v2_random_values,
-    lint_v2_range_loops, lint_v2_raw_local_blocks, lint_v2_spellings,
+    lint_v2_ast_only, lint_v2_engine_fields, lint_v2_late_gated, lint_v2_no_byte_trials,
+    lint_v2_random_values, lint_v2_range_loops, lint_v2_raw_local_blocks, lint_v2_spellings,
 };
 pub use entry::{lint_v2_behavioral_idioms, lint_v2_paths, lint_v2_sources, pack_dir_of};
 use fields::{
