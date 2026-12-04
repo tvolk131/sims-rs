@@ -30,6 +30,18 @@ impl Lot {
         )
     }
 
+    /// Snaps the fine lot point `fine` to the nearest wall corner as 1.91's
+    /// Wall tool press does, in this lot's view rotation
+    /// ([`crate::snap_wall_corner_turned`]): the point is turned back to the
+    /// view, rounded there (`0x48b717`) and the corner turned to the lot,
+    /// clamped to `1..=size - 1`. `fine` is a lot point the renderer turned
+    /// from the view through `1024 - v`, as `sims-render`'s
+    /// `unproject_fine` and `unproject_terrain` give it.
+    pub fn snap_wall_corner(&self, fine: [i32; 2]) -> [i32; 2] {
+        let active = usize::try_from(self.world.size).unwrap_or(0);
+        crate::snap_wall_corner_turned(fine, active, self.view_rotation)
+    }
+
     /// Opens the Build Mode `"Wall Cursor"` (`0x00000439`, off-lot) with
     /// `data[0] = mode` (`0` = wall build, `1` = wall demolish, `2` = wallpaper,
     /// `3` = wall room-box), closing any previously active wall cursor first

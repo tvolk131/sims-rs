@@ -99,8 +99,9 @@ pub use build::{
     plan_water_edit, preview_floor_on_world, preview_pool_on_world, preview_roof_on_world,
     preview_terrain_on_world, preview_wall_on_world, preview_wallpaper_on_world,
     preview_water_on_world, roof_state, roof_state_with_base, room_wallpaper_faces,
-    snap_wall_corner, terrain_vertex_height, wall_cursor_fine, wall_line_segments, wall_press_at,
-    wall_room_box_segments, wall_segment_refund, wallpaper_cursor_facing, wallpaper_cursor_fine,
+    snap_wall_corner, snap_wall_corner_in_view, snap_wall_corner_turned, terrain_vertex_height,
+    wall_cursor_fine, wall_line_segments, wall_press_at, wall_room_box_segments,
+    wall_segment_refund, wallpaper_cursor_facing, wallpaper_cursor_fine,
 };
 pub use buy::{
     BuyActionKind, BuyCursor, BuyPlacement, BuyPurchase, BuyRefusal, COMEANDSEE_GUID,

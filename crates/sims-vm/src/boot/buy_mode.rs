@@ -421,9 +421,9 @@ impl Lot {
     /// cursor in the shared world, and sends the sale as
     /// `BuyBuildEdit::SellObject` instead.
     ///
-    /// The catalog's doors and windows are multi-tile groups, whose cursor
-    /// (`0x463050`) is not armed by the port yet, so today the held door
-    /// or window is one picked up from a wall ([`Lot::buy_pick_up`]).
+    /// The held door or window is either one picked up from a wall
+    /// ([`Lot::buy_pick_up`]) or a catalog one armed by
+    /// [`Lot::buy_start_from`], whose tiles are portal tiles (`0x463050`).
     pub fn buy_sell_wall_object(
         &mut self,
         cursor: &mut BuyCursor,

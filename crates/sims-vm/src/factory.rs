@@ -265,8 +265,16 @@ impl<'a> Machine<'a, '_> {
     /// byte, unsigned, and word 56 ([`word::LEVEL`]), signed. The offset
     /// stays 0 until the group's reset works it out (0x422a3b).
     ///
-    /// A tile whose definition is a cursor's (type 8, 0x463050 from
-    /// 0x44099b) fails.
+    /// A tile whose own definition is a door's or window's (type 8) is a
+    /// portal tile (0x44099b → 0x463050, the factory's choice at 0x440a91):
+    /// the same tile, then the route costs at +0x1ac start as an empty
+    /// list (0x463064..0x463071, here [`Object::portal`]) and the class's
+    /// table is 0x667480, whose put (0x4630d9), take-off (0x4634f2) and
+    /// place test (0x463314) the port follows by the group's type, and
+    /// whose load (0x463760) and old-version fix-up (0x4640ea) read and
+    /// mend that list and the walls. Its post-constructor (0x4630d4) is
+    /// the tile's (0x422872), and its other two own entries (0x4640c7,
+    /// 0x463f4c) only draw.
     pub(crate) fn construct_tile(
         &mut self,
         guid: u32,
@@ -323,12 +331,6 @@ impl<'a> Machine<'a, '_> {
             if words[word::GROUP] == 0 || words[word::SUB_INDEX] == -1 {
                 return Err(Trap::invalid(format!(
                     "0x{guid:08X} is not a tile of a multi-tile object"
-                )));
-            }
-            if words[word::TYPE] == 8 {
-                return Err(Trap::unsupported(format!(
-                    "a multi-tile object of type 8 (0x{guid:08X}): the group's cursor \
-                     constructor (0x463050, from 0x44099b) is not ported"
                 )));
             }
         } else {
@@ -428,7 +430,7 @@ impl<'a> Machine<'a, '_> {
                     parent: lead.map_or(0, |lead| lead as i16),
                 })
             }),
-            portal: None,
+            portal: (tile.is_some() && words[word::TYPE] == 8).then(Vec::new),
             person: person.then(|| Box::new(new_person())),
             // Countdown -1 and no flags.
             registry_word: Some(0xffff),

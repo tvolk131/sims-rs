@@ -12,6 +12,76 @@ pub fn snap_wall_corner(fine: [i32; 2], active: usize) -> [i32; 2] {
     [snap(fine[0]), snap(fine[1])]
 }
 
+/// The wall corner grid's size in each direction: 64 tiles have 65
+/// corners, 0 to 64, which is why a corner turns through `64 - c` and a
+/// tile through `63 - t` (`0x434f58`).
+const CORNER_SPAN: i32 = 64;
+
+/// The fine reflection a lot point is turned through to and from the view
+/// by the port's renderer (`sims-render`'s `Camera::rotate_fine` and
+/// `unproject_fine`, `1024 - v`). 1.91 never turns a fine point back to the
+/// lot for the Wall tool: it rounds the view point and turns the corner.
+const VIEW_FINE_SPAN: i32 = CORNER_SPAN * 16;
+
+/// Snaps fine *view* coordinates `[x, y]` at `rotation` (0 to 3, the
+/// scene's `+0x84`) to the nearest wall corner, and gives that corner in
+/// the lot, clamped to `1..=active - 1` as [`snap_wall_corner`] does.
+///
+/// This is the press's rounding as 1.91 does it (`0x48af6f` → `0x48b717`
+/// at `0x48aff6`): the point is still in the view, `y` is rounded and then
+/// `x`, each up by a tile when its fraction (`v * 0.0625 - (v >> 4)`,
+/// `0x667278` and `0x666578`) is at least one half, then `0x485f6d` keeps
+/// the tile's centre and the press takes `>> 4`. That corner is in the
+/// view, and the Wall tool turns it to the lot as a corner: at rotation 1
+/// the view corner `(x, y)` is the lot corner `(y, 64 - x)`, at 2 it is
+/// `(64 - x, 64 - y)` and at 3 `(64 - y, x)`.
+///
+/// Rounding the view point and rounding the lot point differ only on a
+/// half-tile tie (`v % 16 == 8`) on an axis the turn reflects, where the
+/// lot point's fraction is `16 - 8`: the view rounds that tie up, which is
+/// down in the lot. [`snap_wall_corner`] rounds the lot point, so it is
+/// this function only at rotation 0.
+pub fn snap_wall_corner_in_view(view_fine: [i32; 2], active: usize, rotation: u8) -> [i32; 2] {
+    // Saturating, so a point far off the lot still clamps to its own
+    // edge rather than wrapping to the other one.
+    let round = |v: i32| -> i32 {
+        (if v.rem_euclid(16) >= 8 {
+            v.saturating_add(16)
+        } else {
+            v
+        }) >> 4
+    };
+    let [x, y] = [round(view_fine[0]), round(view_fine[1])];
+    let m = CORNER_SPAN;
+    let corner = match rotation & 3 {
+        1 => [y, m - x],
+        2 => [m - x, m - y],
+        3 => [m - y, x],
+        _ => [x, y],
+    };
+    let high = (active as i32 - 1).max(1);
+    corner.map(|c| c.clamp(1, high))
+}
+
+/// Snaps a fine *lot* point to the nearest wall corner as 1.91's press
+/// does in the view at `rotation` ([`snap_wall_corner_in_view`]). `fine`
+/// is a lot point the port's renderer turned from the view through
+/// `1024 - v` (`sims-render`'s `unproject_fine` and `unproject_terrain`),
+/// which this turns back exactly before rounding, so the tie-breaking is
+/// the view's. At rotation 0 this is [`snap_wall_corner`].
+pub fn snap_wall_corner_turned(fine: [i32; 2], active: usize, rotation: u8) -> [i32; 2] {
+    let m = VIEW_FINE_SPAN;
+    let [x, y] = fine;
+    let flip = |v: i32| m.saturating_sub(v);
+    let view = match rotation & 3 {
+        1 => [flip(y), x],
+        2 => [flip(x), flip(y)],
+        3 => [y, flip(x)],
+        _ => [x, y],
+    };
+    snap_wall_corner_in_view(view, active, rotation)
+}
+
 /// Native `"Wall Cursor"` fine position for the Wall Tool (`0x48b7cd`):
 /// `(corner_x * 16 + 1, corner_y * 16 + 1, level)`.
 pub fn wall_cursor_fine(corner: [i32; 2], level: u8) -> [i32; 3] {

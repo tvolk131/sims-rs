@@ -130,6 +130,70 @@ fn a_group_is_made_lead_first_from_its_catalog_master() {
     assert!(fx.world.objects.values().all(|o| o.guid != MASTER));
 }
 
+/// Sets definition word 9 (the type) of chunk `chunk` in `file` to `kind`.
+fn set_type(fx: &mut Fixture, file: usize, chunk: u16, kind: i16) {
+    let library = fx.program.libraries.get_mut(&file).unwrap();
+    library.definitions.get_mut(&chunk).unwrap()[9] = kind;
+}
+
+/// The factory picks a tile's class by the tile's own type (0x440a91):
+/// a type-8 tile is a portal tile (0x463050), the ordinary tile
+/// (0x4227b3) with its route costs at +0x1ac starting as an empty list,
+/// so it is made where 1.91 makes it and nothing else about it changes. A
+/// type-8 object outside a group still has no factory.
+#[test]
+fn a_door_or_window_tile_is_made_with_an_empty_route_cost_list() {
+    let made = |types: [i16; 4]| {
+        let mut fx = Fixture::new();
+        let file = group(&mut fx);
+        for (chunk, kind) in (128..).zip(types) {
+            set_type(&mut fx, file, chunk, kind);
+        }
+        assert_eq!(create(&mut fx, MASTER), Ok(3));
+        fx.world
+    };
+    let doors = made([8; 4]);
+    let plain = made([4; 4]);
+    for id in [3, 4, 5] {
+        assert_eq!(doors.objects[&id].portal, Some(Vec::new()), "tile {id}");
+        assert_eq!(plain.objects[&id].portal, None, "tile {id}");
+        // Everything else the factory writes is the same.
+        let mut door = doors.objects[&id].clone();
+        door.portal = None;
+        assert_eq!(
+            format!("{door:?}"),
+            format!("{:?}", plain.objects[&id]),
+            "tile {id}"
+        );
+    }
+    assert_eq!(doors.next_parts, plain.next_parts);
+    // Only the tile whose own type is 8 is a portal tile: the master's
+    // type does not decide it (chunks 128 master, 129 along, 130 lead,
+    // 131 across).
+    let mixed = made([4, 8, 4, 4]);
+    let portals: Vec<bool> = [3, 4, 5]
+        .map(|id| mixed.objects[&id].portal.is_some())
+        .to_vec();
+    assert_eq!(portals, [false, true, false]);
+    // A type-8 object in no group has no factory (0x440980..0x4409f4).
+    let mut fx = Fixture::new();
+    let file = group(&mut fx);
+    let words = fx
+        .program
+        .libraries
+        .get_mut(&file)
+        .unwrap()
+        .definitions
+        .get_mut(&129)
+        .unwrap();
+    words[9] = 8;
+    words[GROUP] = 0;
+    assert!(matches!(
+        create(&mut fx, ALONG).unwrap_err().trap.kind(),
+        sims_vm::TrapKind::Unsupported(_)
+    ));
+}
+
 #[test]
 fn only_a_catalog_master_with_a_lead_makes_a_group() {
     // A tile asked for on its own (0x440b90).
