@@ -36,6 +36,16 @@ items 14 and 15. The audit's address check proved that each address is cited som
 not that every quirk at it was ported. `sims-content` therefore stays until items 14 and 15
 are settled and every address in its rescan list (§3) has been checked.
 
+**`sims-app` removed December 4, 2026** (its last revision before removal was `d0e70592c`,
+byte-identical to `legacy-final`). #772 closed items 3 and 4 as specification and accounted
+for all 45 of its addresses ([ADR](decisions/20261204-legacy-sims-app-tutorial-kit-package-and-rescan-audit.md)).
+#774 closed the `sims-game` residuals of items 1 and 2
+([ADR](decisions/20261204-sims-game-wave11-host-caller-hooks.md)). #775 ported the last
+address still to mine, the font's line count `0x60b793`, and fixed the stale icon comment
+([ADR](decisions/20261204-sims-ui-portrait-atlas-cell-and-font-line-count.md)). Its section
+below is kept as written, apart from its status and its address row; read its paths with
+`git show legacy-final:crates/sims-app/<path>`.
+
 ## Method
 
 For every top-level module of every crate, the knowledge it holds was checked against the
@@ -77,7 +87,7 @@ knowledge.
 | sims-formats (leftovers) | 2.1k | **removed** | 0 | [sims-formats](#sims-formats-leftovers--removed) |
 | sims-runtime | 129k | **removed** | 0 | [sims-runtime](#sims-runtime--removed) |
 | sims-render | 55k | **removed** | 0 | [sims-render](#sims-render--removed) |
-| sims-app | 88k | stays | 5 (3 closed: 1, 2 and 5, with two small residuals; open: 3, 4) | [sims-app](#sims-app--stays) |
+| sims-app | 88k | **removed** | 0 | [sims-app](#sims-app--removed) |
 | sims-content | 98k | stays | 15 (13 ported or closed; open: 14, 15, plus the address rescan) | [sims-content](#sims-content--stays) |
 | sims-vm | 100k | stays | 2 (6 ported) | [sims-vm](#sims-vm--stays) |
 | sims-sim | 187k | stays | 20 entries: 1 open (4: done in `sims-vm`, caller open); 19 ported, closed or verified, some with residuals | [sims-sim](#sims-sim--stays) |
@@ -109,11 +119,11 @@ cited reason.
 4. ~~Dialog object picture (120×120 preview or 45×45 icon).~~ Closed by #674 from the disassembly (`0x436408..0x436533`): in icon mode 0, an object with a catalog item shows a 120×120 preview on navy (`Thumbnails::dialog_picture`, `crates/sims-ui/src/thumbnail/catalog.rs:144-197`), and a person the 45×45 portrait. The named icon `guid N` keeps the 45×45 catalog picture. Its person residual was closed by #750 (`0x436399..0x436403`, [ADR](decisions/20261203-sims-ui-preview-zoom-and-dialog-icon-residuals.md)): a person type takes its face from the interface's person table at 45×45, or no icon, and never the object picture.
 5. Small checks: ~~blit row-skip~~ (SPR2 already ported, as #670 verified; the `SPR#` depth path closed by #677), ~~the luminous sprite flag (`0x4`)~~ (already ported by #596, as #670 verified), and ~~the skinning-order test~~ (closed by #743, [ADR](decisions/20261203-sims-people-materials-wiggle-and-skinning.md): `blends_mix_the_transformed_vertices` and `the_end_weights_keep_or_replace` in `crates/sims-people/src/skin.rs`, with the order read from `0x599bf2` → `0x59a020`, `0x59a4e9`).
 
-**sims-app**
-1. ~~Tutorial highlight marker (`0x5de13f`, `TutHigh.bmp`, placed at `y = ty − 53`) [also sims-content #10].~~ Closed: #516 ported it (`sims_ui::tutorial`, `sims-game`'s `TutorialMarker`; [ADR](decisions/20261127-ui-hud-parity-polish.md), Decision 4), and #754 re-read it piece by piece against 1.91 ([ADR](decisions/20261203-sims-app-port-verdicts-tutorial-marker-and-anchored-dialogs.md)). The cell is a whole 167 ms (`0x5e9aef`), closed by #757 (`tutorial::FRAME_US` is `167_000`, [ADR](decisions/20261203-sims-ui-overhead-sound-kind-tutorial-167ms-anchored-layout.md)). Residual for `sims-game`: a visible marker moved to another control keeps its cell and timer (`0x5e9a83`), where `Game::place_tutorial_marker` restarts it.
-2. ~~Non-modal, anchored and large dialogs: dismiss box, hidden title for the tutorial controller, 1.2 aspect ratio, `BMP_` 5000–5024 picture icons.~~ Ported (#484): `sims_ui::dialog::Presentation` and the `MinimizeBox` dismiss box ([ADR](decisions/20261126-ui-buy-labels-family-export-dialog-presentation-currency.md)). The 40-second auto-answer timer was ported by #504 (`sims_ui::dialog_timer`, [ADR](decisions/20261126-non-modal-dialogs-catalog-text-coop-build-id.md)) and re-verified by #754 (`0x436c89`, 40000 ms; guard `0x436c76..0x436c84`). #754 also specifies the anchored dialog's anchor ([ADR](decisions/20261203-sims-app-port-verdicts-tutorial-marker-and-anchored-dialogs.md)): the tutorial icon's remembered rect (`0x4ff7fa`) or its window rect, with the dialog placed by mode 1 (`0x523d3e..0x523ee2`) at the anchor's corner in the quarter of the root it overlaps most, which is x = 799 − w, y = 1 at 800×600. #757 added that placement as `dialog::layout_with_anchor` and `anchored_origin` ([ADR](decisions/20261203-sims-ui-overhead-sound-kind-tutorial-167ms-anchored-layout.md)). Residual: `sims-game` still passes no anchor, which gives the icon's home; a later anchored dialog takes the icon's remembered rect in 1.91.
-3. Tutorial lesson table, for the tutorial port.
-4. Magic Starter Kit collection: offers, package attributes, and the contents GUIDs.
+**sims-app** (removed; all five items done)
+1. ~~Tutorial highlight marker (`0x5de13f`, `TutHigh.bmp`, placed at `y = ty − 53`) [also sims-content #10].~~ Closed: #516 ported it (`sims_ui::tutorial`, `sims-game`'s `TutorialMarker`; [ADR](decisions/20261127-ui-hud-parity-polish.md), Decision 4), and #754 re-read it piece by piece against 1.91 ([ADR](decisions/20261203-sims-app-port-verdicts-tutorial-marker-and-anchored-dialogs.md)). The cell is a whole 167 ms (`0x5e9aef`), closed by #757 (`tutorial::FRAME_US` is `167_000`, [ADR](decisions/20261203-sims-ui-overhead-sound-kind-tutorial-167ms-anchored-layout.md)). Its `sims-game` residual, that a visible marker moved to another control keeps its cell and timer (`0x5e9a83`), was closed by #774 ([ADR](decisions/20261204-sims-game-wave11-host-caller-hooks.md)).
+2. ~~Non-modal, anchored and large dialogs: dismiss box, hidden title for the tutorial controller, 1.2 aspect ratio, `BMP_` 5000–5024 picture icons.~~ Ported (#484): `sims_ui::dialog::Presentation` and the `MinimizeBox` dismiss box ([ADR](decisions/20261126-ui-buy-labels-family-export-dialog-presentation-currency.md)). The 40-second auto-answer timer was ported by #504 (`sims_ui::dialog_timer`, [ADR](decisions/20261126-non-modal-dialogs-catalog-text-coop-build-id.md)) and re-verified by #754 (`0x436c89`, 40000 ms; guard `0x436c76..0x436c84`). #754 also specifies the anchored dialog's anchor ([ADR](decisions/20261203-sims-app-port-verdicts-tutorial-marker-and-anchored-dialogs.md)): the tutorial icon's remembered rect (`0x4ff7fa`) or its window rect, with the dialog placed by mode 1 (`0x523d3e..0x523ee2`) at the anchor's corner in the quarter of the root it overlaps most, which is x = 799 − w, y = 1 at 800×600. #757 added that placement as `dialog::layout_with_anchor` and `anchored_origin` ([ADR](decisions/20261203-sims-ui-overhead-sound-kind-tutorial-167ms-anchored-layout.md)). Its residual, that `sims-game` passed no anchor, was closed by #774: the host now passes the icon's remembered rect (`0x4ff7fa`), set at close or answer and emptied on signals 0x107 and 0xf6 ([ADR](decisions/20261204-sims-game-wave11-host-caller-hooks.md)).
+3. ~~Tutorial lesson table, for the tutorial port.~~ Closed as specification by #772 ([ADR](decisions/20261204-legacy-sims-app-tutorial-kit-package-and-rescan-audit.md) §1): the lessons, their order, control targets and conditions are verified against 1.91 and the installed content. They are content script that the ported VM runs, so nothing is copied out of legacy. The native work the tutorial still needs (the interface wait protocol `0x4764fe`/`0x476860`, the writer of global 2, the counters for wait modes 6 and 7) is recorded there from the 1.91 image, with owners in `sims-vm` and `sims-game` (§4, items 1 to 4); none of it needs the legacy crate.
+4. ~~Kit-package collection: offers, package attributes, and the contents GUIDs.~~ Closed as specification by #772 (§2): the offers (TTAB 129), attributes, collection routines and all twelve GUIDs are verified against the installed content. The token predicate `0x4eb072` and command case 98 of `0x4f8815` are recorded there (§4, items 5 and 6) for `sims-ui`/`sims-vm` and `sims-game`.
 5. ~~Downgrade or port the two remaining PORT verdicts: `owned_worker.rs` and `bin/inspector.rs`.~~ Settled by #754 ([ADR](decisions/20261203-sims-app-port-verdicts-tutorial-marker-and-anchored-dialogs.md)): both are SUPERSEDED in `docs/salvage-audit.md`, `owned_worker.rs` by `Game::advance`, `LotCache` and `autosave_worker`, and `bin/inspector.rs` by `sims-cli`, `sims-antics` and the viewers.
 
 **sims-content**
@@ -126,7 +136,7 @@ cited reason.
 7. ~~Object graphic selection.~~ Closed. In the lot renderer, #670 picks the DGRP view by direction bitmask, takes `SPR#` before `SPR2` and reads the group interval as signed 16-bit words; a graphic out of range already drew nothing there. In the preview, #674 wraps to graphic 0 (`0x438954`) and takes `SPR#` first ([ADR](decisions/20261202-ui-preview-thumbnail-dialog-picture-parity.md)). See §3 item 7.
 8. ~~Notification text colours (`0x4ff31a`).~~ Already ported, as #670 verified. The sound kind (yellow on black, `0x4d3516`) is done in `sims-vm` by #751 ([ADR](decisions/20261203-sims-vm-go-here-and-floating-text-audit.md)): the tick plays its sound and emits `UiEffectEvent::Overhead`. The third style was closed by #757 ([ADR](decisions/20261203-sims-ui-overhead-sound-kind-tutorial-167ms-anchored-layout.md)): `Overhead::of` shows `−10000 − v` for −20000 to −10001 in `SOUND_INK` on black. The original passes RGB `(0xff, 0xcb, 0x17)`; the port packs it to 5-6-5 as it does the other inks, so `SOUND_INK` is `rgb565(0xfe42)`, which widens to `(0xff, 0xcb, 0x10)` [also sims-sim #9].
 9. ~~Numbered catalog open order (`Clothes.bcf` before `_17_Clothes.bcf`).~~ Closed by #670: `numbered_source` in `crates/sims-content/src/import_wardrobe.rs:899-912`.
-10. ~~Tutorial highlight cell (low) [also sims-app #1].~~ Closed with sims-app item 1 (#516, #754): bitmap 4980, three cells, sequence 0, 1, 2, 1. The 167 ms cell was closed by #757; the kept phase stays open, as there.
+10. ~~Tutorial highlight cell (low) [also sims-app #1].~~ Closed with sims-app item 1 (#516, #754): bitmap 4980, three cells, sequence 0, 1, 2, 1. The 167 ms cell was closed by #757 and the kept phase by #774 ([ADR](decisions/20261204-sims-game-wave11-host-caller-hooks.md)).
 11. ~~Skinning FPU control word (note).~~ Closed by #753 ([ADR](decisions/20261203-sims-people-rel-portrait-fpu-and-render-zoom.md)): no `fldcw` sits in the skinning code; the game installs `0x007f` (`0x4fad5c`) and keeps it, so skinning is plain `f32`. The legacy `0x037f` is not what 1.91 runs.
 12. ~~Resize deletion condition (`0x442866`, note).~~ Closed by #756 ([ADR](decisions/20261203-sims-vm-resize-frame-strings-and-body-scale.md)): `resize_deletes` and `Interpreter::resize_walk` (`crates/sims-vm/src/load.rs`). Occupied and growing resizes are still refused, not performed.
 13. ~~Re-express the `tests/frame_strings.rs` test.~~ Closed by #756: `crates/sims-vm/tests/interpreter/frame_strings.rs`. It corrects the legacy rule: Run Tree By Name from a semi-global or global tree reads the code owner's semi-global file, not its private file.
@@ -244,8 +254,8 @@ Nothing is left to mine. Legacy crates that name `sims-formats` in their `Cargo.
 `crates/sims-vm/tests/integration/fuzz.rs`), and the `fixture_replay` comparator's invariants
 and `first_difference` contract are recorded in the ADR. The files are byte-identical at
 `legacy-final`, so `legacy/crates/sims-runtime/<path>` is read with
-`git show legacy-final:crates/sims-runtime/<path>`. Legacy `sims-app` still names the crate in
-its `Cargo.toml` and sources; it is not built.
+`git show legacy-final:crates/sims-runtime/<path>`. Legacy `sims-app` named the crate in its
+`Cargo.toml` and sources until it too was removed (2026-12-04); it was never built.
 
 The audit below is kept as it was written, apart from the status of the two ported items.
 
@@ -317,8 +327,8 @@ mosaic (#486), the smooth-zoom and high-DPI design (written into #753's ADR, not
 preview fitting edges (#674, #750), the dialog object picture (#674, #750) and the small
 checks (#596, #670, #677, #743). The files are byte-identical at `legacy-final`, so a
 path in the crate's old tree under `legacy/crates/`, and every bare `src/…` or `tests/…`
-path below, is read with `git show legacy-final:crates/sims-render/<path>`. Legacy `sims-app` still names the
-crate in its `Cargo.toml` and sources; it is not built.
+path below, is read with `git show legacy-final:crates/sims-render/<path>`. Legacy `sims-app` named the
+crate in its `Cargo.toml` and sources until it too was removed (2026-12-04); it was never built.
 
 The audit below is kept as it was written, apart from the status of its items.
 
@@ -511,11 +521,25 @@ Address sweep:
   `sims-render`, `sims-ui`, two ADRs, this audit and the roadmap) now cite
   `legacy-final:crates/sims-render/...`.
 
-## sims-app — stays
+## sims-app — removed
+
+**Verdict: DELETE-SAFE (removed 2026-12-04).** All five backlog items are done: the
+tutorial highlight marker (#516, #754, #757; residual #774), the non-modal, anchored and
+large dialogs (#484, #504, #754, #757; residual #774), the tutorial lesson table and the
+kit-package collection (closed as specification by #772), and the two PORT verdicts (#754).
+#772's rescan accounts for all 45 addresses, and #775 ported the one still to mine
+(`0x60b793`). The knowledge #772 found unported (its §4) is recorded from the 1.91 image
+with owners and needs nothing from this crate. The files are byte-identical at
+`legacy-final`, so a path in the crate's old tree under `legacy/crates/`, and every bare
+`src/…` or `original_viewer/…` path below, is read with
+`git show legacy-final:crates/sims-app/<path>`.
+
+The audit below is kept as it was written, apart from the status of its items and the
+address row.
 
 Audited at `36fdb157` (worktree off origin/main). Read-only; no builds run.
 
-### 1. Verdict: STAYS
+### 1. Verdict: **REMOVED** (all five items are done)
 
 Most of what the crate knows has been ported, and in most places the new code goes further than the legacy code did:
 - The HUD cluster, strip, options-strip and catalog resource IDs and coordinates: every legacy HUD ID is present in `crates/sims-ui`.
@@ -527,9 +551,9 @@ Most of what the crate knows has been ported, and in most places the new code go
 - Sell and Undo lifetimes.
 - Saves (now REDB).
 
-Four pieces of original-game presentation and behavior are still unported, and nothing else in the repo records them:
-1. The tutorial highlight marker's sprite and the `0x5de13f` placement formula. *Closed*: ported by #516 and re-read by #754, with two residuals (backlog 1).
-2. How non-modal, anchored and "large" message dialogs are presented. *Ported* (#484): `sims_ui::dialog::Presentation` and the dismiss box. The 40-second auto-answer timer was ported by #504 and re-verified by #754, and #754 specifies the anchored placement, with one residual: the anchor rect and the 1 px placement (backlog 2).
+When this audit was written, four pieces of original-game presentation and behavior were unported and recorded nowhere else in the repo. All four are now closed: items 1 and 2 are ported (their last residuals by #774), and #772 records items 3 and 4, including their GUIDs, as specification:
+1. The tutorial highlight marker's sprite and the `0x5de13f` placement formula. *Closed*: ported by #516 and re-read by #754; its residuals were closed by #757 and #774 (backlog 1).
+2. How non-modal, anchored and "large" message dialogs are presented. *Ported* (#484): `sims_ui::dialog::Presentation` and the dismiss box. The 40-second auto-answer timer was ported by #504 and re-verified by #754, and #754 specifies the anchored placement, with one residual, the anchor rect and the 1 px placement, closed by #757 and #774 (backlog 2).
 3. The tutorial lesson table: the order of lessons and what triggers each one. The tutorial itself is "not ported yet".
 4. The Magic Starter Kit collection table, including GUIDs that appear nowhere in `crates/` or `docs/`.
 
@@ -551,9 +575,9 @@ Everything else is one of:
 | `src/tutorial_dialog.rs` | Message-box skin (PopupInfoTiles 3008 9-slice, WinBtn 65×33) and line fit 60b620 | ported | `crates/sims-ui/src/dialog.rs:41-60`; `font.rs:204-260` |
 | `src/tutorial_dialog.rs` | Width search 523fe3/524257 and the exclusion-band rounding 5351cc/534fe5 | ported | `dialog.rs:1410-1660` |
 | `src/tutorial_dialog.rs` | Non-modal dismiss widget, `large` aspect target 1.2, picture-dialog extent, text colour | ported (#484); the 40-second timer too (#504, re-verified by #754) | `crates/sims-ui/src/dialog.rs` (`Presentation`, `MinimizeBox`); `sims_ui::dialog_timer`; see backlog 2 |
-| `src/tutorial_highlight.rs` (+ `original_viewer.rs:4447`, `ui_publication/view.rs:600-630`) | 0x5de13f marker origin; TutHigh 50 px frame; target table | ported (#516), re-read by #754; the target table is superseded by lookup of any laid-out control by id | `sims_ui::tutorial`; `sims-game`'s `TutorialMarker`, `marker_target_rect`. The 167 ms cell was closed by #757; residual: the kept phase. See backlog 1 |
+| `src/tutorial_highlight.rs` (+ `original_viewer.rs:4447`, `ui_publication/view.rs:600-630`) | 0x5de13f marker origin; TutHigh 50 px frame; target table | ported (#516), re-read by #754; the target table is superseded by lookup of any laid-out control by id | `sims_ui::tutorial`; `sims-game`'s `TutorialMarker`, `marker_target_rect`. The 167 ms cell was closed by #757 and the kept phase by #774. See backlog 1 |
 | `src/dialog_view.rs` | HUD bitmap loading, cell counts and magenta key | ported | `crates/sims-ui/src/art.rs` |
-| `src/dialog_view.rs` | Placement of tutorial/anchored dialogs (observed top-right) and non-modal dialogs | specified by #754 (mode 1, `0x523d3e..0x523ee2`); the port's anchor input is open | see backlog 2 |
+| `src/dialog_view.rs` | Placement of tutorial/anchored dialogs (observed top-right) and non-modal dialogs | specified by #754 (mode 1, `0x523d3e..0x523ee2`); the port's anchor input was wired by #774 | see backlog 2 |
 | `src/support.rs` | Atomic temp+fsync+rename, output guard, letterbox `scene_cursor`, iced shader bridge, headless iced render, menu `entries` | superseded / dropped | Saves: REDB `crates/sims-game/src/autosave_worker.rs`, `docs/decisions/20261121-redb-migrations-and-autosave.md`. Pick: `crates/sims-game/src/main.rs` `canvas_point` (tested), `crates/sims-game/src/pick.rs`. Shader bridge is iced-only (salvage-audit: framework → winit+wgpu) |
 | `src/original_viewer/owned_worker.rs` | Single-owner worker with capacity-1 channel and immutable publication | **SUPERSEDED** (#754): architecture only, no game knowledge; sims-game runs the sim on the main thread (`Game::advance`, `LotCache`, `autosave_worker`) | `docs/salvage-audit.md` App section; backlog 5 |
 | `src/bin/inspector.rs` | iced asset browser (sprite preview, interactions, behaviors, chunks) | **SUPERSEDED** (#754): dev tool, no game knowledge; `sims-cli`, `sims-antics` and the viewers cover it | `docs/salvage-audit.md` App section; backlog 5 |
@@ -569,18 +593,18 @@ Everything else is one of:
 | `scenarios/*.json` | Fuzzer configs (seed, limits, compare_fork, cold_restore_at) | dropped | Configs only, no game behavior. The fork and cold-restore idea is tracked under the `sims-runtime` fuzzer PORT (salvage-audit:216) |
 | `src/original_viewer_*_tests.rs`, `original_hud_*_tests.rs`, `original_viewer/{tests,dialog_tests,visual_tests,pool_tests,appearance_tests,career_appearance_tests,dynamic_menu_tests}.rs` | Private-asset `#[ignore]` tests | not minable / ported | Mood-gauge corpus (890 + 144 cases) needs absent `tests/fixtures/hud-mood-gauge.json`; geometry ported. Sale test 48bce9/4933dc: `crates/sims-vm/src/buy.rs:1906-2110`, `crates/sims-game/tests/goth.rs:6080`. Outfit 590ca9/590cb8/58a178: `crates/sims-vm/src/outfits.rs` |
 | `original_viewer_property_tests.rs` (36 public), `loaded_input_tests.rs` (20 public), `sha2_backend_tests.rs` (6 public), exploration `service_capture` / `host_journey` / `go_here` public tests | Proofs of frozen-surface and fresh-layout native call graphs, input-file identity, sha2 backend, harness invariants | dropped | vision.md non-goals (resumable copies of native call graphs, native mirroring). The room recount/light behavior they touch is covered by `crates/sims-vm/tests/integration/resize.rs` and roadmap step 22 |
-| Address scan | the uncited-address list = 0x677180 (CPython ABI in `native/window_owned_child_python.c`). Bare-hex scan: 48bce9, 4ea6a6, 4efabc, 5137e2, 5160f0, 590ca9, 599469, 607d9e, 60b793, 4ce390, 4d1901 not cited in crates/docs | all covered by the rows above | 5de13f is cited in crates but its behavior is unported (backlog 1). The rest are call-site citations of ported behavior. 60b793 (zero-width line count = 1) is a trivial edge case |
+| Address scan | Superseded by #772's full rescan: 45 distinct addresses ([ADR](decisions/20261204-legacy-sims-app-tutorial-kit-package-and-rescan-audit.md) §3). It adds 0x5139dc, 0x589d47, 0x58dc72, 0x60b620, 0x44123f, 0x4256f4 and 0x46d9d6, which this row's list missed (all ported) | all accounted for | Corrections from #772 §3.4: 0x677180 is the font class's vtable (stored by the constructor at 0x60b06a), not CPython ABI, and `native/window_owned_child_python.c` does not contain it; it is dropped as not code. 0x5de13f's behaviour is ported (#516, re-read by #754, `crates/sims-ui/src/tutorial.rs`). 0x60b793 is the font's line count (vtable slot `+0x64`), called by dialog layout at 0x5352e0, not a trivial edge case; #775 ported its zero-width rule (`crates/sims-ui/src/font.rs`). Two are only partly ported: 0x4764fe (global 12 only) and 0x4d1901 (its wait-check half); the rest of that work is the interface wait protocol, #772 §4 item 1. The rest are call-site citations of ported behavior |
 
 ### 3. Still to mine (backlog)
 
-1. **Tutorial highlight marker (0x5de13f).** *Closed*: ported by #516 ([ADR](decisions/20261127-ui-hud-parity-polish.md), Decision 4) and re-read by #754 ([ADR](decisions/20261203-sims-app-port-verdicts-tutorial-marker-and-anchored-dialogs.md)). The 167 ms cell (`0x5e9aef`) was closed by #757 ([ADR](decisions/20261203-sims-ui-overhead-sound-kind-tutorial-167ms-anchored-layout.md)). Residual: the kept phase of a moved, visible marker (`0x5e9a83`).
+1. **Tutorial highlight marker (0x5de13f).** *Closed*: ported by #516 ([ADR](decisions/20261127-ui-hud-parity-polish.md), Decision 4) and re-read by #754 ([ADR](decisions/20261203-sims-app-port-verdicts-tutorial-marker-and-anchored-dialogs.md)). The 167 ms cell (`0x5e9aef`) was closed by #757 ([ADR](decisions/20261203-sims-ui-overhead-sound-kind-tutorial-167ms-anchored-layout.md)). The kept phase of a moved, visible marker (`0x5e9a83`) was closed by #774 ([ADR](decisions/20261204-sims-game-wave11-host-caller-hooks.md)).
    - **Sprite:** `CPanel/TutHigh.bmp`, a 150×50 atlas holding three 50×50 frames with a magenta key. The sprite loader is in `legacy/crates/sims-content/src/dialog.rs:11-36`.
-   - **Placement:** `x = target.x + (target_w − 50)/2`, `y = target.y − 3 − 50` (`legacy/crates/sims-app/src/tutorial_highlight.rs:5-16`).
+   - **Placement:** `x = target.x + (target_w − 50)/2`, `y = target.y − 3 − 50` (`legacy-final:crates/sims-app/src/tutorial_highlight.rs:5-16`).
    - **Synthetic check:** the ZoomIn button at (26,522), 27×27, gives the marker origin (15,469) and the red-mask rectangle [26,474,53,504].
    - **Target table:** `ui_publication/view.rs:604-616`, which includes 4500 for the needs panel.
    - **Destination:** `sims-ui` hud (highlight item) and `sims-game::draw_ui_effect_highlights`, replacing the placeholder outline.
 
-2. **Non-modal, anchored and large message-dialog presentation** (`tutorial_dialog.rs:87-106,284-395,511-545`; `dialog_view.rs:463-500`; also `legacy/crates/sims-vm/src/dialog/presentation.rs`). *Ported* (#484) into `sims_ui::dialog::Presentation` and the dismiss box, including `presentation.rs`'s `capture` and `choose_width` with the 1.2 target ([ADR](decisions/20261126-ui-buy-labels-family-export-dialog-presentation-currency.md)). The 40-second auto-answer timer (`widget_setting`) was ported by #504 and re-verified by #754 (`0x436c89`). #754 also specifies the anchored placement ([ADR](decisions/20261203-sims-app-port-verdicts-tutorial-marker-and-anchored-dialogs.md), Decision 4); #757 added it as `dialog::layout_with_anchor` (x = 799 − w, y = 1 at 800×600, where the port had 800 − w, 0). Still open: `sims-game` passes no anchor, so a later anchored dialog is not placed by the icon's remembered rect. The legacy reading:
+2. **Non-modal, anchored and large message-dialog presentation** (`tutorial_dialog.rs:87-106,284-395,511-545`; `dialog_view.rs:463-500`; also `legacy/crates/sims-vm/src/dialog/presentation.rs`). *Ported* (#484) into `sims_ui::dialog::Presentation` and the dismiss box, including `presentation.rs`'s `capture` and `choose_width` with the 1.2 target ([ADR](decisions/20261126-ui-buy-labels-family-export-dialog-presentation-currency.md)). The 40-second auto-answer timer (`widget_setting`) was ported by #504 and re-verified by #754 (`0x436c89`). #754 also specifies the anchored placement ([ADR](decisions/20261203-sims-app-port-verdicts-tutorial-marker-and-anchored-dialogs.md), Decision 4); #757 added it as `dialog::layout_with_anchor` (x = 799 − w, y = 1 at 800×600, where the port had 800 − w, 0). #774 closed the last residual: `sims-game` now passes the icon's remembered rect as the anchor ([ADR](decisions/20261204-sims-game-wave11-host-caller-hooks.md)). The legacy reading:
    - **Dismiss widget:** a non-modal dialog shows a `Shared/Sys/MinimizeBox.bmp` widget (48×11, four 12×11 cells) at (w−bw−5, 5) instead of the bottom button.
    - **Modal extent:** `inset + body + 18 + 33 + 9 + 12`.
    - **Placement:** anchored dialogs (caller == owner) sit at the top right.

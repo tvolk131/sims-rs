@@ -20,7 +20,7 @@ Neither file holds a game rule, a format detail or an address that the
 ported crates lack. Neither contains a hex constant, and neither has any
 logic beyond plumbing and display.
 
-- `legacy/crates/sims-app/src/original_viewer/owned_worker.rs` is a
+- `legacy-final:crates/sims-app/src/original_viewer/owned_worker.rs` is a
   generic single-owner worker: one thread owns a mutable value, a
   capacity-one channel feeds it work, and the last immutable publication
   stays readable while an update runs. Its only imports are `std::sync`,
@@ -33,7 +33,7 @@ logic beyond plumbing and display.
   - Nothing in the port needs a second owner thread. A future
     render-thread split would start from the fixed-timestep plan in
     `docs/salvage-audit.md` ("Framework"), not from this worker.
-- `legacy/crates/sims-app/src/bin/inspector.rs` is an iced asset browser.
+- `legacy-final:crates/sims-app/src/bin/inspector.rs` is an iced asset browser.
   It lists a cabinet's resources, previews sprites by channel and scale, and
   shows an object's interaction table, behaviour trees and raw chunks. It
   holds no knowledge of its own: every read goes through `sims_content` and

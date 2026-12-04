@@ -4,9 +4,10 @@ A read-only audit of every crate, graded against `docs/vision.md`. Its purpose
 is to decide what carries into the re-founded workspace. Paths refer to the
 `integration/playable-alpha-20261113` branch.
 
-**Status (December 3, 2026):** `sims-kernel`, `sims-fixtures` and `sims-tools`
+**Status (December 4, 2026):** `sims-kernel`, `sims-fixtures` and `sims-tools`
 (November 23), the `sims-formats` leftovers (November 24), `sims-runtime`
-(November 25) and `sims-render` (December 3) have been mined and removed. They are
+(November 25), `sims-render` (December 3) and `sims-app` (December 4) have been
+mined and removed. They are
 still readable at the `legacy-final` tag. Every other crate stays until its backlog in
 `docs/legacy-mining-audit.md` is empty. See
 `docs/decisions/20261123-legacy-crate-by-crate-cleanup.md`. Paths below are
@@ -37,7 +38,7 @@ on private fixtures.
 | sims-render | 55k (15k src) | ~10% | ~12% | Port the scene/GPU core; leave the device and dialog layers. **Removed 2026-12-03** |
 | sims-content | 98k | ~6% | ~30% | New crate; port the index, GUID scan, save import and linker |
 | sims-runtime | 129k | ~2% | ~12–15% | Leave behind; port the exploration fuzzer. **Removed 2026-11-25** |
-| sims-app | 88k | ~2% | ~9% | Leave behind; mine the HUD layout tables |
+| sims-app | 88k | ~2% | ~9% | Leave behind; mine the HUD layout tables. **Removed 2026-12-04** |
 | sims-kernel | 5.5k | 0 | 0 | DROP (Win32 mutex/event emulation). **Removed 2026-11-23** |
 | sims-fixtures | 6.8k | 0 | design only | DROP (evidence store). **Removed 2026-11-23** |
 | sims-tools | 0.9k | 0 | small | Rebuild as a thin CLI (done: `sims-cli`, `sims-antics lift`). **Removed 2026-11-23** |
@@ -68,7 +69,7 @@ on private fixtures.
    - `World` holds `camera_rotation`, `image_cache`, `ui_owner`, `refresh`
      draw state, sound and effect queues, and indicator queues.
    - Objects carry `native_flags`, `native_tree_error` and similar fields.
-   - The UI drains sim queues (`sims-app/src/original_viewer.rs:1729`).
+   - The UI drains sim queues (`legacy-final:crates/sims-app/src/original_viewer.rs:1729`).
 3. **Scripts read the camera.** The tile-depth primitive
    (`sims-vm/src/person.rs:685`), Generic Sims Call 12, Look Towards and Find
    Location all read `world.camera_rotation`. The app writes it directly
@@ -234,7 +235,7 @@ What to bring from the old crate:
   (30k).
 
 ### App
-`sims-app`:
+`sims-app` (removed 2026-12-04; read it at `legacy-final:crates/sims-app/`):
 - **PORT:** the `support.rs` shader bridge and pick math.
 - **SUPERSEDED** (`decisions/20261203-sims-app-port-verdicts-tutorial-marker-and-anchored-dialogs.md`
   Decision 1; neither file holds game knowledge):

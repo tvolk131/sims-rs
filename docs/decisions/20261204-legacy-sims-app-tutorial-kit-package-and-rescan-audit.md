@@ -3,7 +3,7 @@
 *Decided 2026-12-04.*
 
 - **Status:** Accepted (read-only audit; no code changes)
-- **Scope:** `legacy/crates/sims-app` only. Nothing in `crates/`, `legacy/`,
+- **Scope:** `legacy-final:crates/sims-app` only. Nothing in `crates/`, `legacy/`,
   `docs/legacy-mining-audit.md` or `docs/roadmap.md` is changed here.
 - **Follows:** `docs/legacy-mining-audit.md`, the `sims-app — stays`
   section, backlog items 3 (tutorial lesson table) and 4 (kit-package
@@ -50,8 +50,8 @@ Notation:
 ### 1.1 Where it lives
 
 Legacy: `startup_play/host_journey/tutorial_camera.rs` and
-`tutorial_camera/go_here.rs`, under
-`legacy/crates/sims-app/src/original_viewer/exploration/`.
+`startup_play/host_journey/tutorial_camera/go_here.rs`, under
+`legacy-final:crates/sims-app/src/original_viewer/exploration/`.
 
 Content: the tutorial controller object (OBJD 16807, GUID `0xc3249a1d`)
 in `GameData/Objects/Objects.far`. Its dialog strings are `STR# 301`, and
@@ -471,9 +471,9 @@ The other ten GUIDs, the package's attributes and the collection order
 are content-side facts. They are verified against the installed files
 above, not against the executable. The ported VM runs them as script.
 
-## 3. Full bare-address rescan of `legacy/crates/sims-app`
+## 3. Full bare-address rescan of `legacy-final:crates/sims-app`
 
-The scan covers all of `legacy/crates/sims-app` and cross-checks against
+The scan covers all of `legacy-final:crates/sims-app` and cross-checks against
 `crates/` and `docs/` at `7d356576b`. It matches every 6-hex-digit token
 `[4-6][0-9a-f]{5}`, whether it carries a `0x` or `0x00` prefix or none,
 with no digit before it and no hex digit after it.
@@ -633,7 +633,7 @@ Two things legacy holds are **deliberately dropped**:
 
 - **Items 3 and 4 close as specification.** The lesson and collection
   tables above are the 1.91-verified record. Nothing needs to be copied
-  out of `legacy/crates/sims-app` for them, because both are content
+  out of `legacy-final:crates/sims-app` for them, because both are content
   script that the ported VM runs.
 - **The tutorial will not progress past L1 in the port until §4 #2
   lands, nor past L3 until #1 does.** Both are now recorded with addresses

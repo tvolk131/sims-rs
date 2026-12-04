@@ -119,6 +119,14 @@ as validation of those examples or of every private-feature configuration.
 
 ## Installed-asset diagnostics
 
+This section describes diagnostics of the retired legacy `sims-app` crate
+(removed 2026-12-04). It is read at the `legacy-final` tag: the `sims-room`
+binary at `legacy-final:crates/sims-app/src/bin/room.rs`, and the tests it
+names under
+`legacy-final:crates/sims-app/src/original_viewer/exploration/startup_play/`.
+They are not in the workspace, so the `-p sims-app` commands below no longer
+run. The other commands are unchanged.
+
 The ignored Mystery Man package test drives the headless application's
 production input handlers. It observes the original delivery NPC and a newly
 created `MagicStarterKit.iff`, then selects that package's real **Open** offer.
@@ -302,6 +310,11 @@ build and starting input, and report presentation differences separately.
 Every checkpoint and raw report remains private under the output rules above.
 
 ## Native window observations
+
+This section describes the retired legacy `sims-app` crate (removed
+2026-12-04). Its window-session recorder is read at
+`legacy-final:crates/sims-app/src/window_session.rs`; `sims-room` is not in
+the workspace.
 
 `sims-room --original <house> --window-session-output <new-cache-directory>`
 records production native-window input receipts, immutable application

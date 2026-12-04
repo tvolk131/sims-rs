@@ -374,7 +374,7 @@ part of it worth keeping, and decides how the port would build it.
   (`lib.rs:578-588`). The grass texture is at most 4096 wide
   (`grass.rs:52`). Picking is in scene pixels; "the client handles
   viewport letterboxing and DPI" (`lib.rs:490`).
-- **The legacy client** (`legacy/crates/sims-app/src/support.rs:62-110`):
+- **The legacy client** (`legacy-final:crates/sims-app/src/support.rs:62-110`):
   - It fits the scene into the widget's logical bounds by aspect,
     `fit = min(bounds.w / scene.w, bounds.h / scene.h)`, and centres it.
   - It multiplies that rectangle by the DPI factor for the GPU viewport.

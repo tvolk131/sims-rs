@@ -19,7 +19,7 @@ pub const NEEDS: [(&str, usize); 8] = [
 /// The mood gauge's bars (0x51b366): the mood, rounded, becomes -5 to 5
 /// bars, green rising from the middle or red falling from it. The scale
 /// is the original's float constant (0x3d6028c2, about 0.0547), read by
-/// the old prototype (legacy/crates/sims-app/src/original_hud.rs).
+/// the old prototype (legacy-final:crates/sims-app/src/original_hud.rs).
 pub(super) fn mood_bars(items: &mut Vec<Item>, gadget: Rect, mood: f32) {
     let Some(n) = mood_segments(mood) else {
         return;

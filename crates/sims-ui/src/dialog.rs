@@ -94,7 +94,7 @@ pub const GENERIC_FRAME: i32 = 22;
 pub const ICON_STUB: i32 = 4992;
 /// The dismiss box a non-modal dialog shows in place of its buttons
 /// (`MinimizeBox.bmp`, 48×11: four 12×11 cells, normal, selected, hover,
-/// disabled, as [`BUTTON`]'s; legacy/crates/sims-app/src/tutorial_dialog.rs).
+/// disabled, as [`BUTTON`]'s; legacy-final:crates/sims-app/src/tutorial_dialog.rs).
 pub const DISMISS: i32 = 31;
 /// The dismiss box's size and how far in from the dialog's top right
 /// corner it sits (the old prototype's `Card::layout`).

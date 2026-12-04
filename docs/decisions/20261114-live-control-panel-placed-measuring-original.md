@@ -5,7 +5,7 @@
 `crates/sims-ui` draws the live-mode control panel from the original's
 art (`UIGraphics`, ids from its control panel header) into a CPU frame.
 The layout was taken from the old prototype
-(`legacy/crates/sims-app/src/original_hud.rs`) and then checked against
+(`legacy-final:crates/sims-app/src/original_hud.rs`) and then checked against
 a screenshot of the original at 800×600 (Goth house, live mode, Needs
 open), by finding each bitmap in the screenshot.
 
