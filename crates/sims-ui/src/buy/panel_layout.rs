@@ -222,7 +222,8 @@ pub fn layout_with_sell(
                     kind: BuyWidgetKind::Button {
                         id,
                         selected: state.subcategory == sub,
-                        enabled: true,
+                        // 0x506765 reads `0x5050e4`'s availability matrices.
+                        enabled: catalog.subcategory_enabled(state, sub),
                     },
                     command: Some(Command::BuySubcategory(sub)),
                     label: catalog.category_label(state, sub),

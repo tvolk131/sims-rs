@@ -863,3 +863,70 @@ fn an_spr_part_with_companion_depth_tests_and_writes_depth() {
     let (_, drawn) = draw(0);
     assert!(drawn.is_empty());
 }
+
+/// An object that hides with the walls (data word 8 bit `0x400`) hides
+/// with the walls down, unless Build Mode has the Door or Window Tool
+/// (`0x4cea33`, read by both hide tests: `0x4aeaa8`, `0x4aa48d`).
+#[test]
+fn the_door_and_window_tools_keep_a_walled_object_drawn() {
+    let lot = flat_lot(0);
+    let pos = [10 * 16 + 8, 10 * 16 + 8, 1];
+    let camera = camera(0);
+    let screen = object_screen(&camera, &lot, pos);
+    let camera = Camera {
+        origin: [40 - screen[0], 40 - screen[1]],
+        ..camera
+    };
+    let mut world = World::empty();
+    world
+        .objects
+        .insert(27, object(27, 0x1234_5678, pos, &[(8, 0x400)]));
+    let mut assets = Assets::synthetic_for_tests();
+    assets.insert_test_object(
+        0x1234_5678,
+        100,
+        view_direction(0, &camera),
+        Zoom::Near,
+        vec![crate::assets::Part {
+            image: crate::canvas::Image {
+                width: 2,
+                height: 2,
+                rgba: [200, 200, 200, 255].repeat(4),
+                depth: Some(vec![0u8; 4]),
+            },
+            sprite: 10,
+            offset: [0, 0],
+            flip: false,
+            luminous: false,
+            legacy_no_depth: false,
+            object: [0.0; 3],
+        }],
+    );
+    let mut drawn = |walls: Walls, tool: bool| {
+        let camera = Camera {
+            walls,
+            focus: crate::Focus {
+                door_or_window_tool: tool,
+                ..camera.focus
+            },
+            ..camera
+        };
+        let mut canvas = Canvas::new(96, 96, [12, 13, 14]);
+        draw_lot_with_preview_and_highlights(
+            &world,
+            &lot,
+            &mut assets,
+            &camera,
+            (96, 96),
+            None,
+            RenderOptions::default(),
+            &Highlights::default(),
+            &mut canvas,
+        )
+        .objects
+    };
+    assert_eq!(drawn(Walls::Up, false), 1);
+    assert_eq!(drawn(Walls::Down, false), 0);
+    assert_eq!(drawn(Walls::Down, true), 1);
+    assert_eq!(drawn(Walls::Up, true), 1);
+}

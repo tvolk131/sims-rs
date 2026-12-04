@@ -640,8 +640,9 @@ fn buy_commit_sounds_and_unaffordable_entry_stays_armed() {
 }
 
 /// Pressing the subcategory that is already selected does nothing
-/// (`0x4cf4c4` and its twins return at once), so an armed item stays armed;
-/// another subcategory still switches and disarms it.
+/// (`0x4cf4c4` and its twins return at once), so an armed item stays armed,
+/// as does a disabled one (it errors, `0x5e4484`); another subcategory
+/// still switches and disarms it.
 #[test]
 fn reselecting_the_current_buy_subcategory_keeps_the_armed_item() {
     let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
@@ -653,32 +654,40 @@ fn reselecting_the_current_buy_subcategory_keeps_the_armed_item() {
         game.toggle_panel();
     }
     game.render();
-    let centre = |game: &Game, want: &Command| {
+    let widget = |game: &Game, want: &Command| {
         game.hud
             .buy_layout()
             .widgets
             .iter()
             .find(|w| w.command.as_ref() == Some(want))
-            .map(|w| [w.rect.x + w.rect.width / 2, w.rect.y + w.rect.height / 2])
+            .map(|w| {
+                let enabled = !matches!(
+                    w.kind,
+                    sims_ui::buy::BuyWidgetKind::Button { enabled: false, .. }
+                );
+                (
+                    [w.rect.x + w.rect.width / 2, w.rect.y + w.rect.height / 2],
+                    enabled,
+                )
+            })
     };
+    let centre = |game: &Game, want: &Command| widget(game, want).map(|(point, _)| point);
     let category = centre(&game, &Command::BuyCategory(0)).expect("a category button");
     let _ = game.press(category);
     game.render();
-    let subs: Vec<usize> = game
-        .hud
-        .buy_layout()
-        .widgets
-        .iter()
-        .filter_map(|w| match w.command {
-            Some(Command::BuySubcategory(sub)) => Some(sub),
-            _ => None,
-        })
-        .collect();
-    let current = game.hud.buy_state.subcategory;
-    let other = *subs
-        .iter()
-        .find(|&&s| s != current)
-        .expect("a second subcategory button");
+    // The open pack's definitions set no function subsort, so the
+    // availability matrices (`0x5050e4`, read by `0x506765`) leave the last
+    // subcategory button, which reads none, the one enabled.
+    let current = 7;
+    if game.hud.buy_state.subcategory != current {
+        let point = centre(&game, &Command::BuySubcategory(current)).expect("the last one");
+        let _ = game.press(point);
+        game.render();
+    }
+    assert_eq!(game.hud.buy_state.subcategory, current);
+    let other = (0..current)
+        .find(|&sub| widget(&game, &Command::BuySubcategory(sub)).is_some_and(|(_, on)| !on))
+        .expect("a disabled subcategory button");
     let guid = 0x1234_5678;
     game.buy_selected = Some(guid);
     game.hud.buy_state.selected = Some(guid);
@@ -688,18 +697,23 @@ fn reselecting_the_current_buy_subcategory_keeps_the_armed_item() {
     assert_eq!(game.hud.buy_state.selected, Some(guid));
     assert_eq!(game.hud.buy_state.subcategory, current);
     let point = centre(&game, &Command::BuySubcategory(other)).expect("its button");
+    let _ = game.take_sounds();
     let _ = game.press(point);
+    assert!(
+        game.take_sounds()
+            .iter()
+            .any(|s| matches!(s, SoundEvent::Play { name, .. } if name == crate::hud::ERROR))
+    );
+    assert_eq!(game.buy_selected(), Some(guid));
+    assert_eq!(game.hud.buy_state.selected, Some(guid));
+    assert_eq!(game.hud.buy_state.subcategory, current);
+    // Another subcategory, as an enabled button's press hands it on
+    // (`Hud::press`), switches and disarms.
+    assert!(game.hud.buy_state.apply(&Command::BuySubcategory(other)));
+    let _ = game.command(Command::BuySubcategory(other), None);
     assert_eq!(game.hud.buy_state.subcategory, other);
     assert_eq!(game.buy_selected(), None);
     assert_eq!(game.hud.buy_state.selected, None);
-    // Pressed again, the new subcategory is the current one: still a no-op.
-    game.render();
-    game.buy_selected = Some(guid);
-    game.hud.buy_state.selected = Some(guid);
-    let point = centre(&game, &Command::BuySubcategory(other)).expect("its button");
-    let _ = game.press(point);
-    assert_eq!(game.buy_selected(), Some(guid));
-    assert_eq!(game.hud.buy_state.selected, Some(guid));
 }
 
 #[test]

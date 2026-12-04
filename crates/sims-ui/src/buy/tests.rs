@@ -752,3 +752,223 @@ fn ttab_usage_matches_191_sparse_joining_id_and_pets_precedence() {
         (Some(UsageRestriction::PetsOnly), false)
     );
 }
+
+/// A definition with the given residential words and commercial words
+/// (`[downtown, vacation, community, studio, magic]`).
+fn availability_item(room: u16, function: u16, subsort: u16, zones: [u16; 5]) -> BuyItem {
+    let mut item = make_item(1, 1, "Item", "", room, function, subsort, [0; 7], 0);
+    [
+        item.downtown_sort,
+        item.vacation_sort,
+        item.community_sort,
+        item.studio_sort,
+        item.magic_sort,
+    ] = zones;
+    item
+}
+
+/// The cells of catalog `catalog` that are marked.
+fn marked_cells(availability: &BuyAvailability, catalog: usize) -> Vec<(usize, usize)> {
+    (0..8)
+        .flat_map(|row| (0..8).map(move |column| (row, column)))
+        .filter(|&(row, column)| availability.marked(catalog, row, column))
+        .collect()
+}
+
+#[test]
+fn availability_marks_the_first_match_in_each_sort() {
+    // `0x5050e4`: by room and by function mark one cell each, by first
+    // matching bit (`0x5070c3`, `0x507152`, `0x5071e5`); each commercial
+    // zone marks rows 0 to 3 and 7 for its set category bits, at the
+    // first function bit's column.
+    let item = availability_item(0xff, 0xff, 0x80, [0xff; 5]);
+    let a = BuyAvailability::build([&item]);
+    assert_eq!(marked_cells(&a, 0), [(0, 0)]);
+    // Subsort `0x80` is column 6, like `0x10` (`0x50726e..0x507276`).
+    assert_eq!(marked_cells(&a, 1), [(0, 6)]);
+    for catalog in 2..7 {
+        assert_eq!(
+            marked_cells(&a, catalog),
+            [(0, 0), (1, 0), (2, 0), (3, 0), (7, 0)],
+            "catalog {catalog}"
+        );
+    }
+
+    // Room `0x02` is row 2 (`ROOM_BITS`); function `0x20` is column 2
+    // (`FUNCTION_BITS`); subsort `0x20` is column 4. Only the downtown
+    // word's `0x04` bit is set: row 2 of catalog 2.
+    let item = availability_item(0x02, 0x20, 0x20, [0x04, 0, 0, 0, 0]);
+    let a = BuyAvailability::build([&item]);
+    assert_eq!(marked_cells(&a, 0), [(2, 2)]);
+    assert_eq!(marked_cells(&a, 1), [(2, 4)]);
+    assert_eq!(marked_cells(&a, 2), [(2, 2)]);
+    assert!((3..7).all(|c| marked_cells(&a, c).is_empty()));
+
+    // By function needs both the function and the subsort word
+    // (`0x4cb99a`, `0x4cb9b2`).
+    let item = availability_item(0, 0x01, 0, [0; 5]);
+    assert_eq!(BuyAvailability::build([&item]), BuyAvailability::default());
+}
+
+#[test]
+fn availability_keeps_the_native_spill_of_a_missing_bit() {
+    // A first-bit helper returns −1 when no supported bit is set, and the
+    // byte write lands one cell back in the flat `0x6f2c68` block
+    // (reverse catalog order).
+    // Room row 7 with no function bit: column −1 is row 6, column 7.
+    let item = availability_item(0x40, 0, 0, [0; 5]);
+    let a = BuyAvailability::build([&item]);
+    assert_eq!(marked_cells(&a, 0), [(6, 7)]);
+    // Room row 0 with no function bit: the by-function matrix's last cell.
+    let item = availability_item(0x08, 0, 0, [0; 5]);
+    let a = BuyAvailability::build([&item]);
+    assert!(marked_cells(&a, 0).is_empty());
+    assert_eq!(marked_cells(&a, 1), [(7, 7)]);
+    // Downtown row 0 with no function bit: the vacation matrix's last cell.
+    let item = availability_item(0, 0, 0, [0x01, 0, 0, 0, 0]);
+    let a = BuyAvailability::build([&item]);
+    assert_eq!(marked_cells(&a, 3), [(7, 7)]);
+    // The last zone's row 0 with no function bit writes `0x6f2c67`, before
+    // the block: no matrix changes.
+    let item = availability_item(0, 0, 0, [0, 0, 0, 0, 0x01]);
+    assert_eq!(BuyAvailability::build([&item]), BuyAvailability::default());
+    // A function word with only bits above `0x80` gives by-function row
+    // −1: row 7 of the next block down, the first commercial matrix.
+    let item = availability_item(0, 0x100, 0x01, [0; 5]);
+    let a = BuyAvailability::build([&item]);
+    assert!(marked_cells(&a, 1).is_empty());
+    assert_eq!(marked_cells(&a, 2), [(7, 0)]);
+}
+
+/// The subcategory buttons' `(command, enabled)` in `layout`.
+fn subcategory_buttons(layout: &BuyLayout) -> Vec<(usize, bool)> {
+    layout
+        .widgets
+        .iter()
+        .filter_map(|w| match (&w.command, &w.kind) {
+            (Some(Command::BuySubcategory(sub)), BuyWidgetKind::Button { enabled, .. }) => {
+                Some((*sub, *enabled))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn residential_subcategory_buttons_follow_the_matrices() {
+    // Seating with dining chairs only (subsort `0x01`), a Miscellaneous
+    // item in subsort `0x20` (column 4), and a living-room seat.
+    let catalog = BuyCatalog::from_items(vec![
+        availability_item(0x20, 0x01, 0x01, [0; 5]),
+        availability_item(0x08, 0x40, 0x20, [0; 5]),
+    ]);
+    let art = Art::default();
+    let mut state = BuyState {
+        category: Some(0),
+        ..BuyState::default()
+    };
+    // By function, Seating: buttons 0 to 3 and 6 read row 0; 4 and 5 are
+    // hidden; 7 never reads a matrix (`0x506d79..0x506da2`).
+    let shown = layout([800, 600], &catalog, &state, &art, 0);
+    assert_eq!(
+        subcategory_buttons(&shown),
+        [
+            (0, true),
+            (1, false),
+            (2, false),
+            (3, false),
+            (6, false),
+            (7, true)
+        ]
+    );
+    // By function, Miscellaneous (row 7): buttons 4 and 5 show and read
+    // their cells (`0x506e97`, `0x506e1a`).
+    state.category = Some(7);
+    let shown = layout([800, 600], &catalog, &state, &art, 0);
+    assert_eq!(
+        subcategory_buttons(&shown),
+        [
+            (0, false),
+            (1, false),
+            (2, false),
+            (3, false),
+            (4, true),
+            (5, false),
+            (6, false),
+            (7, true)
+        ]
+    );
+    // By room, Dining (row 1, `0x20`): every button reads the cell
+    // (`0x506fe7`), button 7 included.
+    state.sort = BuySort::ByRoom;
+    state.category = Some(1);
+    let shown = layout([800, 600], &catalog, &state, &art, 0);
+    let enabled: Vec<usize> = subcategory_buttons(&shown)
+        .into_iter()
+        .filter_map(|(sub, on)| on.then_some(sub))
+        .collect();
+    assert_eq!(enabled, [0]);
+    // By room, Living (row 0, `0x08`): Miscellaneous is column 7.
+    state.category = Some(0);
+    let shown = layout([800, 600], &catalog, &state, &art, 0);
+    let enabled: Vec<usize> = subcategory_buttons(&shown)
+        .into_iter()
+        .filter_map(|(sub, on)| on.then_some(sub))
+        .collect();
+    assert_eq!(enabled, [7]);
+}
+
+#[test]
+fn commercial_subcategory_buttons_use_the_category_buttons_column() {
+    // A definition in the fifth category (`0x80`, matrix row 7) of every
+    // commercial zone, with function Surfaces (`0x02`, column 1).
+    let catalog = BuyCatalog::from_items(vec![availability_item(0, 0x02, 0, [0x80; 5])]);
+    let art = Art::default();
+    for zone in [
+        BuyZone::Downtown,
+        BuyZone::Vacation,
+        BuyZone::Community,
+        BuyZone::StudioTown,
+        BuyZone::MagicTown,
+    ] {
+        for category in 0..5 {
+            let state = BuyState {
+                zone,
+                category: Some(category),
+                ..BuyState::default()
+            };
+            let shown = layout([800, 600], &catalog, &state, &art, 0);
+            let enabled: Vec<usize> = subcategory_buttons(&shown)
+                .into_iter()
+                .filter_map(|(sub, on)| on.then_some(sub))
+                .collect();
+            let expected: &[usize] = if category == 4 { &[1] } else { &[] };
+            assert_eq!(enabled, expected, "{zone:?} category {category}");
+            assert_eq!(subcategory_buttons(&shown).len(), 8);
+        }
+    }
+    // Outside a category nothing is disabled.
+    let state = BuyState {
+        zone: BuyZone::Downtown,
+        ..BuyState::default()
+    };
+    assert!(catalog.subcategory_enabled(&state, 3));
+}
+
+#[test]
+fn a_subsort_in_two_columns_enables_only_its_first() {
+    // Subsort `0x11` matches the filter in subcategories 0 (`0x01`) and 6
+    // (`0x90`), but `0x5071e5` marks only column 0: in 1.91 button 6 stays
+    // disabled while its list would show the item.
+    let catalog = BuyCatalog::from_items(vec![availability_item(0x08, 0x01, 0x11, [0; 5])]);
+    let mut state = BuyState {
+        category: Some(0),
+        subcategory: 6,
+        ..BuyState::default()
+    };
+    assert!(!catalog.subcategory_enabled(&state, 6));
+    assert_eq!(catalog.filtered(&state).len(), 1);
+    state.subcategory = 0;
+    assert!(catalog.subcategory_enabled(&state, 0));
+    assert_eq!(catalog.filtered(&state).len(), 1);
+}

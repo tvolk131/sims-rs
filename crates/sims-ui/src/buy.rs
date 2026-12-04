@@ -16,6 +16,7 @@ use sims_formats::iff::Iff;
 use sims_formats::strings::StringTable;
 use std::collections::BTreeMap;
 
+mod availability;
 mod catalog;
 mod dispose;
 mod drawing;
@@ -25,6 +26,8 @@ mod state;
 #[cfg(test)]
 mod tests;
 
+pub use availability::BuyAvailability;
+use availability::SortWords;
 pub use catalog::BuyCatalog;
 pub use dispose::{
     DISPOSE_POPUP_X, DISPOSE_SLIDE_DURATION_US, DISPOSE_TEXT_X, DISPOSE_TEXT_Y, DISPOSE_THUMB_RECT,

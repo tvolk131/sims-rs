@@ -156,10 +156,12 @@ impl<'a> Painter<'a> {
         // Doors, windows and the like hide where the walls are cut
         // (0x4aa446). Their scripts mark them when the lot loads; in a
         // house read without running those, the objects that shape a
-        // wall still hide.
+        // wall still hide. With the Door or Window Tool in Build Mode
+        // none hides (`0x4cea33`, at `0x4aeaa8` and `0x4aa48d`).
         let tile = [pos[0] >> 4, pos[1] >> 4];
         let walled = cutaway::hides_with_walls(&o.data) || def_shapes_wall;
         let hidden = walled
+            && !self.camera.focus.door_or_window_tool
             && match cut {
                 Cut::None => false,
                 Cut::All => true,

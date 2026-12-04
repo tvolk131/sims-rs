@@ -7,8 +7,9 @@
 
 use sha2::{Digest, Sha256};
 use sims_render::{
-    Camera, Canvas, Focus, Highlights, Lot, RenderOptions, Walls, Zoom, draw,
-    draw_lot_with_preview_and_highlights, draw_with, multi_tile_group, open_house,
+    CacheHit, Camera, Canvas, Focus, Highlights, Lot, LotCache, RenderOptions, Walls, Zoom, draw,
+    draw_lot_with_preview, draw_lot_with_preview_and_highlights, draw_with, multi_tile_group,
+    open_house,
 };
 use std::path::PathBuf;
 
@@ -301,6 +302,103 @@ fn hidden_objects_are_not_drawn() {
     );
     assert_eq!(after.objects, 0);
     assert_ne!(shown, hidden);
+}
+
+/// With the Door or Window Tool in Build Mode (`0x4cea33`) the walls down
+/// or cut away hide none of the objects that hide with them: the frame
+/// draws as many objects as with the walls up.
+#[test]
+fn the_door_and_window_tools_keep_walled_objects_drawn() {
+    let Some(root) = install() else {
+        return;
+    };
+    let house = root.join("UserData/Houses/House05.iff");
+    let mut opened = open_house(&root, &house).unwrap();
+    let lot = Lot::from_world(&opened.world)
+        .unwrap()
+        .with_floor_rotation(opened.rotation);
+    let mut camera = Camera {
+        zoom: Zoom::Far,
+        rotation: 0,
+        level: 1,
+        origin: [0, 0],
+        walls: Walls::Up,
+        focus: Focus::default(),
+    };
+    camera.center_on(lot.built_center(), [200, 150]);
+    let mut objects = |walls: Walls, tool: bool| {
+        let camera = Camera {
+            walls,
+            focus: Focus {
+                door_or_window_tool: tool,
+                ..camera.focus
+            },
+            ..camera
+        };
+        let mut canvas = Canvas::new(400, 300, [0, 0, 0]);
+        draw(
+            &opened.world,
+            &lot,
+            &mut opened.assets,
+            &camera,
+            &mut canvas,
+        )
+        .objects
+    };
+    let up = objects(Walls::Up, false);
+    assert!(up > 100);
+    // The tool changes nothing with the walls up.
+    assert_eq!(objects(Walls::Up, true), up);
+    // Walls down hides the walled objects; with the tool none hides.
+    assert!(objects(Walls::Down, false) < up);
+    assert_eq!(objects(Walls::Down, true), up);
+    // The cutaway here, with no pointer rooms or selected Sim, may cut
+    // nothing; with the tool it hides nothing either way.
+    assert!(objects(Walls::Cutaway, false) <= up);
+    assert_eq!(objects(Walls::Cutaway, true), up);
+
+    // The lot cache does not reuse a frame across the tool (1.91 flushes it
+    // at `0x4cf10a`): each draw matches an uncached one.
+    let mut cache = LotCache::new();
+    for (tool, hit) in [
+        (false, CacheHit::Miss),
+        (false, CacheHit::Full),
+        (true, CacheHit::Environment),
+        (true, CacheHit::Full),
+        (false, CacheHit::Environment),
+    ] {
+        let camera = Camera {
+            walls: Walls::Down,
+            focus: Focus {
+                door_or_window_tool: tool,
+                ..camera.focus
+            },
+            ..camera
+        };
+        let mut cached = Canvas::new(400, 300, [0, 0, 0]);
+        let mut uncached = Canvas::new(400, 300, [0, 0, 0]);
+        let stats = cache.draw_lot_with_preview(
+            &opened.world,
+            &lot,
+            &mut opened.assets,
+            &camera,
+            (400, 300),
+            None,
+            &mut cached,
+        );
+        assert_eq!(cache.last_hit(), hit, "tool {tool}");
+        draw_lot_with_preview(
+            &opened.world,
+            &lot,
+            &mut opened.assets,
+            &camera,
+            (400, 300),
+            None,
+            &mut uncached,
+        );
+        assert_eq!(stats.objects == up, tool, "tool {tool}");
+        assert!(cached == uncached, "tool {tool}");
+    }
 }
 
 #[test]
