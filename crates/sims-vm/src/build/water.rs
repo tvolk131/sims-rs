@@ -80,7 +80,7 @@ fn fill_removed_pond_basin(
         .iter()
         .copied()
         .filter(|&(vx, vy)| {
-            is_terrain_vertex_editable_inner(world, vx, vy, true)
+            is_terrain_vertex_editable_inner(world, vx, vy, true, false)
                 && !vertex_borders_water(water_buf, active, vx, vy)
         })
         .collect();
@@ -238,9 +238,13 @@ fn fill_removed_pond_basin(
     }
 }
 
-pub(super) fn tile_supports_water_paint(world: &World, x: usize, y: usize) -> bool {
-    is_buildable_tile(world, x, y, 1)
-        && !is_locked_tile(world, x, y)
+pub(super) fn tile_supports_water_paint(
+    world: &World,
+    x: usize,
+    y: usize,
+    checks: LandChecks<'_>,
+) -> bool {
+    land_tile_open(world, x, y, checks.bypass)
         && !is_pool_tile(world, x, y)
         && !tile_has_any_wall(world, x, y, 0)
         && !tile_has_any_wall(world, x, y, 1)
@@ -248,10 +252,24 @@ pub(super) fn tile_supports_water_paint(world: &World, x: usize, y: usize) -> bo
         && !tile_has_non_cursor_object(world, x, y, Some(1))
 }
 
-pub(super) fn tile_supports_water_remove(world: &World, x: usize, y: usize) -> bool {
-    is_buildable_tile(world, x, y, 1)
-        && !is_locked_tile(world, x, y)
-        && !tile_has_non_cursor_object(world, x, y, Some(1))
+/// Whether Water removal (`0x498127`) accepts tile `(x, y)` of its
+/// rectangle; a refused tile refuses the whole drag, and 1.91 asks every
+/// tile, dry ones included (`0x4981dc..0x4982f3`):
+///
+/// 1. [`land_tile_open`] (`0x49820e..0x498265`, message 1).
+/// 2. Nothing on the tile's ground grid (`0x498297` → `0x43f331`, refused
+///    at `0x4982a2..0x4982a4` when the walk has a head): any object
+///    refuses, in use or not, with message `0x2d` for a pool fixture
+///    (build type 7) and `0x23` for anything else (`0x4982c9..0x4982df`).
+///    No `CanDelete`, no swimmer search, and the placement bypass does not
+///    lift it.
+pub(super) fn tile_supports_water_remove(
+    world: &World,
+    x: usize,
+    y: usize,
+    checks: LandChecks<'_>,
+) -> bool {
+    land_tile_open(world, x, y, checks.bypass) && tile_objects(world, x, y, 1).is_empty()
 }
 
 /// Plans painting or Ctrl-removing pond water tiles (`Arry 10`) with native
@@ -262,6 +280,27 @@ pub fn plan_water_edit(
     end_tile: [i32; 2],
     mode: WaterMode,
     prices: &ToolPrices,
+) -> WaterPlan {
+    plan_water(
+        world,
+        [start_tile, end_tile],
+        mode,
+        prices,
+        LandChecks::default(),
+    )
+}
+
+/// [`plan_water_edit`] with `checks`, of which Water reads only the
+/// placement bypass. Every tile of the rectangle passes the tile gate
+/// ([`land_tile_open`]), and on removal the object test
+/// ([`tile_supports_water_remove`]), before the planner skips the ones the
+/// edit leaves as they are (`0x4981dc`, `0x4983e0`).
+pub(super) fn plan_water(
+    world: &World,
+    [start_tile, end_tile]: [[i32; 2]; 2],
+    mode: WaterMode,
+    prices: &ToolPrices,
+    checks: LandChecks<'_>,
 ) -> WaterPlan {
     let active = usize::try_from(world.size).unwrap_or(0);
     let empty = WaterPlan {
@@ -307,23 +346,26 @@ pub fn plan_water_edit(
             let uy = y as usize;
             let idx = cell_index(ux, uy);
             let is_wet = orig_water[idx] < 16;
+            if !land_tile_open(world, ux, uy, checks.bypass) {
+                return empty;
+            }
             match mode {
                 WaterMode::Paint => {
                     if is_wet {
                         continue;
                     }
-                    if !tile_supports_water_paint(world, ux, uy) {
+                    if !tile_supports_water_paint(world, ux, uy, checks) {
                         return empty;
                     }
                     water_buf[idx] = 0;
                     changed_tiles.push((ux, uy));
                 }
                 WaterMode::Remove => {
+                    if !tile_supports_water_remove(world, ux, uy, checks) {
+                        return empty;
+                    }
                     if !is_wet {
                         continue;
-                    }
-                    if !tile_supports_water_remove(world, ux, uy) {
-                        return empty;
                     }
                     water_buf[idx] = 0xff;
                     changed_tiles.push((ux, uy));
@@ -361,7 +403,7 @@ pub fn plan_water_edit(
         match mode {
             WaterMode::Paint => {
                 for (vx, vy) in candidate_vertices {
-                    if !is_terrain_vertex_editable_inner(world, vx, vy, true) {
+                    if !is_terrain_vertex_editable_inner(world, vx, vy, true, false) {
                         continue;
                     }
                     let Some(cur) = read_vertex_height(&heights_buf, vx, vy) else {

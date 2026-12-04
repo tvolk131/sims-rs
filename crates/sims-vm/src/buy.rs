@@ -65,7 +65,7 @@ const FACING_OFFSET: usize = 0x7a / 2;
 
 /// OBJD word 69 (`+0x8a`): nonzero for Build-mode objects (budget category 7),
 /// zero for Buy-mode objects (budget category 6, `0x4878f3`).
-const BUILD_MODE_TYPE: usize = 69;
+pub(crate) const BUILD_MODE_TYPE: usize = 69;
 
 /// OBJD word 39 (`+0x4e`): room sort bits. The build-object refund lists
 /// (`0x485870`) take only catalog masters whose room word is 0.

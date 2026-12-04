@@ -1,6 +1,8 @@
 //! Live-lot native cheat APIs: `move_objects`, `add_funds`, and `set_hour`.
 
+use sims_net::{SessionConfig, SessionState};
 use sims_sim::neighborhood_store::NeighborhoodStore;
+use sims_vm::CoopVmContext;
 use sims_vm::boot::{Frames, Lot, OrderError};
 use sims_vm::lifecycle::{enter_lot, save_and_leave_lot};
 use std::path::PathBuf;
@@ -76,6 +78,63 @@ fn find_movable_single_tile_furniture(lot: &Lot) -> (u16, [i32; 2], i32) {
         return (id, [obj.position[0], obj.position[1]], obj.position[2]);
     }
     panic!("expected at least one single-tile movable furniture object on Goth House05");
+}
+
+/// A strict-blocked object on Goth `House05` (non-deletable or in use) that
+/// strict Buy Mode refuses to pick up and `move_objects` unlocks.
+fn find_strict_blocked(lot: &Lot) -> u16 {
+    lot.world()
+        .objects
+        .iter()
+        .find_map(|(&id, obj)| {
+            if obj.person.is_some()
+                || obj.multipart.is_some()
+                || lot.world().indicators.contains(&id)
+                || obj.position[0] < 0
+                || obj.position[1] < 0
+                || obj.position[2] != 1
+                || obj.slots.iter().any(|s| s.object > 0)
+            {
+                return None;
+            }
+            let def = lot.catalog().object(obj.guid)?;
+            if def.kind == 7 {
+                return None;
+            }
+            let words = lot.program().definition(def.resource, def.chunk)?;
+            if words[42] != 0 {
+                return None;
+            }
+            // Non-deletable (bit 1 clear) or in-use (data[6] != 0).
+            let non_deletable = obj.data.get(43).copied().unwrap_or(0) & 2 == 0;
+            let in_use = obj.data.get(6).copied().unwrap_or(0) != 0;
+            (non_deletable || in_use).then_some(id)
+        })
+        .expect("Goth House05 has at least one non-deletable/in-use object (e.g. mailbox/trash)")
+}
+
+/// A second occupied level-1 ground tile on Goth `House05`, away from
+/// `orig_pos`, for overlap placement.
+fn find_second_occupied(lot: &Lot, item_id: u16, orig_pos: [i32; 2]) -> [i32; 2] {
+    lot.world()
+        .objects
+        .iter()
+        .find_map(|(&id, obj)| {
+            if id != item_id
+                && obj.person.is_none()
+                && !lot.world().indicators.contains(&id)
+                && obj.position[0] >= 16
+                && obj.position[1] >= 16
+                && obj.position[2] == 1
+                && (obj.position[0] != orig_pos[0] || obj.position[1] != orig_pos[1])
+                && lot.catalog().object(obj.guid).is_some_and(|d| d.kind == 4)
+            {
+                Some([obj.position[0], obj.position[1]])
+            } else {
+                None
+            }
+        })
+        .expect("second occupied ground object on Goth House05")
 }
 
 #[test]
@@ -193,59 +252,12 @@ fn move_objects_overrides_in_use_and_overlap_while_preserving_invariants() {
     let (item_id, orig_pos, level) = find_movable_single_tile_furniture(&lot);
 
     // Find a second distinct occupied tile on level 1 to test overlap placement.
-    let occupied_pos = lot
-        .world()
-        .objects
-        .iter()
-        .find_map(|(&id, obj)| {
-            if id != item_id
-                && obj.person.is_none()
-                && !lot.world().indicators.contains(&id)
-                && obj.position[0] >= 16
-                && obj.position[1] >= 16
-                && obj.position[2] == 1
-                && (obj.position[0] != orig_pos[0] || obj.position[1] != orig_pos[1])
-                && lot.catalog().object(obj.guid).is_some_and(|d| d.kind == 4)
-            {
-                Some([obj.position[0], obj.position[1]])
-            } else {
-                None
-            }
-        })
-        .expect("second occupied ground object on Goth House05");
+    let occupied_pos = find_second_occupied(&lot, item_id, orig_pos);
 
     // 1. Find a real strict-blocked object on Goth House05 (e.g. mailbox, trash
     //    can, or non-deletable/locked-tile object) that strict mode refuses to
     //    pick up, and verify `move_objects = true` unlocks pickup and placement!
-    let strict_blocked_id = lot
-        .world()
-        .objects
-        .iter()
-        .find_map(|(&id, obj)| {
-            if obj.person.is_some()
-                || obj.multipart.is_some()
-                || lot.world().indicators.contains(&id)
-                || obj.position[0] < 0
-                || obj.position[1] < 0
-                || obj.position[2] != 1
-                || obj.slots.iter().any(|s| s.object > 0)
-            {
-                return None;
-            }
-            let def = lot.catalog().object(obj.guid)?;
-            if def.kind == 7 {
-                return None;
-            }
-            let words = lot.program().definition(def.resource, def.chunk)?;
-            if words[42] != 0 {
-                return None;
-            }
-            // Non-deletable (bit 1 clear) or in-use (data[6] != 0).
-            let non_deletable = obj.data.get(43).copied().unwrap_or(0) & 2 == 0;
-            let in_use = obj.data.get(6).copied().unwrap_or(0) != 0;
-            (non_deletable || in_use).then_some(id)
-        })
-        .expect("Goth House05 has at least one non-deletable/in-use object (e.g. mailbox/trash)");
+    let strict_blocked_id = find_strict_blocked(&lot);
 
     assert!(!lot.move_objects());
     assert!(
@@ -432,5 +444,153 @@ fn move_objects_overrides_in_use_and_overlap_while_preserving_invariants() {
     assert!(
         lot.buy_pick_up(strict_blocked_id).unwrap().is_none(),
         "disabling move_objects must immediately restore strict pickup guards"
+    );
+}
+
+/// Attaches a fresh one-player co-op session to `lot`.
+fn attach_coop(lot: &mut Lot) {
+    let mut session = SessionState::new("Host", None, SessionConfig::default());
+    lot.sync_initial_coop_session(&mut session);
+    lot.attach_coop_context(CoopVmContext::new(session))
+        .unwrap();
+}
+
+/// The local `move_objects` flag never reaches a co-op lot's Buy checks: the
+/// lockstep peers do not share it, so every Buy entry point (pickup, move,
+/// put, recheck, commit, delete) runs strict while a session is attached,
+/// as `Lot::can_delete`, `Lot::buy_sell` and `Lot::wall_press` already did.
+#[test]
+fn move_objects_is_masked_off_while_coop_is_attached() {
+    let Some((_root, _db, _store, mut lot)) = load_goth_lot("move-objects-coop") else {
+        return;
+    };
+    let (item_id, orig_pos, level) = find_movable_single_tile_furniture(&lot);
+    let occupied_pos = find_second_occupied(&lot, item_id, orig_pos);
+    let strict_blocked_id = find_strict_blocked(&lot);
+
+    // Offline with the bypass: an overlap preview is valid.
+    lot.set_move_objects(true);
+    assert!(lot.can_delete(strict_blocked_id).unwrap());
+    let blocked = lot
+        .buy_pick_up(strict_blocked_id)
+        .unwrap()
+        .expect("move_objects picks up a non-deletable/in-use object offline");
+    lot.buy_snap_back(&blocked).unwrap();
+    let mut cursor = lot
+        .buy_pick_up(item_id)
+        .unwrap()
+        .expect("move_objects picks up the furniture");
+    assert!(lot.buy_move(&mut cursor, occupied_pos, level).unwrap());
+
+    // Co-op attached, local flag still on: every check is strict.
+    attach_coop(&mut lot);
+    assert!(lot.move_objects(), "the local flag itself is kept");
+    assert!(
+        matches!(lot.buy_commit(&cursor), Err(OrderError::Refused(_))),
+        "an overlap previewed offline must not commit under co-op"
+    );
+    assert!(
+        !lot.buy_recheck(&mut cursor, level).unwrap(),
+        "the recheck must refuse the overlap under co-op"
+    );
+    assert!(
+        !lot.buy_put_if_fits(&mut cursor, level).unwrap(),
+        "put-if-fits must refuse the overlap under co-op"
+    );
+    assert!(
+        !lot.buy_move(&mut cursor, occupied_pos, level).unwrap(),
+        "moving onto an occupied tile must be refused under co-op"
+    );
+    lot.buy_snap_back(&cursor).unwrap();
+    assert!(
+        lot.buy_pick_up(strict_blocked_id).unwrap().is_none(),
+        "a non-deletable/in-use object must not be picked up under co-op"
+    );
+    assert!(
+        !lot.can_delete(strict_blocked_id).unwrap(),
+        "a non-deletable/in-use object must not be deletable under co-op"
+    );
+
+    // Detached again, the local flag applies once more.
+    lot.detach_coop().expect("co-op was attached");
+    let blocked = lot
+        .buy_pick_up(strict_blocked_id)
+        .unwrap()
+        .expect("the bypass is back once co-op detaches");
+    lot.buy_snap_back(&blocked).unwrap();
+}
+
+/// On the Goths' lot the Build tools take the masked bypass. A locked
+/// tile refuses a floor until `move_objects` is set (`0x4887a4`), and an
+/// undeletable window (72, deletable flag cleared) refuses the demolition
+/// of its wall until then (`0x43544c`). Attaching a co-op session closes
+/// both again, for planning and for committing a plan made offline.
+#[test]
+fn the_goth_lot_build_tools_take_the_masked_bypass() {
+    use sims_vm::{BuildPrices, FloorDragMode, WallDragMode, WallStyle};
+    let Some(root) = crate::common::install_or_skip() else {
+        return;
+    };
+    let house = root.join("UserData/Houses/House05.iff");
+    let mut lot = Lot::load(&root, &house, &[3], Frames::default()).expect("load Goth house");
+    for _ in 0..60 {
+        lot.step().unwrap();
+    }
+    let mut prices = BuildPrices::default();
+    prices.floors.insert(1, 10);
+    let floor_at = |lot: &Lot, [x, y]: [i32; 2]| {
+        lot.plan_floor_edit([x, y], [x, y], 1, 1, FloorDragMode::Lay, &prices, None)
+    };
+    // An open tile, then locked.
+    let size = i32::from(lot.world().size);
+    let open = (2..size - 2)
+        .flat_map(|x| (2..size - 2).map(move |y| [x, y]))
+        .find(|&tile| floor_at(&lot, tile).valid)
+        .expect("an open tile on the Goths' lot");
+    let saved = lot.save().unwrap();
+    let mut world = saved.world().clone();
+    let [x, y] = open.map(|v| v as usize);
+    world.arrays.get_mut(&8).unwrap().data[x * 64 + y] |= sims_vm::FLAG_LOCKED;
+    for id in [72, 73] {
+        world.objects.get_mut(&id).unwrap().data[43] &= !0x0008;
+    }
+    lot.restore(saved.with_world(world)).unwrap();
+    lot.set_mode(sims_vm::PanelMode::Build).unwrap();
+    lot.set_view_rotation(0);
+    let demolish = |lot: &Lot| {
+        lot.plan_wall_drag(
+            [[26, 21], [26, 22]],
+            1,
+            WallStyle::Standard,
+            WallDragMode::Demolish,
+            &BuildPrices::default(),
+        )
+    };
+    assert!(!floor_at(&lot, open).valid, "the locked tile");
+    assert!(!demolish(&lot).valid, "the undeletable window");
+
+    lot.set_move_objects(true);
+    let floor = floor_at(&lot, open);
+    let wall = demolish(&lot);
+    assert!(floor.valid, "the bypass opens the locked tile");
+    assert!(wall.valid, "the bypass deletes the window");
+    assert!(wall.removed_objects.contains(&72));
+
+    attach_coop(&mut lot);
+    assert!(lot.move_objects(), "the flag itself is kept");
+    assert!(!floor_at(&lot, open).valid);
+    assert!(!demolish(&lot).valid);
+    assert!(!lot.build_commit_floor(&floor).unwrap());
+    assert!(!lot.build_commit_wall(&wall).unwrap());
+
+    lot.detach_coop().expect("co-op was attached");
+    assert!(lot.build_commit_floor(&floor).unwrap());
+    assert!(lot.build_commit_wall(&wall).unwrap());
+    assert!(
+        lot.world()
+            .objects
+            .get(&72)
+            .is_none_or(|window| window.position[0] < 0),
+        "window 72 is sold"
     );
 }

@@ -12,16 +12,96 @@ pub(super) fn tile_flat_elevation(world: &World, x: usize, y: usize) -> Option<u
     (c[0] == c[1] && c[1] == c[2] && c[2] == c[3]).then_some(c[0])
 }
 
-pub(super) fn tile_supports_pool_dig(world: &World, x: usize, y: usize) -> bool {
-    is_buildable_tile(world, x, y, 1)
-        && !is_locked_tile(world, x, y)
+/// What the Pool and Water validators read beyond the lot.
+#[derive(Clone, Copy, Default)]
+pub(super) struct LandChecks<'a> {
+    /// The placement bypass (`move_objects`, `0x6e4ad4`), under which each
+    /// validator's lock passes ([`land_tile_open`]).
+    pub(super) bypass: bool,
+    /// The catalog and program an object's catalog master comes from
+    /// (`0x45728d`), when the caller has them: Pool removal refuses only a
+    /// pool fixture ([`tile_has_pool_fixture`]), which needs them.
+    pub(super) definitions: Option<(&'a Catalog, &'a Program)>,
+}
+
+/// The tile gate every Pool and Water validator runs first on each tile of
+/// the rectangle, before it looks at what the tile holds (Pool dig
+/// `0x48fb7d..0x48fbd6`, Pool remove `0x48ff72..0x48ffc9`, Water paint
+/// `0x498412..0x49846b`, Water remove `0x49820e..0x498265`; message 1):
+/// `1..=size - 2` both ways, and the lock bit (`Arry 8 & 0x20`) unless the
+/// placement bypass is on. There is no road test.
+pub(super) fn land_tile_open(world: &World, x: usize, y: usize, bypass: bool) -> bool {
+    let active = usize::try_from(world.size).unwrap_or(0);
+    active >= 4
+        && x >= 1
+        && y >= 1
+        && x + 1 < active
+        && y + 1 < active
+        && !locked_for_build(world, x, y, bypass)
+}
+
+/// Whether a pool fixture stands on ground tile `(x, y)`: an object the
+/// tile's grid walk reaches (`0x4900a6` → `0x43f331`, `0x4900d1` →
+/// `0x43f379`) whose catalog master (`0x4900bc` → `0x45728d`) has build
+/// type 7 (OBJD word 69, `+0x8a`; `0x4900c4..0x4900cc`): the ladders,
+/// diving boards and slides, which Pool removal refuses with message
+/// `0x2d` ("Must first delete ladder or diving board"). An object whose
+/// group has no master, which 1.91 would read through a null pointer,
+/// refuses too.
+fn tile_has_pool_fixture(
+    world: &World,
+    x: usize,
+    y: usize,
+    (catalog, program): (&Catalog, &Program),
+) -> bool {
+    tile_objects(world, x, y, 1).into_iter().any(|id| {
+        let Some(object) = world.objects.get(&id) else {
+            return true;
+        };
+        crate::interpreter::object_definition(catalog, world, object.guid)
+            .and_then(|definition| {
+                program
+                    .master_definition(definition.resource, definition.chunk)
+                    .ok()
+                    .flatten()
+            })
+            .is_none_or(|master| master[crate::buy::BUILD_MODE_TYPE] == 7)
+    })
+}
+
+pub(super) fn tile_supports_pool_dig(
+    world: &World,
+    x: usize,
+    y: usize,
+    checks: LandChecks<'_>,
+) -> bool {
+    pool_ground_open(world, x, y, checks) && !tile_has_non_cursor_object(world, x, y, Some(1))
+}
+
+/// What the Undo of a Pool removal asks of a tile it makes pool again.
+/// Removal leaves the objects that are not pool fixtures on the pool
+/// ([`pool_removal_refuses`]), so its Undo puts the pool back under them;
+/// 1.91's Undo restores the saved array with no validator at all
+/// (`0x48f304`). The port keeps the dig's ground checks
+/// ([`pool_ground_open`]) and refuses a person standing on the tile (it
+/// would put a Sim in the water) or a pool fixture placed there since.
+pub(super) fn pool_restore_open(world: &World, x: usize, y: usize, checks: LandChecks<'_>) -> bool {
+    pool_ground_open(world, x, y, checks)
+        && !pool_removal_refuses(world, x, y, false, checks)
+        && !tile_objects(world, x, y, 1)
+            .into_iter()
+            .any(|id| world.objects.get(&id).is_some_and(|o| o.person.is_some()))
+}
+
+/// [`tile_supports_pool_dig`] without its object test.
+pub(super) fn pool_ground_open(world: &World, x: usize, y: usize, checks: LandChecks<'_>) -> bool {
+    land_tile_open(world, x, y, checks.bypass)
         && is_flat_tile(world, x, y)
         && !is_water_tile(world, x, y)
         && !tile_has_any_wall(world, x, y, 0)
         && !tile_has_any_wall(world, x, y, 1)
         && !tile_has_any_floor(world, x, y, 0)
         && !tile_has_any_floor(world, x, y, 1)
-        && !tile_has_non_cursor_object(world, x, y, Some(1))
 }
 
 /// Native `cPoolTool::CanDemolish` (`0x49000b..0x490085`): walks the
@@ -48,11 +128,43 @@ fn pool_room_has_swimmer(world: &World, x: usize, y: usize) -> bool {
     })
 }
 
-pub(super) fn tile_supports_pool_demolish(world: &World, x: usize, y: usize) -> bool {
-    is_buildable_tile(world, x, y, 1)
-        && !is_locked_tile(world, x, y)
-        && !pool_room_has_swimmer(world, x, y)
-        && !tile_has_non_cursor_object(world, x, y, Some(1))
+/// Whether Pool removal (`0x48fe8b`) refuses tile `(x, y)` of its
+/// rectangle, which refuses the whole drag. 1.91 asks every tile, dry ones
+/// included (`0x48ff40..0x490110`):
+///
+/// 1. [`land_tile_open`] (`0x48ff72..0x48ffc9`, message 1).
+/// 2. On a pool tile (`Arry 9 < 0x10`, `0x490000`), no registered person
+///    in the tile's pool room ([`pool_room_has_swimmer`], message `0x2c`).
+/// 3. No pool fixture on the tile ([`tile_has_pool_fixture`], message
+///    `0x2d`). Any other object may stay: removal neither refuses nor moves
+///    it. Without the definitions the port cannot tell a fixture, so it
+///    keeps its older rule there: any object on a pool tile refuses.
+pub(super) fn pool_removal_refuses(
+    world: &World,
+    x: usize,
+    y: usize,
+    is_pool: bool,
+    checks: LandChecks<'_>,
+) -> bool {
+    if !land_tile_open(world, x, y, checks.bypass) {
+        return true;
+    }
+    if is_pool && pool_room_has_swimmer(world, x, y) {
+        return true;
+    }
+    match checks.definitions {
+        Some(definitions) => tile_has_pool_fixture(world, x, y, definitions),
+        None => is_pool && tile_has_non_cursor_object(world, x, y, Some(1)),
+    }
+}
+
+pub(super) fn tile_supports_pool_demolish(
+    world: &World,
+    x: usize,
+    y: usize,
+    checks: LandChecks<'_>,
+) -> bool {
+    !pool_removal_refuses(world, x, y, true, checks)
 }
 
 /// Plans swimming pool drag digging or Ctrl demolition (`Arry 9`, flat-ground
@@ -63,6 +175,27 @@ pub fn plan_pool_edit(
     end_tile: [i32; 2],
     mode: PoolMode,
     prices: &ToolPrices,
+) -> PoolPlan {
+    plan_pool(
+        world,
+        [start_tile, end_tile],
+        mode,
+        prices,
+        LandChecks::default(),
+    )
+}
+
+/// [`plan_pool_edit`] with `checks`: the placement bypass, and the
+/// definitions Pool removal tells a pool fixture by
+/// ([`pool_removal_refuses`]). Every tile of the rectangle passes the tile
+/// gate ([`land_tile_open`]) before the planner skips the ones the edit
+/// leaves as they are, as 1.91's validators do (`0x48fb4b`, `0x48ff40`).
+pub(super) fn plan_pool(
+    world: &World,
+    [start_tile, end_tile]: [[i32; 2]; 2],
+    mode: PoolMode,
+    prices: &ToolPrices,
+    checks: LandChecks<'_>,
 ) -> PoolPlan {
     let active = usize::try_from(world.size).unwrap_or(0);
     let empty = PoolPlan {
@@ -107,6 +240,9 @@ pub fn plan_pool_edit(
             let uy = y as usize;
             let idx = cell_index(ux, uy);
             let is_pool = orig_pool[idx] < 16;
+            if !land_tile_open(world, ux, uy, checks.bypass) {
+                return empty;
+            }
             match mode {
                 PoolMode::Dig => {
                     let Some(elev) = tile_flat_elevation(world, ux, uy) else {
@@ -122,7 +258,7 @@ pub fn plan_pool_edit(
                     if is_pool {
                         continue;
                     }
-                    if !tile_supports_pool_dig(world, ux, uy) {
+                    if !tile_supports_pool_dig(world, ux, uy, checks) {
                         return empty;
                     }
                     // Adjacent existing pool tiles must share the same flat elevation.
@@ -145,11 +281,11 @@ pub fn plan_pool_edit(
                     changed_tiles.push((ux, uy));
                 }
                 PoolMode::Demolish => {
+                    if pool_removal_refuses(world, ux, uy, is_pool, checks) {
+                        return empty;
+                    }
                     if !is_pool {
                         continue;
-                    }
-                    if !tile_supports_pool_demolish(world, ux, uy) {
-                        return empty;
                     }
                     pool_buf[idx] = 0xff;
                     changed_tiles.push((ux, uy));

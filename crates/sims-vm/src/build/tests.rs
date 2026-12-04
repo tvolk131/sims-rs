@@ -1,0 +1,579 @@
+//! The placement bypass in the Build tools (`0x4887a4` returns 1 under
+//! it) and 1.91's Pool and Water removal rules (`0x48ffa3`, `0x498444`),
+//! on a synthetic lot.
+
+use super::*;
+use crate::test_support::{build_world, empty_catalog, empty_program, put_on_tile};
+use crate::{DEFINITION_WORDS, Library, LibraryData};
+
+/// The tile every test locks.
+const LOCKED: [usize; 2] = [7, 7];
+
+fn locked_world() -> World {
+    let mut world = build_world(20, 5000);
+    lock(&mut world, LOCKED);
+    world
+}
+
+fn lock(world: &mut World, [x, y]: [usize; 2]) {
+    world.arrays.get_mut(&8).unwrap().data[cell_index(x, y)] |= FLAG_LOCKED;
+}
+
+fn prices() -> BuildPrices {
+    let mut prices = BuildPrices::default();
+    prices.floors.insert(1, 10);
+    prices.walls.insert(1, 10);
+    prices.walls.insert(5, 3);
+    prices
+}
+
+/// Object definitions: [`FIXTURE`] (build type 7, the ladders, boards
+/// and slides) and [`CHAIR`] (build type 0), each its own master, and
+/// [`FIXTURE_PART`], a build type 0 part (OBJD 131, word 11 = 0) of group
+/// 5, whose master (OBJD 130, word 11 = -1, no object of its own) has
+/// build type 7, as the installed ladders and boards are made; and
+/// [`PLAIN_PART`], the same part of group 6, whose master (OBJD 132) has
+/// build type 0.
+const FIXTURE: u32 = 0x0100_0001;
+const CHAIR: u32 = 0x0100_0002;
+const FIXTURE_PART: u32 = 0x0100_0003;
+const PLAIN_PART: u32 = 0x0100_0004;
+
+fn definitions() -> (Program, Catalog) {
+    let mut definitions = BTreeMap::new();
+    let mut objects = Vec::new();
+    let mut by_guid = BTreeMap::new();
+    for (guid, chunk, build_type, group, part) in [
+        (Some(FIXTURE), 128, 7, 0, 0),
+        (Some(CHAIR), 129, 0, 0, 0),
+        (None, 130, 7, 5, -1),
+        (Some(FIXTURE_PART), 131, 0, 5, 0),
+        (None, 132, 0, 6, -1),
+        (Some(PLAIN_PART), 133, 0, 6, 0),
+    ] {
+        let mut words = [0; DEFINITION_WORDS];
+        words[9] = 4;
+        words[10] = group;
+        words[11] = part;
+        words[crate::buy::BUILD_MODE_TYPE] = build_type;
+        definitions.insert(chunk, words);
+        if let Some(guid) = guid {
+            by_guid.insert(guid, objects.len());
+            objects.push(sims_content::Object {
+                guid,
+                resource: 0,
+                chunk,
+                kind: 4,
+                master: 0,
+            });
+        }
+    }
+    let program = Program {
+        libraries: BTreeMap::from([(
+            0,
+            Library::from(LibraryData {
+                definition_order: definitions.keys().copied().collect(),
+                definitions,
+                ..LibraryData::default()
+            }),
+        )]),
+        ..empty_program()
+    };
+    let catalog = Catalog {
+        objects,
+        by_guid,
+        ..empty_catalog()
+    };
+    (program, catalog)
+}
+
+fn checks(bypass: bool) -> LandChecks<'static> {
+    LandChecks {
+        bypass,
+        definitions: None,
+    }
+}
+
+/// Every Build planner refuses a drag over a locked tile without the
+/// bypass and plans it with the bypass (`0x4887a4`).
+#[test]
+fn the_bypass_opens_locked_tiles_to_every_build_planner() {
+    let world = locked_world();
+    let prices = prices();
+    let tools = ToolPrices::default();
+    let none = Definitions {
+        catalog: None,
+        program: None,
+    };
+    let [x, y] = LOCKED.map(|v| v as i32);
+    for bypass in [false, true] {
+        let wall = walls::plan(
+            &world,
+            none,
+            [[x, y], [x + 1, y]],
+            1,
+            WallStyle::Standard,
+            WallDragMode::Build,
+            &prices,
+            0,
+            bypass,
+        );
+        assert_eq!(wall.valid, bypass, "wall build, bypass {bypass}");
+        // The neighbour across the locked tile's edge (`0x496e3a`).
+        let neighbour = walls::plan(
+            &world,
+            none,
+            [[x + 1, y], [x + 1, y + 1]],
+            1,
+            WallStyle::Standard,
+            WallDragMode::Build,
+            &prices,
+            0,
+            bypass,
+        );
+        assert_eq!(neighbour.valid, bypass, "wall neighbour, bypass {bypass}");
+        let room = walls::plan(
+            &world,
+            none,
+            [[x, y], [x + 2, y + 2]],
+            1,
+            WallStyle::Standard,
+            WallDragMode::RoomBox,
+            &prices,
+            0,
+            bypass,
+        );
+        assert_eq!(room.valid, bypass, "room box, bypass {bypass}");
+        let floor = floors::plan_floor(
+            &world,
+            [[x, y], [x, y]],
+            1,
+            1,
+            FloorDragMode::Lay,
+            &prices,
+            None,
+            bypass,
+        );
+        assert_eq!(floor.valid, bypass, "floor, bypass {bypass}");
+        let terrain = terrain::plan_terrain(
+            &world,
+            [[x + 1, y + 1], [x + 1, y + 1]],
+            TerrainMode::Raise,
+            &tools,
+            bypass,
+        );
+        assert_eq!(terrain.valid, bypass, "terrain, bypass {bypass}");
+        let water = water::plan_water(
+            &world,
+            [[x, y], [x, y]],
+            WaterMode::Paint,
+            &tools,
+            checks(bypass),
+        );
+        assert_eq!(water.valid, bypass, "water, bypass {bypass}");
+        let pool = pools_roofs::plan_pool(
+            &world,
+            [[x, y], [x, y]],
+            PoolMode::Dig,
+            &tools,
+            checks(bypass),
+        );
+        assert_eq!(pool.valid, bypass, "pool, bypass {bypass}");
+    }
+    // The public planners are the bypass-off ones.
+    assert!(
+        !plan_floor_edit(
+            &world,
+            [x, y],
+            [x, y],
+            1,
+            1,
+            FloorDragMode::Lay,
+            &prices,
+            None
+        )
+        .valid
+    );
+    assert!(!plan_pool_edit(&world, [x, y], [x, y], PoolMode::Dig, &tools).valid);
+}
+
+/// The Pool and Water validators test the lock on every tile of the drag,
+/// a dry one included, and one locked tile refuses the whole drag
+/// (`0x48fbaf`, `0x48ffa3`, `0x49823f`, `0x498444`).
+#[test]
+fn one_locked_tile_refuses_the_whole_pool_or_water_drag() {
+    let mut world = build_world(20, 5000);
+    let tools = ToolPrices::default();
+    for x in 4..=6 {
+        for y in 4..=6 {
+            let idx = cell_index(x, y);
+            world.arrays.get_mut(&POOL_ARRAY).unwrap().data[idx] = 0;
+        }
+    }
+    for x in 10..=12 {
+        for y in 4..=6 {
+            let idx = cell_index(x, y);
+            world.arrays.get_mut(&WATER_ARRAY).unwrap().data[idx] = 0;
+        }
+    }
+    let open = |world: &World| {
+        (
+            pools_roofs::plan_pool(
+                world,
+                [[4, 4], [7, 6]],
+                PoolMode::Demolish,
+                &tools,
+                checks(false),
+            ),
+            water::plan_water(
+                world,
+                [[10, 4], [13, 6]],
+                WaterMode::Remove,
+                &tools,
+                checks(false),
+            ),
+        )
+    };
+    let (pool, water) = open(&world);
+    assert!(pool.valid && water.valid);
+    // Lock a dry tile in each drag.
+    lock(&mut world, [7, 5]);
+    lock(&mut world, [13, 5]);
+    let (pool, water) = open(&world);
+    assert!(!pool.valid && pool.pool_changes.is_empty());
+    assert!(!water.valid);
+    for (name, valid) in [
+        (
+            "pool",
+            pools_roofs::plan_pool(
+                &world,
+                [[4, 4], [7, 6]],
+                PoolMode::Demolish,
+                &tools,
+                checks(true),
+            )
+            .valid,
+        ),
+        (
+            "water",
+            water::plan_water(
+                &world,
+                [[10, 4], [13, 6]],
+                WaterMode::Remove,
+                &tools,
+                checks(true),
+            )
+            .valid,
+        ),
+    ] {
+        assert!(valid, "{name} under the bypass");
+    }
+}
+
+/// Pool removal walks every tile of the drag for a pool fixture (master
+/// build type 7, `0x4900a6..0x4900cc`, `0x2d`): one on a dry tile refuses
+/// the drag; any other object, on the pool or off it, does not.
+#[test]
+fn pool_removal_refuses_only_a_pool_fixture_anywhere_in_the_drag() {
+    let (program, catalog) = definitions();
+    let tools = ToolPrices::default();
+    let with = |bypass| LandChecks {
+        bypass,
+        definitions: Some((&catalog, &program)),
+    };
+    let mut world = build_world(20, 5000);
+    for x in 4..=5 {
+        world.arrays.get_mut(&POOL_ARRAY).unwrap().data[cell_index(x, 4)] = 0;
+    }
+    let plan = |world: &World, bypass| {
+        pools_roofs::plan_pool(
+            world,
+            [[4, 4], [6, 4]],
+            PoolMode::Demolish,
+            &tools,
+            with(bypass),
+        )
+    };
+    // An ordinary object on a pool tile and on the dry tile: removal goes on.
+    put_on_tile(&mut world, 50, CHAIR, [4, 4]);
+    put_on_tile(&mut world, 51, CHAIR, [6, 4]);
+    let ok = plan(&world, false);
+    assert!(ok.valid, "a chair does not hold the pool");
+    assert_eq!(ok.net_cost, -2 * build_refund(tools.pool));
+    // Without definitions the port keeps refusing any object on a pool
+    // tile.
+    assert!(
+        !pools_roofs::plan_pool(
+            &world,
+            [[4, 4], [6, 4]],
+            PoolMode::Demolish,
+            &tools,
+            checks(false)
+        )
+        .valid
+    );
+    // A ladder on the dry tile refuses the drag; the bypass does not lift
+    // it (`0x4900a6` reads no bypass).
+    put_on_tile(&mut world, 52, FIXTURE, [6, 4]);
+    assert!(!plan(&world, false).valid);
+    assert!(!plan(&world, true).valid);
+    assert!(!pools_roofs::tile_supports_pool_demolish(
+        &world,
+        6,
+        4,
+        with(false)
+    ));
+    // A fixture's part of build type 0, whose group master has build type
+    // 7, behind a chair at the head of the dry tile's list: the walk goes
+    // past the head and asks the master (`0x4900d1`, `0x45728d`).
+    let mut world = build_world(20, 5000);
+    for x in 4..=5 {
+        world.arrays.get_mut(&POOL_ARRAY).unwrap().data[cell_index(x, 4)] = 0;
+    }
+    // The control: the same part under a build type 0 master passes, so
+    // the refusal is the master's type, not a failed lookup.
+    put_on_tile(&mut world, 56, PLAIN_PART, [6, 4]);
+    put_on_tile(&mut world, 55, CHAIR, [6, 4]);
+    assert_eq!(tile_objects(&world, 6, 4, 1), vec![55, 56]);
+    assert!(plan(&world, false).valid);
+    put_on_tile(&mut world, 54, FIXTURE_PART, [6, 4]);
+    put_on_tile(&mut world, 57, CHAIR, [6, 4]);
+    assert_eq!(tile_objects(&world, 6, 4, 1), vec![57, 54, 55, 56]);
+    assert!(!plan(&world, false).valid);
+    // An object whose definition is not in the catalog refuses too.
+    let mut world = build_world(20, 5000);
+    world.arrays.get_mut(&POOL_ARRAY).unwrap().data[cell_index(4, 4)] = 0;
+    put_on_tile(&mut world, 53, 0x0dead, [4, 4]);
+    assert!(!plan(&world, false).valid);
+}
+
+/// A Pool removal that leaves a chair on the pool undoes and redoes: Undo
+/// puts the pool back under the chair, as 1.91's array restore does
+/// (`0x48f304`), while a fresh dig still refuses it.
+#[test]
+fn a_pool_removed_around_a_chair_undoes_and_redoes() {
+    let (program, catalog) = definitions();
+    let interp = Interpreter::new(&program, &catalog, Stream::Global);
+    let tools = ToolPrices::default();
+    let mut world = build_world(20, 5000);
+    // Two joined pool tiles: each byte holds its neighbours' bits (+x 8,
+    // -x 2).
+    let pool_bytes = &mut world.arrays.get_mut(&POOL_ARRAY).unwrap().data;
+    pool_bytes[cell_index(4, 4)] = 0x08;
+    pool_bytes[cell_index(5, 4)] = 0x02;
+    put_on_tile(&mut world, 50, CHAIR, [4, 4]);
+    let pool = |world: &World| world.arrays[&POOL_ARRAY].data[cell_index(4, 4)];
+    let plan = pools_roofs::plan_pool(
+        &world,
+        [[4, 4], [5, 4]],
+        PoolMode::Demolish,
+        &tools,
+        interp.land_checks(),
+    );
+    assert!(plan.valid);
+    let mut history = interp
+        .build_commit_pool(&mut world, &plan)
+        .unwrap()
+        .expect("the removal commits around the chair");
+    assert!(pool(&world) >= 16);
+    assert!(interp.build_undo_entry(&mut world, &mut history).unwrap());
+    assert!(pool(&world) < 16, "Undo restores the pool under the chair");
+    assert!(world.objects.contains_key(&50));
+    assert!(interp.build_redo_entry(&mut world, &mut history).unwrap());
+    assert!(pool(&world) >= 16);
+    // A fresh dig of the chair's tile is still refused.
+    assert!(
+        !pools_roofs::plan_pool(
+            &world,
+            [[4, 4], [4, 4]],
+            PoolMode::Dig,
+            &tools,
+            interp.land_checks()
+        )
+        .valid
+    );
+}
+
+/// Water removal refuses a drag with any object on any of its tiles, a
+/// dry one included (`0x498444` → `0x49846a`, `0x2d`/`0x23`).
+#[test]
+fn water_removal_refuses_any_object_on_any_tile() {
+    let tools = ToolPrices::default();
+    let mut world = build_world(20, 5000);
+    world.arrays.get_mut(&WATER_ARRAY).unwrap().data[cell_index(4, 4)] = 0;
+    let plan = |world: &World, bypass| {
+        water::plan_water(
+            world,
+            [[4, 4], [5, 4]],
+            WaterMode::Remove,
+            &tools,
+            checks(bypass),
+        )
+    };
+    assert!(plan(&world, false).valid);
+    put_on_tile(&mut world, 50, CHAIR, [5, 4]);
+    assert!(!plan(&world, false).valid, "an object on the dry tile");
+    assert!(!plan(&world, true).valid, "the object test reads no bypass");
+    assert!(
+        !plan_water_edit(&world, [4, 4], [5, 4], WaterMode::Remove, &tools).valid,
+        "the public planner"
+    );
+}
+
+/// Grass paints a locked tile with or without the bypass (`0x4848ef`
+/// tests only the bounds).
+#[test]
+fn grass_paints_a_locked_tile() {
+    let world = locked_world();
+    let [x, y] = LOCKED;
+    assert!(is_grass_tile_editable(&world, x, y));
+    assert!(!is_buildable_tile(&world, x, y, 1));
+    let plan = plan_terrain_edit(
+        &world,
+        [x as i32, y as i32],
+        [x as i32, y as i32],
+        TerrainMode::RemoveGrass,
+        &ToolPrices::default(),
+    );
+    assert!(plan.valid);
+}
+
+/// Wallpaper on a locked tile's wall face, and a Shift fill over it, pass
+/// only under the bypass (`0x49374d`, `0x48a4b9`, `0x48a51b`).
+#[test]
+fn the_bypass_opens_a_locked_wall_face_to_wallpaper() {
+    let mut world = locked_world();
+    let [x, y] = LOCKED;
+    let walls = world.arrays.get_mut(&WALLS[0]).unwrap();
+    let mut wall = ExpandedWall::get(&walls.data, 20, x, y);
+    wall.segments |= WALL_WEST;
+    wall.styles[0] = Some(1);
+    wall.put(&mut walls.data, 20, x, y).unwrap();
+    let face = WallFace {
+        tile: [x as u8, y as u8],
+        bit: WALL_WEST,
+        side: 0,
+    };
+    let prices = prices();
+    for bypass in [false, true] {
+        let plan = wallpaper::plan_wallpaper(
+            &world,
+            &[face],
+            1,
+            5,
+            WallpaperDragMode::Apply,
+            &prices,
+            bypass,
+        );
+        assert_eq!(plan.valid, bypass, "bypass {bypass}");
+        let fill = wallpaper::plan_wallpaper(
+            &world,
+            &[face],
+            1,
+            5,
+            WallpaperDragMode::RoomFillApply,
+            &prices,
+            bypass,
+        );
+        assert_eq!(
+            fill.changed_faces.contains(&face),
+            bypass,
+            "room fill, bypass {bypass}"
+        );
+    }
+}
+
+/// The commits re-check the locks with the interpreter's bypass: a plan
+/// made under the bypass commits only while the interpreter has it.
+#[test]
+fn the_commits_recheck_the_lock_with_the_interpreters_bypass() {
+    let program = empty_program();
+    let catalog = empty_catalog();
+    let prices = prices();
+    let tools = ToolPrices::default();
+    let [x, y] = LOCKED.map(|v| v as i32);
+    for bypass in [false, true] {
+        let mut world = locked_world();
+        let mut interp = Interpreter::new(&program, &catalog, Stream::Global);
+        interp.move_objects = bypass;
+        let floor = floors::plan_floor(
+            &world,
+            [[x, y], [x, y]],
+            1,
+            1,
+            FloorDragMode::Lay,
+            &prices,
+            None,
+            true,
+        );
+        assert!(floor.valid);
+        assert_eq!(
+            interp
+                .build_commit_floor(&mut world, &floor)
+                .unwrap()
+                .is_some(),
+            bypass,
+            "floor, bypass {bypass}"
+        );
+        let wall = walls::plan(
+            &world,
+            Definitions {
+                catalog: None,
+                program: None,
+            },
+            [[x, y + 2], [x, y + 3]],
+            1,
+            WallStyle::Standard,
+            WallDragMode::Build,
+            &prices,
+            0,
+            true,
+        );
+        // The wall's tile is open; lock it after planning.
+        assert!(wall.valid);
+        lock(&mut world, [LOCKED[0], LOCKED[1] + 2]);
+        assert_eq!(
+            interp
+                .build_commit_wall(&mut world, &wall)
+                .unwrap()
+                .is_some(),
+            bypass,
+            "wall, bypass {bypass}"
+        );
+        // A pool on a locked tile the floor left bare.
+        lock(&mut world, [LOCKED[0] + 3, LOCKED[1]]);
+        let pool = pools_roofs::plan_pool(
+            &world,
+            [[x + 3, y], [x + 3, y]],
+            PoolMode::Dig,
+            &tools,
+            checks(true),
+        );
+        assert!(pool.valid);
+        assert_eq!(
+            interp
+                .build_commit_pool(&mut world, &pool)
+                .unwrap()
+                .is_some(),
+            bypass,
+            "pool, bypass {bypass}"
+        );
+        let terrain = terrain::plan_terrain(
+            &world,
+            [[x + 5, y + 5], [x + 5, y + 5]],
+            TerrainMode::Raise,
+            &tools,
+            true,
+        );
+        lock(&mut world, [LOCKED[0] + 5, LOCKED[1] + 5]);
+        assert!(terrain.valid);
+        assert_eq!(
+            interp
+                .build_commit_terrain(&mut world, &terrain)
+                .unwrap()
+                .is_some(),
+            bypass,
+            "terrain, bypass {bypass}"
+        );
+    }
+}

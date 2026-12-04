@@ -43,14 +43,32 @@ fn is_road_tile(world: &World, x: usize, y: usize) -> bool {
 }
 
 /// Whether tile `(x, y)` on `level` (`1` or `2`) is inside the buildable area
-/// (`0x4887a4`: `1 <= x <= active - 2`, `1 <= y <= active - 2`, unlocked
-/// `!(Arry 8 & 0x20)`, and off-road on level 1).
+/// (`1 <= x <= active - 2`, `1 <= y <= active - 2`, the callers' bounds),
+/// unlocked (`0x4887a4`: `!(Arry 8 & 0x20)`), and off-road on level 1 (a
+/// port rule: `0x4887a4` reads the lock bit only), with the placement
+/// bypass off.
 pub fn is_buildable_tile(world: &World, x: usize, y: usize, level: u8) -> bool {
+    buildable_tile(world, x, y, level, false)
+}
+
+/// Whether a Build tool finds tile `(x, y)` locked: the lock bit
+/// (`Arry 8 & 0x20`) that `0x4887a4` tests (`0x4887ca..0x4887e5`), which
+/// the placement bypass (`move_objects`, `0x6e4ad4`) passes at once
+/// (`0x4887bc..0x4887c8`). The Pool and Water validators inline the same
+/// test behind the same flag (`0x48fbaf`, `0x48ffa3`, `0x49823f`,
+/// `0x498444`).
+pub(super) fn locked_for_build(world: &World, x: usize, y: usize, bypass: bool) -> bool {
+    !bypass && is_locked_tile(world, x, y)
+}
+
+/// [`is_buildable_tile`] with the placement bypass `bypass`, which skips
+/// only the lock ([`locked_for_build`]).
+pub(super) fn buildable_tile(world: &World, x: usize, y: usize, level: u8, bypass: bool) -> bool {
     let active = usize::try_from(world.size).unwrap_or(0);
     if active < 4 || x < 1 || y < 1 || x + 1 >= active || y + 1 >= active {
         return false;
     }
-    if is_locked_tile(world, x, y) {
+    if locked_for_build(world, x, y, bypass) {
         return false;
     }
     if level == 1 && is_road_tile(world, x, y) {
@@ -150,7 +168,7 @@ pub fn wall_press_at(
     };
     let open = |at: [i32; 2]| {
         let inside = at.iter().all(|&n| n >= 1 && n <= active - 2);
-        inside && tile(at).is_some_and(|[x, y]| move_objects || !is_locked_tile(world, x, y))
+        inside && tile(at).is_some_and(|[x, y]| !locked_for_build(world, x, y, move_objects))
     };
     let floor_below = |at: [i32; 2]| tile(at).is_some_and(|[x, y]| has_upper_support(world, x, y));
     let builds_upstairs = level > 1 && !demolish;
@@ -196,9 +214,16 @@ fn has_upper_support(world: &World, x: usize, y: usize) -> bool {
 /// editable bounds, unlocked (`!(Arry 8 & 0x20)`), not a pool (`!is_pool_tile`,
 /// `0x4891c3` -> `0x478f76`), flat 4-corner elevation (`0x4891d0..0x4891f8`),
 /// and `FLAG_BUILDABLE` on the current level (`Arry 8 & 1` on level 1,
-/// `Arry 108 & 1` on level 2, `0x489214..0x48921b`).
-pub(super) fn tile_supports_build(world: &World, x: usize, y: usize, level: u8) -> bool {
-    if !is_buildable_tile(world, x, y, level) || !is_flat_tile(world, x, y) {
+/// `Arry 108 & 1` on level 2, `0x489214..0x48921b`). The lock passes under
+/// the placement bypass `bypass` (`0x48918d` gates `0x4891a1..0x4891ad`).
+pub(super) fn tile_supports_build(
+    world: &World,
+    x: usize,
+    y: usize,
+    level: u8,
+    bypass: bool,
+) -> bool {
+    if !buildable_tile(world, x, y, level, bypass) || !is_flat_tile(world, x, y) {
         return false;
     }
     if level == 1 {
@@ -234,16 +259,20 @@ pub(super) fn tile_supports_build(world: &World, x: usize, y: usize, level: u8) 
 ///   (`0x4957ad..0x4957e6`), require at least one dry buildable side on level 1
 ///   (for non-fences), and on level 2 accept `has_upper_support` on either
 ///   `(x, y)` or the adjacent tile across the wall (`0x49543f..0x4954b9`).
+///
+/// Every lock here passes under the placement bypass `bypass` (`0x496e0e`,
+/// `0x496e3a` and `0x495386` call `0x4887a4`).
 pub(super) fn tile_supports_wall_segment(
     world: &World,
     seg: WallSegment,
     level: u8,
     style_id: u16,
+    bypass: bool,
 ) -> bool {
     let active = usize::try_from(world.size).unwrap_or(0);
     let x = usize::from(seg.tile[0]);
     let y = usize::from(seg.tile[1]);
-    if !is_buildable_tile(world, x, y, level) {
+    if !buildable_tile(world, x, y, level, bypass) {
         return false;
     }
     let neighbor = match seg.bit {
@@ -263,7 +292,7 @@ pub(super) fn tile_supports_wall_segment(
             || ny < 1
             || nx + 1 >= active
             || ny + 1 >= active
-            || is_locked_tile(world, nx, ny))
+            || locked_for_build(world, nx, ny, bypass))
     {
         return false;
     }
@@ -302,7 +331,7 @@ pub(super) fn tile_supports_wall_segment(
         if is_fence {
             return true;
         }
-        !here_pool || (is_buildable_tile(world, nx, ny, 1) && !adj_pool)
+        !here_pool || (buildable_tile(world, nx, ny, 1, bypass) && !adj_pool)
     } else if is_diag {
         has_upper_support(world, x, y)
     } else {
@@ -310,7 +339,7 @@ pub(super) fn tile_supports_wall_segment(
             return false;
         };
         has_upper_support(world, x, y)
-            || (is_buildable_tile(world, nx, ny, 2) && has_upper_support(world, nx, ny))
+            || (buildable_tile(world, nx, ny, 2, bypass) && has_upper_support(world, nx, ny))
     }
 }
 
@@ -410,8 +439,12 @@ fn object_group_in_use(world: &World, id: u16) -> bool {
 /// Native `0x49511f..0x49512d` -> `0x423122` -> `0x435440`: whether a portal
 /// (`type == 8`) or any tile in its multipart group fails `CanDelete` (in use
 /// `data[62] > 0`, missing deletable buy flag `data[43] & 0x08 == 0` at
-/// `0x435457`, or carrying occupied surface children).
-fn portal_group_cannot_delete(world: &World, id: u16) -> bool {
+/// `0x435457`, or carrying occupied surface children). Under the placement
+/// bypass `bypass` every part passes at once (`0x435440`, `0x43544c`).
+fn portal_group_cannot_delete(world: &World, id: u16, bypass: bool) -> bool {
+    if bypass {
+        return false;
+    }
     multipart_group_ids(world, id).into_iter().any(|oid| {
         let Some(obj) = world.objects.get(&oid) else {
             return true;
@@ -700,17 +733,22 @@ pub(super) fn wall_occupied(world: &World, seg: WallSegment, level: u8) -> bool 
 
 /// The occupied check's tile test (`0x496cd6`, `0x496e0e`, `0x496e3a`):
 /// the segment's tile and the tile across it ([`wall_occupied`]) must both
-/// be buildable (`0x4887a4`), else the check refuses with code 1
-/// (`0x496f4d`).
-pub(super) fn wall_tiles_buildable(world: &World, seg: WallSegment, level: u8) -> bool {
+/// be buildable (`0x4887a4`, which passes the lock under the placement
+/// bypass `bypass`), else the check refuses with code 1 (`0x496f4d`).
+pub(super) fn wall_tiles_buildable(
+    world: &World,
+    seg: WallSegment,
+    level: u8,
+    bypass: bool,
+) -> bool {
     let [x, y] = seg.tile.map(usize::from);
     let across = match seg.bit {
         WALL_WEST => x.checked_sub(1).map(|x| [x, y]),
         WALL_NORTH => y.checked_sub(1).map(|y| [x, y]),
         _ => Some([x, y]),
     };
-    is_buildable_tile(world, x, y, level)
-        && across.is_some_and(|[x, y]| is_buildable_tile(world, x, y, level))
+    buildable_tile(world, x, y, level, bypass)
+        && across.is_some_and(|[x, y]| buildable_tile(world, x, y, level, bypass))
 }
 
 /// Checks both sides of a cardinal wall segment (`WALL_WEST` or `WALL_NORTH`)
@@ -743,12 +781,16 @@ pub(super) fn cardinal_wall_blocked_by_objects(world: &World, seg: WallSegment, 
 /// - On cardinal neighbor `(nx, ny, level)`: ordinary non-person, non-portal
 ///   objects refuse if rotated `data[13] & 0x0f` requires the opposite edge
 ///   (`0x495292..0x49531c`, error `0x0b`).
+///
+/// Under the placement bypass `bypass` the portals pass (`0x43544c`); the
+/// edge checks still run.
 pub(super) fn cardinal_wall_demolish_blocked_by_objects(
     world: &World,
     catalog: Option<&Catalog>,
     seg: WallSegment,
     level: u8,
     view_rotation: u8,
+    bypass: bool,
 ) -> bool {
     // The tool reads the segment from the tile that owns it in the camera's
     // frame (`0x4950d9`, `0x434f58`) and its neighbour across the wall
@@ -762,7 +804,7 @@ pub(super) fn cardinal_wall_demolish_blocked_by_objects(
         };
         let kind = object_definition_type(world, catalog, obj);
         if kind == Some(8) {
-            if portal_group_cannot_delete(world, id) {
+            if portal_group_cannot_delete(world, id, bypass) {
                 return true;
             }
             continue;

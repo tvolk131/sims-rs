@@ -33,10 +33,13 @@ mod geometry;
 mod history;
 mod land_commit;
 mod land_diffs;
+mod lot_plans;
 mod pools_roofs;
 mod preview;
 mod support;
 mod terrain;
+#[cfg(test)]
+mod tests;
 mod types;
 mod wallpaper;
 mod walls;
@@ -54,22 +57,25 @@ use land_diffs::{
     pool_changes_allowed, roof_meta_matches, terrain_changes_allowed, terrain_diffs_match,
     terrain_diffs_match_for_history, water_changes_allowed,
 };
+use pools_roofs::{
+    LandChecks, land_tile_open, pool_restore_open, tile_flat_elevation,
+    tile_supports_pool_demolish, tile_supports_pool_dig,
+};
 pub use pools_roofs::{
     plan_pool_edit, plan_roof_edit, plan_roof_edit_with_base, plan_roof_pattern,
     plan_roof_pattern_with_base, plan_roof_pitch, plan_roof_pitch_with_base, roof_state,
     roof_state_with_base,
 };
-use pools_roofs::{tile_flat_elevation, tile_supports_pool_demolish, tile_supports_pool_dig};
 pub use preview::{
     preview_floor_on_world, preview_pool_on_world, preview_roof_on_world, preview_terrain_on_world,
     preview_wall_on_world, preview_wallpaper_on_world, preview_water_on_world,
 };
 use support::{
-    PORTAL_WALL_STYLES, camera_face, cardinal_wall_blocked_by_objects,
+    PORTAL_WALL_STYLES, buildable_tile, camera_face, cardinal_wall_blocked_by_objects,
     cardinal_wall_demolish_blocked_by_objects, is_flat_tile, is_pool_or_water_tile,
-    object_definition_type, tile_has_blocking_object, tile_objects, tile_objects_allow_floor_lay,
-    tile_objects_allow_floor_remove, tile_supports_build, tile_supports_wall_segment,
-    wall_occupied, wall_tiles_buildable, wall_tool_portal,
+    locked_for_build, object_definition_type, tile_has_blocking_object, tile_objects,
+    tile_objects_allow_floor_lay, tile_objects_allow_floor_remove, tile_supports_build,
+    tile_supports_wall_segment, wall_occupied, wall_tiles_buildable, wall_tool_portal,
 };
 pub use support::{WallPress, is_buildable_tile, wall_press_at};
 pub use terrain::{

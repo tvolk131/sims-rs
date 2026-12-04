@@ -26,7 +26,7 @@ impl Lot {
             level,
             self.view_rotation,
             demolish,
-            self.coop.is_none() && self.move_objects,
+            self.placement_bypass(),
         )
     }
 
@@ -202,6 +202,7 @@ impl Lot {
             ui_effects: Some(&ui_effects),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
+            move_objects: self.placement_bypass(),
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
@@ -264,6 +265,7 @@ impl Lot {
             ui_effects: Some(&ui_effects),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
+            move_objects: self.placement_bypass(),
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
@@ -322,6 +324,7 @@ impl Lot {
             ui_effects: Some(&ui_effects),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
+            move_objects: self.placement_bypass(),
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
@@ -395,6 +398,7 @@ impl Lot {
                     ui_effects: Some(&ui_effects),
                     view_rotation: self.view_rotation,
                     view_centre: self.view_centre,
+                    move_objects: self.placement_bypass(),
                     nonzero_low_pointer_checks: (self.coop.is_none()
                         && !self.nonzero_low_pointer_checks.is_empty())
                     .then_some(&self.nonzero_low_pointer_checks),
@@ -487,6 +491,7 @@ impl Lot {
                     ui_effects: Some(&ui_effects),
                     view_rotation: self.view_rotation,
                     view_centre: self.view_centre,
+                    move_objects: self.placement_bypass(),
                     nonzero_low_pointer_checks: (self.coop.is_none()
                         && !self.nonzero_low_pointer_checks.is_empty())
                     .then_some(&self.nonzero_low_pointer_checks),

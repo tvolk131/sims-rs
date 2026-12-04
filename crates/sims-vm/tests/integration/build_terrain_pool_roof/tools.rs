@@ -206,10 +206,11 @@ fn terrain_enforces_road_lock_wall_floor_object_and_stale_guards() {
     assert!(!is_terrain_vertex_editable(&world, 5, 5));
     assert!(!is_grass_tile_editable(&world, 4, 4));
 
-    // FLAG_LOCKED (0x20) at (7, 7) blocks vertex (8, 8) and grass at (7, 7).
+    // FLAG_LOCKED (0x20) at (7, 7) blocks vertex (8, 8); the grass brush
+    // (0x4848ef) tests only the lot bounds, so grass at (7, 7) still paints.
     world.arrays.get_mut(&8).unwrap().data[cell(7, 7)] |= FLAG_LOCKED;
     assert!(!is_terrain_vertex_editable(&world, 8, 8));
-    assert!(!is_grass_tile_editable(&world, 7, 7));
+    assert!(is_grass_tile_editable(&world, 7, 7));
 
     // Floor tile at (11, 11) blocks vertex (12, 12) and grass at (11, 11).
     let foff = cell(11, 11) * 2;

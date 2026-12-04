@@ -163,7 +163,13 @@ impl Interpreter<'_> {
                         tile: [x as u8, y as u8],
                         bit,
                     };
-                    if !tile_supports_wall_segment(world, seg, plan.level, style_id) {
+                    if !tile_supports_wall_segment(
+                        world,
+                        seg,
+                        plan.level,
+                        style_id,
+                        self.move_objects,
+                    ) {
                         return Ok(None);
                     }
                     if matches!(bit, WALL_DESCENDING | WALL_ASCENDING) {
@@ -182,7 +188,7 @@ impl Interpreter<'_> {
                     }
                 }
                 if (removed & bit) != 0 {
-                    if !is_buildable_tile(world, x, y, plan.level) {
+                    if !buildable_tile(world, x, y, plan.level, self.move_objects) {
                         return Ok(None);
                     }
                     let seg = WallSegment {
@@ -191,8 +197,12 @@ impl Interpreter<'_> {
                     };
                     if matches!(bit, WALL_WEST | WALL_NORTH) {
                         let neighbor_locked = match bit {
-                            WALL_WEST => x > 0 && is_locked_tile(world, x - 1, y),
-                            WALL_NORTH => y > 0 && is_locked_tile(world, x, y - 1),
+                            WALL_WEST => {
+                                x > 0 && locked_for_build(world, x - 1, y, self.move_objects)
+                            }
+                            WALL_NORTH => {
+                                y > 0 && locked_for_build(world, x, y - 1, self.move_objects)
+                            }
                             _ => false,
                         };
                         if neighbor_locked
@@ -202,6 +212,7 @@ impl Interpreter<'_> {
                                 seg,
                                 plan.level,
                                 plan.view_rotation,
+                                self.move_objects,
                             )
                         {
                             return Ok(None);
@@ -248,7 +259,7 @@ impl Interpreter<'_> {
                 .is_none_or(|(_, _, after)| after[0] & bit != 0);
             let seg = WallSegment { tile, bit };
             if kept
-                && (!wall_tiles_buildable(world, seg, plan.level)
+                && (!wall_tiles_buildable(world, seg, plan.level, self.move_objects)
                     || wall_occupied(world, seg, plan.level))
             {
                 return Ok(None);
@@ -452,7 +463,7 @@ impl Interpreter<'_> {
             // Native `cNewFloorTool` (`0x488d18`) checks `CanLayFloor` on every
             // path (lay, whole remove, split lay, split remove), and whole-tile
             // removal additionally checks `CanRemoveFloor` (`0x489007`).
-            if !tile_supports_build(world, x, y, plan.level)
+            if !tile_supports_build(world, x, y, plan.level, self.move_objects)
                 || !tile_objects_allow_floor_lay(world, x, y, plan.level)
             {
                 return Ok(None);
@@ -503,7 +514,7 @@ impl Interpreter<'_> {
         for &(idx, _, _) in &plan.wall_changes {
             let x = idx / FULL_SIZE;
             let y = idx % FULL_SIZE;
-            if !is_buildable_tile(world, x, y, plan.level) {
+            if !buildable_tile(world, x, y, plan.level, self.move_objects) {
                 return Ok(None);
             }
         }

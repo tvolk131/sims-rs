@@ -81,6 +81,7 @@ pub fn plan_wall_drag_in_view(
         mode,
         prices,
         view_rotation,
+        false,
     )
 }
 
@@ -114,11 +115,17 @@ pub fn plan_wall_drag_with_definitions(
         mode,
         prices,
         view_rotation,
+        false,
     )
 }
 
+/// The wall drag's plan. `bypass` is the placement bypass
+/// (`move_objects`, `0x6e4ad4`): every lock the drag tests passes under it
+/// (`0x4887a4`), and so does the `CanDelete` of the doors and windows a
+/// demolition sells (`0x43544c`); the occupied, in-use and edge checks
+/// still run.
 #[allow(clippy::too_many_arguments)]
-fn plan(
+pub(super) fn plan(
     world: &World,
     definitions: Definitions<'_>,
     [start_corner, end_corner]: [[i32; 2]; 2],
@@ -127,6 +134,7 @@ fn plan(
     mode: WallDragMode,
     prices: &BuildPrices,
     view_rotation: u8,
+    bypass: bool,
 ) -> WallPlan {
     let catalog = definitions.catalog;
     let view_rotation = view_rotation & 3;
@@ -182,13 +190,14 @@ fn plan(
     for seg in segments {
         let x = usize::from(seg.tile[0]);
         let y = usize::from(seg.tile[1]);
-        if !is_buildable_tile(world, x, y, level) {
+        if !buildable_tile(world, x, y, level, bypass) {
             return WallPlan {
                 valid: false,
                 ..empty
             };
         }
-        if !mode.is_demolish() && !tile_supports_wall_segment(world, seg, level, new_style) {
+        if !mode.is_demolish() && !tile_supports_wall_segment(world, seg, level, new_style, bypass)
+        {
             return WallPlan {
                 valid: false,
                 ..empty
@@ -203,8 +212,8 @@ fn plan(
             }
             if !is_diag {
                 let neighbor_locked = match seg.bit {
-                    WALL_WEST => x > 0 && is_locked_tile(world, x - 1, y),
-                    WALL_NORTH => y > 0 && is_locked_tile(world, x, y - 1),
+                    WALL_WEST => x > 0 && locked_for_build(world, x - 1, y, bypass),
+                    WALL_NORTH => y > 0 && locked_for_build(world, x, y - 1, bypass),
                     _ => false,
                 };
                 if neighbor_locked
@@ -214,6 +223,7 @@ fn plan(
                         seg,
                         level,
                         view_rotation,
+                        bypass,
                     )
                 {
                     return WallPlan {
