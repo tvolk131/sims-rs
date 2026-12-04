@@ -27,6 +27,11 @@
 //! is on the registry's path unless it holds an index named after itself
 //! (`Downloads/Pets/Pets.ndx`, 0x58413b..0x5842b4); then it is on the
 //! index's path, after `GameData/Animation` ([`Assets::is_indexed`]).
+//! The paths are joined with `;` and split again (0x5c2f41, 0x41505c), so
+//! a download folder whose name holds a `;` is on none of them; the
+//! folders its name splits into are, where the download folders are, and
+//! their person files are listed though no source names them
+//! ([`Assets::rank`]).
 //!
 //! The Complete Collection has 47 names that two sources hold with
 //! different bytes ([`Assets::conflicts`]): accessory and skin textures,
@@ -40,9 +45,10 @@
 //! in reverse. Appearance catalogs are loaded in the registry's order too
 //! (see sims-people's `load_appearance`).
 
-use crate::pool::worker_count;
-use crate::{Member, Resource};
-use std::collections::BTreeMap;
+use crate::import_wardrobe::{AvatarPaths, mount_avatar_paths};
+use crate::pool::{ArchivePool, worker_count};
+use crate::{Install, Member, Resource};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -300,6 +306,108 @@ pub(crate) fn names_index(folder: &str, file: &str) -> bool {
             .is_some_and(|stem| stem.eq_ignore_ascii_case(own))
 }
 
+/// [`Search::rank_indexed`] of `folder` ([`Assets::folder`]) on the
+/// library's paths (`path` being [`Search::Skins`] or [`Search::Index`]).
+/// 0x5835ed joins the download folders into the registry's and the
+/// index's path lists with `;` and splits them again (0x5842f1, 0x5844a2
+/// → 0x5c2f41), so a download folder whose name holds a `;` is on neither
+/// path; the folders its name splits into (`pieces`, each with whether it
+/// is on the index's path, [`path_pieces`]) are, where the download
+/// folder would be, so they rank as a download folder does.
+pub(crate) fn library_folder_rank(
+    path: Search,
+    folder: &str,
+    indexed: &BTreeSet<String>,
+    pieces: &BTreeMap<String, bool>,
+) -> usize {
+    if let Some(&on_index) = pieces.get(folder) {
+        path.rank_indexed("downloads", on_index)
+    } else if is_split(folder) {
+        path.rank_indexed("", false)
+    } else {
+        path.rank_indexed(folder, indexed.contains(folder))
+    }
+}
+
+/// [`Search::rank`] of `folder` on the texture path. 0x413ccc joins the
+/// texture folders with `;` and splits them again (0x41505c), so a
+/// download folder whose name holds a `;` is not on it; the folders its
+/// name splits into that are mounted (`pieces`, [`texture_pieces`]) are,
+/// where the download folders are.
+fn texture_folder_rank(folder: &str, pieces: &BTreeSet<String>) -> usize {
+    if pieces.contains(folder) {
+        Search::Textures.rank("downloads")
+    } else if is_split(folder) {
+        Search::Textures.rank("")
+    } else {
+        Search::Textures.rank(folder)
+    }
+}
+
+/// Whether `folder` ([`Assets::folder`]) is a download folder whose name
+/// holds a `;`, which the search paths split.
+fn is_split(folder: &str) -> bool {
+    is_download(folder) && folder.contains(';')
+}
+
+/// Whether a file's path or member name holds a `;`: a quick test before
+/// asking whether its folder [`is_split`].
+pub(crate) fn holds_semicolon(resource: &Resource) -> bool {
+    resource.path.as_os_str().as_encoded_bytes().contains(&b';')
+        || resource
+            .member
+            .as_ref()
+            .is_some_and(|m| m.name.contains(';'))
+}
+
+/// The folders of the library's replayed paths (`avatar`, from
+/// [`mount_avatar_paths`]) that rank as download folders
+/// ([`library_folder_rank`]): each download folder or folder no
+/// [`SKIN_FOLDERS`] entry or `GameData/Animation` names, with whether it
+/// is on the index's path (the first list holding it, as a piece of a
+/// split name or as itself), and their files in the lists' order.
+pub(crate) fn path_pieces(
+    root: &Path,
+    avatar: &AvatarPaths,
+) -> (BTreeMap<String, bool>, Vec<Resource>) {
+    let mut pieces = BTreeMap::new();
+    let mut found = Vec::new();
+    for (list, on_index) in [(&avatar.appearance, false), (&avatar.indexed, true)] {
+        for dir in list {
+            for (_, resource) in avatar.files.files_by_key(&dir.key) {
+                let folder = folder(root, &resource);
+                if !is_download(&folder)
+                    && (SKIN_FOLDERS.contains(&folder.as_str()) || folder == "gamedata/animation")
+                {
+                    continue;
+                }
+                pieces.entry(folder).or_insert(on_index);
+                found.push(resource);
+            }
+        }
+    }
+    (pieces, found)
+}
+
+/// [`path_pieces`] for the texture path: each download folder or folder
+/// no [`TEXTURE_FOLDERS`] entry names that the replayed texture path
+/// holds, and their files in its order.
+fn texture_pieces(root: &Path, avatar: &AvatarPaths) -> (BTreeSet<String>, Vec<Resource>) {
+    let mut pieces = BTreeSet::new();
+    let mut found = Vec::new();
+    for dir in &avatar.texture_paths {
+        for (_, resource) in avatar.files.files_by_key(&dir.key) {
+            let folder = folder(root, &resource);
+            if !is_download(&folder) && TEXTURE_FOLDERS.contains(&folder.as_str()) {
+                continue;
+            }
+            pieces.insert(folder);
+            found.push(resource);
+        }
+    }
+    (pieces, found)
+}
+
 /// The extensions of the files a person is drawn from.
 /// `.tga` names a texture only Make New Character's lists read
 /// ([`crate::Wardrobe`]).
@@ -313,7 +421,13 @@ pub struct Assets {
     files: BTreeMap<String, Vec<Resource>>,
     /// The download folders ([`Assets::folder`]) that hold an index named
     /// after themselves (`names_index`).
-    indexed: std::collections::BTreeSet<String>,
+    indexed: BTreeSet<String>,
+    /// The folders the library's paths split a download folder's name
+    /// into ([`library_folder_rank`]), each with whether it is on the
+    /// index's path; empty unless a download folder's name holds a `;`.
+    pieces: BTreeMap<String, bool>,
+    /// The same for the texture path ([`texture_folder_rank`]).
+    texture_pieces: BTreeSet<String>,
     /// Where each appearance is loaded from, by lowercase name: the
     /// catalog's file name and source. Built on first use
     /// (sims-people's `load_appearance`).
@@ -357,12 +471,17 @@ impl Assets {
             root: root.to_path_buf(),
             ..Self::default()
         };
+        let mut split = false;
         for batch in per_source {
             let (resources, diagnostics) = batch?;
             assets.diagnostics.extend(diagnostics);
             for resource in resources {
+                split |= holds_semicolon(&resource) && is_split(&folder(root, &resource));
                 assets.add(resource);
             }
+        }
+        if split {
+            assets.split();
         }
         assets.order_sources();
         Ok(assets)
@@ -373,21 +492,54 @@ impl Assets {
         &self.diagnostics
     }
 
+    /// Replays the search paths ([`mount_avatar_paths`]) for an install
+    /// with a download folder whose name holds a `;`, learning the folders
+    /// they split it into and adding the person files of those [`SOURCES`]
+    /// does not list. A replay that fails is recorded in
+    /// [`Assets::diagnostics`], and the split folder is then on no path.
+    fn split(&mut self) {
+        let avatar = Install::detect(&self.root)
+            .and_then(|install| mount_avatar_paths(&install, false, &ArchivePool::new()));
+        let avatar = match avatar {
+            Ok(avatar) => avatar,
+            Err(error) => {
+                self.diagnostics.push(format!(
+                    "the search paths split at a `;` cannot be replayed: {error}"
+                ));
+                return;
+            }
+        };
+        let root = self.root.clone();
+        let (pieces, mut found) = path_pieces(&root, &avatar);
+        let (texture_pieces, textures) = texture_pieces(&root, &avatar);
+        found.extend(textures);
+        self.pieces = pieces;
+        self.texture_pieces = texture_pieces;
+        let mut known: BTreeSet<String> = self
+            .files
+            .values()
+            .flatten()
+            .map(|resource| resource.location(&root))
+            .collect();
+        for resource in found {
+            if known.insert(resource.location(&root)) {
+                self.add(resource);
+            }
+        }
+    }
+
     /// Puts each name's sources in the order its kind's search path takes
     /// them ([`Search::for_name`]), keeping [`SOURCES`] order within a
     /// folder of the same place.
     fn order_sources(&mut self) {
-        let root = &self.root;
-        let indexed = &self.indexed;
-        for (name, all) in &mut self.files {
+        let mut files = std::mem::take(&mut self.files);
+        for (name, all) in &mut files {
             if all.len() > 1 {
                 let search = Search::for_name(name);
-                all.sort_by_cached_key(|resource| {
-                    let folder = folder(root, resource);
-                    search.rank_indexed(&folder, indexed.contains(&folder))
-                });
+                all.sort_by_cached_key(|resource| self.rank(search, &self.folder(resource)));
             }
         }
+        self.files = files;
     }
 
     fn add(&mut self, resource: Resource) {
@@ -411,9 +563,14 @@ impl Assets {
 
     /// Where `folder` ([`Assets::folder`]) comes on the search path
     /// `search` ([`Search::rank_indexed`], knowing which download folders
-    /// hold an index).
+    /// hold an index and how the paths split a download folder whose name
+    /// holds a `;`: it is on no path, and the folders its name splits into
+    /// rank as download folders do).
     pub fn rank(&self, search: Search, folder: &str) -> usize {
-        search.rank_indexed(folder, self.is_indexed(folder))
+        match search {
+            Search::Textures => texture_folder_rank(folder, &self.texture_pieces),
+            _ => library_folder_rank(search, folder, &self.indexed, &self.pieces),
+        }
     }
 
     /// The search path a catalog or animation file in `folder` is read on,
