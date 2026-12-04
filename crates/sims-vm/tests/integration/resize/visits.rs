@@ -119,6 +119,9 @@ pub(super) fn finish_goth_selection(
         .finish_selection(&sims_sim::load::Household {
             house: 5,
             flags: family.flags,
+            family: i32::from(world.globals[9]),
+            controller_defined: true,
+            controller_suppressed: false,
             members: &family.members,
             characters: &std::collections::BTreeSet::new(),
             residents: &residents,

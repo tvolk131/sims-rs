@@ -55,11 +55,16 @@ fn text(entries: &[&str]) -> Vec<u8> {
     bytes
 }
 
+/// Adds a chunk with flags 0, but a type table with flag 0x10,
+/// little-endian, as every shipped one is (without it the import reads the
+/// table big-endian, 0x41d3a7).
 fn chunk(file: &mut Vec<u8>, tag: &[u8; 4], id: u16, data: &[u8]) {
+    let flags: u16 = if tag == b"objt" { 0x10 } else { 0 };
     file.extend(tag);
     file.extend(((76 + data.len()) as u32).to_be_bytes());
     file.extend(id.to_be_bytes());
-    file.extend([0; 66]);
+    file.extend(flags.to_be_bytes());
+    file.extend([0; 64]);
     file.extend(data);
 }
 

@@ -74,6 +74,7 @@ fn root_clip(fx: &mut Fixture, selection: usize, root: [f32; 3]) {
                 bone: "ROOT".into(),
                 frames: 4,
                 translation: Some(0),
+                first_translation: 0,
                 rotation: None,
             }],
             samples: [4, 0],
@@ -256,6 +257,7 @@ fn a_root_motion_anywhere_in_the_clip_is_read_at_its_own_last_frame() {
             bone: bone.into(),
             frames: 1,
             translation: Some(0),
+            first_translation: 0,
             rotation: None,
         };
         clip.channels.insert(0, other("PELVIS"));
@@ -269,10 +271,22 @@ fn a_root_motion_anywhere_in_the_clip_is_read_at_its_own_last_frame() {
     for (start, frames) in [(1, 3), (4, 0)] {
         let fx = sidestep_with(|clip| {
             clip.channels[0].translation = Some(start);
+            clip.channels[0].first_translation = start as i32;
             clip.channels[0].frames = frames;
         })
         .unwrap();
         assert_eq!(destination(&fx), moved, "{start} {frames}");
+    }
+    // A motion with no positions still has the first index the file
+    // stores, and 0x596b60 adds it without checking the motion's flag.
+    for stored in [0, 1] {
+        let fx = sidestep_with(|clip| {
+            clip.channels[0].translation = None;
+            clip.channels[0].first_translation = stored;
+            clip.channels[0].frames = 4 - stored as u32;
+        })
+        .unwrap();
+        assert_eq!(destination(&fx), moved, "stored {stored}");
     }
     // With 2 frames it reads position 1, which is (0, 0): the clip moves
     // the person nowhere and the destination stays.
@@ -282,17 +296,24 @@ fn a_root_motion_anywhere_in_the_clip_is_read_at_its_own_last_frame() {
 
 #[test]
 fn a_root_position_the_clip_does_not_hold_fails_loudly() {
-    // Off the clip's positions 0x596b60 reads whatever memory is there;
-    // a motion with no positions has a first index the file holds but
-    // the content crate does not keep. Neither is ported.
+    // Off the clip's positions 0x596b60 reads whatever memory is there,
+    // which is not ported, whether or not the motion has positions.
     for edit in [
         (|clip: &mut Clip| clip.channels[0].frames = 5) as fn(&mut Clip),
-        |clip| clip.channels[0].translation = Some(2),
+        |clip| {
+            clip.channels[0].translation = Some(2);
+            clip.channels[0].first_translation = 2;
+        },
         |clip| {
             clip.channels[0].translation = Some(0);
             clip.channels[0].frames = 0;
         },
-        |clip| clip.channels[0].translation = None,
+        // The last frame's index (stored start + frames - 1) decides:
+        // -4 + 4 - 1 is off the front.
+        |clip| {
+            clip.channels[0].translation = None;
+            clip.channels[0].first_translation = -4;
+        },
     ] {
         let fault = sidestep_with(edit).err().expect("a fault");
         assert!(fault.contains("0x596b60"), "{fault}");

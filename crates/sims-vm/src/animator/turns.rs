@@ -348,13 +348,13 @@ impl Interpreter<'_> {
     /// whichever of the clip's motions it is). No name, or no such motion,
     /// gives 0, 0, 0.
     ///
-    /// 0x596b60 checks nothing: a motion of no frames reads the position
-    /// before its first, and an index off the clip's positions reads
-    /// whatever memory is there. This fails for what that leaves
-    /// unported: a name no file holds; a root motion with no positions,
-    /// whose first index the file holds but is not kept
-    /// ([`sims_content::Channel::translation`] is None); an index off the
-    /// clip's positions; and samples that cannot be read.
+    /// 0x596b60 checks nothing: it adds the motion's first index as the
+    /// file stores it ([`sims_content::Channel::first_translation`]) even
+    /// for a motion with no positions, a motion of no frames reads the
+    /// position before its first, and an index off the clip's positions
+    /// reads whatever memory is there. This fails for what that leaves
+    /// unported: a name no file holds; an index off the clip's positions;
+    /// and samples that cannot be read.
     fn root_displacement(
         &self,
         world: &mut World,
@@ -376,15 +376,7 @@ impl Interpreter<'_> {
                 &format!("cannot read the samples of clip {name:?}: {e}"),
             )
         })?;
-        let start = motion.translation.ok_or_else(|| {
-            unsupported(
-                "0x596b60",
-                &format!(
-                    "reads positions of clip {name:?}'s root motion, which has none (its first \
-                     index is not kept)"
-                ),
-            )
-        })?;
+        let start = motion.first_translation;
         let position =
             last_position(&samples.translations, start, motion.frames).ok_or_else(|| {
                 unsupported(
@@ -400,12 +392,12 @@ impl Interpreter<'_> {
     }
 }
 
-/// The position 0x596b60 reads for a motion whose positions start at
+/// The position 0x596b60 reads for a motion whose stored first index is
 /// `start` and which has `frames` frames, when 0x588efb asks for its last
 /// (`frames` less 1): position `start + frames - 1` of the clip's, the one
 /// before `start` for a motion of no frames. None off the clip's positions,
 /// where the original reads past them.
-pub(crate) fn last_position(positions: &[[f32; 3]], start: u32, frames: u32) -> Option<[f32; 3]> {
+pub(crate) fn last_position(positions: &[[f32; 3]], start: i32, frames: u32) -> Option<[f32; 3]> {
     let at = i64::from(start) + i64::from(frames) - 1;
     positions.get(usize::try_from(at).ok()?).copied()
 }

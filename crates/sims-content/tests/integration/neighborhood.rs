@@ -63,7 +63,7 @@ fn setup(tree: &Tree) {
         )
         .file(
             "Hood/Houses/House02.iff",
-            &iff(&[
+            &house(&[
                 (b"SIMI", 1, &simulator(4000, 20000)),
                 (b"objt", 0, &saved(b"tjbo", 2)),
                 (b"ObjM", 1, &objects),
@@ -124,6 +124,65 @@ fn reads_families_and_finds_houses() {
     // Family 0 has house number 0, which means no house.
     assert!(neighborhood.family_in(0).is_none());
     assert!(neighborhood.family_in(10).is_none());
+}
+
+/// A version 9 family record with a family number and a secondary house
+/// (`+0x13c`).
+fn family_away(house: i32, number: i32, secondary: i32, members: &[u32]) -> Vec<u8> {
+    let mut bytes = saved(b"IMAF", 9);
+    for value in [house, number, 1000, 0, 0] {
+        bytes.extend(value.to_le_bytes());
+    }
+    bytes.extend(0u32.to_le_bytes()); // flags
+    bytes.extend((members.len() as u32).to_le_bytes());
+    for member in members {
+        bytes.extend(member.to_le_bytes());
+    }
+    bytes.extend(secondary.to_le_bytes());
+    bytes.extend([0; 12]); // magic words
+    bytes
+}
+
+/// `0x425d95` takes the first family whose house or secondary house is
+/// the loaded one, skipping the ones the load deleted, in the order of
+/// 1.91's family list: descending family number, then descending ID
+/// (`0x425209`).
+#[test]
+fn a_lot_load_takes_the_first_family_of_either_house() {
+    let tree = Tree::new("family-loaded-into");
+    tree.file(
+        "Hood/Neighborhood.iff",
+        &iff(&[
+            (b"FAMI", 1, &family_away(3, 5, 7, &[0x1111])),
+            (b"FAMI", 2, &family(7, 0, &[0x2222])),
+            (b"FAMI", 3, &family_away(7, 0, 0, &[0x3333])),
+            (b"FAMI", 4, &family_away(9, -1, 0, &[0x4444])),
+            (b"FAMI", 5, &family_away(9, 0, 0, &[0x5555])),
+        ]),
+    );
+    let neighborhood = Neighborhood::open(&tree.0.join("Hood")).unwrap();
+    let id = |house, deleted: &[u16]| {
+        neighborhood
+            .family_loaded_into(house, |id| deleted.contains(&id))
+            .map(|(id, _)| id)
+    };
+    assert_eq!(neighborhood.families[&1].secondary_house(), 7);
+    // The highest number first, through its secondary house; then, at
+    // equal numbers, the higher ID.
+    assert_eq!(id(7, &[]), Some(1));
+    assert_eq!(id(7, &[1]), Some(3));
+    assert_eq!(id(7, &[1, 3]), Some(2));
+    assert_eq!(id(7, &[1, 2, 3]), None);
+    assert_eq!(id(3, &[]), Some(1));
+    assert_eq!(id(3, &[1]), None);
+    // Number 0 comes before number -1, whatever the IDs.
+    assert_eq!(id(9, &[]), Some(5));
+    assert_eq!(id(9, &[5]), Some(4));
+    // House 0 names no house file; family 3's secondary house 0 is not one.
+    assert_eq!(id(0, &[]), None);
+    assert_eq!(id(11, &[]), None);
+    // The primary-only lookup misses family 1 for house 7.
+    assert_eq!(neighborhood.family_in(7).map(|(id, _)| id), Some(2));
 }
 
 #[test]
@@ -363,6 +422,66 @@ fn reads_the_saved_type_attributes() {
     );
 }
 
+/// A house file's chunks, as [`iff`] writes them but with the type table
+/// flagged 0x10, little-endian, as every shipped one is. Without the flag
+/// the load reads it big-endian (0x41d3a7).
+fn house(chunks: &[(&[u8; 4], u16, &[u8])]) -> Vec<u8> {
+    let flagged: Vec<_> = chunks
+        .iter()
+        .map(|&(tag, id, data)| (tag, id, if tag == b"objt" { 0x10 } else { 0 }, data))
+        .collect();
+    iff_flagged(&flagged)
+}
+
+/// A type table without flag 0x10 is big-endian. The load swaps its
+/// header first (0x41d3a7, 0x464f49: the byte order becomes 1, the version
+/// and tag are reversed), and 0x43a516 then reads every entry number
+/// byte-swapped, so it gives the types the little-endian table gives. The
+/// same bytes flagged 0x10 are read as stored, and their tag is refused.
+#[test]
+fn a_big_endian_type_table_reads_as_the_original_reads_it() {
+    let tree = Tree::new("big-endian-types");
+    setup(&tree);
+    let mut types = vec![0; 4];
+    types.extend(2u32.to_be_bytes());
+    types.extend(b"objt");
+    for (guid, id) in [(0x2222u32, 1u16), (0x1111, 2)] {
+        types.extend(guid.to_be_bytes());
+        types.extend([0; 8]);
+        types.extend(id.to_be_bytes());
+        types.extend(0u16.to_be_bytes());
+        types.extend(b"Type\0\0");
+    }
+    let objects = {
+        let mut bytes = saved(b"MjbO", 0x3e);
+        bytes.extend([1, 0]);
+        bytes
+    };
+    for flags in [0, 0x10] {
+        tree.file(
+            "Hood/Houses/House03.iff",
+            &iff_flagged(&[
+                (b"SIMI", 1, 0, &simulator(4000, 20000)),
+                (b"objt", 0, flags, &types),
+                (b"ObjM", 1, 0, &objects),
+            ]),
+        );
+        let neighborhood = Neighborhood::open(&tree.0.join("Hood")).unwrap();
+        let (_, catalog) = catalog(&tree, &neighborhood);
+        let houses = neighborhood.houses().unwrap();
+        let loaded = House::load(&houses[&3], &catalog);
+        if flags == 0 {
+            let house = loaded.unwrap();
+            let read: Vec<_> = house.types.entries.iter().map(|t| (t.guid, t.id)).collect();
+            assert_eq!(read, [(0x2222, 1), (0x1111, 2)]);
+            assert_eq!(house.types.version, 2);
+        } else {
+            let error = loaded.unwrap_err().to_string();
+            assert!(error.contains("objt #0"), "{error}");
+        }
+    }
+}
+
 /// A version 2 type-table entry.
 fn type_entry(guid: u32, id: u16, name: &str) -> Vec<u8> {
     let mut bytes = Vec::new();
@@ -398,7 +517,7 @@ fn guid_table_house(tree: &Tree, entries: &[(u32, u16)], pairs: &[(u32, u32)], t
     };
     tree.file(
         "Hood/Houses/House03.iff",
-        &iff(&[
+        &house(&[
             (b"SIMI", 1, &simulator(4000, 20000)),
             (b"Gtab", table_id, &table),
             (b"objt", 0, &types),
@@ -571,7 +690,7 @@ fn no_shipped_type_table_names_a_guid_by_two_ids_after_its_guid_table() {
         let physical = iff.chunks.iter().filter(|c| c.tag == *b"objt").count();
         assert!(physical <= 1, "{}", path.display());
         for chunk in iff.all(b"objt") {
-            let types = ObjectTypes::parse(iff.data(chunk))
+            let types = ObjectTypes::parse_chunk(iff.data(chunk), iff.resource_flags(chunk))
                 .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
             tables += 1;
             let Some(table) = &table else {

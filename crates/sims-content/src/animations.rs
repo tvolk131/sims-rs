@@ -19,7 +19,7 @@ use crate::install::{is_directory, is_regular_file, resolve};
 use crate::people::{Bone, Skeleton};
 use crate::pool::{ArchivePool, worker_count};
 use crate::{Error, Index, Install, Resource, Result, Search};
-use sims_formats::animation::{Samples, read_bcf, read_cfp};
+use sims_formats::animation::{Samples, read_bcf_with_stored_indices, read_cfp};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -150,7 +150,8 @@ impl PartialEq for Clip {
                 .iter()
                 .zip(&other.channels)
                 .all(|(a, b)| alike(a, b))
-            && self.root().map(|c| c.frames) == other.root().map(|c| c.frames)
+            && self.root().map(|c| (c.frames, c.first_translation))
+                == other.root().map(|c| (c.frames, c.first_translation))
     }
 }
 
@@ -194,6 +195,10 @@ pub struct Channel {
     pub frames: u32,
     /// The index of the motion's first position, if it has positions.
     pub translation: Option<u32>,
+    /// The index of the motion's first position as the file stores it
+    /// (motion +0x24, 0x5968d4), whether or not the motion has positions:
+    /// the root displacement adds it without checking (0x596b60).
+    pub first_translation: i32,
     /// The index of the motion's first rotation, if it has rotations.
     pub rotation: Option<u32>,
 }
@@ -679,13 +684,13 @@ impl Animations {
                         Ok(bytes) => bytes,
                         Err(error) => return Decoded::Skip(Some(error.to_string())),
                     };
-                    let parsed = match read_bcf(&bytes) {
+                    let parsed = match read_bcf_with_stored_indices(&bytes) {
                         Ok(parsed) => parsed,
                         Err(error) => return Decoded::Skip(Some(format!("{location}: {error}"))),
                     };
                     let clips = parsed
                         .into_iter()
-                        .map(|animation| Clip {
+                        .map(|(animation, stored)| Clip {
                             skill: animation.skill,
                             duration: animation.duration_ms.to_bits(),
                             distance: animation.distance.to_bits(),
@@ -702,10 +707,12 @@ impl Animations {
                             channels: animation
                                 .motions
                                 .iter()
-                                .map(|m| Channel {
+                                .zip(&stored)
+                                .map(|(m, stored)| Channel {
                                     bone: m.bone.clone(),
                                     frames: m.frames,
                                     translation: m.translation,
+                                    first_translation: stored.translation,
                                     rotation: m.rotation,
                                 })
                                 .collect(),
@@ -1330,6 +1337,7 @@ mod tests {
             bone: bone.into(),
             frames: 1,
             translation: None,
+            first_translation: 0,
             rotation: Some(0),
         };
         let with = |bones: &[&str]| Clip {
@@ -1626,6 +1634,7 @@ mod tests {
             bone: bone.into(),
             frames,
             translation: Some(0),
+            first_translation: 0,
             rotation: Some(0),
         };
         let with = |channels: Vec<Channel>| Clip {
@@ -1653,6 +1662,18 @@ mod tests {
         let mut moved = roots(4, 6);
         moved.channels[0].translation = None;
         assert_ne!(roots(4, 6), moved);
+        // The first root's stored first index is read even where it has no
+        // positions (0x596b60); another motion's is not.
+        let mut stored = roots(4, 6);
+        stored.channels[1].translation = None;
+        let mut elsewhere = stored.clone();
+        stored.channels[1].first_translation = 5;
+        assert_ne!(elsewhere, stored);
+        elsewhere.channels[3].first_translation = 5;
+        elsewhere.channels[0].first_translation = 5;
+        let mut same = roots(4, 6);
+        same.channels[1].translation = None;
+        assert_eq!(same, elsewhere);
         // So two definitions with no reading order are one clip when only
         // the second root's count differs, and are refused when the first's
         // does.

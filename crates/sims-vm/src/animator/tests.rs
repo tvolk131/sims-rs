@@ -162,5 +162,9 @@ fn a_root_motions_last_position_is_its_first_plus_its_frames_less_1() {
     assert_eq!(x(0, 0), None);
     assert_eq!(x(0, 6), None);
     assert_eq!(x(4, 2), None);
-    assert_eq!(x(u32::MAX, u32::MAX), None);
+    assert_eq!(x(i32::MAX, u32::MAX), None);
+    assert_eq!(x(i32::MIN, u32::MAX), None);
+    // A stored first index below 0 is added as it is.
+    assert_eq!(x(-1, 2), Some(0.0));
+    assert_eq!(x(-1, 1), None);
 }

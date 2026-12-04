@@ -508,8 +508,22 @@ pub struct Household<'a> {
     /// The house number the selection was given (0x428265, stored at
     /// +0x164 of the neighborhood).
     pub house: i32,
-    /// The selected family record's flags (+0x138).
+    /// The selected family record's flags (+0x138). Only bit 2 (flag 4)
+    /// is read here, as the original notes it before the objects are
+    /// visited (0x4282a2..0x4282b1, kept at `[ebp-0x12]`).
     pub flags: u32,
+    /// The selected family record's ID (+0x10c). 0 when the house has no
+    /// family: the original then takes a record whose ID is 0
+    /// (0x42827c..0x42829c).
+    pub family: i32,
+    /// Whether the catalog has a definition for the controller object's
+    /// GUID, [`CONTROLLER`] (0x43ac10).
+    pub controller_defined: bool,
+    /// Whether the 32-bit word at 0x6e4aa8 is not 0. While it is, no
+    /// controller object is made (0x42842e). Only an interface command
+    /// writes it (0x4f9d38, the whole word); it is 0 in the program's
+    /// data, and nothing in the port sets it.
+    pub controller_suppressed: bool,
     /// The GUIDs of the family's members (+0x12c).
     pub members: &'a [u32],
     /// The GUIDs of the types registered from the neighborhood's
@@ -525,6 +539,10 @@ pub struct Household<'a> {
     /// have changed global 10 since the house was chosen.
     pub zoning: &'a BTreeMap<i16, i32>,
 }
+
+/// The GUID of the controller object that the end of the household
+/// selection may make (0x42844b, 0x42845e).
+pub const CONTROLLER: u32 = 0xC324_9A1D;
 
 /// The ground level's object grid: for each tile, the ID of the first
 /// object standing on it, or 0. Each object names the next one on its tile
@@ -1116,10 +1134,20 @@ impl World {
     ///    from the neighborhood's `Characters` folder, the folder of kind
     ///    1, 0x43c228), who belongs to no family (person data word 61)
     ///    and whose word 67 is not this house, is deleted (0x4283e1).
-    /// 2. In some game modes a controller object (GUID 0xC3249A1D) is
-    ///    created if global 26 is not 0 (0x42842e).
-    /// 3. If the family's record asks for it (flag 4), the budget, the
-    ///    statistics, the globals and the lot are reset (0x42848d).
+    /// 2. A controller object ([`CONTROLLER`]) is made (0x440b2d) when all
+    ///    of these hold (0x42842e..0x428473): the word at 0x6e4aa8 is 0
+    ///    (`household.controller_suppressed`), the neighborhood's data
+    ///    word 1 (+0x12a) is below 3, global 26 is not 0, and the type has
+    ///    no instance on the lot. The instance check (0x4408d4) makes the
+    ///    type's instance list if there is none (0x445857). It runs only
+    ///    after the first three tests pass, and before the definition is
+    ///    tested (0x43ac10). With no definition, the check reads through a
+    ///    null pointer (0x4572af).
+    /// 3. The budget, the statistics, the globals and the lot are reset
+    ///    (0x42848d) when all of these are non-zero (0x428478..0x42848b):
+    ///    the house number (`household.house`), the family record's ID
+    ///    (`household.family`), and the record's flag 4 as noted before
+    ///    the visits.
     /// 4. Who is a visitor is worked out again (0x42a2b4): each person's
     ///    word 32 becomes 0 if its type is one of the family's members
     ///    (0x41019b), and otherwise stays as it was, or 1 if it was 0; on
@@ -1132,9 +1160,12 @@ impl World {
     ///    3000 and from 3010 on, 0x428598), so that check deletes no one.
     /// 6. The lot's lighting is updated (0x4c4648), which is not modeled.
     ///
-    /// Step 4 is ported. A deletion in steps 1 and 5, step 2 when global
-    /// 26 is set and step 3 when flag 4 is set are not: they fail before
-    /// anything is written.
+    /// Steps 4 and 2's instance list are ported. A deletion in steps 1
+    /// and 5, the controller's creation (or a missing definition) in step
+    /// 2, and the reset in step 3 are not. They fail before anything is
+    /// written, and only when the original would actually do them. A load
+    /// that 1.91 completes without making a controller or resetting goes
+    /// through.
     pub fn finish_selection(&mut self, household: &Household<'_>) -> Result<(), LoadError> {
         self.context_applied()?;
         let character = |object: &Object| household.characters.contains(&object.guid);
@@ -1165,12 +1196,39 @@ impl World {
                 )));
             }
         }
-        if self.globals[26] != 0 {
-            return Err(LoadError::Selection(
-                "global 26 is set; the load then may create a controller object".into(),
-            ));
+        // Step 2. The instance list the check makes is written only once
+        // every refusal below has passed.
+        let mut controller_list = None;
+        if !household.controller_suppressed
+            && self.neighborhood_data[1] < 3
+            && self.globals[26] != 0
+        {
+            if !household.controller_defined {
+                return Err(LoadError::Selection(format!(
+                    "global 26 is set and the controller object 0x{CONTROLLER:08X} has no \
+                     definition; the original reads through a null definition (0x4572af)"
+                )));
+            }
+            let list = match self.instances.get(&CONTROLLER) {
+                Some(list) => list.clone(),
+                None => self
+                    .objects
+                    .iter()
+                    .filter(|(_, object)| object.guid == CONTROLLER)
+                    .map(|(&id, _)| id)
+                    .collect(),
+            };
+            if list.is_empty() {
+                return Err(LoadError::Selection(
+                    "global 26 is set and the lot has no controller object; the original \
+                     makes one (0x440b2d)"
+                        .into(),
+                ));
+            }
+            controller_list = Some(list);
         }
-        if household.flags & 4 != 0 {
+        // Step 3.
+        if household.house != 0 && household.family != 0 && household.flags & 4 != 0 {
             return Err(LoadError::Selection(
                 "the family's record asks for the lot to be reset (flag 4)".into(),
             ));
@@ -1192,6 +1250,9 @@ impl World {
                 )));
             }
             visitors.insert(*id, visitor);
+        }
+        if let Some(list) = controller_list {
+            self.instances.entry(CONTROLLER).or_insert(list);
         }
         for (id, visitor) in visitors {
             if let Some(data) = self

@@ -1,4 +1,4 @@
-//! Unit tests for sell refunds.
+//! Unit tests for sell refunds, pickup permissions, tool classes and the tile cursor.
 
 use super::SellRefund;
 
@@ -486,5 +486,277 @@ mod tool_classes {
         assert!(class(&world, DOOR, CatalogSource::Build).repeat);
 
         assert!(vm.arm_class(&world, 0x9999, CatalogSource::Buy).is_err());
+    }
+}
+
+mod tile_cursor {
+    //! The tile cursor's build and reset order (`0x4215e6`, `0x42231d`,
+    //! `0x423175`, `0x431be1`) on a synthetic program: no game data.
+    //!
+    //! The cursor's Init adds 1 to global [`COUNT`] and keeps the sum in
+    //! attribute 0; its Main adds 100, keeps the sum in attribute 1 and
+    //! then sleeps for 20 turns. The sums show which step ran on which
+    //! tile, and in what order.
+    use crate::buy::TILE_CURSOR_GUID;
+    use crate::{DEFINITION_WORDS, Interpreter, Library, LibraryData, Program, Stream};
+    use sims_content::Catalog;
+    use sims_formats::behavior::{Behavior, Instruction};
+    use sims_formats::execution::ObjectFunction;
+    use sims_sim::World;
+    use std::collections::BTreeMap;
+
+    /// A multi-tile group's catalog master and its three tiles: the lead
+    /// at the origin, one a row along and one a column across.
+    const MASTER: u32 = 0x4000;
+    const ALONG: u32 = 0x4001;
+    const LEAD: u32 = 0x4002;
+    const ACROSS: u32 = 0x4003;
+    /// A single-tile object.
+    const SINGLE: u32 = 0x4010;
+    const SLEEP: u16 = 256;
+    const TILE_INIT: u16 = 4096;
+    const TILE_MAIN: u16 = 4097;
+    const CURSOR_INIT: u16 = 4098;
+    const CURSOR_MAIN: u16 = 4099;
+    /// The global the cursor's trees count in.
+    const COUNT: usize = 36;
+    const RETURN_TRUE: u8 = 254;
+    const ERROR: u8 = 253;
+
+    fn ins(opcode: u16, on_true: u8, on_false: u8, operands: [u8; 8]) -> Instruction {
+        Instruction {
+            opcode,
+            on_true,
+            on_false,
+            operands,
+        }
+    }
+
+    /// An Expression: `left op right` (scopes 0 my attributes, 6 global,
+    /// 7 literal; operators 3 add, 5 assign).
+    fn expression(left: (u8, i16), operator: u8, right: (u8, i16), next: u8) -> Instruction {
+        let [l0, l1] = left.1.to_le_bytes();
+        let [r0, r1] = right.1.to_le_bytes();
+        ins(
+            2,
+            next,
+            ERROR,
+            [l0, l1, r0, r1, 0, operator, left.0, right.0],
+        )
+    }
+
+    fn tree(args: u8, instructions: Vec<Instruction>) -> Behavior {
+        Behavior {
+            format: 0x8002,
+            kind: 0,
+            args,
+            locals: 0,
+            revision: 0,
+            instructions,
+        }
+    }
+
+    fn words(guid: u32, kind: i16, group: i16, sub_index: i16) -> [i16; DEFINITION_WORDS] {
+        let mut words = [0; DEFINITION_WORDS];
+        words[9] = kind;
+        words[10] = group;
+        words[11] = sub_index;
+        words[14] = guid as u16 as i16;
+        words[15] = (guid >> 16) as u16 as i16;
+        words
+    }
+
+    fn library(types: &[(u16, u32, [i16; DEFINITION_WORDS], [u16; 2])]) -> Library {
+        Library::from(LibraryData {
+            definitions: types.iter().map(|&(c, _, w, _)| (c, w)).collect(),
+            definition_order: types.iter().map(|&(c, ..)| c).collect(),
+            callbacks: types
+                .iter()
+                .map(|&(c, _, _, trees)| {
+                    let table = trees.map(|action| ObjectFunction {
+                        condition: 0,
+                        action,
+                    });
+                    (c, table.to_vec())
+                })
+                .collect(),
+            ..LibraryData::default()
+        })
+    }
+
+    /// Resources: 0 the global file (the sleep tree), 1 the group's file
+    /// with the single-tile object, 2 the cursor's file.
+    fn program_and_catalog() -> (Program, Catalog) {
+        let tile = [TILE_INIT, TILE_MAIN];
+        let group_types = [
+            (128, MASTER, words(MASTER, 4, 7, -1), tile),
+            (129, ALONG, words(ALONG, 4, 7, 0x0001), tile),
+            (130, LEAD, words(LEAD, 4, 7, 0), tile),
+            (131, ACROSS, words(ACROSS, 4, 7, 0x0100), tile),
+            (132, SINGLE, words(SINGLE, 4, 0, 0), tile),
+        ];
+        let cursor_types = [(
+            128,
+            TILE_CURSOR_GUID,
+            words(TILE_CURSOR_GUID, 9, 0, 0),
+            [CURSOR_INIT, CURSOR_MAIN],
+        )];
+        let mut global = Library::default();
+        global
+            .behaviors
+            .insert(SLEEP, tree(1, vec![ins(0, RETURN_TRUE, ERROR, [0; 8])]));
+        let mut objects = library(&group_types);
+        objects.behaviors.insert(
+            TILE_INIT,
+            tree(0, vec![expression((7, 0), 2, (7, 0), RETURN_TRUE)]),
+        );
+        objects.behaviors.insert(
+            TILE_MAIN,
+            tree(0, vec![ins(SLEEP, 0, ERROR, [20, 0, 0, 0, 0, 0, 0, 0])]),
+        );
+        let mut cursor = library(&cursor_types);
+        cursor.behaviors.insert(
+            CURSOR_INIT,
+            tree(
+                0,
+                vec![
+                    expression((6, COUNT as i16), 3, (7, 1), 1),
+                    expression((0, 0), 5, (6, COUNT as i16), RETURN_TRUE),
+                ],
+            ),
+        );
+        cursor.behaviors.insert(
+            CURSOR_MAIN,
+            tree(
+                0,
+                vec![
+                    expression((6, COUNT as i16), 3, (7, 100), 1),
+                    expression((0, 1), 5, (6, COUNT as i16), 2),
+                    ins(SLEEP, 2, ERROR, [20, 0, 0, 0, 0, 0, 0, 0]),
+                ],
+            ),
+        );
+        let program = Program {
+            global: 0,
+            semi_globals: BTreeMap::from([(0, None), (1, None), (2, None)]),
+            libraries: BTreeMap::from([(0, global), (1, objects), (2, cursor)]),
+            careers: None,
+            career_texts_end: false,
+            labels_hold_no_token: false,
+            zoning: BTreeMap::new(),
+            animations: Default::default(),
+            people: Default::default(),
+            icon_frames: None,
+            wardrobe: None,
+            ordered_wardrobe: None,
+            character_files: Default::default(),
+            expansions: 0,
+            characters: Default::default(),
+        };
+        let mut objects = Vec::new();
+        for (chunk, guid, words, _) in group_types {
+            objects.push(sims_content::Object {
+                guid,
+                resource: 1,
+                chunk,
+                kind: 4,
+                master: u16::from(words[11] != -1),
+            });
+        }
+        objects.push(sims_content::Object {
+            guid: TILE_CURSOR_GUID,
+            resource: 2,
+            chunk: 128,
+            kind: 9,
+            master: 0,
+        });
+        let catalog = Catalog {
+            global: 0,
+            by_guid: objects
+                .iter()
+                .enumerate()
+                .map(|(i, o)| (o.guid, i))
+                .collect(),
+            objects,
+            semi_globals: BTreeMap::new(),
+            diagnostics: Vec::new(),
+        };
+        (program, catalog)
+    }
+
+    /// Each cursor tile's (attribute 0, attribute 1, countdown, frames).
+    fn tiles(world: &World, ids: &[u16]) -> Vec<(i16, i16, Option<i16>, usize)> {
+        ids.iter()
+            .map(|id| {
+                let o = &world.objects[id];
+                (
+                    o.attributes[0],
+                    o.attributes[1],
+                    o.countdown(),
+                    o.stack.len(),
+                )
+            })
+            .collect()
+    }
+
+    /// The group's tiles are objects 1 (the lead), 2 and 3; its cursor's
+    /// are 4 (its lead), 5 and 6, built in that order before any reset.
+    /// Each reset runs, tile by tile, the base reset with its own Init
+    /// (+1) and first turn (Main, +100), then, tile by tile, Init again
+    /// (+1) and a second first turn, which finds Main asleep: 306 in all.
+    /// The group is reset once, on its lead (`0x42172c`), whichever tile
+    /// is held; the search for the held tile's cursor tile loops back past
+    /// the reset (`0x42174a` → `0x42172f`).
+    #[test]
+    fn a_multi_tile_cursor_resets_its_group_once_whichever_tile_is_held() {
+        let (program, catalog) = program_and_catalog();
+        let interpreter = Interpreter::new(&program, &catalog, Stream::Lot);
+        for (held, cursor) in [(1, 4), (2, 5), (3, 6)] {
+            let mut world = World::empty();
+            assert_eq!(interpreter.create(&mut world, MASTER), Ok(1));
+            assert_eq!(
+                interpreter.create_tile_cursor(&mut world, held),
+                Ok(cursor),
+                "held {held}"
+            );
+            assert_eq!(world.globals[COUNT], 306, "held {held}");
+            // Main reaches its Sleep on the first turn and hands the
+            // scheduler 19 more ticks; the second turn finds it there and
+            // hands over the same 19.
+            assert_eq!(
+                tiles(&world, &[4, 5, 6]),
+                [
+                    (304, 101, Some(19), 2),
+                    (305, 202, Some(19), 2),
+                    (306, 303, Some(19), 2),
+                ],
+                "held {held}"
+            );
+            // Built before any reset: registered at the head of the list,
+            // the cursor's lead first, chained from it.
+            assert_eq!(world.order[..3], [6, 5, 4], "held {held}");
+            assert_eq!(world.next_parts.get(&4), Some(&5));
+            assert_eq!(world.next_parts.get(&5), Some(&6));
+            // Each cursor tile takes the offset of the tile it wraps.
+            for (c, t) in [(4, 1), (5, 2), (6, 3)] {
+                let offset = |id: u16| world.objects[&id].multipart.as_ref().unwrap().offset;
+                assert_eq!(offset(c), offset(t), "held {held}, tile {c}");
+            }
+        }
+    }
+
+    /// A single tile is reset once with 0 (`0x4217eb`): the base reset's
+    /// Init and the reset's own Init, and no first turn, so Main has not
+    /// started.
+    #[test]
+    fn a_single_tile_cursor_runs_init_twice_and_no_first_turn() {
+        let (program, catalog) = program_and_catalog();
+        let interpreter = Interpreter::new(&program, &catalog, Stream::Lot);
+        let mut world = World::empty();
+        let held = interpreter.create(&mut world, SINGLE).unwrap();
+        let cursor = interpreter.create_tile_cursor(&mut world, held).unwrap();
+        assert_eq!(world.globals[COUNT], 2);
+        assert_eq!(tiles(&world, &[cursor]), [(2, 0, Some(-1), 1)]);
+        assert_eq!(world.objects[&cursor].stack[0].node, 0);
     }
 }
