@@ -1305,8 +1305,12 @@ fn wall_press(
     let point = [400, 200];
     let size = game.lot_shape.size;
     assert_eq!(
-        sims_vm::snap_wall_corner(game.unproject_build_fine(point), size),
-        sims_vm::snap_wall_corner(fine, size),
+        sims_vm::snap_wall_corner_turned(
+            game.unproject_build_fine(point),
+            size,
+            game.wall_snap_rotation()
+        ),
+        sims_vm::snap_wall_corner_turned(fine, size, game.wall_snap_rotation()),
         "the press's corner"
     );
     // Co-op leaves the lot's rotation alone: its press asks in rotation 0.

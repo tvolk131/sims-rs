@@ -643,6 +643,14 @@ impl Game {
         // Offline again, global 2 follows the camera, before a dialog
         // answered meanwhile is replayed, whichever way the session ended.
         self.sync_zoom_global();
+        // So are the lot's view rotation and centre pick, which co-op left
+        // alone ([`Game::sync_view`]): the Wall tool's snap, press and plan
+        // read the rotation offline ([`Game::wall_snap_rotation`]), and a
+        // placement starts from the centre pick, before the camera next
+        // moves.
+        if !self.coop.is_active_or_starting() {
+            self.sync_view();
+        }
         if detached_lot {
             self.sync_hud_mode_after_coop_disconnect_with_replay(allow_replay);
         }
@@ -1587,6 +1595,17 @@ impl Game {
         let Some(preview) = self.coop_buy_preview.take() else {
             return Outcome::default();
         };
+        // Every peer refuses a new object's `BuyObject` outside Buy Mode,
+        // so none is sent from Build Mode ([`Game::select_build_item`]).
+        if preview.existing_object_id.is_none() && self.hud.controls.mode == Mode::Build {
+            self.buy_selected = None;
+            self.hud.build_state.selected = None;
+            self.note = Some(super::build_mode::COOP_BUILD_LIST_REFUSED.into());
+            self.hud.play(crate::hud::ERROR);
+            let sounds = self.hud.take_sounds();
+            self.keep_sounds(sounds);
+            return Outcome::redraw();
+        }
         let edit = match preview.existing_object_id {
             Some(object_id) => BuyBuildEdit::MoveObject {
                 object_id,
