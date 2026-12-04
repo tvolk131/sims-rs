@@ -624,6 +624,8 @@ impl Hud {
     ///   confirmations, or Cancel on multi-button entry dialogs such as Save Card).
     /// - `Char(ch)` activates localized Yes (button 0) or No (button 1) on
     ///   non-entry confirmations whose buttons match `STR# 142[3]` / `STR# 142[4]`.
+    /// - `Char(' ')` (Space) presses the only button of a simulation dialog
+    ///   that has one and asks for no text (`Hud::space_presses_button`).
     pub fn confirm_key(&mut self, key: DialogKey) -> Option<Command> {
         // A non-modal dialog is answered only through its dismiss box,
         // unless it asks for text (kind 3): its field has the keys, and
@@ -648,6 +650,7 @@ impl Hud {
                 }
             }
             DialogKey::Tab => None,
+            DialogKey::Char(' ') if self.space_presses_button() => Some(0),
             DialogKey::Char(ch) if message.entry.is_none() && count >= 2 => {
                 // `0x4f370d..0x4f374e` -> `[0x6d7530]`: Yes/No confirmation
                 // hotkeys come from `UIText.iff STR# 161` entries 7 and 8,
@@ -679,6 +682,24 @@ impl Hud {
             caller,
             button: u8::try_from(button).ok()?,
         })
+    }
+
+    /// Whether Space presses the shown dialog's button. The simulation
+    /// dialog's builder binds Space to its first button (`0x436caf..0x436cbd`,
+    /// `0x5239cd(0x20, 2)`) unless it gave the dialog a second one: the
+    /// flag set at `0x436b1e` is cleared at `0x436bc7` for kinds 1 and 2.
+    /// So it is bound for kinds 0, 3 and 4, which have one button. The
+    /// dialog's key map (`0x524968`) is read only while the dialog itself
+    /// has the focus, or for Enter and Escape: the field of a dialog that
+    /// asks for text (kind 3) has it and takes the Space as a character.
+    /// A UI dialog in front (`cTSWinMsgBox`, `0x5e5b3b`, `0x5e5b80`)
+    /// binds Enter, Escape and the Yes and No letters, not Space.
+    fn space_presses_button(&self) -> bool {
+        self.ui_dialog.is_none()
+            && self
+                .message
+                .as_ref()
+                .is_some_and(|(message, _)| message.buttons.len() == 1 && message.entry.is_none())
     }
 
     /// Answers and closes the open UI confirmation dialog with `button`,

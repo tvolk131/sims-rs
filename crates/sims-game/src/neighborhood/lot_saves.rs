@@ -1303,7 +1303,15 @@ impl NeighborhoodShell {
                                 .map(|l| ([l.normal.width, l.normal.height], l.roofs_off.is_some()))
                         })
                 });
-            if let Some((normal_size, has_cutaway)) = target_size_and_cutaway {
+            // A cell the store would refuse (over its 1024-per-side limit)
+            // is not rendered and resized first: the map keeps its art.
+            let storable = |[w, h]: [usize; 2]| {
+                let limit = sims_sim::neighborhood_store::MAX_LOT_THUMBNAIL_DIM as usize;
+                (1..=limit).contains(&w) && (1..=limit).contains(&h)
+            };
+            if let Some((normal_size, has_cutaway)) =
+                target_size_and_cutaway.filter(|&(size, _)| storable(size))
+            {
                 let (world, lot_shape, assets) = session.game.render_parts_mut();
                 let thumb =
                     capture_lot_thumbnail(world, lot_shape, assets, normal_size, has_cutaway);
