@@ -70,6 +70,10 @@ use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, FRAC_PI_6, PI, SQRT_2};
 /// preventing `u32` area overflow in [`Canvas::new`].
 pub const MAX_SIDE: u32 = 4096;
 
+/// The least total weight a resampled pixel needs to be drawn; below it the
+/// pixel is 0 (`0x4baeca`, `0x4bb322`..`0x4bb343`, `[0x668820]`).
+const LEAST_WEIGHT: f64 = 0.46875;
+
 /// Native `cWin3DView` widget dimensions in the `800×600` Create-a-Family
 /// screen (`0x64 × 0xdc`).
 pub const PREVIEW_SIZE: [u32; 2] = [100, 220];
@@ -1074,37 +1078,111 @@ fn mirror_index(mut idx: i32, len: i32) -> usize {
 }
 
 /// Precomputed 1D Hermite contribution table for resampling `src_len` → `dst_len`
-/// (`0x4ba79c`–`0x4bac5a`).
+/// (`0x4baa3c`..`0x4bac5a`, `0x4baf63`..`0x4bb0fb`), with the executable's
+/// rounding. The scale is `dst_len / (src_len as f32)` and the width `1 /
+/// scale`, both stored as single-precision floats (`0x4baa51`, `0x4baf76`).
+/// Pixel `i` centres on `i / scale`: the first source is the ceiling of the
+/// unrounded centre minus the width, the last the floor of the centre stored
+/// as a single-precision float plus the width (`0x4bafce`..`0x4bb009`). Each
+/// weight is the filter at `(centre - j) * scale` times the scale, stored as
+/// a single-precision float, and the weights are then divided by their sum
+/// (multiplied by it when the sum is 1e-12 or less, `0x4bac23`).
 fn build_hermite_taps(src_len: u32, dst_len: u32) -> Vec<Vec<(usize, f64)>> {
-    let scale = f64::from(dst_len) / f64::from(src_len);
-    let (width, fscale) = if scale < 1.0 {
-        (1.0 / scale, scale)
+    let scale = (f64::from(dst_len) / f64::from(src_len as f32)) as f32;
+    let (width, factor) = if scale < 1.0 {
+        let width = 1.0 / f64::from(scale);
+        (width as f32, (1.0 / width) as f32)
     } else {
         (1.0, 1.0)
     };
+    let (width, factor) = (f64::from(width), f64::from(factor));
     let mut table = Vec::with_capacity(dst_len as usize);
     for i in 0..dst_len {
-        let center = f64::from(i) / scale;
-        // 0x4bab33 (ceil(center - width)), 0x4bab65 (floor(center + width))
-        let left = (center - width).ceil() as i32;
-        let right = (center + width).floor() as i32;
+        let exact = f64::from(i) / f64::from(scale);
+        let centre = f64::from(exact as f32);
+        let left = (exact - width).ceil() as i32;
+        let right = (centre + width).floor() as i32;
         let mut taps = Vec::with_capacity((right - left + 1).max(0) as usize);
         let mut sum = 0.0;
         for j in left..=right {
-            let w = hermite_kernel((center - f64::from(j)) * fscale) * fscale;
+            let w = hermite_kernel((centre - f64::from(j)) * factor) * factor;
             sum += w;
-            let src_idx = mirror_index(j, src_len as i32);
-            taps.push((src_idx, w));
+            taps.push((mirror_index(j, src_len as i32), f64::from(w as f32)));
         }
-        if sum > 0.0 {
-            let inv = 1.0 / sum;
-            for (_, w) in &mut taps {
-                *w *= inv;
-            }
+        let k = if sum > 1e-12 { 1.0 / sum } else { sum };
+        for (_, w) in &mut taps {
+            *w = f64::from((*w * k) as f32);
         }
         table.push(taps);
     }
     table
+}
+
+/// How far apart `0x4ba79c` lays out each output pixel's taps in its one
+/// tap buffer (`0x4baa6a`..`0x4baa7b`, `0x4bab10`): twice the horizontal
+/// filter's width plus 1, cut toward zero. The width is `1 / x_scale` as a
+/// single-precision float when shrinking, else 1, and
+/// `x_scale = dst_len / (src_len as f32)` is also single precision.
+fn hermite_slot_spacing(src_len: u32, dst_len: u32) -> usize {
+    let x_scale = (f64::from(dst_len) / f64::from(src_len as f32)) as f32;
+    let width = if x_scale < 1.0 {
+        (1.0 / f64::from(x_scale)) as f32
+    } else {
+        1.0
+    };
+    (2.0 * f64::from(width) + 1.0) as usize
+}
+
+/// `rows` read back the way `0x4ba79c` reads them. Output pixel `i`'s taps
+/// start at `i * spacing` in one buffer, and the vertical table reuses the
+/// horizontal spacing (`0x4bafa6`..`0x4bafc4`). Pixels are built and
+/// normalized in order, so a row with more taps than `spacing` spills into
+/// the next row's slots. The next row then overwrites that tail, and the
+/// spilling row reads the next row's first taps as its own last ones. That
+/// happens when the vertical filter is wider than the horizontal one by
+/// enough to cross an integer: an odd width over an even height at a scale
+/// of a half, for example. It never happens for a square crop.
+fn share_hermite_slots(rows: Vec<Vec<(usize, f64)>>, spacing: usize) -> Vec<Vec<(usize, f64)>> {
+    if rows.iter().all(|row| row.len() <= spacing) {
+        return rows;
+    }
+    let mut buffer = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
+        let start = i * spacing;
+        if buffer.len() < start + row.len() {
+            buffer.resize(start + row.len(), (0, 0.0));
+        }
+        buffer[start..start + row.len()].copy_from_slice(row);
+    }
+    rows.iter()
+        .enumerate()
+        .map(|(i, row)| buffer[i * spacing..i * spacing + row.len()].to_vec())
+        .collect()
+}
+
+/// One 5-6-5 pixel filtered from its taps, as 1.91 filters it
+/// (`0x4bad4c`..`0x4baf18` across, `0x4bb1a6`..`0x4bb379` down): each
+/// channel and the weight are summed as single-precision floats, stored
+/// after every tap (`0x4bade4`..`0x4bae03`, `0x4bb23f`..`0x4bb261`). Under
+/// [`LEAST_WEIGHT`] in all the pixel is 0 (`0x4baeca`, `0x4bb322`); else
+/// each channel is its sum over the weight's, plus a half, cut toward
+/// zero, packed 5-6-5 and unpacked back to 8 bits (r5<<3, g6<<2, b5<<3).
+fn filter_565(taps: &[(usize, f64)], pixel: impl Fn(usize) -> [u8; 3]) -> [u8; 3] {
+    let mut sums = [0f32; 3];
+    let mut total = 0f32;
+    for &(n, weight) in taps {
+        for (sum, channel) in sums.iter_mut().zip(pixel(n)) {
+            *sum = (f64::from(*sum) + f64::from(channel) * weight) as f32;
+        }
+        total = (f64::from(total) + weight) as f32;
+    }
+    if f64::from(total) < LEAST_WEIGHT {
+        return [0; 3];
+    }
+    let k = 1.0 / f64::from(total);
+    unpack_rgb565(pack_rgb565(
+        sums.map(|sum| (k * f64::from(sum) + 0.5).clamp(0.0, 255.0) as u8),
+    ))
 }
 
 /// Resamples the cropped rectangle `crop` (`[left, top, right, bottom]`) from
@@ -1151,7 +1229,33 @@ pub fn hermite_resample(
     };
 
     let x_taps = build_hermite_taps(crop_w, dst_w);
-    let y_taps = build_hermite_taps(crop_h, dst_h);
+    let y_plain = build_hermite_taps(crop_h, dst_h);
+    let y_taps = share_hermite_slots(y_plain.clone(), hermite_slot_spacing(crop_w, dst_w));
+
+    if quantize_565 && !premultiplied_alpha {
+        // The `BMP_` path, as 1.91 draws it: across into 5-6-5 rows as wide
+        // as the output and as tall as the crop, then down.
+        let mut temp = vec![[0u8; 3]; temp_len];
+        for sy in 0..crop_h {
+            let src_row = ((top + sy) * src.width + left) as usize;
+            let tmp_row = (sy * dst_w) as usize;
+            for (dx, taps) in x_taps.iter().enumerate() {
+                temp[tmp_row + dx] = filter_565(taps, |sx| {
+                    let p = (src_row + sx) * 4;
+                    unpack_rgb565(pack_rgb565([src.rgba[p], src.rgba[p + 1], src.rgba[p + 2]]))
+                });
+            }
+        }
+        let mut out = Canvas::new(dst_w, dst_h, [0; 4]);
+        for (dy, taps) in y_taps.iter().enumerate() {
+            for dx in 0..(dst_w as usize) {
+                let rgb = filter_565(taps, |sy| temp[sy * (dst_w as usize) + dx]);
+                let p = (dy * (dst_w as usize) + dx) * 4;
+                out.rgba[p..p + 4].copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+            }
+        }
+        return Ok(out);
+    }
 
     // Horizontal pass: crop_h rows × dst_w columns.
     let mut temp = vec![[0.0f64; 4]; temp_len];
@@ -1162,15 +1266,7 @@ pub fn hermite_resample(
             let mut acc = [0.0f64; 4];
             for &(sx, w) in taps {
                 let p = (src_row + (left as usize) + sx) * 4;
-                if quantize_565 && !premultiplied_alpha {
-                    // 0x4bad73 unpacks 5-6-5 texels to 8-bit (r5<<3, g6<<2, b5<<3).
-                    let rgb =
-                        unpack_rgb565(pack_rgb565([src.rgba[p], src.rgba[p + 1], src.rgba[p + 2]]));
-                    acc[0] += f64::from(rgb[0]) * w;
-                    acc[1] += f64::from(rgb[1]) * w;
-                    acc[2] += f64::from(rgb[2]) * w;
-                    acc[3] += 255.0 * w;
-                } else if premultiplied_alpha {
+                if premultiplied_alpha {
                     let a = f64::from(src.rgba[p + 3]) / 255.0;
                     acc[0] += f64::from(src.rgba[p]) * a * w;
                     acc[1] += f64::from(src.rgba[p + 1]) * a * w;
@@ -1183,17 +1279,6 @@ pub fn hermite_resample(
                     acc[3] += f64::from(src.rgba[p + 3]) * w;
                 }
             }
-            if quantize_565 && !premultiplied_alpha {
-                // 0x4bae50..0x4bae80: round to 8-bit (+0.5, ftol), pack 5-6-5, then
-                // unpack back to 8-bit (r5<<3, g6<<2, b5<<3) for the vertical pass.
-                let r8 = (acc[0] + 0.5).floor().clamp(0.0, 255.0) as u8;
-                let g8 = (acc[1] + 0.5).floor().clamp(0.0, 255.0) as u8;
-                let b8 = (acc[2] + 0.5).floor().clamp(0.0, 255.0) as u8;
-                let rgb = unpack_rgb565(pack_rgb565([r8, g8, b8]));
-                acc[0] = f64::from(rgb[0]);
-                acc[1] = f64::from(rgb[1]);
-                acc[2] = f64::from(rgb[2]);
-            }
             temp[tmp_row + dx] = acc;
         }
     }
@@ -1202,6 +1287,12 @@ pub fn hermite_resample(
     let mut out = Canvas::new(dst_w, dst_h, [0; 4]);
     for (dy, taps) in y_taps.iter().enumerate() {
         let out_row = dy * (dst_w as usize);
+        // 1.91 divides by the weight a row's taps sum to (0x4bb322..
+        // 0x4bb343). It is 1 unless the row shared its tail with the next
+        // one, and only such a row is divided here, so the rest are as
+        // they were.
+        let total: f64 = taps.iter().map(|&(_, w)| w).sum();
+        let shared = *taps != y_plain[dy];
         for dx in 0..(dst_w as usize) {
             let mut acc = [0.0f64; 4];
             for &(sy, w) in taps {
@@ -1211,17 +1302,11 @@ pub fn hermite_resample(
                 acc[2] += px[2] * w;
                 acc[3] += px[3] * w;
             }
+            if shared {
+                acc = acc.map(|channel| channel / total);
+            }
             let p = (out_row + dx) * 4;
-            if quantize_565 && !premultiplied_alpha {
-                let r8 = (acc[0] + 0.5).floor().clamp(0.0, 255.0) as u8;
-                let g8 = (acc[1] + 0.5).floor().clamp(0.0, 255.0) as u8;
-                let b8 = (acc[2] + 0.5).floor().clamp(0.0, 255.0) as u8;
-                let rgb = unpack_rgb565(pack_rgb565([r8, g8, b8]));
-                out.rgba[p] = rgb[0];
-                out.rgba[p + 1] = rgb[1];
-                out.rgba[p + 2] = rgb[2];
-                out.rgba[p + 3] = 255;
-            } else if premultiplied_alpha {
+            if premultiplied_alpha {
                 let a = (acc[3] + 0.5).floor().clamp(0.0, 255.0) as u8;
                 if a == 0 {
                     out.rgba[p..p + 4].copy_from_slice(&[0, 0, 0, 0]);
@@ -1883,5 +1968,129 @@ mod tests {
                 ("huro".into(), "HAND=huaodrk".into()),
             ]
         );
+    }
+
+    /// `0x4ba79c` spaces both tap tables by the horizontal filter's width
+    /// (`0x4baa6a`, `0x4bafa6`). A crop 3 wide and 65 tall shrunk to 2 by 32
+    /// has a horizontal width of 1.5, so slots 4 apart, while its vertical
+    /// width is 65/32. Rows that need 5 taps spill, and the next row's first
+    /// tap replaces their last.
+    #[test]
+    fn vertical_taps_share_the_horizontal_slot_spacing() {
+        assert_eq!(hermite_slot_spacing(64, 32), 5);
+        assert_eq!(hermite_slot_spacing(63, 32), 4);
+        assert_eq!(hermite_slot_spacing(3, 2), 4);
+        assert_eq!(hermite_slot_spacing(10, 10), 3);
+        assert_eq!(hermite_slot_spacing(10, 20), 3);
+
+        let rows = vec![
+            vec![(0, 0.25), (1, 0.5), (2, 0.25)],
+            vec![(3, 1.0), (4, 0.0)],
+        ];
+        assert_eq!(
+            share_hermite_slots(rows.clone(), 2),
+            [
+                vec![(0, 0.25), (1, 0.5), (3, 1.0)],
+                vec![(3, 1.0), (4, 0.0)]
+            ]
+        );
+        assert_eq!(share_hermite_slots(rows.clone(), 3), rows);
+
+        let plain = build_hermite_taps(65, 32);
+        let shared = share_hermite_slots(plain.clone(), hermite_slot_spacing(3, 2));
+        let spilled: Vec<usize> = (0..plain.len()).filter(|&i| plain[i].len() > 4).collect();
+        assert!(!spilled.is_empty());
+        for &i in &spilled {
+            assert_eq!(shared[i][..4], plain[i][..4]);
+            // The last row has no next row to overwrite its tail.
+            let tail = plain.get(i + 1).map_or(plain[i][4], |next| next[0]);
+            assert_eq!(shared[i][4], tail);
+        }
+
+        // A ramp down the crop: each output row reads the shared taps.
+        let mut ramp = Canvas::new(3, 65, [0, 0, 0, 255]);
+        for y in 0..65u32 {
+            for x in 0..3u32 {
+                let p = ((y * 3 + x) * 4) as usize;
+                ramp.rgba[p..p + 3].fill((y * 3) as u8);
+            }
+        }
+        let out = hermite_resample(&ramp, [0, 0, 3, 65], [2, 32], false, false).unwrap();
+        let level = |taps: &[(usize, f64)]| -> f64 {
+            taps.iter()
+                .map(|&(y, w)| f64::from((y * 3) as u8) * w)
+                .sum()
+        };
+        // A row that read another's taps is divided by its weights' sum.
+        let rounded = |taps: &[(usize, f64)], row: usize| {
+            let total = if taps == plain[row].as_slice() {
+                1.0
+            } else {
+                taps.iter().map(|&(_, w)| w).sum()
+            };
+            (level(taps) / total + 0.5).floor().clamp(0.0, 255.0)
+        };
+        for (row, taps) in shared.iter().enumerate() {
+            assert_eq!(
+                f64::from(out.rgba[row * 2 * 4]),
+                rounded(taps, row),
+                "row {row}"
+            );
+        }
+        assert!(
+            spilled
+                .iter()
+                .any(|&row| rounded(&shared[row], row) != rounded(&plain[row], row))
+        );
+
+        // Whatever taps a row reads, a flat colour stays flat: 0x4bb322..
+        // 0x4bb343 divide by the weight the row's taps sum to. 128 is exact
+        // in 5-6-5.
+        let flat = Canvas::new(3, 65, [128, 128, 128, 255]);
+        for quantize in [true, false] {
+            let out = hermite_resample(&flat, [0, 0, 3, 65], [2, 32], quantize, false).unwrap();
+            for pixel in out.rgba.as_chunks::<4>().0 {
+                assert_eq!(*pixel, [128, 128, 128, 255], "quantize {quantize}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_565_path_sums_in_single_precision() {
+        // 0x4bade4..0x4bae03 store each sum as a single-precision float
+        // after every tap. At the `BMP_` 2004 size, 80 → 23, these reds in
+        // columns 28..=34 of every row come out 184 in column 9, where
+        // double-precision sums give 176.
+        let mut canvas = Canvas::new(80, 80, [0, 0, 0, 255]);
+        for y in 0..80u32 {
+            for (x, red) in (28..).zip([176, 88, 216, 232, 224, 24, 200]) {
+                canvas.rgba[((y * 80 + x) * 4) as usize] = red;
+            }
+        }
+        let out = hermite_resample(&canvas, [0, 0, 80, 80], [23, 23], true, false).unwrap();
+        for y in 0..23 {
+            assert_eq!(out.rgba[(y * 23 + 9) * 4], 184, "row {y}");
+        }
+    }
+
+    #[test]
+    fn hermite_taps_round_their_bounds_as_the_executable_does() {
+        // 4 / 14 as a single-precision float makes the width 3.4999998, so
+        // the spacing is 7 and row 1 (centre 3.5) takes rows 1..=6, not
+        // 0..=7 as exact arithmetic would; a square crop never shares.
+        assert_eq!(hermite_slot_spacing(14, 4), 7);
+        let taps = build_hermite_taps(14, 4);
+        let rows: Vec<usize> = taps[1].iter().map(|&(y, _)| y).collect();
+        assert_eq!(rows, [1, 2, 3, 4, 5, 6]);
+        assert!(taps.iter().all(|row| row.len() <= 7));
+        for (src, dst) in [(14, 4), (64, 32), (63, 32), (100, 37), (220, 100), (9, 3)] {
+            let plain = build_hermite_taps(src, dst);
+            let spacing = hermite_slot_spacing(src, dst);
+            assert_eq!(
+                share_hermite_slots(plain.clone(), spacing),
+                plain,
+                "{src} -> {dst}"
+            );
+        }
     }
 }
