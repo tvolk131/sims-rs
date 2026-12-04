@@ -368,7 +368,7 @@ fn a_distance_from_an_id_word() {
 #[test]
 fn the_lift_spells_a_distance_from_an_id_word() {
     let src = object(
-        "        raw {\n            local[1] := my.id;\n            get_distance_to(temp[0], from: local[1]);\n        }\n        self.heading = temp[0];\n        raw {\n            get_distance_to(temp[0], from: my.data[3]);\n        }\n        self.heading += temp[0];",
+        "        raw {\n            local[1] := my.id;\n            get_distance_to(temp[0], from: local[1]);\n        }\n        self.heading = temp[0];\n        raw {\n            get_distance_to(temp[0], from: my.data[6]);\n        }\n        self.heading += temp[0];",
     );
     let iff = Iff::parse(compile(&src)).expect("parse IFF");
     for behavioral in [false, true] {
@@ -393,13 +393,13 @@ fn the_lift_spells_a_distance_from_an_id_word() {
         );
         if behavioral {
             assert!(
-                lifted.contains("temp[0] = Distance::to(stack_obj).from(self.data[3]).get();"),
+                lifted.contains("temp[0] = Distance::to(stack_obj).from(self.data[6]).get();"),
                 "{lifted}"
             );
             assert!(!lifted.contains("raw {"), "{lifted}");
         } else {
             assert!(
-                lifted.contains("get_distance_to(temp[0], from: my.data[3]);"),
+                lifted.contains("get_distance_to(temp[0], from: my.data[6]);"),
                 "{lifted}"
             );
         }

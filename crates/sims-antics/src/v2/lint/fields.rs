@@ -109,6 +109,36 @@ pub(super) const OBJECT_WORDS: &[TypedField] = &[
     typed("data", 62, "use_count", true, false),
     typed("data", 64, "gardening_score", true, false),
     typed("data", 65, "wash_hands_score", true, false),
+    // v2.36's VM-verified words (`lower/tree.rs` `OBJECT_DATA_WORDS` cites each).
+    typed("data", 3, "container_slot", true, false),
+    typed("data", 9, "route_keeps_facing", true, false),
+    typed("data", 21, "minute_made", true, false),
+    typed("data", 23, "rotation_step", true, false),
+    typed("data", 24, "hour_made", true, false),
+    typed("data", 45, "year_made", true, false),
+    typed("data", 46, "month_made", true, false),
+    typed("data", 47, "day_made", true, false),
+    typed("data", 48, "age_months", true, false),
+    typed("data", 52, "snap_result", true, false),
+    typed("data", 53, "closed_directions", true, false),
+    typed("data", 63, "tile_exclusive", true, false),
+    typed("data", 67, "last_slot", true, false),
+];
+
+/// v2.36: the read-only definition words an object handle names (`lower/tree.rs`
+/// `definition_field`), `self` and `stack_obj` and handles alike: `h.definition[65]` is
+/// `h.dynamic_sprite_count`.
+pub(super) const DEFINITION_WORDS: &[TypedField] = &[
+    typed("definition", 3, "base_graphic", false, false),
+    typed("definition", 4, "graphic_count", false, false),
+    typed("definition", 8, "interaction_group", false, false),
+    typed("definition", 10, "group_id", false, false),
+    typed("definition", 14, "guid_low", false, false),
+    typed("definition", 15, "guid_high", false, false),
+    typed("definition", 18, "catalog_price", false, false),
+    typed("definition", 65, "dynamic_sprite_count", false, false),
+    typed("definition", 69, "build_kind", false, false),
+    typed("definition", 70, "original_guid_low", false, false),
 ];
 
 /// The typed words whose type is a `std::engine` enum.
@@ -141,6 +171,13 @@ pub(super) const SIM_WORDS: &[TypedField] = &[
     typed("person", 77, "date_partner", true, false),
     typed("person", 81, "fame", true, false),
     typed("person", 84, "carried", true, false),
+    // v2.36's VM-verified words (`lower/tree.rs` `SIM_PERSON_WORDS` cites each).
+    typed("person", 25, "no_attach", true, false),
+    typed("person", 40, "upper_level", true, false),
+    typed("person", 63, "job_performance", true, false),
+    typed("person", 64, "on_pool_tile", true, false),
+    typed("person", 78, "seated_hold", true, false),
+    typed("person", 80, "fame_score", true, false),
 ];
 
 /// A Sim's skills, personality traits and motives by number, with their dot names
@@ -209,6 +246,13 @@ pub(super) const HANDLE_WORDS: &[TypedField] = &[
     typed("person", 77, "date_partner", true, false),
     typed("person", 81, "fame", true, false),
     typed("person", 84, "carried", true, false),
+    // v2.36's VM-verified words (`lower/tree.rs` `SIM_PERSON_WORDS` cites each).
+    typed("person", 25, "no_attach", true, false),
+    typed("person", 40, "upper_level", true, false),
+    typed("person", 63, "job_performance", true, false),
+    typed("person", 64, "on_pool_tile", true, false),
+    typed("person", 78, "seated_hold", true, false),
+    typed("person", 80, "fame_score", true, false),
 ];
 
 pub(super) fn stmt_span(s: &V2Stmt) -> Span {

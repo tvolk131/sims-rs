@@ -159,16 +159,17 @@ fn self_names_the_new_object_words() {
 
 #[test]
 fn flag_words_are_named_by_their_typed_field() {
-    for (cell, typed) in [
-        ("self.data[4]", "self.allowed_heights"),
-        ("self.data[5]", "self.wall_adjacency"),
-        ("self.data[8]", "self.flags"),
-        ("self.data[40]", "self.flags2"),
-        ("self.data[42]", "self.placement"),
-        ("self.data[43]", "self.buy_flags"),
+    for (cell, typed, bit) in [
+        ("self.data[4]", "self.allowed_heights", 16),
+        ("self.data[5]", "self.wall_adjacency", 16),
+        ("self.data[8]", "self.flags", 16),
+        // v2.36: `ObjectFlags2` names bit 16 (`Door`).
+        ("self.data[40]", "self.flags2", 14),
+        ("self.data[42]", "self.placement", 16),
+        ("self.data[43]", "self.buy_flags", 16),
     ] {
         // A bit with no name: only the word is reported.
-        let source = tree("", &format!("        {cell}.set_bit(16);"));
+        let source = tree("", &format!("        {cell}.set_bit({bit});"));
         rewrites(&source, "untyped_engine_field", cell, typed);
         none(&source, "untyped_engine_constant");
     }

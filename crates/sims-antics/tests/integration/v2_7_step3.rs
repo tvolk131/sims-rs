@@ -209,7 +209,8 @@ fn scope_cells_get_their_names() {
             0x0310,
             ", locals = 0",
             "temp[1] := scope(21, 65);",
-            "temp[1] = stack_obj.definition[65];",
+            // v2.36: definition word 65 is named.
+            "temp[1] = stack_obj.dynamic_sprite_count;",
         ),
         (
             0x0311,

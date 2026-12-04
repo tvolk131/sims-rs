@@ -111,9 +111,9 @@ pub(crate) use entry::{
 };
 pub use entry::{lint_v2_behavioral_idioms, lint_v2_paths, lint_v2_sources, pack_dir_of};
 use fields::{
-    ENUM_WORDS, HANDLE_WORDS, OBJECT_WORDS, SELF_FIELDS, SIM_FIELDS, SIM_GROUP_WORDS, SIM_WORDS,
-    TypedField, hex_guid, may_fold, one_or_two_tests, reads_ident, runs_a_quiet_node, stmt_span,
-    writes_arg,
+    DEFINITION_WORDS, ENUM_WORDS, HANDLE_WORDS, OBJECT_WORDS, SELF_FIELDS, SIM_FIELDS,
+    SIM_GROUP_WORDS, SIM_WORDS, TypedField, hex_guid, may_fold, one_or_two_tests, reads_ident,
+    runs_a_quiet_node, stmt_span, writes_arg,
 };
 use file_scope::{
     BodyScope, body_scope, cell_text_is, file_callables, file_callables_with, file_consts,

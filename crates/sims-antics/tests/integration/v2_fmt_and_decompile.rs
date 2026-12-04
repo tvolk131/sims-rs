@@ -258,7 +258,7 @@ const CURSOR: &str = r#"object "Synth Cursor" {
     fn census(&mut self) {
         temp[0] = 0;
         for o in lot.objects() {
-            if o.data[3] > 0 {
+            if o.data[6] > 0 {
                 temp[0] += o.attr[1];
             }
         }
@@ -305,7 +305,7 @@ fn zero_local_loops_sounds_and_frame_kinds_round_trip() {
     let source = assert_round_trip("synth-cursor.antics", CURSOR);
     for idiom in [
         "for o in lot.objects() {",
-        "if o.data[3] > 0 {",
+        "if o.data[6] > 0 {",
         "temp[0] += o.attr[1];",
         "for p in lot.sims() {",
         "if p.kind == 0 {",

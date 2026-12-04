@@ -200,7 +200,7 @@ fn indexed_cells_with_typed_names_are_flagged() {
 fn indexed_cells_without_a_drop_in_name_are_not_flagged() {
     for body in [
         // No typed name.
-        "        self.level = global[2] + self.data[3] + self.attr[0];",
+        "        self.level = global[2] + self.data[6] + self.attr[0];",
         // Already typed.
         "        self.level = world.hour + self.room;",
         // A read-only name is not assigned.

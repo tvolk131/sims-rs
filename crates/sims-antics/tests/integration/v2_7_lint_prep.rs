@@ -216,7 +216,7 @@ fn set_to_next_skips_a_constant_name_v2_reads_otherwise() {
 const OBJECT_CELLS: &[(&str, &str)] = &[
     ("local[0] := my.attr[1]", "local[0] = self.attr[1];"),
     ("my.attr[1] := local[0]", "self.attr[1] = local[0];"),
-    ("local[0] += my.data[3]", "local[0] += self.data[3];"),
+    ("local[0] += my.data[6]", "local[0] += self.data[6];"),
     // A typed name where `untyped_engine_field` asks for one.
     ("local[0] := my.data[0]", "local[0] = self.graphic;"),
     ("my.data[15] := local[0]", "self.broken = local[0];"),
@@ -226,7 +226,7 @@ const OBJECT_CELLS: &[(&str, &str)] = &[
     ("local[0] := global[2]", "local[0] = global[2];"),
     ("global[2] := local[0]", "global[2] = local[0];"),
     ("local[0] := stack.attr[2]", "local[0] = stack_obj.attr[2];"),
-    ("stack.data[3] := local[1]", "stack_obj.data[3] = local[1];"),
+    ("stack.data[6] := local[1]", "stack_obj.data[6] = local[1];"),
     (
         "local[0] flag_set stack.data[5]",
         "local[0].set_bit(stack_obj.data[5]);",
@@ -246,7 +246,7 @@ fn local_lines_with_object_cells_stand_on_a_build() {
 fn a_sim_s_cells_take_the_sim_s_name() {
     for (line, native) in [
         ("local[0] := my.attr[1]", "local[0] = sim.attr[1];"),
-        ("local[0] := my.data[3]", "local[0] = sim.data[3];"),
+        ("local[0] := my.data[6]", "local[0] = sim.data[6];"),
         (
             "local[0] := stack.person[2]",
             "local[0] = stack_obj.person[2];",

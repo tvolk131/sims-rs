@@ -101,6 +101,10 @@ pub bitflags WallPlacement {
 pub bitflags ObjectFlags2 {
     CatchesFire = 6,
     LightSource = 11,
+    // The wall drag's window pick takes it, and the pick never falls back to it.
+    Window = 15,
+    // The wall drag's door pick takes it, and the pick never falls back to it.
+    Door = 16,
 }
 
 // Object data word 43 (`self.buy_flags`): what Buy mode may do with the object.
