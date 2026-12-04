@@ -578,7 +578,7 @@ fn arm_and_place(game: &mut Game, guid: u32) -> u16 {
     let placed = cursor.held;
     game.buy_cursor = Some(cursor);
     game.buy_in_house = true;
-    let _ = game.commit_buy([0, 0]);
+    let _ = game.commit_buy([0, 0], [0, 0]);
     assert!(game.lot.world().objects.contains_key(&placed), "placed");
     placed
 }

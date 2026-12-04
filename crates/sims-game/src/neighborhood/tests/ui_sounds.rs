@@ -121,6 +121,79 @@ fn lots_roll_over_except_while_bulldozing_or_rezoning() {
 }
 
 #[test]
+fn escape_leaves_a_tool_mode_with_one_cancel_and_never_clicks() {
+    // The screens' Escape calls the mode setter with 0 (`0x54c9d2`,
+    // `0x55c660`, ...): one cancel out of Bulldoze or Rezone, no second
+    // cancel as from the bar, and no `UI_click` anywhere.
+    assert_eq!(escape_mode(&NeighborhoodMode::Bulldoze), Some(BDOZE_CANCEL));
+    assert_eq!(escape_mode(&NeighborhoodMode::Rezone), Some(BDOZE_CANCEL));
+    for mode in [
+        NeighborhoodMode::Normal,
+        NeighborhoodMode::Visit,
+        NeighborhoodMode::MoveIn {
+            family_name: "F".into(),
+            family_funds: 0,
+            family_magic_coins: 0,
+        },
+    ] {
+        assert_eq!(escape_mode(&mode), None, "{mode:?}");
+    }
+}
+
+/// The shell's own Escape on the map (with an install): exactly one cancel
+/// out of Bulldoze or Rezone, nothing out of the browse mode, and never
+/// `UI_click`.
+#[test]
+fn the_map_escape_plays_one_cancel_through_the_shell() {
+    let Some(install) = std::env::var_os("SIMS_INSTALL").map(std::path::PathBuf::from) else {
+        return;
+    };
+    struct Dir(std::path::PathBuf);
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let dir = Dir(std::env::temp_dir().join(format!(
+        "sims-game-map-escape-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    )));
+    std::fs::create_dir_all(&dir.0).expect("temp dir");
+    let mut shell = crate::neighborhood::NeighborhoodShell::open(
+        install,
+        dir.0.join("saves.redb"),
+        1,
+        false,
+        Vec::new(),
+        crate::Frames::default(),
+    )
+    .expect("open the neighborhood shell");
+    for (mode, cancels) in [
+        (NeighborhoodMode::Bulldoze, 1),
+        (NeighborhoodMode::Rezone, 1),
+        (NeighborhoodMode::Visit, 0),
+    ] {
+        shell.nbhd_state.mode = mode.clone();
+        let _ = shell.take_audio_inputs();
+        let _ = shell.escape();
+        let heard = format!("{:?}", shell.take_audio_inputs());
+        assert_eq!(
+            heard.matches(&format!("{BDOZE_CANCEL:?}")).count(),
+            cancels,
+            "{mode:?}: {heard}"
+        );
+        assert!(!heard.contains("\"UI_click\""), "{mode:?}: {heard}");
+        assert!(
+            matches!(shell.nbhd_state.mode, NeighborhoodMode::Normal),
+            "{mode:?}"
+        );
+    }
+}
+
+#[test]
 fn bulldoze_rezone_and_eviction_play_the_audited_lists() {
     // Arming, ending, and a destination bar's second cancel (`0x54c1ee`).
     assert_eq!(bulldoze_toggle(false, false), [BDOZE]);

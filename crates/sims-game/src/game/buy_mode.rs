@@ -1020,16 +1020,31 @@ impl Game {
     /// [`Game::catalog_source`]), immediately starts another copy from the
     /// same catalog with the placed item's facing (`0x4864d0` → `0x486f5a`)
     /// if affordable.
-    pub(super) fn commit_buy(&mut self, point: [i32; 2]) -> Outcome {
+    ///
+    /// `press` is where the button went down. A release that cannot place
+    /// the object (`0x486861`) keeps it held and, when the pointer moved
+    /// more than 2 pixels from the press (dx² + dy² > 4, `0x486882`), sets
+    /// its grab offset to (0, 0) through `0x487241`, then hovers the release
+    /// point again (`0x4868fc`).
+    pub(super) fn commit_buy(&mut self, point: [i32; 2], press: [i32; 2]) -> Outcome {
         if self.coop.is_active() {
             return self.commit_buy_coop();
         }
         let Some(cursor) = self.buy_cursor.take() else {
             return Outcome::default();
         };
+        let (dx, dy) = (point[0] - press[0], point[1] - press[1]);
+        let drop_grab = dx * dx + dy * dy > 4;
         if !cursor.valid {
             self.buy_cursor = Some(cursor);
             self.play_limited(Tool::Move, Limited::Error);
+            if drop_grab {
+                self.buy_grab_offset = [0, 0];
+                // `0x4868fc`: the release ends with the tool's `OnMouseMove`
+                // (`+0x1c`) at the release point, so the preview follows
+                // the pointer without the offset at once.
+                self.hover_buy(point);
+            }
             let sounds = self.hud.take_sounds();
             self.keep_sounds(sounds);
             return Outcome::redraw();
@@ -1124,6 +1139,10 @@ impl Game {
                 self.buy_cursor = Some(cursor);
                 self.note = Some(format!("The item was not placed: {e}"));
                 self.play_limited(Tool::Move, Limited::Error);
+                if drop_grab {
+                    self.buy_grab_offset = [0, 0];
+                    self.hover_buy(point); // `0x4868fc`, as above.
+                }
             }
         }
         let sounds = self.hud.take_sounds();

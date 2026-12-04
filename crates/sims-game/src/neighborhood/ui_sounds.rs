@@ -113,6 +113,18 @@ pub fn rezone_toggle(was_on: bool) -> &'static [&'static str] {
     if was_on { &[BDOZE_CANCEL] } else { &[] }
 }
 
+/// What Escape plays as it takes a map screen out of `mode`: the screens'
+/// key handlers (Downtown `0x54c985`, Studio Town `0x566cb4`, Vacation
+/// `0x56b934`, Magic Town `0x554de2`, the main map `0x55c5c2` and the
+/// classic map `0x56220a`) call their mode setter with 0 and play nothing
+/// themselves, never `UI_click`. The setter plays the cancel once when it
+/// leaves Bulldoze, or the main map's Rezone (`0x54c275`, `0x56659b`,
+/// `0x56b1fa`, `0x554582`, `0x55b328`, `0x5617e3`), unlike the bar's
+/// second cancel ([`bulldoze_toggle`]).
+pub fn escape_mode(mode: &NeighborhoodMode) -> Option<&'static str> {
+    matches!(mode, NeighborhoodMode::Bulldoze | NeighborhoodMode::Rezone).then_some(BDOZE_CANCEL)
+}
+
 /// Bulldozing a lot with no house: the cancel at once and, after the
 /// notice, the bulldoze again (`0x558876`/`0x5588a3`, `0x54b674`/`0x54b6a1`,
 /// `0x552a66`/`0x552a93`, `0x56032a`/`0x560359`, `0x5659fe`/`0x565a2b`).

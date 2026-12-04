@@ -96,6 +96,16 @@ impl Game {
         if after.zoom != before.zoom {
             self.sync_zoom_global();
         }
+        // A zoom that changes (`0xf9`, `0x4a86e0` -> the tool's `+0x70`)
+        // and a rotation (`0x84`, `0x4a7fc6` -> `0x4a83c4` -> `+0x74`) both
+        // reach the Buy tool's `0x487241`, which sets a held object's grab
+        // offset to (0, 0): from then on it follows the pointer by its
+        // anchor tile.
+        if (after.zoom != before.zoom || after.rotation != before.rotation)
+            && self.buy_cursor.is_some()
+        {
+            self.buy_grab_offset = [0, 0];
+        }
         if after.rotation != before.rotation {
             // 0x4a7f20 -> 0x4a7f9b: rotating the house view refreshes every
             // visible person's animator at the lot's tick count (`0x4b1bda`).
