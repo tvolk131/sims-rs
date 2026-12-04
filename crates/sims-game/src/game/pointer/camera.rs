@@ -91,6 +91,11 @@ impl Game {
         {
             self.sync_view();
         }
+        // `0x4a7b92` returns early on the same zoom, unforced; a zoom that
+        // changes signals global 2 (`0xf9`).
+        if after.zoom != before.zoom {
+            self.sync_zoom_global();
+        }
         if after.rotation != before.rotation {
             // 0x4a7f20 -> 0x4a7f9b: rotating the house view refreshes every
             // visible person's animator at the lot's tick count (`0x4b1bda`).

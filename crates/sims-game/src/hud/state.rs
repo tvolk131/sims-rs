@@ -326,6 +326,9 @@ pub struct Hud {
     pub(super) pressed: Pressed,
     /// 500 ms action-queue icon slide-in & slot-shift animator (`cWinActionQueueIcon`).
     pub(super) queue_slide: QueueSlideState,
+    /// Each queue icon's tooltip, set when the icon is made and never again
+    /// (`0x4caaa3`; the refresh at `0x4d2b2c` cannot run).
+    pub(super) queue_tooltips: QueueTooltips,
     /// Pending pie-menu screen click origin for newly queued icons `(person, click_pos, clock_us)`.
     pub(super) pending_queue_origin: Option<(Option<u16>, [i32; 2], u64)>,
     /// 250 ms fade-in / fade-out animator for the help balloon (`cWinBalloon`,

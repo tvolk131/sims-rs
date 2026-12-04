@@ -416,6 +416,15 @@ impl Hud {
             }
             if let Some(prompt) = &self.buy_layout.sell_prompt {
                 guids.push(prompt.guid);
+                // The sell popup draws the definition's preview graphic
+                // (`0x50cd37` -> `0x4e52e4`), read here so it does not
+                // wait on a dialog having shown the object; graphic 0's
+                // balloon picture is its fallback.
+                let _ = self.thumbnails.read_dialog_preview(
+                    assets.index(),
+                    assets.catalog(),
+                    prompt.guid,
+                );
                 let _ = self
                     .thumbnails
                     .read_balloon(assets.index(), assets.catalog(), prompt.guid);
@@ -437,6 +446,12 @@ impl Hud {
         if self.controls.mode == Mode::Build && self.controls.expanded {
             if let Some(info) = sell {
                 let prompt = buy::layout_dispose_popup(view.size, &self.sell_labels, info);
+                // The preview graphic, as in Buy mode (`0x50cd37`).
+                let _ = self.thumbnails.read_dialog_preview(
+                    assets.index(),
+                    assets.catalog(),
+                    prompt.guid,
+                );
                 let _ = self
                     .thumbnails
                     .read_balloon(assets.index(), assets.catalog(), prompt.guid);

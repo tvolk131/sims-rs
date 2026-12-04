@@ -496,6 +496,9 @@ pub(super) fn run(config: &Config) -> Result<(), Vec<String>> {
                 branch.view.camera.level = scene.camera.level;
                 branch.view.camera.rotation = scene.pre_rotation;
                 branch.lot_mut().set_view_rotation(scene.pre_rotation);
+                // The restore wrote global 2 from the camera the branch had;
+                // write it again from the camera it now has, as a load would.
+                branch.sync_zoom_global();
                 if scene.paused {
                     branch.toggle_pause();
                 }
@@ -518,6 +521,9 @@ pub(super) fn run(config: &Config) -> Result<(), Vec<String>> {
                         branch.view.camera.level = scene.camera.level;
                         branch.view.camera.rotation = scene.pre_rotation;
                         branch.lot_mut().set_view_rotation(scene.pre_rotation);
+                        // The restore wrote global 2 from the camera the branch had;
+                        // write it again from the camera it now has, as a load would.
+                        branch.sync_zoom_global();
                         branch.toggle_pause();
                         run_paused(branch, scene.paused_ticks)
                             .map_err(|e| fail(format!("{name}: {e}")))?;
@@ -539,6 +545,9 @@ pub(super) fn run(config: &Config) -> Result<(), Vec<String>> {
                 branch.view.camera.level = scene.camera.level;
                 branch.view.camera.rotation = scene.pre_rotation;
                 branch.lot_mut().set_view_rotation(scene.pre_rotation);
+                // The restore wrote global 2 from the camera the branch had;
+                // write it again from the camera it now has, as a load would.
+                branch.sync_zoom_global();
             }
             for step in 0..4 {
                 if branch.view.camera.rotation == scene.camera.rotation {
@@ -561,6 +570,7 @@ pub(super) fn run(config: &Config) -> Result<(), Vec<String>> {
                 )));
             }
             branch.view.camera = scene.camera;
+            branch.sync_zoom_global();
             // Restore the baseline panel tab while `restore()`'s strip is
             // expanded so an earlier unrecorded scene's `panel` cannot leak
             // into a later scene whose manifest omits `panel`.

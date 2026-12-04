@@ -39,7 +39,7 @@ use sims_ui::needs_history::{Arrows, NeedsTrend, PanelFrame};
 use sims_ui::options::{self, OptionsTexts};
 use sims_ui::overhead::{self, Overhead};
 use sims_ui::pie;
-use sims_ui::queue::{Queue, QueueSlideState};
+use sims_ui::queue::{Queue, QueueSlideState, QueueTooltips};
 use sims_ui::thumbnail::{self, Thumbnails};
 use sims_vm::SoundEvent;
 use std::collections::BTreeSet;

@@ -25,6 +25,7 @@ mod pause_refresh;
 mod pick_clickability;
 mod pie_keys;
 mod pip;
+mod queue_tooltips;
 mod relationships_card;
 mod relationships_centre;
 mod relationships_regressions;
@@ -33,6 +34,7 @@ mod speed_sounds;
 mod text_field_sounds;
 mod tutorial_and_portraits;
 mod ui_sounds;
+mod zoom_global;
 
 fn find_two_pickable_objects(game: &mut Game) -> ((u16, [i32; 2]), (u16, [i32; 2])) {
     let mut found: Vec<(u16, [i32; 2])> = Vec::new();

@@ -298,7 +298,9 @@ impl Game {
             ..CoopStartOptions::default()
         });
         let install_root = self.hud.install().root.clone();
+        self.zoom_global_for_coop();
         if let Err(err) = self.coop.start_host_iroh_async(install_root, opts) {
+            self.sync_zoom_global();
             self.coop.set_error(err.clone());
             self.note = Some(err.clone());
             return Err(err);
@@ -329,7 +331,9 @@ impl Game {
             ..CoopStartOptions::default()
         });
         let install_root = self.hud.install().root.clone();
+        self.zoom_global_for_coop();
         if let Err(err) = self.coop.start_join_iroh_async(install_root, ticket, opts) {
+            self.sync_zoom_global();
             self.note = Some(err.clone());
             return Err(err);
         }
@@ -359,7 +363,8 @@ impl Game {
         let install = self.hud.install().clone();
         let frames = self.frames.clone();
         let audio_paused_before = self.audio_paused();
-        self.coop.start_host_with_transport(
+        self.zoom_global_for_coop();
+        if let Err(err) = self.coop.start_host_with_transport(
             &mut self.lot,
             &install,
             self.play,
@@ -367,7 +372,10 @@ impl Game {
             transport,
             manifest,
             options,
-        )?;
+        ) {
+            self.sync_zoom_global();
+            return Err(err);
+        }
         self.offline_blur_saved_paused = None;
         self.coop_last_submitted_mode = self.coop.local_player_id().and_then(|pid| {
             self.coop
@@ -407,8 +415,14 @@ impl Game {
         self.close_menu();
         let _ = self.close_budget();
         self.close_edit_bio();
-        self.coop
-            .start_join_with_transport(transport, host_addr, manifest, player_name)?;
+        self.zoom_global_for_coop();
+        if let Err(err) =
+            self.coop
+                .start_join_with_transport(transport, host_addr, manifest, player_name)
+        {
+            self.sync_zoom_global();
+            return Err(err);
+        }
         self.offline_blur_saved_paused = None;
         self.coop_last_submitted_mode = None;
         self.coop_expand_whoosh.clear();
@@ -457,6 +471,7 @@ impl Game {
         let frames = self.frames.clone();
         let audio_paused_before = self.audio_paused();
         let was_active = self.coop.is_active();
+        let was_engaged = self.coop.is_active_or_starting();
         let out = self
             .coop
             .poll_and_handle(&mut self.lot, &install, self.play, frames);
@@ -515,6 +530,11 @@ impl Game {
             self.finish_coop_teardown(out.detached_lot, allow_disconnect_replay);
         } else {
             self.reconcile_offline_blur_fallback();
+        }
+        // A startup that failed or a session that ended hands global 2
+        // back to the camera ([`Game::sync_zoom_global`]).
+        if was_engaged && !self.coop.is_active_or_starting() {
+            self.sync_zoom_global();
         }
         out
     }
@@ -620,6 +640,9 @@ impl Game {
         self.submitted_coop_special_panel = None;
         self.coop_last_submitted_mode = None;
         self.coop_expand_whoosh.clear();
+        // Offline again, global 2 follows the camera, before a dialog
+        // answered meanwhile is replayed, whichever way the session ended.
+        self.sync_zoom_global();
         if detached_lot {
             self.sync_hud_mode_after_coop_disconnect_with_replay(allow_replay);
         }
@@ -1211,6 +1234,9 @@ impl Game {
 
     pub(super) fn sync_after_coop_snapshot_restore(&mut self, audio_paused_before: bool) {
         self.forget_pie_repress();
+        // The host's queue replaces this one: its icons are made anew, and
+        // an action ID this world used must not keep its old label.
+        self.hud.forget_queue_tooltips();
         let _ = self.close_budget();
         self.close_edit_bio();
         self.forget_event_icon();

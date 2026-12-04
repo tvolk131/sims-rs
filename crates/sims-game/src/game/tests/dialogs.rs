@@ -1403,3 +1403,45 @@ fn a_keys_press_goes_with_its_dialog_and_replaces_the_auto_answer() {
         Some((caller, 3, true))
     );
 }
+
+/// The sell popup draws its object's preview graphic (`0x50cd37` ->
+/// `0x4e52e4`, OBJD word 75) from a cold cache: the frame that shows the
+/// popup reads the dialog preview itself, in Build and in Buy mode, so
+/// no dialog need have shown the object first.
+#[test]
+fn the_sell_popup_reads_its_preview_graphic_from_a_cold_cache() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    for mode in [Mode::Build, Mode::Buy] {
+        let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open");
+        game.resize([800, 600]);
+        let _ = game.render();
+        let ((target, _), _) = find_two_pickable_objects(&mut game);
+        game.lot.set_move_objects(true);
+        game.hud.controls.options.graphics.interface_effects = false;
+        game.set_mode(mode);
+        let cursor = game
+            .lot
+            .buy_pick_up(target)
+            .expect("buy_pick_up")
+            .expect("picked up");
+        game.buy_cursor = Some(cursor);
+        if mode == Mode::Build {
+            game.layout_build();
+        }
+        let guid = game.lot.world().objects[&target].guid;
+        let master = game.dispose_popup().map_or(guid, |prompt| prompt.guid);
+        assert!(
+            !game.hud.thumbnails().has_dialog_preview(master),
+            "{mode:?}: no dialog has read the preview"
+        );
+        let _ = game.render();
+        let prompt = game
+            .dispose_popup()
+            .unwrap_or_else(|| panic!("{mode:?}: the sell popup is up"))
+            .clone();
+        assert!(
+            game.hud.thumbnails().has_dialog_preview(prompt.guid),
+            "{mode:?}: the popup's frame read the preview graphic"
+        );
+    }
+}

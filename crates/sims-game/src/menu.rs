@@ -210,6 +210,36 @@ fn named(lot: &Lot, assets: &Assets, offered: Vec<MenuEntry>) -> Result<Vec<Entr
     Ok(out)
 }
 
+/// The label of a queued `action`, as the label getter `0x41f167` gives
+/// it to the queue icon made for it (`0x4e87b7` → `0x4caaa3`): its
+/// object's TTAs string for the action's menu number, or else its menu
+/// number, with "*" before a debug entry's unless the action carries the
+/// entry's stored name, as an offer to join does: the pie's own naming
+/// (`entry_label`).
+///
+/// The name a tree gives an action (`0x41f1ae`, kept at `+0x28`, which the
+/// getter prefers) is not kept by the simulation yet, so it is never used.
+pub fn action_label(lot: &Lot, assets: &Assets, action: &Interaction) -> String {
+    let menu = u32::try_from(action.table_index).unwrap_or(0);
+    let found = u16::try_from(action.target)
+        .ok()
+        .and_then(|target| lot.world().objects.get(&target))
+        .and_then(|object| table(lot, object.guid).ok().flatten());
+    let debug = found.as_ref().is_some_and(|f| {
+        f.table
+            .interactions
+            .iter()
+            .find(|i| i.string_index == menu)
+            .is_some_and(|i| i.flags & DEBUG != 0)
+    });
+    let strings = found.and_then(|f| labels(assets, f.resource, f.id));
+    let label = strings
+        .as_ref()
+        .and_then(|l| l.get(menu as usize, LANGUAGE));
+    let stored = action.join == JOINS && strings.is_some();
+    entry_label(label, menu, debug, stored)
+}
+
 /// The name of an offered entry without one of its own: its TTAs
 /// `label`, or else (a blank one too) its menu number, with "*" before
 /// it for a `debug` entry (0x41f167), unless the action already carries

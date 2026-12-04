@@ -200,6 +200,9 @@ impl Game {
         if self.lot.world().globals.get(30).copied().unwrap_or(1) != i16::from(free_will) {
             let _ = self.lot.set_free_will(free_will);
         }
+        // A load sets the camera zoom forced (`0x4a8610`): the restored
+        // lot's global 2 becomes the zoom shown, not the one it was saved at.
+        self.sync_zoom_global();
         self.hud.reset_character_names(self.lot.character_names());
         let world = self.lot.world();
         self.hud.sync_clock_blink(world, self.clock_us);
