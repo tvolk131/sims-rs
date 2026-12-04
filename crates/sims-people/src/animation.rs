@@ -6,7 +6,7 @@
 //! phase (0 at its start, 1 at its end) picks the frame `phase * frames`,
 //! blends it with the next one, and replaces the moved bones' places
 //! relative to their parents. This is the old prototype's sampling
-//! (legacy/crates/sims-sim/src/pose/sampling.rs, `Selection` and
+//! (legacy-final:crates/sims-sim/src/pose/sampling.rs, `Selection` and
 //! `locals`) without its bit-exact x87 rules, which only matter for a
 //! pose the simulation reads; drawing reads none of it.
 //!

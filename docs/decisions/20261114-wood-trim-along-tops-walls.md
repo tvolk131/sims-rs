@@ -5,7 +5,7 @@
 The original lays a strip of wood trim along the top of every standing
 wall and every cut-down wall. It is now drawn, read from its code
 (0x53c227, the corner drawing) and the old prototype's corner pass
-(`legacy/crates/sims-sim/src/lot_presenter/walls/construction.rs`).
+(`legacy-final:crates/sims-sim/src/lot_presenter/walls/construction.rs`).
 
 - **One sprite per corner.** Each corner a wall touches gets a mask of
   the directions its walls leave it in: 1, 2, 4 and 8 for view -y, -x,

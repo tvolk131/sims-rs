@@ -37,7 +37,7 @@
 //! Ported from the old prototype's visit loop
 //! (legacy-final:crates/sims-content/src/house_loading.rs), `PostLoad`
 //! (legacy-final:crates/sims-vm/src/loading.rs) and `Reset`
-//! (legacy/crates/sims-sim/src/lot_reset.rs). `docs/decisions/` says
+//! (legacy-final:crates/sims-sim/src/lot_reset.rs). `docs/decisions/` says
 //! what a trace of the original loading the Goth house confirms.
 
 use crate::factory::TURN_BUDGET;

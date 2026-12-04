@@ -189,7 +189,7 @@ pub(crate) fn type_attribute_record(
 
 /// An OBJD's words as the original holds them. Registration (0x43ba52)
 /// normalizes the resource with 0x431759 before reading any field
-/// (legacy/crates/sims-sim/src/object_catalog/definition.rs:9): versions
+/// (legacy-final:crates/sims-sim/src/object_catalog/definition.rs:9): versions
 /// 136 and 137 become 138, and if such a record is shorter than 216 bytes
 /// and odd, its last byte is cleared. Every version is then cut or
 /// zero-padded to 216 bytes, so all 108 words read, whatever the payload's

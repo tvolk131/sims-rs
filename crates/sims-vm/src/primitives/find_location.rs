@@ -2,8 +2,8 @@
 //! near a place.
 //!
 //! Recovered from the original's 0x44b3c8. The old prototype ported it as
-//! `service_find_location` (legacy/crates/sims-sim/src/placement.rs) and
-//! `Search` (legacy/crates/sims-sim/src/lot_find_location.rs).
+//! `service_find_location` (legacy-final:crates/sims-sim/src/placement.rs) and
+//! `Search` (legacy-final:crates/sims-sim/src/lot_find_location.rs).
 //!
 //! Operands: the mode (byte 0), a local (byte 1) and flags (byte 2). The
 //! object placed is the stack object (native error 0x15 if it names no

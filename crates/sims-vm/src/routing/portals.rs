@@ -32,7 +32,7 @@
 //! to single precision, and every value is stored as a float.
 //!
 //! Ported from the original's code at the addresses given. The old
-//! prototype (legacy/crates/sims-sim/src/portals.rs: `Cache::choose`,
+//! prototype (legacy-final:crates/sims-sim/src/portals.rs: `Cache::choose`,
 //! `Cache::attempt`, `Cache::fail`, `distances`; lot_route/portal.rs:
 //! `dispatch`, `Host::reset`) compared the same rules with the original's
 //! code run alone, in double precision.

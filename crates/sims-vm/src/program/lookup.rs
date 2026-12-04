@@ -8,7 +8,7 @@ impl Program {
     /// default for each name the table lacks.
     ///
     /// Ported from the old prototype's `Tuning::from_program`
-    /// (legacy/crates/sims-sim/src/lot_environment.rs).
+    /// (legacy-final:crates/sims-sim/src/lot_environment.rs).
     pub fn room_tuning(&self) -> Tuning {
         let global = self.libraries.get(&self.global);
         if let Some(cached) = global

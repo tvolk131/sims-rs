@@ -34,7 +34,6 @@ PRIVATE_PATHS = {
     "crates/sims-app/src/original_viewer_continuation_tests.rs",
     "crates/sims-app/src/tutorial_presentation_tests.rs",
     "crates/sims-sim/src/pose/transform/retained-goth.json",
-    "legacy/crates/sims-sim/src/pose/transform/retained-goth.json",
     "crates/sims-content/src/autonomy_resources/expected-final-process.json",
 }
 FORBIDDEN_SUFFIXES = {

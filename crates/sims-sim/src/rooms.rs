@@ -16,7 +16,7 @@
 //! the room's light and score, and writes the lot's indoor area to global
 //! 27. [`Tuning`] holds the constants and the arithmetic of the scores.
 //!
-//! Ported from the old prototype (legacy/crates/sims-sim/src/lot_rooms.rs,
+//! Ported from the old prototype (legacy-final:crates/sims-sim/src/lot_rooms.rs,
 //! lot_flags.rs, lot_walls.rs, lot_geometry.rs, `room_outdoors` in
 //! spatial.rs, and lot_environment.rs with its `manager.rs` and
 //! `objects.rs`), which compared each piece with the original's code run
@@ -992,7 +992,7 @@ impl World {
     /// counts as a good thing.
     ///
     /// Ported from the old prototype
-    /// (legacy/crates/sims-sim/src/lot_environment.rs and
+    /// (legacy-final:crates/sims-sim/src/lot_environment.rs and
     /// lot_environment/manager.rs, objects.rs), and read again from the
     /// original's code. For the Goth house every count, the light and the
     /// score of all 11 rooms, the lot's outdoor sum and score, global 27,

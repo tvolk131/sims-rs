@@ -78,8 +78,8 @@
 //! update clears two simulator words (0xb8, 0xbc) that are not modeled.
 //!
 //! Read from the original's code; the old prototype
-//! (legacy-final:crates/sims-vm/src/lib.rs, legacy/crates/sims-sim/src/clock.rs,
-//! legacy/crates/sims-sim/src/removal.rs) was the guide. What a capture of
+//! (legacy-final:crates/sims-vm/src/lib.rs, legacy-final:crates/sims-sim/src/clock.rs,
+//! legacy-final:crates/sims-sim/src/removal.rs) was the guide. What a capture of
 //! the original running these ticks confirms is in `docs/decisions/`.
 
 use crate::daily;

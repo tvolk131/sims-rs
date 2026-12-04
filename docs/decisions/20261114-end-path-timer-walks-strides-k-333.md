@@ -34,9 +34,9 @@ What was decided:
   skeleton stay the same, and the snapshot does not grow. The pose code
   is new (`sims_sim::pose`). It follows the old prototype's 24-bit
   variants (`Selection::at_position` and `motion_with_control` in
-  legacy/crates/sims-sim/src/pose/sampling.rs;
+  legacy-final:crates/sims-sim/src/pose/sampling.rs;
   `blend_quaternion_with_control` and `compose_bone_with_control` in
-  legacy/crates/sims-sim/src/pose.rs). Content now reads each
+  legacy-final:crates/sims-sim/src/pose.rs). Content now reads each
   skeleton's bones and each clip's channels and raw samples.
 - **The sample decoder uses the original's table.** The original turns
   each compressed sample byte into a change through a table of 253

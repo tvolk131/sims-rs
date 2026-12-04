@@ -3,11 +3,12 @@
 *Decided 2026-12-04.*
 
 - **Status:** Accepted (audit only; no code changes)
-- **Scope:** `legacy/crates/sims-sim/` (read only; 619 files, identical
+- **Scope:** `legacy-final:crates/sims-sim/` (read only; 619 files, identical
   to tag `legacy-final`). Checked against `crates/` at `f9c9fddfb` and the
   1.91 runtime image `cache/harness-runtime/sims-image-00400000.bin`. This
   ADR is the only file the change adds or edits.
-- **Follows:** `docs/legacy-mining-audit.md`, section "sims-sim — stays"
+- **Follows:** `docs/legacy-mining-audit.md`, section "sims-sim — stays" (since
+  renamed "sims-sim — removed")
   (backlog items 1–20 and "Checks, not ports"), written at `36fdb157`.
   Same method as `20261204-legacy-sims-vm-rescan-and-item8-audit.md`.
 
@@ -68,8 +69,10 @@
    differences found are S2 and S3, which the rescan also reached, and
    one fallback that is documented at its site (table E1). Table E2 lists the rules found
    equivalent. It includes both of the audit's "Checks, not ports".
-5. **What is left** to mine from `legacy/crates/sims-sim` is the open
-   list below and nothing else this audit found. The crate can move
+5. **What is left** to mine from the crate (`legacy-final:crates/sims-sim`) is the open
+   list below and nothing else this audit found. (S1–S4 and R1/R2 were closed, and the crate
+   was removed on 2026-12-04; the hooks and residuals still open are workspace work, tracked
+   in `docs/legacy-mining-audit.md`.) The crate can move
    toward retirement under the crate-by-crate rule in
    `20261123-legacy-crate-by-crate-cleanup.md` once S1–S4 are ported or
    each written up as a deliberate choice.
@@ -116,7 +119,7 @@ Only a developer cheat reaches it, as documented at
 
 ## Method
 
-- **Scan.** Every file under `legacy/crates/sims-sim/` was scanned with
+- **Scan.** Every file under `legacy-final:crates/sims-sim/` was scanned with
   `(?<![0-9_])(?:0x(?:00)?)?([4-6][0-9a-fA-F]{5})(?![0-9a-fA-F_])`. A
   letter before the token does not stop a match, so glued spellings such
   as `native60b793` are found. A token counts as cited when the same
@@ -201,7 +204,7 @@ Only a developer cheat reaches it, as documented at
   including one restored from an edited save (`0x592069`/`0x592072`).
   The stock game creates none.
 - A person whose word 85 is 41–999.
-- A token in `legacy/crates/sims-sim` that the scan pattern misses. For
+- A token in `legacy-final:crates/sims-sim` that the scan pattern misses. For
   example, an address written in decimal or split across lines.
 
 ## Housekeeping when the crate is deleted
@@ -242,7 +245,7 @@ Only a developer cheat reaches it, as documented at
 ## Appendix: every address
 
 Each uncited token, grouped. Line numbers are in the legacy file, under
-`legacy/crates/sims-sim/src/` (or `tests/`). "S1"–"S4" point to the open
+`legacy-final:crates/sims-sim/src/` (or `tests/`). "S1"–"S4" point to the open
 list. Group G is not part of the 766.
 
 ### A: Win32 bootstrap (232)

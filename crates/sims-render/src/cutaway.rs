@@ -43,7 +43,7 @@
 //! shown.
 //!
 //! The old prototype ported these in
-//! `legacy/crates/sims-sim/src/lot_presenter/{room_masks,visibility,hover,
+//! `legacy-final:crates/sims-sim/src/lot_presenter/{room_masks,visibility,hover,
 //! inverse_projection}.rs` and `walls/cutaway.rs`; this follows them.
 //! Where the pointer and the selected Sim are is input, given in
 //! [`Focus`]: the renderer only reads the world.

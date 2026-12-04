@@ -5,7 +5,7 @@
 Until now the cutaway cut every wall with a room on the camera's side.
 The original cuts far fewer, and the rule is now read from its code (the
 memory capture, as for the grass), following the old prototype's ports
-in `legacy/crates/sims-sim/src/lot_presenter/`.
+in `legacy-final:crates/sims-sim/src/lot_presenter/`.
 
 - **Which rooms.** The view keeps a list of three rooms, newest first,
   that never holds a room twice (0x49e923; its size is set at 0x4a6d96).

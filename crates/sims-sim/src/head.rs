@@ -490,7 +490,7 @@ pub fn model(world: &World, id: u16, position: [F32; 3]) -> Result<Matrix, Unpla
 /// original also returns byte 1 for an offset below 0 or above 16, which
 /// cannot happen for offsets taken modulo 16. The same as the old
 /// prototype's `Terrain::height`
-/// (legacy/crates/sims-sim/src/pose/transform.rs).
+/// (legacy-final:crates/sims-sim/src/pose/transform.rs).
 pub fn altitude_at(corners: [u8; 4], first: i32, second: i32) -> F32 {
     let [b0, b1, b2, b3] = corners.map(i32::from);
     let base = Ext::from_i32(b1);

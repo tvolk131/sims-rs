@@ -36,7 +36,7 @@
 //! not traced, so that this never happens in play is not settled. Checked
 //! against the disassembly only.
 //!
-//! Ported from the old prototype (legacy/crates/sims-sim/src/lot_route.rs:
+//! Ported from the old prototype (legacy-final:crates/sims-sim/src/lot_route.rs:
 //! `tile_available`, `prepare`; lot_route/geometry.rs: `finalize`;
 //! lot_walls.rs: `Grid::expanded`; portals.rs: `partner`), which compared
 //! these with the original's code run alone, and checked against the

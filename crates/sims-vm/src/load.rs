@@ -422,7 +422,7 @@ impl Interpreter<'_> {
     /// changed, in the file's order.
     ///
     /// Ported from the old prototype's `Execution::step`
-    /// (legacy/crates/sims-sim/src/saved_types.rs), which was compared with
+    /// (legacy-final:crates/sims-sim/src/saved_types.rs), which was compared with
     /// the original's 0x43a516 run in isolation on authored records. Three
     /// results were also compared with a capture of the original loading
     /// the Goth house; see `docs/decisions/`. The rest is verified against

@@ -6,7 +6,7 @@ The original's code settles this for appearances and clips. Before
 loading, it builds a list of search folders (0x5835ed, as the old
 prototype traced it). It then lists the catalog files in those folders
 (0x5c1a7d, as the old prototype ported it in
-`legacy/crates/sims-sim/src/pose/clothing/catalog_files.rs`):
+`legacy-final:crates/sims-sim/src/pose/clothing/catalog_files.rs`):
 - every text catalog (`.cmx`) in every folder before any binary one
   (`.bcf`);
 - each kind folder by folder;

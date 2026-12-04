@@ -10,7 +10,7 @@ read only:
   clip's samples come from `<skill>.cfp`. A clip is posed at a phase from
   0 to 1: the frame is `phase × frames`, blended with the next frame,
   which wraps to the first only for a layer that repeats (end mode 1).
-  This is the old prototype's sampling (`legacy/crates/sims-sim/src/pose/sampling.rs`)
+  This is the old prototype's sampling (`legacy-final:crates/sims-sim/src/pose/sampling.rs`)
   in ordinary `f32`. It is **unverified** against the original's frames.
 - **Layers.** The rest pose, then the base layer's clip, then the
   foreground layer at its phase and weight. The simulation keeps only

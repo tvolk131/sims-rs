@@ -32,7 +32,7 @@ Two independent issues combined to produce a fatal lot stop:
 All fixes below preserve 100% bit-exact Strict Mode behavior (verified against the 43,200-tick Goth pin `df6eb544be87b93233011f355999ac9abb0c36dc5e914f2f7c0fe2f49967b19a`):
 
 - **Indicator unregistration & `deselect` guard (`removal::remove_now`, `removal::delete_one`, `selection::deselect`):**
-  - Implement `0x447d8b -> 0x448097` (`legacy/crates/sims-sim/src/lot_removal/immediate.rs:38`, `legacy-final:crates/sims-vm/src/indicator_unregister.rs:41..74`) at the entry of live `remove_now` (before physical removal/callbacks, skipped during `clear()` when the interface is switched off) and as a fallback in `delete_one`: zero matching `world.indicators` entries whenever an indicator object is removed.
+  - Implement `0x447d8b -> 0x448097` (`legacy-final:crates/sims-sim/src/lot_removal/immediate.rs:38`, `legacy-final:crates/sims-vm/src/indicator_unregister.rs:41..74`) at the entry of live `remove_now` (before physical removal/callbacks, skipped during `clear()` when the interface is switched off) and as a fallback in `delete_one`: zero matching `world.indicators` entries whenever an indicator object is removed.
   - Guard `selection::deselect` with `world.objects.contains_key(&first)` / `&second` before calling `take_off`, matching `mark_selected`.
   - Keep `placement::release_from_head` (`0x4481eb`) reading the argument's GUID before resolving a person's head slot, matching `legacy-final:crates/sims-vm/src/indicator_pools.rs:229`.
 - **Stale action targets in cancellation walks (`forget.rs`, `people.rs`, `primitives/in_way.rs`):**

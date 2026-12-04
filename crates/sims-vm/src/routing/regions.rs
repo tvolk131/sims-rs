@@ -1,7 +1,7 @@
 //! Rectangles and the growth of a free rectangle among obstacles
 //! (0x469b26), the building block of the planner's graph.
 //!
-//! Ported from the old prototype (legacy/crates/sims-sim/src/regions.rs:
+//! Ported from the old prototype (legacy-final:crates/sims-sim/src/regions.rs:
 //! `Region`, `Space::obstacle`, `Space::expand`), which compared the
 //! growth with the original's code run alone. The aspect limit that
 //! routine also has is left out: the planner never turns it on.

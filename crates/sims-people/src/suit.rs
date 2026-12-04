@@ -26,7 +26,7 @@
 //! When a suit other than 0 leaves the body without a name, entry 2 is
 //! worn (0x58d492). A person whose species bits (person data 65, bits 1
 //! and 2) are set wears suit 0 whatever the word says (the old
-//! prototype's reading, legacy/crates/sims-sim/src/pose/appearance_selection.rs).
+//! prototype's reading, legacy-final:crates/sims-sim/src/pose/appearance_selection.rs).
 //!
 //! Not ported: the hands the hand words (person data 22 and 23) pick
 //! (the record's hands are kept, except for suit 4's), the profile

@@ -6,6 +6,10 @@ legacy crate is deleted only when **nothing is left to mine**, and if in doubt i
 `docs/salvage-audit.md` was the starting list. It was taken at `36fdb157` (main), and the
 audit was read-only, with no builds.
 
+**Done December 4, 2026:** every legacy crate has been mined and removed, the last
+(`sims-sim`) on that day. `legacy/crates/` no longer exists; all ten crates stay readable
+at the `legacy-final` tag.
+
 **Refreshed December 3, 2026, at `78727183c`.** A line anchor into `crates/` records where
 the code stood when its row was written, mostly at `36fdb157`. Read it there with
 `git show 36fdb157:<path>`. Since then the modularization waves (#642–#722) have split many
@@ -89,10 +93,23 @@ are closed: S1 by #792 ([ADR](decisions/20261204-sims-sim-architecture-resize-an
 S4 by #791 ([ADR](decisions/20261204-sims-people-s4-bob-reload-and-sims-render-residuals.md)). Its two optional residuals are closed too: R1 by #794
 and R2 by #791. #792 also closed item 6(b) and gave item 20 its caller, #797 closed item 5's held
 bones in `sims-people` (opt-in), #790, #791 and #796 closed item 14's offsets, #797 closed item 15's
-drag in `sims-vm`, and #794 closed item 16's splice in `sims-content`. **Nothing is left to mine from
-`legacy/crates/sims-sim`**: what stays open is wiring in `sims-game` or `sims-vm` and 1.91
-reading, and none of it needs this crate's source (see [its section](#sims-sim--stays)). Its
-retirement is next.
+drag in `sims-vm`, and #794 closed item 16's splice in `sims-content`. **Nothing was left to mine from
+the crate**: what stayed open was wiring in `sims-game` or `sims-vm` and 1.91
+reading, and none of it needed this crate's source (see [its section](#sims-sim--removed)).
+
+**`sims-sim` removed December 4, 2026** (its last revision before removal was `a5de00fd8`,
+byte-identical to `legacy-final`). Two more hooks closed before it went: #801 wired #794's
+`Catalog::splice` into `sims-vm`'s install cache (item 16, [ADR](decisions/20261209-sims-vm-catalog-splice-wiring.md)), and #802 turned on
+the held bones in the window and sells a door or window from its wall on the Control-click's
+release in `sims-game` (items 5 and 15, [ADR](decisions/20261204-sims-game-wave17-portrait-cells-held-bones-wall-sale.md)). What stays open is live work that needs
+nothing from this crate: the Go Here press hook (item 4), a `sims-game` save slot's body
+scales (item 6(b)), item 5's held-bone residuals (the initial walk pose, loads restarting at
+rest, superset skins, one sample per animator state), and the residuals listed with items 14,
+15 and 19. Its section below is
+kept as written, apart from its status; read its paths with
+`git show legacy-final:crates/sims-sim/<path>`. **Every legacy crate is now removed**:
+`legacy/` holds only its README and `scripts/`, and all ten crates stay readable at
+`legacy-final`.
 
 ## Method
 
@@ -138,16 +155,17 @@ knowledge.
 | sims-app | 93k | **removed** | 0 | [sims-app](#sims-app--removed) |
 | sims-content | 98k | **removed** | 0 | [sims-content](#sims-content--removed) |
 | sims-vm | 100k | **removed** | 0 | [sims-vm](#sims-vm--removed) |
-| sims-sim | 187k | stays (nothing left to mine; retirement next) | 0: all 24 entries are ported, closed or verified. #784's S1-S4 are closed (#786, #790, #791, #792, #795); the open hooks for items 4, 5, 15 and 16 are live wiring in `sims-game` or `sims-vm` that needs no legacy source | [sims-sim](#sims-sim--stays) |
+| sims-sim | 187k | **removed** | 0 | [sims-sim](#sims-sim--removed) |
 
 Citations of the removed crates are written `legacy-final:crates/<crate>/...`. The tag
-predates the move under `legacy/`, so a path `legacy/crates/<crate>/<path>` in today's tree
+predates the move under `legacy/`, so a path `legacy/crates/<crate>/<path>` in the old tree
 is `crates/<crate>/<path>` at the tag. Read it with `git show legacy-final:crates/<crate>/<path>`.
 The removed crates are byte-identical at the tag and just before their deletion.
 
 ## Porting backlog
 
-This is the consolidated list of what is still to mine. The per-crate sections below give
+This is the consolidated list of what was still to mine; every crate's list is now done and
+every crate is removed. The per-crate sections below give
 the details, the legacy line ranges and the evidence. Several items overlap across crates
 (noted in brackets). A crate can be removed once its items are ported, or dropped with a
 cited reason.
@@ -221,12 +239,12 @@ cited reason.
    5. ~~A multi-tile cursor builds every tile, then resets once (`0x4215e6`, `0x423175`).~~
       Closed by #777.
 
-**sims-sim**
+**sims-sim** (removed; all items done)
 1. ~~Walk animator states 5, 7, 8 and 12, and the short sidestep.~~ Ported (#485, [ADR](decisions/20261126-walk-animator-states-and-footsteps.md)).
 2. ~~Footstep and clip-sound selection.~~ Ported (#485): `crates/sims-vm/src/footsteps.rs`, `clip_events.rs`.
 3. ~~Route-cache invalidation on house refresh (`0x444805`/`0x46387c`) and the resume states.~~ Ported by #443 ([ADR](decisions/20261125-day-turn-value-route-invalidation-travel-on.md)): `Interpreter::forget_routes` (`crates/sims-vm/src/routing.rs:50`) and `forget_portal_costs` (`routing/portals.rs:185`), `forget_routes` (which also refills the portal costs) on going live, `forget_portal_costs` alone when a door moves (`placement/removal.rs:98`), and the routing state 15 resume. Dropped by design: the lot shift's call (`0x444991`), since the port has no lot shift; #784 confirms the drop, as only a developer cheat reaches it (`crates/sims-vm/src/routing.rs:15-30`).
 4. "Go Here" ground click (`0x48cbec`, marker `0x7c4`). Done in `sims-vm` by #751 ([ADR](decisions/20261203-sims-vm-go-here-and-floating-text-audit.md)): `Interpreter::place_floor_marker` and `remove_floor_marker` (`crates/sims-vm/src/go_here.rs`, with `Lot` wrappers) make marker `0x7c4`, search as the selected person (`0x4347f0`, start room only, occupied and `0x20` tiles allowed, else the tile's middle), refuse on house 99's grass below 10, run the place test and put it. Still open: the `sims-game` live-mode press hook (turn the point, place, list, and remove or keep the marker), which recordings and co-op need as a new protocol message; the scenario pins that list the floor marker as unported wait for it. Nothing in it needs this crate's source (`lot_ground.rs` is fully read).
-5. ~~Layer masking when posing.~~ Closed on the draw side by #738 ([ADR](decisions/20261203-sims-people-layer-masking-and-portrait-light.md)): `Clip::apply_masked`, the stable priority sort (0x5991fd), claims (0x597c1d) and the update gates (0x597c4c). #784 ([ADR](decisions/20261204-legacy-sims-sim-rescan-and-residuals-audit.md)) settles the `sims-sim` half: the fade branches of 0x592878/0x586c9f are dead in 1.91 (byte `0x6f6bd0` is never written), and every stock layer behaves as `Mask::new` assumes, so `sims_sim::animator::Layer` needs no claim or policy field (an edited save restored through `0x592069`/`0x592072` could still supply policy −1). Bones held across poses (#784's open 5) are closed in `sims-people` by #797 ([ADR](decisions/20261204-sims-people-held-bones-and-sims-vm-wall-object-sale.md)): `Player::pose_held` samples over the bones a skin holds (`0x5992b3`, `0x597c4c`), behind `People::set_hold_bones`, off by default. Still open: the `sims-game` hook that turns it on where the live loop poses every drawn frame, and the residuals (the initial walk pose, loads restart at rest, superset skins, one sample per animator state).
+5. ~~Layer masking when posing.~~ Closed on the draw side by #738 ([ADR](decisions/20261203-sims-people-layer-masking-and-portrait-light.md)): `Clip::apply_masked`, the stable priority sort (0x5991fd), claims (0x597c1d) and the update gates (0x597c4c). #784 ([ADR](decisions/20261204-legacy-sims-sim-rescan-and-residuals-audit.md)) settles the `sims-sim` half: the fade branches of 0x592878/0x586c9f are dead in 1.91 (byte `0x6f6bd0` is never written), and every stock layer behaves as `Mask::new` assumes, so `sims_sim::animator::Layer` needs no claim or policy field (an edited save restored through `0x592069`/`0x592072` could still supply policy −1). Bones held across poses (#784's open 5) are closed in `sims-people` by #797 ([ADR](decisions/20261204-sims-people-held-bones-and-sims-vm-wall-object-sale.md)): `Player::pose_held` samples over the bones a skin holds (`0x5992b3`, `0x597c4c`), behind `People::set_hold_bones`, off by default. #802 ([ADR](decisions/20261204-sims-game-wave17-portrait-cells-held-bones-wall-sale.md)) turns it on in the window's draw (`Session::render`), and the pie's and speech balloon's portraits pose with `posed_leaving_held_bones`; the ratchet harness keeps it off until a re-pin. Residuals: the initial walk pose, loads restart at rest, superset skins, one sample per animator state.
 6. ~~The house's architecture value on the day turn, and the walls-only global-22 case (`0x4795c5`).~~ Ported by #443 (same ADR): the day turn stores it through the load's `lifecycle::architecture_value_and_built` (`crates/sims-vm/src/lifecycle/prices.rs:156`) when the interpreter has the lot's prices (`Interpreter::architecture_prices`; without them the value is left as it was), and walls count for global 22. Body scale from word 85 (`0x5a0932`) is drawn by #733 ([ADR](decisions/20261203-people-body-scale-word85.md)), held objects included. #756 measures the head by the skin's scaled matrix (`Interpreter::skin`, [ADR](decisions/20261203-sims-vm-resize-frame-strings-and-body-scale.md)). The scale as runtime state (#784's open 6b, [ADR](decisions/20261204-legacy-sims-sim-rescan-and-residuals-audit.md)) is closed by #792 ([ADR](decisions/20261204-sims-sim-architecture-resize-and-body-scale-state.md)): `World::body_scales` holds each person's applied scale, and `World::sample_body_scale` runs after the person tick `0x45cc8c`, applying word 85 × 0.01 when word 34 is 0 (`0x45cca8`), the tick is divisible by 10 (`0x45ccb7`) and the scale lies strictly between 0.4 and 10 (`0x45cd0b`); a new node starts at the identity (`0x5a0646`). The snapshots carry it only when some body is scaled; a `Saved` read from its bytes does not (1.91 saves none), though one handed to `Lot::restore` in memory keeps it. Residuals: persisted stores, including a `sims-game` save slot, restart at the identity; the precision at the person tick and the censor's depth position are unmeasured.
 7. ~~The original wall draw order (`0x5404b5`, `0x5409ab`, `0x53f1db`).~~ Ported (#486): run by run in the graph order (`0x540619`).
 8. ~~Linear camera glide (`0x4c9a27`).~~ Ported (#486): 250 ms, single-precision slope, rounding half away from zero.
@@ -236,8 +254,8 @@ cited reason.
 12. ~~The `move_objects` cheat at `0x6e4ad4`, refusal codes 0x25/0x26/0x27, and child visit order.~~ Closed by #740 ([ADR](decisions/20261203-sims-vm-buy-permissions-and-head-slot.md)): `pick_up_check` (0x4352e8) and `delete_check` (0x435440). Two documented divergences under the bypass flag are kept: the reserved guard and the occupied delete.
 13. ~~Calendar arithmetic (`0x473574`, `0x43520d`).~~ Closed by #736 ([ADR](decisions/20261203-sims-vm-star-head-slot-flag-and-calendar.md)): `daily::day_number` and `minutes_since_made`, used by the come-and-see pass.
 14. ~~Build-tool classification (tool mode = group + 3).~~ Closed by #747 in `sims-vm` ([ADR](decisions/20261203-sims-vm-build-classification-and-hover-flags.md)) and #749 in `sims-game` ([ADR](decisions/20261203-sims-game-build-repeat-hover-key-and-modal-reopen.md)): `ToolClass` (`crates/sims-vm/src/buy/tool.rs`); a build-list object takes mode `3 + list` and always repeats (`0x4878f3`), and a Buy catalog row takes mode 2 and repeats by word 96 outside the tutorial; Build Mode arms from the build list (`Game::catalog_source`). `0x487241`'s door and window offsets are closed: #790 ([ADR](decisions/20261204-sims-game-wave15-cutaway-door-window-and-buy-ui-followups.md)) found the four offset globals never written, so the held offset is always (0, 0), #791 read where `0x487241` runs, and #796 ([ADR](decisions/20261204-sims-game-wave16-grab-offset-dest-keys-export-build-sounds.md)) drops the grab offset on a zoom, a rotation and a refused release more than 2 pixels from the press. Residuals: an index past every list, a GUID registered more than once, and co-op build-list arming (a `PROTOCOL_VERSION` bump).
-15. ~~Hand-tool hover flags (`0x486d95`).~~ Closed by #747: `PointerBits` pins all 32 values. Bit 0 is the pointed light, and bit 4 marks the wall object of the door/window drag, which runs with Control held (`0x485a43`; #749 corrected `Game::pointed`'s doc, which said Shift). The Control-click sale is closed in `sims-vm` by #797 ([ADR](decisions/20261204-sims-people-held-bones-and-sims-vm-wall-object-sale.md)): `Lot::buy_sell_wall_object` picks the door or window (`0x4aa713`) and `Interpreter::sell_wall_object` checks, refunds ×0.8 and records the undo (`0x485a43`, `0x48692b`); under co-op it is refused, and `coop_wall_sale_pick` returns the object for the existing `SellObject`, which credits the sold object's category and keeps no undo. Still open: the `sims-game` press and hover hook (bit 4, and sending that `SellObject`), and #797's residuals (signal `0x91`, the tool's `+0x20` total, the panel refresh, catalog group arming `0x463050`, the occupied-slot bypass).
-16. ~~Object resource-cache key (basename + extension, 31 bytes).~~ Closed by #748 ([ADR](decisions/20261203-sims-content-resource-key-and-anim-clips.md)): `cache_key` (`crates/sims-content/src/catalog.rs`; `0x411b1b` → `0x41211a`) keys the name after the last separator, 31 bytes, in the code page's bytes, compared A–Z case-insensitively; a second file whose key is held adds nothing. The install's 1,197 IFF files share no key. #769 added `0x43ba52`'s OBJD `+0x20` filter, and #785 ([ADR](decisions/20261204-sims-content-object-cache-numbered-clips-and-split-assets.md)) closed the download providers and `<name>.iff.iff`. The splice is closed in `sims-content` by #794 ([ADR](decisions/20261204-sims-content-character-splice-catalog-listing-and-r1.md)): `Catalog::splice` scans only the inserted files through the same cache and gives exactly what a whole build gives. Still open: the `sims-vm` hook that replaces `splice_character_catalog` with it.
+15. ~~Hand-tool hover flags (`0x486d95`).~~ Closed by #747: `PointerBits` pins all 32 values. Bit 0 is the pointed light, and bit 4 marks the wall object of the door/window drag, which runs with Control held (`0x485a43`; #749 corrected `Game::pointed`'s doc, which said Shift). The Control-click sale is closed in `sims-vm` by #797 ([ADR](decisions/20261204-sims-people-held-bones-and-sims-vm-wall-object-sale.md)): `Lot::buy_sell_wall_object` picks the door or window (`0x4aa713`) and `Interpreter::sell_wall_object` checks, refunds ×0.8 and records the undo (`0x485a43`, `0x48692b`); under co-op it is refused, and `coop_wall_sale_pick` returns the object for the existing `SellObject`, which credits the sold object's category and keeps no undo. #802 ([ADR](decisions/20261204-sims-game-wave17-portrait-cells-held-bones-wall-sale.md)) wires it into `sims-game`, correcting #797: the sale happens on the release, not the press; co-op sends the existing `SellObject`. Residuals: signal `0x91`, the tool's `+0x20` total, the panel refresh `0x487df3`, catalog group arming (`0x463050`), and an occupied door slot under the placement bypass (`0x43544c`, kept documented by #801).
+16. ~~Object resource-cache key (basename + extension, 31 bytes).~~ Closed by #748 ([ADR](decisions/20261203-sims-content-resource-key-and-anim-clips.md)): `cache_key` (`crates/sims-content/src/catalog.rs`; `0x411b1b` → `0x41211a`) keys the name after the last separator, 31 bytes, in the code page's bytes, compared A–Z case-insensitively; a second file whose key is held adds nothing. The install's 1,197 IFF files share no key. #769 added `0x43ba52`'s OBJD `+0x20` filter, and #785 ([ADR](decisions/20261204-sims-content-object-cache-numbered-clips-and-split-assets.md)) closed the download providers and `<name>.iff.iff`. The splice is closed in `sims-content` by #794 ([ADR](decisions/20261204-sims-content-character-splice-catalog-listing-and-r1.md)): `Catalog::splice` scans only the inserted files through the same cache and gives exactly what a whole build gives. #801 ([ADR](decisions/20261209-sims-vm-catalog-splice-wiring.md)) replaces `splice_character_catalog` with it in `sims-vm`'s install cache and adds a public `VmInstallCache::catalog_with_character_files`; its `sims-game` caller is optional.
 
 Low priority:
 
@@ -252,7 +270,7 @@ Rules from #784's rescan ([ADR](decisions/20261204-legacy-sims-sim-rescan-and-re
 - ~~**S3.** Buy Mode enables a subcategory button only where the availability matrices (`0x5050e4`, `0x6f2c68..0x6f2e27`) hold an item; function-sort column 7 skips the lookup (`0x506d79..0x506da2`).~~ Closed by #786; #795 closed its one residual (`BuyVisit::listed`).
 - ~~**S4.** A 3D object's base graphic reloads its appearance (`0x585555`) when forced or when data word 68 changes, and reapplies the graphic's cached tint bytes.~~ Closed by #791: nothing in the install writes word 68, so only a forced reload counts; for the bob that is selection placing it in a head slot, and `bob::Model` keeps each bob's meshes.
 
-Nothing is left to mine from `legacy/crates/sims-sim`; see [its section](#sims-sim--stays) for the retirement criteria.
+Nothing was left to mine from the crate, and it was removed on 2026-12-04; see [its section](#sims-sim--removed).
 
 
 ## sims-kernel — removed
@@ -331,7 +349,7 @@ Nothing is left to mine. Legacy crates that name `sims-formats` in their `Cargo.
 and `first_difference` contract are recorded in the ADR. The files are byte-identical at
 `legacy-final`, so `legacy/crates/sims-runtime/<path>` is read with
 `git show legacy-final:crates/sims-runtime/<path>`. Legacy `sims-app` named the crate in its
-`Cargo.toml` and sources until it too was removed (2026-12-04); it was never built.
+`Cargo.toml` and sources until it too was removed (2026-12-04); it was not built after its move under `legacy/`.
 
 The audit below is kept as it was written, apart from the status of the two ported items.
 
@@ -404,7 +422,7 @@ preview fitting edges (#674, #750), the dialog object picture (#674, #750) and t
 checks (#596, #670, #677, #743). The files are byte-identical at `legacy-final`, so a
 path in the crate's old tree under `legacy/crates/`, and every bare `src/…` or `tests/…`
 path below, is read with `git show legacy-final:crates/sims-render/<path>`. Legacy `sims-app` named the
-crate in its `Cargo.toml` and sources until it too was removed (2026-12-04); it was never built.
+crate in its `Cargo.toml` and sources until it too was removed (2026-12-04); it was not built after its move under `legacy/`.
 
 The audit below is kept as it was written, apart from the status of its items.
 
@@ -820,7 +838,7 @@ Items 1-8 and 13 existed only in this crate (some also have a kernel in legacy `
    - The TTAB is looked up in the object's own file, then in its semi-global. A loaded empty table hides the fallback, and Global.iff is never read.
    - A TTAB id of -1 means the master's.
    - Current code checks only `ttab <= 0`.
-   - Source: `legacy-final:crates/sims-content/src/object_catalog/products.rs:85-116`, kernel in `legacy/crates/sims-sim/src/object_catalog/products.rs:48-55`. Test: `tests/object_resources.rs::buy_product_table_fallback_and_legacy_names_use_actual_resource_precedence`.
+   - Source: `legacy-final:crates/sims-content/src/object_catalog/products.rs:85-116`, kernel in `legacy-final:crates/sims-sim/src/object_catalog/products.rs:48-55`. Test: `tests/object_resources.rs::buy_product_table_fallback_and_legacy_names_use_actual_resource_precedence`.
    - Destination: `crates/sims-ui/src/buy.rs:1586` `is_buy_catalog_eligible`.
 2. ~~**Catalog name fallback (0x4061e3, then 0x457d3b).**~~ **Ported:** `CatalogText::read`. The disassembly corrects two of the rules below: a `CATS` holds the description *then* the name (0x40631f), and a `CTSS` is read in the game's language only, with no per-entry fallback to language 1 (0x470ca7 with 0, 0). The `*` is at 0x6c12fc.
    - Rule: an empty CATS/CTSS name becomes `'*'` plus the OBJD label.
@@ -848,7 +866,7 @@ Items 1-8 and 13 existed only in this crate (some also have a kernel in legacy `
      - 0x9be030b9, 0x3e7470f6, 0x5c67fc8f → 10.
    - On level 1, pool values 0-15 → 11 and 16 → 1.
    - Floor covering: 0 → 0 and 255 → 2. Other coverings use the first letter of the SPR2 label: C → 3, M → 1, S → 2, anything else 0. Coverings 1-29 come from `floors.iff`; the rest go through the house floor map.
-   - Source: `legacy-final:crates/sims-content/src/character_loading/floors.rs:1-80`, kernel in `legacy/crates/sims-sim/src/pose/properties/surface.rs:13-58`.
+   - Source: `legacy-final:crates/sims-content/src/character_loading/floors.rs:1-80`, kernel in `legacy-final:crates/sims-sim/src/pose/properties/surface.rs:13-58`.
    - Destination: `sims-vm` `clip_events`/`sounds` (unported per `sounds.rs:27-30` when this was written; now `crates/sims-vm/src/footsteps.rs`, #485).
 6. **Censor appearance.** *Ported* by #486 (`censor_mask`, `crates/sims-people/src/lot/parts.rs:215-217`; [ADR](decisions/20261126-render-censor-held-order-walls-glide.md)).
    - The appearance `<profile>-needs` is looked up inside `adult.cmx.bcf`, not in a file of that name.
@@ -1060,11 +1078,24 @@ Not legacy-minable: the Generic Sims Call subfunctions that are still missing. L
 
 Housekeeping, done at the crate's removal: `.github/repository-policy.json`, `.gitignore` and `scripts/check_repository.py` named paths inside it. They now match its private paths under any parent directory.
 
-## sims-sim — stays
+## sims-sim — removed
+
+**Verdict: DELETE-SAFE (removed 2026-12-04).** #784's open rules S1-S4 and its residuals R1
+and R2 are closed (#786, #790, #791, #792, #794, #795), and items 1-20 are ported, closed or
+verified; #801 and #802 closed the `sims-vm` splice hook (item 16) and the `sims-game` hooks
+for items 5 and 15. The Go Here press hook (item 4), a save slot's body scales (item 6(b)),
+item 5's held-bone residuals and the other residuals still open are live work in the
+workspace crates and need nothing from this one. The files are byte-identical at
+`legacy-final`, so a bare legacy path below (the module table's first column, a "Source"
+line) is read with `git show legacy-final:crates/sims-sim/<path>`; a `crates/…` path, and a
+bare test path given as a port's destination (such as `tests/integration/grass.rs`), names
+the workspace crate.
+
+The audit below is kept as it was written, apart from its status.
 
 Audited at 36fdb157 (main). This was a read-only audit: grep and sed only, with no builds.
 
-### 1. Verdict: **STAYS** (at `7bc462694`: nothing left to mine; retirement next)
+### 1. Verdict: **REMOVED** (nothing is left to mine)
 
 Most of the crate has been mined. That includes the areas `docs/salvage-audit.md` asked to refactor and keep:
 
@@ -1090,7 +1121,7 @@ About 19 concrete game rules are still unported, listed in §3. Among them:
 - the original wall draw order (ported since, #486);
 - the linear camera glide (ported since, #486).
 
-The crate therefore stays. After the §3 items are ported it should be DELETE-SAFE: everything else is ported, or dropped under `docs/vision.md:22-25` (no Win32 emulation, no matching of internal layout or call order) and `docs/salvage-audit.md:187-193`.
+The crate therefore stayed. After the §3 items were ported it would be DELETE-SAFE: everything else is ported, or dropped under `docs/vision.md:22-25` (no Win32 emulation, no matching of internal layout or call order) and `docs/salvage-audit.md:187-193`.
 
 **Rescanned at `f9c9fddfb` by #784** ([ADR](decisions/20261204-legacy-sims-sim-rescan-and-residuals-audit.md); docs only).
 The crate holds 1,520 distinct address-shaped tokens. 766 are cited nowhere in `crates/` or
@@ -1101,7 +1132,7 @@ and S4 (1), listed in §3; none was ported or documented as a choice anywhere. A
 12 already-cited rules in high-risk modules found S2 and S3 again and one fallback documented
 at its site. Items 1-20 were re-checked: item 5's `sims-sim` half needs nothing, item 6(b)
 has exact addresses and needs no save field, item 20's shrink path is read (S1), and both
-"Checks, not ports" are closed. The crate stays until S1-S4 are ported or each is written
+"Checks, not ports" are closed. The crate stayed until S1-S4 were ported or each was written
 up as a deliberate choice. #786 closed S3 and the `sims-render` half of S2.
 
 **Refreshed at `7bc462694`: nothing is left to mine.** S1-S4 are all closed: S1 by #792
@@ -1111,22 +1142,22 @@ Of items 1-20, every one is ported, closed or verified. Five keep open work, non
 needs this crate's source:
 
 - item 4: the `sims-game` press hook for Go Here (`sims-vm` done by #751);
-- item 5: the `sims-game` hook that turns on #797's held bones (`People::set_hold_bones`);
+- item 5: the `sims-game` hook that turns on #797's held bones (`People::set_hold_bones`), since done by #802;
 - item 6(b): the `sims-game` save slot's body scales and two unmeasured residuals (#792);
-- item 15: the `sims-game` press and hover hook for #797's wall-object sale;
-- item 16: the `sims-vm` hook that adopts #794's `Catalog::splice`.
+- item 15: the `sims-game` press and hover hook for #797's wall-object sale, since done by #802;
+- item 16: the `sims-vm` hook that adopts #794's `Catalog::splice`, since done by #801.
 
 Items 14 and 19 keep residuals that are 1.91 reading or other crates' callers. The two
 "Reference only" entries below now record their rules here (the `0x45af5b` null read, and
 `0x440eeb`'s type-9 cursor branch, which the port's cursor paths do not reach), so they
 need nothing from the crate; their files stay readable at `legacy-final`.
 
-**Retirement criteria** (per [the cleanup ADR](decisions/20261123-legacy-crate-by-crate-cleanup.md) and the #799 precedent):
+**Retirement criteria** (per [the cleanup ADR](decisions/20261123-legacy-crate-by-crate-cleanup.md) and the #799 precedent), all met by the removal on 2026-12-04:
 the crate is byte-identical to `legacy-final:crates/sims-sim` just before removal; one PR
 `git rm`s it and updates `legacy/README.md`, `docs/salvage-audit.md`, this audit and any path
 in `.gitignore`, `.github/repository-policy.json` or `scripts/check_repository.py` that names
-it; every `legacy/crates/sims-sim/<path>` citation outside `legacy/` (in 51 files at `7bc462694`) is rewritten to
-`legacy-final:crates/sims-sim/<path>` in the same change and resolves with `git show`; and
+it; every citation outside `legacy/` of the crate's old path under `legacy/crates/` (in 51 files at
+`7bc462694`) is rewritten to `legacy-final:crates/sims-sim/<path>` in the same change and resolves with `git show`; and
 the private-path guards keep matching the crate's ignored fixture paths under any parent.
 
 **Tests.** 176 of the 206 files `include_str!`/read `fixtures/*.json` or `SIMS_*` oracle reports. All 266 referenced fixture paths are absent from the checkout, so those tests cannot be mined.
@@ -1196,14 +1227,14 @@ Status key: **ported**, **dropped** (vision or salvage-audit), **to-mine** (see 
 | `tests/` (206 files) | 176 use absent `fixtures/*.json` or `SIMS_*` reports. About 30 are synthetic: room, flags and route rules already have equivalents; edit and buy tests encode undo bookkeeping | dropped or already covered | `crates/sims-sim/tests/integration/rooms.rs`, `crates/sims-vm/src/routing/rooms.rs` |
 | `examples/compare_native_{clock,routing}.rs` | compare against private oracle reports | dropped (evidence tooling) | vision:22-25 |
 
-### 3. Still-to-mine backlog
+### 3. Backlog (done)
 
 This is the backlog as written at `36fdb157`, with each item's status since. At `7bc462694` nothing in it is left to mine (see the refresh in §1). Items are ordered by gameplay impact. Line numbers refer to the legacy files.
 
 **Simulation (`sims-vm` / `sims-sim`)**
 
 1. **Walk animator states 5, 7, 8 and 12, and the short step.** *Ported* (#485, [ADR](decisions/20261126-walk-animator-states-and-footsteps.md)).
-   - Source: `legacy/crates/sims-sim/src/pose/movement.rs:420-470, 501-537, 572-652, 720-745` and `pose/movement/path.rs` (`prepare_stop`).
+   - Source: `legacy-final:crates/sims-sim/src/pose/movement.rs:420-470, 501-537, 572-652, 720-745` and `pose/movement/path.rs` (`prepare_stop`).
    - What it covers:
      - State 7 stops while walking: clip 19, heading and position eased by phase, and the reason mapped to −1/2/3.
      - The sidestep octant table is [15,13,11,12,14,16,18,17], used within 0.5 to 3.1 of the target. Pets scale distances by 1/12 and 0.2.
@@ -1240,7 +1271,7 @@ This is the backlog as written at `36fdb157`, with each item's status since. At 
    - Destination: `crates/sims-people/src/{animation,person}.rs`.
    - Ported: `sims_people::animation` `Mask`, `Clip::apply_masked`, the stable sort (0x5991fd), claims (0x597c1d), the update gates (0x597c4c, bone priority 0x597fc6, translation 0x598226, rotation 0x598337) and the blend marker (0x595947). `Player::pose` orders the foreground and carry layers, then the base. Nothing visible changes for the layers the simulation makes; no shipped layer claims bones or uses policy −1.
    - Settled by #784 ([ADR](decisions/20261204-legacy-sims-sim-rescan-and-residuals-audit.md), "Items 1–20"): the `sims-sim` half needs nothing. The fade branches of 0x592878/0x586c9f are gated by byte `0x6f6bd0`, which is never written in 1.91, and the claim flag is written only by the constructor (`0x59794b`); every stock layer behaves as `sims_people::animation::Mask::new` assumes, so `sims_sim::animator::Layer` needs no `+0x58`, `+0x78` or `+0x7c` field. Exception: the save-load restore (`0x592069`, `0x592072`) writes saved policies into a bound layer, so an edited save could supply −1.
-   - Bones held across poses (#784's open 5): *closed* in `sims-people` by #797 ([ADR](decisions/20261204-sims-people-held-bones-and-sims-vm-wall-object-sale.md)). `Player::pose_held` samples the layers over the bones a skin holds (`0x5992b3`, `0x597c4c`); a skin starts at rest only when new (`0x5a06d4`, `0x58831d`), and the head's turn is not held (`0x590b27`). `People::set_hold_bones` is off by default, since four ratchet scenes pose only at their tick. Still open: the `sims-game` hook (turn it on where the live loop poses every drawn frame, pose the pie's portrait with `posed_leaving_held_bones`, pose every update between ratchet scenes), and the initial walk pose, loads restarting at rest, superset skins and one sample per animator state.
+   - Bones held across poses (#784's open 5): *closed* in `sims-people` by #797 ([ADR](decisions/20261204-sims-people-held-bones-and-sims-vm-wall-object-sale.md)). `Player::pose_held` samples the layers over the bones a skin holds (`0x5992b3`, `0x597c4c`); a skin starts at rest only when new (`0x5a06d4`, `0x58831d`), and the head's turn is not held (`0x590b27`). `People::set_hold_bones` is off by default, since four ratchet scenes pose only at their tick. The `sims-game` hook is *closed* by #802 ([ADR](decisions/20261204-sims-game-wave17-portrait-cells-held-bones-wall-sale.md)): the window's draw turns holding on, and the pie's and speech balloon's portraits pose with `posed_leaving_held_bones`; the ratchet harness keeps it off until a re-pin. Residuals: the initial walk pose, loads restarting at rest, superset skins and one sample per animator state.
 6. **Architecture value and body scale.**
    - (a) Architecture value, stored at simulator +0xa4. *Ported* by #443 ([ADR](decisions/20261125-day-turn-value-route-invalidation-travel-on.md)): the day turn stores it through the load's `architecture_value_and_built` (`crates/sims-vm/src/lifecycle/prices.rs:156`) when the interpreter has the lot's prices (`Interpreter::architecture_prices`), and a tile with wall segments (0x4795c5, 0x47b08c) counts for global 22. At the audit, `daily.rs` kept the saved value and the walls-only case failed.
      - Source: `house_valuation.rs:11-30`.
@@ -1303,13 +1334,13 @@ This is the backlog as written at `36fdb157`, with each item's status since. At 
     - Source: `object_catalog/move_tool/hover.rs`.
     - Rule (0x486d95): clear `&0xe` on the old object, then set `(f&0x1e)|(0x11 or 1)` on the new one.
     - Destination: `crates/sims-vm` (object +0x114), read by render.
-    - *Closed* by #747 (`PointerBits`, all 32 values; bit 4 is Control's door/window drag mark). The Control-click sale (`0x485a43`) is *closed* in `sims-vm` by #797 (`Lot::buy_sell_wall_object`, `Interpreter::sell_wall_object`; refused under co-op, where `coop_wall_sale_pick` returns the object for the existing `SellObject`). Still open: the `sims-game` press and hover hook (including sending that `SellObject`), and signal `0x91`, the tool's `+0x20` total, the panel refresh, catalog group arming (`0x463050`) and the occupied-slot bypass.
+    - *Closed* by #747 (`PointerBits`, all 32 values; bit 4 is Control's door/window drag mark). The Control-click sale (`0x485a43`) is *closed* in `sims-vm` by #797 (`Lot::buy_sell_wall_object`, `Interpreter::sell_wall_object`; refused under co-op, where `coop_wall_sale_pick` returns the object for the existing `SellObject`). The `sims-game` hook is *closed* by #802 ([ADR](decisions/20261204-sims-game-wave17-portrait-cells-held-bones-wall-sale.md)), which sells on the Control-click's release, not its press (correcting #797), and sends `SellObject` under co-op. Residuals: signal `0x91`, the tool's `+0x20` total, the panel refresh, catalog group arming (`0x463050`) and the occupied-slot bypass (`0x43544c`, kept documented by #801).
 16. **Object resource-cache identity (verify).**
     - Source: `object_catalog/resources.rs:1-80`.
     - Rule: the key is basename plus extension, truncated to 31 bytes, compared case-insensitively. Two IFFs with the same name in different directories share one entry.
     - Destination: `crates/sims-content/src/catalog.rs:338`.
     - *Closed* by #748 (`cache_key`, [ADR](decisions/20261203-sims-content-resource-key-and-anim-clips.md)): the name after the last separator, 31 bytes, A–Z case-insensitive; the install's 1,197 IFF files share no key.
-    - The character splice through the cache: *closed* in `sims-content` by #794 ([ADR](decisions/20261204-sims-content-character-splice-catalog-listing-and-r1.md)), `Catalog::build_with_splice_base` and `Catalog::splice` (exactly a whole build, with a fallback when the inserted files could change a later registration). Still open: the `sims-vm` hook that replaces `splice_character_catalog`.
+    - The character splice through the cache: *closed* in `sims-content` by #794 ([ADR](decisions/20261204-sims-content-character-splice-catalog-listing-and-r1.md)), `Catalog::build_with_splice_base` and `Catalog::splice` (exactly a whole build, with a fallback when the inserted files could change a later registration). The `sims-vm` hook is *closed* by #801 ([ADR](decisions/20261209-sims-vm-catalog-splice-wiring.md)): the install cache splices through `Catalog::splice` instead of `splice_character_catalog`.
 
 **Low priority**
 

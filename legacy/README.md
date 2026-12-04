@@ -1,15 +1,19 @@
 # Legacy prototype (reference only)
 
-This directory holds the first prototype, frozen at the `legacy-final` tag. It
-is **not** part of the Cargo workspace, isn't built or tested, and its
-internal paths and dependencies are no longer maintained.
+This directory held the first prototype, frozen at the `legacy-final` tag. Once
+it moved under `legacy/` it was no longer part of the Cargo workspace and was not
+built or tested. Every
+legacy crate has now been mined and removed (the last, `sims-sim`, on
+2026-12-04); all of them stay readable at `legacy-final`. Only this README and
+`scripts/` remain here.
 
 The prototype tried to mirror the original executable's internals: native
 addresses, captured memory, emulated Win32 services, and resumable copies of
 native call graphs. The vision (`docs/vision.md`) drops that goal. The code
 still encodes hard-won knowledge of primitive semantics, file formats,
-routing and rendering, so it stays here to be read while the new crates are
-written.
+routing and rendering, so it stayed here to be read while the new crates were
+written. Since every crate is mined, that knowledge now lives in `crates/`,
+`docs/` and the citations to `legacy-final`.
 
 ## Rules
 
@@ -29,11 +33,10 @@ written.
 
 `docs/salvage-audit.md` gives the original port/reference/drop verdicts.
 `docs/legacy-mining-audit.md` gives the per-crate mining audit and the
-backlog of what is still to mine.
+porting backlog, all of it now ported, closed or dropped.
 
 | Crate | State |
 | --- | --- |
-| sims-sim | stays (still to mine) |
 | sims-fixtures | removed 2026-11-23; at `legacy-final` |
 | sims-kernel | removed 2026-11-23; at `legacy-final` |
 | sims-tools | removed 2026-11-23; at `legacy-final` |
@@ -43,9 +46,7 @@ backlog of what is still to mine.
 | sims-app | removed 2026-12-04; at `legacy-final` |
 | sims-content | removed 2026-12-04; at `legacy-final` |
 | sims-vm | removed 2026-12-04; at `legacy-final` |
-
-The remaining crate's `Cargo.toml`, `legacy/crates/sims-sim/Cargo.toml`, still
-names removed crates as dependencies. That doesn't matter, because nothing here is built.
+| sims-sim | removed 2026-12-04; at `legacy-final` |
 
 The suite manifests of the removed `sims-runtime` conformance runner,
 `fixtures/suites/`, were removed on 2026-11-25 because nothing read them.

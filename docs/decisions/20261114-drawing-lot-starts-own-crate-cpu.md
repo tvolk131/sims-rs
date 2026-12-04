@@ -21,7 +21,7 @@ What was decided:
   origin, raised 58, 116 or 232 pixels per storey at zooms 1 to 3 and
   `2 << zoom` pixels per terrain step. The four rotations use the
   original's 64-tile rotation table. This is the old prototype's reading
-  of the original's code (`legacy/crates/sims-sim/src/lot_presenter/`).
+  of the original's code (`legacy-final:crates/sims-sim/src/lot_presenter/`).
 - **Depth is a number per pixel, smaller nearer, and a tie goes to the
   later draw.** Its scale was fitted from the game's sprites, not read
   from the original's code. For the lowest pixel of each sprite column,

@@ -297,7 +297,7 @@ On a match, the poll runs the owner's tree whose name is the string at
 is **not ported** in `crates/`: modes 1..15, the panel names, the
 baseline and the two callback trees. The last ports of it were in
 `legacy-final:crates/sims-vm/src/ui_owner/wait.rs` and
-`legacy/crates/sims-sim/src/ui_wait.rs`, plus
+`legacy-final:crates/sims-sim/src/ui_wait.rs`, plus
 `crates/sims-runtime/src/original_session/ui_wait.rs` on the
 `legacy-final` branch.
 
