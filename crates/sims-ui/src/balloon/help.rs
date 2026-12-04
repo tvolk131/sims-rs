@@ -18,6 +18,12 @@ pub enum Picture {
     /// `0x5104a1`, `0x510547` type 2 with subrect): height divided evenly
     /// into `rows`, taking `row` (0-based).
     Row { id: i32, rows: u32, row: u32 },
+    /// A person's face, by the GUID of their type: the first 45 by 45 of
+    /// their faces (`0x4e92a8` hands the neighbor's face bitmap, and
+    /// `0x521707..0x52172a` attaches its `(0, 0, 45, 45)` through
+    /// `0x5104a1`). The HUD crops it into the balloon as it lays the
+    /// balloon out, since a balloon's draw has no faces.
+    Face(u32),
 }
 
 impl Picture {
@@ -87,6 +93,17 @@ pub enum Help {
     /// selected-Sim switches (`0x51cb04..0x51cb23`) and score updates
     /// (`0x528e9b`).
     Relation(u16),
+    /// One of the personality panel's five rows, `0..5` in panel order
+    /// (vtable `0x66c7c4`): a press on the row's label opens the row's
+    /// balloon (`0x51bf4b..0x51bfb3`). Its text is the row's for the
+    /// selected person's band and kind ([`Texts::personality`],
+    /// `0x5215c2`), with their face.
+    Trait(u8),
+    /// One of the house panel's nine labels, `0..9`: the five ratings,
+    /// then the square feet, bedrooms, bathrooms and lot (`0x52df06..`,
+    /// list `[esi + 0xdc]`). A press opens its balloon (`0x52e857..`),
+    /// whose text is `Live.iff STR# 135` pair `index` (`0x52e138..`).
+    House(u8),
 }
 
 /// The job panel's left-column gadgets, in the panel's order: the career
@@ -124,6 +141,9 @@ impl Help {
     /// - Job panel skills (`0x530825..0x5309aa`): compares the clicked label.
     /// - Portraits (`0x51ba11`, `0x51f447`): the portrait it was opened for.
     /// - Job panel gadgets (`0x530a0c..0x530a45`): the clicked gadget.
+    /// - Personality rows (`0x51bf4b..0x51bfb3`): the row's own balloon
+    ///   descriptor (`[row + 0x19c]`).
+    /// - House labels (`0x52e8fd..0x52e908`): the clicked label.
     pub fn balloon(self) -> u32 {
         match self {
             Self::Sign(_) => 0,
@@ -140,6 +160,9 @@ impl Help {
             Self::JobGadget(gadget) => 39 + u32::from(gadget.index()),
             Self::Interest(index) => 43 + u32::from(index.min(18)),
             Self::Relation(slot) => 62 + u32::from(slot),
+            // Past every relation slot.
+            Self::Trait(index) => 0x2_0000 + u32::from(index.min(4)),
+            Self::House(index) => 0x2_0010 + u32::from(index.min(8)),
         }
     }
 
@@ -162,6 +185,7 @@ impl Help {
             | (Self::Interest(a), Self::Interest(b)) => a == b,
             (Self::JobGadget(a), Self::JobGadget(b)) => a == b,
             (Self::Relation(a), Self::Relation(b)) => a == b,
+            (Self::Trait(a), Self::Trait(b)) | (Self::House(a), Self::House(b)) => a == b,
             _ => false,
         }
     }
@@ -177,6 +201,8 @@ impl Help {
             Self::FameLevel(level) => level <= 10,
             Self::Portrait { sign, .. } => sign <= 12,
             Self::Interest(index) => index < 19,
+            Self::Trait(index) => index < 5,
+            Self::House(index) => index < 9,
         }
     }
 }

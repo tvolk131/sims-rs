@@ -45,8 +45,11 @@ pub fn layout_with_options_lot(
     // Native `Sims.exe` `0x509af5`, `0x509d41`, `0x509e6f..0x509e9d`, `0x509f3c`:
     // Live (residential), Buy (`cWinCatalog`), Build (`cWinArch`), and Options
     // (`cWinOptions`) all use `kUniversalCPBkg` (`4910`, `PanelBack.bmp`, 100 px).
-    // `kTallSubpanel` (`4918`, `TallSubPanel.TGA`, 150 px) is only used by
-    // expansion community-lot Live Mode (`0x4cfde1` -> `0x509dc1`), never Buy Mode.
+    // `kTallSubpanel` (`4918`, `TallSubPanel.TGA`, 150 px) is the Live strip's
+    // in the tall languages only (`0x509db8` asks `0x4cfde1`: 0xF, 0x11..=0x14;
+    // `0x509dc1` takes the tall background),
+    // never Buy Mode. Not ported: the port draws the 100-px strip in every
+    // language (docs/decisions/20261203-sims-ui-latched-press-lang13-pet-dialog-job-layout.md).
     let strip_height = STRIP;
     let top = height - strip_height;
     let cluster = [0, height - CLUSTER[1]];
@@ -372,6 +375,7 @@ pub fn layout_with_options_lot(
                 Some(i.rect)
             }
             (Help::ReportCard, Kind::ReportCard { .. }) => Some(i.rect),
+            (Help::House(_), Kind::House { .. }) => Some(i.rect),
             (Help::JobSkill(_), Kind::Skills { .. }) => Some(i.rect),
             (Help::FameSkill(_) | Help::FameLevel(_) | Help::FameFriends, Kind::Fame { .. }) => {
                 Some(i.rect)
@@ -442,6 +446,24 @@ pub fn layout_with_options_lot(
                 ))
             })
             .flatten(),
+            // 0x51bf4b..0x51bfb3: the row's balloon, over the subpanel,
+            // with the row's text for the selected person (0x5215c2).
+            Help::Trait(index) => items.iter().find_map(|i| match &i.kind {
+                Kind::Personality { traits, pet, .. } => {
+                    let resident = snapshot.selected_resident()?;
+                    Some((
+                        i.rect,
+                        Kind::TraitHelp {
+                            index,
+                            value: *traits.get(usize::from(index))?,
+                            pet: *pet,
+                            guid: resident.guid,
+                            owner: i.rect,
+                        },
+                    ))
+                }
+                _ => None,
+            }),
             Help::Interest(_) => (controls.expanded
                 && controls.mode == Mode::Live
                 && controls.panel == Some(Panel::Interests)
@@ -479,6 +501,12 @@ pub fn help_matches_snapshot(help: Help, snapshot: &Snapshot, panel: Option<Pane
             .residents
             .iter()
             .any(|r| r.object == object && r.guid == guid);
+    }
+    // The house panel shows the lot, not the selected person, so its
+    // labels take a press whoever is selected. The panel closes on a lot
+    // that is not residential (0x51d3f9).
+    if let Help::House(_) = help {
+        return panel == Some(Panel::House) && snapshot.residential;
     }
     let Some(resident) = snapshot.selected_resident() else {
         return false;
@@ -522,6 +550,8 @@ pub fn help_matches_snapshot(help: Help, snapshot: &Snapshot, panel: Option<Pane
         }
         Help::Relation(_) => panel == Some(Panel::Relationships) && !snapshot.relations.is_empty(),
         Help::Portrait { .. } => false,
+        Help::Trait(_) => panel == Some(Panel::Personality),
+        Help::House(_) => false,
     }
 }
 
@@ -661,8 +691,43 @@ pub fn fit(items: &mut [Item], art: &Art, texts: &Texts, faces: &Faces) {
                 item.rect = laid.rect;
                 item.kind = Kind::Balloon(laid);
             }
-            Kind::JobGadget { gadget, panel } => {
-                if let Some(rect) = job_gadget_rect(art, *panel, *gadget) {
+            Kind::TraitLabel {
+                index,
+                panel,
+                language,
+            } => {
+                if let Some(rows) = trait_rows(art, *panel, *language) {
+                    item.rect = rows[usize::from(*index).min(4)].label;
+                }
+            }
+            Kind::HouseLabel { index, panel } => {
+                if let Some(labels) = house_labels(art, *panel) {
+                    item.rect = labels[usize::from(*index).min(8)];
+                }
+            }
+            Kind::TraitHelp {
+                index,
+                value,
+                pet,
+                guid,
+                owner,
+            } => {
+                // 0x4e92a8 fails without the face; the slot stays empty.
+                let face = faces.face(*guid);
+                if let Some(text) = texts.personality(*index, *pet, *value, face.map(|_| *guid)) {
+                    let mut laid = balloon::lay_out(art, &text, *owner);
+                    laid.face = face.map(balloon::crop_face);
+                    item.rect = laid.rect;
+                    item.kind = Kind::Balloon(laid);
+                }
+            }
+            Kind::JobGadget {
+                gadget,
+                panel,
+                language,
+            } => {
+                let layout = job_layout(*panel, *language);
+                if let Some(rect) = job_gadget_rect_in(art, *panel, *gadget, &layout) {
                     item.rect = rect;
                 }
             }

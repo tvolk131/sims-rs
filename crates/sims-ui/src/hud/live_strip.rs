@@ -219,6 +219,18 @@ pub(super) fn live_strip(
                 command: Some(Command::Help(Help::Sign(sign))),
             });
         }
+        // The rows' labels (0x51bf4b..0x51bfb3), human or pet.
+        for index in 0..5 {
+            items.push(Item {
+                rect: Rect::new(panel.x, panel.y, 0, 0),
+                kind: Kind::TraitLabel {
+                    index,
+                    panel,
+                    language: controls.language,
+                },
+                command: Some(Command::Help(Help::Trait(index))),
+            });
+        }
     }
     if let (Some(resident), Some(Panel::Job)) = (selected, open_panel) {
         let panel = subpanel;
@@ -309,7 +321,7 @@ pub(super) fn live_strip(
                     kind: Kind::Area,
                     command: Some(Command::Help(Help::FameLevel(fame_balloon_level))),
                 });
-                // Friends total starpower button (0x6f3c58 = (3, 75), 120x20).
+                // Friends total starpower button (0x6f3c58 = (3, 75), 120x15).
                 let [fx, fy, fw, fh] = FAME_FRIENDS_BUTTON;
                 items.push(Item {
                     rect: Rect::new(panel.x + fx, panel.y + fy, fw, fh),
@@ -318,10 +330,12 @@ pub(super) fn live_strip(
                 });
             }
             JobPanel::Adult => {
-                // The title where the job panel's draw puts it in a western
-                // language (0x530340).
+                // The title where the job panel's draw puts it
+                // (0x530340, 0x53034b).
+                let [tx, ty] = job_title(panel, controls.language);
+                let layout = job_layout(panel, controls.language);
                 items.push(Item {
-                    rect: panel.offset(JOB_TITLE[0], JOB_TITLE[1]).with_size(100, 20),
+                    rect: panel.offset(tx, ty).with_size(100, 20),
                     kind: Kind::Text {
                         text: "Job".into(),
                         size: 11,
@@ -349,10 +363,9 @@ pub(super) fn live_strip(
                 });
                 // The six skill labels open their help balloons (`0x53074c`
                 // code 1), as the Superstar panel's do.
-                let [lx, ly, lw, lh] = JOB_SKILL_BUTTON;
-                for n in 0..6i32 {
+                for n in 0..6 {
                     items.push(Item {
-                        rect: Rect::new(panel.x + lx, panel.y + ly + SKILL_PITCH * n, lw, lh),
+                        rect: job_skill_button(&layout, panel, n),
                         kind: Kind::Area,
                         command: Some(Command::Help(Help::JobSkill(n as u8))),
                     });
@@ -374,7 +387,11 @@ pub(super) fn live_strip(
                     }
                     items.push(Item {
                         rect: Rect::default(),
-                        kind: Kind::JobGadget { gadget, panel },
+                        kind: Kind::JobGadget {
+                            gadget,
+                            panel,
+                            language: controls.language,
+                        },
                         command: Some(Command::Help(Help::JobGadget(gadget))),
                     });
                 }
@@ -417,6 +434,14 @@ pub(super) fn live_strip(
             },
             command: None,
         });
+        // The ratings' and facts' labels (0x52e857..0x52e9ab).
+        for index in 0..9 {
+            items.push(Item {
+                rect: Rect::new(panel.x, panel.y, 0, 0),
+                kind: Kind::HouseLabel { index, panel },
+                command: Some(Command::Help(Help::House(index))),
+            });
+        }
     }
     // A portrait's balloon (0x51b9dd..0x51ba00): its owner is the live
     // panel itself, 150 high, which the balloon takes as 50 lower

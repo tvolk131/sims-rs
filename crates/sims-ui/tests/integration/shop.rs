@@ -807,3 +807,154 @@ fn a_choice_dialog_measures_its_title_and_buttons_and_widens_to_fit() {
         [250, 100, 300, 400]
     );
 }
+
+#[test]
+fn the_pet_dialog_can_be_measured_when_it_opens() {
+    // Native measures the pet dialog's title and buttons and lays the
+    // window and its view out when it makes it (0x521a30..0x521a60,
+    // 0x521abc..0x521d0c, 0x521e41..0x521f7d): measured at open, the
+    // layout and the view's size are the measured ones before any draw.
+    let art = choice_art(65);
+    let strings = ShopStrings {
+        title_pet: "Pick".into(),
+        ..ShopStrings::default()
+    };
+    let mut snap = sample_boutique_snapshot();
+    snap.choice = Some(ChoiceDialog::Pet);
+    // Unmeasured: a 20-pixel line, 246 by 193.
+    assert_eq!(
+        ShopPickerDialog::choice_view_size(ChoiceDialog::Pet, ChoiceMetrics::default()),
+        [246, 193]
+    );
+    let mut dialog = ShopPickerDialog::new();
+    dialog.open();
+    let metrics = dialog.measure_choice(ChoiceDialog::Pet, &strings, &art);
+    assert_eq!(
+        metrics,
+        ChoiceMetrics::measure(ChoiceDialog::Pet, &strings, &art)
+    );
+    // "Pick": 4 letters of 10 plus 5, the 16-point line 14 high; the
+    // buttons at their least.
+    assert_eq!(
+        metrics,
+        ChoiceMetrics {
+            title: [45, 14],
+            ok_width: 100,
+            cancel_width: 100,
+        }
+    );
+    assert_eq!(dialog.choice_metrics(ChoiceDialog::Pet), metrics);
+    let layout = dialog.layout([800, 600], &snap);
+    assert_eq!(rect(layout.dialog), [250, 150, 300, 300]);
+    assert_eq!(rect(layout.title_bar), [250 + (300 - 45) / 2, 159, 45, 14]);
+    // The area from 150 + 14 + 18 to 450 - 33 - 36, between the arrows.
+    assert_eq!(rect(layout.preview_pane.unwrap()), [277, 182, 246, 199]);
+    assert_eq!(
+        ShopPickerDialog::choice_view_size(ChoiceDialog::Pet, metrics),
+        [246, 199]
+    );
+    // The first draw keeps the measures it was opened with.
+    let mut frame = Frame::new(800, 600, [0; 3]);
+    dialog.draw(&mut frame, &snap, &strings, &Art::default());
+    assert_eq!(dialog.choice_metrics(ChoiceDialog::Pet), metrics);
+    assert_eq!(dialog.layout([800, 600], &snap), layout);
+
+    // A title wider than the window widens it to the title's box plus 10
+    // (0x521b2a..0x521be6), and the view with it.
+    let wide = ShopStrings {
+        title_pet: "Atitlethatistoolongforthewindow".into(),
+        ..ShopStrings::default()
+    };
+    let mut dialog = ShopPickerDialog::new();
+    dialog.open();
+    let metrics = dialog.measure_choice(ChoiceDialog::Pet, &wide, &art);
+    assert_eq!(metrics.title, [315, 14]);
+    let layout = dialog.layout([800, 600], &snap);
+    assert_eq!(rect(layout.dialog), [(800 - 325) / 2, 150, 325, 300]);
+    assert_eq!(
+        rect(layout.preview_pane.unwrap()),
+        [layout.dialog.x + 27, 182, 325 - 54, 199]
+    );
+    assert_eq!(
+        ShopPickerDialog::choice_view_size(ChoiceDialog::Pet, metrics),
+        [271, 199]
+    );
+    // The clothing and charm views are 200 by 300 whatever the measures
+    // (0x509779).
+    for choice in [ChoiceDialog::Clothing, ChoiceDialog::Charm] {
+        assert_eq!(
+            ShopPickerDialog::choice_view_size(choice, metrics),
+            sims_ui::shop::CHOICE_VIEW
+        );
+    }
+    // The window widened to the wider of the title and the buttons and
+    // 15, plus 10, less 2 by (9 + 18); 213 less the title's line.
+    // Measures of any size give a size without overflowing.
+    for title in [[0, 20], [45, 14], [315, 14], [400, 60], [0, 250]] {
+        for ok_width in [100, 180, 260] {
+            let metrics = ChoiceMetrics {
+                title,
+                ok_width,
+                cancel_width: 100,
+            };
+            let view = ShopPickerDialog::choice_view_size(ChoiceDialog::Pet, metrics);
+            let width = title[0].max(ok_width + 100 + 15);
+            let width = if width > 300 { width + 10 } else { 300 };
+            assert_eq!(
+                view,
+                [
+                    u32::try_from(width - 54).unwrap(),
+                    u32::try_from((213 - title[1]).max(0)).unwrap()
+                ],
+                "{title:?} {ok_width}"
+            );
+        }
+    }
+    for metrics in [
+        ChoiceMetrics {
+            title: [i32::MAX, i32::MAX],
+            ok_width: i32::MAX,
+            cancel_width: i32::MAX,
+        },
+        ChoiceMetrics {
+            title: [i32::MIN, i32::MIN],
+            ok_width: i32::MIN,
+            cancel_width: i32::MIN,
+        },
+    ] {
+        for choice in [
+            ChoiceDialog::Pet,
+            ChoiceDialog::Clothing,
+            ChoiceDialog::Charm,
+        ] {
+            let _ = ShopPickerDialog::choice_view_size(choice, metrics);
+        }
+        assert_eq!(
+            ShopPickerDialog::choice_view_size(ChoiceDialog::Clothing, metrics),
+            sims_ui::shop::CHOICE_VIEW
+        );
+    }
+    assert_eq!(
+        ShopPickerDialog::choice_view_size(
+            ChoiceDialog::Pet,
+            ChoiceMetrics {
+                title: [i32::MAX, i32::MAX],
+                ok_width: 100,
+                cancel_width: 100,
+            }
+        ),
+        [u32::try_from(i32::MAX - 54).unwrap(), 0]
+    );
+    // Measuring another choice replaces the measures; reopening clears
+    // them.
+    dialog.measure_choice(ChoiceDialog::Charm, &wide, &art);
+    assert_eq!(
+        dialog.choice_metrics(ChoiceDialog::Pet),
+        ChoiceMetrics::default()
+    );
+    dialog.open();
+    assert_eq!(
+        dialog.choice_metrics(ChoiceDialog::Charm),
+        ChoiceMetrics::default()
+    );
+}

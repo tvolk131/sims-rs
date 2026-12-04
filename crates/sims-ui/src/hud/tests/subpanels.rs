@@ -1,7 +1,7 @@
 //! The personality, relationships and zodiac sub-panels, and text placement.
 
 use super::*;
-use crate::hud::panels::label_colour;
+use crate::hud::panels::{TraitRow, label_colour, latch_colour};
 
 #[test]
 fn the_personality_panel_shows_the_selected_sims_traits() {
@@ -58,6 +58,7 @@ fn the_personality_panel_shows_the_selected_sims_traits() {
         false,
         Pointer::default(),
         US_ENGLISH,
+        None,
     );
     // 4 pixels a point: 2, none, 10 (all 40), none, 9.
     for (n, points) in [2, 0, 10, 0, 9].into_iter().enumerate() {
@@ -92,6 +93,7 @@ fn the_personality_panel_shows_the_selected_sims_traits() {
         false,
         Pointer::default(),
         US_ENGLISH,
+        None,
     );
     let near = Rect::new(i32::MIN, i32::MIN, 220, 100);
     draw_personality(
@@ -102,6 +104,7 @@ fn the_personality_panel_shows_the_selected_sims_traits() {
         false,
         Pointer::default(),
         US_ENGLISH,
+        None,
     );
 }
 
@@ -319,6 +322,7 @@ fn a_personality_label_is_centred_on_its_bar_by_the_row_under_an_a() {
         false,
         Pointer::default(),
         US_ENGLISH,
+        None,
     );
     let top = (0..110)
         .find(|&y| (0..220).any(|x| frame.pixel(x, y) == Some(LABEL)))
@@ -354,6 +358,7 @@ fn right_aligned_and_centred_text_moves_by_the_fonts_measure() {
             Rect::new(0, 0, 220, 100),
             &s.house,
             Pointer::default(),
+            None,
         );
         inked(&frame, 156)
     };
@@ -370,7 +375,14 @@ fn right_aligned_and_centred_text_moves_by_the_fonts_measure() {
         art.insert(id::SKILL_FULL, solid(40, 11));
         let mut frame = Frame::new(220, 110, [0; 3]);
         let panel = Rect::new(0, 0, 220, 100);
-        draw_skills(&mut frame, &art, panel, &[0; 6], &[0; 6]);
+        draw_skills(
+            &mut frame,
+            &art,
+            panel,
+            &[0; 6],
+            &[0; 6],
+            &JobLayout::WESTERN,
+        );
         inked(&frame, 156)
     };
     let narrow = skills(hanging_font_plus(0));
@@ -865,12 +877,15 @@ fn the_personality_rows_zodiac_and_house_labels_follow_the_pointer() {
     art.insert(id::TRAIT_EMPTY, bar([1, 1, 1]));
     art.insert(id::TRAIT_FULL, bar([2, 2, 2]));
     let panel = Rect::new(0, 0, 220, 100);
-    let draw = |pointer| {
+    let draw_open = |pointer, open| {
         let mut frame = Frame::new(220, 110, [0; 3]);
-        draw_personality(&mut frame, &art, panel, &[0; 5], false, pointer, US_ENGLISH);
+        draw_personality(
+            &mut frame, &art, panel, &[0; 5], false, pointer, US_ENGLISH, open,
+        );
         let row = |n: i32| ink_colours(&frame, 8 + 18 * n..16 + 18 * n, 158);
         (row(1), row(2))
     };
+    let draw = |pointer| draw_open(pointer, None);
     assert_eq!(draw(Pointer::default()), (vec![LABEL], vec![LABEL]));
     // The row's hit test is its text box (0x521749..0x521785): the
     // widest label's measure plus 3, ending at 202 - 3 - 40 - 3 = 156,
@@ -883,11 +898,32 @@ fn the_personality_rows_zodiac_and_house_labels_follow_the_pointer() {
         down: None,
     };
     assert_eq!(draw(hovered), (vec![BUTTON_HOVER], vec![LABEL]));
-    let pressed = Pointer {
+    // Held on it with its balloon shut (the press that shut it, which
+    // let go of the row): hovered. Its balloon open: pressed, wherever
+    // the pointer is (the row latches, 0x5e3bea).
+    let held = Pointer {
         at: over,
         down: Some([150, 30]),
     };
-    assert_eq!(draw(pressed), (vec![BUTTON_SELECTED], vec![LABEL]));
+    assert_eq!(draw(held), (vec![BUTTON_HOVER], vec![LABEL]));
+    assert_eq!(
+        draw_open(Pointer::default(), Some(1)),
+        (vec![BUTTON_SELECTED], vec![LABEL])
+    );
+    assert_eq!(
+        draw_open(held, Some(2)),
+        (vec![BUTTON_HOVER], vec![BUTTON_SELECTED])
+    );
+    assert_eq!(
+        draw_open(
+            Pointer {
+                at: over,
+                down: Some([0, 0])
+            },
+            Some(2)
+        ),
+        (vec![LABEL], vec![BUTTON_SELECTED])
+    );
     // Past the text box (the bar and the row's end), above it, or
     // between rows, nothing is hovered.
     for at in [[156, 29], [180, 29], [201, 29], [150, 28], [150, 40]] {
@@ -928,17 +964,71 @@ fn the_personality_rows_zodiac_and_house_labels_follow_the_pointer() {
     let font = art.font(HOUSE_FONT).unwrap();
     let left = 157 - 3 - font.box_width("Furnishings");
     let s = snapshot();
-    let house = |at, down| {
+    let house_open = |at, down, open| {
         let mut frame = Frame::new(220, 110, [0; 3]);
-        draw_house(&mut frame, &art, panel, &s.house, Pointer { at, down });
+        draw_house(
+            &mut frame,
+            &art,
+            panel,
+            &s.house,
+            Pointer { at, down },
+            open,
+        );
         ink_colours(&frame, 25..25 + font.line_height, 157)
     };
+    let house = |at, down| house_open(at, down, None);
     assert_eq!(house(None, None), vec![LABEL]);
     assert_eq!(house(Some([left, 25]), None), vec![BUTTON_HOVER]);
     assert_eq!(house(Some([left - 1, 25]), None), vec![LABEL]);
+    assert_eq!(house(Some([left, 25]), Some([153, 25])), vec![BUTTON_HOVER]);
+    // Latched while its balloon is open; another label's leaves it.
+    assert_eq!(house_open(None, None, Some(1)), vec![BUTTON_SELECTED]);
+    assert_eq!(house_open(None, None, Some(0)), vec![LABEL]);
+    // The facts are 4-state labels too (0x52df06..0x52e09c): "Bedrooms"
+    // in its box at (0, 38), latched while fact 1's (label 6's) is open.
+    let fact = |open| {
+        let mut frame = Frame::new(220, 110, [0; 3]);
+        draw_house(&mut frame, &art, panel, &s.house, Pointer::default(), open);
+        ink_colours(&frame, 38..54, 80)
+    };
+    assert_eq!(fact(None), vec![LABEL]);
+    assert_eq!(fact(Some(6)), vec![BUTTON_SELECTED]);
+}
+
+#[test]
+fn a_latching_label_is_pressed_while_its_balloon_is_open() {
+    use crate::dialog::{BUTTON_HOVER, BUTTON_SELECTED};
+    let r = Rect::new(10, 10, 20, 8);
+    let p = |at, down| Pointer { at, down };
+    for pointer in [
+        p(None, None),
+        p(Some([15, 12]), None),
+        p(Some([15, 12]), Some([15, 12])),
+        p(Some([15, 12]), Some([0, 0])),
+        p(Some([0, 0]), Some([15, 12])),
+    ] {
+        assert_eq!(
+            latch_colour(r, pointer, true),
+            BUTTON_SELECTED,
+            "{pointer:?}"
+        );
+    }
+    assert_eq!(latch_colour(r, p(None, None), false), LABEL);
     assert_eq!(
-        house(Some([left, 25]), Some([153, 25])),
-        vec![BUTTON_SELECTED]
+        latch_colour(r, p(Some([15, 12]), None), false),
+        BUTTON_HOVER
+    );
+    assert_eq!(
+        latch_colour(r, p(Some([15, 12]), Some([12, 11])), false),
+        BUTTON_HOVER
+    );
+    assert_eq!(
+        latch_colour(r, p(Some([15, 12]), Some([0, 0])), false),
+        LABEL
+    );
+    assert_eq!(
+        latch_colour(r, p(Some([40, 12]), Some([12, 11])), false),
+        LABEL
     );
 }
 
@@ -950,9 +1040,10 @@ fn personality_labels_go_three_pixels_higher_in_language_0x13() {
         let lift = if language == 0x13 { 3 } else { 0 };
         assert_eq!(personality_lift(language), lift, "{language:#x}");
     }
-    // The `g` of "Outgoing" first inks row 8 + 18 + 3 + 2 in US English
-    // (see above), 3 higher in 0x13; the bars and the rows' hover do
-    // not move.
+    // Both tall languages lay the rows out from 15, 25 apart
+    // (0x519c5e..0x519cc6): the `g` of "Outgoing" first inks row
+    // 15 + 25 + 3 + 2 in language 0x12, 3 higher in 0x13; the first four
+    // bars and the rows' hover do not move.
     let mut art = Art::default();
     art.insert_font(TRAIT_FONT, crate::font::tests::hanging_font());
     let bar = |rgb: [u8; 3]| Image {
@@ -963,38 +1054,136 @@ fn personality_labels_go_three_pixels_higher_in_language_0x13() {
     art.insert(id::TRAIT_EMPTY, bar([1, 1, 1]));
     art.insert(id::TRAIT_FULL, bar([2, 2, 2]));
     let draw = |language, pointer| {
-        let mut frame = Frame::new(220, 110, [0; 3]);
-        let panel = Rect::new(0, 0, 220, 100);
-        draw_personality(&mut frame, &art, panel, &[0; 5], false, pointer, language);
+        let mut frame = Frame::new(220, 160, [0; 3]);
+        let panel = Rect::new(0, 0, 220, 150);
+        draw_personality(
+            &mut frame, &art, panel, &[0; 5], false, pointer, language, None,
+        );
         frame
     };
     let first = |frame: &Frame, colour| {
-        (0..110)
+        (0..160)
             .find(|&y| (0..220).any(|x| frame.pixel(x, y) == Some(colour)))
             .expect("the `g` is drawn")
     };
-    let english = draw(US_ENGLISH, Pointer::default());
+    let tall = draw(0x12, Pointer::default());
     let lifted = draw(0x13, Pointer::default());
-    assert_eq!(first(&english, LABEL), 8 + 18 + 3 + 2);
-    assert_eq!(first(&lifted, LABEL), 8 + 18 + 2);
-    // The bars, from 159, are where they were.
-    for y in 0..110 {
+    assert_eq!(first(&tall, LABEL), 15 + 25 + 3 + 2);
+    assert_eq!(first(&lifted, LABEL), 15 + 25 + 2);
+    // The first four rows' bars, from 159, are where they were.
+    for y in 0..15 + 25 * 4 {
         for x in 159..220 {
-            assert_eq!(english.pixel(x, y), lifted.pixel(x, y), "({x}, {y})");
+            assert_eq!(tall.pixel(x, y), lifted.pixel(x, y), "({x}, {y})");
         }
     }
-    assert_eq!(english.pixel(159, 26), Some([1, 1, 1]));
-    // Row 1's hit box still starts at 29: the lift moves only the
+    assert_eq!(tall.pixel(159, 40), Some([1, 1, 1]));
+    // Row 1's hit box still starts at 43: the lift moves only the
     // paint's text box.
     let hovered = Pointer {
-        at: Some([155, 29]),
+        at: Some([155, 43]),
         down: None,
     };
     let frame = draw(0x13, hovered);
     assert_eq!(
         first(&frame, crate::dialog::BUTTON_HOVER),
-        8 + 18 + 2,
+        15 + 25 + 2,
         "row 1 hovered"
+    );
+}
+
+#[test]
+fn a_huge_empty_trait_bar_does_not_overflow_the_rows() {
+    // A host's empty bar image is any size: the row width saturates.
+    let mut art = Art::default();
+    art.insert_font(TRAIT_FONT, crate::font::tests::hanging_font());
+    let bar = Image {
+        width: i32::MAX as u32,
+        height: 0,
+        rgba: Vec::new(),
+    };
+    art.insert(id::TRAIT_EMPTY, bar);
+    for language in [1, 0x13] {
+        for height in [100, 150] {
+            assert!(trait_rows(&art, Rect::new(4, 6, 220, height), language).is_some());
+        }
+    }
+}
+
+#[test]
+fn the_personality_rows_are_laid_out_by_language() {
+    // The hanging font's labels and 40-wide bars: the widest human label
+    // plus 3 is the label box, the bar 3 after it, and the rows end at
+    // 202 (0x519cc8..0x519d20, 0x521491).
+    let mut art = Art::default();
+    art.insert_font(TRAIT_FONT, crate::font::tests::hanging_font());
+    let bar = Image {
+        width: 40,
+        height: 8,
+        rgba: [1, 1, 1, 255].repeat(40 * 8),
+    };
+    art.insert(id::TRAIT_EMPTY, bar);
+    let font = art.font(TRAIT_FONT).unwrap();
+    let panel = Rect::new(4, 6, 220, 150);
+    let label = ["Neat", "Outgoing", "Active", "Playful", "Nice"]
+        .map(|t| font.box_width(t))
+        .into_iter()
+        .max()
+        .unwrap()
+        + 3;
+    let left = 4 + 202 - (label + 3 + 40 + 3);
+    let row_h = font.line_height.max(8);
+    let text_y = font.char_box('A').map_or(font.line_height, |[_, b]| b);
+    let text_y = if text_y < 8 { (8 - text_y) / 2 } else { 0 };
+    let bar_y = |line: i32| if line < 8 { 0 } else { (line - 8) / 2 };
+    let a = font.char_box('A').map_or(font.line_height, |[_, b]| b);
+    let expect = |top: i32, pitch: i32, n: i32, left: i32, label: i32| TraitRow {
+        label: Rect::new(left, 6 + top + pitch * n + text_y, label, row_h),
+        bar: [left + label + 3, 6 + top + pitch * n + bar_y(a)],
+    };
+    // A subpanel lower than the tall strip's keeps the western rows in
+    // every language (`tall_panel`).
+    let short = Rect::new(4, 6, 220, 100);
+    for language in [0x0F, 0x11, 0x12, 0x13, 0x14] {
+        assert_eq!(
+            trait_rows(&art, short, language),
+            trait_rows(&art, short, US_ENGLISH),
+            "{language:#x}"
+        );
+    }
+    // US English and every other western language: from 8, 18 apart.
+    for language in [US_ENGLISH, 0, 2, 3, 0x0E, 0x10, 0x15, 0xFF] {
+        let rows = trait_rows(&art, panel, language).unwrap();
+        for (n, row) in rows.iter().enumerate() {
+            assert_eq!(
+                *row,
+                expect(8, 18, n as i32, left, label),
+                "{language:#x} {n}"
+            );
+        }
+    }
+    // The tall languages (0x4cfde1): from 15, 25 apart.
+    for language in [0x0F, 0x11, 0x12, 0x14] {
+        let rows = trait_rows(&art, panel, language).unwrap();
+        for (n, row) in rows.iter().enumerate() {
+            assert_eq!(
+                *row,
+                expect(15, 25, n as i32, left, label),
+                "{language:#x} {n}"
+            );
+        }
+    }
+    // Language 0x13: the same, but the last row (0x519d6c..0x519dd2) is
+    // 25 + 3 right of the others, its box its own label's measure plus 3
+    // and its bar 3 after that.
+    let rows = trait_rows(&art, panel, 0x13).unwrap();
+    for (n, row) in rows.iter().take(4).enumerate() {
+        assert_eq!(*row, expect(15, 25, n as i32, left, label), "0x13 {n}");
+    }
+    let own = font.box_width("Nice") + 3;
+    assert_eq!(rows[4], expect(15, 25, 4, left + 28, own));
+    assert!(
+        own < label,
+        "the hanging font's Nice is narrower than the widest"
     );
 }
 
@@ -1002,7 +1191,10 @@ fn personality_labels_go_three_pixels_higher_in_language_0x13() {
 fn the_panel_draws_personality_labels_in_the_controls_language() {
     // `hud::draw` hands `Controls::language` to the personality rows: US
     // English by default, the labels 3 higher in language 0x13
-    // (0x5213aa..0x5213b9), and the bars where they were.
+    // (0x5213aa..0x5213b9). The live strip's subpanels are 100 high in
+    // every language, so the rows keep the western tables there; in a
+    // subpanel as high as the tall strip's (150), the tall languages'
+    // rows go from 15, 25 apart (0x4cfde1, 0x519c5e).
     assert_eq!(Controls::default().language, US_ENGLISH);
     let mut art = Art::default();
     art.insert_font(TRAIT_FONT, crate::font::tests::hanging_font());
@@ -1013,44 +1205,54 @@ fn the_panel_draws_personality_labels_in_the_controls_language() {
     };
     art.insert(id::TRAIT_EMPTY, bar([1, 1, 1]));
     art.insert(id::TRAIT_FULL, bar([2, 2, 2]));
-    let items = [Item {
-        rect: Rect::new(0, 0, 220, 100),
-        kind: Kind::Personality {
-            traits: [0; 5],
-            zodiac: None,
-            pet: false,
-        },
-        command: None,
-    }];
-    let draw = |controls: &Controls| {
-        let mut frame = Frame::new(220, 110, [0; 3]);
-        crate::hud::draw(&mut frame, &art, &Faces::default(), &items, controls);
+    let items = |height: i32| {
+        [Item {
+            rect: Rect::new(0, 0, 220, height),
+            kind: Kind::Personality {
+                traits: [0; 5],
+                zodiac: None,
+                pet: false,
+            },
+            command: None,
+        }]
+    };
+    let draw = |height: i32, language: u8| {
+        let mut frame = Frame::new(220, 160, [0; 3]);
+        let controls = Controls {
+            language,
+            ..Controls::default()
+        };
+        crate::hud::draw(
+            &mut frame,
+            &art,
+            &Faces::default(),
+            &items(height),
+            &controls,
+        );
         frame
     };
     let first = |frame: &Frame| {
-        (0..110)
+        (0..160)
             .find(|&y| (0..220).any(|x| frame.pixel(x, y) == Some(LABEL)))
             .expect("the `g` is drawn")
     };
-    let english = draw(&Controls::default());
-    let lifted = draw(&Controls {
-        language: 0x13,
-        ..Controls::default()
-    });
+    let same =
+        |a: &Frame, b: &Frame| (0..160).all(|y| (0..220).all(|x| a.pixel(x, y) == b.pixel(x, y)));
+    let english = draw(100, US_ENGLISH);
     assert_eq!(first(&english), 8 + 18 + 3 + 2);
+    // In the 100-high subpanel: 0x12 and a western language draw as US
+    // English, 0x13 only lifts the labels.
+    assert!(same(&draw(100, 0x12), &english), "0x12 draws as US English");
+    assert!(same(&draw(100, 0x02), &english), "2 draws as US English");
+    let lifted = draw(100, 0x13);
     assert_eq!(first(&lifted), 8 + 18 + 2);
-    for y in 0..110 {
+    for y in 0..160 {
         for x in 159..220 {
             assert_eq!(english.pixel(x, y), lifted.pixel(x, y), "({x}, {y})");
         }
     }
-    // Another language lifts nothing: the frame is US English's.
-    let other = draw(&Controls {
-        language: 0x12,
-        ..Controls::default()
-    });
-    assert!(
-        (0..110).all(|y| (0..220).all(|x| other.pixel(x, y) == english.pixel(x, y))),
-        "language 0x12 draws as US English"
-    );
+    // In a 150-high one: the tall rows, the western ones unchanged.
+    assert!(same(&draw(150, US_ENGLISH), &english));
+    assert_eq!(first(&draw(150, 0x12)), 15 + 25 + 3 + 2);
+    assert_eq!(first(&draw(150, 0x13)), 15 + 25 + 2);
 }

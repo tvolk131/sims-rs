@@ -27,7 +27,8 @@ mod tests;
 mod texts;
 
 pub use draw::{
-    Balloon, composite, draw, draw_with_alpha, draw_with_thumbnails, lay_out, slot_vertical,
+    Balloon, composite, crop_face, draw, draw_with_alpha, draw_with_thumbnails, lay_out,
+    slot_vertical,
 };
 pub use fade::{BalloonFadeState, FADE_DURATION_MS};
 pub use help::{Help, JobGadget, Picture};

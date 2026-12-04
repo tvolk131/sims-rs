@@ -817,3 +817,438 @@ fn a_balloon_takes_no_press_and_the_panel_takes_right_presses() {
     assert_eq!(right_press(&items, [5, 5]), None);
     assert!(!covers(&items, [5, 5]));
 }
+
+/// The clean-room art with the hanging font for the personality labels,
+/// a font with every printable ASCII glyph 3 by 4 for the house labels,
+/// and an empty bar 40 by 8.
+fn label_art() -> Art {
+    let mut art = Art::clean_room_procedural();
+    art.insert_font(TRAIT_FONT, crate::font::tests::hanging_font());
+    let glyphs = (32u16..127)
+        .map(|code| sims_formats::ffn::Glyph {
+            code,
+            width: 3,
+            height: 4,
+            atlas_x: 0,
+            atlas_y: 0,
+            first_bearing: 0,
+            bearing_x: 0,
+            bearing_y: 0,
+        })
+        .collect();
+    art.insert_font(
+        HOUSE_FONT,
+        Font::new(sims_formats::ffn::Font {
+            flags: 0,
+            glyphs,
+            width: 3,
+            height: 4,
+            coverage: vec![15; 12],
+        }),
+    );
+    art.insert(id::TRAIT_EMPTY, solid(40, 8, [1, 1, 1]));
+    art
+}
+
+#[test]
+fn a_personality_rows_label_opens_its_balloon_with_the_face() {
+    let art = label_art();
+    let mut s = snapshot();
+    s.residents[0].personality = [250, 900, 500, 0, 1000];
+    let mut controls = Controls {
+        expanded: true,
+        panel: Some(Panel::Personality),
+        ..Controls::default()
+    };
+    let table: Vec<String> = std::iter::once("T".to_owned())
+        .chain((0..5).flat_map(|row| {
+            std::iter::once(format!("L{row}"))
+                .chain((0..3).map(move |b| format!("t{row}{b}")))
+                .chain((0..3).map(move |b| format!("b{row}{b}")))
+        }))
+        .collect();
+    let mut texts = Texts::default();
+    texts.set_traits(&table, &[]);
+    let mut faces = Faces::default();
+    faces.insert(s.residents[0].guid, solid(90, 50, [7, 8, 9]));
+
+    let mut items = layout([800, 600], &s, &controls);
+    fit(&mut items, &art, &texts, &faces);
+    let panel = items
+        .iter()
+        .find(|i| matches!(i.kind, Kind::Personality { .. }))
+        .unwrap()
+        .rect;
+    // Each label's hit test is its row's text box (0x521491).
+    let rows = trait_rows(&art, panel, US_ENGLISH).unwrap();
+    for (n, row) in rows.iter().enumerate() {
+        let label = items
+            .iter()
+            .find(|i| matches!(i.kind, Kind::TraitLabel { index, .. } if usize::from(index) == n))
+            .unwrap();
+        assert_eq!(label.rect, row.label, "{n}");
+        assert_eq!(
+            press(&items, [row.label.x, row.label.y]),
+            Some(Command::Help(Help::Trait(n as u8)))
+        );
+    }
+    // Left of the box (the bar's gap is the row's too, but the hit test
+    // is the label's box; 0x521491) and on the bar, the panel.
+    let bar = rows[1].bar;
+    assert_ne!(
+        press(&items, [bar[0] + 5, bar[1] + 2]),
+        Some(Command::Help(Help::Trait(1)))
+    );
+    assert_ne!(
+        press(&items, [rows[1].label.x - 1, rows[1].label.y]),
+        Some(Command::Help(Help::Trait(1)))
+    );
+
+    // Pressed, its balloon opens over the subpanel: 900 is row 1's top
+    // band, with the face cropped on the left.
+    controls.apply(&Command::Help(Help::Trait(1)));
+    assert!(help_matches_snapshot(
+        Help::Trait(1),
+        &s,
+        Some(Panel::Personality)
+    ));
+    assert!(!help_matches_snapshot(Help::Trait(1), &s, Some(Panel::Job)));
+    let mut items = layout([800, 600], &s, &controls);
+    assert!(items.iter().any(|i| i.kind
+        == Kind::TraitHelp {
+            index: 1,
+            value: 900,
+            pet: false,
+            guid: s.residents[0].guid,
+            owner: panel,
+        }));
+    fit(&mut items, &art, &texts, &faces);
+    let laid = items
+        .iter()
+        .find_map(|i| match &i.kind {
+            Kind::Balloon(b) => Some(b),
+            _ => None,
+        })
+        .expect("the row's balloon");
+    assert_eq!(laid.title, "t12");
+    assert_eq!(
+        laid.pictures[0],
+        Some(crate::balloon::Picture::Face(s.residents[0].guid))
+    );
+    let face = laid.face.as_ref().expect("the face");
+    assert_eq!((face.width, face.height), (45, 45));
+    // Without the face the slot stays empty (0x4e92a8 fails).
+    let mut items = layout([800, 600], &s, &controls);
+    fit(&mut items, &art, &texts, &Faces::default());
+    let laid = items
+        .iter()
+        .find_map(|i| match &i.kind {
+            Kind::Balloon(b) => Some(b),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!((laid.pictures[0], laid.face.is_none()), (None, true));
+    // The same label closes it; another replaces it.
+    controls.apply(&Command::Help(Help::Trait(3)));
+    assert_eq!(controls.help, Some(Help::Trait(3)));
+    controls.apply(&Command::Help(Help::Trait(3)));
+    assert_eq!(controls.help, None);
+}
+
+#[test]
+fn a_tall_languages_personality_labels_stay_on_the_100_high_strip() {
+    // The port's live strip is 100 high in every language, so a tall
+    // language's rows keep the western tables there (`tall_panel`): every
+    // label is hit where it is drawn, and on the screen.
+    let art = label_art();
+    let s = snapshot();
+    for language in [0x0F, 0x12, 0x13] {
+        let controls = Controls {
+            expanded: true,
+            panel: Some(Panel::Personality),
+            language,
+            ..Controls::default()
+        };
+        let mut items = layout([800, 600], &s, &controls);
+        fit(&mut items, &art, &Texts::default(), &Faces::default());
+        let panel = items
+            .iter()
+            .find(|i| matches!(i.kind, Kind::Personality { .. }))
+            .unwrap()
+            .rect;
+        assert_eq!(panel.height, 100);
+        let rows = trait_rows(&art, panel, language).unwrap();
+        assert_eq!(rows, trait_rows(&art, panel, US_ENGLISH).unwrap());
+        let labels: Vec<Rect> = items
+            .iter()
+            .filter(|i| matches!(i.kind, Kind::TraitLabel { .. }))
+            .map(|i| i.rect)
+            .collect();
+        assert_eq!(labels, rows.map(|r| r.label), "{language:#x}");
+        for label in labels {
+            assert!(label.y + label.height <= 600, "{language:#x} {label:?}");
+        }
+    }
+}
+
+#[test]
+fn a_label_whose_balloon_has_no_text_is_not_pressed() {
+    // Without the install's tables `fit` lays no balloon out; the label
+    // then shows no balloon, and is not drawn pressed either.
+    let art = label_art();
+    let s = snapshot();
+    let controls = Controls {
+        expanded: true,
+        panel: Some(Panel::Personality),
+        help: Some(Help::Trait(1)),
+        ..Controls::default()
+    };
+    let draw = |texts: &Texts| {
+        let mut items = layout([800, 600], &s, &controls);
+        fit(&mut items, &art, texts, &Faces::default());
+        let shown = items.iter().any(|i| matches!(i.kind, Kind::Balloon(_)));
+        let mut frame = Frame::new(800, 600, [0; 3]);
+        crate::hud::draw(&mut frame, &art, &Faces::default(), &items, &controls);
+        // Row 1's label box, without the balloon's pixels: the balloon
+        // goes over the subpanel, so look only at the label's ink.
+        let panel = items
+            .iter()
+            .find(|i| matches!(i.kind, Kind::Personality { .. }))
+            .unwrap()
+            .rect;
+        let label = trait_rows(&art, panel, US_ENGLISH).unwrap()[1].label;
+        let cyan = (label.y - 3..label.y + label.height).any(|y| {
+            (label.x..label.x + label.width)
+                .any(|x| frame.pixel(x, y) == Some(crate::dialog::BUTTON_SELECTED))
+        });
+        (shown, cyan)
+    };
+    assert_eq!(draw(&Texts::default()), (false, false));
+    let mut texts = Texts::default();
+    let table: Vec<String> = (0..36).map(|n| format!("s{n}")).collect();
+    texts.set_traits(&table, &[]);
+    let (shown, _) = draw(&texts);
+    assert!(shown);
+    // With the balloon laid out the label is pressed; the host may draw
+    // the items without the balloon while it fades in, and the label
+    // stays pressed.
+    let mut items = layout([800, 600], &s, &controls);
+    fit(&mut items, &art, &texts, &Faces::default());
+    items.retain(|i| !matches!(i.kind, Kind::Balloon(_)));
+    let panel = items
+        .iter()
+        .find(|i| matches!(i.kind, Kind::Personality { .. }))
+        .unwrap()
+        .rect;
+    let label = trait_rows(&art, panel, US_ENGLISH).unwrap()[1].label;
+    let mut frame = Frame::new(800, 600, [0; 3]);
+    crate::hud::draw(&mut frame, &art, &Faces::default(), &items, &controls);
+    assert!((label.y - 3..label.y + label.height).any(|y| {
+        (label.x..label.x + label.width)
+            .any(|x| frame.pixel(x, y) == Some(crate::dialog::BUTTON_SELECTED))
+    }));
+}
+
+#[test]
+fn a_house_label_opens_its_pair_over_the_house_panel() {
+    let art = label_art();
+    let s = snapshot();
+    let mut controls = Controls {
+        expanded: true,
+        panel: Some(Panel::House),
+        ..Controls::default()
+    };
+    let mut texts = Texts::default();
+    texts.set_house(&(0..18).map(|n| format!("h{n}")).collect::<Vec<_>>());
+    let mut items = layout([800, 600], &s, &controls);
+    fit(&mut items, &art, &texts, &Faces::default());
+    let panel = items
+        .iter()
+        .find(|i| matches!(i.kind, Kind::House { .. }))
+        .unwrap()
+        .rect;
+    let boxes = house_labels(&art, panel).unwrap();
+    for (n, rect) in boxes.iter().enumerate() {
+        assert!(rect.width > 0 && rect.height > 0, "{n} {rect:?}");
+        assert_eq!(
+            press(&items, [rect.x, rect.y]),
+            Some(Command::Help(Help::House(n as u8))),
+            "{n}"
+        );
+    }
+    // The facts' boxes are 80 by 16 at the panel's left (0x52df06..).
+    assert_eq!(boxes[5], Rect::new(panel.x, panel.y + 18, 80, 16));
+    assert_eq!(boxes[8], Rect::new(panel.x, panel.y + 78, 80, 16));
+
+    controls.apply(&Command::Help(Help::House(6)));
+    let mut items = layout([800, 600], &s, &controls);
+    assert!(items.iter().any(|i| i.kind
+        == Kind::Help {
+            help: Help::House(6),
+            owner: panel,
+        }));
+    fit(&mut items, &art, &texts, &Faces::default());
+    let laid = items
+        .iter()
+        .find_map(|i| match &i.kind {
+            Kind::Balloon(b) => Some(b),
+            _ => None,
+        })
+        .expect("the label's balloon");
+    assert_eq!(laid.title, "h12");
+    // Only over a residential lot's open house panel.
+    assert!(help_matches_snapshot(
+        Help::House(6),
+        &s,
+        Some(Panel::House)
+    ));
+    assert!(!help_matches_snapshot(
+        Help::House(6),
+        &s,
+        Some(Panel::Personality)
+    ));
+    let mut community = s.clone();
+    community.residential = false;
+    assert!(!help_matches_snapshot(
+        Help::House(6),
+        &community,
+        Some(Panel::House)
+    ));
+    // The panel shows the lot, so its labels take a press, and an open
+    // balloon stays, while someone outside the family is selected.
+    let mut visitor = s.clone();
+    visitor.selected = None;
+    visitor.selected_guid = None;
+    assert!(visitor.selected_resident().is_none());
+    assert!(help_matches_snapshot(
+        Help::House(5),
+        &visitor,
+        Some(Panel::House)
+    ));
+    assert!(help_stays_open(
+        Help::House(5),
+        &visitor,
+        Some(Panel::House)
+    ));
+}
+
+#[test]
+fn the_job_panel_is_laid_out_in_the_controls_language() {
+    // `Controls::language` picks the job panel's tables (0x52f4c5,
+    // 0x4cfde1): the skill labels, the gadgets' column and the title. The
+    // tall tables go with the tall strip's 150-high subpanels; in the
+    // port's 100-high one every language keeps the western tables
+    // (`job_layout`), so nothing goes below the screen.
+    let tall = Rect::new(0, 0, 280, 150);
+    let short = Rect::new(0, 0, 280, 100);
+    for language in 0..=u8::MAX {
+        assert_eq!(
+            job_layout(short, language),
+            JobLayout::WESTERN,
+            "{language:#x}"
+        );
+        assert_eq!(job_title(short, language), [35, 3], "{language:#x}");
+        assert_eq!(
+            job_layout(tall, language),
+            JobLayout::for_language(language),
+            "{language:#x}"
+        );
+        let title = if JobLayout::is_tall(language) {
+            [13, 8]
+        } else {
+            [35, 3]
+        };
+        assert_eq!(job_title(tall, language), title, "{language:#x}");
+        assert_eq!(
+            tall_panel(tall, language),
+            JobLayout::is_tall(language),
+            "{language:#x}"
+        );
+        assert!(!tall_panel(short, language), "{language:#x}");
+    }
+    let art = Art::clean_room_procedural();
+    let mut s = snapshot();
+    s.residents[0].school_age = false;
+    s.residents[0].child = false;
+    // A job whose next level needs more family friends: all four
+    // gadgets.
+    s.residents[0].work = Work {
+        icon: 9,
+        level: Some(crate::household::WorkLevel {
+            title: "T".into(),
+            salary: 155,
+            hours: [9, 17],
+            description: "D".into(),
+        }),
+        friends: 3,
+        promotes: true,
+    };
+    s.family_friends = 1;
+    for (language, title) in [
+        (US_ENGLISH, [35, 3]),
+        (0x02, [35, 3]),
+        (0x12, [35, 3]),
+        (0x13, [35, 3]),
+    ] {
+        let controls = Controls {
+            expanded: true,
+            panel: Some(Panel::Job),
+            language,
+            ..Controls::default()
+        };
+        let tables = JobLayout::WESTERN;
+        let mut items = layout([800, 600], &s, &controls);
+        fit(&mut items, &art, &Texts::default(), &Faces::default());
+        let panel = items
+            .iter()
+            .find(|i| matches!(i.kind, Kind::Work { .. }))
+            .expect("the adult job panel")
+            .rect;
+        let labels: Vec<Rect> = items
+            .iter()
+            .filter(|i| matches!(i.command, Some(Command::Help(Help::JobSkill(_)))))
+            .map(|i| i.rect)
+            .collect();
+        let expected: Vec<Rect> = (0..6)
+            .map(|n| {
+                let [x, y] = tables.skill_labels[n];
+                Rect::new(panel.x + x, panel.y + y, 62, 16)
+            })
+            .collect();
+        assert_eq!(labels, expected, "{language:#x}");
+        let job_title = items
+            .iter()
+            .find(|i| matches!(&i.kind, Kind::Text { text, .. } if text == "Job"))
+            .expect("the title")
+            .rect;
+        assert_eq!(
+            [job_title.x - panel.x, job_title.y - panel.y],
+            title,
+            "{language:#x}"
+        );
+        // The gadgets stack from the first gadget's origin, as wide as it.
+        for gadget in JobGadget::ALL {
+            let fitted = items
+                .iter()
+                .find(|i| matches!(i.kind, Kind::JobGadget { gadget: g, .. } if g == gadget))
+                .unwrap()
+                .rect;
+            let want = job_gadget_rect_in(&art, panel, gadget, &tables).unwrap();
+            assert_eq!(fitted, want, "{language:#x} {gadget:?}");
+            assert_eq!(
+                [fitted.x - panel.x, fitted.width],
+                [tables.gadgets[0][0], tables.gadgets[0][2]],
+                "{language:#x} {gadget:?}"
+            );
+        }
+        let career = job_gadget_rect_in(&art, panel, JobGadget::Career, &tables).unwrap();
+        assert_eq!(career.y - panel.y, tables.gadgets[0][1], "{language:#x}");
+        if !JobLayout::is_tall(language) {
+            assert_eq!(
+                Some(career),
+                job_gadget_rect(&art, panel, JobGadget::Career),
+                "western is the old rect"
+            );
+        }
+    }
+}

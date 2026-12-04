@@ -8,10 +8,12 @@ use super::*;
 /// salary's, the performance's and the friends'); and the strings the
 /// panel shows in a western language (Live.iff STR# 136, strings 7 to
 /// 10; work.iff STR# 4096, strings 1 to 5, 0x4034fd).
+#[cfg(test)]
 pub(super) const WORK_LEFT: [i32; 2] = [
     JobLayout::WESTERN.gadgets[0][0],
     JobLayout::WESTERN.gadgets[0][1],
 ];
+#[cfg(test)]
 pub(super) const WORK_WIDTH: i32 = JobLayout::WESTERN.gadgets[0][2];
 pub(super) const WORK_FONTS: [u8; 4] = [7, 8, 7, 7];
 const UNEMPLOYED: &str = "Unemployed";
@@ -23,6 +25,7 @@ const WORK_ICON_STATES: u32 = 4;
 pub(super) const CAREER_ROWS: u32 = 22;
 /// The bottom of the career title's box, from the gadget's top: the
 /// gadget's first height (0x6f4210).
+#[cfg(test)]
 pub(super) const TITLE_BOTTOM: i32 = JobLayout::WESTERN.gadgets[0][3];
 
 /// The performance's name (0x4034fd): below -60, -30, 30 and 60, then
@@ -127,8 +130,22 @@ pub(super) fn job_friends_shown(work: &Work, family_friends: i32) -> bool {
 /// `0x6f4210`, `0x52fcd8..0x52fe37`): 95 wide at the column's left,
 /// stacked from its top. The career's is a row of the career icons tall
 /// plus two of its font's lines; the others are one line of their font
-/// (`WORK_FONTS`). `None` without the fonts.
+/// (`WORK_FONTS`). `None` without the fonts. This is the western layout
+/// ([`JobLayout::WESTERN`]); [`job_gadget_rect_in`] takes another.
 pub fn job_gadget_rect(art: &Art, panel: Rect, gadget: JobGadget) -> Option<Rect> {
+    job_gadget_rect_in(art, panel, gadget, &JobLayout::WESTERN)
+}
+
+/// Where `gadget` is in the job subpanel `panel` laid out with `layout`
+/// ([`JobLayout::for_language`]): as [`job_gadget_rect`], from the first
+/// gadget's origin and as wide as it (`0x52f4c5`: `0x6f4230` in
+/// language 0x13, `0x6f4250` in the other tall languages).
+pub fn job_gadget_rect_in(
+    art: &Art,
+    panel: Rect,
+    gadget: JobGadget,
+    layout: &JobLayout,
+) -> Option<Rect> {
     let [career, salary, rating, friends] = WORK_FONTS.map(|size| art.font(size));
     let cell = work_icon(art, id::CAREERS, CAREER_ROWS, 0).map_or(22, |(_, source)| source.height);
     let heights = [
@@ -139,10 +156,11 @@ pub fn job_gadget_rect(art: &Art, panel: Rect, gadget: JobGadget) -> Option<Rect
     ];
     let n = usize::from(gadget.index());
     let top: i32 = heights[..n].iter().fold(0, |sum, &h| sum.saturating_add(h));
+    let [left, first, width, _] = layout.gadgets[0];
     Some(Rect::new(
-        panel.x.saturating_add(WORK_LEFT[0]),
-        panel.y.saturating_add(WORK_LEFT[1]).saturating_add(top),
-        WORK_WIDTH,
+        panel.x.saturating_add(left),
+        panel.y.saturating_add(first).saturating_add(top),
+        width,
         heights[n],
     ))
 }
@@ -168,6 +186,10 @@ pub fn job_gadget_rect(art: &Art, panel: Rect, gadget: JobGadget) -> Option<Rect
 /// the wrapped draw stops at the first line that starts at or below it
 /// (0x60b510) and gives the line no clip of its own (0x60b5ab,
 /// 0x60b2c1).
+///
+/// The column starts at the first gadget's origin in `layout`, as wide
+/// as it, and the title's box ends at its height ([`JobLayout`]).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_work(
     frame: &mut Frame,
     art: &Art,
@@ -176,15 +198,17 @@ pub(super) fn draw_work(
     performance: i16,
     family_friends: i32,
     lit: bool,
+    layout: &JobLayout,
 ) {
+    let [left, first, width, title_bottom] = layout.gadgets[0];
     let lit = lit && work.level.is_some() && performance < 0;
     let [Some(career), Some(salary), Some(rating), Some(friends)] =
         WORK_FONTS.map(|size| art.font(size))
     else {
         return;
     };
-    let x = panel.x.saturating_add(WORK_LEFT[0]);
-    let mut y = panel.y.saturating_add(WORK_LEFT[1]);
+    let x = panel.x.saturating_add(left);
+    let mut y = panel.y.saturating_add(first);
 
     let row = u32::try_from(work.icon).ok().filter(|&r| r < CAREER_ROWS);
     let icon = work_icon(art, id::CAREERS, CAREER_ROWS, row.unwrap_or(0));
@@ -196,8 +220,8 @@ pub(super) fn draw_work(
     // A line shows when its top is above the box's bottom, as the
     // original's wrapped text does (0x60b510), however far it reaches.
     let mut top = cell;
-    for line in career.break_lines(title, WORK_WIDTH) {
-        if top >= TITLE_BOTTOM {
+    for line in career.break_lines(title, width) {
+        if top >= title_bottom {
             break;
         }
         career.draw(frame, &line, [x, y.saturating_add(top)], LABEL);

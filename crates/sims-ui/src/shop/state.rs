@@ -43,8 +43,33 @@ impl ShopPickerDialog {
         self.choice_metrics = OnceLock::new();
     }
 
-    /// The measures a choice dialog's layout takes: those of its first
-    /// draw since it opened, or [`ChoiceMetrics::default`].
+    /// Measures `choice`'s title and buttons now
+    /// ([`ChoiceMetrics::measure`]) and keeps them as the dialog's, as
+    /// native does when it makes the dialog: the pet's measures its title
+    /// (`0x521a30..0x521a60`) and makes its buttons (`0x521abc..
+    /// 0x521b27`), then lays the window, title and buttons out
+    /// (`0x521b2a..0x521d0c`) and the area, arrows and view
+    /// (`0x521e41..0x521f7d`), all before any input or draw reaches it.
+    ///
+    /// [`ShopPickerDialog::draw`] measures on its own on the first draw
+    /// after [`ShopPickerDialog::open`]; a host that calls this right
+    /// after `open` has the measured layout, and with it the pet view's
+    /// size ([`ShopPickerDialog::choice_view_size`]), before then. The
+    /// draw keeps these measures. Returns them.
+    pub fn measure_choice(
+        &mut self,
+        choice: ChoiceDialog,
+        strings: &super::ShopStrings,
+        art: &crate::art::Art,
+    ) -> ChoiceMetrics {
+        let metrics = ChoiceMetrics::measure(choice, strings, art);
+        self.choice_metrics = OnceLock::from((choice, metrics));
+        metrics
+    }
+
+    /// The measures a choice dialog's layout takes: those taken since it
+    /// opened ([`ShopPickerDialog::measure_choice`], or its first draw),
+    /// or [`ChoiceMetrics::default`].
     pub fn choice_metrics(&self, choice: ChoiceDialog) -> ChoiceMetrics {
         match self.choice_metrics.get() {
             Some(&(measured, metrics)) if measured == choice => metrics,

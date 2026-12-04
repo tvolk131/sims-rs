@@ -127,7 +127,11 @@ pub enum Kind {
     /// fonts and the career icons, as the panel stacks them
     /// ([`job_gadget_rect`]); until then it is empty. Draws nothing: the
     /// column is drawn with [`Kind::Work`].
-    JobGadget { gadget: JobGadget, panel: Rect },
+    JobGadget {
+        gadget: JobGadget,
+        panel: Rect,
+        language: u8,
+    },
     /// A person in the relationship panel, `rect` the entry: their face
     /// for the lifetime relationship, the two relationships as numbers
     /// and bars, and the icons. `lit` while the pointer is on it.
@@ -152,6 +156,21 @@ pub enum Kind {
     /// then it is empty. The name itself is drawn with
     /// [`Kind::Personality`].
     Sign { sign: u8, panel: Rect },
+    /// Personality row `index`'s label in the subpanel `panel`, which
+    /// opens the row's balloon when pressed ([`Help::Trait`]). [`fit`]
+    /// sizes `rect` to the row's hit test for `language`
+    /// ([`Controls::language`]); until then it is empty. Drawn with
+    /// [`Kind::Personality`].
+    TraitLabel {
+        index: u8,
+        panel: Rect,
+        language: u8,
+    },
+    /// House label `index` in the subpanel `panel`, which opens its
+    /// balloon when pressed ([`Help::House`]). [`fit`] sizes `rect` to
+    /// the label's box; until then it is empty. Drawn with
+    /// [`Kind::House`].
+    HouseLabel { index: u8, panel: Rect },
     /// The help balloon open over `owner`, the subpanel that opened it,
     /// before [`fit`] lays it out ([`Kind::Balloon`]). Draws nothing.
     Help { help: Help, owner: Rect },
@@ -168,6 +187,17 @@ pub enum Kind {
     /// the neighbor relation (`0x528bdd`), before [`fit`] lays it out. Draws
     /// nothing.
     RelationHelp { relation: Relation, owner: Rect },
+    /// A personality row's balloon open over `owner`, the subpanel, with
+    /// what its text is made from ([`Texts::personality`]): the row's
+    /// value, whether the person is a pet, and the GUID of their type for
+    /// the face. [`fit`] lays it out. Draws nothing.
+    TraitHelp {
+        index: u8,
+        value: i16,
+        pet: bool,
+        guid: u32,
+        owner: Rect,
+    },
     /// A help balloon, laid out.
     Balloon(Balloon),
     /// An Options-panel setting help balloon (`cWinOptions`, `0x516719..0x51679a`).

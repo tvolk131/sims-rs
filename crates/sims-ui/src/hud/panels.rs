@@ -11,10 +11,87 @@ const PET_TRAITS: [&str; 5] = ["Quiet", "Friendly", "Playful", "Smart", "Loyal"]
 /// The labels' font (0x6f2ae4, font 8).
 pub(super) const TRAIT_FONT: u8 = 8;
 /// Where the bars end and start in the subpanel, and how far apart they
-/// are (0x519cc8, not the CJK languages').
+/// are (0x519cc8..0x519d20): 8 and 18 in most languages, 15 and 25 in
+/// the tall ones ([`JobLayout::is_tall`], 0x519c5e..0x519cc6). The rows
+/// go down from the top, `pitch` apart (0x4ebdfa).
 const TRAITS_RIGHT: i32 = 202;
 const TRAITS_TOP: i32 = 8;
 const TRAITS_PITCH: i32 = 18;
+const TALL_TRAITS_TOP: i32 = 15;
+const TALL_TRAITS_PITCH: i32 = 25;
+/// How far language 0x13 moves the last row right (0x519d6c..0x519dd2):
+/// its rect's left 25 in (vtable `+0x60`), then 3 more as it is moved
+/// to its rect's new left plus 3 (0x4cb0bb).
+const LAST_ROW_SHIFT: i32 = 25 + 3;
+
+/// A personality row laid out (0x519c5e..0x519dd7, 0x521491): the
+/// label's box, which is also the row's hit test (`+0x1e8`), and where
+/// the bar goes. The label is right aligned in its box and goes
+/// [`personality_lift`] above the box's top.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct TraitRow {
+    pub label: Rect,
+    pub bar: [i32; 2],
+}
+
+/// The five personality rows in the subpanel `panel` in `language`
+/// (the game's language byte), or `None` without the labels' font or
+/// the bars. The tall languages' tables apply only where [`tall_panel`].
+///
+/// Every row's label box is as wide as the widest human label plus 3
+/// (`0x51e062..0x51e0c9`, `0x52144a`); its bar starts 3 after that, and
+/// the bars end at [`TRAITS_RIGHT`]. In language 0x13 (tall, so only
+/// where [`tall_panel`]) the last row is measured again on its own after
+/// the rows are laid out (0x519d77..0x519dbd): its box is its own
+/// label's measure plus 3, its
+/// bar 3 after that, and the row goes [`LAST_ROW_SHIFT`] right of where
+/// the others start. It measures the human label it was made with: a
+/// pet's labels are swapped in later without resizing (0x52157e).
+pub(super) fn trait_rows(art: &Art, panel: Rect, language: u8) -> Option<[TraitRow; 5]> {
+    let font = art.font(TRAIT_FONT)?;
+    let empty = art.image(id::TRAIT_EMPTY)?;
+    let [empty_w, empty_h] = [empty.width, empty.height].map(|v| i32::try_from(v).unwrap_or(0));
+    let widest = TRAITS.iter().map(|t| font.box_width(t)).max().unwrap_or(0);
+    // 0x5214e1, 0x52152f: the font's 0x70 method (0x60b927), the row
+    // under an "A", not the line's height.
+    let line = font
+        .char_box('A')
+        .map_or(font.line_height, |[_, bottom]| bottom);
+    let (text_y, bar_y) = if line < empty_h {
+        ((empty_h - line) / 2, 0)
+    } else {
+        (0, (line - empty_h) / 2)
+    };
+    let row_h = font.line_height.max(empty_h);
+    let width = |label: i32| label.saturating_add(empty_w.saturating_add(3 + 3));
+    let label = widest.saturating_add(3);
+    let left = panel
+        .x
+        .saturating_add(TRAITS_RIGHT.saturating_sub(width(label)));
+    let tall = tall_panel(panel, language);
+    let (top, pitch) = if tall {
+        (TALL_TRAITS_TOP, TALL_TRAITS_PITCH)
+    } else {
+        (TRAITS_TOP, TRAITS_PITCH)
+    };
+    Some(std::array::from_fn(|n| {
+        let top = panel.y.saturating_add(top + pitch * n as i32);
+        let (left, label) = if tall && language == 0x13 && n == 4 {
+            (
+                left.saturating_add(LAST_ROW_SHIFT),
+                font.box_width(TRAITS[n]).saturating_add(3),
+            )
+        } else {
+            (left, label)
+        };
+        TraitRow {
+            // The hit test's text box is moved down with the text
+            // (0x521508, 0x52150e).
+            label: Rect::new(left, top.saturating_add(text_y), label, row_h),
+            bar: [left.saturating_add(label + 3), top.saturating_add(bar_y)],
+        }
+    }))
+}
 
 /// Draws the personality bars (0x51df31, 0x521491, 0x5211bd) in the
 /// subpanel `panel`. Each bar is a label and an empty bar with the full
@@ -41,8 +118,13 @@ const TRAITS_PITCH: i32 = 18;
 /// so the pointer over the bar hovers nothing.
 ///
 /// In language 0x13 the text goes 3 pixels higher in the row
-/// (0x5213aa..0x5213b9, [`personality_lift`]); the row itself does not
-/// move. `language` is the game's language byte (`[[0x6e48bc]+0x64]`).
+/// (0x5213aa..0x5213b9, [`personality_lift`]). `language` is the game's
+/// language byte (`[[0x6e48bc]+0x64]`); the rows are laid out for it by
+/// [`trait_rows`].
+///
+/// A row whose balloon is open (`open`, [`Help::Trait`]) draws pressed
+/// ([`latch_colour`]).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_personality(
     frame: &mut Frame,
     art: &Art,
@@ -51,44 +133,29 @@ pub(super) fn draw_personality(
     pet: bool,
     pointer: Pointer,
     language: u8,
+    open: Option<u8>,
 ) {
-    let (Some(font), Some(empty), Some(full)) = (
+    let (Some(font), Some(empty), Some(full), Some(rows)) = (
         art.font(TRAIT_FONT),
         art.image(id::TRAIT_EMPTY),
         art.image(id::TRAIT_FULL),
+        trait_rows(art, panel, language),
     ) else {
         return;
     };
-    let size = |image: &Image| [image.width, image.height].map(|v| i32::try_from(v).unwrap_or(0));
-    let ([empty_w, empty_h], [full_w, full_h]) = (size(empty), size(full));
-    let widest = TRAITS.iter().map(|t| font.box_width(t)).max().unwrap_or(0);
-    let label = widest.saturating_add(3);
-    let bar_x = label.saturating_add(3);
-    let width = bar_x.saturating_add(empty_w).saturating_add(3);
-    // 0x5214e1, 0x52152f: the font's 0x70 method (0x60b927), the row
-    // under an "A", not the line's height.
-    let line = font
-        .char_box('A')
-        .map_or(font.line_height, |[_, bottom]| bottom);
-    let (text_y, bar_y) = if line < empty_h {
-        ((empty_h - line) / 2, 0)
-    } else {
-        (0, (line - empty_h) / 2)
-    };
-    let left = panel.x.saturating_add(TRAITS_RIGHT.saturating_sub(width));
-    let row_h = font.line_height.max(empty_h);
-    // The hit test's text box is moved down with the text (0x521508,
-    // 0x52150e); the lift moves only the paint's copy of it.
-    let hit_y = text_y;
-    let text_y = text_y - personality_lift(language);
+    let full_w = i32::try_from(full.width).unwrap_or(0);
+    let full_h = i32::try_from(full.height).unwrap_or(0);
+    // The lift moves only the paint's copy of the text box.
+    let lift = personality_lift(language);
     let names = if pet { &PET_TRAITS } else { &TRAITS };
-    for (n, (name, value)) in names.iter().zip(values).enumerate() {
-        let top = panel.y.saturating_add(TRAITS_TOP + TRAITS_PITCH * n as i32);
-        let x = left.saturating_add(label.saturating_sub(font.box_width(name)));
-        let hit = Rect::new(left, top.saturating_add(hit_y), label, row_h);
-        let colour = label_colour(hit, pointer);
-        font.draw(frame, name, [x, top.saturating_add(text_y)], colour);
-        let at = [left.saturating_add(bar_x), top.saturating_add(bar_y)];
+    for (n, ((name, value), row)) in names.iter().zip(values).zip(rows).enumerate() {
+        let label = row.label;
+        let x = label
+            .x
+            .saturating_add(label.width.saturating_sub(font.box_width(name)));
+        let colour = latch_colour(label, pointer, open == Some(n as u8));
+        font.draw(frame, name, [x, label.y.saturating_sub(lift)], colour);
+        let at = row.bar;
         frame.draw_all(empty, at);
         let points = i32::from(*value / 100).clamp(0, 10);
         if points > 0 {
@@ -144,13 +211,7 @@ impl Pointer {
 /// colour does not arise.
 ///
 /// This is the momentary button the zodiac box is (it keeps mode 0).
-/// **Kept:** the personality rows (mode 2, notification mode 1,
-/// 0x521010..0x52101a) and the house labels (mode 1, notification mode
-/// 1, 0x52e025..0x52e036) keep their press when the pointer leaves
-/// (0x5e47a8..0x5e47b5) and when the button is let go
-/// (0x5e45a4..0x5e45b2); a house label's click presses it and lets go
-/// of the others (0x52e89f..0x52e8cd). The HUD has no click for either
-/// to latch, so they show pressed only while held over them.
+/// The personality rows and the house labels latch: [`latch_colour`].
 pub(super) fn label_colour(rect: Rect, pointer: Pointer) -> [u8; 3] {
     let over = pointer.at.is_some_and(|[x, y]| rect.contains(x, y));
     match pointer.down {
@@ -158,6 +219,45 @@ pub(super) fn label_colour(rect: Rect, pointer: Pointer) -> [u8; 3] {
         Some([x, y]) if rect.contains(x, y) => BUTTON_SELECTED,
         Some(_) => LABEL,
         None => BUTTON_HOVER,
+    }
+}
+
+/// The colour of a latching 4-state label at `rect`: a personality row
+/// (mode 2, notification mode 1, 0x521010..0x52101a) or a house label
+/// (mode 1, notification mode 1, 0x52e025..0x52e036). `latched` is
+/// whether the label's balloon is open.
+///
+/// Both tell their panel on the press (0x5e4478, notification modes 1
+/// and 2), and the panel opens, replaces or closes the label's balloon
+/// there (0x51bf4b..0x51bfb3, 0x52e857..0x52e9ab). The gadget's press
+/// (`+0xe0`) follows the balloon:
+///
+/// - A press on a label whose balloon is shut presses it: a row toggles
+///   (mode 2, 0x5e4478), a house label presses (mode 1), and the house
+///   panel lets go of every other label (0x52e89f..0x52e8cd).
+/// - A press on a label whose balloon is open shuts the balloon, whose
+///   detach lets go of the label (0x50fb7f -> 0x510718); a row's own
+///   toggle has let go of it already.
+/// - Neither lets go when the pointer leaves or the button comes up:
+///   notification mode 1 keeps the press (0x5e47a8..0x5e47b5,
+///   0x5e45a4..0x5e45b2).
+///
+/// So the label is pressed (state 1, cyan, 0x5e3bea..0x5e3bf7, whatever
+/// the hover) while its balloon is open, and otherwise hovered (white)
+/// while the pointer is over it with no button held on another gadget.
+///
+/// **Kept:** a row toggles again each time the pointer comes back over it
+/// while the button is still held (0x5e46bb, mode 2) with no balloon
+/// change; the port shows the balloon's state.
+pub(super) fn latch_colour(rect: Rect, pointer: Pointer, latched: bool) -> [u8; 3] {
+    if latched {
+        return BUTTON_SELECTED;
+    }
+    let over = pointer.at.is_some_and(|[x, y]| rect.contains(x, y));
+    match pointer.down {
+        _ if !over => LABEL,
+        Some([x, y]) if !rect.contains(x, y) => LABEL,
+        _ => BUTTON_HOVER,
     }
 }
 
@@ -211,8 +311,46 @@ pub(crate) fn text_box_y(font: &Font, top: i32, height: i32) -> i32 {
     top.saturating_add((height - (a_bottom - a_top)) / 2 - a_top)
 }
 
-/// The job panel's title, from the subpanel (0x530340).
+/// The job panel's title, from the subpanel (0x530340), and where the
+/// tall languages put it (0x53034b, [`JobLayout::is_tall`]).
 pub(super) const JOB_TITLE: [i32; 2] = [35, 3];
+pub(super) const TALL_JOB_TITLE: [i32; 2] = [13, 8];
+
+/// How high a subpanel of the tall languages' Live strip is: the strip
+/// is `4918`'s 150 (`0x509db8..0x509dc9`), not 100.
+pub(super) const TALL_SUBPANEL_HEIGHT: i32 = 150;
+
+/// Whether the subpanel `panel` is laid out with the tall languages'
+/// tables in `language` (0x4cfde1). They go with the tall strip, whose
+/// subpanels are [`TALL_SUBPANEL_HEIGHT`] high: the port draws the
+/// 100-high strip in every language, and a tall table in a 100-high
+/// subpanel would put rows and labels below the screen, so a subpanel
+/// shorter than the tall strip's keeps the western tables. The tall
+/// tables take over by themselves where a subpanel is that high.
+pub(super) fn tall_panel(panel: Rect, language: u8) -> bool {
+    JobLayout::is_tall(language) && panel.height >= TALL_SUBPANEL_HEIGHT
+}
+
+/// The job panel's tables for the subpanel `panel` in `language`:
+/// [`JobLayout::for_language`] where [`tall_panel`], else
+/// [`JobLayout::WESTERN`].
+pub(super) fn job_layout(panel: Rect, language: u8) -> JobLayout {
+    if tall_panel(panel, language) {
+        JobLayout::for_language(language)
+    } else {
+        JobLayout::WESTERN
+    }
+}
+
+/// Where the job panel's title goes in the subpanel `panel` in
+/// `language` ([`JOB_TITLE`], [`TALL_JOB_TITLE`] where [`tall_panel`]).
+pub(super) fn job_title(panel: Rect, language: u8) -> [i32; 2] {
+    if tall_panel(panel, language) {
+        TALL_JOB_TITLE
+    } else {
+        JOB_TITLE
+    }
+}
 /// The job panel's skill labels, in a western language (Live.iff STR#
 /// 136, strings 1 to 6).
 const SKILL_NAMES: [&str; 6] = [
@@ -224,22 +362,34 @@ const SKILL_NAMES: [&str; 6] = [
     "Creativity",
 ];
 /// The skill labels' font (0x6f2ae0) and the boxes they are right
-/// aligned in: 62 wide, the first at x 93, 15 apart (0x6f4420, which
-/// starts them at y 6). On the original's screen the text is a pixel
-/// higher than a 16-high box at 6 centres it: the box is taken at y 5
-/// (measured; what sizes the boxes is not found).
+/// aligned in: 62 by 16 at the label table's origins ([`JobLayout`],
+/// 0x6f4420, which starts them at (93, 6), 15 apart). On the original's
+/// screen the text is a pixel higher than a 16-high box at 6 centres
+/// it: the box is taken [`SKILL_LABEL_RAISE`] above the table's origin
+/// (measured in US English; what sizes the boxes is not found).
 pub(super) const SKILL_FONT: u8 = 7;
-const SKILL_LABEL: [i32; 4] = [93, 5, 62, 16];
+const SKILL_LABEL_SIZE: [i32; 2] = [62, 16];
+const SKILL_LABEL_RAISE: i32 = 1;
 /// The skill labels as buttons, where `0x6f4420` puts them: 62 by 16 from
 /// (93, 6), 15 apart.
+#[cfg(test)]
 pub(super) const JOB_SKILL_BUTTON: [i32; 4] = [
     JobLayout::WESTERN.skill_labels[0][0],
     JobLayout::WESTERN.skill_labels[0][1],
-    62,
-    16,
+    SKILL_LABEL_SIZE[0],
+    SKILL_LABEL_SIZE[1],
 ];
+
+/// Skill `n`'s label as a button in the job subpanel `panel` for
+/// `layout` (62 by 16 from (93, 6), 15 apart, in the western tables).
+pub(super) fn job_skill_button(layout: &JobLayout, panel: Rect, n: usize) -> Rect {
+    let [x, y] = layout.skill_labels[n];
+    let [w, h] = SKILL_LABEL_SIZE;
+    Rect::new(panel.x.saturating_add(x), panel.y.saturating_add(y), w, h)
+}
 /// The first skill bar, from the subpanel; the others are 15 below each
 /// other (0x6f4300).
+#[cfg(test)]
 pub(super) const SKILL_BAR: [i32; 2] = JobLayout::WESTERN.skill_bars[0];
 /// The rows' pitch, which the pet and fame panels' tables share.
 pub(super) const SKILL_PITCH: i32 = 15;
@@ -251,11 +401,11 @@ pub(super) const SKILL_PITCH: i32 = 15;
 /// languages of [`JobLayout::is_tall`] copy in taller ones, 20 apart, from
 /// the tables the static initializers fill (`0x52ea21..0x52eec8`).
 ///
-/// The port runs in a western language (US English), the only one its
-/// fonts and texts are read for, so the panel is laid out with
-/// [`JobLayout::WESTERN`]. The left column's gadgets after the first are
-/// moved under the one before as their fonts need (`0x52fe37`,
-/// [`job_gadget_rect`]), whatever the language.
+/// The HUD lays the panel out with the tables for
+/// [`Controls::language`] (US English, [`JobLayout::WESTERN`], by
+/// default). The left column's gadgets after the first are moved under
+/// the one before as their fonts need (`0x52fe37`,
+/// [`job_gadget_rect_in`]), whatever the language.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JobLayout {
     /// The six skill labels' origins (`0x6f4420`).
@@ -344,6 +494,7 @@ pub(super) fn draw_skills(
     panel: Rect,
     skills: &[i16; 6],
     needs: &[i32; 6],
+    layout: &JobLayout,
 ) {
     let (Some(font), Some(empty), Some(full)) = (
         art.font(SKILL_FONT),
@@ -355,10 +506,9 @@ pub(super) fn draw_skills(
     let full_w = i32::try_from(full.width).unwrap_or(0);
     let full_h = i32::try_from(full.height).unwrap_or(0);
     for (n, ((name, skill), need)) in SKILL_NAMES.iter().zip(skills).zip(needs).enumerate() {
-        let row = SKILL_PITCH * n as i32;
         let bar = [
-            panel.x.saturating_add(SKILL_BAR[0]),
-            panel.y.saturating_add(SKILL_BAR[1] + row),
+            panel.x.saturating_add(layout.skill_bars[n][0]),
+            panel.y.saturating_add(layout.skill_bars[n][1]),
         ];
         frame.draw_all(empty, bar);
         let points = i32::from(*skill / 100).clamp(0, 10);
@@ -371,12 +521,12 @@ pub(super) fn draw_skills(
             };
             frame.draw(full, Rect::new(0, 0, cut, full_h), bar);
         }
-        let [x, y, w, h] = SKILL_LABEL;
+        let label = job_skill_button(layout, panel, n);
         let label = Rect::new(
-            panel.x.saturating_add(x),
-            panel.y.saturating_add(y + row),
-            w,
-            h,
+            label.x,
+            label.y.saturating_sub(SKILL_LABEL_RAISE),
+            label.width,
+            label.height,
         );
         let at = [
             label.x.saturating_add(label.width - font.box_width(name)),
@@ -708,17 +858,19 @@ const FACT_SIZE: [i32; 2] = [80, 16];
 /// inks, as the original's text boxes are (0x5e3f42..0x5e3f78), and
 /// placed by the font's measure ([`Font::box_width`]).
 ///
-/// The labels are base text boxes, right aligned (align 2, 0x52e03f)
-/// with 4 states (0x52e044..0x52e04d), in the 4-state colour of their
-/// state ([`label_colour`]: the base draw picks it on every draw,
-/// 0x5e3d17 -> 0x5e3b40), normally 0xc679. **Kept:** whether the facts'
-/// boxes are made with states, which was not traced; they draw normal.
+/// The labels and the facts are the same base text boxes, made in one
+/// loop over `Live.iff STR# 133` (0x52df06..0x52e09c): right aligned
+/// (align 2, 0x52e03f) with 4 states (0x52e044..0x52e04d), in the
+/// 4-state colour of their state (the base draw picks it on every draw,
+/// 0x5e3d17 -> 0x5e3b40), normally 0xc679. They latch while their
+/// balloon is open (`open`, [`Help::House`], [`latch_colour`]).
 pub(super) fn draw_house(
     frame: &mut Frame,
     art: &Art,
     panel: Rect,
     house: &House,
     pointer: Pointer,
+    open: Option<u8>,
 ) {
     let (Some(font), Some(empty), Some(full)) = (
         art.font(HOUSE_FONT),
@@ -734,11 +886,9 @@ pub(super) fn draw_house(
         let bar = at(RATING_BARS[n]);
         // A text box as high as the line (0x52e0f3), its text centred
         // as a text box's is.
-        let top = panel.y.saturating_add(RATING_TOPS[n]);
-        let measure = font.box_width(name);
-        let left = bar[0].saturating_sub(3).saturating_sub(measure);
-        let colour = label_colour(Rect::new(left, top, measure, font.line_height), pointer);
-        let label = [left, text_box_y(font, top, font.line_height)];
+        let rect = rating_label(font, panel, n);
+        let colour = latch_colour(rect, pointer, open == Some(n as u8));
+        let label = [rect.x, text_box_y(font, rect.y, rect.height)];
         font.draw(frame, name, label, colour);
         frame.draw_all(empty, bar);
         let tenths = house.ratings[n].map_or(0, |r| r.clamp(0, 100) / 10);
@@ -754,13 +904,50 @@ pub(super) fn draw_house(
         format!("Bathrooms: {}", house.bathrooms),
         format!("Lot: {lot}"),
     ];
-    for (text, top) in facts.iter().zip(FACT_TOPS) {
-        let [w, h] = FACT_SIZE;
-        let [x, y] = at([0, top]);
+    for (n, text) in facts.iter().enumerate() {
+        let rect = fact_box(panel, n);
         let place = [
-            x.saturating_add(w - font.box_width(text)),
-            text_box_y(font, y, h),
+            rect.x.saturating_add(rect.width - font.box_width(text)),
+            text_box_y(font, rect.y, rect.height),
         ];
-        font.draw(frame, text, place, LABEL);
+        let colour = latch_colour(rect, pointer, open == Some((RATINGS + n) as u8));
+        font.draw(frame, text, place, colour);
     }
+}
+
+/// How many of the house panel's labels are ratings; the facts follow.
+const RATINGS: usize = 5;
+
+/// Rating `n`'s label box in the subpanel `panel`: the label's measure
+/// (`+0x68`) wide and the line (`+0x58`) high, its right end 3 left of
+/// its bar (0x52e0bb..0x52e10c).
+fn rating_label(font: &Font, panel: Rect, n: usize) -> Rect {
+    let measure = font.box_width(house::RATINGS[n]);
+    let bar = panel.x.saturating_add(RATING_BARS[n][0]);
+    Rect::new(
+        bar.saturating_sub(3).saturating_sub(measure),
+        panel.y.saturating_add(RATING_TOPS[n]),
+        measure,
+        font.line_height,
+    )
+}
+
+/// Fact `n`'s box in the subpanel `panel` ([`FACT_SIZE`]).
+fn fact_box(panel: Rect, n: usize) -> Rect {
+    let [w, h] = FACT_SIZE;
+    Rect::new(panel.x, panel.y.saturating_add(FACT_TOPS[n]), w, h)
+}
+
+/// The house panel's nine labels' boxes in the subpanel `panel`, which
+/// are their hit tests: the five ratings', then the four facts'
+/// ([`Help::House`]). `None` without the labels' font.
+pub(super) fn house_labels(art: &Art, panel: Rect) -> Option<[Rect; 9]> {
+    let font = art.font(HOUSE_FONT)?;
+    Some(std::array::from_fn(|n| {
+        if n < RATINGS {
+            rating_label(font, panel, n)
+        } else {
+            fact_box(panel, n - RATINGS)
+        }
+    }))
 }

@@ -1131,3 +1131,92 @@ fn career_titles_come_from_the_second_string_table() {
     assert_eq!(careers.title(2, 0, true), Some("Waitress"));
     assert_eq!(careers.list_title(2, 0, true), Some("Waitress"));
 }
+
+#[test]
+fn the_personality_rows_and_house_labels_open_their_balloons_from_install() {
+    let Some(root) = common::install_root() else {
+        eprintln!("skipping: set SIMS_INSTALL to open the label balloons");
+        return;
+    };
+    let opened = common::open(&root, common::GOTH_HOUSE);
+    let texts = Texts::load(&opened.install).expect("the balloons' texts");
+    let balloon = |items: &[hud::Item]| {
+        items.iter().find_map(|i| match &i.kind {
+            hud::Kind::Balloon(b) => Some(b.clone()),
+            _ => None,
+        })
+    };
+    // Every band of every row, human and pet, has its strings.
+    for pet in [false, true] {
+        for row in 0..5 {
+            for value in [0, 500, 1000] {
+                let t = texts
+                    .personality(row, pet, value, None)
+                    .unwrap_or_else(|| panic!("row {row} pet {pet}"));
+                assert!(!t.title.is_empty(), "row {row} pet {pet} {value}");
+                assert!(!t.body.is_empty(), "row {row} pet {pet} {value}");
+            }
+        }
+    }
+    let mut controls = Controls {
+        expanded: true,
+        panel: Some(Panel::Personality),
+        ..Controls::default()
+    };
+    let mut items = hud::layout([800, 600], &opened.snapshot, &controls);
+    hud::fit(&mut items, &opened.art, &texts, &opened.faces);
+    let labels: Vec<Rect> = items
+        .iter()
+        .filter(|i| matches!(i.kind, hud::Kind::TraitLabel { .. }))
+        .map(|i| i.rect)
+        .collect();
+    assert_eq!(labels.len(), 5);
+    for (n, rect) in labels.iter().enumerate() {
+        assert!(rect.width > 0, "row {n}");
+        assert_eq!(
+            hud::press(&items, [rect.x + rect.width - 1, rect.y + 1]),
+            Some(Command::Help(Help::Trait(n as u8)))
+        );
+    }
+    controls.apply(&Command::Help(Help::Trait(0)));
+    let mut items = hud::layout([800, 600], &opened.snapshot, &controls);
+    hud::fit(&mut items, &opened.art, &texts, &opened.faces);
+    let laid = balloon(&items).expect("the row's balloon");
+    assert!(!laid.title.is_empty());
+    if laid.face.is_some() {
+        assert!(matches!(
+            laid.pictures[0],
+            Some(sims_ui::balloon::Picture::Face(_))
+        ));
+    }
+
+    let mut controls = Controls {
+        expanded: true,
+        panel: Some(Panel::House),
+        ..Controls::default()
+    };
+    let mut items = hud::layout([800, 600], &opened.snapshot, &controls);
+    hud::fit(&mut items, &opened.art, &texts, &opened.faces);
+    let labels: Vec<Rect> = items
+        .iter()
+        .filter(|i| matches!(i.kind, hud::Kind::HouseLabel { .. }))
+        .map(|i| i.rect)
+        .collect();
+    assert_eq!(labels.len(), 9);
+    for (n, rect) in labels.iter().enumerate() {
+        assert!(rect.width > 0, "label {n}");
+        assert_eq!(
+            hud::press(&items, [rect.x + 1, rect.y + 1]),
+            Some(Command::Help(Help::House(n as u8)))
+        );
+        let text = texts.get(Help::House(n as u8)).expect("its pair");
+        assert!(!text.title.is_empty() && !text.body.is_empty(), "label {n}");
+    }
+    controls.apply(&Command::Help(Help::House(5)));
+    let mut items = hud::layout([800, 600], &opened.snapshot, &controls);
+    hud::fit(&mut items, &opened.art, &texts, &opened.faces);
+    assert_eq!(
+        balloon(&items).map(|b| b.title),
+        texts.get(Help::House(5)).map(|t| t.title.clone())
+    );
+}
