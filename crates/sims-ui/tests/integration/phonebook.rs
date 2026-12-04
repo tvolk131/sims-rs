@@ -7,7 +7,8 @@ use sims_ui::art::Art;
 use sims_ui::frame::{Frame, Rect};
 use sims_ui::phonebook::{
     NATIVE_HEIGHT, NATIVE_WIDTH, OPTIONAL_RESOURCES, PHONE_BOOK_BKG, PHONE_BOOK_ICON,
-    PhoneBookCommand, PhoneBookDialog, PhoneBookEntry, PhoneBookSnapshot, load_art,
+    PORTRAIT_OFFSET, PhoneBookCommand, PhoneBookDialog, PhoneBookEntry, PhoneBookSnapshot,
+    is_portrait_cell, load_art,
 };
 
 fn center(r: Rect) -> (i32, i32) {
@@ -190,4 +191,125 @@ fn resize_keeps_the_selected_contact_on_screen() {
     assert_eq!(dlg.selected_index(), Some(0));
     assert!(dlg.select_end([800, 600], &snapshot));
     assert_eq!(dlg.selected_index(), Some(11));
+}
+
+/// A 45×45 atlas cell of `rgb` whose top-left pixel is keyed out.
+fn keyed_cell(rgb: [u8; 3]) -> Image {
+    let mut cell = solid_portrait(rgb);
+    cell.rgba[..4].copy_from_slice(&[0, 0, 0, 0]);
+    cell
+}
+
+fn drawn(dlg: &PhoneBookDialog, snap: &PhoneBookSnapshot) -> (Frame, Rect) {
+    let size = [NATIVE_WIDTH as u32, NATIVE_HEIGHT as u32];
+    let mut frame = Frame::new(size[0], size[1], [1, 2, 3]);
+    dlg.draw(&mut frame, snap, &Art::default());
+    (frame, dlg.layout(size, snap).dialog)
+}
+
+#[test]
+fn the_shown_atlas_cell_is_blitted_keyed_at_10_10() {
+    let mut snap = sample_snapshot(3);
+    snap.entries[0].portrait = Some(keyed_cell([200, 10, 10]));
+    snap.entries[1].portrait = Some(keyed_cell([10, 200, 10]));
+    let mut dlg = PhoneBookDialog::new();
+    dlg.open();
+    dlg.set_caller_portrait(Some(keyed_cell([10, 10, 200])));
+    assert_eq!(dlg.selected_index(), Some(0));
+
+    // The selected neighbor's cell (0x5231d7), 1:1 from (+10, +10).
+    let (frame, dialog) = drawn(&dlg, &snap);
+    let [ox, oy] = PORTRAIT_OFFSET;
+    assert_eq!(
+        frame.pixel(dialog.x + ox + 1, dialog.y + oy),
+        Some([200, 10, 10])
+    );
+    assert_eq!(
+        frame.pixel(dialog.x + ox + 44, dialog.y + oy + 44),
+        Some([200, 10, 10])
+    );
+    assert_ne!(
+        frame.pixel(dialog.x + ox + 45, dialog.y + oy + 44),
+        Some([200, 10, 10])
+    );
+    // The keyed pixel shows what was under it.
+    assert_ne!(
+        frame.pixel(dialog.x + ox, dialog.y + oy),
+        Some([200, 10, 10])
+    );
+
+    // The caller's cell shows while the list is empty: 0x5231d7 returns
+    // early on an empty families list, keeping Init's (0x523275).
+    let empty = sample_snapshot(0);
+    let (frame, dialog) = drawn(&dlg, &empty);
+    assert_eq!(
+        frame.pixel(dialog.x + ox + 20, dialog.y + oy + 20),
+        Some([10, 10, 200])
+    );
+
+    // With neighbors but none selected, the slot is reset: no portrait.
+    let mut past_end = sample_snapshot(3);
+    past_end.entries[0].portrait = Some(keyed_cell([200, 10, 10]));
+    let mut unselected = PhoneBookDialog::new();
+    unselected.set_caller_portrait(Some(keyed_cell([10, 10, 200])));
+    assert_eq!(unselected.selected_index(), None);
+    assert_eq!(unselected.shown_portrait(&past_end), None);
+
+    // The compact layout has no room above its cards: nothing is drawn.
+    let compact = [600, 340];
+    let mut frame = Frame::new(compact[0], compact[1], [1, 2, 3]);
+    dlg.draw(&mut frame, &snap, &Art::default());
+    let dialog = dlg.layout(compact, &snap).dialog;
+    assert!(!dlg.layout(compact, &snap).native_art);
+    assert_ne!(
+        frame.pixel(dialog.x + ox + 20, dialog.y + oy + 20),
+        Some([200, 10, 10])
+    );
+}
+
+#[test]
+fn a_neighbor_without_a_cell_shows_no_portrait_and_a_face_cut_draws_as_before() {
+    let mut snap = sample_snapshot(2);
+    snap.entries[0].portrait = None;
+    let mut dlg = PhoneBookDialog::new();
+    dlg.open();
+    dlg.set_caller_portrait(Some(solid_portrait([10, 10, 200])));
+    // 1.91 resets the slot before the lookup, so the caller's does not
+    // stand in for a neighbor with no portrait.
+    assert_eq!(dlg.shown_portrait(&snap), None);
+
+    // A 35×41 face (what the host passes today) is not an atlas cell:
+    // nothing is drawn at (+10, +10), so today's frames are unchanged.
+    let face = Image {
+        width: 35,
+        height: 41,
+        rgba: [250, 250, 0, 255].repeat(35 * 41),
+    };
+    assert!(!is_portrait_cell(&face));
+    dlg.set_caller_portrait(Some(face.clone()));
+    let empty = sample_snapshot(0);
+    assert_eq!(dlg.shown_portrait(&empty), None);
+    let without = {
+        let mut plain = PhoneBookDialog::new();
+        plain.open();
+        drawn(&plain, &empty).0
+    };
+    assert_eq!(drawn(&dlg, &empty).0.rgb(), without.rgb());
+    assert_eq!(dlg.caller_portrait(), Some(&face));
+}
+
+#[test]
+fn a_card_well_draws_an_atlas_cell_at_its_own_size() {
+    let mut snap = sample_snapshot(1);
+    snap.entries[0].portrait = Some(keyed_cell([200, 10, 10]));
+    let mut dlg = PhoneBookDialog::new();
+    dlg.open();
+    let size = [NATIVE_WIDTH as u32, NATIVE_HEIGHT as u32];
+    let (frame, _) = drawn(&dlg, &snap);
+    let (_, card) = dlg.layout(size, &snap).entry_slots[0];
+    let well = Rect::new(card.x + 6, card.y + (card.height - 45) / 2, 45, 45);
+    // Every pixel but the keyed corner is the cell's, edge to edge.
+    assert_eq!(frame.pixel(well.x + 1, well.y), Some([200, 10, 10]));
+    assert_eq!(frame.pixel(well.x + 44, well.y + 44), Some([200, 10, 10]));
+    assert_ne!(frame.pixel(well.x, well.y), Some([200, 10, 10]));
 }
