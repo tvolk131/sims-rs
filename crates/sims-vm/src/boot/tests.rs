@@ -17,6 +17,7 @@ use super::{EFFECT_SHOWN, Rollback, read_simulator, residential, save};
 mod idle;
 mod live;
 mod rollback;
+mod zoom;
 
 thread_local! {
     /// Set while a test steps a lot with the snapshot an interactive
