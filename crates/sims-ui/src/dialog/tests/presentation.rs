@@ -649,3 +649,50 @@ fn an_anchored_dialog_takes_the_anchor_it_is_given_and_a_centered_one_ignores_it
         layout([800, 600], &plain, &art)
     );
 }
+
+#[test]
+fn an_anchored_dialog_cut_down_to_the_window_keeps_to_its_top_right() {
+    let art = art();
+    let anchored = Presentation {
+        anchored: true,
+        ..NON_MODAL
+    };
+    // Narrower than the dialog's own margins: flush right, so the dismiss
+    // box at its top right is on screen.
+    let narrow = layout([20, 600], &presented("B B B", 1, anchored), &art).unwrap();
+    assert_eq!(narrow.rect.x + narrow.rect.width, 20, "{:?}", narrow.rect);
+    assert_eq!(narrow.rect.y, 0);
+    let d = narrow.buttons[0];
+    assert!(d.x >= 0 && d.x + d.width <= 20, "{d:?}");
+}
+
+#[test]
+fn an_extreme_anchor_does_not_overflow_the_layout() {
+    let art = art();
+    let anchored = Presentation {
+        anchored: true,
+        ..NON_MODAL
+    };
+    let m = presented("B B B", 1, anchored);
+    for anchor in [
+        Rect::new(i32::MAX, 0, 1, 1),
+        Rect::new(i32::MIN, i32::MIN, 1, 1),
+        Rect::new(500, 10, i32::MAX, 20),
+        Rect::new(i32::MAX, i32::MAX, i32::MAX, i32::MAX),
+    ] {
+        let laid = layout_with_anchor([800, 600], &m, &art, Some(anchor)).unwrap();
+        assert!(
+            laid.rect.x.abs() <= 1 << 20 && laid.rect.y.abs() <= 1 << 20,
+            "{anchor:?}"
+        );
+    }
+    // The corner is exact while it is representable: right - width.
+    assert_eq!(
+        anchored_origin(
+            [800, 600],
+            [600, 100],
+            Rect::new(500, 10, i32::MAX - 500, 20)
+        ),
+        [i32::MAX - 600, 10]
+    );
+}

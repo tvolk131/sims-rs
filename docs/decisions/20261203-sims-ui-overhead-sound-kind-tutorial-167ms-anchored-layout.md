@@ -96,7 +96,8 @@ This is the mode 1 rule of `0x523d3e..0x523ee2`, as specified in the
   - bottom right: its bottom right on the anchor's (`0x523e4b`).
 - Right and bottom are exclusive, as `Rect`'s are.
 - Nothing is clamped to the window.
-- Areas are computed in `i64`, so no anchor can overflow them.
+- Areas and corners are computed in `i64`, so no anchor can overflow
+  them. A corner beyond `i32` saturates.
 
 ### `dialog::layout_with_anchor(size, message, art, anchor)`
 
@@ -120,12 +121,19 @@ dialog.
 This is a recorded divergence: 1.91 lets such a dialog overhang the
 window.
 
-- An anchored dialog the guard had to cut down is kept inside the
-  window, with the important edge first:
-  - a modal dialog keeps its bottom, where its buttons are;
-  - a non-modal dialog keeps its top, where its dismiss box is.
-- An anchored dialog that fits is not clamped, as in 1.91.
-- The centred path is unchanged.
+- An anchored dialog the guard had to cut down is placed as the port
+  placed it before it had an anchor:
+  - flush with the window's right edge, so the dismiss box at its top
+    right and its last button stay on screen as far as the window
+    allows;
+  - at the top, then kept to the bottom if modal or to the top if not.
+
+  Clamping it against the anchor instead would push a dialog wider than
+  a narrow window to x = 0, and its dismiss box off screen.
+- An anchored dialog that fits is not clamped, as in 1.91. Only its
+  origin is kept within 2^20 of the window (the layout's `WIDEST`), so
+  no part's place can overflow, whatever anchor a host passes.
+- The centred path is unchanged, byte for byte.
 
 ### Compatibility checked
 
@@ -139,6 +147,13 @@ window.
   `(size[0] − 1 − w, 1)` at 800 and 1024 wide. Its tall-dialog cases,
   where the guard keeps the buttons or the dismiss box on screen, still
   hold.
+
+One `sims-game` comment is now stale:
+`crates/sims-game/src/game/tests/interface_pass.rs` says "A sound kind
+or zero shows nothing". The test still passes, because it sends −15000
+while a `$10` box is up, and the HUD keeps the box that is already
+showing. With no box up, the same value now shows a yellow `5000`. The
+comment should be reworded the next time `sims-game` is touched.
 
 ## The `sims-game` switchover hook (not changed here)
 
@@ -189,4 +204,7 @@ New `sims-ui` tests:
   and a truncated middle;
 - `dialog::tests::presentation::an_anchored_dialog_takes_the_anchor_it_is_given_and_a_centered_one_ignores_it`;
 - `dialog::tests::presentation::an_anchored_dialog_sits_by_the_event_icon_home`,
-  which replaces the corner test.
+  which replaces the corner test;
+- `dialog::tests::presentation::an_anchored_dialog_cut_down_to_the_window_keeps_to_its_top_right`
+  (a 20-wide window);
+- `dialog::tests::presentation::an_extreme_anchor_does_not_overflow_the_layout`.

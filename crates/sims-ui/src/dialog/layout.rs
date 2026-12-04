@@ -150,7 +150,7 @@ impl Arranged {
 /// A dialog bigger than the window is narrowed to it, loses lines from
 /// its end and keeps to the window's bottom, so a centered modal
 /// dialog's buttons are on screen in any window 100 a button wide and
-/// 54 high (an anchored one is also kept inside the window across). That
+/// 54 high (an anchored one keeps to the window's top right). That
 /// guard is the port's own: the original sizes a dialog without the window
 /// (0x523fe3, 0x524582..0x5245a0) and centers it (0x5dc247) without a clamp
 /// (0x5ddb0c), so one bigger than the window overhangs every side by
@@ -164,7 +164,7 @@ pub fn layout(size: [i32; 2], message: &Message, art: &Art) -> Option<Layout> {
     layout_with_anchor(size, message, art, None)
 }
 
-/// [`layout`], with the rect an anchored dialog is put by (mode 1,
+/// [`layout()`], with the rect an anchored dialog is put by (mode 1,
 /// `0x5235f5(1, &anchor)` at `0x436d36`), in window coordinates. The
 /// caller (`0x436cea..0x436d5e`) passes the event owner's icon's
 /// remembered rect (`+0x10c`, read by `0x4ff7fa`) while that is
@@ -383,34 +383,37 @@ pub fn layout_with_anchor(
     // original's division). Mode 2 (0x523b5f..0x523d3b) has no caller here.
     // One taller than the window keeps to its bottom, where a modal
     // dialog's buttons are, or, non-modal, to its top, where its dismiss
-    // box is. Nothing clamps an anchored dialog that fits (0x523ee2), so
-    // only one the guard above cut down is kept inside the window, the
-    // same edge first.
-    let (x, y) = if presentation.anchored {
+    // box is. Nothing clamps an anchored dialog that fits (0x523ee2); one
+    // the guard above cut down is placed as the port placed it before it
+    // had the anchor, at the window's top right.
+    let (x, y) = if presentation.anchored && !oversized {
         let anchor =
             anchor.unwrap_or_else(|| crate::tutorial_icon::home(Rect::new(0, 0, size[0], size[1])));
-        let [x, y] = anchored_origin(size, [width, height], anchor);
-        if !oversized {
-            (x, y)
-        } else if presentation.modal {
-            (
-                x.min(size[0] - width).max(0),
-                y.max(0).min(size[1] - height),
-            )
-        } else {
-            (
-                x.min(size[0] - width).max(0),
-                y.min(size[1] - height).max(0),
-            )
-        }
+        // Kept within [`WIDEST`] of the window so that no part's place
+        // below can overflow, whatever anchor the host passes.
+        anchored_origin(size, [width, height], anchor)
+            .map(|n| n.clamp(-WIDEST, WIDEST))
+            .into()
     } else {
-        let y = (size[1] - height) / 2;
+        // Centered, or an anchored dialog the guard above cut down: flush
+        // with the window's right edge, so its dismiss box (top right) and
+        // its last button stay on screen as far as the window allows.
+        let x = if presentation.anchored {
+            size[0] - width
+        } else {
+            (size[0] - width) / 2
+        };
+        let y = if presentation.anchored {
+            0
+        } else {
+            (size[1] - height) / 2
+        };
         let y = if presentation.modal {
             y.min(size[1] - height)
         } else {
             y.max(0)
         };
-        ((size[0] - width) / 2, y)
+        (x, y)
     };
     let rect = Rect::new(x, y, width, height);
     let title_x = match (title, icon) {
@@ -523,15 +526,14 @@ pub fn anchored_origin(size: [i32; 2], dialog: [i32; 2], anchor: Rect) -> [i32; 
             (best, most) = (n, area);
         }
     }
-    let [dw, dh] = dialog;
-    let right = anchor.x.saturating_add(anchor.width);
-    let bottom = anchor.y.saturating_add(anchor.height);
-    match best {
-        0 => [anchor.x, anchor.y],
-        1 => [right.saturating_sub(dw), anchor.y],
-        2 => [anchor.x, bottom.saturating_sub(dh)],
-        _ => [right.saturating_sub(dw), bottom.saturating_sub(dh)],
-    }
+    let [dw, dh] = dialog.map(i64::from);
+    let [x, y] = match best {
+        0 => [al, at],
+        1 => [ar - dw, at],
+        2 => [al, ab - dh],
+        _ => [ar - dw, ab - dh],
+    };
+    [x, y].map(|n| i32::try_from(n).unwrap_or(if n < 0 { i32::MIN } else { i32::MAX }))
 }
 
 /// Where a non-modal dialog at `rect` has its [`DISMISS`] box: 5 in
