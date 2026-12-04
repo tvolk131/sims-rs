@@ -1,0 +1,534 @@
+//! The Build tools plan through the lot (`Lot::plan_*`), with its
+//! definitions and its placement bypass (`0x4887a4` returns 1 under
+//! `0x6e4ad4`, the port's `move_objects`), which co-op masks off
+//! (`Lot::placement_bypass`). Pool removal refuses only a pool fixture
+//! (master build type 7, `0x4900c4..0x4900cc`).
+
+use super::ui_sounds::{build_at, later, raisable};
+use super::wall_sale::on_the_lot;
+use super::*;
+
+/// The lot's object grid (`Arry 3`), two bytes a tile.
+const OBJECT_GRID: u16 = 3;
+/// The OBJD word with the Build Mode type (`0x4900c4`).
+const BUILD_MODE_TYPE: usize = 69;
+
+/// The index of tile `[x, y]` in a lot array.
+fn cell([x, y]: [i32; 2]) -> usize {
+    usize::try_from(x).expect("x") * sims_render::lot::FULL + usize::try_from(y).expect("y")
+}
+
+/// The ground-floor floor and wall cells of tiles `v` and `v + [0, 1]`,
+/// and whether `v` is pool or water: what a Build edit next to `v` changes.
+fn ground(game: &Game, v: [i32; 2]) -> Vec<u8> {
+    let world = game.lot.world();
+    let mut cells = Vec::new();
+    for at in [v, [v[0], v[1] + 1]] {
+        let i = cell(at);
+        for (array, width) in [
+            (sims_sim::load::FLOORS[0], 2),
+            (sims_sim::load::WALLS[0], 14),
+        ] {
+            cells.extend_from_slice(&world.arrays[&array].data[i * width..(i + 1) * width]);
+        }
+    }
+    let [x, y] = v.map(|n| usize::try_from(n).expect("tile"));
+    cells.push(u8::from(sims_vm::is_pool_tile(world, x, y)));
+    cells.push(u8::from(sims_vm::is_water_tile(world, x, y)));
+    cells
+}
+
+/// Locks tile `v` (`Arry 8` bit `0x20`).
+#[track_caller]
+fn lock(game: &mut Game, v: [i32; 2]) {
+    patch_world(game, |world| {
+        world.arrays.get_mut(&8).expect("Arry 8").data[cell(v)] |= sims_vm::FLAG_LOCKED;
+    });
+}
+
+/// Starts `game` hosting a co-op session alone on `mesh`, in Build Mode
+/// (the mode change goes through the session).
+#[track_caller]
+fn host_in_build_mode(game: &mut Game, mesh: &sims_net::MemoryMesh) {
+    game.coop_start_host_with_transport(
+        crate::coop::CoopTransport::memory(mesh.add_node("mem://build-bypass-host")),
+        sims_net::ManifestDigest([0x21; 32]),
+        crate::coop::CoopStartOptions {
+            player_name: "Host".into(),
+            prime_tick_on_start: false,
+            ..crate::coop::CoopStartOptions::default()
+        },
+    )
+    .expect("start host");
+    game.set_mode(Mode::Build);
+    for _ in 0..10 {
+        if game.mode() == Mode::Build {
+            break;
+        }
+        let _ = mesh.step_n(4);
+        game.coop_pump(true, true).expect("host pump");
+    }
+    assert_eq!(game.mode(), Mode::Build);
+}
+
+/// A screen point near where the camera draws lot point `fine` (level 1)
+/// that unprojects to exactly `fine`.
+#[track_caller]
+fn point_on(game: &Game, fine: [i32; 2]) -> [i32; 2] {
+    let at =
+        super::super::camera::lot_point(&game.view.camera, &game.lot_shape, [fine[0], fine[1], 1]);
+    let at = [at[0] + pick::ORIGIN_COLUMN, at[1]];
+    (-12..=12)
+        .flat_map(|dy| (-12..=12).map(move |dx| [at[0] + dx, at[1] + dy]))
+        .find(|&p| game.unproject_build_fine(p) == fine)
+        .unwrap_or_else(|| panic!("a screen point on lot point {fine:?}"))
+}
+
+/// The Build drag, as a press or a move leaves it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Drag {
+    /// No drag: the press was refused.
+    Refused,
+    /// A drag with no plan yet (the Wall press plans at the first move).
+    Started,
+    /// A drag whose plan is valid or not.
+    Planned(bool),
+}
+
+fn drag_state(game: &Game) -> Drag {
+    let valid = match &game.build_drag {
+        None => return Drag::Refused,
+        Some(BuildDrag::Wall { plan, .. }) => plan.as_ref().map(|p| p.valid),
+        Some(BuildDrag::Floor { plan, .. }) => plan.as_ref().map(|p| p.valid),
+        Some(BuildDrag::Pool { plan, .. }) => plan.as_ref().map(|p| p.valid),
+        Some(BuildDrag::Water { plan, .. }) => plan.as_ref().map(|p| p.valid),
+        Some(other) => panic!("not a wall or land drag: {other:?}"),
+    };
+    valid.map_or(Drag::Started, Drag::Planned)
+}
+
+/// A Build tool's drag over the locked tile.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Edit {
+    Wall,
+    Floor,
+    Pool,
+    Water,
+}
+
+impl Edit {
+    /// Selects the tool with the camera on `v`, and the drag's two lot
+    /// points: the other tools on tile `v` alone; a wall pressed three
+    /// quarters into tile `v`, so the press's own gate reads the locked
+    /// tile while its corner (`v + [1, 1]`, whose own tile is open) passes
+    /// the corner check, and dragged two tiles back along x, past `v`.
+    fn select(self, game: &mut Game, v: [i32; 2]) -> ([i32; 2], [i32; 2]) {
+        let tool = match self {
+            Edit::Wall => BuildTool::Wall,
+            Edit::Floor => BuildTool::Floor,
+            Edit::Pool | Edit::Water => BuildTool::Water,
+        };
+        let _ = build_at(game, tool, v.map(|n| n * 16 + 8));
+        game.hud.build_state.water_subtool = match self {
+            Edit::Water => WaterSubtool::Water,
+            _ => WaterSubtool::Pool,
+        };
+        match self {
+            Edit::Wall => (
+                v.map(|n| n * 16 + 12),
+                [(v[0] - 1) * 16 + 4, (v[1] + 1) * 16 + 4],
+            ),
+            _ => (v.map(|n| n * 16 + 8), v.map(|n| n * 16 + 8)),
+        }
+    }
+
+    /// The drag over the locked tile without the bypass: the Wall, Pool
+    /// and Water presses refuse it (`0x48af8b..0x48afc4`, and the
+    /// validators `0x48fa7b` and `0x498310`);
+    /// the Floor press starts a drag whose plan is refused (`0x488850`).
+    fn refused(self) -> [Drag; 2] {
+        match self {
+            Edit::Floor => [Drag::Planned(false); 2],
+            Edit::Wall | Edit::Pool | Edit::Water => [Drag::Refused; 2],
+        }
+    }
+
+    /// The drag with the bypass: planned (the Wall at its first move).
+    fn bypassed(self) -> [Drag; 2] {
+        match self {
+            Edit::Wall => [Drag::Started, Drag::Planned(true)],
+            Edit::Floor | Edit::Pool | Edit::Water => [Drag::Planned(true); 2],
+        }
+    }
+
+    /// Whether tile `v` is dug, for the Pool and Water tools.
+    fn dug(self, game: &Game, v: [i32; 2]) -> Option<bool> {
+        let world = game.lot.world();
+        let [x, y] = v.map(|n| usize::try_from(n).expect("tile"));
+        match self {
+            Edit::Pool => Some(sims_vm::is_pool_tile(world, x, y)),
+            Edit::Water => Some(sims_vm::is_water_tile(world, x, y)),
+            Edit::Wall | Edit::Floor => None,
+        }
+    }
+}
+
+/// Presses at `from` and moves to `to`: the drag after the press and
+/// after the move.
+fn press_and_move(game: &mut Game, from: [i32; 2], to: [i32; 2]) -> [Drag; 2] {
+    let press = point_on(game, from);
+    let end = point_on(game, to);
+    let _ = game.press_build(press);
+    let pressed = drag_state(game);
+    let _ = game.hover_build(end);
+    [pressed, drag_state(game)]
+}
+
+/// The Wall, Floor, Pool and Water tools refuse a drag over a locked tile
+/// (`0x496cd6`, `0x4886ed`, `0x48fbaf`, `0x498444`); with `move_objects`
+/// on, the lot's planners plan it and the release commits it; with a co-op
+/// session attached, the bypass is masked off and the drag is refused
+/// again, though the flag stays on. The Wall press's own gate
+/// (`0x48af8b..0x48afc4`) takes the same masked bypass.
+#[test]
+fn a_locked_tile_takes_the_masked_bypass_in_each_build_drag() {
+    for edit in [Edit::Wall, Edit::Floor, Edit::Pool, Edit::Water] {
+        let mut game = open_pack_drawn();
+        let v = raisable(&game);
+        lock(&mut game, v);
+        let (from, to) = edit.select(&mut game, v);
+        let release = point_on(&game, to);
+        later(&mut game, 1_000);
+
+        // Strict: refused, and the release commits nothing.
+        let funds = game.lot.world().budget.funds;
+        let before = ground(&game, v);
+        assert_eq!(
+            press_and_move(&mut game, from, to),
+            edit.refused(),
+            "{edit:?}: strict"
+        );
+        let _ = game.release_build(release);
+        assert_eq!(game.lot.world().budget.funds, funds, "{edit:?}: strict");
+        assert_eq!(ground(&game, v), before, "{edit:?}: strict");
+
+        // The bypass: planned and committed.
+        game.lot.set_move_objects(true);
+        later(&mut game, 1_000);
+        assert_eq!(
+            press_and_move(&mut game, from, to),
+            edit.bypassed(),
+            "{edit:?}: bypassed"
+        );
+        let _ = game.release_build(release);
+        assert!(
+            game.lot.world().budget.funds < funds,
+            "{edit:?}: the bypassed edit is bought"
+        );
+        assert_ne!(ground(&game, v), before, "{edit:?}: bypassed");
+        assert_ne!(edit.dug(&game, v), Some(false), "{edit:?}: bypassed");
+
+        // Co-op masks the bypass off: the same drag on a fresh lot is
+        // refused at the press and as it moves.
+        let mut game = open_pack_drawn();
+        lock(&mut game, v);
+        let mesh = sims_net::MemoryMesh::new(2_121);
+        host_in_build_mode(&mut game, &mesh);
+        game.lot.set_move_objects(true);
+        assert!(game.lot.move_objects() && !game.lot.placement_bypass());
+        let _ = edit.select(&mut game, v);
+        later(&mut game, 1_000);
+        assert_eq!(
+            press_and_move(&mut game, from, to),
+            edit.refused(),
+            "{edit:?}: co-op"
+        );
+    }
+}
+
+/// The installed family lot (the one `sims-vm`'s wall sale tests use),
+/// at 800 by 600, or None without an install.
+fn installed_lot() -> Option<Game> {
+    let install = std::env::var_os("SIMS_INSTALL").map(PathBuf::from)?;
+    let mut game = Game::open(&Options {
+        house: goth_house(&install),
+        install,
+        answers: vec![3],
+        play: false,
+        frames: Frames::default(),
+    })
+    .expect("the installed family lot");
+    game.resize([800, 600]);
+    Some(game)
+}
+
+/// The installed family lot in Build Mode with the Wall tool, the view in rotation
+/// 0, and windows 72 and 73 undeletable (their deletable flag, object
+/// data 43 bit 3, cleared), or None without an install.
+fn installed_lot_with_undeletable_windows(coop: Option<&sims_net::MemoryMesh>) -> Option<Game> {
+    let mut game = installed_lot()?;
+    patch_world(&mut game, |world| {
+        for id in [72, 73] {
+            world.objects.get_mut(&id).expect("window").data[43] &= !0x0008;
+        }
+    });
+    match coop {
+        Some(mesh) => host_in_build_mode(&mut game, mesh),
+        None => game.set_mode(Mode::Build),
+    }
+    game.view.camera.rotation = 0;
+    game.lot.set_view_rotation(0);
+    let _ = build_at(&mut game, BuildTool::Wall, [26 * 16, 21 * 16 + 8]);
+    game.render();
+    Some(game)
+}
+
+/// A wall demolition across an undeletable window (`0x495128` →
+/// `CanDelete`, which passes under the bypass at `0x43544c`): refused
+/// strictly, demolished and the window sold with `move_objects` on, and
+/// refused again with a co-op session attached.
+#[test]
+fn the_wall_tool_demolishes_an_undeletable_window_only_under_the_bypass() {
+    let Some(mut game) = installed_lot_with_undeletable_windows(None) else {
+        return;
+    };
+    // Corners [26, 21] and [26, 22], a quarter tile in on the open side.
+    let (from, to) = ([26 * 16 + 4, 21 * 16 + 4], [26 * 16 + 4, 22 * 16 + 4]);
+    let release = point_on(&game, to);
+    game.set_ctrl(true);
+    later(&mut game, 1_000);
+    let funds = game.lot.world().budget.funds;
+    // The wall between tiles [25, 21] and [26, 21]: tile [26, 21]'s west
+    // segment. Selling the window alone also changes the wall's cells
+    // (its style goes back to plain), so read the segment itself.
+    let standing = |game: &Game| {
+        let world = game.lot.world();
+        let cell = sims_sim::load::ExpandedWall::get(
+            &world.arrays[&sims_sim::load::WALLS[0]].data,
+            usize::try_from(world.size).expect("size"),
+            26,
+            21,
+        );
+        cell.segments & sims_vm::WALL_WEST != 0
+    };
+    assert!(standing(&game), "a wall to demolish");
+    assert_eq!(
+        press_and_move(&mut game, from, to),
+        [Drag::Started, Drag::Planned(false)],
+        "strict"
+    );
+    let _ = game.release_build(release);
+    assert!(on_the_lot(&game, 72), "the window stays");
+    assert!(standing(&game), "the wall stays");
+    assert_eq!(game.lot.world().budget.funds, funds);
+
+    game.lot.set_move_objects(true);
+    later(&mut game, 1_000);
+    assert_eq!(
+        press_and_move(&mut game, from, to),
+        [Drag::Started, Drag::Planned(true)],
+        "bypassed"
+    );
+    let _ = game.release_build(release);
+    assert!(!on_the_lot(&game, 72), "the bypass sells window 72");
+    assert!(!standing(&game), "and demolishes the wall");
+    assert!(game.lot.world().budget.funds > funds, "with its refund");
+
+    let mesh = sims_net::MemoryMesh::new(2_122);
+    let mut game = installed_lot_with_undeletable_windows(Some(&mesh)).expect("the install");
+    game.lot.set_move_objects(true);
+    game.set_ctrl(true);
+    later(&mut game, 1_000);
+    assert_eq!(
+        press_and_move(&mut game, from, to),
+        [Drag::Started, Drag::Planned(false)],
+        "co-op masks the bypass"
+    );
+}
+
+/// The master build type of the object definition for `guid`.
+fn master_build_type(game: &Game, guid: u32) -> Option<i16> {
+    let object = game
+        .lot
+        .catalog()
+        .object(game.lot.world().characters.definition(guid))?;
+    let words = game
+        .lot
+        .program()
+        .master_definition(object.resource, object.chunk)
+        .ok()
+        .flatten()?;
+    Some(words[BUILD_MODE_TYPE])
+}
+
+/// The object at the head of tile `v`'s ground list.
+fn head(world: &sims_sim::World, v: [i32; 2]) -> u16 {
+    let at = cell(v) * 2;
+    let grid = &world.arrays[&OBJECT_GRID].data;
+    u16::from_le_bytes([grid[at], grid[at + 1]])
+}
+
+/// A two-tile pool at `v` and `v + [1, 0]`, dug by the lot, with an
+/// ordinary object (master build type 0) moved onto tile `v` under
+/// `move_objects` (the dig itself refuses any object); the object and `v`.
+/// `move_objects` is left as it was.
+#[track_caller]
+fn pool_under_an_ordinary_object(game: &mut Game) -> (u16, [i32; 2]) {
+    let prices = game.hud.tool_prices(&game.assets);
+    let size = i32::from(game.lot.world().size);
+    let v = (3..size - 4)
+        .flat_map(|x| (3..size - 4).map(move |y| [x, y]))
+        .find(|&v| {
+            let plan = game
+                .lot
+                .plan_pool_edit(v, [v[0] + 1, v[1]], PoolMode::Dig, &prices);
+            plan.valid && plan.affordable
+        })
+        .expect("two tiles a pool can be dug on");
+    let dig = game
+        .lot
+        .plan_pool_edit(v, [v[0] + 1, v[1]], PoolMode::Dig, &prices);
+    assert!(game.lot.build_commit_pool(&dig).expect("dig"), "the dig");
+    let ordinary: Vec<u16> = game
+        .lot
+        .world()
+        .objects
+        .values()
+        .filter(|o| o.person.is_none() && o.multipart.is_none() && o.position[0] >= 0)
+        .filter(|o| master_build_type(game, o.guid) == Some(0))
+        .map(|o| o.id)
+        .collect();
+    let bypass = game.lot.move_objects();
+    game.lot.set_move_objects(true);
+    let id = ordinary
+        .into_iter()
+        .find(|&id| {
+            let Ok(Some(mut cursor)) = game.lot.buy_pick_up(id) else {
+                return false;
+            };
+            let moved = game
+                .lot
+                .buy_move(&mut cursor, v.map(|n| n * 16 + 8), 1)
+                .is_ok()
+                && game.lot.buy_put_if_fits(&mut cursor, 1) == Ok(true)
+                && game.lot.buy_commit(&cursor).is_ok();
+            if !moved {
+                game.lot.buy_cancel(&cursor).expect("cancel");
+                return false;
+            }
+            if head(game.lot.world(), v) == id {
+                return true;
+            }
+            // Bought somewhere else: take the move back.
+            assert!(game.lot.undo().expect("undo"), "undo the move");
+            false
+        })
+        .expect("an ordinary object moved onto the pool");
+    game.lot.set_move_objects(bypass);
+    (id, v)
+}
+
+/// Whether tiles `v` and `v + [1, 0]` are pool.
+fn pooled(game: &Game, v: [i32; 2]) -> [bool; 2] {
+    let [x, y] = v.map(|n| usize::try_from(n).expect("tile"));
+    let world = game.lot.world();
+    [
+        sims_vm::is_pool_tile(world, x, y),
+        sims_vm::is_pool_tile(world, x + 1, y),
+    ]
+}
+
+/// The Pool tool removes a pool around an ordinary object (`0x4900a6`
+/// walks the tile's objects, `0x4900c4` refuses only a master of build
+/// type 7), which the free planner, without the definitions, refuses.
+/// `move_objects` is off.
+/// The object stays; Undo puts the pool back under it (`0x48f304`) and
+/// Redo takes it away again.
+#[test]
+fn the_pool_tool_removes_a_pool_around_an_ordinary_object_and_undoes_it() {
+    let mut game = open_pack_drawn();
+    let (id, v) = pool_under_an_ordinary_object(&mut game);
+    let next = [v[0] + 1, v[1]];
+    let prices = game.hud.tool_prices(&game.assets);
+    assert_eq!(pooled(&game, v), [true; 2]);
+    assert!(
+        !sims_vm::plan_pool_edit(game.lot.world(), v, next, PoolMode::Demolish, &prices).valid,
+        "the free planner refuses any object on a pool tile"
+    );
+
+    let _ = build_at(&mut game, BuildTool::Water, v.map(|n| n * 16 + 8));
+    game.hud.build_state.water_subtool = WaterSubtool::Pool;
+    game.set_ctrl(true);
+    later(&mut game, 1_000);
+    let (from, to) = (v.map(|n| n * 16 + 8), next.map(|n| n * 16 + 8));
+    let release = point_on(&game, to);
+    let funds = game.lot.world().budget.funds;
+    assert_eq!(
+        press_and_move(&mut game, from, to),
+        [Drag::Planned(true); 2]
+    );
+    let _ = game.release_build(release);
+    assert_eq!(pooled(&game, v), [false; 2], "removed");
+    assert!(game.lot.world().budget.funds > funds, "refunded");
+    assert_eq!(head(game.lot.world(), v), id, "the object stays on v");
+
+    game.set_ctrl(false);
+    assert!(game.undo_buy(), "Undo");
+    assert_eq!(pooled(&game, v), [true; 2], "the pool is back");
+    assert_eq!(head(game.lot.world(), v), id, "under the object");
+    assert_eq!(game.lot.world().budget.funds, funds);
+    assert!(game.redo_buy(), "Redo");
+    assert_eq!(pooled(&game, v), [false; 2], "removed again");
+    assert_eq!(head(game.lot.world(), v), id);
+}
+
+/// The Pool tool refuses a removal with a pool fixture (master build
+/// type 7: ladders, boards and slides) on a tile of the drag
+/// (`0x4900c4..0x4900cc`, `0x2d`), under the bypass too; the same
+/// object with an ordinary definition does not refuse. On the installed
+/// family lot, whose catalog has the fixtures.
+#[test]
+fn the_pool_tool_refuses_a_removal_around_a_pool_fixture() {
+    let Some(mut game) = installed_lot() else {
+        return;
+    };
+    game.set_mode(Mode::Build);
+    let (id, v) = pool_under_an_ordinary_object(&mut game);
+    let next = [v[0] + 1, v[1]];
+    let prices = game.hud.tool_prices(&game.assets);
+    assert!(
+        game.lot
+            .plan_pool_edit(v, next, PoolMode::Demolish, &prices)
+            .valid,
+        "an ordinary object does not refuse"
+    );
+    let fixture = game
+        .lot
+        .catalog()
+        .objects
+        .iter()
+        .map(|o| o.guid)
+        .find(|&guid| master_build_type(&game, guid) == Some(7))
+        .expect("a pool fixture in the catalog");
+    patch_world(&mut game, |world| {
+        world.objects.get_mut(&id).expect("the object").guid = fixture;
+    });
+    game.lot.set_move_objects(true);
+
+    let _ = build_at(&mut game, BuildTool::Water, v.map(|n| n * 16 + 8));
+    game.hud.build_state.water_subtool = WaterSubtool::Pool;
+    game.set_ctrl(true);
+    later(&mut game, 1_000);
+    let (from, to) = (v.map(|n| n * 16 + 8), next.map(|n| n * 16 + 8));
+    let release = point_on(&game, to);
+    let funds = game.lot.world().budget.funds;
+    // The removal's check refuses without a sound (`0x48fe8b`); its plan
+    // stays refused as the drag moves, and the release removes nothing.
+    assert_eq!(
+        press_and_move(&mut game, from, to),
+        [Drag::Planned(false); 2]
+    );
+    let _ = game.release_build(release);
+    assert_eq!(pooled(&game, v), [true; 2], "the pool stays");
+    assert_eq!(game.lot.world().budget.funds, funds);
+}

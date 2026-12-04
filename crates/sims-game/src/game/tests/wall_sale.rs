@@ -23,7 +23,7 @@ fn goths() -> Option<Game> {
     Some(game)
 }
 
-fn on_the_lot(game: &Game, id: u16) -> bool {
+pub(super) fn on_the_lot(game: &Game, id: u16) -> bool {
     game.lot
         .world()
         .objects

@@ -4,6 +4,7 @@ use super::*;
 
 use sims_vm::{Fault, Location, Trap};
 
+mod build_bypass;
 mod buy_subcategory_selection;
 mod camera_and_errors;
 mod coop_build;
