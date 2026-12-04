@@ -458,6 +458,8 @@ impl Game {
             open_pack_save_slot: None,
         };
         game.sync_view();
+        // The house load sets the camera zoom forced (`0x4a8610`).
+        game.sync_zoom_global();
         if edit_mode && game.stopped.is_none() {
             // `0x4f1bd9..0x4f1be5`, `0x4f1ff2 -> 0x445e2e`, `0x4f2510..0x4f2520`,
             // `0x46d8c9`: unoccupied edit-mode lots clear stale `Load`-time
@@ -801,6 +803,8 @@ impl Game {
             open_pack_save_slot: None,
         };
         game.sync_view();
+        // The house load sets the camera zoom forced (`0x4a8610`).
+        game.sync_zoom_global();
         if edit_mode && game.stopped.is_none() {
             if !has_family {
                 game.lot.clear_load_emergencies();
@@ -1114,6 +1118,8 @@ impl Game {
             open_pack_save_slot: None,
         };
         game.sync_view();
+        // The house load sets the camera zoom forced (`0x4a8610`).
+        game.sync_zoom_global();
         if edit_mode && game.stopped.is_none() {
             if !has_family {
                 game.lot.clear_load_emergencies();
@@ -1369,6 +1375,8 @@ impl Game {
             open_pack_save_slot: Some(staged.save_slot),
         };
         game.sync_view();
+        // The house load sets the camera zoom forced (`0x4a8610`).
+        game.sync_zoom_global();
         Ok(game)
     }
 

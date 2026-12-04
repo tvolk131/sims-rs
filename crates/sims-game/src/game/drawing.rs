@@ -837,6 +837,12 @@ impl Game {
             selected_override,
             &mut self.canvas,
         );
+        // The queue just read gives its new icons their tooltips, once
+        // (`0x4d2cfd` -> `0x4caaa3`, the label getter `0x41f167`).
+        let (lot, assets) = (&self.lot, &self.assets);
+        self.hud.sync_queue_tooltips(lot.world(), |action| {
+            crate::menu::action_label(lot, assets, action)
+        });
         self.ui_animating_prev = self.hud.is_ui_animating(self.clock_us);
         self.draw_tutorial_marker();
         self.draw_build_cost_label();
@@ -1014,6 +1020,46 @@ impl Game {
         }
         self.lot.set_view_rotation(self.view.camera.rotation);
         self.sync_view_centre();
+    }
+
+    /// Passes the camera's zoom into simulator global 2
+    /// ([`Lot::set_zoom_global`]): 1 for far, 2 for medium and 3 for near
+    /// ([`sims_render::Zoom::level`], the original's `[0x6f00d8]`, whose
+    /// tiles are `16 << zoom` wide). The original's zoom setter `0x4a7b92`
+    /// signals it (`0xf9`, `0x4a7db0` → `0x46d2e9`) when the zoom changes,
+    /// and the house load calls the setter forced (`0x4a8610`), so global 2
+    /// is written at every load even when the zoom is the same. Callers do
+    /// the same: `Game::move_camera` after a zoom that changed, each
+    /// house opening and [`Game::restore`]. A caller that sets
+    /// `view.camera` itself calls it after, as a load would.
+    ///
+    /// In co-op the global does not follow the camera: each player has a
+    /// camera but the simulation has one global, and a local zoom must not
+    /// change the shared world (no command carries it). A session starts
+    /// with it at 1 (`Game::zoom_global_for_coop`), and when the session
+    /// ends or fails to start the global follows the camera again.
+    pub fn sync_zoom_global(&mut self) {
+        if self.coop.is_active_or_starting() {
+            return;
+        }
+        self.lot
+            .set_zoom_global(self.view.camera.zoom.level() as i16);
+    }
+
+    /// Sets global 2 to 1, the far zoom every house opens at and so the
+    /// value each house opening writes, before a co-op session starts. A
+    /// peer that joins at tick zero takes no snapshot and runs its own
+    /// world, so the global cannot be the host's or the peer's camera zoom:
+    /// both start from the value a freshly opened lot has.
+    ///
+    /// A start refused because a session is already running or starting
+    /// writes nothing: that session's world is shared.
+    pub(super) fn zoom_global_for_coop(&mut self) {
+        if self.coop.is_active_or_starting() {
+            return;
+        }
+        self.lot
+            .set_zoom_global(sims_render::Zoom::Far.level() as i16);
     }
 }
 

@@ -691,6 +691,34 @@ impl Hud {
         &self.queue_slide
     }
 
+    /// Brings the queue icons' tooltips up to date with the queue last
+    /// drawn, as the queue builder does each time it runs in Live Mode
+    /// (`0x4d28df`): a new icon takes `label` of its action (`0x4caaa3`),
+    /// an icon that stays keeps the tooltip it was made with, and a gone
+    /// icon's goes. Outside Live Mode the builder does not run
+    /// (`0x4d2903`) and nothing changes.
+    pub fn sync_queue_tooltips(
+        &mut self,
+        world: &World,
+        label: impl FnMut(&sims_formats::saved_objects::Interaction) -> String,
+    ) {
+        if self.controls.mode == Mode::Live {
+            self.queue_tooltips.sync(world, &self.queue, label);
+        }
+    }
+
+    /// Drops every queue icon's tooltip, as when the icons are made anew for
+    /// another world (a co-op snapshot restore).
+    pub(crate) fn forget_queue_tooltips(&mut self) {
+        self.queue_tooltips = QueueTooltips::new();
+    }
+
+    /// The tooltip of the queue icon of action `uid` (`0x5ddabc`), if one
+    /// was set.
+    pub fn queue_tooltip(&self, uid: i32) -> Option<&str> {
+        self.queue_tooltips.tooltip(uid)
+    }
+
     pub(super) fn start_dialog_fade(&mut self) {
         // `0x439f5a`, `0x4f6a09`, `0x4f6b2a`: `GetInterfaceEffects()` off
         // skips `Fade(1, 0, 0)` and calls `Show` immediately at full opacity.
