@@ -631,3 +631,118 @@ fn the_speed_buttons_sounds_play() {
         assert!(mixer.new_faults().is_empty(), "{name}");
     }
 }
+
+/// The interface sounds the lot panels now play (the 1.91 sound audit's
+/// L2–L7) are the install's, each from the interface (object −4,
+/// `0x57a54c`).
+#[test]
+fn the_panels_interface_sounds_play() {
+    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
+        eprintln!("SIMS_INSTALL is not set; skipping the sound test");
+        return;
+    };
+    use sims_game::hud;
+    let interface = i32::from(hud::INTERFACE) as u32;
+    for name in [
+        hud::CLICK,
+        hud::ERROR,
+        hud::WHOOSH,
+        hud::QUEUED,
+        hud::PIE_APPEAR,
+        hud::PIE_HIGHLIGHT,
+        hud::PIE_SELECT,
+    ] {
+        let mut mixer = Mixer::open(std::path::Path::new(&root)).expect("the sound files");
+        mixer.input(Input::Hour(12));
+        mixer.input(Input::Speed(sims_sim::speed::NORMAL));
+        mixer.input(Input::Events(vec![SoundEvent::Play {
+            object: interface,
+            name: name.into(),
+        }]));
+        let frames = mixer.render(RATE as usize / 4);
+        assert!(frames.iter().any(|&s| s != 0), "{name} is silent");
+        assert!(mixer.new_faults().is_empty(), "{name}");
+    }
+}
+
+/// L7: the Buy catalog's popup card whooshes when it is put up
+/// (`0x5083e3`), and not when it only changes its item (`+0x38` true,
+/// `0x5083b3`): here, when another item is chosen while it is up.
+#[test]
+fn the_buy_popup_whooshes_when_it_comes_up() {
+    let Some(root) = crate::common::install_root() else {
+        eprintln!("SIMS_INSTALL is not set; skipping the sound test");
+        return;
+    };
+    let mut game =
+        sims_game::Game::open(&crate::common::goth_options(root)).expect("the Goth house");
+    game.resize([800, 600]);
+    game.set_mode(sims_ui::command::Mode::Buy);
+    game.render();
+    let centre = |r: sims_ui::frame::Rect| [r.x + r.width / 2, r.y + r.height / 2];
+    let click = |game: &mut sims_game::Game, at: [i32; 2]| {
+        let _ = game.take_sounds();
+        game.press(at);
+        game.release(at);
+        game.render();
+        game.take_sounds()
+            .into_iter()
+            .filter(|s| matches!(s, sims_vm::SoundEvent::Play { name, .. } if name == sims_game::hud::WHOOSH))
+            .count()
+    };
+    let category = centre(game.buy_layout().widgets[0].rect);
+    assert_eq!(click(&mut game, category), 0, "a category is not the popup");
+    assert!(game.buy_layout().popup.is_none());
+    let slots: Vec<[i32; 2]> = game
+        .buy_layout()
+        .widgets
+        .iter()
+        .filter(|w| matches!(w.kind, sims_ui::buy::BuyWidgetKind::Slot { .. }))
+        .map(|w| centre(w.rect))
+        .collect();
+    assert!(slots.len() >= 2, "two items in the first category");
+    assert_eq!(click(&mut game, slots[0]), 1, "the popup comes up");
+    assert!(game.buy_layout().popup.is_some());
+    assert_eq!(click(&mut game, slots[1]), 0, "the popup changes its item");
+    assert!(game.buy_layout().popup.is_some());
+    // Once a frame is drawn without the card, it comes up anew.
+    game.set_mode(sims_ui::command::Mode::Live);
+    game.render();
+    game.set_mode(sims_ui::command::Mode::Buy);
+    game.render();
+    assert!(game.buy_layout().popup.is_none());
+    assert_eq!(click(&mut game, category), 0);
+    assert_eq!(click(&mut game, slots[0]), 1, "the popup comes up again");
+    // Presses with no frame between them: the card a press laid out is up
+    // for the next, so swapping its item is silent.
+    let whooshes = |game: &mut sims_game::Game| {
+        game.take_sounds()
+            .into_iter()
+            .filter(|s| matches!(s, sims_vm::SoundEvent::Play { name, .. } if name == sims_game::hud::WHOOSH))
+            .count()
+    };
+    let press = |game: &mut sims_game::Game, at: [i32; 2]| {
+        game.press(at);
+        game.release(at);
+    };
+    game.set_mode(sims_ui::command::Mode::Live);
+    game.render();
+    game.set_mode(sims_ui::command::Mode::Buy);
+    game.render();
+    let _ = game.take_sounds();
+    press(&mut game, category);
+    press(&mut game, slots[0]);
+    press(&mut game, slots[1]);
+    press(&mut game, slots[0]);
+    game.render();
+    assert_eq!(whooshes(&mut game), 1, "one card came up");
+    // Leaving Buy Mode puts the card down even with no frame drawn: it
+    // comes up anew on the way back.
+    game.set_mode(sims_ui::command::Mode::Live);
+    game.set_mode(sims_ui::command::Mode::Buy);
+    let _ = game.take_sounds();
+    press(&mut game, category);
+    press(&mut game, slots[0]);
+    game.render();
+    assert_eq!(whooshes(&mut game), 1, "the card comes up anew");
+}

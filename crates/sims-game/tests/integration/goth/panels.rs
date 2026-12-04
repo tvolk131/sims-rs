@@ -69,7 +69,11 @@ fn the_house_button_opens_the_house_panel_on_the_goths_lot() {
         .rect;
     game.take_sounds();
     game.press([button.x + button.width / 2, button.y + button.height / 2]);
-    assert!(game.take_sounds().is_empty());
+    // The enabled button clicks at the press (`0x5e44a8`).
+    assert!(matches!(
+        &game.take_sounds()[..],
+        [SoundEvent::Play { name, .. }] if name == sims_game::hud::CLICK
+    ));
     game.render();
     assert!(house(&game));
     assert_eq!(game.caught(), 0, "{:?}", game.errors());
@@ -83,7 +87,7 @@ fn the_house_button_opens_the_house_panel_on_the_goths_lot() {
 /// whooshes once (0x50fb7f).
 #[test]
 fn the_house_button_is_checked_at_the_press() {
-    use sims_game::hud::{ERROR, Hud, INTERFACE, WHOOSH};
+    use sims_game::hud::{CLICK, ERROR, Hud, INTERFACE, WHOOSH};
     use sims_game::pace::Pace;
     use sims_ui::balloon::Help;
     use sims_ui::command::{Command, Panel};
@@ -136,13 +140,15 @@ fn the_house_button_is_checked_at_the_press() {
         .rect;
     let centre = [button.x + button.width / 2, button.y + button.height / 2];
     // Drawn with Mortimer selected; nobody is by the press.
+    // The enabled button clicks at the press (`0x5e44a8`), then the
+    // refusal errors (`0x51be1a`).
     let refused = Some(Command::Refused { error: true });
     assert_eq!(hud.press(centre, &nobody, true), refused);
-    assert_eq!(hud.take_sounds(), [sound(ERROR)]);
+    assert_eq!(hud.take_sounds(), [sound(CLICK), sound(ERROR)]);
     assert_eq!(hud.controls.panel, Some(Panel::Needs));
     // Selected, on a lot that is not residential.
     assert_eq!(hud.press(centre, &selected, false), refused);
-    assert_eq!(hud.take_sounds(), [sound(ERROR)]);
+    assert_eq!(hud.take_sounds(), [sound(CLICK), sound(ERROR)]);
     assert_eq!(hud.controls.panel, Some(Panel::Needs));
 
     // A balloon open when the selection goes closes at the next frame,
@@ -153,13 +159,14 @@ fn the_house_button_is_checked_at_the_press() {
     assert_eq!((hud.controls.panel, hud.controls.help), (None, None));
     assert!(draw(&mut hud, &nobody).is_empty());
     // Drawn with nobody selected; Mortimer is by the press, on the
-    // residential Goth lot, so the house panel opens, silently.
+    // residential Goth lot, so the house panel opens, with the button's
+    // click alone.
     assert!(lot.residential());
     assert_eq!(
         hud.press(centre, &selected, lot.residential()),
         Some(Command::OpenPanel(Panel::House))
     );
-    assert!(hud.take_sounds().is_empty());
+    assert_eq!(hud.take_sounds(), [sound(CLICK)]);
     assert_eq!(hud.controls.panel, Some(Panel::House));
     assert!(draw(&mut hud, &selected).is_empty());
     assert!(

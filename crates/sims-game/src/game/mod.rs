@@ -383,6 +383,21 @@ pub struct Game {
     /// Saved Live-mode control panel expanded state (`0x4cea5d`), restored
     /// when returning from Buy/Build/Options back to Live Mode.
     live_panel_expanded: bool,
+    /// When a refused pie pick last played `UI_error`, in interface-clock
+    /// milliseconds (`0x492a72`'s `+4`, starting at 0).
+    pick_error_ms: u64,
+    /// Whether the Buy catalog's popup card is up: laid out since the
+    /// mode was last entered, and shown by the last frame if one was
+    /// drawn since. A press that swaps the selected item, dropping and
+    /// laying out the card again, plays no second `UI_whoosh`, however
+    /// many presses come between frames ([`Game::layout_buy`]). A mode
+    /// change or a load puts it down.
+    buy_popup_up: bool,
+    /// The co-op modes presses asked for from a collapsed panel, still in
+    /// flight: the first the session takes expands the panel with a
+    /// whoosh (`0x4cfc75(0, 0)`), and the session taking any mode clears
+    /// them ([`Game::set_mode_expanding`]).
+    coop_expand_whoosh: Vec<Mode>,
     /// Whether Shift is currently held (`VK_SHIFT`, `0x4864f9`), which rearms
     /// any Buy Mode item for repeat purchase on placement (`0x48680f`), and
     /// switches Build Mode Wall/Floor/Wallpaper tools to Room-Box / Room-Fill.

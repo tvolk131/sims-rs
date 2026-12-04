@@ -22,8 +22,27 @@ pub const ERROR: &str = "UI_error";
 /// A press on a portrait (0x4cfa51).
 pub const CLICK: &str = "UI_click";
 
-/// A help balloon opening or closing (0x50fa95, 0x50fb7f).
+/// A help balloon opening or closing (0x50fa95, 0x50fb7f), the panel
+/// expanding (`0x4cfca6`) or a catalog popup going up (`0x5083e3`).
 pub const WHOOSH: &str = "UI_whoosh";
+
+/// A pie pick the simulation took (`0x4d2cf5`, from `0x48de12`), and a new
+/// icon in the action queue (`0x4d2d9c`, from `0x4d2aae`).
+pub const QUEUED: &str = "UI_queued";
+
+/// The pie menu's own sounds, gated by its `+0x17c` (1 from `0x5ea380`):
+/// the menu shows (`0x5eba1b`, vtable `+0x254`).
+pub const PIE_APPEAR: &str = sims_ui::pie::SOUNDS[0];
+
+/// The highlighted entry changes to another entry (`0x5eb598`).
+pub const PIE_HIGHLIGHT: &str = sims_ui::pie::SOUNDS[1];
+
+/// A press on the menu while an entry is highlighted (`0x5eb426`).
+pub const PIE_SELECT: &str = sims_ui::pie::SOUNDS[2];
+
+/// How long a limited interface sound keeps from playing again after it
+/// played (`0x492a72`: `[0x6e54e0] > last + 0x190`).
+pub const LIMIT_MS: u64 = 400;
 
 /// Selling an object with nonzero refund (`0x487e18` → `0x492ad4`).
 pub const MONEYBACK: &str = "UI_moneyback";
@@ -264,6 +283,9 @@ pub struct Hud {
     pub(super) band: Option<Rect>,
     /// The selected Sim's actions, as last drawn.
     pub(super) queue: Queue,
+    /// The action numbers whose icons the queue showed when it was last
+    /// drawn, in Live Mode: the icons `UI_queued` has played for.
+    pub(super) queue_shown: std::collections::BTreeSet<i32>,
     /// The actions whose icons were pressed while they show.
     pub(super) pressed: Pressed,
     /// 500 ms action-queue icon slide-in & slot-shift animator (`cWinActionQueueIcon`).

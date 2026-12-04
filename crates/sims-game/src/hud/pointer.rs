@@ -287,7 +287,7 @@ impl Hud {
         } else {
             false
         };
-        let hovered_changed = (
+        let after = (
             hud::hovered(&self.items, self.controls.pointer),
             hud::lit_relation(&self.items, self.controls.pointer),
             button(self.controls.pointer),
@@ -295,8 +295,16 @@ impl Hud {
             buy_widget(self.controls.pointer),
             build_widget(self.controls.pointer),
             over_saves(self.controls.pointer),
-        ) != before
-            || camera_hover_changed;
+        );
+        // `0x5eb52b..0x5eb598`: a move that changes the menu's highlighted
+        // slot (`+0xd4`) to one of its slots plays the highlight sound;
+        // moving off every slot plays nothing.
+        if let Some((_, Some(_))) = after.3
+            && after.3 != before.3
+        {
+            self.play(PIE_HIGHLIGHT);
+        }
+        let hovered_changed = after != before || camera_hover_changed;
         let dismissed_live = self.hover_portraits(point);
         // `0x517957..0x5179cd`: Options help balloons also dismiss when the
         // pointer leaves the Options panel (`cWinOptions`).
@@ -745,8 +753,8 @@ impl Hud {
         // A press on an open pie menu only marks the button held
         // (0x5eb3d1 with +0x170 clear); choosing happens on release
         // (`Hud::release_menu`, 0x5eb433).
-        if let Some(menu) = &mut self.menu {
-            menu.press();
+        if self.menu.is_some() {
+            self.press_menu(point);
             return None;
         }
         // The status band is drawn over everything else on the lot,
@@ -813,20 +821,29 @@ impl Hud {
         if let Some((channel, _)) = hud::slider_at(&self.items, point) {
             self.dragging_slider = Some(channel);
         }
+        // What the button itself sounds at the press (`0x5e4478`), before
+        // what it asks for is carried out.
+        let mut sound = pressed_item(&self.items, point).and_then(button_sound);
         let command = match hud::press(&self.items, point) {
             Some(command) => command,
             None => {
                 // If Interests/Gifts was laid out disabled (e.g. while a pet
                 // was selected) and selection switched to a human before
-                // redraw, the press still opens the panel (0x51c5a6).
+                // redraw, the press still opens the panel (0x51c5a6): the
+                // button is enabled again by then, so it clicks.
                 if let Some(panel) = hud::disabled_panel(&self.items, point) {
                     let snapshot = Snapshot::read(world, self.members(world));
                     if Selected::of(&snapshot) == Selected::Human {
+                        sound = Some(ButtonSound::Click);
                         Command::OpenPanel(panel)
                     } else {
+                        self.play_button_sound(sound);
                         return None;
                     }
                 } else {
+                    // A disabled button errors (`0x5e4484`) and hands the
+                    // press on to its parent, which does nothing with it.
+                    self.play_button_sound(sound);
                     // A balloon takes no press ([`Hud::covers`]): one
                     // drawn over the panel outside the subpanel is dismissed
                     // as the panel there is.
@@ -840,6 +857,7 @@ impl Hud {
         self.pressed_relation_sign = None;
         let mut help_snapshot = None;
         let mut pressed_relation = None;
+        let mut own_mode = false;
         let command = match command {
             Command::OpenPanel(_) => {
                 let snapshot = Snapshot::read(world, self.members(world));
@@ -870,13 +888,15 @@ impl Hud {
             }
             // A mode button laid out before its mode was locked (a lot
             // opened for editing, or a visit, since the last redraw) acts
-            // as the disabled button it now is: nothing, and no sound.
-            // The Buy and Build buttons' own presses come from their
-            // panels above only while that mode is current.
+            // as the disabled button it now is: it plays `UI_error`
+            // (`0x5e4484`) and does nothing else. The Buy and Build
+            // buttons' own presses come from their panels above only while
+            // that mode is current.
             Command::SetMode(mode)
                 if !mode_enabled(mode, world, residential)
                     || (self.emergency_override && matches!(mode, Mode::Buy | Mode::Build)) =>
             {
+                self.play(ERROR);
                 return None;
             }
             Command::TogglePanel | Command::BuyToggleSort
@@ -884,10 +904,30 @@ impl Hud {
                     || (self.emergency_override
                         && matches!(self.controls.mode, Mode::Buy | Mode::Build)) =>
             {
+                self.play(ERROR);
                 return None;
             }
+            // Only the Live button toggles the panel in its own mode
+            // (`0x53a43a..0x53a463`). The Build and Options buttons
+            // (`0x53a4f4..0x53a566`) expand a collapsed panel and then set
+            // their mode (`0x4cea5d`), which returns at once for the
+            // current mode: on an expanded panel they only click. The
+            // command still reaches the game, which in co-op submits the
+            // mode again so the press outlasts a pending switch away.
+            Command::TogglePanel if self.controls.mode != Mode::Live && self.controls.expanded => {
+                own_mode = true;
+                command
+            }
+            // In Camera Mode the mode is no longer Live (`0x416920` is 4),
+            // so the Live button enters Live Mode, closing the strip, and
+            // leaves the panel as it is.
+            Command::TogglePanel if self.camera_strip_open => Command::SetMode(Mode::Live),
             other => other,
         };
+        // The enabled button clicks at the press (`0x5e44a8`), whatever its
+        // parent then makes of it: a refused panel press clicks too, and a
+        // refused House press then errors (`0x51be1a`).
+        self.play_button_sound(sound);
         if command == (Command::Refused { error: true }) {
             self.play(ERROR);
         }
@@ -900,15 +940,18 @@ impl Hud {
             self.controls.pressed_options_action = Some(action);
             return None;
         }
-        if matches!(
-            command,
-            Command::OpenOptionsTab(_) | Command::ToggleOption(_) | Command::SetDetail { .. }
-        ) {
-            self.play(CLICK);
-        }
         let open = self.controls.help.is_some() || self.controls.options.help.is_some();
         let needs_was_open = self.controls.panel == Some(UiPanel::Needs);
-        self.controls.apply(&command);
+        let was_expanded = self.controls.expanded;
+        if !own_mode {
+            self.controls.apply(&command);
+        }
+        // The Live button in Live Mode (`0x53a43a..0x53a463`) collapses or
+        // expands the panel through `0x4cfc75(state, 0)`, which whooshes
+        // only when it expands (`0x4cfc93..0x4cfca6`).
+        if command == Command::TogglePanel && !was_expanded && self.controls.expanded {
+            self.play(WHOOSH);
+        }
         if command == Command::ToggleOption(sims_ui::command::OptionsToggle::InterfaceEffects) {
             self.snap_interface_effects();
         }
@@ -999,6 +1042,11 @@ impl Hud {
                 (release, None)
             }
             Release::Stays => {
+                // A submenu opening (`0x48da4f`) and the first menu shown
+                // again on the way back (`0x48db38` -> `0x48d8d0`) each
+                // show the menu window (vtable `+0x254`, `0x5eba03`),
+                // which plays its appear sound again (`0x5eba1b`).
+                self.play(PIE_APPEAR);
                 if let Some(point) = menu.pending_pointer() {
                     self.controls.pointer = Some(point);
                 }
@@ -1020,5 +1068,96 @@ impl Hud {
             self.menu = Some(menu);
         }
         release
+    }
+}
+
+/// What a panel button sounds at its press (`0x5e4478`): `UI_click`
+/// (event 1) when it is enabled, `UI_error` (event 8) when it is not, each
+/// only if its sound mask (`+0x150`) has the bit (`0x5e4855`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ButtonSound {
+    Click,
+    Error,
+}
+
+impl Hud {
+    /// A left press at `point` on the open pie menu (`0x5eb3d1`): it marks
+    /// the button held ([`crate::menu::Menu::press`]) and, with an entry highlighted
+    /// (`+0xd4 > -1`), plays the select sound (`0x5eb40f..0x5eb426`). True
+    /// if the held state changed.
+    pub fn press_menu(&mut self, point: [i32; 2]) -> bool {
+        let Some(menu) = &mut self.menu else {
+            return false;
+        };
+        let changed = menu.press();
+        if menu.hovered(point).1.is_some() {
+            self.play(PIE_SELECT);
+        }
+        changed
+    }
+
+    fn play_button_sound(&mut self, sound: Option<ButtonSound>) {
+        match sound {
+            Some(ButtonSound::Click) => self.play(CLICK),
+            Some(ButtonSound::Error) => self.play(ERROR),
+            None => {}
+        }
+    }
+}
+
+/// The item a press at `point` lands on, by `sims_ui`'s own hit rule
+/// ([`hud::press`]): each item that has a command, and each button,
+/// disabled ones too, is given a stand-in command naming it, and the
+/// command the press finds names the item. Marking a button changes no
+/// hit, since a button takes presses with or without a command. A slider
+/// answers with its volume step, so a press on one finds nothing.
+fn pressed_item(items: &[Item], point: [i32; 2]) -> Option<&Item> {
+    let marked: Vec<Item> = items
+        .iter()
+        .enumerate()
+        .map(|(n, item)| Item {
+            command: (item.command.is_some() || matches!(item.kind, hud::Kind::Button { .. }))
+                .then(|| Command::InterestsPage(u32::try_from(n).unwrap_or(u32::MAX))),
+            ..item.clone()
+        })
+        .collect();
+    match hud::press(&marked, point)? {
+        Command::InterestsPage(n) => items.get(usize::try_from(n).ok()?),
+        _ => None,
+    }
+}
+
+/// The sound a press on `item` makes by itself. Every button of the lot
+/// panels is a `cTSWinBtn` (constructor `0x5e3844`) with press handler
+/// `0x5e4478` and the default mask 9 (`0x5e38a9`), click and error:
+///
+/// - the control panel's 16 buttons (`+0xd8..+0x114`, handler
+///   `0x53a2c3`): the modes, rotate, zoom, floors, roof, walls, the
+///   camera and the money box (`+0x108`, enabled at `0x5390e2`), which
+///   is laid out as an area that opens the Budget dialog;
+/// - the live panel's gadget, list and page buttons, and the portraits
+///   (`0x5189e5`), whose press also selects with a click of its own
+///   (`0x4cfa51`);
+/// - the Options panel's tabs, actions, checkboxes and radios.
+///
+/// The pause, speed and help buttons clear their mask
+/// (`0x538d23..0x538fd7`), so they make no button sound at all.
+fn button_sound(item: &Item) -> Option<ButtonSound> {
+    use sims_ui::hud::id;
+    let enabled = if item.command.is_some() {
+        ButtonSound::Click
+    } else {
+        ButtonSound::Error
+    };
+    match item.kind {
+        hud::Kind::Button {
+            id: id::HELP | id::NORMAL | id::FAST | id::ULTRA,
+            ..
+        } => None,
+        hud::Kind::Button { .. } | hud::Kind::Toggle { .. } | hud::Kind::Portrait { .. } => {
+            Some(enabled)
+        }
+        hud::Kind::Area if item.command == Some(Command::OpenBudget) => Some(ButtonSound::Click),
+        _ => None,
     }
 }

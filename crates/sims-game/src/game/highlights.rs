@@ -292,3 +292,18 @@ impl Game {
         self.moving_expiry_us() == Some(0)
     }
 }
+
+#[cfg(test)]
+impl FrameHighlights {
+    /// Marks `id` moving from `now_ms`, as a change in its look does
+    /// ([`TransientMoving::changed`]).
+    pub(super) fn mark_moving(
+        &mut self,
+        world: &sims_sim::World,
+        id: u16,
+        now_ms: u32,
+        viewed_level: i32,
+    ) {
+        self.moving.changed(world, id, now_ms, viewed_level);
+    }
+}

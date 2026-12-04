@@ -50,6 +50,8 @@ impl Game {
             self.hud.reuse_needs_trend_for_redraw();
             self.draw();
         }
+        self.buy_popup_up =
+            self.hud.controls.mode == Mode::Buy && self.hud.buy_layout().popup.is_some();
         &self.canvas
     }
 

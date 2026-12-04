@@ -72,6 +72,11 @@ impl Game {
                 let hud = &mut self.hud;
                 let menu = hud.menu.as_mut()?;
                 menu.next_page(&hud.art);
+                // Paging runs the menu again (`0x48dac2` -> `0x48d8d0`),
+                // whose show plays the appear sound (`0x48da4f` ->
+                // `0x5eba1b`).
+                self.hud.play(crate::hud::PIE_APPEAR);
+                self.flush_hud_sounds();
                 self.pie_menu_relaid();
             }
             PieKey::Escape => {
@@ -79,6 +84,10 @@ impl Game {
                 let hud = &mut self.hud;
                 let menu = hud.menu.as_mut()?;
                 if menu.escape(&hud.art, pointer, now_ms) {
+                    // Back to the first menu, shown again with its
+                    // sound (`0x48db38` -> `0x48d8d0` -> `0x48da4f`).
+                    self.hud.play(crate::hud::PIE_APPEAR);
+                    self.flush_hud_sounds();
                     self.pie_menu_relaid();
                 } else {
                     self.close_menu();

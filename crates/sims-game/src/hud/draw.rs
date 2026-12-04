@@ -230,7 +230,22 @@ impl Hud {
         {
             self.performance_blink.since = Some(clock_us);
         }
+        // `0x4d2a4a..0x4d2aae`: every action of the selected Sim's queue
+        // with no icon of its action number gets one (`0x4d2cfd`), which
+        // plays `UI_queued` (`0x4d2d9c`). The icons are matched by number
+        // alone, so a newly selected Sim's actions get theirs too. The
+        // queue shows only in Live Mode, so an action queued while it is
+        // hidden (a co-op pick that commits in Options) sounds when its
+        // icon first shows.
         self.queue = Queue::read(world, snapshot.selected);
+        if self.controls.mode == Mode::Live {
+            let shown: BTreeSet<i32> = self.queue.icons.iter().map(|i| i.uid).collect();
+            let new_icons = shown.difference(&self.queue_shown).count();
+            for _ in 0..new_icons {
+                self.play(QUEUED);
+            }
+            self.queue_shown = shown;
+        }
         if clock_us > 0 {
             let origin = self.pending_queue_origin.and_then(|(person, pos, ts)| {
                 if person == self.queue.person && clock_us.saturating_sub(ts) <= 2_000_000 {

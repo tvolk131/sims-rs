@@ -100,6 +100,7 @@ impl Game {
     /// sell prompt) for the current viewport size and world state.
     pub(super) fn layout_buy(&mut self) {
         let sell = self.buy_sell_info();
+        let shown = self.buy_popup_up || self.hud.buy_layout().popup.is_some();
         self.hud.layout_buy_for_lot(
             self.view.size,
             self.lot.world(),
@@ -107,6 +108,19 @@ impl Game {
             &self.assets,
             sell.as_ref(),
         );
+        // `cWinCatalogPopup` (`0x508387`) whooshes when it is put up and
+        // was not already up (`+0x38` false, `0x5083b3..0x5083e3`); a
+        // popup already up only changes its item. A card the last frame
+        // showed counts as up: choosing another item drops the old
+        // selection and lays the card out again within the one press, and
+        // a card laid out by an earlier press not yet drawn is up too.
+        if self.hud.buy_layout().popup.is_some() {
+            if !shown {
+                self.hud.play(crate::hud::WHOOSH);
+                self.flush_hud_sounds();
+            }
+            self.buy_popup_up = true;
+        }
     }
 
     /// Toggles the Buy Mode catalog sort order between `ByFunction` and
@@ -604,6 +618,7 @@ impl Game {
         self.hud.controls.help = None;
         self.hud.controls.options.help = None;
         self.hud.buy_state.reset();
+        self.buy_popup_up = false;
         self.hud.build_state.reset();
         // Native `0x487191` clears the active selection/cursor while retaining
         // `buy_last_guid` (`tool[0x12]`) and `buy_facing` (`tool[0x10]`).

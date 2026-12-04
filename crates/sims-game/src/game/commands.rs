@@ -169,6 +169,7 @@ impl Game {
         self.travel_splash_art = None;
         self.ui_animating_prev = false;
         self.hud.forget();
+        self.buy_popup_up = false;
         // `0x4f2510..0x4f254a`: loading a lot with an active emergency
         // (`!world.fires.is_empty()`) or a community visit cannot remain in
         // Buy/Build when Live is enabled; drop back to Live so a Save Manager
@@ -322,8 +323,9 @@ impl Game {
                     // mutually exclusive radio button (`ROOF` / `WALLS_UP` /
                     // `CUTAWAY` / `WALLS_DOWN`). Selecting Roof raises walls
                     // and enables roof rendering, unlighting all 3 wall buttons.
+                    // The button's own click is its press's
+                    // ([`crate::hud::button_sound`]).
                     self.set_roof_view(true);
-                    self.hud.play(crate::hud::CLICK);
                     Outcome::redraw()
                 }
             },
@@ -667,8 +669,11 @@ impl Game {
             }
             Command::OpenHelp => self.open_help(),
             Command::OpenBudget => self.open_budget(),
+            // A mode button (`0x53a43a..0x53a566`) first expands a
+            // collapsed panel (`0x4cfc75(0, 0)`, `UI_whoosh`), then sets
+            // its mode.
             Command::SetMode(mode) => {
-                self.set_mode(mode);
+                self.set_mode_expanding(mode);
                 Outcome::redraw()
             }
             Command::BuyCategory(_) | Command::BuySubcategory(_) | Command::BuyBack => {
@@ -889,9 +894,43 @@ impl Game {
         }
         // `TogglePanel` drops any help balloon: it fades out and whooshes.
         self.hud.balloon_whoosh(had_balloon);
-        self.hud.play(crate::hud::CLICK);
+        // `0x4cfc75(state, 0)` whooshes only when the panel expands
+        // (`0x4cfc93..0x4cfca6`). No key presses a button, so none clicks;
+        // the Live button's click is its press's.
+        if self.hud.controls.expanded {
+            self.hud.play(crate::hud::WHOOSH);
+        }
         self.flush_hud_sounds();
         true
+    }
+
+    /// Sets `mode` as a mode button or `F2`/`F3`/`F5` does: a collapsed
+    /// panel expands first, whooshing (`0x53a468..0x53a479` and its twins,
+    /// `0x4d16f2..0x4d17b4` for the keys, each `0x4cfc75(0, 0)`).
+    ///
+    /// In co-op a Live, Buy or Build switch waits for the session, so the
+    /// panel stays collapsed for now; the whoosh plays when the session
+    /// takes the mode and the panel expands ([`Game::coop_expand_whoosh`]).
+    pub(super) fn set_mode_expanding(&mut self, mode: Mode) {
+        let was_expanded = self.hud.controls.expanded;
+        self.set_mode(mode);
+        if self.coop.is_active()
+            && !was_expanded
+            && !self.hud.controls.expanded
+            && !self.coop_expand_whoosh.contains(&mode)
+        {
+            self.coop_expand_whoosh.push(mode);
+        }
+        self.whoosh_if_expanded(was_expanded);
+    }
+
+    /// Plays `UI_whoosh` if the panel, collapsed before (`was_expanded`
+    /// false), is expanded now: the expand of `0x4cfc75(0, 0)`.
+    fn whoosh_if_expanded(&mut self, was_expanded: bool) {
+        if !was_expanded && self.hud.controls.expanded {
+            self.hud.play(crate::hud::WHOOSH);
+            self.flush_hud_sounds();
+        }
     }
 
     /// Opens the Camera / Photo Mode strip (`F4`, `0x4d1712..0x4d174e`).
@@ -930,8 +969,10 @@ impl Game {
                 self.layout_build();
             }
         }
-        self.hud.play(crate::hud::CLICK);
-        self.flush_hud_sounds();
+        // The Camera button and `F4` expand a collapsed panel first
+        // (`0x53a54d..0x53a55e`, `0x4d173e..0x4d1746`, `0x4cfc75(0, 0)`).
+        // The button's click is its press's.
+        self.whoosh_if_expanded(was_expanded);
         true
     }
 
@@ -953,10 +994,10 @@ impl Game {
         match mode {
             Mode::Live => {
                 if self.hud.controls.mode == Mode::Live {
+                    // In Camera Mode `F1` enters Live Mode (`0x4d183d`,
+                    // `0x4cea5d(2, 0)`), which plays nothing.
                     if self.hud.camera_strip_open() {
                         self.hud.close_camera_strip();
-                        self.hud.play(crate::hud::CLICK);
-                        self.flush_hud_sounds();
                     } else {
                         self.toggle_panel();
                     }
@@ -978,15 +1019,13 @@ impl Game {
                             self.hud.buy_state.clear_page_memory();
                         }
                     } else {
-                        if self.toggle_buy_sort() {
-                            self.hud.play(crate::hud::CLICK);
-                            self.flush_hud_sounds();
-                        }
+                        // `0x4cf3af` → `0x4cf3da` plays nothing.
+                        self.toggle_buy_sort();
                         self.hud.buy_state.clear_page_memory();
                     }
                     self.submit_coop_same_mode_if_needed(NetPlayerMode::Buy);
                 } else {
-                    self.set_mode(Mode::Buy);
+                    self.set_mode_expanding(Mode::Buy);
                     if self.hud.controls.mode == Mode::Buy {
                         self.hud.buy_state.clear_page_memory();
                     }
@@ -999,11 +1038,11 @@ impl Game {
                     }
                     self.submit_coop_same_mode_if_needed(NetPlayerMode::Build);
                 } else {
-                    self.set_mode(Mode::Build);
+                    self.set_mode_expanding(Mode::Build);
                 }
             }
             Mode::Options => {
-                self.set_mode(Mode::Options);
+                self.set_mode_expanding(Mode::Options);
             }
         }
     }

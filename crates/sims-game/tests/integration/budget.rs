@@ -66,12 +66,13 @@ fn budget_opens_from_the_funds_box_holds_ticks_and_closes_three_ways() {
     game.take_sounds();
 
     for close in 0..3 {
-        // 0x53a784: the funds box opens the dialog with a whoosh.
+        // 0x53a784: the funds box opens the dialog with a whoosh, after
+        // its button's click (0x5e44a8; its mask stays 9, 0x5390e2).
         assert!(game.press(funds).redraw);
         game.release(funds);
         assert!(game.budget_open());
         assert!(game.has_dialog());
-        assert_eq!(played(&game.take_sounds()), ["UI_whoosh"]);
+        assert_eq!(played(&game.take_sounds()), ["UI_click", "UI_whoosh"]);
         let layout = game.budget_dialog().unwrap().layout(SIZE);
         let canvas = game.render();
         // The game around the dialog is drawn as it was, not dimmed.

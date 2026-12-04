@@ -270,6 +270,7 @@ impl Hud {
             menu: None,
             band: None,
             queue: Queue::default(),
+            queue_shown: Default::default(),
             pressed: Pressed::default(),
             queue_slide: QueueSlideState::new(),
             pending_queue_origin: None,
@@ -380,6 +381,7 @@ impl Hud {
         self.items.clear();
         self.pressed = Pressed::default();
         self.queue_slide = QueueSlideState::new();
+        self.queue_shown.clear();
         self.pending_queue_origin = None;
         self.balloon_fade = BalloonFadeState::new();
         self.last_balloon = None;
