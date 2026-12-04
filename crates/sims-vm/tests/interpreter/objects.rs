@@ -627,12 +627,14 @@ fn unreset_lot() -> Fixture {
             bone: "ROOT".into(),
             frames: 4,
             translation: Some(0),
+            first_translation: 0,
             rotation: Some(0),
         },
         sims_content::Channel {
             bone: "PELVIS".into(),
             frames: 4,
             translation: None,
+            first_translation: 0,
             rotation: Some(1),
         },
     ];

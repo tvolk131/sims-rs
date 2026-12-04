@@ -317,6 +317,7 @@ fn only_a_bound_motions_timed_events_are_handled() {
         bone: bone.into(),
         frames: 4,
         translation: None,
+        first_translation: 0,
         rotation: None,
     };
     fx.program.animations.insert(
@@ -765,6 +766,7 @@ fn the_skins_update_notes_the_bones_its_layers_move() {
         bone: bone.into(),
         frames: clip.frames,
         translation,
+        first_translation: 0,
         rotation: Some(0),
     };
     fx.program.animations.insert(

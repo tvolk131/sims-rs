@@ -848,8 +848,7 @@ impl Lot {
                 .map(|(number, _)| number)
                 .ok_or("the house file's name does not give a house number")?;
             let occupied = neighborhood
-                .family_in(number)
-                .filter(|&(id, _)| !removed_families.contains(&i32::from(id)));
+                .family_loaded_into(number, |id| removed_families.contains(&i32::from(id)));
             let (family, budget, flags, members, magic_history) = match occupied {
                 Some((family, record)) => (
                     family,
@@ -893,6 +892,9 @@ impl Lot {
                 world.finish_selection(&Household {
                     house: i32::try_from(number)?,
                     flags,
+                    family: i32::from(family),
+                    controller_defined: catalog.object(sims_sim::load::CONTROLLER).is_some(),
+                    controller_suppressed: false,
                     members,
                     characters: &program.characters,
                     residents: &residents,

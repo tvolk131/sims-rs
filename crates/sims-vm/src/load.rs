@@ -357,12 +357,18 @@ impl Interpreter<'_> {
     /// 0x415751) and looked up (0x43ac10), its ID written to +0xa4
     /// (0x43a784) and the changed flag (+0xb4 bit 1) set or cleared from the
     /// two signatures (0x43a78d..0x43a7c4); the ID table is then rebuilt
-    /// in catalog order (0x43de14..0x43de89). Where the table's parser
-    /// (`sims_formats::lot::ObjectTypes`) differs from 0x43a516 (it reads
-    /// on past a zero GUID where the original stops, 0x43a67e and 0x43a7f7;
-    /// it rejects duplicate type IDs the original accepts; it rejects
-    /// table versions 0 and 1, 0x43a68f and 0x43a6ba) is listed in the
-    /// 2026-12-02 core parity decision.
+    /// in catalog order (0x43de14..0x43de89).
+    ///
+    /// The table's parser (`sims_formats::lot::ObjectTypes::parse_chunk`,
+    /// given the resource's flags) reads it as 0x43a516 does: it stops at
+    /// the first zero GUID (0x43a67e, 0x43a7f7), lays out versions 1 and 2
+    /// as their entries are (0x43a68f, 0x43a6ba), and reads a big-endian
+    /// resource with its header swapped (0x41d3a7, 0x464f49). Its kept
+    /// boundaries, which no installed table reaches, are on
+    /// `ObjectTypes`: an entry that repeats a GUID with another type ID,
+    /// or a type ID with another GUID; a version of 0 or below; and a tag
+    /// other than `tjbo` as 0x464ec1 sees it. An entry that repeats both
+    /// is read, and its GUID's last entry decides the ID, as here.
     ///
     /// `saved` must already be translated through the house's GUID table
     /// (`sims_content::House::load` does this, as 0x43a6fb does).

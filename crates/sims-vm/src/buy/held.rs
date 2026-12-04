@@ -4,9 +4,37 @@ use super::*;
 
 impl Interpreter<'_> {
     /// Creates one `"Tile Cursor"` (`0x00000437`) per tile of `held`'s group
-    /// (`0x4215e6` → `0x421afb` → `0x42231d`) and returns the cursor tile
-    /// corresponding to `held` itself (so grabbing a non-lead multi-tile part
-    /// pivots around that tile).
+    /// and returns the cursor tile corresponding to `held` itself (so
+    /// grabbing a non-lead multi-tile part pivots around that tile), in
+    /// 1.91's order (`0x4215e6`):
+    ///
+    /// 1. Every cursor tile is built and registered first (`0x421afb`,
+    ///    `0x4434cd`, vtable `+0x3c`), one per tile of the held group from
+    ///    its lead along the list, the first being the cursor's lead. The
+    ///    lot's date is not stamped (see
+    ///    [`Machine::construct_tile_cursor`](crate::interpreter::Machine::construct_tile_cursor)),
+    ///    and the factory's turn and finish are not run, so `registry_word`
+    ///    stays `0xffff`.
+    /// 2. The cursor is reset once (vtable `+0x40`, `0x42231d`; see
+    ///    [`Interpreter::reset_tile_cursor`]): a single tile with 0
+    ///    (`0x4217eb`), a multi-tile cursor on its lead with 1
+    ///    (`0x42172c`).
+    /// 3. A multi-tile cursor's tiles are then searched, from the lead, for
+    ///    the one that wraps `held` (`0x42172f..0x42174a`, which loops back
+    ///    past the reset), and that tile is returned.
+    ///
+    /// The cursor definition's word 10 is 0, so the reset runs every
+    /// tile's Init twice and, with 1, gives every tile two first turns:
+    /// its Main reaches its Sleep. Its Init only writes constants and its
+    /// Main only sleeps, so neither draws a random number nor reads the
+    /// held object.
+    ///
+    /// Not modeled: the held object's pickup (vtable `+0x6c` with 0,
+    /// `0x422ff5`) runs in 1.91 between steps 1 and 2; its callers run it
+    /// after the cursor is made. The found tile's offset refresh (vtable
+    /// `+0x88`, `0x421750`) copies offsets that the reset has just copied.
+    /// The redraw (`0x434101`) and the copied highlight bits (`0x4320da`)
+    /// are presentation.
     pub(super) fn create_tile_cursor(&self, world: &mut World, held: u16) -> Result<u16, Fault> {
         let fail = |object, trap| Fault {
             object,
@@ -24,38 +52,110 @@ impl Interpreter<'_> {
         } else {
             vec![held]
         };
-        let mut cursor_lead = None;
-        let mut cursor_for_held = None;
+        // Step 1: every tile is built before any is reset.
+        let mut tiles: Vec<(u16, u16)> = Vec::with_capacity(held_parts.len());
         for &part_id in &held_parts {
             let id = (1..=i16::MAX as u16)
                 .find(|id| !world.objects.contains_key(id))
                 .ok_or_else(|| fail(0, Trap::unsupported("no unused object ID".into())))?;
-            let tile = if is_group { Some(cursor_lead) } else { None };
-            let mut machine = self.machine(world, id, 0, false);
-            let words = machine
+            let tile = if is_group {
+                Some(tiles.first().map(|&(lead, _)| lead))
+            } else {
+                None
+            };
+            self.machine(world, id, 0, false)
                 .construct_tile_cursor(TILE_CURSOR_GUID, tile)
                 .map_err(|trap| fail(id, trap))?;
-            // 0x4215e6 runs post-constructor (+0x3c) then reset (+0x40(0)) on
-            // single-tile cursors, or +0x40(1) on multi-tile cursors, without
-            // calling the factory's turn or finish (so registry_word stays
-            // 0xffff).
-            machine
-                .reset(words)
-                .and_then(|_| machine.install_main())
+            tiles.push((id, part_id));
+        }
+        // Step 3's tile (`held` is always one of the parts), found first
+        // so that a refusal leaves the cursor unreset.
+        let held_at = tiles
+            .iter()
+            .position(|&(_, part)| part == held)
+            .ok_or_else(|| {
+                fail(
+                    held,
+                    Trap::invalid("no tile cursor wraps the held object".into()),
+                )
+            })?;
+        // Step 2: one reset, on the lead.
+        self.reset_tile_cursor(world, &tiles, is_group)?;
+        Ok(tiles[held_at].0)
+    }
+
+    /// Resets a tile cursor whose tiles are `tiles` (each paired with the
+    /// tile of the held object it wraps, `+0x1ac`), as vtable `+0x40`
+    /// (`0x42231d`, then `0x423175`) does on its lead with `first_turn`:
+    ///
+    /// 1. Each tile in turn is reset (`0x431be1`): its storage is reset and
+    ///    its thread restarts at Main. The cursor definition's word 10 is 0
+    ///    (`0x431d64`), so the same reset then runs its Init (`0x422d46`),
+    ///    its first turn if `first_turn` is set (vtable `+0x14`,
+    ///    `0x4521f7`) and refreshes its scheduler flags 2 and 8
+    ///    (`0x4457ef`).
+    /// 2. The cursor takes the held group's offsets (vtable `+0x88`,
+    ///    `0x42238d`): each tile copies the offset of the tile it wraps.
+    /// 3. Each tile in turn runs Init, its first turn if `first_turn` is
+    ///    set, and refreshes flags 2 and 8 again (`0x4231ba..0x42321b`).
+    /// 4. Each tile copies the rotation step (`+0x78`, data word 23) and
+    ///    facing (`+0x4c`, data word 1) of the tile it wraps
+    ///    (`0x42234a..0x422371`).
+    pub(super) fn reset_tile_cursor(
+        &self,
+        world: &mut World,
+        tiles: &[(u16, u16)],
+        first_turn: bool,
+    ) -> Result<(), Fault> {
+        let fail = |object, trap| Fault {
+            object,
+            at: None,
+            trap,
+        };
+        let inner = self.creating(TILE_CURSOR_GUID)?;
+        for &(id, _) in tiles {
+            let mut machine = self.machine(world, id, 0, false);
+            let guid = machine.me().map_err(|trap| fail(id, trap))?.guid;
+            let words = machine
+                .definition_words(guid)
                 .map_err(|trap| fail(id, trap))?;
-            self.init(world, id)?;
-            // 0x42231d copies rotation step (+0x78, word 23) and facing
-            // (+0x4c, word 1) from the wrapped object, and 0x42238d copies
-            // multipart offsets for multi-tile objects.
-            let (turn_step, facing, multipart_info) = {
+            let own_start = machine.reset(words).map_err(|trap| fail(id, trap))?;
+            machine.install_main().map_err(|trap| fail(id, trap))?;
+            if own_start {
+                inner.start_tile_cursor(world, id, first_turn)?;
+            }
+        }
+        for &(id, part) in tiles {
+            let multipart_info = world
+                .objects
+                .get(&part)
+                .ok_or_else(|| fail(part, Trap::native(10, "missing held part")))?
+                .multipart
+                .as_ref()
+                .map(|m| (m.offset, m.group));
+            if let (Some(cm), Some((offset, group))) = (
+                world
+                    .objects
+                    .get_mut(&id)
+                    .and_then(|c| c.multipart.as_mut()),
+                multipart_info,
+            ) {
+                cm.offset = offset;
+                cm.group = group;
+            }
+        }
+        for &(id, _) in tiles {
+            inner.start_tile_cursor(world, id, first_turn)?;
+        }
+        for &(id, part) in tiles {
+            let (turn_step, facing) = {
                 let h = world
                     .objects
-                    .get(&part_id)
-                    .ok_or_else(|| fail(part_id, Trap::native(10, "missing held part")))?;
+                    .get(&part)
+                    .ok_or_else(|| fail(part, Trap::native(10, "missing held part")))?;
                 (
                     h.data.get(DATA_TURN_STEP).copied().unwrap_or(0),
                     h.data.get(DATA_FACING).copied().unwrap_or(0),
-                    h.multipart.as_ref().map(|m| (m.offset, m.group)),
                 )
             };
             if let Some(c) = world.objects.get_mut(&id) {
@@ -65,21 +165,28 @@ impl Interpreter<'_> {
                 if let Some(slot) = c.data.get_mut(DATA_FACING) {
                     *slot = facing;
                 }
-                if let (Some(cm), Some((offset, group))) = (c.multipart.as_mut(), multipart_info) {
-                    cm.offset = offset;
-                    cm.group = group;
-                }
-            }
-            if cursor_lead.is_none() {
-                cursor_lead = Some(id);
-            }
-            if part_id == held {
-                cursor_for_held = Some(id);
             }
         }
-        cursor_for_held
-            .or(cursor_lead)
-            .ok_or_else(|| fail(held, Trap::invalid("no tile cursor created".into())))
+        Ok(())
+    }
+
+    /// One cursor tile's Init, its first turn when `first_turn` is set
+    /// (vtable `+0x14`, `0x4521f7`: Main runs until it yields, then the
+    /// turn's tail), and its scheduler flags 2 and 8 (`0x4457ef`).
+    fn start_tile_cursor(&self, world: &mut World, id: u16, first_turn: bool) -> Result<(), Fault> {
+        let fail = |trap| Fault {
+            object: id,
+            at: None,
+            trap,
+        };
+        self.init(world, id)?;
+        if first_turn {
+            self.turn(world, id, crate::factory::TURN_BUDGET)?;
+            self.machine(world, id, 0, false).end_turn().map_err(fail)?;
+        }
+        self.machine(world, id, 0, false)
+            .refresh_flags()
+            .map_err(fail)
     }
 
     /// Rotates `id` (or its whole multi-tile group) toward `target_dir` in

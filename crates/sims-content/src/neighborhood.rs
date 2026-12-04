@@ -326,6 +326,26 @@ impl Neighborhood {
             .map(|(&id, f)| (id, f))
     }
 
+    /// The family a lot load selects for house `house` (`0x425d95`, called
+    /// from `0x428041`): the first family that `deleted` does not drop and
+    /// whose house (`+0x110`) or secondary house (`+0x13c`,
+    /// [`Family::secondary_house`]) is `house`, in the order of 1.91's
+    /// family list, which the neighborhood read sorts by descending family
+    /// number, then descending ID (`0x425209`). None for house 0, which
+    /// names no house file.
+    pub fn family_loaded_into(
+        &self,
+        house: u32,
+        deleted: impl Fn(u16) -> bool,
+    ) -> Option<(u16, &Family)> {
+        let house = i32::try_from(house).ok().filter(|&h| h != 0)?;
+        self.families
+            .iter()
+            .filter(|&(&id, f)| !deleted(id) && (f.house == house || f.secondary_house() == house))
+            .max_by_key(|&(&id, f)| (f.number, id))
+            .map(|(&id, f)| (id, f))
+    }
+
     /// Family surnames (`FAMs` chunk entry 0) for families registered in
     /// [`Self::families`] (`0x425d69`), parsed from `neighborhood_file` bytes:
     /// prefers US English (`language == 1`), falls back to the first string
@@ -404,7 +424,7 @@ impl TypeConflict {
 /// `sims_sim`'s `World::from_house` maps every ID in file order. Take
 /// stored `A` at ID 7 and `B` at 8, with `A` translated to `B`: 1.91 and
 /// `read_types` name `B` by 8 only, while `World::from_house` maps both 7
-/// and 8 to `B`. `ObjectTypes::parse` already refuses a GUID with two IDs
+/// and 8 to `B`. `ObjectTypes::parse_chunk` already refuses a GUID with two IDs
 /// as stored; this extends the same kept boundary past translation, so the
 /// two readers name every defined type by the same ID. (They still differ
 /// on a translated GUID with no definition, which `World::from_house`
@@ -518,7 +538,7 @@ impl House {
             })
             .transpose()?;
         let chunk = one(b"objt")?;
-        let mut types = ObjectTypes::parse(iff.data(chunk))
+        let mut types = ObjectTypes::parse_chunk(iff.data(chunk), iff.resource_flags(chunk))
             .map_err(|e| Error::format(&location("objt", chunk.id), e))?;
         if let Some(table) = &guid_table {
             translate_types(&mut types, table)

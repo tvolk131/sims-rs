@@ -947,8 +947,9 @@ fn import_lot(iff: &Iff, house: u32, mut pairs: Vec<(u32, u32)>) -> Result<Impor
     let source_types = iff
         .get(b"objt", 0)
         .ok_or_else(|| unsupported("0x43dd76", format!("lot {house} has no objt #0")))?;
-    let mut object_types = ObjectTypes::parse(iff.data(source_types))
-        .map_err(|error| Error::format("family import: 0x43a516 objt #0", error))?;
+    let mut object_types =
+        ObjectTypes::parse_chunk(iff.data(source_types), iff.resource_flags(source_types))
+            .map_err(|error| Error::format("family import: 0x43a516 objt #0", error))?;
     // The import reads at 0x429652 and appends at 0x429754.
     let table = if let Some(chunk) = iff.get(b"Gtab", 1) {
         let mut table = GuidTable::parse(iff.data(chunk))
@@ -969,7 +970,7 @@ fn import_lot(iff: &Iff, house: u32, mut pairs: Vec<(u32, u32)>) -> Result<Impor
         .map_err(|conflict| conflict.error("family import: objt #0"))?;
     if let Some(first) = iff.chunks.iter().find(|chunk| chunk.tag == *b"objt")
         && !std::ptr::eq(first, source_types)
-        && let Ok(mut read) = ObjectTypes::parse(iff.data(first))
+        && let Ok(mut read) = ObjectTypes::parse_chunk(iff.data(first), iff.resource_flags(first))
     {
         crate::neighborhood::translate_types(&mut read, &table).map_err(|conflict| {
             conflict.error(&format!("family import: first objt (#{})", first.id))

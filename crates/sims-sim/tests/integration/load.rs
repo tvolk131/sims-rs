@@ -986,6 +986,9 @@ fn household<'a>(
     Household {
         house: 5,
         flags,
+        family: 3,
+        controller_defined: true,
+        controller_suppressed: false,
         members: &MEMBERS,
         characters,
         residents,
@@ -1079,6 +1082,120 @@ fn the_selection_ends_quietly_on_a_lot_with_only_the_household() {
         LoadError::Selection("x".into()).to_string(),
         "x, which is not ported"
     );
+}
+
+/// The two gates of 0x428041 that the port used to over-refuse: the
+/// controller object (0x42842e..0x428473) and the reset
+/// (0x428478..0x42848b). A load is refused only where 1.91 would make the
+/// controller or reset the lot, and goes through everywhere else.
+#[test]
+fn the_selection_refuses_only_the_controller_and_reset_1_91_would_do() {
+    use sims_sim::load::CONTROLLER;
+    let characters = BTreeSet::new();
+    let zones = zoning();
+    let mut world = lot(vec![0; 64]);
+    world.apply_context(CONTEXT).unwrap();
+    world.select_family(3, 5, 500, None).unwrap();
+    add_person(&mut world, person_of(2, 10, 3, 0));
+    let residents = world.residents();
+    let base = household(&characters, &residents, 0, &zones);
+    let finish = |world: &World, household: &Household<'_>| {
+        let mut after = world.clone();
+        let result = after.finish_selection(household);
+        if result.is_err() {
+            assert_eq!(after.encode(), world.encode());
+        }
+        (result, after)
+    };
+    let refused = |result: Result<(), LoadError>| match result {
+        Err(LoadError::Selection(what)) => what,
+        other => panic!("{other:?}"),
+    };
+
+    // Global 26 set, no controller on the lot: 1.91 makes one.
+    let mut tutorial = world.clone();
+    tutorial.globals[26] = 1;
+    let (result, _) = finish(&tutorial, &base);
+    assert!(refused(result).contains("no controller object"));
+    // Data word 1 is compared signed (`jge` at 0x42843f): 2 and -1 make
+    // the controller, 3 and above do not.
+    for word in [2, -1, i16::MIN] {
+        let mut low = tutorial.clone();
+        low.neighborhood_data[1] = word;
+        assert!(refused(finish(&low, &base).0).contains("no controller object"));
+    }
+    for word in [3, 4, i16::MAX] {
+        let mut high = tutorial.clone();
+        high.neighborhood_data[1] = word;
+        let (result, after) = finish(&high, &base);
+        assert_eq!(result, Ok(()));
+        // The instance check never ran, so no list was made.
+        assert!(!after.instances.contains_key(&CONTROLLER));
+    }
+    // The interface command's byte stops it before anything is checked.
+    let suppressed = Household {
+        controller_suppressed: true,
+        controller_defined: false,
+        ..base
+    };
+    let (result, after) = finish(&tutorial, &suppressed);
+    assert_eq!(result, Ok(()));
+    assert!(!after.instances.contains_key(&CONTROLLER));
+    // Global 26 at 0: nothing is checked either, definition or not.
+    let undefined = Household {
+        controller_defined: false,
+        ..base
+    };
+    let (result, after) = finish(&world, &undefined);
+    assert_eq!(result, Ok(()));
+    assert!(!after.instances.contains_key(&CONTROLLER));
+    // With global 26 set, a missing definition is refused: the instance
+    // check would read through a null definition (0x4572af).
+    assert!(refused(finish(&tutorial, &undefined).0).contains("no definition"));
+    // A controller already on the lot: none is made, and the check leaves
+    // the type's instance list behind, in ID order.
+    let mut present = tutorial.clone();
+    for id in [9, 7] {
+        let mut controller = object_at(id, [4, 4, 1]);
+        controller.guid = CONTROLLER;
+        present.objects.insert(id, controller);
+    }
+    let (result, after) = finish(&present, &base);
+    assert_eq!(result, Ok(()));
+    assert_eq!(after.instances.get(&CONTROLLER), Some(&vec![7, 9]));
+    // An instance list made earlier is used as it stands.
+    let mut listed = present.clone();
+    listed.instances.insert(CONTROLLER, vec![9]);
+    let (result, after) = finish(&listed, &base);
+    assert_eq!(result, Ok(()));
+    assert_eq!(after.instances.get(&CONTROLLER), Some(&vec![9]));
+    let mut emptied = present.clone();
+    emptied.instances.insert(CONTROLLER, Vec::new());
+    assert!(refused(finish(&emptied, &base).0).contains("no controller object"));
+
+    // The reset needs a house, a family and flag 4, all at once.
+    let flagged = household(&characters, &residents, 4, &zones);
+    assert!(refused(finish(&world, &flagged).0).contains("reset (flag 4)"));
+    for household in [
+        Household {
+            house: 0,
+            ..flagged
+        },
+        Household {
+            family: 0,
+            ..flagged
+        },
+        Household {
+            flags: !4,
+            ..flagged
+        },
+    ] {
+        assert_eq!(finish(&world, &household).0, Ok(()));
+    }
+    // A refused reset writes nothing, not even the controller's list.
+    let (result, after) = finish(&present, &flagged);
+    assert!(refused(result).contains("reset (flag 4)"));
+    assert!(!after.instances.contains_key(&CONTROLLER));
 }
 
 #[test]

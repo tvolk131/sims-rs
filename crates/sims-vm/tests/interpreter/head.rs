@@ -44,6 +44,7 @@ fn clip(name: &str, turns: &[(&str, u32)]) -> Clip {
                 bone: bone.into(),
                 frames: 1,
                 translation: None,
+                first_translation: 0,
                 rotation: Some(sample),
             })
             .collect(),

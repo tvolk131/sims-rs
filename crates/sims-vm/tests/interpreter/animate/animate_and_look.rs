@@ -70,6 +70,7 @@ fn a_clip_binds_only_a_motion_whose_bone_the_skeleton_has() {
                     bone: motion.into(),
                     frames: 4,
                     translation: None,
+                    first_translation: 0,
                     rotation: None,
                 }],
                 samples: [0, 0],
