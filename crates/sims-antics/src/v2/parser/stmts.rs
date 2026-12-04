@@ -140,7 +140,9 @@ impl Parser {
         {
             return Err(Error::at(
                 yspan,
-                format!("a 'const' takes a compile-time constant, and '{n}' is a variable; use a 'let'"),
+                format!(
+                    "a 'const' takes a compile-time constant, and '{n}' is a variable; use a 'let'"
+                ),
             ));
         }
         Ok(binding)

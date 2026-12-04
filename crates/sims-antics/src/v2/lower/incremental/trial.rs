@@ -231,6 +231,7 @@ impl IncrementalV2Base {
             saw_in_place: Cell::new(false),
             saw_keep_layout: Cell::new(false),
             self_attr_indices: RefCell::new(BTreeSet::new()),
+            negations: RefCell::new(BTreeMap::new()),
             local_fns: self.captured.local_fns.clone(),
             local_enums: self.captured.local_enums.clone(),
             local_bitflags: self.captured.local_bitflags.clone(),

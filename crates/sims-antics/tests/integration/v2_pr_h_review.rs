@@ -351,7 +351,11 @@ fn const_regions_copy_nothing_so_layout_sensitive_code_is_kept() {
                 "    #[bhav]\n    fn a(&mut self) {{\n        const X: i16 = 10;\n        {region}\n        temp[0] = X;\n    }}"
             )),
         );
-        assert_eq!(tree(&air, "a").matches("temp[0] := 10;").count(), 1, "{air}");
+        assert_eq!(
+            tree(&air, "a").matches("temp[0] := 10;").count(),
+            1,
+            "{air}"
+        );
     }
 }
 

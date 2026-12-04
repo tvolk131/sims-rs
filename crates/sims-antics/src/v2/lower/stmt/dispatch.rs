@@ -578,6 +578,14 @@ impl<'a> TreeLowerer<'a> {
                         continue_ignores_last_result: continue_ignores,
                         ..ScopeFrame::block()
                     });
+                    // The test's true exit runs the body (falling off it, the test again);
+                    // its false exit, what follows the loop. Breaks resolve in this scope.
+                    self.note_negation(
+                        cond,
+                        cancel_flag.is_none()
+                            && self.stmts_ignore_last_result(body, continue_ignores),
+                        after_loop,
+                    );
                     if let Some(flag) = &cancel_flag {
                         self.line("if my.person.priority == 0 {".to_owned());
                         self.em.indent();
@@ -604,6 +612,8 @@ impl<'a> TreeLowerer<'a> {
                     res.and(pop_res)?;
                     jumps
                 } else {
+                    // The test lowers through a `while true` and its exit: not noted quiet.
+                    self.note_negation(cond, false, false);
                     self.line(format!("{lp}while true {{"));
                     self.em.indent();
                     self.push_scope(ScopeFrame {
@@ -1172,6 +1182,12 @@ impl<'a> TreeLowerer<'a> {
                     let p = self.pop_scope_and_run_cleanups();
                     return r.and(p);
                 }
+                let after = self.next_ignores_last_result;
+                self.note_negation(
+                    cond,
+                    self.stmts_ignore_last_result(then_body, after),
+                    self.stmts_ignore_last_result(else_body, after),
+                );
 
                 // `if [!]obj.run_functional(..)` branches on the primitive itself; each arm
                 // restores `stack_obj` first.

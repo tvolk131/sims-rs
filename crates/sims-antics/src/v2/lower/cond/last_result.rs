@@ -46,6 +46,9 @@ impl<'a> TreeLowerer<'a> {
                         | V2AssignOp::FlagSet
                         | V2AssignOp::FlagClear
                 ) && self.is_infallible_plain_operand(value)
+                    // A flag operation traps on a bit outside 0..=16.
+                    && (!matches!(op, V2AssignOp::FlagSet | V2AssignOp::FlagClear)
+                        || self.is_flag_bit_in_range(value))
                     && bare_temp_index(target).is_some_and(|dst_temp| {
                         !(*op == V2AssignOp::Set && bare_temp_index(value) == Some(dst_temp))
                     })
@@ -130,6 +133,38 @@ impl<'a> TreeLowerer<'a> {
         }
     }
 
+    /// Notes, for `lint`'s `negated_comparison`, whether the whole-condition `!(a op b)` test
+    /// `cond` is quiet where it is lowered here: `on_true` and `on_false` say whether each
+    /// successor overwrites the last result before anything reads it
+    /// ([`Self::stmts_ignore_last_result`]), so the flipped compare `a op' b`, whose result is
+    /// the opposite, builds a tree that behaves the same. A test lowered more than once (an
+    /// inlined helper's copies) is quiet only if each copy is.
+    pub(in crate::v2::lower) fn note_negation(&self, cond: &V2Expr, on_true: bool, on_false: bool) {
+        let V2Expr::Unary {
+            span,
+            op: V2UnaryOp::Not,
+            inner,
+        } = cond
+        else {
+            return;
+        };
+        let V2Expr::Binary { op, .. } = inner.as_ref() else {
+            return;
+        };
+        if crate::v2::lint::flipped_comparison(*op).is_none() {
+            return;
+        }
+        let Some(text) = crate::v2::lint::print_lint_expr(inner) else {
+            return;
+        };
+        *self
+            .env
+            .negations
+            .borrow_mut()
+            .entry((span.line, span.column, text))
+            .or_insert(true) &= on_true && on_false;
+    }
+
     /// Whether `expr` begins with a non-constant, non-faulting condition node that overwrites
     /// `last_result` without reading it, yielding, or running a callback.
     pub(in crate::v2::lower) fn expr_starts_with_infallible_test(&self, expr: &V2Expr) -> bool {
@@ -150,16 +185,16 @@ impl<'a> TreeLowerer<'a> {
             V2Expr::Binary {
                 lhs,
                 op:
-                    V2BinOp::Eq
-                    | V2BinOp::Ne
-                    | V2BinOp::Lt
-                    | V2BinOp::Le
-                    | V2BinOp::Gt
-                    | V2BinOp::Ge
-                    | V2BinOp::FlagTest,
+                    V2BinOp::Eq | V2BinOp::Ne | V2BinOp::Lt | V2BinOp::Le | V2BinOp::Gt | V2BinOp::Ge,
                 rhs,
                 ..
             } => self.is_infallible_plain_operand(lhs) && self.is_infallible_plain_operand(rhs),
+            V2Expr::Binary {
+                lhs,
+                op: V2BinOp::FlagTest,
+                rhs,
+                ..
+            } => self.is_infallible_plain_operand(lhs) && self.is_flag_bit_in_range(rhs),
             V2Expr::Ident(_, name) => matches!(self.lookup_var(name), Some(Binding::Local { .. })),
             V2Expr::MethodCall {
                 receiver,
@@ -173,6 +208,20 @@ impl<'a> TreeLowerer<'a> {
                         .all(|a| self.is_infallible_plain_operand(&a.value))
             }
             _ => false,
+        }
+    }
+
+    /// Whether `expr` is a flag operation's bit that cannot make it trap: the VM traps on a
+    /// bit outside 0..=16 (`sims-vm` `primitives/expression.rs`, "flag index out of bounds"),
+    /// so a literal in range or a bitflags constant (declared in 1..=16), not a word or a
+    /// `const` whose value is unknown here.
+    fn is_flag_bit_in_range(&self, expr: &V2Expr) -> bool {
+        match expr {
+            V2Expr::Int(_, n) => (0..=16).contains(n),
+            _ => matches!(
+                self.try_eval_const_bitflag(expr, ANY_BITFLAGS),
+                Ok(Some((_, Some(_))))
+            ),
         }
     }
 

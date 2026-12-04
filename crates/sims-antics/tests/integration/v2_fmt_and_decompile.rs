@@ -1319,7 +1319,8 @@ fn pr_e_idioms_round_trip() {
         "while dec_gt(&mut temp[1], 0) {",
         "self.attr_2 = self.slot[0];",
         "notify_out_of_idle();",
-        "#[param(1)] let mut param_1: i16;",
+        // v2.36: the bound argument words are the tree's positional parameters.
+        "fn slots(&mut self, param_0: i16, mut param_1: i16) {",
         "param_1 = 3;",
         "self.attr_3 = param_0;",
         "set_dynamic_sprite(2, 1);",

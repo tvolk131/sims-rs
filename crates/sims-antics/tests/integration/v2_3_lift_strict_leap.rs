@@ -300,7 +300,7 @@ fn a_body_past_the_node_limit_joins_its_tails() {
     // Six arms, each ending in the same 45-store tail: a structured body that copies the
     // tail into each arm goes past what a tree may hold. The structurer writes the arms in a
     // loop they `break` out of, and the tail once after it, so the tree lifts in both modes
-    // with no pin.
+    // with no pin (and the polish then writes that loop as the `match` it is).
     let tail: String = (0..45).map(|_| "self.n += 1; ").collect();
     let arms: String = (1..=6)
         .map(|k| format!("if x == {k} {{ self.m = {k}; {tail} return true; }} "))
@@ -317,8 +317,11 @@ fn a_body_past_the_node_limit_joins_its_tails() {
         assert_eq!(tree(&trees, 4300).style, TreeStyle::Idiomatic, "{lifted}");
         assert_eq!(tree(&trees, 4300).raw_statements, 0, "{lifted}");
         assert_eq!(lifted.matches("self.attr_0 += 1;").count(), 45, "{lifted}");
-        assert_eq!(lifted.matches("break;").count(), 6, "{lifted}");
-        has(&lifted, &["loop {"]);
+        // v2.36: the loop the arms `break` out of is a `match` (`never_loop` through its
+        // arms), the tail once after it.
+        assert_eq!(lifted.matches("break;").count(), 0, "{lifted}");
+        assert_eq!(lifted.matches("_ => {").count(), 1, "{lifted}");
+        has(&lifted, &["match "]);
         lacks(&lifted, &["share_tails", "node_order"]);
     }
 }

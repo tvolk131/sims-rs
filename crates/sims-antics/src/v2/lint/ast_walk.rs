@@ -180,7 +180,7 @@ fn v2_string(text: &str) -> Option<String> {
     Some(out)
 }
 
-pub(super) fn print_expr(e: &V2Expr) -> Option<String> {
+pub(crate) fn print_expr(e: &V2Expr) -> Option<String> {
     let child = |c: &V2Expr| -> Option<String> {
         let s = print_expr(c)?;
         Some(if matches!(c, V2Expr::Binary { .. } | V2Expr::If { .. }) {
@@ -298,7 +298,7 @@ pub(super) fn binop_str(op: V2BinOp) -> Option<&'static str> {
 }
 
 /// The comparison that `!(a op b)` equals.
-pub(super) fn flipped(op: V2BinOp) -> Option<V2BinOp> {
+pub(crate) fn flipped(op: V2BinOp) -> Option<V2BinOp> {
     Some(match op {
         V2BinOp::Eq => V2BinOp::Ne,
         V2BinOp::Ne => V2BinOp::Eq,

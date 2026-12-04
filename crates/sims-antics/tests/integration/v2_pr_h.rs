@@ -394,11 +394,7 @@ fn block_consts_take_compile_time_values_only() {
             "const X = self.n; self.n = X;",
             "compile-time operand",
         ),
-        (
-            "typed.antics",
-            "const X: bool = 3; self.n = X;",
-            "bool",
-        ),
+        ("typed.antics", "const X: bool = 3; self.n = X;", "bool"),
         (
             "shadow.antics",
             "const X = 2; self.n = X; let X = 4; self.n = X;",
@@ -439,7 +435,10 @@ fn block_consts_substitute_and_survive_fmt_and_lint() {
         return true;
     }"#);
     let formatted = sims_antics::v2::format_v2_source(&src).expect("fmt");
-    assert!(formatted.contains("        const LABEL: i16 = 13;\n"), "{formatted}");
+    assert!(
+        formatted.contains("        const LABEL: i16 = 13;\n"),
+        "{formatted}"
+    );
     assert_eq!(
         sims_antics::v2::format_v2_source(&formatted).expect("fmt again"),
         formatted

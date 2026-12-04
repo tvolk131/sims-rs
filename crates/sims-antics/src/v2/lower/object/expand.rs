@@ -1086,6 +1086,7 @@ pub(super) fn lower_object_with(
         saw_in_place: Cell::new(false),
         saw_keep_layout: Cell::new(false),
         self_attr_indices: RefCell::new(BTreeSet::new()),
+        negations: RefCell::new(BTreeMap::new()),
         local_fns,
         local_enums,
         local_bitflags,
@@ -2330,6 +2331,12 @@ pub(super) fn lower_object_with(
             variants,
             shared_sound_names,
             self_attr_indices: env.self_attr_indices.into_inner(),
+            quiet_negations: env
+                .negations
+                .into_inner()
+                .into_iter()
+                .filter_map(|(k, quiet)| quiet.then_some(k))
+                .collect(),
         },
         captured,
     ))

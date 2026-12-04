@@ -208,6 +208,7 @@ pub(crate) struct IncrementalBuilt {
     pub(crate) compiled: CompiledObject,
     pub(crate) air_source: String,
     pub(crate) self_attr_indices: BTreeSet<i64>,
+    pub(crate) quiet_negations: BTreeSet<(usize, usize, String)>,
     pub(crate) base: Option<IncrementalV2Base>,
 }
 

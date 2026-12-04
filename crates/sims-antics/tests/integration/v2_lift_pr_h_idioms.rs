@@ -163,7 +163,10 @@ fn a_tail_if_with_literal_only_differences_is_one_assignment_or_branches() {
     }
 }"#,
     );
-    has(&lifted, &["temp[1] = if temp[0] > 3 { 5 } else { 6 };", "temp[4] = 7;"]);
+    has(
+        &lifted,
+        &["temp[1] = if temp[0] > 3 { 5 } else { 6 };", "temp[4] = 7;"],
+    );
     assert!(!lifted.contains("const"), "{lifted}");
     // Two differing operands: no runtime `const` (Rust's `const` is compile-time only), so
     // the branches stay.

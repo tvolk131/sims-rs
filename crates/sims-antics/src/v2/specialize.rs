@@ -185,7 +185,9 @@ fn check_region(region: &[V2Stmt], binding: &ConstBinding, n: &str) -> Result<()
         if let Some(span) = find_binding_of(region, &y) {
             return Err(Error::at(
                 span,
-                format!("a 'const' names '{y}', so the statements that use it cannot declare '{y}'"),
+                format!(
+                    "a 'const' names '{y}', so the statements that use it cannot declare '{y}'"
+                ),
             ));
         }
     }

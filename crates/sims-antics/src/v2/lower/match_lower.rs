@@ -307,6 +307,7 @@ impl<'a> TreeLowerer<'a> {
         let mut wildcard: Option<ArmBody<'_>> = None;
         let mut seen_vals = BTreeSet::new();
         let mut alts_scratch: Vec<(i16, i16)> = Vec::new();
+        let mut operands_scratch: Vec<Option<String>> = Vec::new();
 
         for &(arm_span, pattern, body) in arms {
             if wildcard.is_some() {
@@ -320,13 +321,16 @@ impl<'a> TreeLowerer<'a> {
                 continue;
             }
             alts_scratch.clear();
+            operands_scratch.clear();
             for alt in pattern_alternatives(pattern) {
-                let range =
+                let (range, operand) =
                     self.match_alt_range(alt, &val_ty, &mut seen_vals, &cases, &alts_scratch)?;
                 alts_scratch.push(range);
+                operands_scratch.push(operand);
             }
             cases.push(MatchCase {
                 alts: alts_scratch.clone(),
+                operands: operands_scratch.clone(),
                 body,
             });
         }
@@ -445,8 +449,63 @@ impl<'a> TreeLowerer<'a> {
     }
 
     /// One non-`_` match alternative as an inclusive range, after its type, duplicate and
-    /// overlap checks against every earlier alternative (`prior` arms and this arm's `current`).
+    /// overlap checks against every earlier alternative (`prior` arms and this arm's `current`),
+    /// with the operand its test reads where that is not the value (a BCON entry's word).
     pub(super) fn match_alt_range(
+        &self,
+        pattern: &MatchPattern,
+        val_ty: &ValueType,
+        seen_vals: &mut BTreeSet<i16>,
+        prior: &[MatchCase<'_>],
+        current: &[(i16, i16)],
+    ) -> Result<((i16, i16), Option<String>)> {
+        // A private BCON table's entry (`Table::entry`) on an `i16` scrutinee, a `const` of
+        // the file as Rust's const patterns are: its test reads the entry's word, as
+        // `x == Table::entry` does, and its value (the table's) is what the checks see.
+        if let MatchPattern::Path(pspan, segs) = pattern
+            && *val_ty == ValueType::I16
+            && let [table, entry] = segs.as_slice()
+            && self
+                .env
+                .is_bcon_table_name(&self.owner_module, table, self.in_object_scope)
+        {
+            let Some(found) = self.env.lookup_bcon_entry(
+                &self.owner_module,
+                table,
+                entry,
+                self.in_object_scope,
+                *pspan,
+            ) else {
+                unreachable!("a BCON table name resolves its entries");
+            };
+            let (air, value) = found?;
+            let Some(v) = value else {
+                return Err(Error::at(
+                    *pspan,
+                    format!(
+                        "'{table}::{entry}' is an extern BCON entry, whose value this file does not know, so it cannot be a match pattern (compare it with '==')"
+                    ),
+                ));
+            };
+            let overlaps = prior
+                .iter()
+                .flat_map(|c| c.alts.iter())
+                .chain(current)
+                .any(|&(a, b)| a <= v && v <= b);
+            if !seen_vals.insert(v) || overlaps {
+                return Err(Error::at(
+                    *pspan,
+                    format!("duplicate match arm for value {v} ('{table}::{entry}')"),
+                ));
+            }
+            return Ok(((v, v), Some(air)));
+        }
+        self.match_value_range(pattern, val_ty, seen_vals, prior, current)
+            .map(|r| (r, None))
+    }
+
+    /// [`Self::match_alt_range`] for an alternative whose test compares against its value.
+    fn match_value_range(
         &self,
         pattern: &MatchPattern,
         val_ty: &ValueType,
@@ -621,7 +680,11 @@ impl<'a> TreeLowerer<'a> {
             tests.extend(
                 case.alts
                     .iter()
-                    .map(|&(lo, hi)| single_range_test(scrut, lo, hi)),
+                    .zip(&case.operands)
+                    .map(|(&(lo, hi), operand)| match operand {
+                        Some(op) => Some(format!("{scrut} == {op}")),
+                        None => single_range_test(scrut, lo, hi),
+                    }),
             );
             let is_last_exhaustive = exhaustive && wildcard.is_none() && idx == last_idx && idx > 0;
             if is_last_exhaustive {

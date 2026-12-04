@@ -100,6 +100,12 @@ pub struct ExpandedV2Object {
     /// constant-index evaluation, and block `const` substitution. Diagnostic-only metadata for
     /// `lint`; never read by lowering or compilation.
     pub(crate) self_attr_indices: BTreeSet<i64>,
+    /// The whole-condition `!(a op b)` tests of `if` / `while` whose flipped compare's
+    /// opposite result no node reads, in every copy lowered: both successors overwrite the
+    /// last result first ([`TreeLowerer::stmts_ignore_last_result`]), as `(line, column of
+    /// the '!', the comparison printed)`. Diagnostic-only metadata for `lint`'s
+    /// `negated_comparison`; never read by lowering or compilation.
+    pub(crate) quiet_negations: BTreeSet<(usize, usize, String)>,
 }
 
 /// One extra catalog variant of an object: the primary OBJD with these words replaced.
@@ -521,6 +527,9 @@ struct ObjectEnv<'a> {
     /// Diagnostic-only record of owning-object `self.attr[idx]` / object-tree `me.attr[idx]`
     /// indices lowered for this object (see [`ExpandedV2Object::self_attr_indices`]).
     self_attr_indices: RefCell<BTreeSet<i64>>,
+    /// Each whole-condition `!(a op b)` test lowered, and whether it was quiet in every copy
+    /// so far (see [`ExpandedV2Object::quiet_negations`]).
+    negations: RefCell<BTreeMap<(usize, usize, String), bool>>,
     local_fns: BTreeMap<String, (String, FnDecl)>,
     /// Object/template-local enums by short name -> canonical key.
     local_enums: BTreeMap<String, String>,
@@ -1273,6 +1282,10 @@ enum ArmBody<'a> {
 /// One non-`_` match arm: its alternatives as inclusive ranges, and its body.
 struct MatchCase<'a> {
     alts: Vec<(i16, i16)>,
+    /// Per alternative, the operand its test compares against where it is not the value
+    /// itself: a BCON entry pattern (`Table::entry`) reads the table's word (`bcon[N]`), as
+    /// `x == Table::entry` does.
+    operands: Vec<Option<String>>,
     body: ArmBody<'a>,
 }
 

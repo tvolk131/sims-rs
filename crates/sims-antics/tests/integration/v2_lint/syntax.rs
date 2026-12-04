@@ -300,7 +300,10 @@ fn an_unused_binding_with_calls_can_keep_them_by_name() {
         init("let unused = if noisy() { 1 } else { 2 }; temp[0] = 1;")
     );
     let d = one(&source, "unused_decl");
-    assert!(d.help.as_deref().unwrap_or("").contains("`_unused`"), "{d:?}");
+    assert!(
+        d.help.as_deref().unwrap_or("").contains("`_unused`"),
+        "{d:?}"
+    );
 }
 
 // --- review round 3 regressions ------------------------------------------------------------------
@@ -338,7 +341,10 @@ fn a_raw_constant_after_a_closed_air_comment_is_used() {
 fn unused_binding_help_keeps_method_calls() {
     let method = "object \"Probe\" { guid: 1; #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) { let unused = if sim.debit_funds(1) { 1 } else { 2 }; temp[0] = 1; } }\n";
     let d = one(method, "unused_decl");
-    assert!(d.help.as_deref().unwrap_or("").contains("`_unused`"), "{d:?}");
+    assert!(
+        d.help.as_deref().unwrap_or("").contains("`_unused`"),
+        "{d:?}"
+    );
 }
 
 #[test]

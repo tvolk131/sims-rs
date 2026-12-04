@@ -375,7 +375,6 @@ fn keep_joint_tracked_defers_untested_candidates_and_combination_failures() {
     );
 }
 
-
 #[test]
 fn inline_selector_spellings_scopes_refusals_by_function_and_occurrence() {
     let src = r#"object "Fable Scoped Refusal" {

@@ -14,6 +14,22 @@ fn own_jump(list: &[V2Stmt]) -> bool {
     })
 }
 
+/// Whether `s` is a `match` with a `_` arm whose every arm leaves the loop it is the last
+/// statement of: by a final unlabelled `break` (an arm's only jump of that loop), or by a
+/// final `return` or `panic!()` (and no jump of that loop). No arm, then, goes round again.
+fn leaving_match(s: &V2Stmt) -> bool {
+    let V2Stmt::Match { arms, .. } = s else {
+        return false;
+    };
+    arms.iter()
+        .any(|a| matches!(a.pattern, MatchPattern::Wildcard(_)))
+        && arms.iter().all(|a| match a.body.split_last() {
+            Some((V2Stmt::Break { label: None, .. }, rest)) => !own_jump(rest),
+            Some((V2Stmt::Return { .. } | V2Stmt::ReturnError { .. }, _)) => !own_jump(&a.body),
+            _ => false,
+        })
+}
+
 /// One statement of a single-shot loop's body, as the rewrite writes it.
 enum Part {
     /// A statement kept as written (its source text), with its test and body when it is a
@@ -55,7 +71,7 @@ fn and(a: &str, b: &str) -> String {
 
 /// `text` with each of its lines after the first moved `delta` columns (`text` starts at
 /// its first token; the lines after it carry their own indent).
-fn shift(text: &str, delta: isize) -> String {
+pub(super) fn shift(text: &str, delta: isize) -> String {
     let mut out = String::new();
     for (k, line) in text.split('\n').enumerate() {
         if k > 0 {
@@ -142,6 +158,56 @@ fn unwrapped(parts: &[Part], indent: usize) -> String {
 }
 
 impl FileLinter<'_> {
+    /// `text` (the source from offset `from` on), the text of a `match` whose arms are
+    /// `arms`, with the `break;` ending an arm taken out: the line it sits on, or all of a
+    /// block that holds nothing else (`X => {}`). `None` where a `break` shares its line.
+    fn without_arm_breaks(
+        &self,
+        arms: &[crate::v2::ast::MatchArm],
+        from: usize,
+        text: &str,
+    ) -> Option<String> {
+        let mut cuts: Vec<(usize, usize)> = Vec::new();
+        for arm in arms {
+            let Some(&V2Stmt::Break { span, .. }) = arm.body.last() else {
+                continue;
+            };
+            let k = self.token_at(span)?;
+            let at = self.offset(self.tokens[k].span)?;
+            let semi = self
+                .tokens
+                .get(k + 1)
+                .filter(|t| matches!(t.kind, K::Semicolon))?;
+            let semi_end = self.offset(semi.span)? + 1;
+            if arm.body.len() == 1 {
+                let open = self.tokens.get(k.checked_sub(1)?)?;
+                let close = self.tokens.get(k + 2)?;
+                if !matches!(open.kind, K::LBrace) || !matches!(close.kind, K::RBrace) {
+                    return None;
+                }
+                cuts.push((self.offset(open.span)? + 1, self.offset(close.span)?));
+            } else {
+                let newline = self.source[..at].rfind('\n')?;
+                let rest = self.source.get(semi_end..)?;
+                if self.source[newline + 1..at].trim() != ""
+                    || !rest.trim_start_matches(' ').starts_with('\n')
+                {
+                    return None;
+                }
+                cuts.push((newline, semi_end));
+            }
+        }
+        let mut out = text.to_owned();
+        cuts.sort_unstable();
+        for (a, b) in cuts.into_iter().rev() {
+            if a < from || b > from + text.len() {
+                return None;
+            }
+            out.replace_range(a - from..b - from, "");
+        }
+        Some(out)
+    }
+
     /// The token index of the `{` opening the block of the statement whose first token is
     /// `at` (`while c {` / `if c {`): the first `{` outside groups.
     fn head_brace(&self, at: usize) -> Option<usize> {
@@ -160,7 +226,7 @@ impl FileLinter<'_> {
     }
 
     /// The token index of the `}` closing the `{` at `open`.
-    fn closing_brace(&self, open: usize) -> Option<usize> {
+    pub(super) fn closing_brace(&self, open: usize) -> Option<usize> {
         let mut depth = 0i32;
         for (k, t) in self.tokens.iter().enumerate().skip(open) {
             match t.kind {
@@ -180,7 +246,7 @@ impl FileLinter<'_> {
 
     /// The test of the statement whose first token is `at` (between its keyword and its
     /// block's `{`), and the indices of that `{` and its `}`.
-    fn head_test(&self, at: usize) -> Option<(String, usize, usize)> {
+    pub(super) fn head_test(&self, at: usize) -> Option<(String, usize, usize)> {
         let open = self.head_brace(at)?;
         let close = self.closing_brace(open)?;
         let from = self.offset(self.tokens.get(at + 1)?.span)?;
@@ -193,7 +259,9 @@ impl FileLinter<'_> {
     /// `break;`: it runs once or not at all, so it is `if c && !b { .. }` (each guard's
     /// `!b` joins the test while nothing comes before it; later ones nest the rest of the
     /// body). A `loop` (no test) that never goes round again is its body, from its first
-    /// guard on under `if !b { .. }`. Reported only where the rewrite builds the same bytes
+    /// guard on under `if !b { .. }`. A body ending in a `match` with a `_` arm whose every
+    /// arm ends in a `break` (or a `return`) leaves the same way: the rewrite drops those
+    /// `break`s. Reported only where the rewrite builds the same bytes
     /// (the rewrite is the fix): the loop's back edge is never built, so both are the same
     /// tests and exits. The rewrite is written at the loop's indent, so a loop that does not
     /// start its line (one `fmt` has not laid out) and a loop holding a comment are left
@@ -215,7 +283,10 @@ impl FileLinter<'_> {
         let endless = matches!(cond, V2Expr::Bool(_, true));
         let last = body.len() - 1;
         let final_break = matches!(body[last], V2Stmt::Break { label: None, .. });
+        // A final `match` with a `_` arm whose every arm ends by leaving the loop.
+        let tail_match = leaving_match(&body[last]);
         if !(final_break
+            || tail_match
             || matches!(
                 body[last],
                 V2Stmt::Return { .. } | V2Stmt::ReturnError { .. }
@@ -231,9 +302,9 @@ impl FileLinter<'_> {
         let kept = if final_break { last } else { last + 1 };
         // Nothing else names the loop: no `continue`, and no other `break` of it.
         if kept == 0
-            || body[..kept]
-                .iter()
-                .any(|s| !is_guard(s) && own_jump(std::slice::from_ref(s)))
+            || body[..kept].iter().enumerate().any(|(k, s)| {
+                !is_guard(s) && !(tail_match && k == last) && own_jump(std::slice::from_ref(s))
+            })
             || is_guard(&body[kept - 1])
         {
             return;
@@ -275,6 +346,17 @@ impl FileLinter<'_> {
                 return;
             };
             let text = text.trim_end();
+            if tail_match && k == last {
+                // The final `match`, without the `break`s that end its arms.
+                let V2Stmt::Match { arms, .. } = stmt else {
+                    return;
+                };
+                let Some(text) = self.without_arm_breaks(arms, from, text) else {
+                    return;
+                };
+                parts.push(Part::Plain { text, joins: None });
+                continue;
+            }
             let Some(g) = self.token_at(stmt_span(stmt)) else {
                 return;
             };
@@ -345,7 +427,7 @@ impl FileLinter<'_> {
 
     /// Where the text of `stmt` starts: its first token, or the attributes before it on its
     /// line (`#[temp(3)] for i in ..`), which the statement keeps.
-    fn stmt_start(&self, stmt: &V2Stmt) -> Option<usize> {
+    pub(super) fn stmt_start(&self, stmt: &V2Stmt) -> Option<usize> {
         let from = self.offset(stmt_span(stmt))?;
         let line_start = self.source[..from].rfind('\n').map_or(0, |n| n + 1);
         let prefix = &self.source[line_start..from];

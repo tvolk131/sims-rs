@@ -430,7 +430,7 @@ fn a_draw_into_a_saved_self_local_forgets_it_held_self() {
 /// cannot fault or call. A `#[temp(N)] for` over a literal range that runs at least once
 /// starts with the store `temp[N] := K`, as the hand-written loop it replaces did, so the
 /// rewrite keeps the finding (and an `allow` of it is not stale). An edge range starts with
-/// its guard instead, and is not reported.
+/// its guard instead, a test of a temp against a literal, which is quiet as well.
 #[test]
 fn a_temp_range_loop_starts_with_a_quiet_store() {
     let with = |range: &str| {
@@ -438,7 +438,9 @@ fn a_temp_range_loop_starts_with_a_quiet_store() {
             "        if !(a == 0) {{\n            #[temp(0)]\n            for i in {range} {{\n                self.n += i;\n            }}\n        }} else {{\n            temp[1] = 2;\n        }}\n        self.m = 1;"
         ))
     };
-    for (range, hits) in [("0..3", 1), ("(1..=4).rev()", 1), ("32760..=32767", 0)] {
+    // v2.36: an edge range's guard is a test that cannot fault, which lowering proves
+    // overwrites the last result too, so it is reported as well.
+    for (range, hits) in [("0..3", 1), ("(1..=4).rev()", 1), ("32760..=32767", 1)] {
         assert_eq!(
             rule_hits(&with(range), "negated_comparison"),
             hits,

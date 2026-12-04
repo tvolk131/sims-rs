@@ -392,8 +392,12 @@ impl FileLinter<'_> {
     }
 
     /// `negated_comparison`: an `if` / `while` testing `!(a op b)` whose both successors
-    /// run a node before the tree can end, so the flipped compare's opposite result is
-    /// never the tree's last result.
+    /// overwrite the last result before anything reads it, so the flipped compare's opposite
+    /// result is never observed: each runs a plain store first ([`runs_a_quiet_node`]), or
+    /// lowering proved it ([`ExpandedV2Object::quiet_negations`]: a store, a test, a `break` /
+    /// `continue` or the code after the block that does, in every copy lowered).
+    ///
+    /// [`ExpandedV2Object::quiet_negations`]: crate::v2::lower::ExpandedV2Object
     pub(super) fn negated_comparison(&mut self, list: &[V2Stmt], i: usize) {
         let next = list.get(i + 1);
         let (cond, on_true, on_false) = match &list[i] {
@@ -428,7 +432,13 @@ impl FileLinter<'_> {
                 runs_a_quiet_node(s, sim, &|f| states.contains_key(f), &|n| consts.contains(n))
             })
         };
-        if !(quiet(on_true) && quiet(on_false)) {
+        let lowered = || {
+            print_expr(inner).is_some_and(|text| {
+                self.quiet_negations
+                    .contains(&(span.line, span.column, text))
+            })
+        };
+        if !(quiet(on_true) && quiet(on_false) || lowered()) {
             return;
         }
         let operand = |e: &V2Expr| {
@@ -469,104 +479,9 @@ impl FileLinter<'_> {
             format!("`!(a {op_s} b)` is `a {flip_s} b`"),
             Some(format!("write the comparison with `{flip_s}`")),
             suggestion,
-            Some("v2 keeps `!(a op b)` as the negated compare node with its branches swapped (the opposite last-result polarity); this one is only reported because both branches go on to a plain store that cannot fault, so the node's own result is never the tree's last result. Before a call, a primitive, `sleep` or the tree's end the result is observable, and that is not reported. If you mirror an original tree's node bytes on purpose, allow this lint".to_owned()),
+            Some("v2 keeps `!(a op b)` as the negated compare node with its branches swapped (the opposite last-result polarity); this one is only reported because both branches go on to a node that overwrites the last result without reading it or faulting (a plain store or test, directly or past a `break`, `continue` or the block's end), so the node's own result is never observed. Before a call, a primitive, `sleep` or the tree's end the result is observable, and that is not reported. If you mirror an original tree's node bytes on purpose, allow this lint".to_owned()),
             fix,
         );
-    }
-
-    pub(super) fn collapsible_chain(&mut self, s: &V2Stmt) {
-        let mut key: Option<String> = None;
-        let mut values: Vec<String> = Vec::new();
-        let mut scrutinee: Option<&V2Expr> = None;
-        let mut patterns: Vec<&V2Expr> = Vec::new();
-        let mut has_else = false;
-        let mut cur = s;
-        while let V2Stmt::If {
-            cond, else_body, ..
-        } = cur
-        {
-            let V2Expr::Binary {
-                lhs,
-                op: V2BinOp::Eq,
-                rhs,
-                ..
-            } = cond
-            else {
-                return;
-            };
-            let (Some(k), Some(v)) = (place_key(lhs), pattern_text(rhs)) else {
-                return;
-            };
-            scrutinee = Some(lhs);
-            patterns.push(rhs);
-            if key.as_ref().is_some_and(|x| *x != k) || values.contains(&v) {
-                return;
-            }
-            key = Some(k);
-            values.push(v);
-            match else_body.as_slice() {
-                [next @ V2Stmt::If { .. }] => cur = next,
-                [] => break,
-                _ => {
-                    has_else = true;
-                    break;
-                }
-            }
-        }
-        if values.len() < 3 {
-            return;
-        }
-        let (Some(key), Some(scrutinee)) = (key, scrutinee) else {
-            return;
-        };
-        if !self.matchable(scrutinee, &patterns) {
-            return;
-        }
-        let arms: Vec<String> = values.iter().map(|v| format!("{v} => {{ ... }}")).collect();
-        let fallback = if has_else { "_ => { ... }" } else { "_ => {}" };
-        self.emit(
-            COLLAPSIBLE_IF_CHAIN,
-            stmt_span(s),
-            format!("{} `if`s test `{key}` against one value each", values.len()),
-            Some(format!(
-                "write a `match`: `match {key} {{ {} {fallback} }}`",
-                arms.join(" ")
-            )),
-            None,
-            None,
-        );
-    }
-
-    /// Whether `match scrutinee { patterns.. }` would compile: integer literals against an
-    /// `i16` place (`temp[N]`, `param[N]`, an `i16` state), or variants of one resolved enum
-    /// against a state of that enum. Places of unknown or other types are not judged.
-    fn matchable(&self, scrutinee: &V2Expr, patterns: &[&V2Expr]) -> bool {
-        let ty = match scrutinee {
-            V2Expr::Index { base, .. } if is_ident(base, "temp") || is_ident(base, "param") => {
-                StateType::I16
-            }
-            V2Expr::Field { base, field, .. } if is_ident(base, "self") => {
-                match self.states.get(field) {
-                    Some(Some(ty)) => ty.clone(),
-                    _ => return false,
-                }
-            }
-            _ => return false,
-        };
-        match ty {
-            StateType::I16 => patterns
-                .iter()
-                .all(|p| pattern_text(p).is_some() && !matches!(p, V2Expr::Path(..))),
-            StateType::Named(e) => patterns.iter().all(|p| match p {
-                V2Expr::Path(_, segs) => {
-                    segs.len() == 2
-                        && segs[0] == e
-                        && matches!(self.enums.get(&e), Some(Some(vs)) if vs.contains(&segs[1]))
-                }
-                _ => false,
-            }),
-            _ => false,
-        }
     }
 
     /// `raw_bare_call_false_exit`: a `raw` block that v2 code follows, ending in a bare

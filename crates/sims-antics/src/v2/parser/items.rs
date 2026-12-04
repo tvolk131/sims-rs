@@ -545,7 +545,8 @@ impl Parser {
                 ));
             }
             let (name, span) = self.expect_binding_ident("parameter name")?;
-            if !seen_names.insert(name.clone()) {
+            // `_` names nothing, so it may stand for any number of unused words.
+            if name != "_" && !seen_names.insert(name.clone()) {
                 return Err(Error::at(
                     span,
                     format!("duplicate parameter name '{name}'"),

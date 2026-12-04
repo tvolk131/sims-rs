@@ -226,10 +226,25 @@ fn three_equality_tests_of_one_place_are_flagged_once() {
 
 #[test]
 fn enum_chains_on_an_enum_state_are_flagged() {
-    let source = tree(
-        "        if self.mode == Mode::Off {\n            sleep(1);\n        } else if self.mode == Mode::Low {\n            sleep(2);\n        } else if self.mode == Mode::High {\n            sleep(3);\n        }",
+    // v2.36: a `match` naming every variant leaves its last test out (and refuses a `_` arm),
+    // so the chain that tests each one builds other bytes: not reported.
+    let every = "        if self.mode == Mode::Off {\n            sleep(1);\n        } else if self.mode == Mode::Low {\n            sleep(2);\n        } else if self.mode == Mode::High {\n            sleep(3);\n        }";
+    none(&tree(every), "collapsible_if_chain");
+    none(
+        &tree(&format!(
+            "{every} else {{\n            sleep(4);\n        }}"
+        )),
+        "collapsible_if_chain",
     );
-    one(&source, "collapsible_if_chain");
+    // An open engine enum's `match` gains `_ => {}`.
+    let d = one(
+        &tree(
+            "        if self.facing == Direction::North {\n            sleep(1);\n        } else if self.facing == Direction::East {\n            sleep(2);\n        } else if self.facing == Direction::South {\n            sleep(3);\n        }",
+        ),
+        "collapsible_if_chain",
+    );
+    let fix = d.fix.expect("a byte-checked fix");
+    assert!(fix.edits[0].replacement.contains("_ => {}"), "{fix:?}");
 }
 
 #[test]
@@ -368,8 +383,6 @@ fn negated_comparisons_before_a_call_or_a_fault_are_fine() {
         "        if !(temp[0] > 0) { temp[1] = 1; } else { temp[1].set_bit(temp[2]); }\n        temp[3] = 1;",
         // A test may fold away (`-1 < 0`), and then the tree ends on the compare.
         "        if !(temp[0] > 0) {\n            if -1 < 0 {}\n        } else {\n            temp[1] = 2;\n        }\n        return true;",
-        // A test of places is not counted either.
-        "        if !(temp[0] > 0) { temp[1] = 1; }\n        if temp[2] == 2 { sleep(1); }",
         // A field of `self` that is not a `state` may lower to a primitive.
         "        if !(temp[0] > 0) { self.price = 1; }\n        temp[3] = 1;",
     ] {
@@ -383,6 +396,12 @@ fn negated_comparisons_before_a_call_or_a_fault_are_fine() {
     );
     one(
         &sim_tree("        if !(temp[0] == 3) { temp[1] = 1; }\n        temp[2] = 1;"),
+        "negated_comparison",
+    );
+    // v2.36: lowering proves a test of places that cannot fault quiet too (it overwrites the
+    // last result before anything reads it), so the flip is reported there.
+    one(
+        &tree("        if !(temp[0] > 0) { temp[1] = 1; }\n        if temp[2] == 2 { sleep(1); }"),
         "negated_comparison",
     );
 }

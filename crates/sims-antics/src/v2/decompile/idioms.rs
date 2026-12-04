@@ -521,6 +521,12 @@ impl Model {
     ///   flip in the same tree is observable;
     /// - no flip is kept unless every tree's reported verdict is unchanged too.
     ///
+    /// In a tree reported `Inconclusive` (since v2.36) a flip is also taken on `lint`'s proof:
+    /// `negated_comparison` reports it when lowering finds both successors overwrite the last
+    /// result before anything reads it, in every copy lowered, so no run observes the node's
+    /// opposite result. The tree must stay `Inconclusive`; if the build or any other verdict
+    /// changes, only the checker's flips are kept.
+    ///
     /// Strict mode keeps every `!(a op b)`: the flipped node is never the same bytes.
     pub(super) fn flip_negations(
         &self,
@@ -536,6 +542,34 @@ impl Model {
         if all_flips.is_empty() {
             return (text, recompiled, checks);
         }
+        // In a tree reported `Inconclusive` the checker cannot prove a flip, but `lint` may:
+        // `negated_comparison` reports one whose both successors overwrite the last result
+        // before anything reads it (lowering's own liveness, in every copy lowered), so the
+        // flip changes nothing a run observes. Those are kept on that proof.
+        let lint_starts: BTreeSet<usize> = if all_flips
+            .iter()
+            .any(|f| matches!(checks.get(&f.tree), Some(TreeCheck::Inconclusive(_))))
+        {
+            crate::v2::lint::lint_v2_no_byte_trials(&text, "decompiled.antics")
+                .map(|diags| {
+                    diags
+                        .iter()
+                        .filter(|d| d.rule == crate::v2::lint::NEGATED_COMPARISON)
+                        .filter_map(|d| d.fix.as_ref()?.edits.first().map(|e| e.start))
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            BTreeSet::new()
+        };
+        let lint_flips: Vec<Flip> = all_flips
+            .iter()
+            .filter(|f| {
+                lint_starts.contains(&f.range.start)
+                    && matches!(checks.get(&f.tree), Some(TreeCheck::Inconclusive(_)))
+            })
+            .cloned()
+            .collect();
         let mut by_tree: BTreeMap<u16, Vec<Flip>> = BTreeMap::new();
         for f in all_flips {
             by_tree.entry(f.tree).or_default().push(f);
@@ -557,7 +591,7 @@ impl Model {
                 todo.insert(id, vec![flips]);
             }
         }
-        if todo.is_empty() {
+        if todo.is_empty() && lint_flips.is_empty() {
             return (text, recompiled, checks);
         }
 
@@ -624,29 +658,48 @@ impl Model {
                 }
             }
         }
-        let final_flips: Vec<&Flip> = kept.values().flat_map(|v| v.iter()).collect();
-        if final_flips.is_empty() {
-            return (text, recompiled, checks);
+        let proven: Vec<&Flip> = kept.values().flat_map(|v| v.iter()).collect();
+        let mut with_lint = proven.clone();
+        with_lint.extend(
+            lint_flips
+                .iter()
+                .filter(|l| !proven.iter().any(|p| p.range.start == l.range.start)),
+        );
+        let lint_trees: BTreeSet<u16> = lint_flips.iter().map(|f| f.tree).collect();
+        // The lint-proven flips with the checker's, then the checker's alone.
+        for (final_flips, lint) in [(with_lint, true), (proven, false)] {
+            if final_flips.is_empty() || (lint && lint_flips.is_empty()) {
+                continue;
+            }
+            let flipped = apply_flips(&final_flips);
+            let Ok(rebuilt) = self.compile(&flipped) else {
+                continue;
+            };
+            let (new_checks, _) = self.check_all(&rebuilt, cache);
+            // A lint-proven tree stays `Inconclusive` (its reason may read differently); every
+            // other verdict is unchanged.
+            let verdicts_preserved = new_checks.len() == checks.len()
+                && new_checks
+                    .iter()
+                    .all(|(id, new)| match (checks.get(id), new) {
+                        (Some(TreeCheck::Inconclusive(_)), TreeCheck::Inconclusive(_)) => {
+                            lint && lint_trees.contains(id) || checks.get(id) == Some(new)
+                        }
+                        (old, new) => old == Some(new),
+                    });
+            let codes_proven = kept.keys().all(|&id| {
+                self.tree(id).is_some_and(|t| {
+                    matches!(
+                        self.check_tree(t, &rebuilt, cache),
+                        TreeCheck::Equivalent | TreeCheck::Identical
+                    )
+                })
+            });
+            if verdicts_preserved && codes_proven {
+                return (flipped, rebuilt, new_checks);
+            }
         }
-        let flipped = apply_flips(&final_flips);
-        let Ok(rebuilt) = self.compile(&flipped) else {
-            return (text, recompiled, checks);
-        };
-        let (new_checks, _) = self.check_all(&rebuilt, cache);
-        let verdicts_preserved = new_checks == checks;
-        let codes_proven = kept.keys().all(|&id| {
-            self.tree(id).is_some_and(|t| {
-                matches!(
-                    self.check_tree(t, &rebuilt, cache),
-                    TreeCheck::Equivalent | TreeCheck::Identical
-                )
-            })
-        });
-        if verdicts_preserved && codes_proven {
-            (flipped, rebuilt, new_checks)
-        } else {
-            (text, recompiled, checks)
-        }
+        (text, recompiled, checks)
     }
 
     /// The final `text` with an `allow` above each `!(a op b)` lint `negated_comparison`

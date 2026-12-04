@@ -48,7 +48,6 @@ mod builtins;
 mod cache;
 mod chains;
 mod compile;
-mod inline_selector;
 mod effects;
 mod emit;
 mod exprs;
@@ -60,6 +59,7 @@ mod headers;
 mod idioms;
 mod if_let;
 mod inherit;
+mod inline_selector;
 mod labels;
 mod ladder;
 mod loops;
@@ -81,9 +81,7 @@ mod tidy;
 mod translate;
 mod walk;
 
-use branch_units::{
-    BranchConstKind, BranchSymbols, BranchUnit, BranchUnitKind, branch_line_units,
-};
+use branch_units::{BranchConstKind, BranchSymbols, BranchUnit, BranchUnitKind, branch_line_units};
 use builtins::{
     BEHAVIORAL_HEADER, assign_op_of, builtin_local, call_params, compare_op_of, create_mode_name,
     expr_parts, expression_pad_byte, has_top_level_space, is_plain_compare, lift_live_options,
@@ -93,12 +91,11 @@ use cache::{
     CachedCompileState, RecompiledBehMeta, RecompiledFile, StringTexts, TreeCheckCache,
     update_live_context_for_dirty_bhavs,
 };
-use inline_selector::{InlineSelectorCandidate, inline_selector_spellings};
 use effects::{analyze_emitted_tree, emitted_body_always_returns, trailing_return_droppable};
 use emit::{
-    Generated, LOCALS_SHORT, Out, StmtRange, dedent, hex_u32, is_call_text,
-    lifecycle_header, no_compile, single_return, steps_stack_obj, v2_string_literal,
-    without_locals, write_frame_allow, write_raw_block,
+    Generated, LOCALS_SHORT, Out, StmtRange, dedent, hex_u32, is_call_text, lifecycle_header,
+    no_compile, single_return, steps_stack_obj, v2_string_literal, without_locals,
+    write_frame_allow, write_raw_block,
 };
 use frames::{
     Flip, FrameGroup, named_params, negated_comparisons, token_trees, unpin_tree_locals,
@@ -107,6 +104,7 @@ use frames::{
 use guards::{guard_chain_spellings, nested_if_spellings, slice_has_comment};
 use if_let::{cell_spellings, if_let_spellings, tree_id_at};
 use inherit::try_drop_callee_inherit;
+use inline_selector::{InlineSelectorCandidate, inline_selector_spellings};
 use labels::{
     Failure, air_tree_at_line, bcon_entries, clean_label, library_bcon_name, live_context,
     prefers_sim_context, same_but_unreachable_tail, self_save_local, tree_body, tree_label,
@@ -140,13 +138,12 @@ use rewrites::{
 };
 use spelling::{
     BEHAVIORAL_ZERO_TEMP_BUILDS, INLINE_SELECTOR_PASSES, LintCounts, MATCH_SPELLING_PASSES,
-    MAX_ANTI_UNIFY_HOLES, NEGATION_BUILDS, POLISH_CELL_BUILDS, POLISH_INLINE_SELECTOR_BUILDS,
-    POLISH_DISCARD_BUILDS, POLISH_ELSE_IF_BUILDS, POLISH_FINAL_GATED_BUILDS, POLISH_FRAME_BUILDS,
-    POLISH_IF_LET_BUILDS, POLISH_IF_LET_CENSUS_BUILDS, POLISH_IF_LET_SHORT_BUILDS,
+    MAX_ANTI_UNIFY_HOLES, NEGATION_BUILDS, POLISH_CELL_BUILDS, POLISH_DISCARD_BUILDS,
+    POLISH_ELSE_IF_BUILDS, POLISH_FINAL_GATED_BUILDS, POLISH_FRAME_BUILDS, POLISH_IF_LET_BUILDS,
+    POLISH_IF_LET_CENSUS_BUILDS, POLISH_IF_LET_SHORT_BUILDS, POLISH_INLINE_SELECTOR_BUILDS,
     POLISH_LAYOUT_BUILDS, POLISH_NAME_BUILDS, POLISH_RANDOM_BUILDS, POLISH_RANGE_LOOP_BUILDS,
     POLISH_RAW_BUILDS, POLISH_RAW_LOCAL_PASSES, POLISH_TWIN_BUILDS, POLISH_WHILE_BUILDS,
     POLISH_ZERO_TEMP_BUILDS, SIZE_ALLOW, TokenOffsets, apply_renames, code_words, loop_allows,
-    match_spellings,
 };
 use strings::{
     STRING_TAGS, string_table_read, string_texts, strings_models, without_unused_operands,
