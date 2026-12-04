@@ -16,9 +16,9 @@ pub const THUMBNAIL: u16 = 2004;
 /// The portrait frame the face is drawn on (kPeopleTemplate): four 45 by
 /// 45 cells.
 pub const TEMPLATE: i32 = 4600;
-/// Where the face goes in a portrait cell, and its size: the old
-/// prototype's layout (legacy/crates/sims-app/src/original_hud.rs
-/// `Thumbnails`, `[45, 45, 5, 2, 35, 41]`).
+/// Where the face goes in a portrait cell, and its size: 1.91's
+/// globals `0x6f2658..0x6f2664` (5, 2, 35, 41), after the cell's 45 by
+/// 45 at `0x6f2650` and `0x6f2654`.
 const FACE: [u32; 4] = [5, 2, 35, 41];
 
 /// The definition word that names a type's catalog strings (`CTSS`):
@@ -31,6 +31,9 @@ const CATALOG_STRINGS: usize = 41;
 #[derive(Debug, Clone, Default)]
 pub struct Faces {
     faces: BTreeMap<u32, Image>,
+    /// A strip's whole first third, where it is larger than the face
+    /// [`Faces::face`] keeps: the atlas stretches all of it.
+    thirds: BTreeMap<u32, Image>,
     moods: BTreeMap<u32, Image>,
     thumbnails: BTreeMap<u32, Image>,
     names: BTreeMap<u32, String>,
@@ -84,15 +87,7 @@ impl Faces {
                 .get(b"BMP_", THUMBNAIL)
                 .and_then(|chunk| bitmap::bmp(iff.data(chunk)).ok());
             let face = match iff.get(b"BMP_", FACES) {
-                Some(chunk) => {
-                    let image = bitmap::bmp(iff.data(chunk)).map_err(Error::Format)?;
-                    image.crop(
-                        0,
-                        0,
-                        (image.width / 3).min(FACE[2]),
-                        image.height.min(FACE[3]),
-                    )
-                }
+                Some(chunk) => first_face(&bitmap::bmp(iff.data(chunk)).map_err(Error::Format)?),
                 None => None,
             };
             Ok(Some((guid, name, bio, mood, face, thumbnail)))
@@ -124,7 +119,7 @@ impl Faces {
                 out
             })
         };
-        let mut faces = BTreeMap::new();
+        let mut strips = Vec::new();
         let mut moods = BTreeMap::new();
         let mut thumbnails = BTreeMap::new();
         let mut names = BTreeMap::new();
@@ -145,17 +140,22 @@ impl Faces {
             if let Some(mood) = mood {
                 moods.insert(guid, mood);
             }
-            if let Some(face) = face {
-                faces.insert(guid, face);
+            if let Some(third) = face {
+                strips.push((guid, third));
             }
         }
-        Ok(Self {
-            faces,
+        let mut faces = Self {
+            faces: BTreeMap::new(),
+            thirds: BTreeMap::new(),
             moods,
             thumbnails,
             names,
             bios,
-        })
+        };
+        for (guid, third) in strips {
+            faces.insert_third(guid, third);
+        }
+        Ok(faces)
     }
 
     /// The first name of `guid`'s people, if their file gives one.
@@ -178,12 +178,36 @@ impl Faces {
         self.bios.insert(guid, bio.to_owned());
     }
 
+    /// Sets the face of `guid` from its strip's first third: the panels'
+    /// face is its top left, at most 35 by 41; the atlas keeps it whole.
+    pub(crate) fn insert_third(&mut self, guid: u32, third: Image) {
+        let [_, _, width, height] = FACE;
+        let Some(face) = third.crop(0, 0, third.width.min(width), third.height.min(height)) else {
+            return;
+        };
+        let whole = (face.width, face.height) == (third.width, third.height);
+        self.insert(guid, face);
+        if !whole {
+            self.thirds.insert(guid, third);
+        }
+    }
+
     pub fn insert(&mut self, guid: u32, face: Image) {
+        self.thirds.remove(&guid);
         self.faces.insert(guid, face);
     }
 
+    /// The face of `guid` the panels show: its strip's first third, cut
+    /// to at most 35 by 41 from the top left.
     pub fn face(&self, guid: u32) -> Option<&Image> {
         self.faces.get(&guid)
+    }
+
+    /// The face of `guid` the portrait atlas draws (`0x4e7082`): its
+    /// strip's whole first third, which [`Faces::face`] is unless the
+    /// third is larger than 35 by 41.
+    pub(crate) fn atlas_face(&self, guid: u32) -> Option<&Image> {
+        self.thirds.get(&guid).or_else(|| self.faces.get(&guid))
     }
 
     pub fn insert_moods(&mut self, guid: u32, moods: Image) {
@@ -204,29 +228,83 @@ impl Faces {
         self.thumbnails.get(&guid)
     }
 
-    /// The 45 by 45 portrait of `guid` on cell `cell` of the template.
+    /// The 45 by 45 portrait of `guid` in cell `cell` (0 to 3) of 1.91's
+    /// portrait atlas (`0x4e7082`): the template's pixels there, with the
+    /// face stretched into the cell's 35 by 41 face rect at (5, 2).
     pub fn portrait(&self, art: &Art, guid: u32, cell: u32) -> Option<Image> {
-        let mut portrait = art.cell(TEMPLATE, 4, cell)?;
-        let face = self.face(guid)?;
-        for y in 0..face.height.min(FACE[3]) {
-            for x in 0..face.width.min(FACE[2]) {
-                let (Some(p), Some(i)) = (
-                    face.pixel(x, y),
-                    portrait.width.checked_mul(y + FACE[1]).and_then(|r| {
-                        r.checked_add(x + FACE[0])?
-                            .checked_mul(4)
-                            .map(|i| i as usize)
-                    }),
-                ) else {
-                    continue;
-                };
-                if let Some(target) = portrait.rgba.get_mut(i..i + 4) {
-                    target.copy_from_slice(&p);
+        if cell >= 4 {
+            return None;
+        }
+        Some(portrait_cell(
+            art.image(TEMPLATE)?,
+            cell,
+            self.atlas_face(guid)?,
+        ))
+    }
+}
+
+/// The face 1.91 takes from a `BMP_` [`FACES`] strip: its first third,
+/// `(l, t, l + (r - l) / 3, b)` (`0x4e719f..0x4e71c7`), at the strip's
+/// own size. None when the third is empty.
+pub(crate) fn first_face(strip: &Image) -> Option<Image> {
+    strip.crop(0, 0, strip.width / 3, strip.height)
+}
+
+/// Cell `cell` of 1.91's portrait atlas (`0x4e7082`), 45 by 45: the
+/// whole portrait template `template` with `face` drawn on it.
+///
+/// - The atlas is a fixed size (`4 * 45` by `3 * 45`,
+///   `0x4e70d2..0x4e70e6`). The template is blitted into it at its own
+///   size (`0x4e716d..0x4e7196`), and readers take fixed 45 by 45 rects
+///   (the dialog's at `0x4363e8..0x4363f7`). So the cell is always 45 by
+///   45 and holds the template's pixels from (`45 * cell`, 0), whatever
+///   the template's width; what a smaller template leaves uncovered is
+///   transparent here.
+/// - The face goes in the 35 by 41 rect at (5, 2) ([`FACE`]) through the
+///   bitmap blit `0x5dee3e` and the DirectDraw wrapper's slot `+0x1c`
+///   (`0x60505f`), which hands both rects to `IDirectDrawSurface::Blt`, so
+///   a source of another size is stretched. Every person's strip in the
+///   install is 105 by 41, a third of exactly 35 by 41; another size is
+///   stretched nearest neighbour (`floor(i * source / target)` on each
+///   axis, the rule the port's other `Blt` stretches use).
+/// - The atlas is keyed with the interface's key colour (`0x4e711e`,
+///   `[0x6f2ab4]`), and its readers blit it keyed (`0x52477c`), so every
+///   pixel of that colour, the face's too, is transparent.
+pub(crate) fn portrait_cell(template: &Image, cell: u32, face: &Image) -> Image {
+    const CELL: u32 = 45;
+    let origin = cell.saturating_mul(CELL);
+    let mut cell = Image {
+        width: CELL,
+        height: CELL,
+        rgba: vec![0; (CELL * CELL * 4) as usize],
+    };
+    let mut put = |x: u32, y: u32, p: [u8; 4]| {
+        if x < CELL && y < CELL {
+            let i = ((y * CELL + x) * 4) as usize;
+            cell.rgba[i..i + 4].copy_from_slice(&p);
+        }
+    };
+    for y in 0..CELL {
+        for x in 0..CELL {
+            if let Some(p) = origin.checked_add(x).and_then(|tx| template.pixel(tx, y)) {
+                put(x, y, p);
+            }
+        }
+    }
+    let [left, top, width, height] = FACE;
+    if face.width > 0 && face.height > 0 {
+        for y in 0..height {
+            let sy = (u64::from(y) * u64::from(face.height) / u64::from(height)) as u32;
+            for x in 0..width {
+                let sx = (u64::from(x) * u64::from(face.width) / u64::from(width)) as u32;
+                if let Some(p) = face.pixel(sx, sy) {
+                    put(x + left, y + top, p);
                 }
             }
         }
-        Some(portrait)
     }
+    cell.key(crate::art::KEY);
+    cell
 }
 
 /// Reads the catalog name and bio (`0x457d3b` / `0x4061e3`) of `OBJD` `chunk`

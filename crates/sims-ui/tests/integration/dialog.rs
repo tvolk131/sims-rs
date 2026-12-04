@@ -1254,3 +1254,55 @@ fn vm_and_ui_dialog_formatters_match_across_all_191_token_passes() {
         assert_eq!(msg.buttons, vec!["Go Silver Whistle"]);
     }
 }
+
+/// 1.91's portrait atlas (`0x4e7082`) stretches a face whose third of
+/// the `BMP_` 2002 strip is not the 35 by 41 face rect. Every person
+/// type in the install has a 105 by 41 strip, so none is stretched: the
+/// portrait (the HUD's, and the dialog's first cell, `0x4363e8`) is the
+/// template's cell with the face copied pixel for pixel.
+#[test]
+fn every_installed_persons_face_fits_its_portrait_rect_exactly() {
+    let Some(root) = common::install_root() else {
+        eprintln!("skipping: set SIMS_INSTALL to read the people's faces");
+        return;
+    };
+    let install = Install::detect(&root).unwrap();
+    let mut index = Index::build(&install).unwrap();
+    let neighborhood = Neighborhood::open(&root.join("UserData")).unwrap();
+    if let Some(characters) = neighborhood.characters().unwrap() {
+        index.add_characters(&characters).unwrap();
+    }
+    let catalog = Catalog::build(&index).unwrap();
+    let people: Vec<u32> = catalog
+        .objects
+        .iter()
+        .filter(|object| object.kind == 2)
+        .map(|object| object.guid)
+        .collect();
+    let faces = sims_ui::household::Faces::load(&index, &catalog, &people).unwrap();
+    let ui = UiGraphics::open(&install).unwrap();
+    let art = Art::load(&ui, US_ENGLISH, &dialog::RESOURCES).unwrap();
+    let template = art
+        .cell(sims_ui::household::TEMPLATE, 4, 0)
+        .expect("the portrait template");
+    let mut seen = 0;
+    for &guid in &people {
+        let Some(face) = faces.face(guid) else {
+            continue;
+        };
+        assert_eq!((face.width, face.height), (35, 41), "{guid:#010x}");
+        let portrait = faces.portrait(&art, guid, 0).unwrap();
+        for y in 0..45 {
+            for x in 0..45 {
+                let want = if (5..40).contains(&x) && (2..43).contains(&y) {
+                    face.pixel(x - 5, y - 2)
+                } else {
+                    template.pixel(x, y)
+                };
+                assert_eq!(portrait.pixel(x, y), want, "{guid:#010x} ({x}, {y})");
+            }
+        }
+        seen += 1;
+    }
+    assert!(seen >= 150, "{seen} faces");
+}

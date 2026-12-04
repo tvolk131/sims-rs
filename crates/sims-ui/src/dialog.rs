@@ -109,8 +109,10 @@ pub const RADIO: i32 = 4820;
 /// 80×20), swapped in for the first row at `0x527400` and for a clicked
 /// row at `0x527874`.
 pub const RADIO_SELECTED: i32 = 4821;
-/// The art a dialog needs besides the fonts.
-pub const RESOURCES: [i32; 7] = [
+/// The art a dialog needs besides the fonts. The portrait template
+/// (4600) makes a person's icon, the first cell of their portrait atlas
+/// (`0x4363d1..0x4363e8`, `0x4e7082`).
+pub const RESOURCES: [i32; 8] = [
     BUTTON,
     BACKGROUND,
     GENERIC_FRAME,
@@ -118,6 +120,7 @@ pub const RESOURCES: [i32; 7] = [
     DISMISS,
     RADIO,
     RADIO_SELECTED,
+    crate::household::TEMPLATE,
 ];
 /// The tutorial controller's GUID: the original compares a dialog's
 /// caller with it and shows that caller's dialogs without a title (the
