@@ -70,7 +70,8 @@ impl Machine<'_, '_> {
             Some(self.program.global)
         } else {
             let owner = self.owner(frame)?;
-            if matches!(frame.tree, 0x1000..=0x1fff) {
+            // 0x47536b reads the tree ID without the flag bit 0x8000.
+            if matches!(frame.tree_id(), 0x1000..=0x1fff) {
                 Some(owner)
             } else {
                 self.fast.map_or_else(

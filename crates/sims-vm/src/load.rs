@@ -107,6 +107,17 @@ impl Interpreter<'_> {
     /// ([`World::rebuild_rooms`]). In a trace of the original the lot has
     /// two rooms after this step, one for each level. No script that runs
     /// before the load's own rebuild reads a room.
+    ///
+    /// Checked against the 1.91 code: 0x415e20 does nothing for a size
+    /// below 4 or equal to the lot's (architecture `+0x10`). Otherwise it
+    /// resizes the architecture (0x4778fc), deletes the objects the smaller
+    /// lot leaves at its far edge (0x442866, `resize_deletes`), rebuilds
+    /// the rooms (0x479d9a with 0), calls 0x467094 and sends event 0x105
+    /// with the size. A lot with an object 0x442866 would delete fails
+    /// here, naming that object, before the wider refusal of a lot with
+    /// objects on it. It also catches an object whose first coordinate is
+    /// negative but whose tile byte wraps past the new edge, which the
+    /// wider refusal let through.
     pub fn resize(&self, world: &mut World) -> Result<Reconciled, Fault> {
         let fail = |message: &str| Fault {
             object: 0,
@@ -126,6 +137,22 @@ impl Interpreter<'_> {
         if requested > world.size {
             return Err(fail("growing a lot is not ported"));
         }
+        let tested = self.resize_walk(world).map_err(|(object, trap)| Fault {
+            object,
+            at: None,
+            trap,
+        })?;
+        if let Some(id) = tested.into_iter().find(|id| {
+            world
+                .objects
+                .get(id)
+                .is_some_and(|o| resize_deletes(World::tile(o.position), requested))
+        }) {
+            return Err(fail(&format!(
+                "deleting object {id}, which a resize to {requested} tiles leaves at the lot's \
+                 far edge (0x442866), is not ported"
+            )));
+        }
         if world.objects.values().any(|o| o.position[0] >= 0) {
             return Err(fail("resizing a lot with objects on it is not ported"));
         }
@@ -139,6 +166,49 @@ impl Interpreter<'_> {
         // (0x466c3c). A bare lot has no indoor room.
         world.globals[INDOOR_AREA] = 0;
         self.reconcile_controllers(world)
+    }
+
+    /// The objects 0x442866 tests, in the order it tests them: the
+    /// registration list, less the tiles its walk skips
+    /// (`0x4428c4..0x442945`).
+    ///
+    /// After testing an object whose definition word 10 is set, the walk
+    /// takes the next object to test from after the run of following
+    /// objects whose word 10 is set and that are the tested object's lead
+    /// (`+0x190`) or have the same lead. The leads are compared as
+    /// pointers, so when the tested object has none (it is a lead), the
+    /// run is of following tiles that have none either. Here the lead is
+    /// [`Multipart::parent`](sims_formats::saved_objects::Multipart), 0
+    /// for none (0x4227b3, `construct_tile`).
+    fn resize_walk(&self, world: &World) -> Result<Vec<u16>, (u16, Trap)> {
+        let lead = |id: u16| {
+            world
+                .objects
+                .get(&id)
+                .and_then(|o| o.multipart.as_ref())
+                .and_then(|part| (part.parent != 0).then_some(part.parent as u16))
+        };
+        let grouped = |id: u16| {
+            self.words(world, id)
+                .map(|words| words[crate::factory::word::GROUP] != 0)
+                .map_err(|trap| (id, trap))
+        };
+        let mut tested = Vec::new();
+        let mut at = 0;
+        while let Some(&id) = world.order.get(at) {
+            tested.push(id);
+            at += 1;
+            if grouped(id)? {
+                let own = lead(id);
+                while let Some(&next) = world.order.get(at) {
+                    if !grouped(next)? || (own != Some(next) && lead(next) != own) {
+                        break;
+                    }
+                    at += 1;
+                }
+            }
+        }
+        Ok(tested)
     }
 
     /// Load step 10: gives every object its room and then tells every
@@ -460,5 +530,70 @@ impl Interpreter<'_> {
             result.created.push(self.create(world, definition.guid)?);
         }
         Ok(result)
+    }
+}
+
+/// Whether resizing the lot to `size` tiles deletes an object standing on
+/// `tile` ([`World::tile`]), as 0x442866 decides. The resize (0x415e20)
+/// calls it after resizing the architecture, so `size` is the new size.
+///
+/// 0x442866 walks the object list (`+0x30`, linked by `+0xe0`). It reads
+/// the tile bytes (`+0xfc`, `+0xfd`) as signed bytes and compares them with
+/// signed compares. An object is off the smaller lot when a coordinate is
+/// below 1 or at least `size - 1` (`0x442948..0x44297a`). It is deleted
+/// (0x44123f with its ID, `+0xf0`) only when both coordinates are at least
+/// `size - 1` and below 63, one less than the full 64 tiles
+/// (`0x44298e..0x4429bc`). The first test follows from the second.
+///
+/// The level is ignored: the walk copies it (`0x4428ba..0x4428bd`) but
+/// never compares it. An object on a negative tile, such as one off the
+/// lot at -1, is never deleted. Neither is one past the new edge on one
+/// axis only, nor one on tile 63. The tile bytes are the low bytes of the
+/// position's coordinates divided by 16 (0x43422f..0x43424b,
+/// [`World::tile`]), so a far-off coordinate can wrap onto a tile this
+/// deletes.
+///
+/// The walk tests only the first tile it meets of a run of a multi-tile
+/// group's tiles (`Interpreter::resize_walk`, `0x4428de..0x442938`). It
+/// takes the next object before the deletion.
+pub(crate) fn resize_deletes(tile: [i8; 3], size: i16) -> bool {
+    let far = i32::from(sims_sim::FULL_SIZE) - 1;
+    let deleted = |coordinate: i8| (i32::from(size) - 1..far).contains(&i32::from(coordinate));
+    deleted(tile[0]) && deleted(tile[1])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resize_deletes;
+
+    #[test]
+    fn a_resize_deletes_only_objects_past_the_new_edge_on_both_axes_and_below_tile_63() {
+        // A resize to 40 tiles: 0x442866 deletes an object whose two tile
+        // bytes are both from 39 to 62.
+        for tile in [[39, 39, 1], [62, 62, 1], [39, 62, 2], [50, 45, 0]] {
+            assert!(resize_deletes(tile, 40), "{tile:?}");
+        }
+        for tile in [
+            // On the smaller lot, or past its edge on one axis only.
+            [0, 0, 1],
+            [38, 38, 1],
+            [38, 50, 1],
+            [50, 10, 1],
+            // Tile 63 on either axis.
+            [63, 50, 1],
+            [50, 63, 1],
+            // Negative tiles: off the lot, or past the edge with the other
+            // coordinate negative.
+            [-1, -1, 1],
+            [-1, 50, 1],
+            [50, -1, 1],
+            [i8::MIN, i8::MIN, 1],
+            [i8::MAX, i8::MAX, 1],
+        ] {
+            assert!(!resize_deletes(tile, 40), "{tile:?}");
+        }
+        // The smallest resize, to 4 tiles, deletes from tile 3.
+        assert!(resize_deletes([3, 3, 1], 4));
+        assert!(!resize_deletes([2, 3, 1], 4));
     }
 }

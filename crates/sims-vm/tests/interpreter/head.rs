@@ -473,3 +473,102 @@ fn off_the_lot_the_model_stands_at_height_0() {
     let wrapped = [256.0 * 16.0 + 3.0, 200.0];
     assert_ne!(own_top_height(wrapped, 40), own_top_height(wrapped, 0));
 }
+
+/// Person data word 85: the body's scale, in hundredths (`+0x636`).
+const BODY_SCALE: usize = 85;
+
+/// The head's target after one frame draw of [`anchored`], with the person
+/// looking at `looked_at` (itself, or a copy of itself as person 77, which
+/// stands where it does), the looked-at person's top anchor at `point`, and
+/// its body-scale word at `word`.
+fn top_of(looked_at: u16, point: Option<&str>, word: i16) -> [F32; 3] {
+    let mut fx = anchored(point);
+    if looked_at != SIM {
+        let mut other = fx.world.objects[&SIM].clone();
+        other.id = looked_at;
+        other.person.as_mut().unwrap().data[BODY_SCALE] = word;
+        fx.world.objects.insert(looked_at, other);
+        let animator = fx.world.animators[&SIM].clone();
+        fx.world.animators.insert(looked_at, animator);
+    } else {
+        fx.sim_mut().person.as_mut().unwrap().data[BODY_SCALE] = word;
+    }
+    fx.sim_mut().person.as_mut().unwrap().data[41] = looked_at as i16;
+    let vm = sims_vm::Interpreter::new(&fx.program, &fx.catalog, fx.stream);
+    vm.draw_frame(&mut fx.world, 1).unwrap();
+    fx.world.animators[&SIM].head.target.unwrap()
+}
+
+#[test]
+fn a_scaled_body_moves_the_head_anchors_with_its_scale() {
+    // An anchor is placed by the skin's matrix (0x59638f, skin +0x1c):
+    // the body node's scale times the model matrix (0x5a0e32, 0x49b87c).
+    // Person word 85 sets that scale (0x45cca8..0x45cd0b). The head looks
+    // at its own top (0x59293d with 1), or at another person's.
+    for looked_at in [SIM, 77] {
+        let bits = |p: [F32; 3]| p.map(F32::to_bits);
+        let natural = top_of(looked_at, Some("Top"), 0);
+        // Words the tick skips (under the single-precision control the
+        // port assumes for the tick; see `body_scale`), and word 100 (1.0,
+        // which 0x5a0932 turns into the identity), leave the anchor where
+        // it was, bit for bit.
+        for word in [100, 40, 1000, -100] {
+            assert_eq!(
+                bits(top_of(looked_at, Some("Top"), word)),
+                bits(natural),
+                "{looked_at}: word {word}"
+            );
+        }
+        // The bone's origin (an empty point, at the model's origin) stays
+        // put. The top, 0.8 units along the bone, moves twice as far from
+        // it at word 200 and to 0.41 of the way at word 41.
+        let origin = top_of(looked_at, None, 0);
+        assert_eq!(bits(top_of(looked_at, None, 200)), bits(origin));
+        for (word, scale) in [(200, 2.0), (41, 0.41)] {
+            let scaled = top_of(looked_at, Some("Top"), word);
+            assert_ne!(bits(scaled), bits(natural), "{looked_at}: word {word}");
+            for axis in 0..3 {
+                let from = |p: [F32; 3]| p[axis].to_f32() - origin[axis].to_f32();
+                let expected = from(natural) * scale;
+                assert!(
+                    (from(scaled) - expected).abs() < 1e-4,
+                    "{looked_at}: word {word}, axis {axis}: {} against {expected}",
+                    from(scaled)
+                );
+            }
+        }
+    }
+}
+
+/// The heading the head turns to after one frame draw of [`anchored`],
+/// with the top anchor at "Top" and the body-scale word at `word`.
+/// Also the heading to the head's fixed target, measured from the top.
+fn scaled_heading(word: i16) -> (F32, F32) {
+    let mut fx = anchored(Some("Top"));
+    fx.sim_mut().person.as_mut().unwrap().data[BODY_SCALE] = word;
+    let vm = sims_vm::Interpreter::new(&fx.program, &fx.catalog, fx.stream);
+    vm.draw_frame(&mut fx.world, 1).unwrap();
+    let head = &fx.world.animators[&SIM].head;
+    (head.heading, head.target_heading)
+}
+
+#[test]
+fn both_head_anchors_are_placed_by_the_scaled_body() {
+    // The measurement places the top (0x590615) and the point in front of
+    // it (0x590642) through 0x59638f, so both move with the scale and the
+    // heading from one to the other stays. Were one of them left at the
+    // natural size, the top's 0.8 along the bone would no longer be
+    // shared and the heading would turn. The top itself moves, so the
+    // heading from it to the fixed target turns: neither anchor is left
+    // at the natural size.
+    let (natural, to_target) = scaled_heading(0);
+    for word in [200, 41, 999] {
+        let (scaled, scaled_to_target) = scaled_heading(word);
+        let (scaled, natural) = (scaled.to_f32(), natural.to_f32());
+        assert!(
+            (scaled - natural).abs() < 1e-5,
+            "word {word}: {scaled} against {natural}"
+        );
+        assert_ne!(scaled_to_target, to_target, "word {word}");
+    }
+}
