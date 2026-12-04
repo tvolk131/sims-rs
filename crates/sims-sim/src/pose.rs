@@ -13,12 +13,12 @@
 //! isolation with the original's code:
 //!
 //! - choosing the frames ([`Selection::at`], from `Selection::at_position`
-//!   in legacy/crates/sims-sim/src/pose/sampling.rs, the frame choice of
+//!   in legacy-final:crates/sims-sim/src/pose/sampling.rs, the frame choice of
 //!   0x597c4c);
 //! - sampling a motion at full weight ([`sample`], from
 //!   `motion_with_control` in the same file);
 //! - blending two rotations ([`blend`], 0x593989, from
-//!   `blend_quaternion_with_control` in legacy/crates/sims-sim/src/pose.rs);
+//!   `blend_quaternion_with_control` in legacy-final:crates/sims-sim/src/pose.rs);
 //! - composing a bone with its parent ([`compose`], 0x59615b and 0x596285,
 //!   from `compose_bone_with_control` in the same file).
 //!

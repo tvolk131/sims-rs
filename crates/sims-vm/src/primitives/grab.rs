@@ -42,7 +42,7 @@
 //!
 //! The old prototype read the same steps
 //! (legacy-final:crates/sims-vm/src/transfer.rs and
-//! legacy/crates/sims-sim/src/lot_transfer.rs).
+//! legacy-final:crates/sims-sim/src/lot_transfer.rs).
 
 use crate::fault::Trap;
 use crate::interpreter::Machine;

@@ -7,7 +7,7 @@
 - **Follows:**
   - [Buy subcategory availability and the cutaway Door/Window tool](20261204-sims-ui-buy-subcategory-availability-and-cutaway-door-window-tool.md)
     (#786). Its `sims-render` half, `Focus::door_or_window_tool`, waited
-    on the host to set it. That was S2 of `legacy/crates/sims-sim` #784.
+    on the host to set it. That was S2 of #784's legacy `sims-sim` rescan.
   - [The portrait atlas cell and the font's line count](20261204-sims-ui-portrait-atlas-cell-and-font-line-count.md)
     (#775).
   - [Wave 13](20261204-sims-game-wave13-ground-pick-hotkeys-dialog-edges.md)

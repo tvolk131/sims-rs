@@ -248,7 +248,7 @@ impl Track {
     ///   list already holds replaces that event's whole list.
     ///
     /// The old prototype's `properties` and `ordered`
-    /// (legacy/crates/sims-sim/src/pose/events.rs) do the same.
+    /// (legacy-final:crates/sims-sim/src/pose/events.rs) do the same.
     pub fn build(bone: &str, events: &[sims_formats::animation::TimedProperty]) -> Self {
         let mut by_time = BTreeMap::new();
         for event in events {

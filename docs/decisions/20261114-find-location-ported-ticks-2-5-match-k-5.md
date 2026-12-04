@@ -38,8 +38,8 @@ What was decided:
   and the walls the footprint would cross (0x476dbc). A person, a tile of
   a group, a container, the upper level's floor test (0x4330b7), wall
   rules and two objects that are both not solid fail loudly. The old
-  prototype's ports (legacy/crates/sims-sim/src/placement.rs `Spiral`,
-  `search_tile_allowed`; legacy/crates/sims-sim/src/lot_acceptance.rs)
+  prototype's ports (legacy-final:crates/sims-sim/src/placement.rs `Spiral`,
+  `search_tile_allowed`; legacy-final:crates/sims-sim/src/lot_acceptance.rs)
   were read alongside; they were checked only against the original's
   code run alone, which is weaker evidence than the capture.
 - **Clip names ignore case when nothing matches exactly.** The script of

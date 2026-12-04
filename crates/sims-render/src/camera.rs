@@ -2,7 +2,7 @@
 //! lot sits on the screen.
 //!
 //! The projection is the original's (0x4b3c88, read by the old prototype in
-//! `legacy/crates/sims-sim/src/lot_presenter/room_masks.rs`). A tile at
+//! `legacy-final:crates/sims-sim/src/lot_presenter/room_masks.rs`). A tile at
 //! column `x`, row `y` and level `z`, after the view's rotation, has its top
 //! corner at
 //!

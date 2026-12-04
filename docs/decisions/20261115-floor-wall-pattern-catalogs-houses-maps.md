@@ -52,7 +52,7 @@ The renumbering (`World::renumber_surfaces`):
   of a diagonal wall.
 - **Walls** come next. Each wall cell is read through the wall service
   (0x4795c5) and written back (0x4797e2) with its neighbours, as
-  `legacy/crates/sims-sim/src/native_wall_io.rs` did. A write-back the
+  `legacy-final:crates/sims-sim/src/native_wall_io.rs` did. A write-back the
   port does not know fails loudly (`LoadError::SurfaceRewrite`). The
   wall vertex map that the put also refreshes (world +0x4c/+0x50,
   0x479c58) is drawing state and is left out.

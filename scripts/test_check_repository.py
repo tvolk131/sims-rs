@@ -24,6 +24,7 @@ RETIRED_PRIVATE_PATHS = [
     "crates/sims-vm/src/native_suspension/tests.rs",
     "crates/sims-vm/src/retained_epoch/tests.rs",
     "crates/sims-vm/src/scheduler/storage/word_tail_tests.rs",
+    "crates/sims-sim/src/pose/transform/retained-goth.json",
 ]
 
 

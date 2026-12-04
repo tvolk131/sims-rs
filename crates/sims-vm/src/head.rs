@@ -100,11 +100,11 @@ const HEAD_COUNTDOWN: usize = 45;
 /// The bone the turn moves: entry 31 of the skin's list of bones
 /// (0x5908d4, 0x59910a). That list follows the game's table of bone names
 /// (0x6d1aa0), whose entry 31 is "HEAD", not the skeleton file's order
-/// (legacy/crates/sims-sim/src/head_look/rig.rs; the table is filled when
+/// (legacy-final:crates/sims-sim/src/head_look/rig.rs; the table is filled when
 /// the game starts and was not read here).
 const TURNED_BONE: &str = "HEAD";
 /// The lot array of the terrain's corner heights (Arry 0; the altitude
-/// array, legacy/crates/sims-sim/src/native_world/arrays.rs).
+/// array, legacy-final:crates/sims-sim/src/native_world/arrays.rs).
 const ALTITUDE: u16 = 0;
 /// The size of the lot's arrays, whatever the lot's size.
 const FULL: usize = 64;

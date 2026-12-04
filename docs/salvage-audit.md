@@ -6,13 +6,12 @@ is to decide what carries into the re-founded workspace. Paths refer to the
 
 **Status (December 4, 2026):** `sims-kernel`, `sims-fixtures` and `sims-tools`
 (November 23), the `sims-formats` leftovers (November 24), `sims-runtime`
-(November 25), `sims-render` (December 3), and `sims-app`, `sims-content` and
-`sims-vm` (December 4) have been mined and removed. They are
-still readable at the `legacy-final` tag. Every other crate stays until its backlog in
-`docs/legacy-mining-audit.md` is empty. See
-`docs/decisions/20261123-legacy-crate-by-crate-cleanup.md`. Paths below are
-under `legacy/crates/`; for a removed crate, read them with
-`git show legacy-final:crates/<path>`.
+(November 25), `sims-render` (December 3), and `sims-app`, `sims-content`,
+`sims-vm` and `sims-sim` (December 4) have been mined and removed: every legacy
+crate is gone, and all of them are still readable at the `legacy-final` tag. Their
+backlogs are in `docs/legacy-mining-audit.md`. See
+`docs/decisions/20261123-legacy-crate-by-crate-cleanup.md`. Paths below were
+under `legacy/crates/`; read them with `git show legacy-final:crates/<path>`.
 
 Verdicts:
 - **PORT:** carry the code over, with light changes.
@@ -33,7 +32,7 @@ on private fixtures.
 | Crate | Lines | Carry as code | Reference | Verdict |
 | --- | --- | --- | --- | --- |
 | sims-formats | 7.3k | ~67% | ~15% | Seed of the new formats crate. **Leftovers removed 2026-11-24** |
-| sims-sim | 187k | ~12–15% | ~25% | Rewrite; port routing, placement and clock kernels |
+| sims-sim | 187k | ~12–15% | ~25% | Rewrite; port routing, placement and clock kernels. **Removed 2026-12-04** |
 | sims-vm | 100k | ~10% | ~22% | Rewrite the interpreter; port the pure kernels. **Removed 2026-12-04** |
 | sims-render | 55k (15k src) | ~10% | ~12% | Port the scene/GPU core; leave the device and dialog layers. **Removed 2026-12-03** |
 | sims-content | 98k | ~6% | ~30% | New crate; port the index, GUID scan, save import and linker. **Removed 2026-12-04** |
@@ -184,7 +183,7 @@ What to bring from the old crate:
   they matter.
 
 ### Simulation
-`sims-sim`:
+`sims-sim` (removed 2026-12-04; read it at `legacy-final:crates/sims-sim/`):
 - **REFACTOR and keep:**
   - routing (`routing.rs`, regions, portals, lot_route, contention, reach,
     locomotion);

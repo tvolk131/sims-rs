@@ -37,7 +37,7 @@ What was decided:
   taken on a plane through the triangle's corners. The original hands
   the function the person's rounded second coordinate first, then the
   first (0x592234, 0x592242). The old prototype's `Terrain::height`
-  (legacy/crates/sims-sim/src/pose/transform.rs) has the same shape.
+  (legacy-final:crates/sims-sim/src/pose/transform.rs) has the same shape.
 - **Snapshot format 18** keeps the head's fields (animator +0x210 to
   +0x224). The target is None until something writes it: the original
   leaves those words as memory held them. The pins taken under format

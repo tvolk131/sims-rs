@@ -13,8 +13,8 @@
 //!   that passes the lot's own tests and the place test.
 //!
 //! Recovered from the original's code. The old prototype ported the same
-//! routines (legacy/crates/sims-sim/src/placement.rs: `Spiral`,
-//! `search_tile_allowed`; legacy/crates/sims-sim/src/lot_acceptance.rs)
+//! routines (legacy-final:crates/sims-sim/src/placement.rs: `Spiral`,
+//! `search_tile_allowed`; legacy-final:crates/sims-sim/src/lot_acceptance.rs)
 //! and compared them with the original's code run alone; the ports here
 //! were written from the original's code and checked against a trace of
 //! the running game only where `docs/decisions/` says so.

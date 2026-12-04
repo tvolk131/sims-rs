@@ -39,9 +39,9 @@ What was decided:
   that reads it fails loudly, and a write makes it known.
 - **The planner is ported** (`routing/planner.rs`, `regions.rs`,
   `rooms.rs`, `search.rs`), from the original's code and the old
-  prototype's search (legacy/crates/sims-sim/src/lot_route/search.rs,
-  legacy/crates/sims-sim/src/region_path.rs,
-  legacy/crates/sims-sim/src/regions.rs). An object's obstacle keeps its
+  prototype's search (legacy-final:crates/sims-sim/src/lot_route/search.rs,
+  legacy-final:crates/sims-sim/src/region_path.rs,
+  legacy-final:crates/sims-sim/src/regions.rs). An object's obstacle keeps its
   footprint's words in their own order. An obstacle that costs 8 or
   more, or is a person, grows by 3. Only an outdoor room on the ground
   of at least 100 tiles is ported.

@@ -3,7 +3,7 @@
 //!
 //! Ported from the old prototype's creation request
 //! (legacy-final:crates/sims-vm/src/create.rs and
-//! legacy/crates/sims-sim/src/lot_creation.rs), recovered from the
+//! legacy-final:crates/sims-sim/src/lot_creation.rs), recovered from the
 //! original's 0x44e0c8.
 //!
 //! Operands: the GUID (bytes 0..4), where the object goes (byte 4), flags

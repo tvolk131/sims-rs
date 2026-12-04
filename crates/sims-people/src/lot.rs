@@ -13,7 +13,7 @@
 //! after the camera's rotation, [`Camera::rotate_fine`]) and its elevation
 //! in near-zoom pixels. A unit of height is 32√6/3 ≈ 26.13 near-zoom
 //! pixels. That follows from the original's house camera (0x49b0de, read
-//! by the old prototype in `legacy/crates/sims-sim/src/pose/portrait/
+//! by the old prototype in `legacy-final:crates/sims-sim/src/pose/portrait/
 //! view.rs`): orthographic, tilted down 30°, 3√2/(16 << zoom) units to a
 //! pixel. It agrees with the terrain: a step of the lot's altitude lifts a
 //! person 3/(2√6) units (0x59226f), and lifts the lot renderer's ground 16

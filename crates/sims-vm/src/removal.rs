@@ -15,9 +15,9 @@
 //! [`Interpreter::clear`] is load step 5 (0x44279a), which removes every
 //! object this way.
 //!
-//! Ported from the old prototype (legacy/crates/sims-sim/src/lot_clear.rs,
-//! legacy/crates/sims-sim/src/lot_removal/immediate.rs,
-//! legacy/crates/sims-sim/src/removal.rs and its `removal/base.rs`,
+//! Ported from the old prototype (legacy-final:crates/sims-sim/src/lot_clear.rs,
+//! legacy-final:crates/sims-sim/src/lot_removal/immediate.rs,
+//! legacy-final:crates/sims-sim/src/removal.rs and its `removal/base.rs`,
 //! legacy-final:crates/sims-vm/src/deletion_entry.rs, and `BaseCallbackReset` in
 //! legacy-final:crates/sims-vm/src/loading.rs), without its suspension points:
 //! here each removal runs to its end.
@@ -270,7 +270,7 @@ impl Interpreter<'_> {
     /// Shared implementation of `0x44123f`. When `interface_enabled` is true
     /// (every live removal outside `clear()`), runs the `0x447d8b -> 0x448097`
     /// indicator unregistration prelude BEFORE physical removal and callbacks,
-    /// matching `legacy/crates/sims-sim/src/lot_removal/immediate.rs:38` and
+    /// matching `legacy-final:crates/sims-sim/src/lot_removal/immediate.rs:38` and
     /// `legacy-final:crates/sims-vm/src/indicator_unregister.rs:41..74`.
     fn remove_now_inner(
         &self,

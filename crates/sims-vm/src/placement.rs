@@ -23,11 +23,11 @@
 //! that writes positions (0x433e50).
 //!
 //! Ported from the old prototype's `Operation` and `Group`
-//! (legacy/crates/sims-sim/src/lot_placement.rs), `Links` and `Cursor`
-//! (legacy/crates/sims-sim/src/lot_links.rs), `Adjacency`
-//! (legacy/crates/sims-sim/src/lot_adjacency.rs), `plan_position`
-//! (legacy/crates/sims-sim/src/lot_loading.rs), `footprint`
-//! (legacy/crates/sims-sim/src/spatial.rs) and `placement` and
+//! (legacy-final:crates/sims-sim/src/lot_placement.rs), `Links` and `Cursor`
+//! (legacy-final:crates/sims-sim/src/lot_links.rs), `Adjacency`
+//! (legacy-final:crates/sims-sim/src/lot_adjacency.rs), `plan_position`
+//! (legacy-final:crates/sims-sim/src/lot_loading.rs), `footprint`
+//! (legacy-final:crates/sims-sim/src/spatial.rs) and `placement` and
 //! `update_offsets` (legacy-final:crates/sims-vm/src/multitile.rs). The
 //! prototype compared each with the original's code run alone.
 //! `docs/decisions/` says what a trace of the running game confirms.

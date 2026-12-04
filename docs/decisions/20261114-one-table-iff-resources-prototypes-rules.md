@@ -10,7 +10,7 @@ map named only the second. `Iff::chunks` still lists every chunk in file
 order, for readers that want them all.
 
 The rules follow the frozen prototype's port of the open
-(`legacy/crates/sims-sim/src/object_catalog/iff.rs`):
+(`legacy-final:crates/sims-sim/src/object_catalog/iff.rs`):
 
 - A resource's key is its type, its ID and the high byte of its flags.
   `get` looks up the key whose high byte is 0, as the original's lookup

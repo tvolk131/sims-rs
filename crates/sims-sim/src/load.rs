@@ -799,7 +799,7 @@ impl World {
     /// [`ExpandedWall`]), which also writes its neighbours.
     ///
     /// The cell walk is the old prototype's port
-    /// (legacy/crates/sims-sim/src/surface_remap.rs), which was compared with
+    /// (legacy-final:crates/sims-sim/src/surface_remap.rs), which was compared with
     /// the original's code run in isolation on 24 made-up lots
     /// (legacy/docs/research/surface-remap-native-20261026.md); so is the
     /// wall service (native_wall_io.rs, 33 cases). The Goth house's maps

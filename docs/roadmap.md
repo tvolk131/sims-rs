@@ -9702,8 +9702,9 @@ through their public interfaces only; the simulation never depends on it.
     rescan addresses; 30 citations now point at `legacy-final`. #781 was
     open at removal and needed nothing from the crate (it has since
     merged). With #760 and #779, this batch retires 246,589 lines of
-    legacy crates (55,632 + 92,886 + 98,071); `legacy/crates/sims-sim`
-    and the legacy `sims-vm` remain (#799 removed `sims-vm` in Batch 61).
+    legacy crates (55,632 + 92,886 + 98,071); the legacy `sims-sim`
+    and `sims-vm` remained (#799 removed `sims-vm` in Batch 61, and
+    `sims-sim` was removed on 2026-12-04).
   - **`sims-game` Wave 13: the ground point on the terrain, the lot's
     `q`/`s`/`v` keys, the pie's held keys, a key on a simulation dialog,
     a balloon restarting the edge scroll (#783, `c6b5d7c84`,
@@ -10064,10 +10065,10 @@ through their public interfaces only; the simulation never depends on it.
     8 is superseded but for global 2. Every citation in `crates/` and
     `docs/` now reads `legacy-final:crates/sims-vm/<path>` (65 targets,
     all resolving), and one that named the wrong crate now cites
-    `legacy/crates/sims-sim/src/native_wall_io.rs`. The private-path
+    `legacy-final:crates/sims-sim/src/native_wall_io.rs`. The private-path
     guards match the crate's ignored tests under any parent. With #760,
     #779 and #782, 346,424 lines of legacy crates are retired;
-    `legacy/crates/sims-sim` alone remains.
+    the legacy `sims-sim` alone remained (removed on 2026-12-04).
   - **The legacy mining audit** (`docs/legacy-mining-audit.md`) is
     refreshed at `7bc462694`: `sims-sim`'s S1 (#792), S2 (#786, #790),
     S3 (#786, #795) and S4 (#791) are closed, as are R1 (#794) and R2
@@ -10194,8 +10195,9 @@ through their public interfaces only; the simulation never depends on it.
       `sims-vm` (#797, its `sims-game` hook open); and `.antics` v2.32
       (#798): all landed. The legacy `sims-vm` is removed (#799, read it
       at `legacy-final:crates/sims-vm`), 346,424 lines of legacy crates in
-      all; only `legacy/crates/sims-sim` remains, with nothing left to
-      mine.
+      all; the legacy `sims-sim`, with nothing left to mine, was removed
+      on 2026-12-04 too (read it at `legacy-final:crates/sims-sim`), so
+      every legacy crate is retired.
   - **Active / queued waves:**
     - **Track 8 — `.antics` Milestone 4, purity pass** (landed, Batch 54,
       #671): the `direct_temp_access` and `raw_stack_obj` lints, the
@@ -10864,7 +10866,8 @@ through their public interfaces only; the simulation never depends on it.
       offset by #796) and 20's caller (#792); items 5 (#797, opt-in), 15
       (#797) and 16 (#794) in their owning crates, with `sims-game` or
       `sims-vm` hooks left as live work. The legacy `sims-vm` is removed
-      (#799). Nothing is left to mine from `legacy/crates/sims-sim`.
+      (#799). Nothing is left to mine from the legacy `sims-sim`, which
+      was removed on 2026-12-04 (`legacy-final:crates/sims-sim`).
     - Closed in Batch 59: built-in materials, the wiggle and the
       skinning-order test (#743); build-tool classes and pointer bits
       (#747, #749); the object cache key (#748); preview fitting edges and

@@ -199,12 +199,11 @@ Open exposed a missing floor-acceptance `ActiveLevel` service. The live host
 now reads the existing camera-owned `world.refresh.visible_level` only to
 select a rejection diagnostic, not to accept a candidate. Missing ownership
 remains an error. Asset-free tests cover view changes across a pending request,
-missing ownership, early rejection, and unchanged VM/RNG/work budgets:
-
-```sh
-cargo test --locked -p sims-sim --lib lot_acceptance::live::tests:: \
-  -- --test-threads=1
-```
+missing ownership, early rejection, and unchanged VM/RNG/work budgets. Those
+tests are `legacy-final:crates/sims-sim/src/lot_acceptance/live/tests.rs`, in
+the legacy `sims-sim` crate (removed 2026-12-04), not built since its move under
+`legacy/`; read
+them with `git show`.
 
 This is bounded headless gameplay evidence, not strict-routing, native
 input/pixel/animation parity, whole-alpha, or travel qualification. It does
@@ -218,7 +217,7 @@ a failed capacity check does neither. Other unsupported operations remain
 faults. Asset-free regressions include both owners, duplicates, GUID fallback,
 unchanged VM/RNG state, and cold storage boundaries. Those tests are
 `legacy-final:crates/sims-vm/tests/inventory_operations.rs`, in the legacy
-`sims-vm` crate (removed 2026-12-04), which was never built. The workspace's
+`sims-vm` crate (removed 2026-12-04), not built since its move under `legacy/`. The workspace's
 Manage Inventory tests are the
 `neighbors::inventory::manage_inventory_*` cases of `sims-vm`'s asset-free
 `interpreter` binary:

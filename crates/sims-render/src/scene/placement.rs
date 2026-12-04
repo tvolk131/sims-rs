@@ -217,7 +217,7 @@ pub fn view_direction(facing: i16, camera: &Camera) -> u32 {
 /// The wall an object in a wall stands in. A door or window faces along
 /// its placement bit (data word 13) turned by its facing (data word 1),
 /// as the original's 0x4358c3 does (the old prototype's `normal` in
-/// `legacy/crates/sims-sim/src/lot_presenter/object_cutaway.rs`).
+/// `legacy-final:crates/sims-sim/src/lot_presenter/object_cutaway.rs`).
 pub(super) fn object_edge(position: [i32; 3], data: &[i16]) -> Option<Edge> {
     let placement = data.get(13).copied().unwrap_or(0) as u16;
     let facing = data.get(1).copied().unwrap_or(0);

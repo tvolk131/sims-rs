@@ -3,7 +3,7 @@
 //! rectangles to shorten it (0x46a8e1 starts a search, 0x482ec5 takes a
 //! step; the graph's routines are at 0x469b26 to 0x46a8e1).
 //!
-//! Ported from the old prototype (legacy/crates/sims-sim/src/region_path.rs:
+//! Ported from the old prototype (legacy-final:crates/sims-sim/src/region_path.rs:
 //! `Graph::init`, `Graph::neighbors`, `Graph::transition`, `search`),
 //! which compared the search with the original's code run alone. The
 //! arithmetic here is the FPU's under the game's control word: every

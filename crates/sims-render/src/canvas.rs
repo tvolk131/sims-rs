@@ -3,7 +3,7 @@
 //! Depth follows the original's sense: a smaller value is closer to the
 //! camera, and a pixel that ties with what is there replaces it, so a later
 //! draw wins (the `<=` test of the old prototype's reading of the sprite
-//! blitters, `legacy/crates/sims-sim/src/lot_presenter/sprite2_clipped.rs`).
+//! blitters, `legacy-final:crates/sims-sim/src/lot_presenter/sprite2_clipped.rs`).
 //!
 //! Depth is the original's 16-bit depth (see [`crate::depth`]): what a
 //! pixel stores is held to 0 to 65535, where the original keeps the low

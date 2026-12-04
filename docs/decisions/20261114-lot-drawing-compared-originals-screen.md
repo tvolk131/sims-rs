@@ -50,7 +50,7 @@ What does not match yet:
   `walls.iff`).
 - **Which walls cut away.** The original cuts walls room by room; its
   view keeps a 64 by 64 tile mask per visible room (the old prototype's
-  reading in `legacy/crates/sims-sim/src/lot_presenter/room_masks.rs`).
+  reading in `legacy-final:crates/sims-sim/src/lot_presenter/room_masks.rs`).
   Right after the house opened, every ground-floor wall was still up.
   About a minute later most rooms were cut away, but the bathroom and
   the front of the round living room were not. Our rule (cut a wall

@@ -24,7 +24,7 @@
 //! and `Object::construct_person` (legacy-final:crates/sims-vm/src/construction.rs),
 //! `initialize_with_constants`
 //! (legacy-final:crates/sims-content/src/character_loading.rs), `WiggleState::new`
-//! (legacy/crates/sims-sim/src/pose/skeleton.rs), and `default_traits`,
+//! (legacy-final:crates/sims-sim/src/pose/skeleton.rs), and `default_traits`,
 //! `attach_person_neighbor` and `persistent_person_fields`
 //! (legacy-final:crates/sims-vm/src/person_factory.rs and loading.rs).
 //!

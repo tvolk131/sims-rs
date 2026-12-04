@@ -44,7 +44,7 @@
 //! route only as far as the streams show it: no path was compared.
 //!
 //! Ported from the original's code, with the search policy of the old
-//! prototype (legacy/crates/sims-sim/src/lot_route/search.rs:
+//! prototype (legacy-final:crates/sims-sim/src/lot_route/search.rs:
 //! `Config::prepare`, `Config::steps`, `Config::run`, `goals`;
 //! lot_route/geometry.rs: `dynamic`). What still fails loudly: a route
 //! for an object that is not a person, and an object of the person type

@@ -654,7 +654,7 @@ pub fn room_fraction(room: &sims_sim::rooms::Room) -> f32 {
 /// A room's light as the byte the original stores for its tiles: the light
 /// times 255, plus a half, truncated, keeping the low byte (0x46772d, the
 /// old prototype's `light_byte` in
-/// `legacy/crates/sims-sim/src/lot_environment/lighting.rs`). A light
+/// `legacy-final:crates/sims-sim/src/lot_environment/lighting.rs`). A light
 /// that is not a number, or too large for a 64-bit integer, gives 0, the
 /// low byte of the x87's "integer indefinite" result.
 pub fn light_byte(light: f32) -> u8 {

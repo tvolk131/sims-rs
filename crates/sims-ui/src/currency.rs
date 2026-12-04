@@ -5,7 +5,7 @@
 //! digits, grouped by threes with the language's separator, after the
 //! currency symbol. A negative amount is written `-$5` in US English (the
 //! minus before the symbol). Mined from the old prototype
-//! (`legacy/crates/sims-sim/src/person_notification/currency.rs`), which
+//! (`legacy-final:crates/sims-sim/src/person_notification/currency.rs`), which
 //! read it from the exe.
 //!
 //! The panel's font draws `$` as the Simoleon glyph, so `$` is what is
