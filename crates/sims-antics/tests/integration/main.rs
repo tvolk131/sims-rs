@@ -58,6 +58,7 @@ mod v2_30_raw_reduction;
 mod v2_31_raw_reduction;
 mod v2_32_raw_reduction;
 mod v2_33_raw_reduction;
+mod v2_34_behavioral_polish;
 mod v2_3_if_let_and_fixes;
 mod v2_3_lift_strict_leap;
 mod v2_3_step2_node_order_and_tails;

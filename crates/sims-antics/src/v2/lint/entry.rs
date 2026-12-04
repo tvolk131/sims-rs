@@ -16,6 +16,9 @@ enum LintMode {
     RandomValues,
     /// [`Self::SpellingsOnly`] for `manual_range_loop` alone: the lift's last spelling.
     RangeLoops,
+    /// [`Self::SpellingsOnly`] for `never_loop` alone: the lift's rewrite of a `while` its
+    /// structurer wrote that never goes round again.
+    NeverLoops,
     /// [`Self::SpellingsOnly`] proposing `collapsible_guard_chain` and `prefer_if_let` alone:
     /// the lift's last try of the shapes its passes after its spellers may still make.
     LateGated,
@@ -94,6 +97,21 @@ pub(crate) fn lint_v2_range_loops(source: &str, filename: &str) -> Result<Vec<Li
             pack_dir: None,
         }],
         LintMode::RangeLoops,
+    )
+}
+
+/// `never_loop`'s byte-checked proposals and the other rules' diagnostics of one file, as
+/// [`lint_v2_spellings`] finds them: the lift writes a single-shot `while` as `if` before
+/// it flips negated tests (a guard's `!b` may be one).
+pub(crate) fn lint_v2_never_loops(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
+    lint_v2_sources_inner(
+        &[LintInput {
+            name: filename.to_owned(),
+            source: source.to_owned(),
+            path: None,
+            pack_dir: None,
+        }],
+        LintMode::NeverLoops,
     )
 }
 
@@ -483,6 +501,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                 LintMode::SpellingsOnly
                 | LintMode::RandomValues
                 | LintMode::RangeLoops
+                | LintMode::NeverLoops
                 | LintMode::LateGated => {
                     // The lift writes the value form of a draw, then range loops, last (after
                     // the passes that read `random(&mut ..)` and the hand-written loops), so
@@ -491,6 +510,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                     let only: Option<&[&str]> = match mode {
                         LintMode::RandomValues => Some(&[PREFER_RANDOM_VALUE]),
                         LintMode::RangeLoops => Some(&[MANUAL_RANGE_LOOP]),
+                        LintMode::NeverLoops => Some(&[NEVER_LOOP]),
                         LintMode::LateGated => Some(&[COLLAPSIBLE_GUARD_CHAIN, PREFER_IF_LET]),
                         _ => None,
                     };
@@ -500,7 +520,8 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                             p.diag.rule != UNTYPED_ENGINE_FIELD
                                 && only.map_or(
                                     p.diag.rule != PREFER_RANDOM_VALUE
-                                        && p.diag.rule != MANUAL_RANGE_LOOP,
+                                        && p.diag.rule != MANUAL_RANGE_LOOP
+                                        && p.diag.rule != NEVER_LOOP,
                                     |rules| rules.contains(&p.diag.rule),
                                 )
                         })

@@ -277,6 +277,13 @@ pub(super) fn finish_finalize_lift(
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
+    // The single-shot loops polish writes as `while`, written as `if` before the spellings
+    // after it (a guard may become `if !f() { panic!(); }`) and the negated-test flips (its
+    // `!b` may be one).
+    let text = model.never_loops(text, &recompiled);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     // Polish may write what wave 3 spells (a raw sound as a call with a method
     // form), and changes what a self-loop's `allow` covers.
     let polished = text.clone();
@@ -357,11 +364,48 @@ pub(super) fn finish_finalize_lift(
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
+    let text = model.else_guard_chains(text, &recompiled);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    // The passes since polish may leave a loop that never goes round (a guard spelled or
+    // flipped into the shape).
+    let text = model.never_loops(text, &recompiled);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     let text = model.final_gated_fixes(text, &recompiled);
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
     let text = model.unread_bcon_entries(text, &recompiled);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    let text = model.tail_expressions(text, &recompiled);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    let text = model.plain_headers(text, &recompiled);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    // After the pins go: a pinned `let` keeps its place.
+    let text = model.sink_lets(text, &recompiled);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    // A local unpinned above may now be a range loop's counter or a `let` the lint folds
+    // onto its assignment (a pinned one is neither).
+    let text = if model.behavioral {
+        let text = model.range_loops(text, &recompiled, true);
+        if crate::v2::trial_exhausted() {
+            return Err(Error::new("trial build budget exhausted"));
+        }
+        model.final_gated_fixes(text, &recompiled)
+    } else {
+        text
+    };
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }

@@ -56,6 +56,7 @@ mod frames;
 mod gaps;
 mod generate;
 mod guards;
+mod headers;
 mod idioms;
 mod if_let;
 mod inherit;
@@ -76,6 +77,7 @@ mod strings;
 mod temps;
 #[cfg(test)]
 mod tests;
+mod tidy;
 mod translate;
 mod walk;
 

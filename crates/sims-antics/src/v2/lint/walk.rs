@@ -403,6 +403,7 @@ impl FileLinter<'_> {
             self.redundant_bool_return(list, i);
             self.negated_comparison(list, i);
             self.manual_while(s);
+            self.never_loop(s);
             self.prefer_random_value(s);
             self.prefer_if_let(list, i);
             self.separate_let_init(list, i);

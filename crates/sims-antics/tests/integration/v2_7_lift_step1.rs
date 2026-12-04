@@ -248,6 +248,7 @@ fn a_local_field_the_mode_does_not_read_leaves_the_loop_a_for() {
             "object \"V2.7 Lift Unread Field {n}\" {{\n    guid: 0x7E00_{n:04X};\n    #[bhav(id = 4200, locals = {locals})] fn t(&mut self, sim: Sim) {{\n        raw {{\n            local[0] := stack_obj;\n            {body}\n            stack_obj := local[0];\n        }}\n    }}\n}}"
         ));
         assert_eq!(text.contains("lot.sims()"), locals == 2, "{text}");
-        assert!(text.contains(&format!("locals = {locals},")), "{text}");
+        // v2.34: behavioral headers leave out the local count the body gives.
+        assert!(!text.contains("locals = "), "{text}");
     }
 }
