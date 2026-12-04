@@ -4,8 +4,8 @@ use sims_formats::bitmap::Image;
 use sims_ui::art::Art;
 use sims_ui::family_bin::{
     ColumnHeader, FamilyBin, FamilyBinButton, FamilyBinCommand, FamilyBinLayout, FamilyBinMode,
-    FamilyBinStrings, FamilyBinView, FamilyEntry, FamilyMemberPortrait, ROW_HEIGHT, ROW_WIDTH,
-    VISIBLE_ROWS, art_id, load_art,
+    FamilyBinStrings, FamilyBinView, FamilyEntry, FamilyMemberPortrait, PORTRAIT_CELL, ROW_HEIGHT,
+    ROW_WIDTH, VISIBLE_ROWS, art_id, load_art, member_cell,
 };
 use sims_ui::frame::{Frame, Rect};
 
@@ -411,4 +411,103 @@ fn install_family_bin_art_strings_and_rendering() {
     let mut magic_frame = Frame::new(800, 600, [0, 0, 0]);
     bin.draw(&mut magic_frame, &magic_view, &art, &strings);
     assert_ne!(frame.rgb(), magic_frame.rgb());
+}
+
+fn cell(rgb: [u8; 3]) -> Image {
+    let mut cell = Image {
+        width: PORTRAIT_CELL,
+        height: PORTRAIT_CELL,
+        rgba: [rgb[0], rgb[1], rgb[2], 255].repeat(45 * 45),
+    };
+    // A keyed corner, as the atlas is keyed (0x4e711e).
+    cell.rgba[..4].copy_from_slice(&[0, 0, 0, 0]);
+    cell
+}
+
+#[test]
+fn a_hovered_member_shows_its_hover_cell_and_cells_draw_one_to_one() {
+    let mut families = sample_families(2);
+    families[0].members = vec![
+        FamilyMemberPortrait {
+            name: "A".into(),
+            portrait: Some(cell([200, 10, 10])),
+        },
+        FamilyMemberPortrait {
+            name: "B".into(),
+            portrait: Some(cell([10, 200, 10])),
+        },
+    ];
+    let view = FamilyBinView {
+        mode: FamilyBinMode::Standard,
+        families: &families,
+    };
+    let size = [800, 600];
+    let layout = FamilyBinLayout::compute(800, 600, families.len(), 0, FamilyBinMode::Standard);
+    let row = layout.row_rects[0];
+    // The members' buttons: from (110, 14) in the row, 48 apart, 45 wide
+    // and cut at the row's bottom (68 high natively, 0x542c4a).
+    let first = [row.x + 110, row.y + 14];
+
+    let mut bin = FamilyBin::new();
+    assert_eq!(bin.hovered_member(), None);
+    bin.hover(first[0] + 20, first[1] + 20, size, &view);
+    assert_eq!(bin.hovered_member(), Some((0, 0)));
+    assert_eq!(bin.member_cell(0, 0), member_cell::HOVERED);
+    assert_eq!(bin.member_cell(0, 1), member_cell::NORMAL);
+    bin.hover(first[0] + 48 + 44, row.y + row.height - 1, size, &view);
+    assert_eq!(bin.hovered_member(), Some((0, 1)));
+    // The 3-pixel gap between buttons is no member's.
+    bin.hover(first[0] + 46, first[1] + 20, size, &view);
+    assert_eq!(bin.hovered_member(), None);
+    bin.hover(first[0] + 20, first[1] + 20, size, &view);
+    bin.clear_pointer();
+    assert_eq!(bin.hovered_member(), None);
+
+    // A press dragged off the button is dropped with the hover
+    // (0x5e475c → 0x5e480a(0)): cell 0 while still held.
+    bin.press(first[0] + 20, first[1] + 20, size, &view);
+    bin.hover(first[0] + 20, first[1] + 20, size, &view);
+    assert_eq!(bin.member_cell(0, 0), member_cell::HOVERED);
+    bin.hover(10, 10, size, &view);
+    assert_eq!(bin.member_cell(0, 0), member_cell::NORMAL);
+    bin.release(10, 10, size, &view);
+
+    // A 45×45 cell is the button's whole picture: 1:1, keyed, no frame,
+    // 6 below the button's top ((68 - 45) / 2 - 5, 0x542cd4..0x542ced).
+    let mut frame = Frame::new(800, 600, [0, 0, 0]);
+    bin.draw(&mut frame, &view, &Art::default(), &synthetic_strings());
+    let cell_y = first[1] + 6;
+    assert_eq!(frame.pixel(first[0] + 1, cell_y), Some([200, 10, 10]));
+    assert_eq!(frame.pixel(first[0] + 44, cell_y + 44), Some([200, 10, 10]));
+    assert_ne!(frame.pixel(first[0] + 1, cell_y - 1), Some([200, 10, 10]));
+    assert_ne!(frame.pixel(first[0], cell_y), Some([200, 10, 10]));
+    assert_eq!(frame.pixel(first[0] + 48, cell_y + 1), Some([10, 200, 10]));
+}
+
+#[test]
+fn scrolling_drops_the_member_hover() {
+    let families = sample_families(VISIBLE_ROWS + 3);
+    let view = FamilyBinView {
+        mode: FamilyBinMode::Standard,
+        families: &families,
+    };
+    let size = [800, 600];
+    let layout = FamilyBinLayout::compute(800, 600, families.len(), 0, FamilyBinMode::Standard);
+    let row = layout.row_rects[1];
+    let mut bin = FamilyBin::new();
+    bin.hover(row.x + 120, row.y + 30, size, &view);
+    assert_eq!(bin.hovered_member(), Some((1, 0)));
+    // The row under the pointer now holds family 2: family 1's button is
+    // no longer under it.
+    bin.scroll(1, families.len(), layout.visible_rows);
+    assert_eq!(bin.hovered_member(), None);
+    assert_eq!(bin.member_cell(1, 0), member_cell::NORMAL);
+
+    // A family that is gone takes its hover with it.
+    let row = layout.row_rects[0];
+    let mut bin = FamilyBin::new();
+    bin.hover(row.x + 120, row.y + 30, size, &view);
+    assert_eq!(bin.hovered_member(), Some((0, 0)));
+    bin.sync(&[], layout.visible_rows);
+    assert_eq!(bin.hovered_member(), None);
 }

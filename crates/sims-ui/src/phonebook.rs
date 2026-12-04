@@ -205,6 +205,22 @@ impl PhoneBookLayout {
 /// `10` to `[list + 0xe8]`, used by `cRZListBox::OnKeyDown` at `0x5f5bf7`).
 pub const NATIVE_PAGE_STEP: usize = 10;
 
+/// The side of a cell of 1.91's portrait atlas (`0x4e7082`), the only
+/// portrait the native dialog blits 1:1 ([`crate::household::Faces::portrait`]).
+pub const PORTRAIT_CELL: u32 = 45;
+
+/// Where the native dialog blits the shown portrait: the atlas's source
+/// rect `(0, 0, 45, 45)` to `(left + 10, top + 10)`, keyed, after the
+/// phone icon (`0x522a5b..0x522ab7`, the window surface's `+0x9c`).
+pub const PORTRAIT_OFFSET: [i32; 2] = [10, 10];
+
+/// Whether `image` is a portrait atlas cell ([`PORTRAIT_CELL`] square),
+/// which the dialog draws at its own size. Anything else (a bare
+/// `Faces::face` cut) keeps the port's older fitted drawing.
+pub fn is_portrait_cell(image: &Image) -> bool {
+    image.width == PORTRAIT_CELL && image.height == PORTRAIT_CELL
+}
+
 /// Interactive native Phonebook / Call Neighbor modal controller (`cWinPhoneBook`).
 #[derive(Debug, Clone, Default)]
 pub struct PhoneBookDialog {
@@ -213,6 +229,8 @@ pub struct PhoneBookDialog {
     selected_index: Option<usize>,
     hovered: Option<PhoneBookHit>,
     pressed: Option<PhoneBookHit>,
+    /// The caller's portrait atlas cell (`+0x134` at `Init`, `0x523275`).
+    caller_portrait: Option<Image>,
 }
 
 impl PhoneBookDialog {
@@ -248,6 +266,44 @@ impl PhoneBookDialog {
         self.open = true;
         self.hovered = None;
         self.pressed = None;
+    }
+
+    /// Sets the caller's portrait: cell 0 of the caller's portrait atlas
+    /// (`Faces::portrait(art, guid, 0)`), which 1.91 stores at `Init`
+    /// (`0x523275`: `0x4e92a8` with the caller's type) and keeps while
+    /// the caller knows no one ([`shown_portrait`](Self::shown_portrait)).
+    /// Only a [`PORTRAIT_CELL`] square is drawn.
+    pub fn set_caller_portrait(&mut self, portrait: Option<Image>) {
+        self.caller_portrait = portrait;
+    }
+
+    /// The caller's portrait set by [`set_caller_portrait`](Self::set_caller_portrait).
+    pub fn caller_portrait(&self) -> Option<&Image> {
+        self.caller_portrait.as_ref()
+    }
+
+    /// The portrait the dialog shows at [`PORTRAIT_OFFSET`]. 1.91 keeps
+    /// one atlas at `+0x134` (`0x522a5b`):
+    ///
+    /// - at `Init`, the caller's (`0x523275`);
+    /// - then, on each message `0x15` (`0x522b59`), `0x5231d7` returns
+    ///   early only when the families list is empty (`0x5231e6..0x5231f3`,
+    ///   its item count). Otherwise it resets the slot and stores the
+    ///   selected member's atlas, so no selection, or a neighbor with no
+    ///   portrait, shows none.
+    ///
+    /// Here: the caller's with no entries, the selected entry's with a
+    /// selection, none otherwise. It is drawn only when it is an atlas
+    /// cell ([`is_portrait_cell`]).
+    pub fn shown_portrait<'a>(&'a self, snapshot: &'a PhoneBookSnapshot) -> Option<&'a Image> {
+        let shown = if snapshot.entries.is_empty() {
+            self.caller_portrait.as_ref()
+        } else {
+            self.selected_index
+                .and_then(|index| snapshot.entries.get(index))
+                .and_then(|entry| entry.portrait.as_ref())
+        };
+        shown.filter(|image| is_portrait_cell(image))
     }
 
     /// Closes the Phonebook modal and clears pointer state.
@@ -704,6 +760,22 @@ impl PhoneBookDialog {
             draw_aspect_fit(frame, icon, layout.icon_rect);
         }
 
+        // The shown portrait's atlas cell, 1:1 and keyed, over the icon.
+        // Only the native layout has room above the cards for it.
+        if layout.native_art
+            && let Some(cell) = self.shown_portrait(snapshot)
+        {
+            let side = PORTRAIT_CELL as i32;
+            frame.draw(
+                cell,
+                Rect::new(0, 0, side, side),
+                [
+                    layout.dialog.x + PORTRAIT_OFFSET[0],
+                    layout.dialog.y + PORTRAIT_OFFSET[1],
+                ],
+            );
+        }
+
         let title_font = art.font(12).or_else(|| art.font(10));
         let body_font = art.font(10).or_else(|| art.font(12));
         let small_font = art.font(9).or_else(|| art.font(10));
@@ -800,7 +872,17 @@ impl PhoneBookDialog {
                     frame.fill(portrait_rect, PORTRAIT_BG);
                     draw_outline(frame, portrait_rect, CARD_BORDER);
                 }
-                if let Some(face) = entry.portrait.as_ref() {
+                if let Some(cell) = entry.portrait.as_ref().filter(|image| {
+                    is_portrait_cell(image) && portrait_rect.width == PORTRAIT_CELL as i32
+                }) {
+                    // An atlas cell fills the 45×45 well at its own size.
+                    let side = PORTRAIT_CELL as i32;
+                    frame.draw(
+                        cell,
+                        Rect::new(0, 0, side, side),
+                        [portrait_rect.x, portrait_rect.y],
+                    );
+                } else if let Some(face) = entry.portrait.as_ref() {
                     let inner = Rect::new(
                         portrait_rect.x + 1,
                         portrait_rect.y + 1,

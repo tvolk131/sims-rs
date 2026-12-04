@@ -68,6 +68,37 @@ pub const ROW_HEIGHT: i32 = 68;
 /// Maximum member portraits drawn on one family card (`0x542c78`).
 pub const MAX_PORTRAITS: usize = 8;
 
+/// The side of the portrait atlas cell a member's button shows, and the
+/// button's width (`0x542ccd`, `0x543602`).
+pub const PORTRAIT_CELL: u32 = 45;
+
+/// A member's button's height: the row bitmap's third (`0x542c35..0x542c4a`,
+/// `[esi+0x1e0]`), the native row height.
+const MEMBER_BUTTON_HEIGHT: i32 = ROW_HEIGHT;
+
+/// How far down its button the cell is drawn: `(68 - 45) / 2 - 5`, the
+/// bitmap offset `+0x148` set at `0x542cd4..0x542ced` and applied by the
+/// blit (`0x5e4159`).
+const MEMBER_CELL_DROP: i32 = (MEMBER_BUTTON_HEIGHT - PORTRAIT_CELL as i32) / 2 - 5;
+
+/// The atlas cell a member's button shows.
+///
+/// 1.91 hands each member's button the whole portrait atlas as its state
+/// cells (`0x5435ab..0x5435eb`: `+0x19c` with 4 columns, 3 rows). The
+/// members' button class overrides the generic cell choice (`0x5e3b40`)
+/// with `0x543287`: cell 2 while the button is pressed (`+0xe0`) or
+/// hovered (`+0x169`), else cell 0, always in row 0. A press is only held
+/// while the pointer stays on the button: leaving it clears both
+/// (`0x5e46a2` → `0x5e475c` → `0x5e480a(0)`), so cell 2 is exactly the
+/// hover. The button shows the hand cursor on hover (`0x542cbc`:
+/// `0x5e4b80(1)`).
+pub mod member_cell {
+    /// At rest.
+    pub const NORMAL: u32 = 0;
+    /// Under the pointer, pressed or not.
+    pub const HOVERED: u32 = 2;
+}
+
 /// Standard light text (`0x6f2a94`).
 const TEXT_NORMAL: [u8; 3] = [195, 205, 205];
 /// Hovered row text (`0x6f2a98`).
@@ -598,6 +629,8 @@ pub struct FamilyBin {
     pressed_button: Option<FamilyBinButton>,
     dragging_thumb: bool,
     drag_grab_y: i32,
+    /// The member portrait under the pointer: (family index, member index).
+    hovered_member: Option<(usize, usize)>,
 }
 
 impl FamilyBin {
@@ -644,8 +677,25 @@ impl FamilyBin {
         }
         let max_scroll = families.len().saturating_sub(visible_rows.max(1));
         if self.scroll_offset > max_scroll {
-            self.scroll_offset = max_scroll;
+            self.set_scroll_offset(max_scroll);
         }
+        // A hover on a family or member that is gone is dropped.
+        if let Some((family, member)) = self.hovered_member
+            && families
+                .get(family)
+                .is_none_or(|entry| member >= entry.members.len())
+        {
+            self.hovered_member = None;
+        }
+    }
+
+    /// Moves the list, dropping the member hover: the rows under the
+    /// pointer now hold other families.
+    fn set_scroll_offset(&mut self, offset: usize) {
+        if offset != self.scroll_offset {
+            self.hovered_member = None;
+        }
+        self.scroll_offset = offset;
     }
 
     /// Scrolls the family list by `delta` rows (positive scrolls down).
@@ -654,7 +704,7 @@ impl FamilyBin {
         let next = (self.scroll_offset as i64)
             .saturating_add(i64::from(delta))
             .clamp(0, max_scroll as i64) as usize;
-        self.scroll_offset = next;
+        self.set_scroll_offset(next);
     }
 
     /// Clears hover/press/drag state when the pointer leaves the window.
@@ -664,6 +714,26 @@ impl FamilyBin {
         self.hovered_header = None;
         self.pressed_button = None;
         self.dragging_thumb = false;
+        self.hovered_member = None;
+    }
+
+    /// The member portrait under the pointer, as (index into the view's
+    /// families, index into that family's members). Updated by
+    /// [`hover`](Self::hover).
+    pub fn hovered_member(&self) -> Option<(usize, usize)> {
+        self.hovered_member
+    }
+
+    /// The atlas cell ([`member_cell`]) the member's button shows now:
+    /// [`member_cell::HOVERED`] under the pointer (`0x543287`), else
+    /// [`member_cell::NORMAL`]. The host passes
+    /// `Faces::portrait(art, guid, cell)` as that member's portrait.
+    pub fn member_cell(&self, family: usize, member: usize) -> u32 {
+        if self.hovered_member == Some((family, member)) {
+            member_cell::HOVERED
+        } else {
+            member_cell::NORMAL
+        }
     }
 
     /// Handles pointer motion at `(x, y)` (including active scrollbar thumb drag).
@@ -683,9 +753,9 @@ impl FamilyBin {
             let max_scroll = view.families.len().saturating_sub(layout.visible_rows);
             let travel = (sb.track.height - sb.thumb.height).max(1);
             let rel = (y - self.drag_grab_y - sb.track.y).clamp(0, travel);
-            self.scroll_offset = ((i64::from(rel) * max_scroll as i64 + i64::from(travel) / 2)
+            let offset = ((i64::from(rel) * max_scroll as i64 + i64::from(travel) / 2)
                 / i64::from(travel)) as usize;
-            self.scroll_offset = self.scroll_offset.min(max_scroll);
+            self.set_scroll_offset(offset.min(max_scroll));
             return;
         }
 
@@ -695,6 +765,25 @@ impl FamilyBin {
             .hit_row(x, y)
             .map(|slot| self.scroll_offset + slot)
             .filter(|&idx| idx < view.families.len());
+        self.hovered_member = self.member_at(x, y, &layout, view);
+    }
+
+    /// The member whose button is at `(x, y)`: (family index, member index).
+    fn member_at(
+        &self,
+        x: i32,
+        y: i32,
+        layout: &FamilyBinLayout,
+        view: &FamilyBinView<'_>,
+    ) -> Option<(usize, usize)> {
+        let magic = view.mode == FamilyBinMode::MagicTown;
+        let slot = layout.hit_row(x, y)?;
+        let family = self.scroll_offset + slot;
+        let entry = view.families.get(family)?;
+        member_buttons(layout.row_rects[slot], magic, entry.members.len())
+            .iter()
+            .position(|rect| rect.contains(x, y))
+            .map(|member| (family, member))
     }
 
     /// Handles a mouse press at `(x, y)`. Row selection and scrollbar paging
@@ -994,6 +1083,54 @@ fn draw_row_background(frame: &mut Frame, art: &Art, state: u32, dest: Rect) {
     }
 }
 
+/// Whether `row` is laid out at the native card size.
+fn native_row(row: Rect) -> bool {
+    row.width >= ROW_WIDTH && row.height >= ROW_HEIGHT
+}
+
+/// The Net Worth column's x in `row` (`0x5429cd..0x542a62`).
+fn funds_x(row: Rect, magic: bool) -> i32 {
+    row.x
+        + if native_row(row) {
+            if magic { 516 } else { 548 }
+        } else {
+            ((i64::from(row.width) * 70) / 100) as i32
+        }
+}
+
+/// The buttons of the first `count` members of the family in `row`.
+///
+/// Natively: up to 8 from `(110, 14)`, 48 apart (`0x6f4fa8`, `0x5429a6`),
+/// each 45 wide and [`MEMBER_BUTTON_HEIGHT`] high (`0x542ccd`), cut at the
+/// row's bottom. In a compact row, the port's own square boxes. Either
+/// way they stop short of the Net Worth column.
+fn member_buttons(row: Rect, magic: bool, count: usize) -> Vec<Rect> {
+    let native = native_row(row);
+    let side = if native {
+        PORTRAIT_CELL as i32
+    } else {
+        (row.height - 18).clamp(18, 42)
+    };
+    let (x, y, height) = if native {
+        (
+            row.x + 110,
+            row.y + 14,
+            MEMBER_BUTTON_HEIGHT.min(row.height - 14),
+        )
+    } else {
+        (
+            row.x + ((i64::from(row.width) * 18) / 100) as i32,
+            row.y + row.height - side - 3,
+            side,
+        )
+    };
+    let limit = funds_x(row, magic) - 8;
+    (0..count.min(MAX_PORTRAITS))
+        .map(|i| Rect::new(x + (i as i32) * (side + 3), y, side, height))
+        .take_while(|rect| rect.x + side <= limit)
+        .collect()
+}
+
 fn draw_family_row_contents(
     frame: &mut Frame,
     art: &Art,
@@ -1002,7 +1139,7 @@ fn draw_family_row_contents(
     magic: bool,
     ink: [u8; 3],
 ) {
-    let native = row.width >= ROW_WIDTH && row.height >= ROW_HEIGHT;
+    let native = native_row(row);
 
     // Family surname at `(20, 0)` in native layout (`0x5429bb..0x5429cc`),
     // font `variablesans_12` (`0x542da4`), with drop shadow `0x6f2aa4`.
@@ -1013,36 +1150,43 @@ fn draw_family_row_contents(
         font.draw(frame, &entry.name, [nx, ny], ink);
     }
 
-    // Up to 8 portraits at `(110, 14)`, 48 px stride, 45×45 (`0x5429a6`, `0x542ccd`).
-    let p_size = if native {
-        45
-    } else {
-        (row.height - 18).clamp(18, 42)
-    };
-    let p_stride = p_size + 3;
-    let p_start_x = row.x
-        + if native {
-            110
-        } else {
-            ((i64::from(row.width) * 18) / 100) as i32
-        };
-    let p_y = row.y + if native { 16 } else { row.height - p_size - 3 };
-    let funds_x = row.x
-        + if native {
-            if magic { 516 } else { 548 }
-        } else {
-            ((i64::from(row.width) * 70) / 100) as i32
-        };
-
-    for (i, member) in entry.members.iter().take(MAX_PORTRAITS).enumerate() {
-        let px = p_start_x + (i as i32) * p_stride;
-        if px + p_size > funds_x - 8 {
-            break;
+    let funds_x = funds_x(row, magic);
+    for (member, button) in
+        entry
+            .members
+            .iter()
+            .zip(member_buttons(row, magic, entry.members.len()))
+    {
+        if native
+            && let Some(cell) = member
+                .portrait
+                .as_ref()
+                .filter(|image| image.width == PORTRAIT_CELL && image.height == PORTRAIT_CELL)
+        {
+            // 1.91 draws only the button's atlas cell, keyed, 1:1, at the
+            // button's bitmap offset.
+            frame.draw(
+                cell,
+                Rect::new(0, 0, 45, 45),
+                [button.x, button.y + MEMBER_CELL_DROP],
+            );
+            continue;
         }
-        let prect = Rect::new(px, p_y, p_size, p_size);
+        // The port's framed box: 2 below the native button's top.
+        let prect = if native {
+            Rect::new(button.x, row.y + 16, 45, 45)
+        } else {
+            button
+        };
         frame.fill(prect, PORTRAIT_BG);
         if let Some(img) = &member.portrait {
-            let inner = Rect::new(px + 2, p_y + 2, (p_size - 4).max(1), (p_size - 4).max(1));
+            let p_size = prect.width;
+            let inner = Rect::new(
+                prect.x + 2,
+                prect.y + 2,
+                (p_size - 4).max(1),
+                (p_size - 4).max(1),
+            );
             draw_scaled(
                 frame,
                 img,
