@@ -1,43 +1,15 @@
 //! Motive decay, mood and motive changes. Synthetic; no game data.
 
 use sims_core::F32;
-use sims_formats::saved_objects::{Interaction, MotiveDelta, Person};
+use sims_formats::saved_objects::{MotiveDelta, Person};
 use sims_sim::motives::{Curve, MOOD, ROOM, Rates, Tuning, apply_changes};
 
-fn interaction() -> Interaction {
-    Interaction {
-        join: 0,
-        uid: 0,
-        caller: 0,
-        target: 0,
-        icon: 0,
-        table_index: 0,
-        args: [0; 4],
-        priority: 0,
-        action: 0,
-        attenuation: 0.0,
-        flags: 0,
-    }
-}
-
+/// A blank person with `motives` now and before.
 fn person(motives: [f32; 16]) -> Person {
     Person {
-        animation_events: 0,
-        engaged: 0,
-        appearance: Default::default(),
-        accessories: Vec::new(),
-        animations: Default::default(),
-        routing_state: 0,
-        floats: [0.0; 9],
         previous_motives: motives,
         motives,
-        data: vec![0; 256],
-        routing_frames: 0,
-        active: interaction(),
-        last: interaction(),
-        queue: Vec::new(),
-        object_uses: Vec::new(),
-        motive_deltas: Vec::new(),
+        ..crate::world::person()
     }
 }
 

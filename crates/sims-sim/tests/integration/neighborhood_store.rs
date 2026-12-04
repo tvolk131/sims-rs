@@ -4,7 +4,7 @@ use crate::common::{self, TempDb, TempDir};
 use redb::ReadableDatabase;
 use sims_content::{Catalog, Install};
 use sims_formats::neighborhood::Family;
-use sims_sim::characters::{Character, Characters};
+use sims_sim::characters::Character;
 use sims_sim::migration::{
     MigrationError, NEIGHBORHOOD_MIGRATIONS, NEIGHBORHOOD_MIN_FORMAT, NeighborhoodSchemaStatus,
     StoreMigrationError, StoredNeighborhoodV1, StoredNeighborhoodV2, StoredNeighborhoodV3,
@@ -60,23 +60,13 @@ fn sample_neighborhood(name: &str) -> StoredNeighborhood {
     zoning.insert(4, 1);
     zoning.insert(21, 2);
     StoredNeighborhood {
-        name: name.to_owned(),
         families,
-        family_surnames: BTreeMap::new(),
         neighbors: vec![None],
-        inventories: Vec::new(),
-        data: [0; 16],
         options: Some([
             false, true, false, true, false, true, false, true, false, true, false,
         ]),
-        type_attributes: None,
         zoning,
         lot_rows: vec![4, 5, 21],
-        made_characters: Characters::default(),
-        deleted_characters: BTreeSet::new(),
-        deletion_epoch: 0,
-        deleted_at_epoch: BTreeMap::new(),
-        instance_id: 1,
-        revision: 0,
+        ..common::blank_neighborhood(name)
     }
 }

@@ -276,26 +276,15 @@ impl NeighborhoodStore {
             let mut nh_table = txn.open_table(NEIGHBORHOODS).map_err(store)?;
             let (committed, previous_for_purge) =
                 if let Some((expected_instance_id, expected_revision)) = expected {
-                    let current = {
-                        let Some(existing) = nh_table.get(id).map_err(store)? else {
-                            return Err(Error::Store(format!(
-                                "neighborhood {id:?} does not exist"
-                            )));
-                        };
-                        StoredNeighborhood::decode(id, existing.value())?
+                    let current = match read_expected(
+                        &nh_table,
+                        id,
+                        expected_instance_id,
+                        Some(expected_revision),
+                    )? {
+                        Ok(current) => current,
+                        Err(mismatch) => return Ok(Err(mismatch)),
                     };
-                    if current.instance_id != expected_instance_id {
-                        return Ok(Err(CheckedCommitError::InstanceMismatch {
-                            expected: expected_instance_id,
-                            current: current.instance_id,
-                        }));
-                    }
-                    if current.revision != expected_revision {
-                        return Ok(Err(CheckedCommitError::RevisionMismatch {
-                            expected: expected_revision,
-                            current: current.revision,
-                        }));
-                    }
                     let mut next = state.clone();
                     let (next_instance, next_rev) = advance_version(
                         &txn,

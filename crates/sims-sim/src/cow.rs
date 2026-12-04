@@ -543,6 +543,42 @@ impl<V> CowMap<u16, V> {
     }
 }
 
+/// The first present dense slot in `*front..back_end` and its value,
+/// moving `*front` past it, or to `back_end` when none is left.
+#[inline]
+fn next_dense<'a, V>(
+    pages: &'a [Option<Arc<Page<V>>>],
+    front: &mut usize,
+    back_end: usize,
+) -> Option<(usize, &'a V)> {
+    while *front < back_end {
+        let p = *front >> PAGE_SHIFT;
+        let s = *front & (PAGE_SIZE - 1);
+        let page_end = (p + 1) << PAGE_SHIFT;
+        let Some(page) = &pages[p] else {
+            *front = page_end.min(back_end);
+            continue;
+        };
+        let mut mask = page.present & (!0u64 << s);
+        if page_end > back_end {
+            let end_slot = back_end & (PAGE_SIZE - 1);
+            mask &= (1u64 << end_slot) - 1;
+        }
+        if mask == 0 {
+            *front = page_end.min(back_end);
+            continue;
+        }
+        let bit = mask.trailing_zeros() as usize;
+        let idx = (p << PAGE_SHIFT) | bit;
+        *front = idx + 1;
+        let value = page.slots[bit]
+            .as_deref()
+            .expect("present bit matches slot");
+        return Some((idx, value));
+    }
+    None
+}
+
 /// Borrowing range iterator over `(&u16, &V)` entries in a [`CowMap`].
 pub struct CowMapRange<'a, V> {
     pages: &'a [Option<Arc<Page<V>>>],
@@ -556,29 +592,7 @@ impl<'a, V> Iterator for CowMapRange<'a, V> {
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        while self.front < self.back_end {
-            let p = self.front >> PAGE_SHIFT;
-            let s = self.front & (PAGE_SIZE - 1);
-            let page_end = (p + 1) << PAGE_SHIFT;
-            let Some(page) = &self.pages[p] else {
-                self.front = page_end.min(self.back_end);
-                continue;
-            };
-            let mut mask = page.present & (!0u64 << s);
-            if page_end > self.back_end {
-                let end_slot = self.back_end & (PAGE_SIZE - 1);
-                mask &= (1u64 << end_slot) - 1;
-            }
-            if mask == 0 {
-                self.front = page_end.min(self.back_end);
-                continue;
-            }
-            let bit = mask.trailing_zeros() as usize;
-            let idx = (p << PAGE_SHIFT) | bit;
-            self.front = idx + 1;
-            let value = page.slots[bit]
-                .as_deref()
-                .expect("present bit matches slot");
+        if let Some((idx, value)) = next_dense(self.pages, &mut self.front, self.back_end) {
             return Some((&U16_KEYS[idx], value));
         }
         self.overflow.as_mut()?.next().map(|(k, v)| (k, v.as_ref()))
@@ -599,30 +613,8 @@ impl<'a, K: CowKey, V> Iterator for CowMapIter<'a, K, V> {
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        while self.front < self.back_end {
-            let p = self.front >> PAGE_SHIFT;
-            let s = self.front & (PAGE_SIZE - 1);
-            let page_end = (p + 1) << PAGE_SHIFT;
-            let Some(page) = &self.pages[p] else {
-                self.front = page_end.min(self.back_end);
-                continue;
-            };
-            let mut mask = page.present & (!0u64 << s);
-            if page_end > self.back_end {
-                let end_slot = self.back_end & (PAGE_SIZE - 1);
-                mask &= (1u64 << end_slot) - 1;
-            }
-            if mask == 0 {
-                self.front = page_end.min(self.back_end);
-                continue;
-            }
-            let bit = mask.trailing_zeros() as usize;
-            let idx = (p << PAGE_SHIFT) | bit;
-            self.front = idx + 1;
+        if let Some((idx, value)) = next_dense(self.pages, &mut self.front, self.back_end) {
             self.remaining -= 1;
-            let value = page.slots[bit]
-                .as_deref()
-                .expect("present bit matches slot");
             return Some((K::key_ref(idx), value));
         }
         let (k, v) = self.overflow.next()?;

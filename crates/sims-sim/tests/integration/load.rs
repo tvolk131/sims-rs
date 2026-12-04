@@ -929,41 +929,14 @@ fn discarding_the_removals_empties_the_queue_and_touches_no_object() {
 /// Person `id` of type `guid`, whose words 61 (family) and 32 (visitor)
 /// hold `family` and `visitor`.
 fn person_of(id: u16, guid: u32, family: i16, visitor: i16) -> sims_sim::Object {
-    use sims_formats::saved_objects::{Interaction, Person};
-    let idle = Interaction {
-        join: 0,
-        uid: 0,
-        caller: 0,
-        target: 0,
-        icon: 0,
-        table_index: 0,
-        args: [0; 4],
-        priority: 0,
-        action: 0,
-        attenuation: 0.0,
-        flags: 0,
-    };
+    use sims_formats::saved_objects::Person;
     let mut data = vec![0; 256];
     (data[61], data[32]) = (family, visitor);
     let mut object = object_at(id, [8, 8, 1]);
     object.guid = guid;
     object.person = Some(Box::new(Person {
-        animation_events: 0,
-        engaged: 0,
-        appearance: Default::default(),
-        accessories: Vec::new(),
-        animations: Default::default(),
-        routing_state: 0,
-        floats: [0.0; 9],
-        previous_motives: [0.0; 16],
-        motives: [0.0; 16],
         data,
-        routing_frames: 0,
-        active: idle.clone(),
-        last: idle,
-        queue: Vec::new(),
-        object_uses: Vec::new(),
-        motive_deltas: Vec::new(),
+        ..crate::world::person()
     }));
     object
 }

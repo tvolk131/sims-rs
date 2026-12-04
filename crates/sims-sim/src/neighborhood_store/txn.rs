@@ -2,6 +2,36 @@
 
 use super::*;
 
+/// Reads neighborhood `id` from `table` for a checked write. A missing row
+/// is an error; a row of another instance, or (when `expected_revision` is
+/// given) of another revision, is the inner [`CheckedCommitError`].
+pub(super) fn read_expected(
+    table: &redb::Table<'_, &'static str, &'static [u8]>,
+    id: &str,
+    expected_instance_id: u128,
+    expected_revision: Option<u64>,
+) -> Result<std::result::Result<StoredNeighborhood, CheckedCommitError>> {
+    let Some(existing) = table.get(id).map_err(store)? else {
+        return Err(Error::Store(format!("neighborhood {id:?} does not exist")));
+    };
+    let current = StoredNeighborhood::decode(id, existing.value())?;
+    if current.instance_id != expected_instance_id {
+        return Ok(Err(CheckedCommitError::InstanceMismatch {
+            expected: expected_instance_id,
+            current: current.instance_id,
+        }));
+    }
+    if let Some(expected) = expected_revision
+        && current.revision != expected
+    {
+        return Ok(Err(CheckedCommitError::RevisionMismatch {
+            expected,
+            current: current.revision,
+        }));
+    }
+    Ok(Ok(current))
+}
+
 pub(super) fn purge_lot_thumbnails_in_txn(txn: &redb::WriteTransaction, id: &str) -> Result<()> {
     let mut table = txn.open_table(NEIGHBORHOOD_LOT_THUMBNAILS).map_err(store)?;
     let mut lots = Vec::new();

@@ -65,23 +65,10 @@ impl NeighborhoodStore {
         let txn = self.db.begin_write().map_err(store)?;
         {
             let nh_table = txn.open_table(NEIGHBORHOODS).map_err(store)?;
-            let Some(existing) = nh_table.get(id).map_err(store)? else {
-                return Err(Error::Store(format!("neighborhood {id:?} does not exist")));
-            };
-            let current = StoredNeighborhood::decode(id, existing.value())?;
-            if current.instance_id != expected_instance_id {
-                return Ok(Err(CheckedCommitError::InstanceMismatch {
-                    expected: expected_instance_id,
-                    current: current.instance_id,
-                }));
-            }
-            if let Some(expected) = expected_revision
-                && current.revision != expected
+            if let Err(mismatch) =
+                read_expected(&nh_table, id, expected_instance_id, expected_revision)?
             {
-                return Ok(Err(CheckedCommitError::RevisionMismatch {
-                    expected,
-                    current: current.revision,
-                }));
+                return Ok(Err(mismatch));
             }
             let mut thumb_table = txn.open_table(NEIGHBORHOOD_LOT_THUMBNAILS).map_err(store)?;
             {
@@ -222,15 +209,8 @@ impl NeighborhoodStore {
         let existed;
         {
             let nh_table = txn.open_table(NEIGHBORHOODS).map_err(store)?;
-            let Some(existing) = nh_table.get(id).map_err(store)? else {
-                return Err(Error::Store(format!("neighborhood {id:?} does not exist")));
-            };
-            let current = StoredNeighborhood::decode(id, existing.value())?;
-            if current.instance_id != expected_instance_id {
-                return Ok(Err(CheckedCommitError::InstanceMismatch {
-                    expected: expected_instance_id,
-                    current: current.instance_id,
-                }));
+            if let Err(mismatch) = read_expected(&nh_table, id, expected_instance_id, None)? {
+                return Ok(Err(mismatch));
             }
             let mut thumb_table = txn.open_table(NEIGHBORHOOD_LOT_THUMBNAILS).map_err(store)?;
             existed = thumb_table.remove((id, lot_id)).map_err(store)?.is_some();

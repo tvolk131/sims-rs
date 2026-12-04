@@ -1,6 +1,8 @@
 //! Helpers shared by the `sims-sim` integration tests. No game data.
 
 use sims_content::{Index, Install};
+use sims_sim::StoredNeighborhood;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -67,4 +69,27 @@ pub fn installed_index(install: &Install) -> Index {
         "installed_index serves one install per run"
     );
     index.clone()
+}
+
+/// An empty neighborhood named `name`: no families, people or lots, no
+/// options, instance 1 at revision 0.
+pub fn blank_neighborhood(name: &str) -> StoredNeighborhood {
+    StoredNeighborhood {
+        name: name.to_owned(),
+        families: BTreeMap::new(),
+        family_surnames: BTreeMap::new(),
+        neighbors: Vec::new(),
+        inventories: Vec::new(),
+        data: [0; 16],
+        options: None,
+        type_attributes: None,
+        zoning: BTreeMap::new(),
+        lot_rows: Vec::new(),
+        made_characters: Default::default(),
+        deleted_characters: BTreeSet::new(),
+        deletion_epoch: 0,
+        deleted_at_epoch: BTreeMap::new(),
+        instance_id: 1,
+        revision: 0,
+    }
 }

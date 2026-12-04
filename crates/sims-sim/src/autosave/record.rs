@@ -260,6 +260,46 @@ where
     })
 }
 
+/// Decodes a version-1 record body and checks its payload checksum and key
+/// binding, returning the body and its payload's SHA-256.
+fn decode_v1_body(
+    neighborhood_id: &str,
+    lot_id: u32,
+    slot: SaveSlot,
+    version: u32,
+    body_bytes: &[u8],
+) -> std::result::Result<(AutosaveBodyV1, [u8; 32]), SaveError> {
+    let record_name = format!("{neighborhood_id}:lot{lot_id}:{slot}");
+    let body: AutosaveBodyV1 =
+        decode_postcard_exact(&record_name, version, body_bytes).map_err(|error| {
+            SaveError::DecodeFailed {
+                neighborhood_id: neighborhood_id.to_owned(),
+                lot_id,
+                slot,
+                detail: error.to_string(),
+            }
+        })?;
+    let actual_payload_sha = sha256_bytes(&body.payload);
+    if actual_payload_sha != body.payload_sha256 {
+        return Err(SaveError::CorruptChecksum {
+            neighborhood_id: neighborhood_id.to_owned(),
+            lot_id,
+            slot,
+            expected: body.payload_sha256,
+            actual: actual_payload_sha,
+        });
+    }
+    check_key_binding(
+        &body.neighborhood_id,
+        body.lot_id,
+        body.slot,
+        neighborhood_id,
+        lot_id,
+        slot,
+    )?;
+    Ok((body, actual_payload_sha))
+}
+
 pub(super) fn decode_record_metadata(
     neighborhood_id: &str,
     lot_id: u32,
@@ -269,32 +309,7 @@ pub(super) fn decode_record_metadata(
     let (version, body_bytes) = verify_envelope(neighborhood_id, lot_id, slot, bytes)?;
     match version {
         1 => {
-            let record_name = format!("{neighborhood_id}:lot{lot_id}:{slot}");
-            let body: AutosaveBodyV1 = decode_postcard_exact(&record_name, version, body_bytes)
-                .map_err(|error| SaveError::DecodeFailed {
-                    neighborhood_id: neighborhood_id.to_owned(),
-                    lot_id,
-                    slot,
-                    detail: error.to_string(),
-                })?;
-            let actual_payload_sha = sha256_bytes(&body.payload);
-            if actual_payload_sha != body.payload_sha256 {
-                return Err(SaveError::CorruptChecksum {
-                    neighborhood_id: neighborhood_id.to_owned(),
-                    lot_id,
-                    slot,
-                    expected: body.payload_sha256,
-                    actual: actual_payload_sha,
-                });
-            }
-            check_key_binding(
-                &body.neighborhood_id,
-                body.lot_id,
-                body.slot,
-                neighborhood_id,
-                lot_id,
-                slot,
-            )?;
+            let (body, _) = decode_v1_body(neighborhood_id, lot_id, slot, version, body_bytes)?;
             Ok(SaveMetadata {
                 slot: body.slot,
                 neighborhood_id: body.neighborhood_id,
@@ -380,32 +395,8 @@ where
     let (version, body_bytes) = verify_envelope(neighborhood_id, lot_id, slot, bytes)?;
     match version {
         1 => {
-            let record_name = format!("{neighborhood_id}:lot{lot_id}:{slot}");
-            let body: AutosaveBodyV1 = decode_postcard_exact(&record_name, version, body_bytes)
-                .map_err(|error| SaveError::DecodeFailed {
-                    neighborhood_id: neighborhood_id.to_owned(),
-                    lot_id,
-                    slot,
-                    detail: error.to_string(),
-                })?;
-            let actual_payload_sha = sha256_bytes(&body.payload);
-            if actual_payload_sha != body.payload_sha256 {
-                return Err(SaveError::CorruptChecksum {
-                    neighborhood_id: neighborhood_id.to_owned(),
-                    lot_id,
-                    slot,
-                    expected: body.payload_sha256,
-                    actual: actual_payload_sha,
-                });
-            }
-            check_key_binding(
-                &body.neighborhood_id,
-                body.lot_id,
-                body.slot,
-                neighborhood_id,
-                lot_id,
-                slot,
-            )?;
+            let (body, actual_payload_sha) =
+                decode_v1_body(neighborhood_id, lot_id, slot, version, body_bytes)?;
             validate_payload_bytes_with_sha256(
                 neighborhood_id,
                 lot_id,

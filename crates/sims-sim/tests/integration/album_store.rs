@@ -1,6 +1,6 @@
 //! Integration tests for `sims_sim::album_store::PhotoAlbumStore`.
 
-use crate::common::TempDb;
+use crate::common::{TempDb, blank_neighborhood};
 use redb::ReadableDatabase;
 use sha2::{Digest, Sha256};
 use sims_formats::neighborhood::Family;
@@ -9,7 +9,7 @@ use sims_sim::{
     MAX_ALBUM_ENTRIES, MAX_ALBUM_PHOTO_DIM, MAX_ALBUM_PHOTO_ENCODED_BYTES, MAX_ALBUM_TITLE_CHARS,
     NeighborhoodStore, NewAlbumPhoto, PhotoAlbumStore, StoredNeighborhood,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 fn dummy_family(number: i32) -> Family {
@@ -32,22 +32,8 @@ fn sample_neighborhood(name: &str, family_ids: &[u16]) -> StoredNeighborhood {
         families.insert(fid, dummy_family((i as i32) + 1));
     }
     StoredNeighborhood {
-        name: name.to_owned(),
         families,
-        family_surnames: BTreeMap::new(),
-        neighbors: Vec::new(),
-        inventories: Vec::new(),
-        data: [0; 16],
-        options: None,
-        type_attributes: None,
-        zoning: BTreeMap::new(),
-        lot_rows: Vec::new(),
-        made_characters: sims_sim::characters::Characters::default(),
-        deleted_characters: BTreeSet::new(),
-        deletion_epoch: 0,
-        deleted_at_epoch: BTreeMap::new(),
-        instance_id: 1,
-        revision: 0,
+        ..blank_neighborhood(name)
     }
 }
 
