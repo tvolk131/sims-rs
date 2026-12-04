@@ -638,6 +638,12 @@ fn catalog_error(
 /// and only the folders of the download files that register a definition
 /// there are providers. The people of the user data, which 0x43c609 scans
 /// before `Downloads`, are not replayed.
+///
+/// A file passed over for its key is still opened when the file holding
+/// that key registered nothing and was let go (0x43ba46) before the scan
+/// reached it. The replay tells which: those are read and checked here as
+/// any other download file is, so one that does not parse fails a strict
+/// load and is a diagnostic of a lenient one.
 fn download_providers(
     install: &Install,
     files: &MountedFiles,
@@ -661,21 +667,55 @@ fn download_providers(
     // otherwise or not at all, or a key it already holds. They are not
     // read here (0x43e44b never reads them), and the cache is replayed.
     let mut passed_over = BTreeSet::new();
+    let mut download_keys = BTreeSet::new();
+    let mut shared_keys = BTreeSet::new();
+    // Which of two download files of one key the scan meets first depends
+    // on how the folders' names sort, which the replay need not match, so a
+    // file sharing its key with another download is not taken as reopened.
     for (_, source) in &downloads {
-        if let Some(stem) = iff_stem(source)
-            && (crate::catalog::opens(stem.as_bytes()) != crate::catalog::Opens::Itself
-                || !keys.insert(crate::catalog::cache_key(&stem)))
-        {
-            passed_over.insert(source.location(root));
+        if let Some(stem) = iff_stem(source) {
+            let key = crate::catalog::cache_key(&stem);
+            if !download_keys.insert(key.clone()) {
+                shared_keys.insert(key.clone());
+            }
+            if crate::catalog::opens(stem.as_bytes()) != crate::catalog::Opens::Itself
+                || !keys.insert(key.clone())
+            {
+                passed_over.insert(source.location(root));
+            }
         }
     }
-    let cached = !passed_over.is_empty();
+    let shared: BTreeSet<String> = downloads
+        .iter()
+        .filter(|(_, source)| {
+            iff_stem(source)
+                .is_some_and(|stem| shared_keys.contains(&crate::catalog::cache_key(&stem)))
+        })
+        .map(|(_, source)| source.location(root))
+        .collect();
+    let mut replayed = None;
+    let mut reopened = BTreeSet::new();
+    if !passed_over.is_empty() {
+        match cached_providers(install, &downloads, pool) {
+            Ok((providers, opened)) => {
+                replayed = Some(providers);
+                reopened = opened;
+            }
+            Err(error) => {
+                diagnostics
+                    .entry("Downloads".to_owned())
+                    .or_insert_with(|| format!("the object cache cannot be replayed: {error}"));
+            }
+        }
+    }
     for (dir_key, source) in downloads.iter().cloned() {
         if !source.file_name().to_ascii_lowercase().ends_with(".iff") {
             continue;
         }
         let location = source.location(root);
-        if passed_over.contains(&location) {
+        if passed_over.contains(&location)
+            && (shared.contains(&location) || !reopened.contains(&source.canonical_location(root)))
+        {
             continue;
         }
         let fail = |error| Error::format(&format!("0x43b89c {location}"), error);
@@ -740,17 +780,7 @@ fn download_providers(
             providers.push(MountedDir::from_raw_key(dir_key));
         }
     }
-    if cached {
-        match cached_providers(install, &downloads, pool) {
-            Ok(replayed) => providers = replayed,
-            Err(error) => {
-                diagnostics
-                    .entry("Downloads".to_owned())
-                    .or_insert_with(|| format!("the object cache cannot be replayed: {error}"));
-            }
-        }
-    }
-    Ok(providers)
+    Ok(replayed.unwrap_or(providers))
 }
 
 /// The name of `source` without its last `.iff`, compared ignoring case,
@@ -764,14 +794,15 @@ fn iff_stem(source: &Resource) -> Option<String> {
 
 /// [`download_providers`] through the catalog's object cache: the folders
 /// of the download files that register a definition, in the order they
-/// register their first.
+/// register their first, and the canonical locations of the download
+/// files the cache opened as themselves.
 fn cached_providers(
     install: &Install,
     downloads: &[(Vec<u8>, Resource)],
     pool: &ArchivePool,
-) -> Result<Vec<MountedDir>> {
+) -> Result<(Vec<MountedDir>, BTreeSet<String>)> {
     let index = crate::Index::build(install)?;
-    let catalog = crate::Catalog::build_with_pool(&index, pool)?;
+    let (catalog, opened) = crate::Catalog::build_recording_opened(&index, pool)?;
     let dir_keys: BTreeMap<String, &Vec<u8>> = downloads
         .iter()
         .map(|(dir_key, source)| (source.canonical_location(&install.root), dir_key))
@@ -786,7 +817,23 @@ fn cached_providers(
             providers.push(MountedDir::from_raw_key(dir_key.clone()));
         }
     }
-    Ok(providers)
+    // A location two download files share (names that differ only in
+    // bytes the location does not keep) tells neither apart: neither is
+    // taken as opened.
+    let mut shared = BTreeSet::new();
+    let mut locations = BTreeSet::new();
+    for (_, source) in downloads {
+        let location = source.canonical_location(&install.root);
+        if !locations.insert(location.clone()) {
+            shared.insert(location);
+        }
+    }
+    let opened = opened
+        .into_iter()
+        .map(|number| index.resources[number].canonical_location(&index.root))
+        .filter(|location| dir_keys.contains_key(location) && !shared.contains(location))
+        .collect();
+    Ok((providers, opened))
 }
 
 fn texture_paths(

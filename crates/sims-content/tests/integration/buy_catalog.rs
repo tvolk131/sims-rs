@@ -452,6 +452,101 @@ fn buy_entries_list_what_the_builder_keeps() {
     );
 }
 
+/// Whether the catalog lists a definition is reported apart from whether
+/// its text reads ([`sims_content::BuyVisit::listed`]): the native list
+/// appends whatever passes the eligibility tests (`0x4cd840..0x4cd86b`,
+/// `0x4cd8a6`), its text read or not, so a definition that needs an
+/// interaction table and has one is listed even when its `CATS` does not
+/// read, and one whose table is empty is not.
+#[test]
+fn the_listing_is_reported_apart_from_the_catalog_text() {
+    let tree = Tree::new("buy-listed-apart");
+    tree.file("GameData/Behavior.iff", b"").file(
+        "GameData/Global/Global.far",
+        &far(&[("Global.iff", &write(&[]).unwrap())]),
+    );
+    // An unterminated CATS string does not read.
+    let broken = b"no terminator";
+    let object = write(&[
+        // Needs a table, has one; its text does not read.
+        chunk(
+            b"OBJD",
+            128,
+            "tabled",
+            &objd(1, &[(TABLE, 51), (STRINGS, 20)]),
+        ),
+        chunk(b"TTAB", 51, "", &one_entry_ttab()),
+        chunk(b"CATS", 20, "", broken),
+        // Needs a table, its table is empty; its text does not read.
+        chunk(
+            b"OBJD",
+            129,
+            "empty",
+            &objd(2, &[(TABLE, 50), (STRINGS, 20)]),
+        ),
+        chunk(b"TTAB", 50, "", EMPTY_TTAB),
+        // Drawn; its text does not read.
+        chunk(
+            b"OBJD",
+            130,
+            "drawn",
+            &objd(3, &[(GRAPHICS, 1), (STRINGS, 20)]),
+        ),
+        // Drawn, and its text reads.
+        chunk(
+            b"OBJD",
+            131,
+            "named",
+            &objd(4, &[(GRAPHICS, 1), (STRINGS, 21)]),
+        ),
+        chunk(b"CATS", 21, "", b"Words\0Name\0"),
+        // A person, never listed.
+        chunk(
+            b"OBJD",
+            132,
+            "person",
+            &objd(5, &[(KIND, 2), (GRAPHICS, 1)]),
+        ),
+    ])
+    .unwrap();
+    tree.file(
+        "GameData/Objects/Objects.far",
+        &far(&[("Thing.iff", &object)]),
+    );
+    let index = Index::build(&Install::detect(&tree.0).unwrap()).unwrap();
+    let catalog = Catalog::build(&index).unwrap();
+    assert!(catalog.diagnostics.is_empty(), "{:?}", catalog.diagnostics);
+    let mut visits = Vec::new();
+    let buy = catalog
+        .buy_entries_visiting(&index, 1, |visit| {
+            visits.push((
+                catalog.objects[visit.object].guid,
+                visit.listed,
+                visit.entry.is_some(),
+            ));
+        })
+        .unwrap();
+    assert_eq!(
+        visits,
+        [
+            (1, true, false),
+            (2, false, false),
+            (3, true, false),
+            (4, true, true),
+            (5, false, false),
+        ]
+    );
+    // Only the text that reads makes an entry; the two that do not are
+    // reported.
+    let listed: Vec<_> = buy
+        .entries
+        .iter()
+        .map(|e| catalog.objects[e.object].guid)
+        .collect();
+    assert_eq!(listed, [4]);
+    assert_eq!(buy.diagnostics.len(), 2, "{:?}", buy.diagnostics);
+}
+
 /// The catalog text is read from the object's own file only, never from
 /// its semi-global, as the original reads it (traced in
 /// `docs/decisions/20261126-non-modal-dialogs-catalog-text-coop-build-id.md`):
