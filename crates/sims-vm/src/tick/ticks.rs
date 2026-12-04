@@ -113,7 +113,10 @@ impl Interpreter<'_> {
     ///    (\[0x6f2a58\]+0x84) is there. The showing is presentation (text
     ///    drawn over the person, 0x4d322c): the tick clears the word and
     ///    hands the value to the interface as
-    ///    [`UiEffectEvent::Overhead`]. The sound is not ported and fails.
+    ///    [`UiEffectEvent::Overhead`], after the sound for the middle kind
+    ///    ([`crate::SoundEvent::Play`] with the person's ID, object +0xf0,
+    ///    0x4a6a4b). The interface object's test (0x4a69ec..0x4a6a01) is the
+    ///    caller's: it is there whenever the lot is played.
     pub fn tick_person(
         &self,
         world: &mut World,
@@ -303,10 +306,11 @@ impl Interpreter<'_> {
         let request = word(&person.data, person::REQUEST);
         if request != 0 {
             if (STING..MONEY).contains(&request) {
-                return Err(fail(Trap::unsupported(format!(
-                    "person word 1 is {request}, which 0x4a69aa shows with the sound \
-                     \"sting_char_winner\" (0x4a6a56); not ported"
-                ))));
+                // 0x4a6a30..0x4a6a5b: the sound plays before the text.
+                self.sound(SoundEvent::Play {
+                    object: id as i16,
+                    name: STING_SOUND.to_owned(),
+                });
             }
             person.data[person::REQUEST] = 0;
             self.emit_ui_effect(UiEffectEvent::Overhead {

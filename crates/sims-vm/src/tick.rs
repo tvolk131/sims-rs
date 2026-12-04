@@ -186,6 +186,8 @@ const HIDDEN: usize = 34;
 /// above, it only shows it.
 const STING: i16 = -20000;
 const MONEY: i16 = -10000;
+/// The sound event 0x4a69aa plays for the middle kind (0x6c7234, 0x4a6a56).
+const STING_SOUND: &str = "sting_char_winner";
 
 /// Person data words.
 mod person {

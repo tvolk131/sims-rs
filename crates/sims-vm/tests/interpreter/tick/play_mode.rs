@@ -96,7 +96,9 @@ fn play_mode_resets_an_object_after_its_error_and_parks_one_that_repeats_it() {
 fn play_mode_catches_a_fault_in_the_rest_of_a_persons_tick() {
     let mut fx = lot(sleeper());
     fx.thread(LAMP, 4096, &[3]);
-    fx.sim_mut().person.as_mut().unwrap().data[1] = -15000;
+    // A person with no contained slot fails its animator's carry test
+    // (0x589fce), after its thread has run.
+    fx.sim_mut().slots.clear();
     let mut play = Play::default();
     let update = play_update(&mut fx, &mut play);
     assert!(!update.full);
@@ -104,7 +106,7 @@ fn play_mode_catches_a_fault_in_the_rest_of_a_persons_tick() {
         panic!("{:?}", update.errors);
     };
     assert_eq!((error.object, error.in_thread), (SIM, false));
-    assert!(error.fault.to_string().contains("0x4a69aa"));
+    assert!(error.fault.to_string().contains("0x589fce"));
 }
 
 /// An update that fails after play mode caught an object's error still
@@ -267,7 +269,9 @@ fn play_mode_keeps_a_thread_fault_that_a_later_one_follows() {
         tree(vec![ins(0, RETURN_TRUE, RETURN_TRUE, [0; 8])]),
     );
     fx.thread(SIM, 4097, &[0]);
-    fx.sim_mut().person.as_mut().unwrap().data[1] = -15000;
+    // A person with no contained slot fails its animator's carry test
+    // (0x589fce), after its thread has run.
+    fx.sim_mut().slots.clear();
     let mut play = Play::default();
     let update = play_update(&mut fx, &mut play);
     let [error] = update.errors.as_slice() else {
@@ -279,7 +283,7 @@ fn play_mode_keeps_a_thread_fault_that_a_later_one_follows() {
         sims_vm::TrapKind::Native { code: 0x3e9, .. }
     ));
     let then = error.then.as_ref().expect("the later fault is kept");
-    assert!(then.to_string().contains("0x4a69aa"), "{then}");
+    assert!(then.to_string().contains("0x589fce"), "{then}");
 }
 
 /// Without an error, play mode's update is strict mode's, and so is the

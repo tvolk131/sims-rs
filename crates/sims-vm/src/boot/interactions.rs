@@ -184,6 +184,91 @@ impl Lot {
         })
     }
 
+    /// Puts down the marker a press on the floor makes for `person`, the
+    /// selected person, as the live mode's press handler does when the
+    /// press finds no object ([`Interpreter::place_floor_marker`],
+    /// `0x48cbec`). `at` is the press's lot position in sixteenths of a
+    /// tile (the caller turns the view's point to the lot, `0x47bc1f`) and
+    /// `level` the viewed level. Call it between steps.
+    ///
+    /// The caller then lists the marker's menu for `person`
+    /// ([`Lot::pie_menu`]). A pick ([`Lot::pick`]) leaves the marker in
+    /// place; a listing with no entries, or a menu closed with no pick,
+    /// removes it ([`Lot::remove_floor_marker`]). A press outside the open
+    /// menu leaves it on the lot, as in the original.
+    ///
+    /// A press that fails on something not ported changes nothing, and
+    /// does not halt the lot.
+    pub fn place_floor_marker(
+        &mut self,
+        person: u16,
+        at: [i32; 2],
+        level: i32,
+    ) -> Result<FloorClick, OrderError> {
+        self.ready()?;
+        let sounds = RefCell::new(Vec::new());
+        let ui_effects = RefCell::new(Vec::new());
+        let character_names = RefCell::new(self.character_names.clone());
+        let interpreter = Interpreter {
+            floor_categories: Some(self.architecture_prices.floor_categories()),
+            fast: Some(&self.fast),
+            sounds: Some(&sounds),
+            ui_effects: Some(&ui_effects),
+            view_rotation: self.view_rotation,
+            view_centre: self.view_centre,
+            character_names: Some(&character_names),
+            nonzero_low_pointer_checks: (self.coop.is_none()
+                && !self.nonzero_low_pointer_checks.is_empty())
+            .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
+            ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
+        };
+        let mut world = self.world.clone();
+        let marker = interpreter
+            .place_floor_marker(&mut world, person, at, level)
+            .map_err(OrderError::Refused)?;
+        self.world = world;
+        keep_removed(&mut self.removed, &ui_effects);
+        Ok(FloorClick {
+            marker,
+            sounds: sounds.into_inner(),
+        })
+    }
+
+    /// Removes at once a marker [`Lot::place_floor_marker`] put down
+    /// (`0x44123f`, from `0x48d1a9` when its menu offers nothing and from
+    /// `0x48d310` when the menu closes with no pick). Returns the requests
+    /// to the sound system the removal made (it stops the marker's sounds,
+    /// `0x4323c9`); the deletion goes to [`Lot::take_removed`] (`0x87`,
+    /// `0x441009`). Refuses an object that is not a floor marker (type
+    /// `0x7c4`). A removal that fails changes nothing, and does not halt
+    /// the lot.
+    pub fn remove_floor_marker(
+        &mut self,
+        marker: u16,
+    ) -> Result<Vec<crate::SoundEvent>, OrderError> {
+        self.ready()?;
+        let sounds = RefCell::new(Vec::new());
+        let ui_effects = RefCell::new(Vec::new());
+        let interpreter = Interpreter {
+            floor_categories: Some(self.architecture_prices.floor_categories()),
+            fast: Some(&self.fast),
+            sounds: Some(&sounds),
+            ui_effects: Some(&ui_effects),
+            view_rotation: self.view_rotation,
+            view_centre: self.view_centre,
+            live_pip: self.coop.is_some() || self.live_pip,
+            ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
+        };
+        let mut world = self.world.clone();
+        interpreter
+            .remove_floor_marker(&mut world, marker)
+            .map_err(OrderError::Refused)?;
+        self.world = world;
+        keep_removed(&mut self.removed, &ui_effects);
+        Ok(sounds.into_inner())
+    }
+
     /// Runs the event owner's `"show situation info"` named tree synchronously
     /// on the owner's thread (`cTutorialIcon::OnMouseDownL` `0x4ffefa` ->
     /// `0x444c73` -> `0x452bed` -> `0x4021f2` / `0x4749b5`), with `stack_object

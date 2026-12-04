@@ -306,8 +306,9 @@ fn the_usage_counts_wrap() {
 #[test]
 fn person_word_1_goes_to_the_interface_and_is_cleared() {
     // 0x4a69aa shows the value over the person, as money from -10000 up,
-    // as text below -20000; the tick then clears it (0x45ce7e).
-    for value in [5, -5, -10000, i16::MAX, -20001, i16::MIN] {
+    // as text below -20000, and with a sound between; the tick then
+    // clears it (0x45ce7e).
+    for value in [5, -5, -10000, i16::MAX, -20001, i16::MIN, -20000, -10001] {
         let mut fx = lot(sleeper());
         fx.thread(LAMP, 4096, &[3]);
         fx.sim_mut().person.as_mut().unwrap().data[1] = value;
@@ -316,18 +317,46 @@ fn person_word_1_goes_to_the_interface_and_is_cleared() {
     }
 }
 
+/// Person word 1 as the tick hands it to the interface (0x45ce61 →
+/// 0x4a69aa): the sound "sting_char_winner" for the person, then the
+/// value, for -20000 up to -10000 only (0x4a6a2c..0x4a6a66); every other
+/// kind is the value alone. The word is cleared after (0x45ce7e).
 #[test]
-fn what_a_person_tick_does_not_port_fails_loudly() {
-    // Person word 1 from -20000 up to -10000, which plays a sound as it is
-    // shown.
-    for value in [-20000, -10001] {
-        let mut fx = lot(sleeper());
-        fx.thread(LAMP, 4096, &[3]);
+fn person_word_1_plays_the_sting_for_its_middle_kind() {
+    use sims_vm::{SoundEvent, UiEffectEvent};
+    let sting = |id: u16| SoundEvent::Play {
+        object: id as i16,
+        name: "sting_char_winner".into(),
+    };
+    for (value, sounds) in [
+        (-20000, true),
+        (-15000, true),
+        (-10001, true),
+        (-20001, false),
+        (-10000, false),
+        (i16::MIN, false),
+        (10, false),
+    ] {
+        let mut fx = crate::animate::standing();
         fx.sim_mut().person.as_mut().unwrap().data[1] = value;
-        assert!(matches!(
-            update(&mut fx, &mut answers(&[])),
-            Err(TickError::Fault(f)) if f.to_string().contains("0x4a69aa")
-        ));
+        let played = RefCell::new(Vec::new());
+        let shown = RefCell::new(Vec::new());
+        let mut interpreter = sims_vm::Interpreter::new(&fx.program, &fx.catalog, fx.stream);
+        interpreter.sounds = Some(&played);
+        interpreter.ui_effects = Some(&shown);
+        let ticks = fx.world.ticks as i32;
+        interpreter
+            .tick_person(&mut fx.world, SIM, ticks, &crate::animate::tuning())
+            .unwrap();
+        let played = played.into_inner();
+        let stings = played.iter().filter(|e| **e == sting(SIM)).count();
+        assert_eq!(stings, usize::from(sounds), "{value}: {played:?}");
+        assert_eq!(
+            shown.into_inner(),
+            vec![UiEffectEvent::Overhead { person: SIM, value }],
+            "{value}"
+        );
+        assert_eq!(fx.sim().person.as_ref().unwrap().data[1], 0, "{value}");
     }
 }
 

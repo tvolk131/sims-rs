@@ -736,6 +736,16 @@ pub struct Cancelled {
     pub sounds: Vec<crate::SoundEvent>,
 }
 
+/// What [`Lot::place_floor_marker`] did: the marker put down for the
+/// selected person (`0x48cbec`), or None when none stands, and the requests
+/// to the sound system the marker's Init, first turn and any removal made.
+/// A marker made and removed at once is also in [`Lot::take_removed`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FloorClick {
+    pub marker: Option<u16>,
+    pub sounds: Vec<crate::SoundEvent>,
+}
+
 /// Why a player's order was not queued or the pie menu not listed
 /// ([`Lot::queue_interaction`], [`Lot::pie_menu`], [`Lot::pick`]).
 #[derive(Debug, Clone, PartialEq, Eq)]

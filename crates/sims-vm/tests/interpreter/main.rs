@@ -20,6 +20,7 @@ mod expression;
 mod factory;
 mod find_best_object;
 mod find_location;
+mod go_here;
 mod grab;
 mod group_factory;
 mod head;

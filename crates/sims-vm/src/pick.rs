@@ -175,7 +175,7 @@ fn view_bounds(size: i32, rotation: u8) -> [i32; 4] {
 /// A view tile turned back to the lot's (0x434f58 by `rotation`
 /// negated, 0x4aa7f5); by `4 - rotation`, a lot tile turned into the
 /// view (0x434f58 by `rotation`).
-fn turn_tile_back(rotation: u8, [x, y]: [i32; 2]) -> [i32; 2] {
+pub(crate) fn turn_tile_back(rotation: u8, [x, y]: [i32; 2]) -> [i32; 2] {
     let m = SPAN / 16 - 1;
     match rotation & 3 {
         1 => [y, m - x],

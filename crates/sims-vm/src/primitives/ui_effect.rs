@@ -109,8 +109,10 @@ pub enum UiEffectEvent {
     /// Not from UI Effect: a person's tick found person word 1 nonzero
     /// (`0x45ce61`) and handed it to the interface (`0x4a69aa`) before
     /// clearing it. Below -20000 the interface shows -20000 less the
-    /// value as a number; from -10000 up it shows the value as money
-    /// (the sound kind between fails in the tick instead). The game draws
+    /// value as a number (`0x4d356a`); from -20000 up to -10000 it shows
+    /// -10000 less the value as a number in yellow (`0x4d3516`, the tick
+    /// having asked for the sound "sting_char_winner" first); from -10000
+    /// up it shows the value as money (`0x4d34f7`). The game draws
     /// it over the person ([`Overhead`](UiEffectEvent::Overhead)'s
     /// reader in `sims-game`).
     Overhead { person: u16, value: i16 },
