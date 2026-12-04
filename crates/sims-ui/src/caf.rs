@@ -32,13 +32,14 @@ mod text_field;
 mod texts;
 mod widgets;
 
+use crate::painting::draw_outline;
 pub use layout::CafLayout;
 pub use text_field::TextFieldState;
 use text_field::char_byte_index;
 pub use texts::CafTexts;
 use widgets::{
-    draw_outline, draw_personality_bar, draw_remaining_points_bar, draw_scaled_or_direct,
-    draw_text_box, draw_well,
+    draw_personality_bar, draw_remaining_points_bar, draw_scaled_or_direct, draw_text_box,
+    draw_well,
 };
 
 /// UIGraphics bitmap resource IDs for Create-a-Family and Create-a-Sim

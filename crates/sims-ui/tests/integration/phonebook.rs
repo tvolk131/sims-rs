@@ -1,5 +1,5 @@
 use crate::common::install_dir as install;
-use crate::common::intersects;
+use crate::common::{center, intersects, solid_image};
 use sims_content::Install;
 use sims_content::ui_graphics::{US_ENGLISH, UiGraphics};
 use sims_formats::bitmap::Image;
@@ -11,22 +11,6 @@ use sims_ui::phonebook::{
     is_portrait_cell, load_art,
 };
 
-fn center(r: Rect) -> (i32, i32) {
-    (r.x + r.width / 2, r.y + r.height / 2)
-}
-
-fn solid_portrait(rgb: [u8; 3]) -> Image {
-    let mut rgba = Vec::with_capacity(45 * 45 * 4);
-    for _ in 0..(45 * 45) {
-        rgba.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
-    }
-    Image {
-        width: 45,
-        height: 45,
-        rgba,
-    }
-}
-
 fn sample_snapshot(count: usize) -> PhoneBookSnapshot {
     let entries = (0..count)
         .map(|i| PhoneBookEntry {
@@ -34,11 +18,15 @@ fn sample_snapshot(count: usize) -> PhoneBookSnapshot {
             name: format!("Neighbor {}", i + 1),
             daily: ((i as i16) * 15 - 30).clamp(-100, 100),
             lifetime: ((i as i16) * 12 - 10).clamp(-100, 100),
-            portrait: Some(solid_portrait([
-                (40 + i * 17) as u8,
-                (90 + i * 11) as u8,
-                (140 + i * 9) as u8,
-            ])),
+            portrait: Some(solid_image(
+                45,
+                45,
+                [
+                    (40 + i * 17) as u8,
+                    (90 + i * 11) as u8,
+                    (140 + i * 9) as u8,
+                ],
+            )),
             is_friend: i >= 5,
         })
         .collect();
@@ -195,7 +183,7 @@ fn resize_keeps_the_selected_contact_on_screen() {
 
 /// A 45×45 atlas cell of `rgb` whose top-left pixel is keyed out.
 fn keyed_cell(rgb: [u8; 3]) -> Image {
-    let mut cell = solid_portrait(rgb);
+    let mut cell = solid_image(45, 45, rgb);
     cell.rgba[..4].copy_from_slice(&[0, 0, 0, 0]);
     cell
 }
@@ -273,18 +261,14 @@ fn a_neighbor_without_a_cell_shows_no_portrait_and_a_face_cut_draws_as_before() 
     snap.entries[0].portrait = None;
     let mut dlg = PhoneBookDialog::new();
     dlg.open();
-    dlg.set_caller_portrait(Some(solid_portrait([10, 10, 200])));
+    dlg.set_caller_portrait(Some(solid_image(45, 45, [10, 10, 200])));
     // 1.91 resets the slot before the lookup, so the caller's does not
     // stand in for a neighbor with no portrait.
     assert_eq!(dlg.shown_portrait(&snap), None);
 
     // A 35×41 face (what the host passes today) is not an atlas cell:
     // nothing is drawn at (+10, +10), so today's frames are unchanged.
-    let face = Image {
-        width: 35,
-        height: 41,
-        rgba: [250, 250, 0, 255].repeat(35 * 41),
-    };
+    let face = solid_image(35, 41, [250, 250, 0]);
     assert!(!is_portrait_cell(&face));
     dlg.set_caller_portrait(Some(face.clone()));
     let empty = sample_snapshot(0);

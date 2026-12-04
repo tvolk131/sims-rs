@@ -59,9 +59,11 @@ fn an_adults_job_skill_labels_open_the_skill_balloons() {
     assert_eq!(controls.help, None);
 }
 
-#[test]
-fn an_adults_job_gadgets_open_balloons_made_for_the_person() {
-    let art = Art::clean_room_procedural();
+/// The snapshot's first resident as an adult (not of school age) in
+/// career 9 at a level titled "T" paying 155 for 9 to 17, at
+/// performance 45 with 3 of the friends a promotion needs; the family
+/// has 1 friend.
+fn an_adult_with_a_job() -> Snapshot {
     let mut s = snapshot();
     s.residents[0].school_age = false;
     s.residents[0].child = false;
@@ -78,6 +80,13 @@ fn an_adults_job_gadgets_open_balloons_made_for_the_person() {
         promotes: true,
     };
     s.family_friends = 1;
+    s
+}
+
+#[test]
+fn an_adults_job_gadgets_open_balloons_made_for_the_person() {
+    let art = Art::clean_room_procedural();
+    let mut s = an_adult_with_a_job();
     let mut controls = Controls {
         expanded: true,
         panel: Some(Panel::Job),
@@ -226,22 +235,7 @@ fn an_adults_job_gadgets_open_balloons_made_for_the_person() {
 #[test]
 fn the_job_gadgets_take_the_overlap_and_their_balloons_keep_the_job_at_the_press() {
     let art = Art::clean_room_procedural();
-    let mut s = snapshot();
-    s.residents[0].school_age = false;
-    s.residents[0].child = false;
-    s.residents[0].performance = 45;
-    s.residents[0].work = Work {
-        icon: 9,
-        level: Some(crate::household::WorkLevel {
-            title: "T".into(),
-            salary: 155,
-            hours: [9, 17],
-            description: "D".into(),
-        }),
-        friends: 3,
-        promotes: true,
-    };
-    s.family_friends = 1;
+    let mut s = an_adult_with_a_job();
     let mut controls = Controls {
         expanded: true,
         panel: Some(Panel::Job),

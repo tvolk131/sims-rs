@@ -18,31 +18,10 @@ fn the_next_level_needs_what_the_person_lacks() {
         vec![level([0; 6]), level([100, 0, 300, 40_000, 200, -5])],
     );
     let resident = |job: [i16; 2]| Resident {
-        object: 1,
-        guid: 1,
-        motives: [0.0; 16],
-        personality: [0; 5],
-        zodiac: None,
         skills: [0, 0, 300, 1000, 199, 0],
         job,
-        has_career: false,
         needs: [7; 6],
-        child: false,
-        school_age: false,
-        female: false,
-        pet: false,
-        pet_kind: None,
-        performance: 0,
-        school_grade: String::new(),
-        fame_score: 0,
-        fame_level: 0,
-        fame_title: String::new(),
-        fame_needs: [0; 6],
-        fame_friends_text: String::new(),
-        work: Work::default(),
-        interests: [0; 19],
-        portrait_words: [0; 2],
-        sign_word: 0,
+        ..blank_resident(1)
     };
     let mut s = snapshot(0, 0, 0);
     s.residents = vec![resident([9, 0]), resident([9, 1]), resident([0, 0])];
@@ -94,31 +73,11 @@ fn the_job_panel_shows_the_level_the_person_is_at() {
     assert!(careers.has(SCHOOL) && !careers.has(0) && !careers.has(4));
 
     let resident = |job: [i16; 2], child: bool, female: bool| Resident {
-        object: 1,
-        guid: 1,
-        motives: [0.0; 16],
-        personality: [0; 5],
-        zodiac: None,
-        skills: [0; 6],
         job,
-        has_career: false,
-        needs: [0; 6],
         child,
         school_age: child,
         female,
-        pet: false,
-        pet_kind: None,
-        performance: 0,
-        school_grade: String::new(),
-        fame_score: 0,
-        fame_level: 0,
-        fame_title: String::new(),
-        fame_needs: [0; 6],
-        fame_friends_text: String::new(),
-        work: Work::default(),
-        interests: [0; 19],
-        portrait_words: [0; 2],
-        sign_word: 0,
+        ..blank_resident(1)
     };
     let mut s = snapshot(0, 0, 0);
     s.residents = vec![

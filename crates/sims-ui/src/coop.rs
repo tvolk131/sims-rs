@@ -29,8 +29,8 @@ use crate::font::Font;
 use crate::frame::{Frame, Rect};
 use crate::hud::rgb565;
 use crate::neighborhood::{self, art_id::POPUP_TILER};
+use crate::painting::{ButtonState, draw_dialog_frame, draw_outline, draw_three_slice_h};
 use sims_content::ui_graphics::UiGraphics;
-use sims_formats::bitmap::Image;
 
 /// `UIGraphics` resource IDs used by [`CoopLobbyDialog`] and [`CoopHudOverlay`]:
 /// `PopupInfoTiles.bmp` (`3008`), `WinBtn.bmp` (`17`), and
@@ -60,8 +60,6 @@ const TEXT_OK: [u8; 3] = [120, 238, 160];
 const ENTRY_FILL: [u8; 3] = rgb565(0x000a);
 const ENTRY_BORDER: [u8; 3] = [88, 120, 204];
 const ENTRY_FOCUS_BORDER: [u8; 3] = [0, 255, 255];
-const DIALOG_FALLBACK_BG: [u8; 3] = [24, 34, 112];
-const DIALOG_FALLBACK_BORDER: [u8; 3] = [96, 132, 224];
 const OVERLAY_FALLBACK_BG: [u8; 3] = [16, 26, 96];
 const LIST_BG: [u8; 3] = [12, 20, 74];
 const LIST_BORDER: [u8; 3] = [66, 96, 176];
@@ -1476,46 +1474,6 @@ impl CoopHudOverlay {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ButtonState {
-    Normal,
-    Selected,
-    Hover,
-    Disabled,
-}
-
-impl ButtonState {
-    const fn cell(self) -> u32 {
-        match self {
-            Self::Normal => 0,
-            Self::Selected => 1,
-            Self::Hover => 2,
-            Self::Disabled => 3,
-        }
-    }
-
-    const fn text_color(self) -> [u8; 3] {
-        match self {
-            Self::Normal => TEXT_NORMAL,
-            Self::Selected => TEXT_SELECTED,
-            Self::Hover => TEXT_HOVER,
-            Self::Disabled => TEXT_DISABLED,
-        }
-    }
-}
-
-fn draw_dialog_frame(frame: &mut Frame, art: &Art, rect: Rect) {
-    if let Some(tiler) = art.image(BACKGROUND)
-        && tiler.width >= 3
-        && tiler.height >= 3
-    {
-        neighborhood::draw_nine_slice(frame, tiler, rect);
-    } else {
-        frame.fill(rect, DIALOG_FALLBACK_BG);
-        draw_outline(frame, rect, DIALOG_FALLBACK_BORDER);
-    }
-}
-
 fn draw_overlay_pill(frame: &mut Frame, art: &Art, rect: Rect) {
     if let Some(tiler) = art.image(POPUP_TILER)
         && tiler.width >= 3
@@ -1575,76 +1533,6 @@ fn draw_button(frame: &mut Frame, art: &Art, rect: Rect, label: &str, state: But
         let ty = rect.y + ((rect.height - font.line_height) / 2).max(2);
         draw_clipped_text(frame, font, label, [tx, ty], avail_w, state.text_color());
     }
-}
-
-/// Draws a button cell horizontally 3-sliced (preserving left/right caps) and
-/// vertically scaled to `dest`.
-fn draw_three_slice_h(frame: &mut Frame, image: &Image, src: Rect, dest: Rect) {
-    let cap = (src.width / 4).min(dest.width / 2).max(1);
-    let mid_src_w = (src.width - cap * 2).max(1);
-    let mid_dst_w = (dest.width - cap * 2).max(0);
-
-    draw_scaled_region(
-        frame,
-        image,
-        Rect::new(src.x, src.y, cap, src.height),
-        Rect::new(dest.x, dest.y, cap, dest.height),
-    );
-    if mid_dst_w > 0 {
-        draw_scaled_region(
-            frame,
-            image,
-            Rect::new(src.x + cap, src.y, mid_src_w, src.height),
-            Rect::new(dest.x + cap, dest.y, mid_dst_w, dest.height),
-        );
-    }
-    draw_scaled_region(
-        frame,
-        image,
-        Rect::new(src.x + src.width - cap, src.y, cap, src.height),
-        Rect::new(dest.x + dest.width - cap, dest.y, cap, dest.height),
-    );
-}
-
-fn draw_scaled_region(frame: &mut Frame, image: &Image, src: Rect, dest: Rect) {
-    if src.width <= 0 || src.height <= 0 || dest.width <= 0 || dest.height <= 0 {
-        return;
-    }
-    let fw = i32::try_from(frame.width()).unwrap_or(i32::MAX);
-    let fh = i32::try_from(frame.height()).unwrap_or(i32::MAX);
-    let x0 = dest.x.max(0);
-    let y0 = dest.y.max(0);
-    let x1 = dest.x.saturating_add(dest.width).min(fw);
-    let y1 = dest.y.saturating_add(dest.height).min(fh);
-    for y in y0..y1 {
-        let sy = src.y
-            + ((i64::from(y - dest.y) * i64::from(src.height)) / i64::from(dest.height)) as i32;
-        for x in x0..x1 {
-            let sx = src.x
-                + ((i64::from(x - dest.x) * i64::from(src.width)) / i64::from(dest.width)) as i32;
-            if let (Ok(ux), Ok(uy)) = (u32::try_from(sx), u32::try_from(sy))
-                && let Some([r, g, b, a]) = image.pixel(ux, uy)
-            {
-                frame.blend(x, y, [r, g, b], a);
-            }
-        }
-    }
-}
-
-fn draw_outline(frame: &mut Frame, rect: Rect, color: [u8; 3]) {
-    if rect.width <= 0 || rect.height <= 0 {
-        return;
-    }
-    frame.fill(Rect::new(rect.x, rect.y, rect.width, 1), color);
-    frame.fill(
-        Rect::new(rect.x, rect.y + rect.height - 1, rect.width, 1),
-        color,
-    );
-    frame.fill(Rect::new(rect.x, rect.y, 1, rect.height), color);
-    frame.fill(
-        Rect::new(rect.x + rect.width - 1, rect.y, 1, rect.height),
-        color,
-    );
 }
 
 fn draw_clipped_text(

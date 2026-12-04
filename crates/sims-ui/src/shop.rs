@@ -100,8 +100,6 @@ const TEXT_ERROR: [u8; 3] = [255, 118, 118];
 const TEXT_OK: [u8; 3] = [120, 238, 160];
 const TEXT_MAGIC: [u8; 3] = [208, 152, 255];
 
-const DIALOG_FALLBACK_BG: [u8; 3] = [24, 34, 112];
-const DIALOG_FALLBACK_BORDER: [u8; 3] = [96, 132, 224];
 const LIST_BG: [u8; 3] = [12, 20, 74];
 const LIST_BORDER: [u8; 3] = [66, 96, 176];
 const CARD_BG: [u8; 3] = [18, 28, 92];

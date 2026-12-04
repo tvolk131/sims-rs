@@ -14,6 +14,7 @@
 use crate::art::Art;
 use crate::font::Font;
 use crate::frame::{Frame, Rect};
+use crate::painting::{draw_outline, draw_scaled_region};
 use crate::{Error, Result};
 use sims_content::Install;
 use sims_content::ui_graphics::UiGraphics;
@@ -1236,31 +1237,6 @@ fn draw_stretched_horizontal(frame: &mut Frame, image: &Image, dest: Rect) {
     );
 }
 
-fn draw_scaled_region(frame: &mut Frame, image: &Image, src: Rect, dest: Rect) {
-    if src.width <= 0 || src.height <= 0 || dest.width <= 0 || dest.height <= 0 {
-        return;
-    }
-    let fw = i32::try_from(frame.width()).unwrap_or(i32::MAX);
-    let fh = i32::try_from(frame.height()).unwrap_or(i32::MAX);
-    let x0 = dest.x.max(0);
-    let y0 = dest.y.max(0);
-    let x1 = dest.x.saturating_add(dest.width).min(fw);
-    let y1 = dest.y.saturating_add(dest.height).min(fh);
-    for y in y0..y1 {
-        let sy = src.y
-            + ((i64::from(y - dest.y) * i64::from(src.height)) / i64::from(dest.height)) as i32;
-        for x in x0..x1 {
-            let sx = src.x
-                + ((i64::from(x - dest.x) * i64::from(src.width)) / i64::from(dest.width)) as i32;
-            if let (Ok(ux), Ok(uy)) = (u32::try_from(sx), u32::try_from(sy))
-                && let Some([r, g, b, a]) = image.pixel(ux, uy)
-            {
-                frame.blend(x, y, [r, g, b], a);
-            }
-        }
-    }
-}
-
 /// Draws the 1.91 9-slice alpha popup (`HotspotPopupTiler.TGA`, 111×111 ->
 /// 3×3 tiles of 37×37, `0x5509cf..0x550c62`) plus formatted lines and portraits.
 ///
@@ -1467,22 +1443,6 @@ pub(crate) fn draw_nine_slice(frame: &mut Frame, tiler: &Image, dest: Rect) {
         }
         cy += seg_h;
     }
-}
-
-pub(crate) fn draw_outline(frame: &mut Frame, rect: Rect, color: [u8; 3]) {
-    if rect.width <= 0 || rect.height <= 0 {
-        return;
-    }
-    frame.fill(Rect::new(rect.x, rect.y, rect.width, 1), color);
-    frame.fill(
-        Rect::new(rect.x, rect.y + rect.height - 1, rect.width, 1),
-        color,
-    );
-    frame.fill(Rect::new(rect.x, rect.y, 1, rect.height), color);
-    frame.fill(
-        Rect::new(rect.x + rect.width - 1, rect.y, 1, rect.height),
-        color,
-    );
 }
 
 /// Draws a classic 1.91 hover tooltip box (`#FFFFE6` fill, 1 px black border,

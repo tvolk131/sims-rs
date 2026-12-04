@@ -88,64 +88,10 @@ fn fame_progression_and_friend_star_power_follow_disassembly() {
     // independently per record; 0x423f30 also counts runtime-created
     // characters in `world.characters.made`.
     let make_person_obj = |id: u16, guid: u32, family: i16, fame_lvl: i16| {
-        use sims_formats::saved_objects::{Interaction, Person};
-        let idle = Interaction {
-            join: 0,
-            uid: 0,
-            caller: 0,
-            target: 0,
-            icon: 0,
-            table_index: -1,
-            args: [0; 4],
-            priority: 0,
-            action: 0,
-            attenuation: 0.0,
-            flags: 0,
-        };
         let mut data = vec![0; sims_sim::neighbors::PERSON_WORDS];
         data[sims_sim::neighbors::FAMILY] = family;
         data[FAME] = fame_lvl;
-        sims_sim::Object {
-            id,
-            guid,
-            footprint: [0; 4],
-            position: [0; 3],
-            unknown_short: 0,
-            attributes: Vec::new(),
-            temps: Default::default(),
-            data: vec![0; 128],
-            obsolete_word: 0,
-            stack_capacity_bytes: 0,
-            stack: Vec::new(),
-            relationship_flag: 0,
-            relationships: Vec::new(),
-            slots: Vec::new(),
-            dynamic_sprites: Vec::new(),
-            multipart: None,
-            portal: None,
-            person: Some(Box::new(Person {
-                animation_events: 0,
-                engaged: 0,
-                appearance: Default::default(),
-                accessories: Vec::new(),
-                animations: Default::default(),
-                routing_state: 0,
-                floats: [0.0; 9],
-                previous_motives: [0.0; 16],
-                motives: [0.0; 16],
-                data,
-                routing_frames: 0,
-                active: idle.clone(),
-                last: idle,
-                queue: Vec::new(),
-                object_uses: Vec::new(),
-                motive_deltas: Vec::new(),
-            })),
-            registry_word: None,
-            last_result: false,
-            removal_skips_resets: false,
-            selected: false,
-        }
+        crate::test_support::person_object(id, guid, data)
     };
     world.objects.insert(10, make_person_obj(10, 0x100, 99, 99));
     world.people.push(10);

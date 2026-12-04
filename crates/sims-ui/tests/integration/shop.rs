@@ -1,5 +1,5 @@
 use crate::common::install_dir as install;
-use crate::common::intersects;
+use crate::common::{center, intersects, solid_image};
 use sims_content::Install;
 use sims_content::ui_graphics::UiGraphics;
 use sims_formats::bitmap::Image;
@@ -9,22 +9,6 @@ use sims_ui::shop::{
     CHOICE_VIEW, ChoiceDialog, ChoiceMetrics, CurrencyKind, ShopCommand, ShopItem, ShopKind,
     ShopPickerDialog, ShopSnapshot, ShopStrings, TITLE_FONT, Wallet, WardrobeCategory, load_art,
 };
-
-fn center(r: Rect) -> (i32, i32) {
-    (r.x + r.width / 2, r.y + r.height / 2)
-}
-
-fn sample_icon(rgb: [u8; 3]) -> Image {
-    let mut rgba = Vec::with_capacity(16 * 12 * 4);
-    for _ in 0..(16 * 12) {
-        rgba.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
-    }
-    Image {
-        width: 16,
-        height: 12,
-        rgba,
-    }
-}
 
 fn sample_boutique_snapshot() -> ShopSnapshot {
     ShopSnapshot {
@@ -43,7 +27,7 @@ fn sample_boutique_snapshot() -> ShopSnapshot {
                 description: "Classic formal outfit for Downtown dinners.".into(),
                 price: 250,
                 currency: CurrencyKind::Simoleons,
-                icon: Some(sample_icon([200, 40, 60])),
+                icon: Some(solid_image(16, 12, [200, 40, 60])),
                 supports_try_on: true,
                 owned: false,
                 available: true,
@@ -54,7 +38,7 @@ fn sample_boutique_snapshot() -> ShopSnapshot {
                 description: "High-fashion formal wear beyond current budget.".into(),
                 price: 500,
                 currency: CurrencyKind::Simoleons,
-                icon: Some(sample_icon([40, 60, 180])),
+                icon: Some(solid_image(16, 12, [40, 60, 180])),
                 supports_try_on: true,
                 owned: false,
                 available: true,
@@ -290,7 +274,7 @@ fn magic_vendor_magicoins_and_negative_price_guard() {
                 description: "Spell ingredient sold for MagiCoins.".into(),
                 price: 25,
                 currency: CurrencyKind::MagiCoins,
-                icon: Some(sample_icon([160, 80, 220])),
+                icon: Some(solid_image(16, 12, [160, 80, 220])),
                 supports_try_on: false,
                 owned: false,
                 available: true,
@@ -367,7 +351,7 @@ fn responsive_layout_and_scrolling_cover_all_shop_kinds() {
             description: "Scrollable item card description.".into(),
             price: 50 * i,
             currency: CurrencyKind::Simoleons,
-            icon: Some(sample_icon([80, 140, 200])),
+            icon: Some(solid_image(16, 12, [80, 140, 200])),
             supports_try_on: true,
             owned: false,
             available: true,
@@ -422,7 +406,7 @@ fn responsive_layout_and_scrolling_cover_all_shop_kinds() {
 fn try_on_preview_pane_renders_image_rotate_buttons_and_fallback() {
     let mut snap = sample_boutique_snapshot();
     snap.tried_on_item_id = Some("formal_01".into());
-    snap.preview_image = Some(sample_icon([220, 180, 140]));
+    snap.preview_image = Some(solid_image(16, 12, [220, 180, 140]));
     snap.preview_label = Some("Evening Gown".into());
 
     let mut dialog = ShopPickerDialog::new();
@@ -551,11 +535,7 @@ fn choice_art(cell: u32) -> Art {
     art.insert_font(10, letters_font(3, 6));
     art.insert(
         sims_ui::dialog::BUTTON,
-        Image {
-            width: 4 * cell,
-            height: 33,
-            rgba: [40, 60, 150, 255].repeat(4 * cell as usize * 33),
-        },
+        solid_image(4 * cell, 33, [40, 60, 150]),
     );
     art
 }
@@ -968,7 +948,7 @@ fn long_boutique_snapshot() -> ShopSnapshot {
             description: "Scrollable item card description.".into(),
             price: 50 * i,
             currency: CurrencyKind::Simoleons,
-            icon: Some(sample_icon([80, 140, 200])),
+            icon: Some(solid_image(16, 12, [80, 140, 200])),
             supports_try_on: true,
             owned: false,
             available: true,

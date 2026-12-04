@@ -50,6 +50,33 @@ pub fn detected_install() -> Option<Install> {
     Install::detect(&path).ok()
 }
 
+/// The middle of `r`, rounded toward its top left.
+pub fn center(r: sims_ui::frame::Rect) -> (i32, i32) {
+    (r.x + r.width / 2, r.y + r.height / 2)
+}
+
+/// Whether two rectangles overlap (touching edges do not), where an empty
+/// rectangle (zero or negative width or height) overlaps nothing.
+pub fn rects_overlap(a: sims_ui::frame::Rect, b: sims_ui::frame::Rect) -> bool {
+    a.width > 0
+        && a.height > 0
+        && b.width > 0
+        && b.height > 0
+        && a.x < b.x + b.width
+        && a.x + a.width > b.x
+        && a.y < b.y + b.height
+        && a.y + a.height > b.y
+}
+
+/// A `width` by `height` image of one opaque color.
+pub fn solid_image(width: u32, height: u32, rgb: [u8; 3]) -> sims_formats::bitmap::Image {
+    sims_formats::bitmap::Image {
+        width,
+        height,
+        rgba: [rgb[0], rgb[1], rgb[2], 255].repeat((width * height) as usize),
+    }
+}
+
 /// Whether two rectangles overlap (touching edges do not).
 pub fn intersects(a: sims_ui::frame::Rect, b: sims_ui::frame::Rect) -> bool {
     let ax1 = i64::from(a.x) + i64::from(a.width);

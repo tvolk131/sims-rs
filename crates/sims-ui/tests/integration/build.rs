@@ -1,3 +1,4 @@
+use crate::common::intersects;
 use sims_content::ui_graphics::{US_ENGLISH, UiGraphics};
 use sims_content::{Catalog, Index, Install, SurfaceCatalog, SurfaceKind};
 use sims_ui::art::Art;
@@ -9,10 +10,6 @@ use sims_ui::command::{BuildTool, Command};
 use sims_ui::frame::{Frame, Rect};
 use sims_ui::thumbnail::Thumbnails;
 use std::path::PathBuf;
-
-fn rects_overlap(a: Rect, b: Rect) -> bool {
-    a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y
-}
 
 fn assert_layout_has_no_overlaps_and_in_bounds(layout: &build::BuildLayout, width: i32) {
     let mut all: Vec<(&str, Rect)> = Vec::new();
@@ -31,7 +28,7 @@ fn assert_layout_has_no_overlaps_and_in_bounds(layout: &build::BuildLayout, widt
     for i in 0..all.len() {
         for j in (i + 1)..all.len() {
             assert!(
-                !rects_overlap(all[i].1, all[j].1),
+                !intersects(all[i].1, all[j].1),
                 "overlapping Build UI rects at width {width}: {} {:?} vs {} {:?}",
                 all[i].0,
                 all[i].1,

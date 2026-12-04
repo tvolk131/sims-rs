@@ -267,22 +267,6 @@ pub(super) fn draw_well(frame: &mut Frame, rect: Rect, focused: bool) {
     );
 }
 
-pub(super) fn draw_outline(frame: &mut Frame, rect: Rect, rgb: [u8; 3]) {
-    if rect.width <= 0 || rect.height <= 0 {
-        return;
-    }
-    frame.fill(Rect::new(rect.x, rect.y, rect.width, 1), rgb);
-    frame.fill(
-        Rect::new(rect.x, rect.y + rect.height - 1, rect.width, 1),
-        rgb,
-    );
-    frame.fill(Rect::new(rect.x, rect.y, 1, rect.height), rgb);
-    frame.fill(
-        Rect::new(rect.x + rect.width - 1, rect.y, 1, rect.height),
-        rgb,
-    );
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_text_box(
     frame: &mut Frame,

@@ -1,9 +1,9 @@
 //! Unit and Complete Collection install tests for [`sims_ui::album`].
 
 use crate::common::install_dir as install;
+use crate::common::solid_image;
 use sims_content::Install;
 use sims_content::ui_graphics::UiGraphics;
-use sims_formats::bitmap::Image;
 use sims_ui::album::{
     AlbumCommand, AlbumEntry, AlbumKey, AlbumSnapshot, AlbumStrings, EditFocus, PhotoAlbumDialog,
     PhotoId, load_art,
@@ -25,18 +25,6 @@ fn click(
     let pos = center(rect);
     assert!(dialog.handle_pointer_down(pos, screen, snapshot));
     dialog.handle_pointer_up(pos, screen, snapshot)
-}
-
-fn solid_image(width: u32, height: u32, rgb: [u8; 3]) -> Image {
-    let mut pixels = Vec::with_capacity((width * height * 4) as usize);
-    for _ in 0..(width * height) {
-        pixels.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
-    }
-    Image {
-        width,
-        height,
-        rgba: pixels,
-    }
 }
 
 fn sample_snapshot() -> AlbumSnapshot {

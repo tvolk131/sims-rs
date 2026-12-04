@@ -162,65 +162,10 @@ fn the_relationship_list_leaves_out_who_the_original_leaves_out() {
 
     // A person on the lot is judged by their own data, not the
     // record's: give person 300 a family on the lot.
-    use sims_formats::saved_objects::{Interaction, Person};
-    let idle = Interaction {
-        join: 0,
-        uid: 0,
-        caller: 0,
-        target: 0,
-        icon: 0,
-        table_index: -1,
-        args: [0; 4],
-        priority: 0,
-        action: 0,
-        attenuation: 0.0,
-        flags: 0,
-    };
     let mut data = vec![0; sims_sim::neighbors::PERSON_WORDS];
     data[sims_sim::neighbors::FAMILY] = 7;
     data[FAME] = 1;
-    let person = Person {
-        animation_events: 0,
-        engaged: 0,
-        appearance: Default::default(),
-        accessories: Vec::new(),
-        animations: Default::default(),
-        routing_state: 0,
-        floats: [0.0; 9],
-        previous_motives: [0.0; 16],
-        motives: [0.0; 16],
-        data,
-        routing_frames: 0,
-        active: idle.clone(),
-        last: idle,
-        queue: Vec::new(),
-        object_uses: Vec::new(),
-        motive_deltas: Vec::new(),
-    };
-    let object = sims_sim::Object {
-        id: 30,
-        guid: 300,
-        footprint: [0; 4],
-        position: [0; 3],
-        unknown_short: 0,
-        attributes: Vec::new(),
-        temps: Default::default(),
-        data: vec![0; 128],
-        obsolete_word: 0,
-        stack_capacity_bytes: 0,
-        stack: Vec::new(),
-        relationship_flag: 0,
-        relationships: Vec::new(),
-        slots: Vec::new(),
-        dynamic_sprites: Vec::new(),
-        multipart: None,
-        portal: None,
-        person: Some(Box::new(person)),
-        registry_word: None,
-        last_result: false,
-        removal_skips_resets: false,
-        selected: false,
-    };
+    let object = crate::test_support::person_object(30, 300, data);
     world.objects.insert(30, object);
     world.people.push(30);
     let listed = relations(&world, 100, &[], &known);

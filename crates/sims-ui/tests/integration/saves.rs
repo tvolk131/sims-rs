@@ -1,17 +1,13 @@
 use crate::common::install_dir as install;
-use crate::common::intersects;
+use crate::common::{center, intersects};
 use sims_content::Install;
 use sims_content::ui_graphics::UiGraphics;
 use sims_ui::art::Art;
-use sims_ui::frame::{Frame, Rect};
+use sims_ui::frame::Frame;
 use sims_ui::saves::{
     SaveHealth, SaveManagerCommand, SaveManagerDialog, SaveManagerSnapshot, SaveSlotKind,
     SaveSlotSummary, load_art,
 };
-
-fn center(r: Rect) -> (i32, i32) {
-    (r.x + r.width / 2, r.y + r.height / 2)
-}
 
 fn sample_snapshot() -> SaveManagerSnapshot {
     SaveManagerSnapshot {

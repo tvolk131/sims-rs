@@ -111,11 +111,7 @@ fn native_dialog_chrome_loads_nine_slice_and_sim_stub_art() {
     assert_eq!((stub.width, stub.height), (133, 103));
 
     // Confirm a 45x45 portrait gets SimStub.BMP backing and prompt renders cTSWinTextEdit2.
-    let portrait = sims_formats::bitmap::Image {
-        width: 45,
-        height: 45,
-        rgba: [180, 90, 40, 255].repeat(45 * 45),
-    };
+    let portrait = crate::common::solid_image(45, 45, [180, 90, 40]);
     let msg = Message::prompt(
         "Name",
         "Enter a name",

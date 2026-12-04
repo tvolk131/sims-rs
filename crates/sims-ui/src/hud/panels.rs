@@ -481,6 +481,24 @@ impl JobLayout {
     }
 }
 
+/// One skill bar at `bar`: `empty` whole, then `full` over it cut to 4
+/// pixels a point (all of it at 10 points).
+fn draw_skill_bar(frame: &mut Frame, empty: &Image, full: &Image, bar: [i32; 2], skill: i16) {
+    frame.draw_all(empty, bar);
+    let full_w = i32::try_from(full.width).unwrap_or(0);
+    let full_h = i32::try_from(full.height).unwrap_or(0);
+    let points = i32::from(skill / 100).clamp(0, 10);
+    let width = points * 4;
+    if points > 0 {
+        let cut = if width <= full_w && points != 10 {
+            width
+        } else {
+            full_w
+        };
+        frame.draw(full, Rect::new(0, 0, cut, full_h), bar);
+    }
+}
+
 /// The job panel's skills as the original draws them (0x5301ca). Each
 /// skill's label and empty bar, then the full bar over it cut to 4
 /// pixels a point (at 10 points, all of it). Where the next level of
@@ -503,24 +521,13 @@ pub(super) fn draw_skills(
     ) else {
         return;
     };
-    let full_w = i32::try_from(full.width).unwrap_or(0);
     let full_h = i32::try_from(full.height).unwrap_or(0);
     for (n, ((name, skill), need)) in SKILL_NAMES.iter().zip(skills).zip(needs).enumerate() {
         let bar = [
             panel.x.saturating_add(layout.skill_bars[n][0]),
             panel.y.saturating_add(layout.skill_bars[n][1]),
         ];
-        frame.draw_all(empty, bar);
-        let points = i32::from(*skill / 100).clamp(0, 10);
-        let width = points * 4;
-        if points > 0 {
-            let cut = if width <= full_w && points != 10 {
-                width
-            } else {
-                full_w
-            };
-            frame.draw(full, Rect::new(0, 0, cut, full_h), bar);
-        }
+        draw_skill_bar(frame, empty, full, bar, *skill);
         let label = job_skill_button(layout, panel, n);
         let label = Rect::new(
             label.x,
@@ -585,8 +592,6 @@ pub(super) fn draw_pet_skills(
     ) else {
         return;
     };
-    let full_w = i32::try_from(full.width).unwrap_or(0);
-    let full_h = i32::try_from(full.height).unwrap_or(0);
     let names = match kind {
         PetKind::Dog => &DOG_SKILL_NAMES,
         PetKind::Cat => &CAT_SKILL_NAMES,
@@ -597,17 +602,7 @@ pub(super) fn draw_pet_skills(
             panel.x.saturating_add(PET_SKILL_BAR[0]),
             panel.y.saturating_add(PET_SKILL_BAR[1] + row),
         ];
-        frame.draw_all(empty, bar);
-        let points = i32::from(*skill / 100).clamp(0, 10);
-        let width = points * 4;
-        if points > 0 {
-            let cut = if width <= full_w && points != 10 {
-                width
-            } else {
-                full_w
-            };
-            frame.draw(full, Rect::new(0, 0, cut, full_h), bar);
-        }
+        draw_skill_bar(frame, empty, full, bar, *skill);
         let [x, y, w, h] = PET_SKILL_LABEL;
         let label = Rect::new(
             panel.x.saturating_add(x),
@@ -768,7 +763,6 @@ pub(super) fn draw_fame(
     ) else {
         return;
     };
-    let full_w = i32::try_from(full.width).unwrap_or(0);
     let full_h = i32::try_from(full.height).unwrap_or(0);
     for (n, ((name, skill), need)) in SKILL_NAMES.iter().zip(skills).zip(needs).enumerate() {
         let row = SKILL_PITCH * n as i32;
@@ -776,17 +770,7 @@ pub(super) fn draw_fame(
             panel.x.saturating_add(FAME_SKILL_BAR[0]),
             panel.y.saturating_add(FAME_SKILL_BAR[1] + row),
         ];
-        frame.draw_all(empty, bar);
-        let points = i32::from(*skill / 100).clamp(0, 10);
-        let width = points * 4;
-        if points > 0 {
-            let cut = if width <= full_w && points != 10 {
-                width
-            } else {
-                full_w
-            };
-            frame.draw(full, Rect::new(0, 0, cut, full_h), bar);
-        }
+        draw_skill_bar(frame, empty, full, bar, *skill);
         let [x, y, w, h] = FAME_SKILL_LABEL;
         let label = Rect::new(
             panel.x.saturating_add(x),

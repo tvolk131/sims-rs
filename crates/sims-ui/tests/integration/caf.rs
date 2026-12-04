@@ -1,7 +1,7 @@
 //! Unit and live-install tests for the Create-a-Family (`cWinEditFamily`) and
 //! Create-a-Sim (`cWinEditPerson`) UI screens.
 
-use crate::common;
+use crate::common::{self, center};
 
 use sims_content::Install;
 use sims_content::ui_graphics::{US_ENGLISH, UiGraphics};
@@ -13,10 +13,6 @@ use sims_ui::caf::{
 };
 use sims_ui::dialog::CARET_BLINK_US;
 use sims_ui::frame::Frame;
-
-fn center(r: sims_ui::frame::Rect) -> (i32, i32) {
-    (r.x + r.width / 2, r.y + r.height / 2)
-}
 
 #[test]
 fn personality_enforces_25_point_budget_and_computes_oracle_zodiac() {

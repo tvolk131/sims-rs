@@ -16,6 +16,7 @@ use crate::font::Font;
 use crate::frame::{Frame, Rect};
 use crate::hud::rgb565;
 use crate::neighborhood::{self, art_id::POPUP_TILER};
+use crate::painting::{draw_clipped_text, draw_outline};
 use sims_content::ui_graphics::UiGraphics;
 use std::fmt;
 
@@ -1011,22 +1012,6 @@ fn draw_console_frame(frame: &mut Frame, art: &Art, rect: Rect) {
     }
 }
 
-fn draw_outline(frame: &mut Frame, rect: Rect, color: [u8; 3]) {
-    if rect.width <= 0 || rect.height <= 0 {
-        return;
-    }
-    frame.fill(Rect::new(rect.x, rect.y, rect.width, 1), color);
-    frame.fill(
-        Rect::new(rect.x, rect.y + rect.height - 1, rect.width, 1),
-        color,
-    );
-    frame.fill(Rect::new(rect.x, rect.y, 1, rect.height), color);
-    frame.fill(
-        Rect::new(rect.x + rect.width - 1, rect.y, 1, rect.height),
-        color,
-    );
-}
-
 fn visible_window_start(font: &Font, text: &str, caret_byte: usize, avail_w: i32) -> usize {
     let prefix = &text[..caret_byte];
     if font.width(prefix) <= avail_w {
@@ -1053,36 +1038,4 @@ fn fit_prefix<'a>(font: &Font, text: &'a str, max_width: i32) -> &'a str {
         end = next;
     }
     &text[..end]
-}
-
-fn draw_clipped_text(
-    frame: &mut Frame,
-    font: &Font,
-    text: &str,
-    at: [i32; 2],
-    max_width: i32,
-    color: [u8; 3],
-) {
-    if max_width <= 0 || text.is_empty() {
-        return;
-    }
-    if font.width(text) <= max_width {
-        font.draw(frame, text, at, color);
-        return;
-    }
-    let ellipsis = "...";
-    let ellipsis_w = font.width(ellipsis);
-    if ellipsis_w > max_width {
-        return;
-    }
-    let mut clipped = String::new();
-    for ch in text.chars() {
-        clipped.push(ch);
-        if font.width(&clipped) + ellipsis_w > max_width {
-            clipped.pop();
-            break;
-        }
-    }
-    clipped.push_str(ellipsis);
-    font.draw(frame, &clipped, at, color);
 }
