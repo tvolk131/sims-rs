@@ -313,6 +313,29 @@ impl Font {
         end.max(1)
     }
 
+    /// How many lines `text` takes in a box `width` wide: the font's line
+    /// count (`0x60b793`, vtable slot `+0x64`), which dialog layout asks
+    /// at `0x5352e0` with the width beside the icon.
+    ///
+    /// - A width of exactly 0 is one line, whatever the text, even none
+    ///   (`0x60b7a5..0x60b7b6`). A negative width is not: it is counted.
+    /// - Otherwise each line takes what [`Font::fit`] (`+0x60`) gives
+    ///   from where the last ended, given the rest of the text's length,
+    ///   zero bytes and all (`0x60b7b8..0x60b7d6`), until the text is
+    ///   used up. No text is 0 lines.
+    pub fn line_count(&self, text: &[char], width: i32) -> usize {
+        if width == 0 {
+            return 1;
+        }
+        let (mut at, mut lines) = (0, 0);
+        while at < text.len() {
+            // `fit` gives at least 1 for any text (`0x60b782`).
+            at += self.fit(&text[at..], width).max(1);
+            lines += 1;
+        }
+        lines
+    }
+
     /// Breaks `text` into lines no wider than `width`, at spaces where it
     /// can; a word wider than a line stands alone. Line breaks in the
     /// text are kept.
@@ -446,6 +469,27 @@ pub(crate) mod tests {
         let mut decoded = hanging_font().decoded;
         decoded.glyphs.retain(|g| g.code != 65);
         Font::new(decoded)
+    }
+
+    #[test]
+    fn line_count_is_one_at_width_zero_and_counts_fitted_lines_otherwise() {
+        let f = font();
+        let chars = |t: &str| t.chars().collect::<Vec<char>>();
+        // 0x60b7a5..0x60b7b6: a width of exactly 0 is one line, text or no.
+        assert_eq!(f.line_count(&chars("B B B"), 0), 1);
+        assert_eq!(f.line_count(&[], 0), 1);
+        // No text at any other width: no lines.
+        assert_eq!(f.line_count(&[], 3), 0);
+        assert_eq!(f.line_count(&[], -1), 0);
+        // Otherwise one per fitted line (0x60b7b8..0x60b7d6).
+        assert_eq!(f.line_count(&chars("B B B"), 3), 2);
+        assert_eq!(f.line_count(&chars("B B B"), 2), 3);
+        // A negative width is counted: each word its own line.
+        assert_eq!(f.line_count(&chars("B B B"), -1), 3);
+        // Counting goes on past a zero byte, as the length given is the
+        // text's whole, where drawing stops at a line that starts with one.
+        assert_eq!(f.line_count(&chars("\0B"), 2), 1);
+        assert!(f.break_lines("\0B", 2).is_empty());
     }
 
     #[test]

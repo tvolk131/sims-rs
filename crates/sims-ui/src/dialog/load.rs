@@ -285,13 +285,15 @@ impl Message {
         // 0x436279..0x4363b5: exact native icon-mode dispatch alongside mode 3:
         // - mode 0: portrait GUID written by `$Object`/`$Neighbor`, else the
         //   stack object's master definition GUID (`0x436308..0x43634d`), else None.
-        //   A person shows its 45×45 portrait (`0x4363e8`), anything else its
-        //   120×120 picture (`0x436408..0x436533`).
+        //   A person shows its 45×45 portrait (the atlas's first cell,
+        //   `0x4363d1..0x4363e8`), anything else its 120×120 picture
+        //   (`0x436408..0x436533`).
         // - mode 1: None (`0x436279`).
         // - mode 2: `world.neighbors.get(stack_object)` directly (`0x4362f4`),
         //   never checking `world.objects` first, else None; its type then
         //   takes mode 0's path from `0x436399`.
-        // - mode 3: custom `BMP_` (`1000 + operands[1]`, loaded in `from_file`).
+        // - mode 3: custom `BMP_` (`5000 + operands[1]`, `ICONS`,
+        //   `0x4362ca..0x4362ef`; loaded in `from_file`).
         // - mode 4: formats `operands[1]` text (`0x436297..0x4362c0`, discarding
         //   portrait out-param) and reads it as a named icon
         //   (`0x436536..0x436933`, [`named_icon`]).
@@ -316,6 +318,7 @@ impl Message {
                             catalog,
                             ctx.faces,
                             ctx.thumbnails.as_deref_mut(),
+                            ctx.art,
                         )
                     });
                 }
@@ -328,6 +331,7 @@ impl Message {
                             catalog,
                             ctx.faces,
                             ctx.thumbnails.as_deref_mut(),
+                            ctx.art,
                         )
                     });
                 }

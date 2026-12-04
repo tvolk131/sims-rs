@@ -27,6 +27,7 @@ pub use acquaintances::{
 use acquaintances::{FAME, PERSON_KIND, pick_title, relations};
 pub use careers::Careers;
 pub use faces::{FACES, Faces, MOODS, TEMPLATE, THUMBNAIL};
+pub(crate) use faces::{first_face, portrait_cell};
 pub use fame::{Fame, friend_star_power};
 pub use signs::{nearest_zodiac_sign, relation_zodiac, zodiac};
 pub(crate) use snapshot::loaded_us_english;

@@ -810,10 +810,11 @@ fn format_dialog_text_matches_191_all_passes_order_empty_strings_and_portraits()
 #[test]
 fn a_persons_dialog_icon_is_its_portrait_or_none_never_a_picture() {
     // 0x436399..0x436403: a person type (0x4575d2) looks itself up in the
-    // interface's table (0x4e9753) and shows the entry's face (0x4e92a8),
-    // read from `BMP_` 2002 alone (0x4e9260 with 0x7d2); an unlisted type
-    // or a missing face leaves the icon empty, and only a type that is not
-    // a person reaches the 120 by 120 picture (0x436408).
+    // interface's table (0x4e9753) and shows the top-left 45 by 45 cell
+    // (0x4363e8) of the entry's portrait atlas (0x4e92a8, 0x4e7082), its
+    // face read from `BMP_` 2002 alone (0x4e9260 with 0x7d2); an unlisted
+    // type or a missing face leaves the icon empty, and only a type that
+    // is not a person reaches the 120 by 120 picture (0x436408).
     const LISTED: u32 = 0x2200_0001;
     const FACELESS: u32 = 0x2200_0002;
     const UNLISTED: u32 = 0x2200_0003;
@@ -843,6 +844,39 @@ fn a_persons_dialog_icon_is_its_portrait_or_none_never_a_picture() {
             data,
         }
     };
+    // A 6 by 4 24-bit strip whose thirds differ: the first is a gradient
+    // (red 10 + 40x, green 20 + 50y), the others solid.
+    let strip = {
+        let (width, height) = (6usize, 4usize);
+        let row = (width * 3).div_ceil(4) * 4;
+        let size = 54 + row * height;
+        let mut data = Vec::new();
+        data.extend_from_slice(b"BM");
+        data.extend_from_slice(&(size as u32).to_le_bytes());
+        data.extend_from_slice(&[0; 4]);
+        data.extend_from_slice(&54u32.to_le_bytes());
+        data.extend_from_slice(&40u32.to_le_bytes());
+        data.extend_from_slice(&(width as i32).to_le_bytes());
+        data.extend_from_slice(&(height as i32).to_le_bytes());
+        data.extend_from_slice(&1u16.to_le_bytes());
+        data.extend_from_slice(&24u16.to_le_bytes());
+        data.extend_from_slice(&[0; 24]);
+        // Bottom-up rows of blue, green, red.
+        for y in (0..height).rev() {
+            for x in 0..width {
+                let bgr = match x / 2 {
+                    0 => [30, (20 + 50 * y) as u8, (10 + 40 * x) as u8],
+                    1 => [200, 200, 200],
+                    _ => [100, 100, 100],
+                };
+                data.extend_from_slice(&bgr);
+            }
+            data.resize(data.len() + row - width * 3, 0);
+        }
+        data
+    };
+    let decoded = sims_formats::bitmap::bmp(&strip).unwrap();
+    assert_eq!((decoded.width, decoded.height), (6, 4));
     let objd = |guid: u32, kind: u16| sims_formats::iff::ChunkData {
         tag: *b"OBJD",
         id: 128,
@@ -852,7 +886,19 @@ fn a_persons_dialog_icon_is_its_portrait_or_none_never_a_picture() {
     };
     let file = |chunks: &[sims_formats::iff::ChunkData]| sims_formats::iff::write(chunks).unwrap();
     let (index, catalog) = synthetic_catalog(&[
-        ("listed.iff", file(&[objd(LISTED, 2), bmp(2002, 8)])),
+        (
+            "listed.iff",
+            file(&[
+                objd(LISTED, 2),
+                sims_formats::iff::ChunkData {
+                    tag: *b"BMP_",
+                    id: 2002,
+                    flags: 0x10,
+                    label: String::new(),
+                    data: strip,
+                },
+            ]),
+        ),
         // A person whose file has the neighbouring IDs but not 2002.
         (
             "faceless.iff",
@@ -878,6 +924,19 @@ fn a_persons_dialog_icon_is_its_portrait_or_none_never_a_picture() {
         ),
     ]);
     assert_eq!(catalog.object(SHADOWED).map(|o| o.kind), Some(4));
+    // The portrait template: four 45 by 45 cells, cell `k` filled with
+    // `[10 * k + 1, 2, 3]`.
+    let mut art = Art::default();
+    art.insert(
+        crate::household::TEMPLATE,
+        Image {
+            width: 180,
+            height: 45,
+            rgba: (0..180 * 45)
+                .flat_map(|i| [10 * (i % 180 / 45) as u8 + 1, 2, 3, 255])
+                .collect(),
+        },
+    );
     let mut world = World::empty();
     // A live person of a type the catalog does not list.
     world.objects.insert(
@@ -918,8 +977,16 @@ fn a_persons_dialog_icon_is_its_portrait_or_none_never_a_picture() {
         );
     }
     let mut icon = |guid| {
-        resolve_guid_icon(guid, &world, &index, &catalog, None, Some(&mut thumbnails))
-            .map(|image| (image.width, image.height))
+        resolve_guid_icon(
+            guid,
+            &world,
+            &index,
+            &catalog,
+            None,
+            Some(&mut thumbnails),
+            Some(&art),
+        )
+        .map(|image| (image.width, image.height))
     };
     assert_eq!(icon(LISTED), Some((45, 45)));
     assert_eq!(icon(FACELESS), None);
@@ -946,6 +1013,7 @@ fn a_persons_dialog_icon_is_its_portrait_or_none_never_a_picture() {
         };
         let mut ctx = DialogContext {
             thumbnails: Some(&mut thumbnails),
+            art: Some(&art),
             ..Default::default()
         };
         let msg = Message::read_with_context(
@@ -974,6 +1042,41 @@ fn a_persons_dialog_icon_is_its_portrait_or_none_never_a_picture() {
             rgba: vec![9; 45 * 45 * 4],
         },
     );
-    let face = resolve_guid_icon(FACELESS, &world, &index, &catalog, Some(&faces), None);
-    assert_eq!(face.map(|image| image.rgba[0]), Some(9));
+    let face = resolve_guid_icon(
+        FACELESS,
+        &world,
+        &index,
+        &catalog,
+        Some(&faces),
+        None,
+        Some(&art),
+    )
+    .unwrap();
+    // The template's first cell, with the face in the 35 by 41 rect at
+    // (5, 2) (0x6f2658..0x6f2664).
+    assert_eq!(face.pixel(0, 0), Some([1, 2, 3, 255]));
+    assert_eq!(face.pixel(5, 2), Some([9; 4]));
+    assert_eq!(face.pixel(39, 42), Some([9; 4]));
+    assert_eq!(face.pixel(40, 2), Some([1, 2, 3, 255]));
+    assert_eq!(face.pixel(39, 43), Some([1, 2, 3, 255]));
+    // The type file's strip is 6 by 4: its first third, 2 by 4, is
+    // stretched over the same rect, nearest, and nothing of the other
+    // thirds shows.
+    let listed =
+        resolve_guid_icon(LISTED, &world, &index, &catalog, None, None, Some(&art)).unwrap();
+    assert_eq!(listed.pixel(4, 1), Some([1, 2, 3, 255]));
+    for y in 0..41 {
+        for x in 0..35 {
+            let expected = decoded.pixel(x * 2 / 35, y * 4 / 41);
+            assert_eq!(listed.pixel(5 + x, 2 + y), expected, "({x}, {y})");
+        }
+    }
+    assert_eq!(listed.pixel(5, 2), Some([10, 20, 30, 255]));
+    assert_eq!(listed.pixel(39, 42), Some([50, 170, 30, 255]));
+    // Without the template 1.91 never makes the atlas (0x4e9360): no icon.
+    let bare = resolve_guid_icon(FACELESS, &world, &index, &catalog, Some(&faces), None, None);
+    assert!(bare.is_none());
+    let empty = Art::default();
+    let bare = resolve_guid_icon(LISTED, &world, &index, &catalog, None, None, Some(&empty));
+    assert!(bare.is_none());
 }

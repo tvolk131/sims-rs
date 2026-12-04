@@ -84,14 +84,23 @@ fn split(font: &Font, text: &[char], width: i32, most: usize) -> (Vec<String>, u
     (lines, at)
 }
 
+/// Whether the text goes beside the icon alone is the font's line count
+/// at the width beside it ([`Font::line_count`], `0x5352e0`) against the
+/// lines the band holds (`0x5352e9`). The lines beside are then that
+/// many fitted lines. At a width of exactly 0 the count is 1 (when the
+/// band holds a line): 1.91 draws the whole text in a box one line high
+/// beside the icon, its draw (`0x60b4a1`) stops at the box's bottom
+/// (`0x60b510`), so only the first line shows, and the dialog keeps the
+/// band's height with nothing under it.
 pub(super) fn text_box(font: &Font, text: &[char], width: i32, band: [i32; 2]) -> TextBox {
     let line = font.line_height.max(1);
     let fits = usize::try_from(band[1] / line).unwrap_or(0);
     let narrow = width.saturating_sub(band[0]);
-    let (all, _) = split(font, text, narrow, fits.saturating_add(1));
-    if all.len() <= fits {
+    let count = font.line_count(text, narrow);
+    if count <= fits {
+        let (beside, _) = split(font, text, narrow, count);
         return TextBox {
-            beside: all,
+            beside,
             below: Vec::new(),
             height: band[1],
             promoted: false,

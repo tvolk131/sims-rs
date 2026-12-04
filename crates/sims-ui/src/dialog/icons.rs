@@ -9,7 +9,6 @@ const OBJD_CTSS_OFFSET: usize = 0x52;
 const PERSON_KIND: u16 = 2;
 /// `BMP_` 2002 is the character portrait embedded in `Characters/*.iff` (`0x4e9338`).
 const PORTRAIT_BMP_ID: u16 = 2002;
-const FACE_SIZE: u32 = 45;
 
 /// Reads the definition's localized catalog name and description via 1.91's
 /// `0x457d3b` / `0x4061e3` rules (`CATS` `description\0name\0`, `CTSS` in
@@ -239,73 +238,48 @@ pub(super) fn in_portrait_table(guid: u32, world: &World, catalog: &Catalog) -> 
             .any(|o| o.guid == guid && o.kind == PERSON_KIND)
 }
 
-/// Normalizes a character portrait bitmap into a 45×45 face image so
-/// `dialog::layout` backs it with the portrait backing bitmap (`4992`,
-/// `0x524a6c..0x524ae7`).
-fn normalize_face_45(src: &Image) -> Image {
-    if src.width == FACE_SIZE && src.height == FACE_SIZE {
-        return src.clone();
-    }
-    // Many character `BMP_ 2002` strips pack multiple square cells side by side.
-    let src_w =
-        if src.height > 0 && src.width >= src.height * 2 && src.width.is_multiple_of(src.height) {
-            src.height
-        } else {
-            src.width.max(1)
-        };
-    let src_h = src.height.max(1);
-    let mut rgba = vec![0u8; (FACE_SIZE * FACE_SIZE * 4) as usize];
-    for y in 0..FACE_SIZE {
-        let sy = ((u64::from(y) * u64::from(src_h)) / u64::from(FACE_SIZE))
-            .min(u64::from(src_h - 1)) as u32;
-        for x in 0..FACE_SIZE {
-            let sx = ((u64::from(x) * u64::from(src_w)) / u64::from(FACE_SIZE))
-                .min(u64::from(src_w - 1)) as u32;
-            if let Some(px) = src.pixel(sx, sy) {
-                let off = ((y * FACE_SIZE + x) * 4) as usize;
-                rgba[off..off + 4].copy_from_slice(&px);
-            }
-        }
-    }
-    Image {
-        width: FACE_SIZE,
-        height: FACE_SIZE,
-        rgba,
-    }
-}
-
-/// Resolves a 45×45 person portrait for `guid` (backed by the portrait
-/// backing bitmap `4992`): the interface's face (0x4e92a8: the table entry's bitmap),
-/// else the type file's `BMP_` 2002 alone (0x4e9260 with `0x7d2`, through
-/// 0x4e893e and 0x5a5752); no other picture stands in. Where 1.91 then
-/// renders the face itself (0x4e8c5d, a person's head drawn by the people
-/// renderer) this has none.
+/// Resolves a person's 45×45 dialog portrait for `guid`. 1.91 asks
+/// `0x4e92a8` for the person's portrait atlas (`0x4363d1`) and shows its
+/// top-left 45×45 cell (the source rect `(0, 0, 45, 45)`, `0x4363e8`):
+/// template 4600's first cell with the face in it
+/// ([`crate::household::portrait_cell`], `0x4e7082`). The face is the
+/// interface's (the table entry's strip), else the type file's `BMP_`
+/// 2002 alone (0x4e9260 with `0x7d2`, through 0x4e893e and 0x5a5752),
+/// its first third either way; no other picture stands in. Where 1.91
+/// then renders the face itself (0x4e8c5d, a person's head drawn by the
+/// people renderer) this has none. Without the template (`[0x6f26a8]`
+/// unset, `0x4e9360`) the atlas is never made and there is no portrait;
+/// here, that is `art` lacking it. `dialog::layout` and `dialog::draw`
+/// put the cell over the portrait backing bitmap (`4992`,
+/// `0x524a6c..0x524ae7`, `0x524660..0x524782`).
 pub(super) fn resolve_person_portrait(
     guid: u32,
     world: &World,
     index: &Index,
     catalog: &Catalog,
     faces: Option<&Faces>,
+    art: Option<&Art>,
 ) -> Option<Image> {
-    if let Some(face) = faces.and_then(|f| f.face(guid)) {
-        return Some(normalize_face_45(face));
+    let template = art?.image(crate::household::TEMPLATE)?;
+    let cell = |face: &Image| Some(crate::household::portrait_cell(template, 0, face));
+    if let Some(face) = faces.and_then(|f| f.atlas_face(guid)) {
+        return cell(face);
     }
     let lookup_guid = world
         .characters
         .made
         .get(&guid)
         .map_or(guid, |made| made.template);
-    if let Some(face) = faces.and_then(|f| f.face(lookup_guid)) {
-        return Some(normalize_face_45(face));
+    if let Some(face) = faces.and_then(|f| f.atlas_face(lookup_guid)) {
+        return cell(face);
     }
     let obj = catalog.object(lookup_guid)?;
     let res = index.resources.get(obj.resource)?;
     let bytes = res.read().ok()?;
     let iff = Iff::parse(bytes).ok()?;
     let chunk = iff.get(b"BMP_", PORTRAIT_BMP_ID)?;
-    let mut img = bitmap::bmp(iff.data(chunk)).ok()?;
-    img.key(KEY);
-    Some(normalize_face_45(&img))
+    let strip = bitmap::bmp(iff.data(chunk)).ok()?;
+    cell(&crate::household::first_face(&strip)?)
 }
 
 /// Resolves a catalog icon / thumbnail for non-person object `guid`.
@@ -394,12 +368,13 @@ pub(super) fn resolve_guid_icon(
     catalog: &Catalog,
     faces: Option<&Faces>,
     thumbnails: Option<&mut Thumbnails>,
+    art: Option<&Art>,
 ) -> Option<Image> {
     if is_person_guid(guid, world, catalog) {
         if !in_portrait_table(guid, world, catalog) {
             return None;
         }
-        return resolve_person_portrait(guid, world, index, catalog, faces);
+        return resolve_person_portrait(guid, world, index, catalog, faces, art);
     }
     resolve_object_picture(guid, index, catalog, thumbnails)
 }

@@ -404,6 +404,32 @@ fn lines_go_beside_the_icon_then_under_it() {
 }
 
 #[test]
+fn no_room_beside_the_icon_is_one_line_there() {
+    // 0x5352e0: the line count at a width of exactly 0 is 1 (0x60b793),
+    // which a band of one line holds, so the text goes beside the icon in
+    // a box one line high; its draw (0x60b4a1) stops at the box's bottom
+    // (0x60b510), so the first word alone shows, nothing goes under, and
+    // the box keeps the band's height.
+    let font = crate::font::tests::font();
+    let chars = |t: &str| t.chars().collect::<Vec<char>>();
+    let b = text_box(&font, &chars("B B B"), 1, [1, 2]);
+    assert_eq!(
+        (b.beside, b.below, b.height, b.promoted),
+        (vec!["B ".to_owned()], Vec::<String>::new(), 2, false)
+    );
+    // A band shorter than a line holds none: all of it goes under, at the
+    // full width (0x535321).
+    let b = text_box(&font, &chars("B B B"), 1, [1, 1]);
+    assert!(b.beside.is_empty());
+    assert_eq!(b.below.len(), 3);
+    // One less across is counted as usual: one word a line, the first
+    // beside, the rest under.
+    let b = text_box(&font, &chars("B B B"), 1, [2, 2]);
+    assert_eq!(b.beside, ["B "]);
+    assert_eq!(b.below.len(), 2);
+}
+
+#[test]
 fn the_line_left_over_fits_beside_the_icon_by_the_fonts_measure() {
     // 0x5350ad measures it with 0x60b7e2: its advances and the font's
     // `width_extra`. Digits advance 1; "11" left over is 2 + 1 wide,
