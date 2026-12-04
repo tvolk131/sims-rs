@@ -10045,7 +10045,8 @@ through their public interfaces only; the simulation never depends on it.
       (closed by #802, Batch 62: the release sends the existing
       `SellObject` when the sale's checks pass). Residuals: signal `0x91`, the tool's `+0x20` total, the panel
       refresh, catalog group arming (`0x463050`; a boundary since #808,
-      Batch 63), the occupied-slot bypass (closed by #808, Batch 63). The
+      Batch 63, ported by #811 and wired offline by #816, Batch 64, and
+      refused in co-op), the occupied-slot bypass (closed by #808, Batch 63). The
       `sims-game` press and hover hook was open (closed by #802, Batch
       62).
     - **Co-op:** a failed `restore_coop_snapshot` keeps the owed
@@ -10176,8 +10177,10 @@ through their public interfaces only; the simulation never depends on it.
       when the sale's own checks pass. Residuals as #797 left them: signal
       `0x91`, the tool's `+0x20` total, the panel refresh `0x487df3`, and
       an occupied door slot under the placement bypass (closed by #808,
-      Batch 63); catalog group arming (`0x463050`) also stays open (the
-      mining audit's item 15; #808 records it as a boundary).
+      Batch 63); catalog group arming (`0x463050`) also stayed open (the
+      mining audit's item 15; #808 recorded it as a boundary, and #811 and
+      #816 closed it offline in Batch 64, with a co-op purchase from the
+      Build lists refused).
     - **Refused presses (#796's residuals):** a Pool or Water press off
       the inner edge or refused by its build check starts no drag; the
       Wall press refuses the lot's edge and, unless `move_objects` is on,
@@ -10286,12 +10289,13 @@ through their public interfaces only; the simulation never depends on it.
       not read) for lots 90 to 92. Lot mode 2 is mask 1, so every lot
       clicks at the press. **Ported:** the press plays its click for
       every lot it hits, a lot missing from a nonempty catalog included.
-      **Kept as a stand-in:** a release on a lot the trip cannot visit
-      still plays the error sound and keeps the picker open, where 1.91
+      **Kept as a stand-in** (replaced by Wave 19's notice, #813, Batch
+      64): a release on a lot the trip cannot visit
+      still played the error sound and kept the picker open, where 1.91
       shows the message box (or, for another zoning, does nothing). The
-      port's notice box draws under the picker and takes input after it,
-      so the message box over the picker needs the picker's draw and
-      input order changed; it is left open, with the kind 13 picker's
+      port's notice box drew under the picker and took input after it,
+      so the message box over the picker needed the picker's draw and
+      input order changed; it was left open, with the kind 13 picker's
       strings.
     - FORMAT 18, PROTOCOL 12, ALBUM 2; the ratchet's 28 scenes are
       byte-identical. Disassembly only, no new capture.
@@ -10338,7 +10342,7 @@ through their public interfaces only; the simulation never depends on it.
       than the 559-wide balloon narrows the text further. Settled from disassembly; #793 had listed it as needing
       a capture. No ratchet scene opens either balloon.
     - **Left open:** four optional `sims-game` host hooks (none needed
-      for these fixes): re-hover after a screen switch; call the new
+      for these fixes; all four wired by Wave 19, #813, Batch 64): re-hover after a screen switch; call the new
       `clear_hover` methods from the shell's leave, before its early
       return for an open modal; clear the neighborhood bar's press when
       the co-op lobby opens; and call `FamilyBin::relayout` from
@@ -10368,13 +10372,14 @@ through their public interfaces only; the simulation never depends on it.
       view rotation and bypass are used; under co-op the bypass is off.
       Not modeled: step 3's skip with no cursor object (the port always
       has one), the cursor's `+0xe064` flag, and the messages (no message
-      line). **Still open:** the `sims-game` hook in `press_build`'s Wall
-      branch (Wave 19, written out in the ADR); the Shift+Control press
+      line). **Left open then, all closed in Batch 64:** the `sims-game`
+      hook in `press_build`'s Wall branch and the Shift+Control press
       sound, which 1.91 plays (`0x48b1a4`: silent only in mode 1) and
-      `press_build` skips for every demolish mode; and `0x48b717`'s
-      rounding in the view, which differs from the port's lot-point
-      rounding on an exact half-tile tie, for the press and the drag
-      alike.
+      `press_build` skipped for every demolish mode (both wired by Wave
+      19, #813); and `0x48b717`'s rounding in the view, which differs
+      from the port's lot-point rounding on an exact half-tile tie, for
+      the press and the drag alike (ported by #811, wired by Wave 20,
+      #816).
     - **`CanDelete` takes the placement bypass's early return
       (`0x43544c`), replacing #801's kept section:**
       `Interpreter::delete_check` no longer refuses occupied slots with
@@ -10403,14 +10408,15 @@ through their public interfaces only; the simulation never depends on it.
       restore a slot tree whole or not at all; and the Build tools'
       bypass (their own `CanDelete` copy, `portal_group_cannot_delete`,
       and their lock test).
-    - **The portal group's constructor (`0x463050`): a boundary.** It
+    - **The portal group's constructor (`0x463050`): a boundary** (ported
+      by #811 and wired offline by Wave 20, #816, Batch 64). It
       builds the group tile, zeroes the route-cost vector at `+0x1ac` and
       sets the portal vtable. A trial (not kept) showed that porting it
       alone opens the catalog door and window purchase, each step of
       which needs its own check against 1.91 (the wall placement test
       `0x463314`, the wall styles `0x463159`, the price and refund, Undo
       and Redo, and the Build list's arming in `sims-game`). The factory
-      still refuses a group's tile, so the Door and Window tools hold only
+      still refused a group's tile, so the Door and Window tools held only
       a door or window picked up from a wall.
     - Additive API (`WallPress`, `wall_press_at`, `Lot::wall_press`);
       FORMAT 18, `SNAPSHOT_FORMAT` 32, PROTOCOL 12, ALBUM 2,
@@ -10459,6 +10465,189 @@ through their public interfaces only; the simulation never depends on it.
       context, v3), which also owns the 2,269 order-blocked declarations;
       `else` guards with compound or non-exit bodies (the 268 left); and
       single-shot loops holding comments.
+- **Done (Batch 64 — Roadmap Batch 63, Catalog Doors and Windows and the Wall Corner Rounded in the View, `sims-game` Waves 19 and 20, `.antics` v2.35 Phase 1B, and Test-Harness Consolidation Waves 1, 2, 3 and 5, #810–#818):**
+  - **Roadmap Batch 63 (#810, `1be4ac683`; no ADR):** the Batch 63 entry
+    above.
+  - **`sims-vm`: catalog doors and windows are made as portal tiles
+    (`0x463050`) and bought through the Buy cursor, and the wall corner
+    rounds in the view (`0x48b717`) (#811, `61b0d948a`,
+    `docs/decisions/20261204-sims-vm-portal-group-purchase-and-view-snap.md`):**
+    - **The portal tile (#808's boundary):** the group factory
+      (`0x44099b`, `0x440a7e..0x440a95`) reads each tile's own word 9,
+      and `construct_tile` now makes a type-8 tile as an ordinary one
+      with an empty route-cost list (`portal: Some(Vec::new())`, the
+      `+0x1ac` vector `0x463050` zeroes). A type-8 object made outside
+      a group is still refused. The portal vtable's other slots were
+      already ported for doors and windows picked up from a wall.
+    - **Audited, no change needed:** the place test (`0x463314`) matches
+      `portal_place_test` step by step, and the wall restyle
+      (`0x463159`) matches `portal_walls` and `set_wall_style`. The Buy
+      cursor then covers the whole purchase: arming
+      (`buy_start_from(.., CatalogSource::Build, ..)`), the walls styled
+      on hover and plain again on hide, rotate and cancel, the commit
+      charged to architecture (`0x487b09`), Undo and Redo, a new
+      purchase deleting every tile of an undone group, and the Hand
+      Tool's sale (80% refund; its record keeps the unscaled value,
+      `0x487e85`). Tested on installed data with a 1-wide door (2 tiles),
+      a 1-wide window, wide windows of 4 and 6 tiles and a 4-tile door
+      on a wall the test builds, each through a `Saved` round trip, plus
+      a wall style other than plain refused and synthetic factory and
+      co-op tests.
+    - **Co-op `BuyObject` of a door** used to fault in the factory; every
+      peer now builds the same portal tiles, walls and funds. PROTOCOL
+      stays 12.
+    - **The wall corner in the view (#808's residual):** new
+      `snap_wall_corner_in_view`, `snap_wall_corner_turned` and
+      `Lot::snap_wall_corner` round the view's fine point as `0x48b717`
+      and `0x485f6d` do, then turn the corner to the lot and clamp it.
+      They differ from `snap_wall_corner`, which is kept unchanged, only
+      on an exact half-tile tie on a reflected axis (at rotation 1 the
+      lot point `[128, 136]` gives `[8, 8]`, not `[8, 9]`). The terrain
+      tools' rounding was not audited.
+    - **Left open:** mixed groups (`is_portal_group` reads the master's
+      type while the factory decides per tile; none of the installed
+      data's 117 door and window groups is mixed, so only custom content
+      could differ); the co-op `move_objects` mask, which #808 applied
+      only in `buy_sell` (the other Buy entry points still pass the
+      flag); and a co-op purchase from Build Mode (`BuyObject` needs the
+      issuer in Buy Mode: allow it, or add a Build edit).
+    - Additive API; FORMAT 18, `SNAPSHOT_FORMAT` 32, PROTOCOL 12, ALBUM
+      2, `COOP_SNAPSHOT_VERSION` 3; the ratchet is unchanged (28/28).
+  - **`sims-ui` test-harness consolidation, Wave 1 (#812, `4f265a6bc`;
+    no ADR):** −1,135 lines (`src/` production −804 through a shared
+    `pub(crate)` `painting.rs`, unit tests −221, integration tests
+    −110). The 525 test names and the assertion counts are unchanged,
+    and so is the public API.
+  - **`sims-game` Wave 19: the Wall press's upper-floor support, the
+    `sims-ui` host hooks and the destination picker's notice (#813,
+    `ae11cc3d6`,
+    `docs/decisions/20261204-sims-game-wave19-wall-press-ui-hooks-picker-notice.md`):**
+    - **#808's Wall press hook:** `press_build`'s Wall branch asks
+      `Lot::wall_press` before it starts a drag: `Drag` starts it,
+      `Unsupported` plays the tool's limited error and starts nothing,
+      and `Ignored` (a locked tile) does nothing. Only the Control-only
+      mode (1.91's mode 1) asks as a demolish. The co-op press asks
+      `wall_press_at` in rotation 0 without Move Objects, the rotation
+      the peers plan in. **The Shift+Control press** (mode 2) now plays
+      the press sound, as 1.91 does (`0x48b1a4`: silent only in mode 1).
+    - **#807's four host hooks:** the window re-hovers at the kept
+      pointer when the shell's new `pointer_layer()` changes (a screen,
+      map or modal switch; it waits while a camera drag is held); the
+      shell's leave calls `clear_hover` on the save manager, the photo
+      album, the co-op lobby and Create-a-Family before its early return;
+      opening the co-op lobby releases the bar's hover and press, the
+      travel chrome's capture and any pressed lot; and a resize on the
+      Family Bin screen calls `FamilyBin::relayout`.
+    - **The destination picker's notice (#806's stand-in replaced):** a
+      residential lot (zoning 1) on the main map's picker, and lots 90 to
+      92 on the kind 13 picker, are refused with the message box 1.91
+      runs inside the picker's modal loop (`0x4f6956`): UIText
+      `STR# 260` strings 0 (title) and 1 (body) on the main map
+      (`0x55be62..0x55bee1`), `STR# 261` strings 0 and 1 on the kind 13
+      map (`0x554a94..0x554b0b`), read when the notice opens and empty
+      when the table is missing. It opens silently, is drawn above the
+      picker and takes every input before it, and OK, Enter and Escape
+      close only the notice; the picker keeps its hover and press, and a
+      refusal notice still up closes with the picker. Any other main-map
+      lot is now a silent redraw; the error sound stays only for a lot
+      missing from the save's catalog on another picker (a port-only
+      case). **Left for a capture:** the OK button's press sound on a
+      map (the port plays the shared dialog click), the box's position
+      over the map, and a main-map lot whose zoning is neither 1 nor 2
+      (no installed map has one, so it is untested).
+    - **The body-scale save test** now gives each saved world its own
+      tick count, so it checks which world each restore loaded.
+    - FORMAT 18, PROTOCOL 12, ALBUM 2; the ratchet's 28 scenes are
+      byte-identical. Disassembly only, no new capture.
+  - **`sims-render` + `sims-people` test-harness consolidation, Wave 3
+    (#814, `a902bef44`; no ADR):** −534 lines (`sims-render` −304, all
+    tests; `sims-people` −230, of which −57 production). The 524 test
+    names and the assertion counts are unchanged, and so is the public
+    API.
+  - **`sims-vm` test-harness consolidation, Wave 2 (#815, `69a3007ee`;
+    no ADR):** −2,556 lines (`src/` production −33 from two
+    byte-identical helper copies, unit tests −1,158, the interpreter
+    suite −1,062, integration tests −303). The 1,770 `#[test]` names
+    are unchanged. The integration suite's assertion lines fall
+    2,767 → 2,758 only because `boot.rs`'s byte-identical copies of the
+    `formats_later` snapshot helpers were deleted; the same assertions
+    run through the shared copies.
+  - **`sims-game` Wave 20: the Wall tool rounds its corner in the view,
+    and Build list doors and windows end to end (#816, `c6ab9e8a1`,
+    `docs/decisions/20261204-sims-game-wave20-view-wall-snap-and-portal-purchase.md`):**
+    - **`0x48b717` wired:** the Wall tool's drag, hover and press call
+      `snap_wall_corner_turned` in the rotation of the view the player
+      sees (the lot's view rotation offline, the camera's own in co-op).
+      The co-op press check and plan still read the snapped corner in
+      rotation 0, so every peer agrees. Leaving co-op now calls
+      `Game::sync_view` in `finish_coop_teardown`, so the first offline
+      press does not snap in the session's stale rotation. The terrain
+      tools' rounding is unchanged.
+    - **Doors and windows from the Build lists, offline:** audited end
+      to end with no `sims-game` change needed (the place sound, the cut
+      walls given back on hide, turn, Escape and a tool change, the
+      price charged to architecture, the repeat arm, Undo and Redo), and
+      tested on installed data. The Control-click sale with a door or
+      window in hand refunds 80%, and its Undo record keeps that refund
+      (`0x4866a8`), unlike the Hand Tool's sale.
+    - **Co-op refuses them as they are chosen:** a Build list object is
+      never in the Buy catalog and `BuyObject` needs Buy Mode, so
+      `select_build_item` now refuses it in co-op (the Move tool's
+      limited error, nothing armed, the selection cleared, a debug note),
+      and `commit_buy_coop` sends no `BuyObject` for one. Before, the
+      host refused it after the marker, the place sound and a cleared
+      selection. Moving and selling a placed door or window in co-op are
+      unchanged.
+    - FORMAT 18, PROTOCOL 12, ALBUM 2; the ratchet's 28 scenes and
+      `ratchet.txt` are unchanged. Disassembly only, no new capture.
+  - **`.antics` v2.35, Phase 1B: prelude engine types, typed builder
+    words, dropped event locals and accurate `mut` (#817, `d628983cc`,
+    `docs/decisions/20261204-antics-v2-35-behavioral-polish-phase1b.md`):**
+    - **A standing design rule** (locked 2026-12-04): a pure surface
+      cleanup lives once, as a `--fix` lint with a byte-checked fix that
+      the lifter applies in batched rounds, never also as a
+      `v2/decompile` pass. Five Phase 1A passes are listed as candidates
+      to fold into lints later.
+    - **Language:** every `std::flags` and `std::engine` type is a soft
+      prelude type (a file item, an import or an object's BCON table of
+      the name wins). New verified types `PushFlags`, `HeadlineFlags`,
+      `FindLocationMode` and `PushPriority`, each value read from the
+      VM's primitive; bits with no confirmed meaning stay
+      `T::from_raw(..)` residues, so every shipped word round-trips.
+      New `Headline::backdrop(b)` and `Anim::ignore_events()`.
+    - **Lints:** `untyped_engine_constant` covers builder modifiers and
+      typed constructor arguments; new `unread_anim_event`,
+      `missing_mut` and `needless_mut`, each fix trial-built. The `mut`
+      lints stand aside where they cannot see every write (numbered
+      frame writes, raw blocks naming the binding, closures and the
+      like), which leaves 475 behavioral and 351 strict `let`s without
+      the `mut` they would add.
+    - **Fixes:** the incremental compiler's preamble check now sees
+      prelude rebinds and aliases, discarded `.ignore_events()` and
+      `play_events` lowerings restore their state, and `zero_temp`'s
+      `Inventory` fold reads `std::engine`.
+    - **v62 relift (1,191 objects):** `use std::flags`/`std::engine`
+      lines 1,582 → 0 (strict 1,540 → 0); typed builder words 0 → 14,327
+      (strict 10,520); numeric typed constructor arguments 5,791 → 0
+      (strict 4,782 → 0); `.ignore_events()` 0 → 4,338 (strict 3,570).
+      0 verdict changes, raw statements unchanged (1,476 / 14,797), 0
+      gated lints. Behavioral lift CPU 2,268 s → 2,024 s. The open pack
+      is 65/65 SHA-identical to v58 with one approved line
+      (`open-stove.antics:42`) and passes 156/156.
+    - **Later:** `Rel::..get()` as a value and other pure-out `let`s,
+      `redundant_prelude_import`, four unnamed bits, builder words not
+      typed yet (Headline kinds, `Inventory` and `PlaySound` flags,
+      `Dialog`, `ChangeSuit`), and folding §1's candidate passes into
+      lints.
+  - **`sims-content` + `sims-formats` + `sims-audio` test-harness
+    consolidation, Wave 5 (#818, `5de256e44`; no ADR):** −652 lines
+    (`sims-content` −20 production, one shared `install::resolve_with`;
+    `sims-formats` −36 and `sims-audio` −596, all tests). `sims-net` was
+    audited and left unchanged. The 736 test names and the assertion
+    counts are unchanged, and so is the public API.
+  - **Consolidation so far:** Waves 1, 2, 3 and 5 removed 4,877 lines
+    with no test or assertion lost; every wave kept FORMAT 18, PROTOCOL
+    12, ALBUM 2 and the ratchet (28/28).
 - **Next (in flight, in order of player impact):**
   - **Closed parity waves (Batches 46–63):**
     - **1.91 VM→UI parity audit:** **100% complete** across all 79 `cWin*` /
@@ -10597,9 +10786,25 @@ through their public interfaces only; the simulation never depends on it.
       sweep, #802's Family Bin resize residual and the personality and
       Options help balloons (#807); the Wall press's upper-floor support
       query, the sale's slot tree and `CanDelete` under the placement
-      bypass in `sims-vm` (#808; the `sims-game` hook is Wave 19's); and
-      `.antics` v2.34 Phase 1A (#809): all landed.
+      bypass in `sims-vm` (#808; its `sims-game` hook landed in Wave 19,
+      #813, Batch 64); and `.antics` v2.34 Phase 1A (#809): all landed.
+    - **Batch 64:** catalog doors and windows as portal tiles
+      (`0x463050`) and the wall corner rounded in the view (`0x48b717`)
+      in `sims-vm` (#811); `sims-game` Wave 19's Wall press support hook
+      and Shift+Control press sound, #807's four host hooks and the
+      destination picker's notice (#813), and Wave 20's view-space wall
+      snap and Build list doors and windows, refused in co-op (#816);
+      `.antics` v2.35 Phase 1B (#817); and test-harness consolidation
+      Waves 1 (`sims-ui`, #812), 2 (`sims-vm`, #815), 3 (`sims-render`
+      and `sims-people`, #814) and 5 (`sims-content`, `sims-formats` and
+      `sims-audio`, #818), −4,877 lines in all: all landed.
   - **Active / queued waves:**
+    - **In flight at Batch 64, not yet landed:** `sims-game` test-harness
+      consolidation Wave 4; in `sims-vm`, the co-op `move_objects` mask
+      across the other Buy entry points, the Build tools following the
+      placement bypass, and the Pool and Water removal checks
+      (`0x48fe8b`/`0x498127`); and `.antics` Phase 1C (v2.36 on), the
+      `sims-antics` consolidation and Phase 2 (v3.0, explicit context).
     - **Track 8 — `.antics` Milestone 4, purity pass** (landed, Batch 54,
       #671): the `direct_temp_access` and `raw_stack_obj` lints, the
       `std::rel` `try_*` reads and foreign-handle `std::sim` predicates.
@@ -10688,7 +10893,11 @@ through their public interfaces only; the simulation never depends on it.
           its slot tree for Undo and Redo. Still open from #808: an Undo
           object registry, Move's whole-or-nothing slot-tree restore, and
           the Build tools' own `CanDelete` copy and lock test under the
-          bypass.
+          bypass. Still open from #811 (Batch 64): mixed portal groups
+          (`is_portal_group` reads the master's type; no installed group
+          is mixed), the co-op `move_objects` mask beyond `buy_sell`,
+          and a co-op purchase from Build Mode (`BuyObject` needs Buy
+          Mode; #816 refuses it on the client).
         - #733's hooks with `sims-sim`: the head's measurement by the
           skin's scaled matrix (`0x5904d2` → `0x59638f`; word 42) is
           closed (Batch 60, #756), and so is the body scale as runtime
@@ -10768,11 +10977,12 @@ through their public interfaces only; the simulation never depends on it.
         (#807) closed #802's Family Bin resize residual, the personality
         balloon's picture (portrait atlas cell 0, `0x4e92a8`) and the
         Options help balloon's wrap and height (the shared `0x50fc30`
-        layout). Still open from #807: four optional `sims-game` hooks
-        (re-hover after a screen switch, the new `clear_hover` methods
-        from the shell's leave, the bar's press cleared when the co-op
-        lobby opens, `FamilyBin::relayout` from `sync_size`), and other
-        controls lighting while a press is held elsewhere.
+        layout). #807's four optional `sims-game` hooks (re-hover after a
+        screen switch, the new `clear_hover` methods from the shell's
+        leave, the bar's press cleared when the co-op lobby opens,
+        `FamilyBin::relayout` on a resize) are closed by Wave 19 (#813,
+        Batch 64). Still open from #807: other controls lighting while a
+        press is held elsewhere.
       - `sims-game`: Batch 60's Wave 13 (#783) closed the ground point's
         tile search (`0x4a955d`, #707), `q`, `s` and `v` (#716; `t`, a
         frame-rate label, is not ported, and signal 0xe4's gate already
@@ -10787,7 +10997,9 @@ through their public interfaces only; the simulation never depends on it.
         dialog's key 200 ms after the press, but draws neither the pressed
         look nor a draw gate, and non-modal dialogs and text fields still
         answer at once). #749: co-op build-list arming (needs a
-        `PROTOCOL_VERSION` bump). #751: the Go Here press hook (and a
+        `sims-vm` decision and perhaps a `PROTOCOL_VERSION` bump; since
+        #816, Batch 64, co-op refuses a Build list object as it is chosen
+        and sends nothing). #751: the Go Here press hook (and a
         protocol message for recordings and co-op; #784 found it still
         has no caller). #753: the relationship-icon hook (slot-2 dirty
         event, slot → file → build, `sims-vm`'s temporary person and its
@@ -10806,18 +11018,21 @@ through their public interfaces only; the simulation never depends on it.
         or Water press off the inner edge or refused by its build check
         starting a drag (left: the Pool and Water removal checks
         `0x48fe8b`/`0x498127`, so a refused removal press still starts a
-        drag, and the upper floor's support refusals: `sims-vm` answers
-        them as `Lot::wall_press` (Batch 63, #808), and the `press_build`
-        hook is Wave 19's, with the Shift+Control press sound `0x48b1a4`
-        and `0x48b717`'s rounding in the view). #776 moved the destination
+        drag). The upper floor's support refusals are closed: `sims-vm`
+        answers them as `Lot::wall_press` (Batch 63, #808), and Wave 19
+        (#813, Batch 64) asks it from `press_build` and plays the
+        Shift+Control press sound (`0x48b1a4`); Wave 20 (#816) rounds the
+        Wall tool's corner in the view (`0x48b717`, #811). #776 moved the destination
         picker's clicks to the press; #796 made its Enter and Escape
         silent; #806 (Batch 63) clicks at the press on every lot and made
         the map's browse-mode Escape do nothing. #806 traced the release
         past message `0x10`: a residential main-map lot opens UIText
-        `STR# 260`'s message box over the open picker (the kind 13
-        picker's lots 90 to 92 open it with strings not yet read). Still
-        open: that message box, for which the port keeps an error sound
-        and needs the picker's draw and input order changed. #787:
+        `STR# 260`'s message box over the open picker, and the kind 13
+        picker's lots 90 to 92 open it with `STR# 261`. Wave 19 (#813,
+        Batch 64) ports that message box: silent, drawn above the picker
+        and taking its input first. Still open from #813: the OK
+        button's press sound on a map, the box's position (both need a
+        capture), and a main-map lot of another zoning (untested). #787:
         the co-op build ID does not cover `sims-game`, so builds from
         either side of its zoom-global change can join with different
         worlds (a `sims-net` fix), and the queue tooltips are kept but not
@@ -11297,12 +11512,17 @@ through their public interfaces only; the simulation never depends on it.
       tree ever has more than one anchor.
   - **Legacy mining backlog:** see
     `docs/legacy-mining-audit.md#porting-backlog`.
+    - Batch 64: #811 ported item 15's catalog group arming (`0x463050`)
+      and #816 wired it from the Build lists offline (co-op refuses
+      it); the audit's items 12, 14 and 15 are refreshed for #808, #811
+      and #816.
     - Batch 63: #808 closed item 15's occupied door slot under the
-      placement bypass (`0x43544c`; the audit's row still cites #801's
-      kept section until its next refresh) and records the portal
+      placement bypass (`0x43544c`; the audit's row cited #801's kept
+      section until Batch 64 refreshed it) and recorded the portal
       group's constructor (`0x463050`) as a boundary: porting it alone
       opens the catalog door and window purchase, so item 15's catalog
-      group arming stays open until that path is checked against 1.91.
+      group arming stayed open until #811 checked that path against 1.91
+      (Batch 64).
     - Closed in Batch 62: item 16's `sims-vm` splice hook (#801) and the
       `sims-game` hooks of items 5 and 15 (#802). The legacy `sims-sim` is
       removed (#804), the last of the ten legacy crates; every one is
