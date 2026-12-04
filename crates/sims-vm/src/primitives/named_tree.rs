@@ -2,7 +2,7 @@
 //! found by its name.
 //!
 //! Ported from the old prototype's `run_named_tree`, `named_tree_binding`
-//! and `push_target_tree` (legacy/crates/sims-vm/src/person.rs), recovered
+//! and `push_target_tree` (legacy-final:crates/sims-vm/src/person.rs), recovered
 //! from the original's 0x44e9d2 and 0x4021f2.
 //!
 //! Operands: the string table that holds the name (word 0), whether that

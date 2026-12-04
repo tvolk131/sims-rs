@@ -41,7 +41,7 @@
 //! no capture isolates the handler; the disassembly is what verifies it.
 //!
 //! The old prototype read the same steps
-//! (legacy/crates/sims-vm/src/transfer.rs and
+//! (legacy-final:crates/sims-vm/src/transfer.rs and
 //! legacy/crates/sims-sim/src/lot_transfer.rs).
 
 use crate::fault::Trap;

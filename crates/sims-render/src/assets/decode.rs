@@ -8,7 +8,7 @@ use super::*;
 /// counter 4.05), or the entry's own z for the categories that keep it.
 /// This is the original's conversion as the old prototype read it and
 /// checked against the original's values
-/// (`legacy/crates/sims-vm/src/routing.rs`, `containment_height`).
+/// (`legacy-final:crates/sims-vm/src/routing.rs`, `containment_height`).
 pub fn slot_height(category: i32, z: f32) -> f32 {
     match category {
         1 => 0.0,

@@ -1,7 +1,7 @@
 //! Sleep (opcode 0): wait a number of turns.
 //!
 //! Ported from the old prototype's `sleep`
-//! (legacy/crates/sims-vm/src/idle.rs:172), recovered from the original's
+//! (legacy-final:crates/sims-vm/src/idle.rs:172), recovered from the original's
 //! 0x44aa57.
 //!
 //! Operand word 0 picks the parameter of the running tree that holds the

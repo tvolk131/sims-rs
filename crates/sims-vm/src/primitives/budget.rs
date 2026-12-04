@@ -14,7 +14,7 @@
 //! and unless bit 0 is set the amount is spent ([`spend`], 0x46d91c).
 //!
 //! Ported from the original's code, with the old prototype's
-//! `change_budget` (legacy/crates/sims-vm/src/budget.rs) as a guide.
+//! `change_budget` (legacy-final:crates/sims-vm/src/budget.rs) as a guide.
 
 use crate::fault::Trap;
 use crate::interpreter::{Machine, word};

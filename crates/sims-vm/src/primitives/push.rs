@@ -41,7 +41,7 @@
 //! whose action runs at once.
 //!
 //! Ported from the original's code (above). The old prototype's port
-//! (legacy/crates/sims-vm/src/action.rs) agrees on the steps.
+//! (legacy-final:crates/sims-vm/src/action.rs) agrees on the steps.
 
 use crate::autonomy::{attenuation, find, person};
 use crate::fault::Trap;

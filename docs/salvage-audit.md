@@ -6,8 +6,8 @@ is to decide what carries into the re-founded workspace. Paths refer to the
 
 **Status (December 4, 2026):** `sims-kernel`, `sims-fixtures` and `sims-tools`
 (November 23), the `sims-formats` leftovers (November 24), `sims-runtime`
-(November 25), `sims-render` (December 3), and `sims-app` and `sims-content`
-(December 4) have been mined and removed. They are
+(November 25), `sims-render` (December 3), and `sims-app`, `sims-content` and
+`sims-vm` (December 4) have been mined and removed. They are
 still readable at the `legacy-final` tag. Every other crate stays until its backlog in
 `docs/legacy-mining-audit.md` is empty. See
 `docs/decisions/20261123-legacy-crate-by-crate-cleanup.md`. Paths below are
@@ -34,7 +34,7 @@ on private fixtures.
 | --- | --- | --- | --- | --- |
 | sims-formats | 7.3k | ~67% | ~15% | Seed of the new formats crate. **Leftovers removed 2026-11-24** |
 | sims-sim | 187k | ~12–15% | ~25% | Rewrite; port routing, placement and clock kernels |
-| sims-vm | 100k | ~10% | ~22% | Rewrite the interpreter; port the pure kernels |
+| sims-vm | 100k | ~10% | ~22% | Rewrite the interpreter; port the pure kernels. **Removed 2026-12-04** |
 | sims-render | 55k (15k src) | ~10% | ~12% | Port the scene/GPU core; leave the device and dialog layers. **Removed 2026-12-03** |
 | sims-content | 98k | ~6% | ~30% | New crate; port the index, GUID scan, save import and linker. **Removed 2026-12-04** |
 | sims-runtime | 129k | ~2% | ~12–15% | Leave behind; port the exploration fuzzer. **Removed 2026-11-25** |
@@ -50,9 +50,9 @@ on private fixtures.
   throughout.
 - No `Rc`/`RefCell` webs and no hidden globals in sim code. `Simulation`,
   `Vm`, `World` and `Thread` are `Clone + Serialize`.
-- RNG is already sim-owned and exact (`sims-vm/src/rng.rs`, the 0x41c64e6d
+- RNG is already sim-owned and exact (`legacy-final:crates/sims-vm/src/rng.rs`, the 0x41c64e6d
   stream with separate lot and CRT streams).
-- An exact x87-extended soft-float already exists (`sims-vm/src/numeric.rs`
+- An exact x87-extended soft-float already exists (`legacy-final:crates/sims-vm/src/numeric.rs`
   `Wide`, with `ftol`). It is the natural core of the sim float wrapper.
 - The renderer already supports any resolution and continuous zoom
   (`legacy-final:crates/sims-render/src/lib.rs` `Camera::sprite_zoom`).
@@ -71,7 +71,7 @@ on private fixtures.
    - Objects carry `native_flags`, `native_tree_error` and similar fields.
    - The UI drains sim queues (`legacy-final:crates/sims-app/src/original_viewer.rs:1729`).
 3. **Scripts read the camera.** The tile-depth primitive
-   (`sims-vm/src/person.rs:685`), Generic Sims Call 12, Look Towards and Find
+   (`legacy-final:crates/sims-vm/src/person.rs:685`), Generic Sims Call 12, Look Towards and Find
    Location all read `world.camera_rotation`. The app writes it directly
    (`original_viewer.rs:3472`, `laboratory.rs:214`). This makes camera
    rotation a sim input, and it is a new multiplayer policy question (see
@@ -84,7 +84,7 @@ on private fixtures.
    requests with cosmic-text layout over Arial or Liberation Sans. This is a
    drift source between machines.
 6. **Float hazards.**
-   - std `atan2`/`sin`/`cos`/`powi` in about 10 places (`sims-vm/src/look.rs:166`,
+   - std `atan2`/`sin`/`cos`/`powi` in about 10 places (`legacy-final:crates/sims-vm/src/look.rs:166`,
      `sims-sim` locomotion, lot_snap, routing, head_look, pose/movement and
      steering).
    - Two coexisting motive precision modes, one of them an f64 "LegacyExtended"
@@ -158,7 +158,7 @@ on private fixtures.
   - the compare/export examples.
 
 ### VM
-`sims-vm`. Write a new interpreter core of about 3–5k lines:
+`sims-vm` (removed 2026-12-04; read it at `legacy-final:crates/sims-vm/`). Write a new interpreter core of about 3–5k lines:
 - dense storage;
 - a clean `Status`;
 - no observation or native-suspension hooks;

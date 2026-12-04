@@ -1,6 +1,6 @@
 //! Expression (opcode 2): compare or assign two operands.
 //!
-//! Ported from the old prototype (legacy/crates/sims-vm/src/memory.rs:803),
+//! Ported from the old prototype (legacy-final:crates/sims-vm/src/memory.rs:803),
 //! which checked its integer behavior against the original routine at
 //! 0x452c45 (Sims 1.91).
 //!

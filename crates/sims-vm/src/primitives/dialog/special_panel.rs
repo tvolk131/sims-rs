@@ -296,7 +296,7 @@ impl InlinePanelSink for InlineSpecialPanel<'_> {
 /// The answers an ordinary dialog of this kind (operand 5) offers, as statuses,
 /// or None for special panels (kinds 5..=15) and unknown kinds. From the
 /// original's button setup (0x43601c, 0x436a52), as the old prototype read it
-/// (legacy/crates/sims-vm/src/dialog/presentation.rs, `buttons`).
+/// (legacy-final:crates/sims-vm/src/dialog/presentation.rs, `buttons`).
 pub fn answers(kind: u8) -> Option<&'static [u8]> {
     match kind & 0x7f {
         // Kind 3 asks for text (`0x436a52`, `0x436c43..0x436c76`): one button

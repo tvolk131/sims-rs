@@ -305,7 +305,7 @@ impl Interpreter<'_> {
 
     /// 0x4481eb, for an object in a Sim's head slot: reads the argument's GUID
     /// FIRST, then for a person resolves its head slot (record 2; none, nothing
-    /// happens). Matching native `0x4481eb` (`legacy/crates/sims-vm/src/indicator_pools.rs:229`),
+    /// happens). Matching native `0x4481eb` (`legacy-final:crates/sims-vm/src/indicator_pools.rs:229`),
     /// the GUID check tests the argument's GUID, not the resolved occupant's:
     /// an indicator or pooled star marker (`STAR_MARKER`, `0xE933_7020`) leaves
     /// the lot unannounced (virtual function 0x50 with 0), after a star marker

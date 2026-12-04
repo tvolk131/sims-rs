@@ -55,7 +55,7 @@ use crate::interpreter::{Flow, Machine};
 use sims_formats::behavior::Instruction;
 
 /// Primitive names, by opcode. Names the old prototype dispatched on are
-/// confirmed by its behavior (legacy/crates/sims-vm/src/lib.rs:1130-1350,
+/// confirmed by its behavior (legacy-final:crates/sims-vm/src/lib.rs:1130-1350,
 /// 1528); the rest follow the community's SimAntics references and only
 /// label messages.
 const NAMES: [&str; 52] = [

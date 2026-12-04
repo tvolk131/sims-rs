@@ -28,7 +28,7 @@ What was decided:
   person data word 61 (the family) rebuilt from the families in their
   sorted order (0x425209, 0x425244). Ported from the old prototype's
   `prepare_family_reload` and `rebuild_family_links`
-  (legacy/crates/sims-vm/src/neighborhood.rs). A person type with no
+  (legacy-final:crates/sims-vm/src/neighborhood.rs). A person type with no
   record fails loudly: the reload would make one, which is not ported.
   `sims_content::Neighborhood` now keeps the empty slots, since a script
   names a record by its slot plus one (0x4256f4), and reads the
@@ -47,7 +47,7 @@ What was decided:
   the wait (0x45d7c0: a queued action of higher priority or pushed to the
   front, or a very low motive on a residential lot). Checked against the
   old prototype's `idle_for_input` and `should_interrupt`
-  (legacy/crates/sims-vm/src/action.rs). Starting the queued action is
+  (legacy-final:crates/sims-vm/src/action.rs). Starting the queued action is
   not ported and fails loudly.
 - **Get Distance To** (opcode 11, 0x451f27, distance 0x434148): the sum
   of squares in 32-bit integers, then single precision for the rest, and

@@ -4,7 +4,7 @@
 //! An object's thread is its stack of saved frames in [`World`]; the
 //! interpreter keeps no state of its own. Ported from the old prototype's
 //! `call`, `branch`, `current`, `dimensions` and `entry_pc`
-//! (legacy/crates/sims-vm/src/lib.rs:1550-1800), without its observation,
+//! (legacy-final:crates/sims-vm/src/lib.rs:1550-1800), without its observation,
 //! native-suspension and retained-frame machinery.
 
 use crate::fault::{Fault, Location, Trap};
@@ -53,7 +53,7 @@ pub(crate) const RAN_TREE: i32 = 1;
 /// The original keeps two streams and draws from whichever is installed at
 /// 0x6e54ac. Outside the lot update that is the global stream; around the
 /// lot update (0x46d553, called from 0x46d345) the lot stream is swapped in
-/// and swapped back out afterwards (legacy/crates/sims-vm/src/rng.rs). The
+/// and swapped back out afterwards (legacy-final:crates/sims-vm/src/rng.rs). The
 /// interpreter does not track that swap, so the caller says which stream is
 /// active.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

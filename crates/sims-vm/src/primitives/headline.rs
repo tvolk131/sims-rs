@@ -67,7 +67,7 @@
 //! (0x45a07b).
 //!
 //! Ported from the original's code (above); the old prototype's port
-//! (legacy/crates/sims-vm/src/headline.rs) agrees. The comparisons that
+//! (legacy-final:crates/sims-vm/src/headline.rs) agrees. The comparisons that
 //! cover it are whole ticks of the Goth house.
 
 use crate::fault::Trap;

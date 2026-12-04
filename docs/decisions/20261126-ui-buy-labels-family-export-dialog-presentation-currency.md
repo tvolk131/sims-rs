@@ -54,7 +54,7 @@ the player the path, or the reason the export failed.
 
 `dialog::Presentation` records how the Dialog instruction asked for a
 dialog to be shown. The legacy prototype captured the same facts
-(`legacy/crates/sims-vm/src/dialog/presentation.rs`,
+(`legacy-final:crates/sims-vm/src/dialog/presentation.rs`,
 `legacy-final:crates/sims-app/src/tutorial_dialog.rs`).
 
 | Field | Rule |

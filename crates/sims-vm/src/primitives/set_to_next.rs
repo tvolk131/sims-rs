@@ -1,7 +1,7 @@
 //! Set To Next (opcode 31): advance an object cursor.
 //!
 //! Ported from the old prototype's `set_to_next`
-//! (legacy/crates/sims-vm/src/person.rs:842-1169).
+//! (legacy-final:crates/sims-vm/src/person.rs:842-1169).
 //!
 //! Operands: a GUID (bytes 0..4, modes 4 and 7), the mode (byte 4, low
 //! seven bits), the destination scope (byte 5) and index (byte 7) when bit
@@ -232,7 +232,7 @@ impl Machine<'_, '_> {
     /// Mode 4: the instance after `current` in the GUID's list, or the
     /// first for a zero cursor; zero when there is none or the cursor is
     /// not in the list. None when no definition has the GUID. Ported from
-    /// the old prototype (legacy/crates/sims-vm/src/person.rs:919).
+    /// the old prototype (legacy-final:crates/sims-vm/src/person.rs:919).
     fn next_instance(&mut self, guid: u32, current: i16) -> Result<Option<i16>, Trap> {
         if self.fast.is_some() {
             if self.catalog.object(guid).is_none() {

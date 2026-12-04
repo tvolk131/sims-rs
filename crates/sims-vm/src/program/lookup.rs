@@ -27,7 +27,7 @@ impl Program {
     /// entry for the motives in [`sims_sim::motives::MOOD_MOTIVES`] order.
     ///
     /// Ported from the old prototype's `Tuning::from_program`
-    /// (legacy/crates/sims-vm/src/motives.rs). The original loads these
+    /// (legacy-final:crates/sims-vm/src/motives.rs). The original loads these
     /// when the game starts (rates: 0x420c36). That the curves come from
     /// these tables in this order is the prototype's finding, compared
     /// there with the original's tables at 0x6e51f8 and 0x6e5160 in a
@@ -85,7 +85,7 @@ impl Program {
     /// default, and stores the values at 0x6c4384 to 0x6c4d94. The
     /// random selection count is stored as a whole number, truncated
     /// (`__ftol`). Names, addresses and defaults are the old prototype's
-    /// (legacy/crates/sims-vm/src/autonomy_constants.rs, `SPECS`). The
+    /// (legacy-final:crates/sims-vm/src/autonomy_constants.rs, `SPECS`). The
     /// values read here were compared with the stored ones in a memory
     /// image of the original (`docs/decisions/`).
     pub fn autonomy_constants(&self) -> crate::autonomy::Constants {
@@ -107,7 +107,7 @@ impl Program {
     /// not the global file's is the person's own file's, `resource`.
     ///
     /// The order and the four points are the old prototype's
-    /// (`Tuning::from_program` in legacy/crates/sims-vm/src/motives.rs).
+    /// (`Tuning::from_program` in legacy-final:crates/sims-vm/src/motives.rs).
     /// The curves read here were compared, point for point, with people's
     /// curves in a memory image of the original (`docs/decisions/`).
     pub fn score_curves(

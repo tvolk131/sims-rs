@@ -4,7 +4,7 @@ use super::*;
 
 /// How a dialog is shown, beside what it says: the Dialog instruction's
 /// flags and who asked, as the original reads them when it makes the
-/// dialog (0x43601c, 0x436a52; legacy/crates/sims-vm/src/dialog/presentation.rs).
+/// dialog (0x43601c, 0x436a52; legacy-final:crates/sims-vm/src/dialog/presentation.rs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Presentation {
     /// Operand 7 bit 7 clear: the dialog holds the game until it is

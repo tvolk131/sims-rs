@@ -21,12 +21,12 @@
 //!
 //! Ported from the old prototype's `import_saved_storage_inner`
 //! (legacy-final:crates/sims-content/src/save_storage.rs), `Object::construct`
-//! and `Object::construct_person` (legacy/crates/sims-vm/src/construction.rs),
+//! and `Object::construct_person` (legacy-final:crates/sims-vm/src/construction.rs),
 //! `initialize_with_constants`
 //! (legacy-final:crates/sims-content/src/character_loading.rs), `WiggleState::new`
 //! (legacy/crates/sims-sim/src/pose/skeleton.rs), and `default_traits`,
 //! `attach_person_neighbor` and `persistent_person_fields`
-//! (legacy/crates/sims-vm/src/person_factory.rs and loading.rs).
+//! (legacy-final:crates/sims-vm/src/person_factory.rs and loading.rs).
 //!
 //! For the Goth house the result was compared with a capture of the
 //! original taken when the read returns; `docs/decisions/` says what was
@@ -116,7 +116,7 @@ impl Draws<'_> {
     /// times 100. Returns each word with its value, in order.
     ///
     /// Ported from the old prototype's `default_traits`
-    /// (legacy/crates/sims-vm/src/person_factory.rs), which compared it
+    /// (legacy-final:crates/sims-vm/src/person_factory.rs), which compared it
     /// with the original's code run alone.
     pub(crate) fn default_traits(&mut self) -> Vec<(usize, i16)> {
         let mut traits = Vec::new();

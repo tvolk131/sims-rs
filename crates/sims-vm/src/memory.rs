@@ -5,7 +5,7 @@
 //! pointer for it. Literal-like scopes (literals, slots, tuning constants,
 //! callback tests) resolve to values with no pointer, so they read but never
 //! take a write. Ported from the old prototype's `resolve_memory`,
-//! `cell_value` and `write_cell` (legacy/crates/sims-vm/src/memory.rs:137-746),
+//! `cell_value` and `write_cell` (legacy-final:crates/sims-vm/src/memory.rs:137-746),
 //! keeping its native error codes. Scopes over state the simulation does
 //! not hold yet fail with [`crate::TrapKind::UnsupportedScope`].
 
@@ -176,7 +176,7 @@ impl Machine<'_, '_> {
     /// (0x44574b): the object runs every tick again, and the time it had
     /// left goes back into the sleeping frame's first parameter, so the
     /// Sleep goes on counting by itself. Ported from the old prototype's
-    /// `wake_object` (legacy/crates/sims-vm/src/idle.rs:55).
+    /// `wake_object` (legacy-final:crates/sims-vm/src/idle.rs:55).
     ///
     /// While the object runs a callback, the frame looked at is the one
     /// below the outermost one, which is where its own thread stopped
@@ -505,7 +505,7 @@ impl Machine<'_, '_> {
             20 => slot(me_id, index)?,
             21 => {
                 // The stack object's definition as words
-                // (legacy/crates/sims-vm/src/memory.rs:235). Definitions are
+                // (legacy-final:crates/sims-vm/src/memory.rs:235). Definitions are
                 // normalized to 108 words, so every index in bounds reads.
                 let index = bounded(index, DEFINITION_WORDS, 0x23)?;
                 let (_, object) = self.object(stack_object, 10)?;
@@ -517,7 +517,7 @@ impl Machine<'_, '_> {
             }
             23 => {
                 // What a script can read about the room whose ID is in
-                // temp 0 (legacy/crates/sims-vm/src/memory.rs). No room
+                // temp 0 (legacy-final:crates/sims-vm/src/memory.rs). No room
                 // (-5) reads as outdoors, level 0, area 0. An ID that
                 // names no room is native error 0x28.
                 let id = temp(0)?;
@@ -601,7 +601,7 @@ impl Machine<'_, '_> {
                 // The words belong to the object's own type, whatever code
                 // is running, or to the type its definition's words 92 and
                 // 93 name instead (0x457e95, 0x457eba; legacy
-                // legacy/crates/sims-vm/src/resource_storage.rs). A type with no
+                // legacy-final:crates/sims-vm/src/resource_storage.rs). A type with no
                 // record has no words, so every index is out of bounds.
                 let (_, object) =
                     self.object(if scope == 36 { me_id } else { stack_object }, 10)?;

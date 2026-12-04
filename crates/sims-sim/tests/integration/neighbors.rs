@@ -4,7 +4,7 @@
 //! What the reader (0x42feb2) and the reload (0x424806, 0x425209,
 //! 0x425244, 0x4257a5) do is ported from the original's code and the old
 //! prototype's `prepare_family_reload` and `rebuild_family_links`
-//! (legacy/crates/sims-vm/src/neighborhood.rs). These tests check the
+//! (legacy-final:crates/sims-vm/src/neighborhood.rs). These tests check the
 //! port's rules; the gated resize tests compare its result with the
 //! capture of the original.
 

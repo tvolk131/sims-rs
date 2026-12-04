@@ -41,7 +41,7 @@
       "provenance": "Project-authored scenario or synthetic test-owner record; no original game resource payload."
     },
     {
-      "path": "legacy/crates/sims-vm/src/registry_suspension/token.authored.json",
+      "path": "crates/sims-vm/src/registry_suspension/token.authored.json",
       "bytes": 2131,
       "sha256": "3c2454fec1692892d397aaa59951d868102fe5e34e8c110018502543069c176d",
       "provenance": "Project-authored scenario or synthetic test-owner record; no original game resource payload."

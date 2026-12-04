@@ -74,7 +74,7 @@ pub const LABELS: u16 = 142;
 /// (`0x4f370d..0x4f374e`: 7 Yes, 8 No -> stored in `[0x6d7530]`).
 pub const HOTKEYS: u16 = 161;
 /// A dialog's icon is `BMP_` 5000 plus operand 1 in the caller's file
-/// (icon mode 3; legacy/crates/sims-vm/src/dialog.rs `private_bitmap_id`).
+/// (icon mode 3; legacy-final:crates/sims-vm/src/dialog.rs `private_bitmap_id`).
 pub const ICONS: u16 = 5000;
 /// The shared `WinBtn.bmp` (registered at 0x4efe20, 0x4efe33 and
 /// 0x5e7d90): four cells of 65 by 33 (normal, selected, hover, disabled).

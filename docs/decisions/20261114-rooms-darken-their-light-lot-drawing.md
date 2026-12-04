@@ -10,7 +10,7 @@ the original draws them.
   becomes a byte, `light * 255` rounded half up. Drawing reads the byte
   back as a fraction and keeps it between 0.5 and 1; that clamp is the
   old prototype's reading of the drawing context
-  (`legacy/crates/sims-vm/.../draw/context/light.rs`). So even an unlit
+  (`legacy-final:crates/sims-vm/src/scheduler/clock/draw/context/light.rs`). So even an unlit
   room shows at half brightness. Outdoor rooms the light pass never
   counted are drawn at full light.
 - **Where it is read.** A floor half takes the light of the room under

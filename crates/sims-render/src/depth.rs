@@ -210,7 +210,7 @@ impl Depth {
     /// corner `top` at terrain height `height`: the ground's, held to the
     /// buffer's range, and 80 farther (the ground pass, 0x4c9e38 with its
     /// clamp, then `+ 0x50` in its caller; the old prototype's
-    /// `legacy/crates/sims-vm/src/scheduler/clock/draw/ground.rs`).
+    /// `legacy-final:crates/sims-vm/src/scheduler/clock/draw/ground.rs`).
     pub fn grass(&self, top: [i32; 2], height: i32) -> i32 {
         self.ground(top, height).clamp(0, EMPTY) + 80
     }

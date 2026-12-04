@@ -97,5 +97,5 @@ The Goth `TICK_43200` pin is unchanged.
 - A self-replicating object faults at once, independent of the stack size. The `sims-antics test` runner's 2 GiB thread is no longer needed for that case, but it does no harm.
 - Not done:
   - `export_family_fam` still writes no FAMh, though the original's exports carry one (the UserData2 `Patch` files do). Writing it needs the store's save inputs at export time.
-  - `docs/repository-workflow.md` still cites the legacy `--test inventory_operations` selector of `legacy/crates/sims-vm`, which is not built.
+  - `docs/repository-workflow.md` still cites the legacy `--test inventory_operations` selector of legacy `sims-vm`, which is not built. (Since fixed: it now cites `legacy-final:crates/sims-vm/tests/inventory_operations.rs` and gives the workspace's `interpreter` selector; legacy `sims-vm` was removed 2026-12-04.)
   - `docs/legacy-mining-audit.md` still cites `tests/resize.rs`.

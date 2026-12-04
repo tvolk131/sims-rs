@@ -73,7 +73,7 @@
 //!   common setup (0x455418).
 //!
 //! Ported from the original's code (above) and checked against the old
-//! prototype's `inventory` (legacy/crates/sims-vm/src/person.rs), whose
+//! prototype's `inventory` (legacy-final:crates/sims-vm/src/person.rs), whose
 //! operation 3 agrees.
 //!
 //! Not modeled: a successful operation also sets the interface's

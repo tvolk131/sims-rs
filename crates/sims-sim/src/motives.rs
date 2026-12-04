@@ -12,7 +12,7 @@
 //! lookup 0x4167de. [`apply_changes`] is the block at 0x45cdb3 of the
 //! person's tick (0x45cc8c). All three were read from the original's
 //! code, with the old prototype as a guide
-//! (legacy/crates/sims-vm/src/motives.rs).
+//! (legacy-final:crates/sims-vm/src/motives.rs).
 //!
 //! The original's FPU runs this arithmetic with single precision: every
 //! add, subtract, multiply and divide is rounded to 24 bits. The state of
@@ -255,7 +255,7 @@ pub struct Tuning {
 
 /// The motives the mood curves weigh, in the order of the curves' string
 /// table. From the old prototype (`Tuning::from_program` in
-/// legacy/crates/sims-vm/src/motives.rs).
+/// legacy-final:crates/sims-vm/src/motives.rs).
 pub const MOOD_MOTIVES: [usize; 7] = [7, 6, 8, 9, 15, 13, 14];
 
 /// How many points a mood curve holds at most.

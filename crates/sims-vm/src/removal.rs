@@ -18,8 +18,8 @@
 //! Ported from the old prototype (legacy/crates/sims-sim/src/lot_clear.rs,
 //! legacy/crates/sims-sim/src/lot_removal/immediate.rs,
 //! legacy/crates/sims-sim/src/removal.rs and its `removal/base.rs`,
-//! legacy/crates/sims-vm/src/deletion_entry.rs, and `BaseCallbackReset` in
-//! legacy/crates/sims-vm/src/loading.rs), without its suspension points:
+//! legacy-final:crates/sims-vm/src/deletion_entry.rs, and `BaseCallbackReset` in
+//! legacy-final:crates/sims-vm/src/loading.rs), without its suspension points:
 //! here each removal runs to its end.
 //!
 //! Three cases are ported. One is what the lot-wide controllers and the
@@ -271,7 +271,7 @@ impl Interpreter<'_> {
     /// (every live removal outside `clear()`), runs the `0x447d8b -> 0x448097`
     /// indicator unregistration prelude BEFORE physical removal and callbacks,
     /// matching `legacy/crates/sims-sim/src/lot_removal/immediate.rs:38` and
-    /// `legacy/crates/sims-vm/src/indicator_unregister.rs:41..74`.
+    /// `legacy-final:crates/sims-vm/src/indicator_unregister.rs:41..74`.
     fn remove_now_inner(
         &self,
         world: &mut World,
@@ -626,7 +626,7 @@ impl Interpreter<'_> {
         // that reuses the id never reads it (its records, if any are left,
         // read an empty one).
         world.dialogs.texts.remove(&id);
-        // 0x447d8b -> 0x448097 (`legacy/crates/sims-vm/src/indicator_unregister.rs`):
+        // 0x447d8b -> 0x448097 (`legacy-final:crates/sims-vm/src/indicator_unregister.rs`):
         // unregister a deleted indicator from `world.indicators` so later
         // selection/deselection never dereferences a missing indicator ID.
         for indicator in &mut world.indicators {

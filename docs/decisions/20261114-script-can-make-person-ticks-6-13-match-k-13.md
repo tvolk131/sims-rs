@@ -29,7 +29,7 @@ What was decided:
   animator reset), and the price and ready flag. Ported from the old
   prototype's `PostConstruction`, `ConstructionReset`, `InitialReset`,
   `default_traits` and `attach_person_neighbor`
-  (legacy/crates/sims-vm/src/person_factory.rs).
+  (legacy-final:crates/sims-vm/src/person_factory.rs).
 - **The pet guard fails loudly.** A person type whose skeleton is `dog`
   or `kat` is made only if a field of the running game (+0x66 of the
   object at 0x6e48bc) has bit 0x20 or 0x80 (0x440d8b to 0x440dab). That

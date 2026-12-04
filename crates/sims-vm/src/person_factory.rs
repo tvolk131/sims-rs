@@ -30,7 +30,7 @@
 //!
 //! Ported from the old prototype's `PostConstruction`, `ConstructionReset`,
 //! `InitialReset`, `default_traits` and `attach_person_neighbor`
-//! (legacy/crates/sims-vm/src/person_factory.rs), which compared each step
+//! (legacy-final:crates/sims-vm/src/person_factory.rs), which compared each step
 //! with the original's code run alone, without its request and reply
 //! protocol.
 //!

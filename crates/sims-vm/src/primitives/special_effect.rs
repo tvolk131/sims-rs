@@ -60,7 +60,7 @@
 //! without changing the world.
 //!
 //! Ported from the original's code (above). The old prototype's port
-//! (legacy/crates/sims-vm/src/effect.rs) agrees on the states and gates.
+//! (legacy-final:crates/sims-vm/src/effect.rs) agrees on the states and gates.
 
 use crate::fault::Trap;
 use crate::interpreter::{Flow, Machine, word};

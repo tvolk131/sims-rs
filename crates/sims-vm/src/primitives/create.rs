@@ -2,7 +2,7 @@
 //! factory.
 //!
 //! Ported from the old prototype's creation request
-//! (legacy/crates/sims-vm/src/create.rs and
+//! (legacy-final:crates/sims-vm/src/create.rs and
 //! legacy/crates/sims-sim/src/lot_creation.rs), recovered from the
 //! original's 0x44e0c8.
 //!

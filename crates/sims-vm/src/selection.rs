@@ -10,7 +10,7 @@
 //! rule at the end of 0x4f1ae9 ([`Interpreter::select_resident`]).
 //!
 //! Read from the original's code, with the old prototype as a guide
-//! (legacy/crates/sims-vm/src/selection.rs, selection_indicators.rs and
+//! (legacy-final:crates/sims-vm/src/selection.rs, selection_indicators.rs and
 //! interface/person_selection.rs). `docs/decisions/` says what a trace
 //! of the running game confirms.
 
@@ -486,7 +486,7 @@ impl Interpreter<'_> {
     ///
     /// The original walks each queue to the end it had when the walk
     /// began, and the emptying also drops what a refresh queued on the way
-    /// (`legacy/crates/sims-vm/src/indicator_refresh.rs`). A person leaves
+    /// (`legacy-final:crates/sims-vm/src/indicator_refresh.rs`). A person leaves
     /// the queues when it is deleted (`sims_sim::IndicatorQueues::forget`),
     /// so each one is on the lot here; one that is not fails. Should a
     /// refresh delete a queued person, the walk stops at the shorter end.

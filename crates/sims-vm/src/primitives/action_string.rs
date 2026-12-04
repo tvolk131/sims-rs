@@ -64,7 +64,7 @@
 //! [`crate::TrapKind::Invalid`]: `0x4704fa` returns null, which `0x44cc07`
 //! passes to `0x5b882d` (`strlen`), whereas a present empty string is valid.
 //! The old prototype's `change_action_string`
-//! (legacy/crates/sims-vm/src/person.rs) reads the code the same way.
+//! (legacy-final:crates/sims-vm/src/person.rs) reads the code the same way.
 
 use crate::autonomy::checked;
 use crate::fault::Trap;
