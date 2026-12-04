@@ -853,7 +853,7 @@ struct FileLinter<'a> {
     /// parameters). Parsing substitutes a block constant for its name, so a spelling rooted
     /// at one would read the constant.
     const_names: BTreeSet<String>,
-    /// The names a block `const` (an `if` / `match` selector) or a `const` parameter binds
+    /// The names a block `const` or a `const` parameter binds
     /// anywhere in the file: in its scope such a name is not the file's or object's constant.
     block_const_names: BTreeSet<String>,
     /// The file and object constants the body being linted sees by name, with their values

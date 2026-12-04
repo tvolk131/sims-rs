@@ -926,7 +926,7 @@ object "Child" from Base {
 
     impl Object {
         fn init(&mut self) {
-            const X = if true { 2 } else { 3 };
+            const X: i16 = 2;
             self.n = X;
         }
     }
@@ -1026,7 +1026,7 @@ object "Probe" from Base {
 
     impl Object {
         fn init(&mut self) {
-            const Z = if true { 1 } else { 2 };
+            const Z: i16 = 1;
             self.graphic = Z;
         }
     }

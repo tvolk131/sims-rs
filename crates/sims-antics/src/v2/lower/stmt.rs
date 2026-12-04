@@ -224,14 +224,14 @@ fn air_assign_target(body: &str) -> Option<&str> {
     None
 }
 
-/// Whether `place op= value;` may be written in each branch of an `if` (`parts`: its
-/// condition and values) instead of through a scratch copy, with nothing to tell the two
+/// Whether `place op= value;` may be written in each branch of an `if` or arm of a `match`
+/// (`parts`: its condition or scrutinee and its values) instead of through a scratch copy, with nothing to tell the two
 /// apart:
 /// - a store that cannot trap or fault, which would leave a different last result: a local,
 ///   `temp[N]`, `local[N]`, `param[N]` or `my.attr[N]`, and no `/=` or `%=` (nor a flag op);
 /// - nothing in the parts that calls or holds a block, which may move the cursor or set the
 ///   index of a place the compiler tracks, as an inlined helper may.
-fn in_place_if_store<const N: usize>(air: &str, op: V2AssignOp, parts: [&V2Expr; N]) -> bool {
+fn in_place_if_store(air: &str, op: V2AssignOp, parts: &[&V2Expr]) -> bool {
     if !matches!(
         op,
         V2AssignOp::Set

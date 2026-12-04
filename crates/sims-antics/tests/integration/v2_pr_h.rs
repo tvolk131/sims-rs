@@ -1,5 +1,5 @@
-//! `.antics` v2 PR H: pilot regressions, compile-time branch specialization, and raw-eliminating
-//! features. All sources are synthetic.
+//! `.antics` v2 PR H: pilot regressions, block constants and inline operand splits, and
+//! raw-eliminating features. All sources are synthetic.
 
 use sims_antics::{PackResolverConfig, compile_v2_source};
 
@@ -337,126 +337,6 @@ fn lines(body: &str) -> Vec<&str> {
     out
 }
 
-/// A GUID chosen by a ladder feeds a primitive's GUID operand; the fallback leaves the loop.
-/// Each arm runs its own `manage_inventory` with its own constant; the statement after the
-/// region is shared; no local holds the choice.
-#[test]
-fn specialize_guid_into_a_primitive_operand() {
-    let air = expand(
-        "spec_guid.antics",
-        &obj(r#"    const ITEM_A = 0x7F40_1001;
-    const ITEM_B = 0x7F40_1002;
-    #[bhav]
-    fn take(&mut self, sim: Sim) {
-        loop {
-            const ITEM = match self.n {
-                1 => ITEM_A,
-                2 => ITEM_B,
-                3 => 0x7F40_1003,
-                _ => break,
-            };
-            if !Inventory::new(2, 1, ITEM).run() {
-                break;
-            }
-            self.n = 0;
-            break;
-        }
-    }"#),
-    );
-    let body = tree(&air, "take");
-    let guard = |n: u32| {
-        format!("if !manage_inventory(op: 2, kind: 1, flags: 0, guid: 0x7f40100{n}) {{\nbreak;\n}}")
-    };
-    let flat = lines(body).join("\n");
-    assert!(
-        flat.starts_with(&format!(
-            "while true {{\nif stack.attr[0] == 1 {{\n{}\n}} else if stack.attr[0] == 2 {{\n{}\n}} else if stack.attr[0] == 3 {{\n{}\n}} else {{\nbreak;\n}}\nstack.attr[0] := 0;\nbreak;\n}}",
-            guard(1),
-            guard(2),
-            guard(3)
-        )),
-        "{body}"
-    );
-    assert!(!body.contains("let "), "{body}");
-}
-
-/// A string index chosen by a parameter, with `stack_obj = x;` between the binding and its use:
-/// the whole tail up to the last use is copied, and the fallback returns.
-#[test]
-fn specialize_label_with_a_statement_between() {
-    let air = expand(
-        "spec_label.antics",
-        &obj(r#"    #[bhav]
-    fn label(&mut self, spell: i16) -> bool {
-        const LABEL = match spell {
-            1 => 13,
-            2 => 14,
-            _ => return false,
-        };
-        stack_obj = spell;
-        action_label(301, LABEL);
-        return true;
-    }"#),
-    );
-    let body = tree(&air, "label");
-    assert_eq!(
-        lines(body),
-        [
-            "if param[0] == 1 {",
-            "stack_obj := param[0];",
-            "action_string(table: 301, index: 13);",
-            "} else if param[0] == 2 {",
-            "stack_obj := param[0];",
-            "action_string(table: 301, index: 14);",
-            "} else {",
-            "return false;",
-            "}",
-            "return true;",
-        ],
-        "{body}"
-    );
-}
-
-/// A tuple from an `if` chain specializes a two-statement tail; the statement after it is
-/// shared.
-#[test]
-fn specialize_a_tuple_into_a_two_statement_tail() {
-    let air = expand(
-        "spec_tuple.antics",
-        &obj(r#"    #[bhav]
-    fn odds(&mut self, sim: Sim) -> bool {
-        const (WEAR, ODDS) = if self.n == 1 {
-            (10, 100)
-        } else if self.n == 2 {
-            (20, 200)
-        } else {
-            (30, 300)
-        };
-        if self.attr[1] <= WEAR {
-            return false;
-        }
-        random(&mut temp[0], ODDS)?;
-        return temp[0] == 0;
-    }"#),
-    );
-    let body = tree(&air, "odds");
-    for (wear, odds) in [(10, 100), (20, 200), (30, 300)] {
-        assert!(
-            body.contains(&format!(
-                "if stack.attr[1] <= {wear} {{\n                return false;"
-            )) || body.contains(&format!("if stack.attr[1] <= {wear} {{")),
-            "{body}"
-        );
-        assert!(
-            body.contains(&format!("if !random(temp[0], {odds}) {{")),
-            "{body}"
-        );
-    }
-    assert_eq!(body.matches("random(").count(), 3, "{body}");
-    assert_eq!(body.matches("if temp[0] == 0 {").count(), 1, "{body}");
-    assert!(!body.contains("let "), "{body}");
-}
-
 /// Inline: a `match` / `if` operand of a builtin splits the statement per arm.
 #[test]
 fn specialize_inline_builtin_operands() {
@@ -489,124 +369,49 @@ fn specialize_inline_builtin_operands() {
     assert_eq!(body.matches("let ").count(), 2, "{body}");
 }
 
-/// Regions: a `let` the region declares and uses later pulls the later use in; a bound name
-/// in a pattern takes its value; bindings nest; a binding nothing uses still runs its exits.
+/// Since v2.36 a block `const` names a compile-time constant (a Rust `const`): a value chosen
+/// at run time is a `let` (or the branches written out), and the region rules still hold.
 #[test]
-fn specialize_regions_patterns_and_nesting() {
-    let air = expand(
-        "spec_regions.antics",
-        &obj(r#"    const LOW = 1;
-    #[bhav]
-    fn t(&mut self, k: i16) -> bool {
-        const BASE = match k {
-            1 => 10,
-            _ => 20,
-        };
-        let total = BASE + 1;
-        self.n = 7;
-        self.attr[2] = total;
-        return true;
-    }
-    #[bhav]
-    fn u(&mut self, k: i16) -> bool {
-        const PICK = match k {
-            0 => LOW,
-            _ => 2,
-        };
-        match self.n {
-            PICK => self.attr[1] = 5,
-            _ => {}
-        }
-        const (A, B) = match self.attr[3] {
-            4 => (40, 41),
-            _ => return false,
-        };
-        self.attr[4] = A + PICK;
-        self.attr[5] = B;
-        return true;
-    }
-    #[bhav]
-    fn w(&mut self, k: i16) -> bool {
-        const UNUSED = match k {
-            0 => 1,
-            _ => return false,
-        };
-        self.n = 1;
-        return true;
-    }"#),
-    );
-    // `total` is used after `self.n = 7`, so the region runs to its store. (The optimizer then
-    // shares the copies' identical tails again.)
-    let t = tree(&air, "t");
-    assert!(t.contains("let __v_total_0 = 10;"), "{t}");
-    assert!(t.contains("__v_total_0 := 20;"), "{t}");
-    assert!(t.contains("my.attr[2] := __v_total_0;"), "{t}");
-    let u = tree(&air, "u");
-    assert!(u.contains("if my.attr[0] == 1 {"), "{u}");
-    assert!(u.contains("if my.attr[0] == 2 {"), "{u}");
-    assert!(u.contains("my.attr[4] := 41;") || u.contains("41"), "{u}");
-    let w = tree(&air, "w");
-    assert!(w.contains("if param[0] == 0 {"), "{w}");
-    assert!(w.contains("return false;"), "{w}");
-    assert_eq!(w.matches("my.attr[0] := 1;").count(), 1, "{w}");
-}
-
-#[test]
-fn specialize_rejects_unsound_bindings() {
+fn block_consts_take_compile_time_values_only() {
     for (name, body, needle) in [
         (
-            "no_wild.antics",
-            "const X = match k { 1 => 2, 2 => 3 }; self.n = X;",
-            "must end with a '_' arm",
+            "match.antics",
+            "const X = match k { 1 => 2, _ => 3 }; self.n = X;",
+            "a 'const' takes a compile-time constant, not a value chosen at run time; write 'let X = ..'",
         ),
         (
-            "no_else.antics",
-            "const X = if k == 1 { 2 }; self.n = X;",
-            "needs an 'else'",
+            "if.antics",
+            "const X = if k == 1 { 2 } else { 3 }; self.n = X;",
+            "not a value chosen at run time",
         ),
         (
-            "falls.antics",
-            "const X = match k { 1 => 2, _ => { self.n = 1; } }; self.n = X;",
-            "must end in 'break', 'continue', or 'return'",
+            "tuple.antics",
+            "const (X, Y) = (1, 2); self.n = X + Y;",
+            "a 'const' binds one name to a compile-time constant",
         ),
         (
             "runtime.antics",
-            "const X = match k { 1 => self.n, _ => 0 }; self.n = X;",
-            "compile-time operands",
+            "const X = self.n; self.n = X;",
+            "compile-time operand",
         ),
         (
-            "arity.antics",
-            "const (X, Y) = match k { 1 => (1, 2), _ => 3 }; self.n = X + Y;",
-            "yields 1 value(s) but the binding names 2",
+            "typed.antics",
+            "const X: bool = 3; self.n = X;",
+            "bool",
         ),
         (
             "shadow.antics",
-            "const X = match k { 1 => 2, _ => 3 }; self.n = X; let X = 4; self.n = X;",
+            "const X = 2; self.n = X; let X = 4; self.n = X;",
             "cannot be redeclared",
         ),
         (
             "written.antics",
-            "let v = 1; const X = match k { 1 => v, _ => 3 }; v = 9; self.n = X;",
+            "let v = 1; const X = v; v = 9; self.n = X;",
             "'v' is a variable",
         ),
         (
-            "defer.antics",
-            "const X = match k { 1 => 2, _ => 3 }; defer { self.n = 0; } self.n = X;",
-            "'defer' cannot be in a const binding's region",
-        ),
-        (
-            "raw.antics",
-            "const X = match k { 1 => 2, _ => 3 }; raw { my.attr[0] := X; }",
-            "which 'raw { }' cannot name",
-        ),
-        (
-            "plain.antics",
-            "const X = 3; self.n = X;",
-            "chooses its value with 'match' or 'if'",
-        ),
-        (
             "arm.antics",
-            "match k { 1 => const X = match k { _ => 1 }, _ => {} }",
+            "match k { 1 => const X = 1, _ => {} }",
             "must be a statement of a '{ ... }' block",
         ),
     ] {
@@ -620,29 +425,33 @@ fn specialize_rejects_unsound_bindings() {
     }
 }
 
-/// `fmt` keeps a binding as written (it is token based), and lint accepts it.
+/// A compile-time block `const` substitutes into the statements after it, survives `fmt`, and
+/// lints clean.
 #[test]
-fn specialize_survives_fmt_and_lint() {
+fn block_consts_substitute_and_survive_fmt_and_lint() {
     let src = obj(r#"    #[bhav]
     fn label(&mut self, spell: i16) -> bool {
-        const LABEL = match spell {
-            1 => 13,
-            _ => return false,
-        };
+        const   LABEL :i16 = 13;
+        if spell != 1 {
+            return false;
+        }
         action_label(301, LABEL);
         return true;
     }"#);
     let formatted = sims_antics::v2::format_v2_source(&src).expect("fmt");
-    assert!(
-        formatted.contains("const LABEL = match spell {"),
-        "{formatted}"
-    );
+    assert!(formatted.contains("        const LABEL: i16 = 13;\n"), "{formatted}");
     assert_eq!(
         sims_antics::v2::format_v2_source(&formatted).expect("fmt again"),
         formatted
     );
     sims_antics::v2::lint_v2_source(&formatted, "spec_fmt.antics").expect("lint");
-    expand("spec_fmt.antics", &formatted);
+    let expanded = expand("spec_fmt.antics", &formatted);
+    let body = tree(&expanded, "label");
+    assert!(
+        body.contains("action_string(table: 301, index: 13);"),
+        "{body}"
+    );
+    assert!(!body.contains("let "), "{body}");
 }
 
 // ---------------------------------------------------------------------------------------------

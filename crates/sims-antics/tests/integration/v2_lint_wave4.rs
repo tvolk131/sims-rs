@@ -443,8 +443,8 @@ fn a_constant_named_like_the_spelling_keeps_the_raw_block() {
     // Parsing substitutes a block constant for its name, so `advert.delta[0]` would index the
     // constant.
     for decl in [
-        "const advert = if a > 0 { 1 } else { 2 }; temp[0] = advert;",
-        "const me = if a > 0 { 1 } else { 2 }; temp[0] = me;",
+        "const advert = 1; temp[0] = advert;",
+        "const me = 1; temp[0] = me;",
     ] {
         let source = sim_tree(&format!(
             "        {decl}\n        raw {{ scope(12, 0) := 1; scope(30, 0) := 1; }}"

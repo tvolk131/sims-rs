@@ -97,7 +97,7 @@ pub struct ExpandedV2Object {
     pub shared_sound_names: Vec<(u16, String, String)>,
     /// Attribute slot numbers of this object read or written through `self.attr[..]` (or
     /// object-tree `me.attr[..]`) during lowering, after module/template resolution,
-    /// constant-index evaluation, and `const` specialization. Diagnostic-only metadata for
+    /// constant-index evaluation, and block `const` substitution. Diagnostic-only metadata for
     /// `lint`; never read by lowering or compilation.
     pub(crate) self_attr_indices: BTreeSet<i64>,
 }

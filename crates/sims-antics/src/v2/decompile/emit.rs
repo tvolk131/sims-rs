@@ -166,39 +166,6 @@ pub(super) fn dedent(lines: &[&str]) -> Vec<String> {
         .collect()
 }
 
-/// Byte spans of one written v2 line's tokens (identifiers and numbers, strings, single
-/// punctuation), or `None` for a line with a comment.
-pub(super) fn ladder_tokens(line: &str) -> Option<Vec<std::ops::Range<usize>>> {
-    let b = line.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < b.len() {
-        let c = b[i];
-        if c.is_ascii_whitespace() {
-            i += 1;
-            continue;
-        }
-        let from = i;
-        if c == b'"' {
-            i += 1;
-            while i < b.len() && b[i] != b'"' {
-                i += if b[i] == b'\\' { 2 } else { 1 };
-            }
-            i = (i + 1).min(b.len());
-        } else if c == b'/' && b.get(i + 1).is_some_and(|n| matches!(n, b'/' | b'*')) {
-            return None;
-        } else if c.is_ascii_alphanumeric() || c == b'_' {
-            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
-                i += 1;
-            }
-        } else {
-            i += line[i..].chars().next().map_or(1, char::len_utf8);
-        }
-        out.push(from..i);
-    }
-    Some(out)
-}
-
 /// Allows `frame_headroom` on a tree whose original already has more nodes or locals than
 /// the lint asks for: a faithful lift keeps the original's size. Written between the
 /// tree's attribute and its header line, which the lint reports.

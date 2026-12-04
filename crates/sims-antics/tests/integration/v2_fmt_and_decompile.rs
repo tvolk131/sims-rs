@@ -366,7 +366,7 @@ fn formatter_handles_if_expressions_or_patterns_and_frame_kinds() {
     );
     for expected in [
         "    #[bhav(id = 4200, label = \"Pick\", kind = 3)]\n    fn pick(&mut self) {\n",
-        "        self.level = if self.level > 3 {\n            1\n        } else if self.level > 1 {\n            2\n        } else {\n            3\n        };\n",
+        "        self.level = if self.level > 3 { 1 } else if self.level > 1 { 2 } else { 3 };\n",
         "            Mode::Off | Mode::Low => 1,\n",
         "            Mode::Off | Mode::Low => {\n                self.level += 1;\n            }\n",
     ] {
@@ -775,15 +775,14 @@ fn formatter_handles_pr_h_attributes_and_constant_bindings() {
     #[bhav(id = 4302, label = "Probe")]
     fn probe(&mut self) -> bool {
         #[slot( 3 )] let x: i16;
-        const(A, B) = if temp[0] > 0 {(1, 2)}   else {  (3, 4) };
-        const C = if temp[1] > 0 { 5 } else { 6 };
-        const D = if temp[1] > 1 {
+        const   C :i16 =  5;
+        let d: i16 = if temp[1] > 1 {
             7
         } else {
             8
         };
-        const E = if temp[1] > 2 { 9 } else { return false; };
-        temp[2] = A + B + C + D + E;
+        let e: i16 = if temp[1] > 2 {9}   else {  6 };
+        temp[2] = C + d + e;
         self.level = x;
         return true;
     }
@@ -799,10 +798,9 @@ fn formatter_handles_pr_h_attributes_and_constant_bindings() {
     for expected in [
         "    #[bhav(id = 4300, label = \"Helper\", context = inherit)]\n    fn helper() {\n",
         "        #[slot(3)] let x: i16;\n",
-        "        const (A, B) = if temp[0] > 0 { (1, 2) } else { (3, 4) };\n",
-        "        const C = if temp[1] > 0 { 5 } else { 6 };\n",
-        "        const D = if temp[1] > 1 {\n            7\n        } else {\n            8\n        };\n",
-        "        const E = if temp[1] > 2 {\n            9\n        } else {\n            return false;\n        };\n",
+        "        const C: i16 = 5;\n",
+        "        let d: i16 = if temp[1] > 1 {\n            7\n        } else {\n            8\n        };\n",
+        "        let e: i16 = if temp[1] > 2 { 9 } else { 6 };\n",
     ] {
         assert!(
             formatted.contains(expected),
@@ -1313,9 +1311,9 @@ const PR_E_IDIOMS: &str = r#"object "Synth Switchboard" {
 fn pr_e_idioms_round_trip() {
     let source = assert_round_trip("synth-switchboard.antics", PR_E_IDIOMS);
     for idiom in [
-        "match self.attr_2 {\n            1 => {\n                self.attr_3 = 4;",
-        "            -7 => {\n",
-        "            _ => {\n                self.attr_3 = 9;",
+        "self.attr_3 = match self.attr_2 {\n            1 => 4,",
+        "            -7 => 6,\n",
+        "            _ => 9\n        };",
         "} else if self.attr_2 > 2 {",
         "while inc_lt(&mut temp[0], 5) {",
         "while dec_gt(&mut temp[1], 0) {",

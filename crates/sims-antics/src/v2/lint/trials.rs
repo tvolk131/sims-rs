@@ -313,7 +313,7 @@ pub(super) fn unwrap_unproven_help(label: &str, declares: bool) -> String {
         "unwrapping the block"
     };
     format!(
-        "{why} (dropping `'{label}: {{` and its `}}`; v2 has no unlabelled block) did not build the same bytes, or was not tried (a block `const` before it, for one, builds the block as one statement): keep it and allow this lint"
+        "{why} (dropping `'{label}: {{` and its `}}`; v2 has no unlabelled block) did not build the same bytes, or was not tried: keep it and allow this lint"
     )
 }
 

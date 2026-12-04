@@ -227,7 +227,7 @@ impl<'a> TreeLowerer<'a> {
                     && target_ty == ValueType::I16
                     && !value_aliases_self
                     && !value_restores_self
-                    && in_place_if_store(air, *op, [&**cond, &**then_value, &**else_value])
+                    && in_place_if_store(air, *op, &[&**cond, &**then_value, &**else_value])
                     && !self.copy_staging()
                 {
                     self.check_discarded(|c| {
@@ -249,6 +249,50 @@ impl<'a> TreeLowerer<'a> {
                         cond: (**cond).clone(),
                         then_body: branch(then_value),
                         else_body: branch(else_value),
+                    });
+                }
+                // `place op= match s { P => a, .., _ => z };` likewise: one store per arm, under
+                // the same guards as the `if` above.
+                if let V2Expr::Match {
+                    span: mspan,
+                    scrutinee,
+                    arms,
+                } = value
+                    && let LValue::Direct { ref air, .. } = lval
+                    && target_ty == ValueType::I16
+                    && !value_aliases_self
+                    && !value_restores_self
+                    && in_place_if_store(
+                        air,
+                        *op,
+                        &std::iter::once(&**scrutinee)
+                            .chain(arms.iter().map(|a| &a.value))
+                            .collect::<Vec<_>>(),
+                    )
+                    && !self.copy_staging()
+                {
+                    self.check_discarded(|c| {
+                        c.lower_match_expr(*mspan, scrutinee, arms, None, false)
+                            .map(|_| ())
+                    })?;
+                    self.staged_in_place = true;
+                    return self.lower_stmt(&V2Stmt::Match {
+                        span: *mspan,
+                        scrutinee: (**scrutinee).clone(),
+                        arms: arms
+                            .iter()
+                            .map(|a| MatchArm {
+                                span: a.span,
+                                pattern: a.pattern.clone(),
+                                body: vec![V2Stmt::Assign {
+                                    span: *span,
+                                    target: target.clone(),
+                                    op: *op,
+                                    value: a.value.clone(),
+                                    pad4: None,
+                                }],
+                            })
+                            .collect(),
                     });
                 }
                 // Compact in-place compound arithmetic lowering when target is Direct, alias-free,

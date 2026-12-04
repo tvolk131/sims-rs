@@ -18,7 +18,7 @@ use crate::v2::ast::{
 };
 use crate::v2::attrs::{Attr, AttrArg, AttrValue, BconTableAttr, ItemAttrs, StringsAttr};
 use crate::v2::lexer::{Token, TokenKind, tokenize};
-use crate::v2::specialize::{self, Arm, BlockItem, ConstBinding, Selector};
+use crate::v2::specialize::{self, BlockItem, ConstBinding};
 use std::collections::BTreeSet;
 
 mod branches;
@@ -658,14 +658,6 @@ pub(crate) fn parse_sound_preset(name: &str, span: Span) -> Result<SoundPreset> 
         "shower_spray" => Ok(SoundPreset::ShowerSpray),
         "wrench_clank" => Ok(SoundPreset::WrenchClank),
         other => Err(Error::at(span, format!("unknown sound preset '{other}'"))),
-    }
-}
-
-/// A binding arm's value: a tuple yields one operand per name.
-fn values_arm(span: Span, value: V2Expr) -> Arm {
-    match value {
-        V2Expr::Tuple(_, items) => Arm::Values(span, items),
-        v => Arm::Values(span, vec![v]),
     }
 }
 

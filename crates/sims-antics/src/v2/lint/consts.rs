@@ -121,76 +121,45 @@ pub(super) struct ConstBinding {
     pub(super) at: Span,
     /// Each bound name's token index, and the name.
     pub(super) names: Vec<(usize, String)>,
-    /// A `const n: T` parameter, not a `const NAME = ..;` / `const (A, B) = ..;`
-    /// declaration or binding.
+    /// A `const n: T` parameter, not a `const NAME = ..;` declaration or block binding.
     pub(super) param: bool,
-    /// An arm of its selector returns, breaks or continues: the binding is control flow.
-    pub(super) diverges: bool,
-    /// Its selector calls something, which may have effects of its own.
-    pub(super) calls: bool,
 }
 
-/// Whether the selector after the `=` at token `eq` (up to its `;`) holds a `return`,
-/// `break` or `continue`.
-fn selector_diverges(tokens: &[crate::v2::lexer::Token], eq: usize) -> bool {
-    selector_words(tokens, eq, false, |w, _| {
-        matches!(w, "return" | "break" | "continue")
-    })
-}
-
-/// Whether the selector after the `=` at token `eq` (up to its `;`) calls a function or
-/// method.
-fn selector_calls(tokens: &[crate::v2::lexer::Token], eq: usize) -> bool {
-    selector_words(tokens, eq, true, |_, next| next == Some(&TokenKind::LParen))
-}
-
-/// Whether a word of the selector after the `=` at token `eq` (a field, method or entry
-/// after a `.` only with `members`) satisfies `pred(word, next token)`.
-fn selector_words(
+/// The names of the block `const` bindings and `const` parameters in `tokens`: every `const`
+/// binding but the declarations of the file, its templates and its objects (found by the
+/// position of their `const` keyword; one not found counts as a block binding, which only
+/// makes [`FileLinter::guid_const`] skip its name).
+pub(super) fn block_const_names(
     tokens: &[crate::v2::lexer::Token],
-    eq: usize,
-    members: bool,
-    pred: impl Fn(&str, Option<&TokenKind>) -> bool,
-) -> bool {
-    let mut depth = 0i32;
-    for i in eq + 1..tokens.len() {
-        match &tokens[i].kind {
-            TokenKind::LBrace | TokenKind::LParen | TokenKind::LBracket => depth += 1,
-            TokenKind::RBrace | TokenKind::RParen | TokenKind::RBracket => depth -= 1,
-            TokenKind::Semicolon if depth <= 0 => return false,
-            TokenKind::Ident(w)
-                if (members || tokens[i - 1].kind != TokenKind::Dot)
-                    && pred(w, tokens.get(i + 1).map(|t| &t.kind)) =>
-            {
-                return true;
+    file: &V2File,
+) -> BTreeSet<String> {
+    let mut declared = BTreeSet::new();
+    let mut members = |ms: &[ObjectMember]| {
+        for m in ms {
+            if let ObjectMember::Const(c) = m {
+                declared.insert((c.span.line, c.span.column));
             }
+        }
+    };
+    let mut top = Vec::new();
+    for item in &file.items {
+        match item {
+            V2Item::Const(c) => top.push((c.span.line, c.span.column)),
+            V2Item::Object(o) => members(&o.members),
+            V2Item::Template(t) => members(&t.members),
             _ => {}
         }
     }
-    false
+    declared.extend(top);
+    const_bindings(tokens)
+        .into_iter()
+        .filter(|b| !declared.contains(&(b.at.line, b.at.column)))
+        .flat_map(|b| b.names.into_iter().map(|(_, n)| n))
+        .collect()
 }
 
-/// The names of the block `const` bindings (their value an `if` / `match` selector) and
-/// `const` parameters in `tokens`; a file or object `const` takes a plain value.
-pub(super) fn block_const_names(tokens: &[crate::v2::lexer::Token]) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    for b in const_bindings(tokens) {
-        let Some(&(last, _)) = b.names.last() else {
-            continue;
-        };
-        let selector = tokens[last..]
-            .iter()
-            .position(|t| matches!(t.kind, TokenKind::Assign))
-            .and_then(|k| tokens.get(last + k + 1))
-            .is_some_and(|t| matches!(&t.kind, TokenKind::Ident(w) if w == "if" || w == "match"));
-        if b.param || selector {
-            out.extend(b.names.into_iter().map(|(_, n)| n));
-        }
-    }
-    out
-}
-
-/// Every `const` declaration, block binding and `const` parameter in `tokens`.
+/// Every `const` declaration, block binding (`const NAME = ..;`) and `const` parameter in
+/// `tokens`.
 pub(super) fn const_bindings(tokens: &[crate::v2::lexer::Token]) -> Vec<ConstBinding> {
     let kind = |i: usize| tokens.get(i).map(|t| &t.kind);
     let mut out = Vec::new();
@@ -224,38 +193,26 @@ pub(super) fn const_bindings(tokens: &[crate::v2::lexer::Token]) -> Vec<ConstBin
                 let param = matches!(kind(i + 2), Some(TokenKind::Colon))
                     && i > 0
                     && matches!(kind(i - 1), Some(TokenKind::LParen | TokenKind::Comma));
-                let is_strings_const = matches!(kind(i + 2), Some(TokenKind::Assign))
-                    && matches!(kind(i + 3), Some(TokenKind::Amp));
-                if param || (matches!(kind(i + 2), Some(TokenKind::Assign)) && !is_strings_const) {
+                // `const NAME = ..` or `const NAME: Type = ..` (a one-token type, as the
+                // parser takes it).
+                let assign = match kind(i + 2) {
+                    Some(TokenKind::Assign) => Some(i + 2),
+                    Some(TokenKind::Colon)
+                        if !param
+                            && matches!(kind(i + 3), Some(TokenKind::Ident(_)))
+                            && matches!(kind(i + 4), Some(TokenKind::Assign)) =>
+                    {
+                        Some(i + 4)
+                    }
+                    _ => None,
+                };
+                let is_strings_const =
+                    assign.is_some_and(|a| matches!(kind(a + 1), Some(TokenKind::Amp)));
+                if param || (assign.is_some() && !is_strings_const) {
                     out.push(ConstBinding {
                         at: t.span,
                         names: vec![(i + 1, name.clone())],
                         param,
-                        diverges: !param && selector_diverges(tokens, i + 2),
-                        calls: !param && selector_calls(tokens, i + 2),
-                    });
-                }
-            }
-            Some(TokenKind::LParen) => {
-                let mut names = Vec::new();
-                let mut j = i + 2;
-                loop {
-                    match kind(j) {
-                        Some(TokenKind::Ident(n)) => names.push((j, n.clone())),
-                        Some(TokenKind::Comma) => {}
-                        _ => break,
-                    }
-                    j += 1;
-                }
-                if matches!(kind(j), Some(TokenKind::RParen))
-                    && matches!(kind(j + 1), Some(TokenKind::Assign))
-                {
-                    out.push(ConstBinding {
-                        at: t.span,
-                        names,
-                        param: false,
-                        diverges: selector_diverges(tokens, j + 1),
-                        calls: selector_calls(tokens, j + 1),
                     });
                 }
             }

@@ -425,7 +425,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                 .into_iter()
                 .flat_map(|b| b.names.into_iter().map(|(_, n)| n))
                 .collect(),
-            block_const_names: block_const_names(tokens),
+            block_const_names: block_const_names(tokens, ast),
             guid_scope: BTreeMap::new(),
             wide: wide_strings(tokens),
             diags: Vec::new(),

@@ -250,13 +250,13 @@ fn behavioral_locals_lose_their_slot_where_the_bytes_stay() {
     let strict = lift(source, false);
     let behavioral = lift(source, true);
     for lifted in [&strict, &behavioral] {
-        has(lifted, &["let slot_0: i16;"]);
+        has(lifted, &["let slot_0: i16 = if temp[1] == 2 { 3 } else { 4 };"]);
     }
-    has(&strict, &["#[slot(0)] let slot_0: i16;"]);
+    has(&strict, &["#[slot(0)] let slot_0: i16 ="]);
     lacks(&behavioral, &["#[slot("]);
     same_bytes_as(
         &behavioral,
-        &[("let slot_0: i16;", "#[slot(0)] let slot_0: i16;")],
+        &[("let slot_0: i16 =", "#[slot(0)] let slot_0: i16 =")],
     );
 }
 

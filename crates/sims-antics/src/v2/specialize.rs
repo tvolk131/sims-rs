@@ -1,63 +1,34 @@
-//! Compile-time branch specialization.
+//! Block-scoped compile-time constants and inline operand splits.
 //!
-//! `const NAME = match s { P => v, .., _ => break };` (or `const (A, B) = if c { (a, b) } else
-//! { .. };`) binds names to compile-time operands chosen by a runtime test. The statements after
-//! the binding that depend on it (its *region*) are duplicated into each arm with the arm's
-//! values substituted, so every specialized copy names its own constants: no local holds the
-//! choice, and an operand that must be a compile-time constant (a GUID, a string index, an
-//! animation) can still vary by branch. This is how SimAntics trees written by hand spell such
-//! code (one test ladder, the dependent nodes copied under each test).
+//! `const NAME[: T] = v;` inside a block names a compile-time operand (a literal, another
+//! constant, an enum path or a tuning field) for the statements after it, as Rust's `const`
+//! items inside a function do. The parser substitutes the value where the name is used when it
+//! closes the block ([`expand_block`]), so later passes never see the name. Since v2.36 a
+//! block `const` takes no run-time `if` / `match` selector: a value chosen at run time is a
+//! `let` (or the branches written out), as in Rust.
 //!
-//! The parser expands bindings when it closes a block ([`expand_block`]), so later passes see
-//! ordinary `match` / `if` statements. A `match` / `if` expression used directly as a builtin's
-//! operand is split the same way by the lowering ([`split_inline_operand`]): its region is that
-//! one statement.
+//! A `match` / `if` expression whose arms are compile-time operands, used directly as a
+//! builtin's operand, is split by the lowering into one statement per arm
+//! ([`split_inline_operand`]), so an operand that must be a compile-time constant (a GUID, a
+//! string index, an animation) can still vary by branch.
 //!
-//! Soundness rules, checked here:
-//! - an arm yields compile-time operands (literals, `const` names, enum paths, tuning fields) or
-//!   diverges (`break`, `continue`, `return ..`, or a block ending in one), so control never
-//!   reaches the region without the names bound;
-//! - the `match` has a `_` arm and the `if` an `else`, so every path binds or diverges;
-//! - the region is the statements up to the last one naming a bound name, extended to cover every
-//!   later use of a `let` it declares (each copy declares its own);
-//! - the region may not redeclare a bound name, write a name an arm yields, contain a `defer`
-//!   (which would run at the end of the arm instead of the block), or name a bound name inside
-//!   `raw { }`.
+//! Soundness rules for a block `const`, checked here:
+//! - its value is a compile-time operand, and never `stack_obj` (which primitives change) or a
+//!   variable (the parser refuses those);
+//! - the statements that use it may not redeclare it, assign or borrow it, or name it inside
+//!   `raw { }` (which substitution cannot reach), and may not declare a name its value reads.
 
 use crate::error::{Error, Result, Span};
 use crate::v2::ast::{CallArg, ForEachIter, MatchArm, MatchPattern, V2Expr, V2Stmt, V2UnaryOp};
 
-/// A parsed `const` binding, expanded against the statements after it by [`expand_block`].
+/// A parsed block `const`, expanded against the statements after it by [`expand_block`].
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ConstBinding {
     pub span: Span,
-    /// One name, or the names of a `(A, B, ..)` pattern.
-    pub names: Vec<(Span, String)>,
-    pub tuple: bool,
-    pub selector: Selector,
-}
-
-/// How a binding chooses its arm.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Selector {
-    /// `match scrutinee { P => arm, .. }`.
-    Match {
-        span: Span,
-        scrutinee: V2Expr,
-        arms: Vec<(Span, MatchPattern, Arm)>,
-    },
-    /// `if c { arm } else if c2 { arm } .. else { arm }`.
-    If {
-        arms: Vec<(Span, V2Expr, Arm)>,
-        else_arm: Box<Arm>,
-    },
-}
-
-/// One arm: the values it binds, or statements that leave the block.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Arm {
-    Values(Span, Vec<V2Expr>),
-    Diverge(Vec<V2Stmt>),
+    /// The bound name and its span.
+    pub name: (Span, String),
+    /// The compile-time operand it names.
+    pub value: V2Expr,
 }
 
 /// A statement of a block as the parser collects it, before bindings are expanded.
@@ -86,140 +57,34 @@ pub(crate) fn expand_block(items: Vec<BlockItem>) -> Result<Vec<V2Stmt>> {
     Ok(out)
 }
 
-/// Whether the statements of a diverging arm never fall through.
-pub(crate) fn diverges(stmts: &[V2Stmt]) -> bool {
-    matches!(
-        stmts.last(),
-        Some(
-            V2Stmt::Break { .. }
-                | V2Stmt::Continue { .. }
-                | V2Stmt::Return { .. }
-                | V2Stmt::ReturnError { .. }
-        )
-    )
-}
-
-/// `binding` followed by `rest`: the selector statement holding the region in each arm,
-/// followed by the statements after the region.
+/// `binding` followed by `rest`: `rest` with the value substituted for the name in the
+/// statements that use it.
 fn expand(binding: ConstBinding, mut rest: Vec<V2Stmt>) -> Result<Vec<V2Stmt>> {
-    let names: Vec<String> = binding.names.iter().map(|(_, n)| n.clone()).collect();
-    for (i, (span, n)) in binding.names.iter().enumerate() {
-        if binding.names[..i].iter().any(|(_, m)| m == n) {
-            return Err(Error::at(*span, format!("'{n}' is bound twice")));
-        }
-    }
-    check_arms(&binding, &names)?;
-    let end = region_end(&rest, &names);
+    let name = binding.name.1.clone();
+    check_value(&binding)?;
+    let end = region_end(&rest, std::slice::from_ref(&name));
     let tail = rest.split_off(end);
-    let region = rest;
-    check_region(&region, &binding, &names)?;
-    let arm_body = |arm: Arm| -> Result<Vec<V2Stmt>> {
-        match arm {
-            Arm::Diverge(stmts) => Ok(stmts),
-            Arm::Values(_, values) => {
-                let pairs: Vec<(String, V2Expr)> = names.iter().cloned().zip(values).collect();
-                let mut body = region.clone();
-                subst_stmts(&mut body, &pairs)?;
-                Ok(body)
-            }
-        }
-    };
-    let stmt = match binding.selector {
-        Selector::Match {
-            span,
-            scrutinee,
-            arms,
-        } => V2Stmt::Match {
-            span,
-            scrutinee,
-            arms: arms
-                .into_iter()
-                .map(|(span, pattern, arm)| {
-                    Ok(MatchArm {
-                        span,
-                        pattern,
-                        body: arm_body(arm)?,
-                    })
-                })
-                .collect::<Result<_>>()?,
-        },
-        Selector::If { arms, else_arm } => {
-            let mut else_body = arm_body(*else_arm)?;
-            for (span, cond, arm) in arms.into_iter().rev() {
-                else_body = vec![V2Stmt::If {
-                    span,
-                    cond,
-                    then_body: arm_body(arm)?,
-                    else_body,
-                }];
-            }
-            else_body
-                .pop()
-                .expect("an 'if' binding has at least one condition")
-        }
-    };
-    let mut out = vec![stmt];
-    out.extend(tail);
-    Ok(out)
+    let mut region = rest;
+    check_region(&region, &binding, &name)?;
+    subst_stmts(&mut region, &[(name, binding.value)])?;
+    region.extend(tail);
+    Ok(region)
 }
 
-/// Every arm binds as many values as there are names (each a compile-time operand) or
-/// diverges; a `match` ends in `_`.
-fn check_arms(binding: &ConstBinding, names: &[String]) -> Result<()> {
-    let check = |arm: &Arm| -> Result<()> {
-        match arm {
-            Arm::Diverge(stmts) if diverges(stmts) => Ok(()),
-            Arm::Diverge(stmts) => Err(Error::at(
-                stmts.first().map_or(binding.span, stmt_span),
-                "a const binding arm that binds no value must end in 'break', 'continue', or 'return'",
-            )),
-            Arm::Values(span, values) => {
-                if values.len() != names.len() {
-                    return Err(Error::at(
-                        *span,
-                        format!(
-                            "this arm yields {} value(s) but the binding names {}",
-                            values.len(),
-                            names.len()
-                        ),
-                    ));
-                }
-                for v in values {
-                    if matches!(v, V2Expr::Ident(_, n) if n == "stack_obj") {
-                        return Err(Error::at(
-                            v.span(),
-                            "a const binding cannot yield 'stack_obj', which primitives change; copy it into a local first",
-                        ));
-                    }
-                    if !is_const_operand(v) {
-                        return Err(Error::at(
-                            v.span(),
-                            "a const binding arm yields compile-time operands: a literal, a 'const' or other name, an enum path, or a tuning field ('Tuning.name')",
-                        ));
-                    }
-                }
-                Ok(())
-            }
-        }
-    };
-    match &binding.selector {
-        Selector::Match { span, arms, .. } => {
-            for (_, _, arm) in arms {
-                check(arm)?;
-            }
-            if !matches!(arms.last(), Some((_, MatchPattern::Wildcard(_), _))) {
-                return Err(Error::at(
-                    *span,
-                    "a const binding 'match' must end with a '_' arm (every path binds the names or leaves the block)",
-                ));
-            }
-        }
-        Selector::If { arms, else_arm } => {
-            for (_, _, arm) in arms {
-                check(arm)?;
-            }
-            check(else_arm)?;
-        }
+/// A block `const`'s value is a compile-time operand, and not `stack_obj`.
+fn check_value(binding: &ConstBinding) -> Result<()> {
+    let v = &binding.value;
+    if matches!(v, V2Expr::Ident(_, n) if n == "stack_obj") {
+        return Err(Error::at(
+            v.span(),
+            "a 'const' cannot name 'stack_obj', which primitives change; copy it into a local first",
+        ));
+    }
+    if !is_const_operand(v) {
+        return Err(Error::at(
+            v.span(),
+            "a 'const' inside a block takes a compile-time operand: a literal, another 'const', an enum path, or a tuning field ('Tuning.name')",
+        ));
     }
     Ok(())
 }
@@ -243,30 +108,17 @@ fn is_const_operand(e: &V2Expr) -> bool {
     }
 }
 
-/// The names an arm yields (a bare name, or the table of `Table.entry`), with their spans.
+/// The name a block `const`'s value reads (a bare name, or the table of `Table.entry`), with
+/// its span.
 pub(crate) fn yielded_idents_at(binding: &ConstBinding) -> Vec<(Span, String)> {
-    let mut out = Vec::new();
-    let mut add = |arm: &Arm| {
-        if let Arm::Values(_, values) = arm {
-            for v in values {
-                let root = match v {
-                    V2Expr::Field { base, .. } => base.as_ref(),
-                    other => other,
-                };
-                if let V2Expr::Ident(span, n) = root {
-                    out.push((*span, n.clone()));
-                }
-            }
-        }
+    let root = match &binding.value {
+        V2Expr::Field { base, .. } => base.as_ref(),
+        other => other,
     };
-    match &binding.selector {
-        Selector::Match { arms, .. } => arms.iter().for_each(|(_, _, a)| add(a)),
-        Selector::If { arms, else_arm } => {
-            arms.iter().for_each(|(_, _, a)| add(a));
-            add(else_arm);
-        }
+    match root {
+        V2Expr::Ident(span, n) => vec![(*span, n.clone())],
+        _ => Vec::new(),
     }
-    out
 }
 
 /// One past the last statement of the region: the last statement naming a bound name, extended
@@ -308,52 +160,32 @@ fn declared_name(s: &V2Stmt) -> Option<&str> {
     }
 }
 
-fn check_region(region: &[V2Stmt], binding: &ConstBinding, names: &[String]) -> Result<()> {
-    for s in region {
-        if let V2Stmt::Defer { span, .. } = s {
-            return Err(Error::at(
-                *span,
-                "a 'defer' cannot be in a const binding's region (each arm would run it at its own end)",
-            ));
-        }
-    }
-    if let Some((span, why)) = find_uncopyable_raw(region) {
+fn check_region(region: &[V2Stmt], binding: &ConstBinding, n: &str) -> Result<()> {
+    if let Some(span) = find_binding_of(region, n) {
         return Err(Error::at(
             span,
-            format!("a 'raw {{ }}' block that {why} cannot be in a const binding's region"),
+            format!("'{n}' is a 'const'; it cannot be redeclared in the statements that use it"),
         ));
     }
-    for n in names {
-        if let Some(span) = find_binding_of(region, n) {
-            return Err(Error::at(
-                span,
-                format!(
-                    "'{n}' is bound by a const binding; it cannot be redeclared in the statements that use it"
-                ),
-            ));
-        }
-        if let Some(span) = find_write_through(region, n) {
-            return Err(Error::at(
-                span,
-                format!("'{n}' is bound by a const binding, so it cannot be assigned or borrowed"),
-            ));
-        }
-        if let Some(span) = find_raw_mention(region, n) {
-            return Err(Error::at(
-                span,
-                format!("'{n}' is bound by a const binding, which 'raw {{ }}' cannot name"),
-            ));
-        }
+    if let Some(span) = find_write_through(region, n) {
+        return Err(Error::at(
+            span,
+            format!("'{n}' is a 'const', so it cannot be assigned or borrowed"),
+        ));
     }
-    // A yielded name is never a variable (the parser refuses that), so nothing can write it,
-    // but a declaration in the region would capture the substituted name.
-    for (_, n) in yielded_idents_at(binding) {
-        if let Some(span) = find_binding_of(region, &n) {
+    if let Some(span) = find_raw_mention(region, n) {
+        return Err(Error::at(
+            span,
+            format!("'{n}' is a block 'const', which 'raw {{ }}' cannot name"),
+        ));
+    }
+    // A name the value reads is never a variable (the parser refuses that), so nothing can
+    // write it, but a declaration in the region would capture the substituted name.
+    for (_, y) in yielded_idents_at(binding) {
+        if let Some(span) = find_binding_of(region, &y) {
             return Err(Error::at(
                 span,
-                format!(
-                    "a const binding yields '{n}', so the statements that use it cannot declare '{n}'"
-                ),
+                format!("a 'const' names '{y}', so the statements that use it cannot declare '{y}'"),
             ));
         }
     }
@@ -773,35 +605,6 @@ fn find_write_through(stmts: &[V2Stmt], name: &str) -> Option<Span> {
     None
 }
 
-/// A `raw { }` block in `stmts` whose code cannot be copied into each arm, with the reason:
-/// a label or a local would be defined twice, and a numbered branch target would jump into the
-/// first copy.
-fn find_uncopyable_raw(stmts: &[V2Stmt]) -> Option<(Span, &'static str)> {
-    for s in stmts {
-        if let V2Stmt::RawAir { span, code } = s {
-            let facts = super::raw_facts::raw_facts(code, None);
-            let why = if facts.defines_label {
-                Some("defines a label (each arm would define it again)")
-            } else if facts.declares_local {
-                Some("declares a local (each arm would declare it again)")
-            } else if facts.positional_target {
-                Some("branches to a numbered node (each arm's copy would jump into the first)")
-            } else {
-                None
-            };
-            if let Some(why) = why {
-                return Some((*span, why));
-            }
-        }
-        for b in stmt_bodies(s) {
-            if let Some(found) = find_uncopyable_raw(b) {
-                return Some(found);
-            }
-        }
-    }
-    None
-}
-
 fn args_bare(args: &[CallArg], name: &str) -> bool {
     args.iter()
         .any(|a| matches!(&a.value, V2Expr::Ident(_, n) if n == name))
@@ -1059,7 +862,12 @@ pub(crate) fn split_inline_operand(
         new_args[at].value = value.clone();
         vec![rebuild(new_args)]
     };
-    Some(match &args[at].value {
+    Some(split_selector(span, &args[at].value, &with))
+}
+
+/// One statement per arm of an inline selector, `with` making each arm's statements.
+fn split_selector(span: Span, value: &V2Expr, with: &dyn Fn(&V2Expr) -> Vec<V2Stmt>) -> V2Stmt {
+    match value {
         V2Expr::Match {
             scrutinee, arms, ..
         } => V2Stmt::Match {
@@ -1074,9 +882,9 @@ pub(crate) fn split_inline_operand(
                 })
                 .collect(),
         },
-        V2Expr::If { .. } => if_chain(span, &args[at].value, &with),
+        V2Expr::If { .. } => if_chain(span, value, with),
         _ => unreachable!("inline_selector accepts only match and if"),
-    })
+    }
 }
 
 fn if_chain(span: Span, e: &V2Expr, with: &dyn Fn(&V2Expr) -> Vec<V2Stmt>) -> V2Stmt {

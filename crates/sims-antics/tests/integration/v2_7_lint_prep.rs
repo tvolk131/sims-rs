@@ -174,7 +174,7 @@ fn set_to_next_skips_a_constant_name_another_scope_hides() {
     let raw = "raw { set_to_next(guid, guid: 0x7E000801, dest: local[0]); }";
     // A block `const` of the file may shadow `GUID_7E000801`: the next name of the value.
     let source = tree_with(
-        "    const GUID_7E000801 = 0x7E00_0801;\n    const OTHER = 0x7E00_0801;\n    #[bhav] fn chooser(&mut self) {\n        const GUID_7E000801 = if temp[1] > 0 { 0x7E00_0802 } else { 0x7E00_0803 };\n        self.n = 1;\n    }\n",
+        "    const GUID_7E000801 = 0x7E00_0801;\n    const OTHER = 0x7E00_0801;\n    #[bhav] fn chooser(&mut self) {\n        const GUID_7E000801 = 0x7E00_0802;\n        self.n = 1;\n    }\n",
         &format!("        {raw}"),
     );
     stands(&source, raw, "SetToNext::guid(OTHER).step(&mut local[0]);");
@@ -420,31 +420,6 @@ fn local_blocks_of_one_object_stand_one_round_each_then_on_the_budget() {
         assert_eq!(iff(&alone), original, "{alone}");
     }
     none(&source, "stale_lint_allow");
-}
-
-#[test]
-fn a_block_lowering_meets_once_per_copy_takes_one_trial() {
-    // A `const` selector of 17 arms lowers the body once per arm: the raw block between it
-    // and its use is met 17 times, but is one source edit, so one trial, and the other
-    // tree's block is still tried.
-    let arms: Vec<String> = (0..16).map(|k| format!("{k} => {k}")).collect();
-    let first = "raw { local[0] := global[2]; }";
-    let second = "raw { local[0] := 42; }";
-    let source = obj(&format!(
-        "    #[bhav(keep_layout)] fn copies(&mut self) {{\n        const PICK = match temp[0] {{ {}, _ => 16 }};\n        {first}\n        self.n = PICK;\n    }}\n    #[bhav] fn other(&mut self) {{\n        {second}\n    }}",
-        arms.join(", ")
-    ));
-    let original = iff(&source);
-    let found = of(&source, RULE);
-    assert_eq!(found.len(), 2, "{source}\n{found:#?}");
-    for (raw, native) in [(first, "local[0] = global[2];"), (second, "local[0] = 42;")] {
-        let d = found
-            .iter()
-            .find(|d| (d.line, d.column) == position(&source, raw))
-            .unwrap_or_else(|| panic!("{raw}: {found:#?}"));
-        assert_eq!(written(d), native);
-        assert_eq!(iff(&source.replacen(raw, native, 1)), original);
-    }
 }
 
 #[test]

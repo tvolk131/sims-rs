@@ -339,8 +339,8 @@ impl V2Type {
 #[derive(Debug, Clone, PartialEq)]
 pub struct FnParam {
     pub span: Span,
-    /// `const k: i16`: every call must pass a compile-time constant (the helper body is
-    /// specialized on it, e.g. by `const X = if k == 1 { .. } else { .. };`).
+    /// `const k: i16`: every call must pass a compile-time constant (the inlined helper body
+    /// is specialized on it: `if k == 1 { .. }` keeps one branch per call).
     pub is_const: bool,
     pub name: String,
     pub ty: V2Type,

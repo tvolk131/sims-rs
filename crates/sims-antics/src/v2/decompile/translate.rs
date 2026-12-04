@@ -395,9 +395,7 @@ impl Translator<'_> {
                 let start = out.lines.len();
                 out.line(format!("if {c} {{"));
                 self.if_rest(id, start, then_body, else_body, out);
-                if !self.merge_arms(id, start, out) {
-                    self.constant_ladder(id, start, out);
-                }
+                self.merge_arms(id, start, out);
             }
             Stmt::While {
                 cond, body, label, ..

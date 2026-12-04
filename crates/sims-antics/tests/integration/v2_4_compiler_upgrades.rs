@@ -117,8 +117,7 @@ mod self_binding {
             "for self in lot.objects() { temp[0] = 1; }",
             "if let Some(self) = globals::find_companion() { temp[0] = 1; }",
             "let Some(self) = globals::find_companion() else { return true; };",
-            "const self = if temp[1] == 0 { 7 } else { 9 }; temp[2] = self;",
-            "const (self, b) = if temp[1] == 0 { (7, 8) } else { (9, 10) }; temp[2] = b;",
+            "const self = 7; temp[2] = self;",
         ] {
             expect_err(&format!("{GLOBALS}\n{}", obj("", "", "", body)), NEEDLE);
         }

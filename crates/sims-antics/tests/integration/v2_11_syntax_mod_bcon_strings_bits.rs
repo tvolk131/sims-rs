@@ -808,7 +808,7 @@ object "Synth Bank Base" {
     #[bhav(id = 4096)]
     fn f(&mut self, x: i16) {
         let mut a: i16 = 0;
-        const bank = if x == 0 { local } else { temp };
+        const bank = temp;
         bank[0] = 1;
         temp[1] = a;
     }

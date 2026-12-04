@@ -69,8 +69,7 @@ impl FileLinter<'_> {
     /// names. Such a label builds nothing (#532), so dropping it from a loop changes no byte.
     /// v2 has no unlabelled block statement: an unused block label goes with its braces. The
     /// help proposes that only when the block declares nothing whose scope it ends and the
-    /// unwrapped file builds the same bytes ([`unwrap_proofs`]; a block `const` before it
-    /// specializes the block as one statement).
+    /// unwrapped file builds the same bytes ([`unwrap_proofs`]).
     pub(super) fn unused_label(&mut self, s: &V2Stmt) {
         let (label, body, keyword): (&str, &[V2Stmt], Option<Span>) = match s {
             V2Stmt::Block { label, body, .. } => (label, body, None),

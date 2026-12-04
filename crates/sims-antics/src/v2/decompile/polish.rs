@@ -799,23 +799,23 @@ impl Model {
             }
             text = apply_rewrites(&text, &kept);
         }
-        // Structurally isomorphic multi-line `if`/`else if`/`else` and `match` arms differing
-        // only in compile-time constants -> `const` branch specialization + one unified body,
-        // outermost first, byte-verified. Only confirmed standalone failing singletons (keyed by
+        // Structurally isomorphic `if`/`else if`/`else` and `match` arms differing only in one
+        // compile-time operand of their first statement -> that statement with an inline
+        // `if` / `match` operand + the shared body once, outermost first, byte-verified. Only confirmed standalone failing singletons (keyed by
         // enclosing scope + per-scope occurrence + snippet) are recorded in `const_refused`,
         // so budget-deferred candidates and combination failures can still compete on a later pass.
         let mut const_refused = BTreeSet::new();
-        for _ in 0..CONST_BRANCH_PASSES {
-            let folds = const_branch_spellings(&text, &const_refused);
+        for _ in 0..INLINE_SELECTOR_PASSES {
+            let folds = inline_selector_spellings(&text, &const_refused);
             if folds.is_empty() {
                 break;
             }
             let base = text.clone();
-            let ok = |f: &[ConstBranchCandidate]| {
+            let ok = |f: &[InlineSelectorCandidate]| {
                 let rws: Vec<Rewrite> = f.iter().map(|c| c.rewrite.clone()).collect();
                 same(&apply_rewrites(&base, &rws))
             };
-            let (kept, rejected) = keep_joint_tracked(&folds, &ok, POLISH_CONST_BRANCH_BUILDS);
+            let (kept, rejected) = keep_joint_tracked(&folds, &ok, POLISH_INLINE_SELECTOR_BUILDS);
             let mut added_refused = false;
             for r in &rejected {
                 if const_refused.insert(r.key.clone()) {
@@ -829,8 +829,8 @@ impl Model {
             text = apply_rewrites(&text, &kept_rewrites);
         }
         // Phase 1 byte-identical zero-`temp` passes (active in both strict and behavioral modes):
-        // runs after `guard_chain_spellings`, `match_spellings`, and `const_branch_spellings` so
-        // guard chains are already collapsed and unified `const ARM = ...` / `match` arms fold too.
+        // runs after `guard_chain_spellings`, `match_spellings`, and `inline_selector_spellings` so
+        // guard chains are already collapsed and unified inline operands / `match` arms fold too.
         text = self.polish_zero_temp(text, recompiled);
         let grouped = group_imports(&text);
         if grouped != text && same(&grouped) {

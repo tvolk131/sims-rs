@@ -129,17 +129,17 @@ pub(super) fn loop_allows(text: String) -> String {
 /// another chain's arms.
 pub(super) const MATCH_SPELLING_PASSES: usize = 3;
 
-/// The most `const` branch-specialization anti-unification passes [`Model::polish`] takes:
-/// outermost qualifying `if`/`match` first, then nested ones inside accepted or refused arms.
-pub(super) const CONST_BRANCH_PASSES: usize = 3;
+/// The most inline-selector anti-unification passes [`Model::polish`] takes: outermost
+/// qualifying `if`/`match` first, then nested ones inside accepted or refused arms.
+pub(super) const INLINE_SELECTOR_PASSES: usize = 3;
 
-/// The most builds [`Model::polish`] may take per pass to verify `const` branch-specialization
-/// rewrites ([`const_branch_spellings`]).
-pub(super) const POLISH_CONST_BRANCH_BUILDS: usize = 24;
+/// The most builds [`Model::polish`] may take per pass to verify inline-selector rewrites
+/// ([`inline_selector_spellings`]).
+pub(super) const POLISH_INLINE_SELECTOR_BUILDS: usize = 24;
 
-/// Maximum number of distinct `const` bindings a single [`const_branch_spellings`] rewrite may
-/// introduce (correlated tuple arity cap for readability).
-pub(super) const MAX_CONST_BRANCH_HOLES: usize = 6;
+/// Most distinct holes the anti-unification behind [`inline_selector_spellings`] tracks (a
+/// rewrite takes exactly one).
+pub(super) const MAX_ANTI_UNIFY_HOLES: usize = 6;
 
 /// The most builds [`Model::polish`] may take to find the `if let` / `let .. else`
 /// statements it can write with the same bytes ([`if_let_spellings`]): one statement per

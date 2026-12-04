@@ -299,7 +299,7 @@ fn for_else_keeps_the_last_result_for_its_exhaustion_block() {
     assert_eq!(ls[found - 1], "}", "directly after the iterator:\n{body}");
 }
 
-/// A const binding yields compile-time operands only: no variables, no `stack_obj`, and its names
+/// A block const takes a compile-time operand only: no variable, no `stack_obj`, and its name
 /// cannot be assigned or borrowed.
 #[test]
 fn const_bindings_yield_only_stable_operands() {
@@ -308,7 +308,7 @@ fn const_bindings_yield_only_stable_operands() {
         &obj(r#"    #[bhav]
     fn a(&mut self) {
         let y = temp[0];
-        const X = if temp[1] == 1 { y } else { y };
+        const X = y;
         temp[2] = X;
     }"#),
         "'y' is a variable",
@@ -317,58 +317,42 @@ fn const_bindings_yield_only_stable_operands() {
         "yield_stack_obj.antics",
         &obj(r#"    #[bhav]
     fn a(&mut self) {
-        const X = if temp[1] == 1 { stack_obj } else { 0 };
+        const X = stack_obj;
         temp[2] = X;
     }"#),
-        "cannot yield 'stack_obj'",
+        "stack_obj",
     );
     expect_err(
         "write_through.antics",
         &obj(r#"    #[bhav]
     fn a(&mut self) {
-        const X = if temp[1] == 1 { 1 } else { 2 };
+        const X = 1;
         X = 9;
         temp[2] = X;
     }"#),
-        "'X' is bound by a const binding",
+        "'X' is a 'const', so it cannot be assigned",
     );
 }
 
-/// A const binding's region is copied into each arm, so it cannot define a raw label, and in a
-/// tree that formats text it cannot declare a variable (each copy would take its own word).
+/// Since v2.36 a block const copies nothing (it substitutes one value into the statements
+/// after it), so its region may define a raw label, declare raw locals, branch to numbered
+/// nodes, or declare a variable in a tree that formats text.
 #[test]
-fn const_regions_reject_layout_sensitive_code() {
-    expect_err(
-        "region_label.antics",
-        &obj(r#"    #[bhav]
-    fn a(&mut self) {
-        const X = if temp[1] == 1 { 1 } else { 2 };
-        raw { @done: temp[1] := 9; }
-        temp[0] = X;
-    }"#),
-        "defines a label",
-    );
-    expect_err(
-        "region_text.antics",
-        &obj(r#"    #[bhav]
-    fn a(&mut self) {
-        const X = if temp[1] == 1 { 10 } else { 20 };
-        let y = X;
-        temp[2] = y;
-        Dialog::ok(NOTES[0], NOTES[1]).show();
-    }"#),
-        "'y' is declared in a const binding's region",
-    );
-    // Without text the copies are independent locals, as before.
-    expand(
-        "region_plain.antics",
-        &obj(r#"    #[bhav]
-    fn a(&mut self) {
-        const X = if temp[1] == 1 { 10 } else { 20 };
-        let y = X;
-        temp[2] = y;
-    }"#),
-    );
+fn const_regions_copy_nothing_so_layout_sensitive_code_is_kept() {
+    for region in [
+        "raw { @done: temp[1] := 9; }",
+        "raw { let x = 4; temp[1] := x; }",
+        "raw { random(temp[2], 2) -> true: 2, false: 2; }",
+        "let y = X;\n        temp[2] = y;\n        Dialog::ok(NOTES[0], NOTES[1]).show();",
+    ] {
+        let air = expand(
+            "region_kept.antics",
+            &obj(&format!(
+                "    #[bhav]\n    fn a(&mut self) {{\n        const X: i16 = 10;\n        {region}\n        temp[0] = X;\n    }}"
+            )),
+        );
+        assert_eq!(tree(&air, "a").matches("temp[0] := 10;").count(), 1, "{air}");
+    }
 }
 
 /// Raw const substitution leaves `.air` words (such as the `part` mode) and branch targets on a
@@ -606,17 +590,16 @@ fn bool_helpers_with_defers_branch_on_a_saved_flag() {
     assert!(cleanup < test, "{body}");
 }
 
-/// Const regions: a field read through a capitalized local is a variable read, a yielded name
-/// passed to a call is a read (not a write), and raw blocks that declare locals or branch to
-/// numbered nodes cannot be copied into each arm.
+/// Const regions: a field read through a capitalized local is a variable read, and a yielded
+/// name passed to a call is a read (not a write).
 #[test]
-fn const_regions_tell_reads_from_writes_and_reject_uncopyable_raw() {
+fn const_regions_tell_reads_from_writes() {
     expect_err(
         "region_field.antics",
         &obj(r#"    #[bhav]
     fn a(&mut self) {
         let X = self.id;
-        const C = if temp[0] == 0 { X.graphic } else { 0 };
+        const C = X.graphic;
         self.graphic = 42;
         temp[1] = C;
     }"#),
@@ -628,62 +611,12 @@ fn const_regions_tell_reads_from_writes_and_reject_uncopyable_raw() {
     fn f(a: i16) -> i16 { return a; }
     #[bhav]
     fn a(&mut self) {
-        const C = if temp[0] == 0 { K } else { 9 };
+        const C = K;
         temp[1] = f(K);
         temp[2] = C;
     }"#),
     );
-    assert_eq!(tree(&air, "a").matches("temp[1] := 7;").count(), 2, "{air}");
-    for (name, raw, why) in [
-        (
-            "region_decl",
-            "raw { let x = 4; temp[1] := x; }",
-            "declares a local",
-        ),
-        (
-            "region_branch",
-            "raw { random(temp[2], 2) -> true: 2, false: 2; }",
-            "numbered node",
-        ),
-    ] {
-        expect_err(
-            name,
-            &obj(&format!(
-                "    #[bhav]\n    fn a(&mut self) {{\n        const C = if temp[0] == 0 {{ 7 }} else {{ 9 }};\n        {raw}\n        temp[3] = C;\n    }}"
-            )),
-            why,
-        );
-    }
-}
-
-/// A tree formats text when a raw block runs a text primitive in any spelling (`action_string
-/// (..)` with a space, raw `op 50`) or an inlined helper's copy does; then a local declared in a
-/// const region (one frame word per arm) is an error.
-#[test]
-fn text_formatting_is_found_by_parse_not_spelling() {
-    for (name, extra) in [
-        ("text_spaced", "raw { action_string (301, 1); }"),
-        ("text_op", "raw { op 50 (45, 1, 0, 0, 1, 0, 0, 0); }"),
-    ] {
-        expect_err(
-            name,
-            &obj(&format!(
-                "    #[bhav]\n    fn a(&mut self) {{\n        const C = if temp[0] == 0 {{ 7 }} else {{ 9 }};\n        let a = C;\n        temp[1] = a;\n        {extra}\n    }}"
-            )),
-            "formats text",
-        );
-    }
-    expect_err(
-        "text_inline.antics",
-        &obj(r#"    fn f() -> i16 { let x = 5; return x; }
-    #[bhav]
-    fn a(&mut self) {
-        const C = if temp[0] == 0 { 7 } else { 9 };
-        temp[1] = f() + C;
-        action_label(301, 1);
-    }"#),
-        "'x' is declared in a const binding's region",
-    );
+    assert_eq!(tree(&air, "a").matches("temp[2] := 7;").count(), 1, "{air}");
 }
 
 /// Raw constants follow the tokens: a commented `let K` declares nothing, and an `.air` mode word
@@ -1266,8 +1199,8 @@ fn raw_constants_belong_to_one_block() {
         r#"    #[bhav(id = 4300)]
     fn a(&mut self) {
         raw { const K = literal(SEED); }
-        const C = if temp[0] == 0 { 7 } else { 9 };
-        let x = C;
+        let c = if temp[0] == 0 { 7 } else { 9 };
+        let x = c;
         temp[1] = x;
         raw { temp[2] := 3; }
     }"#,

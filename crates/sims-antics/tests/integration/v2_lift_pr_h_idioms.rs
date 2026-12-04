@@ -150,28 +150,36 @@ fn builtin_locals_are_pinned_with_slot() {
 }
 
 #[test]
-fn a_tail_if_with_literal_only_differences_is_a_const_binding() {
+fn a_tail_if_with_literal_only_differences_is_one_assignment_or_branches() {
+    // One differing operand: the `if` becomes the assignment's value.
+    let (lifted, _) = lift(
+        r#"object "Fable Scale" {
+    guid: 0x7E00_0122;
+    #[bhav(id = 4300, locals = 0)]
+    fn weigh(&mut self) {
+        temp[2] = 1;
+        if temp[0] > 3 { temp[1] = 5; } else { temp[1] = 6; }
+        temp[4] = 7;
+    }
+}"#,
+    );
+    has(&lifted, &["temp[1] = if temp[0] > 3 { 5 } else { 6 };", "temp[4] = 7;"]);
+    assert!(!lifted.contains("const"), "{lifted}");
+    // Two differing operands: no runtime `const` (Rust's `const` is compile-time only), so
+    // the branches stay.
     let (lifted, _) = lift(
         r#"object "Fable Scale" {
     guid: 0x7E00_0123;
     #[bhav(id = 4300, locals = 0)]
     fn weigh(&mut self) {
         temp[2] = 1;
-        const (LOW, HIGH) = if temp[0] > 3 { (5, 50) } else { (6, 60) };
-        temp[1] = LOW;
-        temp[3] = HIGH;
+        if temp[0] > 3 { temp[1] = 5; temp[3] = 50; } else { temp[1] = 6; temp[3] = 60; }
         temp[4] = 7;
     }
 }"#,
     );
-    has(
-        &lifted,
-        &[
-            "const (ARM_",
-            " = if temp[0] > 3 { (5, 50) } else { (6, 60) };",
-            "temp[4] = 7;",
-        ],
-    );
+    has(&lifted, &["temp[3] = 50;", "temp[3] = 60;", "temp[4] = 7;"]);
+    assert!(!lifted.contains("const"), "{lifted}");
     // An `if` whose arms differ in more than literals stays an `if`.
     let (lifted, _) = lift(
         r#"object "Fable Scale" {

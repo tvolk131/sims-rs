@@ -69,179 +69,81 @@ impl Parser {
         self.is_ident("const")
             && matches!(
                 (&self.peek_at(1).kind, &self.peek_at(2).kind),
-                (TokenKind::Ident(_), TokenKind::Assign) | (TokenKind::LParen, _)
+                (TokenKind::Ident(_), TokenKind::Assign | TokenKind::Colon)
+                    | (TokenKind::LParen, _)
             )
     }
 
-    /// `const NAME = <selector>;` / `const (A, B) = <selector>;`, where the selector is a
-    /// `match` or an `if` chain whose arms yield compile-time operands or leave the block (see
-    /// [`specialize`]).
+    /// `const NAME[: i16 | bool] = <compile-time operand>;` inside a block (see
+    /// [`specialize`]). A run-time `if` / `match` selector, which `.antics` before v2.36 took
+    /// here, is refused: as in Rust, a value chosen at run time is a `let`.
     fn parse_const_binding(&mut self) -> Result<ConstBinding> {
         let span = self.bump().span; // 'const'
-        let (names, tuple) = if self.eat(&TokenKind::LParen) {
-            let mut names = Vec::new();
-            loop {
-                let (n, s) = self.expect_ident("bound name")?;
-                reject_world_binding(&n, s)?;
-                names.push((s, n));
-                if !self.eat(&TokenKind::Comma) {
-                    break;
-                }
-                if self.peek().kind == TokenKind::RParen {
-                    break;
-                }
-            }
-            self.expect(&TokenKind::RParen, "')'")?;
-            if names.len() < 2 {
+        if self.peek().kind == TokenKind::LParen {
+            return Err(Error::at(
+                span,
+                "a 'const' binds one name to a compile-time constant; a tuple of values chosen at run time is a 'let' per value (or write the branches out)",
+            ));
+        }
+        let (n, s) = self.expect_ident("constant name")?;
+        reject_world_binding(&n, s)?;
+        let ty = if self.eat(&TokenKind::Colon) {
+            let (ty, ty_span) = self.expect_ident("constant type ('i16' or 'bool')")?;
+            if !matches!(ty.as_str(), "i16" | "bool") {
                 return Err(Error::at(
-                    span,
-                    "a tuple const binding names at least two values",
+                    ty_span,
+                    format!("a 'const' inside a block is an 'i16' or a 'bool', not '{ty}'"),
                 ));
             }
-            (names, true)
+            Some(ty)
         } else {
-            let (n, s) = self.expect_ident("bound name")?;
-            reject_world_binding(&n, s)?;
-            (vec![(s, n)], false)
+            None
         };
         self.expect(&TokenKind::Assign, "'='")?;
         let sel_span = self.span();
-        let selector = if self.eat_ident("match") {
-            self.parse_binding_match(sel_span)?
-        } else if self.eat_ident("if") {
-            self.parse_binding_if(sel_span)?
-        } else {
+        if self.is_ident("if") || self.is_ident("match") {
             return Err(Error::at(
                 sel_span,
-                "a const binding inside a block chooses its value with 'match' or 'if' (a plain constant belongs at object or file scope)",
+                format!(
+                    "a 'const' takes a compile-time constant, not a value chosen at run time; \
+                     write 'let {n} = ..' (or the branches out)"
+                ),
             ));
-        };
+        }
+        let value = self.parse_expr()?;
         self.expect(&TokenKind::Semicolon, "';'")?;
+        match (ty.as_deref(), &value) {
+            (Some("i16"), V2Expr::Bool(..)) => {
+                return Err(Error::at(
+                    value.span(),
+                    format!("const '{n}' declared as i16 cannot have a bool value"),
+                ));
+            }
+            (Some("bool"), V2Expr::Int(..) | V2Expr::Unary { .. }) => {
+                return Err(Error::at(
+                    value.span(),
+                    format!("const '{n}' declared as bool cannot have an integer value"),
+                ));
+            }
+            _ => {}
+        }
         let binding = ConstBinding {
             span,
-            names,
-            tuple,
-            selector,
+            name: (s, n),
+            value,
         };
-        // Names are substituted where they are used, so a yielded name must mean the same
-        // value there as at the test: a variable could have changed in between.
+        // The value is substituted where the name is used, so a name it reads must mean the
+        // same value there: a variable could have changed in between.
         if let Some((yspan, n)) = specialize::yielded_idents_at(&binding)
             .into_iter()
             .find(|(_, n)| self.bound_vars.contains(n))
         {
             return Err(Error::at(
                 yspan,
-                format!(
-                    "a const binding yields compile-time operands, and '{n}' is a variable; \
-                     use a 'let' with 'match' or 'if' for a run-time value"
-                ),
+                format!("a 'const' takes a compile-time constant, and '{n}' is a variable; use a 'let'"),
             ));
         }
         Ok(binding)
-    }
-
-    fn parse_binding_match(&mut self, span: Span) -> Result<Selector> {
-        self.enter_nesting(span)?;
-        let res = (|| {
-            let scrutinee = self.parse_expr()?;
-            let open_span = self.expect(&TokenKind::LBrace, "'{'")?;
-            let mut arms = Vec::new();
-            loop {
-                if self.eat(&TokenKind::RBrace) {
-                    break;
-                }
-                if self.peek().kind == TokenKind::Eof {
-                    return Err(Error::at(open_span, "unterminated 'match { ... }' block"));
-                }
-                let arm_span = self.span();
-                let pattern = self.parse_match_pattern()?;
-                self.expect(&TokenKind::FatArrow, "'=>'")?;
-                let arm = self.parse_binding_arm(true)?;
-                arms.push((arm_span, pattern, arm));
-                if !self.eat(&TokenKind::Comma) {
-                    self.expect(&TokenKind::RBrace, "',' or '}'")?;
-                    break;
-                }
-            }
-            if arms.is_empty() {
-                return Err(Error::at(span, "'match' must have at least one arm"));
-            }
-            Ok(Selector::Match {
-                span,
-                scrutinee,
-                arms,
-            })
-        })();
-        self.leave_nesting();
-        res
-    }
-
-    fn parse_binding_if(&mut self, span: Span) -> Result<Selector> {
-        self.enter_nesting(span)?;
-        let res = (|| {
-            let mut arms = Vec::new();
-            let mut arm_span = span;
-            loop {
-                let cond = self.parse_expr()?;
-                let arm = self.parse_binding_arm(false)?;
-                arms.push((arm_span, cond, arm));
-                if !self.eat_ident("else") {
-                    return Err(Error::at(
-                        span,
-                        "a const binding 'if' needs an 'else' (every path binds the names or leaves the block)",
-                    ));
-                }
-                if self.is_ident("if") {
-                    arm_span = self.bump().span;
-                    continue;
-                }
-                let else_arm = self.parse_binding_arm(false)?;
-                return Ok(Selector::If {
-                    arms,
-                    else_arm: Box::new(else_arm),
-                });
-            }
-        })();
-        self.leave_nesting();
-        res
-    }
-
-    /// One arm of a binding: a value or tuple (`v`, `(a, b)`; braced as `{ v }` in an `if`),
-    /// `break` / `continue` / `return ..` (in a `match`), or a block that leaves (`{ ..; return
-    /// false; }`).
-    fn parse_binding_arm(&mut self, in_match: bool) -> Result<Arm> {
-        let span = self.span();
-        if self.peek().kind == TokenKind::LBrace {
-            // `{ value }` or a block of statements.
-            let (saved_pos, saved_depth, saved_tails, saved_arm_tails) =
-                (self.pos, self.depth, self.tails.len(), self.arm_tails.len());
-            self.bump();
-            let starts_stmt = matches!(
-                &self.peek().kind,
-                TokenKind::Ident(k) if matches!(k.as_str(), "break" | "continue" | "return" | "let" | "if" | "match" | "while" | "loop" | "for" | "repeat" | "with" | "defer" | "animate")
-            ) || matches!(
-                self.peek().kind,
-                TokenKind::RawBlock(_) | TokenKind::Label(_)
-            );
-            if !starts_stmt
-                && let Ok(value) = self.parse_expr()
-                && self.eat(&TokenKind::RBrace)
-            {
-                return Ok(values_arm(span, value));
-            }
-            self.pos = saved_pos;
-            self.depth = saved_depth;
-            self.tails.truncate(saved_tails);
-            self.arm_tails.truncate(saved_arm_tails);
-            return Ok(Arm::Diverge(self.parse_block()?));
-        }
-        if !in_match {
-            return Err(Error::at(span, "expected '{' after the condition"));
-        }
-        if let Some(stmt) = self.parse_bare_exit()? {
-            return Ok(Arm::Diverge(vec![stmt]));
-        }
-        Ok(values_arm(span, self.parse_expr()?))
     }
 
     pub(super) fn parse_stmt(&mut self) -> Result<V2Stmt> {
@@ -254,7 +156,7 @@ impl Parser {
         if self.at_const_binding() {
             return Err(Error::at(
                 span,
-                "a const binding must be a statement of a '{ ... }' block (its region is the statements after it)",
+                "a 'const' must be a statement of a '{ ... }' block (it names a value for the statements after it)",
             ));
         }
         if self.peek().kind == TokenKind::HashBracket {

@@ -48,7 +48,7 @@ mod builtins;
 mod cache;
 mod chains;
 mod compile;
-mod const_branch;
+mod inline_selector;
 mod effects;
 mod emit;
 mod exprs;
@@ -83,7 +83,6 @@ mod walk;
 
 use branch_units::{
     BranchConstKind, BranchSymbols, BranchUnit, BranchUnitKind, branch_line_units,
-    is_bare_exit_stmt, is_diverging_branch_body,
 };
 use builtins::{
     BEHAVIORAL_HEADER, assign_op_of, builtin_local, call_params, compare_op_of, create_mode_name,
@@ -94,10 +93,10 @@ use cache::{
     CachedCompileState, RecompiledBehMeta, RecompiledFile, StringTexts, TreeCheckCache,
     update_live_context_for_dirty_bhavs,
 };
-use const_branch::{ConstBranchCandidate, const_branch_spellings};
+use inline_selector::{InlineSelectorCandidate, inline_selector_spellings};
 use effects::{analyze_emitted_tree, emitted_body_always_returns, trailing_return_droppable};
 use emit::{
-    Generated, LOCALS_SHORT, Out, StmtRange, dedent, hex_u32, is_call_text, ladder_tokens,
+    Generated, LOCALS_SHORT, Out, StmtRange, dedent, hex_u32, is_call_text,
     lifecycle_header, no_compile, single_return, steps_stack_obj, v2_string_literal,
     without_locals, write_frame_allow, write_raw_block,
 };
@@ -140,8 +139,8 @@ use rewrites::{
     raw_builtin_spellings, raw_local_line, token_end, tree_id_before, unique_rewrites,
 };
 use spelling::{
-    BEHAVIORAL_ZERO_TEMP_BUILDS, CONST_BRANCH_PASSES, LintCounts, MATCH_SPELLING_PASSES,
-    MAX_CONST_BRANCH_HOLES, NEGATION_BUILDS, POLISH_CELL_BUILDS, POLISH_CONST_BRANCH_BUILDS,
+    BEHAVIORAL_ZERO_TEMP_BUILDS, INLINE_SELECTOR_PASSES, LintCounts, MATCH_SPELLING_PASSES,
+    MAX_ANTI_UNIFY_HOLES, NEGATION_BUILDS, POLISH_CELL_BUILDS, POLISH_INLINE_SELECTOR_BUILDS,
     POLISH_DISCARD_BUILDS, POLISH_ELSE_IF_BUILDS, POLISH_FINAL_GATED_BUILDS, POLISH_FRAME_BUILDS,
     POLISH_IF_LET_BUILDS, POLISH_IF_LET_CENSUS_BUILDS, POLISH_IF_LET_SHORT_BUILDS,
     POLISH_LAYOUT_BUILDS, POLISH_NAME_BUILDS, POLISH_RANDOM_BUILDS, POLISH_RANGE_LOOP_BUILDS,
