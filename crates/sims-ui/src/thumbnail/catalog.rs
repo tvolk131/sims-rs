@@ -126,6 +126,23 @@ impl Thumbnails {
             .is_some_and(Option::is_some)
     }
 
+    /// Whether `guid`'s definition was read for its dialog pictures
+    /// ([`Thumbnails::read_dialog_preview`]), so
+    /// [`Thumbnails::dialog_preview`]'s None means the fit took a zoom that
+    /// draws nothing rather than that there is no preview.
+    pub fn has_dialog_preview(&self, guid: u32) -> bool {
+        self.dialog_previews.get(&guid).is_some_and(Option::is_some)
+    }
+
+    /// The picture of `guid` with its definition's preview graphic
+    /// (`0x457569`) that `0x4e52e4` draws into a `slot_width` by
+    /// `slot_height` slot: `0x4384c8`'s fit with no forced zoom, as
+    /// [`Thumbnails::balloon_picture`] takes it with `None`.
+    pub fn dialog_preview(&self, guid: u32, slot_width: i32, slot_height: i32) -> Option<&Image> {
+        let zooms = self.dialog_previews.get(&guid)?.as_ref()?;
+        fitted(zooms, None, slot_width, slot_height)
+    }
+
     /// `guid`'s item, if it was read and there is one.
     pub fn item(&self, guid: u32) -> Option<&Item> {
         self.items.get(&guid)?.as_ref()

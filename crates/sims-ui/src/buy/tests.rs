@@ -216,6 +216,79 @@ fn a_sell_popups_empty_preview_stays_blank_and_only_no_preview_falls_back() {
 }
 
 #[test]
+fn a_sell_popup_draws_the_preview_graphic_and_graphic_0_only_without_it() {
+    // 0x50cd37 → 0x4e52e4 draws the definition's preview graphic
+    // (0x457569) with 0x4384c8's fit of the 168 by 100 rect: zooms 3, 2,
+    // 1, the first leaving 3 pixels each side.
+    use crate::thumbnail::Rendered;
+    let info = SellInfo {
+        guid: 0x1234,
+        name: "Item".into(),
+        refund: 120,
+        can_delete: true,
+        is_build_object: false,
+    };
+    let prompt = layout_dispose_popup([800, 600], &SellLabels::default(), &info);
+    let art = Art::default();
+    let solid = |w: u32, h: u32, rgb: [u8; 3]| {
+        Rendered::Picture(sims_formats::bitmap::Image {
+            width: w,
+            height: h,
+            rgba: [rgb[0], rgb[1], rgb[2], 255].repeat((w * h) as usize),
+        })
+    };
+    let mut thumbs = Thumbnails::default();
+    thumbs.insert(
+        0x1234,
+        Some(crate::thumbnail::Item {
+            thumbnail: Some(sims_formats::bitmap::Image {
+                width: 20,
+                height: 20,
+                rgba: [250, 10, 10, 255].repeat(400),
+            }),
+        }),
+    );
+    let draw = |thumbs: &Thumbnails, x: i32, y: i32| {
+        let mut frame = Frame::new(800, 600, [0, 0, 0]);
+        draw_dispose_popup(&mut frame, &art, thumbs, &prompt, 0);
+        frame.pixel(prompt.rect.x + x, prompt.rect.y + y)
+    };
+    let centre = |thumbs: &Thumbnails| draw(thumbs, 84, 50);
+    // Graphic 0 alone: its fit, the host having read nothing else.
+    thumbs.insert_balloon(
+        0x1234,
+        Some([
+            solid(10, 10, [10, 250, 10]),
+            solid(20, 20, [10, 250, 10]),
+            solid(30, 30, [10, 250, 10]),
+        ]),
+    );
+    assert_eq!(centre(&thumbs), Some([10, 250, 10]));
+    // The preview graphic wins once read. Zoom 3 (170 wide) leaves no
+    // margin and zoom 2 (160 by 90) leaves 4 and 5, so zoom 2 is drawn,
+    // centred: its left edge at (168 - 160) / 2 = 4.
+    thumbs.insert_dialog_preview(
+        0x1234,
+        Some([
+            solid(40, 40, [9, 9, 250]),
+            solid(160, 90, [10, 10, 200]),
+            solid(170, 90, [10, 10, 150]),
+        ]),
+    );
+    assert_eq!(centre(&thumbs), Some([10, 10, 200]));
+    assert_eq!(draw(&thumbs, 4, 5), Some([10, 10, 200]));
+    assert_ne!(draw(&thumbs, 3, 50), Some([10, 10, 200]));
+    // A preview graphic whose fit takes an empty zoom leaves the preview
+    // blank, graphic 0 or not: zoom 3 is empty and fits, so zoom 1's
+    // picture is not drawn either, and the slot shows the window behind.
+    thumbs.insert_dialog_preview(
+        0x1234,
+        Some([solid(40, 40, [9, 9, 250]), Rendered::Empty, Rendered::Empty]),
+    );
+    assert_eq!(centre(&thumbs), Some([20, 32, 92]));
+}
+
+#[test]
 fn the_popup_writes_its_price_as_money() {
     assert_eq!(card_header("Item", 80), "Item    $80");
     assert_eq!(card_header("Item B", 6_500), "Item B    $6,500");

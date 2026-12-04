@@ -414,3 +414,85 @@ fn buy_and_build_hover_popups_render_native_popup_info_tiles_chrome() {
         let _ = std::fs::write(dir.join("build_popup_800x600.png"), bframe.png());
     }
 }
+
+#[test]
+fn a_sell_popup_draws_each_installed_objects_preview_graphic() {
+    // 0x50cd37 → 0x4e52e4 draws the held object's definition with its
+    // preview graphic (0x457569, OBJD word 75). Where that word is not 0,
+    // the popup's picture is the preview graphic's, not graphic 0's.
+    let Some(root) = common::install_root() else {
+        eprintln!("skipping: set SIMS_INSTALL to draw the sell popup's preview");
+        return;
+    };
+    let install = Install::detect(&root).unwrap();
+    let index = Index::build(&install).unwrap();
+    let catalog = Catalog::build(&index).unwrap();
+    // Every non-person definition the catalog resolves whose word 75 is
+    // not 0.
+    let mut previewed = Vec::new();
+    for (&guid, &at) in &catalog.by_guid {
+        let object = &catalog.objects[at];
+        if object.kind == 2 {
+            continue;
+        }
+        let Some(resource) = index.resources.get(object.resource) else {
+            continue;
+        };
+        let Ok(iff) = resource
+            .read()
+            .map_err(|_| ())
+            .and_then(|bytes| sims_formats::iff::Iff::parse(bytes).map_err(|_| ()))
+        else {
+            continue;
+        };
+        let Some(definition) = iff.get(b"OBJD", object.chunk).map(|c| iff.data(c)) else {
+            continue;
+        };
+        let word = definition
+            .get(0x96..0x98)
+            .map_or(0, |b| i16::from_le_bytes([b[0], b[1]]));
+        if word != 0 {
+            previewed.push(guid);
+        }
+    }
+    eprintln!("{} definitions have a preview graphic", previewed.len());
+    assert!(!previewed.is_empty());
+    let art = Art::default();
+    let draw = |thumbs: &Thumbnails, guid: u32| {
+        let info = buy::SellInfo {
+            guid,
+            name: String::new(),
+            refund: 0,
+            can_delete: true,
+            is_build_object: false,
+        };
+        let prompt = buy::layout_dispose_popup([800, 600], &SellLabels::default(), &info);
+        let mut frame = Frame::new(800, 600, [0, 0, 0]);
+        buy::draw_dispose_popup(&mut frame, &art, thumbs, &prompt, 0);
+        frame
+    };
+    let mut differs = 0;
+    for &guid in &previewed {
+        let mut both = Thumbnails::default();
+        let mut zero = Thumbnails::default();
+        let mut preview = Thumbnails::default();
+        if both.read_balloon(&index, &catalog, guid).is_err()
+            || both.read_dialog_preview(&index, &catalog, guid).is_err()
+        {
+            continue;
+        }
+        zero.read_balloon(&index, &catalog, guid).unwrap();
+        preview.read_dialog_preview(&index, &catalog, guid).unwrap();
+        assert!(both.has_dialog_preview(guid), "{guid:#010x}");
+        let drawn = draw(&both, guid);
+        assert!(
+            drawn == draw(&preview, guid),
+            "{guid:#010x}: the popup draws the preview graphic"
+        );
+        if drawn != draw(&zero, guid) {
+            differs += 1;
+        }
+    }
+    eprintln!("{differs} of them draw differently from graphic 0");
+    assert!(differs > 0);
+}
