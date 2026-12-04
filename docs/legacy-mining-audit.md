@@ -20,6 +20,10 @@ address beside it still finds the code. This refresh:
 
 Rows it does not touch keep their `36fdb157` anchors.
 
+**Refreshed again at `17a3cf854`** (roadmap Batch 59) for #743 and #745–#755. The items
+those PRs closed or advanced cite their ADRs. `sims-render` now has nothing left to mine;
+deleting it is left to its own PR.
+
 ## Method
 
 For every top-level module of every crate, the knowledge it holds was checked against the
@@ -60,11 +64,11 @@ knowledge.
 | sims-fixtures | 6.8k | **removed** | 0 | [sims-fixtures](#sims-fixtures--removed) |
 | sims-formats (leftovers) | 2.1k | **removed** | 0 | [sims-formats](#sims-formats-leftovers--removed) |
 | sims-runtime | 129k | **removed** | 0 | [sims-runtime](#sims-runtime--removed) |
-| sims-app | 88k | stays | 5 | [sims-app](#sims-app--stays) |
-| sims-content | 98k | stays | 13 (7 ported, 2 partly) | [sims-content](#sims-content--stays) |
-| sims-render | 55k | stays | 5 (2 ported, 2 partly) | [sims-render](#sims-render--stays) |
+| sims-app | 88k | stays | 5 (3 closed: 1, 2 and 5, with three small residuals; open: 3, 4) | [sims-app](#sims-app--stays) |
+| sims-content | 98k | stays | 13 (10 ported or closed, 1 partly: 8; open: 12, 13) | [sims-content](#sims-content--stays) |
+| sims-render | 55k | **nothing left to mine** (kept until its own deletion PR) | 0 (all 5 ported or closed) | [sims-render](#sims-render--nothing-left-to-mine) |
 | sims-vm | 100k | stays | 2 (6 ported) | [sims-vm](#sims-vm--stays) |
-| sims-sim | 187k | stays | 20 entries: 6 open (4, 9, 14, 15, 16, 18); 14 ported, closed or verified, some with residuals | [sims-sim](#sims-sim--stays) |
+| sims-sim | 187k | stays | 20 entries: 2 open (4, 9: done in `sims-vm`, callers open); 18 ported, closed or verified, some with residuals | [sims-sim](#sims-sim--stays) |
 
 Citations of the removed crates are written `legacy-final:crates/<crate>/...`. The tag
 predates the move under `legacy/`, so a path `legacy/crates/<crate>/<path>` in today's tree
@@ -87,38 +91,38 @@ cited reason.
 2. ~~Absorb the comparator skeleton from `fixture_replay.rs`, or record its invariants in an ADR.~~ The invariants and the `first_difference` contract are recorded in the [ADR](decisions/20261125-vm-test-binary-travel-cache-tick-fuzzer-retire-sims-runtime.md), citing `legacy-final:crates/sims-runtime/src/fixture_replay.rs`.
 
 **sims-app**
-1. Tutorial highlight marker (`0x5de13f`, `TutHigh.bmp`, placed at `y = ty − 53`) [also sims-content #10].
-2. ~~Non-modal, anchored and large dialogs: dismiss box, hidden title for the tutorial controller, 1.2 aspect ratio, `BMP_` 5000–5024 picture icons.~~ Ported (#484): `sims_ui::dialog::Presentation` and the `MinimizeBox` dismiss box ([ADR](decisions/20261126-ui-buy-labels-family-export-dialog-presentation-currency.md)). Still open: the 40-second auto-answer timer (`widget_setting`), and the anchored placement is unverified against a capture.
+1. ~~Tutorial highlight marker (`0x5de13f`, `TutHigh.bmp`, placed at `y = ty − 53`) [also sims-content #10].~~ Closed: #516 ported it (`sims_ui::tutorial`, `sims-game`'s `TutorialMarker`; [ADR](decisions/20261127-ui-hud-parity-polish.md), Decision 4), and #754 re-read it piece by piece against 1.91 ([ADR](decisions/20261203-sims-app-port-verdicts-tutorial-marker-and-anchored-dialogs.md)). Two residuals for `sims-ui`/`sims-game`: the cell is a whole 167 ms (`0x5e9aef`), so `FRAME_US` should be `167_000`; and a visible marker moved to another control keeps its cell and timer (`0x5e9a83`), where `Game::place_tutorial_marker` restarts it.
+2. ~~Non-modal, anchored and large dialogs: dismiss box, hidden title for the tutorial controller, 1.2 aspect ratio, `BMP_` 5000–5024 picture icons.~~ Ported (#484): `sims_ui::dialog::Presentation` and the `MinimizeBox` dismiss box ([ADR](decisions/20261126-ui-buy-labels-family-export-dialog-presentation-currency.md)). The 40-second auto-answer timer was ported by #504 (`sims_ui::dialog_timer`, [ADR](decisions/20261126-non-modal-dialogs-catalog-text-coop-build-id.md)) and re-verified by #754 (`0x436c89`, 40000 ms; guard `0x436c76..0x436c84`). #754 also specifies the anchored dialog's anchor ([ADR](decisions/20261203-sims-app-port-verdicts-tutorial-marker-and-anchored-dialogs.md)): the tutorial icon's remembered rect (`0x4ff7fa`) or its window rect, with the dialog placed by mode 1 (`0x523d3e..0x523ee2`) at the anchor's corner in the quarter of the root it overlaps most, which is x = 799 − w, y = 1 at 800×600. Residual: the port's layout takes no anchor and places the dialog at 800 − w, 0.
 3. Tutorial lesson table, for the tutorial port.
 4. Magic Starter Kit collection: offers, package attributes, and the contents GUIDs.
-5. Downgrade or port the two remaining PORT verdicts: `owned_worker.rs` and `bin/inspector.rs`.
+5. ~~Downgrade or port the two remaining PORT verdicts: `owned_worker.rs` and `bin/inspector.rs`.~~ Settled by #754 ([ADR](decisions/20261203-sims-app-port-verdicts-tutorial-marker-and-anchored-dialogs.md)): both are SUPERSEDED in `docs/salvage-audit.md`, `owned_worker.rs` by `Game::advance`, `LotCache` and `autosave_worker`, and `bin/inspector.rs` by `sims-cli`, `sims-antics` and the viewers.
 
 **sims-content**
 1. ~~Buy eligibility from the real TTAB (`0x457cb0`).~~ Ported to `crates/sims-content/src/buy_catalog.rs` ([ADR](decisions/20261124-buy-catalog-famh-move-in-fuzzer-and-skn.md)).
 2. ~~Catalog-name fallback (`0x457d3b`, `*` + OBJD label).~~ Ported there too; the legacy CATS order and language fallback were wrong.
 3. ~~Buy category labels (STR# 150, 200–207 and 210; catalog-6 remap; column order).~~ Ported there too.
-4. ~~Built-in avatar materials (`0x5d41db`).~~ The diffuse colours were already ported (`sims_people::appearance::builtin_material_rgba`), as #670 verified ([ADR](decisions/20261202-render-and-content-191-parity-residuals.md)). Still open: the ambient colour that three built-in names give, which no shipped mesh names.
+4. ~~Built-in avatar materials (`0x5d41db`).~~ The diffuse colours were already ported (`sims_people::appearance::builtin_material_rgba`), as #670 verified ([ADR](decisions/20261202-render-and-content-191-parity-residuals.md)). The ambient was closed by #743 ([ADR](decisions/20261203-sims-people-materials-wiggle-and-skinning.md)): `builtin_material` carries the whole 0x50-byte record, and three names give an ambient unlike their diffuse. The person-model build resets every mesh material to white (`0x5a1a8f`), so a built-in colour never reaches a person's pixels. Residuals: `0x58a178`'s two early exits, which skip that reset, and the strict loader `Body::load`, which still reads a built-in name as a bitmap file.
 5. ~~Footstep floor material (`0x5890a8`) [also sims-sim #2].~~ Ported (#485): `crates/sims-vm/src/footsteps.rs`, with floor categories from `floors.iff` in `LotPrices` ([ADR](decisions/20261126-walk-animator-states-and-footsteps.md)).
 6. ~~Censor appearance (`<profile>-needs` in `adult.cmx.bcf`, person word 30) [also sims-render #1].~~ Ported (#486, [ADR](decisions/20261126-render-censor-held-order-walls-glide.md)): the boxes are the bindings of the skeleton's `-needs` appearance whose censor bits meet person word 30, all seven when it has bit 7 (`censor_mask`, `crates/sims-people/src/lot/parts.rs:215-217`).
 7. ~~Object graphic selection.~~ Closed. In the lot renderer, #670 picks the DGRP view by direction bitmask, takes `SPR#` before `SPR2` and reads the group interval as signed 16-bit words; a graphic out of range already drew nothing there. In the preview, #674 wraps to graphic 0 (`0x438954`) and takes `SPR#` first ([ADR](decisions/20261202-ui-preview-thumbnail-dialog-picture-parity.md)). See §3 item 7.
-8. ~~Notification text colours (`0x4ff31a`).~~ Already ported, as #670 verified. Still open: the sound kind (yellow on black, `0x4d3516`), which the port's tick refuses.
+8. ~~Notification text colours (`0x4ff31a`).~~ Already ported, as #670 verified. The sound kind (yellow on black, `0x4d3516`) is done in `sims-vm` by #751 ([ADR](decisions/20261203-sims-vm-go-here-and-floating-text-audit.md)): the tick plays its sound and emits `UiEffectEvent::Overhead`. Still open: `sims-ui`'s `Overhead::of` returns None from −20000 to −10001 and needs that third style [also sims-sim #9].
 9. ~~Numbered catalog open order (`Clothes.bcf` before `_17_Clothes.bcf`).~~ Closed by #670: `numbered_source` in `crates/sims-content/src/import_wardrobe.rs:899-912`.
-10. Tutorial highlight cell (low) [also sims-app #1].
-11. Skinning FPU control word (note).
+10. ~~Tutorial highlight cell (low) [also sims-app #1].~~ Closed with sims-app item 1 (#516, #754): bitmap 4980, three cells, sequence 0, 1, 2, 1. Residuals as there: the 167 ms cell and the kept phase.
+11. ~~Skinning FPU control word (note).~~ Closed by #753 ([ADR](decisions/20261203-sims-people-rel-portrait-fpu-and-render-zoom.md)): no `fldcw` sits in the skinning code; the game installs `0x007f` (`0x4fad5c`) and keeps it, so skinning is plain `f32`. The legacy `0x037f` is not what 1.91 runs.
 12. Resize deletion condition (`0x442866`, note).
 13. Re-express the `tests/frame_strings.rs` test.
 
 **sims-render**
 1. ~~Censor mosaic (`0x4ac301`: block sizes, strict depth, global-RNG jitter, 555/565/556 packing).~~ Ported (#486): `crates/sims-render/src/censor.rs`, its rectangle from the posed `-needs` censor boxes, its draws from a per-tick copy of the global RNG ([ADR](decisions/20261126-render-censor-held-order-walls-glide.md)).
-2. Smooth zoom and high-DPI design reference (`Camera::sprite_zoom`), or an ADR dropping it. Still open: the port has the three zooms and integer pixel doubling only (`crates/sims-game/src/app/window.rs:108-120`).
-3. Object-preview fitting edge rules. Mostly closed by #674 ([ADR](decisions/20261202-ui-preview-thumbnail-dialog-picture-parity.md)): the signed facing (`crates/sims-ui/src/thumbnail/preview.rs:53-58`); the measured union (`preview.rs:367-392`) and the margin of at least 3 (`crates/sims-ui/src/thumbnail/catalog.rs:233`, `cells.rs:58`) were already ported. Still open: a zoom the caller gives is used only in `1..=3` (`fitted`, `catalog.rs:217-239`), where the legacy test passed any value through; and an empty zoom is skipped, where 1.91 accepts it and draws nothing (#674's residual; shipped objects have views at every zoom).
-4. ~~Dialog object picture (120×120 preview or 45×45 icon).~~ Closed by #674 from the disassembly (`0x436408..0x436533`): in icon mode 0, an object with a catalog item shows a 120×120 preview on navy (`Thumbnails::dialog_picture`, `crates/sims-ui/src/thumbnail/catalog.rs:144-197`), and a person the 45×45 portrait. The named icon `guid N` keeps the 45×45 catalog picture. One residual: where the port finds no portrait for a person it falls back to the object picture (`crates/sims-ui/src/dialog/icons.rs:374-388`), where 1.91 always draws the portrait.
-5. Small checks: ~~blit row-skip~~ (SPR2 already ported, as #670 verified; the `SPR#` depth path closed by #677), ~~the luminous sprite flag (`0x4`)~~ (already ported by #596, as #670 verified), and the skinning-order test (still open, optional).
+2. ~~Smooth zoom and high-DPI design reference (`Camera::sprite_zoom`), or an ADR dropping it.~~ Closed by #753's ADR §3 ([ADR](decisions/20261203-sims-people-rel-portrait-fpu-and-render-zoom.md)): the legacy camera, the `sprite_zoom` thresholds, sprites, floors, walls and GPU composition are written down, and the design is decided (the simulation and the exact canvas keep the three authored zooms; a client scale picks the authored zoom and presents the canvas scaled; the interface and the lot become two canvases). It is designed, not built: the port still has the three zooms and integer pixel doubling only (`crates/sims-game/src/app/window.rs`).
+3. ~~Object-preview fitting edge rules.~~ Closed by #674 and #750. #674 ([ADR](decisions/20261202-ui-preview-thumbnail-dialog-picture-parity.md)): the signed facing (`crates/sims-ui/src/thumbnail/preview.rs:53-58`); the measured union (`preview.rs:367-392`) and the margin of at least 3 (`crates/sims-ui/src/thumbnail/catalog.rs:233`, `cells.rs:58`) were already ported. #750 closed the two edges ([ADR](decisions/20261203-sims-ui-preview-zoom-and-dialog-icon-residuals.md)): a forced zoom outside `1..=3` finds no view (`0x407847`) and draws nothing, as the port already did (the legacy test's pass-through is not 1.91's), now tested; and in the auto fit an empty zoom keeps `0x4387a1`'s wrapping rectangle, so a slot of at least 7×7 takes it and draws nothing (`thumbnail::Rendered::Empty`).
+4. ~~Dialog object picture (120×120 preview or 45×45 icon).~~ Closed by #674 from the disassembly (`0x436408..0x436533`): in icon mode 0, an object with a catalog item shows a 120×120 preview on navy (`Thumbnails::dialog_picture`, `crates/sims-ui/src/thumbnail/catalog.rs:144-197`), and a person the 45×45 portrait. The named icon `guid N` keeps the 45×45 catalog picture. Its person residual was closed by #750 (`0x436399..0x436403`, [ADR](decisions/20261203-sims-ui-preview-zoom-and-dialog-icon-residuals.md)): a person type takes its face from the interface's person table at 45×45, or no icon, and never the object picture.
+5. Small checks: ~~blit row-skip~~ (SPR2 already ported, as #670 verified; the `SPR#` depth path closed by #677), ~~the luminous sprite flag (`0x4`)~~ (already ported by #596, as #670 verified), and ~~the skinning-order test~~ (closed by #743, [ADR](decisions/20261203-sims-people-materials-wiggle-and-skinning.md): `blends_mix_the_transformed_vertices` and `the_end_weights_keep_or_replace` in `crates/sims-people/src/skin.rs`, with the order read from `0x599bf2` → `0x59a020`, `0x59a4e9`).
 
 **sims-vm**
 1. ~~Community-lot RNG reseed on load (`0x46d09c..0x46d0e8`), with timer readings recorded as seeded inputs.~~ Ported: `sims_vm::boot::read_simulator`, `World::seed_from_host_clock`.
 2. ~~Date indicator and indicator-notification queues (`0x4448a6`, `0x444962`, `0x4464db`, `0x4472a2`, `0x4477fb`).~~ Ported: `World::indicator_queues`, `selection.rs` `refresh_indicators`. One departure: a deleted person leaves every queue entry (`IndicatorQueues::forget`), where the original erases only the first and keeps a dangling pointer. The star pools are kept as the original keeps them (`IndicatorQueues::available_stars`, `stars_in_use`). Verified in the disassembly: made stars are appended in the order made (0x4464c9); a star let go from a head moves from in-use to the end of the available pool only if it was in use (0x4481eb: 0x4483bd); a refresh, an arrival and a deselection take the available pool's last star (0x447012, 0x447b63, 0x446ed9); a refresh and an arrival take it before the border-tile check, so a famous Sim on a border tile loses it (in neither pool), while a deselection checks first (0x446d17) and loses none; a star being removed leaves both pools before it is taken off the lot (0x44126f → 0x447d8b → 0x448097), so a fault in its holder's callback cannot leave it in use; the lot clear deletes the in-use pool, then the available pool (0x44602d). The arrival on a put runs when the old position was off the active lot by its size (0x433366) and the x word moved (0x4335a5). Saves from before format 11, and `WorldSnapshot` slots saved before the queues were kept, take their pools from where their stars stand (`queues_saved_before_kept`). Their order is an approximation: it follows the stars' registration order, while the original's pools follow the order the stars were let go, which can differ (a fourth star let go before the third). A `WorldSnapshot` save payload carries the pending refreshes after the world's encoding (`World::encode_snapshot`). A star goes onto a head only when the person's record 2 has flag 2: the refresh and the arrival lose the star without it, and the deselection keeps it available (0x447094..0x4470a8, 0x447c00, 0x446d98; #736, [ADR](decisions/20261203-sims-vm-star-head-slot-flag-and-calendar.md)), and on every marker path `put_in_head` checks the border first, then reads record 2 and its flag, while `head_slot` reads record 2's occupant by its fixed place (#740, [ADR](decisions/20261203-sims-vm-buy-permissions-and-head-slot.md)). Open: the Downtown Date arrival marker, since the port's travel writes the date link itself and the original's arrival sequence is unread. Also open: the pools start empty on a house-file load, as the original's interface starts with empty pools, so any star marker such a file holds is in neither pool; whether the original's house file holds star markers is unread.
-3. ~~Dialog icon mode 4, named icons (`0x530a7b`, `0x4368b6`).~~ Ported, all six categories: `sims_ui::dialog::named_icon`. `rel` takes the relationship panel's first person, whose last tie the original breaks by the place in its table of person types (0x4ea035, `Acquaintances::portrait_place`). Types made in play take places in the order made (0x4265fd → 0x4e8a3a); `Characters::made` keeps that order (`MadeTypes`). The stores that carry it have new versions that an older build refuses rather than saving the types back by GUID: the neighborhood store (format 5), the save records (format 3), the named snapshot records (record format 33) and the trip envelope (`TRVL` version 3). Older versions read back in GUID order. Open: a `rel` Sim with no portrait strip, which the original renders (0x4e94a4 → 0x4e8c5d); the port shows no icon.
+3. ~~Dialog icon mode 4, named icons (`0x530a7b`, `0x4368b6`).~~ Ported, all six categories: `sims_ui::dialog::named_icon`. `rel` takes the relationship panel's first person, whose last tie the original breaks by the place in its table of person types (0x4ea035, `Acquaintances::portrait_place`). Types made in play take places in the order made (0x4265fd → 0x4e8a3a); `Characters::made` keeps that order (`MadeTypes`). The stores that carry it have new versions that an older build refuses rather than saving the types back by GUID: the neighborhood store (format 5), the save records (format 3), the named snapshot records (record format 33) and the trip envelope (`TRVL` version 3). Older versions read back in GUID order. Advanced: a `rel` Sim with no portrait strip, which the original renders (0x4e94a4 → 0x4e8c5d), is recorded by #750 as the people renderer's boundary, and #753 adds the helper `People::render_relationship_strip` (`crates/sims-people/src/lot/portrait.rs`), which matches the install's saved `BMP_` 2003 strips to at most 1 pixel in 8,000 ([ADR](decisions/20261203-sims-people-rel-portrait-fpu-and-render-zoom.md)). Still open: the caller hook in `sims-game`/`sims-ui` (the slot-2 dirty event, the order slot → file → build, `sims-vm`'s temporary person and its random draws, the `BMP_` 2003 file write); until it lands the port shows no icon.
 4. The original sort with its exact tie order, used for object and wall draw order [also sims-sim #7]. **The sort is ported** (`sims_core::sort`). The wall draw order uses it (#486). Objects keep the depth order with holder→slot grouping (`0x437c56`): the legacy `rebuild_order` tile key was tried and not adopted, as it drew 6 ratchet pixels unlike the original ([ADR](decisions/20261126-render-censor-held-order-walls-glide.md)).
 5. ~~Career text extras (alternate titles, per-level secondary strings).~~ Ported: the job panel (0x53074c) and `$Job` (0x44ca89) show the `STR#` ID + 1000 titles (0x4033d2); a list box of people (0x52ff7e) shows the first table's (0x4033a4). Both are kept.
 6. ~~`cAverageHistory` (`0x4cb4a5`–`0x4cb635`).~~ Ported: `sims_ui::needs_history`, and the Needs bars' trend arrows are drawn: #437 ([ADR](decisions/20261124-ui-wave4-trend-arrows-and-lot-card.md)), on the interface's clock by #574 ([ADR](decisions/20261130-needs-trend-interface-clock-and-panel-clock.md)), with the pets' second bar set by #576 ([ADR](decisions/20261130-pet-need-bars-pass-order-meter-rounding-and-object-column.md)). Still open at the capture level (#576's residuals): legs whose captures recorded no frames, and the guest's frame durations, which leave small arrow-fade differences in four framed scenes. (#579 traced the pie menu's `DoModal` loop and implemented its hold.)
@@ -129,25 +133,25 @@ cited reason.
 1. ~~Walk animator states 5, 7, 8 and 12, and the short sidestep.~~ Ported (#485, [ADR](decisions/20261126-walk-animator-states-and-footsteps.md)).
 2. ~~Footstep and clip-sound selection.~~ Ported (#485): `crates/sims-vm/src/footsteps.rs`, `clip_events.rs`.
 3. ~~Route-cache invalidation on house refresh (`0x444805`/`0x46387c`) and the resume states.~~ Ported by #443 ([ADR](decisions/20261125-day-turn-value-route-invalidation-travel-on.md)): `Interpreter::forget_routes` (`crates/sims-vm/src/routing.rs:50`) and `forget_portal_costs` (`routing/portals.rs:185`), `forget_routes` (which also refills the portal costs) on going live, `forget_portal_costs` alone when a door moves (`placement/removal.rs:98`), and the routing state 15 resume. Still open: the lot shift's call (`0x444991`), since the port has no lot shift.
-4. "Go Here" ground click (`0x48cbec`, marker `0x7c4`).
+4. "Go Here" ground click (`0x48cbec`, marker `0x7c4`). Done in `sims-vm` by #751 ([ADR](decisions/20261203-sims-vm-go-here-and-floating-text-audit.md)): `Interpreter::place_floor_marker` and `remove_floor_marker` (`crates/sims-vm/src/go_here.rs`, with `Lot` wrappers) make marker `0x7c4`, search as the selected person (`0x4347f0`, start room only, occupied and `0x20` tiles allowed, else the tile's middle), refuse on house 99's grass below 10, run the place test and put it. Still open: the `sims-game` live-mode press hook (turn the point, place, list, and remove or keep the marker), which recordings and co-op need as a new protocol message; the scenario pins that list the floor marker as unported wait for it.
 5. ~~Layer masking when posing.~~ Closed on the draw side by #738 ([ADR](decisions/20261203-sims-people-layer-masking-and-portrait-light.md)): `Clip::apply_masked`, the stable priority sort (0x5991fd), claims (0x597c1d) and the update gates (0x597c4c). Still open: `sims_sim::animator::Layer` keeps no claim or policy fields (`+0x58`, `+0x78`, `+0x7c`), which waits for the fade branches of 0x592878/0x586c9f; and bones held across poses.
 6. ~~The house's architecture value on the day turn, and the walls-only global-22 case (`0x4795c5`).~~ Ported by #443 (same ADR): the day turn stores it through the load's `lifecycle::architecture_value_and_built` (`crates/sims-vm/src/lifecycle/prices.rs:156`) when the interpreter has the lot's prices (`Interpreter::architecture_prices`; without them the value is left as it was), and walls count for global 22. Body scale from word 85 (`0x5a0932`) is drawn by #733 ([ADR](decisions/20261203-people-body-scale-word85.md)), held objects included. Still open: the scale as simulation state (sampled every 10 ticks, gated by word 34, the last applied scale kept) and the head's measurement by the scaled matrix, both in `sims-sim`/`sims-vm`.
 7. ~~The original wall draw order (`0x5404b5`, `0x5409ab`, `0x53f1db`).~~ Ported (#486): run by run in the graph order (`0x540619`).
 8. ~~Linear camera glide (`0x4c9a27`).~~ Ported (#486): 250 ms, single-precision slope, rounding half away from zero.
-9. Floating text over a person (lifetime, styles, `sting_char_winner`).
+9. Floating text over a person (lifetime, styles, `sting_char_winner`). Done in `sims-vm` by #751 ([ADR](decisions/20261203-sims-vm-go-here-and-floating-text-audit.md)): person word 1 from −20000 up to −10000 plays its sound for the person (`0x4a6a30..0x4a6a5b`) and emits `UiEffectEvent::Overhead`; the lifetime (100 ticks, `0x437e9f`) and the number and money styles were already in `sims_ui::overhead`. Still open: `Overhead::of`'s third style for −20000 to −10001 (`−10000 − v`, ink `(0xff, 0xcb, 0x17)` on black) [also sims-content #8].
 10. ~~Currency formatter for negatives (`0x6007df`).~~ Ported (#484): `sims_ui::currency`, with the grouping table for every language.
 11. ~~Zoom-out stops at 2 on house 99, and the ground-under-tile rule (`0x4af029`).~~ Ported (#486): `Zoom::zoom_out_on`; the ground under a level-1 floor is hidden only when the tile and its four neighbours are floored and all four neighbours are water (`0x4af029`). The legacy wording ("a neighbour is water" draws it) inverted the water test. The global enable byte `0x6c724a` is not ported.
 12. ~~The `move_objects` cheat at `0x6e4ad4`, refusal codes 0x25/0x26/0x27, and child visit order.~~ Closed by #740 ([ADR](decisions/20261203-sims-vm-buy-permissions-and-head-slot.md)): `pick_up_check` (0x4352e8) and `delete_check` (0x435440). Two documented divergences under the bypass flag are kept: the reserved guard and the occupied delete.
 13. ~~Calendar arithmetic (`0x473574`, `0x43520d`).~~ Closed by #736 ([ADR](decisions/20261203-sims-vm-star-head-slot-flag-and-calendar.md)): `daily::day_number` and `minutes_since_made`, used by the come-and-see pass.
-14. Build-tool classification (tool mode = group + 3).
-15. Hand-tool hover flags (`0x486d95`).
-16. Object resource-cache key (basename + extension, 31 bytes).
+14. ~~Build-tool classification (tool mode = group + 3).~~ Closed by #747 in `sims-vm` ([ADR](decisions/20261203-sims-vm-build-classification-and-hover-flags.md)) and #749 in `sims-game` ([ADR](decisions/20261203-sims-game-build-repeat-hover-key-and-modal-reopen.md)): `ToolClass` (`crates/sims-vm/src/buy/tool.rs`); a build-list object takes mode `3 + list` and always repeats (`0x4878f3`), and a Buy catalog row takes mode 2 and repeats by word 96 outside the tutorial; Build Mode arms from the build list (`Game::catalog_source`). Residuals: `0x487241`'s door and window screen offsets, an index past every list, a GUID registered more than once, and co-op build-list arming (a `PROTOCOL_VERSION` bump).
+15. ~~Hand-tool hover flags (`0x486d95`).~~ Closed by #747: `PointerBits` pins all 32 values. Bit 0 is the pointed light, and bit 4 marks the wall object of the door/window drag, which runs with Control held (`0x485a43`; #749 corrected `Game::pointed`'s doc, which said Shift). Residual: the door/window drag (`+0x79`), and with it bit 4, is not ported.
+16. ~~Object resource-cache key (basename + extension, 31 bytes).~~ Closed by #748 ([ADR](decisions/20261203-sims-content-resource-key-and-anim-clips.md)): `cache_key` (`crates/sims-content/src/catalog.rs`; `0x411b1b` → `0x41211a`) keys the name after the last separator, 31 bytes, in the code page's bytes, compared A–Z case-insensitively; a second file whose key is held adds nothing. The install's 1,197 IFF files share no key. Residuals: the download providers and `sims-vm`'s `splice_character_catalog` bypass the cache; `0x43ba52`'s OBJD `+0x20` filter; `<name>.iff.iff`.
 
 Low priority:
 
 17. ~~Portrait light direction.~~ Verified by #738 ([ADR](decisions/20261203-sims-people-layer-masking-and-portrait-light.md)): already exact under a white material (`0x4e7b24..0x4e7bb0`); nothing changes.
-18. Bone wiggle noise.
-19. ~~Content-path leftovers.~~ Closed by #739 ([ADR](decisions/20261203-sims-content-paths-and-name-map-parity.md)): search paths split at `;` (0x5c2f41, 0x5c3136), a numbered catalog 0x5c1f62 cannot open is skipped, and the name maps already matched. Still open (that ADR's residuals): `Animations::load` does not split its folders at `;`, clips defined twice at one rank are refused where 1.91 keeps the first, and `0x5c2f41`'s callers outside `sims-content` were not checked.
+18. ~~Bone wiggle noise.~~ Closed by #743 ([ADR](decisions/20261203-sims-people-materials-wiggle-and-skinning.md)): each bone's noise draws 32 CRT `rand` values (48 when its scale is not 1), which `sims-vm`'s `Draws::skeleton` already models, and nothing poses, skins or draws with it (`a_bones_wiggle_moves_nothing`, `crates/sims-people/src/rig.rs`).
+19. ~~Content-path leftovers.~~ Closed by #739 ([ADR](decisions/20261203-sims-content-paths-and-name-map-parity.md)): search paths split at `;` (0x5c2f41, 0x5c3136), a numbered catalog 0x5c1f62 cannot open is skipped, and the name maps already matched. #748 closed `Animations::load`'s `;` split and its one-rank refusal: a clip defined twice keeps the one read first (`0x59ed2c`). Still open: `0x5c2f41`'s callers outside `sims-content` were not all checked, and `Assets` does not split at `;` (#748's residual).
 20. ~~Grass generator for a fresh lot.~~ Closed by #742 ([ADR](decisions/20261203-sims-sim-fresh-lot-grass-generator.md)): `World::generate_grass` (0x47b55c), bit for bit the saved lawn of 15 shipped houses. Still open: no caller, since no fresh-lot or resize path (0x4778fc) is ported, and the resize's shrink path (`0x477940..0x477c03`) is unread.
 
 
@@ -309,12 +313,12 @@ Most of what the crate knows has been ported, and in most places the new code go
 - Saves (now REDB).
 
 Four pieces of original-game presentation and behavior are still unported, and nothing else in the repo records them:
-1. The tutorial highlight marker's sprite and the `0x5de13f` placement formula. The new code draws a placeholder outline and marks it "unverified".
-2. How non-modal, anchored and "large" message dialogs are presented. *Ported* (#484): `sims_ui::dialog::Presentation` and the dismiss box. The 40-second auto-answer timer is still open, and the anchored placement is unverified (backlog 2).
+1. The tutorial highlight marker's sprite and the `0x5de13f` placement formula. *Closed*: ported by #516 and re-read by #754, with two residuals (backlog 1).
+2. How non-modal, anchored and "large" message dialogs are presented. *Ported* (#484): `sims_ui::dialog::Presentation` and the dismiss box. The 40-second auto-answer timer was ported by #504 and re-verified by #754, and #754 specifies the anchored placement, with one residual: the anchor rect and the 1 px placement (backlog 2).
 3. The tutorial lesson table: the order of lessons and what triggers each one. The tutorial itself is "not ported yet".
 4. The Magic Starter Kit collection table, including GUIDs that appear nowhere in `crates/` or `docs/`.
 
-Two PORT verdicts from `salvage-audit` were also never carried out and have no new equivalent: `owned_worker.rs` and `bin/inspector.rs`. Neither holds game knowledge, but the coordinator should either port them or downgrade them to DROP before the crate is deleted.
+Two PORT verdicts from `salvage-audit` were also never carried out: `owned_worker.rs` and `bin/inspector.rs`. Neither holds game knowledge. #754 settled both as SUPERSEDED in `docs/salvage-audit.md` (backlog 5).
 
 Everything else is one of:
 - iced, host or recorder infrastructure;
@@ -331,13 +335,13 @@ Everything else is one of:
 | `src/tutorial_font.rs` | FFN metrics (60b97f), coverage ×17 (60c446), 607d9e font choice | ported | `crates/sims-ui/src/font.rs:1-17` (cites legacy file) |
 | `src/tutorial_dialog.rs` | Message-box skin (PopupInfoTiles 3008 9-slice, WinBtn 65×33) and line fit 60b620 | ported | `crates/sims-ui/src/dialog.rs:41-60`; `font.rs:204-260` |
 | `src/tutorial_dialog.rs` | Width search 523fe3/524257 and the exclusion-band rounding 5351cc/534fe5 | ported | `dialog.rs:1410-1660` |
-| `src/tutorial_dialog.rs` | Non-modal dismiss widget, `large` aspect target 1.2, picture-dialog extent, text colour | ported (#484), except the 40-second timer | `crates/sims-ui/src/dialog.rs` (`Presentation`, `MinimizeBox`); see backlog 2 |
-| `src/tutorial_highlight.rs` (+ `original_viewer.rs:4447`, `ui_publication/view.rs:600-630`) | 0x5de13f marker origin; TutHigh 50 px frame; target table | **still to mine** | `crates/sims-game/src/game.rs:13045-13110` draws a 2 px yellow outline instead; `docs/decisions/20261121-ui-effect.md:15` says "unverified". See backlog 1 |
+| `src/tutorial_dialog.rs` | Non-modal dismiss widget, `large` aspect target 1.2, picture-dialog extent, text colour | ported (#484); the 40-second timer too (#504, re-verified by #754) | `crates/sims-ui/src/dialog.rs` (`Presentation`, `MinimizeBox`); `sims_ui::dialog_timer`; see backlog 2 |
+| `src/tutorial_highlight.rs` (+ `original_viewer.rs:4447`, `ui_publication/view.rs:600-630`) | 0x5de13f marker origin; TutHigh 50 px frame; target table | ported (#516), re-read by #754; the target table is superseded by lookup of any laid-out control by id | `sims_ui::tutorial`; `sims-game`'s `TutorialMarker`, `marker_target_rect`. Residuals: the 167 ms cell and the kept phase. See backlog 1 |
 | `src/dialog_view.rs` | HUD bitmap loading, cell counts and magenta key | ported | `crates/sims-ui/src/art.rs` |
-| `src/dialog_view.rs` | Placement of tutorial/anchored dialogs (observed top-right) and non-modal dialogs | **still to mine** | see backlog 2 |
+| `src/dialog_view.rs` | Placement of tutorial/anchored dialogs (observed top-right) and non-modal dialogs | specified by #754 (mode 1, `0x523d3e..0x523ee2`); the port's anchor input is open | see backlog 2 |
 | `src/support.rs` | Atomic temp+fsync+rename, output guard, letterbox `scene_cursor`, iced shader bridge, headless iced render, menu `entries` | superseded / dropped | Saves: REDB `crates/sims-game/src/autosave_worker.rs`, `docs/decisions/20261121-redb-migrations-and-autosave.md`. Pick: `crates/sims-game/src/main.rs` `canvas_point` (tested), `crates/sims-game/src/pick.rs`. Shader bridge is iced-only (salvage-audit: framework → winit+wgpu) |
-| `src/original_viewer/owned_worker.rs` | Single-owner worker with capacity-1 channel and immutable publication | **PORT verdict not carried out**: architecture only, no game knowledge; sims-game runs the sim on the main thread | salvage-audit:230; backlog 5 |
-| `src/bin/inspector.rs` | iced asset browser (sprite preview, interactions, behaviors, chunks) | **PORT verdict not carried out**: dev tool, no game knowledge; nothing equivalent in `sims-cli` or `sims-viewer` | salvage-audit:232; backlog 5 |
+| `src/original_viewer/owned_worker.rs` | Single-owner worker with capacity-1 channel and immutable publication | **SUPERSEDED** (#754): architecture only, no game knowledge; sims-game runs the sim on the main thread (`Game::advance`, `LotCache`, `autosave_worker`) | `docs/salvage-audit.md` App section; backlog 5 |
+| `src/bin/inspector.rs` | iced asset browser (sprite preview, interactions, behaviors, chunks) | **SUPERSEDED** (#754): dev tool, no game knowledge; `sims-cli`, `sims-antics` and the viewers cover it | `docs/salvage-audit.md` App section; backlog 5 |
 | `src/bin/room.rs`, `examples/dialog_frame.rs`, `src/laboratory.rs` (+tests), `src/original_viewer_play.rs`, `src/headless_input.rs` | iced entry point, authored-room demo (demo-only action whitelist), headless iced driver | dropped | salvage-audit:241-244 (iced framework). Laboratory tests are private-asset `#[ignore]` or iced pixel parity |
 | `src/original_viewer.rs` (4.9k) | Host glue. Refs: 485a2e (move grab offsets), 4256f4, 46d553, 4ce81c, 4d1901→4764fe→46d9d6 poll order | ported / dropped | 485a2e: `crates/sims-render/src/cutaway.rs`, `crates/sims-game/src/game.rs`. 4764fe poll: `crates/sims-vm/src/boot.rs:1804`, `crates/sims-vm/src/selection.rs:27-60`. 46d553: `crates/sims-sim/src/world.rs`. The rest is the UI draining sim queues (salvage-audit finding 2, deliberately dropped) |
 | `original_viewer/camera_shortcuts.rs`, `player_shortcuts.rs`, `viewport_drag.rs`, `exploration/camera_input.rs` | `,` `.` `=` `+` `-` PgUp/PgDn; Cmd-S/O; Space; right-drag; 20 px edge pan | ported (superset, more faithful) | `crates/sims-game/src/main.rs:3586-3690` (`classify_lot_hotkey`, 0x4d0ef0/0x4d12b1/0x51ba1c); edge scroll `crates/sims-game/src/game.rs:3275` (0x4e6246); right/left drag `main.rs:3038` |
@@ -354,14 +358,14 @@ Everything else is one of:
 
 ### 3. Still to mine (backlog)
 
-1. **Tutorial highlight marker (0x5de13f).**
+1. **Tutorial highlight marker (0x5de13f).** *Closed*: ported by #516 ([ADR](decisions/20261127-ui-hud-parity-polish.md), Decision 4) and re-read by #754 ([ADR](decisions/20261203-sims-app-port-verdicts-tutorial-marker-and-anchored-dialogs.md)). Residuals: the 167 ms cell (`0x5e9aef`) and the kept phase of a moved, visible marker (`0x5e9a83`).
    - **Sprite:** `CPanel/TutHigh.bmp`, a 150×50 atlas holding three 50×50 frames with a magenta key. The sprite loader is in `legacy/crates/sims-content/src/dialog.rs:11-36`.
    - **Placement:** `x = target.x + (target_w − 50)/2`, `y = target.y − 3 − 50` (`legacy/crates/sims-app/src/tutorial_highlight.rs:5-16`).
    - **Synthetic check:** the ZoomIn button at (26,522), 27×27, gives the marker origin (15,469) and the red-mask rectangle [26,474,53,504].
    - **Target table:** `ui_publication/view.rs:604-616`, which includes 4500 for the needs panel.
    - **Destination:** `sims-ui` hud (highlight item) and `sims-game::draw_ui_effect_highlights`, replacing the placeholder outline.
 
-2. **Non-modal, anchored and large message-dialog presentation** (`tutorial_dialog.rs:87-106,284-395,511-545`; `dialog_view.rs:463-500`; also `legacy/crates/sims-vm/src/dialog/presentation.rs`). *Ported* (#484) into `sims_ui::dialog::Presentation` and the dismiss box, including `presentation.rs`'s `capture` and `choose_width` with the 1.2 target ([ADR](decisions/20261126-ui-buy-labels-family-export-dialog-presentation-currency.md)). Not mined: `widget_setting`, the 40-second auto-answer timer. The anchored placement is the legacy one, unverified against a capture:
+2. **Non-modal, anchored and large message-dialog presentation** (`tutorial_dialog.rs:87-106,284-395,511-545`; `dialog_view.rs:463-500`; also `legacy/crates/sims-vm/src/dialog/presentation.rs`). *Ported* (#484) into `sims_ui::dialog::Presentation` and the dismiss box, including `presentation.rs`'s `capture` and `choose_width` with the 1.2 target ([ADR](decisions/20261126-ui-buy-labels-family-export-dialog-presentation-currency.md)). The 40-second auto-answer timer (`widget_setting`) was ported by #504 and re-verified by #754 (`0x436c89`). #754 also specifies the anchored placement ([ADR](decisions/20261203-sims-app-port-verdicts-tutorial-marker-and-anchored-dialogs.md), Decision 4); the port's corner placement is 1 px off it at 800×600 (x = 800 − w, y = 0 against 799 − w, 1), and its layout takes no anchor yet. The legacy reading:
    - **Dismiss widget:** a non-modal dialog shows a `Shared/Sys/MinimizeBox.bmp` widget (48×11, four 12×11 cells) at (w−bw−5, 5) instead of the bottom button.
    - **Modal extent:** `inset + body + 18 + 33 + 9 + 12`.
    - **Placement:** anchored dialogs (caller == owner) sit at the top right.
@@ -392,7 +396,7 @@ Everything else is one of:
    - **Caveat:** not native-qualified.
    - **Destination:** `crates/sims-vm/tests/integration/interaction_sweep.rs`, extending `goth_magic_hole_opens_kind13_special_panel_cleanly`.
 
-5. **Decide the two unexecuted PORT verdicts** (no game knowledge):
+5. **Decide the two unexecuted PORT verdicts** (no game knowledge). *Settled* by #754 ([ADR](decisions/20261203-sims-app-port-verdicts-tutorial-marker-and-anchored-dialogs.md)): both are SUPERSEDED in `docs/salvage-audit.md`.
    - `original_viewer/owned_worker.rs`: port it to `sims-game` or record that the main-thread sim supersedes it.
    - `src/bin/inspector.rs`: port it to `sims-cli` or as an egui dev tool, or downgrade it.
 
@@ -422,7 +426,7 @@ Nearly all the load-bearing knowledge has been ported, and each item below cites
 - surfaces;
 - the job-popup atlas and portrait generators.
 
-`native_bootstrap/`, `startup_memo`/`startup_inputs`, `owned_resources` and the `character_*`/`graphic_*` service layers are infrastructure that the vision drops. I checked their native addresses and tests; they hold no game data. One exception is noted under §3 item 11.
+`native_bootstrap/`, `startup_memo`/`startup_inputs`, `owned_resources` and the `character_*`/`graphic_*` service layers are infrastructure that the vision drops. I checked their native addresses and tests; they hold no game data. One exception was noted under §3 item 11, which #753 closed.
 
 However, about ten pieces of real game behaviour still have their **only** written record in this crate. None of them appear in `crates/` or `docs/`, and one of them **contradicts** the current renderer:
 - buy-catalog eligibility, name fallback and category labels;
@@ -458,18 +462,18 @@ Until these are ported, or written into `docs/`, the crate stays. The `legacy-fi
 | `catalog.rs`, `assets.rs` (+`animation_catalogs`, tests) | Controller linking; animation-clip discovery | ported / superseded | `crates/sims-vm/src/load.rs:350-380`; `crates/sims-content/src/animations.rs` (0x59dc32) |
 | `neighborhood_input.rs` | Installed-house list | ported (core) | `crates/sims-content/src/neighborhood.rs:251-268`. The legacy alias, overflow and `+1` rejection is self-described "proposed, not observation evidence" (prototype policy) |
 | `avatar.rs`, `saved_avatar.rs`, `skeleton_resources.rs`, `saved_layers.rs` | Preview outfit; `texture_override` (0x599e87); skeleton catalog | ported / infra | `crates/sims-people/src/appearance.rs:166-174`; `crates/sims-vm/src/objects.rs:705,744` |
-| `avatar_material.rs` | Built-in material colours (0x5d41db) | **still to mine** | Not in `crates/` (§3 item 4) |
+| `avatar_material.rs` | Built-in material colours (0x5d41db) | ported (#670 diffuse; #743 the whole record) | `sims_people::appearance::builtin_material` (§3 item 4) |
 | `body_profile.rs` | BodyStrings padded to 35 (0x587b4b) | ported | `crates/sims-content/src/family_import/outfits.rs:7` |
 | `clothing_catalog.rs`, `clothing_profile.rs` | Clothing enumeration; career outfit (0x45ee5f); pajamas (0x45f034); migrations (0x409315) | ported | `crates/sims-vm/src/outfits.rs:1-11,603-775`; `crates/sims-people/src/suit.rs:2-35,337-379`; `crates/sims-content/src/wardrobe.rs`, `import_wardrobe.rs` |
-| `character_appearance.rs`, `character_model.rs`, `character_portrait.rs`, `character_geometry.rs` | Appearance re-read (0x5888d3); posture clip tables; portrait draw | ported / infra | `crates/sims-vm/src/frame.rs:43-53`, `animator.rs:1211-1260`; `crates/sims-people/src/caf_preview.rs`, `pie_head.rs`. The FPU word 0x037f/0x003f for skinning is a presentation detail (§3 item 11) |
-| `character_initialization.rs`, `character_censor.rs` | Censor appearance `<profile>-needs` inside `adult.cmx.bcf` | **still to mine** | §3 item 6 |
+| `character_appearance.rs`, `character_model.rs`, `character_portrait.rs`, `character_geometry.rs` | Appearance re-read (0x5888d3); posture clip tables; portrait draw | ported / infra | `crates/sims-vm/src/frame.rs:43-53`, `animator.rs:1211-1260`; `crates/sims-people/src/caf_preview.rs`, `pie_head.rs`. The FPU word for skinning: §3 item 11, closed by #753 (1.91 skins at single precision under `0x007f`) |
+| `character_initialization.rs`, `character_censor.rs` | Censor appearance `<profile>-needs` inside `adult.cmx.bcf` | ported (#486) | §3 item 6 |
 | `character_loading.rs`, `character_loading/` (incl. `floors.rs`, `live/`) | Footstep floor material (0x5890a8 / 0x49fd95); live person construction services | floors: ported (#485); rest infra | §3 item 5; `crates/sims-vm/src/footsteps.rs` |
 | `graphic_{initialization,loading,materials,profiles,retirement,update}.rs` (+dirs) | Ordinary 3D animator services (plumb bob) | dropped (infra) | salvage-audit: sims-content DROP `graphic_*`. Bob in `crates/sims-people/src/bob.rs`; own-graphics CRT draws in `crates/sims-vm/src/factory.rs:398-410` |
-| `object_graphics.rs` | Graphic selector wrap (0x438954); DGRP view by direction-bit and exact zoom (0x407847); SPR# before SPR2 (0x4c8e0d); id interval (0x45768a) | **still to mine (conflicts with current code)** | §3 item 7 |
+| `object_graphics.rs` | Graphic selector wrap (0x438954); DGRP view by direction-bit and exact zoom (0x407847); SPR# before SPR2 (0x4c8e0d); id interval (0x45768a) | closed (#670, #674) | §3 item 7 |
 | `object_resources.rs` (+`overlay`, `owner/`) | Mounted IFF resource owner | dropped (infra) | salvage-audit DROP list |
 | `autonomy_resources.rs` (+dir) | FCNS2 observed-profile service | dropped (infra) | FCNS constants in `crates/sims-vm/src/program.rs:939-960`, `crates/sims-formats/src/tuning.rs` |
-| `notifications.rs` | Text measured with cosmic-text (salvage finding 5, non-deterministic); text colours 0x4ff31a | **measurement replaced; colours still to mine** | Replaced by the deterministic `.ffn` bitmap fonts in `crates/sims-ui/src/font.rs` (no crate depends on cosmic-text). §3 item 8 |
-| `dialog.rs`, `dialog/{neighbor,portrait/*,ui_bitmaps}.rs` | Job-popup atlas 4905 (22 rows; 0x530a7b); BMP_ language then default (0x419a5d/0x418e6c); portrait generators and colours; RT table lookup; 4-cell button crop; tutorial highlight | ported except tutorial highlight | `crates/sims-ui/src/balloon.rs:395,1105`, `hud.rs:113`; `crates/sims-people/src/caf_preview.rs:41-182`; `crates/sims-content/src/ui_graphics.rs:238`; `crates/sims-formats/src/ui_table.rs`. TutHigh: §3 item 10 |
+| `notifications.rs` | Text measured with cosmic-text (salvage finding 5, non-deterministic); text colours 0x4ff31a | measurement replaced; colours ported (#670); the sound kind's style open in `sims-ui` | Replaced by the deterministic `.ffn` bitmap fonts in `crates/sims-ui/src/font.rs` (no crate depends on cosmic-text). §3 item 8 |
+| `dialog.rs`, `dialog/{neighbor,portrait/*,ui_bitmaps}.rs` | Job-popup atlas 4905 (22 rows; 0x530a7b); BMP_ language then default (0x419a5d/0x418e6c); portrait generators and colours; RT table lookup; 4-cell button crop; tutorial highlight | ported; the tutorial highlight too (#516, re-read by #754) | `crates/sims-ui/src/balloon.rs:395,1105`, `hud.rs:113`; `crates/sims-people/src/caf_preview.rs:41-182`; `crates/sims-content/src/ui_graphics.rs:238`; `crates/sims-formats/src/ui_table.rs`. TutHigh: §3 item 10 |
 | `native_bootstrap/` (26.8k; 47 of the 54 unique addresses) | PE loader, imports, fake kernel32/OLE32/GDI/USER32/WINMM, registry journal, mutex, FPU table, system collection | dropped | salvage-audit: sims-content DROP `native_bootstrap/`; vision (Win32 emulation). 0x5d91bc/0x666114 are InitializeCriticalSection; 0x6fe578 is the resource-manager critical section; 0x6017c8/0x5d5875 are collection allocations; 0x6c9f70 is mutex-name globals. Real facts in it are already ported: `lightmap.dat` size in `crates/sims-render/src/pools.rs:274`, ARRY ids in `crates/sims-sim/tests/integration/load.rs`, 24-bit FPU in `crates/sims-core/src/float.rs:271`. The `Scenario.tds` startup check has its source in legacy `sims-sim/native_world/resources/path.rs:8,811-821`, not here |
 | `startup_memo.rs` (+dir), `startup_inputs.rs` (+dir), `owned_resources.rs` | Startup replay memo and tape; managed-save overlay | dropped | salvage-audit DROP list; REDB store replaces the overlay (`crates/sims-sim/src/neighborhood_store.rs`) |
 | Remaining unique addresses outside `native_bootstrap` (0x405d5f, 0x418e6c, 0x419a5d, 0x52f2fc, 0x5a5752, 0x424c10/56, 0x4a0051, 0x4c4d7e, 0x4281df) | Portrait colour; BMP_ language; job atlas; family cleanup; surface catalog; example stack check | ported (behaviour) | Behaviour is cited in the rows above; only the address spelling is absent. 0x4281df is an example-only capture check (dropped) |
@@ -499,7 +503,7 @@ Items 1-8 and 13 exist only in this crate (some also have a kernel in legacy `si
    - Catalog 6 rows 2 and 3 remap to `roots[5][4]` and `roots[4][2]`.
    - Source: `legacy/crates/sims-content/src/object_catalog/products/labels.rs`.
    - Destination: `crates/sims-ui/src/buy.rs`; there are currently no category texts.
-4. **Built-in avatar materials (0x5d41db).**
+4. **Built-in avatar materials (0x5d41db).** *Closed*: the diffuse by #670, the ambient and the whole record by #743 (`builtin_material`, [ADR](decisions/20261203-sims-people-materials-wiggle-and-skinning.md)).
    - Case-sensitive names checked before any texture: red, blue, black, grey/gray, yellow, green, default/white, BeigeMatte, Jeans, Shoes, T-shirt, Flesh, Roof.
    - Exact f32 bits for diffuse and ambient; specular and emissive 0; power 5; payload word 0 = 80.
    - Source: `legacy/crates/sims-content/src/avatar_material.rs:13-68`.
@@ -529,7 +533,7 @@ Items 1-8 and 13 exist only in this crate (some also have a kernel in legacy `si
    - The id interval comes from 0x45768a, in signed 16-bit words: `graphic_group` above.
    - Source: `legacy/crates/sims-content/src/object_graphics.rs:43-63,150-200`.
    - Destination: `sims-render` and `sims-ui`.
-8. **Person notification text colours (0x4ff31a).**
+8. **Person notification text colours (0x4ff31a).** *Ported* (#670). The sound kind is done in `sims-vm` by #751 ([ADR](decisions/20261203-sims-vm-go-here-and-floating-text-audit.md)); its third style in `sims-ui`'s `Overhead::of` is open.
    - default [0x000052, 0x00ca39], yellow [0xffcb17, 0x000000], magenta [0xff00ff, 0x000000].
    - Source: `legacy/crates/sims-content/src/notifications.rs:175-183`.
    - Two related rules live in legacy `sims-sim/person_notification/`, not this crate: removal at age 100 (0x437e9c) and locale currency `-$5` (0x6007df). The currency rule is ported (#484, `sims_ui::currency`).
@@ -539,11 +543,11 @@ Items 1-8 and 13 exist only in this crate (some also have a kernel in legacy `si
    - At the audit (`36fdb157`), the code read the numbered file directly.
    - Source: legacy `sims-sim/pose/clothing/catalog_open.rs:44-80`, pinned by `legacy/crates/sims-content/tests/avatar_catalog.rs::startup_numbered_entry_tries_plain_name_before_its_enumerated_source`.
    - Destination: `crates/sims-content/src/import_wardrobe.rs:762-797`.
-10. **Tutorial highlight (low).**
+10. **Tutorial highlight (low).** *Closed* with sims-app item 1 (#516, #754).
     - `CPanel/TutHigh.bmp` is 150×50 with three frames; the game uses the first 50×50.
     - Source: `legacy/crates/sims-content/src/dialog.rs:7-34`.
     - Destination: `sims-ui`.
-11. **Skinning FPU control word (low, presentation).**
+11. **Skinning FPU control word (low, presentation).** *Closed* by #753 ([ADR](decisions/20261203-sims-people-rel-portrait-fpu-and-render-zoom.md)): 1.91 skins at single precision under the word it installs, `0x007f` (`0x4fad5c`), not the legacy `0x037f`.
     - 0x037f vs 0x003f around skinning.
     - Source: `legacy/crates/sims-content/src/character_geometry.rs:252-262`.
     - Destination: a note in `sims-people`.
@@ -561,11 +565,11 @@ Optional, not knowledge:
 
 Once items 1-13 are ported, or recorded in `docs/`, the crate meets the "nothing left to mine" bar and can be deleted.
 
-## sims-render — stays
+## sims-render — nothing left to mine
 
 Audited at `36fdb157` (main). Read-only; nothing was built or run.
 
-### 1. Verdict: STAYS
+### 1. Verdict: STAYS (nothing left to mine)
 
 Most of the crate's knowledge about the original game is already in the
 current crates, and usually in a more faithful form. The current
@@ -583,15 +587,16 @@ The one piece of real game behavior this audit found unported, the
 at 0x4ac4c8/0x4ac649), is now ported (#486,
 `crates/sims-render/src/censor.rs`).
 
-Three smaller items were also open. Only the first still is:
+Three smaller items were also open. All are now closed:
 - the smooth-zoom and high-DPI composition design, which the vision
-  requires and which is not built yet;
-- edge rules in the object-preview fitting (closed by #674);
+  requires, is written into #753's ADR (§3); it is designed, not built;
+- edge rules in the object-preview fitting (closed by #674 and #750);
 - a disagreement about the dialog object picture (settled by #674 for the
-  120×120 preview).
+  120×120 preview, and by #750 for a person).
 
-So the crate stays. It can be deleted once the backlog below is ported,
-or written into ADRs.
+With the skinning-order test re-expressed by #743, every item in the
+backlog below is closed: the crate has **nothing left to mine** at `17a3cf854`. It stays in
+the tree until its own deletion PR (see the housekeeping list below).
 
 Address sweep:
 - The crate's sources contain 122 distinct `0x4/5/6xxxxx` addresses,
@@ -616,7 +621,7 @@ Address sweep:
 | Legacy module/area | Knowledge | Status | Evidence |
 | --- | --- | --- | --- |
 | `lib.rs`: `Camera` (float iso projection `(x-z)*64, (x+z)*32 - y*78.38`, origin at 0.5/0.57 of the viewport, float depth `0.5-((x+z)*0.612+y*0.5)*0.02`) | Projection and depth | Superseded by the original's integer projection and depth tables | `crates/sims-render/src/camera.rs:1-16,140-160` (0x4b3c88, floor heights 58/116/232); `crates/sims-render/src/depth.rs:1-60`; ADR `20261114-render-uses-originals-depth-values.md` |
-| `lib.rs`: `Camera::sprite_zoom` (thresholds 0.375/0.75 pick the authored zoom, then pixels and DGRP offsets scale together), resolution cap 4096 | Continuous zoom at any resolution (a client extension, not original behavior) | **Still to mine (design)**: vision.md:81 asks for "smooth zoom, high-DPI"; the current code has 3 discrete zooms plus integer pixel doubling only | `crates/sims-render/src/camera.rs:20-86` (`Zoom`); `crates/sims-game/src/app/window.rs:108-120` (`window_scale`); salvage-audit "Good news" bullet |
+| `lib.rs`: `Camera::sprite_zoom` (thresholds 0.375/0.75 pick the authored zoom, then pixels and DGRP offsets scale together), resolution cap 4096 | Continuous zoom at any resolution (a client extension, not original behavior) | Recorded (#753's ADR §3): vision.md:81 asks for "smooth zoom, high-DPI"; the design is decided, and the current code still has 3 discrete zooms plus integer pixel doubling only | `crates/sims-render/src/camera.rs:20-86` (`Zoom`); `crates/sims-game/src/app/window.rs:108-120` (`window_scale`); salvage-audit "Good news" bullet |
 | `lib.rs`: DGRP layout (offset y = `s.y - height`, world offset `/16, /5, /16`, flag 1 flips, direction `rotate_left(rot*2)`, `(b&255)\|(b>>8)`) | Sprite placement | Ported | `crates/sims-render/src/scene.rs:3934-3935`, `assets.rs:1246`; ADR `20261114-hidden-objects-sprite-world-offsets-soft-edges.md` |
 | `lib.rs`: `graphic_group` (0x45764f), `sprite_visible` (0x437f99), hidden flag data[34], container slot walk (0x437fdd), slot height `/(2√6)` (0x454f29) | Object draw selection | Ported | `scene.rs:4204-4215` (0x437f99), `scene.rs:3395-3420` (0x437fdd); `docs/decisions/20261121-paused-counter-wakeup.md:18` (0x45764f); `crates/sims-vm/src/primitives/reach.rs:197,523` (0x454f29) |
 | `lib.rs`: DGRP sprite flag `& !5`, with the comment "bit 4 [value 4] is the luminous layer" | Lighting exemption (a claim; legacy never implemented it) | Ported (#596; verified by #670): flag 4 gives the sprite full light (0x4c72c3) | `legacy/.../src/lib.rs:304-314`; `crates/sims-render/src/assets/decode.rs:364` |
@@ -624,7 +629,7 @@ Address sweep:
 | `lib.rs`: `Scene::pick` | Pointer pick on sprite alpha and depth | Ported (native pick) | `crates/sims-game/src/game.rs:5409-5419` (`pick::at`) |
 | `lib.rs`: `Assets::load_simulation` (placed definitions plus Create Object 0x2a GUIDs plus multitile plans) | Asset preload policy | Deliberately dropped (engine policy, not original behavior) | the current crate has its own asset loading in `crates/sims-render/src/assets.rs` |
 | `camera.rs` (`from_native`, quarter-pixel fit to 0x49b0de) | Adapter from float camera to native camera | Superseded (the current camera is native) | `crates/sims-render/src/camera.rs` |
-| `gpu.rs`, `world.wgsl`, `depth_range.rs`, `software.rs` (+`raster_context_tests`), `texture_tests.rs`, `decoded_sprites/` | wgpu composition with per-texel depth `z + (1-byte/255)*scale`, depth range refit, CPU reference raster, decode cache keyed by document bytes | Superseded: drawing moved to an exact CPU canvas (ADR `20261114-drawing-lot-starts-own-crate-cpu.md`). The GPU design is reference material for item 2 only | `crates/sims-render/src/canvas.rs`, `cache.rs`; salvage-audit "PORT gpu.rs/world.wgsl/software.rs" was overtaken by that ADR |
+| `gpu.rs`, `world.wgsl`, `depth_range.rs`, `software.rs` (+`raster_context_tests`), `texture_tests.rs`, `decoded_sprites/` | wgpu composition with per-texel depth `z + (1-byte/255)*scale`, depth range refit, CPU reference raster, decode cache keyed by document bytes | Superseded: drawing moved to an exact CPU canvas (ADR `20261114-drawing-lot-starts-own-crate-cpu.md`). The GPU design is recorded in #753's ADR (item 2) | `crates/sims-render/src/canvas.rs`, `cache.rs`; salvage-audit "PORT gpu.rs/world.wgsl/software.rs" was overtaken by that ADR |
 | `sprite_depth.rs` (0x4ca62e/0x4ca78f/0x49a5d3: `base + T[byte]`, `<=` wins, byte 255 skipped, flip, clip, rows with decoder AL≠1 skipped, depth scratch reset to 255 including clipped pixels) | Native sprite blit | Ported. The row-skip is on the `SPR#` depth path only (SPR2 skips no rows, verified by #670), ported by #677 | `crates/sims-render/src/depth.rs:20-35,379-430`, `:441` (`sprite`); `crates/sims-render/src/canvas/draw.rs:685,738` (`<=`); backlog item 5 |
 | `censor.rs` (0x4ac301/0x4ac707: blocks of 2/4/8 px by zoom, strict `z < depth`, per-block average + `(rand&15)-8` drawn R, G, B, 3 draws per block drawn, threshold row = clipped top + row-in-block (0x4ac4c8/0x4ac649), 555/565/556 `pack`/`unpack`) | Censor mosaic | ported (#486) | `crates/sims-render/src/censor.rs`; ADR `20261126-render-censor-held-order-walls-glide.md`. Legacy `Region::projected` padding (4 px / 12 px shift, seed `tick^id`) is **not** native: use the ADR's reading (person rect +0x230, pad 1/2/4, global stream) |
 | `floors.rs` (global 23 lot size, drawn cells `1..size-1` 0x49cecc, split floor 255 to `styles[0]`/`patterns[0]` halves, background gray 112, edge-padding hack) | Floors | Ported (the padding hack and gray are GPU-only and dropped) | `crates/sims-vm/src/travel.rs:153,3505`; `crates/sims-render/src/scene.rs:1773,2239`; `lot.rs:45-50` |
@@ -634,7 +639,7 @@ Address sweep:
 | `walls.rs` (`faces` pattern ownership, 0x53f6c1 diagonal sides, OBJD 0x5c style 22/23, 0xa2 shape base, object apertures per segment, corner-height order) | Walls | Ported (cited by name) | `scene.rs:1665-1680,2331-2356`; `assets.rs:71-73,788-789` |
 | `wall_objects.rs` (0x4aa446..0x4aa54c temporary hiding, 0x4358c3/0x6f4670 normals), `wall_view.rs` (0x4a8895 flag passes, 0x400 flag) | Cutaway hiding of objects and walls | Ported | `crates/sims-render/src/cutaway.rs:651`; `scene.rs:525,3131,3940`; `grass.rs:617` |
 | `pose.rs` (`skin`, `evaluate`, hierarchy, `head_overlay` 0x590b27, `carry_overlay` prio 10, `background_underlay` prio -10, locomotion retarget heuristics) | Skeletal pose | Ported (`skin`, head, layers); locomotion retarget heuristic deliberately dropped | `crates/sims-people/src/skin.rs:1-10`, `rig.rs`; `crates/sims-vm/src/animator.rs:14-32,105,238`; `crates/sims-vm/src/head.rs:368-410` |
-| `object_preview/fit.rs` (0x4384c8: zoom 3→1, margin ≥ 3, signed IDIV facing `(dir+4)%8` 0x4385bb/c4, centering `(b0-b2+target)/2` with wrapping, explicit zoom verbatim, multipart non-lead skip) | Isometric object preview fitting | Ported, but for two edges (backlog item 3): an explicit zoom outside `1..=3` and an empty zoom | `crates/sims-ui/src/thumbnail/preview.rs:53-58` (signed facing), `:164-212` (`render_zoom`), `:367-392` (measured union); `crates/sims-ui/src/thumbnail/catalog.rs:217-239` (`fitted`, margin at `:233`) |
+| `object_preview/fit.rs` (0x4384c8: zoom 3→1, margin ≥ 3, signed IDIV facing `(dir+4)%8` 0x4385bb/c4, centering `(b0-b2+target)/2` with wrapping, explicit zoom verbatim, multipart non-lead skip) | Isometric object preview fitting | Ported; the two edges (an explicit zoom outside `1..=3`, an empty zoom) closed by #750 (backlog item 3) | `crates/sims-ui/src/thumbnail/preview.rs:53-58` (signed facing), `:164-212` (`render_zoom`), `:367-392` (measured union); `crates/sims-ui/src/thumbnail/catalog.rs:217-239` (`fitted`, margin at `:233`) |
 | `object_preview/software.rs` (0x438ae4..0x438b58 placement and `__ftol` rise, rect union 0x422665, 120×120 cell in a 125×127 surface) | Preview sprite placement | Ported; the 120×120 dialog picture closed by #674, and the preview's DGRP load, `SPR#` depth companions, floor shadow tile and pointer-palette second cell closed by #684 ([ADR](decisions/20261202-ui-and-render-191-preview-and-shadow-residuals.md)) | `crates/sims-ui/src/thumbnail/preview.rs:164-212` (placement, 0x438ae4) and `:367-392` (union); `crates/sims-ui/src/thumbnail/catalog.rs:144-197` (`dialog_picture`); item 4 |
 | `object_preview/surface.rs` (0x4e5544/0x4e572c target binding) | Native draw-target globals | Deliberately dropped (native memory and device mirroring; vision) | `docs/vision.md` dropped list |
 | `object_speech.rs` (0x4cc3b9), `portrait/` (cache, job, retrieval 0x4e92a8, persistence 0x4e9000, speech 0x4e915d, generate; `blit/bmp/images/resize` are re-exports) | Image-cache services, portrait regeneration jobs | Deliberately dropped (salvage-audit: PARK/DROP "portrait jobs"). The knowledge itself is ported: generators, crops, 5-6-5, Hermite resize, mirror | `crates/sims-people/src/caf_preview.rs:1-40,950-975,1052`; `crates/sims-sim/src/world.rs:454-480,651`; `crates/sims-render/src/neighborhood.rs:2225` (0x4ba79c) |
@@ -642,7 +647,7 @@ Address sweep:
 | `camera_device/` (`camera_device.rs`, `bind`, `mode` 0x4d31b7, `normal_frame` (+tests), `properties`, `viewport` 0x4b136b, `panels/` 0x50a8ec→0x53ab6d→0x53b536, `catalog` 0x507288/0x506765) | Native widget and device owners driving legacy sims-vm/runtime state machines | Deliberately dropped (salvage-audit PARK/DROP; vision drops native call-graph mirroring). "Mine panels for layout": they hold **no pixel layout** ("not the legacy window's pixel width"). Catalog filtering and availability are ported | `crates/sims-ui/src/buy.rs` (507288, 506765); `crates/sims-ui/src/hud.rs` (53b536); `docs/decisions/20261121-buy-mode-catalog-placement-and-chair-replay.md` |
 | `frozen_house.rs`, `original_house.rs` (+`ground_reuse_tests`) | Read-only presenter over the legacy Session; indoor-room camera framing; terrain `h/(2√6)` | Deliberately dropped (salvage-audit PARK/DROP `frozen_house`); terrain superseded (16 near px per step) | `crates/sims-render/src/camera.rs:14-15`; `scene.rs:1665-1680` |
 | `tests/` (94 files) | 86 are `#[ignore]` (private game data and checkpoints under `cache/`) or private-fixture-gated (`native_censor_pixels`, `native_sprite_depth`, `native_graphic_lookup`, `native_sprite_visibility`, `portrait_bmp*`, `portrait_generators`, `portrait_resize`). Fixture JSON is absent, so they cannot be mined | Not minable, except as recipes | `grep -c '#\[ignore'`: 86 of 94 files; no `tests/fixtures/` dir |
-| `tests/` live synthetic | `object_preview.rs` (7 live fit tests encoding 0x4384c8 rules), `render.rs` (skinning blends after transform; head overlay subtree only), `native_camera_projection.rs` (float vs native ≤ 0.25 px), `screenshot_compare.rs` (11 tests of diff tooling), live parts of `household_player_continuation`/`player_action_sequences`/`action_thumbnail`/`dialog_client` | Fit tests: #674 covers the signed facing and the margin; the explicit-zoom pass-through and the empty zoom are still open (item 3). Skin test: optional re-expression in `sims-people/src/skin.rs` (no unit test there today). The rest test legacy approximations or tooling and are dropped (vision: evidence/receipt tooling) | `crates/sims-people/src/rig.rs:172-290` covers the head and hierarchy |
+| `tests/` live synthetic | `object_preview.rs` (7 live fit tests encoding 0x4384c8 rules), `render.rs` (skinning blends after transform; head overlay subtree only), `native_camera_projection.rs` (float vs native ≤ 0.25 px), `screenshot_compare.rs` (11 tests of diff tooling), live parts of `household_player_continuation`/`player_action_sequences`/`action_thumbnail`/`dialog_client` | Fit tests: #674 covers the signed facing and the margin, and #750 the explicit zoom (outside `1..=3` it draws nothing, not the legacy pass-through) and the empty zoom (item 3). Skin test: re-expressed by #743 in `crates/sims-people/src/skin.rs` (item 5). The rest test legacy approximations or tooling and are dropped (vision: evidence/receipt tooling) | `crates/sims-people/src/rig.rs:172-290` covers the head and hierarchy |
 | `examples/` (16 plus `support/`: `head_look_frames` 2k, `newbie_parity`, `family_window`, `screenshot_compare`, …) | Headless diagnostics and a window client | Deliberately dropped (salvage-audit PARK/DROP "the examples") | current oracle and ratchet tooling: `crates/sims-game/tests/ratchet.rs`, `ui_oracle_tour.rs` |
 
 ### 3. Still-to-mine backlog
@@ -667,7 +672,7 @@ Address sweep:
      Use the reading in `docs/decisions/20261118-goth-day-global-draws-are-censor-mosaic.md`
      (rect +0x230, pad 1/2/4).
    - Also record the 5-5-5, 5-6-5 and 5-5-6 pack/unpack formulas.
-2. **Smooth zoom and high DPI (a design reference, not original behavior).** Still open.
+2. **Smooth zoom and high DPI (a design reference, not original behavior).** *Closed* by #753's ADR §3 ([ADR](decisions/20261203-sims-people-rel-portrait-fpu-and-render-zoom.md)), the "write the approach into an ADR" route below. The design: the simulation and the exact canvas keep the three authored zooms; a client scale `s` picks the authored zoom by the `sprite_zoom` thresholds and presents the canvas scaled by `s / native`; the interface and the lot become two canvases; integer factors stay nearest-neighbour; lot canvases over 4096 are tiled; picking inverts both maps. Not built yet.
    - Sources:
      - `legacy/crates/sims-render/src/lib.rs:418-431` (`sprite_zoom`
        thresholds 0.375/0.75; pixels and DGRP offsets scale together);
@@ -678,14 +683,18 @@ Address sweep:
      built (`crates/sims-game/src/app/window.rs:108-120` has integer
      doubling only).
    - Alternatively, write the approach into an ADR and drop the code.
-3. **Object-preview fitting edge rules.** *Mostly closed* by #674
-   ([ADR](decisions/20261202-ui-preview-thumbnail-dialog-picture-parity.md)):
+3. **Object-preview fitting edge rules.** *Closed* by #674
+   ([ADR](decisions/20261202-ui-preview-thumbnail-dialog-picture-parity.md))
+   and #750:
    the signed facing is `preview_facing`
    (`crates/sims-ui/src/thumbnail/preview.rs:53-58`), and the measured
    union (`preview.rs:367-392`) and margin (`thumbnail/catalog.rs:233`)
-   were already ported. Still open: the caller's zoom (used only in
-   `1..=3`, `fitted`, `catalog.rs:217-239`) and an empty zoom, which the
-   port skips and 1.91 draws as nothing.
+   were already ported. #750
+   ([ADR](decisions/20261203-sims-ui-preview-zoom-and-dialog-icon-residuals.md))
+   settled the last two edges from `0x4384c8`: a forced zoom outside
+   `1..=3` finds no view (`0x407847`) and draws nothing, and in the auto
+   fit an empty zoom keeps `0x4387a1`'s wrapping rectangle, so the slot
+   takes it and draws nothing (`thumbnail::Rendered::Empty`).
    - Source: `legacy/crates/sims-render/src/object_preview/fit.rs` and
      the live tests in `tests/object_preview.rs:20-105`.
    - Destination: `crates/sims-ui/src/thumbnail/preview.rs` and its tests.
@@ -705,7 +714,9 @@ Address sweep:
    `crates/sims-ui/src/thumbnail/catalog.rs:144-197`, used by
    `crates/sims-ui/src/dialog/icons.rs:347-370`). A person keeps the
    45×45 portrait, and the named icon `guid N` the 45×45 catalog
-   picture.
+   picture. #750 closed the person residual (`0x436399..0x436403`): a
+   person type shows its face from the interface's person table, or no
+   icon, never the object picture.
    - Legacy: `legacy/crates/sims-render/src/dialog.rs:70-90,159-187`
      draws a dialog's non-person portrait resource (definition kind ≠ 2)
      as an isometric preview. It is fitted by 0x4384c8 into a 120×120
@@ -716,7 +727,7 @@ Address sweep:
      dialog. The legacy test `tests/object_preview_dialog.rs` (Newbie
      shower) is the recipe.
    - Destination: `sims-ui`.
-5. **Small checks.** (a) and (b) are closed; (c) is still open.
+5. **Small checks.** All three are closed.
    - (a) *Closed* (#670, #677). `src/sprite_depth.rs:60-112`. The native blit skips a color row
      when the decoder's per-row result (AL) is not 1. It also resets the
      depth scratch to 255 for every row it processes, clipped pixels
@@ -728,8 +739,13 @@ Address sweep:
      "luminous" layer. At the audit the renderer ignored the flag and lit
      every object sprite (`light.rs`). The flag is now read (`crates/sims-render/src/assets/decode.rs:364`)
      and a luminous part takes full light.
-   - (c) Optional: re-express `tests/render.rs:218-267` ("skinning blends
-     after transform") as a unit test in `crates/sims-people/src/skin.rs`.
+   - (c) *Closed* (#743, [ADR](decisions/20261203-sims-people-materials-wiggle-and-skinning.md)).
+     Re-express `tests/render.rs:218-267` ("skinning blends after
+     transform") as a unit test in `crates/sims-people/src/skin.rs`. The
+     order is read from 1.91 (`0x599bf2` → `0x59a020`, `0x59a4e9`): every
+     vertex is transformed, then each blend in list order. Pinned by
+     `blends_mix_the_transformed_vertices` and
+     `the_end_weights_keep_or_replace`.
 
 #### Housekeeping for a later deletion
 - `.gitignore:65,67` and `scripts/check_repository.py:30,32` name
@@ -811,6 +827,8 @@ Mechanical check. Of the 231 addresses in the uncited-address list, ~175 sit in 
    - `GlobalBitmap` `gz`/`gzi` (0x4368b6).
 
    Test: `legacy/crates/sims-vm/tests/dialog_named_icons.rs`. Destination: `sims-ui/src/dialog.rs`, mode-4 branch.
+
+   The `rel` icon for a Sim with no portrait strip is advanced by #750 (the boundary) and #753 (`People::render_relationship_strip`, [ADR](decisions/20261203-sims-people-rel-portrait-fpu-and-render-zoom.md)); the caller hook in `sims-game`/`sims-ui` is open (see the backlog row).
 4. **MSVC `std::sort` with exact tie order, and the original draw order.** *The sort is ported* to `sims_core::sort`, and the wall draw order uses it (#486). The object `Order` cache's tile key (legacy `rebuild_order`) was tried and **not adopted**: it drew 6 ratchet pixels unlike the original, which the depth order matched (see the #486 ADR's table). Sources:
    - `legacy/crates/sims-vm/src/nearby_houses.rs:20-120`: introsort, partition and heap tie choices, insertion pass.
    - `presenter.rs:15-176`: `sort_wall_records` (0x540809/0x541346/0x541389, comparator 0x44054c), the object `Order` cache (0x449cbc), `draw_key` and `outside` (0x433087).
@@ -863,7 +881,7 @@ About 19 concrete game rules are still unported, listed in §3. Among them:
 - the walk animator's states 5, 7, 8 and 12 (ported since, #485);
 - footstep and clip-sound selection (ported since, #485);
 - route-cache invalidation on house refresh;
-- the "Go Here" ground click;
+- the "Go Here" ground click (done in `sims-vm` since, #751; the press hook is open);
 - the architecture value;
 - the original wall draw order (ported since, #486);
 - the linear camera glide (ported since, #486).
@@ -892,11 +910,11 @@ Status key: **ported**, **dropped** (vision or salvage-audit), **to-mine** (see 
 | `portals.rs` | 0x46390f cost cache: 10001/1001/1101 sentinels, partner 0x4636ae, attempt and fail | ported, except the 0x46387c invalidation (#3) | `crates/sims-vm/src/routing/portals.rs:24-63,373-420` |
 | `lot_route.rs`, `lot_route/{search,geometry,obstacle,candidate,seat,live}.rs` | 0x4818af room rectangles and hard-prefix inflate 7; 0x482608 dynamic obstacles; 0x4823fa planner policy (bounded/unbounded pass, 0x482e70 result 3); 0x482861 goals | ported | `crates/sims-vm/src/routing/{rooms,planner}.rs` (`planner.rs:1-37` cites `lot_route/search.rs` and `geometry.rs`) |
 | `lot_route/{completion,portal,departure,retry,movement,animator,shoo}.rs` | 0x45ad63 state machine: portal dispatch 0x45c7c2, completion states 7 and 8, stand dispatch | mostly ported. The branches `go_to_slot.rs` trapped on are closed: 0x45b285 and 0x45b2f7 (#638), and 0x45c437, now in `routing/slot.rs` `route_to_slot` (#645). 0x45af5b still fails loudly, but only when the stack object is gone, where the original reads through a null pointer. Kept as reference for that guard | `crates/sims-vm/src/primitives/go_to_slot.rs` |
-| `lot_route/refresh.rs` | 0x444805/0x45eddc/0x46387c refresh invalidation; 0x45ad63 resume (state 2 forgets the portal, state 3 stops walking) | **to-mine (#3)** | `go_to_slot.rs:500-508` traps at 0x45aea5; `selection.rs:417` "Not modeled" |
+| `lot_route/refresh.rs` | 0x444805/0x45eddc/0x46387c refresh invalidation; 0x45ad63 resume (state 2 forgets the portal, state 3 stops walking) | ported (#443, #3), but for the lot shift's call (0x444991) | `go_to_slot.rs:500-508` traps at 0x45aea5; `selection.rs:417` "Not modeled" |
 | `contention.rs`, `lot_snap/shoo.rs` | 0x45ba28/0x45bf2e corridor shoo, 0x45bd5e placement shoo, 0x4817e9 gate, 0x589ead interrupt gate, snap field 52 | ported | `crates/sims-vm/src/primitives/in_way.rs:1-60`, `primitives/snap.rs:97,546` |
 | `placement.rs`, `lot_find_location.rs`, `lot_acceptance(+/)`, `spatial.rs` | 0x4347f0 spiral, mode 5 random origin (0x43494a), 0x433311/0x4329c1/0x4337f6/0x422abb acceptance, 0x433d16 footprint | ported | `crates/sims-vm/src/placement/find.rs:12-17`, `primitives/find_location.rs:5-60,201-260` |
 | `lot_placement(+/)`, `lot_links(+/)`, `lot_adjacency.rs`, `lot_loading.rs`, `lot_dynamic(+/)`, `lot_transfer.rs`, `transfer.rs`, `lot_snap.rs` | SetObject/RemoveFromLot ordering, physical slot links, 0x433612 seat facing, post-load spatial pass, 0x4235ee dynamic groups, Grab/Drop/Drop Onto, Snap 0x454976 | ported | `crates/sims-vm/src/placement.rs:26-30`, `placement/dynamic.rs`, `primitives/{grab,drop,drop_onto,snap}.rs` |
-| `lot_ground.rs` | 0x48cbec "Go Here" ground destination: marker 0x7c4, 0x4347f0 mode 1 in the same room with occupied tiles allowed, then accept and place; 0x44123f cleanup | **to-mine (#4)** | `crates/sims-game/src/game.rs:5463` (`open_menu`) handles object presses only; `docs/roadmap.md:2469` shows the original opening a Go Here pie |
+| `lot_ground.rs` | 0x48cbec "Go Here" ground destination: marker 0x7c4, 0x4347f0 mode 1 in the same room with occupied tiles allowed, then accept and place; 0x44123f cleanup | done in `sims-vm` (#751, `go_here.rs`); the `sims-game` press hook is open (#4) | `crates/sims-game/src/game.rs:5463` (`open_menu`) handles object presses only; `docs/roadmap.md:2469` shows the original opening a Go Here pie |
 | `clock.rs` | 0x46d345 calendar: 2 s per tick, 0xdb/0xdc/0xf8/0xdd signals, 30-day months (0x473544), time-of-day periods, budget forward-copy | ported | `crates/sims-vm/src/tick.rs:13-23,564-629`, `daily.rs:1-60,357-392` |
 | `house_statistics.rs` | HOUS 1 usage pairs, 0x4165e3 sample, 0x41637f shift | ported | `crates/sims-sim/src/world.rs:694-724`, `daily.rs:384` |
 | `scheduler.rs`, `household.rs`, `lib.rs`, `fixture_driver.rs`, `snapshot.rs` | native registry cursor, budget suspension, laboratory Simulation host, JSON snapshot | dropped (continuations, fixture glue), superseded by `tick.rs` and `crates/sims-sim/src/snapshot.rs` | salvage-audit:187-188; vision:22-25 |
@@ -909,17 +927,17 @@ Status key: **ported**, **dropped** (vision or salvage-audit), **to-mine** (see 
 | `lot_cursor(+/)` | Tile Cursor 0x4215e6: move, rotate, release, reset, permission | ported as Buy commands; the bypass flag and refusal codes too (#12, #740: `pick_up_check`, `delete_check`), with two kept divergences under the flag | `crates/sims-vm/src/buy/rules.rs:330,436` (`pick_up_check`, `delete_check`); decisions 20261121-buy-mode-*, 20261203-sims-vm-buy-permissions-and-head-slot |
 | `edit_history(+/)` | UndoManager 0x493259…, Buy/Move/Sell undoables, budget flush | ported as commands; generic engine dropped | `buy.rs:95`, `boot.rs:2991`, `build.rs:2018-2221` |
 | `object_catalog.rs`, `object_catalog/{definition,iff,products,categories}` | 0x43b89c registration, OBJD normalization, buy eligibility 0x4cd149, category masks | ported | `crates/sims-content/src/catalog.rs`, `sims-vm/src/program.rs:1794`, `sims-ui/src/buy.rs:492-905` |
-| `object_catalog/resources.rs` | object resource cache keyed by basename plus extension, truncated to 31 bytes, case-insensitive | **to-mine (verify, #16)** | `crates/sims-content/src/catalog.rs:338` keys by basename |
-| `object_catalog/move_tool(+/)` | commit 0x486ada, sell 0x487e18, teardown, feedback; tool fields; hover 0x486d95 | commit, sell and feedback ported. Tool classification (**#14**) and hover flags (**#15**) are to-mine | `buy.rs:1752`, `boot.rs:2653`, `sims-ui/src/build.rs:804` |
+| `object_catalog/resources.rs` | object resource cache keyed by basename plus extension, truncated to 31 bytes, case-insensitive | ported (#748, #16) | `crates/sims-content/src/catalog.rs` `cache_key` (0x411b1b) |
+| `object_catalog/move_tool(+/)` | commit 0x486ada, sell 0x487e18, teardown, feedback; tool fields; hover 0x486d95 | commit, sell and feedback ported; tool classification (#14) and hover flags (#15) by #747 and #749 | `crates/sims-vm/src/buy/tool.rs`; `buy.rs:1752`, `boot.rs:2653`, `sims-ui/src/build.rs:804` |
 | `object_catalog/iff/write.rs`, `{access,directory,composite,sprite_pool}` | IFFResFile3 writeback (0x41cf32 quirk); Win32 streams | dropped (vision:26 says no original save format; Win32) | `crates/sims-formats/src/iff_write.rs` holds the ResFile2 writer |
 | `object_scan(+/)` | 0x43c609 phase order, skip `*.dir` | ported | `crates/sims-content/src/install.rs:113`, `index.rs:537` |
-| `person_notification(+/)` | 0x4a69aa word-1 dispatch; display cache (`now - cached < 100`, 0x437e9c), colours, sting_char_winner; currency formatter 0x6007df | state and "-$n" negative formatting ported (#484, `sims_ui::currency`); display and sound are **to-mine (#9)** | `crates/sims-vm/src/tick.rs:931-939,1126`; `sims-ui/src/household.rs:770-789` |
+| `person_notification(+/)` | 0x4a69aa word-1 dispatch; display cache (`now - cached < 100`, 0x437e9c), colours, sting_char_winner; currency formatter 0x6007df | state and "-$n" negative formatting ported (#484, `sims_ui::currency`); the sound kind done in `sims-vm` (#751); its display style is open in `sims-ui` (#9) | `crates/sims-vm/src/tick.rs:931-939,1126`; `sims-ui/src/household.rs:770-789` |
 | `pose/movement(+/path,steering,projection,route,calibration)` | walk step under PC=24 (0x58ede3), heading, steering, snap 0x48313e, states 0-4, 6, 9-11 | ported | `crates/sims-vm/src/animator.rs:617-654,968-1090,1879,2491,2653` |
 | `pose/movement.rs` states 5, 7, 8, 12 | sidestep, stop while walking, flag state, wait for an interruptible clip; constants 0x6d07b0/0x6d07bc/0x6d07e0 | ported (#485) | `crates/sims-vm/src/animator.rs`; ADR `20261126-walk-animator-states-and-footsteps.md` |
 | `pose/{clock,update,layer,events,posture,ordinary,animator,command,accessory}`, `carry.rs` | layer clock and fade 0x597c4c, event window, posture 0x590430, carry clip 0x26, Animate Sim 0x58950b, dress 0x58d88f | ported | `crates/sims-sim/src/animator.rs:565-790`; `sims-vm/src/animator.rs:14-37`, `primitives/animate.rs`, `change_suit.rs` |
 | `pose/properties.rs` sound/footstep, `properties/surface.rs` | footstep gating, surface precedence (0x5890a8), names, selected/deselected sound | ported (#485) | `crates/sims-vm/src/footsteps.rs`, `clip_events.rs` |
 | `pose/sampling.rs` masking, `layer.rs:208` | bone-priority and translation-policy masking, blend marker 0x595947, layer order 0x5991fd | **ported** on the draw side (#738, #5); `sims_sim::animator::Layer`'s claim and policy fields still open | `crates/sims-people/src/animation.rs` `Mask`, `Clip::apply_masked` |
-| `pose.rs`, `pose/{transform,sampling(frame),skeleton}`, `head_look(+/rig)`, `turn.rs`, `native_turn.rs`, `reach.rs`, `lot_reach(+/)`, `portrait_person.rs`, `person_update.rs`, `character_profile.rs` | quaternion blend, model matrix 0x592132, head look 0x590768/0x5904d2, Look Towards 0x45a98e, Reach 0x45c9ba, portrait owner 0x4e9652, person tick 0x45cc8c | ported. Wiggle noise values (#18) still to mine; body scale (#6) drawn by #733, with its simulation-state and head-measurement hooks open | `crates/sims-sim/src/{pose,head}.rs`; `sims-vm/src/{head.rs,primitives/reach.rs,primitives/look_towards.rs,tick/ticks.rs:76}` |
+| `pose.rs`, `pose/{transform,sampling(frame),skeleton}`, `head_look(+/rig)`, `turn.rs`, `native_turn.rs`, `reach.rs`, `lot_reach(+/)`, `portrait_person.rs`, `person_update.rs`, `character_profile.rs` | quaternion blend, model matrix 0x592132, head look 0x590768/0x5904d2, Look Towards 0x45a98e, Reach 0x45c9ba, portrait owner 0x4e9652, person tick 0x45cc8c | ported. Wiggle noise (#18) closed by #743 (inert); body scale (#6) drawn by #733, with its simulation-state and head-measurement hooks open | `crates/sims-sim/src/{pose,head}.rs`; `sims-vm/src/{head.rs,primitives/reach.rs,primitives/look_towards.rs,tick/ticks.rs:76}` |
 | `pose/portrait(+/)`, `pose/clothing(+/)`, `appearance_*` | head crop and border; clothing patterns, outfit selection 0x58a178; avatar search paths | ported; portrait light verified (#17, #738) and path-normalization residue closed (#19, #739) | `crates/sims-people/src/{caf_preview,suit,appearance}.rs`, `sims-vm/src/outfits.rs`, `sims-content/src/people.rs` |
 | `pose/{mesh,vertices,geometry,model_*,graphic_*,live,refresh,initialize,construction,destruction,reset}`, `character*.rs`, `animation.rs`, `locomotion.rs` | D3D mesh and material lifetimes, graphic owners, resumable character services; the prototype's made-up 30 fps cursors | dropped (render infrastructure, continuations, not native) | salvage-audit:186 (pose subset only); vision:22-25 |
 | `lot_presenter` projection, depth, cutaway, walls, sprites, lights, grass, scroll, centering | 0x4a955d/0x4a9dc7 projection, 0x4ca5af depth table, 0x468203 room masks, wall caps 0x53d2fc, blitters, light pools 0x4a3813, grass 0x49dacd | ported | `crates/sims-render/src/{camera,cutaway,depth,caps,canvas,pools,light,shadows,grass}.rs`; `sims-game/src/game.rs:13266-13393` |
@@ -974,6 +992,7 @@ Items are ordered by gameplay impact. Line numbers refer to the legacy files.
      - Floor acceptance, then SetObject.
      - 0x44123f cleanup on failure or cancel.
    - Destination: `crates/sims-vm/src/orders.rs` plus `placement/find.rs`, and the press path in `crates/sims-game` (`game.rs` `open_menu`). Check with the input track.
+   - *Done in `sims-vm`* by #751 ([ADR](decisions/20261203-sims-vm-go-here-and-floating-text-audit.md)): `crates/sims-vm/src/go_here.rs`. Still open: the `sims-game` press hook and its protocol message (see the backlog row).
 5. **Layer masking when posing.** *Ported* on the draw side by #738 ([ADR](decisions/20261203-sims-people-layer-masking-and-portrait-light.md)).
    - Source: `pose/sampling.rs:160-230` and `pose/layer.rs:208`.
    - What it covers: a bone is skipped when its priority exceeds the layer's; translation policy −1 and the blend marker 0x595947; layers ordered by priority with stable ties (0x5991fd, 0x597c1d).
@@ -1006,6 +1025,7 @@ Items are ordered by gameplay impact. Line numbers refer to the legacy files.
    - Source: `person_notification/display.rs:305` and `person_notification.rs:24-28,100-125`.
    - What it covers: lifetime `now − cached < 100`; yellow (255,203,23) and magenta (255,0,255) styles; the `sting_char_winner` sound; the 0x4a698d label path.
    - Destination: `crates/sims-vm/src/tick.rs:1126` and `sounds.rs`, plus render and game.
+   - *Done in `sims-vm`* by #751 ([ADR](decisions/20261203-sims-vm-go-here-and-floating-text-audit.md)); the lifetime and two styles were already in `sims_ui::overhead`. Still open: the third style in `Overhead::of`.
 10. **Currency formatter.** *Ported* (#484, `sims_ui::currency`, [ADR](decisions/20261126-ui-buy-labels-family-export-dialog-presentation-currency.md)).
     - Source: `person_notification/currency.rs`.
     - Rule (0x6007df): negatives format as "-$n" in language 1, which settles the "unverified" note at `sims-ui/src/household.rs:771`. The per-language separator and symbol table is needed only for localisation.
@@ -1034,22 +1054,25 @@ Items are ordered by gameplay impact. Line numbers refer to the legacy files.
     - Source: `object_catalog/move_tool.rs:120-230` and `move_tool/selected.rs`.
     - Rule: tool mode = group+3; flags; door/window `special`; stairs `subtype`; door and window camera offsets from 0x487241; the first registered master wins (0x43ae0a).
     - Destination: `crates/sims-vm/src/{buy,build}.rs`.
+    - *Closed* by #747 (`crates/sims-vm/src/buy/tool.rs`, [ADR](decisions/20261203-sims-vm-build-classification-and-hover-flags.md)) and #749 (Build Mode's caller). Residuals: the door and window offsets from 0x487241, and co-op build-list arming.
 15. **Hand-tool hover flags.**
     - Source: `object_catalog/move_tool/hover.rs`.
     - Rule (0x486d95): clear `&0xe` on the old object, then set `(f&0x1e)|(0x11 or 1)` on the new one.
     - Destination: `crates/sims-vm` (object +0x114), read by render.
+    - *Closed* by #747 (`PointerBits`, all 32 values; bit 4 is Control's door/window drag mark). Residual: the drag itself.
 16. **Object resource-cache identity (verify).**
     - Source: `object_catalog/resources.rs:1-80`.
     - Rule: the key is basename plus extension, truncated to 31 bytes, compared case-insensitively. Two IFFs with the same name in different directories share one entry.
     - Destination: `crates/sims-content/src/catalog.rs:338`.
+    - *Closed* by #748 (`cache_key`, [ADR](decisions/20261203-sims-content-resource-key-and-anim-clips.md)): the name after the last separator, 31 bytes, A–Z case-insensitive; the install's 1,197 IFF files share no key.
 
 **Low priority**
 
 17. **Portrait light direction.** *Verified* by #738 ([ADR](decisions/20261203-sims-people-layer-masking-and-portrait-light.md)): already exact given a white material, so nothing changed; the native material colours are not verified beyond the standard-light decision. Turned by π/9 (0x4e7b24..7bb0). Source: `pose/portrait/view.rs:193-200`. Destination: `crates/sims-people/src/caf_preview.rs`.
-18. **Bone wiggle noise values.** 0x595d9c and 0x595de8, used only if wiggle is drawn. Source: `pose/skeleton.rs:35-60`. Destination: `crates/sims-people/src/rig.rs`.
+18. **Bone wiggle noise values.** *Closed* by #743 ([ADR](decisions/20261203-sims-people-materials-wiggle-and-skinning.md)): the noise draws only (modelled by `Draws::skeleton`), and nothing poses, skins or draws with it. 0x595d9c and 0x595de8, used only if wiggle is drawn. Source: `pose/skeleton.rs:35-60`. Destination: `crates/sims-people/src/rig.rs`.
 19. **Content-path residue.** *Closed* by #739 ([ADR](decisions/20261203-sims-content-paths-and-name-map-parity.md)). Semicolon path normalization (0x5c2f41, 0x5c3136), the wildcard re-open retry (0x5c1f62), and skeleton/animation name-map order (0x5a1ded..1ef4). Source: `pose/clothing/{catalog_paths,catalog_open,name_map}.rs`. Destination: `crates/sims-content`.
     - Ported: `crates/sims-content/src/search_paths.rs` splits and normalizes the lists, and the wardrobe re-parse mounts each `;` piece. A numbered catalog that 0x5c1f62 cannot open is skipped. The name maps already matched 1.91's order.
-    - Still open (the ADR's residuals): the other callers of `0x5c2f41` outside `sims-content`; an empty avatar list; when the texture cache reads an entry only the avatar parse mounted; `Animations::load` does not split its folders at `;` and refuses a clip defined twice at one rank, where 1.91 keeps the first; the two open branches of `0x5c22f0`; a listed numbered twin that cannot be read; the ID-only path of `0x5c1f62`; and `Animations::load`'s dedup by file name, which does not know numbered `.bcf` names. The ADR found no installed case for the `;` folders, the one-rank duplicates or the numbered catalogs; the callers outside the crate were not checked.
+    - Still open (the ADR's residuals): the other callers of `0x5c2f41` outside `sims-content`; an empty avatar list; when the texture cache reads an entry only the avatar parse mounted; the two open branches of `0x5c22f0`; a listed numbered twin that cannot be read; the ID-only path of `0x5c1f62`; and `Animations::load`'s dedup by file name, which does not know numbered `.bcf` names. The ADR found no installed case for the `;` folders, the one-rank duplicates or the numbered catalogs; the callers outside the crate were not checked. #748 ([ADR](decisions/20261203-sims-content-resource-key-and-anim-clips.md)) closed `Animations::load`'s `;` split and its one-rank refusal (the clip read first is kept, `0x59ed2c`).
 20. **Fresh-lot grass generator.** *Ported* by #742 ([ADR](decisions/20261203-sims-sim-fresh-lot-grass-generator.md)). Seed 0x1de48a, a 16-step `rand%160−32` grid, refine passes (8,80)…(1,10), and the RNG restored afterwards. Needed only if new or resized lots are supported. Source: `native_grass.rs:43-110`. Destination: `crates/sims-sim/src/grass.rs`.
     - Ported: `World::generate_grass` (0x47b55c) draws from a local `GameRng` (the game LCG 0x46f457, not the CRT `rand`), so no stream moves, and copies into the target grass only when the shapes match (0x431599). Arrays taller than they are wide are generated as 1.91 does; wider ones are refused (1.91 would overrun).
     - The default lawn is bit for bit the saved grass and target grass of 15 installed houses, and the target grass of 5 more, in every `UserData*` and `TemplateUserData` directory (`tests/integration/grass.rs`, with `SIMS_INSTALL`).
