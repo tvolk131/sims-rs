@@ -252,16 +252,9 @@ fn with_events(tracks: Vec<Track>) -> Fixture {
     fx.program.animations.insert(
         "test.far",
         Clip {
-            name: CLIP.into(),
-            skill: SKILL.into(),
-            duration: HUNDRED,
-            distance: 0,
-            moving: false,
-            frames: 4,
             motions: 2,
             tracks,
-            channels: Vec::new(),
-            samples: [0, 0],
+            ..crate::animate::test_clip()
         },
     );
     fx.thread(SIM, 4096, &[-7]);
@@ -323,16 +316,10 @@ fn only_a_bound_motions_timed_events_are_handled() {
     fx.program.animations.insert(
         "test.far",
         Clip {
-            name: CLIP.into(),
-            skill: SKILL.into(),
-            duration: HUNDRED,
-            distance: 0,
-            moving: false,
-            frames: 4,
             motions: 2,
             tracks: vec![on("BONE_A", "5"), on("BONE_B", "7")],
             channels: vec![channel("BONE_A"), channel("BONE_B")],
-            samples: [0, 0],
+            ..crate::animate::test_clip()
         },
     );
     fx.program.people.skeletons.insert(
@@ -373,31 +360,16 @@ fn the_carry_layer_plays_with_the_foreground_in_the_skins_order() {
         fx.program.animations.insert(
             "test.far",
             Clip {
-                name: CLIP.into(),
-                skill: SKILL.into(),
-                duration: HUNDRED,
-                distance: 0,
-                moving: false,
-                frames: 4,
-                motions: 1,
                 tracks: vec![track(&[(0, &[("xevt", "1")])])],
-                channels: Vec::new(),
-                samples: [0, 0],
+                ..crate::animate::test_clip()
             },
         );
         fx.program.animations.insert(
             "carry.far",
             Clip {
                 name: "carry-clip".into(),
-                skill: SKILL.into(),
-                duration: HUNDRED,
-                distance: 0,
-                moving: false,
-                frames: 4,
-                motions: 1,
                 tracks: vec![track(&[(0, &[("xevt", "2")])])],
-                channels: Vec::new(),
-                samples: [0, 0],
+                ..crate::animate::test_clip()
             },
         );
         let start = |clip: &str, now| {
@@ -519,31 +491,16 @@ fn the_skin_updates_its_layers_by_priority() {
         fx.program.animations.insert(
             "test.far",
             Clip {
-                name: CLIP.into(),
-                skill: SKILL.into(),
-                duration: HUNDRED,
-                distance: 0,
-                moving: false,
-                frames: 4,
-                motions: 1,
                 tracks: vec![track(&[(0, &[("xevt", "1")])])],
-                channels: Vec::new(),
-                samples: [0, 0],
+                ..crate::animate::test_clip()
             },
         );
         fx.program.animations.insert(
             "carry.far",
             Clip {
                 name: "carry-clip".into(),
-                skill: SKILL.into(),
-                duration: HUNDRED,
-                distance: 0,
-                moving: false,
-                frames: 4,
-                motions: 1,
                 tracks: vec![track(&[(0, &[("xevt", "2")])])],
-                channels: Vec::new(),
-                samples: [0, 0],
+                ..crate::animate::test_clip()
             },
         );
         let mut foreground =
@@ -572,31 +529,16 @@ fn the_skin_updates_its_layers_by_priority() {
         fx.program.animations.insert(
             "test.far",
             Clip {
-                name: CLIP.into(),
-                skill: SKILL.into(),
-                duration: HUNDRED,
-                distance: 0,
-                moving: false,
-                frames: 4,
-                motions: 1,
                 tracks: vec![track(&[(0, &[("xevt", "1")])])],
-                channels: Vec::new(),
-                samples: [0, 0],
+                ..crate::animate::test_clip()
             },
         );
         fx.program.animations.insert(
             "carry.far",
             Clip {
                 name: "carry-clip".into(),
-                skill: SKILL.into(),
-                duration: HUNDRED,
-                distance: 0,
-                moving: false,
-                frames: 4,
-                motions: 1,
                 tracks: vec![track(&[(0, &[("xevt", "2")])])],
-                channels: Vec::new(),
-                samples: [0, 0],
+                ..crate::animate::test_clip()
             },
         );
         let start = |clip: &str| {

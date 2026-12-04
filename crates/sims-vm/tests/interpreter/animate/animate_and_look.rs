@@ -58,14 +58,6 @@ fn a_clip_binds_only_a_motion_whose_bone_the_skeleton_has() {
         fx.program.animations.insert(
             "test.far",
             Clip {
-                name: CLIP.into(),
-                skill: SKILL.into(),
-                duration: HUNDRED,
-                distance: 0,
-                moving: false,
-                frames: 4,
-                motions: 1,
-                tracks: Vec::new(),
                 channels: vec![sims_content::Channel {
                     bone: motion.into(),
                     frames: 4,
@@ -73,7 +65,7 @@ fn a_clip_binds_only_a_motion_whose_bone_the_skeleton_has() {
                     first_translation: 0,
                     rotation: None,
                 }],
-                samples: [0, 0],
+                ..crate::animate::test_clip()
             },
         );
         if let Some(bones) = bones {
@@ -464,15 +456,7 @@ fn global_sources_1_and_2_read_global_str_128_and_130() {
                 "test.far",
                 Clip {
                     name: clip_name.to_owned(),
-                    skill: SKILL.into(),
-                    duration: HUNDRED,
-                    distance: 0,
-                    moving: false,
-                    frames: 4,
-                    motions: 1,
-                    tracks: Vec::new(),
-                    channels: Vec::new(),
-                    samples: [0, 0],
+                    ..crate::animate::test_clip()
                 },
             );
             assert_eq!(
@@ -503,36 +487,16 @@ fn what_animate_sim_does_not_port_fails_loudly() {
     // with a timed event) in a second file.
     let mut fx = sim_animates(animate(1, 3, 0, 0, 0));
     fx.program.animations = Default::default();
-    fx.program.animations.insert(
-        "test.far",
-        Clip {
-            name: CLIP.into(),
-            skill: SKILL.into(),
-            duration: HUNDRED,
-            distance: 0,
-            moving: false,
-            frames: 4,
-            motions: 1,
-            tracks: Vec::new(),
-            channels: Vec::new(),
-            samples: [0, 0],
-        },
-    );
+    fx.program
+        .animations
+        .insert("test.far", crate::animate::test_clip());
     assert!(unsupported(turn(&mut fx)).contains("samples"));
     fx.program.animations.insert_samples(SKILL);
     fx.program.animations.insert(
         "other.far",
         Clip {
-            name: CLIP.into(),
-            skill: SKILL.into(),
-            duration: HUNDRED,
-            distance: 0,
-            moving: false,
-            frames: 4,
-            motions: 1,
             tracks: vec![track(&[(0, &[("xevt", "1")])])],
-            channels: Vec::new(),
-            samples: [0, 0],
+            ..crate::animate::test_clip()
         },
     );
     assert!(unsupported(turn(&mut fx)).contains("defined differently"));
@@ -542,16 +506,8 @@ fn what_animate_sim_does_not_port_fails_loudly() {
     fx.program.animations.insert(
         "test.far",
         Clip {
-            name: CLIP.into(),
-            skill: SKILL.into(),
-            duration: HUNDRED,
-            distance: 0,
-            moving: false,
-            frames: 4,
-            motions: 1,
             tracks: vec![track(&[(0, &[("xevt", "1")])])],
-            channels: Vec::new(),
-            samples: [0, 0],
+            ..crate::animate::test_clip()
         },
     );
     fx.program.animations.insert_samples(SKILL);

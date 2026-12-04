@@ -139,8 +139,7 @@ fn the_goth_house_objects_are_all_visited() {
     const VISITED_16: &str = "4ebbd61a9def06bc235ed33db27fb6c62a2dcd2b549443fb6c0b89fe945403cd";
     const ROOMS: [(u16, i16); 3] = [(16, 0), (18, 0), (21, 0)];
     const OCCUPIED: [i16; 0] = [];
-    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
-        eprintln!("SIMS_INSTALL not set; skipping");
+    let Some(root) = crate::common::install_or_skip() else {
         return;
     };
     let root = std::path::Path::new(&root);
@@ -307,8 +306,7 @@ fn the_goth_house_load_ends_where_the_first_tick_starts() {
     const BASELINE_13: &str = "f844587de2d116d798645aea70ea5ea5f91c49c398c93fc414c3ab31657be32a";
     const BASELINE_14: &str = "45642fa774010ff05a65fbc1d9b23a0edb1af70884a81215495d6380bd599bb3";
     const BASELINE_16: &str = "efdbb4764476cf9282889e94f52b91a337ddaf474a5b0cf8383bc636b4ec1e9d";
-    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
-        eprintln!("SIMS_INSTALL not set; skipping");
+    let Some(root) = crate::common::install_or_skip() else {
         return;
     };
     let root = std::path::Path::new(&root);

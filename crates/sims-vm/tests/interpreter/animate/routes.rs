@@ -22,15 +22,9 @@ pub(crate) fn name_clip(fx: &mut Fixture, selection: usize, name: &str, distance
         "walk.far",
         Clip {
             name: name.into(),
-            skill: SKILL.into(),
-            duration: HUNDRED,
             distance,
             moving: distance != 0,
-            frames: 4,
-            motions: 1,
-            tracks: Vec::new(),
-            channels: Vec::new(),
-            samples: [0, 0],
+            ..crate::animate::test_clip()
         },
     );
 }
@@ -324,15 +318,9 @@ fn what_the_route_follow_does_not_port_fails_loudly() {
         "walk.far",
         Clip {
             name: "test-stop".into(),
-            skill: SKILL.into(),
-            duration: HUNDRED,
             distance: 0x3f80_0000,
             moving: true,
-            frames: 4,
-            motions: 1,
-            tracks: Vec::new(),
-            channels: Vec::new(),
-            samples: [0, 0],
+            ..crate::animate::test_clip()
         },
     );
     tick(&mut fx).unwrap();

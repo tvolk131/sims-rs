@@ -89,21 +89,9 @@ fn synthetic_cheats_add_funds_set_hour_and_move_objects_flag() {
 /// person data 70 only where it is 0, and only for a person.
 #[test]
 fn a_sign_is_saved_only_over_none() {
-    use sims_formats::saved_objects::{Interaction, Person, Slot};
+    use sims_formats::saved_objects::{Person, Slot};
     use sims_sim::Object;
-    let interaction = Interaction {
-        join: 0,
-        uid: 0,
-        caller: 0,
-        target: 0,
-        icon: 0,
-        table_index: 0,
-        args: [0; 4],
-        priority: 0,
-        action: 0,
-        attenuation: 0.0,
-        flags: 0,
-    };
+    let interaction = crate::test_support::blank_interaction();
     let object = |id: u16, person: Option<Person>| Object {
         id,
         guid: 1,
@@ -135,22 +123,10 @@ fn a_sign_is_saved_only_over_none() {
         let mut data = vec![0; 256];
         data[70] = sign;
         Person {
-            animation_events: 0,
-            engaged: 0,
-            appearance: Default::default(),
-            accessories: Vec::new(),
-            animations: Default::default(),
-            routing_state: 0,
-            floats: [0.0; 9],
-            previous_motives: [0.0; 16],
-            motives: [0.0; 16],
             data,
-            routing_frames: 0,
             active: interaction.clone(),
             last: interaction.clone(),
-            queue: Vec::new(),
-            object_uses: Vec::new(),
-            motive_deltas: Vec::new(),
+            ..crate::test_support::blank_person()
         }
     };
     let mut world = World::empty();
@@ -176,69 +152,30 @@ fn a_sign_is_saved_only_over_none() {
 /// when `data[70] == 0`.
 #[test]
 fn save_sign_for_guid_writes_on_lot_person_or_off_lot_neighbor_record_when_zero() {
-    use sims_formats::saved_objects::{Interaction, Person, Slot};
+    use sims_formats::saved_objects::{Person, Slot};
     use sims_sim::Object;
     use sims_sim::neighbors::Neighbor;
 
-    let interaction = Interaction {
-        join: 0,
-        uid: 0,
-        caller: 0,
-        target: 0,
-        icon: 0,
-        table_index: 0,
-        args: [0; 4],
-        priority: 0,
-        action: 0,
-        attenuation: 0.0,
-        flags: 0,
-    };
+    let interaction = crate::test_support::blank_interaction();
     let make_person_obj = |id: u16, guid: u32, sign: i16| {
         let mut data = vec![0; 88];
         data[70] = sign;
         Object {
             id,
             guid,
-            footprint: [0; 4],
-            position: [0; 3],
-            unknown_short: 0,
-            attributes: Vec::new(),
-            temps: [0; 8].into(),
             data: vec![0; 72],
-            obsolete_word: 0,
-            stack_capacity_bytes: 0,
-            stack: Vec::new(),
             relationship_flag: -1,
-            relationships: Vec::new(),
             slots: vec![Slot {
                 unknown: 0,
                 object: 0,
             }],
-            dynamic_sprites: Vec::new(),
-            multipart: None,
-            portal: None,
             person: Some(Box::new(Person {
-                animation_events: 0,
-                engaged: 0,
-                appearance: Default::default(),
-                accessories: Vec::new(),
-                animations: Default::default(),
-                routing_state: 0,
-                floats: [0.0; 9],
-                previous_motives: [0.0; 16],
-                motives: [0.0; 16],
                 data,
-                routing_frames: 0,
                 active: interaction.clone(),
                 last: interaction.clone(),
-                queue: Vec::new(),
-                object_uses: Vec::new(),
-                motive_deltas: Vec::new(),
+                ..crate::test_support::blank_person()
             })),
-            registry_word: None,
-            last_result: false,
-            removal_skips_resets: false,
-            selected: false,
+            ..crate::test_support::blank_object()
         }
     };
     let make_neighbor = |id: i16, guid: u32, sign: i16| {
@@ -303,69 +240,31 @@ fn save_sign_for_guid_writes_on_lot_person_or_off_lot_neighbor_record_when_zero(
 fn refresh_visible_people_matches_house_view_visibility_and_zero_delta() {
     use sims_content::Clip;
     use sims_core::F32;
-    use sims_formats::saved_objects::{Interaction, Person, Slot};
+    use sims_formats::saved_objects::{Person, Slot};
     use sims_sim::Object;
     use sims_sim::animator::{Animator, Base, Layer};
 
     let make_person = |id: u16, tile: [i32; 3], upper_flag: i16| {
         let mut data = vec![0; 88];
         data[40] = upper_flag;
-        let interaction = Interaction {
-            join: 0,
-            uid: 0,
-            caller: 0,
-            target: 0,
-            icon: 0,
-            table_index: 0,
-            args: [0; 4],
-            priority: 0,
-            action: 0,
-            attenuation: 0.0,
-            flags: 0,
-        };
+        let interaction = crate::test_support::blank_interaction();
         Object {
             id,
             guid: u32::from(id),
-            footprint: [0; 4],
             position: [tile[0] * 16 + 8, tile[1] * 16 + 8, tile[2]],
-            unknown_short: 0,
-            attributes: Vec::new(),
-            temps: [0; 8].into(),
             data: vec![0; 72],
-            obsolete_word: 0,
-            stack_capacity_bytes: 0,
-            stack: Vec::new(),
             relationship_flag: -1,
-            relationships: Vec::new(),
             slots: vec![Slot {
                 unknown: 0,
                 object: 0,
             }],
-            dynamic_sprites: Vec::new(),
-            multipart: None,
-            portal: None,
             person: Some(Box::new(Person {
-                animation_events: 0,
-                engaged: 0,
-                appearance: Default::default(),
-                accessories: Vec::new(),
-                animations: Default::default(),
-                routing_state: 0,
-                floats: [0.0; 9],
-                previous_motives: [0.0; 16],
-                motives: [0.0; 16],
                 data,
-                routing_frames: 0,
                 active: interaction.clone(),
                 last: interaction,
-                queue: Vec::new(),
-                object_uses: Vec::new(),
-                motive_deltas: Vec::new(),
+                ..crate::test_support::blank_person()
             })),
-            registry_word: None,
-            last_result: false,
-            removal_skips_resets: false,
-            selected: false,
+            ..crate::test_support::blank_object()
         }
     };
 
@@ -493,23 +392,11 @@ fn refresh_visible_people_matches_house_view_visibility_and_zero_delta() {
 
 #[test]
 fn refresh_visible_people_and_rotate_view_refresh_visible_animators() {
-    use sims_formats::saved_objects::{Interaction, Person, Slot};
+    use sims_formats::saved_objects::{Person, Slot};
     use sims_sim::Object;
     use sims_sim::animator::LOADED;
 
-    let interaction = Interaction {
-        join: 0,
-        uid: 0,
-        caller: 0,
-        target: 0,
-        icon: 0,
-        table_index: 0,
-        args: [0; 4],
-        priority: 0,
-        action: 0,
-        attenuation: 0.0,
-        flags: 0,
-    };
+    let interaction = crate::test_support::blank_interaction();
     let make_person = |id: u16, pos: [i32; 3]| Object {
         id,
         guid: 0x2222,
@@ -538,22 +425,10 @@ fn refresh_visible_people_and_rotate_view_refresh_visible_animators() {
         multipart: None,
         portal: None,
         person: Some(Box::new(Person {
-            animation_events: 0,
-            engaged: 0,
-            appearance: Default::default(),
-            accessories: Vec::new(),
-            animations: Default::default(),
-            routing_state: 0,
-            floats: [0.0; 9],
-            previous_motives: [0.0; 16],
-            motives: [0.0; 16],
             data: vec![0; 256],
-            routing_frames: 0,
             active: interaction.clone(),
             last: interaction.clone(),
-            queue: Vec::new(),
-            object_uses: Vec::new(),
-            motive_deltas: Vec::new(),
+            ..crate::test_support::blank_person()
         })),
         registry_word: None,
         last_result: false,
@@ -677,19 +552,7 @@ fn event_owner_icon_trigger_runs_show_situation_info_and_auto_save_is_transient(
         Program {
             global: FILE,
             libraries,
-            semi_globals: BTreeMap::new(),
-            careers: None,
-            career_texts_end: false,
-            labels_hold_no_token: false,
-            zoning: BTreeMap::new(),
-            animations: Default::default(),
-            people: Default::default(),
-            icon_frames: None,
-            wardrobe: None,
-            ordered_wardrobe: None,
-            character_files: Default::default(),
-            expansions: 0,
-            characters: Default::default(),
+            ..crate::test_support::empty_program()
         }
     };
 
@@ -703,20 +566,15 @@ fn event_owner_icon_trigger_runs_show_situation_info_and_auto_save_is_transient(
             master: 0,
         }],
         by_guid: BTreeMap::from([(OWNER_GUID, 0)]),
-        semi_globals: BTreeMap::new(),
-        diagnostics: Vec::new(),
+        ..crate::test_support::empty_catalog()
     };
     let mut owner_obj = Object {
         id: 1,
         guid: OWNER_GUID,
         position: [40, 40, 1],
-        footprint: [0; 4],
-        unknown_short: 0,
         data: vec![0; 64],
         attributes: vec![0; 4],
         temps: vec![0; 8].into(),
-        obsolete_word: 0,
-        stack_capacity_bytes: 0,
         stack: vec![Frame {
             tree: MAIN_TREE,
             node: 0,
@@ -727,16 +585,8 @@ fn event_owner_icon_trigger_runs_show_situation_info_and_auto_save_is_transient(
             locals: Vec::new().into(),
         }],
         relationship_flag: -1,
-        relationships: Vec::new(),
-        slots: Vec::new(),
-        dynamic_sprites: Vec::new(),
-        multipart: None,
-        portal: None,
-        person: None,
         registry_word: Some(0),
-        last_result: false,
-        removal_skips_resets: false,
-        selected: false,
+        ..crate::test_support::blank_object()
     };
     owner_obj.data[11] = 1; // My Object ID = 1
     owner_obj.set_countdown(50);

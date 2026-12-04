@@ -67,14 +67,7 @@ fn round_19_global34_stale_refresh_mummy_hashtable_textures_clothing_workwear_np
                 ..Default::default()
             },
         );
-        let p = fx
-            .world
-            .objects
-            .get_mut(&SIM)
-            .unwrap()
-            .person
-            .as_mut()
-            .unwrap();
+        let p = fx.person_mut(SIM);
         p.data[65] = 0; // pre-reload: male; profile says female (1)
         p.data[8] = 2; // swim -> binds pre_suit_lazy during 0x588930
         p.data[22] = 7;
@@ -105,15 +98,7 @@ fn round_19_global34_stale_refresh_mummy_hashtable_textures_clothing_workwear_np
     {
         let (mut fx, _, _) = visitors();
         fx.words(SIM_FILE)[102] = 0;
-        fx.world.neighbors.slots.push(Some(Neighbor {
-            guid: SIM_GUID,
-            id: 2,
-            data: vec![0; 88],
-            relationships: Vec::new(),
-            friends: 0,
-            revision: 0,
-            stale: false,
-        }));
+        fx.world.neighbors.slots.push(Some(neighbor(SIM_GUID, 2)));
         let sim_record = fx.world.neighbors.slots.len() as i16;
         fx.program.people.eager_suits.insert("nohandl".into());
         fx.program.people.eager_suits.insert("nohandr".into());
@@ -129,14 +114,7 @@ fn round_19_global34_stale_refresh_mummy_hashtable_textures_clothing_workwear_np
             },
         );
         {
-            let p = fx
-                .world
-                .objects
-                .get_mut(&SIM)
-                .unwrap()
-                .person
-                .as_mut()
-                .unwrap();
+            let p = fx.person_mut(SIM);
             p.data[65] = 1;
             p.data[58] = 27;
             p.data[8] = 55;
@@ -180,15 +158,7 @@ fn round_19_global34_stale_refresh_mummy_hashtable_textures_clothing_workwear_np
     {
         let (mut fx, _, _) = visitors();
         fx.words(SIM_FILE)[102] = 0;
-        fx.world.neighbors.slots.push(Some(Neighbor {
-            guid: SIM_GUID,
-            id: 2,
-            data: vec![0; 88],
-            relationships: Vec::new(),
-            friends: 0,
-            revision: 0,
-            stale: false,
-        }));
+        fx.world.neighbors.slots.push(Some(neighbor(SIM_GUID, 2)));
         let sim_record = fx.world.neighbors.slots.len() as i16;
         // Two equal-score suits for `Magic$gAFit_BlueGenie` (suit 39 = Blue Genie).
         // Insert both into `SuitTable` so we can verify `SuitTable::scan_names` order wins!
@@ -247,14 +217,7 @@ fn round_19_global34_stale_refresh_mummy_hashtable_textures_clothing_workwear_np
             },
         );
         {
-            let p = fx
-                .world
-                .objects
-                .get_mut(&SIM)
-                .unwrap()
-                .person
-                .as_mut()
-                .unwrap();
+            let p = fx.person_mut(SIM);
             p.data[65] = 1;
             p.data[58] = 27;
             p.data[22] = 1; // point hand gesture -> row 19, `$h` -> 'P'
@@ -298,15 +261,7 @@ fn round_19_global34_stale_refresh_mummy_hashtable_textures_clothing_workwear_np
     {
         let (mut fx, _, _) = visitors();
         fx.words(SIM_FILE)[102] = 0;
-        fx.world.neighbors.slots.push(Some(Neighbor {
-            guid: SIM_GUID,
-            id: 2,
-            data: vec![0; 88],
-            relationships: Vec::new(),
-            friends: 0,
-            revision: 0,
-            stale: false,
-        }));
+        fx.world.neighbors.slots.push(Some(neighbor(SIM_GUID, 2)));
         let sim_record = fx.world.neighbors.slots.len() as i16;
         let mut table = SuitTable::default();
         table.insert_name("work_male_suit".into());
@@ -364,14 +319,7 @@ fn round_19_global34_stale_refresh_mummy_hashtable_textures_clothing_workwear_np
             },
         );
         {
-            let p = fx
-                .world
-                .objects
-                .get_mut(&SIM)
-                .unwrap()
-                .person
-                .as_mut()
-                .unwrap();
+            let p = fx.person_mut(SIM);
             p.data[65] = 1; // live word 65 says female -> picks strings[2] ("work_female_suit")
             p.data[58] = 27;
             p.data[56] = 1; // job_type
@@ -393,14 +341,7 @@ fn round_19_global34_stale_refresh_mummy_hashtable_textures_clothing_workwear_np
         // cache hit MUST reuse `work_female_suit`!
         fx.world.portraits.remove(&SIM_GUID);
         fx.world.generated_portrait_2002.clear();
-        fx.world
-            .objects
-            .get_mut(&SIM)
-            .unwrap()
-            .person
-            .as_mut()
-            .unwrap()
-            .data[65] = 0;
+        fx.person_mut(SIM).data[65] = 0;
         assert_eq!(
             run_ui_effect(&mut fx, LAMP, LAMP_FILE, 1, scope::LITERAL, sim_record, 1),
             Ok(true)
@@ -416,14 +357,7 @@ fn round_19_global34_stale_refresh_mummy_hashtable_textures_clothing_workwear_np
         // Changing job_level to 1 invalidates the cache and picks male `strings[1]`.
         fx.world.portraits.remove(&SIM_GUID);
         fx.world.generated_portrait_2002.clear();
-        fx.world
-            .objects
-            .get_mut(&SIM)
-            .unwrap()
-            .person
-            .as_mut()
-            .unwrap()
-            .data[57] = 1;
+        fx.person_mut(SIM).data[57] = 1;
         assert_eq!(
             run_ui_effect(&mut fx, LAMP, LAMP_FILE, 1, scope::LITERAL, sim_record, 1),
             Ok(true)
@@ -443,15 +377,7 @@ fn round_19_global34_stale_refresh_mummy_hashtable_textures_clothing_workwear_np
     {
         let (mut fx, _, _) = visitors();
         fx.words(SIM_FILE)[102] = 8;
-        fx.world.neighbors.slots.push(Some(Neighbor {
-            guid: SIM_GUID,
-            id: 2,
-            data: vec![0; 88],
-            relationships: Vec::new(),
-            friends: 0,
-            revision: 0,
-            stale: false,
-        }));
+        fx.world.neighbors.slots.push(Some(neighbor(SIM_GUID, 2)));
         let sim_record = fx.world.neighbors.slots.len() as i16;
         fx.program.people.eager_suits.insert("npc_first".into());
         fx.program.people.head_suits.insert("npc_first".into());
@@ -463,14 +389,7 @@ fn round_19_global34_stale_refresh_mummy_hashtable_textures_clothing_workwear_np
                 ..Default::default()
             },
         );
-        fx.world
-            .objects
-            .get_mut(&SIM)
-            .unwrap()
-            .person
-            .as_mut()
-            .unwrap()
-            .data[8] = 15;
+        fx.person_mut(SIM).data[8] = 15;
         assert_eq!(
             run_ui_effect(&mut fx, LAMP, LAMP_FILE, 1, scope::LITERAL, sim_record, 1),
             Ok(true)
@@ -593,15 +512,7 @@ fn round_19_global34_stale_refresh_mummy_hashtable_textures_clothing_workwear_np
     {
         let (mut fx, _, _) = visitors();
         fx.words(SIM_FILE)[102] = 0;
-        fx.world.neighbors.slots.push(Some(Neighbor {
-            guid: SIM_GUID,
-            id: 2,
-            data: vec![0; 88],
-            relationships: Vec::new(),
-            friends: 0,
-            revision: 0,
-            stale: false,
-        }));
+        fx.world.neighbors.slots.push(Some(neighbor(SIM_GUID, 2)));
         let sim_record = fx.world.neighbors.slots.len() as i16;
         fx.program.people.eager_suits.insert("row1_body".into());
         fx.program.people.eager_suits.insert("row27_head".into());
@@ -620,14 +531,7 @@ fn round_19_global34_stale_refresh_mummy_hashtable_textures_clothing_workwear_np
             },
         );
         {
-            let p = fx
-                .world
-                .objects
-                .get_mut(&SIM)
-                .unwrap()
-                .person
-                .as_mut()
-                .unwrap();
+            let p = fx.person_mut(SIM);
             p.data[65] = 0;
             p.data[8] = 4; // formal
         }

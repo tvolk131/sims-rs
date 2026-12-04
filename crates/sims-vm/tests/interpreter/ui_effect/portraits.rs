@@ -114,15 +114,7 @@ fn read_only_off_lot_skips_factory_and_fallback_render_persists_bmp_2002() {
     // generated BMP_ 2002 to the read-only file.
     let (mut fx, _, _) = visitors();
     fx.program.libraries.get_mut(&SIM_FILE).unwrap().writable = false;
-    fx.world.neighbors.slots.push(Some(Neighbor {
-        guid: SIM_GUID,
-        id: 2,
-        data: vec![0; 88],
-        relationships: Vec::new(),
-        friends: 0,
-        revision: 0,
-        stale: false,
-    }));
+    fx.world.neighbors.slots.push(Some(neighbor(SIM_GUID, 2)));
     let sim_record = fx.world.neighbors.slots.len() as i16;
     assert_eq!(
         run_ui_effect(&mut fx, LAMP, LAMP_FILE, 1, scope::LITERAL, sim_record, 1),
@@ -393,15 +385,7 @@ fn writeback_shares_iff_reloads_in_dialog_honors_reset_and_head_binding() {
     let (mut fx, _, _) = visitors();
     fx.program.people.portrait_head.insert(SIM_GUID, false);
     fx.world.dirty_portraits.insert(SIM_GUID);
-    fx.world.neighbors.slots.push(Some(Neighbor {
-        guid: SIM_GUID,
-        id: 2,
-        data: vec![0; 88],
-        relationships: Vec::new(),
-        friends: 0,
-        revision: 0,
-        stale: false,
-    }));
+    fx.world.neighbors.slots.push(Some(neighbor(SIM_GUID, 2)));
     let sim_record = fx.world.neighbors.slots.len() as i16;
     assert_eq!(
         run_ui_effect(&mut fx, LAMP, LAMP_FILE, 1, scope::LITERAL, sim_record, 1),

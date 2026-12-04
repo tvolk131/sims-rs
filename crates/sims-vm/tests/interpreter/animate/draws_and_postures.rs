@@ -237,16 +237,8 @@ fn postures_1_and_2_start_their_base_clip_once_it_is_found() {
     fx.program.animations.insert(
         "test.far",
         Clip {
-            name: CLIP.into(),
-            skill: SKILL.into(),
-            duration: HUNDRED,
-            distance: 0,
-            moving: false,
-            frames: 4,
-            motions: 1,
             tracks: vec![track(&[(0, &[("xevt", "1")])])],
-            channels: Vec::new(),
-            samples: [0, 0],
+            ..crate::animate::test_clip()
         },
     );
     tick(&mut fx).unwrap();

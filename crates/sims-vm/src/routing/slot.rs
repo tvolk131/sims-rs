@@ -184,7 +184,9 @@ pub(crate) fn new_context(world: &World, person: u16, target: u16, slot: RouteSl
     }
 }
 
-fn datum(world: &World, id: u16, index: usize) -> Result<i16, Trap> {
+/// Data word `index` of object `id`: native error 10 when there is no
+/// such object, an invalid-tree trap when its data is shorter.
+pub(super) fn datum(world: &World, id: u16, index: usize) -> Result<i16, Trap> {
     world
         .objects
         .get(&id)

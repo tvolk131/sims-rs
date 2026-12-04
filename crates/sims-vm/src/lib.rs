@@ -77,6 +77,8 @@ mod rooms;
 mod routing;
 mod selection;
 pub mod sounds;
+#[cfg(test)]
+mod test_support;
 mod tick;
 pub mod travel;
 mod visits;

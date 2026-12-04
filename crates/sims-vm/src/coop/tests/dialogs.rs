@@ -48,11 +48,7 @@ fn blocking_dialog_same_batch_valid_answer_frozen_replay_and_snapshot() {
     let b1 = TickBatch {
         epoch: session.epoch,
         tick: Tick(1),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
-        commands: Vec::new(),
+        ..crate::test_support::empty_batch()
     };
     let a1 = session.apply_batch(&b1).unwrap();
     let r1 = host_lot.apply_coop_batch(&a1, &mut session).unwrap();
@@ -65,10 +61,6 @@ fn blocking_dialog_same_batch_valid_answer_frozen_replay_and_snapshot() {
     let b2 = TickBatch {
         epoch: session.epoch,
         tick: Tick(2),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
         commands: vec![
             StampedCommand {
                 tick: Tick(2),
@@ -91,6 +83,7 @@ fn blocking_dialog_same_batch_valid_answer_frozen_replay_and_snapshot() {
                 },
             },
         ],
+        ..crate::test_support::empty_batch()
     };
     let a2 = session.apply_batch(&b2).unwrap();
     let r2 = host_lot.apply_coop_batch(&a2, &mut session).unwrap();
@@ -116,10 +109,6 @@ fn blocking_dialog_same_batch_valid_answer_frozen_replay_and_snapshot() {
     let b3 = TickBatch {
         epoch: session.epoch,
         tick: Tick(3),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
         commands: vec![
             StampedCommand {
                 tick: Tick(3),
@@ -154,6 +143,7 @@ fn blocking_dialog_same_batch_valid_answer_frozen_replay_and_snapshot() {
                 },
             },
         ],
+        ..crate::test_support::empty_batch()
     };
     let a3_h = session.apply_batch(&b3).unwrap();
     let a3_p = peer_session.apply_batch(&b3).unwrap();
@@ -192,16 +182,13 @@ fn blocking_dialog_same_batch_valid_answer_frozen_replay_and_snapshot() {
     let b4 = TickBatch {
         epoch: session.epoch,
         tick: Tick(4),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
         commands: vec![StampedCommand {
             tick: Tick(4),
             sequence: 0,
             issuer: PlayerId(1),
             command: Command::SetPaused { paused: false },
         }],
+        ..crate::test_support::empty_batch()
     };
     let a4_h = session.apply_batch(&b4).unwrap();
     let a4_p = peer_session.apply_batch(&b4).unwrap();
@@ -767,11 +754,7 @@ fn frozen_dialog_replay_preserves_intervening_reselection_and_idle_speed() {
     let b1 = TickBatch {
         epoch: session.epoch,
         tick: Tick(1),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
-        commands: Vec::new(),
+        ..crate::test_support::empty_batch()
     };
     let a1 = session.apply_batch(&b1).unwrap();
     let r1 = host_lot.apply_coop_batch(&a1, &mut session).unwrap();
@@ -782,10 +765,6 @@ fn frozen_dialog_replay_preserves_intervening_reselection_and_idle_speed() {
     let b2 = TickBatch {
         epoch: session.epoch,
         tick: Tick(2),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
         commands: vec![
             StampedCommand {
                 tick: Tick(2),
@@ -800,6 +779,7 @@ fn frozen_dialog_replay_preserves_intervening_reselection_and_idle_speed() {
                 command: Command::SelectPerson { sim_id: Some(20) },
             },
         ],
+        ..crate::test_support::empty_batch()
     };
     let a2 = session.apply_batch(&b2).unwrap();
     let r2 = host_lot.apply_coop_batch(&a2, &mut session).unwrap();
@@ -817,10 +797,6 @@ fn frozen_dialog_replay_preserves_intervening_reselection_and_idle_speed() {
     let b3 = TickBatch {
         epoch: session.epoch,
         tick: Tick(3),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
         commands: vec![StampedCommand {
             tick: Tick(3),
             sequence: 0,
@@ -834,6 +810,7 @@ fn frozen_dialog_replay_preserves_intervening_reselection_and_idle_speed() {
                 },
             },
         }],
+        ..crate::test_support::empty_batch()
     };
     let a3_h = session.apply_batch(&b3).unwrap();
     let a3_p = peer_session.apply_batch(&b3).unwrap();

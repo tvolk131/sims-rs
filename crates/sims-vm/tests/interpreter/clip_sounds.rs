@@ -4,7 +4,7 @@
 //! animator (0x58900f, 0x5890a8). Synthetic, but for the plug-in floors'
 //! categories, read from the install `SIMS_INSTALL` names.
 
-use crate::animate::{CLIP, HUNDRED, SKILL, standing, track, tuning};
+use crate::animate::{CLIP, HUNDRED, standing, track, tuning};
 use crate::support::*;
 use sims_content::Clip;
 use sims_core::F32;
@@ -59,16 +59,8 @@ fn sounding(key: &str, value: &str, backward: bool, floor: u16) -> Fixture {
     fx.program.animations.insert(
         "test.far",
         Clip {
-            name: CLIP.into(),
-            skill: SKILL.into(),
-            duration: HUNDRED,
-            distance: 0,
-            moving: false,
-            frames: 4,
-            motions: 1,
             tracks: vec![track(&[(if backward { 50 } else { 0 }, &[(key, value)])])],
-            channels: Vec::new(),
-            samples: [0, 0],
+            ..crate::animate::test_clip()
         },
     );
     let mut foreground = Layer::start(CLIP, F32::from_bits(HUNDRED), 4, true, 1, backward, 500);

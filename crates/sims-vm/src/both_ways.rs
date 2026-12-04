@@ -623,30 +623,8 @@ mod tests {
 
     #[test]
     fn a_cell_held_elsewhere_stops_the_keep_before_anything_is_kept() {
-        let program = crate::program::Program {
-            global: 0,
-            libraries: BTreeMap::new(),
-            semi_globals: BTreeMap::new(),
-            careers: None,
-            career_texts_end: false,
-            labels_hold_no_token: false,
-            zoning: BTreeMap::new(),
-            animations: Default::default(),
-            people: Default::default(),
-            icon_frames: None,
-            wardrobe: None,
-            ordered_wardrobe: None,
-            character_files: Default::default(),
-            expansions: 0,
-            characters: Default::default(),
-        };
-        let catalog = sims_content::Catalog {
-            global: 0,
-            objects: vec![],
-            by_guid: Default::default(),
-            semi_globals: Default::default(),
-            diagnostics: vec![],
-        };
+        let program = crate::test_support::empty_program();
+        let catalog = crate::test_support::empty_catalog();
         let asked = RefCell::new(vec![]);
         let sounds = RefCell::new(vec![]);
         let masks_rebuilt = Cell::new(0);
@@ -679,30 +657,8 @@ mod tests {
 
     #[test]
     fn masks_rebuilt_is_isolated_compared_and_kept() {
-        let program = crate::program::Program {
-            global: 0,
-            libraries: BTreeMap::new(),
-            semi_globals: BTreeMap::new(),
-            careers: None,
-            career_texts_end: false,
-            labels_hold_no_token: false,
-            zoning: BTreeMap::new(),
-            animations: Default::default(),
-            people: Default::default(),
-            icon_frames: None,
-            wardrobe: None,
-            ordered_wardrobe: None,
-            character_files: Default::default(),
-            expansions: 0,
-            characters: Default::default(),
-        };
-        let catalog = sims_content::Catalog {
-            global: 0,
-            objects: vec![],
-            by_guid: Default::default(),
-            semi_globals: Default::default(),
-            diagnostics: vec![],
-        };
+        let program = crate::test_support::empty_program();
+        let catalog = crate::test_support::empty_catalog();
         let masks_rebuilt = Cell::new(1);
         let interpreter = Interpreter {
             masks_rebuilt: Some(&masks_rebuilt),
@@ -729,30 +685,8 @@ mod tests {
 
     #[test]
     fn character_names_are_isolated_compared_and_kept() {
-        let program = crate::program::Program {
-            global: 0,
-            libraries: BTreeMap::new(),
-            semi_globals: BTreeMap::new(),
-            careers: None,
-            career_texts_end: false,
-            labels_hold_no_token: false,
-            zoning: BTreeMap::new(),
-            animations: Default::default(),
-            people: Default::default(),
-            icon_frames: None,
-            wardrobe: None,
-            ordered_wardrobe: None,
-            character_files: Default::default(),
-            expansions: 0,
-            characters: Default::default(),
-        };
-        let catalog = sims_content::Catalog {
-            global: 0,
-            objects: vec![],
-            by_guid: Default::default(),
-            semi_globals: Default::default(),
-            diagnostics: vec![],
-        };
+        let program = crate::test_support::empty_program();
+        let catalog = crate::test_support::empty_catalog();
         let names = RefCell::new(BTreeMap::from([(1, "A".to_owned())]));
         let interpreter = Interpreter {
             character_names: Some(&names),
@@ -867,7 +801,6 @@ mod tests {
             characters: Default::default(),
         };
         let catalog = sims_content::Catalog {
-            global: 0,
             objects: vec![sims_content::Object {
                 guid: 0x2001,
                 resource: 0,
@@ -876,8 +809,7 @@ mod tests {
                 master: 0,
             }],
             by_guid: [(0x2001, 0)].into_iter().collect(),
-            semi_globals: BTreeMap::new(),
-            diagnostics: Vec::new(),
+            ..crate::test_support::empty_catalog()
         };
         let mut world = World::empty();
         world.types.insert(1, 0x2001);
@@ -886,14 +818,7 @@ mod tests {
             sims_sim::Object {
                 id: 1,
                 guid: 0x2001,
-                footprint: [0; 4],
-                position: [0; 3],
-                unknown_short: 0,
-                attributes: Vec::new(),
-                temps: [0; 8].into(),
                 data: vec![0; 64],
-                obsolete_word: 0,
-                stack_capacity_bytes: 0,
                 stack: vec![sims_formats::saved_objects::Frame {
                     tree: 4096,
                     node: 0,
@@ -903,17 +828,7 @@ mod tests {
                     primitive_state: 0,
                     code_owner_type: 1,
                 }],
-                relationship_flag: 0,
-                relationships: Vec::new(),
-                slots: Vec::new(),
-                dynamic_sprites: Vec::new(),
-                multipart: None,
-                portal: None,
-                person: None,
-                registry_word: None,
-                last_result: false,
-                removal_skips_resets: false,
-                selected: false,
+                ..crate::test_support::blank_object()
             },
         );
         let interpreter = Interpreter::new(&program, &catalog, crate::Stream::Lot);
@@ -937,26 +852,9 @@ mod tests {
             sims_sim::Object {
                 id: 1,
                 guid: 0x1000,
-                footprint: [0; 4],
-                position: [0; 3],
-                unknown_short: 0,
-                attributes: Vec::new(),
-                temps: [0; 8].into(),
                 data: vec![0; 64],
-                obsolete_word: 0,
-                stack_capacity_bytes: 0,
-                stack: Vec::new(),
-                relationship_flag: 0,
-                relationships: Vec::new(),
-                slots: Vec::new(),
-                dynamic_sprites: Vec::new(),
-                multipart: None,
                 portal: Some(vec![0.0, 1.5, -2.25, 3.0, 4.0, 5.0]),
-                person: None,
-                registry_word: None,
-                last_result: false,
-                removal_skips_resets: false,
-                selected: false,
+                ..crate::test_support::blank_object()
             },
         );
         // CoW clone shares all Arcs -> fast path returns true.

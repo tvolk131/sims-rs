@@ -20,61 +20,25 @@ mod wire_golden;
 
 fn test_person(id: u16, guid: u32, pos: [i32; 3]) -> Object {
     let idle = Interaction {
-        join: 0,
-        uid: 0,
-        caller: 0,
-        target: 0,
-        icon: 0,
         table_index: -1,
-        args: [0; 4],
-        priority: 0,
-        action: 0,
-        attenuation: 0.0,
-        flags: 0,
+        ..crate::test_support::blank_interaction()
     };
     let person = Person {
-        animation_events: 0,
-        engaged: 0,
-        appearance: Default::default(),
-        accessories: Vec::new(),
-        animations: Default::default(),
-        routing_state: 0,
-        floats: [0.0; 9],
-        previous_motives: [0.0; 16],
-        motives: [0.0; 16],
         data: vec![0; sims_sim::neighbors::PERSON_WORDS],
-        routing_frames: 0,
         active: idle.clone(),
         last: idle,
-        queue: Vec::new(),
-        object_uses: Vec::new(),
-        motive_deltas: Vec::new(),
+        ..crate::test_support::blank_person()
     };
     let mut data = vec![0; 128];
     data[11] = id as i16;
     Object {
         id,
         guid,
-        footprint: [0; 4],
         position: pos,
-        unknown_short: 0,
         attributes: vec![0; 8],
-        temps: [0; 8].into(),
         data,
-        obsolete_word: 0,
-        stack_capacity_bytes: 0,
-        stack: Vec::new(),
-        relationship_flag: 0,
-        relationships: Vec::new(),
-        slots: Vec::new(),
-        dynamic_sprites: Vec::new(),
-        multipart: None,
-        portal: None,
         person: Some(Box::new(person)),
-        registry_word: None,
-        last_result: false,
-        removal_skips_resets: false,
-        selected: false,
+        ..crate::test_support::blank_object()
     }
 }
 
@@ -84,26 +48,10 @@ fn test_object(id: u16, guid: u32, pos: [i32; 3]) -> Object {
     Object {
         id,
         guid,
-        footprint: [0; 4],
         position: pos,
-        unknown_short: 0,
         attributes: vec![0; 8],
-        temps: [0; 8].into(),
         data,
-        obsolete_word: 0,
-        stack_capacity_bytes: 0,
-        stack: Vec::new(),
-        relationship_flag: 0,
-        relationships: Vec::new(),
-        slots: Vec::new(),
-        dynamic_sprites: Vec::new(),
-        multipart: None,
-        portal: None,
-        person: None,
-        registry_word: None,
-        last_result: false,
-        removal_skips_resets: false,
-        selected: false,
+        ..crate::test_support::blank_object()
     }
 }
 
@@ -203,21 +151,8 @@ fn run_expr_world() -> (Program, Catalog, World) {
         }),
     );
     let program = Program {
-        global: 0,
         libraries,
-        semi_globals: BTreeMap::new(),
-        careers: None,
-        career_texts_end: false,
-        labels_hold_no_token: false,
-        zoning: BTreeMap::new(),
-        animations: Default::default(),
-        people: Default::default(),
-        icon_frames: None,
-        wardrobe: None,
-        ordered_wardrobe: None,
-        character_files: Default::default(),
-        expansions: 0,
-        characters: Default::default(),
+        ..crate::test_support::empty_program()
     };
     let objects_catalog = vec![
         sims_content::Object {
@@ -255,11 +190,9 @@ fn run_expr_world() -> (Program, Catalog, World) {
         .map(|(i, o)| (o.guid, i))
         .collect();
     let catalog = Catalog {
-        global: 0,
         objects: objects_catalog,
         by_guid,
-        semi_globals: BTreeMap::new(),
-        diagnostics: Vec::new(),
+        ..crate::test_support::empty_catalog()
     };
     let mut world = World::empty();
     world.size = 64;

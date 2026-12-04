@@ -46,8 +46,7 @@ fn the_goth_house_resize_creates_the_controllers() {
     const FORMAT_6: &str = "0bcd63b82873b11b2fdc9a5c2e964410b2ea2afa50bf2abe09ab456b092f3c92";
     const FORMAT_5: &str = "fc89c0a0ccde594eb06675a096f685d76a8dd69ec0dd18d2126dcdce7e7fa7ce";
     const FORMAT_4: &str = "72c502a09a31deb7fa65e1904a8e339265d239710cf1253b1f5f5a2d0062a229";
-    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
-        eprintln!("SIMS_INSTALL not set; skipping");
+    let Some(root) = crate::common::install_or_skip() else {
         return;
     };
     let (world, created) = resized(std::path::Path::new(&root));
@@ -110,8 +109,7 @@ fn the_goth_house_clear_removes_every_object() {
     const FORMAT_6: &str = "4f0b7439a1379c998d885eb10f2a12c0cb887c29d08524a6600d80da7c7486e7";
     const FORMAT_5: &str = "b97f264759c4f6be2b3a356bb7a55bbdb662f2b0fdd80f1e87f613522362cae0";
     const FORMAT_4: &str = "ee03713bb263459d92b0359743f94c5c6c582951ae3eda24a2b066c0729ef906";
-    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
-        eprintln!("SIMS_INSTALL not set; skipping");
+    let Some(root) = crate::common::install_or_skip() else {
         return;
     };
     with_goth(std::path::Path::new(&root), |_, interpreter, world, _| {
@@ -179,8 +177,7 @@ fn the_goth_house_clear_removes_every_object() {
 fn the_goth_house_arrays_are_read_and_nothing_is_renumbered() {
     const PINNED: &str = "d21e8dd484bde265d6fa0bcc23e0da12f9aa3cc83910da49cc49fe5ac6cbc0dd";
     const ZEROED: &str = "023361585d1b6644d33928f33039ef73c33e347e3c01c81cc3a8b0004ddcb1f3";
-    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
-        eprintln!("SIMS_INSTALL not set; skipping");
+    let Some(root) = crate::common::install_or_skip() else {
         return;
     };
     with_goth(
@@ -257,8 +254,7 @@ fn the_goth_house_arrays_are_read_and_nothing_is_renumbered() {
 /// types or the rebuilt table.
 #[test]
 fn the_goth_house_type_table_marks_the_changed_types() {
-    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
-        eprintln!("SIMS_INSTALL not set; skipping");
+    let Some(root) = crate::common::install_or_skip() else {
         return;
     };
     with_goth(
@@ -351,8 +347,7 @@ fn the_goth_house_objects_are_constructed_and_read() {
 
     const FORMAT_6: &str = "bda1f8eee5deabee63609ec1a2a8ea1e027161c7390b19a830bf7ed4c346c81e";
     const FORMAT_5: &str = "1034c34e3d93c040f31b0a56f9593e7e0ec7d8d319706b0afb591e8ac6f1531f";
-    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
-        eprintln!("SIMS_INSTALL not set; skipping");
+    let Some(root) = crate::common::install_or_skip() else {
         return;
     };
     with_goth_people(
@@ -429,8 +424,7 @@ fn the_goth_house_objects_are_constructed_and_read() {
 /// here some are given others.
 #[test]
 fn reading_the_people_raises_the_action_serial() {
-    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
-        eprintln!("SIMS_INSTALL not set; skipping");
+    let Some(root) = crate::common::install_or_skip() else {
         return;
     };
     with_goth_people(
@@ -535,8 +529,7 @@ fn the_goth_house_controllers_are_reconciled_and_the_grid_is_checked() {
 
     const FORMAT_6: &str = "bc1dff5b1eb81b404163ceafe2d880abb2d796c53261c4224a04ec4048938cb8";
     const FORMAT_5: &str = "eb2602d277834de8cca39610d6d0e19425493d7973757ec009fde8bdbe23e02a";
-    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
-        eprintln!("SIMS_INSTALL not set; skipping");
+    let Some(root) = crate::common::install_or_skip() else {
         return;
     };
     with_goth_people(
@@ -693,8 +686,7 @@ fn the_goth_house_gets_its_rooms_and_its_household() {
     const SELECTED_7: &str = "b8926c8537b9d368b280b4cf630b16eb0961f7fc787d81bffcedd1f316e282e5";
     const COUNTED_6: &str = "50725dcfbbbd1b6aebcd72598e419cc8ae9e315546cd6f7f0d6a7cd3c97a7734";
     const SELECTED_6: &str = "961a16756c0f8b3d729e3d7a2d01a901a24fe1d9689f65d1a7f087ed1a6907bc";
-    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
-        eprintln!("SIMS_INSTALL not set; skipping");
+    let Some(root) = crate::common::install_or_skip() else {
         return;
     };
     let root = std::path::Path::new(&root);

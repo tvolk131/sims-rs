@@ -484,27 +484,14 @@ pub(super) mod tests {
             );
         }
         Program {
-            global: 0,
             semi_globals: (0..GUIDS.len()).map(|r| (r, None)).collect(),
             libraries,
-            careers: None,
-            career_texts_end: false,
-            labels_hold_no_token: false,
-            zoning: BTreeMap::new(),
-            animations: Default::default(),
-            people: Default::default(),
-            icon_frames: None,
-            wardrobe: None,
-            ordered_wardrobe: None,
-            character_files: Default::default(),
-            expansions: 0,
-            characters: Default::default(),
+            ..crate::test_support::empty_program()
         }
     }
 
     pub(in crate::routing) fn catalog() -> Catalog {
         Catalog {
-            global: 0,
             objects: GUIDS
                 .iter()
                 .enumerate()
@@ -521,25 +508,12 @@ pub(super) mod tests {
                 .enumerate()
                 .map(|(i, &(g, _))| (g, i))
                 .collect(),
-            semi_globals: BTreeMap::new(),
-            diagnostics: Vec::new(),
+            ..crate::test_support::empty_catalog()
         }
     }
 
     fn interaction() -> Interaction {
-        Interaction {
-            join: 0,
-            uid: 0,
-            caller: 0,
-            target: 0,
-            icon: 0,
-            table_index: 0,
-            args: [0; 4],
-            priority: 0,
-            action: 0,
-            attenuation: 0.0,
-            flags: 0,
-        }
+        crate::test_support::blank_interaction()
     }
 
     fn object(id: u16, guid: u32, room: i16, x: i32, y: i32) -> Object {
@@ -548,26 +522,10 @@ pub(super) mod tests {
         Object {
             id,
             guid,
-            footprint: [0; 4],
             position: [x, y, 1],
-            unknown_short: 0,
-            attributes: Vec::new(),
-            temps: [0; 8].into(),
             data,
-            obsolete_word: 0,
-            stack_capacity_bytes: 0,
-            stack: Vec::new(),
             relationship_flag: -1,
-            relationships: Vec::new(),
-            slots: Vec::new(),
-            dynamic_sprites: Vec::new(),
-            multipart: None,
-            portal: None,
-            person: None,
-            registry_word: None,
-            last_result: false,
-            removal_skips_resets: false,
-            selected: false,
+            ..crate::test_support::blank_object()
         }
     }
 
@@ -575,22 +533,10 @@ pub(super) mod tests {
         let mut world = World::empty();
         let mut person = object(PERSON, GUIDS[0].0, 1, 0, 0);
         person.person = Some(Box::new(Person {
-            animation_events: 0,
-            engaged: 0,
-            appearance: Default::default(),
-            accessories: Vec::new(),
-            animations: Default::default(),
-            routing_state: 0,
-            floats: [0.0; 9],
-            previous_motives: [0.0; 16],
-            motives: [0.0; 16],
             data: vec![0; 256],
-            routing_frames: 0,
             active: interaction(),
             last: interaction(),
-            queue: Vec::new(),
-            object_uses: Vec::new(),
-            motive_deltas: Vec::new(),
+            ..crate::test_support::blank_person()
         }));
         world.objects.insert(PERSON, person);
         world

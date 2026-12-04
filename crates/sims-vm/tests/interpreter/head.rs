@@ -33,11 +33,7 @@ fn clip(name: &str, turns: &[(&str, u32)]) -> Clip {
         name: name.into(),
         skill: "skill".into(),
         duration: 100f32.to_bits(),
-        distance: 0,
-        moving: false,
         frames: 1,
-        motions: 1,
-        tracks: vec![],
         channels: turns
             .iter()
             .map(|&(bone, sample)| sims_content::Channel {
@@ -49,6 +45,7 @@ fn clip(name: &str, turns: &[(&str, u32)]) -> Clip {
             })
             .collect(),
         samples: [0, 2],
+        ..crate::animate::test_clip()
     }
 }
 

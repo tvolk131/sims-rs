@@ -47,11 +47,9 @@ const NEWBIE_4052_27: &str = "9f09c38494febb26e5951e1e49a1a6fcfd389c19a5d2ffdac2
 
 #[test]
 fn a_newbie_gives_up_on_a_route_with_its_failure_feedback() {
-    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
-        eprintln!("SIMS_INSTALL not set; skipping");
+    let Some(root) = crate::common::install_or_skip() else {
         return;
     };
-    let root = PathBuf::from(root);
     let house = root.join("UserData/Houses/House07.iff");
     let mut lot = Lot::load(&root, &house, &[3], Frames::default()).unwrap();
     for _ in 1..=1472 {
@@ -116,13 +114,9 @@ fn a_newbie_gives_up_on_a_route_with_its_failure_feedback() {
 /// (`Lot::cancel`, 0x45d5f8): queued, then running.
 #[test]
 fn the_player_cancels_the_snack_queued_and_running() {
-    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
-        eprintln!("SIMS_INSTALL not set; skipping");
+    let Some(mut lot) = goth_lot(&[3]) else {
         return;
     };
-    let root = PathBuf::from(root);
-    let house = root.join("UserData/Houses/House05.iff");
-    let mut lot = Lot::load(&root, &house, &[3], Frames::default()).unwrap();
     let sim = lot.load_report().finished.unwrap().sim.unwrap();
     let person = |lot: &Lot| lot.world().objects[&sim].person.clone().unwrap();
     for _ in 0..50 {
@@ -192,13 +186,9 @@ fn the_player_cancels_the_snack_queued_and_running() {
 /// him, then stops.
 #[test]
 fn a_cancelled_snack_is_put_down_in_front_of_the_eater() {
-    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
-        eprintln!("SIMS_INSTALL not set; skipping");
+    let Some(mut lot) = goth_lot(&[3]) else {
         return;
     };
-    let root = PathBuf::from(root);
-    let house = root.join("UserData/Houses/House05.iff");
-    let mut lot = Lot::load(&root, &house, &[3], Frames::default()).unwrap();
     let sim = lot.load_report().finished.unwrap().sim.unwrap();
     let snack = 263;
     for _ in 0..50 {
@@ -251,13 +241,9 @@ fn a_cancelled_snack_is_put_down_in_front_of_the_eater() {
 /// step 913. Unverified.
 #[test]
 fn a_snack_cancelled_on_the_way_to_the_chair_is_put_down_at_the_next_tile() {
-    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
-        eprintln!("SIMS_INSTALL not set; skipping");
+    let Some(mut lot) = goth_lot(&[3]) else {
         return;
     };
-    let root = PathBuf::from(root);
-    let house = root.join("UserData/Houses/House05.iff");
-    let mut lot = Lot::load(&root, &house, &[3], Frames::default()).unwrap();
     let sim = lot.load_report().finished.unwrap().sim.unwrap();
     for _ in 0..50 {
         assert!(lot.step_play().unwrap().errors.is_empty());
@@ -297,13 +283,9 @@ fn a_snack_cancelled_on_the_way_to_the_chair_is_put_down_at_the_next_tile() {
 
 #[test]
 fn a_paused_goth_house_goes_on_updating_with_its_clock_standing() {
-    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
-        eprintln!("SIMS_INSTALL not set; skipping");
+    let Some(mut lot) = goth_lot(&[3]) else {
         return;
     };
-    let root = PathBuf::from(root);
-    let house = root.join("UserData/Houses/House05.iff");
-    let mut lot = Lot::load(&root, &house, &[3], Frames::default()).unwrap();
     // The house loads at normal speed, with no speed to go back to.
     assert_eq!(lot.world().speed(), sims_sim::speed::NORMAL);
     assert_eq!(lot.world().globals[18], -1);
@@ -335,13 +317,9 @@ fn a_paused_goth_house_goes_on_updating_with_its_clock_standing() {
 
 #[test]
 fn a_paused_goth_house_wakes_counter_117_at_idle_20000() {
-    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
-        eprintln!("SIMS_INSTALL not set; skipping");
+    let Some(mut lot) = goth_lot(&[3]) else {
         return;
     };
-    let root = PathBuf::from(root);
-    let house = root.join("UserData/Houses/House05.iff");
-    let mut lot = Lot::load(&root, &house, &[3], Frames::default()).unwrap();
     // On Complete Collection, Counter - Kitchen - Moderate (0x91767a36, IDs
     // 114..=117) resets on load (0x43a516 -> 0x431fbe) to data[0] = 0
     // (straight DGRP #100) with data[60] = 1 (scheduler bit 17: runs in
@@ -390,11 +368,9 @@ fn a_paused_goth_house_wakes_counter_117_at_idle_20000() {
 
 #[test]
 fn the_player_answers_a_dialog_when_it_is_shown() {
-    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
-        eprintln!("SIMS_INSTALL not set; skipping");
+    let Some(root) = crate::common::install_or_skip() else {
         return;
     };
-    let root = PathBuf::from(root);
     let house = root.join("UserData/Houses/House05.iff");
     // Answered at load, as `sims boot --answers 3` does.
     let mut listed = Lot::load(&root, &house, &[3], Frames::default()).unwrap();
@@ -451,11 +427,9 @@ fn the_player_answers_a_dialog_when_it_is_shown() {
 
 #[test]
 fn a_lot_that_does_not_wait_halts_at_an_unanswered_dialog() {
-    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
-        eprintln!("SIMS_INSTALL not set; skipping");
+    let Some(root) = crate::common::install_or_skip() else {
         return;
     };
-    let root = PathBuf::from(root);
     let house = root.join("UserData/Houses/House05.iff");
     let mut lot = Lot::load(&root, &house, &[], Frames::default()).unwrap();
     lot.step().unwrap();
@@ -479,11 +453,10 @@ fn the_default_button_labels_hold_no_token() {
     // them holding a `$` (`Program::labels_hold_no_token`), and fails
     // loudly otherwise. The install's labels, in US English (language 1),
     // hold no `$`, so no token.
-    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
-        eprintln!("SIMS_INSTALL not set; skipping");
+    let Some(root) = crate::common::install_or_skip() else {
         return;
     };
-    let path = PathBuf::from(root).join("GameData/UIText.iff");
+    let path = root.join("GameData/UIText.iff");
     let iff = sims_formats::iff::Iff::parse(std::fs::read(path).unwrap()).unwrap();
     let chunk = iff.get(b"STR#", 142).unwrap();
     let table = sims_formats::strings::StringTable::parse(iff.data(chunk)).unwrap();
@@ -509,11 +482,9 @@ fn the_installs_career_texts_hold_no_career_token() {
     // of `work.iff` holds a career token past its first character
     // (`Program::career_texts_end`). The install's do not; its career
     // levels' strings hold a `$` (in the names of suits), but not a token.
-    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
-        eprintln!("SIMS_INSTALL not set; skipping");
+    let Some(root) = crate::common::install_or_skip() else {
         return;
     };
-    let root = PathBuf::from(root);
     let house = root.join("UserData/Houses/House05.iff");
     let lot = Lot::load(&root, &house, &[3], Frames::default()).unwrap();
     assert!(lot.program().career_texts_end);
@@ -562,11 +533,9 @@ fn the_installs_career_texts_hold_no_career_token() {
 
 #[test]
 fn play_mode_goth_multi_day_stability() {
-    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
-        eprintln!("SIMS_INSTALL not set; skipping");
+    let Some(root) = crate::common::install_or_skip() else {
         return;
     };
-    let root = PathBuf::from(root);
     let house = root.join("UserData/Houses/House05.iff");
     let mut lot = Lot::load_viewed(
         &root,

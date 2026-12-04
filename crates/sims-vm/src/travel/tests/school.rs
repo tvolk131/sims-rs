@@ -220,17 +220,9 @@ fn v15_frozen_home_restore_reconstructs_seated_container_slot_offsets() {
         let mut container = sims_sim::Object {
             id: container_id,
             guid: container_guid,
-            footprint: [0; 4],
             position: pos,
-            unknown_short: 0,
-            attributes: Vec::new(),
-            temps: [0; 8].into(),
             data: vec![0; 72],
-            obsolete_word: 0,
-            stack_capacity_bytes: 0,
-            stack: Vec::new(),
             relationship_flag: -1,
-            relationships: Vec::new(),
             slots: vec![
                 sims_formats::saved_objects::Slot {
                     object: 0,
@@ -238,14 +230,7 @@ fn v15_frozen_home_restore_reconstructs_seated_container_slot_offsets() {
                 };
                 slot_index + 2
             ],
-            dynamic_sprites: Vec::new(),
-            multipart: None,
-            portal: None,
-            person: None,
-            registry_word: None,
-            last_result: false,
-            removal_skips_resets: false,
-            selected: false,
+            ..crate::test_support::blank_object()
         };
         container.data[1] = 0; // facing 0
         container.slots[slot_index + 1].object = stayed_id as i16;

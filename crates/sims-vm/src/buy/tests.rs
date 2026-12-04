@@ -65,7 +65,6 @@ mod permissions {
 
     fn catalog() -> Catalog {
         Catalog {
-            global: 0,
             objects: vec![sims_content::Object {
                 guid: GUID,
                 resource: 0,
@@ -74,8 +73,7 @@ mod permissions {
                 master: 0,
             }],
             by_guid: BTreeMap::from([(GUID, 0)]),
-            semi_globals: BTreeMap::new(),
-            diagnostics: Vec::new(),
+            ..crate::test_support::empty_catalog()
         }
     }
 
@@ -87,29 +85,14 @@ mod permissions {
         Object {
             id,
             guid: GUID,
-            footprint: [0; 4],
             position: [x * 16 + 8, 2 * 16 + 8, 1],
-            unknown_short: 0,
-            attributes: Vec::new(),
-            temps: [0; 8].into(),
             data,
-            obsolete_word: 0,
-            stack_capacity_bytes: 0,
-            stack: Vec::new(),
             relationship_flag: -1,
-            relationships: Vec::new(),
             slots: slots
                 .iter()
                 .map(|&object| Slot { unknown: 0, object })
                 .collect(),
-            dynamic_sprites: Vec::new(),
-            multipart: None,
-            portal: None,
-            person: None,
-            registry_word: None,
-            last_result: false,
-            removal_skips_resets: false,
-            selected: false,
+            ..crate::test_support::blank_object()
         }
     }
 
@@ -438,11 +421,9 @@ mod tool_classes {
             characters: Default::default(),
         };
         let catalog = Catalog {
-            global: 0,
             objects,
             by_guid,
-            semi_globals: BTreeMap::new(),
-            diagnostics: Vec::new(),
+            ..crate::test_support::empty_catalog()
         };
         (program, catalog)
     }
@@ -638,21 +619,9 @@ mod tile_cursor {
             ),
         );
         let program = Program {
-            global: 0,
             semi_globals: BTreeMap::from([(0, None), (1, None), (2, None)]),
             libraries: BTreeMap::from([(0, global), (1, objects), (2, cursor)]),
-            careers: None,
-            career_texts_end: false,
-            labels_hold_no_token: false,
-            zoning: BTreeMap::new(),
-            animations: Default::default(),
-            people: Default::default(),
-            icon_frames: None,
-            wardrobe: None,
-            ordered_wardrobe: None,
-            character_files: Default::default(),
-            expansions: 0,
-            characters: Default::default(),
+            ..crate::test_support::empty_program()
         };
         let mut objects = Vec::new();
         for (chunk, guid, words, _) in group_types {
@@ -672,15 +641,13 @@ mod tile_cursor {
             master: 0,
         });
         let catalog = Catalog {
-            global: 0,
             by_guid: objects
                 .iter()
                 .enumerate()
                 .map(|(i, o)| (o.guid, i))
                 .collect(),
             objects,
-            semi_globals: BTreeMap::new(),
-            diagnostics: Vec::new(),
+            ..crate::test_support::empty_catalog()
         };
         (program, catalog)
     }

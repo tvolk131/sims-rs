@@ -163,14 +163,7 @@ fn modes_1_and_12_walk_the_person_vector_not_registration_order() {
     assert_eq!(scan(&mut fx, 1), (vec![2, 4, 6], 0));
     // Mode 12 wraps round the same vector, within the family.
     for id in [2, 4, 6] {
-        fx.world
-            .objects
-            .get_mut(&id)
-            .unwrap()
-            .person
-            .as_mut()
-            .unwrap()
-            .data[61] = 1;
+        fx.person_mut(id).data[61] = 1;
     }
     assert_eq!(step(&mut fx, 12, 6), Ok(true));
     assert_eq!(fx.lamp().temps[0], 2);

@@ -196,31 +196,6 @@ impl StoreRuntime {
     }
 }
 
-pub(super) fn neighborhood_registry(
-    index: &Index,
-    catalog: &Catalog,
-    made: &sims_sim::characters::Characters,
-    deleted: &BTreeSet<u32>,
-) -> Vec<sims_sim::neighbors::Registered> {
-    let mut reg = registry(index, catalog);
-    reg.retain(|entry| !deleted.contains(&entry.guid));
-    let existing: BTreeSet<u32> = reg.iter().map(|entry| entry.guid).collect();
-    for (&guid, character) in &made.made {
-        if existing.contains(&guid) || deleted.contains(&guid) {
-            continue;
-        }
-        let kind = catalog
-            .object(character.template)
-            .map_or(2, |object| object.kind);
-        reg.push(sims_sim::neighbors::Registered {
-            guid,
-            kind,
-            resolves: true,
-        });
-    }
-    reg
-}
-
 /// Neighborhood tuning constants (`Global.far` `FCNS #4` & `FCNS #2`).
 #[derive(Debug, Clone, Copy)]
 pub(super) struct NeighborhoodTuning {

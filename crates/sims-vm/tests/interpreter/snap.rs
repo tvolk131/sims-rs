@@ -337,15 +337,7 @@ fn not_fitting_sets_words_52_and_54_from_the_placement_error() {
         }),
     );
     fx.world = start;
-    fx.world
-        .objects
-        .get_mut(&me)
-        .unwrap()
-        .person
-        .as_mut()
-        .unwrap()
-        .active
-        .priority = 77;
+    fx.person_mut(me).active.priority = 77;
     let before: Vec<u16> = fx.world.objects.keys().copied().collect();
     assert_eq!(snap(&mut fx, me, LAMP as i16, 0, 3, 2), Ok(false));
     let data = &fx.world.objects[&me].data;

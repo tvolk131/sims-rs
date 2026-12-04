@@ -251,14 +251,7 @@ fn visitor_word(fx: &Fixture, id: u16) -> i16 {
 }
 
 fn set_visitor_word(fx: &mut Fixture, id: u16, value: i16) {
-    fx.world
-        .objects
-        .get_mut(&id)
-        .unwrap()
-        .person
-        .as_mut()
-        .unwrap()
-        .data[VISITOR] = value;
+    fx.person_mut(id).data[VISITOR] = value;
 }
 
 #[test]

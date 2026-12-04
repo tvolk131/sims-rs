@@ -75,11 +75,7 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
         let b1 = TickBatch {
             epoch: session.epoch,
             tick: Tick(1),
-            pacing_hint_ms: 0,
-            host_fingerprint: None,
-            stamped_command_seqs: BTreeMap::new(),
-            stamped_focus_acquire_seqs: BTreeMap::new(),
-            commands: Vec::new(),
+            ..crate::test_support::empty_batch()
         };
         let a1 = session.apply_batch(&b1).expect("apply tick 1");
         let r1 = lot
@@ -165,13 +161,10 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
             ]
         };
         let b2 = TickBatch {
-            stamped_command_seqs: BTreeMap::new(),
-            stamped_focus_acquire_seqs: BTreeMap::new(),
             epoch: session.epoch,
             tick: Tick(2),
-            pacing_hint_ms: 0,
-            host_fingerprint: None,
             commands,
+            ..crate::test_support::empty_batch()
         };
         let a2 = session.apply_batch(&b2).expect("apply tick 2");
         let r2 = lot
@@ -211,12 +204,8 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
     // be ignored so unpausing still replays and commits the fire.
     let (mut lot, mut session, dlg_id) = build_fire_dialog_lot();
     let b2 = TickBatch {
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
         epoch: session.epoch,
         tick: Tick(2),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
         commands: vec![
             StampedCommand {
                 tick: Tick(2),
@@ -238,6 +227,7 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
                 },
             },
         ],
+        ..crate::test_support::empty_batch()
     };
     let a2 = session.apply_batch(&b2).expect("apply tick 2");
     let r2 = lot
@@ -275,12 +265,8 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
     );
 
     let b3 = TickBatch {
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
         epoch: session.epoch,
         tick: Tick(3),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
         commands: vec![StampedCommand {
             tick: Tick(3),
             sequence: 0,
@@ -289,6 +275,7 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
                 mode: PlayerMode::Build,
             },
         }],
+        ..crate::test_support::empty_batch()
     };
     let a3 = session.apply_batch(&b3).expect("apply tick 3");
     let a3_p = peer_session.apply_batch(&b3).expect("apply tick 3 on peer");
@@ -314,18 +301,15 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
     );
 
     let b4 = TickBatch {
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
         epoch: session.epoch,
         tick: Tick(4),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
         commands: vec![StampedCommand {
             tick: Tick(4),
             sequence: 0,
             issuer: PlayerId(1),
             command: Command::SetPaused { paused: false },
         }],
+        ..crate::test_support::empty_batch()
     };
     let a4 = session.apply_batch(&b4).expect("apply tick 4");
     let a4_p = peer_session.apply_batch(&b4).expect("apply tick 4 on peer");
@@ -433,11 +417,7 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
     let sp_b1 = TickBatch {
         epoch: sp_session.epoch,
         tick: Tick(1),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
-        commands: Vec::new(),
+        ..crate::test_support::empty_batch()
     };
     let sp_a1 = sp_session.apply_batch(&sp_b1).expect("sp tick 1");
     let sp_r1 = sp_host
@@ -449,12 +429,8 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
     assert!(sp_host.has_active_emergency());
 
     let sp_b2 = TickBatch {
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
         epoch: sp_session.epoch,
         tick: Tick(2),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
         commands: vec![
             StampedCommand {
                 tick: Tick(2),
@@ -474,6 +450,7 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
                 },
             },
         ],
+        ..crate::test_support::empty_batch()
     };
     let sp_a2 = sp_session.apply_batch(&sp_b2).expect("sp tick 2");
     let sp_r2 = sp_host
@@ -494,12 +471,8 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
     );
 
     let sp_b3 = TickBatch {
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
         epoch: sp_session.epoch,
         tick: Tick(3),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
         commands: vec![StampedCommand {
             tick: Tick(3),
             sequence: 0,
@@ -508,6 +481,7 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
                 mode: PlayerMode::Build,
             },
         }],
+        ..crate::test_support::empty_batch()
     };
     let sp_a3_h = sp_session.apply_batch(&sp_b3).expect("sp tick 3 h");
     let sp_a3_p = sp_peer_session.apply_batch(&sp_b3).expect("sp tick 3 p");
@@ -531,18 +505,15 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
     );
 
     let sp_b4 = TickBatch {
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
         epoch: sp_session.epoch,
         tick: Tick(4),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
         commands: vec![StampedCommand {
             tick: Tick(4),
             sequence: 0,
             issuer: PlayerId(1),
             command: Command::SetPaused { paused: false },
         }],
+        ..crate::test_support::empty_batch()
     };
     let sp_a4_h = sp_session.apply_batch(&sp_b4).expect("sp tick 4 h");
     let sp_a4_p = sp_peer_session.apply_batch(&sp_b4).expect("sp tick 4 p");
@@ -652,11 +623,7 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
     let mx_b1 = TickBatch {
         epoch: mx_session.epoch,
         tick: Tick(1),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
-        commands: Vec::new(),
+        ..crate::test_support::empty_batch()
     };
     let mx_a1 = mx_session.apply_batch(&mx_b1).expect("mx tick 1");
     let mx_r1 = mx_host
@@ -670,12 +637,8 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
         "fire has not registered yet at the earlier special panel"
     );
     let mx_b2 = TickBatch {
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
         epoch: mx_session.epoch,
         tick: Tick(2),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
         commands: vec![StampedCommand {
             tick: Tick(2),
             sequence: 0,
@@ -687,6 +650,7 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
                 ),
             },
         }],
+        ..crate::test_support::empty_batch()
     };
     let mx_a2 = mx_session.apply_batch(&mx_b2).expect("mx tick 2");
     let mx_r2 = mx_host
@@ -697,12 +661,8 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
         .expect("ordinary dialog opens after GSC 10 fire");
     assert!(mx_host.has_active_emergency());
     let mx_b3 = TickBatch {
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
         epoch: mx_session.epoch,
         tick: Tick(3),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
         commands: vec![
             StampedCommand {
                 tick: Tick(3),
@@ -724,6 +684,7 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
                 },
             },
         ],
+        ..crate::test_support::empty_batch()
     };
     let mx_a3 = mx_session.apply_batch(&mx_b3).expect("mx tick 3");
     let mx_r3 = mx_host
@@ -742,12 +703,8 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
         "mixed special panel + fire + ordinary dialog restore must probe the ordinary dialog, not the earlier fire-free special panel"
     );
     let mx_b4 = TickBatch {
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
         epoch: mx_session.epoch,
         tick: Tick(4),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
         commands: vec![StampedCommand {
             tick: Tick(4),
             sequence: 0,
@@ -756,6 +713,7 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
                 mode: PlayerMode::Build,
             },
         }],
+        ..crate::test_support::empty_batch()
     };
     let mx_a4_h = mx_session.apply_batch(&mx_b4).expect("mx tick 4 h");
     let mx_a4_p = mx_peer_session.apply_batch(&mx_b4).expect("mx tick 4 p");
@@ -856,11 +814,7 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
     let dp_b1 = TickBatch {
         epoch: dp_session.epoch,
         tick: Tick(1),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
-        commands: Vec::new(),
+        ..crate::test_support::empty_batch()
     };
     let dp_a1 = dp_session.apply_batch(&dp_b1).expect("dp tick 1");
     let dp_r1 = dp_host
@@ -871,12 +825,8 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
         .expect("ordinary dialog opens first in end-of-update");
     assert!(dp_host.has_active_emergency());
     let dp_b2 = TickBatch {
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
         epoch: dp_session.epoch,
         tick: Tick(2),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
         commands: vec![StampedCommand {
             tick: Tick(2),
             sequence: 0,
@@ -890,6 +840,7 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
                 },
             },
         }],
+        ..crate::test_support::empty_batch()
     };
     let dp_a2 = dp_session.apply_batch(&dp_b2).expect("dp tick 2");
     let dp_r2 = dp_host
@@ -900,12 +851,8 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
         .expect("CallNeighbor special panel opens after ordinary dialog");
     assert!(dp_host.has_active_emergency());
     let dp_b3 = TickBatch {
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
         epoch: dp_session.epoch,
         tick: Tick(3),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
         commands: vec![
             StampedCommand {
                 tick: Tick(3),
@@ -925,6 +872,7 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
                 },
             },
         ],
+        ..crate::test_support::empty_batch()
     };
     let dp_a3 = dp_session.apply_batch(&dp_b3).expect("dp tick 3");
     let dp_r3 = dp_host
@@ -1138,11 +1086,7 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
     let fc_b1 = TickBatch {
         epoch: fc_session.epoch,
         tick: Tick(1),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
-        commands: Vec::new(),
+        ..crate::test_support::empty_batch()
     };
     let fc_a1 = fc_session.apply_batch(&fc_b1).expect("fc tick 1");
     let fc_r1 = fc_host
@@ -1153,12 +1097,8 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
         .expect("inline special panel opens while fire is active");
     assert!(fc_host.has_active_emergency());
     let fc_b2 = TickBatch {
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
         epoch: fc_session.epoch,
         tick: Tick(2),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
         commands: vec![StampedCommand {
             tick: Tick(2),
             sequence: 0,
@@ -1170,6 +1110,7 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
                 ),
             },
         }],
+        ..crate::test_support::empty_batch()
     };
     let fc_a2 = fc_session.apply_batch(&fc_b2).expect("fc tick 2");
     let fc_r2 = fc_host
@@ -1179,12 +1120,8 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
         .opened_dialog
         .expect("ordinary dialog opens after GSC 11 clears fire");
     let fc_b3 = TickBatch {
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
         epoch: fc_session.epoch,
         tick: Tick(3),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
         commands: vec![
             StampedCommand {
                 tick: Tick(3),
@@ -1206,6 +1143,7 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
                 },
             },
         ],
+        ..crate::test_support::empty_batch()
     };
     let fc_a3 = fc_session.apply_batch(&fc_b3).expect("fc tick 3");
     let fc_r3 = fc_host
@@ -1227,12 +1165,8 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
         "restored peer must match host emergency lock across multi-prompt tick before replay"
     );
     let fc_b4 = TickBatch {
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
         epoch: fc_session.epoch,
         tick: Tick(4),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
         commands: vec![StampedCommand {
             tick: Tick(4),
             sequence: 0,
@@ -1241,6 +1175,7 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
                 mode: PlayerMode::Build,
             },
         }],
+        ..crate::test_support::empty_batch()
     };
     let fc_a4_h = fc_session.apply_batch(&fc_b4).expect("fc tick 4 h");
     let fc_a4_p = fc_peer_session.apply_batch(&fc_b4).expect("fc tick 4 p");
@@ -1305,11 +1240,7 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
     let mid_b1 = TickBatch {
         epoch: mid_session.epoch,
         tick: Tick(1),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
-        commands: Vec::new(),
+        ..crate::test_support::empty_batch()
     };
     let mid_a1 = mid_session.apply_batch(&mid_b1).expect("mid tick 1");
     let mid_r1 = mid_host
@@ -1319,12 +1250,8 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
         .opened_special_panel
         .expect("special panel opens while fire is active");
     let mid_b2 = TickBatch {
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
         epoch: mid_session.epoch,
         tick: Tick(2),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
         commands: vec![StampedCommand {
             tick: Tick(2),
             sequence: 0,
@@ -1336,6 +1263,7 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
                 ),
             },
         }],
+        ..crate::test_support::empty_batch()
     };
     let mid_a2 = mid_session.apply_batch(&mid_b2).expect("mid tick 2");
     let mid_r2 = mid_host
@@ -1352,12 +1280,8 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
         .restore_coop_snapshot_verified(&mid_snap, mid_peer_session.clone(), mid_fp)
         .expect("mid verified restore");
     let mid_b3 = TickBatch {
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
         epoch: mid_session.epoch,
         tick: Tick(3),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
         commands: vec![
             StampedCommand {
                 tick: Tick(3),
@@ -1379,6 +1303,7 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
                 },
             },
         ],
+        ..crate::test_support::empty_batch()
     };
     let mid_a3_h = mid_session.apply_batch(&mid_b3).expect("mid tick 3 h");
     let mid_a3_p = mid_peer_session.apply_batch(&mid_b3).expect("mid tick 3 p");
@@ -1394,12 +1319,8 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
         "peer restored between prompts must retain earlier prompt emergency once open dialog is answered under pause"
     );
     let mid_b4 = TickBatch {
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
         epoch: mid_session.epoch,
         tick: Tick(4),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
         commands: vec![StampedCommand {
             tick: Tick(4),
             sequence: 0,
@@ -1408,6 +1329,7 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
                 mode: PlayerMode::Build,
             },
         }],
+        ..crate::test_support::empty_batch()
     };
     let mid_a4_h = mid_session.apply_batch(&mid_b4).expect("mid tick 4 h");
     let mid_a4_p = mid_peer_session.apply_batch(&mid_b4).expect("mid tick 4 p");
@@ -1440,11 +1362,7 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
     let fut_b1 = TickBatch {
         epoch: fut_session.epoch,
         tick: Tick(1),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
-        commands: Vec::new(),
+        ..crate::test_support::empty_batch()
     };
     let fut_a1 = fut_session.apply_batch(&fut_b1).expect("fut tick 1");
     let fut_r1 = fut_host
@@ -1455,12 +1373,8 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
         .expect("fire-free special panel opens first");
     assert!(!fut_host.has_active_emergency());
     let fut_b2 = TickBatch {
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
         epoch: fut_session.epoch,
         tick: Tick(2),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
         commands: vec![
             StampedCommand {
                 tick: Tick(2),
@@ -1480,6 +1394,7 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
                 },
             },
         ],
+        ..crate::test_support::empty_batch()
     };
     let fut_a2 = fut_session.apply_batch(&fut_b2).expect("fut tick 2");
     let fut_r2 = fut_host
@@ -1599,11 +1514,7 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
     let pq_b1 = TickBatch {
         epoch: pq_session.epoch,
         tick: Tick(1),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
-        commands: Vec::new(),
+        ..crate::test_support::empty_batch()
     };
     let pq_a1 = pq_session.apply_batch(&pq_b1).expect("pq tick 1");
     let pq_r1 = pq_host
@@ -1613,12 +1524,8 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
         .opened_special_panel
         .expect("special panel opens first before pre-queued ordinary dialog");
     let pq_b2 = TickBatch {
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
         epoch: pq_session.epoch,
         tick: Tick(2),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
         commands: vec![
             StampedCommand {
                 tick: Tick(2),
@@ -1638,6 +1545,7 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
                 },
             },
         ],
+        ..crate::test_support::empty_batch()
     };
     let pq_a2 = pq_session.apply_batch(&pq_b2).expect("pq tick 2");
     let _ = pq_host
@@ -1658,12 +1566,8 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
         "restored peer probe must match live host emergency lock"
     );
     let pq_b3 = TickBatch {
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
         epoch: pq_session.epoch,
         tick: Tick(3),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
         commands: vec![StampedCommand {
             tick: Tick(3),
             sequence: 0,
@@ -1672,6 +1576,7 @@ fn coop_suspended_fire_dialog_refuses_build_and_advances_after_answer() {
                 mode: PlayerMode::Build,
             },
         }],
+        ..crate::test_support::empty_batch()
     };
     let pq_a3_h = pq_session.apply_batch(&pq_b3).expect("pq tick 3 h");
     let pq_a3_p = pq_peer_session.apply_batch(&pq_b3).expect("pq tick 3 p");

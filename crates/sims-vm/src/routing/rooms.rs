@@ -541,7 +541,6 @@ mod tests {
     use crate::{Program, Stream};
     use sims_content::Catalog;
     use sims_formats::lot::Array;
-    use std::collections::BTreeMap;
 
     fn array(stride: usize, fill: u8) -> Array {
         Array {
@@ -554,33 +553,11 @@ mod tests {
     }
 
     fn program() -> Program {
-        Program {
-            global: 0,
-            semi_globals: BTreeMap::new(),
-            libraries: BTreeMap::new(),
-            careers: None,
-            career_texts_end: false,
-            labels_hold_no_token: false,
-            zoning: BTreeMap::new(),
-            animations: Default::default(),
-            people: Default::default(),
-            icon_frames: None,
-            wardrobe: None,
-            ordered_wardrobe: None,
-            character_files: Default::default(),
-            expansions: 0,
-            characters: Default::default(),
-        }
+        crate::test_support::empty_program()
     }
 
     fn catalog() -> Catalog {
-        Catalog {
-            global: 0,
-            objects: Vec::new(),
-            by_guid: Default::default(),
-            semi_globals: BTreeMap::new(),
-            diagnostics: Vec::new(),
-        }
+        crate::test_support::empty_catalog()
     }
 
     fn world() -> World {
@@ -756,26 +733,10 @@ mod tests {
                 sims_sim::Object {
                     id: 40,
                     guid: 0x7001,
-                    footprint: [0; 4],
                     position: [5 * 16 + 8, 5 * 16 + 8, 1],
-                    unknown_short: 0,
-                    attributes: Vec::new(),
-                    temps: [0; 8].into(),
                     data,
-                    obsolete_word: 0,
-                    stack_capacity_bytes: 0,
-                    stack: Vec::new(),
                     relationship_flag: -1,
-                    relationships: Vec::new(),
-                    slots: Vec::new(),
-                    dynamic_sprites: Vec::new(),
-                    multipart: None,
-                    portal: None,
-                    person: None,
-                    registry_word: None,
-                    last_result: false,
-                    removal_skips_resets: false,
-                    selected: false,
+                    ..crate::test_support::blank_object()
                 },
             );
             world.order.push(40);

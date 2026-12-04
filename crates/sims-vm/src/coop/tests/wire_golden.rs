@@ -75,17 +75,8 @@ fn slot(suit: &str, texture: &str, has_head: Option<bool>) -> BoundSlot {
 
 fn idle_interaction() -> Interaction {
     Interaction {
-        join: 0,
-        uid: 0,
-        caller: 0,
-        target: 0,
-        icon: 0,
         table_index: -1,
-        args: [0; 4],
-        priority: 0,
-        action: 0,
-        attenuation: 0.0,
-        flags: 0,
+        ..crate::test_support::blank_interaction()
     }
 }
 
@@ -96,48 +87,20 @@ fn golden_object(id: u16, guid: u32, position: [i32; 3]) -> Object {
     Object {
         id,
         guid,
-        footprint: [0; 4],
         position,
-        unknown_short: 0,
         attributes: vec![0; 8],
-        temps: [0; 8].into(),
         data,
-        obsolete_word: 0,
-        stack_capacity_bytes: 0,
-        stack: Vec::new(),
-        relationship_flag: 0,
-        relationships: Vec::new(),
-        slots: Vec::new(),
-        dynamic_sprites: Vec::new(),
-        multipart: None,
-        portal: None,
-        person: None,
-        registry_word: None,
-        last_result: false,
-        removal_skips_resets: false,
-        selected: false,
+        ..crate::test_support::blank_object()
     }
 }
 
 /// [`golden_object`] with an idle person record.
 fn golden_person(id: u16, guid: u32, position: [i32; 3]) -> Object {
     let person = Person {
-        animation_events: 0,
-        engaged: 0,
-        appearance: Default::default(),
-        accessories: Vec::new(),
-        animations: Default::default(),
-        routing_state: 0,
-        floats: [0.0; 9],
-        previous_motives: [0.0; 16],
-        motives: [0.0; 16],
         data: vec![0; sims_sim::neighbors::PERSON_WORDS],
-        routing_frames: 0,
         active: idle_interaction(),
         last: idle_interaction(),
-        queue: Vec::new(),
-        object_uses: Vec::new(),
-        motive_deltas: Vec::new(),
+        ..crate::test_support::blank_person()
     };
     Object {
         person: Some(Box::new(person)),

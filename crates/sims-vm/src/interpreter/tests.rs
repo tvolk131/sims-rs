@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::program::{Library, Program};
-use sims_content::Catalog;
 use sims_formats::saved_objects::Frame;
 use std::collections::BTreeMap;
 
@@ -21,55 +20,19 @@ fn frame(tree: u16, node: u16, stack_object: i16, params: Vec<i16>, locals: Vec<
 #[test]
 fn incremental_sync_top_frame_with_dirty_marks_matches_full_sync_frames() {
     let program = Program {
-        global: 0,
         libraries: BTreeMap::from([(0, Library::default())]),
-        semi_globals: BTreeMap::new(),
-        careers: None,
-        career_texts_end: false,
-        labels_hold_no_token: false,
-        zoning: BTreeMap::new(),
-        animations: Default::default(),
-        people: Default::default(),
-        icon_frames: None,
-        wardrobe: None,
-        ordered_wardrobe: None,
-        character_files: Default::default(),
-        expansions: 0,
-        characters: Default::default(),
+        ..crate::test_support::empty_program()
     };
-    let catalog = Catalog {
-        global: 0,
-        objects: Vec::new(),
-        by_guid: BTreeMap::new(),
-        semi_globals: BTreeMap::new(),
-        diagnostics: Vec::new(),
-    };
+    let catalog = crate::test_support::empty_catalog();
     let mut world = World::empty();
     world.objects.insert(
         1,
         sims_sim::Object {
             id: 1,
             guid: 1,
-            footprint: [0; 4],
-            position: [0; 3],
-            unknown_short: 0,
-            attributes: Vec::new(),
-            temps: [0; 8].into(),
             data: vec![0; 64],
-            obsolete_word: 0,
-            stack_capacity_bytes: 0,
             stack: vec![frame(4096, 1, 7, vec![10, 20], vec![1, 2])],
-            relationship_flag: 0,
-            relationships: Vec::new(),
-            slots: Vec::new(),
-            dynamic_sprites: Vec::new(),
-            multipart: None,
-            portal: None,
-            person: None,
-            registry_word: None,
-            last_result: false,
-            removal_skips_resets: false,
-            selected: false,
+            ..crate::test_support::blank_object()
         },
     );
     let interpreter = Interpreter::new(&program, &catalog, Stream::Lot);
@@ -133,26 +96,9 @@ fn a_trip_tail_is_forgotten_when_its_frame_leaves_the_stack() {
         sims_sim::Object {
             id: 1,
             guid: 1,
-            footprint: [0; 4],
-            position: [0; 3],
-            unknown_short: 0,
-            attributes: Vec::new(),
-            temps: [0; 8].into(),
             data: vec![0; 64],
-            obsolete_word: 0,
-            stack_capacity_bytes: 0,
             stack: vec![frame(0x1000, 0, 0, vec![], vec![])],
-            relationship_flag: 0,
-            relationships: Vec::new(),
-            slots: Vec::new(),
-            dynamic_sprites: Vec::new(),
-            multipart: None,
-            portal: None,
-            person: None,
-            registry_word: None,
-            last_result: false,
-            removal_skips_resets: false,
-            selected: false,
+            ..crate::test_support::blank_object()
         },
     );
     let interpreter = Interpreter::new(&program, &catalog, Stream::Lot);
@@ -211,55 +157,19 @@ fn a_trip_tail_is_forgotten_when_its_frame_leaves_the_stack() {
 #[test]
 fn dirty_lower_frame_survives_world_encode_decode_roundtrip() {
     let program = Program {
-        global: 0,
         libraries: BTreeMap::from([(0, Library::default())]),
-        semi_globals: BTreeMap::new(),
-        careers: None,
-        career_texts_end: false,
-        labels_hold_no_token: false,
-        zoning: BTreeMap::new(),
-        animations: Default::default(),
-        people: Default::default(),
-        icon_frames: None,
-        wardrobe: None,
-        ordered_wardrobe: None,
-        character_files: Default::default(),
-        expansions: 0,
-        characters: Default::default(),
+        ..crate::test_support::empty_program()
     };
-    let catalog = Catalog {
-        global: 0,
-        objects: Vec::new(),
-        by_guid: BTreeMap::new(),
-        semi_globals: BTreeMap::new(),
-        diagnostics: Vec::new(),
-    };
+    let catalog = crate::test_support::empty_catalog();
     let mut live = World::empty();
     live.objects.insert(
         1,
         sims_sim::Object {
             id: 1,
             guid: 1,
-            footprint: [0; 4],
-            position: [0; 3],
-            unknown_short: 0,
-            attributes: Vec::new(),
-            temps: [0; 8].into(),
             data: vec![0; 64],
-            obsolete_word: 0,
-            stack_capacity_bytes: 0,
             stack: vec![frame(4096, 1, 7, vec![10], vec![1])],
-            relationship_flag: 0,
-            relationships: Vec::new(),
-            slots: Vec::new(),
-            dynamic_sprites: Vec::new(),
-            multipart: None,
-            portal: None,
-            person: None,
-            registry_word: None,
-            last_result: false,
-            removal_skips_resets: false,
-            selected: false,
+            ..crate::test_support::blank_object()
         },
     );
     let interpreter = Interpreter::new(&program, &catalog, Stream::Lot);

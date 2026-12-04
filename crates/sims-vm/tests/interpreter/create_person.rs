@@ -555,14 +555,7 @@ fn a_person_removed_is_saved_into_the_record_its_word_31_names() {
     // plus one), not the first of the type, gets revision 9 (0x423e04) and
     // the words the table at 0x423827 lists for revision 9.
     let (mut fx, id, _) = placed_visitor();
-    let person = fx
-        .world
-        .objects
-        .get_mut(&id)
-        .unwrap()
-        .person
-        .as_mut()
-        .unwrap();
+    let person = fx.person_mut(id);
     person.data = (0..256).map(|n| 2000 + n).collect();
     person.data[31] = 2;
     fx.world.neighbors.slots = vec![Some(widget_record(40, -1)), Some(widget_record(41, -2))];
@@ -591,14 +584,7 @@ fn a_person_removed_is_saved_into_the_record_its_word_31_names() {
 #[test]
 fn a_person_whose_word_31_names_no_record_is_removed_without_a_save() {
     let (mut fx, id, _) = placed_visitor();
-    let person = fx
-        .world
-        .objects
-        .get_mut(&id)
-        .unwrap()
-        .person
-        .as_mut()
-        .unwrap();
+    let person = fx.person_mut(id);
     person.data[31] = 3;
     fx.world.neighbors.slots = vec![Some(widget_record(40, -1)), Some(widget_record(41, -2))];
     let before = fx.world.neighbors.clone();
@@ -682,14 +668,7 @@ fn cancel_with_the_refresh_pending(
         ]),
     );
     fx.thread(id, 4209, &[3, 0, 0, 0]);
-    let person = fx
-        .world
-        .objects
-        .get_mut(&id)
-        .unwrap()
-        .person
-        .as_mut()
-        .unwrap();
+    let person = fx.person_mut(id);
     person.data[71] = 0;
     person.data[33] = 7;
     let mut action = person.active.clone();

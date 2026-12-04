@@ -184,36 +184,12 @@ fn a_runtime_made_person_type_is_listed_in_the_portrait_table() {
 }
 
 pub(super) fn person_data() -> sims_formats::saved_objects::Person {
-    let interaction = sims_formats::saved_objects::Interaction {
-        join: 0,
-        uid: 0,
-        caller: 0,
-        target: 0,
-        icon: 0,
-        table_index: 0,
-        args: [0; 4],
-        priority: 0,
-        action: 0,
-        attenuation: 0.0,
-        flags: 0,
-    };
+    let interaction = crate::support::blank_interaction();
     sims_formats::saved_objects::Person {
-        animation_events: 0,
-        engaged: 0,
-        appearance: Default::default(),
-        accessories: Vec::new(),
-        animations: Default::default(),
-        routing_state: 0,
-        floats: [0.0; 9],
-        previous_motives: [0.0; 16],
-        motives: [0.0; 16],
         data: vec![0; 256],
-        routing_frames: 0,
         active: interaction.clone(),
         last: interaction,
-        queue: Vec::new(),
-        object_uses: Vec::new(),
-        motive_deltas: Vec::new(),
+        ..crate::support::blank_person()
     }
 }
 

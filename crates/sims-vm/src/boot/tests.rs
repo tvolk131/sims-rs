@@ -3,7 +3,6 @@
 use super::{Answers, Finished, Frames, LoadReport, Lot, OrderError, StepError};
 use crate::Program;
 use crate::play::Play;
-use sims_content::Catalog;
 use sims_sim::World;
 use sims_sim::motives::{Curve, Rates, Tuning};
 use std::collections::BTreeMap;
@@ -39,30 +38,8 @@ fn lot(world: World, finished: bool, frames: Frames) -> Lot {
     };
     let start = world.ticks;
     let loaded = world.hash();
-    let program = Program {
-        global: 0,
-        libraries: BTreeMap::new(),
-        semi_globals: BTreeMap::new(),
-        careers: None,
-        career_texts_end: false,
-        labels_hold_no_token: false,
-        zoning: BTreeMap::new(),
-        animations: Default::default(),
-        people: Default::default(),
-        icon_frames: None,
-        wardrobe: None,
-        ordered_wardrobe: None,
-        character_files: Default::default(),
-        expansions: 0,
-        characters: Default::default(),
-    };
-    let catalog = std::sync::Arc::new(Catalog {
-        global: 0,
-        objects: Vec::new(),
-        by_guid: BTreeMap::new(),
-        semi_globals: BTreeMap::new(),
-        diagnostics: Vec::new(),
-    });
+    let program = crate::test_support::empty_program();
+    let catalog = std::sync::Arc::new(crate::test_support::empty_catalog());
     let fast = crate::program::ProgramFast::build(&program, &catalog);
     Lot {
         program,
@@ -221,26 +198,12 @@ fn sleeper(id: u16, countdown: i16) -> sims_sim::Object {
     sims_sim::Object {
         id,
         guid: 0x7777,
-        footprint: [0; 4],
         position: [i32::from(id) << 4, 3 << 4, 0],
-        unknown_short: 0,
-        attributes: Vec::new(),
         temps: [i16::try_from(id).unwrap(); 8].into(),
         data: vec![0; 72],
-        obsolete_word: 0,
-        stack_capacity_bytes: 0,
-        stack: Vec::new(),
         relationship_flag: -1,
-        relationships: Vec::new(),
-        slots: Vec::new(),
-        dynamic_sprites: Vec::new(),
-        multipart: None,
-        portal: None,
-        person: None,
         registry_word: Some((1 << 16) | i32::from(countdown as u16)),
-        last_result: false,
-        removal_skips_resets: false,
-        selected: false,
+        ..crate::test_support::blank_object()
     }
 }
 
@@ -251,7 +214,7 @@ fn sleeper(id: u16, countdown: i16) -> sims_sim::Object {
 /// next to a Sim (2).
 fn rollback_fixture(dialogs: usize, panels: bool) -> Lot {
     use sims_formats::behavior::{Behavior, Instruction};
-    use sims_formats::saved_objects::{Frame, Interaction, Person, Slot};
+    use sims_formats::saved_objects::{Frame, Person, Slot};
     use sims_sim::Object;
 
     const GUID: u32 = 0x1111;
@@ -325,19 +288,7 @@ fn rollback_fixture(dialogs: usize, panels: bool) -> Lot {
         },
     );
     let library = crate::Library::from(library);
-    let interaction = Interaction {
-        join: 0,
-        uid: 0,
-        caller: 0,
-        target: 0,
-        icon: 0,
-        table_index: 0,
-        args: [0; 4],
-        priority: 0,
-        action: 0,
-        attenuation: 0.0,
-        flags: 0,
-    };
+    let interaction = crate::test_support::blank_interaction();
     let mut world = World::empty();
     world.size = 64;
     world.globals[3] = 2;
@@ -377,14 +328,8 @@ fn rollback_fixture(dialogs: usize, panels: bool) -> Lot {
         Object {
             id: 5,
             guid: GUID,
-            footprint: [0; 4],
             position: [10 << 4, 20 << 4, 0],
-            unknown_short: 0,
-            attributes: Vec::new(),
-            temps: [0; 8].into(),
             data: vec![0; 72],
-            obsolete_word: 0,
-            stack_capacity_bytes: 0,
             stack: vec![Frame {
                 stack_object: 5,
                 tree: 4096,
@@ -397,19 +342,12 @@ fn rollback_fixture(dialogs: usize, panels: bool) -> Lot {
                 code_owner_type: 1,
             }],
             relationship_flag: -1,
-            relationships: Vec::new(),
             slots: vec![Slot {
                 unknown: 0,
                 object: 0,
             }],
-            dynamic_sprites: Vec::new(),
-            multipart: None,
-            portal: None,
-            person: None,
             registry_word: Some((1 << 16) | 0xffff),
-            last_result: false,
-            removal_skips_resets: false,
-            selected: false,
+            ..crate::test_support::blank_object()
         },
     );
     world.objects.insert(
@@ -417,46 +355,20 @@ fn rollback_fixture(dialogs: usize, panels: bool) -> Lot {
         Object {
             id: 2,
             guid: SIM_GUID,
-            footprint: [0; 4],
-            position: [0; 3],
-            unknown_short: 0,
-            attributes: Vec::new(),
-            temps: [0; 8].into(),
             data: vec![0; 72],
-            obsolete_word: 0,
-            stack_capacity_bytes: 0,
-            stack: Vec::new(),
             relationship_flag: -1,
-            relationships: Vec::new(),
             slots: vec![Slot {
                 unknown: 0,
                 object: 0,
             }],
-            dynamic_sprites: Vec::new(),
-            multipart: None,
-            portal: None,
             person: Some(Box::new(Person {
-                animation_events: 0,
-                engaged: 0,
-                appearance: Default::default(),
-                accessories: Vec::new(),
-                animations: Default::default(),
-                routing_state: 0,
-                floats: [0.0; 9],
-                previous_motives: [0.0; 16],
-                motives: [0.0; 16],
                 data: vec![0; 256],
-                routing_frames: 0,
                 active: interaction.clone(),
                 last: interaction,
-                queue: Vec::new(),
-                object_uses: Vec::new(),
-                motive_deltas: Vec::new(),
+                ..crate::test_support::blank_person()
             })),
-            registry_word: None,
-            last_result: false,
-            removal_skips_resets: false,
             selected: true,
+            ..crate::test_support::blank_object()
         },
     );
     let mut l = lot(world, true, Frames::parse("none").unwrap());

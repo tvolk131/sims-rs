@@ -9,21 +9,8 @@ use super::*;
 #[test]
 fn a_lot_not_zoned_residential_reseeds_both_streams_on_load() {
     let mut program = Program {
-        global: 0,
-        libraries: BTreeMap::new(),
-        semi_globals: BTreeMap::new(),
-        careers: None,
-        career_texts_end: false,
-        labels_hold_no_token: false,
         zoning: BTreeMap::from([(1, 1), (21, 2)]),
-        animations: Default::default(),
-        people: Default::default(),
-        icon_frames: None,
-        wardrobe: None,
-        ordered_wardrobe: None,
-        character_files: Default::default(),
-        expansions: 0,
-        characters: Default::default(),
+        ..crate::test_support::empty_program()
     };
     let simulator = |lot: i16| {
         let mut globals = vec![0; 32];

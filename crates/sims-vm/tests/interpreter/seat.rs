@@ -46,14 +46,7 @@ fn seats_slot() -> Slot {
 fn lot(at: [i32; 2], facing: i16, entries: i16) -> (Fixture, u16) {
     let (mut fx, me) = snapper(0);
     fx.world.objects.get_mut(&me).unwrap().data[8] |= 8;
-    fx.world
-        .objects
-        .get_mut(&me)
-        .unwrap()
-        .person
-        .as_mut()
-        .unwrap()
-        .data[KIND] = 0;
+    fx.person_mut(me).data[KIND] = 0;
     set_slots(&mut fx, vec![seats_slot()]);
     let lamp = fx.lamp_mut();
     lamp.position = [40, 56, 1];
@@ -325,14 +318,7 @@ fn a_missing_sit_tree_sets_result_5_and_retries_until_giving_up() {
 /// Puts an action at the front of `me`'s queue (flag 2), so that it wants
 /// to be interrupted (0x45d7c0).
 fn interrupting(fx: &mut Fixture, me: u16) {
-    let person = fx
-        .world
-        .objects
-        .get_mut(&me)
-        .unwrap()
-        .person
-        .as_mut()
-        .unwrap();
+    let person = fx.person_mut(me);
     person.data[71] = 0;
     person.queue.insert(
         0,
@@ -393,14 +379,7 @@ fn giving_up_near_the_slot_runs_the_failure_feedback_tree() {
     refuse_to_sit(&mut fx);
     give_feedback_tree(&mut fx);
     fx.lamp_mut().data[62] = 3;
-    fx.world
-        .objects
-        .get_mut(&me)
-        .unwrap()
-        .person
-        .as_mut()
-        .unwrap()
-        .data[72] = 7;
+    fx.person_mut(me).data[72] = 7;
     assert!(gives_up(go_to(&mut fx, me)));
     assert_eq!(feedback(&fx), [5, 0, 4]);
     assert_eq!(route_result(&fx, me), 5);
@@ -481,14 +460,7 @@ fn a_pet_looks_for_no_seat() {
                 ..seats_slot()
             }],
         );
-        let person = fx
-            .world
-            .objects
-            .get_mut(&me)
-            .unwrap()
-            .person
-            .as_mut()
-            .unwrap();
+        let person = fx.person_mut(me);
         person.data[KIND] = kind;
         // The search plans a route and the person sets off, which a
         // synchronous run cannot wait for.
@@ -500,14 +472,7 @@ fn a_pet_looks_for_no_seat() {
     // With only a sitting weight the pet finds no place, and no way: the
     // route gives up without the seat.
     let (mut fx, me) = lot([56, 40], 4, 1 << 2);
-    let person = fx
-        .world
-        .objects
-        .get_mut(&me)
-        .unwrap()
-        .person
-        .as_mut()
-        .unwrap();
+    let person = fx.person_mut(me);
     person.data[KIND] = 2;
     assert!(gives_up(go_to(&mut fx, me)));
     assert!(!sat(&fx));
@@ -529,14 +494,7 @@ fn a_pet_drops_the_seats_of_its_contexts_slot_before_planning() {
                 ..seats_slot()
             }],
         );
-        fx.world
-            .objects
-            .get_mut(&me)
-            .unwrap()
-            .person
-            .as_mut()
-            .unwrap()
-            .data[KIND] = kind;
+        fx.person_mut(me).data[KIND] = kind;
         let result = go_to(&mut fx, me);
         assert_eq!(code(result), Some(0x44f), "kind {kind}");
         assert!(!sat(&fx));
@@ -1213,14 +1171,7 @@ fn a_route_ending_takes_the_asked_action_off_the_queue() {
     let (mut fx, me) = mid_route(1, 0);
     fx.world.objects.remove(&LAMP);
     asked_to_move(&mut fx, me);
-    let person = fx
-        .world
-        .objects
-        .get_mut(&ASKED)
-        .unwrap()
-        .person
-        .as_mut()
-        .unwrap();
+    let person = fx.person_mut(ASKED);
     person.active.uid = 76;
     let mut queued = person.active.clone();
     queued.uid = 77;

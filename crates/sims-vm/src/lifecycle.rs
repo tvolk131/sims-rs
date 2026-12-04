@@ -110,7 +110,8 @@ use residents::{
     finish_selection_for_lifecycle, remove_person_cleanly, reset_budget_history, reset_house_usage,
     strip_deleted_base_instances,
 };
-use store::{StoreRuntime, neighborhood_registry};
+use store::StoreRuntime;
+pub(crate) use store::neighborhood_registry;
 use types::NeighborhoodTuning;
 pub use types::{BulldozeReport, EvictReport, LifecycleError, MoveInReport, SaveReport};
 

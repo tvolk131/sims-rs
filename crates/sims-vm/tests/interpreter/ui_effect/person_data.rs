@@ -235,15 +235,7 @@ fn person_data_invalidation_catalog_dialog_indexed_suits_live_outfits_and_ordere
     let setup_indexed_suits = || {
         let (mut fx, _, record) = visitors();
         fx.words(SIM_FILE)[102] = 0;
-        fx.world.neighbors.slots.push(Some(Neighbor {
-            guid: SIM_GUID,
-            id: 2,
-            data: vec![0; 88],
-            relationships: Vec::new(),
-            friends: 0,
-            revision: 0,
-            stale: false,
-        }));
+        fx.world.neighbors.slots.push(Some(neighbor(SIM_GUID, 2)));
         let sim_record = fx.world.neighbors.slots.len() as i16;
         fx.world.rooms.rooms.get_mut(&1).unwrap().occupied = true;
         fx.program.people.portrait_head.remove(&WIDGET);
@@ -318,15 +310,7 @@ fn person_data_invalidation_catalog_dialog_indexed_suits_live_outfits_and_ordere
     {
         let (mut fx, _, _) = visitors();
         fx.words(SIM_FILE)[102] = 0;
-        fx.world.neighbors.slots.push(Some(Neighbor {
-            guid: SIM_GUID,
-            id: 2,
-            data: vec![0; 88],
-            relationships: Vec::new(),
-            friends: 0,
-            revision: 0,
-            stale: false,
-        }));
+        fx.world.neighbors.slots.push(Some(neighbor(SIM_GUID, 2)));
         let sim_record = fx.world.neighbors.slots.len() as i16;
         fx.program
             .people
@@ -346,14 +330,7 @@ fn person_data_invalidation_catalog_dialog_indexed_suits_live_outfits_and_ordere
                 ..Default::default()
             },
         );
-        let person = fx
-            .world
-            .objects
-            .get_mut(&SIM)
-            .unwrap()
-            .person
-            .as_mut()
-            .unwrap();
+        let person = fx.person_mut(SIM);
         person.data[65] = 0; // adult human
         person.data[58] = 9;
         person.data[8] = 4; // formalwear
@@ -371,14 +348,7 @@ fn person_data_invalidation_catalog_dialog_indexed_suits_live_outfits_and_ordere
         for bad_suit in [-1i16, 61] {
             fx.world.portraits.remove(&SIM_GUID);
             fx.world.generated_portrait_2002.clear();
-            fx.world
-                .objects
-                .get_mut(&SIM)
-                .unwrap()
-                .person
-                .as_mut()
-                .unwrap()
-                .data[8] = bad_suit;
+            fx.person_mut(SIM).data[8] = bad_suit;
             assert_eq!(
                 run_ui_effect(&mut fx, LAMP, LAMP_FILE, 1, scope::LITERAL, sim_record, 1),
                 Ok(true)
@@ -389,14 +359,7 @@ fn person_data_invalidation_catalog_dialog_indexed_suits_live_outfits_and_ordere
         // Pet (gender word & 6 != 0, def_flags & 8 == 0) resets live `person.data[8] = 0`.
         fx.world.portraits.remove(&SIM_GUID);
         fx.world.generated_portrait_2002.clear();
-        let person = fx
-            .world
-            .objects
-            .get_mut(&SIM)
-            .unwrap()
-            .person
-            .as_mut()
-            .unwrap();
+        let person = fx.person_mut(SIM);
         person.data[65] = 2; // dogmale
         person.data[8] = 4;
         assert_eq!(

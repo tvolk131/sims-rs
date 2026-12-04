@@ -3,14 +3,9 @@
 //! operand scope 38 (neighbor's definition).
 
 use sims_vm::boot::{Frames, Lot};
-use std::path::PathBuf;
-
-fn sims_install() -> Option<PathBuf> {
-    std::env::var_os("SIMS_INSTALL").map(PathBuf::from)
-}
 
 fn step_destination_lot(rel_house: &str, ticks: u32, select_first_person: bool) {
-    let Some(root) = sims_install() else {
+    let Some(root) = crate::common::install_root() else {
         return;
     };
     let house = root.join(rel_house);

@@ -343,14 +343,7 @@ fn using_a_widget(skip: bool, reset_tree: bool) -> (Fixture, People, u16) {
         .get_mut(&widget)
         .unwrap()
         .removal_skips_resets = skip;
-    let person = fx
-        .world
-        .objects
-        .get_mut(&PERSON)
-        .unwrap()
-        .person
-        .as_mut()
-        .unwrap();
+    let person = fx.person_mut(PERSON);
     person
         .object_uses
         .push(sims_formats::saved_objects::ObjectUse {
@@ -400,14 +393,7 @@ fn a_person_reset_for_an_object_it_uses_keeps_its_other_queued_actions() {
     // (0x45ecc2).
     let (mut fx, people, widget) = using_a_changed_widget(false);
     let other = stand(&mut fx, [4, 4]);
-    let person = fx
-        .world
-        .objects
-        .get_mut(&PERSON)
-        .unwrap()
-        .person
-        .as_mut()
-        .unwrap();
+    let person = fx.person_mut(PERSON);
     let mut on_widget = person.last.clone();
     on_widget.target = widget as i16;
     let mut on_other = person.last.clone();
@@ -490,14 +476,7 @@ fn a_person_whose_reset_ends_its_use_of_itself_skips_its_own_reset() {
     let (mut fx, _) = lot();
     let people = resident(&mut fx);
     fx.world.changed_types.insert(RESIDENT);
-    let person = fx
-        .world
-        .objects
-        .get_mut(&PERSON)
-        .unwrap()
-        .person
-        .as_mut()
-        .unwrap();
+    let person = fx.person_mut(PERSON);
     person
         .object_uses
         .push(sims_formats::saved_objects::ObjectUse {
@@ -741,14 +720,7 @@ fn a_changed_person_using_an_object_lets_it_go_and_the_object_resets() {
     fx.add(file, CANCELLED, note(7, scope::LITERAL, 8));
     function(&mut fx, file, 3, CANCELLED);
     fx.world.changed_types.insert(RESIDENT);
-    let person = fx
-        .world
-        .objects
-        .get_mut(&PERSON)
-        .unwrap()
-        .person
-        .as_mut()
-        .unwrap();
+    let person = fx.person_mut(PERSON);
     person
         .object_uses
         .push(sims_formats::saved_objects::ObjectUse {
@@ -807,14 +779,7 @@ fn a_person_using_a_changed_object_resets_fully_as_it_lets_go() {
     function(&mut fx, file, 3, CANCELLED);
     fx.world.changed_types.insert(WIDGET);
     let other = stand(&mut fx, [3, 3]);
-    let person = fx
-        .world
-        .objects
-        .get_mut(&PERSON)
-        .unwrap()
-        .person
-        .as_mut()
-        .unwrap();
+    let person = fx.person_mut(PERSON);
     person
         .object_uses
         .push(sims_formats::saved_objects::ObjectUse {

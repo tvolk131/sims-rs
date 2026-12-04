@@ -608,21 +608,8 @@ mod tests {
     /// A lot whose characters are A and B, loaded with no rows.
     fn program(characters: &[u32]) -> Program {
         Program {
-            global: 0,
-            semi_globals: BTreeMap::new(),
-            libraries: BTreeMap::new(),
-            careers: None,
-            career_texts_end: false,
-            labels_hold_no_token: false,
-            zoning: BTreeMap::new(),
-            animations: Default::default(),
-            people: Default::default(),
-            icon_frames: None,
-            wardrobe: None,
-            ordered_wardrobe: None,
-            character_files: Default::default(),
-            expansions: 0,
             characters: characters.iter().copied().collect(),
+            ..crate::test_support::empty_program()
         }
     }
 

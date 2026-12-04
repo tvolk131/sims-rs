@@ -312,7 +312,7 @@ impl StoreRuntime {
 /// character definitions permanently deleted via Bulldoze (`0x426fcd`) and
 /// including runtime-created character definitions persisted in
 /// `made_characters` (`Make New Character`, primitive 19 / `0x43c3b2`).
-pub(super) fn neighborhood_registry(
+pub(crate) fn neighborhood_registry(
     index: &Index,
     catalog: &Catalog,
     made: &sims_sim::characters::Characters,

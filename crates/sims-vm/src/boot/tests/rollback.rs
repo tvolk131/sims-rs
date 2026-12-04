@@ -33,7 +33,7 @@ fn restore_rejects_a_snapshot_with_a_different_floor_rotation_baseline() {
 #[test]
 fn a_dialog_tick_replays_with_its_frozen_view_even_when_the_view_affects_the_tick() {
     use sims_formats::behavior::{Behavior, Instruction};
-    use sims_formats::saved_objects::{Frame, Interaction, Person, Slot};
+    use sims_formats::saved_objects::{Frame, Person, Slot};
     use sims_sim::Object;
 
     const GUID: u32 = 0x1111;
@@ -84,19 +84,7 @@ fn a_dialog_tick_replays_with_its_frozen_view_even_when_the_view_affects_the_tic
     library.definition_order.push(128);
     library.behaviors.insert(4096, behavior);
 
-    let interaction = Interaction {
-        join: 0,
-        uid: 0,
-        caller: 0,
-        target: 0,
-        icon: 0,
-        table_index: 0,
-        args: [0; 4],
-        priority: 0,
-        action: 0,
-        attenuation: 0.0,
-        flags: 0,
-    };
+    let interaction = crate::test_support::blank_interaction();
     let mut world = World::empty();
     world.size = 64;
     world.globals[3] = 2;
@@ -109,14 +97,8 @@ fn a_dialog_tick_replays_with_its_frozen_view_even_when_the_view_affects_the_tic
         Object {
             id: 1,
             guid: GUID,
-            footprint: [0; 4],
             position: [10 << 4, 20 << 4, 0],
-            unknown_short: 0,
-            attributes: Vec::new(),
-            temps: [0; 8].into(),
             data: vec![0; 72],
-            obsolete_word: 0,
-            stack_capacity_bytes: 0,
             stack: vec![Frame {
                 stack_object: 1,
                 tree: 4096,
@@ -127,19 +109,12 @@ fn a_dialog_tick_replays_with_its_frozen_view_even_when_the_view_affects_the_tic
                 code_owner_type: 1,
             }],
             relationship_flag: -1,
-            relationships: Vec::new(),
             slots: vec![Slot {
                 unknown: 0,
                 object: 0,
             }],
-            dynamic_sprites: Vec::new(),
-            multipart: None,
-            portal: None,
-            person: None,
             registry_word: Some((1 << 16) | 0xffff),
-            last_result: false,
-            removal_skips_resets: false,
-            selected: false,
+            ..crate::test_support::blank_object()
         },
     );
     world.objects.insert(
@@ -147,46 +122,20 @@ fn a_dialog_tick_replays_with_its_frozen_view_even_when_the_view_affects_the_tic
         Object {
             id: 2,
             guid: SIM_GUID,
-            footprint: [0; 4],
-            position: [0; 3],
-            unknown_short: 0,
-            attributes: Vec::new(),
-            temps: [0; 8].into(),
             data: vec![0; 72],
-            obsolete_word: 0,
-            stack_capacity_bytes: 0,
-            stack: Vec::new(),
             relationship_flag: -1,
-            relationships: Vec::new(),
             slots: vec![Slot {
                 unknown: 0,
                 object: 0,
             }],
-            dynamic_sprites: Vec::new(),
-            multipart: None,
-            portal: None,
             person: Some(Box::new(Person {
-                animation_events: 0,
-                engaged: 0,
-                appearance: Default::default(),
-                accessories: Vec::new(),
-                animations: Default::default(),
-                routing_state: 0,
-                floats: [0.0; 9],
-                previous_motives: [0.0; 16],
-                motives: [0.0; 16],
                 data: vec![0; 256],
-                routing_frames: 0,
                 active: interaction.clone(),
                 last: interaction,
-                queue: Vec::new(),
-                object_uses: Vec::new(),
-                motive_deltas: Vec::new(),
+                ..crate::test_support::blank_person()
             })),
-            registry_word: None,
-            last_result: false,
-            removal_skips_resets: false,
             selected: true,
+            ..crate::test_support::blank_object()
         },
     );
     let make_lot = || {
@@ -457,7 +406,7 @@ fn a_dialog_tick_replays_with_its_frozen_view_centre_across_save_and_restore() {
     use sims_formats::behavior::{Behavior, Instruction};
     use sims_formats::execution::ObjectFunction;
     use sims_formats::lot::Array;
-    use sims_formats::saved_objects::{Frame, Interaction, Person, Slot};
+    use sims_formats::saved_objects::{Frame, Person, Slot};
     use sims_formats::tuning::{Constant, Constants};
     use sims_sim::Object;
     use sims_sim::neighbors::Neighbor;
@@ -602,19 +551,7 @@ fn a_dialog_tick_replays_with_its_frozen_view_centre_across_save_and_restore() {
         lib
     };
 
-    let interaction = Interaction {
-        join: 0,
-        uid: 0,
-        caller: 0,
-        target: 0,
-        icon: 0,
-        table_index: 0,
-        args: [0; 4],
-        priority: 0,
-        action: 0,
-        attenuation: 0.0,
-        flags: 0,
-    };
+    let interaction = crate::test_support::blank_interaction();
     let mut world = World::empty();
     world.size = 6;
     world.globals[3] = 2;
@@ -676,14 +613,8 @@ fn a_dialog_tick_replays_with_its_frozen_view_centre_across_save_and_restore() {
         Object {
             id: 1,
             guid: LAMP_GUID,
-            footprint: [0; 4],
             position: [2 << 4, 2 << 4, 0],
-            unknown_short: 0,
-            attributes: Vec::new(),
-            temps: [0; 8].into(),
             data: vec![0; 72],
-            obsolete_word: 0,
-            stack_capacity_bytes: 0,
             stack: vec![Frame {
                 stack_object: 1,
                 tree: 4096,
@@ -694,19 +625,12 @@ fn a_dialog_tick_replays_with_its_frozen_view_centre_across_save_and_restore() {
                 code_owner_type: 1,
             }],
             relationship_flag: -1,
-            relationships: Vec::new(),
             slots: vec![Slot {
                 unknown: 0,
                 object: 0,
             }],
-            dynamic_sprites: Vec::new(),
-            multipart: None,
-            portal: None,
-            person: None,
             registry_word: Some((1 << 16) | 0xffff),
-            last_result: false,
-            removal_skips_resets: false,
-            selected: false,
+            ..crate::test_support::blank_object()
         },
     );
     world.objects.insert(
@@ -714,46 +638,20 @@ fn a_dialog_tick_replays_with_its_frozen_view_centre_across_save_and_restore() {
         Object {
             id: 2,
             guid: SIM_GUID,
-            footprint: [0; 4],
-            position: [0; 3],
-            unknown_short: 0,
-            attributes: Vec::new(),
-            temps: [0; 8].into(),
             data: vec![0; 72],
-            obsolete_word: 0,
-            stack_capacity_bytes: 0,
-            stack: Vec::new(),
             relationship_flag: -1,
-            relationships: Vec::new(),
             slots: vec![Slot {
                 unknown: 0,
                 object: 0,
             }],
-            dynamic_sprites: Vec::new(),
-            multipart: None,
-            portal: None,
             person: Some(Box::new(Person {
-                animation_events: 0,
-                engaged: 0,
-                appearance: Default::default(),
-                accessories: Vec::new(),
-                animations: Default::default(),
-                routing_state: 0,
-                floats: [0.0; 9],
-                previous_motives: [0.0; 16],
-                motives: [0.0; 16],
                 data: vec![0; 256],
-                routing_frames: 0,
                 active: interaction.clone(),
                 last: interaction,
-                queue: Vec::new(),
-                object_uses: Vec::new(),
-                motive_deltas: Vec::new(),
+                ..crate::test_support::blank_person()
             })),
-            registry_word: None,
-            last_result: false,
-            removal_skips_resets: false,
             selected: true,
+            ..crate::test_support::blank_object()
         },
     );
 

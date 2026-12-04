@@ -556,30 +556,12 @@ mod tests {
             expansions: 0,
         };
         let catalog = sims_content::Catalog {
-            global: 0,
-            objects: Vec::new(),
             by_guid: std::collections::BTreeMap::new(),
             semi_globals: std::collections::BTreeMap::new(),
-            diagnostics: Vec::new(),
+            ..crate::test_support::empty_catalog()
         };
-        let empty_interaction = sims_formats::saved_objects::Interaction {
-            join: 0,
-            uid: 0,
-            caller: 0,
-            target: 0,
-            icon: 0,
-            table_index: 0,
-            args: [0; 4],
-            priority: 0,
-            action: 0,
-            attenuation: 0.0,
-            flags: 0,
-        };
+        let empty_interaction = crate::test_support::blank_interaction();
         let person = sims_formats::saved_objects::Person {
-            animation_events: 0,
-            engaged: 0,
-            appearance: Default::default(),
-            accessories: Vec::new(),
             animations: [
                 "synthetic-idle;-10;1000;0;1000;1;1;1".into(),
                 String::new(),
@@ -587,43 +569,23 @@ mod tests {
             ],
             routing_state: 3,
             floats: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 40.0, -32.0, 2.0],
-            previous_motives: [0.0; 16],
-            motives: [0.0; 16],
             data: vec![0; 88],
-            routing_frames: 0,
             active: empty_interaction.clone(),
             last: empty_interaction,
-            queue: Vec::new(),
-            object_uses: Vec::new(),
-            motive_deltas: Vec::new(),
+            ..crate::test_support::blank_person()
         };
         let object = Object {
             id: 7,
             guid: 0x1234,
-            footprint: [0; 4],
             position: [160, 240, 1],
-            unknown_short: 0,
-            attributes: Vec::new(),
-            temps: [0; 8].into(),
             data: {
                 let mut d = vec![0; 72];
                 d[1] = 2; // facing 2
                 d
             },
-            obsolete_word: 0,
-            stack_capacity_bytes: 0,
-            stack: Vec::new(),
             relationship_flag: -1,
-            relationships: Vec::new(),
-            slots: Vec::new(),
-            dynamic_sprites: Vec::new(),
-            multipart: None,
-            portal: None,
             person: Some(Box::new(person)),
-            registry_word: None,
-            last_result: false,
-            removal_skips_resets: false,
-            selected: false,
+            ..crate::test_support::blank_object()
         };
 
         let interp = Interpreter::new(&program, &catalog, crate::Stream::Lot);

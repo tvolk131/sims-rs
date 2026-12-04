@@ -53,6 +53,7 @@
 
 use super::regions::{HARD, ObstacleGrid, Region};
 use super::search::{Query, search_with_grid};
+use super::slot::datum;
 use crate::fault::{Fault, Trap};
 use crate::interpreter::Interpreter;
 use crate::placement::capture;
@@ -91,17 +92,6 @@ const NEAR: i32 = 3;
 /// The density of objects above which the search is not bounded (a
 /// double, 0x667ac8).
 const DENSE: u64 = 0x3fc9_9999_9999_999a;
-
-fn datum(world: &World, id: u16, index: usize) -> Result<i16, Trap> {
-    world
-        .objects
-        .get(&id)
-        .ok_or_else(|| Trap::native(10, "missing object"))?
-        .data
-        .get(index)
-        .copied()
-        .ok_or_else(|| Trap::invalid(format!("object data has no word {index}")))
-}
 
 fn unsupported(what: &str) -> Trap {
     Trap::unsupported(format!(

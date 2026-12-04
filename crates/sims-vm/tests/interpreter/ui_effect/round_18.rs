@@ -13,15 +13,7 @@ fn round_18_reopen_bcf_rng_missing_file_saved_read_frame_draw_live_slots_head_di
     {
         let (mut fx, _, _) = visitors();
         fx.words(SIM_FILE)[102] = 0;
-        fx.world.neighbors.slots.push(Some(Neighbor {
-            guid: SIM_GUID,
-            id: 2,
-            data: vec![0; 88],
-            relationships: Vec::new(),
-            friends: 0,
-            revision: 0,
-            stale: false,
-        }));
+        fx.world.neighbors.slots.push(Some(neighbor(SIM_GUID, 2)));
         let sim_record = fx.world.neighbors.slots.len() as i16;
         let dup_a = sims_content::Skeleton {
             name: "dup".into(),
@@ -61,14 +53,7 @@ fn round_18_reopen_bcf_rng_missing_file_saved_read_frame_draw_live_slots_head_di
                 ..Default::default()
             },
         );
-        let p = fx
-            .world
-            .objects
-            .get_mut(&SIM)
-            .unwrap()
-            .person
-            .as_mut()
-            .unwrap();
+        let p = fx.person_mut(SIM);
         p.data[65] = 0;
         p.data[8] = 0;
         let mut expected_rng = fx.world.crt_rng;
@@ -92,15 +77,7 @@ fn round_18_reopen_bcf_rng_missing_file_saved_read_frame_draw_live_slots_head_di
     {
         let (mut fx, _, _) = visitors();
         fx.words(SIM_FILE)[102] = 0;
-        fx.world.neighbors.slots.push(Some(Neighbor {
-            guid: SIM_GUID,
-            id: 2,
-            data: vec![0; 88],
-            relationships: Vec::new(),
-            friends: 0,
-            revision: 0,
-            stale: false,
-        }));
+        fx.world.neighbors.slots.push(Some(neighbor(SIM_GUID, 2)));
         let sim_record = fx.world.neighbors.slots.len() as i16;
         fx.program.people.eager_suits.insert("everyday_head".into());
         fx.program.people.head_suits.insert("everyday_head".into());
@@ -122,14 +99,7 @@ fn round_18_reopen_bcf_rng_missing_file_saved_read_frame_draw_live_slots_head_di
             },
         );
         {
-            let p = fx
-                .world
-                .objects
-                .get_mut(&SIM)
-                .unwrap()
-                .person
-                .as_mut()
-                .unwrap();
+            let p = fx.person_mut(SIM);
             p.data[65] = 0;
             p.data[8] = 0;
         }
@@ -139,14 +109,7 @@ fn round_18_reopen_bcf_rng_missing_file_saved_read_frame_draw_live_slots_head_di
         );
         fx.world.portraits.remove(&SIM_GUID);
         fx.world.generated_portrait_2002.clear();
-        fx.world
-            .objects
-            .get_mut(&SIM)
-            .unwrap()
-            .person
-            .as_mut()
-            .unwrap()
-            .data[8] = 2;
+        fx.person_mut(SIM).data[8] = 2;
         assert_eq!(
             run_ui_effect(&mut fx, LAMP, LAMP_FILE, 1, scope::LITERAL, sim_record, 1),
             Ok(true)
@@ -277,15 +240,7 @@ fn round_18_reopen_bcf_rng_missing_file_saved_read_frame_draw_live_slots_head_di
     {
         let (mut fx, _, _) = visitors();
         fx.words(SIM_FILE)[102] = 0;
-        fx.world.neighbors.slots.push(Some(Neighbor {
-            guid: SIM_GUID,
-            id: 2,
-            data: vec![0; 88],
-            relationships: Vec::new(),
-            friends: 0,
-            revision: 0,
-            stale: false,
-        }));
+        fx.world.neighbors.slots.push(Some(neighbor(SIM_GUID, 2)));
         let sim_record = fx.world.neighbors.slots.len() as i16;
         fx.program.people.eager_suits.insert("plain_ev".into());
         fx.program.people.eager_suits.insert("formal_head".into());
@@ -308,14 +263,7 @@ fn round_18_reopen_bcf_rng_missing_file_saved_read_frame_draw_live_slots_head_di
             },
         );
         {
-            let p = fx
-                .world
-                .objects
-                .get_mut(&SIM)
-                .unwrap()
-                .person
-                .as_mut()
-                .unwrap();
+            let p = fx.person_mut(SIM);
             p.data[65] = 0;
             p.data[8] = 4; // dress into formal_head first
         }
@@ -328,14 +276,7 @@ fn round_18_reopen_bcf_rng_missing_file_saved_read_frame_draw_live_slots_head_di
         // Now switch to missing swim (suit 2): `formal_head` must stay attached!
         fx.world.portraits.remove(&SIM_GUID);
         fx.world.generated_portrait_2002.clear();
-        fx.world
-            .objects
-            .get_mut(&SIM)
-            .unwrap()
-            .person
-            .as_mut()
-            .unwrap()
-            .data[8] = 2;
+        fx.person_mut(SIM).data[8] = 2;
         assert_eq!(
             run_ui_effect(&mut fx, LAMP, LAMP_FILE, 1, scope::LITERAL, sim_record, 1),
             Ok(true)
@@ -350,14 +291,7 @@ fn round_18_reopen_bcf_rng_missing_file_saved_read_frame_draw_live_slots_head_di
         // must invalidate `portraits` and set `dirty_portraits`!
         fx.program.people.profiles.get_mut(&SIM_GUID).unwrap().head =
             Some("head_b,HEAD-HEAD=b".into());
-        fx.world
-            .objects
-            .get_mut(&SIM)
-            .unwrap()
-            .person
-            .as_mut()
-            .unwrap()
-            .data[8] = 0; // trigger dress on non-forced frame draw
+        fx.person_mut(SIM).data[8] = 0; // trigger dress on non-forced frame draw
         fx.world.objects.get_mut(&SIM).unwrap().position = [32, 32, 0];
         fx.world.size = 16;
         fx.world.animators.insert(
@@ -393,15 +327,7 @@ fn round_18_reopen_bcf_rng_missing_file_saved_read_frame_draw_live_slots_head_di
         // NOT count a globally registered profile suit as worn.
         let (mut fx, _, _) = visitors();
         fx.words(SIM_FILE)[102] = 8;
-        fx.world.neighbors.slots.push(Some(Neighbor {
-            guid: SIM_GUID,
-            id: 2,
-            data: vec![0; 88],
-            relationships: Vec::new(),
-            friends: 0,
-            revision: 0,
-            stale: false,
-        }));
+        fx.world.neighbors.slots.push(Some(neighbor(SIM_GUID, 2)));
         let sim_record = fx.world.neighbors.slots.len() as i16;
         fx.program.people.eager_suits.insert("global_head".into());
         fx.program.people.head_suits.insert("global_head".into());
@@ -413,14 +339,7 @@ fn round_18_reopen_bcf_rng_missing_file_saved_read_frame_draw_live_slots_head_di
                 ..Default::default()
             },
         );
-        fx.world
-            .objects
-            .get_mut(&SIM)
-            .unwrap()
-            .person
-            .as_mut()
-            .unwrap()
-            .data[8] = 0;
+        fx.person_mut(SIM).data[8] = 0;
         assert_eq!(
             run_ui_effect(&mut fx, LAMP, LAMP_FILE, 1, scope::LITERAL, sim_record, 1),
             Ok(true)
@@ -436,15 +355,7 @@ fn round_18_reopen_bcf_rng_missing_file_saved_read_frame_draw_live_slots_head_di
     {
         let (mut fx, _, _) = visitors();
         fx.words(SIM_FILE)[102] = 0;
-        fx.world.neighbors.slots.push(Some(Neighbor {
-            guid: SIM_GUID,
-            id: 2,
-            data: vec![0; 88],
-            relationships: Vec::new(),
-            friends: 0,
-            revision: 0,
-            stale: false,
-        }));
+        fx.world.neighbors.slots.push(Some(neighbor(SIM_GUID, 2)));
         let sim_record = fx.world.neighbors.slots.len() as i16;
         fx.program.people.eager_suits.insert("pajamaffit_01".into());
         fx.program.people.head_suits.insert("pajamaffit_01".into());
@@ -466,14 +377,7 @@ fn round_18_reopen_bcf_rng_missing_file_saved_read_frame_draw_live_slots_head_di
             },
         );
         {
-            let p = fx
-                .world
-                .objects
-                .get_mut(&SIM)
-                .unwrap()
-                .person
-                .as_mut()
-                .unwrap();
+            let p = fx.person_mut(SIM);
             p.data[65] = 1;
             p.data[58] = 27;
             p.data[8] = 5; // matched pajamas (empty row 32 -> 0x45f034)
@@ -487,14 +391,7 @@ fn round_18_reopen_bcf_rng_missing_file_saved_read_frame_draw_live_slots_head_di
         fx.world.portraits.remove(&SIM_GUID);
         fx.world.generated_portrait_2002.clear();
         fx.world.person_outfits.clear();
-        fx.world
-            .objects
-            .get_mut(&SIM)
-            .unwrap()
-            .person
-            .as_mut()
-            .unwrap()
-            .data[8] = 57; // donkey head
+        fx.person_mut(SIM).data[8] = 57; // donkey head
         assert_eq!(
             run_ui_effect(&mut fx, LAMP, LAMP_FILE, 1, scope::LITERAL, sim_record, 1),
             Ok(true)

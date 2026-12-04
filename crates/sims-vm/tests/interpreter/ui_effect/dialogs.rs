@@ -42,15 +42,10 @@ fn dialog_does_not_reload_shared_writeback_when_winning_definition_is_not_a_pers
         master: 0,
     });
     fx.catalog.by_guid.insert(shared_guid, winner_idx);
-    fx.world.neighbors.slots.push(Some(Neighbor {
-        guid: shared_guid,
-        id: 60,
-        data: vec![0; 88],
-        relationships: Vec::new(),
-        friends: 0,
-        revision: 0,
-        stale: false,
-    }));
+    fx.world
+        .neighbors
+        .slots
+        .push(Some(neighbor(shared_guid, 60)));
     let shared_record = fx.world.neighbors.slots.len() as i16;
 
     // UI Effect on WIDGET persists BMP_ 2002 into `file`.
@@ -239,15 +234,7 @@ fn live_appearance_and_runtime_indexed_skeleton_load_order() {
     // - A skeleton with non-empty bones lacking "HEAD" cannot render (`0x595699`).
     let (mut fx, _, _) = visitors();
     fx.words(SIM_FILE)[102] = 0; // clear synthetic Fixture dummy flags
-    fx.world.neighbors.slots.push(Some(Neighbor {
-        guid: SIM_GUID,
-        id: 2,
-        data: vec![0; 88],
-        relationships: Vec::new(),
-        friends: 0,
-        revision: 0,
-        stale: false,
-    }));
+    fx.world.neighbors.slots.push(Some(neighbor(SIM_GUID, 2)));
     let sim_rec = fx.world.neighbors.slots.len() as i16;
     fx.program.people.portrait_head.insert(SIM_GUID, false);
     fx.program.people.head_suits.insert("acc_hat".into());
@@ -258,13 +245,7 @@ fn live_appearance_and_runtime_indexed_skeleton_load_order() {
     fx.program.people.suits.insert("s_swim_nohead".into());
     fx.program.people.head_suits.insert("f_formal_head".into());
     // Put on HEAD accessory -> renders!
-    fx.world
-        .objects
-        .get_mut(&SIM)
-        .unwrap()
-        .person
-        .as_mut()
-        .unwrap()
+    fx.person_mut(SIM)
         .accessories
         .push(sims_formats::saved_objects::Accessory {
             name: "acc_hat".into(),
@@ -279,15 +260,7 @@ fn live_appearance_and_runtime_indexed_skeleton_load_order() {
     // Take off accessory, configure everyday body=HEAD, head=NONE, swim=nohead, formal=HEAD.
     fx.world.portraits.remove(&SIM_GUID);
     fx.world.generated_portrait_2002.clear();
-    fx.world
-        .objects
-        .get_mut(&SIM)
-        .unwrap()
-        .person
-        .as_mut()
-        .unwrap()
-        .accessories
-        .clear();
+    fx.person_mut(SIM).accessories.clear();
     fx.program.people.profiles.insert(
         SIM_GUID,
         sims_content::Profile {
@@ -302,14 +275,7 @@ fn live_appearance_and_runtime_indexed_skeleton_load_order() {
     );
     // Swim suit (data[8] = 2) replaces body with s_swim_nohead -> does NOT render!
     {
-        let p = fx
-            .world
-            .objects
-            .get_mut(&SIM)
-            .unwrap()
-            .person
-            .as_mut()
-            .unwrap();
+        let p = fx.person_mut(SIM);
         p.data[65] = 0; // adult human (clear synthetic Fixture dummy gender bits)
         p.data[58] = 27;
         p.data[8] = 2;
@@ -321,14 +287,7 @@ fn live_appearance_and_runtime_indexed_skeleton_load_order() {
     assert!(!fx.world.portraits.contains(&SIM_GUID));
 
     // Formal suit (data[8] = 4) wears f_formal_head -> DOES render!
-    fx.world
-        .objects
-        .get_mut(&SIM)
-        .unwrap()
-        .person
-        .as_mut()
-        .unwrap()
-        .data[8] = 4;
+    fx.person_mut(SIM).data[8] = 4;
     assert_eq!(
         run_ui_effect(&mut fx, LAMP, LAMP_FILE, 1, scope::LITERAL, sim_rec, 1),
         Ok(true)
@@ -339,14 +298,7 @@ fn live_appearance_and_runtime_indexed_skeleton_load_order() {
     // generated costume table without trapping.
     fx.world.portraits.remove(&SIM_GUID);
     fx.world.generated_portrait_2002.clear();
-    fx.world
-        .objects
-        .get_mut(&SIM)
-        .unwrap()
-        .person
-        .as_mut()
-        .unwrap()
-        .data[8] = 10;
+    fx.person_mut(SIM).data[8] = 10;
     assert_eq!(
         run_ui_effect(&mut fx, LAMP, LAMP_FILE, 1, scope::LITERAL, sim_rec, 1),
         Ok(true)
@@ -359,14 +311,7 @@ fn live_appearance_and_runtime_indexed_skeleton_load_order() {
     // Skeleton lacking a "HEAD" bone cannot render (`0x595699`).
     fx.world.portraits.remove(&SIM_GUID);
     fx.world.generated_portrait_2002.clear();
-    fx.world
-        .objects
-        .get_mut(&SIM)
-        .unwrap()
-        .person
-        .as_mut()
-        .unwrap()
-        .data[8] = 0;
+    fx.person_mut(SIM).data[8] = 0;
     fx.program.people.skeletons.insert(
         SIM_GUID,
         sims_content::Skeleton {

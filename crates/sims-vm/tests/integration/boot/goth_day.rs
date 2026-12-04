@@ -162,11 +162,9 @@ const TICK_43200_29: &str = "723a4322520c6497fcc6317247dd5079f2b4812e64bc11f7a11
 
 #[test]
 fn strict_mode_runs_the_goth_houses_whole_day() {
-    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
-        eprintln!("SIMS_INSTALL not set; skipping");
+    let Some(root) = crate::common::install_or_skip() else {
         return;
     };
-    let root = PathBuf::from(root);
     let house = root.join("UserData/Houses/House05.iff");
     // The second answer is the adoption call's at tick 17707 (see below).
     let mut lot = Lot::load_viewed(
@@ -347,11 +345,9 @@ fn strict_mode_runs_the_goth_houses_whole_day() {
 /// find them counted shows in the lot stream (at 5490 here).
 #[test]
 fn the_goth_day_under_the_recordings_frames_keeps_its_streams() {
-    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
-        eprintln!("SIMS_INSTALL not set; skipping");
+    let Some(root) = crate::common::install_or_skip() else {
         return;
     };
-    let root = PathBuf::from(root);
     let house = root.join("UserData/Houses/House05.iff");
     let mut after = vec![0, 1, 2, 3];
     after.extend((33..=4143).step_by(30));
@@ -582,11 +578,9 @@ const GOTH_DAY_STREAMS: &str = "a637715181a34a398fd598eeac89ecf9cfa3f3137426d6f6
 #[test]
 fn the_goth_day_under_the_frames_the_original_drew_keeps_its_streams() {
     use sha2::Digest;
-    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
-        eprintln!("SIMS_INSTALL not set; skipping");
+    let Some(root) = crate::common::install_or_skip() else {
         return;
     };
-    let root = PathBuf::from(root);
     let house = root.join("UserData/Houses/House05.iff");
     let after = GOTH_DAY_FRAMES
         .iter()

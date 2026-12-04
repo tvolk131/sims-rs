@@ -4,13 +4,9 @@ use super::*;
 
 #[test]
 fn the_selected_goth_lists_pie_menus_and_picks_from_them() {
-    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
-        eprintln!("SIMS_INSTALL not set; skipping");
+    let Some(mut lot) = goth_lot(&[3]) else {
         return;
     };
-    let root = PathBuf::from(root);
-    let house = root.join("UserData/Houses/House05.iff");
-    let mut lot = Lot::load(&root, &house, &[3], Frames::default()).unwrap();
     let sim = lot.load_report().finished.unwrap().sim.unwrap();
     lot.step().unwrap();
     let queue = |lot: &Lot| {
@@ -167,13 +163,9 @@ fn the_selected_goth_lists_pie_menus_and_picks_from_them() {
 /// are put back.
 #[test]
 fn reaching_a_pie_entry_checks_its_action_again() {
-    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
-        eprintln!("SIMS_INSTALL not set; skipping");
+    let Some(mut lot) = goth_lot(&[3]) else {
         return;
     };
-    let root = PathBuf::from(root);
-    let house = root.join("UserData/Houses/House05.iff");
-    let mut lot = Lot::load(&root, &house, &[3], Frames::default()).unwrap();
     let sim = lot.load_report().finished.unwrap().sim.unwrap();
     for _ in 0..50 {
         lot.step().unwrap();
@@ -227,13 +219,9 @@ fn reaching_a_pie_entry_checks_its_action_again() {
 /// word while it runs.
 #[test]
 fn the_pie_menu_on_another_goth_offers_to_join_what_i_run() {
-    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
-        eprintln!("SIMS_INSTALL not set; skipping");
+    let Some(mut lot) = goth_lot(&[3, 3]) else {
         return;
     };
-    let root = PathBuf::from(root);
-    let house = root.join("UserData/Houses/House05.iff");
-    let mut lot = Lot::load(&root, &house, &[3, 3], Frames::default()).unwrap();
     while lot.ticks() < 1500 {
         lot.step().unwrap_or_else(|e| panic!("{e}"));
     }
@@ -311,13 +299,9 @@ fn the_pie_menu_on_another_goth_offers_to_join_what_i_run() {
 /// creation is covered by the synthetic fixture tests.)
 #[test]
 fn a_goth_visitor_lists_category_4_and_7_objects_via_the_hotel_key_check() {
-    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
-        eprintln!("SIMS_INSTALL not set; skipping");
+    let Some(mut lot) = goth_lot(&[3, 3]) else {
         return;
     };
-    let root = PathBuf::from(root);
-    let house = root.join("UserData/Houses/House05.iff");
-    let mut lot = Lot::load(&root, &house, &[3, 3], Frames::default()).unwrap();
     while lot.ticks() < 6000 {
         lot.step().unwrap_or_else(|e| panic!("{e}"));
     }
@@ -367,13 +351,9 @@ fn a_goth_visitor_lists_category_4_and_7_objects_via_the_hotel_key_check() {
 /// Goth pie-listing failures).
 #[test]
 fn every_person_lists_every_object_on_the_goth_house_at_0_1500_and_6000() {
-    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
-        eprintln!("SIMS_INSTALL not set; skipping");
+    let Some(mut lot) = goth_lot(&[3, 3]) else {
         return;
     };
-    let root = PathBuf::from(root);
-    let house = root.join("UserData/Houses/House05.iff");
-    let mut lot = Lot::load(&root, &house, &[3, 3], Frames::default()).unwrap();
     for target_tick in [0u32, 1500, 6000] {
         while lot.ticks() < target_tick {
             lot.step()
