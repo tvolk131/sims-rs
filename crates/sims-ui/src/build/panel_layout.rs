@@ -206,11 +206,18 @@ pub fn layout(
     let wide_grid_right = (width - GRID_RIGHT_MARGIN)
         .min(wide_next_arrow_x.max(0))
         .max(0);
+    // `0x500e21..0x500e4e` puts the arrow at 546; an arrow wider than the
+    // 12 px left before the grid moves left instead of overlapping it.
+    let wide_prev_arrow_x = PREV_ARROW_X.min(GRID_LEFT - prev_aw);
+    // The Roof panel puts its own previous-page arrow between the pitch
+    // column and the patterns (`ROOF_PREV_DX`); one wider than that gap
+    // takes the compact layout rather than a page with no way back.
+    let roof_arrow_fits = ROOF_PANEL_DX + ROOF_PREV_DX + prev_aw <= wide_roof_pitch_col_w;
     let wide_fits = width >= NARROW_WIDTH
         && native_tools_right <= width
+        && (!is_roof || roof_arrow_fits)
         && (!has_right_grid
-            || (native_tools_right < PREV_ARROW_X
-                && PREV_ARROW_X + prev_aw <= GRID_LEFT
+            || (native_tools_right < wide_prev_arrow_x
                 && wide_grid_right - GRID_LEFT >= cell + wide_roof_extra));
     let narrow = !wide_fits;
 
@@ -221,7 +228,7 @@ pub fn layout(
         (
             if has_right_grid { GRID_LEFT } else { width },
             wide_grid_right,
-            PREV_ARROW_X,
+            wide_prev_arrow_x,
             wide_next_arrow_x,
             wide_roof_pitch_col_w,
             max_pitch_w,
@@ -516,9 +523,20 @@ pub fn layout(
                 } else {
                     (strip_y + 2, 1, ((STRIP - 4 - 3) / 4).max(1))
                 };
+                // The native tops (`ROOF_PITCH_Y`) when the measured
+                // buttons fit between them and the strip's foot; otherwise
+                // the fitted stack, so no two buttons share pixels.
+                let native_tops = !narrow
+                    && (0..4).all(|i| {
+                        let next = ROOF_PITCH_Y.get(i + 1).copied().unwrap_or(STRIP);
+                        ROOF_PITCH_Y[i] + raw_heights[i].min(cap_h) <= next
+                    });
                 for (i, preset) in ROOF_PITCH_ORDER.into_iter().enumerate() {
                     let [pw, _] = pitch_size(preset.resource_id());
                     let ph = raw_heights[i].min(cap_h);
+                    if native_tops {
+                        py = strip_y + ROOF_PITCH_Y[i];
+                    }
                     subtools.push(BuildSubtoolWidget {
                         rect: Rect::new(pitch_x, py, pw.min(pitch_btn_w), ph),
                         action: BuildSubtoolAction::RoofPitch(preset),

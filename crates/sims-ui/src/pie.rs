@@ -82,10 +82,12 @@ const fn rgb(r: u8, g: u8, b: u8) -> [u8; 3] {
     ]
 }
 
-/// The sounds the menu window itself plays (0x5eb421, 0x5eb593,
-/// 0x5eba16), gated by `+0x17c` (initialized to 1 by `0x5ea303` at
-/// `0x5ea380`); `sims-game` does not play them yet, and they are listed
-/// for a host that wants them.
+/// The sounds the menu window itself plays, in order: when it appears
+/// (`0x5eba16`), when the highlighted entry changes (`0x5eb593`), and
+/// when an entry is chosen (`0x5eb421`, only with one highlighted:
+/// `+0xd4 > -1`). All three are gated by `+0x17c` (initialized to 1 by
+/// `0x5ea303` at `0x5ea380`). The host plays them; `sims-game` does so
+/// through these names.
 pub const SOUNDS: [&str; 3] = [
     "UI_piemenu_appear",
     "UI_piemenu_highlight",

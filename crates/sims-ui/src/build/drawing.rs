@@ -28,7 +28,7 @@ pub fn draw_with_catalog(
     let strip_y = frame.height() as i32 - STRIP;
     // Draw Build Mode toothpick dividers if loaded (`0x1330`, `0x1331`).
     if let Some(left) = art.image(id::TOOTHPICK_LEFT) {
-        frame.draw_all(left, [266, strip_y + 2]);
+        frame.draw_all(left, [269, strip_y + 6]);
     }
     let native_wide = layout
         .widgets
@@ -38,7 +38,7 @@ pub fn draw_with_catalog(
         && frame.width() as i32 >= NARROW_WIDTH
         && let Some(right) = art.image(id::TOOTHPICK_RIGHT)
     {
-        frame.draw_all(right, [535, strip_y + 2]);
+        frame.draw_all(right, [539, strip_y + 6]);
     }
 
     for widget in &layout.widgets {

@@ -308,8 +308,11 @@ pub const SUBCAT_MISC_MAGIC: i32 = 1575;
 pub const SUBCAT_OTHER: i32 = 1580;
 pub const SUBCAT_ALL: i32 = 1581;
 
-/// Screen-x and strip-relative-y button origins from `0x6f3510..0x6f361c`.
-const FUNC_CAT_POS: [[i32; 2]; 8] = [
+/// One catalog's eight button origins: screen x and strip-relative y.
+pub type ButtonOrigins = [[i32; 2]; 8];
+
+/// The residential by-function root origins (`0x6f3550`).
+const FUNC_CAT_POS: ButtonOrigins = [
     [242, 8],
     [279, 16],
     [322, 1],
@@ -320,7 +323,8 @@ const FUNC_CAT_POS: [[i32; 2]; 8] = [
     [364, 64],
 ];
 
-const ROOM_CAT_POS: [[i32; 2]; 8] = [
+/// The residential by-room root origins (`0x6f35d0`).
+const ROOM_CAT_POS: ButtonOrigins = [
     [242, 7],
     [281, 3],
     [323, 7],
@@ -331,15 +335,37 @@ const ROOM_CAT_POS: [[i32; 2]; 8] = [
     [364, 64],
 ];
 
-const COMMERCIAL_CAT_POS: [[i32; 2]; 5] = [
-    ROOM_CAT_POS[0],
-    ROOM_CAT_POS[1],
-    ROOM_CAT_POS[2],
-    ROOM_CAT_POS[3],
-    ROOM_CAT_POS[7],
+/// The commercial root origins (`0x6f34d0`, `0x6f3450`, `0x6f3410`,
+/// `0x6f33d0`). Columns 4 to 6 are kept although a commercial lot hides
+/// them (`0x506944..0x506959`).
+const COMMERCIAL_CAT_POS: ButtonOrigins = [
+    [242, 8],
+    [284, 12],
+    [318, 12],
+    [369, 14],
+    [241, 61],
+    [285, 59],
+    [322, 55],
+    [364, 64],
 ];
 
-const SUBCAT_POS: [[i32; 2]; 8] = [
+/// The fifth commercial table (`0x6f3490`): column 3 is 11 px left of the
+/// other four tables' (`358` against `369`).
+const STUDIO_CAT_POS: ButtonOrigins = [
+    [242, 8],
+    [284, 12],
+    [318, 12],
+    [358, 14],
+    [241, 61],
+    [285, 59],
+    [322, 55],
+    [364, 64],
+];
+
+/// Every catalog's subcategory origins: the seven tables `0x6f3590`,
+/// `0x6f3510`, `0x6f3390`, `0x6f32d0`, `0x6f3290`, `0x6f3350` and
+/// `0x6f3310` hold the same eight points.
+const SUBCAT_POS: ButtonOrigins = [
     [251, 10],
     [289, 10],
     [327, 10],
@@ -348,6 +374,35 @@ const SUBCAT_POS: [[i32; 2]; 8] = [
     [289, 58],
     [327, 58],
     [365, 58],
+];
+
+/// The root category origins of each catalog, by [`BuyZone::catalog`]:
+/// 0x506765 switches on the catalog and indexes the table by the button's
+/// STR# 150 column ([`BuyZone::root_columns`]), so a commercial lot's five
+/// buttons sit at columns 0 to 3 and 7.
+pub const ROOT_POSITIONS: [ButtonOrigins; 7] = [
+    ROOM_CAT_POS,
+    FUNC_CAT_POS,
+    COMMERCIAL_CAT_POS,
+    COMMERCIAL_CAT_POS,
+    COMMERCIAL_CAT_POS,
+    STUDIO_CAT_POS,
+    COMMERCIAL_CAT_POS,
+];
+
+/// Where [`ROOT_POSITIONS`]' tables live in the 1.91 image, by catalog
+/// (`0x506974..0x506f7b`); they are filled at start-up (`0x504411..0x5048c9`).
+pub const ROOT_POSITION_TABLES: [u32; 7] = [
+    0x6f35d0, 0x6f3550, 0x6f34d0, 0x6f3450, 0x6f3410, 0x6f3490, 0x6f33d0,
+];
+
+/// The subcategory origins of each catalog, by [`BuyZone::catalog`].
+pub const SUBCATEGORY_POSITIONS: [ButtonOrigins; 7] = [SUBCAT_POS; 7];
+
+/// Where [`SUBCATEGORY_POSITIONS`]' tables live in the 1.91 image, by
+/// catalog (`0x5069e2..0x506fb0`).
+pub const SUBCATEGORY_POSITION_TABLES: [u32; 7] = [
+    0x6f3590, 0x6f3510, 0x6f3390, 0x6f32d0, 0x6f3290, 0x6f3350, 0x6f3310,
 ];
 
 /// Grid geometry inside the 100-px bottom strip (`0x507288`): left = `0x19f`,
@@ -359,9 +414,11 @@ const GRID_ROWS: usize = 2;
 
 /// Back button x coordinate (`220 - 2`, `0x506765` line `0x507040`).
 const BACK_X: i32 = 218;
-/// Prev/Next page arrow positions (`0x6f3610` = `(404, 26)`).
-const PREV_ARROW_X: i32 = 404;
-const ARROW_Y: i32 = 26;
+/// Prev/Next page arrow positions: the previous arrow at `0x6f3610` =
+/// `(404, 26)`, the next one at `width - 0x18` (`0x507041`) and the y at
+/// `0x6f361c` (`26`).
+pub const PREV_ARROW_X: i32 = 404;
+pub const ARROW_Y: i32 = 26;
 const NEXT_ARROW_MARGIN: i32 = 24;
 
 /// Default button fallback size when UIGraphics art is not loaded (for

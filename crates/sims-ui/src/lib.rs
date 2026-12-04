@@ -55,6 +55,7 @@ pub mod hud;
 pub mod interface_clock;
 pub mod loading;
 pub mod native_sort;
+pub mod native_tables;
 pub mod needs_history;
 pub mod neighborhood;
 pub mod options;
