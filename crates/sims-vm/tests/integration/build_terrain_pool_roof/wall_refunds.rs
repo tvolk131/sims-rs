@@ -618,12 +618,19 @@ fn a_wall_built_over_an_undeletable_window_still_sells_it() {
 }
 
 /// Data word 20 of a portal, which its `USER_PICKUP` tree sets to 99.
-const PICKED_UP: usize = 20;
+pub(super) const PICKED_UP: usize = 20;
 
 /// [`empty_interpreter`] with the portal type (definition 2) giving its
 /// wall style 22 (definition word 46) and running, as `USER_PICKUP`
 /// (OBJf 12), a tree of its own that sets its data word 20 to 99.
 fn portal_interpreter() -> (sims_vm::Program, sims_content::Catalog) {
+    portal_interpreter_with(|_| {})
+}
+
+/// [`portal_interpreter`] with its one library then changed by `edit`.
+pub(super) fn portal_interpreter_with(
+    edit: impl FnOnce(&mut sims_vm::LibraryData),
+) -> (sims_vm::Program, sims_content::Catalog) {
     use sims_formats::behavior::{Behavior, Instruction};
     use sims_formats::execution::ObjectFunction;
     interpreter_with(|library| {
@@ -656,6 +663,7 @@ fn portal_interpreter() -> (sims_vm::Program, sims_content::Catalog) {
                 }],
             },
         );
+        edit(library);
     })
 }
 
@@ -664,7 +672,7 @@ fn portal_interpreter() -> (sims_vm::Program, sims_content::Catalog) {
 /// (placement data word 42: 0x800 off a pool, 2 without a floor; level
 /// data word 4 bit 0). The lot has its indicators, as a loaded lot does,
 /// so a put from off the lot makes none (`0x445e4a`).
-fn wide_portal_window() -> (World, BuildPrices) {
+pub(super) fn wide_portal_window() -> (World, BuildPrices) {
     let (mut world, prices) = wide_window();
     world.indicators = [900, 901];
     for id in [104, 105] {
@@ -677,7 +685,7 @@ fn wide_portal_window() -> (World, BuildPrices) {
     (world, prices)
 }
 
-fn standing(world: &World, id: u16) -> Option<[i32; 3]> {
+pub(super) fn standing(world: &World, id: u16) -> Option<[i32; 3]> {
     world
         .objects
         .get(&id)

@@ -131,18 +131,23 @@ impl People {
 
     /// Updates each eligible placed Sim's cached pose (and optionally skins
     /// uncensored parts) in place, populating `self.scratch.ready` and
-    /// returning any posing problems.
+    /// returning any posing problems. With `sample` false, held bones are
+    /// left as they are ([`People::posed_leaving_held_bones`]).
     pub(super) fn refresh_poses(
         &mut self,
         world: &World,
         top: i32,
         skin_parts: bool,
+        sample: bool,
     ) -> Vec<String> {
         let mut player =
             Player::with_clips(&self.assets, &self.library, std::mem::take(&mut self.clips));
         self.scratch.ready.clear();
         let mut problems = Vec::new();
         let size = i32::from(world.size);
+        if self.hold_bones {
+            Self::forget_gone_skins(&mut self.held, world);
+        }
         for (&id, animator) in &world.animators {
             let (Some(loaded), Some(object)) = (self.people.get_mut(&id), world.objects.get(&id))
             else {
@@ -207,13 +212,65 @@ impl People {
                 _ => String::new(),
             };
 
-            let pose_hit = loaded.cached_pose.as_ref().is_some_and(|c| {
-                c.key
-                    .matches(animator, placed, ground_bits, scale_bits, base_layer, &base)
+            // The bones the skin holds, when they are kept: a new skin
+            // starts at rest, and a pose cached from the old one is
+            // dropped. A person left out above samples nothing, as 1.91
+            // updates only a drawn skin (+0x109).
+            let held = if self.hold_bones {
+                if Self::held_bones(&mut self.held, world, id, object.guid, &body.skeleton) {
+                    loaded.cached_pose = None;
+                }
+                self.held.get_mut(&id)
+            } else {
+                None
+            };
+            // A drawn skin samples its layers once for each state they
+            // reach, apart from the render cache: a frame that moves only
+            // the ground or the head's turn does not sample them again
+            // over their own result. A hidden body is not drawn, so it
+            // does not sample (its pose, for what it carries, goes over a
+            // copy of the held bones).
+            let body_hidden = super::parts::hidden(world, id) || !placed_in_lot_bounds(placed);
+            let sampled = held.as_ref().map(|h| {
+                h.sampled
+                    .as_ref()
+                    .is_some_and(|k| k.matches(animator, base_layer, &base))
             });
+            let must_sample = sample && sampled == Some(false) && !body_hidden;
+
+            let pose_hit = !must_sample
+                && loaded.cached_pose.as_ref().is_some_and(|c| {
+                    c.key
+                        .matches(animator, placed, ground_bits, scale_bits, base_layer, &base)
+                });
 
             if !pose_hit {
-                match player.pose(&body.skeleton, animator, base_layer, &base) {
+                let posed = match held {
+                    Some(held) if must_sample => {
+                        let posed = player.pose_held(
+                            &mut held.pose,
+                            &body.skeleton,
+                            animator,
+                            base_layer,
+                            &base,
+                        );
+                        if posed.is_ok() {
+                            held.sampled = Some(SampleKey::from_state(animator, base_layer, &base));
+                        }
+                        posed
+                    }
+                    Some(held) if sampled == Some(true) => {
+                        let mut pose = held.pose.clone();
+                        pose.turn_head(&body.skeleton, animator.head.turn);
+                        Ok(pose)
+                    }
+                    Some(held) => {
+                        let mut copy = held.pose.clone();
+                        player.pose_held(&mut copy, &body.skeleton, animator, base_layer, &base)
+                    }
+                    None => player.pose(&body.skeleton, animator, base_layer, &base),
+                };
+                match posed {
                     Ok(pose) => {
                         let key = PoseCacheKey::from_state(
                             animator,
@@ -283,7 +340,29 @@ impl People {
     /// them now, in object ID order. A person on a level above `top`, or
     /// whose object is off the lot, is left out. Call [`People::update`] first, so new people are loaded.
     pub fn posed(&mut self, world: &World, top: i32) -> (Vec<Posed<'_>>, Vec<String>) {
-        let problems = self.refresh_poses(world, top, false);
+        self.posed_with(world, top, true)
+    }
+
+    /// [`People::posed`], but with [`People::hold_bones`] on no skin
+    /// samples its layers: each pose that would goes over a copy of the
+    /// held bones. For a caller that shows a person apart from the lot's
+    /// draw (a portrait), so that it cannot move bones the lot has not
+    /// drawn. With holding off it is [`People::posed`].
+    pub fn posed_leaving_held_bones(
+        &mut self,
+        world: &World,
+        top: i32,
+    ) -> (Vec<Posed<'_>>, Vec<String>) {
+        self.posed_with(world, top, false)
+    }
+
+    fn posed_with(
+        &mut self,
+        world: &World,
+        top: i32,
+        sample: bool,
+    ) -> (Vec<Posed<'_>>, Vec<String>) {
+        let problems = self.refresh_poses(world, top, false, sample);
         let mut posed = Vec::with_capacity(self.scratch.ready.len());
         for &(id, level) in &self.scratch.ready {
             if let Some(loaded) = self.people.get(&id)
@@ -300,6 +379,44 @@ impl People {
             }
         }
         (posed, problems)
+    }
+}
+
+impl People {
+    /// Whether each person's skin keeps its bones from frame to frame, as
+    /// 1.91's does ([`People::set_hold_bones`]).
+    pub fn hold_bones(&self) -> bool {
+        self.hold_bones
+    }
+
+    /// Sets whether each person's skin keeps its bones from frame to
+    /// frame ([`Player::pose_held`]). On, a bone no layer writes
+    /// keeps the pose the last layer to write it left, and a blending bone
+    /// at a partial weight blends from it; each skin starts at rest. Off
+    /// (the default), every frame is posed over the rest pose, as on a
+    /// skin just made.
+    ///
+    /// The bones a skin holds depend on every frame it was posed for, as
+    /// 1.91 samples a skin only when it draws it. A caller should turn
+    /// this on only where it poses people on every frame it draws: a
+    /// replay that runs updates without drawing them holds the bones of
+    /// the last frame it drew instead. Changing it starts every skin again
+    /// and drops the cached poses.
+    ///
+    /// While it is on, a skin starts again at rest for a person not posed
+    /// before, a person whose object changed type or skeleton, and a
+    /// person whose skin the simulation made again (the bones it notes as
+    /// translated since the skin was made, [`World::translated_bones`],
+    /// lost one). New clothes keep the bones.
+    pub fn set_hold_bones(&mut self, on: bool) {
+        if self.hold_bones == on {
+            return;
+        }
+        self.hold_bones = on;
+        self.held.clear();
+        for loaded in self.people.values_mut() {
+            loaded.cached_pose = None;
+        }
     }
 }
 

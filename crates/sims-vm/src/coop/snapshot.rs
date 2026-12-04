@@ -514,6 +514,11 @@ impl Lot {
         let backup_coop = self.coop.clone();
         let backup_deferred_offline_sync = self.deferred_offline_sync;
         let backup_deferred_joiners = self.deferred_joiners.clone();
+        // `restore_inner` clears these two, so a failed restore puts them
+        // back too: the auto-save the simulator still owes its drain
+        // (`0x46daa5`) and the trip the shell declined.
+        let backup_auto_save_requested = self.auto_save_requested;
+        let backup_declined_trip = self.declined_trip.clone();
 
         let apply_result: Result<(), SaveError> = (|| {
             self.restore_inner(saved, false)?;
@@ -674,6 +679,8 @@ impl Lot {
             self.coop = backup_coop;
             self.deferred_offline_sync = backup_deferred_offline_sync;
             self.deferred_joiners = backup_deferred_joiners;
+            self.auto_save_requested = backup_auto_save_requested;
+            self.declined_trip = backup_declined_trip;
             return Err(err);
         }
 

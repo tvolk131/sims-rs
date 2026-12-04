@@ -259,6 +259,106 @@ impl Interpreter<'_> {
         Ok(Some((record, SellRefund::Scaled.refund(value))))
     }
 
+    /// Sells the door or window `id` from its wall while the object tool
+    /// holds another, as Control-click with the Door or Window Tool does:
+    /// the press of the door/window Control drag (`0x48654d..0x4866e2`).
+    /// `held` is the class of the object in hand ([`ToolClass`]) and
+    /// `budget_category` its category (the tool's `+0x24`).
+    ///
+    /// The press runs with the tool's `+0x77` set ([`ToolClass::scaled`])
+    /// in mode 3 or 4 (`+0x79`, `0x486514..0x486528`), so `held` decides
+    /// both the pick and the refund. The caller takes the held cursor off
+    /// the lot first (`0x48655f..0x486576`), and finds `id` with
+    /// [`crate::boot::Lot::sprite_pick_for`] (`0x4a68a5` → `0x4aa713`). Then:
+    ///
+    /// 1. `id` must be on the lot and have the data word 40 bit the pick
+    ///    for `held`'s mode takes ([`PickFor::wall_drag`]): an object the
+    ///    pick cannot return is not sold.
+    /// 2. Its catalog master must be in the door list or the window list
+    ///    (`0x6e57a8` or `0x6e5790`, `0x48692b` at `0x4865d3` and
+    ///    `0x4865e4`), whichever tool is in hand ([`Self::build_list`] 1
+    ///    or 2).
+    /// 3. It must pass `CanDelete` (its virtual `+0x70`, `0x48662a`;
+    ///    [`Self::delete_check`]). With the placement bypass on
+    ///    (`move_objects`), 1.91 passes it at once (`0x43544c`), occupied
+    ///    slots included; the port's shared check still refuses an
+    ///    occupied part, as for every Buy Mode sale.
+    /// 4. The refund is its value (`0x43219a`) as `held` refunds it
+    ///    (`0x48663c..0x486665`: nothing without `+0x78`, `ftol(value *
+    ///    0.8f + 0.5f)` with `+0x77`), paid into `budget_category`
+    ///    (`0x48666d` → `0x4929fb` → `0x46d91c`).
+    /// 5. The Undo record (`0x48ba19(id, 3, refund, tool)` at `0x4866a8`)
+    ///    keeps the object's placement with its occupied slots
+    ///    (`0x48bb79`) and the *scaled* refund as its price, which Undo
+    ///    charges back and Redo refunds. (The Hand Tool's sale keeps the
+    ///    unscaled value, `0x487e85`; the wall tool's keeps 0.)
+    /// 6. The object's `UserPickup(0)` (its virtual `+0x6c`, `0x4866d8`:
+    ///    `0x435751`, or `0x422ff5` for a group) runs `USER_PICKUP` on it
+    ///    and its slots' objects and takes it off the lot, where it stays
+    ///    registered for Undo.
+    ///
+    /// An `Err` may leave `world` partly changed: callers work on a copy
+    /// ([`crate::boot::Lot::buy_sell_wall_object`]).
+    ///
+    /// Any failed check returns `Ok(None)` and changes nothing, as the
+    /// press then does nothing more (`0x486606`, `0x48662f`). An object
+    /// whose own build type is 6 sets `[0x6e57d0]` (`0x48660c..0x48661f`),
+    /// which sends signal `0x91` when the press ends (`0x4868ff`); that
+    /// event is not ported, as for the other tools.
+    pub fn sell_wall_object(
+        &self,
+        world: &mut World,
+        id: u16,
+        held: ToolClass,
+        budget_category: u8,
+    ) -> Result<Option<WallObjectSale>, Fault> {
+        let Some(pick) = PickFor::wall_drag(held.mode).filter(|_| held.scaled) else {
+            return Ok(None);
+        };
+        let Some(object) = world.objects.get(&id) else {
+            return Ok(None);
+        };
+        if !on_lot([object.position[0], object.position[1]])
+            || !pick.finds(crate::pick::flags_of(world, id))
+        {
+            return Ok(None);
+        }
+        if !matches!(self.build_list(world, id)?, Some(1 | 2)) {
+            return Ok(None);
+        }
+        if self.delete_check(world, id)?.is_err() {
+            return Ok(None);
+        }
+        let lead = self.lead_object(world, id);
+        let fail = |trap| Fault {
+            object: lead,
+            at: None,
+            trap,
+        };
+        let value = self.resale_value(world, id)?;
+        let refund = held.sell_refund().refund(value);
+        let origin = self.capture_placement(world, lead)?;
+        spend(world, budget_category, -refund).map_err(fail)?;
+        self.run_user_pickup(world, lead)?;
+        self.take_off(world, lead, true)?;
+        Ok(Some(WallObjectSale {
+            record: BuyPurchase {
+                kind: BuyActionKind::Sell,
+                object: lead,
+                guid: origin.guid,
+                position: origin.position,
+                facing: origin.facing,
+                container: origin.container,
+                price: refund,
+                budget_category,
+                placed: false,
+                before: Some(origin),
+                after: None,
+            },
+            refund,
+        }))
+    }
+
     /// Restores a single [`BuyPlacement`] and recursively restores all of its
     /// surface children (`0x48bfab`). Returns `Ok(Some(id))` if the root
     /// placement and every surface child succeeded, or `Ok(None)` if any was

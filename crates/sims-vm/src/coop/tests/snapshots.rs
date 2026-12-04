@@ -48,6 +48,48 @@ fn restore_coop_snapshot_is_transactional_on_error() {
 }
 
 #[test]
+fn a_failed_coop_restore_keeps_the_auto_save_request_and_the_declined_trip() {
+    let (program, catalog, mut world) = run_expr_world();
+    for obj in world.objects.values_mut() {
+        obj.set_flags(SCHEDULER_READY, false);
+    }
+    let mut lot = synthetic_coop_lot(program, catalog, world, Frames::parse("none").unwrap());
+    let session = two_player_session(Some(10), Some(20));
+    lot.attach_coop_context(
+        CoopVmContext::new(session.clone()).with_frames(Frames::parse("none").unwrap()),
+    )
+    .expect("attach");
+    let snap = lot.coop_snapshot_bytes().unwrap();
+    let declined = sims_sim::TripRequest {
+        house: 7,
+        leader_guid: 0x1234_5678,
+        family: 0,
+        caller: 3,
+        saved: vec![5],
+    };
+    // Both are cleared by `restore_inner`, and neither is in the snapshot
+    // nor the fingerprint, so only the rollback can put them back.
+    lot.auto_save_requested = true;
+    lot.set_declined_trip(Some(declined.clone()));
+    let fingerprint = lot.coop_state_fingerprint(&session);
+
+    let bad_fp = StateFingerprint([0xaa; 32]);
+    assert!(
+        lot.restore_coop_snapshot_verified(&snap, session.clone(), bad_fp)
+            .is_err()
+    );
+    assert!(lot.auto_save_requested());
+    assert_eq!(lot.declined_trip(), Some(&declined));
+    assert_eq!(lot.coop_state_fingerprint(&session), fingerprint);
+
+    // A restore that succeeds clears both, as a load does (`0x46cf41`).
+    lot.restore_coop_snapshot_verified(&snap, session.clone(), fingerprint)
+        .expect("the snapshot's own fingerprint restores");
+    assert!(!lot.auto_save_requested());
+    assert_eq!(lot.declined_trip(), None);
+}
+
+#[test]
 fn raw_saved_restore_rejects_tutorial_parks_help_and_rejects_scop_v1() {
     let (mut program, catalog, mut world) = run_expr_world();
     // Add a Help System behavior using OPCODE_UI_EFFECT (34) on library 0.

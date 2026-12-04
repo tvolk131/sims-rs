@@ -8,6 +8,7 @@ use sims_sim::animator::Animator;
 
 mod caches;
 mod canvas;
+mod held;
 mod levels_placement;
 mod lighting;
 

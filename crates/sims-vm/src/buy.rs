@@ -9,6 +9,7 @@ use crate::factory::word;
 use crate::fault::{Fault, Trap};
 use crate::frame::PanelMode;
 use crate::interpreter::Interpreter;
+use crate::pick::PickFor;
 use crate::placement::{Place, Refusal, capture, on_lot, step};
 use crate::primitives::budget::spend;
 use crate::visits::function;
@@ -28,8 +29,8 @@ mod types;
 use held::SurfaceFit;
 pub use tool::{CatalogSource, PointerBits, ToolClass};
 pub use types::{
-    BuyActionKind, BuyCursor, BuyPlacement, BuyPurchase, BuyRefusal, SellRefund, available_funds,
-    default_buy_direction, panel_mode, snap_to_tile_centre,
+    BuyActionKind, BuyCursor, BuyPlacement, BuyPurchase, BuyRefusal, SellRefund, WallObjectSale,
+    available_funds, default_buy_direction, panel_mode, snap_to_tile_centre,
 };
 use types::{all_placement_objects_on_lot, inside_placement_bounds, mode_global};
 pub(crate) use types::{collect_buy_ids, collect_cursor_ids, write_mode_global};
