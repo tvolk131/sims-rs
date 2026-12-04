@@ -73,6 +73,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
+mod downloads;
 mod feed;
 mod lot;
 mod mixer;

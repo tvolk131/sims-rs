@@ -136,6 +136,41 @@ fn the_pet_picture_is_made_at_the_dialogs_view_size() {
     assert_eq!(game.pet_choice_view(), CHOICE_VIEW);
 }
 
+/// The pet dialog is measured when it opens, as native lays it out when
+/// it makes it (0x521a30..0x521d0c, 0x521e41..0x521f7d), not on its first
+/// draw: before any draw its view, and so the size its first picture is
+/// made at, is the one drawn. The draw keeps the measures; closing drops
+/// them.
+#[test]
+fn the_pet_dialog_is_measured_when_it_opens() {
+    use sims_ui::shop::{ChoiceDialog, ChoiceMetrics, ShopPickerDialog, ShopSnapshot};
+    let mut game = open();
+    game.shop_snapshot = Some(ShopSnapshot {
+        choice: Some(ChoiceDialog::Pet),
+        ..ShopSnapshot::default()
+    });
+    game.open_shop_dialog();
+    let measured = game.shop_dialog.choice_metrics(ChoiceDialog::Pet);
+    let view = game.pet_choice_view();
+    assert_eq!(
+        view,
+        ShopPickerDialog::choice_view_size(ChoiceDialog::Pet, measured)
+    );
+    assert_eq!(game.shop_preview_params(0.0).size, view);
+    game.render();
+    assert_eq!(
+        game.shop_dialog.choice_metrics(ChoiceDialog::Pet),
+        measured,
+        "the draw keeps the measures taken at open"
+    );
+    assert_eq!(game.pet_choice_view(), view);
+    game.close_shop();
+    assert_eq!(
+        game.shop_dialog.choice_metrics(ChoiceDialog::Pet),
+        ChoiceMetrics::default()
+    );
+}
+
 /// The HUD runs in US English, whose personality rows keep their place
 /// (only language 0x13 lifts them, 0x5213aa).
 #[test]

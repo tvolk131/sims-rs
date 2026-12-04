@@ -357,7 +357,7 @@ impl Game {
         });
         self.shop_preview_yaw_deg = 0;
         self.shop_preview_body = None;
-        self.shop_dialog.open();
+        self.open_shop_dialog();
         // A new request never inherits the previous request's selection.
         if choice.is_some() {
             match &shown_id {
@@ -460,11 +460,10 @@ impl Game {
 
     /// The pet choice dialog's view size: its layout's
     /// [`preview_pane`](sims_ui::shop::ShopLayout::preview_pane) on this
-    /// canvas, measured as the dialog last drew (or with the default
-    /// measures before its first draw). The dialog draws a picture of
-    /// another size centred and cut to the view, with its bottom on the
-    /// view's bottom, so a picture made before the measured layout is
-    /// known still shows the model's feet.
+    /// canvas, with the measures taken when it opened
+    /// ([`Game::open_shop_dialog`]). The dialog draws a picture of another
+    /// size centred and cut to the view, with its bottom on the view's
+    /// bottom.
     pub(super) fn pet_choice_view(&self) -> [u32; 2] {
         let Some(snapshot) = &self.shop_snapshot else {
             return sims_ui::shop::CHOICE_VIEW;
@@ -582,7 +581,7 @@ impl Game {
                     // Re-open the picker if co-op submission failed so the
                     // blocking special panel never stays hidden.
                     if self.shop_snapshot.is_some() {
-                        self.shop_dialog.open();
+                        self.open_shop_dialog();
                     } else {
                         self.active_special_panel = None;
                         self.sync_special_panel();
@@ -618,7 +617,7 @@ impl Game {
                     } else {
                         self.hud.play(crate::hud::ERROR);
                         if self.shop_snapshot.is_some() {
-                            self.shop_dialog.open();
+                            self.open_shop_dialog();
                         } else {
                             self.active_special_panel = None;
                             self.sync_special_panel();
@@ -638,7 +637,7 @@ impl Game {
                     } else {
                         self.hud.play(crate::hud::ERROR);
                         if self.shop_snapshot.is_some() {
-                            self.shop_dialog.open();
+                            self.open_shop_dialog();
                         } else {
                             self.active_special_panel = None;
                             self.sync_special_panel();

@@ -1246,6 +1246,9 @@ impl Game {
         self.set_followed(None);
         self.hud.cancel_portrait_tip();
         self.hud.clear_vm_dialog();
+        // A snapshot is a house load (signal 0xf6): `0x4ffd1d` empties the
+        // icon's remembered rect, after the cleared dialog kept its rect.
+        self.hud.forget_dialog_anchor();
         self.hud.forget_non_modal_text();
         // The boxes/headlines over people and the live panel's need histories/bars
         // are transient HUD presentation state tied to the replaced world (not

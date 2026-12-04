@@ -249,6 +249,10 @@ impl Hud {
             message_names_key: (0, std::collections::BTreeMap::new()),
             dialog: None,
             dialog_view_size: None,
+            dialog_anchor: None,
+            anchor_owner: 0,
+            closed_by_owner_change: Vec::new(),
+            covered_dialog_rect: None,
             dragging_slider: None,
             pressed_options_action: None,
             pressed_saves_button: false,
@@ -361,6 +365,11 @@ impl Hud {
         self.ui_dialog = None;
         self.dialog_state = DialogState::default();
         self.dialog = None;
+        // A house load (signal 0xf6) runs `0x4ffd1d`, which empties the
+        // icon's remembered rect.
+        self.dialog_anchor = None;
+        self.closed_by_owner_change.clear();
+        self.covered_dialog_rect = None;
         self.dragging_slider = None;
         self.pressed_options_action = None;
         self.pressed_saves_button = false;

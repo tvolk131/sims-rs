@@ -219,6 +219,105 @@ fn the_event_owners_icon_shows_with_an_owner_gives_way_to_its_dialog_and_takes_p
     assert_eq!(game.canvas.color, before);
 }
 
+/// `0x436cea..0x436d5e`: an anchored dialog is put by the event owner's
+/// icon (mode 1). The first by the icon's home, so a `w`-wide one is at
+/// (799 − w, 1) at 800×600. One that goes, closed (`0x437058`) or
+/// answered (`0x4370be`), leaves its rect as the icon's remembered rect
+/// (`0x4ff7fa`), which puts the next one, until a new owner (0x107) or a
+/// house load (0xf6) empties it (`0x4ffd1d`).
+#[test]
+fn an_anchored_dialog_is_put_by_the_icons_home_then_by_where_the_last_one_stood() {
+    use sims_ui::frame::Rect;
+
+    fn patch_world(game: &mut Game, f: impl FnOnce(&mut sims_sim::World)) {
+        let saved = game.lot.save().expect("save");
+        let mut world = saved.world().clone();
+        f(&mut world);
+        game.lot.restore(saved.with_world(world)).expect("restore");
+    }
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open");
+    game.resize([800, 600]);
+    let phone = *game
+        .lot
+        .world()
+        .objects
+        .iter()
+        .find(|(_, o)| o.guid == 0x7F00_0030)
+        .expect("open-pack phone object")
+        .0;
+    let person = game.lot.world().people[0];
+    let operands = [0, 0, 2, 0, 0, 1, 0, 0x80];
+    let show = |world: &mut sims_sim::World| {
+        world.event_owner = phone;
+        world.dialogs.records.push(sims_sim::Dialog {
+            caller: phone,
+            operands,
+            status: 1,
+        });
+    };
+
+    // The first: by the icon's home, 1 px in from the right and the top.
+    patch_world(&mut game, show);
+    game.render();
+    assert!(game.hud.shows_anchored_dialog());
+    assert_eq!(game.hud.dialog_anchor(), None);
+    let first = game.dialog().expect("laid out").rect;
+    assert_eq!([first.x, first.y], [799 - first.width, 1]);
+
+    // Closed by its caller: its rect is remembered, and the next one is
+    // put by it.
+    patch_world(&mut game, |world| world.dialogs.records.clear());
+    game.render();
+    assert!(!game.hud.shows_anchored_dialog());
+    assert_eq!(game.hud.dialog_anchor(), Some(first));
+
+    // A remembered rect at the bottom left (as if the last dialog had
+    // stood there) overlaps that quarter most: the next dialog's bottom
+    // left is its bottom left.
+    let below = Rect::new(10, 400, 200, 150);
+    game.hud.dialog_anchor = Some(below);
+    patch_world(&mut game, show);
+    game.render();
+    let second = game.dialog().expect("laid out").rect;
+    assert_eq!([second.x, second.y + second.height], [10, 550]);
+
+    // Answered under a UI notice that covers it: where it stood under the
+    // cover is remembered, not the notice's rect.
+    game.show_notice("Notice", "Over the dialog");
+    game.render();
+    assert_ne!(game.dialog().map(|l| l.rect), Some(second));
+    game.hud.close_non_modal((phone, operands));
+    assert_eq!(game.hud.dialog_anchor(), Some(second));
+    game.dialog_confirm_key(DialogKey::Enter);
+
+    // A new event owner empties the rect. `0x444bc8` closes the old
+    // owner's dialogs before that, so one the VM leaves shown keeps no
+    // rect when it goes.
+    patch_world(&mut game, |world| {
+        world.dialogs.records.clear();
+        show(world);
+    });
+    game.render();
+    assert!(game.hud.shows_anchored_dialog());
+    patch_world(&mut game, |world| world.event_owner = person);
+    game.render();
+    assert_eq!(game.hud.dialog_anchor(), None);
+    patch_world(&mut game, |world| world.dialogs.records.clear());
+    game.render();
+    assert!(!game.hud.shows_anchored_dialog());
+    assert_eq!(game.hud.dialog_anchor(), None);
+    game.hud.dialog_anchor = Some(below);
+    // So does a house load (`Hud::forget`, for a restore).
+    game.hud.forget();
+    assert_eq!(game.hud.dialog_anchor(), None);
+    patch_world(&mut game, show);
+    game.render();
+    let third = game.dialog().expect("laid out").rect;
+    assert_eq!([third.x, third.y], [799 - third.width, 1]);
+}
+
 /// Losing focus asks the panel to pause (0x4f7655 → 0x4cee4a), which it
 /// applies through 0x46d813: no pause while the travel picture is up
 /// (`[[0x6f2a58]+0x7c]`), and nothing deferred to when it goes.

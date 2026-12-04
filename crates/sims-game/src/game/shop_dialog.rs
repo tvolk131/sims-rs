@@ -96,7 +96,7 @@ impl Game {
         self.shop_preview_yaw_deg = 0;
         self.shop_preview_body = None;
         self.shop_preview_targets = preview_targets;
-        self.shop_dialog.open();
+        self.open_shop_dialog();
         self.close_menu();
         true
     }
@@ -409,32 +409,24 @@ impl Game {
         };
         self.shop_dialog.draw(&mut frame, snapshot, &strings, art);
         self.canvas.color = frame.into_packed();
-        self.remake_pet_picture_at_measured_view();
     }
 
-    /// The pet dialog measures its text on its first draw (native lays it
-    /// out when it makes it, 0x521b2a..0x521d0c), so a picture made
-    /// before then at the default measures can be another size than the
-    /// view (0x521e41..0x521f7d). It is made again at the measured view,
-    /// and the next frame shows it.
-    fn remake_pet_picture_at_measured_view(&mut self) {
-        let Some(snapshot) = &self.shop_snapshot else {
+    /// Opens the picker on [`Game::shop_snapshot`]. A choice dialog is
+    /// measured at once, as native lays it out when it makes it
+    /// (`0x521b2a..0x521d0c`, `0x521e41..0x521f7d`), before any input or
+    /// draw: the pet view's size ([`Game::pet_choice_view`]) is then the
+    /// measured one before its first picture is made, and the draw keeps
+    /// these measures.
+    pub(super) fn open_shop_dialog(&mut self) {
+        self.shop_dialog.open();
+        let Some(choice) = self.shop_snapshot.as_ref().and_then(|s| s.choice) else {
             return;
         };
-        if snapshot.choice != Some(ChoiceDialog::Pet) || self.shop_preview_body.is_none() {
-            return;
-        }
-        let Some(made) = snapshot
-            .preview_image
-            .as_ref()
-            .map(|image| [image.width, image.height])
-        else {
-            return;
-        };
-        if made != self.pet_choice_view() {
-            self.apply_shop_rotate_preview(0);
-            self.blink_dirty = true;
-        }
+        self.ensure_shop_assets();
+        let fallback = ShopStrings::default();
+        let strings = self.shop_strings.as_ref().unwrap_or(&fallback);
+        let art = self.shop_art.as_ref().unwrap_or(&self.hud.art);
+        self.shop_dialog.measure_choice(choice, strings, art);
     }
 
     pub(super) fn draw_destination_picker(&mut self) {

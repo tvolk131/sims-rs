@@ -1281,8 +1281,13 @@ impl Game {
     }
 
     /// `0x5de13f`: a highlight shows the one marker over `target`, a clear
-    /// hides it whatever it was over. A marker already shown over the same
-    /// control goes on with its animation.
+    /// hides it whatever it was over.
+    ///
+    /// A marker already shown goes on with its animation, over the same
+    /// control or moved to another: the show (`0x5e9a83`) resets the cell,
+    /// the direction and the timer only while the marker's window is not
+    /// visible, so a visible marker that moves keeps its cell and its
+    /// timer. One hidden by a modal dialog, or cleared, starts over.
     fn place_tutorial_marker(&mut self, target: MarkerTarget, highlight: bool) {
         if !highlight {
             // What is on screen (`marker_cell_drawn`) stays until the next
@@ -1292,10 +1297,13 @@ impl Game {
             }
             return;
         }
-        if self
-            .tutorial_marker
-            .is_some_and(|m| m.target == target && !m.hidden_by_modal)
+        if let Some(marker) = self.tutorial_marker.as_mut()
+            && !marker.hidden_by_modal
         {
+            if marker.target != target {
+                marker.target = target;
+                self.blink_dirty = true;
+            }
             return;
         }
         self.tutorial_marker = Some(TutorialMarker {
