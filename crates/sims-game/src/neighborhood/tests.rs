@@ -49,3 +49,5 @@ fn a_staged_save_carries_only_the_character_files_it_changed() {
         vec![("a.iff".to_owned(), b"a, edited".to_vec())]
     );
 }
+
+mod ui_sounds;

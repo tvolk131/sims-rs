@@ -1,6 +1,7 @@
 //! Options, dialogs and their text entry, edge scrolling and the mode buttons' hover.
 
 use super::*;
+use crate::text_field_sounds;
 use sims_ui::edit_bio::Key as BioKey;
 
 impl Game {
@@ -222,9 +223,12 @@ impl Game {
                 ..Outcome::default()
             };
         }
+        // Return types a newline into a multiline field, which errs when
+        // the field is full like any other character (`0x5f28b6..0x5f28f9`
+        // falls through to `0x5f29c3`).
         if key == DialogKey::Enter && self.hud.is_multiline_entry() {
             return Outcome {
-                redraw: self.hud.type_dialog_char('\n'),
+                redraw: self.type_dialog_char('\n'),
                 ..Outcome::default()
             };
         }
@@ -404,11 +408,42 @@ impl Game {
     }
 
     /// Types `ch` into the active modal dialog's `cTSWinTextEdit2` input field.
+    /// A character the field takes but has no room for plays the field's
+    /// `UI_Error` (`+0x19c`, `0x5f29c3`); control characters stay silent.
     pub fn type_dialog_char(&mut self, ch: char) -> bool {
         if let Some((_, editor)) = &mut self.edit_bio_dialog {
-            return editor.insert(ch);
+            let typed = editor.insert(ch);
+            if !typed && text_field_sounds::bio_accepts(ch) {
+                self.play_text_field_error();
+            }
+            return typed;
         }
-        !self.ui_modal_in_front() && self.hud.type_dialog_char(ch)
+        if self.ui_modal_in_front() {
+            return false;
+        }
+        let typed = self.hud.type_dialog_char(ch);
+        let takes = !ch.is_control() || (ch == '\n' && self.hud.is_multiline_entry());
+        if !typed && takes && self.dialog_entry_len().is_some() {
+            self.play_text_field_error();
+        }
+        typed
+    }
+
+    /// Plays a text field's `UI_Error` (`+0x19c`) at once.
+    pub(super) fn play_text_field_error(&mut self) {
+        self.hud.play(text_field_sounds::TEXT_FIELD_ERROR);
+        self.flush_hud_sounds();
+    }
+
+    /// The characters in the active VM or UI dialog's text fields, if it
+    /// has one.
+    fn dialog_entry_len(&self) -> Option<usize> {
+        let primary = self.hud.active_dialog_entry();
+        let secondary = self.hud.active_dialog_secondary_entry();
+        if primary.is_none() && secondary.is_none() {
+            return None;
+        }
+        Some(primary.map_or(0, |t| t.chars().count()) + secondary.map_or(0, |t| t.chars().count()))
     }
 
     /// Deletes the character before the caret in the active dialog's input field.
@@ -520,10 +555,34 @@ impl Game {
                 text
             }
         };
+        // A paste cut short by the field's limit plays the field's
+        // `UI_Error` (`+0x19c`, `0x5f47be`), even when part of it went in.
         if let Some((_, editor)) = &mut self.edit_bio_dialog {
-            return editor.paste(text);
+            let before = editor.text().chars().count();
+            let selected = editor.selected_text().map_or(0, |s| s.chars().count());
+            let changed = editor.paste(text);
+            let after = editor.text().chars().count();
+            if text_field_sounds::pasted(before, selected, after)
+                < text_field_sounds::bio_paste_len(text)
+            {
+                self.play_text_field_error();
+            }
+            return changed;
         }
-        self.hud.dialog_paste(text)
+        let before = self.dialog_entry_len().unwrap_or(0);
+        let selected = self
+            .hud
+            .dialog_selected_text()
+            .map_or(0, |s| s.chars().count());
+        let single_line = !self.hud.is_multiline_entry();
+        let changed = self.hud.dialog_paste(text);
+        let after = self.dialog_entry_len().unwrap_or(0);
+        if text_field_sounds::pasted(before, selected, after)
+            < text_field_sounds::dialog_paste_len(text, single_line)
+        {
+            self.play_text_field_error();
+        }
+        changed
     }
 
     /// Keeps the dialog clipboard inside this game, leaving the system's

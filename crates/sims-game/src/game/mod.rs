@@ -383,9 +383,9 @@ pub struct Game {
     /// Saved Live-mode control panel expanded state (`0x4cea5d`), restored
     /// when returning from Buy/Build/Options back to Live Mode.
     live_panel_expanded: bool,
-    /// When a refused pie pick last played `UI_error`, in interface-clock
-    /// milliseconds (`0x492a72`'s `+4`, starting at 0).
-    pick_error_ms: u64,
+    /// Each build and buy tool's last play of its 400 ms limited sounds
+    /// (`0x492a72`..`0x492b36`), kept from the lot's opening.
+    tool_sounds: tool_sounds::ToolSounds,
     /// Whether the Buy catalog's popup card is up: laid out since the
     /// mode was last entered, and shown by the last frame if one was
     /// drawn since. A press that swaps the selected item, dropping and
@@ -508,13 +508,6 @@ pub struct Game {
     ui_animating_prev: bool,
     /// Pending Simlish voice requests to be drained by `sound::Feed::update`.
     voice_inputs: VecDeque<sound::Input>,
-    /// Last `clock_us` when `UI_moneyback` (`0x492ad4`) or `UI_archtool_delete`
-    /// (`0x492b05`) played, enforcing the native 400 ms sound cooldown.
-    buy_moneyback_us: Option<u64>,
-    buy_delete_us: Option<u64>,
-    /// Last `clock_us` when a paid placement played `UI_buy_moneyback`
-    /// (`0x492aa3`, its own 400 ms cooldown at `tool + 8`).
-    buy_purchase_us: Option<u64>,
     /// The time the window has passed in, in microseconds: the clock
     /// that spins the plumb bob and drives the pause button's 500 ms blink.
     clock_us: u64,
@@ -693,6 +686,7 @@ mod shell_state;
 mod shop_dialog;
 mod special_panels;
 mod ticking;
+mod tool_sounds;
 mod try_on;
 
 #[cfg(test)]

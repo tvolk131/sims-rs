@@ -1,5 +1,6 @@
 //! Buy mode: the catalog, the held object, undo and redo, and the modifier keys.
 
+use super::tool_sounds::{Limited, Tool};
 use super::*;
 
 impl Game {
@@ -192,21 +193,14 @@ impl Game {
                     self.keep_sounds(sounds);
                     return true;
                 }
-                if refund != 0 {
-                    if self
-                        .buy_moneyback_us
-                        .is_none_or(|t| self.clock_us.saturating_sub(t) > 400_000)
-                    {
-                        self.hud.play(crate::hud::MONEYBACK);
-                        self.buy_moneyback_us = Some(self.clock_us);
-                    }
-                } else if self
-                    .buy_delete_us
-                    .is_none_or(|t| self.clock_us.saturating_sub(t) > 400_000)
-                {
-                    self.hud.play(crate::hud::ARCHTOOL_DELETE);
-                    self.buy_delete_us = Some(self.clock_us);
-                }
+                self.play_limited(
+                    Tool::Move,
+                    if refund != 0 {
+                        Limited::Moneyback
+                    } else {
+                        Limited::Delete
+                    },
+                );
             }
             self.coop_buy_preview = None;
             self.buy_dragging = None;
@@ -245,21 +239,14 @@ impl Game {
                     // `0x492b05` (`UI_archtool_delete`) with 400 ms cooldown,
                     // keyed off the scaled refund (`0x487eb8`) even when unlimited budget
                     // (`global[32] != 0`) keeps household funds flat.
-                    if refund != 0 {
-                        if self
-                            .buy_moneyback_us
-                            .is_none_or(|t| self.clock_us.saturating_sub(t) > 400_000)
-                        {
-                            self.hud.play(crate::hud::MONEYBACK);
-                            self.buy_moneyback_us = Some(self.clock_us);
-                        }
-                    } else if self
-                        .buy_delete_us
-                        .is_none_or(|t| self.clock_us.saturating_sub(t) > 400_000)
-                    {
-                        self.hud.play(crate::hud::ARCHTOOL_DELETE);
-                        self.buy_delete_us = Some(self.clock_us);
-                    }
+                    self.play_limited(
+                        Tool::Move,
+                        if refund != 0 {
+                            Limited::Moneyback
+                        } else {
+                            Limited::Delete
+                        },
+                    );
                 }
                 self.buy_dragging = None;
                 self.buy_grab_offset = [0, 0];
@@ -279,12 +266,12 @@ impl Game {
             }
             Ok(false) => {
                 self.buy_cursor = Some(cursor);
-                self.hud.play(crate::hud::ERROR);
+                self.play_limited(Tool::Move, Limited::Error);
             }
             Err(e) => {
                 self.buy_cursor = Some(cursor);
                 self.note = Some(format!("The object was not sold: {e}"));
-                self.hud.play(crate::hud::ERROR);
+                self.play_limited(Tool::Move, Limited::Error);
             }
         }
         let sounds = self.hud.take_sounds();
@@ -676,8 +663,9 @@ impl Game {
                 self.buy_selected = Some(guid);
                 self.hud.buy_state.selected = Some(guid);
             }
+            // `0x5066b2..0x5066c3`: through the object tool's limiter.
             Some(_) => {
-                self.hud.play(crate::hud::ERROR);
+                self.play_limited(Tool::Move, Limited::Error);
                 self.buy_selected = None;
                 self.hud.buy_state.selected = None;
             }
@@ -970,6 +958,12 @@ impl Game {
                     if let Err(e) = self.lot.buy_rotate(&mut cursor, target) {
                         self.note = Some(format!("The object was not rotated: {e}"));
                     }
+                    // B1: `0x485dce..0x485dd7` plays `UI_object_rotate`
+                    // through the tool's limiter after the turn, whatever
+                    // the turn made of it. The `,`/`.` keys turn the
+                    // object (`0x486ca2..0x486cbf`) without it.
+                    self.play_limited(Tool::Move, Limited::Rotate);
+                    self.flush_hud_sounds();
                 }
                 // Native `0x485e59` → `0x485e72`: test Tile Cursor fit on the
                 // existing preview in place on the displayed floor (without an
@@ -1035,7 +1029,7 @@ impl Game {
         };
         if !cursor.valid {
             self.buy_cursor = Some(cursor);
-            self.hud.play(crate::hud::ERROR);
+            self.play_limited(Tool::Move, Limited::Error);
             let sounds = self.hud.take_sounds();
             self.keep_sounds(sounds);
             return Outcome::redraw();
@@ -1059,13 +1053,8 @@ impl Game {
                 // `0x4867c2..0x4867dc`: a commit that moved money shows the
                 // price (`0x4863ba(0x1a, price)`) and plays
                 // `UI_buy_moneyback` at most every 400 ms (`0x492aa3`).
-                if cursor.price != 0
-                    && self
-                        .buy_purchase_us
-                        .is_none_or(|t| self.clock_us.saturating_sub(t) > 400_000)
-                {
-                    self.hud.play(crate::hud::BUY_MONEYBACK);
-                    self.buy_purchase_us = Some(self.clock_us);
+                if cursor.price != 0 {
+                    self.play_limited(Tool::Move, Limited::BuyMoneyback);
                 }
                 self.buy_grab_offset = [0, 0];
                 self.buy_commit_on_release = false;
@@ -1097,7 +1086,7 @@ impl Game {
                                 }
                             }
                             Ok(None) => {
-                                self.hud.play(crate::hud::ERROR);
+                                self.play_limited(Tool::Move, Limited::Error);
                                 self.buy_selected = None;
                                 self.hud.buy_state.selected = None;
                                 self.refresh_world();
@@ -1113,7 +1102,7 @@ impl Game {
                             }
                         }
                     } else {
-                        self.hud.play(crate::hud::ERROR);
+                        self.play_limited(Tool::Move, Limited::Error);
                         self.buy_selected = None;
                         self.hud.buy_state.selected = None;
                         self.refresh_world();
@@ -1134,7 +1123,7 @@ impl Game {
                 // handle so the preview objects remain manageable.
                 self.buy_cursor = Some(cursor);
                 self.note = Some(format!("The item was not placed: {e}"));
-                self.hud.play(crate::hud::ERROR);
+                self.play_limited(Tool::Move, Limited::Error);
             }
         }
         let sounds = self.hud.take_sounds();

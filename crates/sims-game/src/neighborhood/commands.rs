@@ -30,8 +30,9 @@ impl NeighborhoodShell {
                 ShellOutcome::redraw()
             }
             NeighborhoodCommand::ToggleBulldoze => {
-                self.nbhd_state.mode = if matches!(self.nbhd_state.mode, NeighborhoodMode::Bulldoze)
-                {
+                let was_on = matches!(self.nbhd_state.mode, NeighborhoodMode::Bulldoze);
+                self.play_ui_all(ui_sounds::bulldoze_toggle(false, was_on));
+                self.nbhd_state.mode = if was_on {
                     NeighborhoodMode::Normal
                 } else {
                     self.move_in_family_id = None;
@@ -61,7 +62,9 @@ impl NeighborhoodShell {
                 ShellOutcome::redraw()
             }
             NeighborhoodCommand::ToggleRezone => {
-                self.nbhd_state.mode = if matches!(self.nbhd_state.mode, NeighborhoodMode::Rezone) {
+                let was_on = matches!(self.nbhd_state.mode, NeighborhoodMode::Rezone);
+                self.play_ui_all(ui_sounds::rezone_toggle(was_on));
+                self.nbhd_state.mode = if was_on {
                     NeighborhoodMode::Normal
                 } else {
                     self.move_in_family_id = None;
@@ -435,6 +438,8 @@ impl NeighborhoodShell {
                 }
                 let is_destination_map = destination_for_kind(self.kind).is_some();
                 if !built {
+                    let (now, on_close) = ui_sounds::unbuilt_bulldoze(self.kind);
+                    self.play_ui_all(now);
                     // `0x56a1ab..0x56a1e2`: vacant unbuilt Vacation destination lots
                     // exit without opening a modal dialog.
                     if self.kind == NeighborhoodKind::Vacation {
@@ -463,6 +468,9 @@ impl NeighborhoodShell {
                         Message::notice(title, body, self.dialogs.ok())
                             .with_frame(FrameStyle::Generic),
                     );
+                    if let Some(name) = on_close {
+                        self.play_when_dialog_closes(name);
+                    }
                     return ShellOutcome::redraw();
                 }
                 // Main map (`0x5588be`, regardless of zoning) uses `STR# 131[0..1]`;
@@ -511,6 +519,7 @@ impl NeighborhoodShell {
             message,
             state,
             layout,
+            close_sound: None,
         });
         // `0x439f5a`, `0x4f6a09`, `0x4f6b2a`: `GetInterfaceEffects()` off
         // skips the 250 ms modal fade-in and displays immediately opaque.
@@ -538,6 +547,9 @@ impl NeighborhoodShell {
         };
         self.dialog_fade = DialogFadeState::hidden();
         self.dialog_fade_was_animating = false;
+        if let Some(name) = dlg.close_sound {
+            self.play_ui(name);
+        }
         if let ShellDialogKind::ConfirmResumeOrAbortTrip {
             home_house,
             destination_house,
@@ -578,6 +590,13 @@ impl NeighborhoodShell {
                 self.execute_evict_fenced(u32::from(lot_id), expected)
                     .map(|_| ())
             };
+            // The sound only once the eviction is in: a stale fence plays
+            // the failure notice instead.
+            if res.is_ok()
+                && let Some(name) = ui_sounds::evict(self.kind, button == 0)
+            {
+                self.play_ui(name);
+            }
             if let Err(e) = res {
                 self.note = Some(format!(
                     "{} failed: {e}",
@@ -601,12 +620,19 @@ impl NeighborhoodShell {
             fence,
         } = dlg.kind
         {
-            if let Err(e) = self.execute_vacation_return_and_optional_bulldoze(
+            let res = self.execute_vacation_return_and_optional_bulldoze(
                 lot_id,
                 home_house,
                 fence,
                 button == 0,
-            ) {
+            );
+            // `0x56a364`, `0x56a375`, once the return is in.
+            if res.is_ok()
+                && let Some(name) = ui_sounds::evict(NeighborhoodKind::Vacation, button == 0)
+            {
+                self.play_ui(name);
+            }
+            if let Err(e) = res {
                 self.note = Some(format!("Vacation eviction failed: {e}"));
                 let title = DialogStrings::get(&self.dialogs.bulldoze, 10, "Error");
                 let body = DialogStrings::get(&self.dialogs.bulldoze, 11, "Operation failed.");
@@ -663,10 +689,16 @@ impl NeighborhoodShell {
                     );
                     return ShellOutcome::redraw();
                 }
-                if let Err(e) = self.execute_evict_fenced(
+                let res = self.execute_evict_fenced(
                     u32::from(lot_id),
                     Some((fence.instance_id, fence.revision)),
-                ) {
+                );
+                if res.is_ok()
+                    && let Some(name) = ui_sounds::evict(self.kind, false)
+                {
+                    self.play_ui(name);
+                }
+                if let Err(e) = res {
                     self.note = Some(format!("Evict failed: {e}"));
                     let title = DialogStrings::get(&self.dialogs.bulldoze, 10, "Error");
                     let body = DialogStrings::get(&self.dialogs.bulldoze, 11, "Operation failed.");
@@ -699,9 +731,15 @@ impl NeighborhoodShell {
                     );
                     return ShellOutcome::redraw();
                 }
-                if let Err(e) = self
-                    .execute_vacation_return_and_optional_bulldoze(lot_id, home_house, fence, false)
+                let res = self.execute_vacation_return_and_optional_bulldoze(
+                    lot_id, home_house, fence, false,
+                );
+                if res.is_ok()
+                    && let Some(name) = ui_sounds::evict(NeighborhoodKind::Vacation, false)
                 {
+                    self.play_ui(name);
+                }
+                if let Err(e) = res {
                     self.note = Some(format!("Vacation eviction failed: {e}"));
                     let title = DialogStrings::get(&self.dialogs.bulldoze, 10, "Error");
                     let body = DialogStrings::get(&self.dialogs.bulldoze, 11, "Operation failed.");
@@ -715,10 +753,17 @@ impl NeighborhoodShell {
             }
             ShellDialogKind::ConfirmVacationEvictBulldoze { .. } => unreachable!(),
             ShellDialogKind::ConfirmBulldoze { lot_id, fence } => {
-                if let Err(e) = self.execute_bulldoze_fenced(
+                let res = self.execute_bulldoze_fenced(
                     u32::from(lot_id),
                     Some((fence.instance_id, fence.revision)),
-                ) {
+                );
+                // Yes demolishes on every map (`0x5588df`, `0x54b6da`,
+                // `0x552aed`, `0x5603a9`, `0x565a64`, `0x56a20d`), once the
+                // bulldozing is in.
+                if res.is_ok() {
+                    self.play_ui(ui_sounds::BDOZE_DEMOLISH);
+                }
+                if let Err(e) = res {
                     self.note = Some(format!("Bulldoze failed: {e}"));
                     let title = DialogStrings::get(&self.dialogs.bulldoze, 10, "Error");
                     let body = DialogStrings::get(&self.dialogs.bulldoze, 11, "Operation failed.");
@@ -761,14 +806,30 @@ impl NeighborhoodShell {
                 if built {
                     self.confirm_rezone_bulldoze(lot_id, target_zone, fence)
                 } else {
-                    self.finish_rezone(lot_id, target_zone, fence, false)
+                    // `0x558e04`: an unbuilt lot's household is evicted.
+                    self.finish_rezone(
+                        lot_id,
+                        target_zone,
+                        fence,
+                        false,
+                        Some(ui_sounds::BDOZE_EVICT),
+                    )
                 }
             }
             ShellDialogKind::ConfirmRezoneBulldoze {
                 lot_id,
                 target_zone,
                 fence,
-            } => self.finish_rezone(lot_id, target_zone, fence, true),
+            } => {
+                // `0x558cb7` (a vacant house), `0x558df3` (after the eviction).
+                self.finish_rezone(
+                    lot_id,
+                    target_zone,
+                    fence,
+                    true,
+                    Some(ui_sounds::BDOZE_DEMOLISH),
+                )
+            }
             ShellDialogKind::ConfirmResumeOrAbortTrip { .. } => unreachable!(),
             ShellDialogKind::Notice => ShellOutcome::redraw(),
         }

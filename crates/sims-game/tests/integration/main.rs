@@ -21,6 +21,7 @@ mod install_non_modal_dialog;
 mod magic_town_arrival;
 mod native_hotkeys;
 mod neighborhood_shell;
+mod neighborhood_sounds;
 mod non_modal_dialogs;
 mod options_and_dialogs;
 mod perf_part4;

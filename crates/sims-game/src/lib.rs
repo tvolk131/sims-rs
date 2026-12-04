@@ -38,6 +38,7 @@ pub mod pace;
 pub mod people;
 pub mod pick;
 pub mod sound;
+pub mod text_field_sounds;
 pub mod user_files;
 pub mod view;
 

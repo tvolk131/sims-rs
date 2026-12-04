@@ -294,6 +294,9 @@ struct ShellDialog {
     message: Message,
     state: DialogState,
     layout: Option<dialog::Layout>,
+    /// The interface sound its closing plays
+    /// ([`NeighborhoodShell::play_when_dialog_closes`]).
+    close_sound: Option<&'static str>,
 }
 
 /// Cached per-lot display and valuation data for the active neighborhood.
@@ -856,6 +859,7 @@ mod pointer;
 mod rezone_and_import;
 mod shell_state;
 mod travel_shell;
+pub mod ui_sounds;
 
 /// What a departure to a destination carries out
 /// ([`NeighborhoodShell::depart_to_destination`],

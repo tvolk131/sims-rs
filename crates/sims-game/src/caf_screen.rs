@@ -3,6 +3,7 @@
 //! turntable preview + 6-portrait BMP rasterizer), and [`sims_vm::caf`]
 //! (atomic REDB household commit into the Family Bin).
 
+use crate::neighborhood::ui_sounds;
 use sims_audio::voices::{VoiceAgeGender, VoicePitch};
 use sims_content::Install;
 use sims_content::ui_graphics::{US_ENGLISH, UiGraphics};
@@ -80,6 +81,9 @@ pub struct CafSession {
     preview_dirty: bool,
     vm_ctx: Option<CafContext>,
     pending_voice_previews: Vec<CafVoicePreview>,
+    /// Interface sounds of the presses and keys since the last
+    /// [`Self::take_sounds`].
+    pending_sounds: Vec<&'static str>,
     voice_seed: u64,
     note: Option<String>,
 }
@@ -119,6 +123,7 @@ impl CafSession {
             preview_dirty: true,
             vm_ctx: None,
             pending_voice_previews: Vec::new(),
+            pending_sounds: Vec::new(),
             voice_seed: 1,
             note: None,
         })
@@ -127,6 +132,13 @@ impl CafSession {
     /// Drains queued Simlish voice previews triggered by Sim creation/editing.
     pub fn take_voice_previews(&mut self) -> Vec<CafVoicePreview> {
         std::mem::take(&mut self.pending_voice_previews)
+    }
+
+    /// Drains the interface sounds of the presses and keys
+    /// ([`crate::neighborhood::ui_sounds::caf_press`],
+    /// [`crate::neighborhood::ui_sounds::caf_key_char`]).
+    pub fn take_sounds(&mut self) -> Vec<&'static str> {
+        std::mem::take(&mut self.pending_sounds)
     }
 
     /// Explicitly triggers a Simlish voice preview for the currently edited
@@ -249,15 +261,17 @@ impl CafSession {
 
     pub fn pointer_down(&mut self, point: [i32; 2], frame_size: [u32; 2]) -> CafOutcome {
         self.note = None;
-        let cmd = self.controller.pointer_down(point[0], point[1], frame_size);
+        let (cmd, sound) =
+            ui_sounds::caf_press(&mut self.controller, point[0], point[1], frame_size, false);
+        self.pending_sounds.extend(sound);
         self.handle_command(cmd, true)
     }
 
     pub fn double_click(&mut self, point: [i32; 2], frame_size: [u32; 2]) -> CafOutcome {
         self.note = None;
-        let cmd = self
-            .controller
-            .pointer_double_click(point[0], point[1], frame_size);
+        let (cmd, sound) =
+            ui_sounds::caf_press(&mut self.controller, point[0], point[1], frame_size, true);
+        self.pending_sounds.extend(sound);
         self.handle_command(cmd, true)
     }
 
@@ -267,7 +281,8 @@ impl CafSession {
     }
 
     pub fn key_char(&mut self, ch: char) -> CafOutcome {
-        let changed = self.controller.key_char(ch);
+        let (changed, sound) = ui_sounds::caf_key_char(&mut self.controller, ch);
+        self.pending_sounds.extend(sound);
         CafOutcome::Stay { redraw: changed }
     }
 

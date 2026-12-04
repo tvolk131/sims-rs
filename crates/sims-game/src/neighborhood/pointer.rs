@@ -85,6 +85,10 @@ impl NeighborhoodShell {
                 };
                 self.hovered_lot_id = next_lot;
                 if next_lot != prev_lot {
+                    // The lot buttons' enter event (`0x5e46bb`, bit 4).
+                    if next_lot.is_some() && ui_sounds::lots_roll_over(&self.nbhd_state.mode) {
+                        self.play_ui(ui_sounds::NHOOD_ROLLOVER);
+                    }
                     self.hovered_lot_since_us = next_lot.map(|_| self.clock_us);
                     self.hover_card_shown_for = None;
                     self.nbhd_state.hovered_lot = None;
@@ -280,16 +284,14 @@ impl NeighborhoodShell {
         }
         if let Some(credits) = &mut self.credits {
             // Only the OK button takes a press, with the interface click
-            // (`0x5e4855`); the rest of the screen does nothing.
+            // (`0x5e4855`); the rest of the screen does nothing. The
+            // Credits open over a map screen (`0x5593dd`, `0x5609e0`,
+            // `0x54b857`, `0x552fa3`, `0x565bd6`, `0x56a58b`) and keep its
+            // `UI_Nhood_click` default.
             let redraw = credits.press(point);
             if credits.take_click() {
-                self.audio_queue
-                    .push(Input::Events(vec![crate::sound::event(
-                        sims_vm::SoundEvent::Play {
-                            object: crate::hud::INTERFACE,
-                            name: crate::hud::CLICK.into(),
-                        },
-                    )]));
+                let click = self.modal_click();
+                self.play_ui(click);
             }
             return ShellOutcome {
                 redraw,
@@ -306,13 +308,24 @@ impl NeighborhoodShell {
                 ..ShellOutcome::default()
             };
         }
+        let click = self.modal_click();
         if let Some(dlg) = &mut self.dialog {
+            // A message box's buttons (`0x4f68e8`) are mask-9 buttons.
+            let hit = dlg
+                .layout
+                .as_ref()
+                .is_some_and(|layout| dialog::press(layout, point).is_some());
             if let Some(layout) = &dlg.layout
                 && let Some(Command::AnswerDialog { button, .. }) =
                     dialog::press_with_state(layout, point, &dlg.state)
             {
                 dlg.state.pressed_button = Some(usize::from(button));
+                self.play_ui(click);
                 return ShellOutcome::redraw();
+            }
+            if hit {
+                self.play_ui(crate::hud::ERROR);
+                return ShellOutcome::default();
             }
             if let Some(row) = dlg
                 .layout
@@ -349,6 +362,9 @@ impl NeighborhoodShell {
                     self.sync_travel_state();
                     let layout =
                         TravelLayout::compute(frame_size[0], frame_size[1], &self.travel_state);
+                    if let Some(name) = ui_sounds::travel_press(layout.hit(point[0], point[1])) {
+                        self.play_ui(name);
+                    }
                     match self.travel_chrome.pointer_down(
                         point[0],
                         point[1],
@@ -383,6 +399,9 @@ impl NeighborhoodShell {
                             .hit_test_with_state(frame_size, point, self.hovered_lot_id, true)
                     };
                     self.pressed_lot_id = hit;
+                    if hit.is_some() {
+                        self.play_lot_press(hit != self.hovered_lot_id);
+                    }
                     if hit != self.hovered_lot_id {
                         let prev_lot = self.hovered_lot_id;
                         self.hovered_lot_id = hit;
@@ -404,12 +423,20 @@ impl NeighborhoodShell {
                     &self.chrome_art,
                 ) {
                     self.pressed_lot_id = None;
+                    if let Some(name) =
+                        ui_sounds::bar_press(self.chrome.hovered(), &self.nbhd_state)
+                    {
+                        self.play_ui(name);
+                    }
                     return ShellOutcome::redraw();
                 }
                 let hit =
                     self.map
                         .hit_test_with_state(frame_size, point, self.hovered_lot_id, true);
                 self.pressed_lot_id = hit;
+                if hit.is_some() {
+                    self.play_lot_press(hit != self.hovered_lot_id);
+                }
                 if hit != self.hovered_lot_id {
                     let prev_lot = self.hovered_lot_id;
                     self.hovered_lot_id = hit;
@@ -432,7 +459,17 @@ impl NeighborhoodShell {
                     },
                     families: &self.family_bin_entries,
                 };
+                let sound = ui_sounds::family_bin_press(
+                    &self.family_bin,
+                    &view,
+                    frame_size,
+                    point[0],
+                    point[1],
+                );
                 let cmd = self.family_bin.press(point[0], point[1], frame_size, &view);
+                if let Some(name) = sound {
+                    self.play_ui(name);
+                }
                 if let Some(cmd) = cmd {
                     self.handle_family_bin_command(cmd)
                 } else {
@@ -474,10 +511,20 @@ impl NeighborhoodShell {
             },
             families: &self.family_bin_entries,
         };
+        let sound = ui_sounds::family_bin_row_double_click(
+            &self.family_bin,
+            &view,
+            frame_size,
+            point[0],
+            point[1],
+        );
         if let Some(cmd) = self
             .family_bin
             .double_click(point[0], point[1], frame_size, &view)
         {
+            if let Some(name) = sound {
+                self.play_ui(name);
+            }
             return self.handle_family_bin_command(cmd);
         }
         // Rapid repeat clicks on non-row controls (scrollbar arrows, action

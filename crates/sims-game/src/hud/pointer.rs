@@ -775,6 +775,16 @@ impl Hud {
                 &self.camera_strings,
                 &self.art,
             ) {
+                // The strip's buttons are `cTSWinBtn`s: each clicks at the
+                // press when enabled and errors when not (`0x5e44a8`,
+                // `0x5e4486`); the release plays nothing.
+                if let Some(button) = self.camera_panel.hovered() {
+                    self.play(if camera_button_enabled(button, &state) {
+                        CLICK
+                    } else {
+                        ERROR
+                    });
+                }
                 self.dismiss_help();
                 return None;
             }
@@ -798,6 +808,45 @@ impl Hud {
         {
             self.dismiss_help();
             return command;
+        }
+        // The catalog strips' buttons and item cells are `cTSWinBtn`s too:
+        // the press clicks before the strip acts on it, and a disabled
+        // button errors and does nothing else.
+        if self.controls.mode == Mode::Buy
+            && self.controls.expanded
+            && let Some(widget) = self
+                .buy_layout
+                .widgets
+                .iter()
+                .rev()
+                .find(|w| w.rect.contains(point[0], point[1]))
+        {
+            let enabled = !matches!(
+                widget.kind,
+                sims_ui::buy::BuyWidgetKind::Button { enabled: false, .. }
+            );
+            self.play(if enabled { CLICK } else { ERROR });
+            if !enabled {
+                return None;
+            }
+        }
+        if self.controls.mode == Mode::Build
+            && self.controls.expanded
+            && let Some(widget) = self
+                .build_layout
+                .widgets
+                .iter()
+                .rev()
+                .find(|w| w.rect.contains(point[0], point[1]))
+        {
+            let enabled = !matches!(
+                widget.kind,
+                sims_ui::build::BuildWidgetKind::Button { enabled: false, .. }
+            );
+            self.play(if enabled { CLICK } else { ERROR });
+            if !enabled {
+                return None;
+            }
         }
         if self.controls.mode == Mode::Buy
             && self.controls.expanded
@@ -1102,6 +1151,17 @@ impl Hud {
             Some(ButtonSound::Error) => self.play(ERROR),
             None => {}
         }
+    }
+}
+
+/// Whether the camera strip's `button` takes a press, by `sims_ui`'s own
+/// rule for it (`CameraPanel::press`): the album only while there is one,
+/// Custom only while it is the size.
+fn camera_button_enabled(button: CameraButton, state: &CameraState) -> bool {
+    match button {
+        CameraButton::ViewAlbum => state.album_enabled,
+        CameraButton::Custom => state.size == camera::SnapshotSize::Custom,
+        _ => true,
     }
 }
 

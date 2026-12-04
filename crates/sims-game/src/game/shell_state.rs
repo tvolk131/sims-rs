@@ -211,11 +211,29 @@ impl Game {
                 text
             }
         };
-        self.hud.cheat_console.paste_text(text)
+        // The console's input is a `cTSWinTextEdit2` (`0x4fb155`): a paste
+        // cut short by its limit plays `UI_Error` (`+0x19c`, `0x5f47be`).
+        let before = self.hud.cheat_console.input().chars().count();
+        let changed = self.hud.cheat_console.paste_text(text);
+        let after = self.hud.cheat_console.input().chars().count();
+        let wanted = text.chars().filter(|ch| !ch.is_control()).count();
+        if self.hud.cheat_console.is_open()
+            && crate::text_field_sounds::pasted(before, 0, after) < wanted
+        {
+            self.play_text_field_error();
+        }
+        changed
     }
 
+    /// Types `ch` into the open cheat console. A character with no room
+    /// left plays `UI_Error` (`+0x19c`, `0x5f29c3`); control characters
+    /// stay silent.
     pub fn cheat_console_char(&mut self, ch: char) -> bool {
-        self.hud.cheat_console.insert_char(ch)
+        let typed = self.hud.cheat_console.insert_char(ch);
+        if !typed && !ch.is_control() && self.hud.cheat_console.is_open() {
+            self.play_text_field_error();
+        }
+        typed
     }
 
     pub fn cheat_console_backspace(&mut self) -> bool {
