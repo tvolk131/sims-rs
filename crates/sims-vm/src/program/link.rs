@@ -253,12 +253,8 @@ impl Program {
                 out
             })
         };
-        for (resource, library) in parsed {
-            libraries.insert(resource, library?);
-        }
-        if let Some(guid) = missing_guid {
-            return Err(Error::MissingDefinition(guid));
-        }
+        // The careers' errors come before the libraries', as in
+        // `link_with_pool`.
         let inserted_changes_careers = index.resources[inserted_range.clone()].iter().any(|r| {
             let file = r.file_name();
             file.eq_ignore_ascii_case("work.iff") || file.eq_ignore_ascii_case("careers.txt")
@@ -271,6 +267,12 @@ impl Program {
         } else {
             (base.careers.clone(), base.career_texts_end)
         };
+        for (resource, library) in parsed {
+            libraries.insert(resource, library?);
+        }
+        if let Some(guid) = missing_guid {
+            return Err(Error::MissingDefinition(guid));
+        }
         Ok(Self {
             global: catalog.global,
             libraries,

@@ -2,7 +2,6 @@
 
 use super::base_house::orphans_of;
 use super::evict::should_remove_on_evict_or_bulldoze;
-use super::store::{inserted_first_by_file_name, spliced_first_by_file_name};
 use super::*;
 use sims_sim::neighbors::Row;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -12,6 +11,7 @@ mod evicting;
 mod lots;
 mod outfits;
 mod saves;
+mod splice;
 
 static TEST_DB_ID: AtomicU64 = AtomicU64::new(0);
 
