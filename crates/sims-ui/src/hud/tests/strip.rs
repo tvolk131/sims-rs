@@ -413,7 +413,7 @@ fn the_followed_persons_portrait_gets_the_follow_marker() {
 #[test]
 fn a_large_family_wraps_before_the_gadget() {
     let mut big = snapshot();
-    big.residents = (1..=9).map(|object| blank_resident(object)).collect();
+    big.residents = (1..=9).map(blank_resident).collect();
     let controls = Controls {
         expanded: true,
         ..Controls::default()
