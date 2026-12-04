@@ -8739,7 +8739,10 @@ through their public interfaces only; the simulation never depends on it.
       (persons, indicators, cursors, the come-and-see object and
       controllers stay refused) and the occupied delete (a part with
       occupied slots stays refused, because `buy_sell` records no children
-      for Undo).
+      for Undo). (#808, Batch 63, closed the occupied delete: `CanDelete`
+      takes the bypass's early return `0x43544c` and the sale keeps its
+      slot tree; the reserved guard and the Build tools' own checks
+      remain.)
     - `head_slot` reads record 2 by its fixed place; `put_in_head` checks
       the border, then the flag; `move_indicators` goes through it, so all
       five marker paths share one implementation. Off the border, an
@@ -9389,7 +9392,8 @@ through their public interfaces only; the simulation never depends on it.
       original's own overlaps are listed with their sources.
     - **Audited, not changed (each needs a capture):** the Build grid's
       right limit, the roof pattern page and the catalog popup's size;
-      the Options help wrap and the locale row offsets; the Interests
+      the Options help wrap (closed from disassembly by #807, Batch 63)
+      and the locale row offsets; the Interests
       cells and title and smaller HUD items; the neighborhood and family
       screens' calibrated positions.
   - **Legacy `sims-content` items 14 and 15 and its 34-address rescan:
@@ -9916,7 +9920,8 @@ through their public interfaces only; the simulation never depends on it.
       PROTOCOL 12 stay. A `Saved` read from its bytes does not hold it
       (1.91 saves none); one handed to `Lot::restore` in memory keeps it.
       Residuals: persisted stores start at the identity, including a
-      `sims-game` save slot whose restore drops the payload's scales;
+      `sims-game` save slot whose restore drops the payload's scales
+      (kept as 1.91's load by #806, Batch 63);
       the precision at the person tick and the censor's depth position
       are unmeasured.
     - FORMAT 18, ALBUM 2; the ratchet is unchanged.
@@ -9933,17 +9938,17 @@ through their public interfaces only; the simulation never depends on it.
       row's `(110, 14)`, 48 apart, its cell drawn 1:1 six pixels below
       the top; `FamilyBin::hover`, `hovered_member` and `member_cell`
       (cell 2 while hovered, else 0, `0x543287`).
-    - Both are additive: `sims-game` still passes the 35×41 face, so
-      nothing draws differently until a `sims-game` hook (not in #796)
-      passes `Faces::portrait`, rebuilds the family bin's row on hover
-      and shows the hand cursor; what a click on a member does in 1.91
+    - Both are additive: `sims-game` passed the 35×41 face, so nothing
+      drew differently until a `sims-game` hook passed `Faces::portrait`
+      and rebuilt the family bin's row on hover (#802, Batch 62; the hand
+      cursor stays open); what a click on a member does in 1.91
       was not read. Kept: the phone book shows the state message
       `0x15` settles on at once.
     - **The destination picker's keys and lots:** traced to `sims-game`
       follow-ups (corrected by #796). No 1.91 lot-mode loop read here
       disables a lot (`0x55b40a`, `0x55462c`), so the release's error on
-      a lot the trip cannot visit has no source in this code; not traced
-      past message `0x10`.
+      a lot the trip cannot visit has no source in this code; #806
+      (Batch 63) traced it past message `0x10` to a message box.
     - The survey of `sims-ui`-only residuals keeps #766's tall strip,
       #768's capture-gated items and #775's narrow strip.
   - **`sims-content`: a cached character splice, the Buy listing apart
@@ -9997,7 +10002,8 @@ through their public interfaces only; the simulation never depends on it.
       answers with no lot and Enter the hovered lot, both silent; Escape
       leaving Bulldoze (or the main map's Rezone) plays the Bulldoze
       cancel sound once (`0x57a54c`). Not changed: the port's Escape in
-      the Normal mode; what the focused child does with Enter was not read.
+      the Normal mode (#806, Batch 63, made it do nothing, as on 1.91's
+      six maps); what the focused child does with Enter was not read.
     - **The family web export's pictures:** recorded as a boundary. The
       export writes HTML only; `finish_full_body` stays unwired until the
       posed render (`0x592e07..0x5934ee`) is ported and the workspace has
@@ -10035,9 +10041,13 @@ through their public interfaces only; the simulation never depends on it.
       the undo and runs `USER_PICKUP`. It is refused under co-op;
       `coop_wall_sale_pick` returns the object for the existing
       `SellObject` (PROTOCOL 12), which credits the sold object's category
-      and keeps no undo; sending it is part of the open `sims-game` hook. Residuals: signal `0x91`, the tool's `+0x20` total, the panel
-      refresh, catalog group arming (`0x463050`), the occupied-slot
-      bypass. The `sims-game` press and hover hook is open.
+      and keeps no undo; sending it was part of the `sims-game` hook
+      (closed by #802, Batch 62: the release sends the existing
+      `SellObject` when the sale's checks pass). Residuals: signal `0x91`, the tool's `+0x20` total, the panel
+      refresh, catalog group arming (`0x463050`; a boundary since #808,
+      Batch 63), the occupied-slot bypass (closed by #808, Batch 63). The
+      `sims-game` press and hover hook was open (closed by #802, Batch
+      62).
     - **Co-op:** a failed `restore_coop_snapshot` keeps the owed
       auto-save and the declined trip.
     - FORMAT 18, `SNAPSHOT_FORMAT` 32, PROTOCOL 12, ALBUM 2; the ratchet is
@@ -10117,11 +10127,13 @@ through their public interfaces only; the simulation never depends on it.
       `catalog_with_character_files`. The `sims-game` callers (the
       install load's second base build, `load_lot_assets`,
       `catalog_with_characters` and the faces) are an optional hook, one
-      call site each; no ratchet scene would move.
+      call site each; no ratchet scene would move. (#806, Batch 63, wired
+      `load_lot_assets` and kept the other three on the whole build.)
     - **Kept documented:** `CanDelete`'s early return under the
       placement bypass (`0x43544c`) is shared with the Buy tool's sale,
       whose `Sell` record would have to keep the slot tree for Undo and
       Redo first. The test `an_occupied_window_is_not_sold` pins it.
+      (#808, Batch 63, ported both and replaced that test.)
       Residual (older than #801): the cache's setup reads the install's
       assets in its own order, so an install with two broken files (say a
       one-byte `Sprites.iff` and `UIText.iff`) can report one in cache
@@ -10163,8 +10175,9 @@ through their public interfaces only; the simulation never depends on it.
       picked. In co-op the release sends the existing `SellObject` only
       when the sale's own checks pass. Residuals as #797 left them: signal
       `0x91`, the tool's `+0x20` total, the panel refresh `0x487df3`, and
-      an occupied door slot under the placement bypass; catalog group
-      arming (`0x463050`) also stays open (the mining audit's item 15).
+      an occupied door slot under the placement bypass (closed by #808,
+      Batch 63); catalog group arming (`0x463050`) also stays open (the
+      mining audit's item 15; #808 records it as a boundary).
     - **Refused presses (#796's residuals):** a Pool or Water press off
       the inner edge or refused by its build check starts no drag; the
       Wall press refuses the lot's edge and, unless `move_objects` is on,
@@ -10174,7 +10187,8 @@ through their public interfaces only; the simulation never depends on it.
       press 1.91 refuses still starts a drag; and the upper floor's
       support refusals (`0x48b041..0x48b207`), which need `sims-vm` to
       export its private `has_upper_support` and to port the wall
-      cursor's corner check `0x496cd6`.
+      cursor's corner check `0x496cd6`. (#808, Batch 63, ported them in
+      `sims-vm` as `Lot::wall_press`; the `sims-game` hook is open.)
     - FORMAT 18, PROTOCOL 12, ALBUM 2; the co-op wire is unchanged and
       the ratchet's 28 scenes are byte-identical.
   - **`.antics` v2.33: calls into argless trees are written argless;
@@ -10220,8 +10234,233 @@ through their public interfaces only; the simulation never depends on it.
     `scripts/`, and with #760, #779, #782 and #799 this retires 533,113
     lines of legacy crates. The legacy mining audit, the salvage audit
     and the repository workflow record the removal.
+- **Done (Batch 63 — Roadmap Batch 62, `sims-game` Wave 18, `sims-ui` Hover Hygiene, the Wall Press's Upper-Floor Support and the Sale's Slot Tree, and `.antics` v2.34 Phase 1A, #805–#809):**
+  - **Roadmap Batch 62 (#805, `c987d1592`; no ADR):** the Batch 62 entry
+    above.
+  - **`sims-game` Wave 18: lot entry's catalog splice, body scales across
+    save slots, the map's Escape and the picker's lots (#806,
+    `1abfcfdac`,
+    `docs/decisions/20261204-sims-game-wave18-lot-splice-body-scales-map-escape-picker-lots.md`):**
+    - **Lot entry splices (#801's hook, one site):** with the shared
+      install assets, `load_lot_assets` asks
+      `VmInstallCache::catalog_with_character_files` for a lot whose
+      neighborhood has people, which splices them into the cached base
+      catalog (#801 measured about 1 ms against 18 to 26 ms for the whole
+      build) and falls back to the whole build on a collision. It splices
+      only when `InstallAssets::splice_base` holds, that is when the
+      supplied base index is the cache's own (the same `Arc`, or equal
+      root, mounts, resources and diagnostics); with any other index it
+      keeps the whole build on that index. A lot with no people shares
+      the base `Arc`s. Not guarded: an install file replaced on disk while
+      the game runs (the install is read-only). The test checks parity
+      with the whole build for every installed neighborhood with people
+      and six collision kinds, not the speed. **Not changed, on purpose:**
+      #801's other hook sites (the install load's base catalog, which
+      builds in parallel with the VM cache; `catalog_with_characters` for
+      the uncached opens; the shell's faces, drawn before the install
+      assets load).
+    - **Body scales across save slots: the drop is kept.** An in-memory
+      `Lot::restore` keeps `World::body_scales`; a `WorldSnapshot` or
+      `SavedLot` save slot and F9 restore every body at the identity,
+      although a `WorldSnapshot` slot's payload holds the scales. That is
+      1.91's own load, which starts every body node at the identity
+      (`0x5a0646`; its save holds no scale); the next tenth tick samples
+      word 85 again, for a person whose word 34 is 0 and whose word 85
+      gives a valid scale.
+    - **The map's Escape in the browse mode** now does nothing on all six
+      maps, as 1.91's key handlers (`0x54c985`, `0x554de2`, `0x55c5c2`,
+      `0x56220a`, `0x566cb4`, `0x56b934`) pass it over outside a tool
+      mode. The port used to go back to the home map, or open the quit
+      dialog on it. Escape out of a tool mode is unchanged (Wave 16's one
+      cancel sound out of Bulldoze or Rezone).
+    - **The destination picker's lots, traced past message `0x10`:**
+      the callback posts app message `0x10`, which `0x5dad37` maps to
+      window message `0x700`; `DoModal` (`0x5dab4b`) ends when that
+      arrives from the modal window. The
+      main map's picker (kind 8, mode `0x29`, callback `0x558f6c`) posts
+      it for a community lot; a residential lot opens a message box with
+      the first two strings of UIText `STR# 260` (`0x55be62..0x55bee1`)
+      and keeps the picker open; any other zoning does nothing. The kind
+      13 picker (callback `0x556305`) posts it for lots 93 to 98 and opens
+      the message box with its own strings (`0x6f5514`, `0x6f5508`, source
+      not read) for lots 90 to 92. Lot mode 2 is mask 1, so every lot
+      clicks at the press. **Ported:** the press plays its click for
+      every lot it hits, a lot missing from a nonempty catalog included.
+      **Kept as a stand-in:** a release on a lot the trip cannot visit
+      still plays the error sound and keeps the picker open, where 1.91
+      shows the message box (or, for another zoning, does nothing). The
+      port's notice box draws under the picker and takes input after it,
+      so the message box over the picker needs the picker's draw and
+      input order changed; it is left open, with the kind 13 picker's
+      strings.
+    - FORMAT 18, PROTOCOL 12, ALBUM 2; the ratchet's 28 scenes are
+      byte-identical. Disassembly only, no new capture.
+  - **`sims-ui`: stale hover and press hygiene, and two balloon residuals
+    (#807, `14098ff7c`,
+    `docs/decisions/20261204-sims-ui-stale-hover-press-hygiene-and-balloon-residuals.md`):**
+    - **#802's Family Bin resize residual is closed.** It was never live
+      in the game: `App::sync_size` re-hovers at the pointer after every
+      resize, when the pointer is in the window and no drag is held. The widget now corrects itself too: it keeps the pointer
+      and the frame its hover was measured in, and its draw, press,
+      release and double-click measure the hover again in a resized frame;
+      the draw uses the list offset clamped to the frame's rows, as `sync`
+      gives the next press; a release that ends a thumb drag hovers what
+      it lands on. New: `FamilyBin::relayout`.
+    - **The sweep.** Fixed, each with a test that fails with its fix
+      reverted:
+      - the Family Bin's wheel (and a shrinking `sync`) moves the row
+        hover by slot;
+      - the shop picker and the save manager light the card or row under
+        a still pointer after a scroll or a selection the list follows; a
+        wheel moves from the offset on show, the shop's
+        `pointer_move_changed` compares what the draw lights, and
+        `clear_hover` reports a change when it forgets a kept pointer;
+      - the co-op lobby's tab switch keeps only the tab and Close hovers;
+      - the neighborhood bar's and the camera strip's buttons draw pressed
+        only while the pointer is on them (`0x5e46a2` → `0x5e475c` →
+        `0x5e480a(0)`);
+      - Create-a-Family and Create-a-Sim show no tooltip for the screen
+        they left;
+      - the photo album re-hits at the kept pointer as it draws, and
+        `open` and `close` forget the pointer.
+      New `clear_hover` on `CafController`, `PhotoAlbumDialog` and
+      `SaveManagerDialog`. The other widgets were checked and found sound.
+    - **The personality balloon's picture is portrait atlas cell 0**
+      (`0x4e92a8`, shown as `(0, 0, 45, 45)` at `0x521707..0x52172a`),
+      the template around the face, not the bare face; there is no
+      picture without the template.
+    - **The Options help balloon uses the shared balloon layout**
+      (`0x50fc30` through `0x50fa95`, `0x51675f..0x51679a`): the body is
+      broken by the font's line fit to 530, or 367 beside a picture (the
+      port wrapped at 520 and 357), and the height is the title's line
+      plus the body's lines plus 24, at least 127, with no extra 4 below
+      the title. 530 and 367 are the full-width values: a window narrower
+      than the 559-wide balloon narrows the text further. Settled from disassembly; #793 had listed it as needing
+      a capture. No ratchet scene opens either balloon.
+    - **Left open:** four optional `sims-game` host hooks (none needed
+      for these fixes): re-hover after a screen switch; call the new
+      `clear_hover` methods from the shell's leave, before its early
+      return for an open modal; clear the neighborhood bar's press when
+      the co-op lobby opens; and call `FamilyBin::relayout` from
+      `sync_size`. Also left: other controls lighting while a press is
+      held elsewhere (needs evidence per window class), the bar's hover
+      capture (a host change), and #775's narrow strip and language
+      0x13's balloon edge.
+    - The public API grows by four methods and `sims-game` builds
+      unchanged; FORMAT 18, PROTOCOL 12, ALBUM 2; `ratchet.txt` is
+      unchanged (28/28).
+  - **`sims-vm`: the Wall press's upper-floor support, and a sale keeps
+    its slot tree (#808, `20398c301`,
+    `docs/decisions/20261210-sims-vm-wall-upper-support-and-sell-slot-tree.md`):**
+    - **The Wall press's support query (#802's boundary):**
+      `wall_press_at` and `Lot::wall_press` port steps 4 to 7 of the
+      press (`0x48af6f`): the own tile's inner edge (`0x496cd6`, direction
+      0) and lock (`0x4887a4`, open under the placement bypass). If the
+      own tile fails either, an upstairs build (mode not 1) checks only
+      that tile's support (`Arry 108` bit 0, `0x489260`, the port's
+      `has_upper_support`, at `0x48b1d3`): `Unsupported` without it,
+      `Ignored` with it. Only when the own tile passes does an upstairs
+      build scan the four tiles around the corner (table `0x6e486c`, loop
+      `0x48b055..0x48b140`), any one of which, open and supported, is
+      enough. Without `Arry 108`, `has_upper_support` asks for an indoor
+      ground-floor room below, as the wall drag does. The answer is `Drag`, `Unsupported` (message `0x20` and the
+      tool's limited error sound) or `Ignored` (a silent end). The lot's
+      view rotation and bypass are used; under co-op the bypass is off.
+      Not modeled: step 3's skip with no cursor object (the port always
+      has one), the cursor's `+0xe064` flag, and the messages (no message
+      line). **Still open:** the `sims-game` hook in `press_build`'s Wall
+      branch (Wave 19, written out in the ADR); the Shift+Control press
+      sound, which 1.91 plays (`0x48b1a4`: silent only in mode 1) and
+      `press_build` skips for every demolish mode; and `0x48b717`'s
+      rounding in the view, which differs from the port's lot-point
+      rounding on an exact half-tile tie, for the press and the drag
+      alike.
+    - **`CanDelete` takes the placement bypass's early return
+      (`0x43544c`), replacing #801's kept section:**
+      `Interpreter::delete_check` no longer refuses occupied slots with
+      `move_objects` set; the port's reserved guard still comes first and
+      still refuses. It reaches the Hand Tool's sale, the door and window
+      Control-click sale and the Buy Mode availability queries. The
+      lockstep interpreter never has the bypass, so co-op is unchanged,
+      and `Lot::buy_sell` now masks the flag on an attached lot as
+      `Lot::can_delete` does.
+    - **A Hand Tool sale keeps its slot tree (`0x48ba19` → `0x48bb79`):**
+      `Interpreter::buy_sell` keeps the pickup's children, so with the
+      bypass an occupied object sells with its occupants in their slots,
+      refunding only its own value. Undo puts the object back, charges the
+      price, then undoes each child on its own and ignores the results
+      (`0x48bd95..0x48bda8`): a refused occupant is picked up again and
+      stays off the lot. Redo redoes the children first, skips a missing
+      one, and picks up each one it finds, on the lot or off it. With no
+      Undo object registry (`0x6e57e0`), a child ID now held by another
+      GUID is left alone, Undo makes a missing child again from its GUID
+      and keeps it only at its own ID, and the purge deletes a child only
+      while its ID holds its GUID. When the record's own object is
+      refused, the port returns at once and the Undo rolls back; 1.91
+      still runs the child loop before it reports the failure.
+    - **Left open:** an Undo object registry (to tell a reused ID apart);
+      Move's Undo and Redo, a Buy's Redo and the snap-back, which still
+      restore a slot tree whole or not at all; and the Build tools'
+      bypass (their own `CanDelete` copy, `portal_group_cannot_delete`,
+      and their lock test).
+    - **The portal group's constructor (`0x463050`): a boundary.** It
+      builds the group tile, zeroes the route-cost vector at `+0x1ac` and
+      sets the portal vtable. A trial (not kept) showed that porting it
+      alone opens the catalog door and window purchase, each step of
+      which needs its own check against 1.91 (the wall placement test
+      `0x463314`, the wall styles `0x463159`, the price and refund, Undo
+      and Redo, and the Build list's arming in `sims-game`). The factory
+      still refuses a group's tile, so the Door and Window tools hold only
+      a door or window picked up from a wall.
+    - Additive API (`WallPress`, `wall_press_at`, `Lot::wall_press`);
+      FORMAT 18, `SNAPSHOT_FORMAT` 32, PROTOCOL 12, ALBUM 2,
+      `COOP_SNAPSHOT_VERSION` 3; the ratchet is unchanged (28/28).
+  - **`.antics` v2.34, Phase 1A: behavioral lifts read like plain code
+    (#809, `9902c6a67`,
+    `docs/decisions/20261210-antics-v2-34-behavioral-polish.md`):**
+    - **Behavioral mode, spelling only** (no language or compiler
+      change; each rewrite is kept only where the object builds the same
+      bytes, and every tree keeps its verdict):
+      - headers leave out `format = 0x8002`, `revision = 0`, an `args` or
+        `locals` count the tree's parameters or `let`s give, and
+        `#[slot(N)]` on a `let` the compiler numbers the same. A tree that
+        reads its frame's `param` words keeps its `args`; a local only its
+        pin uses keeps the pin; `state` pins, `#[pad4]`, `kind` and
+        `label` stay. A nonzero revision stays: the VM sums it into the
+        per-type signatures a save keeps (`0x4026ed`,
+        `Program::signature`), and 1.91 resets a type whose signature
+        differs on load (`0x43a516`);
+      - in a value-returning `fn`, a final `return X;` (or every branch
+        of a final chain ending in `else`) is written as a bare tail `X`,
+        except where `X` would read as a statement of its own;
+      - an `else` opening with a one-line exit guard whose `!` covers the
+        whole test, with a non-empty rest, is written `else if`;
+      - an unpinned `let x: i16;` moves onto its first reference when that
+        is a one-line assignment at the top level of a block holding every
+        use, outside `raw { }`, and does not reorder declarations (local
+        numbering follows declaration order).
+    - **New lint `never_loop`** (both modes, byte-checked fix): an
+      unlabelled `while`/`loop` whose body always leaves (ending in
+      `return`, `return error` or an unlabelled `break`, with only
+      top-level guards as other exits, no `continue` and no comments)
+      becomes an `if` or its body.
+      The lifter applies it in both modes, so strict text changes only
+      by it (672 files, each building v60's bytes). Negated comparisons
+      are unchanged (flipped only where the tree's check proves it).
+    - **v61 relift (1,191 objects):** behavioral `format =` 26,169 → 57,
+      `locals =` 25,900 → 7,177, `args =` 26,169 → 9,221, `return
+      true/false;` 43,382 → 30,470, `} else {` then `if !(` 1,082 → 268,
+      `let x = v;` / `let x: T = v;` 3,437 → 7,530; single-shot `while` 2,903 → 271
+      behavioral and 2,306 → 238 strict. 0 verdict changes, raw blocks
+      and statements unchanged (1,343 / 1,476 behavioral, 11,676 / 14,797
+      strict), 0 gated lints. The open pack is 65/65 SHA-identical and
+      passes 156/156. Behavioral lift CPU is about 7% higher.
+    - **Later:** Phase 1B (typed builder arguments) and Phase 2 (explicit
+      context, v3), which also owns the 2,269 order-blocked declarations;
+      `else` guards with compound or non-exit bodies (the 268 left); and
+      single-shot loops holding comments.
 - **Next (in flight, in order of player impact):**
-  - **Closed parity waves (Batches 46–62):**
+  - **Closed parity waves (Batches 46–63):**
     - **1.91 VM→UI parity audit:** **100% complete** across all 79 `cWin*` /
       `cTSWin*` RTTI window classes (#601–#617) and all 16 `cTSOptions`
       controls (#618).
@@ -10344,12 +10583,22 @@ through their public interfaces only; the simulation never depends on it.
       Batch 62).
     - **Batch 62:** the install cache's character splice through
       `Catalog::splice` and the public `catalog_with_character_files`
-      (#801; its `sims-game` callers are optional); `sims-game` Wave 17's
+      (#801; its `sims-game` callers are optional, and #806, Batch 63,
+      wired `load_lot_assets`, leaving the other three callers on the
+      whole build); `sims-game` Wave 17's
       portrait atlas cells, held bones in the window, the wall object sale
       on the release and the Pool, Water and Wall presses' refusals
       (#802); and `.antics` v2.33 (#803): all landed. The legacy
       `sims-sim` is removed (#804), so all ten legacy crates are retired
       and `legacy/crates/` is gone (read them at `legacy-final`).
+    - **Batch 63:** `sims-game` Wave 18's lot-entry splice, the kept
+      identity-scale reset on save-slot load and F9, the map's browse-mode Escape and the
+      picker's press click (#806); `sims-ui`'s stale hover and press
+      sweep, #802's Family Bin resize residual and the personality and
+      Options help balloons (#807); the Wall press's upper-floor support
+      query, the sale's slot tree and `CanDelete` under the placement
+      bypass in `sims-vm` (#808; the `sims-game` hook is Wave 19's); and
+      `.antics` v2.34 Phase 1A (#809): all landed.
   - **Active / queued waves:**
     - **Track 8 — `.antics` Milestone 4, purity pass** (landed, Batch 54,
       #671): the `direct_temp_access` and `raw_stack_obj` lints, the
@@ -10433,18 +10682,23 @@ through their public interfaces only; the simulation never depends on it.
         - #736/#740: a null record 2 (`0x446d6c`; the port returns early
           where 1.91 reads through null), and no install lot reaches the
           star's new branches. Under the bypass flag `0x6e4ad4` (#740),
-          the reserved guard and the occupied delete stay refused, where
-          1.91 would allow them (#801, Batch 62, kept `0x43544c`
-          documented: the Buy tool's `Sell` record must keep its slot
-          tree for Undo and Redo first).
+          the reserved guard stays refused, where 1.91 would allow it.
+          The occupied delete is closed (Batch 63, #808): `CanDelete`
+          takes `0x43544c`'s early return and the Hand Tool's sale keeps
+          its slot tree for Undo and Redo. Still open from #808: an Undo
+          object registry, Move's whole-or-nothing slot-tree restore, and
+          the Build tools' own `CanDelete` copy and lock test under the
+          bypass.
         - #733's hooks with `sims-sim`: the head's measurement by the
           skin's scaled matrix (`0x5904d2` → `0x59638f`; word 42) is
           closed (Batch 60, #756), and so is the body scale as runtime
           state (Batch 61, #792: `World::body_scales`, sampled at the
           person tick `0x45cc8c`, carried by in-process snapshots and
-          co-op, not saved, as in 1.91). Still open: a `sims-game` save
-          slot's restore drops the payload's scales, and the person
-          tick's precision is unmeasured.
+          co-op, not saved, as in 1.91). A `sims-game` save slot's and
+          F9's restore drop the payload's scales on purpose (Batch 63,
+          #806: 1.91's load starts every body node at the identity,
+          `0x5a0646`). Still open: the person tick's precision is
+          unmeasured.
         - #747: an index past every list, and a GUID registered more
           than once. `0x487241`'s door and window offsets are always 0
           (Batch 61, #790, #791), and `sims-game` drops the grab offset on
@@ -10490,8 +10744,10 @@ through their public interfaces only; the simulation never depends on it.
         the numbered entry's place and a download under a released key; a
         folder on both library lists, the equal-rank ties, two downloads
         of one released key stay open (#801 closed `sims-vm`'s
-        adoption of `Catalog::splice`; its `sims-game` callers are an
-        optional hook).
+        adoption of `Catalog::splice`; Batch 63, #806, wired lot entry's
+        `load_lot_assets` through it when the supplied base index is the
+        cache's own, and left the install load, the uncached opens and
+        the shell's faces on the whole build on purpose).
       - `sims-ui`: Batch 60 closed the latched press of the personality
         rows and house labels and language 0x13's list move (#708's, by
         #766), measuring the pet dialog at open (#716's, by #766 with the
@@ -10508,7 +10764,15 @@ through their public interfaces only; the simulation never depends on it.
         (#787). #793 (Batch 61) draws a 45×45 atlas cell 1:1 in the phone
         book (`0x522a5b`) and the family bin's member buttons (`0x5435ab`,
         with the hover cell); `sims-game` passes the cells (Batch 62, #802),
-        leaving the hand cursor over a member (`0x542cbc`).
+        leaving the hand cursor over a member (`0x542cbc`). Batch 63
+        (#807) closed #802's Family Bin resize residual, the personality
+        balloon's picture (portrait atlas cell 0, `0x4e92a8`) and the
+        Options help balloon's wrap and height (the shared `0x50fc30`
+        layout). Still open from #807: four optional `sims-game` hooks
+        (re-hover after a screen switch, the new `clear_hover` methods
+        from the shell's leave, the bar's press cleared when the co-op
+        lobby opens, `FamilyBin::relayout` from `sync_size`), and other
+        controls lighting while a press is held elsewhere.
       - `sims-game`: Batch 60's Wave 13 (#783) closed the ground point's
         tile search (`0x4a955d`, #707), `q`, `s` and `v` (#716; `t`, a
         frame-rate label, is not ported, and signal 0xe4's gate already
@@ -10542,12 +10806,18 @@ through their public interfaces only; the simulation never depends on it.
         or Water press off the inner edge or refused by its build check
         starting a drag (left: the Pool and Water removal checks
         `0x48fe8b`/`0x498127`, so a refused removal press still starts a
-        drag, and the upper floor's support refusals, which need
-        `has_upper_support` exported and `0x496cd6` ported in
-        `sims-vm`). #776 moved the destination picker's clicks to the
-        press; #796 made its Enter and Escape silent. Still open: its
-        release error on a lot the trip cannot visit (#793 found no 1.91
-        source; not traced past message `0x10`). #787:
+        drag, and the upper floor's support refusals: `sims-vm` answers
+        them as `Lot::wall_press` (Batch 63, #808), and the `press_build`
+        hook is Wave 19's, with the Shift+Control press sound `0x48b1a4`
+        and `0x48b717`'s rounding in the view). #776 moved the destination
+        picker's clicks to the press; #796 made its Enter and Escape
+        silent; #806 (Batch 63) clicks at the press on every lot and made
+        the map's browse-mode Escape do nothing. #806 traced the release
+        past message `0x10`: a residential main-map lot opens UIText
+        `STR# 260`'s message box over the open picker (the kind 13
+        picker's lots 90 to 92 open it with strings not yet read). Still
+        open: that message box, for which the port keeps an error sound
+        and needs the picker's draw and input order changed. #787:
         the co-op build ID does not cover `sims-game`, so builds from
         either side of its zoom-global change can join with different
         worlds (a `sims-net` fix), and the queue tooltips are kept but not
@@ -11027,6 +11297,12 @@ through their public interfaces only; the simulation never depends on it.
       tree ever has more than one anchor.
   - **Legacy mining backlog:** see
     `docs/legacy-mining-audit.md#porting-backlog`.
+    - Batch 63: #808 closed item 15's occupied door slot under the
+      placement bypass (`0x43544c`; the audit's row still cites #801's
+      kept section until its next refresh) and records the portal
+      group's constructor (`0x463050`) as a boundary: porting it alone
+      opens the catalog door and window purchase, so item 15's catalog
+      group arming stays open until that path is checked against 1.91.
     - Closed in Batch 62: item 16's `sims-vm` splice hook (#801) and the
       `sims-game` hooks of items 5 and 15 (#802). The legacy `sims-sim` is
       removed (#804), the last of the ten legacy crates; every one is
