@@ -56,8 +56,8 @@ pub(crate) use types::{
     ActiveBuyCursor, DeferredOfflineSync, HistoryKind, NeighborhoodOrigin, Rollback,
 };
 pub use types::{
-    AnswerError, Asking, AskingSpecialPanel, Cancelled, EventIconTrigger, Finished, Frames,
-    Handoff, Highlight, LoadReport, Lot, Menu, OrderError, PeopleRefresh, PreloadedBoot,
+    AnswerError, Asking, AskingSpecialPanel, Cancelled, EventIconTrigger, Finished, FloorClick,
+    Frames, Handoff, Highlight, LoadReport, Lot, Menu, OrderError, PeopleRefresh, PreloadedBoot,
     PreloadedPeople, SHOW_SITUATION_INFO_TREE, SpecialPanelAnswerError, StepError,
     load_ordered_wardrobe,
 };
