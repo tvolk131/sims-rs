@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Simulator global 2, the camera zoom ([`Lot::set_zoom_global`]).
+const ZOOM_GLOBAL: usize = 2;
+
 impl Lot {
     /// Replace the pending answers with an explicit replay, one entry
     /// per dialog shown, including one-button notices. Supply the bitmap
@@ -372,6 +375,36 @@ impl Lot {
             && let Some(slot) = asking.world.globals.get_mut(32)
         {
             *slot = value;
+        }
+    }
+
+    /// Sets simulator global 2, the camera zoom (1 far, 2 medium, 3 near),
+    /// as the simulator's signal listener does for signal 0xf9
+    /// (`0x46d2c2`, case `0x46d2e9`: the value is stored in `[sim+0x14]`,
+    /// the third word of the globals at `+0x10`, unchecked). The zoom
+    /// setter `0x4a7b92` sends that signal (`0x4a7db0`) whenever the zoom
+    /// changes, and the house load's camera setup forces it once per load
+    /// (`0x4a8610`). Shipped scripts read global 2.
+    ///
+    /// The same global is written in the worlds kept for a shown dialog
+    /// ([`Lot::asking`]) and a special panel ([`Lot::asking_special_panel`]),
+    /// so a tree resumed or drawn from them sees it, as
+    /// [`Lot::set_free_will`] and [`Lot::set_edit_budget`] do. Like the
+    /// listener, it writes whatever value it is given, at any time. The
+    /// globals are already saved, so the save format does not change.
+    pub fn set_zoom_global(&mut self, zoom: i16) {
+        if let Some(slot) = self.world.globals.get_mut(ZOOM_GLOBAL) {
+            *slot = zoom;
+        }
+        if let Some(asking) = &mut self.asking
+            && let Some(slot) = asking.world.globals.get_mut(ZOOM_GLOBAL)
+        {
+            *slot = zoom;
+        }
+        if let Some(asking) = &mut self.asking_special_panel
+            && let Some(slot) = asking.world.globals.get_mut(ZOOM_GLOBAL)
+        {
+            *slot = zoom;
         }
     }
 

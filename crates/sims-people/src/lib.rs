@@ -21,6 +21,7 @@ pub mod attach;
 pub use sims_content::assets;
 pub mod bob;
 pub mod caf_preview;
+pub mod full_body;
 pub mod house;
 pub mod lot;
 pub mod math;
