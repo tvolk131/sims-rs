@@ -41,6 +41,7 @@ mod text_field_sounds;
 mod tutorial_and_portraits;
 mod ui_sounds;
 mod wall_sale;
+mod wall_snap;
 mod zoom_global;
 
 fn find_two_pickable_objects(game: &mut Game) -> ((u16, [i32; 2]), (u16, [i32; 2])) {

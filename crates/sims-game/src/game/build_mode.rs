@@ -18,6 +18,11 @@ fn inner_tile(world: &sims_sim::World, [x, y, _]: [i32; 3]) -> bool {
     (1..last).contains(&(x >> 4)) && (1..last).contains(&(y >> 4))
 }
 
+/// The note when co-op refuses an object from a Build Mode list
+/// ([`Game::select_build_item`]).
+pub(super) const COOP_BUILD_LIST_REFUSED: &str =
+    "Co-op cannot place objects from the Build Mode lists yet.";
+
 impl Game {
     /// Build Mode with the Door Tool or the Window Tool chosen (`0x4cea33`:
     /// the control panel is in Build Mode and its tool, the button index
@@ -612,6 +617,19 @@ impl Game {
             BuildItemId::Floor(_) => {
                 self.close_wall_cursor();
             }
+            // Co-op buys a new object with `BuyBuildEdit::BuyObject`, which
+            // every peer refuses unless its issuer is in Buy Mode (Protocol
+            // 12). A Build list object (a door, a window, stairs) is never
+            // in the Buy catalog, so co-op refuses it here, as an object
+            // the household cannot afford, rather than show a preview no
+            // peer would place.
+            BuildItemId::Object(_) if self.coop.is_active() => {
+                self.close_wall_cursor();
+                self.play_limited(Tool::Move, Limited::Error);
+                self.buy_selected = None;
+                self.hud.build_state.selected = None;
+                self.note = Some(COOP_BUILD_LIST_REFUSED.into());
+            }
             BuildItemId::Object(guid) => {
                 self.close_wall_cursor();
                 let price = self
@@ -702,6 +720,22 @@ impl Game {
             (false, true) => WallpaperDragMode::Strip,
             (true, false) => WallpaperDragMode::RoomFillApply,
             (true, true) => WallpaperDragMode::RoomFillStrip,
+        }
+    }
+
+    /// The rotation the Wall tool rounds its corner in (`0x48b717`): the
+    /// view the player sees, since 1.91 rounds the cursor in view space
+    /// before it turns the corner back to the lot. Offline that is the
+    /// lot's view rotation, which follows the camera
+    /// ([`Game::sync_view`]). In co-op the lot's rotation is not synced
+    /// (its peers plan wall edits in rotation 0), so the camera's own is
+    /// used. The corner it gives is a lot corner either way, the same on
+    /// every peer, so only the rounding of a half-tile tie depends on it.
+    pub(super) fn wall_snap_rotation(&self) -> u8 {
+        if self.coop.is_active() {
+            self.view.camera.rotation
+        } else {
+            self.lot.view_rotation()
         }
     }
 
@@ -963,7 +997,8 @@ impl Game {
                     self.terrain_hover_overlay = None;
                     self.water_hover_overlay = None;
                     let fine = self.unproject_build_fine(point);
-                    let corner = sims_vm::snap_wall_corner(fine, active);
+                    let corner =
+                        sims_vm::snap_wall_corner_turned(fine, active, self.wall_snap_rotation());
                     *end_corner = corner;
                     *mode = self.current_wall_drag_mode();
                     if !self.coop.is_active()
@@ -1198,7 +1233,8 @@ impl Game {
         match tool {
             Some(BuildTool::Wall) => {
                 let fine = self.unproject_build_fine(point);
-                let corner = sims_vm::snap_wall_corner(fine, active);
+                let corner =
+                    sims_vm::snap_wall_corner_turned(fine, active, self.wall_snap_rotation());
                 let mode = self.current_wall_drag_mode().cursor_mode();
                 if !self.coop.is_active()
                     && let Some(mut cur) = self.wall_cursor.take()
@@ -1392,7 +1428,8 @@ impl Game {
                     self.keep_sounds(sounds);
                     return Outcome::redraw();
                 }
-                let corner = sims_vm::snap_wall_corner(fine, active);
+                let corner =
+                    sims_vm::snap_wall_corner_turned(fine, active, self.wall_snap_rotation());
                 let style = WallStyle::from_style_id(self.hud.build_state.last_wall_style)
                     .unwrap_or(WallStyle::Standard);
                 let mode = self.current_wall_drag_mode();

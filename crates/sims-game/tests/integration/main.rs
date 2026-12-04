@@ -6,6 +6,7 @@
 
 mod bobs_and_pets;
 mod budget;
+mod build_list_doors_windows;
 mod cheats_cache_and_open_pack;
 mod common;
 mod coop_hardening;
