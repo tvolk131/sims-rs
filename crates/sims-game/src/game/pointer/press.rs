@@ -119,6 +119,11 @@ impl Game {
         if let Some(picker) = &mut self.destination_picker {
             self.pointer = Some(point);
             let changed = picker.press(self.view.size, point, self.clock_us);
+            if let Some(name) = picker.take_press_sound() {
+                self.hud.play(name);
+                let sounds = self.hud.take_sounds();
+                self.keep_sounds(sounds);
+            }
             return Outcome {
                 redraw: changed,
                 ..Outcome::default()

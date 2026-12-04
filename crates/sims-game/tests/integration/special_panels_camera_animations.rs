@@ -177,8 +177,26 @@ fn goth_magic_hole_opens_kind13_picker_in_game_and_answers_cleanly() {
         .hit_point_for_lot([800, 600], 93)
         .expect("clickable screen point on Magic Town lot 93");
     let _ = game.hover(lot_93_pt);
+    // The picker is the Magic Town map screen: its lot clicks
+    // `UI_Nhood_click` at the press, and the release plays no UI click.
+    let ui_clicks = |game: &mut Game| -> Vec<String> {
+        game.take_sounds()
+            .into_iter()
+            .filter_map(|s| match s {
+                sims_vm::SoundEvent::Play { name, .. }
+                    if name == "UI_Nhood_click" || name == "UI_click" || name == "UI_error" =>
+                {
+                    Some(name)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let _ = game.take_sounds();
     let _ = game.press(lot_93_pt);
+    assert_eq!(ui_clicks(&mut game), ["UI_Nhood_click"]);
     let out = game.release(lot_93_pt);
+    assert!(ui_clicks(&mut game).is_empty(), "the release is silent");
     assert!(out.redraw);
     assert!(game.stopped().is_none());
     assert!(game.asking_special_panel().is_none());

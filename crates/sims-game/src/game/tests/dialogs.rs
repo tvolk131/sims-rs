@@ -1261,3 +1261,65 @@ fn restoring_stops_each_object_of_the_lot_left_as_the_lot_clear_does() {
         .collect();
     assert_eq!(stops, ids);
 }
+
+/// `0x436b1e`, `0x436bc7`, `0x436caf..0x436cbd`: the simulation dialog's
+/// builder binds Space to its first button unless it gave it a second
+/// (kinds 1 and 2). The key map is read only while the dialog has the
+/// focus (`0x524968`), so a field that asks for text takes the Space. A
+/// UI dialog (`0x5e5b3b`) binds no Space, and a non-modal dialog takes
+/// no keys but its field's.
+#[test]
+fn space_presses_the_only_button_of_a_simulation_dialog() {
+    use crate::hud::DialogKey;
+    use sims_ui::command::Command;
+    use sims_ui::dialog::Message;
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open");
+    game.resize([800, 600]);
+    let caller = game.lot.world().people[0];
+    let show = |game: &mut Game, mut message: Message, kind: u8, modal: bool| {
+        message.caller = caller;
+        message.presentation.modal = modal;
+        let flags = if modal { 0 } else { 0x80 };
+        game.hud
+            .show_message(message, (caller, [0, 0, 2, 0, 0, kind, 0, flags]));
+    };
+    let space = |game: &mut Game| game.hud.confirm_key(DialogKey::Char(' '));
+    let first = Some(Command::AnswerDialog { caller, button: 0 });
+
+    // Kind 0 (and 4): one button, which Space presses.
+    show(&mut game, Message::notice("", "One", "OK"), 0, true);
+    assert_eq!(space(&mut game), first);
+
+    // Kinds 1 and 2: Space is not bound; Enter still presses the first.
+    for (kind, buttons) in [(1, vec!["Yes", "No"]), (2, vec!["Yes", "No", "Cancel"])] {
+        let buttons = buttons.into_iter().map(str::to_owned).collect();
+        show(&mut game, Message::confirm("", "Two", buttons), kind, true);
+        assert_eq!(space(&mut game), None, "kind {kind}");
+        assert_eq!(game.hud.confirm_key(DialogKey::Enter), first, "kind {kind}");
+    }
+
+    // Kind 3: one button, but the field has the focus and takes the Space.
+    let mut asks = Message::notice("", "Name?", "OK");
+    asks.entry = Some(String::new());
+    show(&mut game, asks, 3, true);
+    assert_eq!(space(&mut game), None);
+    assert!(game.type_dialog_char(' '), "typed into the field");
+    assert_eq!(
+        game.hud.active_message().and_then(|m| m.entry.as_deref()),
+        Some(" ")
+    );
+
+    // A UI dialog in front binds no Space.
+    show(&mut game, Message::notice("", "One", "OK"), 0, true);
+    game.show_notice("Notice", "In front");
+    assert_eq!(space(&mut game), None);
+    let _ = game.dialog_submit();
+    assert!(!game.hud.has_ui_dialog());
+    assert_eq!(space(&mut game), first, "the dialog it covered");
+
+    // A non-modal dialog takes no key but its field's.
+    show(&mut game, Message::notice("", "One", "OK"), 0, false);
+    assert_eq!(space(&mut game), None);
+}

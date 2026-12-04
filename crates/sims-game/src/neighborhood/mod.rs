@@ -858,6 +858,7 @@ mod photo_album;
 mod pointer;
 mod rezone_and_import;
 mod shell_state;
+mod thumbnail_resample;
 mod travel_shell;
 pub mod ui_sounds;
 
@@ -1916,23 +1917,35 @@ fn capture_lot_thumbnail(
     CustomThumb { normal, roofs_off }
 }
 
+/// The canvas resized into the `tw`×`th` map cell by
+/// [`thumbnail_resample::resize_into_cell`] (1.91's 0x4ba79c at the
+/// cell's per-axis scales): the canvas is packed 5-6-5 (0x4bb479) and its
+/// empty pixels take [`COLOR_KEY_565`], the picture's keyed background
+/// (`0x4b3065..0x4b3075`), so they add nothing to the filter and a cell
+/// pixel drawn from too little of the lot is left as the key.
 fn downsample_canvas_to_565(canvas: &Canvas, tw: usize, th: usize) -> Surface565 {
+    let words: Vec<u16> = canvas
+        .color
+        .iter()
+        .zip(&canvas.depth)
+        .map(|(&colour, &depth)| {
+            if depth == sims_render::EMPTY_DEPTH {
+                COLOR_KEY_565
+            } else {
+                pack_565(sims_render::unpack_rgb(colour))
+            }
+        })
+        .collect();
     let mut surf = Surface565::filled(tw, th, COLOR_KEY_565);
-    if canvas.width == 0 || canvas.height == 0 {
+    if (surf.width, surf.height) != (tw, th) {
         return surf;
     }
-    for y in 0..th {
-        let sy = (y * canvas.height / th).min(canvas.height - 1);
-        for x in 0..tw {
-            let sx = (x * canvas.width / tw).min(canvas.width - 1);
-            let idx = sy * canvas.width + sx;
-            if canvas.depth[idx] == sims_render::EMPTY_DEPTH {
-                continue;
-            }
-            let px = pack_565(sims_render::unpack_rgb(canvas.color[idx]));
-            surf.pixels[y * tw + x] = if px == COLOR_KEY_565 { px ^ 1 } else { px };
-        }
-    }
+    surf.pixels = thumbnail_resample::resize_into_cell(
+        &words,
+        [canvas.width, canvas.height],
+        COLOR_KEY_565,
+        [tw, th],
+    );
     surf
 }
 

@@ -9,6 +9,7 @@
 //! placeholder `ShopPickerDialog` list.
 
 use crate::game::SpecialLotEntry;
+use crate::neighborhood::ui_sounds;
 use sims_content::Install;
 use sims_content::ui_graphics::{US_ENGLISH, UiGraphics};
 use sims_render::Canvas;
@@ -89,8 +90,8 @@ pub enum DestinationPickerAction {
     /// residential house) and should receive error feedback while staying on
     /// the map.
     InvalidLot,
-    /// A completed interactive control action (e.g. toggling a filter chip)
-    /// that should play a confirmation click and redraw.
+    /// A completed interactive control action (e.g. toggling a filter chip),
+    /// which clicked at the press; redraw.
     Clicked,
     /// Visual-only update (e.g. aborted release off a control/lot) that should
     /// redraw silently without playing a confirmation click.
@@ -186,6 +187,8 @@ pub struct DestinationMapPicker {
     pointer: Option<[i32; 2]>,
     back_hovered: bool,
     back_pressed: bool,
+    /// What the last press played ([`DestinationMapPicker::take_press_sound`]).
+    press_sound: Option<&'static str>,
     simoleons: i32,
 }
 
@@ -302,6 +305,7 @@ impl DestinationMapPicker {
             pointer: None,
             back_hovered: false,
             back_pressed: false,
+            press_sound: None,
             simoleons,
         })
     }
@@ -453,7 +457,7 @@ impl DestinationMapPicker {
             let prev = self.travel_chrome.hovered();
             self.travel_chrome.pointer_move(point[0], point[1], &layout);
             changed |= self.travel_chrome.hovered() != prev;
-            layout.blocks_map(point[0], point[1])
+            swallows_map(&layout, point)
         } else {
             let (bar_rect, back_rect) = old_town_bar_layout(viewport);
             let next_back = back_rect.contains(point[0], point[1]);
@@ -498,14 +502,29 @@ impl DestinationMapPicker {
         changed
     }
 
+    /// The sound the last [`press`](Self::press) played, taken once. 1.91's
+    /// lot pickers are the destination map screens themselves (Downtown
+    /// `0x549dae`, Old Town `0x556721`, Magic Town `0x551285`, Studio Town
+    /// `0x5644b5`, Vacation `0x5686e9`), whose entry makes `UI_Nhood_click`
+    /// the buttons' click (`0x54a237`, `0x5569a2`, `0x55170b`, `0x564a0d`,
+    /// `0x568b87`). So a bar button or the return button plays it at the
+    /// press, or `UI_error` when disabled (mask 9, `0x5e4478`), and its
+    /// release is silent. A picker's lots are in lot mode 2, mask 1
+    /// (`0x54f17c..0x54f188`): a lot clicks at the press, with no rollover.
+    pub fn take_press_sound(&mut self) -> Option<&'static str> {
+        self.press_sound.take()
+    }
+
     /// Handles a left mouse press on the destination map. Returns `true` if the
     /// rendered frame changed.
     pub fn press(&mut self, size: [i32; 2], point: [i32; 2], clock_us: u64) -> bool {
         self.last_clock_us = clock_us;
         self.pointer = Some(point);
+        self.press_sound = None;
         let viewport = [size[0].max(1) as u32, size[1].max(1) as u32];
         if let Some(state) = &self.travel_state {
             let layout = TravelLayout::compute(viewport[0], viewport[1], state);
+            self.press_sound = ui_sounds::travel_press(layout.hit(point[0], point[1]));
             // A trip picker's bar has no press-triggered control live (only
             // Return is enabled in Visit mode), so a press only captures.
             if self
@@ -516,7 +535,7 @@ impl DestinationMapPicker {
                 self.pressed_lot_id = None;
                 return true;
             }
-            if layout.blocks_map(point[0], point[1]) {
+            if swallows_map(&layout, point) {
                 self.pressed_lot_id = None;
                 return false;
             }
@@ -526,6 +545,7 @@ impl DestinationMapPicker {
                 self.back_pressed = true;
                 self.back_hovered = true;
                 self.pressed_lot_id = None;
+                self.press_sound = Some(ui_sounds::NHOOD_CLICK);
                 return true;
             }
             self.back_pressed = false;
@@ -538,6 +558,11 @@ impl DestinationMapPicker {
         let raw_hit = self.hit_test_lot(viewport, point, clock_us);
         self.pressed_lot_id = raw_hit;
         let visitable_hit = raw_hit.filter(|id| self.visitable_lots.contains(id));
+        // A lot the trip cannot go to errs at the release, as before; whether
+        // 1.91 disables it (a silent press) was not read.
+        if visitable_hit.is_some() {
+            self.press_sound = Some(ui_sounds::NHOOD_CLICK);
+        }
         if visitable_hit != self.hovered_lot_id {
             let prev = self.hovered_lot_id;
             self.hovered_lot_id = visitable_hit;
@@ -574,7 +599,7 @@ impl DestinationMapPicker {
                     _ => Some(DestinationPickerAction::Redraw),
                 };
             }
-            if layout.blocks_map(point[0], point[1]) {
+            if swallows_map(&layout, point) {
                 let had_lot = self.pressed_lot_id.take().is_some();
                 return (had_chrome_press || had_lot).then_some(DestinationPickerAction::Redraw);
             }
@@ -1035,12 +1060,23 @@ impl DestinationMapPicker {
 
     fn over_chrome(&self, viewport: [u32; 2], point: [i32; 2]) -> bool {
         if let Some(state) = &self.travel_state {
-            TravelLayout::compute(viewport[0], viewport[1], state).blocks_map(point[0], point[1])
+            swallows_map(
+                &TravelLayout::compute(viewport[0], viewport[1], state),
+                point,
+            )
         } else {
             let (bar_rect, _) = old_town_bar_layout(viewport);
             bar_rect.contains(point[0], point[1])
         }
     }
+}
+
+/// Whether `point` is on the bar's chrome or any of its controls, enabled
+/// or not. A control can reach into the map hole (Magic Town's filters by
+/// their bottom edge), and a press there is the control's: a disabled one
+/// errs (mask 9) and never reaches the lot under it.
+fn swallows_map(layout: &TravelLayout, point: [i32; 2]) -> bool {
+    layout.blocks_map(point[0], point[1]) || layout.hit(point[0], point[1]).is_some()
 }
 
 fn old_town_bar_layout(viewport: [u32; 2]) -> (Rect, Rect) {
@@ -1206,5 +1242,80 @@ mod tests {
                 Some(DestinationPickerAction::SelectLot(*lot_id))
             );
         }
+    }
+
+    #[test]
+    fn a_picker_clicks_at_the_press_and_its_release_is_silent() {
+        // 1.91's lot pickers are the map screens, so their return button and
+        // their lots click `UI_Nhood_click` at the press (`0x5569a2`, lot
+        // mode 2 mask 1 at `0x54f188`).
+        let empty = Install {
+            root: PathBuf::from("/nonexistent-sims-install-for-test"),
+            layout: sims_content::Layout::Cd,
+            expansions: sims_content::Expansions(0),
+        };
+        let mut picker = DestinationMapPicker::open(
+            &empty,
+            1,
+            SpecialPanelRequest::OldTownLotPicker { unleashed: false },
+            vec![SpecialLotEntry {
+                lot_id: 58,
+                name: "Old Town Square".into(),
+                address: None,
+                description: "Community lot".into(),
+                zoning: 2,
+            }],
+            1000,
+            0,
+            0,
+        )
+        .expect("fallback picker");
+        let lot = picker.hit_point_for_lot([800, 600], 58).expect("lot chip");
+        assert!(picker.press([800, 600], lot, 0));
+        assert_eq!(picker.take_press_sound(), Some(ui_sounds::NHOOD_CLICK));
+        assert_eq!(picker.take_press_sound(), None, "taken once");
+        assert_eq!(
+            picker.release([800, 600], lot, 0),
+            Some(DestinationPickerAction::SelectLot(58))
+        );
+        assert_eq!(picker.take_press_sound(), None, "the release plays nothing");
+
+        let cancel = picker
+            .cancel_button_rect([800, 600])
+            .expect("return button");
+        let pt = [cancel.x + cancel.width / 2, cancel.y + cancel.height / 2];
+        assert!(picker.press([800, 600], pt, 0));
+        assert_eq!(picker.take_press_sound(), Some(ui_sounds::NHOOD_CLICK));
+        // Pressed and dragged off, the button still clicked at the press.
+        assert_ne!(
+            picker.release([800, 600], [pt[0], 599], 0),
+            Some(DestinationPickerAction::Cancel)
+        );
+
+        // A press on nothing is silent.
+        let _ = picker.press([800, 600], [400, 599], 0);
+        assert_eq!(picker.take_press_sound(), None);
+    }
+
+    #[test]
+    fn a_control_reaching_into_the_map_hole_takes_the_press() {
+        // Magic Town's filters reach into the map hole by their bottom edge;
+        // a press there, on a disabled filter too, is the filter's.
+        let state = TravelState {
+            destination: Destination::MagicTown,
+            mode: TravelBarMode::Visit,
+            unavailable_filters: vec![LotFilter::Lodging, LotFilter::Food, LotFilter::Shopping],
+            ..TravelState::default()
+        };
+        let layout = TravelLayout::compute(800, 600, &state);
+        let overlap = layout.controls.iter().find_map(|c| {
+            let r = c.rect;
+            (r.y..r.y + r.height)
+                .flat_map(|y| (r.x..r.x + r.width).map(move |x| [x, y]))
+                .find(|&[x, y]| !layout.blocks_map(x, y))
+        });
+        let point = overlap.expect("a control reaches into the map hole");
+        assert!(layout.hit(point[0], point[1]).is_some());
+        assert!(swallows_map(&layout, point));
     }
 }

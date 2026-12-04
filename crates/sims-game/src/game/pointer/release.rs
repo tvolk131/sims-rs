@@ -132,31 +132,35 @@ impl Game {
                 .destination_picker
                 .as_mut()
                 .and_then(|picker| picker.release(self.view.size, point, self.clock_us));
+            // The lot or button clicked at the press
+            // ([`DestinationMapPicker::take_press_sound`]); the release only
+            // errs when the answer is refused or the lot cannot be visited.
             return match action {
                 Some(DestinationPickerAction::SelectLot(lot_id)) => {
-                    if self.answer_special_panel(SpecialPanelResponse::Lot(Some(lot_id as i16))) {
-                        self.hud.play(crate::hud::CLICK);
-                    } else {
+                    if !self.answer_special_panel(SpecialPanelResponse::Lot(Some(lot_id as i16))) {
                         self.hud.play(crate::hud::ERROR);
                     }
                     let sounds = self.hud.take_sounds();
                     self.keep_sounds(sounds);
                     Outcome::redraw()
                 }
-                Some(DestinationPickerAction::Cancel) => self.destination_picker_escape(),
+                Some(DestinationPickerAction::Cancel) => {
+                    if !self.answer_special_panel(SpecialPanelResponse::Lot(None)) {
+                        self.hud.play(crate::hud::ERROR);
+                    }
+                    let sounds = self.hud.take_sounds();
+                    self.keep_sounds(sounds);
+                    Outcome::redraw()
+                }
                 Some(DestinationPickerAction::InvalidLot) => {
                     self.hud.play(crate::hud::ERROR);
                     let sounds = self.hud.take_sounds();
                     self.keep_sounds(sounds);
                     Outcome::redraw()
                 }
-                Some(DestinationPickerAction::Clicked) => {
-                    self.hud.play(crate::hud::CLICK);
-                    let sounds = self.hud.take_sounds();
-                    self.keep_sounds(sounds);
+                Some(DestinationPickerAction::Clicked | DestinationPickerAction::Redraw) | None => {
                     Outcome::redraw()
                 }
-                Some(DestinationPickerAction::Redraw) | None => Outcome::redraw(),
             };
         }
         let released_slider = self.hud.release_slider(Some(point));
