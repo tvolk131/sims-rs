@@ -12,7 +12,7 @@
 //!   or `{RLEBMP,...}`, with an optional fourth field naming a language.
 //!
 //! The old prototype read the same grammar
-//! (legacy/crates/sims-content/src/dialog/ui_bitmaps.rs).
+//! (legacy-final:crates/sims-content/src/dialog/ui_bitmaps.rs).
 
 use crate::{Error, Result};
 use std::collections::BTreeMap;

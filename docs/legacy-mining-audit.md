@@ -34,7 +34,8 @@ sims-sim item 9, and the 167 ms residual of sims-app item 1. The review found tw
 of behaviour that the audit had marked ported but that no live crate models: sims-content
 items 14 and 15. The audit's address check proved that each address is cited somewhere,
 not that every quirk at it was ported. `sims-content` therefore stays until items 14 and 15
-are settled and every address in its rescan list (§3) has been checked.
+are settled and every address in its rescan list (§3) has been checked (done by #769;
+see the removal note below).
 
 **`sims-app` removed December 4, 2026** (its last revision before removal was `d0e70592c`,
 byte-identical to `legacy-final`). #772 closed items 3 and 4 as specification and accounted
@@ -45,6 +46,22 @@ address still to mine, the font's line count `0x60b793`, and fixed the stale ico
 ([ADR](decisions/20261204-sims-ui-portrait-atlas-cell-and-font-line-count.md)). Its section
 below is kept as written, apart from its status and its address row; read its paths with
 `git show legacy-final:crates/sims-app/<path>`.
+
+**`sims-content` removed December 4, 2026** (its last revision before removal was
+`0a81a8cc9`, byte-identical to `legacy-final`). #769 closed items 14 and 15 and checked all
+34 addresses of the rescan, porting or recording each with its owner
+([ADR](decisions/20261204-legacy-sims-content-resampler-portrait-and-rescan-audit.md)).
+#775 did the two `sims-ui` portrait follow-ups and corrected #769's strip count: every
+installed person's strip is 105×41, 422 in all, so the stretch changes no installed
+portrait ([ADR](decisions/20261204-sims-ui-portrait-atlas-cell-and-font-line-count.md)).
+#776 ported `0x4ba79c`, shared slots and key included, into `sims-game`'s house-thumbnail
+resize ([ADR](decisions/20261204-sims-game-wave12-zoom-global-space-dialog-thumb-resample.md)).
+#781 (still open at removal) found that `0x593775` finishes the web export's full-body
+still, not the live Create-a-Family preview, and ports its last stage into `sims-people`.
+It needs nothing from this crate: it builds on the live `hermite_resample` that #769
+ported. Its export renderer and caller stay open as live work. Its section
+below is kept as written, apart from the status of its items and the rescan; read its
+paths with `git show legacy-final:crates/sims-content/<path>`.
 
 ## Method
 
@@ -88,7 +105,7 @@ knowledge.
 | sims-runtime | 129k | **removed** | 0 | [sims-runtime](#sims-runtime--removed) |
 | sims-render | 55k | **removed** | 0 | [sims-render](#sims-render--removed) |
 | sims-app | 88k | **removed** | 0 | [sims-app](#sims-app--removed) |
-| sims-content | 98k | stays | 15 (13 ported or closed; open: 14, 15, plus the address rescan) | [sims-content](#sims-content--stays) |
+| sims-content | 98k | **removed** | 0 | [sims-content](#sims-content--removed) |
 | sims-vm | 100k | stays | 2 (6 ported) | [sims-vm](#sims-vm--stays) |
 | sims-sim | 187k | stays | 20 entries: 1 open (4: done in `sims-vm`, caller open); 19 ported, closed or verified, some with residuals | [sims-sim](#sims-sim--stays) |
 
@@ -126,7 +143,7 @@ cited reason.
 4. ~~Kit-package collection: offers, package attributes, and the contents GUIDs.~~ Closed as specification by #772 (§2): the offers (TTAB 129), attributes, collection routines and all twelve GUIDs are verified against the installed content. The token predicate `0x4eb072` and command case 98 of `0x4f8815` are recorded there (§4, items 5 and 6) for `sims-ui`/`sims-vm` and `sims-game`.
 5. ~~Downgrade or port the two remaining PORT verdicts: `owned_worker.rs` and `bin/inspector.rs`.~~ Settled by #754 ([ADR](decisions/20261203-sims-app-port-verdicts-tutorial-marker-and-anchored-dialogs.md)): both are SUPERSEDED in `docs/salvage-audit.md`, `owned_worker.rs` by `Game::advance`, `LotCache` and `autosave_worker`, and `bin/inspector.rs` by `sims-cli`, `sims-antics` and the viewers.
 
-**sims-content**
+**sims-content** (removed; all fifteen items done)
 1. ~~Buy eligibility from the real TTAB (`0x457cb0`).~~ Ported to `crates/sims-content/src/buy_catalog.rs` ([ADR](decisions/20261124-buy-catalog-famh-move-in-fuzzer-and-skn.md)).
 2. ~~Catalog-name fallback (`0x457d3b`, `*` + OBJD label).~~ Ported there too; the legacy CATS order and language fallback were wrong.
 3. ~~Buy category labels (STR# 150, 200–207 and 210; catalog-6 remap; column order).~~ Ported there too.
@@ -140,8 +157,8 @@ cited reason.
 11. ~~Skinning FPU control word (note).~~ Closed by #753 ([ADR](decisions/20261203-sims-people-rel-portrait-fpu-and-render-zoom.md)): no `fldcw` sits in the skinning code; the game installs `0x007f` (`0x4fad5c`) and keeps it, so skinning is plain `f32`. The legacy `0x037f` is not what 1.91 runs.
 12. ~~Resize deletion condition (`0x442866`, note).~~ Closed by #756 ([ADR](decisions/20261203-sims-vm-resize-frame-strings-and-body-scale.md)): `resize_deletes` and `Interpreter::resize_walk` (`crates/sims-vm/src/load.rs`). Occupied and growing resizes are still refused, not performed.
 13. ~~Re-express the `tests/frame_strings.rs` test.~~ Closed by #756: `crates/sims-vm/tests/interpreter/frame_strings.rs`. It corrects the legacy rule: Run Tree By Name from a semi-global or global tree reads the code owner's semi-global file, not its private file.
-14. `0x4ba79c` image resampler: one slot spacing for both axes (`0x4baa6a..0x4baa7b`, `0x4baad4`, `0x4bafa6..0x4bafc4`). No live resampler models it. See §3 item 14.
-15. `0x4e7082` portrait-stub atlas (`0x4e719f`, `0x4e7228`, `0x6f2650`), and the uncited portrait and `ui_bitmaps` addresses (`0x4b7cf4`, `0x4b7d93`, `0x4e83b8`, `0x4368fc`, `0x436930`). See §3 item 15.
+14. ~~`0x4ba79c` image resampler: one slot spacing for both axes (`0x4baa6a..0x4baa7b`, `0x4baad4`, `0x4bafa6..0x4bafc4`).~~ Closed by #769 ([ADR](decisions/20261204-legacy-sims-content-resampler-portrait-and-rescan-audit.md) §1): ported to the object-picture and portrait resamplers, after a reachability check of every caller; #776 ported it into `sims-game`'s house-thumbnail resize, and #781 (open at removal) places `0x593775` (the web export's full-body still, not the live preview). See §3 item 14.
+15. ~~`0x4e7082` portrait-stub atlas (`0x4e719f`, `0x4e7228`, `0x6f2650`), and the uncited portrait and `ui_bitmaps` addresses (`0x4b7cf4`, `0x4b7d93`, `0x4e83b8`, `0x4368fc`, `0x436930`).~~ Closed by #769 (§2), which read all eight in the image, and #775, which stretches the face in `Faces::portrait` and shows the atlas's first cell as a person's dialog icon. See §3 item 15.
 
 **sims-vm**
 1. ~~Community-lot RNG reseed on load (`0x46d09c..0x46d0e8`), with timer readings recorded as seeded inputs.~~ Ported: `sims_vm::boot::read_simulator`, `World::seed_from_host_clock`.
@@ -598,7 +615,7 @@ Everything else is one of:
 ### 3. Still to mine (backlog)
 
 1. **Tutorial highlight marker (0x5de13f).** *Closed*: ported by #516 ([ADR](decisions/20261127-ui-hud-parity-polish.md), Decision 4) and re-read by #754 ([ADR](decisions/20261203-sims-app-port-verdicts-tutorial-marker-and-anchored-dialogs.md)). The 167 ms cell (`0x5e9aef`) was closed by #757 ([ADR](decisions/20261203-sims-ui-overhead-sound-kind-tutorial-167ms-anchored-layout.md)). The kept phase of a moved, visible marker (`0x5e9a83`) was closed by #774 ([ADR](decisions/20261204-sims-game-wave11-host-caller-hooks.md)).
-   - **Sprite:** `CPanel/TutHigh.bmp`, a 150×50 atlas holding three 50×50 frames with a magenta key. The sprite loader is in `legacy/crates/sims-content/src/dialog.rs:11-36`.
+   - **Sprite:** `CPanel/TutHigh.bmp`, a 150×50 atlas holding three 50×50 frames with a magenta key. The sprite loader is in `legacy-final:crates/sims-content/src/dialog.rs:11-36`.
    - **Placement:** `x = target.x + (target_w − 50)/2`, `y = target.y − 3 − 50` (`legacy-final:crates/sims-app/src/tutorial_highlight.rs:5-16`).
    - **Synthetic check:** the ZoomIn button at (26,522), 27×27, gives the marker origin (15,469) and the red-mask rectangle [26,474,53,504].
    - **Target table:** `ui_publication/view.rs:604-616`, which includes 4500 for the needs panel.
@@ -641,7 +658,20 @@ Everything else is one of:
 
    Either way, update `docs/salvage-audit.md:229-232`.
 
-## sims-content — stays
+## sims-content — removed
+
+**Verdict: DELETE-SAFE (removed 2026-12-04).** All fifteen backlog items are done: items
+1-13 as listed below, item 14 by #769 and #776 (#781, open at removal, corrects a caller row), and item 15 by #769 and #775. #769
+checked all 34 addresses of the rescan in the 1.91 image and ported or recorded each one with
+its owner; the one it left to port, `5a39d2` (lazy indexed clips), is recorded there for the
+live `sims-content` and needs nothing from this crate. The files are byte-identical at
+`legacy-final`, so a path in the crate's old tree under `legacy/crates/`, and every bare
+`src/…` or `tests/…` path below, is read with
+`git show legacy-final:crates/sims-content/<path>`.
+
+The audit below is kept as it was written, apart from the status of its items and the
+rescan.
+
 
 Audited 2026-11-23 against the worktree at `36fdb157`. This was a read-only audit: nothing was built and no repo file was edited. Scope:
 - every top-level module in `src/` (98k lines, of which `native_bootstrap/` is 26.8k);
@@ -650,7 +680,7 @@ Audited 2026-11-23 against the worktree at `36fdb157`. This was a read-only audi
 - the 54 unique native addresses in the uncited-address list;
 - a re-scan of every `4xxxxx`/`5xxxxx` address written without `0x` outside `native_bootstrap`. Only 78 of these are absent from `crates/` and `docs/`, and each was checked.
 
-### 1. Verdict: **STAYS**
+### 1. Verdict: **REMOVED** (all fifteen items are done)
 
 Nearly all the load-bearing knowledge has been ported, and each item below cites where:
 - the index and FAR reading;
@@ -667,7 +697,7 @@ Nearly all the load-bearing knowledge has been ported, and each item below cites
 
 `native_bootstrap/`, `startup_memo`/`startup_inputs`, `owned_resources` and the `character_*`/`graphic_*` service layers are infrastructure that the vision drops. I checked their native addresses and tests; they hold no game data. One exception was noted under §3 item 11, which #753 closed.
 
-However, about ten pieces of real game behaviour still have their **only** written record in this crate. None of them appear in `crates/` or `docs/`, and one of them **contradicts** the current renderer:
+However, when the audit was written, about ten pieces of real game behaviour had their **only** written record in this crate. None of them appeared in `crates/` or `docs/`, and one of them **contradicted** the renderer of the time:
 - buy-catalog eligibility, name fallback and category labels;
 - built-in avatar materials;
 - graphic-selector and DGRP view rules;
@@ -675,9 +705,9 @@ However, about ten pieces of real game behaviour still have their **only** writt
 - censor appearance lookup;
 - notification text colours.
 
-Until these are ported, or written into `docs/`, the crate stays. The `legacy-final` tag keeps everything recoverable, but the bar is "nothing left to mine", and this crate does not meet it yet.
+Until these were ported, or written into `docs/`, the crate stayed. The `legacy-final` tag keeps everything recoverable, but the bar is "nothing left to mine", and this crate did not meet it when the audit was written. It met it at removal (§3).
 
-**At `7cd943f00`** all of those, §3 items 1-13, are ported or closed. A review of the crate's deletion then found two quirks in modules this table marks ported, which no live crate models: §3 items 14 and 15. A rescan of bare addresses also found 34 uncited spellings outside `native_bootstrap/` (§3, after item 15). The crate stays until both items are settled and each of those addresses has been checked.
+**At `7cd943f00`** all of those, §3 items 1-13, are ported or closed. A review of the crate's deletion then found two quirks in modules this table marks ported, which no live crate models: §3 items 14 and 15. A rescan of bare addresses also found 34 uncited spellings outside `native_bootstrap/` (§3, after item 15). The crate stayed until both items were settled and each of those addresses was checked: #769 did both, with #775 and #776 closing what it handed on (#781, open at removal, corrects one caller row).
 
 ### 2. Module table
 
@@ -714,7 +744,7 @@ Until these are ported, or written into `docs/`, the crate stays. The `legacy-fi
 | `object_resources.rs` (+`overlay`, `owner/`) | Mounted IFF resource owner | dropped (infra) | salvage-audit DROP list |
 | `autonomy_resources.rs` (+dir) | FCNS2 observed-profile service | dropped (infra) | FCNS constants in `crates/sims-vm/src/program.rs:939-960`, `crates/sims-formats/src/tuning.rs` |
 | `notifications.rs` | Text measured with cosmic-text (salvage finding 5, non-deterministic); text colours 0x4ff31a | measurement replaced; colours ported (#670); the sound kind's style ported (#757) | Replaced by the deterministic `.ffn` bitmap fonts in `crates/sims-ui/src/font.rs` (no crate depends on cosmic-text). §3 item 8 |
-| `dialog.rs`, `dialog/{neighbor,portrait/*,ui_bitmaps}.rs` | Job-popup atlas 4905 (22 rows; 0x530a7b); BMP_ language then default (0x419a5d/0x418e6c); portrait generators and colours; RT table lookup; 4-cell button crop; tutorial highlight | ported, except two quirks (§3 items 14 and 15); the tutorial highlight too (#516, re-read by #754) | `crates/sims-ui/src/balloon.rs:395,1105`, `hud.rs:113`; `crates/sims-people/src/caf_preview.rs:41-182`; `crates/sims-content/src/ui_graphics.rs:238`; `crates/sims-formats/src/ui_table.rs`. TutHigh: §3 item 10 |
+| `dialog.rs`, `dialog/{neighbor,portrait/*,ui_bitmaps}.rs` | Job-popup atlas 4905 (22 rows; 0x530a7b); BMP_ language then default (0x419a5d/0x418e6c); portrait generators and colours; RT table lookup; 4-cell button crop; tutorial highlight | ported, the two quirks of §3 items 14 and 15 last (#769, #775, #776); the tutorial highlight too (#516, re-read by #754) | `crates/sims-ui/src/balloon.rs:395,1105`, `hud.rs:113`; `crates/sims-people/src/caf_preview.rs:41-182`; `crates/sims-content/src/ui_graphics.rs:238`; `crates/sims-formats/src/ui_table.rs`. TutHigh: §3 item 10 |
 | `native_bootstrap/` (26.8k; 47 of the 54 unique addresses) | PE loader, imports, fake kernel32/OLE32/GDI/USER32/WINMM, registry journal, mutex, FPU table, system collection | dropped | salvage-audit: sims-content DROP `native_bootstrap/`; vision (Win32 emulation). 0x5d91bc/0x666114 are InitializeCriticalSection; 0x6fe578 is the resource-manager critical section; 0x6017c8/0x5d5875 are collection allocations; 0x6c9f70 is mutex-name globals. Real facts in it are already ported: `lightmap.dat` size in `crates/sims-render/src/pools.rs:274`, ARRY ids in `crates/sims-sim/tests/integration/load.rs`, 24-bit FPU in `crates/sims-core/src/float.rs:271`. The `Scenario.tds` startup check has its source in legacy `sims-sim/native_world/resources/path.rs:8,811-821`, not here |
 | `startup_memo.rs` (+dir), `startup_inputs.rs` (+dir), `owned_resources.rs` | Startup replay memo and tape; managed-save overlay | dropped | salvage-audit DROP list; REDB store replaces the overlay (`crates/sims-sim/src/neighborhood_store.rs`) |
 | Remaining unique addresses outside `native_bootstrap` (0x405d5f, 0x418e6c, 0x419a5d, 0x52f2fc, 0x5a5752, 0x424c10/56, 0x4a0051, 0x4c4d7e, 0x4281df) | Portrait colour; BMP_ language; job atlas; family cleanup; surface catalog; example stack check | ported (behaviour) | Behaviour is cited in the rows above; only the address spelling is absent. 0x4281df is an example-only capture check (dropped) |
@@ -722,16 +752,16 @@ Until these are ported, or written into `docs/`, the crate stays. The `legacy-fi
 | `examples/` (39) | 8 `compare_native_*` and 10 `export_*` are oracle tooling. 19 are private-content probes. `household_asset_report` and `expansion_asset_inventory` are superseded by `sims-cli census`/`install`. `find_guid` is a 32-line lookup with no rule | dropped | salvage-audit: sims-content DROP compare/export examples. `find_guid` could become an optional `sims-cli` subcommand (not knowledge) |
 | In-`src` unit tests (652 `#[test]`, 25 files gated) | Mostly infra differentials (resource_scan, avatar_mount, retained, saved_types) | dropped / covered | See the rows above |
 
-### 3. Still-to-mine backlog
+### 3. Backlog (done)
 
-Items 1-8 and 13 exist only in this crate (some also have a kernel in legacy `sims-sim`). Item 9's source is in legacy `sims-sim`; it is listed because a test here pins it. Items 14 and 15 were added at `7cd943f00`, when a review of the crate's deletion read modules marked ported for quirks the address check could not see.
+Items 1-8 and 13 existed only in this crate (some also have a kernel in legacy `sims-sim`). Item 9's source is in legacy `sims-sim`; it was listed because a test here pinned it. Items 14 and 15 were added at `7cd943f00`, when a review of the crate's deletion read modules marked ported for quirks the address check could not see.
 
 1. ~~**Buy eligibility needs the actual TTAB (0x457cb0).**~~ **Ported:** `BuyDefinition::eligibility`, `interaction_table`, `master_of` and `has_interactions` in `crates/sims-content/src/buy_catalog.rs`, checked against 0x4cd83b–0x4cd86b, 0x45726a, 0x43ae0a and 0x457cb0. `sims-ui` uses it: `BuyCatalog::load` (`crates/sims-ui/src/buy/catalog.rs:47`) lists `Catalog::buy_entries`.
    - Rule: an object with no master and no graphic is listed only if its TTAB loads and has at least one entry.
    - The TTAB is looked up in the object's own file, then in its semi-global. A loaded empty table hides the fallback, and Global.iff is never read.
    - A TTAB id of -1 means the master's.
    - Current code checks only `ttab <= 0`.
-   - Source: `legacy/crates/sims-content/src/object_catalog/products.rs:85-116`, kernel in `legacy/crates/sims-sim/src/object_catalog/products.rs:48-55`. Test: `tests/object_resources.rs::buy_product_table_fallback_and_legacy_names_use_actual_resource_precedence`.
+   - Source: `legacy-final:crates/sims-content/src/object_catalog/products.rs:85-116`, kernel in `legacy/crates/sims-sim/src/object_catalog/products.rs:48-55`. Test: `tests/object_resources.rs::buy_product_table_fallback_and_legacy_names_use_actual_resource_precedence`.
    - Destination: `crates/sims-ui/src/buy.rs:1586` `is_buy_catalog_eligible`.
 2. ~~**Catalog name fallback (0x4061e3, then 0x457d3b).**~~ **Ported:** `CatalogText::read`. The disassembly corrects two of the rules below: a `CATS` holds the description *then* the name (0x40631f), and a `CTSS` is read in the game's language only, with no per-entry fallback to language 1 (0x470ca7 with 0, 0). The `*` is at 0x6c12fc.
    - Rule: an empty CATS/CTSS name becomes `'*'` plus the OBJD label.
@@ -742,12 +772,12 @@ Items 1-8 and 13 exist only in this crate (some also have a kernel in legacy `si
 3. ~~**Buy category labels.**~~ **Ported:** `BuyLabels` (0x5057a2–0x5058cb, 0x506765). Each table falls back to US English only when it has no string in the game's language (0x46feac with 0, 1). Catalogs 2–6 hide root buttons 4–6 (`BuyLabels::shown`).
    - Source tables: UIText STR#150 (7×8 roots), STR#200-207 (functions) and STR#210 (special columns 4-7 read entries 4, 5, 2, 3).
    - Catalog 6 rows 2 and 3 remap to `roots[5][4]` and `roots[4][2]`.
-   - Source: `legacy/crates/sims-content/src/object_catalog/products/labels.rs`.
+   - Source: `legacy-final:crates/sims-content/src/object_catalog/products/labels.rs`.
    - Destination: `crates/sims-ui/src/buy.rs`; there are currently no category texts.
 4. **Built-in avatar materials (0x5d41db).** *Closed*: the diffuse by #670, the ambient and the whole record by #743 (`builtin_material`, [ADR](decisions/20261203-sims-people-materials-wiggle-and-skinning.md)).
    - Case-sensitive names checked before any texture: red, blue, black, grey/gray, yellow, green, default/white, BeigeMatte, Jeans, Shoes, T-shirt, Flesh, Roof.
    - Exact f32 bits for diffuse and ambient; specular and emissive 0; power 5; payload word 0 = 80.
-   - Source: `legacy/crates/sims-content/src/avatar_material.rs:13-68`.
+   - Source: `legacy-final:crates/sims-content/src/avatar_material.rs:13-68`.
    - Destination: `sims-people` (`appearance.rs`/texture lookup) and `sims-render`.
 5. **Footstep floor material (0x5890a8, 0x49fd95).** *Ported* (#485) to `crates/sims-vm/src/footsteps.rs` ([ADR](decisions/20261126-walk-animator-states-and-footsteps.md)). Plug-in floors were closed by #762 ([ADR](decisions/20261203-plug-in-floor-categories-and-root-motion-frames.md)): `sims_content::floor_category` (0x49fd95) gives each plug-in pattern its category from its `SPR2` label, and `sims_vm::FootstepFloors` looks it up (0x4a1463).
    - Water → 10.
@@ -759,66 +789,66 @@ Items 1-8 and 13 exist only in this crate (some also have a kernel in legacy `si
      - 0x9be030b9, 0x3e7470f6, 0x5c67fc8f → 10.
    - On level 1, pool values 0-15 → 11 and 16 → 1.
    - Floor covering: 0 → 0 and 255 → 2. Other coverings use the first letter of the SPR2 label: C → 3, M → 1, S → 2, anything else 0. Coverings 1-29 come from `floors.iff`; the rest go through the house floor map.
-   - Source: `legacy/crates/sims-content/src/character_loading/floors.rs:1-80`, kernel in `legacy/crates/sims-sim/src/pose/properties/surface.rs:13-58`.
-   - Destination: `sims-vm` `clip_events`/`sounds` (unported per `sounds.rs:27-30`).
+   - Source: `legacy-final:crates/sims-content/src/character_loading/floors.rs:1-80`, kernel in `legacy/crates/sims-sim/src/pose/properties/surface.rs:13-58`.
+   - Destination: `sims-vm` `clip_events`/`sounds` (unported per `sounds.rs:27-30` when this was written; now `crates/sims-vm/src/footsteps.rs`, #485).
 6. **Censor appearance.** *Ported* by #486 (`censor_mask`, `crates/sims-people/src/lot/parts.rs:215-217`; [ADR](decisions/20261126-render-censor-held-order-walls-glide.md)).
    - The appearance `<profile>-needs` is looked up inside `adult.cmx.bcf`, not in a file of that name.
    - The mask comes from person word 30, where bit 7 means 0x7f.
    - A binding is selected when the mask is all ones or `flags & mask != 0`.
-   - Source: `legacy/crates/sims-content/src/character_initialization.rs:226-231`, `character_censor.rs`; kernels in legacy `sims-sim/pose/refresh.rs:96-115` and `pose/appearance.rs:9`.
+   - Source: `legacy-final:crates/sims-content/src/character_initialization.rs:226-231`, `character_censor.rs`; kernels in legacy `sims-sim/pose/refresh.rs:96-115` and `pose/appearance.rs:9`.
    - Destination: `sims-people` (mesh) and `sims-render` (0x4ac707 mosaic; see `docs/decisions/20261118-goth-day-global-draws-are-censor-mosaic.md`).
 7. **Object graphic selection.** *Closed* by #670 (lot renderer, [ADR](decisions/20261202-render-and-content-191-parity-residuals.md)) and #674 (preview, [ADR](decisions/20261202-ui-preview-thumbnail-dialog-picture-parity.md)). The conflicts this item recorded no longer hold.
    - A selector at or above the graphic count wraps to 0 (0x438954) on the preview path only. The preview does that (`preview_group`, `crates/sims-ui/src/thumbnail/preview.rs:60-80`). In the lot, a graphic below 0 or past the end draws nothing (0x45764f), which the renderer already did (`graphic_group`, `crates/sims-render/src/scene/objects.rs:603-621`).
    - The DGRP view is the first whose direction **bitmask** contains the facing bit and whose zoom is exact (0x407847): `crates/sims-render/src/assets/decode.rs:303-309`.
    - SPR# wins over SPR2 for the same id (0x4c8e0d): the lot's `sprite_part` (`decode.rs:330-345`) and the preview's `preview_sprite` (`preview.rs:94-140`).
    - The id interval comes from 0x45768a, in signed 16-bit words: `graphic_group` above.
-   - Source: `legacy/crates/sims-content/src/object_graphics.rs:43-63,150-200`.
+   - Source: `legacy-final:crates/sims-content/src/object_graphics.rs:43-63,150-200`.
    - Destination: `sims-render` and `sims-ui`.
 8. **Person notification text colours (0x4ff31a).** *Ported* (#670). The sound kind is done in `sims-vm` by #751 ([ADR](decisions/20261203-sims-vm-go-here-and-floating-text-audit.md)), and its third style in `sims-ui`'s `Overhead::of` by #757 ([ADR](decisions/20261203-sims-ui-overhead-sound-kind-tutorial-167ms-anchored-layout.md)). The yellow below is the original's RGB; `SOUND_INK` is its 5-6-5 packing, `rgb565(0xfe42)`, which widens to `0xffcb10`.
    - default [0x000052, 0x00ca39], yellow [0xffcb17, 0x000000], magenta [0xff00ff, 0x000000].
-   - Source: `legacy/crates/sims-content/src/notifications.rs:175-183`.
+   - Source: `legacy-final:crates/sims-content/src/notifications.rs:175-183`.
    - Two related rules live in legacy `sims-sim/person_notification/`, not this crate: removal at age 100 (0x437e9c) and locale currency `-$5` (0x6007df). The currency rule is ported (#484, `sims_ui::currency`).
    - Destination: `sims-ui`.
 9. **Numbered catalog open order.** *Closed* by #670: `numbered_source` (`crates/sims-content/src/import_wardrobe.rs:899-912`) tries the plain name before the numbered one.
    - Rule: for an enumerated `_17_Clothes.bcf`, the game first opens plain `Clothes.bcf`, and opens the numbered file only if that fails. Identity 0x80000000 means no prefix.
    - At the audit (`36fdb157`), the code read the numbered file directly.
-   - Source: legacy `sims-sim/pose/clothing/catalog_open.rs:44-80`, pinned by `legacy/crates/sims-content/tests/avatar_catalog.rs::startup_numbered_entry_tries_plain_name_before_its_enumerated_source`.
+   - Source: legacy `sims-sim/pose/clothing/catalog_open.rs:44-80`, pinned by `legacy-final:crates/sims-content/tests/avatar_catalog.rs::startup_numbered_entry_tries_plain_name_before_its_enumerated_source`.
    - Destination: `crates/sims-content/src/import_wardrobe.rs:762-797`.
 10. **Tutorial highlight (low).** *Closed* with sims-app item 1 (#516, #754); its 167 ms cell by #757.
     - `CPanel/TutHigh.bmp` is 150×50 with three frames; the game uses the first 50×50.
-    - Source: `legacy/crates/sims-content/src/dialog.rs:7-34`.
+    - Source: `legacy-final:crates/sims-content/src/dialog.rs:7-34`.
     - Destination: `sims-ui`.
 11. **Skinning FPU control word (low, presentation).** *Closed* by #753 ([ADR](decisions/20261203-sims-people-rel-portrait-fpu-and-render-zoom.md)): 1.91 skins at single precision under the word it installs, `0x007f` (`0x4fad5c`), not the legacy `0x037f`.
     - 0x037f vs 0x003f around skinning.
-    - Source: `legacy/crates/sims-content/src/character_geometry.rs:252-262`.
+    - Source: `legacy-final:crates/sims-content/src/character_geometry.rs:252-262`.
     - Destination: a note in `sims-people`.
 12. **Resize deletion condition (note).** *Closed* by #756 ([ADR](decisions/20261203-sims-vm-resize-frame-strings-and-body-scale.md)): `resize_deletes` and `Interpreter::resize_walk` in `crates/sims-vm/src/load.rs`. `Interpreter::resize` refuses a resize that would delete an object; the deletion itself (0x44123f) is not ported.
     - Rule: 0x442866 deletes an off-lot object only when both coarse X and Y are ≥ size-1, so negative coordinates are never deleted.
-    - Source: `legacy/crates/sims-content/src/house_startup.rs:230-231`.
+    - Source: `legacy-final:crates/sims-content/src/house_startup.rs:230-231`.
     - Destination: the `crates/sims-vm/src/load.rs:84-130` `resize` docs, when growing or occupied resizes are ported.
 13. **Frame string context (test only).** *Closed* by #756: `crates/sims-vm/tests/interpreter/frame_strings.rs`. The image corrects the rule below for Run Tree By Name (0x44ba26): from a semi-global or global tree, without the global bit, it reads the code owner's semi-global file (`0x44ba88..0x44baa3`). Add/Change Action String (0x44cc07) reads the code owner's private file.
     - Rule: semi-global or global code reads STR# from the calling object's private file unless the operand asks for global.
-    - Re-express `legacy/crates/sims-content/tests/frame_strings.rs::shared_code_loads_strings_in_each_private_frame_context` as a synthetic test in `crates/sims-vm/tests/`. The behaviour appears to be implemented (`interpreter.rs` `code_owner_type`) but no test covers it.
+    - Done: #756 re-expressed `legacy-final:crates/sims-content/tests/frame_strings.rs::shared_code_loads_strings_in_each_private_frame_context` as the synthetic test `crates/sims-vm/tests/interpreter/frame_strings.rs`.
 
-14. **`0x4ba79c` image resampler: one slot spacing for both axes.** Open. Found by a review of the crate's deletion and confirmed in the disassembly.
+14. **`0x4ba79c` image resampler: one slot spacing for both axes.** *Closed* by #769 ([ADR](decisions/20261204-legacy-sims-content-resampler-portrait-and-rescan-audit.md) §1), with #776 (#781, open at removal, corrects one caller's row). Found by a review of the crate's deletion and confirmed in the disassembly.
     - Rule: `0x4baa6a..0x4baa7b` computes the tap-slot spacing (`[ebp-0x2c]`) from the horizontal filter's support only. `0x4baad4` allocates the tap buffer as the larger support × the larger output size × 8. The vertical build (`0x4bafa6..0x4bafc4`) steps each output row's taps by that horizontal spacing × 8.
     - Effect: when the vertical filter is wider than the horizontal one (a larger vertical shrink), each row's taps run past its slot into the next row's. Rows are built in order, so the next row overwrites the tail of the previous row's taps after that row was normalized. A reproduction of the legacy reader showed it: resampling 8×8 to 8×3 changes row 0's colour.
-    - Source: `legacy/crates/sims-content/src/dialog/portrait/resize.rs:69-71,122-139`.
+    - Source: `legacy-final:crates/sims-content/src/dialog/portrait/resize.rs:69-71,122-139`.
     - Live resamplers, all of which build each row's taps independently: `crates/sims-ui/src/resample.rs` (`contributions`), `crates/sims-render/src/assets/preview.rs`, `crates/sims-render/src/neighborhood/surface.rs` and `crates/sims-people/src/caf_preview.rs`.
-    - To do: find which callers of `0x4ba79c` reach it with a vertical support wider than the horizontal one, then port the overlap to those callers or record that none does. Reachability has not been measured for any caller.
-15. **`0x4e7082` portrait-stub atlas, and the uncited portrait and `ui_bitmaps` addresses.** Open.
+    - Done: #769 measured reachability caller by caller. It ported the shared slots to `sims-render`'s object pictures and `sims-people`'s portraits, and showed that the neighborhood half path and the badge cannot spill. #776 ported `0x4ba79c`, shared slots and colour key included, into `sims-game`'s house-thumbnail resize (`neighborhood/thumbnail_resample.rs`). #781 (open at removal) finds that the `0x593775` caller, which #769 had listed as the live Create-a-Family turntable, finishes the web export's full-body still, at a half on both axes, so it cannot spill; it ports the last stage as `sims_people::full_body` on the live resampler, needing nothing from this crate.
+15. **`0x4e7082` portrait-stub atlas, and the uncited portrait and `ui_bitmaps` addresses.** *Closed* by #769 ([ADR](decisions/20261204-legacy-sims-content-resampler-portrait-and-rescan-audit.md) §2) and #775 ([ADR](decisions/20261204-sims-ui-portrait-atlas-cell-and-font-line-count.md)).
     - Rule (legacy reading): the stub's three rows each re-read the original source rectangle (`0x4e719f`), and the row increment at `0x4e7228` is overwritten, so all three rows take the first third of the face source. The cell and face geometry are in globals `0x6f2650..0x6f2664`.
-    - Source: `legacy/crates/sims-content/src/dialog/portrait.rs:68-80`.
-    - The live port centres a 45×45 portrait over SimStub 4992 instead (`crates/sims-ui/src/dialog/draw.rs:395`).
-    - The same cluster cites addresses that no live crate or doc names: `0x4b7cf4` and `0x4b7d93` (`dialog/portrait/bmp.rs`, `dialog/portrait/images.rs`), `0x4e83b8` (`dialog/portrait/generators.rs`), and `0x4368fc` and `0x436930` (`dialog/ui_bitmaps.rs`).
-    - To do: read `0x4e7082` and each of those addresses in the 1.91 image, then port what differs or record why it does not apply.
+    - Source: `legacy-final:crates/sims-content/src/dialog/portrait.rs:68-80`.
+    - When this item was written, the live port centred a 45×45 portrait over SimStub 4992 instead (`crates/sims-ui/src/dialog/draw.rs:395`); since #775 it shows the atlas's first cell.
+    - The same cluster cites addresses that no live crate or doc named then: `0x4b7cf4` and `0x4b7d93` (`dialog/portrait/bmp.rs`, `dialog/portrait/images.rs`), `0x4e83b8` (`dialog/portrait/generators.rs`), and `0x4368fc` and `0x436930` (`dialog/ui_bitmaps.rs`).
+    - Done: #769 read `0x4e7082` and all eight addresses in the image (§2). #775 did its two `sims-ui` follow-ups: `Faces::portrait` stretches the strip's first third to 35×41, and a person's dialog icon is the atlas's first cell. #775 also corrected #769's count: the 162 strips of 74×37 are objects', and every installed person's strip is 105×41 (422 in all), so the stretch changes no installed portrait.
 
 **Address rescan at `7cd943f00`.** The audit's address check scanned `0x`-prefixed spellings:
 - the crate has 93 distinct `0x4xxxxx`–`0x6xxxxx` spellings, and 44 of them appear nowhere in `crates/` or `docs/` with the prefix;
 - 38 of the 44 are in `native_bootstrap/` (Win32 emulation, dropped);
 - the other 6 are not addresses: the first six digits of 8-digit GUIDs, a synthetic test word (`0x55667788`) and a seed.
 
-A rescan of every six-digit spelling, with or without `0x`, outside `native_bootstrap/` finds 179 distinct addresses. 34 of them appear nowhere in `crates/` or `docs/`. Each must be checked in the image before the crate is deleted:
+A rescan of every six-digit spelling, with or without `0x`, outside `native_bootstrap/` finds 179 distinct addresses. 34 of them appear nowhere in `crates/` or `docs/`. #769 checked each in the image and ported it or recorded it with its owner ([ADR](decisions/20261204-legacy-sims-content-resampler-portrait-and-rescan-audit.md) §3); `5a39d2`, lazy indexed clips, is recorded there as a low-priority port for the live `sims-content`:
 - portrait (item 15): `4e719f`, `4e7228`, `6f2650`, `4b7cf4`, `4b7d93`, `4e83b8`;
 - `ui_bitmaps` (item 15): `4368fc`, `436930`;
 - avatar and clothing: `5c80eb` (`clothing_catalog`, `saved_avatar`), `5c1a18`, `5c2594`, `5c9a3b`, `5835c9` (`saved_avatar`), `5a39d2` (`avatar_catalog`), `5b9c9f` (`avatar_installation`), `59e17a` (`clothing_catalog`);
@@ -831,7 +861,7 @@ Optional, not knowledge:
 - `examples/find_guid.rs` could become a `sims-cli` subcommand.
 - The `compatibility.rs` operand and semi-global histograms could extend `sims-cli census`.
 
-Once items 1-15 are ported, or recorded in `docs/`, and each address in the rescan list has been checked, the crate meets the "nothing left to mine" bar and can be deleted.
+Items 1-15 are ported or recorded in `docs/`, and each address in the rescan list has been checked, so the crate met the "nothing left to mine" bar and was deleted on 2026-12-04.
 
 ## sims-vm — stays
 

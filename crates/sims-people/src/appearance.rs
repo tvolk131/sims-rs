@@ -12,7 +12,7 @@
 //! `xskin-b004fafit_01-PELVIS-BODY` to `PELVIS`. A mesh is a `.bmf` file,
 //! or failing that the text form `.skn` (the original tries the binary
 //! form first, 0x59e32a, as the old prototype found:
-//! legacy/crates/sims-content/src/avatar.rs, `mesh_resource`).
+//! legacy-final:crates/sims-content/src/avatar.rs, `mesh_resource`).
 //!
 //! The texture string is `KEY=texture`. A mesh whose name contains `KEY`
 //! (case matters) takes that texture: `BODY` above, `HAND` for the hands
@@ -20,7 +20,7 @@
 //! keeps the texture its own file names, such as the glasses of a head
 //! (`xskin-c006fc_nerd-HEAD-NERDSPECS`, texture `nerdspecs`). This is the
 //! old prototype's reading of the original's 0x599e87
-//! (legacy/crates/sims-content/src/saved_avatar.rs, `texture_override`).
+//! (legacy-final:crates/sims-content/src/saved_avatar.rs, `texture_override`).
 
 use crate::assets::{Assets, Search};
 use crate::rig;

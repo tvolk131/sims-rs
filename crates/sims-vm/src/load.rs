@@ -93,7 +93,7 @@ impl Interpreter<'_> {
     /// nothing and creates nothing.
     ///
     /// Ported from the old prototype's `prepare_cleared_inner`
-    /// (legacy/crates/sims-content/src/house_startup.rs), which reproduced a
+    /// (legacy-final:crates/sims-content/src/house_startup.rs), which reproduced a
     /// capture of the original at the end of this step. Only the case of
     /// that capture is ported: a bare lot, one with no arrays in
     /// [`World::arrays`], shrinking, with every object off the lot. Then
@@ -239,7 +239,7 @@ impl Interpreter<'_> {
     /// this is the call for both levels.
     ///
     /// Ported from the old prototype's `update_loaded_rooms`
-    /// (legacy/crates/sims-content/src/save_storage.rs).
+    /// (legacy-final:crates/sims-content/src/save_storage.rs).
     pub fn assign_rooms(&self, world: &mut World) -> Result<Roomed, Fault> {
         let fail = |object, trap| Fault {
             object,
@@ -447,7 +447,7 @@ impl Interpreter<'_> {
     /// Ported from the old prototype (`reconcile` in
     /// legacy/crates/sims-vm/src/global_load.rs,
     /// `reconcile_global_controllers` in
-    /// legacy/crates/sims-content/src/save_storage.rs).
+    /// legacy-final:crates/sims-content/src/save_storage.rs).
     pub fn reconcile_controllers(&self, world: &mut World) -> Result<Reconciled, Fault> {
         let fail = |trap| Fault {
             object: 0,

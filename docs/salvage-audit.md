@@ -6,8 +6,8 @@ is to decide what carries into the re-founded workspace. Paths refer to the
 
 **Status (December 4, 2026):** `sims-kernel`, `sims-fixtures` and `sims-tools`
 (November 23), the `sims-formats` leftovers (November 24), `sims-runtime`
-(November 25), `sims-render` (December 3) and `sims-app` (December 4) have been
-mined and removed. They are
+(November 25), `sims-render` (December 3), and `sims-app` and `sims-content`
+(December 4) have been mined and removed. They are
 still readable at the `legacy-final` tag. Every other crate stays until its backlog in
 `docs/legacy-mining-audit.md` is empty. See
 `docs/decisions/20261123-legacy-crate-by-crate-cleanup.md`. Paths below are
@@ -36,7 +36,7 @@ on private fixtures.
 | sims-sim | 187k | ~12–15% | ~25% | Rewrite; port routing, placement and clock kernels |
 | sims-vm | 100k | ~10% | ~22% | Rewrite the interpreter; port the pure kernels |
 | sims-render | 55k (15k src) | ~10% | ~12% | Port the scene/GPU core; leave the device and dialog layers. **Removed 2026-12-03** |
-| sims-content | 98k | ~6% | ~30% | New crate; port the index, GUID scan, save import and linker |
+| sims-content | 98k | ~6% | ~30% | New crate; port the index, GUID scan, save import and linker. **Removed 2026-12-04** |
 | sims-runtime | 129k | ~2% | ~12–15% | Leave behind; port the exploration fuzzer. **Removed 2026-11-25** |
 | sims-app | 88k | ~2% | ~9% | Leave behind; mine the HUD layout tables. **Removed 2026-12-04** |
 | sims-kernel | 5.5k | 0 | 0 | DROP (Win32 mutex/event emulation). **Removed 2026-11-23** |
@@ -80,7 +80,7 @@ on private fixtures.
    time into the emulated native clock, which decides how many lot passes
    run, and inputs land on whatever tick the worker happens to be on.
 5. **Text measurement uses system fonts and feeds the sim.**
-   `sims-content/src/notifications.rs:57-66,206-214` answers sim `Measure`
+   `legacy-final:crates/sims-content/src/notifications.rs:57-66,206-214` answers sim `Measure`
    requests with cosmic-text layout over Arial or Liberation Sans. This is a
    drift source between machines.
 6. **Float hazards.**
@@ -132,7 +132,7 @@ on private fixtures.
   - DGRP SPR# fallback.
 
 ### Content
-`sims-content`:
+`sims-content` (removed 2026-12-04; read it at `legacy-final:crates/sims-content/`):
 - **PORT/REFACTOR:**
   - `Index` and FAR directory reading (`lib.rs:105-245`);
   - `resource_scan/object_guids.rs`;

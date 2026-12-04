@@ -48,7 +48,7 @@
 //! `the_originals_blend_formula_is_plain_f32_at_single_precision` checks
 //! the word arithmetic, and the blend formula on sampled inputs. The
 //! legacy prototype's default of `0x037f` (64-bit significands,
-//! `legacy/crates/sims-content/src/character_geometry.rs:252`) is not
+//! `legacy-final:crates/sims-content/src/character_geometry.rs:252`) is not
 //! what 1.91 runs (decision
 //! `20261203-sims-people-rel-portrait-fpu-and-render-zoom`).
 //!

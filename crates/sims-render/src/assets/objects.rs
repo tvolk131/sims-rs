@@ -312,7 +312,7 @@ impl Assets {
 impl Assets {
     /// The four frames of the wall shape an object cuts into its wall
     /// (the old prototype's `load_object_wall_shapes` in
-    /// `legacy/crates/sims-content/src/surfaces.rs`).
+    /// `legacy-final:crates/sims-content/src/surfaces.rs`).
     pub fn object_shape(
         &mut self,
         definition: &Definition,

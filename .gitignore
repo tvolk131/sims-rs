@@ -27,8 +27,7 @@
 **/crates/sims-app/src/tutorial_presentation_tests.rs
 /crates/sims-sim/src/pose/transform/retained-goth.json
 /legacy/crates/sims-sim/src/pose/transform/retained-goth.json
-/crates/sims-content/src/autonomy_resources/expected-final-process.json
-/legacy/crates/sims-content/src/autonomy_resources/expected-final-process.json
+**/crates/sims-content/src/autonomy_resources/expected-final-process.json
 
 # Historical research notes remain local until separately reviewed for publication.
 /docs/*

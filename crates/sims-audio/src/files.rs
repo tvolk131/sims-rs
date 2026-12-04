@@ -4,7 +4,7 @@
 //! install, such as `sounddata\phone\Phone_ring.xa`. Most of those files
 //! are members of a FAR archive: `SoundData\SoundData.far` holds
 //! `Phone\Phone_Ring.XA`. As in the object scan
-//! (legacy/crates/sims-content and `sims_content::Index`), an archive's
+//! (`legacy-final:crates/sims-content` and `sims_content::Index`), an archive's
 //! members are entries of the directory the archive is in, so that file's
 //! path is `SoundData\Phone\Phone_Ring.XA`.
 //!
