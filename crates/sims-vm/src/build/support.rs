@@ -59,6 +59,119 @@ pub fn is_buildable_tile(world: &World, x: usize, y: usize, level: u8) -> bool {
     true
 }
 
+/// What the Wall tool's press does at the corner it snapped to
+/// ([`wall_press_at`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WallPress {
+    /// The drag starts (`0x48b146`): the tool's cursor goes to the corner
+    /// and a drag that builds plays the drag tool's press (`0x48b1a4`).
+    Drag,
+    /// Message `0x20` and the tool's limited `UI_error` (`0x48b209` →
+    /// `0x4863ba`, `0x492a72`), and no drag: an upper-floor wall with no
+    /// floor below it to stand on.
+    Unsupported,
+    /// The press ends there with no message, no sound and no drag
+    /// (`0x48b1d3..0x48b207` → `0x48b22d`).
+    Ignored,
+}
+
+/// The four tiles around a wall corner: (0, 0), (0, -1), (-1, -1) and
+/// (-1, 0) from the corner's tile in the view (`0x6e486c` entries 8, 0, 4
+/// and 2, which `0x48b05e..0x48b073` lists), so the same four in the lot
+/// at any rotation.
+const AROUND_CORNER: [[i32; 2]; 4] = [[0, 0], [0, -1], [-1, -1], [-1, 0]];
+
+/// What the Wall tool's press does at wall corner `corner` on `level`,
+/// once it has snapped there (`0x48b717`, [`crate::snap_wall_corner`]),
+/// with the view at `rotation` (0 to 3, the scene's `+0x84`).
+/// `move_objects` is the placement bypass (`0x6e4ad4`), and `demolish`
+/// whether the press's mode (`0x48b65b`, kept at `+0x6c`) is 1: Control
+/// held without Shift. With Shift held the mode is 2, a room box, whether
+/// or not Control is held, so a Shift+Control press is not a demolition
+/// here (it is [`crate::WallDragMode::RoomBoxDemolish`], whose
+/// `is_demolish` is true).
+///
+/// This is the part of `cNewWallTool`'s press after the snap
+/// (`0x48b01c..0x48b146`, `0x48b1d3..0x48b22d`). The part before it, the
+/// press tile's inner-edge and lock test (`0x48af8b..0x48afc4`, message
+/// 1), is the caller's.
+///
+/// 1. The corner's own tile must be *open*: inside the lot's inner edge
+///    and buildable (`0x496cd6` with direction 0: the scene's bounds
+///    `+0x70..+0x7c`, each narrowed by one, then `0x4887a4`). The own
+///    tile is the corner's tile in the view, turned back to the lot: the
+///    corner's own lot tile at rotation 0, and the tile above, above-left
+///    or left of it at rotations 1, 2 and 3. A tile inside the inner
+///    edge is one in `1..=size - 2` both ways at any rotation, and
+///    `0x4887a4` is the lot's lock (`Arry 8` bit `0x20`,
+///    [`is_buildable_tile`] without the road test), which the bypass
+///    skips (`0x4887bc`).
+/// 2. If it is not, a wall that builds above the ground floor (`level >
+///    1`, not `demolish`) whose own tile has no floor below
+///    (`0x489260`'s bit 0 on `level`: `Arry 108` on level 2) is
+///    [`WallPress::Unsupported`]. Any other press is
+///    [`WallPress::Ignored`].
+/// 3. A wall that builds above the ground floor then looks at the four
+///    tiles around the corner (`0x48b055..0x48b140`). A tile is supported
+///    when it is open (as in step 1) and has a floor below. If none of the
+///    four is, the press is [`WallPress::Unsupported`]
+///    (`0x48b128..0x48b12c`).
+/// 4. Otherwise it is [`WallPress::Drag`]. A demolition, or any press on
+///    the ground floor, asks only step 1.
+///
+/// 1.91 skips all of this, and starts the drag, when the tool has no
+/// cursor object (`+0x5c` null, `0x48b027`), which happens only if
+/// `"Wall Cursor"` could not be made when the tool was armed. A refusal
+/// in step 1 also sets the cursor's `+0xe064` to 1 if it was 0
+/// (`0x496f5c..0x496f6b`), which the port does not keep.
+///
+/// "Has a floor below" is the same test the wall drag asks of an upper
+/// floor tile: the lot's rebuilt `Arry 108` bit 0, or, without that
+/// array, an indoor room under the tile.
+pub fn wall_press_at(
+    world: &World,
+    corner: [i32; 2],
+    level: u8,
+    rotation: u8,
+    demolish: bool,
+    move_objects: bool,
+) -> WallPress {
+    let [cx, cy] = corner;
+    let own = match rotation & 3 {
+        0 => [cx, cy],
+        1 => [cx, cy - 1],
+        2 => [cx - 1, cy - 1],
+        _ => [cx - 1, cy],
+    };
+    let active = i32::from(world.size);
+    let tile = |[x, y]: [i32; 2]| -> Option<[usize; 2]> {
+        Some([usize::try_from(x).ok()?, usize::try_from(y).ok()?])
+            .filter(|[x, y]| *x < FULL_SIZE && *y < FULL_SIZE)
+    };
+    let open = |at: [i32; 2]| {
+        let inside = at.iter().all(|&n| n >= 1 && n <= active - 2);
+        inside && tile(at).is_some_and(|[x, y]| move_objects || !is_locked_tile(world, x, y))
+    };
+    let floor_below = |at: [i32; 2]| tile(at).is_some_and(|[x, y]| has_upper_support(world, x, y));
+    let builds_upstairs = level > 1 && !demolish;
+    if !open(own) {
+        return if builds_upstairs && !floor_below(own) {
+            WallPress::Unsupported
+        } else {
+            WallPress::Ignored
+        };
+    }
+    if builds_upstairs
+        && !AROUND_CORNER.iter().any(|&[dx, dy]| {
+            let at = [cx + dx, cy + dy];
+            open(at) && floor_below(at)
+        })
+    {
+        return WallPress::Unsupported;
+    }
+    WallPress::Drag
+}
+
 /// Whether a level-2 tile `(x, y)` is buildable according to the lot's rebuilt
 /// tile flags (array `108` bit `0x01`, computed by `World::rebuild_rooms` in
 /// `sims-sim/src/rooms.rs:667`).

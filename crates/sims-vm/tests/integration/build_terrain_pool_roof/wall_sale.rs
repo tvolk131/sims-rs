@@ -269,14 +269,10 @@ fn the_refund_follows_the_value_and_the_class() {
     assert!(standing(&world, 104).is_none());
 }
 
-/// A window holding an object in a slot fails `CanDelete` (`0x423135`).
-/// 1.91 passes it at once with the placement bypass on (`0x43544c`); the
-/// port's shared check still refuses it, as for every Buy Mode sale
-/// (`Interpreter::delete_check`), so neither sells it.
-#[test]
-fn an_occupied_window_is_not_sold() {
-    // The window's type has one container slot (its SLOT, named by
-    // definition word 20), so it keeps two slot records.
+/// The two-tile window of [`wall_object`] with one container slot (its
+/// SLOT, named by definition word 20, so it keeps two slot records) and
+/// object 201 in that slot.
+fn occupied_window() -> (World, sims_vm::Program, sims_content::Catalog) {
     let (mut world, program, catalog) = wall_object_editing(2, WINDOW, |library| {
         library.definitions.get_mut(&2).unwrap()[SLOT_CHUNK] = 77;
         library.slots.insert(
@@ -302,19 +298,155 @@ fn an_occupied_window_is_not_sold() {
     });
     let at = world.objects[&104].position;
     place_slot_child_object(&mut world, 201, 104, [at[0] >> 4, at[1] >> 4], at[2]);
-    for move_objects in [false, true] {
-        let mut interp = Interpreter::new(&program, &catalog, Stream::Global);
-        interp.move_objects = move_objects;
-        let before = world.hash();
-        assert_eq!(
-            interp
-                .sell_wall_object(&mut world, 104, window_tool(), ARCHITECTURE_BUDGET)
-                .unwrap(),
-            None,
-            "move_objects {move_objects}"
-        );
-        assert_eq!(world.hash(), before);
+    world.objects.get_mut(&104).unwrap().slots[1].object = 201;
+    (world, program, catalog)
+}
+
+/// Whether object 201 stands on the lot in slot 1 of window 104.
+fn in_the_window(world: &World) -> bool {
+    standing(world, 201).is_some()
+        && world.objects[&201].data[2] == 104
+        && world.objects[&201].data[14] == 1
+        && world.objects[&104].slots[1].object == 201
+}
+
+/// A window holding an object in a slot fails `CanDelete` (`0x423135`),
+/// so without the placement bypass it is not sold.
+#[test]
+fn an_occupied_window_is_not_sold_without_the_placement_bypass() {
+    let (mut world, program, catalog) = occupied_window();
+    assert!(in_the_window(&world));
+    let interp = Interpreter::new(&program, &catalog, Stream::Global);
+    assert!(!interp.can_delete(&world, 104).unwrap());
+    let before = world.hash();
+    assert_eq!(
+        interp
+            .sell_wall_object(&mut world, 104, window_tool(), ARCHITECTURE_BUDGET)
+            .unwrap(),
+        None
+    );
+    assert_eq!(world.hash(), before);
+}
+
+/// With the placement bypass on, `CanDelete` passes at once (`0x435440`,
+/// `0x43544c`), occupied slots included. The sale's record keeps the
+/// occupant (`0x48ba19` → `0x48bb79`), which goes off the lot in its slot
+/// with the window (`UserPickup(0)`, `0x422ff5`); only the window's value
+/// is refunded. (The Goths' lot has the sale's Undo and Redo:
+/// `buy_history.rs`.)
+#[test]
+fn the_placement_bypass_sells_an_occupied_window_with_its_occupant() {
+    let (mut world, program, catalog) = occupied_window();
+    let mut interp = Interpreter::new(&program, &catalog, Stream::Global);
+    interp.move_objects = true;
+    assert!(interp.can_delete(&world, 104).unwrap());
+    let funds = world.budget.funds;
+    let placed = world.objects[&104].position;
+    let child_at = world.objects[&201].position;
+
+    let sale = interp
+        .sell_wall_object(&mut world, 104, window_tool(), ARCHITECTURE_BUDGET)
+        .unwrap()
+        .expect("the bypass sells the occupied window");
+    assert_eq!(sale.refund, 100, "the window's value alone");
+    assert_eq!(world.budget.funds, funds + 100);
+    let before = sale.record.before.as_ref().unwrap();
+    assert_eq!(before.object, 104);
+    assert_eq!(before.position, placed);
+    assert_eq!(before.children.len(), 1);
+    assert_eq!(before.children[0].object, 201);
+    // Container slot 0: the first slot after the object's own record.
+    assert_eq!(before.children[0].container, Some((104, 0)));
+    assert_eq!(before.children[0].position, child_at);
+    for id in [104, 105, 201] {
+        assert!(standing(&world, id).is_none(), "{id} is off the lot");
     }
+    assert_eq!(world.objects[&201].data[2], 104, "still in the window");
+    assert_eq!(world.objects[&104].slots[1].object, 201);
+}
+
+/// An Undo of that sale puts the window back even though its occupant
+/// cannot go back (this synthetic object never fits the slot): the
+/// record's own object first (`0x48bd45`), then the occupant's record on
+/// its own, its refusal ignored (`0x48bd95..0x48bda8`). The refused
+/// occupant is picked up again (`0x48c0ea`) and stays off the lot, and
+/// the window's price is charged back. Redo sells the window again.
+#[test]
+fn a_refused_occupant_stays_off_the_lot_when_the_window_goes_back() {
+    let (mut world, program, catalog) = occupied_window();
+    let mut interp = Interpreter::new(&program, &catalog, Stream::Global);
+    interp.move_objects = true;
+    let sale = interp
+        .sell_wall_object(&mut world, 104, window_tool(), ARCHITECTURE_BUDGET)
+        .unwrap()
+        .unwrap();
+    let funds = world.budget.funds;
+    let mut record = sale.record;
+    assert!(interp.buy_undo_purchase(&mut world, &mut record).unwrap());
+    assert!(record.placed);
+    for id in [104, 105] {
+        assert!(standing(&world, id).is_some(), "{id} is back");
+    }
+    assert!(standing(&world, 201).is_none(), "the occupant stays off");
+    assert_ne!(world.objects[&104].slots[1].object, 201);
+    assert_eq!(world.budget.funds, funds - record.price);
+    assert!(interp.buy_redo_purchase(&mut world, &mut record).unwrap());
+    for id in [104, 105, 201] {
+        assert!(standing(&world, id).is_none(), "{id} is off the lot");
+    }
+    assert_eq!(world.budget.funds, funds);
+}
+
+/// The record names the occupant by ID. An object at that ID with another
+/// GUID is a deleted occupant's ID taken again: 1.91 names it through the
+/// Undo object registry (`0x48c144`) and makes a deleted one again only
+/// at its own ID (`0x48c09a`), so Undo and Redo leave that object alone,
+/// and the window still goes back and is sold again. Dropping the history
+/// deletes the window but not that object.
+#[test]
+fn an_occupant_id_taken_by_another_object_is_left_alone() {
+    let (mut world, program, catalog) = occupied_window();
+    let mut interp = Interpreter::new(&program, &catalog, Stream::Global);
+    interp.move_objects = true;
+    let sale = interp
+        .sell_wall_object(&mut world, 104, window_tool(), ARCHITECTURE_BUDGET)
+        .unwrap()
+        .unwrap();
+    let funds = world.budget.funds;
+    let mut record = sale.record;
+    assert_eq!(record.before.as_ref().unwrap().children[0].object, 201);
+    // 201 is deleted out of the window's slot and another object takes
+    // its ID.
+    world.objects.get_mut(&104).unwrap().slots[1].object = 0;
+    let other = world.objects.get_mut(&201).unwrap();
+    other.guid ^= 1;
+    other.data[2] = 0;
+    other.data[14] = 0;
+    let other = world.objects[&201].clone();
+    assert!(interp.buy_undo_purchase(&mut world, &mut record).unwrap());
+    for id in [104, 105] {
+        assert!(standing(&world, id).is_some(), "{id} is back");
+    }
+    assert_eq!(world.objects[&201].position, other.position);
+    assert_eq!(world.objects[&201].data, other.data);
+    assert_eq!(world.budget.funds, funds - record.price);
+    assert!(interp.buy_redo_purchase(&mut world, &mut record).unwrap());
+    assert!(standing(&world, 104).is_none());
+    assert_eq!(world.objects[&201].position, other.position);
+    assert_eq!(world.budget.funds, funds);
+    // Dropping the history deletes the sold window, not the object that
+    // took the occupant's ID (`0x48c23a..0x48c258`).
+    interp
+        .buy_purge_detached(
+            &mut world,
+            std::slice::from_ref(&record),
+            &Default::default(),
+        )
+        .unwrap();
+    for id in [104, 105] {
+        assert!(!world.objects.contains_key(&id), "{id} is deleted");
+    }
+    assert_eq!(world.objects[&201].data, other.data);
 }
 
 /// The Goths' lot, run 60 updates and its world changed by `edit`, in

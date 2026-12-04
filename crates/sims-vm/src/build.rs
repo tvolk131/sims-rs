@@ -64,7 +64,6 @@ pub use preview::{
     preview_floor_on_world, preview_pool_on_world, preview_roof_on_world, preview_terrain_on_world,
     preview_wall_on_world, preview_wallpaper_on_world, preview_water_on_world,
 };
-pub use support::is_buildable_tile;
 use support::{
     PORTAL_WALL_STYLES, camera_face, cardinal_wall_blocked_by_objects,
     cardinal_wall_demolish_blocked_by_objects, is_flat_tile, is_pool_or_water_tile,
@@ -72,6 +71,7 @@ use support::{
     tile_objects_allow_floor_remove, tile_supports_build, tile_supports_wall_segment,
     wall_occupied, wall_tiles_buildable, wall_tool_portal,
 };
+pub use support::{WallPress, is_buildable_tile, wall_press_at};
 pub use terrain::{
     is_grass_tile_editable, is_pool_tile, is_terrain_vertex_editable, is_water_tile,
     plan_terrain_edit, terrain_vertex_height,

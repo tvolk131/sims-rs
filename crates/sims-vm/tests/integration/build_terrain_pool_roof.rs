@@ -22,6 +22,7 @@ mod buy_history;
 mod parity;
 mod regressions;
 mod tools;
+mod wall_press;
 mod wall_refunds;
 mod wall_sale;
 

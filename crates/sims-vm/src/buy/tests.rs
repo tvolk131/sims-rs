@@ -233,8 +233,8 @@ mod permissions {
     }
 
     /// The bypass flag at `0x6e4ad4` defaults to off; set, it passes every
-    /// pickup check at once (`0x435306`: children and tile unasked) and the
-    /// delete flag, but the port's delete still refuses occupied slots.
+    /// pickup check at once (`0x435306`: children and tile unasked), and
+    /// `CanDelete` at once too (`0x43544c`), occupied slots included.
     #[test]
     fn bypass_flag_is_off_by_default_and_passes_pickup_at_once() {
         let (program, catalog) = (program(), catalog());
@@ -244,11 +244,12 @@ mod permissions {
         set(&mut world, 1, 43, 0);
         set(&mut world, 1, 62, 3);
         // Slot 2's occupant is one the port's guard refuses even with the
-        // bypass set: asked, it would refuse the surface too.
+        // bypass set: asked, it would refuse the surface too. With the
+        // bypass neither check asks it.
         world.indicators[0] = 3;
         world.arrays.get_mut(&8).unwrap().data[64 + 2] = 0x20;
         assert_eq!(check(&world, false).0, Err(BuyRefusal::NotMovable));
-        assert_eq!(check(&world, true), (Ok(()), Err(BuyRefusal::Uncoded)));
+        assert_eq!(check(&world, true), (Ok(()), Ok(())));
         let interpreter = Interpreter {
             move_objects: true,
             ..Interpreter::new(&program, &catalog, Stream::Global)
