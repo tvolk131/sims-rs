@@ -69,10 +69,14 @@ impl<S: Samples> Player<S> {
         // *(code)* 0x573f1b..0x573f24: the list's own choice (slot 0, see
         // `SmartList::choose`), so a list a track's `smart_choose` also
         // reads does not repeat across the two. The original checks
-        // neither that the list exists nor that it holds an item; here a
-        // missing list is reported and an empty one plays patch 0.
+        // neither that the list exists nor that it holds an item (an
+        // emptied shared list reads past its end); here either is
+        // reported and nothing is written or started.
         let random = &mut self.random;
-        let patch = list.choose(|n| xorshift(random, n)).unwrap_or(0);
+        let Some(patch) = list.choose(|n| xorshift(random, n)) else {
+            self.report(format!("hit list {hit_list}: the list is empty"));
+            return;
+        };
         // A patch object of the number still picks from the list. **Not
         // ported:** its slot (0x573f2b, 0x57fcd2) can then stop the
         // patch's playback and let go of its samples; no kind 53 event
@@ -507,6 +511,11 @@ impl<S: Samples> Player<S> {
         registers[usize::from(TARGET)] = 0;
         registers[usize::from(PATCH)] = 0;
         self.stopped.insert(thread.track, registers);
+        // Its own smart list can no longer be read: no smart op runs
+        // without the track, kind 53 reads only the sound tables' lists,
+        // and the next start empties it (0x57db85..0x57dba7). Emptying it
+        // now lets go of its memory; its `crit` stays.
+        self.clear_own_list(thread.track);
         self.held.remove(&thread.track);
         self.duck.remove(&thread.track);
         self.update_main_duckpri(true);
@@ -621,7 +630,8 @@ impl<S: Samples> Player<S> {
     }
 
     /// *(code)* A fresh start empties the track's own smart list, keeping
-    /// its `crit` (0x57db85..0x57dba7), and points the track at it.
+    /// its `crit` (0x57db85..0x57dba7); so does a stop, which the original
+    /// leaves until the next start to no visible difference.
     fn clear_own_list(&mut self, track: u32) {
         if let Some(own) = self.own_lists.get_mut(&track) {
             own.clear();

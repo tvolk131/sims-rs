@@ -80,6 +80,10 @@ that use it:
 - **Fresh start.** A fresh start empties the track's own list, keeps its
   `crit`, and points the track back at it (0x57db85..0x57dba7). The own
   list lives with the track object, so here it is kept per track number.
+  The port also empties it when the track stops, to let go of its
+  memory. Nothing can tell: no smart instruction runs without the track,
+  kind 53 reads only the sound tables' lists, and the next start empties
+  it anyway.
 - **Kind 53.** A kind 53 event chooses from its list with the same slot 0
   (0x573f1b..0x573f24). A track and a kind 53 event that name the same list share
   its `played` history.
@@ -102,8 +106,8 @@ What the port does differently:
     list exists either; the port reports a missing list, as before;
   - a negative fixed `crit`, once `played` has emptied.
 
-  The port returns patch 0 for the first (and no note loads, as before)
-  and stops the loop for the second.
+  For the first, the port reports the empty list, and kind 53 writes
+  nothing and starts no note. For the second, it stops the loop.
 - **Stations added late.** `Player::add_stations` rebuilds the lists from
   their items, which resets any choice history. The game adds stations
   at startup, before anything plays.
@@ -233,6 +237,16 @@ The port now:
   folder's first mention, then by `listing_key`. Folders and module
   names are compared by `files::key` (case-insensitive, `/` or `\`,
   trailing separator optional) and never split at `;`.
+  `Registry::rank`, which places the downloads after the expansions,
+  compares in the same form;
+- reads a download module in `load_with_downloads` only when its HIT
+  file is a loose file in the folder. The `*.hit` listing finds neither
+  a lone HSM or HOT file nor a file inside an archive;
+- upper-cases letters past ASCII in `listing_key` too, each to its one
+  upper-case letter (`é` to `É`; `ß` stays), as the volume's table does.
+  NTFS compares UTF-16 units, which would put letters past U+FFFF before
+  U+E000..U+FFFF; here they come after. No install name can show the
+  difference.
 
 `sims-audio` cannot see the content scan: it depends only on
 `sims-core` and `sims-formats`. Wiring the folder list from

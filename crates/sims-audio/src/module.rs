@@ -6,7 +6,7 @@
 //! game's two in `SoundData`, one per expansion pack, and one per
 //! downloaded object that brings its own sounds.
 
-use crate::files::{self, Entry, SoundFiles};
+use crate::files::{self, Entry, SoundFiles, Source};
 use crate::hit::Program;
 use crate::hot::{Hot, Value};
 use crate::hsm::Symbols;
@@ -118,23 +118,30 @@ impl Module {
     /// ([`listing_key`]). A HIT file without its HSM or HOT file is an
     /// error.
     pub fn load_all(files: &SoundFiles) -> Result<Vec<Self>> {
-        Self::load_where(files, &|_| true)
+        Self::load_where(files, &|_, _| true)
     }
 
     /// Loads the modules as the original does once it knows which
     /// directories hold downloaded objects (see
     /// [`Module::arrange_downloads`]). A download module in no listed
     /// folder is not read at all, so its missing or broken files are no
-    /// error, as the original never lists its directory.
+    /// error, as the original never lists its directory. Nor is one
+    /// whose HIT file is not a loose file there: the listing
+    /// (`FindFirstFile` on `*.hit`, 0x572470) finds no lone HSM or HOT
+    /// file, nor a file inside an archive.
     pub fn load_with_downloads(files: &SoundFiles, folders: &[&str]) -> Result<Vec<Self>> {
         let folders = DownloadFolders::new(folders);
-        let modules = Self::load_where(files, &|stem| folders.place(stem).is_some())?;
+        let modules = Self::load_where(files, &|stem, [hit, _, _]| match folders.place(stem) {
+            Some(None) => true,
+            Some(Some(_)) => hit.is_some_and(|hit| matches!(hit.source, Source::Loose(_))),
+            None => false,
+        })?;
         Ok(folders.arrange(modules))
     }
 
-    /// Loads the modules whose stem (lower case, without extension)
-    /// `keep` accepts, sorted by [`listing_key`].
-    fn load_where(files: &SoundFiles, keep: &dyn Fn(&str) -> bool) -> Result<Vec<Self>> {
+    /// Loads the modules whose stem (lower case, without extension) and
+    /// files (HIT, HSM, HOT) `keep` accepts, sorted by [`listing_key`].
+    fn load_where(files: &SoundFiles, keep: &Parts<'_>) -> Result<Vec<Self>> {
         let mut parts: BTreeMap<String, [Option<&Entry>; 3]> = BTreeMap::new();
         for entry in files.iter() {
             let extension = entry.extension();
@@ -148,8 +155,10 @@ impl Module {
             let stem = &key[..key.len() - extension.len() - 1];
             parts.entry(stem.to_owned()).or_default()[slot] = Some(entry);
         }
-        let mut list: Vec<(String, [Option<&Entry>; 3])> =
-            parts.into_iter().filter(|(stem, _)| keep(stem)).collect();
+        let mut list: Vec<(String, [Option<&Entry>; 3])> = parts
+            .into_iter()
+            .filter(|(stem, parts)| keep(stem, parts))
+            .collect();
         list.sort_by_cached_key(|(name, _)| listing_key(name));
         let load_one = |(name, [hit, hsm, hot]): &(String, [Option<&Entry>; 3])| -> Result<Self> {
             let module_error = |message: String| Error::Module {
@@ -221,6 +230,10 @@ impl Module {
     }
 }
 
+/// What [`Module::load_where`] asks of a module: whether to load the one
+/// of this stem with these HIT, HSM and HOT files.
+type Parts<'a> = dyn Fn(&str, &[Option<&Entry>; 3]) -> bool + 'a;
+
 /// The content scan's download folders, each once, in [`files::key`]
 /// form with a trailing separator (0x43bdc5, 0x46f874).
 struct DownloadFolders {
@@ -287,12 +300,26 @@ fn directory(name: &str) -> &str {
 /// `[`, `\`, `]`, `^`, `` ` ``) comes after the letters, not before them
 /// as in lower case. The listing is of whole file names, `.hit`
 /// included, so `a!.hit` comes before `a.hit` (`!` is below `.`).
+/// Letters past ASCII are upper-cased too, each to its one upper-case
+/// letter (`é` to `É`; `ß`, whose upper case is two letters, stays), as
+/// the volume's upper-case table does. NTFS compares UTF-16 units, which
+/// orders letters past U+FFFF before U+E000 to U+FFFF; here they come
+/// after, a difference no file name in the install can show.
 /// Modules of different directories go by directory ([`files::key`]
 /// form).
 pub fn listing_key(name: &str) -> (String, String) {
     let name = files::key(name);
     let directory = directory(&name);
-    let mut file = name[directory.len()..].to_ascii_uppercase();
+    let mut file: String = name[directory.len()..]
+        .chars()
+        .map(|c| {
+            let mut upper = c.to_uppercase();
+            match (upper.next(), upper.next()) {
+                (Some(one), None) => one,
+                _ => c,
+            }
+        })
+        .collect();
     file.push_str(".HIT");
     (directory.to_owned(), file)
 }

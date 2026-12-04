@@ -136,3 +136,46 @@ fn download_modules_in_no_listed_folder_are_never_read() {
     // Listed, it is read, and its missing files are an error.
     assert!(Module::load_with_downloads(&files, &["downloads\\ghost"]).is_err());
 }
+
+#[test]
+fn letters_past_ascii_are_listed_in_upper_case_too() {
+    assert_eq!(listing_key("dl\\é").1, "É.HIT");
+    assert_eq!(listing_key("dl\\é"), listing_key("dl\\É"));
+    // `ß`'s upper case is two letters; it stays.
+    assert_eq!(listing_key("dl\\ß").1, "ß.HIT");
+    // `_` (0x5f) comes before `É` (0xc9) as it does before `é`.
+    assert!(listing_key("dl\\_") < listing_key("dl\\é"));
+}
+
+#[test]
+fn a_download_loads_only_from_a_loose_hit_file() {
+    // A lone HOT file and a HIT file inside an archive are not in the
+    // folder's `*.hit` listing: neither is read, so neither is an error.
+    let mut files = SoundFiles::default();
+    files.insert(Entry {
+        path: "downloads\\a\\lone.hot".into(),
+        source: Source::Loose("no such file".into()),
+    });
+    files.insert(Entry {
+        path: "downloads\\a\\packed.hit".into(),
+        source: Source::Member {
+            archive: "no such archive".into(),
+            name: "packed.hit".into(),
+            offset: 0,
+            size: 0,
+        },
+    });
+    let loaded = Module::load_with_downloads(&files, &["downloads\\a"]).unwrap();
+    assert!(loaded.is_empty());
+    // The base game's modules are read wherever their files are.
+    files.insert(Entry {
+        path: "sounddata\\packed.hit".into(),
+        source: Source::Member {
+            archive: "no such archive".into(),
+            name: "packed.hit".into(),
+            offset: 0,
+            size: 0,
+        },
+    });
+    assert!(Module::load_with_downloads(&files, &["downloads\\a"]).is_err());
+}

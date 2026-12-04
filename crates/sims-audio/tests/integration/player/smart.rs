@@ -318,6 +318,29 @@ fn kind_53_and_smart_choose_share_a_list_s_history() {
 }
 
 #[test]
+fn kind_53_on_an_emptied_list_writes_and_starts_nothing() {
+    // Track 10 empties shared list 6 and waits; `seq` (kind 53) then
+    // finds it empty: it is reported, and no patch is written or played.
+    let routine: Vec<u8> = [
+        &[LOADL, V1][..],
+        &long(6),
+        &[SMART_SETLIST, V1, SMART_REMOVEALL],
+        &WAIT_FOREVER,
+    ]
+    .concat();
+    let module = module_with(&[&routine], 1, 10, "seq=53,10,0,6\n");
+    let mut player = Player::new(vec![module], samples(), 1);
+    play(&mut player, "e0");
+    player.render(1, &NoSources);
+    assert!(player.faults.is_empty(), "{:?}", player.faults);
+    play(&mut player, "seq");
+    let out = player.render(8, &NoSources);
+    assert_eq!(player.faults.len(), 1, "{:?}", player.faults);
+    assert!(player.faults[0].contains("hit list 6: the list is empty"));
+    assert!(out.iter().all(|&s| s == 0), "{out:?}");
+}
+
+#[test]
 fn a_restart_empties_the_own_list_but_keeps_a_fixed_crit() {
     // Track 10 sets interrupt (55), so a second play starts it anew in
     // place. The first run adds 7, 8, 9 and fixes crit at 100; the second

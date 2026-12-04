@@ -124,8 +124,10 @@ impl Registry {
     /// registration: 0 for the base game's, which come before the
     /// stations; then 1 to 9 for [`EXPANSION_DIRECTORIES`]; then 10 for
     /// any other (the downloads). A module counts as in a directory when
-    /// its file is directly in it.
+    /// its file is directly in it; the name is compared in
+    /// [`crate::files::key`] form, however it is spelled.
     pub fn rank(module: &str) -> usize {
+        let module = crate::files::key(module);
         let directly_in = |directory: &str| {
             module
                 .strip_prefix(directory)
@@ -287,6 +289,9 @@ mod tests {
         // Only files directly in a directory belong to it.
         assert_eq!(Registry::rank("expansionpack\\sound\\deeper"), 10);
         assert_eq!(Registry::rank("test"), 10);
+        assert_eq!(Registry::rank("SoundData/SimsSound"), 0);
+        assert_eq!(Registry::rank(".\\ExpansionPack\\XPack"), 1);
+        assert_eq!(Registry::rank("/Deluxe/Sound/Any"), 5);
     }
 
     #[test]

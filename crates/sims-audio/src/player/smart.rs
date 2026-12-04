@@ -20,7 +20,8 @@
 //!   refuses that case first (`0x57f198`), but kind 53 (`0x573f1b..
 //!   0x573f24`) does not, and a script can empty a shared list
 //!   (`smart_setlist` then `smart_removeall` or `smart_remove`). Here
-//!   that choice is `None`, and kind 53 plays patch 0 (no note loads).
+//!   that choice is `None`, and kind 53 reports it and writes and starts
+//!   nothing.
 
 use std::collections::VecDeque;
 
@@ -77,11 +78,11 @@ impl SmartList {
         self.recount();
     }
 
-    /// Empties both lists; `crit` stays (`0x57f114`, and a fresh start's
-    /// own list, `0x57db85..0x57dba7`).
+    /// Empties both lists, letting go of their memory; `crit` stays
+    /// (`0x57f114`, and a fresh start's own list, `0x57db85..0x57dba7`).
     pub(super) fn clear(&mut self) {
-        self.fresh.clear();
-        self.played.clear();
+        self.fresh = VecDeque::new();
+        self.played = VecDeque::new();
     }
 
     /// Fixes `crit` (`smart_setcrit`, `0x57f14a..0x57f153`): adds and
