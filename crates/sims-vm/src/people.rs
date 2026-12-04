@@ -3,11 +3,11 @@
 //! record, and the person's own reset.
 //!
 //! Ported from the old prototype: `persistent_person_fields` and
-//! `attach_neighbor` (legacy/crates/sims-vm/src/loading.rs), `Reset::next`,
+//! `attach_neighbor` (legacy-final:crates/sims-vm/src/loading.rs), `Reset::next`,
 //! `reload_profile_fields` and `profile_age`
-//! (legacy/crates/sims-vm/src/person_reset.rs), `clear_person_action`
-//! (legacy/crates/sims-vm/src/action.rs), and `score_table`
-//! (legacy/crates/sims-vm/src/person_loading.rs). The prototype compared
+//! (legacy-final:crates/sims-vm/src/person_reset.rs), `clear_person_action`
+//! (legacy-final:crates/sims-vm/src/action.rs), and `score_table`
+//! (legacy-final:crates/sims-vm/src/person_loading.rs). The prototype compared
 //! each with the original's code run alone. `docs/decisions/` says what
 //! a trace of the original loading the Goth house confirms.
 

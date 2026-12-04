@@ -1,7 +1,7 @@
 //! Refresh (opcode 7): redraw an object or mark its room for rebuilding.
 //!
-//! Ported from the old prototype (legacy/crates/sims-vm/src/lib.rs:1241-1253,
-//! legacy/crates/sims-vm/src/refresh.rs:88-165).
+//! Ported from the old prototype (legacy-final:crates/sims-vm/src/lib.rs:1241-1253,
+//! legacy-final:crates/sims-vm/src/refresh.rs:88-165).
 //!
 //! Operands: the object (word 0: 0 me, 1 the stack object) and the mode
 //! (word 2). Mode 0 invalidates the drawing of the object's whole

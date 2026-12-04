@@ -2,7 +2,7 @@
 //! one object has to another.
 //!
 //! Ported from the old prototype's `relationship_impl`
-//! (legacy/crates/sims-vm/src/relationship.rs), recovered from the
+//! (legacy-final:crates/sims-vm/src/relationship.rs), recovered from the
 //! original's 0x44d17c.
 //!
 //! Operands: the column (byte 0); the direction (byte 1: 0 from me to the

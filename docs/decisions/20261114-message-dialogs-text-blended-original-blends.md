@@ -6,8 +6,8 @@
 It reads the record in `world.dialogs`, then the strings from `STR#` 301
 of the file that owns the caller's running tree. The operand meanings
 and default labels come from the old prototype
-(`legacy/crates/sims-vm/src/dialog.rs` and
-`legacy/crates/sims-vm/src/dialog/presentation.rs`). The labels are in
+(`legacy-final:crates/sims-vm/src/dialog.rs` and
+`legacy-final:crates/sims-vm/src/dialog/presentation.rs`). The labels are in
 `GameData/UIText.iff` `STR#` 142: OK, Cancel, Yes, No. The icon is
 `BMP_` 5000 + operand 1 in the same file, when the icon mode in operand 7
 is 3.

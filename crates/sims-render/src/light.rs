@@ -4,7 +4,7 @@
 //! 255 ([`crate::lot::light_byte`]). Drawing reads the byte back as a
 //! fraction and keeps it between 0.5 and the brightest a lit tile may be
 //! (the setter 0x4b4525, and the old prototype's reading of it,
-//! `legacy/crates/sims-vm/src/scheduler/clock/draw/context/light.rs`):
+//! `legacy-final:crates/sims-vm/src/scheduler/clock/draw/context/light.rs`):
 //! even an unlit room shows at half brightness. The brightest is 1 by day
 //! and 0.8 otherwise ([`brightest`]).
 //!

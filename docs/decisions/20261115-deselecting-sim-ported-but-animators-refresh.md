@@ -5,7 +5,7 @@
 Selecting a Sim (0x445449) now ports the deselection of the Sim selected
 before, read from the original's code (0x445449, and 0x44664c from
 0x4468c3 for a Sim without the mark), with the old prototype as a guide
-(legacy/crates/sims-vm/src/selection.rs and selection_indicators.rs).
+(legacy-final:crates/sims-vm/src/selection.rs and selection_indicators.rs).
 The old Sim's mark is taken off. With nobody selected, the first
 indicator is taken off the lot (its virtual function 0x50 with 1, as
 `Interpreter::take_off` takes an indicator), the Sim's animator is

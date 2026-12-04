@@ -8,7 +8,7 @@ had nothing for it in `sims-ui`. It is read from the original's code:
 0x4d28df lays the icons out, 0x4ea31c collects them, 0x4ea203 builds
 each, 0x4cabe0 and 0x4cb30c draw them, and 0x4cb126 handles a press,
 which calls 0x45d5f8. The old prototype's
-`legacy/crates/sims-vm/src/scheduler/clock/draw/actions` read the same
+`legacy-final:crates/sims-vm/src/scheduler/clock/draw/actions` read the same
 routines and agrees.
 
 - **What shows** (`sims_ui::queue`). The running action comes first,

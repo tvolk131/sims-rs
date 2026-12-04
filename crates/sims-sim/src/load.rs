@@ -604,7 +604,7 @@ impl World {
     /// change nothing.
     ///
     /// Ported from the old prototype's `State::load`
-    /// (legacy/crates/sims-vm/src/resource_storage.rs).
+    /// (legacy-final:crates/sims-vm/src/resource_storage.rs).
     pub fn read_type_attributes(&mut self, saved: &Tatt) {
         read_type_attributes(&mut self.type_attributes, saved);
     }

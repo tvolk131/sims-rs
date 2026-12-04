@@ -319,7 +319,7 @@ impl World {
     /// made here too. Every shipped neighborhood has one.
     ///
     /// Steps 2, 3 and 5 are ported from the old prototype
-    /// (legacy/crates/sims-vm/src/neighborhood.rs, `prepare_family_reload`
+    /// (legacy-final:crates/sims-vm/src/neighborhood.rs, `prepare_family_reload`
     /// and `rebuild_family_links`), steps 1 and 4 from the original's
     /// code. The families are kept, in that order, as far as [`Family`]
     /// holds them: each with its friend count as the file saved it and

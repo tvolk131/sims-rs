@@ -379,7 +379,7 @@ impl Message {
     /// code owner's file `iff`.
     ///
     /// The operands, as the old prototype read them
-    /// (legacy/crates/sims-vm/src/dialog.rs, `describe_using`): 0 the
+    /// (legacy-final:crates/sims-vm/src/dialog.rs, `describe_using`): 0 the
     /// third button's string, 1 the icon, 2 the message, 3 the first
     /// button's, 4 the second's, 5 the kind, 6 the title, 7 flags (bits 1
     /// to 3 the icon mode). String numbers count from 1; 0 or an empty
@@ -403,7 +403,7 @@ impl Message {
         };
         let text = |n: u8, default: &str| entry(n).unwrap_or(default).to_owned();
         // From the original's button setup (0x43601c), as the old
-        // prototype read it (legacy/crates/sims-vm/src/dialog/presentation.rs).
+        // prototype read it (legacy-final:crates/sims-vm/src/dialog/presentation.rs).
         let kind = operands[5] & 0x7f;
         let buttons = match kind {
             // Kind 3 asks for text: the first button and an entry field

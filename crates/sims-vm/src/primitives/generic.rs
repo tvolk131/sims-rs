@@ -2,7 +2,7 @@
 //! picked by operand word 0.
 //!
 //! Ported from the old prototype's `generic_person_call`
-//! (legacy/crates/sims-vm/src/person.rs:627). Routines 0, 1, 5, 8, 9, 27,
+//! (legacy-final:crates/sims-vm/src/person.rs:627). Routines 0, 1, 5, 8, 9, 27,
 //! 34 and 36 are not ported and fail loudly with their number
 //! (`docs/decisions/20261201-vm-primitives-make-char-ui-generic-parity.md`).
 //!
@@ -12,10 +12,10 @@
 //!   residential and 93 to 98 community whatever the table says.
 //! - 10 and 11: add the running object to the lot's list of burning
 //!   fires, or take it off (0x44fd29, 0x44fd3a). Ported from the old
-//!   prototype's `fires::State` (legacy/crates/sims-vm/src/fires.rs).
+//!   prototype's `fires::State` (legacy-final:crates/sims-vm/src/fires.rs).
 //! - 43: raise the magic controller's attributes to the selected family's
 //!   magic history (0x410af6). Ported from the old prototype's `restore`
-//!   (legacy/crates/sims-vm/src/magic_history.rs). It does nothing unless
+//!   (legacy-final:crates/sims-vm/src/magic_history.rs). It does nothing unless
 //!   the game holds a family's history, that family is the one in global
 //!   9, and the lot in global 10 is lot 0 or zoned residential (the raw
 //!   zoning table, without routine 28's fixed lots). Then it asks for the

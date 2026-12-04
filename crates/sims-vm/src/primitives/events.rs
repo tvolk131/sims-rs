@@ -1,7 +1,7 @@
 //! Opcode 10, which the community's references call Tutorial: take or give
 //! up the ownership of interface events.
 //!
-//! Ported from the old prototype (legacy/crates/sims-vm/src/ui_owner.rs),
+//! Ported from the old prototype (legacy-final:crates/sims-vm/src/ui_owner.rs),
 //! recovered from the original's 0x44d906 and 0x444bc8. The interface asks
 //! the owning object what event it is waiting for.
 //!

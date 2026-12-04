@@ -49,7 +49,7 @@
 //!
 //! Ported from the original's code (above) and checked against the old
 //! prototype's `idle_for_input`, `idle_decision` and `should_interrupt`
-//! (legacy/crates/sims-vm/src/action.rs), which agree on these paths.
+//! (legacy-final:crates/sims-vm/src/action.rs), which agree on these paths.
 
 use crate::autonomy::checked;
 use crate::fault::Trap;

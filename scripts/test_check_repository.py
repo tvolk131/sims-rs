@@ -20,6 +20,10 @@ RETIRED_PRIVATE_PATHS = [
     "crates/sims-app/src/original_viewer/exploration/startup_play/host_journey/"
     "tutorial_camera/go_here/walking/tests.rs",
     "crates/sims-content/src/autonomy_resources/expected-final-process.json",
+    "crates/sims-vm/src/native_registry_reentry/tests.rs",
+    "crates/sims-vm/src/native_suspension/tests.rs",
+    "crates/sims-vm/src/retained_epoch/tests.rs",
+    "crates/sims-vm/src/scheduler/storage/word_tail_tests.rs",
 ]
 
 

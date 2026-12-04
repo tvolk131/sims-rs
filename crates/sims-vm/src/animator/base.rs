@@ -417,7 +417,7 @@ impl Interpreter<'_> {
     /// finds none or an empty one the lookup goes on to the global tables
     /// (0x59dbba, 0x59dbbe).
     /// The old prototype's `posture_name`
-    /// (legacy/crates/sims-vm/src/animation.rs) reads the same tables.
+    /// (legacy-final:crates/sims-vm/src/animation.rs) reads the same tables.
     ///
     /// The type's own table is read as the string loader finds it
     /// ([`crate::program::LibraryData::loader_strings`]). **Kept**: the

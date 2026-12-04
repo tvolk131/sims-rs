@@ -68,11 +68,21 @@ paths with `git show legacy-final:crates/sims-content/<path>`.
 tokens) and audited item 8 ([ADR](decisions/20261204-legacy-sims-vm-rescan-and-item8-audit.md)). Of its five open items,
 #778 closed item 2 (wired into `sims-game` by #787), #776 item 3 and #777 items 4 and 5, and #781 and #787 closed
 item 1 (`Lot::set_zoom_global` and its `sims-game` caller, [ADR](decisions/20261204-sims-game-wave14-zoom-global-queue-tooltips-sell-preview.md)). Nothing #773 listed is
-left to mine from the crate, so its retirement is next. `sims-sim`: #784 rescanned the crate (769 tokens)
+left to mine from the crate, so its retirement was next (see below). `sims-sim`: #784 rescanned the crate (769 tokens)
 and re-checked items 1-20 ([ADR](decisions/20261204-legacy-sims-sim-rescan-and-residuals-audit.md)). It settles item 5's
 `sims-sim` half, pins item 6(b)'s addresses, reads item 20's shrink path, closes both
 "Checks, not ports", and adds four open rules, S1-S4. #786 closed S3 and the
 `sims-render` half of S2, and #785 closed most of items 16 and 19's #748 leftovers.
+
+**`sims-vm` removed December 4, 2026** (its last revision before removal was `7feede7f1`,
+byte-identical to `legacy-final`). All five of #773's open items are closed: item 1 by #781
+and #787, item 2 by #778, item 3 by #776, and items 4 and 5 by #777. Backlog items 1-7 are
+ported, and item 8 is superseded but for global 2, which is #773's item 1. What stays open
+needs nothing from this crate and is live work: the `rel` icon's caller hook (item 3), the
+trend arrows' capture residuals (item 6), the terrain tools' flags (item 7), a tree-given
+action name that `sims-vm` drops, and #773's four optional residuals. Its section below is
+kept as written, apart from its status; read its paths with
+`git show legacy-final:crates/sims-vm/<path>`.
 
 ## Method
 
@@ -117,7 +127,7 @@ knowledge.
 | sims-render | 55k | **removed** | 0 | [sims-render](#sims-render--removed) |
 | sims-app | 93k | **removed** | 0 | [sims-app](#sims-app--removed) |
 | sims-content | 98k | **removed** | 0 | [sims-content](#sims-content--removed) |
-| sims-vm | 100k | stays (retire next) | 0: #773's items 1-5 are closed (#776, #777, #778, #781, #787; a tree-given action name is still dropped by `sims-vm`, which is live work, not mining); backlog items 1-7 stand and 8 is superseded | [sims-vm](#sims-vm--stays) |
+| sims-vm | 100k | **removed** | 0 | [sims-vm](#sims-vm--removed) |
 | sims-sim | 187k | stays | 24 entries: 4 rules from #784's rescan (S1-S4; #786 closed S3 and S2's `sims-render` half); 1 open (4: done in `sims-vm`, caller open); 19 ported, closed or verified, some with residuals (5, 6(b) and 20 re-checked by #784) | [sims-sim](#sims-sim--stays) |
 
 Citations of the removed crates are written `legacy-final:crates/<crate>/...`. The tag
@@ -171,7 +181,7 @@ cited reason.
 14. ~~`0x4ba79c` image resampler: one slot spacing for both axes (`0x4baa6a..0x4baa7b`, `0x4baad4`, `0x4bafa6..0x4bafc4`).~~ Closed by #769 ([ADR](decisions/20261204-legacy-sims-content-resampler-portrait-and-rescan-audit.md) §1): ported to the object-picture and portrait resamplers, after a reachability check of every caller; #776 ported it into `sims-game`'s house-thumbnail resize, and #781 (open at removal, since merged as `d88502e3b`) places `0x593775` (the web export's full-body still, not the live preview). See §3 item 14.
 15. ~~`0x4e7082` portrait-stub atlas (`0x4e719f`, `0x4e7228`, `0x6f2650`), and the uncited portrait and `ui_bitmaps` addresses (`0x4b7cf4`, `0x4b7d93`, `0x4e83b8`, `0x4368fc`, `0x436930`).~~ Closed by #769 (§2), which read all eight in the image, and #775, which stretches the face in `Faces::portrait` and shows the atlas's first cell as a person's dialog icon. See §3 item 15.
 
-**sims-vm**
+**sims-vm** (removed; all eight items done)
 1. ~~Community-lot RNG reseed on load (`0x46d09c..0x46d0e8`), with timer readings recorded as seeded inputs.~~ Ported: `sims_vm::boot::read_simulator`, `World::seed_from_host_clock`.
 2. ~~Date indicator and indicator-notification queues (`0x4448a6`, `0x444962`, `0x4464db`, `0x4472a2`, `0x4477fb`).~~ Ported: `World::indicator_queues`, `selection.rs` `refresh_indicators`. One departure: a deleted person leaves every queue entry (`IndicatorQueues::forget`), where the original erases only the first and keeps a dangling pointer. The star pools are kept as the original keeps them (`IndicatorQueues::available_stars`, `stars_in_use`). Verified in the disassembly: made stars are appended in the order made (0x4464c9); a star let go from a head moves from in-use to the end of the available pool only if it was in use (0x4481eb: 0x4483bd); a refresh, an arrival and a deselection take the available pool's last star (0x447012, 0x447b63, 0x446ed9); a refresh and an arrival take it before the border-tile check, so a famous Sim on a border tile loses it (in neither pool), while a deselection checks first (0x446d17) and loses none; a star being removed leaves both pools before it is taken off the lot (0x44126f → 0x447d8b → 0x448097), so a fault in its holder's callback cannot leave it in use; the lot clear deletes the in-use pool, then the available pool (0x44602d). The arrival on a put runs when the old position was off the active lot by its size (0x433366) and the x word moved (0x4335a5). Saves from before format 11, and `WorldSnapshot` slots saved before the queues were kept, take their pools from where their stars stand (`queues_saved_before_kept`). Their order is an approximation: it follows the stars' registration order, while the original's pools follow the order the stars were let go, which can differ (a fourth star let go before the third). A `WorldSnapshot` save payload carries the pending refreshes after the world's encoding (`World::encode_snapshot`). A star goes onto a head only when the person's record 2 has flag 2: the refresh and the arrival lose the star without it, and the deselection keeps it available (0x447094..0x4470a8, 0x447c00, 0x446d98; #736, [ADR](decisions/20261203-sims-vm-star-head-slot-flag-and-calendar.md)), and on every marker path `put_in_head` checks the border first, then reads record 2 and its flag, while `head_slot` reads record 2's occupant by its fixed place (#740, [ADR](decisions/20261203-sims-vm-buy-permissions-and-head-slot.md)). Open: the Downtown Date arrival marker, since the port's travel writes the date link itself and the original's arrival sequence is unread. Also open: the pools start empty on a house-file load, as the original's interface starts with empty pools, so any star marker such a file holds is in neither pool; whether the original's house file holds star markers is unread.
 3. ~~Dialog icon mode 4, named icons (`0x530a7b`, `0x4368b6`).~~ Ported, all six categories: `sims_ui::dialog::named_icon`. `rel` takes the relationship panel's first person, whose last tie the original breaks by the place in its table of person types (0x4ea035, `Acquaintances::portrait_place`). Types made in play take places in the order made (0x4265fd → 0x4e8a3a); `Characters::made` keeps that order (`MadeTypes`). The stores that carry it have new versions that an older build refuses rather than saving the types back by GUID: the neighborhood store (format 5), the save records (format 3), the named snapshot records (record format 33) and the trip envelope (`TRVL` version 3). Older versions read back in GUID order. Advanced: a `rel` Sim with no portrait strip, which the original renders (0x4e94a4 → 0x4e8c5d), is recorded by #750 as the people renderer's boundary, and #753 adds the helper `People::render_relationship_strip` (`crates/sims-people/src/lot/portrait.rs`), which matches the install's saved `BMP_` 2003 strips to at most 1 pixel in 8,000 ([ADR](decisions/20261203-sims-people-rel-portrait-fpu-and-render-zoom.md)). Still open: the caller hook in `sims-game`/`sims-ui` (the slot-2 dirty event, the order slot → file → build, `sims-vm`'s temporary person and its random draws, the `BMP_` 2003 file write); until it lands the port shows no icon.
@@ -660,7 +670,7 @@ Everything else is one of:
    - **Target table:** `ui_publication/view.rs:604-616`, which includes 4500 for the needs panel.
    - **Destination:** `sims-ui` hud (highlight item) and `sims-game::draw_ui_effect_highlights`, replacing the placeholder outline.
 
-2. **Non-modal, anchored and large message-dialog presentation** (`tutorial_dialog.rs:87-106,284-395,511-545`; `dialog_view.rs:463-500`; also `legacy/crates/sims-vm/src/dialog/presentation.rs`). *Ported* (#484) into `sims_ui::dialog::Presentation` and the dismiss box, including `presentation.rs`'s `capture` and `choose_width` with the 1.2 target ([ADR](decisions/20261126-ui-buy-labels-family-export-dialog-presentation-currency.md)). The 40-second auto-answer timer (`widget_setting`) was ported by #504 and re-verified by #754 (`0x436c89`). #754 also specifies the anchored placement ([ADR](decisions/20261203-sims-app-port-verdicts-tutorial-marker-and-anchored-dialogs.md), Decision 4); #757 added it as `dialog::layout_with_anchor` (x = 799 − w, y = 1 at 800×600, where the port had 800 − w, 0). #774 closed the last residual: `sims-game` now passes the icon's remembered rect as the anchor ([ADR](decisions/20261204-sims-game-wave11-host-caller-hooks.md)). The legacy reading:
+2. **Non-modal, anchored and large message-dialog presentation** (`tutorial_dialog.rs:87-106,284-395,511-545`; `dialog_view.rs:463-500`; also `legacy-final:crates/sims-vm/src/dialog/presentation.rs`). *Ported* (#484) into `sims_ui::dialog::Presentation` and the dismiss box, including `presentation.rs`'s `capture` and `choose_width` with the 1.2 target ([ADR](decisions/20261126-ui-buy-labels-family-export-dialog-presentation-currency.md)). The 40-second auto-answer timer (`widget_setting`) was ported by #504 and re-verified by #754 (`0x436c89`). #754 also specifies the anchored placement ([ADR](decisions/20261203-sims-app-port-verdicts-tutorial-marker-and-anchored-dialogs.md), Decision 4); #757 added it as `dialog::layout_with_anchor` (x = 799 − w, y = 1 at 800×600, where the port had 800 − w, 0). #774 closed the last residual: `sims-game` now passes the icon's remembered rect as the anchor ([ADR](decisions/20261204-sims-game-wave11-host-caller-hooks.md)). The legacy reading:
    - **Dismiss widget:** a non-modal dialog shows a `Shared/Sys/MinimizeBox.bmp` widget (48×11, four 12×11 cells) at (w−bw−5, 5) instead of the bottom button.
    - **Modal extent:** `inset + body + 18 + 33 + 9 + 12`.
    - **Placement:** anchored dialogs (caller == owner) sit at the top right.
@@ -902,15 +912,25 @@ Optional, not knowledge:
 
 Items 1-15 are ported or recorded in `docs/`, and each address in the rescan list has been checked, so the crate met the "nothing left to mine" bar and was deleted on 2026-12-04.
 
-## sims-vm — stays
+## sims-vm — removed
+
+**Verdict: DELETE-SAFE (removed 2026-12-04).** Backlog items 1-7 are ported, item 8 is
+superseded by #773 but for global 2, and all five of #773's open items are closed (#776,
+#777, #778, #781, #787). The caller hooks and residuals still open are live work in the
+workspace crates and need nothing from this one. The files are byte-identical at
+`legacy-final`, so every bare `src/…` or `tests/…` path below is read with
+`git show legacy-final:crates/sims-vm/<path>`.
+
+The audit below is kept as it was written, apart from its status.
+
 
 Audited at `36fdb157` (origin/main). Read-only: grep and reading only, nothing built.
 
-### 1. Verdict: STAYS
+### 1. Verdict: **REMOVED** (nothing is left to mine)
 
 The interpreter core and its pure kernels have been mined thoroughly. That covers rng, numeric, memory/expression/Random/scopes, motives, autonomy (CRT qsort and top-N), `call()` argument semantics, the action queue, find-best, relationship, the person factory and reset, the loaders, multitile, removal, headline, look, reach, dialog text, and Generic Sims Call. The current `crates/sims-vm` (87k lines) cites the legacy crate in ~64 places and covers more than it did. Every primitive opcode 0–37 and 41–51 now has an arm in `crates/sims-vm/src/primitives.rs:129-177`, including the ones the salvage audit listed as missing: 15, 19, 21 and 33. Generic Sims Call implements 2, 6, 10, 11, 12, 14, 15, 18, 26, 28, 35 and 43. That is a superset of legacy, which had only 2, 6, 10, 11, 12, 14, 15, 28 and 43, so legacy has no further Generic subfunctions to mine.
 
-Some knowledge was still unported when this audit was written: a few pieces of real game behavior and some exact ordering rules. Examples were community-lot RNG reseeding, the date indicator with its notification queues, dialog named icons (icon mode 4), and the MSVC `std::sort` tie order used for draw order. Most of these are now ported (backlog below), including the sort's use for the wall draw order (#486); the terrain gates remain, and two more areas are parked. The crate therefore **STAYS**.
+Some knowledge was still unported when this audit was written: a few pieces of real game behavior and some exact ordering rules. Examples were community-lot RNG reseeding, the date indicator with its notification queues, dialog named icons (icon mode 4), and the MSVC `std::sort` tie order used for draw order. Most of these were ported later (backlog below), including the sort's use for the wall draw order (#486); the terrain gates (#735) and the two parked areas (superseded by #773) were settled last. The crate therefore stayed until its removal on 2026-12-04.
 
 Mechanical check. Of the 231 addresses in the uncited-address list, ~175 sit in the DROP-listed native drawing and interface machinery: `scheduler/clock/draw/targets/**` (blit/unlock), `draw/background`, `draw/context/placement` stage cuts, `interface/view_control` query call sites, and profiler timestamps. The remaining ~55 resolve to the backlog items below, or to behavior already ported under other addresses. I also extended the check to bare-hex addresses (`445449` without `0x`), per file, in `scratchpad/vm-file-addr-coverage.txt`. Sim modules are 80–100% cited. The uncited residue is concentrated in `presenter.rs`, `nearby_houses.rs`, `indicator_refresh.rs`, `selection_indicators.rs`, `dialog.rs` (0x4368b6) and `career_text.rs` (0x403d64).
 
@@ -921,8 +941,8 @@ synthetic test values); with the 30 addresses of item 8's files, 328 tokens are 
 `0x4e88be`). Items 1-7 stand. Item 8 is superseded except for global 2. A spot-check of about
 40 already-cited rules found three more differences. That gave five open items (§3, item 8),
 and four of them are closed: item 2 by #778, item 3 by #776, items 4 and 5 by #777. Item 1's
-`sims-vm` writer is done (#781) and its `sims-game` caller is #787, so nothing is left to
-mine and the crate's retirement is next. The `rel` caller hook (item 3) and the terrain
+`sims-vm` writer is done (#781) and its `sims-game` caller is #787, so nothing was left to
+mine and the crate was removed on 2026-12-04. The `rel` caller hook (item 3) and the terrain
 tools' flags (item 7) stay open as live work. #773's four optional residuals are left to their owners: edge-scroll rounding
 (`0x4d4ffd`, classed as ported), a pool tile's grass count (`0x47c16d`), a deferred error on
 a disabled object (`0x46d5da`, unverified) and Escape on a one-button dialog with a text
@@ -969,31 +989,31 @@ field (unverified).
 | `image_cache.rs`, `image_cache/**` | portrait cache 0x4eb0eb/0x4e895e/0x4e8c5d/0x4e92a8, speech images | ported / dropped | portraits: `sims-content/src/family_import.rs`, `sims-sim/src/world.rs`; balloons: `sims-ui/src/balloon.rs:181,927`; persistence to the original file is a vision non-goal (not writing the original save format) |
 | `commander.rs`, `commander/house*` | 0x407577 constructor, 0x4075df/0x4075a1 destructors that unregister (#773's correction); 0x40760d broadcast (0x40760d is cited 8×); house-listener branches F6/E4/E2/F9/84/C2/DA by receiver | superseded by #773 (item 8), but for F9 → global 2 (0x46d2e9; #773's open item 1: `sims-vm` writer #781, `sims-game` caller #787) | salvage-audit "PARK commander" |
 | `tests/` (171 files, 38.5k lines) | 127 files `include_str!` from `tests/fixtures/*.json` (161 files), none present; the rest are synthetic | mostly not minable; 2 tests worth re-expressing | `dialog_named_icons.rs` (backlog 3) and `live_panel_history.rs` (backlog 6). `relationship_order.rs`, `native_neighbor_friends.rs`, `native_global_load.rs` and `cursor_construction.rs` encode behavior already ported. `scheduler*.rs`, `interface_*`, `window_*`, `ui_timer_dispatch.rs` and `action_execution_observation.rs` assert native bookkeeping (dropped) |
-| in-src tests (`*_tests.rs`, `*/tests.rs`) | the same split | not minable (fixture-gated) or dropped | `person_reset_tests` and `memory_*_tests` include fixtures; `retained_*`/`action_observation_tests` cover dropped areas; 4 are gitignored (`.gitignore:19-25`) |
+| in-src tests (`*_tests.rs`, `*/tests.rs`) | the same split | not minable (fixture-gated) or dropped | `person_reset_tests` and `memory_*_tests` include fixtures; `retained_*`/`action_observation_tests` cover dropped areas; 4 are gitignored |
 | `examples/compare_native_*.rs` (8) | native capture comparators | deliberately dropped | vision Verification (QEMU oracle replaces these); salvage-audit drops compare/export examples |
 
-### 3. Still-to-mine backlog
+### 3. Backlog (done)
 
-1. **Community-lot RNG reseed on load.** *Ported.* Source: `legacy/crates/sims-vm/src/rng.rs:65-81` (`load_saved`, 0x46d09c..0x46d0e8). A nonresidential lot replaces both the lot and global streams with two consecutive timer readings. A residential lot keeps the SIMI words.
+1. **Community-lot RNG reseed on load.** *Ported.* Source: `legacy-final:crates/sims-vm/src/rng.rs:65-81` (`load_saved`, 0x46d09c..0x46d0e8). A nonresidential lot replaces both the lot and global streams with two consecutive timer readings. A residential lot keeps the SIMI words.
    - Destination: `sims-sim` `World::read_simulator` and its callers in `sims-vm` (`travel.rs`, `boot.rs`, `lifecycle.rs`).
    - Make the readings seeded inputs recorded in the save (salvage-audit decision 3). See also ADR `20261118-family-import.md:52`.
 2. **Date indicator and indicator notification queues.** *Ported.* Sources:
-   - `legacy/crates/sims-vm/src/indicator_refresh.rs`: write-intent queues for person words 77 and 81 (0x4448a6/0x444962), the ordered drain 0x4464db and the 0x448847 clear.
+   - `legacy-final:crates/sims-vm/src/indicator_refresh.rs`: write-intent queues for person words 77 and 81 (0x4448a6/0x444962), the ordered drain 0x4464db and the 0x448847 clear.
    - `selection_indicators.rs`: `Entry::Date`, `DateDetach`/`DateTarget` (0x4472a2, 0x446ee9).
    - `placed_indicators.rs`: the 0x4477fb branch.
    - `indicator_unregister.rs` `Queues` (+b0/+bc).
 
    Destination: `sims-vm` `selection.rs` and `placement.rs`, and the `memory.rs` write path. Now ported there; `travel::select_sim` no longer works around them.
-3. **Dialog icon mode 4 (named icons).** *Ported.* Source: `legacy/crates/sims-vm/src/dialog.rs:24-35,405-470`:
+3. **Dialog icon mode 4 (named icons).** *Ported.* Source: `legacy-final:crates/sims-vm/src/dialog.rs:24-35,405-470`:
    - `named_icon`, with case-insensitive category parsing and CRT atoi;
    - `job_icon_rect` (0x530a7b, school −1 → row 11);
    - `GlobalBitmap` `gz`/`gzi` (0x4368b6).
 
-   Test: `legacy/crates/sims-vm/tests/dialog_named_icons.rs`. Destination: `sims-ui/src/dialog.rs`, mode-4 branch.
+   Test: `legacy-final:crates/sims-vm/tests/dialog_named_icons.rs`. Destination: `sims-ui/src/dialog.rs`, mode-4 branch.
 
    The `rel` icon for a Sim with no portrait strip is advanced by #750 (the boundary) and #753 (`People::render_relationship_strip`, [ADR](decisions/20261203-sims-people-rel-portrait-fpu-and-render-zoom.md)); the caller hook in `sims-game`/`sims-ui` is open (see the backlog row).
 4. **MSVC `std::sort` with exact tie order, and the original draw order.** *The sort is ported* to `sims_core::sort`, and the wall draw order uses it (#486). The object `Order` cache's tile key (legacy `rebuild_order`) was tried and **not adopted**: it drew 6 ratchet pixels unlike the original, which the depth order matched (see the #486 ADR's table). Sources:
-   - `legacy/crates/sims-vm/src/nearby_houses.rs:20-120`: introsort, partition and heap tie choices, insertion pass.
+   - `legacy-final:crates/sims-vm/src/nearby_houses.rs:20-120`: introsort, partition and heap tie choices, insertion pass.
    - `presenter.rs:15-176`: `sort_wall_records` (0x540809/0x541346/0x541389, comparator 0x44054c), the object `Order` cache (0x449cbc), `draw_key` and `outside` (0x433087).
 
    Destinations:
@@ -1002,9 +1022,9 @@ field (unverified).
    - `set_to_next.rs` mode 11, if a neighborhood ever fills the lot-position table.
 
    #773 re-checked it at `7d356576b`: the object cache was declined, so it is not open.
-5. **Career text extras.** *Ported.* Source: `legacy/crates/sims-vm/src/career_text.rs:38-93`: the alternate STR# `id+1000` title table, per-level secondary strings, and the `11/16/21` count by expansion level. Destination: `sims-ui/src/household.rs` `Careers`. Minor.
-6. **`cAverageHistory`.** *Ported*, with its consumer identified (see the table). Source: `legacy/crates/sims-vm/src/interface/live_panel/history.rs`: ring of samples with stored averages, average rounded half away from zero (0x4cb58a), trend bounded by ±limit (0x4cb635); the `Elapsed` interval consumer (0x473311). Test: `tests/live_panel_history.rs`. Destination: `sims-ui`. The arrows are drawn: #437 ported them with the lot card, #574 moved the sampling and fades onto the interface's clock (0x6e54e0) with the Needs press sample, and #576 added the pets' second bar set (`+0x134`), the `OnIdle` pass order and the meter rounding (`0x513c39`). Still open at the capture level (#574 and #576's residuals; #579 then traced `DoModal` and implemented the pie menu's hold): the legs with no recorded frames (lot 96 and the home leg after the portal), and the guest's unrecorded frame durations, which leave 26–27 px arrow-fade differences in four framed scenes.
-7. **Terrain-preparation gates.** *Ported* by #735 ([ADR](decisions/20261203-sims-render-terrain-prep-gates.md)), but for the caller hook. Source: `legacy/crates/sims-vm/src/scheduler/clock/draw/ground/visible.rs:200-330`:
+5. **Career text extras.** *Ported.* Source: `legacy-final:crates/sims-vm/src/career_text.rs:38-93`: the alternate STR# `id+1000` title table, per-level secondary strings, and the `11/16/21` count by expansion level. Destination: `sims-ui/src/household.rs` `Careers`. Minor.
+6. **`cAverageHistory`.** *Ported*, with its consumer identified (see the table). Source: `legacy-final:crates/sims-vm/src/interface/live_panel/history.rs`: ring of samples with stored averages, average rounded half away from zero (0x4cb58a), trend bounded by ±limit (0x4cb635); the `Elapsed` interval consumer (0x473311). Test: `tests/live_panel_history.rs`. Destination: `sims-ui`. The arrows are drawn: #437 ported them with the lot card, #574 moved the sampling and fades onto the interface's clock (0x6e54e0) with the Needs press sample, and #576 added the pets' second bar set (`+0x134`), the `OnIdle` pass order and the meter rounding (`0x513c39`). Still open at the capture level (#574 and #576's residuals; #579 then traced `DoModal` and implemented the pie menu's hold): the legs with no recorded frames (lot 96 and the home leg after the portal), and the guest's unrecorded frame durations, which leave 26–27 px arrow-fade differences in four framed scenes.
+7. **Terrain-preparation gates.** *Ported* by #735 ([ADR](decisions/20261203-sims-render-terrain-prep-gates.md)), but for the caller hook. Source: `legacy-final:crates/sims-vm/src/scheduler/clock/draw/ground/visible.rs:200-330`:
    - forced shade (+0x37c): *ported* as the tool highlight. The build tools' 64×64 map `[0x6e5810]` gives mode 1 (bit 0) or 2 (bit 1), the tile takes the preset's highlight palette and draws no blades, and the highlight outranks the rim (`TerrainFlags`, `Grass::with_flags`, `Grass::forced`, `highlight_palette_of`);
    - shade 0 within 1 tile of the active lot edge (+0x8d): *ported*. Only the `Blue` preset's setter (0x49e323, at 0x49e379) sets it, and the tiles at place 1 and size − 2 take grass color 0 (0x49cf26..0x49cf6d). The "shades" are grass colors;
    - snow child when +0x81 is set and the grass value ≥ −97 (the legacy read it as terrain): *verified unreachable*, not ported. `+0x81` is `fEnableSpriteGrass`, written only by the constructor (0 at 0x49c1e0); the −97 (`cmp eax,-0x61`) compares the grass value `+0x368`, not the terrain height;
@@ -1012,7 +1032,7 @@ field (unverified).
 
    Destination: `sims-render/src/grass.rs`. Still open: the caller hook. The scene builds its grass with `Grass::with_detail`, so nothing passes the live tools' flags yet (that needs a scene input and a `GrassKey` field). No ratchet scene shows a `Blue` lot, so the rim is not compared against a capture.
 8. **~~Parked, keep for reference~~ Superseded by #773 but for global 2** ([ADR](decisions/20261204-legacy-sims-vm-rescan-and-item8-audit.md), table D1):
-   - `legacy/crates/sims-vm/src/commander.rs` and `commander/house*`: listener registration and broadcast order, per-receiver message branches. Every receiver's case for every legacy event was read; all are ported or native bookkeeping, except signal 0xf9 → global 2 (camera zoom, `0x46d2e9`).
+   - `legacy-final:crates/sims-vm/src/commander.rs` and `commander/house*`: listener registration and broadcast order, per-receiver message branches. Every receiver's case for every legacy event was read; all are ported or native bookkeeping, except signal 0xf9 → global 2 (camera zoom, `0x46d2e9`).
    - `scheduler.rs` and `scheduler/{storage,registry,visit,transport}.rs`: the registry storage model. Ported in the same order and gating, or bookkeeping, except two rules ported only in part (D1 rows S4 and S7) and the instruction budget, which the port keeps as a captured constant by choice. No shipped script is known to reach either.
 
    It would reopen with an oracle capture showing broadcast or registry order beyond D1's rules.
@@ -1028,7 +1048,7 @@ field (unverified).
 
 Not legacy-minable: the Generic Sims Call subfunctions that are still missing. Legacy implemented none beyond the current set, so they need fresh work from the executable.
 
-Housekeeping for whenever this crate is deleted: `.github/repository-policy.json:44`, `.gitignore:19-25` and `scripts/check_repository.py:34-40` reference paths inside it.
+Housekeeping, done at the crate's removal: `.github/repository-policy.json`, `.gitignore` and `scripts/check_repository.py` named paths inside it. They now match its private paths under any parent directory.
 
 ## sims-sim — stays
 

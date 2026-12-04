@@ -1,7 +1,7 @@
 //! Remove Object Instance (opcode 18): queue an object for removal.
 //!
-//! Ported from the old prototype (legacy/crates/sims-vm/src/removal.rs,
-//! legacy/crates/sims-vm/src/lib.rs:1056-1074), recovered from the original's
+//! Ported from the old prototype (legacy-final:crates/sims-vm/src/removal.rs,
+//! legacy-final:crates/sims-vm/src/lib.rs:1056-1074), recovered from the original's
 //! 0x451b6a and its removal queue at 0x442d70.
 //!
 //! Operands: which object (word 0: 0 me, 1 the stack object, 2 object 0)

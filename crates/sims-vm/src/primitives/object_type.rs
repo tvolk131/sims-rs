@@ -1,8 +1,8 @@
 //! Test Object Type (opcode 32, 0x44ad8c): whether an object is of a
 //! GUID's type.
 //!
-//! Ported from the old prototype (legacy/crates/sims-vm/src/lib.rs:1167-1174,
-//! legacy/crates/sims-vm/src/multitile.rs:106-140).
+//! Ported from the old prototype (legacy-final:crates/sims-vm/src/lib.rs:1167-1174,
+//! legacy-final:crates/sims-vm/src/multitile.rs:106-140).
 //!
 //! Operands: the GUID (bytes 0..4), the object's index (word 4) and scope
 //! (byte 6). Byte 7 is ignored.

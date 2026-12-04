@@ -3,9 +3,9 @@
 *Decided 2026-12-04.*
 
 - **Status:** Accepted (audit only; no code changes)
-- **Scope:** `legacy/crates/sims-vm/` (read only). This ADR is the only
+- **Scope:** `legacy-final:crates/sims-vm/` (read only). This ADR is the only
   file the change adds or edits.
-- **Follows:** `docs/legacy-mining-audit.md`, section "sims-vm — stays":
+- **Follows:** `docs/legacy-mining-audit.md`, section "sims-vm — stays" (now "sims-vm — removed"):
   backlog items 1–8 and the "Mechanical check" paragraph. That audit was
   written at `36fdb157`. This one rescans at `7d356576b`.
 
@@ -33,7 +33,7 @@
    files carry nothing more to mine.
 2. **Items 1–7 stand as the audit describes them.** Their live homes
    were checked again at `7d356576b` (see "Items 1–7").
-3. **Rescan.** 298 address-shaped tokens in `legacy/crates/sims-vm/` are
+3. **Rescan.** 298 address-shaped tokens in `legacy-final:crates/sims-vm/` are
    cited nowhere in `crates/` or `docs/`. Two of them are synthetic test
    values, not addresses. With the 30 addresses of item 8's files, that
    makes 328 classified tokens, each shown below:
@@ -50,7 +50,7 @@
    addresses are already cited (primitives, routing, placement,
    lifecycle, load, dialogs, indicators, autonomy) with their live
    counterparts. Three differ from 1.91 and are still to mine (table E1).
-5. **What is left to mine** from `legacy/crates/sims-vm` is only the open
+5. **What is left to mine** from legacy `sims-vm` is only the open
    list below. The audit's already-recorded caller hooks remain open too:
    the `rel` portrait icon (item 3) and the terrain tool flags (item 7).
    Item 4's object draw-order cache was tried and declined, so it is not
@@ -112,7 +112,7 @@ addresses all fall in groups A–C below, and none is still to mine.
 ## Method
 
 - **Scan.** Every `.rs`, `.md` and `.toml` file under
-  `legacy/crates/sims-vm/` was matched against
+  `legacy-final:crates/sims-vm/` was matched against
   `(?<![0-9A-Za-z_])(?:0x)?([4-6][0-9a-fA-F]{5})(?![0-9A-Za-z_])`.
   That covers both the `0x`-prefixed form and the bare form (`445449`).
   It found 797 distinct address-shaped tokens, including the two fixture values. A token counts as cited when the
@@ -197,13 +197,15 @@ addresses all fall in groups A–C below, and none is still to mine.
 
 `.github/repository-policy.json`, `.gitignore` and
 `scripts/check_repository.py` reference paths inside
-`legacy/crates/sims-vm` (see the audit's last paragraph).
+legacy `sims-vm` (see the audit's last paragraph). Done at the crate's
+removal on 2026-12-04: they now match the crate's private paths under any
+parent directory, and its files are read at `legacy-final:crates/sims-vm`.
 
 ## Appendix: every address
 
 Columns: address, legacy file and line, what 1.91 does there (verified),
 disposition, evidence (a live path, or the reason it is dropped). Legacy
-paths are relative to `legacy/crates/sims-vm/`.
+paths are relative to `legacy-final:crates/sims-vm/`.
 
 ### A: draw, clock and window plumbing (170)
 
@@ -634,9 +636,9 @@ Item 8 note: `0x4434cd` links a new object at the head of the enumeration list w
 
 | Legacy file:line | Live file:line | 1.91 (address, verified) | Difference | Disposition (still to mine: owner crate) |
 |---|---|---|---|---|
-| legacy/crates/sims-vm/src/lifecycle.rs:276-400 (begin_cursor_base_reset, prepare_multitile_reset, begin_multitile_init) | crates/sims-vm/src/buy/held.rs:29-50 (create_tile_cursor) | 0x4215e6: a multi-tile held object first builds and registers every cursor tile (0x421afb, 0x4434cd, vtable +0x3c). Only then does it call +0x40(1) once, on the first cursor tile (0x421726). A single tile gets +0x3c, then +0x40(0) (0x4217e4..0x4217f0). The cursor vtable is 0x666b8c: +0x3c is 0x4630d4 (which jumps to 0x422872), +0x40 is 0x42231d, and +0x88 is 0x42238d. 0x42231d calls 0x423175(arg) first; after that it copies +0x78 and +0x4c from the wrapped object (+0x1ac) and calls 0x434101(0), 0x4320da and 0x422414. 0x423175 runs the base reset 0x431be1(arg) on every tile, then +0x88. Then, for each tile in turn (0x4231ba..0x42321b), it runs Init (0x422d46), the first turn +0x14 (0x4521f7, only if arg is set), and the flag refreshes 2 and 8 (0x4457ef). Inside 0x431be1 (0x431d5e..0x431dbd), when the definition's word 10 (+0x118 → +0x14) is 0, the base reset runs Init itself, runs the first turn if arg is set, and runs flags 2 and 8. | Live interleaves construction and reset tile by tile. It runs reset, then Main, then Init exactly once per tile. It ignores what `reset()` returns and never runs a first turn. 1.91 builds every tile before any reset. A multi-tile cursor gets one first turn per tile from 0x423175, and a second if word 10 is 0. If word 10 is 0, every tile gets Init twice. The installed cursor definition's word 10 is 0, so every tile gets Init twice. Its Main tree 0x1000 calls 0x0118 with 1,000, which Sleeps. In 1.91 each tile's Main has run to that Sleep during creation. Live leaves the Main frame installed but unstarted. That VM state difference is confirmed; whether it shows on screen is unverified. | still to mine: sims-vm (buy/held.rs; the reset order and count of 0x423175 and 0x431be1 for the cursor class 0x666b8c) |
-| legacy/crates/sims-vm/src/dialog/presentation.rs:43-91 (last_button, keys) | crates/sims-game/src/hud/dialog_input.rs:624-669 (confirm_key); crates/sims-game/src/app/events.rs:896-906 | 0x436a52 binds keys to results through 0x5239cd(result, key). Enter (0xd) gives result 2 (0x436c99). Escape (0x1b) gives the last button: 2, or 3 for mode 1, or 4 for mode 2 (0x436ca5, [ebp-0x18]). Space (0x20) gives result 2, but only when the byte [ebp-0xd] is still 1 (0x436caf..0x436cbd). That byte is set at 0x436b1e and cleared at 0x436bc7 for modes 1 and 2 ([esi+0x50]). So Space presses the only button of a single-button dialog. | Live maps Space on a dialog without a text field to `DialogKey::Char(' ')`, and confirm_key returns None for it. Space on a single-button dialog therefore does nothing in live, but presses the sole button in 1.91. Enter matches. Escape matches, except that the single-button dialog with a text field is unverified (see the open list). | still to mine: sims-game (hud/dialog_input.rs confirm_key; Space gives button 0 when there is one button and no text field) |
-| legacy/crates/sims-vm/src/load_completion.rs:156-180 (Stage::Controller, Stage::Reset) | crates/sims-sim/src/load.rs:1168-1177 (finish_selection) | 0x428041. It creates the controller only when [0x6e4aa8] == 0, the mode word (+0x12a) is below 3, and global 26 (simulator +0x44, with globals from +0x10) is non-zero. It also skips creation when a controller already exists (0x4408d4) or its definition is missing (0x43ac10) (0x42842e..0x428473). The family reset at 0x42848d runs only when the lot argument [ebp+8] is non-zero, the family ID [esi+0x10c] is non-zero, and the captured flag-4 byte [ebp-0x12] is set (0x428478..0x42848b). | Live refuses the load (LoadError::Selection) whenever global 26 is non-zero or family flag 4 is set, without the other conditions. So it rejects loads that 1.91 completes with no controller and no reset: suppressed or high mode, a controller already present, lot argument 0, or family 0. This is a refusal, not a wrong state. The steps themselves are known to be unported. | still to mine: sims-sim (load.rs finish_selection; narrow both refusal gates to 1.91's conditions) |
+| legacy-final:crates/sims-vm/src/lifecycle.rs:276-400 (begin_cursor_base_reset, prepare_multitile_reset, begin_multitile_init) | crates/sims-vm/src/buy/held.rs:29-50 (create_tile_cursor) | 0x4215e6: a multi-tile held object first builds and registers every cursor tile (0x421afb, 0x4434cd, vtable +0x3c). Only then does it call +0x40(1) once, on the first cursor tile (0x421726). A single tile gets +0x3c, then +0x40(0) (0x4217e4..0x4217f0). The cursor vtable is 0x666b8c: +0x3c is 0x4630d4 (which jumps to 0x422872), +0x40 is 0x42231d, and +0x88 is 0x42238d. 0x42231d calls 0x423175(arg) first; after that it copies +0x78 and +0x4c from the wrapped object (+0x1ac) and calls 0x434101(0), 0x4320da and 0x422414. 0x423175 runs the base reset 0x431be1(arg) on every tile, then +0x88. Then, for each tile in turn (0x4231ba..0x42321b), it runs Init (0x422d46), the first turn +0x14 (0x4521f7, only if arg is set), and the flag refreshes 2 and 8 (0x4457ef). Inside 0x431be1 (0x431d5e..0x431dbd), when the definition's word 10 (+0x118 → +0x14) is 0, the base reset runs Init itself, runs the first turn if arg is set, and runs flags 2 and 8. | Live interleaves construction and reset tile by tile. It runs reset, then Main, then Init exactly once per tile. It ignores what `reset()` returns and never runs a first turn. 1.91 builds every tile before any reset. A multi-tile cursor gets one first turn per tile from 0x423175, and a second if word 10 is 0. If word 10 is 0, every tile gets Init twice. The installed cursor definition's word 10 is 0, so every tile gets Init twice. Its Main tree 0x1000 calls 0x0118 with 1,000, which Sleeps. In 1.91 each tile's Main has run to that Sleep during creation. Live leaves the Main frame installed but unstarted. That VM state difference is confirmed; whether it shows on screen is unverified. | still to mine: sims-vm (buy/held.rs; the reset order and count of 0x423175 and 0x431be1 for the cursor class 0x666b8c) |
+| legacy-final:crates/sims-vm/src/dialog/presentation.rs:43-91 (last_button, keys) | crates/sims-game/src/hud/dialog_input.rs:624-669 (confirm_key); crates/sims-game/src/app/events.rs:896-906 | 0x436a52 binds keys to results through 0x5239cd(result, key). Enter (0xd) gives result 2 (0x436c99). Escape (0x1b) gives the last button: 2, or 3 for mode 1, or 4 for mode 2 (0x436ca5, [ebp-0x18]). Space (0x20) gives result 2, but only when the byte [ebp-0xd] is still 1 (0x436caf..0x436cbd). That byte is set at 0x436b1e and cleared at 0x436bc7 for modes 1 and 2 ([esi+0x50]). So Space presses the only button of a single-button dialog. | Live maps Space on a dialog without a text field to `DialogKey::Char(' ')`, and confirm_key returns None for it. Space on a single-button dialog therefore does nothing in live, but presses the sole button in 1.91. Enter matches. Escape matches, except that the single-button dialog with a text field is unverified (see the open list). | still to mine: sims-game (hud/dialog_input.rs confirm_key; Space gives button 0 when there is one button and no text field) |
+| legacy-final:crates/sims-vm/src/load_completion.rs:156-180 (Stage::Controller, Stage::Reset) | crates/sims-sim/src/load.rs:1168-1177 (finish_selection) | 0x428041. It creates the controller only when [0x6e4aa8] == 0, the mode word (+0x12a) is below 3, and global 26 (simulator +0x44, with globals from +0x10) is non-zero. It also skips creation when a controller already exists (0x4408d4) or its definition is missing (0x43ac10) (0x42842e..0x428473). The family reset at 0x42848d runs only when the lot argument [ebp+8] is non-zero, the family ID [esi+0x10c] is non-zero, and the captured flag-4 byte [ebp-0x12] is set (0x428478..0x42848b). | Live refuses the load (LoadError::Selection) whenever global 26 is non-zero or family flag 4 is set, without the other conditions. So it rejects loads that 1.91 completes with no controller and no reset: suppressed or high mode, a controller already present, lot argument 0, or family 0. This is a refusal, not a wrong state. The steps themselves are known to be unported. | still to mine: sims-sim (load.rs finish_selection; narrow both refusal gates to 1.91's conditions) |
 
 ### E2: spot-checked rules found equivalent
 

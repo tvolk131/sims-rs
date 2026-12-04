@@ -26,7 +26,7 @@
 //!   ([`camera_point`]), and it clears object data word 9 (0x45ab66).
 //! - Any other mode is native error 0x27.
 //!
-//! The old prototype's `request_turn` (legacy/crates/sims-vm/src/look.rs)
+//! The old prototype's `request_turn` (legacy-final:crates/sims-vm/src/look.rs)
 //! and `prepare` (legacy/crates/sims-sim/src/native_turn.rs) port modes 1
 //! to 3; this port follows the original's code above.
 

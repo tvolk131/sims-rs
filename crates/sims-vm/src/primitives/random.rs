@@ -1,6 +1,6 @@
 //! Random Number (opcode 8): store a draw modulo a range.
 //!
-//! Ported from the old prototype (legacy/crates/sims-vm/src/memory.rs:747).
+//! Ported from the old prototype (legacy-final:crates/sims-vm/src/memory.rs:747).
 //!
 //! Operands: destination index (word 0), destination scope (word 2), range
 //! index (word 4), range scope (word 6). A scope word above 255 is an

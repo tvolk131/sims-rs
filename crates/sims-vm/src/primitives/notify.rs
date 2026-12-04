@@ -1,7 +1,7 @@
 //! Notify Stack Object out of Idle (opcode 49): end another object's wait.
 //!
 //! Ported from the old prototype's `notify_idle`
-//! (legacy/crates/sims-vm/src/idle.rs), recovered from the original's
+//! (legacy-final:crates/sims-vm/src/idle.rs), recovered from the original's
 //! 0x4521a0 (which masks the frame's flag via 0x47536b) and 0x4521bb.
 //!
 //! The stack object must exist (native error 0x15). The primitive looks at

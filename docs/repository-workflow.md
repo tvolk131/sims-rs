@@ -217,8 +217,9 @@ Zero quantity succeeds and marks inventory dirty without inserting an entry;
 a failed capacity check does neither. Other unsupported operations remain
 faults. Asset-free regressions include both owners, duplicates, GUID fallback,
 unchanged VM/RNG state, and cold storage boundaries. Those tests are
-`legacy/crates/sims-vm/tests/inventory_operations.rs`, which is outside the
-workspace and is not built. The workspace's Manage Inventory tests are the
+`legacy-final:crates/sims-vm/tests/inventory_operations.rs`, in the legacy
+`sims-vm` crate (removed 2026-12-04), which was never built. The workspace's
+Manage Inventory tests are the
 `neighbors::inventory::manage_inventory_*` cases of `sims-vm`'s asset-free
 `interpreter` binary:
 

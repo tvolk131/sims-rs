@@ -29,7 +29,7 @@
 //! error, even for an ID that names no object. The stop is noted as a
 //! [`SoundEvent::Stop`].
 //!
-//! The old prototype (legacy/crates/sims-vm/src/lib.rs:1175-1240) reads
+//! The old prototype (legacy-final:crates/sims-vm/src/lib.rs:1175-1240) reads
 //! both primitives the same way.
 
 use crate::fault::Trap;

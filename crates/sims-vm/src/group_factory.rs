@@ -38,8 +38,8 @@
 //! clears and sets and which nothing in the simulation reads.
 //!
 //! Ported from the old prototype's group factory
-//! (legacy/crates/sims-vm/src/group_factory.rs and
-//! legacy/crates/sims-vm/src/multitile.rs, `construction_plan`), which
+//! (legacy-final:crates/sims-vm/src/group_factory.rs and
+//! legacy-final:crates/sims-vm/src/multitile.rs, `construction_plan`), which
 //! compared it with the original's code run alone, and read again from
 //! the original's code.
 

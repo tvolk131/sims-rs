@@ -21,7 +21,7 @@
 //!
 //! Ported from the old prototype's `push_target_tree_args` (the count),
 //! `pop_person_reset_frame` and `clear_person_action`
-//! (legacy/crates/sims-vm/src/person.rs, legacy/crates/sims-vm/src/action.rs),
+//! (legacy-final:crates/sims-vm/src/person.rs, legacy-final:crates/sims-vm/src/action.rs),
 //! and checked against the code at the addresses given.
 //!
 //! Compared with the original: the start of a use, and a new running

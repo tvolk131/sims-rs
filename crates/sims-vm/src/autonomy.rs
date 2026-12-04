@@ -51,9 +51,9 @@
 //!
 //! Ported from the original's code at the addresses given, with the old
 //! prototype's `select`, `sort` and `Enumeration::permits`
-//! (legacy/crates/sims-vm/src/autonomy.rs), `Query::score`
-//! (legacy/crates/sims-vm/src/autonomy/query.rs) and `score_extended`
-//! (legacy/crates/sims-vm/src/motives.rs) as guides. Every step was
+//! (legacy-final:crates/sims-vm/src/autonomy.rs), `Query::score`
+//! (legacy-final:crates/sims-vm/src/autonomy/query.rs) and `score_extended`
+//! (legacy-final:crates/sims-vm/src/motives.rs) as guides. Every step was
 //! compared with the original's code run on a memory image of the Goth
 //! house at the entry of its update 233, where person 21 runs it
 //! (`docs/decisions/`).
@@ -361,7 +361,7 @@ pub fn sort(candidates: &mut [Candidate]) {
 /// partitioned around it, and each side sorted the same way. It is not
 /// stable, so which of two equal elements comes first is this order's.
 /// Ported from the old prototype's `sort`
-/// (legacy/crates/sims-vm/src/autonomy.rs) and checked against the code.
+/// (legacy-final:crates/sims-vm/src/autonomy.rs) and checked against the code.
 pub(crate) fn qsort<T>(items: &mut [T], compare: &impl Fn(&T, &T) -> i32) {
     let n = items.len();
     if n < 2 {

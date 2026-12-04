@@ -32,7 +32,7 @@
 //! it is given).
 //!
 //! Ported from the original's code at the addresses given; the old
-//! prototype's `gosub_found_action` (legacy/crates/sims-vm/src/action.rs)
+//! prototype's `gosub_found_action` (legacy-final:crates/sims-vm/src/action.rs)
 //! was not trusted. Compared with captures of the original in the Goth
 //! house's tick 233 (`docs/decisions/`).
 

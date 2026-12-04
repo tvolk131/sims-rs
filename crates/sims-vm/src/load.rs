@@ -520,7 +520,7 @@ impl Interpreter<'_> {
     /// (0x442d0f).
     ///
     /// Ported from the old prototype (`reconcile` in
-    /// legacy/crates/sims-vm/src/global_load.rs,
+    /// legacy-final:crates/sims-vm/src/global_load.rs,
     /// `reconcile_global_controllers` in
     /// legacy-final:crates/sims-content/src/save_storage.rs).
     pub fn reconcile_controllers(&self, world: &mut World) -> Result<Reconciled, Fault> {

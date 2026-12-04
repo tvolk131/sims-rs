@@ -24,7 +24,7 @@
 //! runs the general table's, which is not ported.
 //!
 //! Ported from the original's code (above), with the old prototype's port
-//! (legacy/crates/sims-vm/src/motives.rs, `set_motive_changes`) agreeing.
+//! (legacy-final:crates/sims-vm/src/motives.rs, `set_motive_changes`) agreeing.
 //! The comparisons that cover it are whole ticks of the Goth house.
 
 use crate::fault::Trap;

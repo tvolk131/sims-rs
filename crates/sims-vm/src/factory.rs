@@ -17,7 +17,7 @@
 //!
 //! Ported from the old prototype's `begin_object_factory`,
 //! `reset_base_storage`, `install_lifecycle` and `finish_object_factory`
-//! (legacy/crates/sims-vm/src/construction.rs, lifecycle.rs and
+//! (legacy-final:crates/sims-vm/src/construction.rs, lifecycle.rs and
 //! registry_flags.rs), without its threads, hosts and frame arena. People
 //! (type 2) have their own path ([`Interpreter::create_person`]), and so
 //! do multi-tile objects ([`Interpreter::create_group`], the group branch
@@ -600,7 +600,7 @@ impl<'a> Machine<'a, '_> {
     /// word 8 is a positive number, that is the first tile of the group
     /// whose word 8 is the same number negated, if there is one. Ported
     /// from the old prototype's `interaction_target`
-    /// (legacy/crates/sims-vm/src/multitile.rs).
+    /// (legacy-final:crates/sims-vm/src/multitile.rs).
     fn advertises(&self) -> Result<bool, Trap> {
         if self.interaction_target(self.me)? != self.me {
             return Ok(false);
@@ -625,7 +625,7 @@ impl Machine<'_, '_> {
     /// definition's word 8 is a positive number. Then it is the first tile
     /// of the group whose word 8 is the same number negated, if there is
     /// one. Ported from the old prototype's `interaction_target`
-    /// (legacy/crates/sims-vm/src/multitile.rs).
+    /// (legacy-final:crates/sims-vm/src/multitile.rs).
     pub(crate) fn interaction_target(&self, id: u16) -> Result<u16, Trap> {
         let object = self
             .world
