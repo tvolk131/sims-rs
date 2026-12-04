@@ -166,6 +166,16 @@ impl Install {
 /// spelling asked for, and a case-sensitive one the spelling on disk, and
 /// paths reach saved and hashed state.
 pub(crate) fn resolve(root: &Path, relative: &str) -> Result<Option<PathBuf>> {
+    resolve_with(root, relative, sorted_entries)
+}
+
+/// [`resolve`] with each directory's sorted listing taken from `list`
+/// (a cache, say) instead of read from disk each time.
+pub(crate) fn resolve_with(
+    root: &Path,
+    relative: &str,
+    mut list: impl FnMut(&Path) -> Result<Vec<PathBuf>>,
+) -> Result<Option<PathBuf>> {
     let mut path = root.to_path_buf();
     for component in relative.split('/').filter(|c| !c.is_empty()) {
         if component == "." || component == ".." {
@@ -178,7 +188,7 @@ pub(crate) fn resolve(root: &Path, relative: &str) -> Result<Option<PathBuf>> {
         if !is_directory(&path)? {
             return Ok(None);
         }
-        let entries = sorted_entries(&path)?;
+        let entries = list(&path)?;
         let name = |p: &PathBuf| {
             p.file_name()
                 .unwrap_or_default()

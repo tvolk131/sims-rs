@@ -7,6 +7,7 @@
 mod avatar_codecs;
 mod boundaries;
 mod cc_resilience;
+mod common;
 mod family_file;
 mod iff_write;
 mod interaction_tables;

@@ -36,13 +36,7 @@ fn main_duckpri_halves_tracks_below_it_until_its_thread_ends() {
     let mut ducker = loadl(123, 30);
     ducker.extend(WAIT_FOREVER);
     let mut player = Player::new(vec![module(&[&ducker, &GENERIC], 1)], loud(4), 1);
-    player.handle(
-        &SoundEvent::Play {
-            object: 1,
-            name: "e0".into(),
-        },
-        &NoSources,
-    );
+    handle_play(&mut player, 1, "e0", &NoSources);
     play(&mut player, "e1");
     assert_eq!(player.render(2, &NoSources), [999, 999]);
     player.render(TIMER_FRAMES - 2, &NoSources);
@@ -231,13 +225,7 @@ fn an_object_that_goes_fades_out_its_instances() {
     let mut player = Player::new(vec![module], loud(10 * TIMER_FRAMES), 1);
     let sides = TwoSides;
     for object in [1, 2] {
-        player.handle(
-            &SoundEvent::Play {
-                object,
-                name: "e0".into(),
-            },
-            &sides,
-        );
+        handle_play(&mut player, object, "e0", &sides);
     }
     let both = player.render_stereo(1, &sides);
     player.render(TIMER_FRAMES - 1, &sides);

@@ -829,7 +829,7 @@ fn a_map_of_long_labels_is_read_in_one_pass() {
 /// byte is what a floor's footstep category is read from (0x49fd95).
 #[test]
 fn the_installs_floor_sprites_map_labels_are_their_header_labels() {
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
     let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
         eprintln!("skipping: set SIMS_INSTALL to read the install's floor files");
         return;
@@ -862,43 +862,13 @@ fn the_installs_floor_sprites_map_labels_are_their_header_labels() {
             count.sprites += 1;
         }
     }
-    // The listing is sorted before use.
-    #[allow(clippy::disallowed_methods)]
-    fn walk(dir: &Path, count: &mut Count) {
-        let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .collect();
-        entries.sort();
-        for path in entries {
-            if path.is_dir() {
-                walk(&path, count);
-                continue;
-            }
-            let name = path.to_string_lossy().to_lowercase();
-            if name.ends_with(".flr") || name.ends_with("/floors.iff") {
-                check(&name, std::fs::read(&path).unwrap(), count);
-            } else if name.ends_with(".far") {
-                let bytes = std::fs::read(&path).unwrap();
-                let len = bytes.len() as u64;
-                let Ok(offset) = far::manifest_offset(&bytes, len) else {
-                    continue;
-                };
-                let directory = far::directory(&bytes[offset as usize..], len).unwrap();
-                for entry in directory {
-                    if !entry.within_payload(offset) || !entry.name.to_lowercase().ends_with(".flr")
-                    {
-                        continue;
-                    }
-                    let start = entry.offset as usize;
-                    let member = bytes[start..start + entry.stored_size as usize].to_vec();
-                    check(&format!("{name}:{}", entry.name), member, count);
-                }
-            }
-        }
-    }
     let mut count = Count::default();
-    walk(&root, &mut count);
+    crate::common::walk_install(
+        &root,
+        &|name| name.ends_with(".flr") || name.ends_with("/floors.iff"),
+        &|member| member.to_lowercase().ends_with(".flr"),
+        &mut |label, bytes| check(label, bytes, &mut count),
+    );
     eprintln!("{} floor files, {} sprites", count.files, count.sprites);
     // The Complete Collection: 209 files (11 loose, 198 archived) and 796
     // sprites. Extra copies only raise the counts.

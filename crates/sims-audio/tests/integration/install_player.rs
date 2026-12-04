@@ -9,6 +9,8 @@ use sims_audio::{Pcm, SoundEvent};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::common::{constant, empty_score, handle_play};
+
 fn install() -> Option<PathBuf> {
     crate::common::install("the install sound player")
 }
@@ -74,13 +76,7 @@ fn the_phone_rings() {
     let Some(root) = install() else { return };
     let files = crate::common::sound_files(&root);
     let mut player = player(&root, 1);
-    player.handle(
-        &SoundEvent::Play {
-            object: 7,
-            name: "Phone_ring".into(),
-        },
-        &NoSources,
-    );
+    handle_play(&mut player, 7, "Phone_ring", &NoSources);
     let out = player.render_until_idle(10 * RATE as usize, &NoSources);
     assert!(player.faults.is_empty(), "{:?}", player.faults);
     assert!(player.is_idle());
@@ -107,13 +103,7 @@ fn a_sim_takes_a_soft_footstep() {
         let mut player = player(&root, seed);
         // `SimSpeed` (global 100) at 1: the routine goes on to play.
         player.set_global(100, 1);
-        player.handle(
-            &SoundEvent::Play {
-                object: 3,
-                name: "footstep_soft".into(),
-            },
-            &NoSources,
-        );
+        handle_play(&mut player, 3, "footstep_soft", &NoSources);
         let out = player.render_until_idle(5 * RATE as usize, &NoSources);
         assert!(player.faults.is_empty(), "{:?}", player.faults);
         let trimmed = out.len() - out.iter().rev().take_while(|&&s| s == 0).count();
@@ -154,13 +144,7 @@ fn a_sim_takes_a_soft_footstep() {
     // At `SimSpeed` 2 the routine ends without a note.
     let mut player = player(&root, 1);
     player.set_global(100, 2);
-    player.handle(
-        &SoundEvent::Play {
-            object: 3,
-            name: "footstep_soft".into(),
-        },
-        &NoSources,
-    );
+    handle_play(&mut player, 3, "footstep_soft", &NoSources);
     let out = player.render_until_idle(RATE as usize, &NoSources);
     assert!(player.is_idle() && player.faults.is_empty());
     assert!(out.is_empty());
@@ -172,11 +156,7 @@ struct Stub;
 
 impl Samples for Stub {
     fn load(&mut self, _: &str) -> Option<Pcm> {
-        Some(Pcm {
-            rate: RATE,
-            channels: 1,
-            samples: vec![0; 200],
-        })
+        Some(constant(0, 200))
     }
 }
 
@@ -352,13 +332,7 @@ fn a_television_plays_its_station() {
     let files = crate::common::sound_files(&root);
     let mut player = player(&root, 1);
     player.add_stations(&StationLists::build(&files));
-    player.handle(
-        &SoundEvent::Play {
-            object: 5,
-            name: "tv_action_cheap".into(),
-        },
-        &NoSources,
-    );
+    handle_play(&mut player, 5, "tv_action_cheap", &NoSources);
     let out = player.render(2 * RATE as usize, &NoSources);
     assert!(player.faults.is_empty(), "{:?}", player.faults);
     assert!(out.iter().any(|&s| s != 0));
@@ -385,13 +359,7 @@ fn the_backyard_ambience_plays() {
     let mut noon = sims_audio::sources::Snapshot::default();
     noon.absent[4] = 12;
     for name in ["bkground_nhood1", "setambience_backyard", "bkground_live"] {
-        player.handle(
-            &SoundEvent::Play {
-                object: 0,
-                name: name.into(),
-            },
-            &noon,
-        );
+        handle_play(&mut player, 0, name, &noon);
     }
     assert!(player.faults.is_empty(), "{:?}", player.faults);
     // Noon, with the camera's value at 50: row 500 per mille.
@@ -426,13 +394,7 @@ fn the_night_and_beach_loops_play_in_live_mode() {
     // Use empty scores so every sample heard comes from `nite_loop`
     // (2985) and `BeachLoop` (68259) in the install's tables, not FSC
     // ambience cells.
-    let empty_score = sims_audio::fsc::Score::parse(
-        b"version 7\n#\tvol\tpri\n\
-          \t1024\t0\t0\t0\t1\t1\t60\t2\t1\t1\t0\t0\t0\t0\n\
-          #\tvol\n\
-          \t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\tNONE\n",
-    )
-    .unwrap();
+    let empty_score = empty_score();
     assert!(player.add_score(0, &empty_score, "a"));
     assert!(player.add_score(1, &empty_score, "b"));
     player.add_stations(&sims_audio::stations::StationLists::build(&files));
@@ -444,13 +406,7 @@ fn the_night_and_beach_loops_play_in_live_mode() {
     };
     let day = snap(12, 1);
     for name in ["bkground_nhood1", "bkground_live"] {
-        player.handle(
-            &SoundEvent::Play {
-                object: 0,
-                name: name.into(),
-            },
-            &day,
-        );
+        handle_play(&mut player, 0, name, &day);
     }
     // Let the neighbourhood music finish its slow fade-out (`fade_speed = 3` per
     // 20 ms tick ≈ 6.84 s); daytime live mode is then silent.
@@ -487,13 +443,7 @@ fn the_night_and_beach_loops_play_in_live_mode() {
     // Switching to Beach ambience (mode 1) and moving the camera starts
     // `BeachLoop` (68259), even at noon on Downtown lot 25.
     let downtown_noon = snap(12, 25);
-    player.handle(
-        &SoundEvent::Play {
-            object: 0,
-            name: "setambience_beach".into(),
-        },
-        &downtown_noon,
-    );
+    handle_play(&mut player, 0, "setambience_beach", &downtown_noon);
     player.camera_moved(0, 12, &downtown_noon);
     let beach_out = player.render_stereo(RATE as usize, &downtown_noon);
     assert!(player.faults.is_empty(), "{:?}", player.faults);
@@ -528,13 +478,7 @@ fn effects_volume_slider_starts_and_stops_installed_night_loop() {
     // cannot start while group 1 volume is 0.
     player.set_fx_volume_step(0, &night);
     for name in ["bkground_nhood1", "bkground_live"] {
-        player.handle(
-            &SoundEvent::Play {
-                object: 0,
-                name: name.into(),
-            },
-            &night,
-        );
+        handle_play(&mut player, 0, name, &night);
     }
     let _ = player.render_stereo(8 * RATE as usize, &night);
     assert!(

@@ -59,14 +59,7 @@ fn kind_25_inactive_blocks_kind_1_holds_kind_30_and_suppresses_unpause() {
 
 #[test]
 fn kind_25_off_pauses_all_ambience_scores_in_live_mode_only() {
-    use sims_audio::fsc::Score;
-    let empty_score = Score::parse(
-        b"version 7\n#\tvol\tpri\n\
-          \t1024\t0\t0\t0\t1\t1\t60\t2\t1\t1\t0\t0\t0\t0\n\
-          #\tvol\n\
-          \t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\tNONE\n",
-    )
-    .unwrap();
+    let empty_score = empty_score();
     let events = "m3=36,3\nm0=36,0\namb0=52,0\namb1=52,1\n";
     let module = module_with(&[&[END]], 1, 10, events);
     let mut player = Player::new(vec![module], samples(), 1);
@@ -83,20 +76,8 @@ fn kind_25_off_pauses_all_ambience_scores_in_live_mode_only() {
     // Enter live music mode (mode 3 then mode 0).
     let mut day = Snapshot::default();
     day.absent[4] = 12;
-    player.handle(
-        &SoundEvent::Play {
-            object: 0,
-            name: "m3".into(),
-        },
-        &day,
-    );
-    player.handle(
-        &SoundEvent::Play {
-            object: 0,
-            name: "m0".into(),
-        },
-        &day,
-    );
+    handle_play(&mut player, 0, "m3", &day);
+    handle_play(&mut player, 0, "m0", &day);
     assert!(!player.score(0).unwrap().is_paused());
     assert!(!player.score(1).unwrap().is_paused());
 
@@ -191,14 +172,7 @@ fn kind_25_volume_nudge_adjusts_placement_for_100_updates_then_stops() {
     // directly observable in the rendered PCM.
     let loud_samples = || {
         let mut m = samples();
-        m.insert(
-            "one.xa".to_owned(),
-            Pcm {
-                rate: RATE,
-                channels: 1,
-                samples: vec![16_384; RATE as usize],
-            },
-        );
+        m.insert("one.xa".to_owned(), constant(16_384, RATE as usize));
         m
     };
     let looping: &[u8] = &[2, 5, WAIT_SAMP, LOOP];
@@ -281,35 +255,14 @@ fn kind_25_volume_nudge_adjusts_placement_for_100_updates_then_stops() {
 
 #[test]
 fn day_and_night_loop_picks_nite_loop_beach_loop_and_skips_downtown() {
-    use sims_audio::fsc::Score;
     use sims_audio::player::{BEACH_LOOP, NITE_LOOP};
 
-    let empty_score = Score::parse(
-        b"version 7\n#\tvol\tpri\n\
-          \t1024\t0\t0\t0\t1\t1\t60\t2\t1\t1\t0\t0\t0\t0\n\
-          #\tvol\n\
-          \t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\tNONE\n",
-    )
-    .unwrap();
+    let empty_score = empty_score();
     // Each loop track plays a distinct constant sample so we can tell
     // which one is sounding (nite_loop: patch 1 = +4000; BeachLoop: patch 2 = -8000).
     let mut map = BTreeMap::new();
-    map.insert(
-        "one.xa".to_owned(),
-        Pcm {
-            rate: RATE,
-            channels: 1,
-            samples: vec![4000; RATE as usize],
-        },
-    );
-    map.insert(
-        "two.xa".to_owned(),
-        Pcm {
-            rate: RATE,
-            channels: 1,
-            samples: vec![-8000; RATE as usize],
-        },
-    );
+    map.insert("one.xa".to_owned(), constant(4000, RATE as usize));
+    map.insert("two.xa".to_owned(), constant(-8000, RATE as usize));
     let looping: &[u8] = &[2, 5, WAIT_SAMP, 14];
     let (hit, addresses) = assemble(&[looping, looping]);
     let hot = format!(
@@ -351,13 +304,7 @@ fn day_and_night_loop_picks_nite_loop_beach_loop_and_skips_downtown() {
             .iter()
             .all(|&s| s == 0)
     );
-    player.handle(
-        &SoundEvent::Play {
-            object: 0,
-            name: "m3".into(),
-        },
-        &night,
-    );
+    handle_play(&mut player, 0, "m3", &night);
     assert!(
         player
             .render_stereo(TIMER_FRAMES * 4, &night)
@@ -367,13 +314,7 @@ fn day_and_night_loop_picks_nite_loop_beach_loop_and_skips_downtown() {
 
     // Enter live mode at daytime (hours 6..=18): still silent.
     let day6 = snap(6, 1);
-    player.handle(
-        &SoundEvent::Play {
-            object: 0,
-            name: "m0".into(),
-        },
-        &day6,
-    );
+    handle_play(&mut player, 0, "m0", &day6);
     assert!(
         player
             .render_stereo(TIMER_FRAMES * 4, &day6)
@@ -423,13 +364,7 @@ fn day_and_night_loop_picks_nite_loop_beach_loop_and_skips_downtown() {
     // keeps playing until camera_moved switches to BeachLoop (even at noon
     // on a Downtown lot!).
     let downtown_noon = snap(12, 25);
-    player.handle(
-        &SoundEvent::Play {
-            object: 0,
-            name: "amb1".into(),
-        },
-        &downtown_noon,
-    );
+    handle_play(&mut player, 0, "amb1", &downtown_noon);
     assert!(
         player
             .render_stereo(TIMER_FRAMES * 4, &downtown_noon)
@@ -491,13 +426,7 @@ fn day_and_night_loop_ignores_a_patch_object_without_fault() {
     let mut player = Player::new(vec![module], samples(), 1);
     let night = Snapshot::default(); // hour 0
     for name in ["m3", "m0"] {
-        player.handle(
-            &SoundEvent::Play {
-                object: 0,
-                name: name.into(),
-            },
-            &night,
-        );
+        handle_play(&mut player, 0, name, &night);
     }
     player.camera_moved(0, 0, &night);
     assert!(
@@ -516,14 +445,7 @@ fn day_and_night_loop_ignores_a_patch_object_without_fault() {
 #[test]
 fn kind_105_places_remaining_zero_object_instances_again() {
     let mut map = samples();
-    map.insert(
-        "one.xa".to_owned(),
-        Pcm {
-            rate: RATE,
-            channels: 1,
-            samples: vec![4000; RATE as usize],
-        },
-    );
+    map.insert("one.xa".to_owned(), constant(4000, RATE as usize));
     // Starts a note, then zeroes its own extvol (`loadb 19, 0`) and waits
     // so it is silent until re-placed.
     let mut silent_loop = vec![2, 5];
@@ -531,13 +453,7 @@ fn kind_105_places_remaining_zero_object_instances_again() {
     silent_loop.extend([WAIT_SAMP, 14]);
     let module = module_with(&[&silent_loop], 1, 10, "tv=30,10\nkill_objs=105,0\n");
     let mut player = Player::new(vec![module], map, 1);
-    player.handle(
-        &SoundEvent::Play {
-            object: 0,
-            name: "tv".into(),
-        },
-        &NoSources,
-    );
+    handle_play(&mut player, 0, "tv", &NoSources);
     assert!(
         player
             .render_stereo(TIMER_FRAMES * 2, &NoSources)
@@ -546,13 +462,7 @@ fn kind_105_places_remaining_zero_object_instances_again() {
     );
     // Kind 105 keeps object 0 and re-places it via 0x574647 -> 0x57447f,
     // restoring extvol to FULL (1024) so the note sounds again.
-    player.handle(
-        &SoundEvent::Play {
-            object: 0,
-            name: "kill_objs".into(),
-        },
-        &NoSources,
-    );
+    handle_play(&mut player, 0, "kill_objs", &NoSources);
     assert!(
         player
             .render_stereo(TIMER_FRAMES * 2, &NoSources)
@@ -564,25 +474,11 @@ fn kind_105_places_remaining_zero_object_instances_again() {
 
 #[test]
 fn muted_group_refuses_start_so_beach_loop_starts_after_unmuting() {
-    use sims_audio::fsc::Score;
     use sims_audio::player::BEACH_LOOP;
 
-    let empty_score = Score::parse(
-        b"version 7\n#\tvol\tpri\n\
-          \t1024\t0\t0\t0\t1\t1\t60\t2\t1\t1\t0\t0\t0\t0\n\
-          #\tvol\n\
-          \t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\tNONE\n",
-    )
-    .unwrap();
+    let empty_score = empty_score();
     let mut map = BTreeMap::new();
-    map.insert(
-        "one.xa".to_owned(),
-        Pcm {
-            rate: RATE,
-            channels: 1,
-            samples: vec![4000; RATE as usize],
-        },
-    );
+    map.insert("one.xa".to_owned(), constant(4000, RATE as usize));
     let looping: &[u8] = &[2, 5, WAIT_SAMP, 14];
     let (hit, addresses) = assemble(&[looping, looping]);
     let hot = format!(
@@ -613,13 +509,7 @@ fn muted_group_refuses_start_so_beach_loop_starts_after_unmuting() {
     // BeachLoop's start instead of leaving it stuck at extvol = 0.
     player.set_group_volume(1, 0);
     for name in ["m3", "amb1", "m0"] {
-        player.handle(
-            &SoundEvent::Play {
-                object: 0,
-                name: name.into(),
-            },
-            &day,
-        );
+        handle_play(&mut player, 0, name, &day);
     }
     player.camera_moved(0, 12, &day);
     assert!(
@@ -638,24 +528,11 @@ fn muted_group_refuses_start_so_beach_loop_starts_after_unmuting() {
     // Group 0 is never refused even when group_volumes[0] is 0 (0x57d979):
     // test on a fresh player so BeachLoop cannot mask the result.
     let mut map2 = BTreeMap::new();
-    map2.insert(
-        "one.xa".to_owned(),
-        Pcm {
-            rate: RATE,
-            channels: 1,
-            samples: vec![4000; RATE as usize],
-        },
-    );
+    map2.insert("one.xa".to_owned(), constant(4000, RATE as usize));
     let module2 = Module::parse("test", &hit, b"v1 5\n", hot.as_bytes()).unwrap();
     let mut solo = Player::new(vec![module2], map2, 1);
     solo.set_group_volume(0, 0);
-    solo.handle(
-        &SoundEvent::Play {
-            object: 0,
-            name: "e20".into(),
-        },
-        &day,
-    );
+    handle_play(&mut solo, 0, "e20", &day);
     assert!(
         solo.render_stereo(TIMER_FRAMES * 2, &day)
             .iter()
@@ -674,14 +551,7 @@ fn muted_group_refuses_start_so_beach_loop_starts_after_unmuting() {
 #[test]
 fn muted_kind_1_still_places_and_releases_an_already_held_track() {
     let mut map = BTreeMap::new();
-    map.insert(
-        "one.xa".to_owned(),
-        Pcm {
-            rate: RATE,
-            channels: 1,
-            samples: vec![4000; RATE as usize],
-        },
-    );
+    map.insert("one.xa".to_owned(), constant(4000, RATE as usize));
     let looping: &[u8] = &[2, 5, WAIT_SAMP, 14];
     let (hit, addresses) = assemble(&[looping]);
     let hot = format!(
@@ -741,14 +611,7 @@ fn muted_kind_1_still_places_and_releases_an_already_held_track() {
 #[test]
 fn muted_replay_places_and_releases_a_held_note_fading_after_end() {
     let mut map = BTreeMap::new();
-    map.insert(
-        "one.xa".to_owned(),
-        Pcm {
-            rate: RATE,
-            channels: 1,
-            samples: vec![4000; RATE as usize],
-        },
-    );
+    map.insert("one.xa".to_owned(), constant(4000, RATE as usize));
     // Script that reaches `end` while its note plays, continuing into an
     // explicit wait loop while fading out (0x57e3ee → 0x57dca3).
     let one_shot: &[u8] = &[2, 5, END];
@@ -818,14 +681,7 @@ fn muted_replay_keeps_fading_spl_releases_music_and_leaves_idle_group_levels() {
     //    an off-screen object stays audible after unmuting without
     //    needing a camera update.
     let mut map = BTreeMap::new();
-    map.insert(
-        "one.xa".to_owned(),
-        Pcm {
-            rate: RATE,
-            channels: 1,
-            samples: vec![4000; RATE as usize],
-        },
-    );
+    map.insert("one.xa".to_owned(), constant(4000, RATE as usize));
     // `loadl 57 10001; note_on v1; end` followed by an explicit wait loop.
     let mut spl_script = vec![5, 57];
     spl_script.extend_from_slice(&10001i32.to_le_bytes());
@@ -929,25 +785,12 @@ fn muted_replay_keeps_fading_spl_releases_music_and_leaves_idle_group_levels() {
 #[test]
 fn repeated_kind_30_updates_running_note_gain_immediately() {
     let mut map = samples();
-    map.insert(
-        "one.xa".to_owned(),
-        Pcm {
-            rate: RATE,
-            channels: 1,
-            samples: vec![4000; RATE as usize],
-        },
-    );
+    map.insert("one.xa".to_owned(), constant(4000, RATE as usize));
     let looping: &[u8] = &[2, 5, WAIT_SAMP, 14];
     let module = module_with(&[looping], 1, 10, "tv=30,10\n");
     let mut player = Player::new(vec![module], map, 1);
     let center = on_lot(&[(9, 400)]);
-    player.handle(
-        &SoundEvent::Play {
-            object: 9,
-            name: "tv".into(),
-        },
-        &center,
-    );
+    handle_play(&mut player, 9, "tv", &center);
     // Advance 1 frame into a block so the note is sounding at full volume.
     let before = player.render_stereo(TIMER_FRAMES + 1, &center);
     assert_eq!(&before[before.len() - 2..], &[4000, 4000]);
@@ -955,37 +798,17 @@ fn repeated_kind_30_updates_running_note_gain_immediately() {
     // Repeat kind 30 mid-block with the object now off-screen: the very
     // next sample drops to 0 immediately (0x573d64 -> 0x57df13).
     let offscreen = on_lot(&[(9, 5000)]);
-    player.handle(
-        &SoundEvent::Play {
-            object: 9,
-            name: "tv".into(),
-        },
-        &offscreen,
-    );
+    handle_play(&mut player, 9, "tv", &offscreen);
     assert_eq!(player.render_stereo(1, &offscreen), [0, 0]);
 }
 
 #[test]
 fn day_and_night_loop_handles_script_that_ends_while_its_note_plays() {
-    use sims_audio::fsc::Score;
     use sims_audio::player::NITE_LOOP;
 
-    let empty_score = Score::parse(
-        b"version 7\n#\tvol\tpri\n\
-          \t1024\t0\t0\t0\t1\t1\t60\t2\t1\t1\t0\t0\t0\t0\n\
-          #\tvol\n\
-          \t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\tNONE\n",
-    )
-    .unwrap();
+    let empty_score = empty_score();
     let mut map = BTreeMap::new();
-    map.insert(
-        "one.xa".to_owned(),
-        Pcm {
-            rate: RATE,
-            channels: 1,
-            samples: vec![4000; RATE as usize],
-        },
-    );
+    map.insert("one.xa".to_owned(), constant(4000, RATE as usize));
     // Replacement loop script: `note_on v1; end` followed by an explicit
     // wait (stays running while fading out at speed 100, 0x57dca3).
     // On start, `update_day_night` starts `extvol` at 0 and fades it up
@@ -1017,13 +840,7 @@ fn day_and_night_loop_handles_script_that_ends_while_its_note_plays() {
     day.absent[4] = 12;
 
     for name in ["m3", "m0"] {
-        player.handle(
-            &SoundEvent::Play {
-                object: 0,
-                name: name.into(),
-            },
-            &night,
-        );
+        handle_play(&mut player, 0, name, &night);
     }
     let first = player.render_stereo(TIMER_FRAMES * 2, &night);
     let [l1, r1] = [first[first.len() - 2], first[first.len() - 1]];

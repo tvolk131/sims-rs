@@ -8,6 +8,8 @@ use sims_audio::stations::{FIRST_ID, StationLists};
 use sims_audio::{Pcm, SoundEvent};
 use std::collections::BTreeMap;
 
+use crate::common::{constant, empty_score, handle_play};
+
 mod basics;
 mod ends;
 mod levels;
@@ -103,13 +105,7 @@ fn samples() -> BTreeMap<String, Pcm> {
 }
 
 fn play(player: &mut Player<BTreeMap<String, Pcm>>, name: &str) {
-    player.handle(
-        &SoundEvent::Play {
-            object: 9,
-            name: name.into(),
-        },
-        &NoSources,
-    );
+    handle_play(player, 9, name, &NoSources);
 }
 
 struct Gender(i32);
@@ -187,14 +183,7 @@ const IFNE: u8 = 63;
 /// The test samples with patch 1 replaced by `frames` frames of 10,000.
 fn loud(frames: usize) -> BTreeMap<String, Pcm> {
     let mut map = samples();
-    map.insert(
-        "one.xa".into(),
-        Pcm {
-            rate: RATE,
-            channels: 1,
-            samples: vec![10_000; frames],
-        },
-    );
+    map.insert("one.xa".into(), constant(10_000, frames));
     map
 }
 
@@ -211,13 +200,7 @@ const GENERIC: [u8; 4] = [2, 5, WAIT_SAMP, END];
 const LOOPING: [u8; 4] = [2, 5, WAIT_SAMP, LOOP];
 
 fn play_for(player: &mut Player<BTreeMap<String, Pcm>>, object: u32, name: &str) {
-    player.handle(
-        &SoundEvent::Play {
-            object,
-            name: name.into(),
-        },
-        &NoSources,
-    );
+    handle_play(player, object, name, &NoSources);
 }
 
 /// Object 1 is on the left of the screen, object 2 on the right.
@@ -364,13 +347,7 @@ fn on_lot(objects: &[(i32, i32)]) -> Snapshot {
 }
 
 fn play_on(player: &mut Player<BTreeMap<String, Pcm>>, object: u32, lot: &Snapshot) {
-    player.handle(
-        &SoundEvent::Play {
-            object,
-            name: "e0".into(),
-        },
-        lot,
-    );
+    handle_play(player, object, "e0", lot);
 }
 
 /// A lot that also notes each field asked, as (object, field).
@@ -397,14 +374,7 @@ impl Sources for Probe {
 /// The test samples with `name` replaced by 20 blocks of 10,000.
 fn long_sample(name: &str) -> BTreeMap<String, Pcm> {
     let mut map = samples();
-    map.insert(
-        name.to_owned(),
-        Pcm {
-            rate: RATE,
-            channels: 1,
-            samples: vec![10_000; 20 * TIMER_FRAMES],
-        },
-    );
+    map.insert(name.to_owned(), constant(10_000, 20 * TIMER_FRAMES));
     map
 }
 

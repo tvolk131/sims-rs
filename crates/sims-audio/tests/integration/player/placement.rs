@@ -41,13 +41,7 @@ fn a_track_s_objects_go_first_recorded_then_newest_first() {
         };
         let mut player = Player::new(vec![module(&[generic], 1)], samples(), 1);
         for object in order {
-            player.handle(
-                &SoundEvent::Play {
-                    object,
-                    name: "e0".into(),
-                },
-                &probe,
-            );
+            handle_play(&mut player, object, "e0", &probe);
         }
         player.render(TIMER_FRAMES, &probe);
         // The second start's objects go first recorded, then the new
@@ -70,13 +64,7 @@ fn a_track_s_objects_go_first_recorded_then_newest_first() {
     };
     let mut player = Player::new(vec![module(&[generic], 1)], samples(), 1);
     for object in [5, 6, 4] {
-        player.handle(
-            &SoundEvent::Play {
-                object,
-                name: "e0".into(),
-            },
-            &probe,
-        );
+        handle_play(&mut player, object, "e0", &probe);
     }
     player.render(TIMER_FRAMES, &probe);
     assert!(
@@ -283,13 +271,7 @@ fn a_camera_move_does_not_follow_a_target_a_later_start_reset() {
             1,
         );
         let play = |player: &mut Player<_>, object: u32, name: &str| {
-            player.handle(
-                &SoundEvent::Play {
-                    object,
-                    name: name.into(),
-                },
-                &start,
-            );
+            handle_play(player, object, name, &start);
         };
         play(&mut player, 8, "e1");
         play(&mut player, 9, "e0");
@@ -334,13 +316,7 @@ fn a_camera_move_reaches_a_target_fading_after_end() {
         };
         let mut player = Player::new(vec![module(&routines, 1)], long_sample("one.xa"), 1);
         let play = |player: &mut Player<_>, object: u32, name: &str| {
-            player.handle(
-                &SoundEvent::Play {
-                    object,
-                    name: name.into(),
-                },
-                &start,
-            );
+            handle_play(player, object, name, &start);
         };
         play(&mut player, 8, &format!("e{}", fading_track - 10));
         player.render(TIMER_FRAMES, &start);
@@ -400,13 +376,7 @@ fn a_camera_move_goes_no_further_than_a_thread_whose_track_started_again() {
             1,
         );
         let play = |player: &mut Player<_>, object: u32, name: &str| {
-            player.handle(
-                &SoundEvent::Play {
-                    object,
-                    name: name.into(),
-                },
-                &start,
-            );
+            handle_play(player, object, name, &start);
         };
         play(&mut player, 7, "e0");
         player.render(TIMER_FRAMES, &start);
@@ -453,13 +423,7 @@ fn a_stop_with_a_stopped_target_kills_self_next_block_and_camera_leaves_self() {
         1,
     );
     let play = |player: &mut Player<_>, object: u32, name: &str| {
-        player.handle(
-            &SoundEvent::Play {
-                object,
-                name: name.into(),
-            },
-            &start,
-        );
+        handle_play(player, object, name, &start);
     };
     play(&mut player, 8, "e1");
     player.render(TIMER_FRAMES, &start);
@@ -496,13 +460,7 @@ fn a_camera_move_places_a_sequenced_note_with_no_thread() {
         let mut player = Player::new(vec![module], long_sample("two.xa"), 1);
         play_on(&mut player, 9, &start);
         player.render(TIMER_FRAMES, &start);
-        player.handle(
-            &SoundEvent::Play {
-                object: 9,
-                name: "seq".into(),
-            },
-            &start,
-        );
+        handle_play(&mut player, 9, "seq", &start);
         let out = player.render_stereo(2 * TIMER_FRAMES, &start);
         let last = out.len() - 2;
         assert_eq!(out[last], out[last + 1], "{out:?}");
@@ -546,13 +504,7 @@ fn a_camera_move_follows_a_held_track_let_go_by_a_start() {
         1,
     );
     let play = |player: &mut Player<_>, object: u32, name: &str| {
-        player.handle(
-            &SoundEvent::Play {
-                object,
-                name: name.into(),
-            },
-            &start,
-        );
+        handle_play(player, object, name, &start);
     };
     play(&mut player, 8, "e1");
     play(&mut player, 9, "e0");
@@ -596,13 +548,7 @@ fn a_camera_move_reads_spl_where_it_writes() {
         1,
     );
     let play = |player: &mut Player<_>, object: u32, name: &str| {
-        player.handle(
-            &SoundEvent::Play {
-                object,
-                name: name.into(),
-            },
-            &start,
-        );
+        handle_play(player, object, name, &start);
     };
     play(&mut player, 8, "e1");
     player.render(TIMER_FRAMES, &start);
@@ -634,13 +580,7 @@ fn a_forwarded_camera_move_leaves_the_forwarding_thread_s_levels() {
         1,
     );
     let play = |player: &mut Player<_>, object: u32, name: &str| {
-        player.handle(
-            &SoundEvent::Play {
-                object,
-                name: name.into(),
-            },
-            &start,
-        );
+        handle_play(player, object, name, &start);
     };
     play(&mut player, 8, "e1");
     play(&mut player, 9, "e0");

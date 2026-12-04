@@ -8,14 +8,7 @@ fn render_until_idle_ends_on_timer_boundary_even_with_nudge_armed() {
     // (`TIMER_FRAMES = 441`) where `wait_samp` polls (every 2 ticks = 882
     // frames) and ends the thread, even when the 20 ms nudge timer is armed.
     let mut map = BTreeMap::new();
-    map.insert(
-        "one.xa".to_owned(),
-        Pcm {
-            rate: RATE,
-            channels: 1,
-            samples: vec![1000; 440],
-        },
-    );
+    map.insert("one.xa".to_owned(), constant(1000, 440));
     let generic: &[u8] = &[NOTE_ON_V1[0], NOTE_ON_V1[1], WAIT_SAMP, END];
     let mut player = Player::new(vec![module(&[generic], 1)], map, 1);
     player.set_active(true, &NoSources); // arms 20 ms nudge countdown
@@ -174,21 +167,10 @@ fn non_streamed_note_on_keeps_latched_gain_across_target_while_streamed_refreshe
     );
     let module = Module::parse("test", &hit, b"v1 5\n", hot.as_bytes()).unwrap();
     let mut map = long_sample("one.xa");
-    map.insert(
-        "stream.xa".to_owned(),
-        Pcm {
-            rate: RATE,
-            channels: 1,
-            samples: vec![10_000; 20 * TIMER_FRAMES],
-        },
-    );
+    map.insert("stream.xa".to_owned(), constant(10_000, 20 * TIMER_FRAMES));
     map.insert(
         "SoundData\\sd.xa".to_owned(),
-        Pcm {
-            rate: RATE,
-            channels: 1,
-            samples: vec![10_000; 20 * TIMER_FRAMES],
-        },
+        constant(10_000, 20 * TIMER_FRAMES),
     );
     let mut player = Player::new(vec![module], map, 1);
 
@@ -394,14 +376,7 @@ fn patch_write_copies_is3d_and_flags_before_refreshing_gains() {
         addresses[0], addresses[1], addresses[2],
     );
     let mut map = long_sample("one.xa");
-    map.insert(
-        "two.xa".to_owned(),
-        Pcm {
-            rate: RATE,
-            channels: 1,
-            samples: vec![10_000; 20 * TIMER_FRAMES],
-        },
-    );
+    map.insert("two.xa".to_owned(), constant(10_000, 20 * TIMER_FRAMES));
     let make = || {
         let m = Module::parse("test", &hit, b"v1 5\n", hot.as_bytes()).unwrap();
         Player::new(vec![m], map.clone(), 1)
@@ -602,14 +577,7 @@ fn unified_timer_callback_does_not_run_nudge_after_hit_on_same_frame() {
     // rendering again must NOT fire a nudge at frame 882 after HIT already ran;
     // both phases wait until the next timer boundary (frame 1323).
     let mut map = BTreeMap::new();
-    map.insert(
-        "one.xa".to_owned(),
-        Pcm {
-            rate: RATE,
-            channels: 1,
-            samples: vec![16_384; 100],
-        },
-    );
+    map.insert("one.xa".to_owned(), constant(16_384, 100));
     let generic: &[u8] = &[NOTE_ON_V1[0], NOTE_ON_V1[1], WAIT_SAMP, END];
     let mut player = Player::new(vec![module(&[generic], 1)], map, 1);
     let mut offscreen = on_lot(&[(9, 5000)]);
@@ -629,14 +597,7 @@ fn unified_timer_callback_does_not_run_nudge_after_hit_on_same_frame() {
     // then 1 more timer tick (0 nudges remaining -> normal vol = 0). If frame 882
     // had spuriously consumed 1 nudge, 99 ticks later would already be 0!
     let mut long_map = BTreeMap::new();
-    long_map.insert(
-        "one.xa".to_owned(),
-        Pcm {
-            rate: RATE,
-            channels: 1,
-            samples: vec![16_384; RATE as usize],
-        },
-    );
+    long_map.insert("one.xa".to_owned(), constant(16_384, RATE as usize));
     let mut p2 = Player::new(vec![module(&[generic, &LOOPING], 1)], long_map, 1);
     play_on(&mut p2, 9, &offscreen);
     let _ = p2.render(2 * TIMER_FRAMES, &offscreen); // consumes tick at 0 and 441
@@ -646,13 +607,7 @@ fn unified_timer_callback_does_not_run_nudge_after_hit_on_same_frame() {
     p2.set_active(true, &offscreen);
     // Start looping track at `boundary`; tick at `boundary` already ran, so
     // the first periodic nudge fires at `boundary + TIMER_FRAMES` (not `boundary`).
-    p2.handle(
-        &SoundEvent::Play {
-            object: 9,
-            name: "e1".into(),
-        },
-        &offscreen,
-    );
+    handle_play(&mut p2, 9, "e1", &offscreen);
     let _ = p2.render_stereo(1, &offscreen); // must NOT decrement nudge at `boundary`!
     // Advance 99 timer boundaries: 1 nudge must still remain (`camera_moved` -> vol 1 > 0).
     let to_next = TIMER_FRAMES - (p2.frame() as usize % TIMER_FRAMES);

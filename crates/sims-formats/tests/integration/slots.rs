@@ -2,12 +2,12 @@
 //! entry list and 0x46e0de for one entry.
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use sims_formats::execution::Slots;
-use sims_formats::far;
 use sims_formats::iff::Iff;
+
+use crate::common::walk_install;
 
 /// Every SLOT chunk under `root`, from loose IFF files and FAR members,
 /// labelled by file (and member) and chunk ID, and the labels of the
@@ -27,42 +27,13 @@ fn install_slots(root: &Path) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
                 .push((format!("{label} #{}", chunk.id), iff.data(chunk).to_vec()));
         }
     }
-    // The listing is sorted before use.
-    #[allow(clippy::disallowed_methods)]
-    fn walk(dir: &Path, out: &mut Out) {
-        let mut entries: Vec<PathBuf> = fs::read_dir(dir)
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .collect();
-        entries.sort();
-        for path in entries {
-            if path.is_dir() {
-                walk(&path, out);
-                continue;
-            }
-            let name = path.to_string_lossy().to_lowercase();
-            if name.ends_with(".iff") {
-                chunks(&name, fs::read(&path).unwrap(), out);
-            } else if name.ends_with(".far") {
-                let bytes = fs::read(&path).unwrap();
-                let len = bytes.len() as u64;
-                let Ok(offset) = far::manifest_offset(&bytes, len) else {
-                    continue;
-                };
-                let directory = far::directory(&bytes[offset as usize..], len).unwrap();
-                for entry in directory {
-                    if !entry.within_payload(offset) {
-                        continue;
-                    }
-                    let start = entry.offset as usize;
-                    let member = bytes[start..start + entry.stored_size as usize].to_vec();
-                    chunks(&format!("{name}:{}", entry.name), member, out);
-                }
-            }
-        }
-    }
     let mut out = (Vec::new(), Vec::new());
-    walk(root, &mut out);
+    walk_install(
+        root,
+        &|name| name.ends_with(".iff"),
+        &|_| true,
+        &mut |label, bytes| chunks(label, bytes, &mut out),
+    );
     out
 }
 
