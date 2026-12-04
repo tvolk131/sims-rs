@@ -9,8 +9,58 @@ pub(super) fn decompile_iff_to_v2_report_inner(
     // The generated text names argument words `param[N]` until its last pass names them
     // (`name_param_words`): every build before then accepts them.
     let _ambient = crate::v2::AmbientParamsGuard::set(true);
+    let (report, retry) = lift(iff, options, &BTreeSet::new())?;
+    // An inherit tree's calls into a tree of a fixed context build only raw. When such a
+    // tree wrote a raw statement, lift the file again with it (and the inherit trees
+    // calling it) in the context it is written in, and keep that lift when it is better.
+    if retry.is_empty() {
+        return Ok(report);
+    }
+    match lift(iff, options, &retry) {
+        Ok((cand, _)) if fewer_raw_statements(&cand, &report) => Ok(cand),
+        _ => Ok(report),
+    }
+}
+
+/// Whether `cand` writes fewer raw statements than `best`, in no more `raw { }` blocks, and
+/// is no worse for any tree: no tree loses its omission or verdict standing, none that
+/// `best` omitted comes out `Different`, and none that `best` wrote idiomatic is written raw.
+fn fewer_raw_statements(cand: &DecompileV2Report, best: &DecompileV2Report) -> bool {
+    let blocks = |r: &DecompileV2Report| raw_blocks(&r.source);
+    let (cand, best, more_blocks) = (&cand.trees, &best.trees, blocks(cand) > blocks(best));
+    !more_blocks
+        && cand.len() == best.len()
+        && cand.iter().zip(best).all(|(c, b)| {
+            c.id == b.id
+                && (b.style != TreeStyle::Idiomatic || c.style == TreeStyle::Idiomatic)
+                && (!matches!(c.check, TreeCheck::Different(_))
+                    || matches!(b.check, TreeCheck::Different(_)))
+        })
+        && inherit::preserves_report_standing(cand, best)
+        && report_cost(cand).4 < report_cost(best).4
+}
+
+/// The `raw { }` blocks in `source`, as the lexer reads them (text in a comment, label or
+/// string does not count), or `usize::MAX` when it does not lex.
+fn raw_blocks(source: &str) -> usize {
+    crate::v2::lexer::tokenize(source).map_or(usize::MAX, |tokens| {
+        tokens
+            .iter()
+            .filter(|t| matches!(t.kind, crate::v2::lexer::TokenKind::RawBlock(_)))
+            .count()
+    })
+}
+
+/// One lift of the file, where no tree in `blocked` is written `context = inherit`. When
+/// `blocked` is empty, also returns the trees [`inherit_raw_callers`] finds in the final
+/// plan.
+fn lift(
+    iff: &Iff,
+    options: &DecompileV2Options,
+    blocked: &BTreeSet<u16>,
+) -> Result<(DecompileV2Report, BTreeSet<u16>)> {
     let mut model = Model::build(iff, options)?;
-    let mut plan = Plan::initial(&model);
+    let mut plan = Plan::initial_blocking(&model, blocked);
     if !options.validate {
         // No `polish` runs here, so a GUID constant kept for its raw-block step goes.
         let text = clear_unused_guid_consts(&model.generate(&plan).text, &model.guid_consts, &[]);
@@ -31,12 +81,15 @@ pub(super) fn decompile_iff_to_v2_report_inner(
                     .map_or(TreeCheck::NotChecked, TreeCheck::Omitted),
             })
             .collect();
-        return Ok(DecompileV2Report {
-            source,
-            trees,
-            compiled: false,
-            resources_not_reproduced: Vec::new(),
-        });
+        return Ok((
+            DecompileV2Report {
+                source,
+                trees,
+                compiled: false,
+                resources_not_reproduced: Vec::new(),
+            },
+            BTreeSet::new(),
+        ));
     }
 
     let mut cache = TreeCheckCache::default();
@@ -50,7 +103,7 @@ pub(super) fn decompile_iff_to_v2_report_inner(
     )?;
     settle_pads(&model, &mut plan, &converged);
     let restored = restore_idioms(&model, &mut plan, &mut cache, converged);
-    if let Some((initial_trees, initial_plan)) = first_compiled {
+    let report = if let Some((initial_trees, initial_plan)) = first_compiled {
         try_drop_callee_inherit(
             &mut model,
             &mut plan,
@@ -58,9 +111,55 @@ pub(super) fn decompile_iff_to_v2_report_inner(
             &initial_trees,
             &initial_plan,
             restored,
-        )
+        )?
     } else {
-        finalize_lift(&model, &plan, &mut cache, restored)
+        finalize_lift(&model, &plan, &mut cache, restored)?
+    };
+    let retry = if blocked.is_empty() {
+        inherit_raw_callers(&model, &plan, &report.trees)
+    } else {
+        BTreeSet::new()
+    };
+    Ok((report, retry))
+}
+
+/// The inherit trees in `plan` that call a tree written in a fixed context, the one they
+/// would be written in without `context = inherit` ([`TreeModel::own_sim`]), and wrote a
+/// raw statement (`trees`, the finished report), with the inherit trees that call them in
+/// turn. The compiler refuses a call from an inherit tree into a tree of one context (an
+/// inherit tree is lowered in both), so the lift writes each such call raw.
+fn inherit_raw_callers(model: &Model, plan: &Plan, trees: &[DecompiledTree]) -> BTreeSet<u16> {
+    fn calls(t: &TreeModel) -> impl Iterator<Item = u16> + '_ {
+        t.original
+            .instructions
+            .iter()
+            .map(|ins| ins.opcode)
+            .filter(move |&id| id != t.id && PRIVATE_TREES.contains(&id))
+    }
+    let mut set: BTreeSet<u16> = model
+        .trees
+        .iter()
+        .filter(|t| {
+            plan.inherits(t)
+                && trees.iter().any(|r| r.id == t.id && r.raw_statements > 0)
+                && calls(t).any(|id| {
+                    model
+                        .tree(id)
+                        .is_some_and(|c| !plan.inherits(c) && plan.sim(c) == t.own_sim())
+                })
+        })
+        .map(|t| t.id)
+        .collect();
+    loop {
+        let before = set.len();
+        for t in &model.trees {
+            if plan.inherits(t) && calls(t).any(|id| set.contains(&id)) {
+                set.insert(t.id);
+            }
+        }
+        if set.len() == before {
+            return set;
+        }
     }
 }
 

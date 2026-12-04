@@ -473,10 +473,17 @@ fn the_behavioral_lift_keeps_a_twin_branch_whose_test_ends_the_tree_with_its_res
     assert!(tree(&behavioral, 4301).contains("} else {"), "{behavioral}");
 }
 
+/// The call still runs. Since v2.33 the behavioral lift writes a call into the argless 4300
+/// argless, and polish spells the twin branch `let _ = self.ready();` (both of the call's
+/// exits reach the same end), which builds the same nodes as the `if`.
 #[test]
 fn the_behavioral_lift_keeps_a_twin_branch_whose_condition_calls() {
     let behavioral = lift(&twin_returns("call 4300()"), true, false);
-    assert!(tree(&behavioral, 4301).contains("} else {"), "{behavioral}");
+    let check = tree(&behavioral, 4301);
+    assert!(
+        check.contains("} else {") || check.contains("let _ = self.ready();"),
+        "{behavioral}"
+    );
 }
 
 // ---- always_returns_const ----

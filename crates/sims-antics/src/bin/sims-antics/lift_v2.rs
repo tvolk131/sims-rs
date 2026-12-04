@@ -40,6 +40,7 @@ pub(super) fn lift_v2(
         library_arities,
         library_names: lib_info.names,
         library_temp_effects: lib_info.temp_effects,
+        library_argless: lib_info.argless,
         library_private_callers: lib_info.private_callers,
         behavioral,
         ..DecompileV2Options::default()
@@ -224,6 +225,14 @@ pub(super) fn lift_v2_library_info(
     let global_ref = preloaded_global.or(owned_global.as_ref());
     let semi_ref = preloaded_semi.or(owned_semi.as_ref());
 
+    let mut argless = BTreeSet::new();
+    for (lib, semi) in [(global_ref, false), (semi_ref, true)] {
+        if let Some(lib) = lib
+            && let Ok(ids) = library_argless_from_iff(&lib.bytes, semi)
+        {
+            argless.extend(ids);
+        }
+    }
     let mut effects = BTreeMap::new();
     let mut private_callers = LibraryPrivateCallers::default();
     if behavioral {
@@ -252,6 +261,7 @@ pub(super) fn lift_v2_library_info(
     LiftV2LibraryInfo {
         names,
         temp_effects: effects,
+        argless,
         private_callers,
     }
 }

@@ -58,8 +58,9 @@ pub(super) struct Plan {
     /// Trees whose `for` loops over the lot are not written on `stack_obj` (the zero-local
     /// form), since the tree also steps `stack_obj` itself ([`Self::no_stack_for`]).
     pub(super) no_stack_for: BTreeSet<u16>,
-    /// Trees [`try_drop_callee_inherit`] fixed in their own context: neither
-    /// [`Self::reset_tree`] nor [`Self::retry_extras`] gives `context = inherit` back to them.
+    /// Trees fixed in their own context, by [`try_drop_callee_inherit`] or for a second
+    /// lift of the whole file ([`Self::initial_blocking`]): neither [`Self::reset_tree`] nor
+    /// [`Self::retry_extras`] gives `context = inherit` back to them.
     pub(super) inherit_blocked: BTreeSet<u16>,
     /// Tree ID -> the level at which its branch order was last swapped (see
     /// [`Plan::other_order`]).
@@ -157,7 +158,15 @@ fn is_identity(order: &[u16]) -> bool {
 }
 
 impl Plan {
+    /// The first round's plan.
+    #[cfg(test)]
     pub(super) fn initial(model: &Model) -> Self {
+        Self::initial_blocking(model, &BTreeSet::new())
+    }
+
+    /// The first round's plan, where no tree in `blocked` is written `context = inherit`
+    /// or passes it on to its callees ([`Self::inherit_blocked`]).
+    pub(super) fn initial_blocking(model: &Model, blocked: &BTreeSet<u16>) -> Self {
         let styles = model
             .trees
             .iter()
@@ -215,6 +224,7 @@ impl Plan {
                         && callee.body.is_some()
                         && callee.lifecycle.is_none()
                         && !model.variants.iter().any(|v| v.init == id || v.main == id)
+                        && !blocked.contains(&id)
                     {
                         inherit.insert(id);
                     }
@@ -237,7 +247,7 @@ impl Plan {
             inherit,
             inherit_dropped: BTreeSet::new(),
             no_stack_for: BTreeSet::new(),
-            inherit_blocked: BTreeSet::new(),
+            inherit_blocked: blocked.clone(),
             swapped: BTreeMap::new(),
             locals: BTreeMap::new(),
             unmerged: BTreeSet::new(),

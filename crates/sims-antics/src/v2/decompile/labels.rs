@@ -55,8 +55,13 @@ pub(super) fn same_but_unreachable_tail(a: &BhavChunk, b: &BhavChunk, ctx: &Live
 }
 
 /// The checker context for a file: its private arities plus the library's, its private
-/// constant tables, and its argument-free private trees.
-pub(super) fn live_context(iff: &Iff, library: &BTreeMap<u16, usize>) -> LiveContext {
+/// constant tables, and its argument-free trees: private ones from the file, and
+/// `library_argless` (each also given 0 arguments in `library`).
+pub(super) fn live_context(
+    iff: &Iff,
+    library: &BTreeMap<u16, usize>,
+    library_argless: &BTreeSet<u16>,
+) -> LiveContext {
     let private = bhav_arities_in_range(iff, PRIVATE_TREES);
     let mut arities = library.clone();
     arities.extend(private.iter().map(|(&k, &v)| (k, v)));
@@ -77,7 +82,11 @@ pub(super) fn live_context(iff: &Iff, library: &BTreeMap<u16, usize>) -> LiveCon
             (!values.is_empty()).then_some((id, values))
         })
         .collect();
-    let mut argless = BTreeSet::new();
+    let mut argless: BTreeSet<u16> = library_argless
+        .iter()
+        .copied()
+        .filter(|id| !PRIVATE_TREES.contains(id) && library.get(id) == Some(&0))
+        .collect();
     for c in vm_kept_bhavs(iff).chunks {
         if PRIVATE_TREES.contains(&c.id)
             && private.get(&c.id) == Some(&0)

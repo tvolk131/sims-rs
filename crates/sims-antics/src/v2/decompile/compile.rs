@@ -245,7 +245,7 @@ impl Model {
             && let Some(base) = built.base
             && let Ok(iff) = Iff::parse(built.compiled.iff_bytes)
         {
-            let ctx = live_context(&iff, &self.library_arities);
+            let ctx = live_context(&iff, &self.library_arities, &self.library_argless);
             *self.inc_cache.borrow_mut() = Some(CachedCompileState {
                 base,
                 base_ctx: ctx,
@@ -284,7 +284,7 @@ impl Model {
             tree: None,
             message: format!("the compiled IFF does not parse: {e}"),
         })?;
-        let ctx = live_context(&iff, &self.library_arities);
+        let ctx = live_context(&iff, &self.library_arities, &self.library_argless);
         let sounds = fwav_sounds(&iff);
         let resources = resource_chunks(&iff);
         let definitions = definition_data(&iff);
