@@ -567,6 +567,10 @@ impl Translator<'_> {
         match (self.sim, stack) {
             // An inherit tree's default target depends on the caller; `me` does not.
             (false, false) if self.inherit => "me",
+            // The empty spelling means `self`, which a Sim tree that moves `stack_obj` builds
+            // by pointing the cursor back at its object around the node: the node's own
+            // target is the cursor wherever it stands.
+            (true, true) if self.stack_moves => "stack_obj",
             (false, false) | (true, true) => "",
             (true, false) => "sim",
             (false, true) => "stack_obj",
