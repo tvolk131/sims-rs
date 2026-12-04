@@ -78,10 +78,11 @@ impl BuyCatalog {
             // (`0x43bda9..0x43bdb1`), so a definition a later one replaced
             // under its GUID still marks the matrices. The list appends
             // (`0x4cd8a6`) whatever passes the eligibility tests
-            // (`0x4cd840..0x4cd86b`), its text read or not: `buy_entries`
-            // lists exactly those whose text it reads, and every
-            // `BuyEligibility::Listed` one passes those tests.
-            if visit.entry.is_some() || visit.definition.eligibility() == BuyEligibility::Listed {
+            // (`0x4cd840..0x4cd86b`), its text read or not: that is
+            // `BuyVisit::listed`, which also holds for a
+            // `BuyEligibility::NeedsInteractions` definition with a table
+            // entry (`0x4575a1`) whose catalog text does not read.
+            if visit.listed {
                 let data = visit.iff.data(visit.chunk);
                 let word = |offset| read_i16(data, offset) as u16;
                 availability.add(&SortWords {
@@ -165,15 +166,14 @@ impl BuyCatalog {
                                 let mut name = b"*".to_vec();
                                 name.extend_from_slice(iff.label_bytes(chunk));
                                 // `buy_entries` leaves out a definition whose
-                                // catalog text it cannot read, so a damaged
-                                // CATS or CTSS would hide a buyable object.
-                                // List one that has a sort word and graphics,
-                                // a master, or an interaction table, as the
-                                // earlier rule did; damaged text never lists
-                                // an object that would not be listed anyway.
-                                let buyable = definition.eligibility() == BuyEligibility::Listed
-                                    || definition.interactions > 0;
-                                if listing.is_none() && any_sort != 0 && buyable {
+                                // catalog text it cannot read, but the native
+                                // list appends it (`0x4cd8a6`) when its
+                                // eligibility tests pass (`BuyVisit::listed`):
+                                // a definition with graphics or a master, or
+                                // one whose interaction table has an entry
+                                // (`0x4575a1`). With a sort word, it is
+                                // listed under the empty-name rule.
+                                if listing.is_none() && any_sort != 0 && visit.listed {
                                     (name, String::new())
                                 } else {
                                     fallback_names.insert(guid, decode_text(&name));
