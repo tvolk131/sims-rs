@@ -5,11 +5,15 @@ use sims_ui::family_bin::{FamilyBinLayout, FamilyBinMode, member_cell};
 
 /// Opens neighborhood 1's shell over a fresh save store, or None without
 /// an install.
-fn shell() -> Option<(crate::neighborhood::NeighborhoodShell, Dir)> {
+pub(super) fn shell() -> Option<(crate::neighborhood::NeighborhoodShell, Dir)> {
+    // Tests running at once can read the same clock: a count keeps each
+    // store its own.
+    static OPENED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let install = std::env::var_os("SIMS_INSTALL").map(std::path::PathBuf::from)?;
     let dir = Dir(std::env::temp_dir().join(format!(
-        "sims-game-family-bin-{}-{}",
+        "sims-game-family-bin-{}-{}-{}",
         std::process::id(),
+        OPENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos())
@@ -27,7 +31,7 @@ fn shell() -> Option<(crate::neighborhood::NeighborhoodShell, Dir)> {
     Some((shell, dir))
 }
 
-struct Dir(std::path::PathBuf);
+pub(super) struct Dir(std::path::PathBuf);
 
 impl Drop for Dir {
     fn drop(&mut self) {

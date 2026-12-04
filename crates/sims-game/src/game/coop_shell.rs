@@ -1963,11 +1963,42 @@ impl Game {
         );
     }
 
-    pub(super) fn draw_coop_hud_and_lobby(&mut self) {
-        let show_overlay = self.coop.is_active_or_starting();
-        let show_lobby = self.coop_lobby.is_open();
-        if !show_overlay && !show_lobby {
+    /// Draws the co-op status overlay and its buttons. A notice up over
+    /// the destination picker goes over them and takes their input, so
+    /// they show no hover under it.
+    pub(super) fn draw_coop_hud(&mut self) {
+        if !self.coop.is_active_or_starting() {
             self.coop_overlay_buttons.clear_rects();
+            return;
+        }
+        let pointer = self.pointer.filter(|_| !self.picker_notice_open());
+        self.ensure_coop_art();
+        let snapshot = self.coop_snapshot();
+        let art = self.coop_art.as_ref().unwrap_or(&self.hud.art);
+        let (w, h) = (
+            u32::try_from(self.canvas.width).unwrap_or(0),
+            u32::try_from(self.canvas.height).unwrap_or(0),
+        );
+        let Ok(mut frame) =
+            sims_ui::frame::Frame::from_packed(w, h, std::mem::take(&mut self.canvas.color))
+        else {
+            return;
+        };
+        CoopHudOverlay::draw(&mut frame, &snapshot, art);
+        let overlay_layout = CoopHudOverlay::layout([w, h], &snapshot, art);
+        if let Some(panel) = overlay_layout.status_panel {
+            let hosting = matches!(snapshot.connection, CoopConnectionState::Hosting { .. });
+            self.coop_overlay_buttons
+                .layout_and_draw(&mut frame, art, panel, hosting, pointer);
+        } else {
+            self.coop_overlay_buttons.clear_rects();
+        }
+        self.canvas.color = frame.into_packed();
+    }
+
+    /// Draws the co-op lobby, over everything else.
+    pub(super) fn draw_coop_lobby(&mut self) {
+        if !self.coop_lobby.is_open() {
             return;
         }
         self.ensure_coop_art();
@@ -1982,27 +2013,7 @@ impl Game {
         else {
             return;
         };
-        if show_overlay {
-            CoopHudOverlay::draw(&mut frame, &snapshot, art);
-            let overlay_layout = CoopHudOverlay::layout([w, h], &snapshot, art);
-            if let Some(panel) = overlay_layout.status_panel {
-                let hosting = matches!(snapshot.connection, CoopConnectionState::Hosting { .. });
-                self.coop_overlay_buttons.layout_and_draw(
-                    &mut frame,
-                    art,
-                    panel,
-                    hosting,
-                    self.pointer,
-                );
-            } else {
-                self.coop_overlay_buttons.clear_rects();
-            }
-        } else {
-            self.coop_overlay_buttons.clear_rects();
-        }
-        if show_lobby {
-            self.coop_lobby.draw(&mut frame, &snapshot, art);
-        }
+        self.coop_lobby.draw(&mut frame, &snapshot, art);
         self.canvas.color = frame.into_packed();
     }
 }

@@ -59,6 +59,12 @@ impl Game {
                 None => Outcome::redraw(),
             };
         }
+        // The notice's own button capture is released by it, not dropped
+        // with the background's, and before the co-op status buttons it is
+        // drawn over.
+        if self.picker_notice_open() {
+            return self.picker_notice_release(Some(point));
+        }
         if let Some(action) = self.coop_overlay_buttons.release(Some(point)) {
             self.hud.play(crate::hud::CLICK);
             let sounds = self.hud.take_sounds();
@@ -134,7 +140,8 @@ impl Game {
                 .and_then(|picker| picker.release(self.view.size, point, self.clock_us));
             // The lot or button clicked at the press
             // ([`DestinationMapPicker::take_press_sound`]); the release only
-            // errs when the answer is refused or the lot cannot be visited.
+            // errs when the answer is refused or the lot cannot be visited,
+            // and a refused lot's notice opens silently.
             return match action {
                 Some(DestinationPickerAction::SelectLot(lot_id)) => {
                     if !self.answer_special_panel(SpecialPanelResponse::Lot(Some(lot_id as i16))) {
@@ -150,6 +157,10 @@ impl Game {
                     }
                     let sounds = self.hud.take_sounds();
                     self.keep_sounds(sounds);
+                    Outcome::redraw()
+                }
+                Some(DestinationPickerAction::Refused(refusal)) => {
+                    self.open_picker_notice(refusal);
                     Outcome::redraw()
                 }
                 Some(DestinationPickerAction::InvalidLot) => {
@@ -405,7 +416,22 @@ impl Game {
         if self.budget_dialog.is_some() {
             return self.budget_release(None);
         }
+        if self.coop_lobby.is_open() {
+            // The lobby took the press ([`Game::press`]): its capture ends
+            // here without activating a control, and nothing under it
+            // (a notice over the picker, the picker) sees the release.
+            let snap = self.coop_snapshot();
+            let size = [
+                self.view.size[0].max(1) as u32,
+                self.view.size[1].max(1) as u32,
+            ];
+            let _ = self.coop_lobby.pointer_up(size, &snap, i32::MIN, i32::MIN);
+            return Outcome::redraw();
+        }
         let _ = self.coop_overlay_buttons.release(None);
+        if self.picker_notice_open() {
+            return self.picker_notice_release(None);
+        }
         if let Some(picker) = &mut self.destination_picker {
             let redraw = picker.leave(self.clock_us);
             return Outcome {
@@ -494,6 +520,9 @@ impl Game {
         }
         if let Some(dialog) = self.budget_dialog.as_mut() {
             return dialog.leave() || modal_or_overlay_changed;
+        }
+        if self.picker_notice_open() {
+            return self.hud.hover_dialog(None) || modal_or_overlay_changed;
         }
         if let Some(picker) = &mut self.destination_picker {
             return picker.leave(self.clock_us) || modal_or_overlay_changed;

@@ -285,6 +285,7 @@ impl Hud {
             drawn_selection: None,
             language: US_ENGLISH,
             dialog_fade: DialogFadeState::hidden(),
+            dialog_over_overlay: false,
             last_clock_us: 0,
             portrait_tip: None,
             pressed_portrait: None,

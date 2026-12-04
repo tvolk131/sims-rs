@@ -364,6 +364,9 @@ impl Game {
                     if let Some((kind, choice, entry, secondary)) =
                         self.hud.take_ui_dialog_answer(button)
                     {
+                        // A refusal answered is no longer the picker's to
+                        // close ([`Game::close_destination_picker`]).
+                        self.picker_refusal = None;
                         self.hud.play(crate::hud::CLICK);
                         let apply_save_card = |lot: &mut Lot, dirty: &mut bool| {
                             let name = entry.unwrap_or_else(|| lot.lot_name().to_owned());

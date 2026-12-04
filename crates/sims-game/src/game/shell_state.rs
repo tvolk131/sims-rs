@@ -670,6 +670,10 @@ impl Game {
         if self.destination_picker.is_none() {
             return Outcome::default();
         }
+        // A notice up over the picker takes the key first.
+        if self.picker_notice_open() {
+            return self.dialog_confirm_key(DialogKey::Escape);
+        }
         let _ = self.answer_special_panel(SpecialPanelResponse::Lot(None));
         let sounds = self.hud.take_sounds();
         self.keep_sounds(sounds);
@@ -679,6 +683,9 @@ impl Game {
     /// Confirms the currently hovered visitable lot on the graphical
     /// destination map picker (`Enter`), if any.
     pub fn destination_picker_submit(&mut self) -> Outcome {
+        if self.picker_notice_open() {
+            return self.dialog_confirm_key(DialogKey::Enter);
+        }
         let Some(lot_id) = self
             .destination_picker
             .as_ref()
@@ -789,6 +796,9 @@ impl Game {
     /// when `--debug` is enabled).
     pub fn show_notice(&mut self, title: impl Into<String>, body: impl Into<String>) {
         self.pending_after_notice = None;
+        // A notice shown in its place is not the picker's refusal, even
+        // with the same text ([`Game::close_destination_picker`]).
+        self.picker_refusal = None;
         let body = body.into();
         self.set_note(body.clone());
         self.hud.open_notice_dialog(title, body, self.view.size);

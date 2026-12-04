@@ -86,9 +86,12 @@ pub enum DestinationPickerAction {
     SelectLot(u16),
     /// The player clicked Return / Cancel or pressed Escape.
     Cancel,
-    /// The player clicked a non-visitable lot (e.g., a Magic Town or Old Town
-    /// residential house) and should receive error feedback while staying on
-    /// the map.
+    /// The player clicked a lot the trip cannot go to whose map answers it
+    /// with a notice ([`LotRefusal`]) over the picker, which stays open.
+    Refused(LotRefusal),
+    /// The player clicked a lot no catalog entry lets the trip go to on a
+    /// map that has no notice for it: error feedback, the picker staying
+    /// open.
     InvalidLot,
     /// A completed interactive control action (e.g. toggling a filter chip),
     /// which clicked at the press; redraw.
@@ -96,6 +99,36 @@ pub enum DestinationPickerAction {
     /// Visual-only update (e.g. aborted release off a control/lot) that should
     /// redraw silently without playing a confirmation click.
     Redraw,
+}
+
+/// Which notice a map's lot callback opens for a lot the trip cannot go
+/// to: a modal message box (`[0x6f2a58]+0x48`'s `+0x2c`, `0x4f6956`, which
+/// builds `0x5e5271` with one OK button and runs `DoModal` `0x5dab4b`)
+/// over the picker, whose modal loop goes on under it. Nothing plays as it
+/// opens: no interface sound is called from `0x4f6956`, the box's
+/// constructor or its window methods.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LotRefusal {
+    /// A residential lot (zoning 1) on the main map's picker (`Dialog` kind
+    /// 8, callback `0x558f6c`): `GameData/UIText.iff` `STR# 260`'s first two
+    /// strings (title, then body), which the map screen reads at
+    /// `0x55be62..0x55bee1` into `[0x6f57f8]`.
+    ResidentialLot,
+    /// One of Magic Town's lots 90 to 92 on its picker (`Dialog` kind 13,
+    /// callback `0x556305`): `STR# 261`'s first two strings, read at
+    /// `0x554a94..0x554b0b` into `0x6f5508` (title) and `0x6f5514` (body).
+    MagicTownLot,
+}
+
+impl LotRefusal {
+    /// The `GameData/UIText.iff` `STR#` whose first two strings are the
+    /// notice's title and body.
+    pub fn strings_id(self) -> u16 {
+        match self {
+            LotRefusal::ResidentialLot => 260,
+            LotRefusal::MagicTownLot => 261,
+        }
+    }
 }
 
 /// Returns the `(NeighborhoodKind, Option<Destination>)` corresponding to a
@@ -627,16 +660,29 @@ impl DestinationMapPicker {
             // 1.91's lot callbacks end the picker's modal loop only for a lot
             // the trip can go to: the main map's (`0x558f6c`) posts message
             // `0x10` (event `0x700`, which ends `DoModal` `0x5dab4b` with the
-            // lot, `0x5dac3a..0x5dac96`) for a community lot, and for a
-            // residential one opens a message box (`[0x6f2a58]+0x48`'s
-            // `+0x2c`) with UIText `STR# 260`'s first two strings (a title
-            // and a residential-lot refusal) and stays; Magic Town's (`0x556305`) does the same for lots 90 to
-            // 92 with its own strings. The port plays `UI_error` and stays
-            // instead of that message box.
+            // lot, `0x5dac3a..0x5dac96`) for a community lot, opens its
+            // notice ([`LotRefusal::ResidentialLot`]) for a residential one
+            // and does nothing for any other zoning; Magic Town's
+            // (`0x556305`) opens its own ([`LotRefusal::MagicTownLot`]) for
+            // lots 90 to 92. Either way the picker stays.
             if self.visitable_lots.contains(&pressed) {
                 Some(DestinationPickerAction::SelectLot(pressed))
             } else {
-                Some(DestinationPickerAction::InvalidLot)
+                match &self.request {
+                    SpecialPanelRequest::OldTownLotPicker { .. } => {
+                        if self.entries.get(&pressed).map(|e| e.zoning) == Some(1) {
+                            Some(DestinationPickerAction::Refused(LotRefusal::ResidentialLot))
+                        } else {
+                            Some(DestinationPickerAction::Redraw)
+                        }
+                    }
+                    SpecialPanelRequest::MagicTownLotPicker { .. }
+                        if (90..=92).contains(&pressed) =>
+                    {
+                        Some(DestinationPickerAction::Refused(LotRefusal::MagicTownLot))
+                    }
+                    _ => Some(DestinationPickerAction::InvalidLot),
+                }
             }
         } else {
             Some(DestinationPickerAction::Redraw)

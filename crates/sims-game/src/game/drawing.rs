@@ -848,6 +848,11 @@ impl Game {
         self.hud.set_external_modal(external_modal);
         self.hud
             .set_emergency_override(self.lot.has_active_emergency());
+        // A notice over the destination picker (a UI dialog, which takes
+        // input before it) is drawn over the picker
+        // ([`Game::draw_picker_notice`]); a simulation dialog under the
+        // picker stays under it.
+        self.hud.set_dialog_over_overlay(self.picker_notice_open());
         self.hud.draw_for_lot_at_with_selection(
             world,
             self.lot.residential(),
@@ -875,7 +880,9 @@ impl Game {
         self.draw_book_dialog();
         self.draw_phonebook_dialog();
         self.draw_destination_picker();
-        self.draw_coop_hud_and_lobby();
+        self.draw_coop_hud();
+        self.draw_picker_notice();
+        self.draw_coop_lobby();
         self.draw_help_dialog();
         self.draw_budget_dialog();
         self.draw_edit_bio();

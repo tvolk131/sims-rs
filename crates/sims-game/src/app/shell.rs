@@ -262,6 +262,26 @@ impl App {
         }
     }
 
+    /// Hovers the shell again at the pointer after its screen, map or top
+    /// modal changed ([`NeighborhoodShell::pointer_layer`]), as
+    /// [`Self::sync_size`] does after a resize: a switch under a still
+    /// pointer sends no pointer event, so the control now under it would
+    /// light only on the next move. Not while a camera drag holds the
+    /// pointer: the change stays pending until the drag ends. Returns
+    /// whether to redraw.
+    pub(super) fn rehover_after_switch(&mut self) -> bool {
+        let Session::Shell(shell) = &mut self.session else {
+            self.last_pointer_layer = None;
+            return false;
+        };
+        let layer = shell.pointer_layer();
+        if self.last_pointer_layer == Some(layer) || self.drag.is_some() {
+            return false;
+        }
+        self.last_pointer_layer = Some(layer);
+        shell.rehover()
+    }
+
     pub(super) fn live_point_in(
         &mut self,
         window_size: Option<winit::dpi::PhysicalSize<u32>>,

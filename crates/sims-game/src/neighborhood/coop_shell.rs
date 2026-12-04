@@ -47,7 +47,7 @@ impl NeighborhoodShell {
             session.game.open_coop_lobby(tab);
             return;
         }
-        self.clear_hover_state();
+        self.release_bar_pointer();
         self.coop_error = None;
         self.coop_lobby.open(tab.unwrap_or(LobbyTab::Join));
     }
@@ -60,6 +60,9 @@ impl NeighborhoodShell {
         if self.coop_lobby.is_open() {
             self.coop_lobby.close();
         } else {
+            // As `open_coop_lobby`: the lobby takes the pointer, so the
+            // bar (or a lot) cannot keep a press, or a hover, under it.
+            self.release_bar_pointer();
             self.coop_error = None;
             self.coop_lobby.open(LobbyTab::Join);
         }

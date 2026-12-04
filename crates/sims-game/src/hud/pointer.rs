@@ -382,6 +382,22 @@ impl Hud {
         left || cam_hovered || dismissed
     }
 
+    /// Moves the pointer over the open dialog alone (`None`: the pointer
+    /// left), for a dialog up inside another modal loop such as a
+    /// destination picker's: nothing under that loop sees the move, so no
+    /// help balloon is dismissed, no panel or camera strip hover changes
+    /// and nothing plays. True if the hovered button changed.
+    pub fn hover_dialog(&mut self, point: Option<[i32; 2]>) -> bool {
+        let button = |pointer: Option<[i32; 2]>| {
+            let layout = self.dialog.as_ref()?;
+            let [x, y] = pointer?;
+            layout.buttons.iter().position(|b| b.contains(x, y))
+        };
+        let before = button(self.controls.pointer);
+        self.controls.pointer = point;
+        button(point) != before
+    }
+
     /// Where the pointer is to be moved, as the original moves it when a
     /// pie menu opens; the panel's pointer is moved there.
     pub fn take_pointer(&mut self) -> Option<[i32; 2]> {

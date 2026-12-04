@@ -99,6 +99,9 @@ impl Game {
             }
             return overlay_hover_changed;
         }
+        if self.picker_notice_open() {
+            return self.hud.hover_dialog(Some(point)) || overlay_hover_changed;
+        }
         if let Some(picker) = &mut self.destination_picker {
             return picker.hover(self.view.size, point, self.clock_us) || overlay_hover_changed;
         }
