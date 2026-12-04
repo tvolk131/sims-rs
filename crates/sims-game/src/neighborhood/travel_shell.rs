@@ -68,7 +68,9 @@ impl NeighborhoodShell {
                 ShellOutcome::redraw()
             }
             TravelCommand::ToggleBulldoze => {
-                if self.travel_state.mode == TravelBarMode::Bulldoze {
+                let was_on = self.travel_state.mode == TravelBarMode::Bulldoze;
+                self.play_ui_all(ui_sounds::bulldoze_toggle(true, was_on));
+                if was_on {
                     self.travel_state.mode = TravelBarMode::Browse;
                     self.nbhd_state.mode = NeighborhoodMode::Normal;
                 } else {

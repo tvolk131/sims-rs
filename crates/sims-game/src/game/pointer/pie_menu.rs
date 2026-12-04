@@ -309,15 +309,13 @@ impl Game {
         });
     }
 
-    /// Plays `UI_error` for a refused pie pick unless it played less than
-    /// [`crate::hud::LIMIT_MS`] ago on the interface clock (`0x492a72`,
-    /// whose last-play time starts at 0).
+    /// Plays `UI_error` for a refused pie pick through the Live tool's
+    /// limiter (`0x48de48` → `0x492a72`).
     fn play_pick_error(&mut self) {
-        let now_ms = self.clock_us / 1_000;
-        if now_ms > self.pick_error_ms + crate::hud::LIMIT_MS {
-            self.hud.play(crate::hud::ERROR);
-            self.pick_error_ms = now_ms;
-        }
+        self.play_limited(
+            crate::game::tool_sounds::Tool::Live,
+            crate::game::tool_sounds::Limited::Error,
+        );
     }
 
     /// Cancels `sim`'s action numbered `action`, as a press on its icon

@@ -127,16 +127,13 @@ impl Hud {
         match cmd {
             Some(CameraCommand::SetSize(size)) => {
                 self.camera_state.size = size;
-                self.play(CLICK);
                 (true, Some(CameraCommand::SetSize(size)))
             }
             Some(CameraCommand::SetQuality(quality)) => {
                 self.camera_state.quality = quality;
-                self.play(CLICK);
                 (true, Some(CameraCommand::SetQuality(quality)))
             }
             Some(CameraCommand::OpenPhotoAlbum) => {
-                self.play(CLICK);
                 self.close_camera_strip();
                 (true, Some(CameraCommand::OpenPhotoAlbum))
             }

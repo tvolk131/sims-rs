@@ -1,5 +1,6 @@
 //! Build mode: tools, roofs, terrain, water, walls and floors.
 
+use super::tool_sounds::{Limited, Tool};
 use super::*;
 
 /// OBJD words (`sims_vm` `factory::word`): the door type (+0x8a), the
@@ -598,8 +599,9 @@ impl Game {
                     Some(p) if p <= 0 || p <= funds => {
                         self.buy_selected = Some(guid);
                     }
+                    // As the Buy catalog (`0x5066b2..0x5066c3`).
                     Some(_) => {
-                        self.hud.play(crate::hud::ERROR);
+                        self.play_limited(Tool::Move, Limited::Error);
                         self.buy_selected = None;
                         self.hud.build_state.selected = None;
                     }
@@ -1309,6 +1311,41 @@ impl Game {
         was_on_lot || had_overlay
     }
 
+    /// The 1.91 terrain tool the Terrain subtool stands for, whose
+    /// limiter its refusals go through.
+    fn terrain_sound_tool(&self) -> Tool {
+        match self.hud.build_state.terrain_subtool {
+            TerrainSubtool::Raise => Tool::Raise,
+            TerrainSubtool::Lower => Tool::Lower,
+            TerrainSubtool::Level => Tool::Level,
+            TerrainSubtool::Grass => Tool::Grass,
+        }
+    }
+
+    /// The 1.91 tool whose limiter `drag`'s sounds go through.
+    fn drag_sound_tool(&self, drag: &BuildDrag) -> Tool {
+        match drag {
+            BuildDrag::Wall { .. } => Tool::Wall,
+            BuildDrag::Floor { .. } => Tool::Floor,
+            BuildDrag::Wallpaper { .. } => Tool::Wallpaper,
+            BuildDrag::Terrain { .. } => self.terrain_sound_tool(),
+            BuildDrag::Water { .. } => Tool::Water,
+            BuildDrag::Pool { .. } => Tool::Pool,
+        }
+    }
+
+    /// A Pool or Water removal's limited sound: `UI_buy_moneyback` when
+    /// it refunds (`net_cost < 0`), `UI_archtool_delete` when not
+    /// (`0x48f3d3..0x48f427`, `0x497acf`/`0x497ad9`).
+    fn play_removal(&mut self, tool: Tool, net_cost: i32) {
+        let sound = if net_cost < 0 {
+            Limited::BuyMoneyback
+        } else {
+            Limited::Delete
+        };
+        self.play_limited(tool, sound);
+    }
+
     pub(super) fn press_build(&mut self, point: [i32; 2]) -> Outcome {
         if self.lot.has_active_emergency() {
             self.hud.play(crate::hud::ERROR);
@@ -1382,6 +1419,11 @@ impl Game {
                         .ok()
                         .map(|s| s.with_floor_rotation(self.lot.floor_rotation()));
                 }
+                // `0x488850..0x48888e`: removing (modes 1 and 3) is silent
+                // at the press; otherwise a press that lays floor plays the
+                // drag tool's press, and one that cannot the limited
+                // `UI_error`.
+                let lays = plan.valid && plan.affordable;
                 self.build_drag = Some(BuildDrag::Floor {
                     start_tile: tile,
                     end_tile: tile,
@@ -1390,14 +1432,27 @@ impl Game {
                     split_half,
                     plan: Some(plan),
                 });
-                self.hud.play(crate::hud::BLD_DRAG_DOWN);
+                if !mode.is_remove() {
+                    if lays {
+                        self.hud.play(crate::hud::BLD_DRAG_DOWN);
+                    } else {
+                        self.play_limited(Tool::Floor, Limited::Error);
+                    }
+                }
                 let sounds = self.hud.take_sounds();
                 self.keep_sounds(sounds);
                 Outcome::redraw()
             }
             Some(BuildTool::Wallpaper) => {
                 let Some(face) = self.pick_wall_face(point) else {
-                    self.hud.play(crate::hud::ERROR);
+                    // Stripping is silent at the press, as it is with a
+                    // face (`0x48a239..0x48a27c`).
+                    if matches!(
+                        self.current_wallpaper_drag_mode(),
+                        WallpaperDragMode::Apply | WallpaperDragMode::RoomFillApply
+                    ) {
+                        self.play_limited(Tool::Wallpaper, Limited::Error);
+                    }
                     let sounds = self.hud.take_sounds();
                     self.keep_sounds(sounds);
                     return Outcome::redraw();
@@ -1438,13 +1493,22 @@ impl Game {
                         .ok()
                         .map(|s| s.with_floor_rotation(self.lot.floor_rotation()));
                 }
+                // `0x48a239..0x48a27c`: as Floor, stripping (modes 1 and 3)
+                // for removing.
+                let papers = plan.valid && plan.affordable;
                 self.build_drag = Some(BuildDrag::Wallpaper {
                     faces: vec![face],
                     pattern_id,
                     mode,
                     plan: Some(plan),
                 });
-                self.hud.play(crate::hud::BLD_DRAG_DOWN);
+                if !mode.is_strip() {
+                    if papers {
+                        self.hud.play(crate::hud::BLD_DRAG_DOWN);
+                    } else {
+                        self.play_limited(Tool::Wallpaper, Limited::Error);
+                    }
+                }
                 let sounds = self.hud.take_sounds();
                 self.keep_sounds(sounds);
                 Outcome::redraw()
@@ -1453,7 +1517,7 @@ impl Game {
                 // Native `cDirtTool::OnMouseDown` (`0x490a5c..0x490a9b`): ground
                 // terrain tools refuse on upper floors (`level > 1`) with an error cue.
                 if level > 1 {
-                    self.hud.play(crate::hud::ERROR);
+                    self.play_limited(self.terrain_sound_tool(), Limited::Error);
                     let sounds = self.hud.take_sounds();
                     self.keep_sounds(sounds);
                     return Outcome::redraw();
@@ -1465,22 +1529,24 @@ impl Game {
                 let plan =
                     sims_vm::plan_terrain_edit(self.lot.world(), coord, coord, mode, &tool_prices);
                 self.terrain_hover_overlay = Some(terrain_overlay_for_drag(coord, coord, mode));
+                // The terrain tools have no drag tool sound.
                 self.build_drag = Some(BuildDrag::Terrain {
                     start: coord,
                     end: coord,
                     mode,
                     plan: Some(plan),
                 });
-                self.hud.play(crate::hud::BLD_DRAG_DOWN);
-                let sounds = self.hud.take_sounds();
-                self.keep_sounds(sounds);
                 Outcome::redraw()
             }
             Some(BuildTool::Water) => {
                 // Native `cPoolTool::OnMouseDown` (`0x48f00d`) and
                 // `cWaterTool::OnMouseDown` (`0x497786`): refuse on `level > 1`.
                 if level > 1 {
-                    self.hud.play(crate::hud::ERROR);
+                    let tool = match self.hud.build_state.water_subtool {
+                        WaterSubtool::Pool => Tool::Pool,
+                        WaterSubtool::Water => Tool::Water,
+                    };
+                    self.play_limited(tool, Limited::Error);
                     let sounds = self.hud.take_sounds();
                     self.keep_sounds(sounds);
                     return Outcome::redraw();
@@ -1571,7 +1637,11 @@ impl Game {
         if self.coop.is_active() {
             return self.commit_build_coop(drag);
         }
+        let tool = self.drag_sound_tool(&drag);
         match drag {
+            // Wall (`0x48b563..0x48b592`): a demolition plays only the
+            // limited `UI_archtool_delete`, whatever it refunds; a build
+            // plays the drag tool's release.
             BuildDrag::Wall {
                 start_corner,
                 end_corner,
@@ -1585,100 +1655,113 @@ impl Game {
                             Ok(true) => {
                                 self.dirty = true;
                                 if mode.is_demolish() {
-                                    self.hud.play(if plan.net_cost < 0 {
-                                        crate::hud::MONEYBACK
-                                    } else {
-                                        crate::hud::ARCHTOOL_DELETE
-                                    });
+                                    self.play_limited(tool, Limited::Delete);
                                 } else {
                                     self.hud.play(crate::hud::BLD_DRAG_UP);
                                 }
                             }
-                            Ok(false) => self.hud.play(crate::hud::ERROR),
+                            Ok(false) => self.play_limited(tool, Limited::Error),
                             Err(e) => {
                                 self.note = Some(format!("Wall edit failed: {e}"));
-                                self.hud.play(crate::hud::ERROR);
+                                self.play_limited(tool, Limited::Error);
                             }
                         }
                     } else if start_corner != end_corner {
-                        self.hud.play(crate::hud::ERROR);
+                        self.play_limited(tool, Limited::Error);
                     }
                 }
             }
+            // Floor (`0x488a8a..0x488aed`): laying plays the drag tool's
+            // release; a room fill (mode 2) plays nothing; removing
+            // (modes 1 and 3) plays the limited `UI_archtool_delete`.
             BuildDrag::Floor { mode, plan, .. } => {
                 if let Some(plan) = plan {
                     if plan.valid && plan.affordable {
                         match self.lot.build_commit_floor(&plan) {
                             Ok(true) => {
                                 self.dirty = true;
-                                if mode.is_remove() {
-                                    self.hud.play(if plan.net_cost < 0 {
-                                        crate::hud::MONEYBACK
-                                    } else {
-                                        crate::hud::ARCHTOOL_DELETE
-                                    });
-                                } else {
-                                    self.hud.play(crate::hud::BLD_DRAG_UP);
+                                match mode {
+                                    FloorDragMode::Lay => self.hud.play(crate::hud::BLD_DRAG_UP),
+                                    FloorDragMode::RoomFillLay => {}
+                                    FloorDragMode::Remove | FloorDragMode::RoomFillRemove => {
+                                        self.play_limited(tool, Limited::Delete);
+                                    }
                                 }
                             }
-                            Ok(false) => self.hud.play(crate::hud::ERROR),
+                            Ok(false) => self.play_limited(tool, Limited::Error),
                             Err(e) => {
                                 self.note = Some(format!("Floor edit failed: {e}"));
-                                self.hud.play(crate::hud::ERROR);
+                                self.play_limited(tool, Limited::Error);
                             }
                         }
                     } else if !plan.affordable {
-                        self.hud.play(crate::hud::ERROR);
+                        self.play_limited(tool, Limited::Error);
                     }
                 }
             }
+            // Wallpaper (`0x48a3a9..0x48a41d`, `0x48a566..0x48a59a`): as
+            // Floor, stripping (modes 1 and 3) for removing.
             BuildDrag::Wallpaper { mode, plan, .. } => {
                 if let Some(plan) = plan {
                     if plan.valid && plan.affordable {
                         match self.lot.build_commit_wallpaper(&plan) {
                             Ok(true) => {
                                 self.dirty = true;
-                                if mode.is_strip() {
-                                    self.hud.play(if plan.net_cost < 0 {
-                                        crate::hud::MONEYBACK
-                                    } else {
-                                        crate::hud::ARCHTOOL_DELETE
-                                    });
-                                } else {
-                                    self.hud.play(crate::hud::BLD_DRAG_UP);
+                                match mode {
+                                    WallpaperDragMode::Apply => {
+                                        self.hud.play(crate::hud::BLD_DRAG_UP);
+                                    }
+                                    WallpaperDragMode::RoomFillApply => {}
+                                    WallpaperDragMode::Strip | WallpaperDragMode::RoomFillStrip => {
+                                        self.play_limited(tool, Limited::Delete);
+                                    }
                                 }
                             }
-                            Ok(false) => self.hud.play(crate::hud::ERROR),
+                            Ok(false) => self.play_limited(tool, Limited::Error),
                             Err(e) => {
                                 self.note = Some(format!("Wallpaper edit failed: {e}"));
-                                self.hud.play(crate::hud::ERROR);
+                                self.play_limited(tool, Limited::Error);
                             }
                         }
                     } else if !plan.affordable {
-                        self.hud.play(crate::hud::ERROR);
+                        self.play_limited(tool, Limited::Error);
                     }
                 }
             }
-            BuildDrag::Terrain { plan, .. } => {
+            // The terrain tools play no drag tool sound. B2: the Level
+            // tool's commit plays `Ui_terrain_level` (`0x485050`); B3: a
+            // Raise or Lower step plays `Ui_terrain_raise` or
+            // `Ui_terrain_lower` by the way it went (`0x491f63..0x491f80`).
+            // Neither is limited. The grass tool has only its limited
+            // `UI_error`.
+            BuildDrag::Terrain { mode, plan, .. } => {
                 if let Some(plan) = plan {
                     if plan.valid && plan.affordable {
                         match self.lot.build_commit_terrain(&plan) {
                             Ok(true) => {
                                 self.view.camera.focus.masks_built_at = None;
                                 self.dirty = true;
-                                self.hud.play(crate::hud::BLD_DRAG_UP);
+                                if let Some(sound) = terrain_sound(mode) {
+                                    self.hud.play(sound);
+                                }
                             }
-                            Ok(false) => self.hud.play(crate::hud::ERROR),
+                            Ok(false) => self.play_limited(tool, Limited::Error),
                             Err(e) => {
                                 self.note = Some(format!("Terrain edit failed: {e}"));
-                                self.hud.play(crate::hud::ERROR);
+                                self.play_limited(tool, Limited::Error);
                             }
                         }
-                    } else if !plan.affordable {
-                        self.hud.play(crate::hud::ERROR);
+                    } else if !plan.affordable || terrain_sound(mode).is_some() {
+                        // A Raise, Lower or Level step that changes nothing
+                        // (blocked by a wall or the slope) errs too
+                        // (`0x491fd4`, `0x48509b`).
+                        self.play_limited(tool, Limited::Error);
                     }
                 }
             }
+            // Water (`0x497aab..0x497ad9`) and Pool (`0x48f340..0x48f362`):
+            // a removal that refunds plays the limited `UI_buy_moneyback`,
+            // one that does not the limited `UI_archtool_delete`.
             BuildDrag::Water { mode, plan, .. } => {
                 if let Some(plan) = plan {
                     if plan.valid && plan.affordable {
@@ -1686,23 +1769,19 @@ impl Game {
                             Ok(true) => {
                                 self.dirty = true;
                                 if mode == WaterMode::Remove {
-                                    self.hud.play(if plan.net_cost < 0 {
-                                        crate::hud::MONEYBACK
-                                    } else {
-                                        crate::hud::ARCHTOOL_DELETE
-                                    });
+                                    self.play_removal(tool, plan.net_cost);
                                 } else {
                                     self.hud.play(crate::hud::BLD_DRAG_UP);
                                 }
                             }
-                            Ok(false) => self.hud.play(crate::hud::ERROR),
+                            Ok(false) => self.play_limited(tool, Limited::Error),
                             Err(e) => {
                                 self.note = Some(format!("Water edit failed: {e}"));
-                                self.hud.play(crate::hud::ERROR);
+                                self.play_limited(tool, Limited::Error);
                             }
                         }
                     } else if !plan.affordable {
-                        self.hud.play(crate::hud::ERROR);
+                        self.play_limited(tool, Limited::Error);
                     }
                 }
             }
@@ -1713,23 +1792,19 @@ impl Game {
                             Ok(true) => {
                                 self.dirty = true;
                                 if mode == PoolMode::Demolish {
-                                    self.hud.play(if plan.net_cost < 0 {
-                                        crate::hud::MONEYBACK
-                                    } else {
-                                        crate::hud::ARCHTOOL_DELETE
-                                    });
+                                    self.play_removal(tool, plan.net_cost);
                                 } else {
                                     self.hud.play(crate::hud::BLD_DRAG_UP);
                                 }
                             }
-                            Ok(false) => self.hud.play(crate::hud::ERROR),
+                            Ok(false) => self.play_limited(tool, Limited::Error),
                             Err(e) => {
                                 self.note = Some(format!("Pool edit failed: {e}"));
-                                self.hud.play(crate::hud::ERROR);
+                                self.play_limited(tool, Limited::Error);
                             }
                         }
                     } else if !plan.affordable {
-                        self.hud.play(crate::hud::ERROR);
+                        self.play_limited(tool, Limited::Error);
                     }
                 }
             }
@@ -1813,5 +1888,18 @@ impl Game {
                 .people
                 .note(vec![format!("the lot is not redrawn: {e}")]),
         }
+    }
+}
+
+/// What a committed terrain edit in `mode` plays (B2, B3): Level's
+/// `Ui_terrain_level` (`0x485050`), a Raise or Lower step's
+/// `Ui_terrain_raise` or `Ui_terrain_lower` by the way the ground went
+/// (`0x491f63..0x491f80`), and nothing for grass.
+pub(super) fn terrain_sound(mode: TerrainMode) -> Option<&'static str> {
+    match mode {
+        TerrainMode::Raise => Some(crate::hud::TERRAIN_RAISE),
+        TerrainMode::Lower => Some(crate::hud::TERRAIN_LOWER),
+        TerrainMode::Level | TerrainMode::LevelAverage => Some(crate::hud::TERRAIN_LEVEL),
+        TerrainMode::RestoreGrass | TerrainMode::RemoveGrass => None,
     }
 }

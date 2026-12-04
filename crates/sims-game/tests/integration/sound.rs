@@ -665,6 +665,87 @@ fn the_panels_interface_sounds_play() {
     }
 }
 
+/// A Buy catalog item cell clicks at the press (a `cTSWinBtn`); one the
+/// household cannot afford also plays the object tool's limited
+/// `UI_error` (`0x5066b2..0x5066c3`).
+#[test]
+fn a_catalog_item_clicks_and_an_unaffordable_one_errs() {
+    let Some(root) = crate::common::install_root() else {
+        eprintln!("SIMS_INSTALL is not set; skipping the sound test");
+        return;
+    };
+    let mut game =
+        sims_game::Game::open(&crate::common::goth_options(root)).expect("the Goth house");
+    game.resize([800, 600]);
+    game.set_mode(sims_ui::command::Mode::Buy);
+    game.render();
+    let centre = |r: sims_ui::frame::Rect| [r.x + r.width / 2, r.y + r.height / 2];
+    let names = |game: &mut sims_game::Game| -> Vec<String> {
+        game.take_sounds()
+            .into_iter()
+            .filter_map(|s| match s {
+                sims_vm::SoundEvent::Play { name, .. } => Some(name),
+                _ => None,
+            })
+            .collect()
+    };
+    // The first item the household can afford and the first it cannot,
+    // each with the category button that shows it.
+    let buttons: Vec<[i32; 2]> = game
+        .buy_layout()
+        .widgets
+        .iter()
+        .filter(|w| {
+            matches!(
+                w.kind,
+                sims_ui::buy::BuyWidgetKind::Button { enabled: true, .. }
+            )
+        })
+        .map(|w| centre(w.rect))
+        .collect();
+    let mut found: [Option<([i32; 2], [i32; 2])>; 2] = [None, None];
+    for category in buttons {
+        game.press(category);
+        game.release(category);
+        game.render();
+        for w in &game.buy_layout().widgets {
+            if let sims_ui::buy::BuyWidgetKind::Slot { affordable, .. } = w.kind {
+                found[usize::from(!affordable)].get_or_insert((category, centre(w.rect)));
+            }
+        }
+        if found.iter().all(Option::is_some) {
+            break;
+        }
+    }
+    let [Some((cheap_at, cheap)), Some((dear_at, dear))] = found else {
+        panic!("an item the Goths can afford and one they cannot: {found:?}");
+    };
+    let choose = |game: &mut sims_game::Game, category: [i32; 2], item: [i32; 2]| {
+        game.press(category);
+        game.release(category);
+        game.render();
+        let _ = names(game);
+        game.press(item);
+        // Less the popup card's whoosh, which `the_buy_popup_whooshes_when_it_comes_up`
+        // covers.
+        let mut heard = names(game);
+        heard.retain(|s| s != sims_game::hud::WHOOSH);
+        game.release(item);
+        game.render();
+        heard
+    };
+    assert_eq!(
+        choose(&mut game, cheap_at, cheap),
+        [sims_game::hud::CLICK],
+        "an item it can afford"
+    );
+    assert_eq!(
+        choose(&mut game, dear_at, dear),
+        [sims_game::hud::CLICK, sims_game::hud::ERROR],
+        "an item it cannot afford"
+    );
+}
+
 /// L7: the Buy catalog's popup card whooshes when it is put up
 /// (`0x5083e3`), and not when it only changes its item (`+0x38` true,
 /// `0x5083b3`): here, when another item is chosen while it is up.
@@ -745,4 +826,60 @@ fn the_buy_popup_whooshes_when_it_comes_up() {
     press(&mut game, slots[0]);
     game.render();
     assert_eq!(whooshes(&mut game), 1, "the card comes up anew");
+}
+
+/// Every interface sound the port plays names an event of the install's
+/// sound tables (`SoundData\*.hot`, looked up without regard to case),
+/// but three that 1.91 names too and the Complete Collection has no event
+/// for, so that 1.91 plays nothing for them either:
+/// `UI_buy_moneyback` (`0x492aa3`), `UI_archtool_delete` (`0x492b05`) and
+/// `UI_object_move` (`0x48627a`; only a `[Track]` of that name exists).
+#[test]
+fn every_interface_sound_names_an_event_of_the_install() {
+    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
+        eprintln!("SIMS_INSTALL is not set; skipping the sound test");
+        return;
+    };
+    let files =
+        sims_audio::files::SoundFiles::scan(std::path::Path::new(&root)).expect("the sound files");
+    let modules = sims_audio::module::Module::load_all(&files).expect("the sound modules");
+    use sims_game::hud;
+    let names = [
+        hud::CLICK,
+        hud::ERROR,
+        hud::WHOOSH,
+        hud::QUEUED,
+        hud::QUEUE_DELETE,
+        hud::PIE_APPEAR,
+        hud::PIE_HIGHLIGHT,
+        hud::PIE_SELECT,
+        hud::MONEYBACK,
+        hud::BUY_MONEYBACK,
+        hud::OBJECT_PLACE,
+        hud::ARCHTOOL_DELETE,
+        hud::BLD_DRAG_DOWN,
+        hud::BLD_DRAG_UP,
+        hud::OBJECT_ROTATE,
+        hud::TERRAIN_LEVEL,
+        hud::TERRAIN_RAISE,
+        hud::TERRAIN_LOWER,
+        "UI_object_move",
+        "UI_object_move_place",
+    ];
+    // The neighborhood's, Create-a-Family's and the text fields' names
+    // (batches 5 and 6).
+    let shell = sims_game::neighborhood::ui_sounds::ALL.into_iter().chain([
+        sims_game::text_field_sounds::TEXT_FIELD_ERROR,
+        sims_game::text_field_sounds::NHOOD_TEXT_ERROR,
+    ]);
+    let missing: Vec<&str> = names
+        .into_iter()
+        .chain(shell)
+        .filter(|name| !modules.iter().any(|m| m.hot.event(name).is_some()))
+        .collect();
+    assert_eq!(
+        missing,
+        [hud::BUY_MONEYBACK, hud::ARCHTOOL_DELETE, "UI_object_move"],
+        "the names with no event"
+    );
 }

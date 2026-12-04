@@ -1517,8 +1517,17 @@ impl Game {
                     };
                     let desired =
                         (quad - 2 * i16::from(self.view.camera.rotation & 3)).rem_euclid(8);
+                    let turned = preview.facing != desired;
                     preview.facing = desired;
                     self.buy_facing = Some(desired);
+                    // B1 (`0x485dd7`), as the local drag plays it.
+                    if turned {
+                        self.play_limited(
+                            super::tool_sounds::Tool::Move,
+                            super::tool_sounds::Limited::Rotate,
+                        );
+                        self.flush_hud_sounds();
+                    }
                     return true;
                 }
             }

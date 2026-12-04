@@ -177,7 +177,7 @@ impl NeighborhoodShell {
                 ShellOutcome::redraw()
             }
             None if built => self.confirm_rezone_bulldoze(lot_id, target_zone, fence),
-            None => self.finish_rezone(lot_id, target_zone, fence, false),
+            None => self.finish_rezone(lot_id, target_zone, fence, false, None),
         }
     }
 
@@ -227,9 +227,15 @@ impl NeighborhoodShell {
         target_zone: i32,
         fence: RezoneFence,
         bulldoze: bool,
+        sound: Option<&'static str>,
     ) -> ShellOutcome {
         match self.execute_rezone_checked(lot_id, target_zone, Some(fence), Some(bulldoze)) {
-            Ok(_) => ShellOutcome::redraw(),
+            Ok(_) => {
+                if let Some(name) = sound {
+                    self.play_ui(name);
+                }
+                ShellOutcome::redraw()
+            }
             Err(e) => self.rezone_failed(lot_id, &e),
         }
     }
@@ -925,11 +931,14 @@ impl NeighborhoodShell {
     // CAF Simlish Voice Preview draining
     // =========================================================================
 
+    /// Plays what Create-a-Family queued: its interface sounds, then its
+    /// Simlish voice previews.
     pub(super) fn drain_caf_voice_previews(&mut self) {
-        let previews = match &mut self.screen {
-            ActiveScreen::CreateFamily(caf) => caf.take_voice_previews(),
-            _ => Vec::new(),
+        let (sounds, previews) = match &mut self.screen {
+            ActiveScreen::CreateFamily(caf) => (caf.take_sounds(), caf.take_voice_previews()),
+            _ => (Vec::new(), Vec::new()),
         };
+        self.play_ui_all(&sounds);
         for preview in previews {
             self.audio_queue.push(Input::PlayVoice {
                 voice: preview.voice,

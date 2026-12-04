@@ -63,6 +63,20 @@ pub const BLD_DRAG_DOWN: &str = "UI_bld_dragtool_mousedown";
 /// Build Mode drag tool commit (`0x48b550`, `0x488a80`, `0x48a480`).
 pub const BLD_DRAG_UP: &str = "UI_bld_dragtool_mouseup";
 
+/// The held object turns to face the pointer dragged past 6 px
+/// (`0x485dd7` → `0x492b36`, `0x6c6128`).
+pub const OBJECT_ROTATE: &str = "UI_object_rotate";
+
+/// The Level tool flattened the ground (`0x485050`, `0x6c5e38`).
+pub const TERRAIN_LEVEL: &str = "Ui_terrain_level";
+
+/// A Raise or Lower step raised the ground (`0x491f79`, `[esi+0x54] > 0`,
+/// `0x6c6098`).
+pub const TERRAIN_RAISE: &str = "Ui_terrain_raise";
+
+/// A Raise or Lower step lowered the ground (`0x491f80`, `0x6c6084`).
+pub const TERRAIN_LOWER: &str = "Ui_terrain_lower";
+
 /// Keyboard keys handled by native modal dialogs (`cTSWinGenDlg::OnKeyDown` /
 /// `OnChar` at `0x5e5b3b..0x5e5bfd`, `0x6d7530`, plus Tab on multi-field cards).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

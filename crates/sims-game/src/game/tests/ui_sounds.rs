@@ -237,17 +237,18 @@ fn table(state: State) -> Vec<(Target, Vec<String>)> {
     mode_button(&mut rows, Command::Camera(Camera::Photo));
     match state {
         State::Mode(Mode::Live, true) | State::Camera => {
-            // In Camera Mode the strip covers the live panel's buttons,
-            // and the strip's own buttons are not wired to sounds yet.
+            // In Camera Mode the strip covers the live panel's buttons: the
+            // press lands on the strip, and sounds as what is there does
+            // ([`STRIP`]).
             let strip = if state == State::Camera {
-                silent()
+                names(&[STRIP])
             } else {
                 click()
             };
             // A portrait clicks as a button, then selects with a click of
             // its own (`0x4cfa51`).
             let portrait = if state == State::Camera {
-                silent()
+                names(&[STRIP])
             } else {
                 names(&[CLICK, CLICK])
             };
@@ -322,6 +323,25 @@ fn table(state: State) -> Vec<(Target, Vec<String>)> {
     rows
 }
 
+/// A table row for an item under the camera strip: the press sounds as
+/// the strip's button there ([`strip_sound`]).
+const STRIP: &str = "<the camera strip>";
+
+/// What a press at `at` on the open camera strip plays: a click on an
+/// enabled button, an error on a disabled one (the album without one,
+/// Custom while another size is chosen), nothing between the buttons.
+fn strip_sound(game: &Game, at: [i32; 2]) -> Vec<String> {
+    use sims_ui::camera::{CameraButton, SnapshotSize};
+    let state = game.hud.camera_state();
+    let layout = game.hud.camera_layout().expect("the strip is laid out");
+    match layout.hit(at[0], at[1]) {
+        None => Vec::new(),
+        Some(CameraButton::ViewAlbum) if !state.album_enabled => names(&[ERROR]),
+        Some(CameraButton::Custom) if state.size != SnapshotSize::Custom => names(&[ERROR]),
+        Some(_) => names(&[CLICK]),
+    }
+}
+
 const STATES: [State; 12] = [
     State::Mode(Mode::Live, true),
     State::Mode(Mode::Live, false),
@@ -367,8 +387,11 @@ fn every_panel_press_plays_its_table_row() {
                 "{state:?} {target:?}: {after:?} after the press"
             );
             sounds.extend(after);
-            let expected = &rows.iter().find(|(t, _)| *t == target).unwrap().1;
-            assert_eq!(&sounds, expected, "{state:?} {target:?}");
+            let mut expected = rows.iter().find(|(t, _)| *t == target).unwrap().1.clone();
+            if expected == names(&[STRIP]) {
+                expected = strip_sound(&game, at);
+            }
+            assert_eq!(sounds, expected, "{state:?} {target:?}");
             pressed += 1;
         }
     }
@@ -753,4 +776,399 @@ fn a_refused_pick_errors_once_in_400_ms() {
     later(&mut game, 1);
     assert_eq!(refuse(&mut game), names(&[ERROR]), "401 ms on");
     assert_eq!(refuse(&mut game), Vec::<String>::new(), "at once");
+}
+
+/// The camera strip's buttons are `cTSWinBtn`s: each clicks at its press,
+/// a disabled one (the album with no album, Custom while another size is
+/// chosen) errors, and the release plays nothing (Batch 4).
+#[test]
+fn the_camera_strip_sounds_at_the_press() {
+    use sims_ui::camera::CameraButton;
+    let game = open(State::Camera);
+    let buttons = game
+        .hud
+        .camera_layout()
+        .expect("the strip is laid out")
+        .buttons
+        .clone();
+    assert_eq!(buttons.len(), 8, "{buttons:?}");
+    let mut errors = 0;
+    for placement in buttons {
+        let mut game = open(State::Camera);
+        let r = placement.rect;
+        let at = [r.x + r.width / 2, r.y + r.height / 2];
+        let expected = strip_sound(&game, at);
+        assert!(!expected.is_empty(), "{:?} is a button", placement.button);
+        errors += usize::from(expected == names(&[ERROR]));
+        game.press(at);
+        assert_eq!(heard(&mut game), expected, "{:?}", placement.button);
+        game.release(at);
+        let after = heard(&mut game);
+        assert!(
+            !after.iter().any(|s| s == CLICK || s == ERROR),
+            "{:?}: {after:?} at the release",
+            placement.button
+        );
+        if placement.button == CameraButton::Small {
+            assert_eq!(
+                game.hud.camera_state().size,
+                sims_ui::camera::SnapshotSize::Small,
+                "the release still acts"
+            );
+        }
+    }
+    assert!(errors > 0, "the open pack has a disabled button");
+}
+
+/// The Buy and Build catalog strips' buttons and item cells are
+/// `cTSWinBtn`s: the press clicks before the strip acts on it, and a
+/// disabled button errors (Batch 4).
+#[test]
+fn the_catalog_strips_sound_at_the_press() {
+    for mode in [Mode::Buy, Mode::Build] {
+        let game = open(State::Mode(mode, true));
+        let widgets: Vec<([i32; 2], bool)> = if mode == Mode::Buy {
+            game.hud
+                .buy_layout()
+                .widgets
+                .iter()
+                .map(|w| {
+                    let enabled = !matches!(
+                        w.kind,
+                        sims_ui::buy::BuyWidgetKind::Button { enabled: false, .. }
+                    );
+                    (
+                        [w.rect.x + w.rect.width / 2, w.rect.y + w.rect.height / 2],
+                        enabled,
+                    )
+                })
+                .collect()
+        } else {
+            game.hud
+                .build_layout()
+                .widgets
+                .iter()
+                .map(|w| {
+                    let enabled = !matches!(
+                        w.kind,
+                        sims_ui::build::BuildWidgetKind::Button { enabled: false, .. }
+                    );
+                    (
+                        [w.rect.x + w.rect.width / 2, w.rect.y + w.rect.height / 2],
+                        enabled,
+                    )
+                })
+                .collect()
+        };
+        assert!(widgets.len() > 3, "{mode:?}: {widgets:?}");
+        for (at, enabled) in widgets {
+            let mut game = open(State::Mode(mode, true));
+            game.press(at);
+            let sounds = heard(&mut game);
+            let first = if enabled { CLICK } else { ERROR };
+            assert_eq!(
+                sounds.first().map(String::as_str),
+                Some(first),
+                "{mode:?} {at:?}"
+            );
+            if !enabled {
+                assert_eq!(sounds, names(&[ERROR]), "{mode:?} {at:?}");
+            }
+            game.release(at);
+            let after = heard(&mut game);
+            assert!(
+                !after.iter().any(|s| s == CLICK || s == ERROR),
+                "{mode:?} {at:?}: {after:?} at the release"
+            );
+        }
+    }
+}
+
+/// Build Mode with `tool`, the camera moved so that lot point `fine`
+/// (level 1) is drawn at the returned screen point.
+fn build_at(game: &mut Game, tool: BuildTool, fine: [i32; 2]) -> [i32; 2] {
+    if game.hud.controls.mode != Mode::Build {
+        game.set_mode(Mode::Build);
+    }
+    game.select_build_tool(tool);
+    let at = lot_point(&game.view.camera, &game.lot_shape, [fine[0], fine[1], 1]);
+    game.view.camera.origin[0] += 400 - at[0] - pick::ORIGIN_COLUMN;
+    game.view.camera.origin[1] += 200 - at[1];
+    let _ = heard(game);
+    [400, 200]
+}
+
+/// The screen point of lot point `fine` (level 1) as the camera stands.
+fn screen(game: &Game, fine: [i32; 2]) -> [i32; 2] {
+    let at = lot_point(&game.view.camera, &game.lot_shape, [fine[0], fine[1], 1]);
+    [at[0] + pick::ORIGIN_COLUMN, at[1]]
+}
+
+/// A vertex the Raise tool can raise, and its neighbour to the east.
+fn raisable(game: &Game) -> [i32; 2] {
+    let world = game.lot.world();
+    let prices = sims_vm::ToolPrices::default();
+    let tiles = 3..i32::from(world.size) - 4;
+    tiles
+        .clone()
+        .flat_map(|x| tiles.clone().map(move |y| [x, y]))
+        .find(|&v| {
+            let plan = sims_vm::plan_terrain_edit(world, v, v, TerrainMode::Raise, &prices);
+            plan.valid && plan.affordable
+        })
+        .expect("an editable terrain vertex")
+}
+
+/// B2, B3: the terrain tools play no drag tool sound; a Raise or Lower
+/// step plays `Ui_terrain_raise` or `Ui_terrain_lower` by the way the
+/// ground went (`0x491f63..0x491f80`), Ctrl turning the tool around, and
+/// the Level tool `Ui_terrain_level` (`0x485050`). Neither is limited.
+#[test]
+fn the_terrain_tools_sound_their_step() {
+    use crate::hud::{TERRAIN_LEVEL, TERRAIN_LOWER, TERRAIN_RAISE};
+    let mut game = open_pack();
+    let v = raisable(&game);
+    let point = build_at(&mut game, BuildTool::Terrain, v.map(|n| n * 16 + 1));
+    // The press is silent; the step sounds once, at the release.
+    let step = |game: &mut Game, subtool, ctrl: bool, from: [i32; 2]| {
+        game.hud.build_state.terrain_subtool = subtool;
+        game.ctrl_held = ctrl;
+        game.press_build(from);
+        assert_eq!(heard(game), Vec::<String>::new(), "at the press");
+        let _ = game.hover_build(point);
+        game.release_build(point);
+        heard(game)
+    };
+    assert_eq!(
+        step(&mut game, TerrainSubtool::Raise, false, point),
+        names(&[TERRAIN_RAISE])
+    );
+    assert_eq!(
+        step(&mut game, TerrainSubtool::Raise, false, point),
+        names(&[TERRAIN_RAISE]),
+        "not limited"
+    );
+    assert_eq!(
+        step(&mut game, TerrainSubtool::Lower, false, point),
+        names(&[TERRAIN_LOWER])
+    );
+    assert_eq!(
+        step(&mut game, TerrainSubtool::Raise, true, point),
+        names(&[TERRAIN_LOWER])
+    );
+    assert_eq!(
+        step(&mut game, TerrainSubtool::Lower, true, point),
+        names(&[TERRAIN_RAISE])
+    );
+    // Level from the untouched vertex to the east flattens the raised one.
+    let east = screen(&game, [(v[0] + 1) * 16 + 1, v[1] * 16 + 1]);
+    assert_eq!(
+        step(&mut game, TerrainSubtool::Level, false, east),
+        names(&[TERRAIN_LEVEL])
+    );
+}
+
+/// A Raise step the ground floor cannot take (a wall, an object or the
+/// slope holds the vertex) plays the tool's limited `UI_error` (`0x491fd4`) and no step sound.
+#[test]
+fn a_blocked_terrain_step_errs_once_in_400_ms() {
+    let mut game = open_pack();
+    let blocked = {
+        let world = game.lot.world();
+        let prices = sims_vm::ToolPrices::default();
+        let tiles = 3..i32::from(world.size) - 4;
+        tiles
+            .clone()
+            .flat_map(|x| tiles.clone().map(move |y| [x, y]))
+            .find(|&v| !sims_vm::plan_terrain_edit(world, v, v, TerrainMode::Raise, &prices).valid)
+            .expect("a vertex that cannot be raised")
+    };
+    let point = build_at(&mut game, BuildTool::Terrain, blocked.map(|n| n * 16 + 1));
+    game.hud.build_state.terrain_subtool = TerrainSubtool::Raise;
+    later(&mut game, 1_000);
+    let step = |game: &mut Game| {
+        game.press_build(point);
+        let pressed = heard(game);
+        let _ = game.hover_build(point);
+        game.release_build(point);
+        (pressed, heard(game))
+    };
+    assert_eq!(step(&mut game), (vec![], names(&[ERROR])));
+    assert_eq!(step(&mut game), (vec![], vec![]), "at once");
+    later(&mut game, 401);
+    assert_eq!(step(&mut game), (vec![], names(&[ERROR])), "401 ms on");
+}
+
+/// M7: each tool plays its refusal through its own limiter: once in 400 ms
+/// of the interface clock for that tool (`0x492a72`), whatever another
+/// tool played.
+#[test]
+fn each_build_tool_errors_once_in_400_ms() {
+    let mut game = open_pack();
+    game.set_mode(Mode::Build);
+    game.view.camera.level = 2;
+    later(&mut game, 1_000);
+    let refuse = |game: &mut Game, tool| {
+        game.select_build_tool(tool);
+        let _ = heard(game);
+        let _ = game.press_build([400, 220]);
+        heard(game)
+    };
+    assert_eq!(refuse(&mut game, BuildTool::Terrain), names(&[ERROR]));
+    assert_eq!(
+        refuse(&mut game, BuildTool::Terrain),
+        Vec::<String>::new(),
+        "at once"
+    );
+    assert_eq!(
+        refuse(&mut game, BuildTool::Water),
+        names(&[ERROR]),
+        "another tool"
+    );
+    later(&mut game, 400);
+    assert_eq!(
+        refuse(&mut game, BuildTool::Terrain),
+        Vec::<String>::new(),
+        "400 ms on"
+    );
+    later(&mut game, 1);
+    assert_eq!(
+        refuse(&mut game, BuildTool::Terrain),
+        names(&[ERROR]),
+        "401 ms on"
+    );
+    // Pool and Water are two tools.
+    game.hud.build_state.water_subtool = WaterSubtool::Pool;
+    assert_eq!(
+        refuse(&mut game, BuildTool::Water),
+        names(&[ERROR]),
+        "the Pool tool"
+    );
+}
+
+/// Floor (`0x488850..0x48888e`, `0x488a8a..0x488aed`): laying sounds the
+/// drag tool at the press and the release; removing is silent at the
+/// press and plays the limited `UI_archtool_delete` at the release,
+/// whatever it refunds.
+#[test]
+fn the_floor_tool_lays_with_the_drag_sounds_and_removes_with_a_limited_delete() {
+    use crate::hud::{ARCHTOOL_DELETE, BLD_DRAG_DOWN, BLD_DRAG_UP};
+    let mut game = open_pack();
+    let v = raisable(&game);
+    let point = build_at(&mut game, BuildTool::Floor, v.map(|n| n * 16 + 8));
+    let drag = |game: &mut Game, ctrl: bool| {
+        game.ctrl_held = ctrl;
+        game.press_build(point);
+        let pressed = heard(game);
+        game.release_build(point);
+        (pressed, heard(game))
+    };
+    later(&mut game, 1_000);
+    assert_eq!(
+        drag(&mut game, false),
+        (names(&[BLD_DRAG_DOWN]), names(&[BLD_DRAG_UP]))
+    );
+    let funds = game.lot.world().budget.funds;
+    assert_eq!(drag(&mut game, true), (vec![], names(&[ARCHTOOL_DELETE])));
+    assert!(game.lot.world().budget.funds > funds, "the removal refunds");
+    assert_eq!(
+        drag(&mut game, false),
+        (names(&[BLD_DRAG_DOWN]), names(&[BLD_DRAG_UP]))
+    );
+    assert_eq!(drag(&mut game, true), (vec![], vec![]), "at once");
+    later(&mut game, 401);
+    let _ = drag(&mut game, false);
+    assert_eq!(drag(&mut game, true), (vec![], names(&[ARCHTOOL_DELETE])));
+}
+
+/// B1: dragging the held object past 6 px turns it to face the pointer
+/// and plays `UI_object_rotate` through the object tool's limiter
+/// (`0x485dce..0x485dd7` → `0x492b36`); the `,` and `.` keys turn it
+/// without a sound (`0x486ca2..0x486cbf`).
+#[test]
+fn turning_the_held_object_by_dragging_plays_the_rotate_sound() {
+    use crate::hud::OBJECT_ROTATE;
+    let mut game = open_pack();
+    game.set_mode(Mode::Buy);
+    let funds = sims_vm::available_funds(game.lot.world());
+    let guid = {
+        let catalog = game.hud.ensure_buy_catalog(&game.assets);
+        let mut guids: Vec<u32> = game
+            .lot
+            .world()
+            .objects
+            .values()
+            .filter(|o| {
+                o.person.is_none()
+                    && o.multipart.is_none()
+                    && catalog
+                        .get(o.guid)
+                        .is_some_and(|item| item.price > 0 && item.price <= funds)
+            })
+            .map(|o| o.guid)
+            .collect();
+        guids.sort_unstable();
+        *guids.first().expect("a catalog object on the lot")
+    };
+    game.lot.set_move_objects(true);
+    let cursor = game
+        .lot
+        .buy_start(guid, 1, 0)
+        .expect("buy start")
+        .expect("a preview");
+    let held = cursor.held;
+    game.buy_cursor = Some(cursor);
+    game.buy_in_house = true;
+    let anchor = [400, 300];
+    game.buy_dragging = Some(anchor);
+    // `0x485da2..0x485dab`: the tool turns the object when the way the
+    // pointer went (upper left 6, upper right 4, lower left 0, lower right
+    // 2, less twice the view's rotation) is not the facing it has.
+    let turns = |game: &Game, way: [i32; 2]| {
+        let quad = match (way[0] < 0, way[1] < 0) {
+            (true, true) => 6,
+            (false, true) => 4,
+            (true, false) => 0,
+            (false, false) => 2,
+        };
+        let desired = (quad - 2 * i16::from(game.view.camera.rotation & 3)).rem_euclid(8);
+        let facing = game
+            .lot
+            .world()
+            .objects
+            .get(&held)
+            .map(|o| o.data[1].rem_euclid(8));
+        facing != Some(desired)
+    };
+    later(&mut game, 1_000);
+    let _ = heard(&mut game);
+    let mut turned = 0;
+    for way in [[-20, -20], [20, -20], [20, 20], [-20, 20]] {
+        let turn = turns(&game, way);
+        let _ = game.hover_buy([anchor[0] + way[0], anchor[1] + way[1]]);
+        let sounds = heard(&mut game);
+        if !turn {
+            assert_eq!(sounds, Vec::<String>::new(), "{way:?}: no turn");
+            continue;
+        }
+        turned += 1;
+        assert_eq!(sounds, names(&[OBJECT_ROTATE]), "{way:?}");
+        // At once, a way it turns for again (the same one, if the
+        // object's facing offset keeps it from ever matching): it turns
+        // without a sound.
+        let other = [[-20, -20], [20, -20], [20, 20], [-20, 20]]
+            .into_iter()
+            .find(|&other| turns(&game, other))
+            .expect("a way it turns for");
+        let _ = game.hover_buy([anchor[0] + other[0], anchor[1] + other[1]]);
+        assert_eq!(heard(&mut game), Vec::<String>::new(), "{way:?}: at once");
+        later(&mut game, 401);
+    }
+    assert!(turned >= 2, "{turned}");
+    assert!(game.rotate_held(true));
+    assert_eq!(
+        heard(&mut game),
+        Vec::<String>::new(),
+        "the key turns silently"
+    );
 }
