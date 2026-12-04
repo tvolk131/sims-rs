@@ -15,7 +15,7 @@
 //! against the original: Cassandra Goth's shirt has a pocket protector on
 //! her own left side in two screenshots of the original, and is drawn on
 //! her left here. The old prototype (and this crate before) mirrored the
-//! X axis (legacy/crates/sims-render/src/pose.rs), which drew it on her
+//! X axis (legacy-final:crates/sims-render/src/pose.rs), which drew it on her
 //! right.
 //!
 //! **A bone's wiggle** (its gradient scale and amplitude, bone `+0x78` and

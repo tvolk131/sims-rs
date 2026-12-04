@@ -9237,8 +9237,9 @@ through their public interfaces only; the simulation never depends on it.
       and clip ties (#748); person dialog faces and empty preview zooms
       (#750); the Go Here marker and the sting (#751); `sims-app`'s last
       verdicts (#754); the interface sound audit (#755); and `.antics`
-      v2.26 (#746) and v2.27 (#752): all landed. `legacy/crates/sims-render`
-      has nothing left to mine.
+      v2.26 (#746) and v2.27 (#752): all landed. The legacy `sims-render`
+      had nothing left to mine and is removed (read it at
+      `legacy-final:crates/sims-render`).
   - **Active / queued waves:**
     - **Track 8 — `.antics` Milestone 4, purity pass** (landed, Batch 54,
       #671): the `direct_temp_access` and `raw_stack_obj` lints, the
@@ -9824,8 +9825,9 @@ through their public interfaces only; the simulation never depends on it.
     - Closed in Batch 59: built-in materials, the wiggle and the
       skinning-order test (#743); build-tool classes and pointer bits
       (#747, #749); the object cache key (#748); preview fitting edges and
-      the person icon (#750), so `legacy/crates/sims-render` has nothing
-      left to mine; the floor marker and the sting in `sims-vm` (#751);
+      the person icon (#750), so the legacy `sims-render` had nothing left
+      to mine and is removed (at `legacy-final:crates/sims-render`); the
+      floor marker and the sting in `sims-vm` (#751);
       the FPU word and the smooth-zoom design (#753); `sims-app`'s
       tutorial marker, dialog timer, anchored-dialog spec and PORT
       verdicts (#754).

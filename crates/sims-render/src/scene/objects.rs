@@ -12,7 +12,7 @@ impl<'a> Painter<'a> {
         }
         // A script can hide an object (data word 34); the original
         // skips it when drawing, as the old prototype did
-        // (`legacy/crates/sims-render/src/lib.rs`).
+        // (`legacy-final:crates/sims-render/src/lib.rs`).
         if o.data.get(HIDDEN).is_some_and(|&w| w != 0) {
             return None;
         }
@@ -591,7 +591,7 @@ pub(super) fn held(
 /// Whether a dynamic sprite shows: an object keeps one word per dynamic
 /// sprite, counted from its definition's first dynamic sprite ID, and a
 /// sprite outside that range always shows (the original's 0x437f99, read
-/// by `legacy/crates/sims-render/src/lib.rs`).
+/// by `legacy-final:crates/sims-render/src/lib.rs`).
 pub fn sprite_visible(sprite: u16, base: i16, flags: &[i16]) -> bool {
     let index = i32::from(sprite) - i32::from(base);
     match usize::try_from(index).ok().and_then(|i| flags.get(i)) {

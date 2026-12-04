@@ -6,7 +6,7 @@ use super::*;
 impl<'a> Painter<'a> {
     /// The wallpaper on each side of a wall, first along its normal (the
     /// old prototype's `faces` in
-    /// `legacy/crates/sims-render/src/walls.rs`, checked there against the
+    /// `legacy-final:crates/sims-render/src/walls.rs`, checked there against the
     /// original's wall records).
     fn sides(&self, level: usize, x: i32, y: i32, bit: u8) -> [u16; 2] {
         let walls = &self.lot.levels[level].walls;
@@ -27,7 +27,7 @@ impl<'a> Painter<'a> {
 
     /// The objects that cut their own shape into a wall on a level, by the
     /// wall they stand in (the old prototype's `object_apertures` in
-    /// `legacy/crates/sims-render/src/walls.rs`), stored as `(resource, wall_shape)`.
+    /// `legacy-final:crates/sims-render/src/walls.rs`), stored as `(resource, wall_shape)`.
     fn wall_objects(&mut self, level: i32) -> BTreeMap<Edge, (usize, u16)> {
         wall_objects_on_level(self.world, self.assets, level)
     }

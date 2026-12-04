@@ -27,9 +27,7 @@ PRIVATE_PATHS = {
     "crates/sims-app/src/original_viewer/exploration/startup_play/host_journey/tutorial_camera/go_here/walking/tests.rs",
     "legacy/crates/sims-app/src/original_viewer/exploration/startup_play/host_journey/tutorial_camera/go_here/walking/tests.rs",
     "crates/sims-render/tests/clown_household_continuation.rs",
-    "legacy/crates/sims-render/tests/clown_household_continuation.rs",
     "crates/sims-render/tests/fresh_household_replay.rs",
-    "legacy/crates/sims-render/tests/fresh_household_replay.rs",
     "crates/sims-vm/src/native_registry_reentry/tests.rs",
     "legacy/crates/sims-vm/src/native_registry_reentry/tests.rs",
     "crates/sims-vm/src/native_suspension/tests.rs",
@@ -167,7 +165,11 @@ def path_violation(name):
         return "private research tooling"
     if any(path.parts[index:index + 2] == ("tests", "fixtures") for index in range(len(path.parts) - 1)):
         return "private reference fixture corpus"
-    if path.as_posix() in PRIVATE_PATHS or path.name == "private_tests.rs":
+    # A private path stays private under any parent directory (such as legacy/),
+    # matching the **/ ignore rules: git rm leaves an ignored copy in older checkouts.
+    posix = path.as_posix()
+    private = any(posix == entry or posix.endswith("/" + entry) for entry in PRIVATE_PATHS)
+    if private or path.name == "private_tests.rs":
         return "private source-level reference evidence"
     if path.parts[0] == "docs" and path.as_posix() not in PUBLIC_DOCUMENTS and not (
         len(path.parts) == 3 and path.parts[1] == "decisions" and path.suffix == ".md"

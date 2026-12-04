@@ -4,11 +4,14 @@ A read-only audit of every crate, graded against `docs/vision.md`. Its purpose
 is to decide what carries into the re-founded workspace. Paths refer to the
 `integration/playable-alpha-20261113` branch.
 
-**Status (November 23, 2026):** `sims-kernel`, `sims-fixtures` and `sims-tools`
-have been mined and removed. They are still readable at the `legacy-final` tag. Every
-other crate stays until its backlog in `docs/legacy-mining-audit.md` is empty. See
+**Status (December 3, 2026):** `sims-kernel`, `sims-fixtures` and `sims-tools`
+(November 23), the `sims-formats` leftovers (November 24), `sims-runtime`
+(November 25) and `sims-render` (December 3) have been mined and removed. They are
+still readable at the `legacy-final` tag. Every other crate stays until its backlog in
+`docs/legacy-mining-audit.md` is empty. See
 `docs/decisions/20261123-legacy-crate-by-crate-cleanup.md`. Paths below are
-under `legacy/crates/`.
+under `legacy/crates/`; for a removed crate, read them with
+`git show legacy-final:crates/<path>`.
 
 Verdicts:
 - **PORT:** carry the code over, with light changes.
@@ -28,12 +31,12 @@ on private fixtures.
 
 | Crate | Lines | Carry as code | Reference | Verdict |
 | --- | --- | --- | --- | --- |
-| sims-formats | 7.3k | ~67% | ~15% | Seed of the new formats crate |
+| sims-formats | 7.3k | ~67% | ~15% | Seed of the new formats crate. **Leftovers removed 2026-11-24** |
 | sims-sim | 187k | ~12–15% | ~25% | Rewrite; port routing, placement and clock kernels |
 | sims-vm | 100k | ~10% | ~22% | Rewrite the interpreter; port the pure kernels |
-| sims-render | 55k (15k src) | ~10% | ~12% | Port the scene/GPU core; leave the device and dialog layers |
+| sims-render | 55k (15k src) | ~10% | ~12% | Port the scene/GPU core; leave the device and dialog layers. **Removed 2026-12-03** |
 | sims-content | 98k | ~6% | ~30% | New crate; port the index, GUID scan, save import and linker |
-| sims-runtime | 129k | ~2% | ~12–15% | Leave behind; port the exploration fuzzer |
+| sims-runtime | 129k | ~2% | ~12–15% | Leave behind; port the exploration fuzzer. **Removed 2026-11-25** |
 | sims-app | 88k | ~2% | ~9% | Leave behind; mine the HUD layout tables |
 | sims-kernel | 5.5k | 0 | 0 | DROP (Win32 mutex/event emulation). **Removed 2026-11-23** |
 | sims-fixtures | 6.8k | 0 | design only | DROP (evidence store). **Removed 2026-11-23** |
@@ -51,13 +54,13 @@ on private fixtures.
 - An exact x87-extended soft-float already exists (`sims-vm/src/numeric.rs`
   `Wide`, with `ftol`). It is the natural core of the sim float wrapper.
 - The renderer already supports any resolution and continuous zoom
-  (`sims-render/src/lib.rs` `Camera::sprite_zoom`).
+  (`legacy-final:crates/sims-render/src/lib.rs` `Camera::sprite_zoom`).
 
 **Problems that block the vision**
 
 1. **There is no command layer anywhere.** The UI calls about 35
    `begin_*`/`advance_*` session entry points directly, and render code steps
-   the VM (`sims-render/src/dialog/client.rs:410,435`) and writes the image
+   the VM (`legacy-final:crates/sims-render/src/dialog/client.rs:410,435`) and writes the image
    cache (`portrait/job.rs:91`). `Session::step()` returns continuations
    (`UiEffect`, `HouseNotification`), which the UI must service before ticks
    can resume (`sims-runtime/src/original_session.rs:1563-1597`).
@@ -199,7 +202,7 @@ What to bring from the old crate:
   `native_world*`/matrix/wall (about 35k lines).
 
 ### Render
-`sims-render`:
+`sims-render` (removed 2026-12-03; read it at `legacy-final:crates/sims-render/`):
 - **PORT:**
   - `Scene`/`Camera` (`lib.rs`);
   - `gpu.rs` and `world.wgsl` (per-texel sprite depth);

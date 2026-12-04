@@ -24,6 +24,10 @@ Rows it does not touch keep their `36fdb157` anchors.
 those PRs closed or advanced cite their ADRs. `sims-render` now has nothing left to mine;
 deleting it is left to its own PR.
 
+**`sims-render` removed December 3, 2026** (its last revision before removal was `37d5e4c5b`, byte-identical to `legacy-final`).
+Its section below is kept as written, apart from its status; read its paths with
+`git show legacy-final:crates/sims-render/<path>`.
+
 ## Method
 
 For every top-level module of every crate, the knowledge it holds was checked against the
@@ -64,9 +68,9 @@ knowledge.
 | sims-fixtures | 6.8k | **removed** | 0 | [sims-fixtures](#sims-fixtures--removed) |
 | sims-formats (leftovers) | 2.1k | **removed** | 0 | [sims-formats](#sims-formats-leftovers--removed) |
 | sims-runtime | 129k | **removed** | 0 | [sims-runtime](#sims-runtime--removed) |
+| sims-render | 55k | **removed** | 0 | [sims-render](#sims-render--removed) |
 | sims-app | 88k | stays | 5 (3 closed: 1, 2 and 5, with three small residuals; open: 3, 4) | [sims-app](#sims-app--stays) |
 | sims-content | 98k | stays | 13 (10 ported or closed, 1 partly: 8; open: 12, 13) | [sims-content](#sims-content--stays) |
-| sims-render | 55k | **nothing left to mine** (kept until its own deletion PR) | 0 (all 5 ported or closed) | [sims-render](#sims-render--nothing-left-to-mine) |
 | sims-vm | 100k | stays | 2 (6 ported) | [sims-vm](#sims-vm--stays) |
 | sims-sim | 187k | stays | 20 entries: 2 open (4, 9: done in `sims-vm`, callers open); 18 ported, closed or verified, some with residuals | [sims-sim](#sims-sim--stays) |
 
@@ -90,6 +94,13 @@ cited reason.
 1. ~~Port the exploration fuzzer as the CI determinism and snapshot fuzzer.~~ The state layer is `crates/sims-sim/tests/integration/state_fuzzer.rs`; the tick-level driver is `crates/sims-vm/tests/integration/fuzz.rs`, which drives seeded `sims_net::protocol::Command`s over a live lot and compares a warm fork and several cold restores per tick ([ADR](decisions/20261125-vm-test-binary-travel-cache-tick-fuzzer-retire-sims-runtime.md)).
 2. ~~Absorb the comparator skeleton from `fixture_replay.rs`, or record its invariants in an ADR.~~ The invariants and the `first_difference` contract are recorded in the [ADR](decisions/20261125-vm-test-binary-travel-cache-tick-fuzzer-retire-sims-runtime.md), citing `legacy-final:crates/sims-runtime/src/fixture_replay.rs`.
 
+**sims-render** (removed; all five items done)
+1. ~~Censor mosaic (`0x4ac301`: block sizes, strict depth, global-RNG jitter, 555/565/556 packing).~~ Ported (#486): `crates/sims-render/src/censor.rs`, its rectangle from the posed `-needs` censor boxes, its draws from a per-tick copy of the global RNG ([ADR](decisions/20261126-render-censor-held-order-walls-glide.md)).
+2. ~~Smooth zoom and high-DPI design reference (`Camera::sprite_zoom`), or an ADR dropping it.~~ Closed by #753's ADR §3 ([ADR](decisions/20261203-sims-people-rel-portrait-fpu-and-render-zoom.md)): the legacy camera, the `sprite_zoom` thresholds, sprites, floors, walls and GPU composition are written down, and the design is decided (the simulation and the exact canvas keep the three authored zooms; a client scale picks the authored zoom and presents the canvas scaled; the interface and the lot become two canvases). It is designed, not built: the port still has the three zooms and integer pixel doubling only (`crates/sims-game/src/app/window.rs`).
+3. ~~Object-preview fitting edge rules.~~ Closed by #674 and #750. #674 ([ADR](decisions/20261202-ui-preview-thumbnail-dialog-picture-parity.md)): the signed facing (`crates/sims-ui/src/thumbnail/preview.rs:53-58`); the measured union (`preview.rs:367-392`) and the margin of at least 3 (`crates/sims-ui/src/thumbnail/catalog.rs:233`, `cells.rs:58`) were already ported. #750 closed the two edges ([ADR](decisions/20261203-sims-ui-preview-zoom-and-dialog-icon-residuals.md)): a forced zoom outside `1..=3` finds no view (`0x407847`) and draws nothing, as the port already did (the legacy test's pass-through is not 1.91's), now tested; and in the auto fit an empty zoom keeps `0x4387a1`'s wrapping rectangle, so a slot of at least 7×7 takes it and draws nothing (`thumbnail::Rendered::Empty`).
+4. ~~Dialog object picture (120×120 preview or 45×45 icon).~~ Closed by #674 from the disassembly (`0x436408..0x436533`): in icon mode 0, an object with a catalog item shows a 120×120 preview on navy (`Thumbnails::dialog_picture`, `crates/sims-ui/src/thumbnail/catalog.rs:144-197`), and a person the 45×45 portrait. The named icon `guid N` keeps the 45×45 catalog picture. Its person residual was closed by #750 (`0x436399..0x436403`, [ADR](decisions/20261203-sims-ui-preview-zoom-and-dialog-icon-residuals.md)): a person type takes its face from the interface's person table at 45×45, or no icon, and never the object picture.
+5. Small checks: ~~blit row-skip~~ (SPR2 already ported, as #670 verified; the `SPR#` depth path closed by #677), ~~the luminous sprite flag (`0x4`)~~ (already ported by #596, as #670 verified), and ~~the skinning-order test~~ (closed by #743, [ADR](decisions/20261203-sims-people-materials-wiggle-and-skinning.md): `blends_mix_the_transformed_vertices` and `the_end_weights_keep_or_replace` in `crates/sims-people/src/skin.rs`, with the order read from `0x599bf2` → `0x59a020`, `0x59a4e9`).
+
 **sims-app**
 1. ~~Tutorial highlight marker (`0x5de13f`, `TutHigh.bmp`, placed at `y = ty − 53`) [also sims-content #10].~~ Closed: #516 ported it (`sims_ui::tutorial`, `sims-game`'s `TutorialMarker`; [ADR](decisions/20261127-ui-hud-parity-polish.md), Decision 4), and #754 re-read it piece by piece against 1.91 ([ADR](decisions/20261203-sims-app-port-verdicts-tutorial-marker-and-anchored-dialogs.md)). Two residuals for `sims-ui`/`sims-game`: the cell is a whole 167 ms (`0x5e9aef`), so `FRAME_US` should be `167_000`; and a visible marker moved to another control keeps its cell and timer (`0x5e9a83`), where `Game::place_tutorial_marker` restarts it.
 2. ~~Non-modal, anchored and large dialogs: dismiss box, hidden title for the tutorial controller, 1.2 aspect ratio, `BMP_` 5000–5024 picture icons.~~ Ported (#484): `sims_ui::dialog::Presentation` and the `MinimizeBox` dismiss box ([ADR](decisions/20261126-ui-buy-labels-family-export-dialog-presentation-currency.md)). The 40-second auto-answer timer was ported by #504 (`sims_ui::dialog_timer`, [ADR](decisions/20261126-non-modal-dialogs-catalog-text-coop-build-id.md)) and re-verified by #754 (`0x436c89`, 40000 ms; guard `0x436c76..0x436c84`). #754 also specifies the anchored dialog's anchor ([ADR](decisions/20261203-sims-app-port-verdicts-tutorial-marker-and-anchored-dialogs.md)): the tutorial icon's remembered rect (`0x4ff7fa`) or its window rect, with the dialog placed by mode 1 (`0x523d3e..0x523ee2`) at the anchor's corner in the quarter of the root it overlaps most, which is x = 799 − w, y = 1 at 800×600. Residual: the port's layout takes no anchor and places the dialog at 800 − w, 0.
@@ -111,13 +122,6 @@ cited reason.
 11. ~~Skinning FPU control word (note).~~ Closed by #753 ([ADR](decisions/20261203-sims-people-rel-portrait-fpu-and-render-zoom.md)): no `fldcw` sits in the skinning code; the game installs `0x007f` (`0x4fad5c`) and keeps it, so skinning is plain `f32`. The legacy `0x037f` is not what 1.91 runs.
 12. Resize deletion condition (`0x442866`, note).
 13. Re-express the `tests/frame_strings.rs` test.
-
-**sims-render**
-1. ~~Censor mosaic (`0x4ac301`: block sizes, strict depth, global-RNG jitter, 555/565/556 packing).~~ Ported (#486): `crates/sims-render/src/censor.rs`, its rectangle from the posed `-needs` censor boxes, its draws from a per-tick copy of the global RNG ([ADR](decisions/20261126-render-censor-held-order-walls-glide.md)).
-2. ~~Smooth zoom and high-DPI design reference (`Camera::sprite_zoom`), or an ADR dropping it.~~ Closed by #753's ADR §3 ([ADR](decisions/20261203-sims-people-rel-portrait-fpu-and-render-zoom.md)): the legacy camera, the `sprite_zoom` thresholds, sprites, floors, walls and GPU composition are written down, and the design is decided (the simulation and the exact canvas keep the three authored zooms; a client scale picks the authored zoom and presents the canvas scaled; the interface and the lot become two canvases). It is designed, not built: the port still has the three zooms and integer pixel doubling only (`crates/sims-game/src/app/window.rs`).
-3. ~~Object-preview fitting edge rules.~~ Closed by #674 and #750. #674 ([ADR](decisions/20261202-ui-preview-thumbnail-dialog-picture-parity.md)): the signed facing (`crates/sims-ui/src/thumbnail/preview.rs:53-58`); the measured union (`preview.rs:367-392`) and the margin of at least 3 (`crates/sims-ui/src/thumbnail/catalog.rs:233`, `cells.rs:58`) were already ported. #750 closed the two edges ([ADR](decisions/20261203-sims-ui-preview-zoom-and-dialog-icon-residuals.md)): a forced zoom outside `1..=3` finds no view (`0x407847`) and draws nothing, as the port already did (the legacy test's pass-through is not 1.91's), now tested; and in the auto fit an empty zoom keeps `0x4387a1`'s wrapping rectangle, so a slot of at least 7×7 takes it and draws nothing (`thumbnail::Rendered::Empty`).
-4. ~~Dialog object picture (120×120 preview or 45×45 icon).~~ Closed by #674 from the disassembly (`0x436408..0x436533`): in icon mode 0, an object with a catalog item shows a 120×120 preview on navy (`Thumbnails::dialog_picture`, `crates/sims-ui/src/thumbnail/catalog.rs:144-197`), and a person the 45×45 portrait. The named icon `guid N` keeps the 45×45 catalog picture. Its person residual was closed by #750 (`0x436399..0x436403`, [ADR](decisions/20261203-sims-ui-preview-zoom-and-dialog-icon-residuals.md)): a person type takes its face from the interface's person table at 45×45, or no icon, and never the object picture.
-5. Small checks: ~~blit row-skip~~ (SPR2 already ported, as #670 verified; the `SPR#` depth path closed by #677), ~~the luminous sprite flag (`0x4`)~~ (already ported by #596, as #670 verified), and ~~the skinning-order test~~ (closed by #743, [ADR](decisions/20261203-sims-people-materials-wiggle-and-skinning.md): `blends_mix_the_transformed_vertices` and `the_end_weights_keep_or_replace` in `crates/sims-people/src/skin.rs`, with the order read from `0x599bf2` → `0x59a020`, `0x59a4e9`).
 
 **sims-vm**
 1. ~~Community-lot RNG reseed on load (`0x46d09c..0x46d0e8`), with timer readings recorded as seeded inputs.~~ Ported: `sims_vm::boot::read_simulator`, `World::seed_from_host_clock`.
@@ -198,7 +202,7 @@ bit patterns in a round-trip storage test. No file outside `legacy/` cites the c
 | `tests/cli.rs`, `tests/storage_adversarial.rs` | Store CLI and adversarial storage tests | deliberately dropped | Same; they test the dropped store only |
 | `examples/{publish_case,value_writer_bench,legacy_pilot}.rs` | Store demos and benches | deliberately dropped | Same |
 
-The salvage audit marked its design as worth reading ("design only"). The README stays readable at the tag. The legacy `sims-runtime` (`fixture_replay`, `conformance`; itself removed since 2026-11-25) and `sims-render` (dev-dependency) named this crate; they are not built. The suite manifests in `legacy/fixtures/suites/` belong to the legacy `sims-runtime` conformance runner. That runner is now read at `legacy-final:crates/sims-runtime/src/conformance/`, so the manifests have no reader left and can go in a later cleanup.
+The salvage audit marked its design as worth reading ("design only"). The README stays readable at the tag. The legacy `sims-runtime` (`fixture_replay`, `conformance`; itself removed since 2026-11-25) and `sims-render` (dev-dependency; itself removed since 2026-12-03) named this crate; they are not built. The suite manifests in `legacy/fixtures/suites/` belong to the legacy `sims-runtime` conformance runner. That runner is now read at `legacy-final:crates/sims-runtime/src/conformance/`, so the manifests have no reader left and can go in a later cleanup.
 
 ## sims-formats (leftovers) — removed
 
@@ -295,6 +299,207 @@ Both were pure Rust with no native dependencies (anyhow, serde, sha2, serde_json
 Nothing else is left. The 1,160 unique addresses are continuation plumbing, code pins, or captured-memory and vtable layout. Their game behaviour is either ported (with cited addresses) or lives in legacy `sims-sim`/`sims-vm`, which those crates' own audits cover. With items 1 and 2 done, the crate was DELETE-SAFE and is removed.
 
 Optional, not blocking: the addresses where the loaded tuning tables sit in memory (motives `0x6e4948-0x6e4a08` in `completed_simulation.rs:322-340`; rooms and lighting `0x6e53e0-0x6e5424` in `completed_lot/environment.rs:62-80`) are not cited anywhere current. The values are ported, but the addresses could be added as doc comments in `crates/sims-sim/src/motives.rs` and `rooms.rs` as `--watch` targets for the harness (read them at `legacy-final:crates/sims-runtime/src/original_session/`).
+
+## sims-render — removed
+
+**Verdict: DELETE-SAFE (removed 2026-12-03).** All five backlog items are done: the censor
+mosaic (#486), the smooth-zoom and high-DPI design (written into #753's ADR, not built), the
+preview fitting edges (#674, #750), the dialog object picture (#674, #750) and the small
+checks (#596, #670, #677, #743). The files are byte-identical at `legacy-final`, so a
+path in the crate's old tree under `legacy/crates/`, and every bare `src/…` or `tests/…`
+path below, is read with `git show legacy-final:crates/sims-render/<path>`. Legacy `sims-app` still names the
+crate in its `Cargo.toml` and sources; it is not built.
+
+The audit below is kept as it was written, apart from the status of its items.
+
+Audited at `36fdb157` (main). Read-only; nothing was built or run.
+
+### 1. Verdict: **REMOVED** (all five items are done)
+
+Most of the crate's knowledge about the original game is already in the
+current crates, and usually in a more faithful form. The current
+`crates/sims-render` takes the original's integer projection, its depth
+tables, cutaway, walls, floors, roads, pools and grass straight from the
+original's code. The legacy versions were float approximations of the
+same things. Skinning, the head overlay and portraits now live in
+`sims-people`. Animation layering lives in `sims-vm`. Catalog and balloon
+previews live in `sims-ui`, and picking lives in `sims-game`.
+`camera_device/`, `dialog/`, the portrait jobs, `frozen_house` and the
+examples are native-device shims or diagnostics. The vision drops those.
+
+The one piece of real game behavior this audit found unported, the
+**censor mosaic arithmetic** in `censor.rs` (0x4ac301, with the row quirk
+at 0x4ac4c8/0x4ac649), is now ported (#486,
+`crates/sims-render/src/censor.rs`).
+
+Three smaller items were also open. All are now closed:
+- the smooth-zoom and high-DPI composition design, which the vision
+  requires, is written into #753's ADR (§3); it is designed, not built;
+- edge rules in the object-preview fitting (closed by #674 and #750);
+- a disagreement about the dialog object picture (settled by #674 for the
+  120×120 preview, and by #750 for a person).
+
+With the skinning-order test re-expressed by #743, every item in the
+backlog below is closed: the crate had **nothing left to mine** at `17a3cf854`, and it is
+removed.
+
+Address sweep:
+- The crate's sources contain 122 distinct `0x4/5/6xxxxx` addresses,
+  with or without the `0x` prefix. 38 of them appear nowhere in
+  `crates/` or `docs/`.
+- I sampled all 38. They are native device and widget plumbing
+  (`camera_device`, `dialog/buttons`, object-preview surface binding
+  0x4e5544/0x4e572c/0x5de95f, and test bookkeeping), except for these:
+  - censor 0x4ac4c8 and 0x4ac649 (backlog item 1, ported by #486:
+    `crates/sims-render/src/censor.rs:103-105`);
+  - fit 0x4385bb, 0x4385c4 and 0x422665 (backlog item 3, closed by #674);
+  - sprite blit 0x4ca78f (backlog item 5, closed by #677).
+- The other addresses are aliases of ranges already ported (49c0e3,
+  49cefc, 4aa54c, 438b4c, 4b4509).
+- The the uncited-address list hit, 0x4bb08c, is a reflection-cycle
+  assert in the private-fixture test `tests/portrait_resize.rs`. The
+  native hangs on that input. Mirror indexing is ported
+  (`crates/sims-people/src/caf_preview.rs:1052`).
+
+### 2. Module table
+
+| Legacy module/area | Knowledge | Status | Evidence |
+| --- | --- | --- | --- |
+| `lib.rs`: `Camera` (float iso projection `(x-z)*64, (x+z)*32 - y*78.38`, origin at 0.5/0.57 of the viewport, float depth `0.5-((x+z)*0.612+y*0.5)*0.02`) | Projection and depth | Superseded by the original's integer projection and depth tables | `crates/sims-render/src/camera.rs:1-16,140-160` (0x4b3c88, floor heights 58/116/232); `crates/sims-render/src/depth.rs:1-60`; ADR `20261114-render-uses-originals-depth-values.md` |
+| `lib.rs`: `Camera::sprite_zoom` (thresholds 0.375/0.75 pick the authored zoom, then pixels and DGRP offsets scale together), resolution cap 4096 | Continuous zoom at any resolution (a client extension, not original behavior) | Recorded (#753's ADR §3): vision.md:81 asks for "smooth zoom, high-DPI"; the design is decided, and the current code still has 3 discrete zooms plus integer pixel doubling only | `crates/sims-render/src/camera.rs:20-86` (`Zoom`); `crates/sims-game/src/app/window.rs:108-120` (`window_scale`); salvage-audit "Good news" bullet |
+| `lib.rs`: DGRP layout (offset y = `s.y - height`, world offset `/16, /5, /16`, flag 1 flips, direction `rotate_left(rot*2)`, `(b&255)\|(b>>8)`) | Sprite placement | Ported | `crates/sims-render/src/scene.rs:3934-3935`, `assets.rs:1246`; ADR `20261114-hidden-objects-sprite-world-offsets-soft-edges.md` |
+| `lib.rs`: `graphic_group` (0x45764f), `sprite_visible` (0x437f99), hidden flag data[34], container slot walk (0x437fdd), slot height `/(2√6)` (0x454f29) | Object draw selection | Ported | `scene.rs:4204-4215` (0x437f99), `scene.rs:3395-3420` (0x437fdd); `docs/decisions/20261121-paused-counter-wakeup.md:18` (0x45764f); `crates/sims-vm/src/primitives/reach.rs:197,523` (0x454f29) |
+| `lib.rs`: DGRP sprite flag `& !5`, with the comment "bit 4 [value 4] is the luminous layer" | Lighting exemption (a claim; legacy never implemented it) | Ported (#596; verified by #670): flag 4 gives the sprite full light (0x4c72c3) | `legacy-final:crates/sims-render/src/lib.rs:304-314`; `crates/sims-render/src/assets/decode.rs:364` |
+| `lib.rs`: `actor_pose`, `visible_on_floor` (person word 40), R_FINGER0 carry, idle `tick*1.2`, placeholder floor/wall tints, obstacle boxes | Preview heuristics | Deliberately dropped (replaced by native animator, holder and level rules) | `crates/sims-vm/src/animator.rs:14-32,105`; `crates/sims-people/src/lot.rs:60-130`; legacy comment itself says "native draw filtering … not yet recovered" |
+| `lib.rs`: `Scene::pick` | Pointer pick on sprite alpha and depth | Ported (native pick) | `crates/sims-game/src/game.rs:5409-5419` (`pick::at`) |
+| `lib.rs`: `Assets::load_simulation` (placed definitions plus Create Object 0x2a GUIDs plus multitile plans) | Asset preload policy | Deliberately dropped (engine policy, not original behavior) | the current crate has its own asset loading in `crates/sims-render/src/assets.rs` |
+| `camera.rs` (`from_native`, quarter-pixel fit to 0x49b0de) | Adapter from float camera to native camera | Superseded (the current camera is native) | `crates/sims-render/src/camera.rs` |
+| `gpu.rs`, `world.wgsl`, `depth_range.rs`, `software.rs` (+`raster_context_tests`), `texture_tests.rs`, `decoded_sprites/` | wgpu composition with per-texel depth `z + (1-byte/255)*scale`, depth range refit, CPU reference raster, decode cache keyed by document bytes | Superseded: drawing moved to an exact CPU canvas (ADR `20261114-drawing-lot-starts-own-crate-cpu.md`). The GPU design is recorded in #753's ADR (item 2) | `crates/sims-render/src/canvas.rs`, `cache.rs`; salvage-audit "PORT gpu.rs/world.wgsl/software.rs" was overtaken by that ADR |
+| `sprite_depth.rs` (0x4ca62e/0x4ca78f/0x49a5d3: `base + T[byte]`, `<=` wins, byte 255 skipped, flip, clip, rows with decoder AL≠1 skipped, depth scratch reset to 255 including clipped pixels) | Native sprite blit | Ported. The row-skip is on the `SPR#` depth path only (SPR2 skips no rows, verified by #670), ported by #677 | `crates/sims-render/src/depth.rs:20-35,379-430`, `:441` (`sprite`); `crates/sims-render/src/canvas/draw.rs:685,738` (`<=`); backlog item 5 |
+| `censor.rs` (0x4ac301/0x4ac707: blocks of 2/4/8 px by zoom, strict `z < depth`, per-block average + `(rand&15)-8` drawn R, G, B, 3 draws per block drawn, threshold row = clipped top + row-in-block (0x4ac4c8/0x4ac649), 555/565/556 `pack`/`unpack`) | Censor mosaic | ported (#486) | `crates/sims-render/src/censor.rs`; ADR `20261126-render-censor-held-order-walls-glide.md`. Legacy `Region::projected` padding (4 px / 12 px shift, seed `tick^id`) is **not** native: use the ADR's reading (person rect +0x230, pad 1/2/4, global stream) |
+| `floors.rs` (global 23 lot size, drawn cells `1..size-1` 0x49cecc, split floor 255 to `styles[0]`/`patterns[0]` halves, background gray 112, edge-padding hack) | Floors | Ported (the padding hack and gray are GPU-only and dropped) | `crates/sims-vm/src/travel.rs:153,3505`; `crates/sims-render/src/scene.rs:1773,2239`; `lot.rs:45-50` |
+| `floors/road.rs` (0x4a7dfe: 10↔11 swap on odd turns from the saved HOUS 0 phase, level 1 only) | Road dashes | Ported, test re-expressed | `scene.rs:4174-4192`, test `scene.rs:4997` |
+| `floors/pool.rs` (0x4ad8ac 16 diamonds plus rim 12; 0x4614d6 nibble rotate; 0x461e39 corner table at 0x6e52a0; SPR2 1024+16z, 1072+4z) | Pools | Ported | `scene.rs:2001,3738-3760,5111`; `crates/sims-render/src/pools.rs`, `shadows.rs:116` |
+| `grass.rs` (+`cache_tests`) (endpoints 0x49c0e3/0x49c8d3, 32 steps, x87 trunc 0x49cc39; GPU grain is a replacement) | Grass colors | Ported far beyond legacy (blades, jitter, shading) | `crates/sims-render/src/grass.rs:1-60` (same four colors) |
+| `walls.rs` (`faces` pattern ownership, 0x53f6c1 diagonal sides, OBJD 0x5c style 22/23, 0xa2 shape base, object apertures per segment, corner-height order) | Walls | Ported (cited by name) | `scene.rs:1665-1680,2331-2356`; `assets.rs:71-73,788-789` |
+| `wall_objects.rs` (0x4aa446..0x4aa54c temporary hiding, 0x4358c3/0x6f4670 normals), `wall_view.rs` (0x4a8895 flag passes, 0x400 flag) | Cutaway hiding of objects and walls | Ported | `crates/sims-render/src/cutaway.rs:651`; `scene.rs:525,3131,3940`; `grass.rs:617` |
+| `pose.rs` (`skin`, `evaluate`, hierarchy, `head_overlay` 0x590b27, `carry_overlay` prio 10, `background_underlay` prio -10, locomotion retarget heuristics) | Skeletal pose | Ported (`skin`, head, layers); locomotion retarget heuristic deliberately dropped | `crates/sims-people/src/skin.rs:1-10`, `rig.rs`; `crates/sims-vm/src/animator.rs:14-32,105,238`; `crates/sims-vm/src/head.rs:368-410` |
+| `object_preview/fit.rs` (0x4384c8: zoom 3→1, margin ≥ 3, signed IDIV facing `(dir+4)%8` 0x4385bb/c4, centering `(b0-b2+target)/2` with wrapping, explicit zoom verbatim, multipart non-lead skip) | Isometric object preview fitting | Ported; the two edges (an explicit zoom outside `1..=3`, an empty zoom) closed by #750 (backlog item 3) | `crates/sims-ui/src/thumbnail/preview.rs:53-58` (signed facing), `:164-212` (`render_zoom`), `:367-392` (measured union); `crates/sims-ui/src/thumbnail/catalog.rs:217-239` (`fitted`, margin at `:233`) |
+| `object_preview/software.rs` (0x438ae4..0x438b58 placement and `__ftol` rise, rect union 0x422665, 120×120 cell in a 125×127 surface) | Preview sprite placement | Ported; the 120×120 dialog picture closed by #674, and the preview's DGRP load, `SPR#` depth companions, floor shadow tile and pointer-palette second cell closed by #684 ([ADR](decisions/20261202-ui-and-render-191-preview-and-shadow-residuals.md)) | `crates/sims-ui/src/thumbnail/preview.rs:164-212` (placement, 0x438ae4) and `:367-392` (union); `crates/sims-ui/src/thumbnail/catalog.rs:144-197` (`dialog_picture`); item 4 |
+| `object_preview/surface.rs` (0x4e5544/0x4e572c target binding) | Native draw-target globals | Deliberately dropped (native memory and device mirroring; vision) | `docs/vision.md` dropped list |
+| `object_speech.rs` (0x4cc3b9), `portrait/` (cache, job, retrieval 0x4e92a8, persistence 0x4e9000, speech 0x4e915d, generate; `blit/bmp/images/resize` are re-exports) | Image-cache services, portrait regeneration jobs | Deliberately dropped (salvage-audit: PARK/DROP "portrait jobs"). The knowledge itself is ported: generators, crops, 5-6-5, Hermite resize, mirror | `crates/sims-people/src/caf_preview.rs:1-40,950-975,1052`; `crates/sims-sim/src/world.rs:454-480,651`; `crates/sims-render/src/neighborhood.rs:2225` (0x4ba79c) |
+| `dialog/` (`dialog.rs`, `client.rs`, `client/buttons.rs`, `client/live_panel.rs`) | Suspended dialog-constructor owner, resident buttons, Needs panel; portrait layout `[45,45,5,2,35,41]` with templates 108/4600; non-person dialog resource drawn as a 120×120 isometric preview | Deliberately dropped (salvage-audit PARK/DROP `dialog/`). MOTIVES order, 51b7f6, 518665 and 47689c are ported elsewhere. The 120×120 object picture is ported (#674, item 4). The atlas layout belongs to legacy sims-content (0x4e7082) | `crates/sims-ui/src/dialog/icons.rs:347-370` (`resolve_object_picture`); `crates/sims-ui/src/hud.rs` (51ce79/51c5a6); `crates/sims-people/src/caf_preview.rs:968-970` (45×45 with 35×41 at (5,2)) |
+| `camera_device/` (`camera_device.rs`, `bind`, `mode` 0x4d31b7, `normal_frame` (+tests), `properties`, `viewport` 0x4b136b, `panels/` 0x50a8ec→0x53ab6d→0x53b536, `catalog` 0x507288/0x506765) | Native widget and device owners driving legacy sims-vm/runtime state machines | Deliberately dropped (salvage-audit PARK/DROP; vision drops native call-graph mirroring). "Mine panels for layout": they hold **no pixel layout** ("not the legacy window's pixel width"). Catalog filtering and availability are ported | `crates/sims-ui/src/buy.rs` (507288, 506765); `crates/sims-ui/src/hud.rs` (53b536); `docs/decisions/20261121-buy-mode-catalog-placement-and-chair-replay.md` |
+| `frozen_house.rs`, `original_house.rs` (+`ground_reuse_tests`) | Read-only presenter over the legacy Session; indoor-room camera framing; terrain `h/(2√6)` | Deliberately dropped (salvage-audit PARK/DROP `frozen_house`); terrain superseded (16 near px per step) | `crates/sims-render/src/camera.rs:14-15`; `scene.rs:1665-1680` |
+| `tests/` (94 files) | 86 are `#[ignore]` (private game data and checkpoints under `cache/`) or private-fixture-gated (`native_censor_pixels`, `native_sprite_depth`, `native_graphic_lookup`, `native_sprite_visibility`, `portrait_bmp*`, `portrait_generators`, `portrait_resize`). Fixture JSON is absent, so they cannot be mined | Not minable, except as recipes | `grep -c '#\[ignore'`: 86 of 94 files; no `tests/fixtures/` dir |
+| `tests/` live synthetic | `object_preview.rs` (7 live fit tests encoding 0x4384c8 rules), `render.rs` (skinning blends after transform; head overlay subtree only), `native_camera_projection.rs` (float vs native ≤ 0.25 px), `screenshot_compare.rs` (11 tests of diff tooling), live parts of `household_player_continuation`/`player_action_sequences`/`action_thumbnail`/`dialog_client` | Fit tests: #674 covers the signed facing and the margin, and #750 the explicit zoom (outside `1..=3` it draws nothing, not the legacy pass-through) and the empty zoom (item 3). Skin test: re-expressed by #743 in `crates/sims-people/src/skin.rs` (item 5). The rest test legacy approximations or tooling and are dropped (vision: evidence/receipt tooling) | `crates/sims-people/src/rig.rs:172-290` covers the head and hierarchy |
+| `examples/` (16 plus `support/`: `head_look_frames` 2k, `newbie_parity`, `family_window`, `screenshot_compare`, …) | Headless diagnostics and a window client | Deliberately dropped (salvage-audit PARK/DROP "the examples") | current oracle and ratchet tooling: `crates/sims-game/tests/ratchet.rs`, `ui_oracle_tour.rs` |
+
+### 3. Backlog (done)
+
+1. **Censor mosaic.** *Ported* (#486, [ADR](decisions/20261126-render-censor-held-order-walls-glide.md)).
+   - Source: `legacy-final:crates/sims-render/src/censor.rs`, functions `apply`,
+     `pack` and `unpack`. Port these.
+   - Destination: `crates/sims-render` as a post-pass over the
+     lot-plus-people framebuffer and its depth. It runs from
+     `sims-people::draw_on_lot` and `sims-game` for each person whose
+     data word 30 is set.
+   - Rules to keep:
+     - block size 2/4/8 by zoom;
+     - a pixel is drawn only when `z < depth` (strict);
+     - the threshold row is the clipped top plus the row within the
+       block, even for later blocks (0x4ac4c8/0x4ac649);
+     - noise is `(rand & 15) - 8`, drawn for R, G, B in that order,
+       three draws per block that is drawn, taken from the **global**
+       stream after the lot;
+     - divide with truncation, then clamp.
+   - Do **not** port the legacy `Region::projected` padding or its seed.
+     Use the reading in `docs/decisions/20261118-goth-day-global-draws-are-censor-mosaic.md`
+     (rect +0x230, pad 1/2/4).
+   - Also record the 5-5-5, 5-6-5 and 5-5-6 pack/unpack formulas.
+2. **Smooth zoom and high DPI (a design reference, not original behavior).** *Closed* by #753's ADR §3 ([ADR](decisions/20261203-sims-people-rel-portrait-fpu-and-render-zoom.md)), the "write the approach into an ADR" route below. The design: the simulation and the exact canvas keep the three authored zooms; a client scale `s` picks the authored zoom by the `sprite_zoom` thresholds and presents the canvas scaled by `s / native`; the interface and the lot become two canvases; integer factors stay nearest-neighbour; lot canvases over 4096 are tiled; picking inverts both maps. Not built yet.
+   - Sources:
+     - `legacy-final:crates/sims-render/src/lib.rs:418-431` (`sprite_zoom`
+       thresholds 0.375/0.75; pixels and DGRP offsets scale together);
+     - `src/gpu.rs` and `src/world.wgsl` (per-texel sprite depth);
+     - `src/depth_range.rs` (one affine depth refit that keeps ties).
+   - Destination: `crates/sims-render` and `sims-game`, for the
+     "smooth zoom, high-DPI" line in `docs/vision.md:81`, which is not
+     built (`crates/sims-game/src/app/window.rs:108-120` has integer
+     doubling only).
+   - Alternatively, write the approach into an ADR and drop the code.
+3. **Object-preview fitting edge rules.** *Closed* by #674
+   ([ADR](decisions/20261202-ui-preview-thumbnail-dialog-picture-parity.md))
+   and #750:
+   the signed facing is `preview_facing`
+   (`crates/sims-ui/src/thumbnail/preview.rs:53-58`), and the measured
+   union (`preview.rs:367-392`) and margin (`thumbnail/catalog.rs:233`)
+   were already ported. #750
+   ([ADR](decisions/20261203-sims-ui-preview-zoom-and-dialog-icon-residuals.md))
+   settled the last two edges from `0x4384c8`: a forced zoom outside
+   `1..=3` finds no view (`0x407847`) and draws nothing, and in the auto
+   fit an empty zoom keeps `0x4387a1`'s wrapping rectangle, so the slot
+   takes it and draws nothing (`thumbnail::Rendered::Empty`).
+   - Source: `legacy-final:crates/sims-render/src/object_preview/fit.rs` and
+     the live tests in `tests/object_preview.rs:20-105`.
+   - Destination: `crates/sims-ui/src/thumbnail/preview.rs` and its tests.
+   - Rules to check and port:
+     - facing is signed IDIV `(dir+4)%8`, so -7 gives -3; at the audit
+       the code used `rem_euclid`, and it now uses `% 8` (`preview.rs:57`);
+     - margins and draw offsets come from the measured union of sprite
+       rects (0x422665), with wrapping subtraction and division that
+       truncates toward zero;
+     - a zoom the caller supplies is used as given;
+     - non-lead multipart pieces return zoom 1 with no bounds;
+     - the output rect is the draw result, not the measured rect.
+4. **Dialog object picture.** *Closed* by #674, settled from the
+   disassembly (`0x436408..0x436533`): in icon mode 0, an object with a
+   catalog item shows a 120×120 picture on navy, through the preview
+   fitter (`Thumbnails::dialog_picture`,
+   `crates/sims-ui/src/thumbnail/catalog.rs:144-197`, used by
+   `crates/sims-ui/src/dialog/icons.rs:347-370`). A person keeps the
+   45×45 portrait, and the named icon `guid N` the 45×45 catalog
+   picture. #750 closed the person residual (`0x436399..0x436403`): a
+   person type shows its face from the interface's person table, or no
+   icon, never the object picture.
+   - Legacy: `legacy-final:crates/sims-render/src/dialog.rs:70-90,159-187`
+     draws a dialog's non-person portrait resource (definition kind ≠ 2)
+     as an isometric preview. It is fitted by 0x4384c8 into a 120×120
+     cell on a 125×127 keyed surface.
+   - At the audit (`36fdb157`), `crates/sims-ui/src/dialog.rs:519-580`
+     (icon mode 0) used the 45×45 catalog icon or thumbnail instead.
+   - Settle which is right against an original screenshot of an object
+     dialog. The legacy test `tests/object_preview_dialog.rs` (Newbie
+     shower) is the recipe.
+   - Destination: `sims-ui`.
+5. **Small checks.** All three are closed.
+   - (a) *Closed* (#670, #677). `src/sprite_depth.rs:60-112`. The native blit skips a color row
+     when the decoder's per-row result (AL) is not 1. It also resets the
+     depth scratch to 255 for every row it processes, clipped pixels
+     included. #670 found that SPR2 sprites draw through blitters
+     that skip no rows, which the port's SPR2 path
+     (`crates/sims-render/src/canvas/draw.rs`, `depth.rs`) matches; the
+     skip is on the `SPR#` depth-companion path, which #677 ported.
+   - (b) *Closed* (#596, verified by #670). `src/lib.rs:304-306` claims DGRP sprite flag 0x4 marks a
+     "luminous" layer. At the audit the renderer ignored the flag and lit
+     every object sprite (`light.rs`). The flag is now read (`crates/sims-render/src/assets/decode.rs:364`)
+     and a luminous part takes full light.
+   - (c) *Closed* (#743, [ADR](decisions/20261203-sims-people-materials-wiggle-and-skinning.md)).
+     Re-express `tests/render.rs:218-267` ("skinning blends after
+     transform") as a unit test in `crates/sims-people/src/skin.rs`. The
+     order is read from 1.91 (`0x599bf2` → `0x59a020`, `0x59a4e9`): every
+     vertex is transformed, then each blend in list order. Pinned by
+     `blends_mix_the_transformed_vertices` and
+     `the_end_weights_keep_or_replace`.
+
+#### Housekeeping done at the deletion
+- `.gitignore` and `scripts/check_repository.py` no longer name the crate's two private
+  test files (`clown_household_continuation.rs`, `fresh_household_replay.rs`) under
+  `legacy/crates/`. Their `crates/sims-render/tests/…` entries stay: they guard the same private files at the
+  tag's layout.
+- The doc comments and ADRs that cited the crate's old tree path (`sims-people`,
+  `sims-render`, `sims-ui`, two ADRs, this audit and the roadmap) now cite
+  `legacy-final:crates/sims-render/...`.
 
 ## sims-app — stays
 
@@ -564,194 +769,6 @@ Optional, not knowledge:
 - The `compatibility.rs` operand and semi-global histograms could extend `sims-cli census`.
 
 Once items 1-13 are ported, or recorded in `docs/`, the crate meets the "nothing left to mine" bar and can be deleted.
-
-## sims-render — nothing left to mine
-
-Audited at `36fdb157` (main). Read-only; nothing was built or run.
-
-### 1. Verdict: STAYS (nothing left to mine)
-
-Most of the crate's knowledge about the original game is already in the
-current crates, and usually in a more faithful form. The current
-`crates/sims-render` takes the original's integer projection, its depth
-tables, cutaway, walls, floors, roads, pools and grass straight from the
-original's code. The legacy versions were float approximations of the
-same things. Skinning, the head overlay and portraits now live in
-`sims-people`. Animation layering lives in `sims-vm`. Catalog and balloon
-previews live in `sims-ui`, and picking lives in `sims-game`.
-`camera_device/`, `dialog/`, the portrait jobs, `frozen_house` and the
-examples are native-device shims or diagnostics. The vision drops those.
-
-The one piece of real game behavior this audit found unported, the
-**censor mosaic arithmetic** in `censor.rs` (0x4ac301, with the row quirk
-at 0x4ac4c8/0x4ac649), is now ported (#486,
-`crates/sims-render/src/censor.rs`).
-
-Three smaller items were also open. All are now closed:
-- the smooth-zoom and high-DPI composition design, which the vision
-  requires, is written into #753's ADR (§3); it is designed, not built;
-- edge rules in the object-preview fitting (closed by #674 and #750);
-- a disagreement about the dialog object picture (settled by #674 for the
-  120×120 preview, and by #750 for a person).
-
-With the skinning-order test re-expressed by #743, every item in the
-backlog below is closed: the crate has **nothing left to mine** at `17a3cf854`. It stays in
-the tree until its own deletion PR (see the housekeeping list below).
-
-Address sweep:
-- The crate's sources contain 122 distinct `0x4/5/6xxxxx` addresses,
-  with or without the `0x` prefix. 38 of them appear nowhere in
-  `crates/` or `docs/`.
-- I sampled all 38. They are native device and widget plumbing
-  (`camera_device`, `dialog/buttons`, object-preview surface binding
-  0x4e5544/0x4e572c/0x5de95f, and test bookkeeping), except for these:
-  - censor 0x4ac4c8 and 0x4ac649 (backlog item 1, ported by #486:
-    `crates/sims-render/src/censor.rs:103-105`);
-  - fit 0x4385bb, 0x4385c4 and 0x422665 (backlog item 3, closed by #674);
-  - sprite blit 0x4ca78f (backlog item 5, closed by #677).
-- The other addresses are aliases of ranges already ported (49c0e3,
-  49cefc, 4aa54c, 438b4c, 4b4509).
-- The the uncited-address list hit, 0x4bb08c, is a reflection-cycle
-  assert in the private-fixture test `tests/portrait_resize.rs`. The
-  native hangs on that input. Mirror indexing is ported
-  (`crates/sims-people/src/caf_preview.rs:1052`).
-
-### 2. Module table
-
-| Legacy module/area | Knowledge | Status | Evidence |
-| --- | --- | --- | --- |
-| `lib.rs`: `Camera` (float iso projection `(x-z)*64, (x+z)*32 - y*78.38`, origin at 0.5/0.57 of the viewport, float depth `0.5-((x+z)*0.612+y*0.5)*0.02`) | Projection and depth | Superseded by the original's integer projection and depth tables | `crates/sims-render/src/camera.rs:1-16,140-160` (0x4b3c88, floor heights 58/116/232); `crates/sims-render/src/depth.rs:1-60`; ADR `20261114-render-uses-originals-depth-values.md` |
-| `lib.rs`: `Camera::sprite_zoom` (thresholds 0.375/0.75 pick the authored zoom, then pixels and DGRP offsets scale together), resolution cap 4096 | Continuous zoom at any resolution (a client extension, not original behavior) | Recorded (#753's ADR §3): vision.md:81 asks for "smooth zoom, high-DPI"; the design is decided, and the current code still has 3 discrete zooms plus integer pixel doubling only | `crates/sims-render/src/camera.rs:20-86` (`Zoom`); `crates/sims-game/src/app/window.rs:108-120` (`window_scale`); salvage-audit "Good news" bullet |
-| `lib.rs`: DGRP layout (offset y = `s.y - height`, world offset `/16, /5, /16`, flag 1 flips, direction `rotate_left(rot*2)`, `(b&255)\|(b>>8)`) | Sprite placement | Ported | `crates/sims-render/src/scene.rs:3934-3935`, `assets.rs:1246`; ADR `20261114-hidden-objects-sprite-world-offsets-soft-edges.md` |
-| `lib.rs`: `graphic_group` (0x45764f), `sprite_visible` (0x437f99), hidden flag data[34], container slot walk (0x437fdd), slot height `/(2√6)` (0x454f29) | Object draw selection | Ported | `scene.rs:4204-4215` (0x437f99), `scene.rs:3395-3420` (0x437fdd); `docs/decisions/20261121-paused-counter-wakeup.md:18` (0x45764f); `crates/sims-vm/src/primitives/reach.rs:197,523` (0x454f29) |
-| `lib.rs`: DGRP sprite flag `& !5`, with the comment "bit 4 [value 4] is the luminous layer" | Lighting exemption (a claim; legacy never implemented it) | Ported (#596; verified by #670): flag 4 gives the sprite full light (0x4c72c3) | `legacy/.../src/lib.rs:304-314`; `crates/sims-render/src/assets/decode.rs:364` |
-| `lib.rs`: `actor_pose`, `visible_on_floor` (person word 40), R_FINGER0 carry, idle `tick*1.2`, placeholder floor/wall tints, obstacle boxes | Preview heuristics | Deliberately dropped (replaced by native animator, holder and level rules) | `crates/sims-vm/src/animator.rs:14-32,105`; `crates/sims-people/src/lot.rs:60-130`; legacy comment itself says "native draw filtering … not yet recovered" |
-| `lib.rs`: `Scene::pick` | Pointer pick on sprite alpha and depth | Ported (native pick) | `crates/sims-game/src/game.rs:5409-5419` (`pick::at`) |
-| `lib.rs`: `Assets::load_simulation` (placed definitions plus Create Object 0x2a GUIDs plus multitile plans) | Asset preload policy | Deliberately dropped (engine policy, not original behavior) | the current crate has its own asset loading in `crates/sims-render/src/assets.rs` |
-| `camera.rs` (`from_native`, quarter-pixel fit to 0x49b0de) | Adapter from float camera to native camera | Superseded (the current camera is native) | `crates/sims-render/src/camera.rs` |
-| `gpu.rs`, `world.wgsl`, `depth_range.rs`, `software.rs` (+`raster_context_tests`), `texture_tests.rs`, `decoded_sprites/` | wgpu composition with per-texel depth `z + (1-byte/255)*scale`, depth range refit, CPU reference raster, decode cache keyed by document bytes | Superseded: drawing moved to an exact CPU canvas (ADR `20261114-drawing-lot-starts-own-crate-cpu.md`). The GPU design is recorded in #753's ADR (item 2) | `crates/sims-render/src/canvas.rs`, `cache.rs`; salvage-audit "PORT gpu.rs/world.wgsl/software.rs" was overtaken by that ADR |
-| `sprite_depth.rs` (0x4ca62e/0x4ca78f/0x49a5d3: `base + T[byte]`, `<=` wins, byte 255 skipped, flip, clip, rows with decoder AL≠1 skipped, depth scratch reset to 255 including clipped pixels) | Native sprite blit | Ported. The row-skip is on the `SPR#` depth path only (SPR2 skips no rows, verified by #670), ported by #677 | `crates/sims-render/src/depth.rs:20-35,379-430`, `:441` (`sprite`); `crates/sims-render/src/canvas/draw.rs:685,738` (`<=`); backlog item 5 |
-| `censor.rs` (0x4ac301/0x4ac707: blocks of 2/4/8 px by zoom, strict `z < depth`, per-block average + `(rand&15)-8` drawn R, G, B, 3 draws per block drawn, threshold row = clipped top + row-in-block (0x4ac4c8/0x4ac649), 555/565/556 `pack`/`unpack`) | Censor mosaic | ported (#486) | `crates/sims-render/src/censor.rs`; ADR `20261126-render-censor-held-order-walls-glide.md`. Legacy `Region::projected` padding (4 px / 12 px shift, seed `tick^id`) is **not** native: use the ADR's reading (person rect +0x230, pad 1/2/4, global stream) |
-| `floors.rs` (global 23 lot size, drawn cells `1..size-1` 0x49cecc, split floor 255 to `styles[0]`/`patterns[0]` halves, background gray 112, edge-padding hack) | Floors | Ported (the padding hack and gray are GPU-only and dropped) | `crates/sims-vm/src/travel.rs:153,3505`; `crates/sims-render/src/scene.rs:1773,2239`; `lot.rs:45-50` |
-| `floors/road.rs` (0x4a7dfe: 10↔11 swap on odd turns from the saved HOUS 0 phase, level 1 only) | Road dashes | Ported, test re-expressed | `scene.rs:4174-4192`, test `scene.rs:4997` |
-| `floors/pool.rs` (0x4ad8ac 16 diamonds plus rim 12; 0x4614d6 nibble rotate; 0x461e39 corner table at 0x6e52a0; SPR2 1024+16z, 1072+4z) | Pools | Ported | `scene.rs:2001,3738-3760,5111`; `crates/sims-render/src/pools.rs`, `shadows.rs:116` |
-| `grass.rs` (+`cache_tests`) (endpoints 0x49c0e3/0x49c8d3, 32 steps, x87 trunc 0x49cc39; GPU grain is a replacement) | Grass colors | Ported far beyond legacy (blades, jitter, shading) | `crates/sims-render/src/grass.rs:1-60` (same four colors) |
-| `walls.rs` (`faces` pattern ownership, 0x53f6c1 diagonal sides, OBJD 0x5c style 22/23, 0xa2 shape base, object apertures per segment, corner-height order) | Walls | Ported (cited by name) | `scene.rs:1665-1680,2331-2356`; `assets.rs:71-73,788-789` |
-| `wall_objects.rs` (0x4aa446..0x4aa54c temporary hiding, 0x4358c3/0x6f4670 normals), `wall_view.rs` (0x4a8895 flag passes, 0x400 flag) | Cutaway hiding of objects and walls | Ported | `crates/sims-render/src/cutaway.rs:651`; `scene.rs:525,3131,3940`; `grass.rs:617` |
-| `pose.rs` (`skin`, `evaluate`, hierarchy, `head_overlay` 0x590b27, `carry_overlay` prio 10, `background_underlay` prio -10, locomotion retarget heuristics) | Skeletal pose | Ported (`skin`, head, layers); locomotion retarget heuristic deliberately dropped | `crates/sims-people/src/skin.rs:1-10`, `rig.rs`; `crates/sims-vm/src/animator.rs:14-32,105,238`; `crates/sims-vm/src/head.rs:368-410` |
-| `object_preview/fit.rs` (0x4384c8: zoom 3→1, margin ≥ 3, signed IDIV facing `(dir+4)%8` 0x4385bb/c4, centering `(b0-b2+target)/2` with wrapping, explicit zoom verbatim, multipart non-lead skip) | Isometric object preview fitting | Ported; the two edges (an explicit zoom outside `1..=3`, an empty zoom) closed by #750 (backlog item 3) | `crates/sims-ui/src/thumbnail/preview.rs:53-58` (signed facing), `:164-212` (`render_zoom`), `:367-392` (measured union); `crates/sims-ui/src/thumbnail/catalog.rs:217-239` (`fitted`, margin at `:233`) |
-| `object_preview/software.rs` (0x438ae4..0x438b58 placement and `__ftol` rise, rect union 0x422665, 120×120 cell in a 125×127 surface) | Preview sprite placement | Ported; the 120×120 dialog picture closed by #674, and the preview's DGRP load, `SPR#` depth companions, floor shadow tile and pointer-palette second cell closed by #684 ([ADR](decisions/20261202-ui-and-render-191-preview-and-shadow-residuals.md)) | `crates/sims-ui/src/thumbnail/preview.rs:164-212` (placement, 0x438ae4) and `:367-392` (union); `crates/sims-ui/src/thumbnail/catalog.rs:144-197` (`dialog_picture`); item 4 |
-| `object_preview/surface.rs` (0x4e5544/0x4e572c target binding) | Native draw-target globals | Deliberately dropped (native memory and device mirroring; vision) | `docs/vision.md` dropped list |
-| `object_speech.rs` (0x4cc3b9), `portrait/` (cache, job, retrieval 0x4e92a8, persistence 0x4e9000, speech 0x4e915d, generate; `blit/bmp/images/resize` are re-exports) | Image-cache services, portrait regeneration jobs | Deliberately dropped (salvage-audit: PARK/DROP "portrait jobs"). The knowledge itself is ported: generators, crops, 5-6-5, Hermite resize, mirror | `crates/sims-people/src/caf_preview.rs:1-40,950-975,1052`; `crates/sims-sim/src/world.rs:454-480,651`; `crates/sims-render/src/neighborhood.rs:2225` (0x4ba79c) |
-| `dialog/` (`dialog.rs`, `client.rs`, `client/buttons.rs`, `client/live_panel.rs`) | Suspended dialog-constructor owner, resident buttons, Needs panel; portrait layout `[45,45,5,2,35,41]` with templates 108/4600; non-person dialog resource drawn as a 120×120 isometric preview | Deliberately dropped (salvage-audit PARK/DROP `dialog/`). MOTIVES order, 51b7f6, 518665 and 47689c are ported elsewhere. The 120×120 object picture is ported (#674, item 4). The atlas layout belongs to legacy sims-content (0x4e7082) | `crates/sims-ui/src/dialog/icons.rs:347-370` (`resolve_object_picture`); `crates/sims-ui/src/hud.rs` (51ce79/51c5a6); `crates/sims-people/src/caf_preview.rs:968-970` (45×45 with 35×41 at (5,2)) |
-| `camera_device/` (`camera_device.rs`, `bind`, `mode` 0x4d31b7, `normal_frame` (+tests), `properties`, `viewport` 0x4b136b, `panels/` 0x50a8ec→0x53ab6d→0x53b536, `catalog` 0x507288/0x506765) | Native widget and device owners driving legacy sims-vm/runtime state machines | Deliberately dropped (salvage-audit PARK/DROP; vision drops native call-graph mirroring). "Mine panels for layout": they hold **no pixel layout** ("not the legacy window's pixel width"). Catalog filtering and availability are ported | `crates/sims-ui/src/buy.rs` (507288, 506765); `crates/sims-ui/src/hud.rs` (53b536); `docs/decisions/20261121-buy-mode-catalog-placement-and-chair-replay.md` |
-| `frozen_house.rs`, `original_house.rs` (+`ground_reuse_tests`) | Read-only presenter over the legacy Session; indoor-room camera framing; terrain `h/(2√6)` | Deliberately dropped (salvage-audit PARK/DROP `frozen_house`); terrain superseded (16 near px per step) | `crates/sims-render/src/camera.rs:14-15`; `scene.rs:1665-1680` |
-| `tests/` (94 files) | 86 are `#[ignore]` (private game data and checkpoints under `cache/`) or private-fixture-gated (`native_censor_pixels`, `native_sprite_depth`, `native_graphic_lookup`, `native_sprite_visibility`, `portrait_bmp*`, `portrait_generators`, `portrait_resize`). Fixture JSON is absent, so they cannot be mined | Not minable, except as recipes | `grep -c '#\[ignore'`: 86 of 94 files; no `tests/fixtures/` dir |
-| `tests/` live synthetic | `object_preview.rs` (7 live fit tests encoding 0x4384c8 rules), `render.rs` (skinning blends after transform; head overlay subtree only), `native_camera_projection.rs` (float vs native ≤ 0.25 px), `screenshot_compare.rs` (11 tests of diff tooling), live parts of `household_player_continuation`/`player_action_sequences`/`action_thumbnail`/`dialog_client` | Fit tests: #674 covers the signed facing and the margin, and #750 the explicit zoom (outside `1..=3` it draws nothing, not the legacy pass-through) and the empty zoom (item 3). Skin test: re-expressed by #743 in `crates/sims-people/src/skin.rs` (item 5). The rest test legacy approximations or tooling and are dropped (vision: evidence/receipt tooling) | `crates/sims-people/src/rig.rs:172-290` covers the head and hierarchy |
-| `examples/` (16 plus `support/`: `head_look_frames` 2k, `newbie_parity`, `family_window`, `screenshot_compare`, …) | Headless diagnostics and a window client | Deliberately dropped (salvage-audit PARK/DROP "the examples") | current oracle and ratchet tooling: `crates/sims-game/tests/ratchet.rs`, `ui_oracle_tour.rs` |
-
-### 3. Still-to-mine backlog
-
-1. **Censor mosaic.** *Ported* (#486, [ADR](decisions/20261126-render-censor-held-order-walls-glide.md)).
-   - Source: `legacy/crates/sims-render/src/censor.rs`, functions `apply`,
-     `pack` and `unpack`. Port these.
-   - Destination: `crates/sims-render` as a post-pass over the
-     lot-plus-people framebuffer and its depth. It runs from
-     `sims-people::draw_on_lot` and `sims-game` for each person whose
-     data word 30 is set.
-   - Rules to keep:
-     - block size 2/4/8 by zoom;
-     - a pixel is drawn only when `z < depth` (strict);
-     - the threshold row is the clipped top plus the row within the
-       block, even for later blocks (0x4ac4c8/0x4ac649);
-     - noise is `(rand & 15) - 8`, drawn for R, G, B in that order,
-       three draws per block that is drawn, taken from the **global**
-       stream after the lot;
-     - divide with truncation, then clamp.
-   - Do **not** port the legacy `Region::projected` padding or its seed.
-     Use the reading in `docs/decisions/20261118-goth-day-global-draws-are-censor-mosaic.md`
-     (rect +0x230, pad 1/2/4).
-   - Also record the 5-5-5, 5-6-5 and 5-5-6 pack/unpack formulas.
-2. **Smooth zoom and high DPI (a design reference, not original behavior).** *Closed* by #753's ADR §3 ([ADR](decisions/20261203-sims-people-rel-portrait-fpu-and-render-zoom.md)), the "write the approach into an ADR" route below. The design: the simulation and the exact canvas keep the three authored zooms; a client scale `s` picks the authored zoom by the `sprite_zoom` thresholds and presents the canvas scaled by `s / native`; the interface and the lot become two canvases; integer factors stay nearest-neighbour; lot canvases over 4096 are tiled; picking inverts both maps. Not built yet.
-   - Sources:
-     - `legacy/crates/sims-render/src/lib.rs:418-431` (`sprite_zoom`
-       thresholds 0.375/0.75; pixels and DGRP offsets scale together);
-     - `src/gpu.rs` and `src/world.wgsl` (per-texel sprite depth);
-     - `src/depth_range.rs` (one affine depth refit that keeps ties).
-   - Destination: `crates/sims-render` and `sims-game`, for the
-     "smooth zoom, high-DPI" line in `docs/vision.md:81`, which is not
-     built (`crates/sims-game/src/app/window.rs:108-120` has integer
-     doubling only).
-   - Alternatively, write the approach into an ADR and drop the code.
-3. **Object-preview fitting edge rules.** *Closed* by #674
-   ([ADR](decisions/20261202-ui-preview-thumbnail-dialog-picture-parity.md))
-   and #750:
-   the signed facing is `preview_facing`
-   (`crates/sims-ui/src/thumbnail/preview.rs:53-58`), and the measured
-   union (`preview.rs:367-392`) and margin (`thumbnail/catalog.rs:233`)
-   were already ported. #750
-   ([ADR](decisions/20261203-sims-ui-preview-zoom-and-dialog-icon-residuals.md))
-   settled the last two edges from `0x4384c8`: a forced zoom outside
-   `1..=3` finds no view (`0x407847`) and draws nothing, and in the auto
-   fit an empty zoom keeps `0x4387a1`'s wrapping rectangle, so the slot
-   takes it and draws nothing (`thumbnail::Rendered::Empty`).
-   - Source: `legacy/crates/sims-render/src/object_preview/fit.rs` and
-     the live tests in `tests/object_preview.rs:20-105`.
-   - Destination: `crates/sims-ui/src/thumbnail/preview.rs` and its tests.
-   - Rules to check and port:
-     - facing is signed IDIV `(dir+4)%8`, so -7 gives -3; at the audit
-       the code used `rem_euclid`, and it now uses `% 8` (`preview.rs:57`);
-     - margins and draw offsets come from the measured union of sprite
-       rects (0x422665), with wrapping subtraction and division that
-       truncates toward zero;
-     - a zoom the caller supplies is used as given;
-     - non-lead multipart pieces return zoom 1 with no bounds;
-     - the output rect is the draw result, not the measured rect.
-4. **Dialog object picture.** *Closed* by #674, settled from the
-   disassembly (`0x436408..0x436533`): in icon mode 0, an object with a
-   catalog item shows a 120×120 picture on navy, through the preview
-   fitter (`Thumbnails::dialog_picture`,
-   `crates/sims-ui/src/thumbnail/catalog.rs:144-197`, used by
-   `crates/sims-ui/src/dialog/icons.rs:347-370`). A person keeps the
-   45×45 portrait, and the named icon `guid N` the 45×45 catalog
-   picture. #750 closed the person residual (`0x436399..0x436403`): a
-   person type shows its face from the interface's person table, or no
-   icon, never the object picture.
-   - Legacy: `legacy/crates/sims-render/src/dialog.rs:70-90,159-187`
-     draws a dialog's non-person portrait resource (definition kind ≠ 2)
-     as an isometric preview. It is fitted by 0x4384c8 into a 120×120
-     cell on a 125×127 keyed surface.
-   - At the audit (`36fdb157`), `crates/sims-ui/src/dialog.rs:519-580`
-     (icon mode 0) used the 45×45 catalog icon or thumbnail instead.
-   - Settle which is right against an original screenshot of an object
-     dialog. The legacy test `tests/object_preview_dialog.rs` (Newbie
-     shower) is the recipe.
-   - Destination: `sims-ui`.
-5. **Small checks.** All three are closed.
-   - (a) *Closed* (#670, #677). `src/sprite_depth.rs:60-112`. The native blit skips a color row
-     when the decoder's per-row result (AL) is not 1. It also resets the
-     depth scratch to 255 for every row it processes, clipped pixels
-     included. #670 found that SPR2 sprites draw through blitters
-     that skip no rows, which the port's SPR2 path
-     (`crates/sims-render/src/canvas/draw.rs`, `depth.rs`) matches; the
-     skip is on the `SPR#` depth-companion path, which #677 ported.
-   - (b) *Closed* (#596, verified by #670). `src/lib.rs:304-306` claims DGRP sprite flag 0x4 marks a
-     "luminous" layer. At the audit the renderer ignored the flag and lit
-     every object sprite (`light.rs`). The flag is now read (`crates/sims-render/src/assets/decode.rs:364`)
-     and a luminous part takes full light.
-   - (c) *Closed* (#743, [ADR](decisions/20261203-sims-people-materials-wiggle-and-skinning.md)).
-     Re-express `tests/render.rs:218-267` ("skinning blends after
-     transform") as a unit test in `crates/sims-people/src/skin.rs`. The
-     order is read from 1.91 (`0x599bf2` → `0x59a020`, `0x59a4e9`): every
-     vertex is transformed, then each blend in list order. Pinned by
-     `blends_mix_the_transformed_vertices` and
-     `the_end_weights_keep_or_replace`.
-
-#### Housekeeping for a later deletion
-- `.gitignore:65,67` and `scripts/check_repository.py:30,32` name
-  `legacy/crates/sims-render/tests/{clown_household_continuation,fresh_household_replay}.rs`.
-- About 10 doc comments and ADRs cite `legacy/crates/sims-render/...`
-  paths. When the crate is deleted they are rewritten to `legacy-final:crates/sims-render/...`.
 
 ## sims-vm — stays
 
