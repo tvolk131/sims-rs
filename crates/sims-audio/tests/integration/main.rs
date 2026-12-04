@@ -7,6 +7,7 @@
 mod ambience;
 mod common;
 mod decoders;
+mod downloads;
 mod install;
 mod install_player;
 mod install_tables;

@@ -19,13 +19,18 @@
 //! [`Registry::rank`] gives a module's place in that order. *(code)*
 //! Within a directory the original takes the `*.hit` files in the order
 //! `FindFirstFile`/`FindNextFile` list them, unsorted (0x572470). NTFS
-//! lists names in upper-case order, which for the install's names (two
-//! in `SoundData`, two in `ExpansionPack`, four in
-//! `ExpansionShared\Sound`) is the lower-case name order used here.
-//! The downloads' directories come in the order the game's
-//! content list names them (0x43bdc5, each once, 0x46f874; the loop at
-//! 0x41446c); that list belongs to the content scan and is not ported
-//! here, so the downloads go by name.
+//! lists names in upper-case order, which
+//! [`Module::load_all`](crate::module::Module::load_all) keeps
+//! ([`listing_key`](crate::module::listing_key)); for the install's
+//! names (two in `SoundData`, two in `ExpansionPack`, four in
+//! `ExpansionShared\Sound`) it is the lower-case order too. The
+//! downloads' directories come in the order the game's content list
+//! names them (0x43bdc5, each once, 0x46f874; the loop at 0x41446c),
+//! each listed alone and never split at `;`. That list belongs to the
+//! content scan, which this crate does not see:
+//! [`Module::arrange_downloads`](crate::module::Module::arrange_downloads)
+//! takes it from the caller, and without it the downloads go by
+//! directory, then name.
 //!
 //! The map is the SGI `hash_map` the original was built with:
 //! - It starts with 193 buckets (0x57c3ff, 0x580a08).

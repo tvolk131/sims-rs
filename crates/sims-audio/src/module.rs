@@ -10,6 +10,7 @@ use crate::files::{Entry, SoundFiles};
 use crate::hit::Program;
 use crate::hot::{Hot, Value};
 use crate::hsm::Symbols;
+use crate::registry::{EXPANSION_DIRECTORIES, Registry};
 use crate::{Error, Result};
 use std::collections::BTreeMap;
 
@@ -113,8 +114,9 @@ impl Module {
             .and_then(|n| u32::try_from(n).ok())
     }
 
-    /// Loads every module of an install's sound files, sorted by name. A
-    /// HIT file without its HSM or HOT file is an error.
+    /// Loads every module of an install's sound files, sorted by name
+    /// ([`listing_key`]). A HIT file without its HSM or HOT file is an
+    /// error.
     pub fn load_all(files: &SoundFiles) -> Result<Vec<Self>> {
         let mut parts: BTreeMap<String, [Option<&Entry>; 3]> = BTreeMap::new();
         for entry in files.iter() {
@@ -129,7 +131,8 @@ impl Module {
             let stem = &key[..key.len() - extension.len() - 1];
             parts.entry(stem.to_owned()).or_default()[slot] = Some(entry);
         }
-        let list: Vec<(String, [Option<&Entry>; 3])> = parts.into_iter().collect();
+        let mut list: Vec<(String, [Option<&Entry>; 3])> = parts.into_iter().collect();
+        list.sort_by_cached_key(|(name, _)| listing_key(name));
         let load_one = |(name, [hit, hsm, hot]): &(String, [Option<&Entry>; 3])| -> Result<Self> {
             let module_error = |message: String| Error::Module {
                 name: name.clone(),
@@ -170,4 +173,73 @@ impl Module {
         };
         loaded.into_iter().collect()
     }
+
+    /// The modules as the original loads them once it knows which
+    /// directories hold downloaded objects (`folders`, as the content
+    /// scan lists them, relative to the install's root): the base game's
+    /// and the expansions' as they are, then the downloads.
+    ///
+    /// *(code)* The startup's download loop (0x414462..0x414485) loads
+    /// the `*.hit` files (0x6cf018) of each directory in a list the
+    /// content scan makes (0x43bdc5): the directory of each downloaded
+    /// object's file (0x4120af, kept with its separator), in the scan's
+    /// order, each once however it is spelled in case (0x46f874).
+    /// `FindFirstFile`/`FindNextFile` (0x572470) list a directory alone,
+    /// not the ones below it, in [`listing_key`] order. The directory's
+    /// name is taken as it is: no path on the way (0x57a33d -> 0x57244c
+    /// -> 0x572470) splits it at `;` as the object loader's search path
+    /// does (0x5c2f41, 0x5c3136).
+    ///
+    /// So a module outside [`EXPANSION_DIRECTORIES`]
+    /// and the base game's directory loads only when its file is
+    /// directly in one of `folders`, and the downloads go in the order of
+    /// their directories' first mention, then by name. [`Module::load_all`]
+    /// alone, which knows no content scan, loads every one, by name.
+    pub fn arrange_downloads(modules: Vec<Self>, folders: &[&str]) -> Vec<Self> {
+        let mut order: Vec<String> = Vec::new();
+        for folder in folders {
+            let mut folder = crate::files::key(folder);
+            if !folder.is_empty() && !folder.ends_with('\\') {
+                folder.push('\\');
+            }
+            if !order.contains(&folder) {
+                order.push(folder);
+            }
+        }
+        // The downloads' place in the order of registration.
+        let download = EXPANSION_DIRECTORIES.len() + 1;
+        let (mut downloads, mut kept): (Vec<(usize, Self)>, Vec<Self>) = (Vec::new(), Vec::new());
+        for module in modules {
+            if Registry::rank(&module.name) != download {
+                kept.push(module);
+                continue;
+            }
+            let directory = directory(&module.name);
+            if let Some(at) = order.iter().position(|f| f == directory) {
+                downloads.push((at, module));
+            }
+        }
+        downloads.sort_by_cached_key(|(at, module)| (*at, listing_key(&module.name)));
+        kept.extend(downloads.into_iter().map(|(_, module)| module));
+        kept
+    }
+}
+
+/// A module name's directory, with its last separator (empty at the
+/// root).
+fn directory(name: &str) -> &str {
+    name.rfind('\\').map_or("", |at| &name[..=at])
+}
+
+/// *(code)* Where a module comes in a listing of its directory: NTFS
+/// keeps a directory's names in upper-case order, which
+/// `FindFirstFile`/`FindNextFile` (0x572470) list them in, so `_` (and
+/// `[`, `\`, `]`, `^`, `` ` ``) comes after the letters, not before them
+/// as in lower case. Modules of different directories go by directory.
+pub fn listing_key(name: &str) -> (String, String) {
+    let directory = directory(name);
+    (
+        directory.to_owned(),
+        name[directory.len()..].to_ascii_uppercase(),
+    )
 }

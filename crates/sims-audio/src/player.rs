@@ -73,8 +73,22 @@
 //!   back to it (or to the routine's start when nothing was marked) in the
 //!   same tick with no implicit wait (the looping generic routine is
 //!   `note_on v1; wait_samp; loop`).
-//! - `smart_setlist` picks a hit list; `smart_choose` writes one of its
-//!   patches, chosen uniformly with the player's own random numbers.
+//! - *(code)* The `smart_*` instructions work on the track's current smart
+//!   list (`player/smart.rs`): its own, which every fresh start
+//!   empties and points it back at, or a sound table's list
+//!   `smart_setlist` names, shared with every track and kind 53 event
+//!   naming it. `smart_add` and `smart_remove` (35, 36) add and remove
+//!   the register's value, `smart_removeall` (37) empties the list,
+//!   `smart_setcrit` (38) fixes how many choices it keeps from coming
+//!   back, and `smart_choose` (39) writes a choice through `target`,
+//!   drawn with the player's own random numbers. Each stops the track on
+//!   register 0 or past 127, `smart_choose` on an empty list, and
+//!   `smart_setlist` on a list ID no sound table defines.
+//! - *(code)* `chain_patch` (83, 0x57e116) chains a patch as kind 53 does:
+//!   after the track's note if it still plays, otherwise written to
+//!   `patch` through `target` and started; a patch or track ID that is
+//!   neither registered nor 0, or a note that does not start, stops the
+//!   track.
 //! - *(code)* `wait r` (0x57e42d..0x57e459) sets the thread's wake tick to
 //!   `hit_clock + r` (20 ms HIT ticks; `r == 0` continues in the same tick);
 //!   the `wait` comparisons (`waiteq..waitle`, 0x57e48a..0x57e6cd) poll every
@@ -209,10 +223,12 @@
 //! track out and kill it (0x57edc8, 0x57edad), even inside a call;
 //! `max` (45) writes the smaller of a register and a number and `min`
 //! (46) the larger, the other way round from their names (0x57ed67,
-//! 0x57ed21). `test1` to `test4`, `smart_add` (35,
-//! 0x5803e4) and `chain_patch` (83, 0x57e116) are decoded but not
-//! ported: a thread that reaches one ends with a fault. (The tests are
-//! debug routines; no program in the install runs the other two.)
+//! 0x57ed21). `test1` to `test4` (58 to 61, 0x57f379..0x57f3f2) are
+//! decoded but not ported: a thread that reaches one ends with a fault.
+//! They are a debug voice: `test1` makes one global voice of patch 251,
+//! which no install module registers (the original dereferences the
+//! failed lookup), and plays it; `test2` to `test4` set its pitch to
+//! 3600, 4100 and 4624. No event in the install reaches them.
 //! `setll`, `setlt` and `settl` copy like `set`.
 //!
 //! Limits, so no script can hang or exhaust the host: *(code)* one thread runs
@@ -249,6 +265,7 @@ mod lifecycle;
 mod music_modes;
 mod registration;
 mod render;
+mod smart;
 mod threads;
 mod tracks;
 mod vm;
@@ -261,6 +278,7 @@ use registration::{
 };
 pub use render::resample;
 use render::step;
+use smart::SmartList;
 use threads::{splitmix, xorshift};
 use tracks::place_itself;
 
@@ -493,6 +511,17 @@ struct Started {
     fresh: bool,
 }
 
+/// *(code)* Which smart list a track's `smart_*` instructions work on
+/// (+0x1c0): its own (+0x1ac, made with the track object at
+/// `0x57d6e3`), where every fresh start points it (`0x57dba7`), or a
+/// sound table's list `smart_setlist` named, shared with every track
+/// and kind 53 event that names it (`0x57eed3`, `0x57d1eb`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ListRef {
+    Own,
+    Hit(u32),
+}
+
 #[derive(Debug, Clone)]
 struct Thread {
     id: u32,
@@ -505,7 +534,8 @@ struct Thread {
     stack: Vec<Place>,
     loop_point: Place,
     kept: i64,
-    hit_list: Vec<u32>,
+    /// The smart list `smart_*` work on (the track object's +0x1c0).
+    list: ListRef,
     last_note: u32,
     /// *(code)* HIT clock tick at which instructions may next run (`[esi + 0x198]`;
     /// `0` stops instruction execution, `0x57d8b3..0x57d8c0`).
@@ -636,8 +666,12 @@ pub struct Player<S> {
     /// Each event's name, in lower case, to the module whose line
     /// registered it last ([`event_owners`]).
     events: BTreeMap<String, usize>,
-    /// Hit list ID to its entries ([`hit_lists`]).
-    hit_lists: BTreeMap<u32, Vec<u32>>,
+    /// Hit list ID to its smart list ([`hit_lists`]), whose choices
+    /// every track and kind 53 event naming it share.
+    hit_lists: BTreeMap<u32, SmartList>,
+    /// Each track's own smart list, kept with the track as the
+    /// original's track object keeps it (+0x1ac).
+    own_lists: BTreeMap<u32, SmartList>,
     /// The stations' hit lists added, merged.
     station_lists: BTreeMap<u32, Vec<u32>>,
     /// *(code)* The registry of patch and track objects (manager +0x80),
