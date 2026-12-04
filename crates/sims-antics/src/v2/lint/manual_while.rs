@@ -87,7 +87,7 @@ pub(crate) fn find_loop_head_while_edit(
 
 /// `!c` for the test `c` (its tokens and text): `x` for `!(x)`, or for `!x` with `x` one
 /// operand; `!c` for one operand `c`; `!(c)` otherwise. `None` for an empty test.
-fn negate_test(tokens: &[Token], test: &str) -> Option<String> {
+pub(super) fn negate_test(tokens: &[Token], test: &str) -> Option<String> {
     use crate::v2::lexer::TokenKind as K;
     if tokens.is_empty() || test.is_empty() {
         return None;

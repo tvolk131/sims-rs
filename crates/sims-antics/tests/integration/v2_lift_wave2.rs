@@ -259,7 +259,14 @@ fn temps_calls_to_trees_with_arguments_pass_the_temps() {
     for behavioral in [false, true] {
         let lifted = lift(source, behavioral);
         let heat = tree(&lifted, 4301);
-        has(heat, &["boil(temps)", "args = 4, locals = 0,"]);
+        // v2.34: a behavioral header leaves out the local count the body gives; the
+        // argument count, which no parameter gives, stays.
+        let header = if behavioral {
+            "args = 4)]"
+        } else {
+            "args = 4, locals = 0,"
+        };
+        has(heat, &["boil(temps)", header]);
         lacks(heat, &["call 4300(temps)", "raw", "temp[0], temp[1]"]);
     }
 }

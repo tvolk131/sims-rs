@@ -57,6 +57,8 @@ pub(crate) use layout::LAYOUT_BUDGET;
 mod let_init;
 mod linter;
 mod manual_while;
+use manual_while::negate_test;
+mod never_loop;
 mod prefer;
 mod prefer_std;
 mod random_value;
@@ -96,8 +98,9 @@ pub(crate) use definite_init::{check_stmts_definite_init, first_unassigned_read}
 use directives::{Directives, stale_allows, unsuppressible_note};
 use engine::{data_flags, std_glob_fns};
 pub(crate) use entry::{
-    lint_v2_ast_only, lint_v2_engine_fields, lint_v2_late_gated, lint_v2_no_byte_trials,
-    lint_v2_random_values, lint_v2_range_loops, lint_v2_raw_local_blocks, lint_v2_spellings,
+    lint_v2_ast_only, lint_v2_engine_fields, lint_v2_late_gated, lint_v2_never_loops,
+    lint_v2_no_byte_trials, lint_v2_random_values, lint_v2_range_loops, lint_v2_raw_local_blocks,
+    lint_v2_spellings,
 };
 pub use entry::{lint_v2_behavioral_idioms, lint_v2_paths, lint_v2_sources, pack_dir_of};
 use fields::{
@@ -277,6 +280,7 @@ pub const MANUAL_RAW_HAS_BUILTIN: &str = "manual_raw_has_builtin";
 pub const MAGIC_GUID_LITERAL: &str = "magic_guid_literal";
 pub const NEGATED_COMPARISON: &str = "negated_comparison";
 pub const MANUAL_WHILE: &str = "manual_while";
+pub const NEVER_LOOP: &str = "never_loop";
 pub const PREFER_RANDOM_VALUE: &str = "prefer_random_value";
 pub const MANUAL_RANGE_LOOP: &str = "manual_range_loop";
 pub const UNKNOWN_LINT_RULE: &str = "unknown_lint_rule";
@@ -475,6 +479,10 @@ pub const LINT_RULES: &[LintRule] = &[
     warn(
         MANUAL_WHILE,
         "`loop { if c { break; } .. }` instead of `while !c { .. }`",
+    ),
+    warn(
+        NEVER_LOOP,
+        "a `while` (or `loop`) whose body always leaves it, instead of `if` (or the body)",
     ),
     warn(
         PREFER_RANDOM_VALUE,

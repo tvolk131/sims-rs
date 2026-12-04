@@ -192,6 +192,33 @@ impl Model {
         )
     }
 
+    /// `text` with each `while` the structurer wrote that never goes round again written as
+    /// the `if` it is (`never_loop`), kept where the object builds `recompiled`'s bytes. It
+    /// runs first: a guard's `!b` joins the `if`'s test, for the spellings and the
+    /// negated-test flips after it.
+    ///
+    /// A loop nested in one rewritten is found by the next round, and a round that rewrites
+    /// nothing is the last: there are at most as many rounds as loops.
+    pub(super) fn never_loops(&self, text: String, recompiled: &RecompiledFile) -> String {
+        let loops = text.matches("while ").count() + text.matches("loop {").count();
+        if loops == 0 {
+            return text;
+        }
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                crate::v2::lint::lint_v2_never_loops(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == crate::v2::lint::NEVER_LOOP)
+                    .collect()
+            },
+            loops,
+            POLISH_ELSE_IF_BUILDS,
+        )
+    }
+
     /// The final `text` with the gated findings the lift's own spellers leave to the passes
     /// after them written as the lint asks, kept where the object builds `recompiled`'s bytes:
     /// - `collapsible_guard_chain` and `prefer_if_let`, whose shapes a pass after

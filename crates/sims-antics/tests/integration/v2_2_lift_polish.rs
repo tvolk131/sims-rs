@@ -219,11 +219,13 @@ fn behavioral_arguments_are_named_where_only_read() {
         ],
     );
     lacks(&behavioral, &["param[1]", "param_1"]);
+    // v2.34: the header leaves out the argument count its signature gives, so the
+    // `#[param]` spelling names it.
     same_bytes_as(
         &behavioral,
         &[(
-            "fn pick(&self, _p0: i16, p1: i16) {",
-            "fn pick(&self) {\n#[param(1)] let p1: i16;",
+            "#[bhav(id = 4300, label = \"Pick\")]\n    fn pick(&self, _p0: i16, p1: i16) {",
+            "#[bhav(id = 4300, label = \"Pick\", args = 2)]\n    fn pick(&self) {\n#[param(1)] let p1: i16;",
         )],
     );
 }
