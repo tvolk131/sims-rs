@@ -2,7 +2,30 @@
 
 use super::*;
 
+/// [`Game::set_lot_shape`] on the two fields, for a caller that holds a
+/// borrow of the world meanwhile.
+pub(super) fn replace_lot_shape(
+    lot_shape: &mut sims_render::Lot,
+    drawn_shape: &mut Option<sims_render::Lot>,
+    shape: sims_render::Lot,
+) {
+    let drawn = std::mem::replace(lot_shape, shape);
+    drawn_shape.get_or_insert(drawn);
+}
+
 impl Game {
+    /// Replaces the lot's shape. The first replacement after a draw keeps
+    /// the shape that draw used until the next one, for the pointer's pick
+    /// on the frame shown ([`Game::under`]).
+    pub(super) fn set_lot_shape(&mut self, shape: sims_render::Lot) {
+        replace_lot_shape(&mut self.lot_shape, &mut self.drawn_shape, shape);
+    }
+
+    /// The lot's shape the frame last drawn was drawn from.
+    pub(super) fn drawn_shape(&self) -> &sims_render::Lot {
+        self.drawn_shape.as_ref().unwrap_or(&self.lot_shape)
+    }
+
     /// Draws the tutorial marker over its control. A modal dialog hides it
     /// while it is up (`0x5dab61..0x5dab8e`); shown again after, it starts
     /// its animation over. A control not laid out, or a missing bitmap,
@@ -306,6 +329,7 @@ impl Game {
         let sell = self.buy_sell_info();
         let tool = self.cutaway_tool();
         self.view.camera.focus.tool = tool;
+        self.view.camera.focus.door_or_window_tool = self.door_or_window_tool();
         if self.camera_dragging {
             self.view.camera.focus.pointer = None;
         } else if tool.is_some() {
@@ -364,6 +388,7 @@ impl Game {
             );
         let lot_hit = self.lot_cache.last_hit();
         self.drawn_camera = self.view.camera;
+        self.drawn_shape = None;
         self.drawn_restore_generation = self.restore_generation;
         self.drag_pan_unrendered = false;
         if self

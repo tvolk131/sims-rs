@@ -168,7 +168,7 @@ impl Game {
                 let world = self.lot.world();
                 self.people.refresh(world);
                 if let Ok(shape) = sims_render::Lot::from_world(world) {
-                    self.lot_shape = shape.with_floor_rotation(self.lot.floor_rotation());
+                    self.set_lot_shape(shape.with_floor_rotation(self.lot.floor_rotation()));
                 }
                 Outcome::redraw()
             }

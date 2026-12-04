@@ -1207,7 +1207,7 @@ impl Game {
             let world = self.lot.world();
             self.people.refresh(world);
             if let Ok(shape) = sims_render::Lot::from_world(world) {
-                self.lot_shape = shape.with_floor_rotation(self.lot.floor_rotation());
+                self.set_lot_shape(shape.with_floor_rotation(self.lot.floor_rotation()));
             }
         }
         let prev_mode = self.hud.controls.mode;
@@ -1311,7 +1311,7 @@ impl Game {
         self.people.models_rebuilt();
         self.people.refresh(self.lot.world());
         if let Ok(shape) = sims_render::Lot::from_world(self.lot.world()) {
-            self.lot_shape = shape.with_floor_rotation(self.lot.floor_rotation());
+            self.set_lot_shape(shape.with_floor_rotation(self.lot.floor_rotation()));
         }
         self.drop_to_ground_floor();
         self.clear_lot_cache();

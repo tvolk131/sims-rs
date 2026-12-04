@@ -339,7 +339,7 @@ impl Game {
         let world = self.lot.world();
         pick::at_over(
             &self.lot,
-            &self.lot_shape,
+            self.drawn_shape(),
             &self.drawn_camera,
             &self.canvas,
             self.lot_depth_slice(),

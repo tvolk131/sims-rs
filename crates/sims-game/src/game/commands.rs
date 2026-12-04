@@ -210,7 +210,11 @@ impl Game {
             self.pace.speed = speed;
         }
         match sims_render::Lot::from_world(world) {
-            Ok(shape) => self.lot_shape = shape.with_floor_rotation(self.lot.floor_rotation()),
+            Ok(shape) => super::drawing::replace_lot_shape(
+                &mut self.lot_shape,
+                &mut self.drawn_shape,
+                shape.with_floor_rotation(self.lot.floor_rotation()),
+            ),
             Err(e) => self
                 .people
                 .note(vec![format!("the lot is not redrawn: {e}")]),

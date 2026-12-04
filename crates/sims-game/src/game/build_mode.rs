@@ -19,6 +19,21 @@ fn inner_tile(world: &sims_sim::World, [x, y, _]: [i32; 3]) -> bool {
 }
 
 impl Game {
+    /// Build Mode with the Door Tool or the Window Tool chosen (`0x4cea33`:
+    /// the control panel is in Build Mode and its tool, the button index
+    /// `0x4cf12a` stores, is 8 or 9). The walls down or cut away then hide
+    /// no door or window ([`sims_render::cutaway::Focus::door_or_window_tool`]).
+    /// The lot cache keys on it, so a frame drawn with one value is never
+    /// reused for the other, as 1.91 flushes its cache when either tool is
+    /// chosen or left (`0x4cf0e6..0x4cf10a`).
+    pub(super) fn door_or_window_tool(&self) -> bool {
+        self.hud.controls.mode == Mode::Build
+            && matches!(
+                self.hud.build_state.tool,
+                Some(BuildTool::Doors | BuildTool::Windows)
+            )
+    }
+
     pub(super) fn cutaway_tool(&self) -> Option<sims_render::Tool> {
         let mode = self.hud.controls.mode;
         if mode == Mode::Build && self.hud.build_state.tool == Some(BuildTool::Wallpaper) {
@@ -305,6 +320,16 @@ impl Game {
         self.water_hover_overlay = None;
         let catalog = self.hud.ensure_build_catalog(&self.assets).clone();
         self.hud.build_state.select_tool(tool, &catalog);
+        // The Door and Window Tools leave the Roof view for walls up: the
+        // tool setter (`0x4cf0c9`) calls `0x4cef10(1, 1)` when the new tool
+        // is 8 or 9 and the wall/roof radio (`+0x48`) is 8 (`0x4cf10f..
+        // 0x4cf120`), as a press on Walls Up does. The view is this
+        // player's own, in co-op too.
+        if matches!(tool, BuildTool::Doors | BuildTool::Windows) && self.roof_view {
+            self.view.camera.walls = Walls::Up;
+            self.roof_view = false;
+            self.hud.set_roof_view(false);
+        }
         if self.coop.is_active() {
             // Never open or close the VM `"Wall Cursor"` object out-of-band in
             // co-op mode; Build previews remain purely local until lockstep commit.
@@ -1883,7 +1908,7 @@ impl Game {
             self.people.refresh(world);
         }
         match sims_render::Lot::from_world(world) {
-            Ok(shape) => self.lot_shape = shape.with_floor_rotation(self.lot.floor_rotation()),
+            Ok(shape) => self.set_lot_shape(shape.with_floor_rotation(self.lot.floor_rotation())),
             Err(e) => self
                 .people
                 .note(vec![format!("the lot is not redrawn: {e}")]),

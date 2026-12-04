@@ -4,6 +4,7 @@ use super::*;
 
 use sims_vm::{Fault, Location, Trap};
 
+mod buy_subcategory_selection;
 mod camera_and_errors;
 mod coop_build;
 mod coop_disconnect;
@@ -13,7 +14,9 @@ mod coop_focus_resume;
 mod coop_focus_teardown;
 mod coop_resync;
 mod dialogs;
+mod door_window_tool;
 mod drag_and_hover;
+mod drawn_terrain;
 mod edits_and_catalog;
 mod host_191_followups;
 mod hotkeys;
