@@ -452,9 +452,9 @@ fn an_occupant_id_taken_by_another_object_is_left_alone() {
 /// The Goths' lot, run 60 updates and its world changed by `edit`, in
 /// Build Mode with window 74 picked up: the tool then holds a window
 /// (`0x487ae6`, mode 4 with `+0x77`), its cursor on the lot over 74.
-/// Window 72 stands on the wall at [26, 21]..[26, 22]. (No door or window
-/// can be armed from the catalog yet: each is a group, whose cursor
-/// constructor, `0x463050`, is not ported.)
+/// Window 72 stands on the wall at [26, 21]..[26, 22]. (A catalog door or
+/// window, made of portal tiles (`0x463050`), is covered by
+/// `portal_purchase`.)
 fn goth_window_tool(edit: impl FnOnce(&mut World)) -> Option<(Lot, sims_vm::BuyCursor)> {
     let root = std::env::var_os("SIMS_INSTALL").map(PathBuf::from)?;
     let house_path = root.join("UserData/Houses/House05.iff");

@@ -20,11 +20,13 @@ use std::path::PathBuf;
 
 mod buy_history;
 mod parity;
+mod portal_purchase;
 mod regressions;
 mod tools;
 mod wall_press;
 mod wall_refunds;
 mod wall_sale;
+mod wall_snap;
 
 const FULL: usize = 64;
 const WALL_CELL: usize = 14;

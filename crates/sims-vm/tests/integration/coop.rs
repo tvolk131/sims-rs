@@ -1548,3 +1548,164 @@ fn coop_place_wall_over_a_portal_sells_it_and_keeps_the_wall_on_every_peer() {
     );
     assert!(host.drift_events.is_empty() && bob.drift_events.is_empty());
 }
+
+/// A catalog door bought over the co-op wire (`BuyBuildEdit::BuyObject`,
+/// Protocol 12 unchanged) is made as portal tiles (`0x463050`) on every
+/// peer, styles the same walls and costs the same, and the peers agree.
+/// The command still needs its issuer in Buy mode, where it arms the
+/// master as a Buy catalog row: the door's cost and class come from its
+/// definition, not from the list.
+#[test]
+fn coop_buys_a_catalog_door_as_portal_tiles_on_every_peer() {
+    let Some((root, house)) = goth_house() else {
+        return;
+    };
+    // The first one-tile door the Build lists hold, and the first spot on
+    // the lot it fits, found on a lot of its own.
+    let mut probe = load_goth_lot(&root, &house);
+    probe.set_mode(PanelMode::Build).unwrap();
+    let catalog = probe.catalog();
+    let words_of = |guid: u32| {
+        let object = &catalog.objects[*catalog.by_guid.get(&guid)?];
+        probe.program().definition(object.resource, object.chunk)
+    };
+    let (door, price) = catalog
+        .by_guid
+        .keys()
+        .find_map(|&guid| {
+            let w = words_of(guid)?;
+            (w[9] == 8 && w[10] != 0 && w[11] == -1 && w[0x4e / 2] == 0 && w[69] == 1)
+                .then_some((guid, i32::from(w[18])))
+        })
+        .expect("a catalog door");
+    let mut cursor = probe
+        .buy_start_from(door, 1, 0, sims_vm::CatalogSource::Build)
+        .unwrap()
+        .expect("armed");
+    let size = probe.world().size as i32;
+    let (facing, fine) = [0i16, 2, 4, 6]
+        .into_iter()
+        .find_map(|facing| {
+            probe.buy_rotate(&mut cursor, facing).unwrap();
+            (1..size - 1)
+                .flat_map(|x| (1..size - 1).map(move |y| [x * 16 + 8, y * 16 + 8]))
+                .find(|&fine| probe.buy_move(&mut cursor, fine, 1).unwrap())
+        })
+        .map(|fine| {
+            // The wall's turn (0x48736b) may have turned it to fit: the
+            // command names the facing it fits at, data word 1.
+            (probe.world().objects[&cursor.held].data[1], fine)
+        })
+        .expect("the door fits somewhere");
+    probe.buy_cancel(&cursor).unwrap();
+    drop(probe);
+
+    let install = Install::detect(&root).expect("detect install");
+    let mesh = MemoryMesh::new(4303);
+    let config = SessionConfig {
+        free_will: false,
+        tick_delay: 1,
+        min_tick_delay: 1,
+        max_tick_delay: 8,
+        fingerprint_interval: 1,
+        ..SessionConfig::default()
+    };
+    let mut host_lot = load_goth_lot(&root, &house);
+    let bob_lot = load_goth_lot(&root, &house);
+    let build_prices = build_prices_from_install(&install, host_lot.surfaces());
+    let mut host_node = LockstepNode::new_host(
+        "Alice",
+        Some("mem:host".to_string()),
+        sample_manifest(),
+        config,
+    );
+    host_node
+        .session_mut()
+        .players
+        .get_mut(&PlayerId(1))
+        .unwrap()
+        .selected_sim = host_lot.world().selected();
+    host_lot
+        .attach_coop_context(
+            CoopVmContext::new(host_node.session().clone()).with_build_prices(build_prices),
+        )
+        .expect("attach host coop");
+    let host_addr = PeerAddress::new("mem:host");
+    let mut host = CoopPeer {
+        node: host_node,
+        transport: mesh.add_node("mem:host"),
+        lot: host_lot,
+        step_us: 1_000,
+        drift_events: Vec::new(),
+    };
+    let mut bob = CoopPeer {
+        node: LockstepNode::new_peer(
+            "Bob",
+            Some("mem:bob".to_string()),
+            sample_manifest(),
+            host_addr.clone(),
+        ),
+        transport: mesh.add_node("mem:bob"),
+        lot: bob_lot,
+        step_us: 1_000,
+        drift_events: Vec::new(),
+    };
+    bob.connect_and_hello(&host_addr);
+    pump_mesh(&mesh, &mut [&mut host, &mut bob], 6);
+    bob.lot
+        .attach_coop_with_install(bob.node.session().clone(), &install)
+        .expect("attach bob coop with install");
+    step_lockstep_tick(&mesh, &mut host, &mut [&mut bob], true);
+    host.submit(Command::SetMode {
+        mode: PlayerMode::Buy,
+    });
+    pump_mesh(&mesh, &mut [&mut host, &mut bob], 4);
+    step_lockstep_tick(&mesh, &mut host, &mut [&mut bob], true);
+    let walls = |lot: &Lot| sims_sim::load::WALLS.map(|id| lot.world().arrays[&id].data.clone());
+    let plain = walls(&host.lot);
+    assert_eq!(plain, walls(&bob.lot));
+    let funds = available_funds(host.lot.world());
+    let plain_ids: Vec<u16> = host.lot.world().objects.keys().copied().collect();
+
+    host.submit(Command::BuyBuild(BuyBuildEdit::BuyObject {
+        guid: door,
+        position: [fine[0], fine[1], 1],
+        facing,
+        container: None,
+    }));
+    pump_mesh(&mesh, &mut [&mut host, &mut bob], 4);
+    let reports = step_lockstep_tick(&mesh, &mut host, &mut [&mut bob], true);
+    for report in &reports {
+        assert_eq!(
+            report.command_results[0].1,
+            CoopCommandStatus::BuyBuildApplied
+        );
+    }
+    assert_eq!(reports[0].state_fingerprint, reports[1].state_fingerprint);
+    assert_eq!(reports[0].world_hash, reports[1].world_hash);
+    for lot in [&host.lot, &bob.lot] {
+        assert_eq!(available_funds(lot.world()), funds - price);
+        assert_ne!(walls(lot), plain, "the door styles its wall");
+        // The door's tiles stand on the lot, each a portal tile with no
+        // route costs yet.
+        let new: Vec<_> = lot
+            .world()
+            .objects
+            .keys()
+            .filter(|id| !plain_ids.contains(id))
+            .map(|id| &lot.world().objects[id])
+            .collect();
+        assert!(new.len() >= 2, "{} new objects", new.len());
+        assert!(
+            new.iter()
+                .all(|o| o.position[0] >= 0 && o.portal.as_deref() == Some(&[][..])),
+            "every new tile is a portal tile on the lot"
+        );
+    }
+    assert_eq!(walls(&host.lot), walls(&bob.lot));
+    assert_eq!(
+        host.lot.world().objects.keys().collect::<Vec<_>>(),
+        bob.lot.world().objects.keys().collect::<Vec<_>>()
+    );
+    assert!(host.drift_events.is_empty() && bob.drift_events.is_empty());
+}

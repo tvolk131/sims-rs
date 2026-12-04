@@ -46,8 +46,8 @@ use commit::{apply_cell_diffs, cell_diffs_match};
 pub use floors::plan_floor_edit;
 use geometry::{cell_index, read_floor, write_floor};
 pub use geometry::{
-    snap_wall_corner, wall_cursor_fine, wall_line_segments, wall_room_box_segments,
-    wallpaper_cursor_facing, wallpaper_cursor_fine,
+    snap_wall_corner, snap_wall_corner_in_view, snap_wall_corner_turned, wall_cursor_fine,
+    wall_line_segments, wall_room_box_segments, wallpaper_cursor_facing, wallpaper_cursor_fine,
 };
 use land_diffs::{
     apply_byte_array_diffs, apply_roof_meta_raw, apply_terrain_diffs, byte_array_diffs_match,
