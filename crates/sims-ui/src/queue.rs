@@ -31,11 +31,14 @@
 //!   (0x4ea3e3), once: a second press on the same icon does nothing. A
 //!   press on a pet's icon (person data word 65 above 1) only plays
 //!   `UI_error`. The game carries out [`Command::CancelAction`].
+//! - **The tooltip** (0x5ddabc): the action's label as it was when its
+//!   icon was made, kept while the icon stays ([`QueueTooltips`]).
 //!
 //! **Not done here.** The icons slide into their places over 500 ms
 //! (0x4cb1df, 0x4cb260), and a new action's icon starts where its pie
-//! menu was; here they stand in their places at once. The action's name
-//! as a tooltip (0x5ddabc) is left out: the queue keeps no names. An
+//! menu was; here they stand in their places at once
+//! ([`QueueSlideState`] tracks the slide for a host that draws it). The
+//! label itself is the host's to work out ([`QueueTooltips::sync`]). An
 //! object without a thumbnail of its own is not rendered into one
 //! ([`crate::thumbnail`]), so its icon shows the catalog's empty
 //! template.
@@ -70,6 +73,11 @@ pub const SLIDE_DURATION_MS: u32 = 500;
 
 /// The action flag a cancel sets on the running action.
 pub const CANCELLED: u32 = 0x100;
+
+/// The action flag the simulation sets when it names an action
+/// (`0x41f1ae`, bit 7 of `+0x40`) and the label getter clears (`0x41f167`,
+/// at `0x41f1a4`). The icon builder reads it through `0x4e88be`.
+pub const NAMED: u32 = 0x80;
 
 /// Person data word 39, cleared when an action starts.
 const UNDER_WAY: usize = 39;
@@ -347,6 +355,85 @@ impl QueueSlideState {
     }
 }
 
+/// Each queue icon's tooltip (0x5ddabc), by the action's number: the
+/// action's label as it was when the icon was made, kept for as long as
+/// the icon stays.
+///
+/// **What the original does.** Each time the icons are rebuilt
+/// (0x4d28df), the list of the person's actions (0x4ea31c) copies a
+/// record of each one that shows an icon. The copy (0x4e87b7) takes the
+/// action's label from the label getter (0x41f167): the name the
+/// simulation gave it, else its menu string, with "*" before a debug
+/// entry's. The getter also clears the action's flag [`NAMED`]
+/// (0x41f1a4). Then, for each record:
+///
+/// - **A new action** (no icon has its number, 0x4d2a93) gets an icon
+///   (0x4d2cfd → 0x4caaa3), whose tooltip is the record's label
+///   (0x4e88d8 with 0, 0x5ddabc at 0x4cabbe).
+/// - **An action that has an icon** keeps it. Its tooltip is set again
+///   only when the action has flag [`NAMED`] (0x4e88be at 0x4d2b2c, then
+///   0x4e88d8 with 1 and 0x5ddabc at 0x4d2b53). The record's copy has just
+///   cleared that flag on the action itself, and nothing runs the
+///   simulation in between, so the test always fails: the tooltip is
+///   never set again.
+/// - **An icon whose action is gone** is removed (0x4d2847 at 0x4d2bd3).
+///
+/// Outside live mode (0x4d2903), the icons are hidden but not rebuilt, so
+/// their tooltips stay. A host calls [`QueueTooltips::sync`] only when it
+/// rebuilds the queue in live mode.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct QueueTooltips {
+    tips: BTreeMap<i32, String>,
+}
+
+impl QueueTooltips {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Brings the tooltips up to date with `queue`, as `world` holds the
+    /// person's actions. An icon whose action is new takes `label` of it;
+    /// an icon already there keeps its tooltip whatever the action's
+    /// flags; a tooltip whose icon is gone is dropped.
+    ///
+    /// `label` is the action's label as the getter (0x41f167) gives it:
+    /// the name the simulation gave the action, else its menu string with
+    /// "*" before a debug entry's.
+    pub fn sync(
+        &mut self,
+        world: &World,
+        queue: &Queue,
+        mut label: impl FnMut(&Interaction) -> String,
+    ) {
+        self.tips
+            .retain(|uid, _| queue.icons.iter().any(|icon| icon.uid == *uid));
+        let me = queue
+            .person
+            .and_then(|id| world.objects.get(&id))
+            .and_then(|object| object.person.as_ref());
+        let Some(me) = me else {
+            return;
+        };
+        for icon in &queue.icons {
+            if self.tips.contains_key(&icon.uid) {
+                continue;
+            }
+            let action = std::iter::once(&me.active)
+                .chain(&me.queue)
+                .find(|action| action.uid == icon.uid);
+            if let Some(action) = action {
+                self.tips.insert(icon.uid, label(action));
+            }
+        }
+    }
+
+    /// The tooltip of the icon of action `uid`, if it has one. A label
+    /// that was empty is an empty tooltip.
+    pub fn tooltip(&self, uid: i32) -> Option<&str> {
+        self.tips.get(&uid).map(String::as_str)
+    }
+}
+
 /// What an action's icon shows, or None when it shows no icon: its icon
 /// names no object (0x4ea218).
 fn picture(world: &World, action: &Interaction) -> Option<Picture> {
@@ -472,6 +559,109 @@ mod tests {
             cancelled,
             rect: Rect::new(x, 32, SIZE, SIZE),
         }
+    }
+
+    /// A world whose person 1 runs the first of `actions` (number, flags)
+    /// and has the rest queued, each with object 7 (type 77) as its icon;
+    /// `0` as a number is an action with no icon.
+    fn world(actions: &[(i32, u32)]) -> World {
+        let action = |&(uid, flags): &(i32, u32)| Interaction {
+            join: 0,
+            uid,
+            caller: 1,
+            target: 7,
+            icon: if uid == 0 { 0 } else { 7 },
+            table_index: 0,
+            args: [0; 4],
+            priority: 0,
+            action: 0,
+            attenuation: 0.0,
+            flags,
+        };
+        let mut world = World::empty();
+        world
+            .objects
+            .insert(7, crate::house::tests::object(7, 77, 0, 0));
+        let mut me = crate::house::tests::object(1, 11, 0, 0);
+        me.person = Some(Box::new(sims_formats::saved_objects::Person {
+            animation_events: 0,
+            engaged: 0,
+            appearance: Default::default(),
+            accessories: Vec::new(),
+            animations: Default::default(),
+            routing_state: 0,
+            floats: [0.0; 9],
+            previous_motives: [0.0; 16],
+            motives: [0.0; 16],
+            data: vec![0; 88],
+            routing_frames: 0,
+            active: action(&actions[0]),
+            last: action(&actions[0]),
+            queue: actions[1..].iter().map(action).collect(),
+            object_uses: Vec::new(),
+            motive_deltas: Vec::new(),
+        }));
+        world.objects.insert(1, me);
+        world
+    }
+
+    /// A label naming the action's number and flags, as the getter would
+    /// see them.
+    fn label(action: &Interaction) -> String {
+        format!("{} {:#x}", action.uid, action.flags)
+    }
+
+    #[test]
+    fn a_new_icons_tooltip_is_its_actions_label_whether_or_not_it_has_flag_0x80() {
+        // 0x4d2cfd → 0x4caaa3: a new icon's tooltip is the record's label
+        // (0x4e88d8 with 0), whatever flag 0x80 says.
+        let world = world(&[(10, NAMED), (11, 0), (0, NAMED)]);
+        let queue = Queue::read(&world, Some(1));
+        assert_eq!(queue.icons.len(), 2);
+        let mut tips = QueueTooltips::new();
+        tips.sync(&world, &queue, label);
+        assert_eq!(tips.tooltip(10), Some("10 0x80"));
+        assert_eq!(tips.tooltip(11), Some("11 0x0"));
+        // The action with no icon has no tooltip.
+        assert_eq!(tips.tooltip(0), None);
+    }
+
+    #[test]
+    fn an_icons_tooltip_is_never_set_again_even_when_its_action_has_flag_0x80() {
+        // 0x4d2b2c tests flag 0x80 (0x4e88be) on an action whose record's
+        // copy (0x4e87b7 → 0x41f167) has just cleared it, so the refresh
+        // never runs: the tooltip stays the one the icon was made with.
+        let mut tips = QueueTooltips::new();
+        let first = world(&[(10, 0), (11, 0)]);
+        tips.sync(&first, &Queue::read(&first, Some(1)), label);
+        for flags in [NAMED, 0, NAMED | CANCELLED] {
+            let later = world(&[(10, flags), (11, flags)]);
+            let mut asked = Vec::new();
+            tips.sync(&later, &Queue::read(&later, Some(1)), |action| {
+                asked.push(action.uid);
+                format!("renamed {}", action.uid)
+            });
+            assert!(asked.is_empty(), "flags {flags:#x}");
+            assert_eq!(tips.tooltip(10), Some("10 0x0"), "flags {flags:#x}");
+            assert_eq!(tips.tooltip(11), Some("11 0x0"), "flags {flags:#x}");
+        }
+    }
+
+    #[test]
+    fn a_gone_actions_tooltip_goes_and_a_new_one_takes_its_label() {
+        // 0x4d2bd3 removes an icon no record matched; the next action's
+        // icon is new and takes its own label.
+        let mut tips = QueueTooltips::new();
+        let first = world(&[(10, 0), (11, 0)]);
+        tips.sync(&first, &Queue::read(&first, Some(1)), label);
+        let later = world(&[(11, NAMED), (12, NAMED)]);
+        tips.sync(&later, &Queue::read(&later, Some(1)), label);
+        assert_eq!(tips.tooltip(10), None);
+        assert_eq!(tips.tooltip(11), Some("11 0x0"));
+        assert_eq!(tips.tooltip(12), Some("12 0x80"));
+        // No selected person: every icon is gone.
+        tips.sync(&later, &Queue::default(), label);
+        assert_eq!((tips.tooltip(11), tips.tooltip(12)), (None, None));
     }
 
     #[test]

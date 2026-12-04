@@ -176,9 +176,14 @@ pub fn layout_dispose_popup(size: [i32; 2], labels: &SellLabels, info: &SellInfo
 /// - Own `kUniversalCPBkg` (`4910`, `hud::id::STRIP`) window surface across
 ///   `prompt.rect` (`x = 220`, `y = height - 100`, `width = frame_w - 220`,
 ///   `height = 100`), with a navy + bevel fallback when art is absent.
-/// - Isometric object preview (`0x4e52e4` → `0x4384c8`) centered inside
-///   [`DISPOSE_THUMB_RECT`] (`(0, 0, 168, 100)`, `[0x6f3698]`), falling back
-///   to the catalog icon/thumbnail.
+/// - Isometric object preview centered inside [`DISPOSE_THUMB_RECT`]
+///   (`(0, 0, 168, 100)`, `[0x6f3698]`). `0x50cd37` draws the held
+///   object's definition through `0x4e52e4`, which takes the definition's
+///   preview graphic (`0x457569`, OBJD word 75) and `0x4384c8`'s fit of
+///   the rect with no forced zoom ([`Thumbnails::dialog_preview`]). A host
+///   that read only graphic 0 ([`Thumbnails::read_balloon`]) gets that
+///   instead; the two are the same picture for a definition whose word 75
+///   is 0. With neither read, the catalog icon or thumbnail stands in.
 /// - Formatted `STR# 136` prompt text in 10pt font inside `[0x6f3670]`
 ///   starting at `(prompt.rect.x + 178, prompt.rect.y + 12 + slide_offset_y)`.
 pub fn draw_dispose_popup(
@@ -251,11 +256,17 @@ pub fn draw_dispose_popup(
                 frame.draw(img, Rect::new(src.x, src.y, src.width, max_h), [dx, dy]);
             }
         };
-    // 0x4384c8 may take a zoom that draws nothing, leaving the preview
-    // blank; the catalog art stands in only where no preview was read.
-    let fitted = thumbnails
-        .has_balloon_pictures(prompt.guid)
-        .then(|| thumbnails.balloon_picture(prompt.guid, None, thumb_w, thumb_h));
+    // 0x4e52e4 draws the preview graphic (0x457569) with 0x4384c8's fit,
+    // which may take a zoom that draws nothing, leaving the preview blank;
+    // graphic 0 stands in where only it was read, and the catalog art
+    // only where no preview was read.
+    let fitted = if thumbnails.has_dialog_preview(prompt.guid) {
+        Some(thumbnails.dialog_preview(prompt.guid, thumb_w, thumb_h))
+    } else if thumbnails.has_balloon_pictures(prompt.guid) {
+        Some(thumbnails.balloon_picture(prompt.guid, None, thumb_w, thumb_h))
+    } else {
+        None
+    };
     if let Some(fitted) = fitted {
         if let Some(pic) = fitted {
             let draw_w = (pic.width as i32).min(thumb_w);
