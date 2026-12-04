@@ -349,6 +349,9 @@ pub(super) fn run_ladder(
     let mut waited_for_callee: BTreeSet<(u16, u16)> = BTreeSet::new();
     for _ in 0..max_rounds {
         let generated = model.generate(plan);
+        if plan.no_stack_for(&generated) {
+            continue;
+        }
         match model.compile(&generated.text) {
             Err(Failure::Budget) => {
                 return Err(Error::new("trial build budget exhausted"));

@@ -70,6 +70,9 @@ pub(super) struct Translator<'a> {
     /// `stack_obj.attr[i]` / `stack_obj.slot[i]` (the same operands), since `self` would
     /// name another object after the assignment (lint `stack_obj_clobber_after_self`).
     pub(super) stack_moves: bool,
+    /// Whether a `for` loop was written with `stack_obj` as its cursor (the zero-local form,
+    /// [`Translator::for_each_loop`]): see [`Generated::stack_for_clash`].
+    pub(super) stack_for: bool,
     /// The statement being written (its pre-order index), or [`OUTSIDE_STMTS`]: whose
     /// switches the idiom gates read ([`Plan::stmt_drops`]).
     pub(super) cur: std::cell::Cell<usize>,

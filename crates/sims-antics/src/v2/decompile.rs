@@ -96,8 +96,8 @@ use const_branch::{ConstBranchCandidate, const_branch_spellings};
 use effects::{analyze_emitted_tree, emitted_body_always_returns, trailing_return_droppable};
 use emit::{
     Generated, LOCALS_SHORT, Out, StmtRange, dedent, hex_u32, is_call_text, ladder_tokens,
-    lifecycle_header, no_compile, single_return, v2_string_literal, without_locals,
-    write_frame_allow, write_raw_block,
+    lifecycle_header, no_compile, single_return, steps_stack_obj, v2_string_literal,
+    without_locals, write_frame_allow, write_raw_block,
 };
 use frames::{
     Flip, FrameGroup, named_params, negated_comparisons, token_trees, unpin_tree_locals,

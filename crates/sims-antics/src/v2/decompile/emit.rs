@@ -69,6 +69,11 @@ pub(super) struct Generated {
     /// Trees whose hoisted `stack_obj` save was left to v2 although a loop restoring from it
     /// was not written as a `for` loop (see [`Plan::keep_save`]).
     pub(super) saves_dropped: BTreeSet<u16>,
+    /// Trees that wrote a `for` loop on `stack_obj` (the zero-local form) and also step
+    /// `stack_obj` themselves outside `raw { }` ([`steps_stack_obj`]): v2 runs such a loop
+    /// on a local, so [`Plan::no_stack_for`] writes it as the original's loop on the stack
+    /// object instead.
+    pub(super) stack_for_clash: BTreeSet<u16>,
     /// Trees that wrote a comparison of two literals (see [`Plan::keep_literal_compares`]).
     pub(super) literal_compares: BTreeSet<u16>,
     /// Tree ID -> the locals it declared `ObjectId` (see [`Plan::keep_i16_locals`]).
@@ -260,6 +265,67 @@ pub(super) fn without_locals(air: &str) -> (String, BTreeMap<u16, u16>) {
         out.push_str(header.as_deref().unwrap_or(line));
     }
     (out, declared)
+}
+
+/// Whether a tree's text steps `stack_obj` itself outside its `raw { }` blocks, as the
+/// compiler's `explicit_stack_obj` counts (`ExplicitStackOps` with its default settings,
+/// `src/v2/lower/ast_facts.rs`): a Set To Next builder stepping the cursor, a Create Object
+/// spawning into it, a Find Best Object outside `let Some(..)`, or a Make New Character.
+/// Such a tree runs a `for` loop over the lot on a local of its own, not on `stack_obj`.
+/// Attributes, comments and string literals are skipped (a label may hold any text).
+pub(super) fn steps_stack_obj(text: &str) -> bool {
+    let mut raw_depth = 0usize;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("#[") || trimmed.starts_with("//") {
+            continue;
+        }
+        let code = &without_strings(trimmed);
+        if raw_depth > 0 || code.starts_with("raw {") || code.ends_with(" raw {") {
+            raw_depth += code.matches('{').count();
+            raw_depth = raw_depth.saturating_sub(code.matches('}').count());
+            continue;
+        }
+        if (code.contains("SetToNext::")
+            && (code.contains(".step()") || code.contains(".step(&mut stack_obj)")))
+            || code.contains(".spawn_into_stack()")
+            || (code.contains("find_best_object(") && !code.contains("let Some("))
+            || code.contains("make_new_character(")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// `line` with each string literal's contents removed (the quotes stay), and any `//`
+/// comment after the code.
+fn without_strings(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars();
+    let mut in_string = false;
+    while let Some(c) = chars.next() {
+        if in_string {
+            match c {
+                '\\' => {
+                    chars.next();
+                }
+                '"' => {
+                    in_string = false;
+                    out.push(c);
+                }
+                _ => {}
+            }
+        } else if c == '"' {
+            in_string = true;
+            out.push(c);
+        } else if c == '/' && chars.clone().next() == Some('/') {
+            break;
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 pub(super) fn is_call_text(text: &str) -> bool {
