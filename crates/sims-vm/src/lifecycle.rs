@@ -50,12 +50,10 @@ use crate::program::{Callback, DEFINITION_WORDS};
 use crate::selection::selected;
 use crate::{Answers, BuyCursor, Program};
 use sims_content::{
-    Animations, ArchivePool, AvatarRegistry, Catalog, House, Index, Install, Object, People,
+    Animations, ArchivePool, AvatarRegistry, Catalog, House, Index, Install, People, SpliceBase,
     SurfaceCatalog, Surfaces,
 };
 use sims_core::CrtRng;
-use sims_formats::behavior::ObjectDefinition;
-use sims_formats::execution::global_link;
 use sims_formats::iff::Iff;
 use sims_formats::strings::StringTable;
 use sims_sim::load::{Context, ExpandedWall, FLOORS, WALLS, visitor_again};
@@ -89,6 +87,7 @@ use base_house::{
 };
 pub(crate) use cache::CachedTransition;
 pub use cache::VmInstallCache;
+use cache::VmInstallCacheInner;
 use enter::boot_from_saved_lot;
 pub use enter::{
     enter_lot, enter_lot_in_game, enter_lot_with, enter_lot_with_cache,

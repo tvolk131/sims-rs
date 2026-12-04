@@ -29,11 +29,10 @@ pub(super) struct VmInstallCacheInner {
     pub(super) install: Install,
     pub(super) pool: ArchivePool,
     pub(super) base_index: Arc<Index>,
-    pub(super) base_first_by_name: BTreeMap<String, usize>,
-    pub(super) base_qualified_names: BTreeSet<String>,
-    pub(super) base_missing_unqualified_semi_globals: BTreeSet<String>,
-    pub(super) base_missing_qualified_semi_globals: BTreeSet<String>,
     pub(super) base_catalog: Catalog,
+    /// What [`Catalog::splice`] needs to splice a neighborhood's
+    /// `Characters` files into `base_catalog`, recorded as it was built.
+    pub(super) splice_base: SpliceBase,
     pub(super) base_program: Option<Program>,
     pub(super) animations: Animations,
     pub(super) avatar_registry: AvatarRegistry,
@@ -78,6 +77,20 @@ impl fmt::Debug for VmInstallCache {
     }
 }
 
+#[cfg(test)]
+impl VmInstallCacheInner {
+    /// Where a neighborhood's `Characters` files go in the base index, as
+    /// [`Catalog::build_with_splice_base`] recorded it.
+    pub(super) fn splice_base_start(&self) -> usize {
+        let characters = self.base_index.characters_mount();
+        self.base_index
+            .resources
+            .iter()
+            .position(|r| r.mount >= characters)
+            .unwrap_or(self.base_index.resources.len())
+    }
+}
+
 impl VmInstallCache {
     /// Scans and links all immutable install-wide VM assets under `install_root`
     /// once so subsequent [`enter_lot_with_cache`] calls avoid re-reading base
@@ -87,7 +100,7 @@ impl VmInstallCache {
             Install::detect(install_root).map_err(|e| LifecycleError::Lot(e.to_string()))?;
         let pool = ArchivePool::new();
         let base_index = Index::build(&install).map_err(|e| LifecycleError::Lot(e.to_string()))?;
-        let base_catalog = Catalog::build_with_pool(&base_index, &pool)
+        let (base_catalog, splice_base) = Catalog::build_with_splice_base(&base_index, &pool)
             .map_err(|e| LifecycleError::Lot(e.to_string()))?;
 
         let (
@@ -169,37 +182,14 @@ impl VmInstallCache {
         .ok();
 
         let tuning = base_program.as_ref().map(NeighborhoodTuning::from_program);
-        let base_first_by_name = base_index.first_by_file_name();
-        let base_qualified_names: BTreeSet<String> = base_index
-            .resources
-            .iter()
-            .map(|r| r.name().replace('\\', "/").to_ascii_lowercase())
-            .collect();
-        let mut base_missing_unqualified_semi_globals = BTreeSet::new();
-        let mut base_missing_qualified_semi_globals = BTreeSet::new();
-        for diag in &base_catalog.diagnostics {
-            if let Some(rest) = diag.rsplit(": semi-global ").next()
-                && let Some(file) = rest.strip_suffix(" not found")
-            {
-                if file.contains(['\\', '/']) {
-                    base_missing_qualified_semi_globals
-                        .insert(file.replace('\\', "/").to_ascii_lowercase());
-                } else {
-                    base_missing_unqualified_semi_globals.insert(file.to_ascii_lowercase());
-                }
-            }
-        }
 
         Ok(Self {
             inner: Arc::new(VmInstallCacheInner {
                 install,
                 pool,
                 base_index: Arc::new(base_index),
-                base_first_by_name,
-                base_qualified_names,
-                base_missing_unqualified_semi_globals,
-                base_missing_qualified_semi_globals,
                 base_catalog,
+                splice_base,
                 base_program,
                 animations,
                 avatar_registry,
@@ -255,6 +245,29 @@ impl VmInstallCache {
     /// Cached base object catalog (without neighborhood `Characters`).
     pub fn base_catalog(&self) -> &Catalog {
         &self.inner.base_catalog
+    }
+
+    /// Cached base index (without neighborhood `Characters`), the one
+    /// [`Self::base_catalog`] was built from.
+    pub fn base_index(&self) -> &Arc<Index> {
+        &self.inner.base_index
+    }
+
+    /// The cached base index with `character_files` added
+    /// ([`Index::add_character_files`]), and its catalog: the one
+    /// [`Catalog::build_with_pool`] builds of that index, field for field.
+    /// It is spliced into the cached base catalog ([`Catalog::splice`])
+    /// where the inserted files allow, and built from the whole index where
+    /// they do not. Without character files it is the base index (shared)
+    /// and a copy of the base catalog.
+    pub fn catalog_with_character_files(
+        &self,
+        character_files: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<(Arc<Index>, Catalog), LifecycleError> {
+        let (index, inserted) =
+            super::store::with_characters(&self.inner.base_index, character_files)?;
+        let (catalog, _) = super::store::splice_characters(&self.inner, &index, inserted)?;
+        Ok((index, catalog))
     }
 
     /// Cached install-wide animations.
