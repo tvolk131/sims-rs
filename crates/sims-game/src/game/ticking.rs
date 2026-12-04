@@ -1278,7 +1278,9 @@ impl Game {
             self.people.refresh(world);
             // The room lights change as lamps and the time of day do.
             match sims_render::Lot::from_world(world) {
-                Ok(shape) => self.lot_shape = shape.with_floor_rotation(self.lot.floor_rotation()),
+                Ok(shape) => {
+                    self.set_lot_shape(shape.with_floor_rotation(self.lot.floor_rotation()))
+                }
                 Err(e) => {
                     self.people
                         .note(vec![format!("the lot is not redrawn: {e}")]);

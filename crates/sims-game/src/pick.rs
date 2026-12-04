@@ -241,10 +241,9 @@ fn sprite(
     let row = usize::try_from(y).ok().filter(|&y| y < canvas.height)?;
     let under = *lot_depth.get(row * canvas.width + column)?;
     let depth = i32::from(moving.get(canvas.width, column, row).unwrap_or(under));
-    let world = lot.world();
     let origin_x = camera.origin[0].saturating_add(ORIGIN_COLUMN);
     let projected = [x.saturating_sub(ORIGIN_COLUMN), y];
-    let depth = (depth != EMPTY).then(|| place(world, camera, projected, depth));
+    let depth = (depth != EMPTY).then(|| place(shape, camera, projected, depth));
     let ground = ground(shape, camera, point);
     let level = i8::try_from(camera.level).ok()?;
     lot.sprite_pick(depth, ground, level, camera.rotation, point, |id| {
@@ -301,7 +300,8 @@ fn from_view(rotation: u8, [x, y]: [i32; 2]) -> [i32; 2] {
 ///    (0x4a98b3..0x4a9900, `[view+0x54]+0xa8`), which is
 ///    [`Depth::unproject`] on level 1.
 /// 2. 0x4b07b3 classifies that point by its height above the terrain
-///    under it ([`terrain`], at the point rounded) against the height of
+///    under it ([`terrain`], at the point rounded, read from `shape`: the
+///    terrain the depth was drawn over) against the height of
 ///    the view's level offset (its table at `+0x170 - 12 * zoom`, word 1:
 ///    9.300511 units, [`LEVEL_OFFSET`]): twice that or more is level 3,
 ///    once or more level 2, anything lower level 1.
@@ -317,12 +317,17 @@ fn from_view(rotation: u8, [x, y]: [i32; 2]) -> [i32; 2] {
 /// near pixels below the threshold at every zoom. So it is level 1
 /// here, as in the original, and the pick falls back to the point on
 /// the view's floor (0x4a99f9).
-fn place(world: &World, camera: &Camera, point: [i32; 2], depth: i32) -> ([i32; 2], i32) {
+fn place(
+    shape: &sims_render::Lot,
+    camera: &Camera,
+    point: [i32; 2],
+    depth: i32,
+) -> ([i32; 2], i32) {
     let near = f64::from(camera.zoom.near_scale());
     let step = f64::from(2i32 << camera.zoom.level());
     let (view, height) = Depth::new(camera).unproject(camera, point, depth, 1);
     let rise = f64::from(LEVEL_OFFSET[1]) * f64::from(NEAR_PIXELS_PER_UNIT) / near;
-    let above = height - terrain(world, to_lot(camera, view).map(round)) * step;
+    let above = height - terrain(shape, to_lot(camera, view).map(round)) * step;
     let level = classify(above, rise);
     let view = if level == 2 {
         let toward = f64::from(LEVEL_OFFSET[0]) * FINE_PER_UNIT;
@@ -335,14 +340,14 @@ fn place(world: &World, camera: &Camera, point: [i32; 2], depth: i32) -> ([i32; 
 
 #[cfg(test)]
 pub(crate) fn drawn_depth_tile(
-    world: &World,
+    shape: &sims_render::Lot,
     camera: &Camera,
     [x, y]: [i32; 2],
     depth: u16,
 ) -> Option<[i32; 3]> {
     let depth = i32::from(depth);
     (depth != EMPTY).then(|| {
-        let ([x, y], level) = place(world, camera, [x - ORIGIN_COLUMN, y], depth);
+        let ([x, y], level) = place(shape, camera, [x - ORIGIN_COLUMN, y], depth);
         [x >> 4, y >> 4, level]
     })
 }
@@ -372,12 +377,12 @@ fn to_lot(camera: &Camera, [x, y]: [f64; 2]) -> [f64; 2] {
 }
 
 /// The terrain's height under lot position `fine`, in terrain steps: the
-/// mean of its tile's four corner heights (the lot's array 0), as
-/// 0x4b07b3 reads it (0x4b0805..0x4b0861). It is read only on the lot's
+/// mean of its tile's four corner heights (the lot's array 0, as `shape`
+/// holds it), as 0x4b07b3 reads it (0x4b0805..0x4b0861). It is read only on the lot's
 /// inner tiles, the test 0x422632 makes: each axis's tile, cut to a
 /// signed byte, from 1 to the lot's size less 2. Anywhere else it is 0.
-fn terrain(world: &World, fine: [i32; 2]) -> f64 {
-    let size = i32::from(world.size);
+fn terrain(shape: &sims_render::Lot, fine: [i32; 2]) -> f64 {
+    let size = i32::try_from(shape.size).unwrap_or(i32::MAX);
     let tile = fine.map(|n| {
         let t = i32::from((n >> 4) as i8);
         (t >= 1 && t < size - 1)
@@ -385,14 +390,12 @@ fn terrain(world: &World, fine: [i32; 2]) -> f64 {
             .flatten()
             .filter(|&t| t < sims_render::lot::FULL)
     });
-    let ([Some(x), Some(y)], Some(heights)) = (tile, world.arrays.get(&0)) else {
+    let [Some(x), Some(y)] = tile else {
         return 0.0;
     };
-    let at = sims_render::Lot::cell(x, y) * 4;
-    heights
-        .data
-        .get(at..at + 4)
-        .filter(|_| heights.stride == 4)
+    shape
+        .heights
+        .get(sims_render::Lot::cell(x, y))
         .map_or(0.0, |c| c.iter().map(|&h| f64::from(h)).sum::<f64>() / 4.0)
 }
 
@@ -500,13 +503,13 @@ mod tests {
                 let fine = [328.5, 496.5];
                 let (point, depth) = floor_drawn(&camera, fine, 2);
                 assert_eq!(
-                    place(&world, &camera, point, depth).1,
+                    place(&shape(&world), &camera, point, depth).1,
                     1,
                     "{zoom:?} {rotation}"
                 );
                 // 16 of this zoom's pixels up something on that floor.
                 let (point, depth) = drawn(&camera, fine, 16.0 * scale, 2);
-                let (at, level) = place(&world, &camera, point, depth);
+                let (at, level) = place(&shape(&world), &camera, point, depth);
                 assert_eq!(level, 2, "{zoom:?} {rotation}");
                 let lot = to_lot(&camera, fine.map(f64::from)).map(round);
                 for axis in 0..2 {
@@ -554,13 +557,13 @@ mod tests {
                 let upstairs = fine.map(|n| n + toward);
                 let (point, depth) = drawn(&camera, upstairs, rise + 16.0 * scale, 1);
                 assert_eq!(
-                    place(&world, &camera, point, depth),
+                    place(&shape(&world), &camera, point, depth),
                     (lot, 2),
                     "{zoom:?} {rotation}"
                 );
                 let (point, depth) = drawn(&camera, fine, 2.0 * rise + 16.0 * scale, 1);
                 assert_eq!(
-                    place(&world, &camera, point, depth),
+                    place(&shape(&world), &camera, point, depth),
                     (lot, 3),
                     "{zoom:?} {rotation}"
                 );
@@ -575,11 +578,11 @@ mod tests {
         let world = world(64, 0);
         let camera = camera(Zoom::Near, 0, 1);
         let (point, depth) = drawn(&camera, [328.5, 496.5], 236.0, 1);
-        assert_eq!(place(&world, &camera, point, depth).1, 1);
+        assert_eq!(place(&shape(&world), &camera, point, depth).1, 1);
         let (point, depth) = drawn(&camera, [328.5, 496.5], 250.0, 1);
-        assert_eq!(place(&world, &camera, point, depth).1, 2);
+        assert_eq!(place(&shape(&world), &camera, point, depth).1, 2);
         let (point, depth) = drawn(&camera, [328.5, 496.5], 490.0, 1);
-        assert_eq!(place(&world, &camera, point, depth).1, 3);
+        assert_eq!(place(&shape(&world), &camera, point, depth).1, 3);
     }
 
     #[test]
@@ -602,19 +605,19 @@ mod tests {
                 let at = sims_render::Lot::cell(x, y) * 4;
                 heights.data[at..at + 4].copy_from_slice(&[1, 2, 3, 5]);
                 assert_eq!(
-                    terrain(&world, [x as i32 * 16 + 8, y as i32 * 16 + 8]),
+                    terrain(&shape(&world), [x as i32 * 16 + 8, y as i32 * 16 + 8]),
                     2.75
                 );
                 let scale = zoom.near_scale() as f32;
                 let (point, depth) = drawn(&camera, fine, 44.0 + rise + 6.0 * scale, 1);
                 assert_eq!(
-                    place(&world, &camera, point, depth).1,
+                    place(&shape(&world), &camera, point, depth).1,
                     2,
                     "{zoom:?} {rotation}"
                 );
                 let (point, depth) = drawn(&camera, fine, 44.0 + rise - 6.0 * scale, 1);
                 assert_eq!(
-                    place(&world, &camera, point, depth).1,
+                    place(&shape(&world), &camera, point, depth).1,
                     1,
                     "{zoom:?} {rotation}"
                 );
@@ -624,16 +627,16 @@ mod tests {
 
     #[test]
     fn terrain_is_read_on_the_lots_inner_tiles_only() {
-        let world = world(40, 8);
-        assert_eq!(terrain(&world, [16 * 5 + 3, 16 * 7]), 8.0);
-        assert_eq!(terrain(&world, [16 * 38 + 15, 16 * 38]), 8.0);
+        let shape = shape(&world(40, 8));
+        assert_eq!(terrain(&shape, [16 * 5 + 3, 16 * 7]), 8.0);
+        assert_eq!(terrain(&shape, [16 * 38 + 15, 16 * 38]), 8.0);
         // The edge rows and columns, and beyond the lot's size.
-        assert_eq!(terrain(&world, [0, 16 * 7]), 0.0);
-        assert_eq!(terrain(&world, [16 * 5, 16 * 39]), 0.0);
-        assert_eq!(terrain(&world, [16 * 50, 16 * 7]), 0.0);
-        assert_eq!(terrain(&world, [-16, 16 * 7]), 0.0);
+        assert_eq!(terrain(&shape, [0, 16 * 7]), 0.0);
+        assert_eq!(terrain(&shape, [16 * 5, 16 * 39]), 0.0);
+        assert_eq!(terrain(&shape, [16 * 50, 16 * 7]), 0.0);
+        assert_eq!(terrain(&shape, [-16, 16 * 7]), 0.0);
         // Each axis's tile is cut to a signed byte first (0x4b07fb).
-        assert_eq!(terrain(&world, [16 * (256 + 5), 16 * 7]), 8.0);
+        assert_eq!(terrain(&shape, [16 * (256 + 5), 16 * 7]), 8.0);
     }
 
     #[test]

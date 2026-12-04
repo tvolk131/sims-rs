@@ -553,6 +553,11 @@ pub struct Game {
     /// people were drawn, before the objects holding them: what the
     /// pointer picks from ([`Game::under`]).
     drawn_camera: Camera,
+    /// The lot's shape the frame last drawn was drawn from, kept here only
+    /// once `lot_shape` was replaced after that draw (a terrain edit, a
+    /// tick's lights, a restore): the ground point under a pixel without
+    /// depth reads the terrain the frame shows ([`Game::under`]).
+    drawn_shape: Option<sims_render::Lot>,
     /// Fallback lot depth buffer used only when `lot_depth_from_cache` is
     /// false (uncached/zero-area canvas or after `clear_lot_cache()`). On
     /// normal cached draws, [`Game::under`] borrows `&[u16]` directly from

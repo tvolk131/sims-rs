@@ -409,7 +409,9 @@ impl Game {
                         self.clear_lot_cache();
                         let world = self.lot.world();
                         if let Ok(shape) = sims_render::Lot::from_world(world) {
-                            self.lot_shape = shape.with_floor_rotation(self.lot.floor_rotation());
+                            self.set_lot_shape(
+                                shape.with_floor_rotation(self.lot.floor_rotation()),
+                            );
                         }
                         self.hud.sync_clock_blink(self.lot.world(), self.clock_us);
                         messages.push(format!("Hour set to {hour:02}:00"));
@@ -546,7 +548,7 @@ impl Game {
             self.people.refresh(world);
         }
         if let Ok(shape) = sims_render::Lot::from_world(world) {
-            self.lot_shape = shape.with_floor_rotation(self.lot.floor_rotation());
+            self.set_lot_shape(shape.with_floor_rotation(self.lot.floor_rotation()));
         }
         self.hud.sync_clock_blink(self.lot.world(), self.clock_us);
         Ok(())

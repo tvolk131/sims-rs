@@ -75,7 +75,8 @@ fn on_object_tile(game: &Game, id: u16, point: [i32; 2], depth: u16) -> bool {
     let world = game.lot.world();
     // Each multipart tile has its own drawn id and is picked independently.
     let [x, y, level] = world.objects[&id].position;
-    drawn_depth_tile(world, &game.drawn_camera, point, depth) == Some([x >> 4, y >> 4, level])
+    drawn_depth_tile(game.drawn_shape(), &game.drawn_camera, point, depth)
+        == Some([x >> 4, y >> 4, level])
 }
 
 fn pixel_depth(game: &Game, [x, y]: [i32; 2]) -> u16 {
