@@ -27,6 +27,7 @@ mod relationships_card;
 mod relationships_centre;
 mod relationships_regressions;
 mod render_and_tier2;
+mod speed_sounds;
 mod tutorial_and_portraits;
 
 fn find_two_pickable_objects(game: &mut Game) -> ((u16, [i32; 2]), (u16, [i32; 2])) {

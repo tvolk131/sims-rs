@@ -310,7 +310,7 @@ impl Game {
     }
 
     /// The person or object the pointer at `point` is on in the frame
-    /// last drawn, by the original's pointer pick ([`pick::at`]).
+    /// last drawn, by the original's pointer pick ([`pick::at_over`]).
     pub fn under(&self, point: [i32; 2]) -> Option<u16> {
         // The picture-in-picture window hides the lot under it: it takes
         // the mouse's moves too (0x525be1).
@@ -318,11 +318,12 @@ impl Game {
             return None;
         }
         let world = self.lot.world();
-        pick::at(
+        pick::at_over(
             &self.lot,
             &self.drawn_camera,
             &self.canvas,
             self.lot_depth_slice(),
+            &self.moving_depth,
             &self.people_ids,
             point,
             |id| self.people.is_bob(world, id),

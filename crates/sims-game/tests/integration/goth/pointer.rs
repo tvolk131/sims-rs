@@ -510,3 +510,85 @@ fn camera_moves_sync_the_lots_view_centre_pick() {
     assert!(game.apply(Move::Scroll([160, 80])));
     assert_eq!(game.lot().view_centre(), expected(&game, true));
 }
+
+/// A ringing phone is drawn in the moving pass, after the people, and
+/// writes the working buffer's depth there; the pointer picks it on every
+/// pixel it draws (`0x4a97c3`), whichever way the walls are, and a press
+/// opens its pie menu. The lot's depth alone has the object behind it.
+#[test]
+fn the_ringing_wall_phone_is_picked_on_every_pixel_it_draws() {
+    use sims_game::view::Move;
+    let Some(install) = install() else {
+        return;
+    };
+    let mut game = Game::open(&options(install)).expect("the Goth house opens");
+    game.resize([800, 600]);
+    let phone = 10;
+    let _ = game.advance_while(1_000_000, 0, |_| false);
+    game.render();
+    let mut ticks = 0;
+    while !game.moving_for_now(phone) {
+        assert!(ticks < 20_000, "the phone never rang");
+        assert_eq!(game.run(1), 1);
+        let _ = game.advance_while(33_000, 0, |_| false);
+        game.render();
+        ticks += 1;
+    }
+    for (rotation, walls) in [
+        (0, sims_render::Walls::Down),
+        (0, sims_render::Walls::Cutaway),
+        (1, sims_render::Walls::Up),
+        (2, sims_render::Walls::Up),
+    ] {
+        let case = format!("rotation {rotation}, walls {walls:?}");
+        while game.view.camera.rotation != rotation {
+            game.apply(Move::Rotate(true));
+        }
+        game.apply(Move::Walls(walls));
+        game.view.camera.zoom = sims_render::Zoom::Near;
+        game.centre_on(phone);
+        let _ = game.advance_while(10_000, 0, |_| false);
+        game.render();
+        // The cutaway follows the pointer's room: bring it over the
+        // kitchen so the phone's wall is cut away.
+        game.hover([400, 280]);
+        let _ = game.advance_while(10_000, 0, |_| false);
+        game.render();
+        assert!(game.moving_for_now(phone), "{case}: still ringing");
+        let drawn: Vec<[i32; 2]> = (0..600)
+            .flat_map(|y| (0..800).map(move |x| [x, y]))
+            .filter(|&[x, y]| !game.over_panel([x, y]) && game.canvas().id_at(x, y) == Some(phone))
+            .collect();
+        assert!(
+            drawn.len() > 500,
+            "{case}: the phone draws ({})",
+            drawn.len()
+        );
+        let missed: Vec<_> = drawn
+            .iter()
+            .filter(|&&p| game.under(p) != Some(phone))
+            .map(|&p| (p, game.under(p)))
+            .collect();
+        assert!(
+            missed.is_empty(),
+            "{case}: {} of {} phone pixels pick something else, e.g. {:?}",
+            missed.len(),
+            drawn.len(),
+            &missed[..missed.len().min(5)]
+        );
+
+        let at = drawn[drawn.len() / 2];
+        game.hover(at);
+        game.press(at);
+        game.render();
+        let menu = game
+            .menu()
+            .unwrap_or_else(|| panic!("{case}: a press opens the phone's pie menu"));
+        assert_eq!(menu.object, phone, "{case}");
+        let labels: Vec<&str> = menu.labels().into_iter().map(|(text, _)| text).collect();
+        assert!(labels.contains(&"Answer"), "{case}: {labels:?}");
+        game.close_menu();
+        game.leave();
+        game.render();
+    }
+}

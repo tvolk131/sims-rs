@@ -55,6 +55,64 @@ pub fn shown(world: &sims_sim::World) -> Option<Speed> {
     chosen(world.speed()).or_else(|| chosen(world.return_speed()))
 }
 
+/// The speed buttons' sounds (`0x6cd3a8..0x6cd458`), by the state the
+/// game goes from and to: Pause (0), then the normal, fast and ultra
+/// buttons (1 to 3). Going to the state the game is in plays nothing.
+const SPEED_SOUNDS: [[Option<&str>; 4]; 4] = [
+    [
+        None,
+        Some("UI_speed_Pto1"),
+        Some("UI_speed_Pto2"),
+        Some("UI_speed_Pto3"),
+    ],
+    [
+        Some("UI_speed_1toP"),
+        None,
+        Some("UI_speed_1to2"),
+        Some("UI_speed_1to3"),
+    ],
+    [
+        Some("UI_speed_2toP"),
+        Some("UI_speed_2to1"),
+        None,
+        Some("UI_speed_2to3"),
+    ],
+    [
+        Some("UI_speed_3toP"),
+        Some("UI_speed_3to1"),
+        Some("UI_speed_3to2"),
+        None,
+    ],
+];
+
+/// The sound the panel plays going from the speed `from` to the speed
+/// `to` (`0x53b7ea`), where 0 is the pause; `None` when they are the same
+/// state.
+///
+/// Each is turned into a state first, and the two are turned in
+/// different ways (`0x53b7fb..0x53b830`, `0x53b833..0x53b862`): `from`'s
+/// 0, [`speed::NORMAL`], [`speed::FAST`] and [`speed::ULTRA`] are states 0
+/// to 3, and any other speed (the idle loop's [`speed::IDLE`]) is 1;
+/// `to`'s 0, normal and fast are states 0 to 2, and any other speed is
+/// 3. Both are then held to 0..=3, and the name is the one at
+/// `from × 4 + to` in a table of 16 whose diagonal is empty.
+pub fn speed_sound(from: i16, to: i16) -> Option<&'static str> {
+    let from = match from {
+        0 => 0,
+        speed::NORMAL => 1,
+        speed::FAST => 2,
+        speed::ULTRA => 3,
+        _ => 1,
+    };
+    let to = match to {
+        0 => 0,
+        speed::NORMAL => 1,
+        speed::FAST => 2,
+        _ => 3,
+    };
+    SPEED_SOUNDS[from][to]
+}
+
 /// Microseconds of one tick at the simulation's speed `level`.
 pub fn period_us(level: i16) -> u64 {
     u64::from(speed::period_ms(level)) * 1000

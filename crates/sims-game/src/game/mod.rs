@@ -551,6 +551,13 @@ pub struct Game {
     /// [`LotCache::last_lot_depth`](sims_render::LotCache::last_lot_depth) with zero per-frame copy.
     lot_depth: Vec<u16>,
     lot_depth_from_cache: bool,
+    /// The depth the moving 2D sprite pass left over the lot's in the frame
+    /// last drawn, which [`Game::under`] reads over `lot_depth` as the
+    /// original's pick reads its working buffer (`0x4a97c3`).
+    moving_depth: crate::pick::MovingDepth,
+    /// The shadow depth buffer tracked through the moving pass (and read
+    /// by the full-view censor), kept between frames for its allocation.
+    moving_shadow_buf: Vec<u16>,
     people_ids: sims_render::Ids,
     /// Reusable per-frame tight bounding rects `[x0, y0, x1, y1)` written by
     /// `People::draw_in_viewport_tracked` (used for sparse `people_ids` capture

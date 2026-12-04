@@ -15,31 +15,33 @@
 //!    bench's backrest may cover a pixel of the Sim on it; the Sim's draw
 //!    still changed the depth there, so the Sim is noted.
 //! 2. **Otherwise the sprite pick** (0x4aa713, [`Lot::sprite_pick`]):
-//!    from the tile the lot's depth at the pixel stands for, the tiles
+//!    from the tile the working buffer's depth at the pixel stands for
+//!    (the lot's, with the moving 2D sprites' over it), the tiles
 //!    toward the viewer, and the first whose objects' screen rectangles
 //!    hold the point ([`Canvas::drawn`], widened to whole groups of four
 //!    columns as the original keeps them, 0x438f71). An object drawn after
 //!    the people has its rectangle there too.
 //!
-//! The original's depth buffer holds the lot alone: dumps with Sims on
-//! screen show them, and the porch bench two of them sat on, in the
-//! colour buffer only
-//! (`20261115-people-are-drawn-over-finished-lot-against-depth.md`). So
-//! the sprite pick unprojects the depth `sims_render::draw_lot` left,
-//! before the people and the objects that hold one were drawn
-//! ([`Depth::unproject`]). *(code)* The pick (from the mouse handler,
-//! 0x48c924) locks the depth of the view's working buffer
-//! (`[[view+0x70]+0x5c]`, 0x4a97c3), which each frame takes the lot from
-//! the lot-only cache (`[view+0x74]`, 0x4b0388) and then has the people,
-//! the plumb bob and the moving sprites drawn into it; nothing copies the
-//! lot alone back after the frame. Whether the 3D people write that depth
-//! (the dumps above say not; the plumb bob's own pick note, 0x4a973a,
-//! says the mesh draw changes it) is not settled statically: reading
-//! both buffers at 0x4a97c3 with a Sim under the pointer would. Each tile of a multi-tile object is its
-//! own object and is picked as itself, not as its group's lead: that is
-//! the object the pie menu is listed on, and the simulation sends the
-//! interactions of a tile on to the tile that takes them, as the
-//! original does (`crate::menu::target`, 0x435286).
+//! The pick (from the mouse handler, 0x48c924) locks the depth of the
+//! view's working buffer (`[[view+0x70]+0x5c]`, 0x4a97c3). Each frame
+//! takes the lot from the lot-only cache (`[view+0x74]`, 0x4b0388), then
+//! has the people, the plumb bob and the moving 2D sprites drawn into it
+//! (0x4a8de6 for the whole view, 0x4b3489 for its dirty rectangles, both
+//! through 0x4aa1d7); nothing copies the lot alone back after the frame.
+//! The 3D people do not write that depth: dumps with Sims on screen show
+//! them, and the porch bench two of them sat on, in the colour buffer
+//! only (`20261115-people-are-drawn-over-finished-lot-against-depth.md`),
+//! and they are noted as they draw instead (step 1). The moving 2D
+//! sprites do write it where they win the depth test. So the sprite pick
+//! unprojects the lot's depth ([`Depth::unproject`]) with the moving
+//! sprites' depth over it ([`MovingDepth`]): a wall phone drawn in the
+//! moving pass while it rings is picked as itself, not as the deeper
+//! object the lot shows behind it.
+//!
+//! Each tile of a multi-tile object is its own object and is picked as
+//! itself, not as its group's lead: that is the object the pie menu is
+//! listed on, and the simulation sends the interactions of a tile on to
+//! the tile that takes them, as the original does (`crate::menu::target`, 0x435286).
 
 use sims_people::lot::{LEVEL_OFFSET, NEAR_PIXELS_PER_UNIT};
 use sims_render::depth::{Depth, EMPTY};
@@ -63,8 +65,127 @@ pub fn at(
     point: [i32; 2],
     is_bob: impl Fn(u16) -> bool,
 ) -> Option<u16> {
+    at_over(
+        lot,
+        camera,
+        canvas,
+        lot_depth,
+        &MovingDepth::default(),
+        people,
+        point,
+        is_bob,
+    )
+}
+
+/// [`at`] on the working buffer's depth as `0x4a97c3` locks it: `lot_depth`
+/// with `moving`, the depth the moving 2D sprites left over it, on top.
+#[allow(clippy::too_many_arguments)]
+pub fn at_over(
+    lot: &Lot,
+    camera: &Camera,
+    canvas: &Canvas,
+    lot_depth: &[u16],
+    moving: &MovingDepth,
+    people: &Ids,
+    point: [i32; 2],
+    is_bob: impl Fn(u16) -> bool,
+) -> Option<u16> {
     noted(lot.world(), camera, people, point, is_bob)
-        .or_else(|| sprite(lot, camera, canvas, lot_depth, point))
+        .or_else(|| sprite(lot, camera, canvas, lot_depth, moving, point))
+}
+
+/// The depth the moving 2D sprite pass (`0x4aa1d7`) left in the view's
+/// working buffer, kept only over the rectangles it drew in.
+///
+/// The pick reads the working buffer's depth (`[[view+0x70]+0x5c]`,
+/// locked at `0x4a97c3`). Each frame takes the lot from the lot-only
+/// cache, then the moving sprites (objects marked moving, what people
+/// hold, the objects that hold a person, headlines) draw into it,
+/// writing depth where they win the depth test. The 3D people and plumb
+/// bobs do not write it; they are noted as they draw instead
+/// ([`noted`]). So a wall phone that rings, and is drawn in the moving
+/// pass for it, is picked where it is drawn, not as the deeper object
+/// behind it.
+///
+/// Here the people do write the canvas's depth, so the working buffer's
+/// is tracked apart through the moving pass, in the censor's shadow depth
+/// buffer ([`Canvas::begin_censor_depth_tracking`]): the lot's, which only
+/// the depth-writing 2D sprites update. It is copied over the moving
+/// pass's rectangles alone: elsewhere it is the lot's, which the pick
+/// reads from the lot cache. A frame whose moving pass writes no depth
+/// tracks and keeps nothing.
+#[derive(Debug, Clone, Default)]
+pub struct MovingDepth {
+    width: usize,
+    /// Each rectangle `[x0, y0, x1, y1)` (clamped to the canvas) and where
+    /// its rows start in `depth`.
+    patches: Vec<([usize; 4], usize)>,
+    depth: Vec<u16>,
+}
+
+impl MovingDepth {
+    /// Forgets every rectangle.
+    pub fn clear(&mut self) {
+        self.width = 0;
+        self.patches.clear();
+        self.depth.clear();
+    }
+
+    /// Copies `depth`, a `width` × `height` depth buffer, over `rects`
+    /// (`[x0, y0, x1, y1)`, clamped to it), replacing what was kept.
+    pub fn capture(
+        &mut self,
+        width: usize,
+        height: usize,
+        depth: &[u16],
+        rects: impl IntoIterator<Item = [i32; 4]>,
+    ) {
+        self.clear();
+        self.width = width;
+        let clamp = |v: i32, max: usize| usize::try_from(v.max(0)).unwrap_or(0).min(max);
+        for [x0, y0, x1, y1] in rects {
+            let (x0, x1) = (clamp(x0, width), clamp(x1, width));
+            let (y0, y1) = (clamp(y0, height), clamp(y1, height));
+            if x0 >= x1 || y0 >= y1 {
+                continue;
+            }
+            let start = self.depth.len();
+            for y in y0..y1 {
+                let row = y * width;
+                match depth.get(row + x0..row + x1) {
+                    Some(depth) => self.depth.extend_from_slice(depth),
+                    None => {
+                        self.depth.truncate(start);
+                        break;
+                    }
+                }
+            }
+            if self.depth.len() == start + (x1 - x0) * (y1 - y0) {
+                self.patches.push(([x0, y0, x1, y1], start));
+            }
+        }
+    }
+
+    /// The depth kept at pixel `(x, y)` of a canvas `width` wide, if one of
+    /// the rectangles holds it.
+    pub fn get(&self, width: usize, x: usize, y: usize) -> Option<u16> {
+        if width != self.width {
+            return None;
+        }
+        self.patches
+            .iter()
+            .find(|([x0, y0, x1, y1], _)| (*x0..*x1).contains(&x) && (*y0..*y1).contains(&y))
+            .and_then(|([x0, y0, x1, _], start)| {
+                self.depth
+                    .get(start + (y - y0) * (x1 - x0) + (x - x0))
+                    .copied()
+            })
+    }
+
+    /// How many pixels' depth is kept.
+    pub fn stored_pixels(&self) -> usize {
+        self.depth.len()
+    }
 }
 
 /// The person or plumb bob drawn at `point`, by `people`, a frame's IDs
@@ -105,12 +226,14 @@ fn sprite(
     camera: &Camera,
     canvas: &Canvas,
     lot_depth: &[u16],
+    moving: &MovingDepth,
     point: [i32; 2],
 ) -> Option<u16> {
     let [x, y] = point;
     let column = usize::try_from(x).ok().filter(|&x| x < canvas.width)?;
     let row = usize::try_from(y).ok().filter(|&y| y < canvas.height)?;
-    let depth = i32::from(*lot_depth.get(row * canvas.width + column)?);
+    let under = *lot_depth.get(row * canvas.width + column)?;
+    let depth = i32::from(moving.get(canvas.width, column, row).unwrap_or(under));
     let world = lot.world();
     let origin_x = camera.origin[0].saturating_add(ORIGIN_COLUMN);
     let projected = [x.saturating_sub(ORIGIN_COLUMN), y];

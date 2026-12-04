@@ -286,8 +286,45 @@ impl Game {
     /// the one asked for (`0x4ce588`), when the time owed carries on. A
     /// lot that cannot take it keeps its speed, and the note across the
     /// top says why.
+    ///
+    /// First the button's sound plays ([`pace::speed_sound`]): from the
+    /// pause while the panel is paused, else from the game's speed
+    /// (`0x53a5f8..0x53a615`, `0x53a67b..0x53a698`,
+    /// `0x53a6f6..0x53a713`). The ultra button then plays from the game's
+    /// speed again, paused or not (`0x53a734..0x53a748`), before the speed
+    /// is set. Both are kept before the pause boundary this makes, as the
+    /// original plays them before its next update sends the unpause.
     pub fn set_speed(&mut self, speed: Speed) {
+        let level = pace::level(speed);
+        let current = self.lot.world().speed();
+        let from = if self.panel_paused() { 0 } else { current };
+        self.play_speed_sound(from, level);
+        if speed == Speed::Ultra {
+            self.play_speed_sound(current, level);
+        }
         let _ = self.try_set_speed(speed);
+    }
+
+    /// Whether the panel counts the game as paused (`0x4939c0`, the
+    /// panel's `+0x40`): global 17 in single-player, and in co-op the
+    /// explicit pause this player expects once the commands sent commit,
+    /// which is what its pause button and speed buttons go by.
+    fn panel_paused(&self) -> bool {
+        if self.coop.is_active() {
+            self.coop.expected_explicit_pause()
+        } else {
+            self.paused()
+        }
+    }
+
+    /// Plays the speed buttons' sound from `from` to `to`, if any
+    /// ([`pace::speed_sound`]), as the interface plays it (`0x57a54c`
+    /// with the object −4).
+    fn play_speed_sound(&mut self, from: i16, to: i16) {
+        if let Some(name) = pace::speed_sound(from, to) {
+            self.hud.play(name);
+            self.flush_hud_sounds();
+        }
     }
 
     pub(super) fn try_set_speed(&mut self, speed: Speed) -> Result<(), String> {
@@ -376,11 +413,20 @@ impl Game {
     }
 
     /// Pauses the game, or runs it again, as the panel's pause button
-    /// does. A paused lot goes on ticking, with its clock standing
+    /// does, after playing its sound ([`pace::speed_sound`]: from the game's
+    /// speed to the pause, or back). A paused lot goes on ticking, with its clock standing
     /// ([`Lot::pause`]). When Live Mode pauses in single-player, refreshes
     /// every visible person's animator at the lot's tick count
     /// (`0x4cee4f` -> `0x4cee7f` -> `0x4b1bda` -> `0x58da12(0)`).
     pub fn toggle_pause(&mut self) {
+        // 0x53a573..0x53a5a2: the sound plays first, from the pause to the
+        // game's speed or from it to the pause.
+        let speed = self.lot.world().speed();
+        if self.panel_paused() {
+            self.play_speed_sound(0, speed);
+        } else {
+            self.play_speed_sound(speed, 0);
+        }
         if self.coop.is_active() {
             let next_paused = !self.coop.expected_explicit_pause();
             if let Err(e) = self.coop.submit_command(NetCommand::SetPaused {
@@ -443,7 +489,14 @@ impl Game {
             if paused && live {
                 refreshed = self.refresh_visible_people_for_view();
             }
-            self.mark_audio_pause_boundary();
+            // 0x4ce5a5: the update sends the pause or unpause to the sound
+            // (kind 21 or 22) only in Live Mode (`[+8] == 2`, not Camera
+            // Mode's 4). Elsewhere the sound is already paused for the
+            // mode, and a second pause would hold a speed sound the button
+            // just started.
+            if live && !self.hud.camera_strip_open() {
+                self.mark_audio_pause_boundary();
+            }
         }
         if self.hud.sync_clock_blink(self.lot.world(), self.clock_us) {
             self.blink_dirty = true;
