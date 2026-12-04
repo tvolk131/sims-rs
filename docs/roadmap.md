@@ -8798,8 +8798,368 @@ through their public interfaces only; the simulation never depends on it.
   - **The legacy mining audit** (`docs/legacy-mining-audit.md`) is
     refreshed for #733, #735, #736, #738, #739, #740 and #742, with each
     partial remainder kept.
+- **Done (Batch 59 — Built-in Materials and the Skinning Order, Balloon Hover and Dismiss-Box Right Presses, Build-Tool Classes and Pointer Bits, the Object Cache Key, Dialog Faces and Empty Preview Zooms, the Go Here Marker and the Sting, Relationship Strips and the Smooth-Zoom Design, `sims-app`'s Last Verdicts, the Interface Sound Audit, and `.antics` v2.26–v2.27, #743, #745–#755):**
+  - **`sims-people`: built-in materials carry their ambient and draw white
+    on people; bone wiggle is inert; the skinning order is pinned (#743,
+    `fcf789f03`,
+    `docs/decisions/20261203-sims-people-materials-wiggle-and-skinning.md`):**
+    - **Materials (`0x5d41db`):** new `Material` (`Material::WHITE`,
+      `diffuse_rgba`) and `builtin_material` carry the whole 0x50-byte
+      record of the 15 case-sensitive names: diffuse, ambient, zero
+      specular and emissive, power 5. Twelve names set the ambient equal
+      to the diffuse; three do not (`0x6d6454`, `0x6d644c`, `0x6d6444`).
+      `builtin_material_rgba` keeps its signature and values. The
+      person-model build `0x58a178` ends (`0x58d75e..0x58d776`) in
+      `0x5a1a8f`, which, untinted, resets every mesh material to diffuse
+      and ambient 1 (`0x5a1abb..0x5a1bdb`), so a built-in colour never
+      reaches a person's pixels. `Body::load_lenient` now draws a built-in
+      material white, which shows only on the `0x5d1486` missing-bitmap
+      fallback (it drew its diffuse before; that colour part of
+      `20261130-people-render-world-person-outfits` is superseded). The
+      install's meshes name one built-in material (`0x6d6468`), white
+      either way.
+    - **Bone wiggle (`0x595d9c`, `0x595de8`):** each bone's noise object
+      draws 32 CRT `rand` values (48 when its scale is not 1), which
+      `sims-vm`'s `Draws::skeleton` already models; nothing poses, skins
+      or draws with the noise. Nothing to port; `rig.rs` documents it.
+    - **Skinning order (`0x599bf2` → `0x59a020`, `0x59a4e9`):** every
+      vertex is transformed, then each blend in list order (`w ≤ 0`
+      skips, `w ≥ 0x8000` copies, otherwise
+      `((32768 − w)·a + w·b)·(1/32768)` and a normalize). The port's
+      order is 1.91's for every mesh its readers accept.
+    - Tests: `the_builtin_materials_are_the_originals_table`,
+      `a_bones_wiggle_moves_nothing`, `blends_mix_the_transformed_vertices`,
+      `the_end_weights_keep_or_replace` and
+      `an_interior_blend_stays_near_the_originals_arithmetic` (the port's
+      lerp within `4·ε·max(|a|, |b|)` of a single-precision oracle). The
+      ratchet is unchanged. 1.91's exact blend at single precision was
+      tried and failed four scenes (two on the frame hash, two lower
+      people shares: 99.57% → 99.43% and 83.98% → 83.96%), so the port
+      keeps its lerp.
+    - Closes the ambient #670 deferred, the legacy audit's `sims-sim`
+      item 18 and `sims-content` item 4, and the skinning-order test of
+      `sims-render` item 5(c). Residuals: the blend arithmetic and the
+      3,310 non-unit install normals (1.91 keeps them, the port
+      normalizes); `0x58a178`'s two early exits (bit 8, `0x58a1e7`, and
+      "nothing changed", `0x58a333`), which skip the reset to white; and
+      the strict loader `Body::load` (previews, people viewer), which
+      still reads a built-in name as a bitmap file.
+  - **A help balloon is the lot's for the pointer; catalogs and dialogs
+    take right presses as 1.91's windows do (#745, `ee5a36e37`,
+    `docs/decisions/20261203-ui-balloon-hover-and-catalog-right-press.md`):**
+    - The RTTI names of four vtables are recorded (`0x66bc84`
+      `cWinLivePopup`, `0x66ad44` `cWinCPanel`, `0x66c618` `cWinPeople`,
+      `0x66a334` `cWinCamPanel`).
+    - **Balloons:** every pointer slot of the balloon is the base
+      window's, which hands the event to its parent, the lot view
+      (`+0xfc` `0x5dd948` → `0x4d2044`). `hud::covers` and `Hud::covers`
+      no longer count a balloon; `hud::press_covers` and `Hud::takes_press`
+      are removed. So a move, press or left release over a balloon above
+      the lot is the lot's (hover, the Buy cursor, Build hover, the
+      cutaway), and a button under a balloon is hovered.
+    - **Right presses:** the Buy and Build catalogs, Options and the
+      dispose popup climb to `cWinCPanel`'s `0x525be1` (taken), the popup
+      cards are mouse-transparent, and a modal (DoModal `0x5dab4b`, parent
+      the root) lets nothing reach the lot: all verified, no change. A
+      non-modal dialog (`0x4f6c0e`, on the lot view) differs: its dismiss
+      box (`cTSWinBtn`, `0x5e4bd6`) takes the right press, posting a
+      `0x1b` its listener ignores, so `Hud::right_press` returns
+      `Command::Refused { error: false }` there (no drag, no timer
+      change); the rest of the dialog still drags.
+    - **`sims-viewer`:** its left press routes through a testable
+      `Hud::left_press` (`LeftPress::Panel` or `LeftPress::Lot`); a press
+      on a balloon over the lot is the lot's and shuts it.
+    - Tests: `a_balloon_takes_no_press_and_the_panel_takes_right_presses`,
+      `a_press_on_a_help_balloon_reaches_the_lot`,
+      `a_non_modal_dialogs_dismiss_box_takes_a_right_press_and_the_rest_of_it_is_the_lots`,
+      `host_right_press_on_the_catalogs_and_a_dismiss_box_starts_no_drag`
+      and `a_balloon_over_the_lot_is_the_lots_and_a_dialog_takes_every_press`.
+      The ratchet is byte-identical; FORMAT 18, PROTOCOL 12.
+    - Closes #741's balloon hover, dialog and catalog `+0xe8` and
+      `sims-viewer` residuals. Residuals: a dialog shown between draws
+      (laid out at its first draw, but for a non-modal dialog replacing
+      one on screen; #749 then took the one under a closed modal); a
+      disabled button's `0x1b` (the port's portraits and dismiss box are
+      always enabled, as 1.91 leaves them); and the lot view's one-event
+      tool and controller reset on entering a balloon.
+  - **`.antics` v2.26: gated-lint cleanup, saved `self` through a
+    numbered alias, `SLOT` versions 0–3 (#746, `0b22d43d4`,
+    `docs/decisions/20261203-antics-v2-26-lint-cleanup-and-slot-v0-3.md`):**
+    - The lifter spells the raw `local[N]` blocks `manual_raw_has_builtin`
+      proves through the lint's new `LintMode::RawLocalBlocks`
+      (`raw_local_blocks`, up to `POLISH_RAW_LOCAL_PASSES` = 8 passes),
+      and names each BCON entry nothing reads `_eN`
+      (`unread_bcon_entries`). `unused_decl` no longer judges the BCON
+      entries of an object linked to a semi-global library, itself or
+      through a template, nor of one built from another module's
+      template: 8 semi-global libraries read their objects' private
+      tables (4096 to 4098) by number.
+    - The compiler's saved-`self` fact is cleared by every write of its
+      frame word under any spelling (`local[N]`, `&mut` builders, raw
+      blocks by their parsed `.air`), and a fact set inside a nested body
+      ends with its statement.
+    - `lift_slot` and `encode_slot` take `SLOT` versions 0 to 3;
+      `SlotChunk::dropped` keeps version 2's extra word.
+    - v53 relift (1,191 objects): verdicts unchanged (behavioral 1153 /
+      6393 / 18659 / 1, strict 4807 / 2739 / 18659 / 1, 0 different); raw
+      blocks 2687 → 2671 and 13190 → 12896; gated findings 868 → 8 and
+      969 → 7; `_eN` entries 833 and 693. The open pack builds 65/65 files
+      SHA-identical; `test` 156 passed.
+    - Closes #737's saved-`self` alias gap and #732's lift residual.
+      Later (taken by #752): the four small gated rules, and global trees
+      reading tables by number.
+  - **`sims-vm` classifies what the object tool holds as 1.91 does; the
+    Hand Tool's pointer bits are pinned (#747, `d79ed1af1`,
+    `docs/decisions/20261203-sims-vm-build-classification-and-hover-flags.md`):**
+    - New `buy/tool.rs`: `ToolClass` (`armed`, `with_word_96`,
+      `picked_up`, `sell_refund`), `CatalogSource` and `PointerBits`.
+      `Interpreter::arm_class`, `pick_up_class`, `build_list_of` and
+      `buy_start_from` (with `Lot::buy_start_from`) are new; `buy_start`
+      calls them with `CatalogSource::Buy`, so every caller and the co-op
+      wire behave as before.
+    - **Arming (`0x4878f3`):** a build-list object (lists filled once by
+      `0x485870`: room word 0, build type 1 to 7) takes mode `3 + list`
+      and always repeats (`+0x76`, read at `0x486806..0x48684c`); a Buy
+      catalog row takes mode 2 and repeats only by word 96 outside the
+      tutorial. Pickup (`0x487ae6`) gives the classes `sell_refund_mode`
+      already had. The master rule (`0x43ae0a`) was already ported.
+    - **Pointer bits (`0x486d95`, `0x4320da`):** bit 0 is the pointed
+      light; bit 4 marks the wall object of the door/window drag, which
+      runs with Control held (`0x485a43`) in modes 3 and 4.
+    - Tests (`tool_classes`): arming, word 96, pickup, all 32 pointer-bit
+      values, and classification by synthetic definitions' lists.
+    - Closes the legacy audit's `sims-sim` items 14 and 15 as far as
+      `sims-vm` goes. Residuals: `0x487241`'s door and window screen
+      offsets (the interface's held-object drawing); the door/window drag
+      (`+0x79`) and its bit 4; an index past every list (unreachable by
+      GUID; `0x487ab6` bounds by length only); and a GUID registered more
+      than once.
+  - **`sims-content`: the object cache keys files by name; a clip read
+    twice keeps its first; clip paths split at `;` (#748, `4b3460f9c`,
+    `docs/decisions/20261203-sims-content-resource-key-and-anim-clips.md`):**
+    - **Cache key (`0x411b1b` → `0x41211a`):** the name after the last
+      separator, 31 bytes (`0x46f748`), in the code page's bytes,
+      compared A–Z case-insensitively (`0x46f874`). A second file whose
+      key is held adds nothing; a file that registers nothing is not held;
+      `a.b.iff` and `.iff` register nothing (`0x46aff9`); a semi-global
+      link is the held file of key `GameData/Global/<name>` (`0x43bc68`);
+      `Global.iff` is held for the run (`0x43b59f`).
+    - **Clips:** download folders split at `;` (`0x5835ed`, `0x5c2f41`);
+      a clip defined twice in one file, or twice at equal rank across
+      files, keeps the one read first (`0x59ed2c`), in registry read
+      order; of two `.bcf` files of one name, the first folder's is read
+      (`0x5c11d6`).
+    - Install scan: 1,197 IFF files share no key; 5,289 definitions; all
+      22 semi-global links unchanged; 7,950 clips, none tied at equal
+      rank. Test: `the_installed_files_each_open_as_themselves`. The
+      ratchet is byte-identical.
+    - Closes the legacy audit's `sims-sim` item 16 and #739's clip-path
+      and one-rank residuals. Residuals: `import_wardrobe`'s download
+      providers ignore the cache; the port scans `GameData/Global` for
+      definitions; `0x43ba52`'s OBJD `+0x20` filter; `<name>.iff.iff`;
+      a folder on both library lists; equal-rank ties in the index pass
+      and among samples; `Assets` does not split at `;`; and `sims-vm`'s
+      `splice_character_catalog` bypasses the cache.
+  - **`sims-game`: Build Mode arms build-list objects from their list;
+    the hover's bit 4 is Control's; a dialog under a closed modal is hit
+    at once (#749, `4cd62f9ab`,
+    `docs/decisions/20261203-sims-game-build-repeat-hover-key-and-modal-reopen.md`):**
+    - `Game::catalog_source` (Build in Build Mode, else Buy) feeds
+      `Lot::buy_start_from` at `hover_buy` and `commit_buy`'s re-arm, so
+      a build-list object chosen in Build Mode repeats after placement;
+      chosen from the Buy catalog it does not.
+    - `Game::pointed`'s doc names Control (`0x485a43`), not Shift, for
+      bit 4, and says the mark lands on the wall object; no hover code
+      changes.
+    - `Hud::reshow_covered_message` lays a non-modal dialog uncovered by
+      a closing UI modal out at once at `dialog_view_size` (now recorded
+      by the HUD's own modals too); a new dialog not laid out at once
+      drops the old layout, so a modal takes no press before it is drawn.
+    - Tests:
+      `a_build_list_object_repeats_after_placement_from_build_mode_but_not_from_buy_mode`
+      (a clean-room build-list definition staged into the open pack
+      through the new `Game::open_staged_open_pack`),
+      `modifier_keys_do_not_change_the_buy_tools_pointed_object`,
+      `a_non_modal_dialog_under_a_closed_modal_is_hit_before_the_next_draw`
+      and
+      `a_modal_dialog_replacing_a_laid_out_non_modal_one_takes_no_press_before_it_is_drawn`.
+      The ratchet is byte-identical.
+    - Closes #747's Build Mode and hover-doc caller hooks and #745's
+      "dialog shown between draws" for that case. Residuals: co-op
+      build-list arming (needs the source on the wire, a `PROTOCOL_VERSION`
+      bump); the dialog keys before the first draw; and the door/window
+      drag.
+  - **`sims-ui`: a person's dialog icon is its face or nothing; an empty
+    preview zoom is taken (#750, `55fb1af68`,
+    `docs/decisions/20261203-sims-ui-preview-zoom-and-dialog-icon-residuals.md`):**
+    - **Person icons (`0x436399..0x436403`):** a person type (`0x4575d2`)
+      takes its face from the interface's person table (`0x4e9753`,
+      `0x4e92a8`) at 45×45, or no icon; it never reaches the object
+      picture. `in_portrait_table` lists every registered type-2
+      definition; `resolve_person_portrait` reads `Faces`, then `BMP_`
+      2002 only (2001 and 2000 dropped; no install person needs them).
+      Icon mode 2 takes the same path.
+    - **Preview zoom (`0x4384c8`):** a forced zoom outside `1..=3` finds no
+      view (`0x407847`) and draws nothing, as before, now tested. In the
+      auto fit an empty zoom keeps `0x4387a1`'s wrapping rectangle, so any
+      slot of at least 7×7 takes it and draws nothing:
+      `thumbnail::Rendered` (`Picture`, `Empty`, `Oversized`) is public,
+      the dialog picture shows its navy fill alone, and the sell popup
+      falls back to the catalog icon only when no preview was read
+      (`Thumbnails::has_balloon_pictures`).
+    - The `rel` icon (`0x4e94a4` → `0x4e8c5d`) is recorded as the
+      boundary: it needs the people renderer.
+    - Tests:
+      `a_persons_dialog_icon_is_its_portrait_or_none_never_a_picture`,
+      `a_forced_zoom_outside_one_to_three_draws_nothing`,
+      `an_empty_zoom_fits_and_leaves_the_slot_blank`,
+      `a_zoom_with_no_view_or_no_sprites_draws_nothing`,
+      `a_read_preview_keeps_an_empty_near_zoom_so_the_slot_stays_blank`
+      and
+      `a_sell_popups_empty_preview_stays_blank_and_only_no_preview_falls_back`.
+      The ratchet is byte-identical.
+    - Closes #674's person-fallback and empty-near-view residuals, and
+      with them the legacy audit's `sims-render` items 3 and 4.
+      Residuals: rendered faces for a person with no `BMP_` 2002 (4 of 426
+      install persons) or `rel` subject with no 2003 (8 of 426); the sell
+      popup's graphic (`0x50cd37` uses the dialog preview; `sims-game`
+      fills only graphic 0); the exact linked definition; a view with an
+      odd zoom field; a made character's own file.
+  - **`sims-vm`: the floor's Go Here marker, and person word 1's middle
+    kind plays its sound (#751, `941892a52`,
+    `docs/decisions/20261203-sims-vm-go-here-and-floating-text-audit.md`):**
+    - **Go Here (`0x48cbec`):** new `go_here.rs`:
+      `Interpreter::place_floor_marker` (with `Lot::place_floor_marker`
+      and `FloorClick`) makes marker type `0x7c4` (`FLOOR_MARKER`),
+      searches as the selected person (`0x4347f0`, start room only,
+      occupied and `0x20` tiles allowed, else the tile's middle), refuses
+      on house 99's grass below 10 (read with the view's rotation applied
+      twice, a kept 1.91 quirk), runs the place test and puts it.
+      `remove_floor_marker` removes only an object of type `0x7c4`; both
+      wrappers add the removal to `Lot::take_removed` and return its
+      sounds. After the listing: an empty one or a menu closed with no
+      pick removes the marker; a pick keeps it; a press outside the menu
+      leaves it on the lot (a kept quirk).
+    - **Floating text (`0x4a69aa`):** person word 1 from −20000 up to
+      −10000 no longer fails the tick: it plays the sting sound for the
+      person (`0x4a6a30..0x4a6a5b`) and emits `UiEffectEvent::Overhead`.
+    - Tests: `tests/interpreter/go_here.rs` (9 tests) and
+      `person_word_1_plays_the_sting_for_its_middle_kind` (all seven value
+      classes). Strict pins unchanged.
+    - Closes the legacy audit's `sims-sim` items 4 and 9 and the
+      `sims-vm` side of `sims-content` item 8. Caller hooks left open:
+      the `sims-game` live-mode press (turn the point, place, list, and
+      remove or keep the marker; recordings and co-op need a new protocol
+      message); and `sims-ui`'s `Overhead::of`, which returns None from
+      −20000 to −10001 and needs the third style (`−10000 − v`, ink
+      `(0xff, 0xcb, 0x17)` on black). Residuals: the scenario pins listing
+      the floor marker as unported (`scenario3.rs:235`,
+      `scenario3b.rs:207`, `:223`) wait for that hook; the debug menus.
+  - **`.antics` v2.27: zero machine-applicable lint fixes in the lift
+    (#752, `2afec14e4`,
+    `docs/decisions/20261203-antics-v2-27-zero-dry-run-fixes.md`):**
+    `final_gated_fixes`, a last byte-verified sweep after `final_else_ifs`
+    (budget `POLISH_FINAL_GATED_BUILDS`), applies
+    `collapsible_guard_chain` and `prefer_if_let` through the new
+    `LintMode::LateGated`, `separate_let_init` (marked applicable for this
+    step only, since the build checks it), and re-runs `match_spellings`
+    on the formatted text for `collapsible_if_chain`. v54 relift: gated
+    findings 8 → 0 and 7 → 0, dry-run fixes 6 → 0 and 5 → 0, 5 files per
+    mode changed, verdicts identical; the open pack is SHA-identical to
+    v53. `v2_27_pack_bcon_by_number.rs` pins that an `extern mod` module
+    or a raw `bcon[N]` read in the lint set quiets `unused_decl` on every
+    object. Later: raw numeric calls to a pack's custom global library
+    (121 behavioral and 501 strict v54 files make raw global calls; 22
+    hold `_eN` entries), and lint sets across invocations.
+  - **`sims-people`: skinning runs at single precision; relationship faces
+    built at run time; the smooth-zoom and high-DPI design (#753,
+    `e6ca53dde`,
+    `docs/decisions/20261203-sims-people-rel-portrait-fpu-and-render-zoom.md`):**
+    - **FPU word:** no `fldcw` sits in the skinning code; the transform's
+      x87 kernels load single precision under their own word
+      (`0x665000`, `0x665020`), and the game installs
+      `((old & 0xfcff) | 0x3f) & 0xf3ff` (`0x4fad5c`, inline at
+      `0x4eedc7..0x4eedf5`), `0x007f` from the Windows default, and keeps
+      it. Skinning is plain `f32`; the legacy `0x037f` default is not what
+      1.91 runs. `the_originals_blend_formula_is_plain_f32_at_single_precision`
+      pins the word arithmetic and 567 sampled inputs. This supersedes
+      #743's guess; the blend gap points at `0x5a8260`'s kernels or the
+      steps after skinning.
+    - **Relationship strips (`0x4e94a4`, `0x4e8c5d` flag 8,
+      `0x4e7448`):** new `lot/portrait.rs`:
+      `People::render_relationship_strip(world, guid)` draws the 200×40
+      five-face strip from the first person of the type in registry order
+      (`relationship_sitter`, `0x4e9608`), or off the lot from the type's
+      default outfit (standing in for `0x4e9652`'s temporary person);
+      `REL_ICON_FACE` is frame 2. The install test matches the saved
+      `BMP_` 2003 strips of the fixture's three types to at most 1 pixel
+      in 8,000.
+    - **Smooth zoom and high-DPI (design only):** the legacy renderer's
+      camera, `sprite_zoom` thresholds (0.375, 0.75), sprites, floors,
+      walls and GPU composition are written down. Decision: the
+      simulation and the exact canvas keep the three authored zooms; a
+      client scale `s` picks the authored zoom by those thresholds and
+      presents the canvas scaled by `f = s / native`; the interface and
+      lot become two canvases (interface by `dpi`, lot by `f · dpi`);
+      integer factors stay nearest-neighbour; lot canvases over 4096 are
+      tiled; picking inverts both maps; nothing is shared or saved.
+    - Closes the legacy audit's `sims-content` item 11 and `sims-render`
+      item 2, and advances `sims-vm` item 3. Residuals: the blend
+      arithmetic; the relationship-icon hook in `sims-game` (slot-2 dirty
+      event, the order slot → file → build, `sims-vm`'s temporary person
+      and its random draws, the `BMP_` 2003 file write, 5-5-5 displays);
+      smooth zoom is not built.
+  - **`sims-app`'s last PORT verdicts are superseded; the tutorial marker
+    and the dialog timer are closed; the anchored dialog's anchor is
+    specified (#754, `c5ef45829`,
+    `docs/decisions/20261203-sims-app-port-verdicts-tutorial-marker-and-anchored-dialogs.md`;
+    docs only):**
+    - `owned_worker.rs` (superseded by `Game::advance`, `LotCache` and
+      `autosave_worker`) and `bin/inspector.rs` (by `sims-cli`,
+      `sims-antics` and the viewers) become SUPERSEDED in
+      `docs/salvage-audit.md`, whose App section has no PORT verdict left.
+    - The tutorial marker (#516, `0x5de13f`) is re-read piece by piece:
+      position, hide, animation store, step and targets match. Two
+      residuals: the cell is a whole 167 ms (`0x5e9aef`), not 166.667, so
+      `FRAME_US` should be `167_000`; and a visible marker moved to
+      another control keeps its cell and timer (`0x5e9a83`), where
+      `Game::place_tutorial_marker` restarts it.
+    - The 40 s timer (`0x436c89`, 40000 ms; guard `0x436c76..0x436c84`)
+      is re-verified against the port of #504 (the ADR cites #510).
+    - The anchored dialog: its anchor is the tutorial icon's remembered
+      rect (`0x4ff7fa`; set on close and on answer, reset by `0x4ffd1d`)
+      or its window rect; mode 1 (`0x523d3e..0x523ee2`) places the dialog
+      by the anchor's corner in the quarter of the root it overlaps most.
+      At 800×600 that is x = 799 − w, y = 1, where the port puts 800 − w,
+      0. The record specifies the `sims-ui` layout input and the
+      `sims-game` anchor state.
+    - Closes the legacy audit's `sims-app` items 1, 2 and 5, and
+      `sims-content` item 10. Residuals: the 167 ms cell, the kept phase,
+      and the anchor rect with its 1 px placement.
+  - **Interface sounds: a 1.91 cross-reference audit of `PlaySoundEvent`
+    (#755, `17a3cf854`,
+    `docs/decisions/20261203-ui-sound-events-191-xref-audit.md`; docs
+    only):** all 145 direct calls of `0x57a54c` and its wrappers (the
+    button player `0x5e4855`, the speed table `0x53b7ea`, five 400 ms
+    limited helpers `0x492a72..0x492b36`, the text fields) are resolved.
+    `cTSWinBtn` (`0x5e3844`) defaults to mask 9: an enabled button
+    clicks on press and a disabled one errors; the control panel's speed,
+    pause and help buttons have mask 0. Result: 22 triggers wired and
+    verified; 19 missing (L1–L7, B1–B3, O1–O2, N1–N7, among them the speed
+    table, the queued and pie sounds, the panel buttons' generic click,
+    the catalog popup, terrain tools, text fields and the neighborhood
+    screens); 5 mismatched (X1–X4, and M7, the missing 400 ms limit). Every
+    missing name resolves in the install's sound table, so each fix is a
+    trigger only. Six suggested batches for Track B follow.
+  - **The legacy mining audit** (`docs/legacy-mining-audit.md`) is
+    refreshed for #743 and #745–#755: `sims-render` has nothing left to
+    mine (deletion is left to its own PR); `sims-sim` items 14, 15, 16
+    and 18 are closed and 4 and 9 are done in `sims-vm` with their
+    callers open; `sims-content` items 4, 10 and 11 are closed and 8 is
+    done in `sims-vm`; `sims-vm` item 3 is advanced; `sims-app` items 1,
+    2 and 5 are closed. Each partial remainder is kept.
 - **Next (in flight, in order of player impact):**
-  - **Closed parity waves (Batches 46–58):**
+  - **Closed parity waves (Batches 46–59):**
     - **1.91 VM→UI parity audit:** **100% complete** across all 79 `cWin*` /
       `cTSWin*` RTTI window classes (#601–#617) and all 16 `cTSOptions`
       controls (#618).
@@ -8869,6 +9229,16 @@ through their public interfaces only; the simulation never depends on it.
       calendar (#736) and Buy Mode's refusal codes and record-2 indicators
       (#740) in `sims-vm`; `;` search paths (#739); the fresh lot's lawn
       (#742); and `.antics` v2.25 (#737): all landed.
+    - **Batch 59:** built-in materials, the wiggle and the skinning order
+      (#743) and single-precision skinning with relationship strips and
+      the smooth-zoom design (#753) in `sims-people`; balloon hover and
+      dismiss-box right presses (#745); build-tool classes and pointer
+      bits (#747) and their Build Mode caller (#749); the object cache key
+      and clip ties (#748); person dialog faces and empty preview zooms
+      (#750); the Go Here marker and the sting (#751); `sims-app`'s last
+      verdicts (#754); the interface sound audit (#755); and `.antics`
+      v2.26 (#746) and v2.27 (#752): all landed. `legacy/crates/sims-render`
+      has nothing left to mine.
   - **Active / queued waves:**
     - **Track 8 — `.antics` Milestone 4, purity pass** (landed, Batch 54,
       #671): the `direct_temp_access` and `raw_stack_obj` lints, the
@@ -8898,7 +9268,8 @@ through their public interfaces only; the simulation never depends on it.
       and Shift (#669), pinned the tree-ID and primitive-ID check closures
       (#638, #672), parsed `TTAB` versions 0–6 and marked the legacy
       audit's closed entries (#672), and verified the sprite pick bounds
-      (#670). Still open: queued and error sounds; the cancel-cross latch;
+      (#670). Still open: queued and error sounds (#755 specifies their
+      hooks, L2–L4, and the pie's own, L5); the cancel-cross latch;
       uncatalogued icons; Z and F11 with a pie open and the pie's held-key
       repeats (#727 found that an open pie takes every other key, and
       ported that); the visitor held-family P2 (needs `game +0x10`);
@@ -8922,7 +9293,7 @@ through their public interfaces only; the simulation never depends on it.
       the plan; multi-level portal groups' history cells; Buy Mode's
       per-tile test of non-portal groups; Redo of a record left off the
       lot; and mixed plans.
-    - **1.91 sweep residuals (Batches 56–58):** the `unverified` sweep
+    - **1.91 sweep residuals (Batches 56–59):** the `unverified` sweep
       itself is complete (#723), and so is the rustdoc sweep (#726), which
       CI now enforces (#729).
       - `sims-vm`:
@@ -8954,34 +9325,64 @@ through their public interfaces only; the simulation never depends on it.
           (1.91 samples word 85 every 10 ticks while object word 34 is 0,
           and keeps the last applied scale), and the head's measurement
           by the skin's scaled matrix (`0x5904d2` → `0x59638f`; word 42).
+        - #747: `0x487241`'s door and window offsets (the interface's
+          held-object drawing), the door/window drag (`+0x79`) and its
+          bit 4, an index past every list, and a GUID registered more than
+          once. #751: the scenario pins that list the floor marker as
+          unported (`scenario3.rs:235`, `scenario3b.rs:207`, `:223`) wait
+          for `sims-game`'s press hook; the debug menus.
       - `sims-formats`: version-0 and byte-swapped type tables, the
         refusals that need the catalog, and bone parents linked as they are
         added (#718). #732 reads `SLOT` versions 0 to 3; it keeps
         refusing non-finite geometry, versions past 10 and short chunks as
         documented boundaries. Still open: the parser's own defaults and
         stored units, and `Slot::proximity`'s "stored units" doc (#731).
-      - `sims-antics`: `lift_slot` and `encode_slot` stop at version 4, so
-        a `SLOT` of versions 0 to 3 parses but does not lift (#732).
+      - `sims-antics`: ~~`lift_slot` and `encode_slot` stop at version 4~~
+        (closed by #746, which lifts and encodes versions 0 to 3). Later
+        (#752): raw numeric calls to a pack's own global library, and lint
+        sets across invocations.
       - `sims-content` (#725): the parser's refusal of an ID with two
         stored GUIDs; `House::load`'s first `objt` against the import's
         `objt` #0; F7's other gaps. #739: `0x5c2f41`'s callers outside
         the crate, an empty avatar list, when the texture cache reads a
-        new entry, `Animations::load`'s missing `;` split and its refusal
-        of a clip defined twice at one rank, the two open branches of
-        `0x5c22f0`, a listed but unreadable numbered twin, the ID-only
-        path of `0x5c1f62`, and `Animations::load`'s dedup by file name,
-        which does not know numbered `.bcf` names.
+        new entry, the two open branches of `0x5c22f0`, a listed but
+        unreadable numbered twin, the ID-only path of `0x5c1f62`, and
+        `Animations::load`'s dedup by file name, which does not know
+        numbered `.bcf` names (#748 closed the `;` split and the one-rank
+        clip refusal). #748: `import_wardrobe`'s download providers
+        ignore the object cache; `GameData/Global` is scanned for
+        definitions; `0x43ba52`'s OBJD `+0x20` filter; `<name>.iff.iff`;
+        a folder on both library lists; equal-rank ties in the index pass
+        and among samples; `Assets` does not split at `;`; `sims-vm`'s
+        `splice_character_catalog` bypasses the cache.
       - `sims-ui`: the latched press of the personality rows and house
         labels, and language 0x13's list move at `0x519d6c` (#708);
         measuring the pet dialog at open (#716); `JobLayout::for_language`
         and the other language-dependent pieces, still US English (#721).
+        #750: rendered faces for a person with no `BMP_` 2002 or `rel`
+        subject with no 2003 (a host can put one into `Faces`), the sell
+        popup's graphic (`0x50cd37`), the exact linked definition, a view
+        with an odd zoom field, and a made character's own file. #751:
+        `Overhead::of`'s third style for −20000 to −10001.
       - `sims-game`: the ground point's tile search (`0x4a955d`, #707);
         `q s t v` and signal 0xe4's gate (#716); Z and F11 with a pie open
         (`0x40760d(0xd8, 0)`), the pie's held-key repeats, and signal 0xe4's
-        handlers checked only for a direct `UI_click` (#727). #741: hover
-        over a help balloon; right presses on dialogs (non-modal, or with
-        a modal up); the Buy and Build catalogs' own `+0xe8`; the enabled
-        check (`+0x168`); and `sims-viewer`'s `hud::on_balloon` exemption.
+        handlers checked only for a direct `UI_click` (#727). #741's
+        balloon hover, dialog and catalog right presses and `sims-viewer`
+        exemption are closed by #745 (the port's portraits and dismiss box
+        are always enabled, as 1.91 leaves them). #745/#749: the dialog
+        keys before the first draw, and the lot view's one-event reset on
+        entering a balloon. #749: co-op build-list arming (needs a
+        `PROTOCOL_VERSION` bump). #751: the Go Here press hook (and a
+        protocol message for recordings and co-op). #753: the
+        relationship-icon hook (slot-2 dirty event, slot → file → build,
+        `sims-vm`'s temporary person and its random draws, the `BMP_` 2003
+        file write, 5-5-5 displays). #754: the tutorial marker's 167 ms
+        cell and kept phase, and the anchored dialog's anchor rect and
+        1 px placement. #755: the interface sound batches (speed and
+        pause; generic button sounds; pie and queue; build and buy tools
+        with the 400 ms limit; text fields; neighborhood and
+        Create-a-Sim).
       - The ratchet (#705): the redraw-region history (log `[view+0x88]`
         with each capture and model the back buffer), the pointed object
         recorded with each capture, and recorded frames for the 08:16 and
@@ -8998,6 +9399,11 @@ through their public interfaces only; the simulation never depends on it.
         `+0x1c` and a node's `+0x68` outside the node's code. #738: `sims_sim::animator::Layer`'s claim
         and policy fields (`+0x58`, `+0x78`, `+0x7c`, waiting on the fade
         branches of `0x592878`/`0x586c9f`), and bones held across poses.
+        #743: the blend arithmetic (now known to run at single precision,
+        #753; `0x5a8260`'s kernels or the steps after skinning are next),
+        the install's non-unit normals, `0x58a178`'s two early exits, and
+        the strict loader's built-in names. #753: smooth zoom and high-DPI
+        are designed, not built.
       - `sims-audio` (#703): a patch queued on a preloaded voice and
         downloads' module order. `sims-sim` (#703): `BoundSlot` provenance,
         which needs a `Saved` format bump. `sims-sim` (#742): nothing
@@ -9070,7 +9476,9 @@ through their public interfaces only; the simulation never depends on it.
     - Ratchet (#528, #538): the grass dither rows 304–326 and `+0x188`.
       #538 wired the pointer, moving and tint APIs into the game. Still
       not covered: the bit-3 (0.8) light for objects with no
-      interactions, the shift-pick, co-op previews, and persons in Buy
+      interactions, the shift-pick (#747/#749: Control's door/window drag
+      mark, bit 4, on the wall object; the drag is not ported), co-op
+      previews, and persons in Buy
       mode. Checking them in a ratchet scene needs a recording that notes
       the pointer, and checking the tints' pixels needs a capture with
       person words 68, 74 or 84 set.
@@ -9124,8 +9532,9 @@ through their public interfaces only; the simulation never depends on it.
         drawn after its person; whether the original draws it for a
         hidden, off-lot or upper-level person is unknown; a person
         replaced at the same ID within one update keeps the box; whether
-        its age is off by one tick is not checked; the sound kind still
-        fails the tick;
+        its age is off by one tick is not checked; the sound kind no longer
+        fails the tick (#751 plays the sting and emits the value), but
+        `sims-ui`'s `Overhead::of` does not draw it yet;
       - the lot 69 scenes (#568): walkers' phases (`pet-dog-near-1`
         people 2.97%; interpolation was tried again and lowered every
         scene), one- or two-step RGB565 noise across the person in the
@@ -9412,6 +9821,14 @@ through their public interfaces only; the simulation never depends on it.
       tree ever has more than one anchor.
   - **Legacy mining backlog:** see
     `docs/legacy-mining-audit.md#porting-backlog`.
+    - Closed in Batch 59: built-in materials, the wiggle and the
+      skinning-order test (#743); build-tool classes and pointer bits
+      (#747, #749); the object cache key (#748); preview fitting edges and
+      the person icon (#750), so `legacy/crates/sims-render` has nothing
+      left to mine; the floor marker and the sting in `sims-vm` (#751);
+      the FPU word and the smooth-zoom design (#753); `sims-app`'s
+      tutorial marker, dialog timer, anchored-dialog spec and PORT
+      verdicts (#754).
     - Ported in Batch 58: body scale (#733, draw side), the terrain
       gates (#735), the star's flag and the calendar (#736), layer
       masking and the portrait light (#738), path normalization (#739),
